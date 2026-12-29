@@ -1,52 +1,52 @@
 # Hydra Full Live-Data Census
-Total hyd.* records: 35968
-Records with hydScriptMap: 35947
+Total hyd.* records: 35970
+Records with hydScriptMap: 35949
 Records without hydScriptMap: 21
-Records with hydScriptFQN: 35968
-Total field instances walked (Pass 1): 5773183
+Records with hydScriptFQN: 35970
+Total field instances walked (Pass 1): 5773337
 Distinct field IDs across all depths: 45
-Total toolbox entries: 257095
-Total groups: 99088 (with weight: 11810, with hydIgnore: 0)
-Total action blocks: 120151 (non-zero hydActionTime: 21079, with hydIgnore: 0)
-Total trigger blocks: 67963
+Total toolbox entries: 257099
+Total groups: 99091 (with weight: 11810, with hydIgnore: 0)
+Total action blocks: 120154 (non-zero hydActionTime: 21079, with hydIgnore: 0)
+Total trigger blocks: 67966
 Event map-key vs hydHook mismatches: 308
 
 ## 1. All Distinct Field IDs (45 total)
-   355648  0x40000001e5346fa0  hydAction                   kinds=[str:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["\"Set Quest State\"", "\"Play Appearance\"", "\"Use Ability\"", "\"Pop Weapon Out\""]
-   355648  0x4000001ced10e6a4  hydObject                   kinds=[int:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["-7570262538488060923", "6879241354091199762", "-7813765306377090648", "1800256264230854191"]
-   355648  0x400000438bc81b80  hydOptionIntValues          kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=1)"]
-   355648  0x400000438bc81b81  hydOptionStringValues       kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=2)", "map(len=1)"]
-   355648  0x400000438bc81b82  hydOptionIdValues           kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=1)", "map(len=0)", "map(len=4)", "map(len=3)"]
-   355648  0x400000438bc81b83  hydOptionFloatValues        kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)"]
-   355648  0x400003d28484f770  hydOptionBoolValues         kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=1)"]
-   355648  0x400003d288e5e090  hydOptionStringToStringMaps  kinds=[map:355648]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=1)"]
-   349265  0x40000001e5346faf  hydValue                    kinds=[str:349265]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["\"-3838772324142542231\"", "\"8148670156697364756\"", "\"epp.social.social_tier_increase\"", "\"2182408813713733076\""]
-   257095  0x4000001ced10e6a5  hydCompiledIdList           kinds=[list:257095]  paths=[root/4000001ced10e6a0{v}]  samples=["list(len=0)", "list(len=1)"]
-   247875  0x40000002f21c80b6  hydObjectType               kinds=[enum:247875]  paths=[root/4000001ced10e6a0{v}]  samples=["enum(21)", "enum(6)", "enum(23)", "enum(3)"]
-   247397  0x40000002080ce2d2  hydFQN                      kinds=[str:247397]  paths=[root/4000001ced10e6a0{v}]  samples=["\"qst.daily_area.ossus.systems.weekly.ranked_warzones.track_wi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.jrn_play\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.is_eligi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.experien\""]
-   247397  0x40000043d5fb02d0  hydTag                      kinds=[str:247397]  paths=[root/4000001ced10e6a0{v}]  samples=["\"qst.daily_area.ossus.systems.weekly.ranked_warzones.track_wi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.jrn_play\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.is_eligi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.experien\""]
-   170018  0x40000002080ce2f1  hydHintID                   kinds=[ref:170018]  paths=[root/4000001ced10e6a0{v}]  samples=["ref(0x2466d9ccd4430104)", "ref(0x2466d9ccd4430105)", "ref(0x2466d9ccd4430004)", "ref(0x2466d9ccd4430005)"]
-   120151  0x40000001e534715a  hydActions                  kinds=[list:120151]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]]  samples=["list(len=1)", "list(len=0)", "list(len=3)", "list(len=2)"]
-   105606  0x400000279756f193  hydQueueObject              kinds=[int:105606]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["-7570262538488060923", "-5884164427836654390", "-7813765306377090648", "4070900709849872319"]
-    99088  0x40000001e52e42ef  hydActionBlocks             kinds=[list:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]]  samples=["list(len=1)", "list(len=2)", "list(len=3)", "list(len=4)"]
-    99088  0x40000001e52e4395  hydConditionBlock           kinds=[object:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]]  samples=["object(fields=4)", "object(fields=5)"]
-    99088  0x400000029e1f7013  hydConditions               kinds=[list:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["list(len=0)", "list(len=1)", "list(len=2)", "list(len=3)"]
-    99088  0x400000029e1f7025  hydConditionOperator        kinds=[str:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["\"and\"", "\"or\"", "\"not\""]
-    99088  0x40000002a9189c1a  hydConditionSubBlocks       kinds=[list:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["list(len=0)", "list(len=2)", "list(len=4)", "list(len=40)"]
-    99088  0x40000034bc126750  hydCompiledConditionList    kinds=[list:99088]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["list(len=0)", "list(len=3)", "list(len=4)", "list(len=7)"]
-    67963  0x40000001e3c45ddd  hydHook                     kinds=[str:67963]  paths=[root/40000001e389e2e3{v}]  samples=["\"On Custom:won_ranked_warzone\"", "\"On Custom:starfighter_win\"", "\"On Custom:play_appearance\"", "\"On Custom:complete - C2\""]
-    67963  0x40000001e52e3b17  hydScriptBlocks             kinds=[list:67963]  paths=[root/40000001e389e2e3{v}]  samples=["list(len=1)", "list(len=2)", "list(len=13)", "list(len=6)"]
-    67963  0x40000002bb835993  hydTriggerCustomInstigators  kinds=[list:67963]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["list(len=0)", "list(len=1)", "list(len=4)", "list(len=2)"]
-    67963  0x40000002c13aaad0  hydTriggerBlock             kinds=[object:67963]  paths=[root/40000001e389e2e3{v}]  samples=["object(fields=3)", "object(fields=5)", "object(fields=6)", "object(fields=4)"]
-    67963  0x4000000564513cfb  hydTriggerDeactivateFor     kinds=[enum:67963]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["enum(4)", "enum(2)", "enum(3)"]
-    66077  0x40000002bb83598f  hydTriggerInstigatedByPlayer  kinds=[bool:66077]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
-    35968  0x4000000a4e63e81c  hydScriptFQN                kinds=[ref:35968]  paths=[root]  samples=["ref(0xe000ce94318f4170)", "ref(0xe000d775e746e3ac)", "ref(0xe00089e88b7994ae)", "ref(0xe00091734a89c854)"]
-    35947  0x40000001e389e2e3  hydScriptMap                kinds=[map:35947]  paths=[root]  samples=["map(len=1)", "map(len=2)", "map(len=7)", "map(len=8)"]
+   355657  0x40000001e5346fa0  hydAction                   kinds=[str:355657]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["\"Set Quest State\"", "\"Play Appearance\"", "\"Use Ability\"", "\"Pop Weapon Out\""]
+   355657  0x4000001ced10e6a4  hydObject                   kinds=[int:355657]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["-7570262538488060923", "6879241354091199762", "-7813765306377090648", "1800256264230854191"]
+   355657  0x400000438bc81b80  hydOptionIntValues          kinds=[map:355657]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=1)"]
+   355657  0x400000438bc81b81  hydOptionStringValues       kinds=[map:355657]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=2)", "map(len=1)"]
+   355657  0x400000438bc81b82  hydOptionIdValues           kinds=[map:355657]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=1)", "map(len=0)", "map(len=4)", "map(len=3)"]
+   355657  0x400000438bc81b83  hydOptionFloatValues        kinds=[map:355657]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)"]
+   355657  0x400003d28484f770  hydOptionBoolValues         kinds=[map:355657]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=1)"]
+   355657  0x400003d288e5e090  hydOptionStringToStringMaps  kinds=[map:355657]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["map(len=0)", "map(len=1)"]
+   349274  0x40000001e5346faf  hydValue                    kinds=[str:349274]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["\"-3838772324142542231\"", "\"8148670156697364756\"", "\"epp.social.social_tier_increase\"", "\"2182408813713733076\""]
+   257099  0x4000001ced10e6a5  hydCompiledIdList           kinds=[list:257099]  paths=[root/4000001ced10e6a0{v}]  samples=["list(len=0)", "list(len=1)"]
+   247879  0x40000002f21c80b6  hydObjectType               kinds=[enum:247879]  paths=[root/4000001ced10e6a0{v}]  samples=["enum(21)", "enum(6)", "enum(23)", "enum(3)"]
+   247401  0x40000002080ce2d2  hydFQN                      kinds=[str:247401]  paths=[root/4000001ced10e6a0{v}]  samples=["\"qst.daily_area.ossus.systems.weekly.ranked_warzones.track_wi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.jrn_play\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.is_eligi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.experien\""]
+   247401  0x40000043d5fb02d0  hydTag                      kinds=[str:247401]  paths=[root/4000001ced10e6a0{v}]  samples=["\"qst.daily_area.ossus.systems.weekly.ranked_warzones.track_wi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.jrn_play\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.is_eligi\"", "\"qst.daily_area.ossus.systems.weekly.ranked_warzones.experien\""]
+   170021  0x40000002080ce2f1  hydHintID                   kinds=[ref:170021]  paths=[root/4000001ced10e6a0{v}]  samples=["ref(0x2466d9ccd4430104)", "ref(0x2466d9ccd4430105)", "ref(0x2466d9ccd4430004)", "ref(0x2466d9ccd4430005)"]
+   120154  0x40000001e534715a  hydActions                  kinds=[list:120154]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]]  samples=["list(len=1)", "list(len=0)", "list(len=3)", "list(len=2)"]
+   105615  0x400000279756f193  hydQueueObject              kinds=[int:105615]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["-7570262538488060923", "-5884164427836654390", "-7813765306377090648", "4070900709849872319"]
+    99091  0x40000001e52e42ef  hydActionBlocks             kinds=[list:99091]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]]  samples=["list(len=1)", "list(len=2)", "list(len=3)", "list(len=4)"]
+    99091  0x40000001e52e4395  hydConditionBlock           kinds=[object:99091]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]]  samples=["object(fields=4)", "object(fields=5)"]
+    99091  0x400000029e1f7013  hydConditions               kinds=[list:99091]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["list(len=0)", "list(len=1)", "list(len=2)", "list(len=3)"]
+    99091  0x400000029e1f7025  hydConditionOperator        kinds=[str:99091]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["\"and\"", "\"or\"", "\"not\""]
+    99091  0x40000002a9189c1a  hydConditionSubBlocks       kinds=[list:99091]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["list(len=0)", "list(len=2)", "list(len=4)", "list(len=40)"]
+    99091  0x40000034bc126750  hydCompiledConditionList    kinds=[list:99091]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["list(len=0)", "list(len=3)", "list(len=4)", "list(len=7)"]
+    67966  0x40000001e3c45ddd  hydHook                     kinds=[str:67966]  paths=[root/40000001e389e2e3{v}]  samples=["\"On Custom:won_ranked_warzone\"", "\"On Custom:starfighter_win\"", "\"On Custom:play_appearance\"", "\"On Custom:complete - C2\""]
+    67966  0x40000001e52e3b17  hydScriptBlocks             kinds=[list:67966]  paths=[root/40000001e389e2e3{v}]  samples=["list(len=1)", "list(len=2)", "list(len=13)", "list(len=6)"]
+    67966  0x40000002bb835993  hydTriggerCustomInstigators  kinds=[list:67966]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["list(len=0)", "list(len=1)", "list(len=4)", "list(len=2)"]
+    67966  0x40000002c13aaad0  hydTriggerBlock             kinds=[object:67966]  paths=[root/40000001e389e2e3{v}]  samples=["object(fields=3)", "object(fields=5)", "object(fields=6)", "object(fields=4)"]
+    67966  0x4000000564513cfb  hydTriggerDeactivateFor     kinds=[enum:67966]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["enum(4)", "enum(2)", "enum(3)"]
+    66080  0x40000002bb83598f  hydTriggerInstigatedByPlayer  kinds=[bool:66080]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
+    35970  0x4000000a4e63e81c  hydScriptFQN                kinds=[ref:35970]  paths=[root]  samples=["ref(0xe000ce94318f4170)", "ref(0xe000d775e746e3ac)", "ref(0xe00089e88b7994ae)", "ref(0xe00091734a89c854)"]
+    35949  0x40000001e389e2e3  hydScriptMap                kinds=[map:35949]  paths=[root]  samples=["map(len=1)", "map(len=2)", "map(len=7)", "map(len=8)"]
     29815  0x4000001ced10e6a0  hydToolbox                  kinds=[map:29815]  paths=[root]  samples=["map(len=10)", "map(len=3)", "map(len=2)", "map(len=4)"]
     21079  0x40000001e9b93dcd  hydActionTime               kinds=[float:21079]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]]  samples=["0.1000", "0.5000", "2.0000", "1.5000"]
     13715  0x4000000290144511  hydConditionNot             kinds=[str:13715]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["\"nco.companions_updated.broonmark_updated\"", "\"not\"", "\"16140918188087132963\"", "\"nco.companions_updated.eckard_lokin_updated\""]
     11810  0x400000057feea290  hydConditionWeight          kinds=[int:11810]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395]  samples=["50", "100", "1", "33"]
-     8702  0x40000003b970d7ce  hydIgnore                   kinds=[bool:8702]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["true"]
+     8704  0x40000003b970d7ce  hydIgnore                   kinds=[bool:8704]  paths=[root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e42ef[]/40000001e534715a[]; root/40000001e389e2e3{v}/40000001e52e3b17[]/40000001e52e4395/400000029e1f7013[]]  samples=["true"]
      7865  0x40000002bb835995  hydTriggerReactivateAfterTimer  kinds=[bool:7865]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
      6686  0x40000002eeb9d0ae  hydObjectSearchScope        kinds=[enum:6686]  paths=[root/4000001ced10e6a0{v}]  samples=["enum(3)", "enum(2)"]
      6081  0x40000002bb835996  hydTriggerReactivateTime    kinds=[float:6081]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["3.0000", "5.0000", "1.0000", "10.0000"]
@@ -59,8 +59,8 @@ Event map-key vs hydHook mismatches: 308
       283  0x40000002bb835992  hydTriggerInstigatedByCustom  kinds=[bool:283]  paths=[root/40000001e389e2e3{v}/40000002c13aaad0]  samples=["true"]
 
 ## 2. Events — Base Names (43 distinct)
-   34744  On Custom:*
-   10423  On Enter
+   34745  On Custom:*
+   10425  On Enter
     6794  On Use
     3055  On Spawn
     2116  On Exit
@@ -103,8 +103,8 @@ Event map-key vs hydHook mismatches: 308
        7  On ArbTeamBPlayerDeath
        2  On Timed Run Timer Tick
 
-## 2b. Events — Exact Non-Custom Names (total exact distinct = 17475)
-   10423  On Enter
+## 2b. Events — Exact Non-Custom Names (total exact distinct = 17476)
+   10425  On Enter
     6794  On Use
     3055  On Spawn
     2116  On Exit
@@ -210,10 +210,10 @@ Event map-key vs hydHook mismatches: 308
        1  On ArbCounter:test_teamA_round_score
        1  On ArbCounter:test_teamB_round_score
        1  On ArbScore:TeamA Score4
-Distinct On Custom:* exact names: 17369
+Distinct On Custom:* exact names: 17370
 
-## 3. hydTriggerBlock (0x40000002c13aaad0) — 67963 total, 60 shapes
-   58230  40000002bb83598f:bool, 40000002bb835993:list, 4000000564513cfb:enum
+## 3. hydTriggerBlock (0x40000002c13aaad0) — 67966 total, 60 shapes
+   58233  40000002bb83598f:bool, 40000002bb835993:list, 4000000564513cfb:enum
     4476  40000002bb83598f:bool, 40000002bb835993:list, 40000002bb835995:bool, 40000002bb835996:float, 4000000564513cfb:enum
     1954  40000002bb83598f:bool, 40000002bb835993:list, 40000002bb835995:bool, 4000000564513cfb:enum
     1226  40000002bb835993:list, 4000000564513cfb:enum
@@ -275,7 +275,7 @@ Distinct On Custom:* exact names: 17369
        1  40000002bb835993:list, 40000002bb835994:bool, 4000000564513cfb:enum
 
 ### hydTriggerBlock sub-field 0x40000002bb83598f (1 distinct values)
-   66077  true
+   66080  true
 
 ### hydTriggerBlock sub-field 0x40000002bb835990 (1 distinct values)
      927  true
@@ -287,7 +287,7 @@ Distinct On Custom:* exact names: 17369
      283  true
 
 ### hydTriggerBlock sub-field 0x40000002bb835993 (244 distinct values)
-   67649  list(len=0) []
+   67652  list(len=0) []
       13  list(len=3) ["npc.dynamic_events.dantooine.wist_biome.spore_purifiers.spor", "npc.dynamic_events.dantooine.wist_biome.spore_purifiers.spor", "npc.dynamic_events.dantooine.wist_biome.spore_purifiers.spor"]
       10  list(len=1) ["npc.dynamic_events.ryloth.battle_events.sky_palace.sky_palac"]
        6  list(len=1) ["npc.exp.uprisings.makeb.shaft.payload.payload_mote"]
@@ -379,17 +379,17 @@ Distinct On Custom:* exact names: 17369
   ... (16 more distinct values)
 
 ### hydTriggerBlock sub-field 0x4000000564513cfb (3 distinct values)
-   61932  enum(4)
+   61935  enum(4)
     5259  enum(2)
      772  enum(3)
 
 ## 4. hydObjectType (0x40000002f21c80b6) — 27 distinct values
-   2  count=25990     samples=["plc.alliance.alderaan.lokin.probe_deploy_marker", "plc.alliance.camp.andronikos.shuttle_panel", "plc.location.ship.spy.ship_landed_new", "plc.exp.seasons.01.ep_09.teleport_hangar_door", "plc.alliance.camp.military.rakcaddy_transit"]
+   2  count=25991     samples=["plc.alliance.alderaan.lokin.probe_deploy_marker", "plc.alliance.camp.andronikos.shuttle_panel", "plc.location.ship.spy.ship_landed_new", "plc.exp.seasons.01.ep_09.teleport_hangar_door", "plc.alliance.camp.military.rakcaddy_transit"]
    3  count=12059     samples=["npc.alliance.alderaan.broonmark.broonmark_no_surrender", "npc.companion.alliance.broonmark", "npc.alliance.alderaan.broonmark.broonmark", "npc.alliance.alderaan.vector.vector", "npc.alliance.camp.felix.felix_iresso"]
    6  count=53881     samples=["qst.daily_area.ossus.systems.weekly.ranked_warzones.is_eligible_for_quest", "qst.daily_area.ossus.systems.weekly.ranked_warzones.experienced_alternate_ending", "qst.daily_area.ossus.systems.weekly.ranked_warzones.is_on_quest", "qst.daily_area.ossus.systems.weekly.ranked_warzones.has_completed_quest", "qst.daily_area.ossus.systems.weekly.ranked_warzones.2"]
    7  count=14049     samples=["spn.alliance.alderaan.vector.vector", "spn.alliance.camp.jaesa.beywan_aygo", "spn.alliance.camp.military.rakcaddy_transit", "spn.alliance.camp.military.rakcaddy", "spn.alliance.camp.military.lokin.scritchy_caddy_running_out"]
    8  count=862       samples=["itm.alliance.alerts.companions.adon.instant_gratification", "itm.alliance.alerts.companions.adon.alert_unlock", "itm.alliance.alerts.companions.amity.instant_gratification", "itm.alliance.alerts.companions.amity.unlock", "itm.alliance.alerts.companions.fen_zeil.instant_gratification"]
-   9  count=8737      samples=["abl.world_design.utility.damage.damage_max_health_75", "abl.alliance.alderaan.lokin.probe_channel", "abl.alliance.camp.military.grant_thranta_treat_throw", "abl.alliance.camp.military.remove_thranta_meat", "abl.alliance.camp.misc.hk_55.area_cast_authorize_silent"]
+   9  count=8738      samples=["abl.world_design.utility.damage.damage_max_health_75", "abl.alliance.alderaan.lokin.probe_channel", "abl.alliance.camp.military.grant_thranta_treat_throw", "abl.alliance.camp.military.remove_thranta_meat", "abl.alliance.camp.misc.hk_55.area_cast_authorize_silent"]
   10  count=228       samples=["mpn.exp.03.multi.phase_odessen_conference_room", "mpn.alliance.relentless_ambitions.checkpoints.checkpoint_war_table", "mpn.alliance.relentless_ambitions.phase_war_table", "mpn.alliance.whispers_in_the_force.checkpoints.checkpoint_war_table", "mpn.alliance.whispers_in_the_force.phase_war_table"]
   11  count=6038      samples=["wb.4611686308726634000", "Research_Elev_Prototype_Lab", "Research_Elev_Research_Lab", "wb.4611690223628230002", "wb.4611690223628230001"]
   12  count=2         samples=["Alpha", "Get on the ship"]
@@ -400,7 +400,7 @@ Distinct On Custom:* exact names: 17369
   23  count=2648      samples=["qst.daily_area.ossus.systems.weekly.ranked_warzones", "qst.daily_area.ossus.systems.weekly.starfighter", "qst.alliance.alerts.companions.adon.instant_gratification", "qst.alliance.alerts.companions.amity.instant_gratification", "qst.alliance.alerts.companions.amity.amity_recruitment_rep"]
   24  count=1098      samples=["lokin_site_2_credit_area", "lokin_site_1_credit_area", "lokin_site_bonus_credit_area", "lokin_site_3_credit_area", "lokin_probe_site_bonus"]
   25  count=10912     samples=["enc.alliance.alderaan.lokin.enc_probe_adds_40s", "enc.alliance.alderaan.lokin.enc_genetic_research_probe", "enc.alliance.alderaan.lokin.enc_probe_adds_00s", "enc.alliance.alderaan.lokin.enc_probe_adds_20s", "enc.alliance.camp.misc.hk_55.enc_scenario_3"]
-  29  count=22066     samples=["dyn.alliance.desperate_defiance.shared.quest_4.electrical_transformer", "dyn.alliance.desperate_defiance.shared.quest_4.holocron_machine", "dyn.alliance.desperate_defiance.shared.quest_4.power_core_floor", "dyn.alliance.desperate_defiance.shared.quest_4.hall_door", "dyn.alliance.desperate_defiance.shared.quest_1.warehouse_door"]
+  29  count=22067     samples=["dyn.alliance.desperate_defiance.shared.quest_4.electrical_transformer", "dyn.alliance.desperate_defiance.shared.quest_4.holocron_machine", "dyn.alliance.desperate_defiance.shared.quest_4.power_core_floor", "dyn.alliance.desperate_defiance.shared.quest_4.hall_door", "dyn.alliance.desperate_defiance.shared.quest_1.warehouse_door"]
   31  count=297       samples=["Warzone", "Game State", "warzone.arbiter"]
   32  count=718       samples=["WarzoneArena Team A Rounds Won", "WarzoneArena Team B Rounds Won", "WarzoneArena Sudden Death Start", "WZN ID", "warzone.arbiter"]
   33  count=432       samples=["ALD Central Point Turn State", "warzone.arbiter", "ALD Central Point Control State", "ALD East Turret Turn State", "ALD East Turret Control State"]
@@ -410,15 +410,15 @@ Distinct On Custom:* exact names: 17369
   37  count=214       samples=["ArbTimer1ServerOnly", "ArbTimer2ServerOnly", "ArbTimer1Countdown", "ArbTimer2", "ArbTimer4"]
   38  count=383       samples=["4611686343831750003", "4611687154292390001", "4611686344870000003", "4611686317380944000", "4611690223868510021"]
   39  count=354       samples=["REGION_OCCUPANTS"]
-  40  count=7593      samples=["dyn.alliance.alderaan.lokin.probe_deploy_marker", "dyn.alliance.camp.military.rakcaddy", "dyn.alliance.camp.research.hk55_vehicles", "dyn.alliance.camp.research.hk55_munitions", "dyn.alliance.camp.research.hk55_explosive_barrel"]
+  40  count=7594      samples=["dyn.alliance.alderaan.lokin.probe_deploy_marker", "dyn.alliance.camp.military.rakcaddy", "dyn.alliance.camp.research.hk55_vehicles", "dyn.alliance.camp.research.hk55_munitions", "dyn.alliance.camp.research.hk55_explosive_barrel"]
 
 ## 4b. Unresolved / Special Subject Keys (71 distinct)
    46436  0x96f1065488f8e405 (-7570262538488060923)  samples=["act:Set Quest State", "act:Set Quest State", "act:Play Appearance"]
    14595  0xd7af86492b348934 (-2904955585815082700)  samples=["act:Debug Broadcast String", "act:Debug Broadcast String", "act:Debug Broadcast String"]
-    3202  0x387ebea0867cb7bf (4070900709849872319)  samples=["act:Debug Broadcast String", "act:Debug Broadcast String", "act:Debug Broadcast String"]
+    3208  0x387ebea0867cb7bf (4070900709849872319)  samples=["act:Debug Broadcast String", "act:Debug Broadcast String", "act:Debug Broadcast String"]
     2454  0xaf706974e7fa4485 (-5805023968851508091)  samples=["act:Execute Hydra Script", "act:Execute Hydra Script", "act:Play Ambient"]
     1305  0x278e443ac25fc106 (2850290633331949830)  samples=["act:Teleport To", "act:Teleport To", "act:Play Camera Shake"]
-     684  0x96225e7bcf01bdbf (-7628430932965212737)  samples=["act:Play Ambient", "act:Play Ambient", "act:Play Ambient"]
+     686  0x96225e7bcf01bdbf (-7628430932965212737)  samples=["act:Play Ambient", "act:Play Ambient", "act:Play Ambient"]
      290  0xade7482c70c04711 (-5915680229820446959)  samples=["act:End Raid Event", "act:End Raid Event", "act:Start Raid Event"]
      172  0x138c970d71d022e6 (1408666867459957478)  samples=["act:Play Transmission", "act:Play Transmission", "act:Play Transmission"]
       99  0x5f6436ef5024174f (6873679332743845711)  samples=["act:Play VFX", "act:Play VFX", "act:Play VFX"]
@@ -485,7 +485,7 @@ Distinct On Custom:* exact names: 17369
        1  0x7ae28bdf5e66afae (8854793608841572270)  samples=["act:Play Appearance"]
        1  0x7ae290df5e66b82d (8854799106399713325)  samples=["act:Play Appearance"]
 
-## 4c. Toolbox hydTag (59555 distinct values)
+## 4c. Toolbox hydTag (59556 distinct values)
     2469  "plc.qtr.1x2.raid.denova.puzzle.mine"
     1642  "spn.location.universal.training_dummy_invis_target"
     1359  "plc.location.universal.training_dummy_invis_target"
@@ -517,7 +517,7 @@ Distinct On Custom:* exact names: 17369
      217  "qst.exp.uprisings.station_256.trial_and_error.uprising_logic"
      213  "plc.daily_area.ziost.world_arc.shared.dead_center.targeting_"
 
-## 4d. Toolbox hydCompiledIdList non-empty count: 611
+## 4d. Toolbox hydCompiledIdList non-empty count: 612
   hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.enc_rikan_kateen (dyn.alliance.desperate_defiance.shared.quest_4.electrical_transformer): len=1 first=Some(Ref(4611690223142390072))
   hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.enc_rikan_kateen (dyn.alliance.desperate_defiance.shared.quest_4.holocron_machine): len=1 first=Some(Ref(4611690223142390054))
   hyd.alliance.desperate_defiance.shared.boss.rikan_kateen.enc_rikan_kateen (dyn.alliance.desperate_defiance.shared.quest_4.power_core_floor): len=1 first=Some(Ref(4611686316252834095))
@@ -594,7 +594,7 @@ Distinct On Custom:* exact names: 17369
      141  1.2500
 
 ## 5c. hydIgnore occurrences
-    7777  action:true
+    7779  action:true
      925  cond_term:true
 
 ## 5d. hydConditionNot values
@@ -603,18 +603,18 @@ Distinct On Custom:* exact names: 17369
 ## 6. Actions / Commands (176 distinct)
    26858  Set Dynamic Placeable State           ignored=589  subj=12216 [raw_key:0x5328b817923ba672:4,raw_key:0x96f1065488f8e405:26,raw_key:0xaf706974e7fa4485:1,raw_key:0xbcd3f3ba2efe1913:1,raw_key:0xbcd3f6ba2efe1e2c:1,raw_key:0xbcd3f8ba2efe2192:1,raw_key:0xbcd3f9ba2efe2345:1,type_2:10643,type_29:394,type_40:1144]  args=[int:584,str:dotted:27,str:plain:26247]  samples=["Off", "On", "Off_Usable", "Off_Baited"]
           extra_fields=[40000002c1e89e13:bool:4, 400000279756f193:int:3570, 400000438bc81b80:map:26858, 400000438bc81b81:map:26858, 400000438bc81b82:map:26858, 400000438bc81b83:map:26858, 400003d28484f770:map:26858, 400003d288e5e090:map:26858]
-   24636  Set Active                            ignored=519  subj=23707 [raw_key:0x0277929a32211330:1,raw_key:0x0277939a322114e3:1,raw_key:0x0277959a32211849:1,raw_key:0x5a3c448a4db70683:1,raw_key:0x6af4e3f2f7d600b5:4,raw_key:0x80d068dffc9abdb8:1,raw_key:0x80d069dffc9abf6b:1,raw_key:0x96f1065488f8e405:135,raw_key:0xaf63a84c86019430:2,raw_key:0xaf63a94c860195e3:2,raw_key:0xaf63aa4c86019796:3,raw_key:0xaf63ab4c86019949:3,raw_key:0xaf63ac4c86019afc:1,raw_key:0xaf63ae4c86019e62:2,raw_key:0xaf63af4c8601a015:1,raw_key:0xaf706974e7fa4485:59,tb_no_type:4,type_2:18,type_25:7001,type_3:740,type_32:7,type_7:15719]  args=[<empty>:2,bool:24633,str:dotted:1]  samples=["false", "true", "", "fx.FxSpec.1"]
+   24636  Set Active                            ignored=521  subj=23707 [raw_key:0x0277929a32211330:1,raw_key:0x0277939a322114e3:1,raw_key:0x0277959a32211849:1,raw_key:0x5a3c448a4db70683:1,raw_key:0x6af4e3f2f7d600b5:4,raw_key:0x80d068dffc9abdb8:1,raw_key:0x80d069dffc9abf6b:1,raw_key:0x96f1065488f8e405:135,raw_key:0xaf63a84c86019430:2,raw_key:0xaf63a94c860195e3:2,raw_key:0xaf63aa4c86019796:3,raw_key:0xaf63ab4c86019949:3,raw_key:0xaf63ac4c86019afc:1,raw_key:0xaf63ae4c86019e62:2,raw_key:0xaf63af4c8601a015:1,raw_key:0xaf706974e7fa4485:59,tb_no_type:4,type_2:18,type_25:7001,type_3:740,type_32:7,type_7:15719]  args=[<empty>:2,bool:24633,str:dotted:1]  samples=["false", "true", "", "fx.FxSpec.1"]
           extra_fields=[40000002c1e89e13:bool:21, 400000279756f193:int:7076, 400000438bc81b80:map:24636, 400000438bc81b81:map:24636, 400000438bc81b82:map:24636, 400000438bc81b83:map:24636, 400003d28484f770:map:24636, 400003d288e5e090:map:24636]
-   20175  Set Target                            ignored=764  subj=13533 [raw_key:0x278e443ac25fc106:15,raw_key:0x387ebea0867cb7bf:92,raw_key:0x426710d416abd6c8:1,raw_key:0x5f6436ef5024174f:2,raw_key:0x73fa876ff53bf34c:1,raw_key:0x84c70d31387d164a:1,raw_key:0x96225e7bcf01bdbf:51,raw_key:0x96f1065488f8e405:4525,raw_key:0xaf706974e7fa4485:464,raw_key:0xb55a5f023900d95a:2,raw_key:0xd7af86492b348934:56,tb_no_type:4103,type_11:20,type_2:78,type_29:54,type_3:3460,type_7:608]  args=[<empty>:6,int:51,str:dotted:1,str:plain:20117]  samples=["OBJECT SELF", "INSTIGATOR", "npc_s5_military_allied_armed_1", "npc_s5_military_allied_armed_2"]
-          extra_fields=[40000002c1e89e13:bool:24, 400000279756f193:int:10984, 400000438bc81b80:map:20175, 400000438bc81b81:map:20175, 400000438bc81b82:map:20175, 400000438bc81b83:map:20175, 400003d28484f770:map:20175, 400003d288e5e090:map:20175]
+   20176  Set Target                            ignored=764  subj=13534 [raw_key:0x278e443ac25fc106:15,raw_key:0x387ebea0867cb7bf:92,raw_key:0x426710d416abd6c8:1,raw_key:0x5f6436ef5024174f:2,raw_key:0x73fa876ff53bf34c:1,raw_key:0x84c70d31387d164a:1,raw_key:0x96225e7bcf01bdbf:52,raw_key:0x96f1065488f8e405:4525,raw_key:0xaf706974e7fa4485:464,raw_key:0xb55a5f023900d95a:2,raw_key:0xd7af86492b348934:56,tb_no_type:4103,type_11:20,type_2:78,type_29:54,type_3:3460,type_7:608]  args=[<empty>:6,int:51,str:dotted:1,str:plain:20118]  samples=["OBJECT SELF", "INSTIGATOR", "npc_s5_military_allied_armed_1", "npc_s5_military_allied_armed_2"]
+          extra_fields=[40000002c1e89e13:bool:24, 400000279756f193:int:10985, 400000438bc81b80:map:20176, 400000438bc81b81:map:20176, 400000438bc81b82:map:20176, 400000438bc81b83:map:20176, 400003d28484f770:map:20176, 400003d288e5e090:map:20176]
    17159  Transition to State                   ignored=364  subj=13927 [raw_key:0x5f6436ef5024174f:3,raw_key:0xa67a3c7ecaafb774:1,type_2:13125,type_40:788,type_7:10]  args=[int:510,str:dotted:30,str:plain:16619]  samples=["Explosion", "Open", "Closed", "On"]
           extra_fields=[40000002c1e89e13:bool:32, 400000279756f193:int:6488, 400000438bc81b80:map:17159, 400000438bc81b81:map:17159, 400000438bc81b82:map:17159, 400000438bc81b83:map:17159, 400003d28484f770:map:17159, 400003d288e5e090:map:17159]
    15468  Play SFX                              ignored=318  subj=10951 [raw_key:0x152468caa936a429:1,raw_key:0x278e443ac25fc106:81,raw_key:0x387ebea0867cb7bf:397,raw_key:0x5ed4b230e339d9df:3,raw_key:0x5f6436ef5024174f:3,raw_key:0x6618c25e3dabcdfc:8,raw_key:0x96225e7bcf01bdbf:4,raw_key:0x96f1065488f8e405:2149,raw_key:0xaf706974e7fa4485:61,raw_key:0xd7af86492b348934:1778,tb_no_type:1098,type_11:185,type_2:902,type_29:4160,type_3:109,type_39:2,type_7:10]  args=[str:csv:4,str:plain:15464]  samples=["Play_worldevent_beep_07", "Play_worldevent_beep_06", "Play_worldevent_puddlesplat", "Play_woldevent_explosion_large_distant_01"]
           extra_fields=[40000002c1e89e13:bool:39, 400000279756f193:int:4320, 400000438bc81b80:map:15468, 400000438bc81b81:map:15468, 400000438bc81b82:map:15468, 400000438bc81b83:map:15468, 400003d28484f770:map:15468, 400003d288e5e090:map:15468]
-   14678  Execute Hydra Script                  ignored=302  subj=9329 [raw_key:0x0b174dcf5dd97b4a:1,raw_key:0x0c2f62ec4a9fe283:1,raw_key:0x138c970d71d022e6:3,raw_key:0x24bd2ef79d003a25:2,raw_key:0x278e443ac25fc106:88,raw_key:0x387ebea0867cb7bf:325,raw_key:0x429b47810f76fb35:1,raw_key:0x44a8ab89e04fd46c:2,raw_key:0x6649ff01c4cb32b1:1,raw_key:0x6b3dfa22db1f78e2:1,raw_key:0x8b9bd5b0b69bab5d:1,raw_key:0x96225e7bcf01bdbf:1,raw_key:0x96f1065488f8e405:3328,raw_key:0x97ce9a144e4e8b24:1,raw_key:0x9ae7f4780f790882:4,raw_key:0xa6d685bd52bc6a3a:1,raw_key:0xac7c70fb6dca2a32:1,raw_key:0xaf706974e7fa4485:27,raw_key:0xb55a5f023900d95a:1,raw_key:0xcb79f87161461bcb:1,raw_key:0xcc5248c79b837c36:1,raw_key:0xd7af86492b348934:686,raw_key:0xe2cedcab6d53f6c9:1,raw_key:0xed7732ea290908d1:3,raw_key:0xf088e601520519dd:8,tb_no_type:2456,type_2:1374,type_25:34,type_3:890,type_39:76,type_40:1,type_7:8]  args=[str:dotted:2,str:hyd.*:14676]  samples=["hyd.alliance.allied_opinions.inst_mail:send_koth_mail", "hyd.alliance.camp.amity.inst_contact_control:hidden", "hyd.alliance.camp.amity.inst_recruitment_logic:grant_item", "hyd.alliance.camp.fen_zeil.inst_contact_control:hidden"]
-          extra_fields=[4000000290144511:str:1, 40000002c1e89e13:bool:53, 400000279756f193:int:7295, 400000438bc81b80:map:14678, 400000438bc81b81:map:14678, 400000438bc81b82:map:14678, 400000438bc81b83:map:14678, 400003d28484f770:map:14678, 400003d288e5e090:map:14678]
-   14599  Wait                                  ignored=354  subj=7555 [raw_key:0x278e443ac25fc106:43,raw_key:0x376453b81eb9314c:1,raw_key:0x387ebea0867cb7bf:441,raw_key:0x5f6436ef5024174f:10,raw_key:0x84c70d31387d164a:2,raw_key:0x96225e7bcf01bdbf:15,raw_key:0x96f1065488f8e405:3981,raw_key:0xaf706974e7fa4485:80,raw_key:0xd7af86492b348934:101,tb_no_type:2418,type_11:15,type_2:40,type_29:1,type_3:371,type_35:36]  args=[float:7191,int:7403,str:colon:3,str:dotted:2]  samples=["1", "4", "0.5", "3.5"]
-          extra_fields=[40000002c1e89e13:bool:1020, 400000279756f193:int:12659, 400000438bc81b80:map:14599, 400000438bc81b81:map:14599, 400000438bc81b82:map:14599, 400000438bc81b83:map:14599, 400003d28484f770:map:14599, 400003d288e5e090:map:14599]
+   14684  Execute Hydra Script                  ignored=302  subj=9335 [raw_key:0x0b174dcf5dd97b4a:1,raw_key:0x0c2f62ec4a9fe283:1,raw_key:0x138c970d71d022e6:3,raw_key:0x24bd2ef79d003a25:2,raw_key:0x278e443ac25fc106:88,raw_key:0x387ebea0867cb7bf:331,raw_key:0x429b47810f76fb35:1,raw_key:0x44a8ab89e04fd46c:2,raw_key:0x6649ff01c4cb32b1:1,raw_key:0x6b3dfa22db1f78e2:1,raw_key:0x8b9bd5b0b69bab5d:1,raw_key:0x96225e7bcf01bdbf:1,raw_key:0x96f1065488f8e405:3328,raw_key:0x97ce9a144e4e8b24:1,raw_key:0x9ae7f4780f790882:4,raw_key:0xa6d685bd52bc6a3a:1,raw_key:0xac7c70fb6dca2a32:1,raw_key:0xaf706974e7fa4485:27,raw_key:0xb55a5f023900d95a:1,raw_key:0xcb79f87161461bcb:1,raw_key:0xcc5248c79b837c36:1,raw_key:0xd7af86492b348934:686,raw_key:0xe2cedcab6d53f6c9:1,raw_key:0xed7732ea290908d1:3,raw_key:0xf088e601520519dd:8,tb_no_type:2456,type_2:1374,type_25:34,type_3:890,type_39:76,type_40:1,type_7:8]  args=[str:dotted:2,str:hyd.*:14682]  samples=["hyd.alliance.allied_opinions.inst_mail:send_koth_mail", "hyd.alliance.camp.amity.inst_contact_control:hidden", "hyd.alliance.camp.amity.inst_recruitment_logic:grant_item", "hyd.alliance.camp.fen_zeil.inst_contact_control:hidden"]
+          extra_fields=[4000000290144511:str:1, 40000002c1e89e13:bool:53, 400000279756f193:int:7301, 400000438bc81b80:map:14684, 400000438bc81b81:map:14684, 400000438bc81b82:map:14684, 400000438bc81b83:map:14684, 400003d28484f770:map:14684, 400003d288e5e090:map:14684]
+   14600  Wait                                  ignored=354  subj=7556 [raw_key:0x278e443ac25fc106:43,raw_key:0x376453b81eb9314c:1,raw_key:0x387ebea0867cb7bf:441,raw_key:0x5f6436ef5024174f:10,raw_key:0x84c70d31387d164a:2,raw_key:0x96225e7bcf01bdbf:15,raw_key:0x96f1065488f8e405:3981,raw_key:0xaf706974e7fa4485:80,raw_key:0xd7af86492b348934:101,tb_no_type:2419,type_11:15,type_2:40,type_29:1,type_3:371,type_35:36]  args=[float:7192,int:7403,str:colon:3,str:dotted:2]  samples=["1", "4", "0.5", "3.5"]
+          extra_fields=[40000002c1e89e13:bool:1020, 400000279756f193:int:12660, 400000438bc81b80:map:14600, 400000438bc81b81:map:14600, 400000438bc81b82:map:14600, 400000438bc81b83:map:14600, 400003d28484f770:map:14600, 400003d288e5e090:map:14600]
    11274  Set Quest State                       ignored=177  subj=11026 [raw_key:0x006ef5df23c8b9d1:1,raw_key:0x152468caa936a429:12,raw_key:0x278e443ac25fc106:225,raw_key:0x387ebea0867cb7bf:653,raw_key:0x426710d416abd6c8:1,raw_key:0x5f6436ef5024174f:7,raw_key:0x84c70d31387d164a:29,raw_key:0x96f1065488f8e405:5238,raw_key:0xaf706974e7fa4485:259,raw_key:0xd7af86492b348934:558,tb_no_type:4004,type_35:20,type_39:19]  args=[int:260,toolbox:other:2,toolbox:qst.*:11012]  samples=["-3838772324142542231 -> qst.daily_area.ossus.systems.weekly.ranked_warzones.hook_win ranked games", "8148670156697364756 -> qst.daily_area.ossus.systems.weekly.starfighter.hook_complete starfighter matches", "2182408813713733076 -> qst.alliance.alerts.companions.broonmark.the_last_of_his_kind.hook_complete_c2", "6778667302900302172 -> qst.alliance.alerts.companions.broonmark.the_last_of_his_kind.hook_complete"]
           extra_fields=[40000002c1e89e13:bool:17, 400000279756f193:int:5045, 400000438bc81b80:map:11274, 400000438bc81b81:map:11274, 400000438bc81b82:map:11274, 400000438bc81b83:map:11274, 400003d28484f770:map:11274, 400003d288e5e090:map:11274]
           option_keys=[400000438bc81b82[0xd8716b6d276a96bb]:ref:11173]
@@ -639,8 +639,8 @@ Distinct On Custom:* exact names: 17369
           extra_fields=[40000002c1e89e13:bool:14, 400000279756f193:int:1030, 400000438bc81b80:map:4044, 400000438bc81b81:map:4044, 400000438bc81b82:map:4044, 400000438bc81b83:map:4044, 400003d28484f770:map:4044, 400003d288e5e090:map:4044]
     3890  Area Cast                             ignored=354  subj=3410 [raw_key:0x387ebea0867cb7bf:11,raw_key:0x73fa876ff53bf34c:1,raw_key:0x96225e7bcf01bdbf:3,raw_key:0x96f1065488f8e405:1114,raw_key:0xaf706974e7fa4485:150,raw_key:0xb55a5f023900d95a:1,raw_key:0xd7af86492b348934:2,tb_no_type:997,type_2:30,type_3:927,type_39:1,type_7:173]  args=[<empty>:1,str:abl.*:3889]  samples=["abl.alliance.camp.military.grant_thranta_treat_throw", "abl.alliance.camp.military.remove_thranta_meat", "abl.alliance.camp.misc.hk_55.area_cast_grant_config_abilitie", "abl.alliance.camp.misc.hk_55.area_cast_suppress_configuratio"]
           extra_fields=[400000279756f193:int:892, 400000438bc81b80:map:3890, 400000438bc81b81:map:3890, 400000438bc81b82:map:3890, 400000438bc81b83:map:3890, 400003d28484f770:map:3890, 400003d288e5e090:map:3890]
-    3762  Execute Ability                       ignored=89  subj=3458 [raw_key:0x138c970d71d022e6:2,raw_key:0x387ebea0867cb7bf:40,raw_key:0x96225e7bcf01bdbf:5,raw_key:0x96f1065488f8e405:1130,raw_key:0xaf706974e7fa4485:104,raw_key:0xd7af86492b348934:2,tb_no_type:1591,type_3:500,type_7:84]  args=[<empty>:1,str:abl.*:3761]  samples=["abl.alliance.date_night.lana.dispel", "abl.alliance.date_night.lana.master_round_clear", "abl.alliance.date_night.lana.clear_mode_only", "abl.alliance.date_night.lana.grant_modes"]
-          extra_fields=[400000279756f193:int:3082, 400000438bc81b80:map:3762, 400000438bc81b81:map:3762, 400000438bc81b82:map:3762, 400000438bc81b83:map:3762, 400003d28484f770:map:3762, 400003d288e5e090:map:3762]
+    3763  Execute Ability                       ignored=89  subj=3459 [raw_key:0x138c970d71d022e6:2,raw_key:0x387ebea0867cb7bf:40,raw_key:0x96225e7bcf01bdbf:6,raw_key:0x96f1065488f8e405:1130,raw_key:0xaf706974e7fa4485:104,raw_key:0xd7af86492b348934:2,tb_no_type:1591,type_3:500,type_7:84]  args=[<empty>:1,str:abl.*:3762]  samples=["abl.alliance.date_night.lana.dispel", "abl.alliance.date_night.lana.master_round_clear", "abl.alliance.date_night.lana.clear_mode_only", "abl.alliance.date_night.lana.grant_modes"]
+          extra_fields=[400000279756f193:int:3083, 400000438bc81b80:map:3763, 400000438bc81b81:map:3763, 400000438bc81b82:map:3763, 400000438bc81b83:map:3763, 400003d28484f770:map:3763, 400003d288e5e090:map:3763]
     3719  Play Conversation                     ignored=47  subj=1833 [raw_key:0x387ebea0867cb7bf:3,raw_key:0x77336371f8d61a28:1,raw_key:0x96225e7bcf01bdbf:37,raw_key:0x96f1065488f8e405:16,raw_key:0xbefb8ada36974a56:1,raw_key:0xd7af86492b348934:1,tb_no_type:3,type_2:921,type_3:846,type_35:4]  args=[<empty>:4,str:cnv.*:3715]  samples=["cnv.alliance.alderaan.broonmark.broonmark", "cnv.alliance.alderaan.vector.vector_recruit", "cnv.alliance.hearts_and_minds.holoterminal", "cnv.alliance.pinnacles_of_power.republic.daeruun_gnost"]
           extra_fields=[40000002c1e89e13:bool:16, 400000279756f193:int:1556, 400000438bc81b80:map:3719, 400000438bc81b81:map:3719, 400000438bc81b82:map:3719, 400000438bc81b83:map:3719, 400003d28484f770:map:3719, 400003d288e5e090:map:3719]
     3239  Debug Broadcast String                ignored=111  subj=3001 [raw_key:0x006ef5df23c8b9d1:3,raw_key:0x278e443ac25fc106:3,raw_key:0x387ebea0867cb7bf:88,raw_key:0x84c70d31387d164a:2,raw_key:0x96f1065488f8e405:385,raw_key:0xaf706974e7fa4485:19,raw_key:0xd7af86492b348934:2208,tb_no_type:293]  args=[int:10,str:colon:278,str:csv:40,str:dotted:170,str:plain:2741]  samples=["Probe is Already In Use", "Awarding Tatooine Credit", "Giving Site 1 Credit", "Giving Site 2 Credit"]
@@ -961,11 +961,11 @@ Distinct On Custom:* exact names: 17369
           extra_fields=[400000438bc81b80:map:1, 400000438bc81b81:map:1, 400000438bc81b82:map:1, 400000438bc81b83:map:1, 400003d28484f770:map:1, 400003d288e5e090:map:1]
 
 ## 7a. Condition Logic Operators (3 distinct)
-   96083  and
+   96086  and
      267  not
     2738  or
-Condition blocks with compiled postfix list: 99088
-Condition nesting depths: {0: 99088}
+Condition blocks with compiled postfix list: 99091
+Condition nesting depths: {0: 99091}
 
 ## 7b. Condition Operators (66 distinct)
    29995  ==                                    neg=248  ignored=365  subj=29995 [raw_key:0x475046344e9c0f49:3,raw_key:0x4d70ca699ca5c813:1,raw_key:0x69ec639bf3f82347:1,raw_key:0xe99928a9e8a716cc:1,tb_no_type:1871,type_21:4,type_36:675,type_6:27439]  vals=[bool:27222,int:2496,str:qst.*:277]  samples=["true", "false", "qst.alliance.camp.military.touring_scritchy.const_loc_unknow", "4"]

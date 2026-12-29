@@ -5,32 +5,37 @@ audit counted, whether a reader takes it and whether the engine then uses
 what the reader returns. It also gives a percentage for each item and an
 overall figure.
 
-The figures are from surveys run on 2026-12-21 against `main` at `926b433`.
-The first surveys were run on 2026-12-03. Between the two, the install grew
-from 812,754 files to 828,304. The surveys are `docs/census/fields-report.txt`
+The figures are from surveys run on 2026-12-29 against commit `90186cd`.
+Earlier surveys were run on 2026-12-03 and 2026-12-21. Between those two, the
+install grew from 812,754 files to 828,304. The surveys are `docs/census/fields-report.txt`
 and `docs/census/xml-report.txt`, with the per-kind field lists in
-`docs/census/fields-by-kind.txt`. The whole-file census of 2026-12-02 is
+`docs/census/fields-by-kind.txt`. The script and interface surveys of the same
+commit are `docs/census/hydra-full-census.txt` and
+`docs/census/flash-call-status.txt`. The whole-file census of 2026-12-02 is
 `docs/DATA-UNKNOWNS.md`.
 
 ## The headline
 
-| what was counted | 2026-12-03 | 2026-12-21 | how it was counted |
-|---|---|---|---|
-| File formats | 95% | 97% | weighted by file count, 828,304 files |
-| Game object kinds | 16% | 48% | mean of each kind's read fields, the 41 kinds below |
-| Game object fields | 4% | 18% | 740 field ids read of 4,024 |
-| XML items | 33% | 52% | 1,595 elements and attributes read of 3,088 |
-| Overall | 37% | 54% | the mean of the four rows above |
+| what was counted | 2026-12-03 | 2026-12-21 | 2026-12-29 | how it was counted |
+|---|---|---|---|---|
+| File formats | 95% | 97% | 97% | weighted by file count, 828,304 files |
+| Game object kinds | 16% | 48% | 55% | mean of each kind's read fields, the 41 kinds below |
+| Game object fields | 4% | 18% | 22% | 897 field ids read of 4,024 |
+| XML items | 33% | 52% | 52% | 1,602 elements and attributes read of 3,088 |
+| Overall | 37% | 54% | 57% | the mean of the four rows above |
+
+The file formats were not surveyed again on 2026-12-29, so that row repeats
+the earlier figure.
 
 The format figure is high because textures, models, clips and string tables
 hold most of the files, and the engine reads and draws all of them. The field
 figure is the lowest because of the large numeric tables. They hold 2,393 of
-the 4,024 fields, and OpenHero mentions 151 of those. Space combat, item
+the 4,024 fields, and OpenHero mentions 232 of those. Space combat, item
 morphs and most of crafting are also unread.
 
-The same four rows weighted by how much data each item carries give 72%.
-That is the mean of 97% for formats, 48% for object kinds weighted by their
-number of objects, 72% for fields weighted by their number of uses, and 72%
+The same four rows weighted by how much data each item carries give 75%.
+That is the mean of 97% for formats, 55% for object kinds weighted by their
+number of objects, 76% for fields weighted by their number of uses, and 73%
 for XML weighted by its number of files. The 2026-12-03 report gave 42% for
 this figure, and the same sum on its numbers gives 41%.
 
@@ -119,77 +124,77 @@ beside it is spare.
 
 ## Game object kinds
 
-The install holds 758,343 objects in the kinds below. The read-field row is
+The install holds 758,347 objects in the kinds below. The read-field row is
 the census's count of that kind's fields mentioned in OpenHero.
 
 | kind | objects | fields | read | % | engine use |
 |---|---|---|---|---|---|
-| `abl` | 150,244 | 147 | 83 | 56 | used for abilities and their scripts |
-| `itm` | 146,279 | 99 | 32 | 32 | used for equipment, bags, vendors, loot and consumables |
-| `spn` | 82,806 | 50 | 12 | 24 | used for placement, idle and entry animations, encounters and patrols |
-| `ipp` | 63,364 | 14 | 11 | 79 | used for the look of worn gear |
-| `npc` | 55,230 | 72 | 30 | 42 | used for looks, abilities, levels, aggro and loot |
-| `hyd` | 35,968 | 45 | 45 | 100 | used by the mission script runner |
-| `plc` | 24,023 | 54 | 17 | 31 | used for placeables and their mission links |
-| `npp` | 21,766 | 19 | 12 | 63 | used for NPC looks |
+| `abl` | 150,246 | 147 | 86 | 59 | used for abilities and their scripts |
+| `itm` | 146,279 | 99 | 40 | 40 | used for equipment, bags, vendors, loot and consumables |
+| `spn` | 82,806 | 50 | 14 | 28 | used for placement, idle and entry animations, encounters and patrols |
+| `ipp` | 63,364 | 14 | 12 | 86 | used for the look of worn gear |
+| `npc` | 55,230 | 72 | 34 | 47 | used for looks, abilities, levels, aggro and loot |
+| `hyd` | 35,970 | 45 | 45 | 100 | used by the mission script runner |
+| `plc` | 24,023 | 54 | 29 | 54 | used for placeables and their mission links |
+| `npp` | 21,766 | 19 | 15 | 79 | used for NPC looks |
 | `epp` | 21,032 | 24 | 22 | 92 | used for ability effect scripts |
-| `cnd` | 21,497 | 115 | 20 | 17 | used for conversation, reward and ability conditions |
+| `cnd` | 21,497 | 115 | 53 | 46 | used for conversation, reward and ability conditions |
 | `schem` | 17,764 | 35 | 7 | 20 | not used; crafting |
-| `mpn` | 16,499 | 23 | 14 | 61 | used for the world map and minimap |
-| `dyn` | 14,252 | 30 | 14 | 47 | used for placeable objects and their looks |
+| `mpn` | 16,499 | 23 | 16 | 70 | used for the world map and minimap |
+| `dyn` | 14,252 | 30 | 17 | 57 | used for placeable objects and their looks |
 | `enc` | 12,472 | 25 | 10 | 40 | used for encounter groups, waves, aggro and music |
-| `cnv` | 10,801 | 162 | 84 | 52 | used for the conversation system |
-| `qst` | 9,751 | 229 | 79 | 34 | used for missions: title, level, steps, tasks and objectives |
-| `stg` | 8,032 | 40 | 18 | 45 | used for cutscene stages |
-| `ach` | 9,604 | 45 | 11 | 24 | not used for achievements; one mission script event names them |
+| `cnv` | 10,801 | 162 | 87 | 54 | used for the conversation system |
+| `qst` | 9,751 | 229 | 82 | 36 | used for missions: title, level, steps, tasks and objectives |
+| `stg` | 8,032 | 40 | 23 | 58 | used for cutscene stages |
+| `ach` | 9,604 | 45 | 13 | 29 | not used for achievements; one mission script event names them |
 | `cos` | 7,315 | 12 | 10 | 83 | read, not used; costume variants |
 | `apn` | 4,969 | 14 | 10 | 71 | used for ability packages |
 | `dec` | 4,840 | 27 | 8 | 30 | read, not used; stronghold decorations |
-| `cdx` | 3,999 | 14 | 8 | 57 | used for the codex panel |
+| `cdx` | 3,999 | 14 | 12 | 86 | used for the codex panel |
 | `pth` | 2,539 | 8 | 7 | 88 | used for patrol paths |
-| `phs` | 2,181 | 33 | 9 | 27 | partly; area phases |
-| `class` | 2,120 | 28 | 20 | 71 | used for class kits |
+| `phs` | 2,181 | 33 | 14 | 42 | partly; area phases |
+| `class` | 2,120 | 28 | 21 | 75 | used for class kits |
 | `apc` | 1,823 | 28 | 14 | 50 | used for ability packages and levels |
-| `tal` | 1,210 | 25 | 13 | 52 | used for talents and passives |
+| `tal` | 1,210 | 25 | 15 | 60 | used for talents and passives |
 | `dynamic` | 1,169 | 13 | 13 | 100 | used for appearance indexes |
-| `table` | 848 | 2,393 | 151 | 6 | partly; large numeric tables |
+| `table` | 848 | 2,393 | 232 | 10 | partly; large numeric tables |
 | `tax` | 627 | 11 | 9 | 82 | used for taxi routes |
-| `world` | 450 | 38 | 18 | 47 | partly |
+| `world` | 450 | 38 | 20 | 53 | partly |
 | `emt` | 361 | 23 | 7 | 30 | read, not used by the engine crates; emotes |
-| `lky` | 259 | 11 | 3 | 27 | not used; deep links |
-| `pcs` | 214 | 21 | 14 | 67 | used by the character creator |
-| `nco` | 187 | 24 | 9 | 38 | partly; companion contacts in mission scripts |
+| `lky` | 259 | 11 | 5 | 45 | not used; deep links |
+| `pcs` | 214 | 21 | 17 | 81 | used by the character creator |
+| `nco` | 187 | 24 | 19 | 79 | partly; companion contacts in mission scripts |
 | `mrp` | 177 | 26 | 0 | 0 | not used; item morphs |
 | `spvp` | 143 | 60 | 0 | 0 | not used; space PvP |
-| `svy` | 78 | 18 | 3 | 17 | not used; survey nodes |
+| `svy` | 78 | 18 | 5 | 28 | not used; survey nodes |
 | `dth` | 68 | 4 | 0 | 0 | not used; space death effects |
 | `dis` | 48 | 17 | 16 | 94 | used for disciplines |
-| `cam` | 44 | 12 | 8 | 67 | used for the camera table |
+| `cam` | 44 | 12 | 11 | 92 | used for the camera table |
 
 Beyond these, the report lists 484 single-object space-combat tables and
 nine kinds of five objects or fewer. Each space-combat table reads one
 field of twelve to fifteen. None of them is worth work until space combat
 is built.
 
-The mean across the 41 kinds above is 48%, and weighting each kind by its
-field count gives 21%.
+The mean across the 41 kinds above is 55%, and weighting each kind by its
+field count gives 26%.
 
 ## Fields inside game objects
 
-The survey found 4,024 distinct field ids and read all 758,343 objects. Every
+The survey found 4,024 distinct field ids and read all 758,347 objects. Every
 object decoded.
 
 | fields | what they are | % |
 |---|---|---|
-| 740 | mentioned by OpenHero, 61,307,805 uses | 18 |
-| 3,173 | named by the emu's field list, read by nothing, 24,183,109 uses | 0 |
+| 897 | mentioned by OpenHero, 65,140,042 uses | 22 |
+| 3,016 | named by the emu's field list, mentioned nowhere, 20,350,930 uses | 0 |
 | 111 | no name at all, 104,629 uses | 0 |
 
-The rows add up to the 4,024 distinct fields the survey found. All 740
-mentioned fields appear in the engine's own code. None is counted only
-because a survey tool or a test lists it.
+The rows add up to the 4,024 distinct fields the survey found. The survey
+reads the whole `crates` and `data` folders, so a field that only a survey
+tool, a test or a comment names also counts as mentioned.
 
-Weighted by how often a field is used, 72% of all uses are fields we mention.
+Weighted by how often a field is used, 76% of all uses are fields we mention.
 The rest is the gap.
 
 The 111 unnamed fields are small, and 90 of them sit in tables. Three matter:
@@ -212,7 +217,7 @@ an item.
 | kind | files | items | read | % |
 |---|---|---|---|---|
 | `TextureObject` | 87,161 | 15 | 12 | 80 |
-| `Material` | 27,480 | 17 | 11 | 65 |
+| `Material` | 27,480 | 17 | 12 | 71 |
 | `nodeWClasses` | 23,158 | 439 | 356 | 81 |
 | `Appearance` | 21,032 | 120 | 42 | 35 |
 | `Palette` | 717 | 14 | 14 | 100 |
@@ -221,12 +226,12 @@ an item.
 | `SurveyInstance` | 59 | 62 | 14 | 23 |
 | `createControlType` | 52 | 664 | 362 | 55 |
 | `EnvironmentMaterial` | 52 | 14 | 12 | 86 |
-| `Assets` | 18 | 53 | 45 | 85 |
+| `Assets` | 18 | 53 | 47 | 89 |
 | `GUIProfile` | 5 | 1,408 | 596 | 42 |
 | `blocked` | 5 | 10 | 6 | 60 |
-| `Root` | 3 | 134 | 31 | 23 |
-| `DataTable` | 2 | 40 | 17 | 42 |
-| all listed roots | 160,094 | 3,088 | 1,595 | 52 |
+| `Root` | 3 | 134 | 35 | 26 |
+| `DataTable` | 2 | 40 | 17 | 43 |
+| all listed roots | 160,094 | 3,088 | 1,602 | 52 |
 
 The `Appearance` family is the one that matters most. Its 21,032 files are
 the ability effect scripts, one per `epp` object. Each action names the
@@ -276,10 +281,11 @@ OPENHERO_GAME_DIR=<install> cargo run --release -p cli --example xmlfields -- \
 ```
 
 `readers` prints a verdict for each format family in about seven minutes.
-`fields` reads all 758,343 objects in about 25 seconds. `xmlfields`
+`fields` reads all 758,347 objects in about 25 seconds. `xmlfields`
 reads all XML in about three minutes from an SSD. The CSV files the last two write are
 not committed. They contain stray binary bytes, so search them with
 `grep -a`.
 
-The reports in `docs/census/` are from the 2026-12-21 survey. Rerun all
-three after a game patch, because both the counts and the field ids move.
+The field, XML, script and interface call reports in `docs/census/` are from
+the 2026-12-29 survey. `hyd_full_census` writes the script report. Rerun
+them all after a game patch, because both the counts and the field ids move.

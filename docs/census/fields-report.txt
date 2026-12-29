@@ -1,59 +1,59 @@
-Game objects read: 758343. Objects that failed to decode: 0. Distinct field ids: 4024.
+Game objects read: 758347. Objects that failed to decode: 0. Distinct field ids: 4024.
 
 Decode failures by kind: {}
 
 Fields by what we know about them (fields, total uses):
   no name and not mentioned (true unknowns): 111 fields, 104629 uses
   mentioned by OpenHero: 1 fields, 1817 uses
-  named by the emu, not mentioned by OpenHero: 3173 fields, 24183109 uses
-  mentioned by OpenHero: 739 fields, 61305988 uses
+  named by the emu, not mentioned by OpenHero: 3016 fields, 20350930 uses
+  mentioned by OpenHero: 896 fields, 65138225 uses
 
 Per object kind (objects; fields used; mentioned; named only; unknown):
-  abl       150244 objects;   147 fields;   83 mentioned;    64 named only;     0 unknown
-  itm       146279 objects;    99 fields;   32 mentioned;    67 named only;     0 unknown
-  spn        82806 objects;    50 fields;   12 mentioned;    37 named only;     1 unknown
-  ipp        63364 objects;    14 fields;   11 mentioned;     3 named only;     0 unknown
-  npc        55230 objects;    72 fields;   30 mentioned;    42 named only;     0 unknown
-  hyd        35968 objects;    45 fields;   45 mentioned;     0 named only;     0 unknown
-  plc        24023 objects;    54 fields;   17 mentioned;    37 named only;     0 unknown
-  npp        21766 objects;    19 fields;   12 mentioned;     7 named only;     0 unknown
-  cnd        21497 objects;   115 fields;   20 mentioned;    95 named only;     0 unknown
+  abl       150246 objects;   147 fields;   86 mentioned;    61 named only;     0 unknown
+  itm       146279 objects;    99 fields;   40 mentioned;    59 named only;     0 unknown
+  spn        82806 objects;    50 fields;   14 mentioned;    35 named only;     1 unknown
+  ipp        63364 objects;    14 fields;   12 mentioned;     2 named only;     0 unknown
+  npc        55230 objects;    72 fields;   34 mentioned;    38 named only;     0 unknown
+  hyd        35970 objects;    45 fields;   45 mentioned;     0 named only;     0 unknown
+  plc        24023 objects;    54 fields;   29 mentioned;    25 named only;     0 unknown
+  npp        21766 objects;    19 fields;   15 mentioned;     4 named only;     0 unknown
+  cnd        21497 objects;   115 fields;   53 mentioned;    62 named only;     0 unknown
   epp        21032 objects;    24 fields;   22 mentioned;     2 named only;     0 unknown
   schem      17764 objects;    35 fields;    7 mentioned;    28 named only;     0 unknown
-  mpn        16499 objects;    23 fields;   14 mentioned;     9 named only;     0 unknown
-  dyn        14252 objects;    30 fields;   14 mentioned;    16 named only;     0 unknown
+  mpn        16499 objects;    23 fields;   16 mentioned;     7 named only;     0 unknown
+  dyn        14252 objects;    30 fields;   17 mentioned;    13 named only;     0 unknown
   enc        12472 objects;    25 fields;   10 mentioned;    12 named only;     3 unknown
-  cnv        10801 objects;   162 fields;   84 mentioned;    78 named only;     0 unknown
-  qst         9751 objects;   229 fields;   79 mentioned;   147 named only;     3 unknown
-  ach         9604 objects;    45 fields;   11 mentioned;    33 named only;     1 unknown
-  stg         8032 objects;    40 fields;   18 mentioned;    22 named only;     0 unknown
+  cnv        10801 objects;   162 fields;   87 mentioned;    75 named only;     0 unknown
+  qst         9751 objects;   229 fields;   82 mentioned;   144 named only;     3 unknown
+  ach         9604 objects;    45 fields;   13 mentioned;    31 named only;     1 unknown
+  stg         8032 objects;    40 fields;   23 mentioned;    17 named only;     0 unknown
   cos         7315 objects;    12 fields;   10 mentioned;     2 named only;     0 unknown
   apn         4969 objects;    14 fields;   10 mentioned;     4 named only;     0 unknown
   dec         4840 objects;    27 fields;    8 mentioned;    19 named only;     0 unknown
-  cdx         3999 objects;    14 fields;    8 mentioned;     6 named only;     0 unknown
+  cdx         3999 objects;    14 fields;   12 mentioned;     2 named only;     0 unknown
   pth         2539 objects;     8 fields;    7 mentioned;     1 named only;     0 unknown
-  phs         2181 objects;    33 fields;    9 mentioned;    24 named only;     0 unknown
-  class       2120 objects;    28 fields;   20 mentioned;     8 named only;     0 unknown
+  phs         2181 objects;    33 fields;   14 mentioned;    19 named only;     0 unknown
+  class       2120 objects;    28 fields;   21 mentioned;     7 named only;     0 unknown
   apc         1823 objects;    28 fields;   14 mentioned;    13 named only;     1 unknown
-  tal         1210 objects;    25 fields;   13 mentioned;    11 named only;     1 unknown
+  tal         1210 objects;    25 fields;   15 mentioned;     9 named only;     1 unknown
   dynamic     1169 objects;    13 fields;   13 mentioned;     0 named only;     0 unknown
-  table        848 objects;  2393 fields;  151 mentioned;  2152 named only;    90 unknown
+  table        848 objects;  2393 fields;  232 mentioned;  2071 named only;    90 unknown
   tax          627 objects;    11 fields;    9 mentioned;     2 named only;     0 unknown
-  world        450 objects;    38 fields;   18 mentioned;    20 named only;     0 unknown
+  world        450 objects;    38 fields;   20 mentioned;    18 named only;     0 unknown
   emt          361 objects;    23 fields;    7 mentioned;    16 named only;     0 unknown
-  lky          259 objects;    11 fields;    3 mentioned;     8 named only;     0 unknown
-  pcs          214 objects;    21 fields;   14 mentioned;     7 named only;     0 unknown
-  nco          187 objects;    24 fields;    9 mentioned;    15 named only;     0 unknown
+  lky          259 objects;    11 fields;    5 mentioned;     6 named only;     0 unknown
+  pcs          214 objects;    21 fields;   17 mentioned;     4 named only;     0 unknown
+  nco          187 objects;    24 fields;   19 mentioned;     5 named only;     0 unknown
   mrp          177 objects;    26 fields;    0 mentioned;    26 named only;     0 unknown
   spvp         143 objects;    60 fields;    0 mentioned;    59 named only;     1 unknown
-  svy           78 objects;    18 fields;    3 mentioned;    15 named only;     0 unknown
+  svy           78 objects;    18 fields;    5 mentioned;    13 named only;     0 unknown
   dth           68 objects;     4 fields;    0 mentioned;     4 named only;     0 unknown
   dis           48 objects;    17 fields;   16 mentioned;     1 named only;     0 unknown
-  cam           44 objects;    12 fields;    8 mentioned;     4 named only;     0 unknown
+  cam           44 objects;    12 fields;   11 mentioned;     1 named only;     0 unknown
   chase         35 objects;    19 fields;    0 mentioned;     9 named only;    10 unknown
   pkg           33 objects;     3 fields;    0 mentioned;     3 named only;     0 unknown
   ami           19 objects;    21 fields;    4 mentioned;    17 named only;     0 unknown
-  rdd           19 objects;    32 fields;    5 mentioned;    27 named only;     0 unknown
+  rdd           19 objects;    32 fields;    8 mentioned;    24 named only;     0 unknown
   apt           18 objects;    39 fields;    2 mentioned;    37 named only;     0 unknown
   magazine_gunship_capacity_scs      10 objects;    15 fields;    1 mentioned;    14 named only;     0 unknown
   magazine_gunship_power_scs      10 objects;    15 fields;    1 mentioned;    14 named only;     0 unknown
@@ -632,27 +632,22 @@ The 80 most used fields with no name that OpenHero does not mention:
   40000042dd30d352 -                                              1 obj  int          [table 1]  1 values: 600
 
 The 80 most used fields the emu names that OpenHero does not mention:
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant  336015 obj  map          [itm 146279, npc 55230, abl 36830, +14 kinds]  2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant  336015 obj  map          [itm 146279, npc 55230, abl 36830, +14 kinds]  1 values: map[0]
-  4000000028cf666a utlTemplateId                             200204 obj  string       [spn 82806, ipp 63363, plc 24023, +3 kinds]  >64 values: "spn.qtr.1x4.raid.asation.enemy.trash.rui"... | "ipp.class.tro.bis.rdps1.t5x1.head" | "spn.location.coruscant.vendor.plaza.comp"...
   40000002ae773353 itmStackCount                             146279 obj  int          [itm 146279]  1 values: 1
   4000001cf0708c60 itmTypeBitSet                             146279 obj  int          [itm 146279]  >64 values, 16384..404766732: 201342980 | 268453132 | 17802
   4000004c8cb3b551 itmEquipSlotOverride                      146279 obj  enum         [itm 146279]  1 values: enum 33
   400000366a01949d itmGenderRequired                         146272 obj  enum         [itm 146272]  2 values, 2..3: enum 3 | enum 2
   4000003d23a7ea4f itmAuctionCategory                        122643 obj  int          [itm 122643]  18 values, 1..25: 13 | 2 | 5
   4000003d23a7ea50 itmAuctionSubcategory                     120542 obj  int          [itm 120542]  >64 values, 1..107: 19 | 107 | 50
-  4000000a1d6b491c effAbilitySpec                            113414 obj  ref          [abl 113414]  >64 values: ref e000a581df59c214 | ref e000bbabf93b9997 | ref e0006723e4d09b9a
+  4000000a1d6b491c effAbilitySpec                            113415 obj  ref          [abl 113415]  >64 values: ref e000a581df59c214 | ref e000bbabf93b9997 | ref e0006723e4d09b9a
   400003d2a9eaf0f2 itmRepairValueMultiplier                  103080 obj  float        [itm 103080]  2 values, 1..1.149999976158142: 1 | 1.15
   400000410f505109 itmBaseRating                             102894 obj  int          [itm 102894]  >64 values, 1..412: 134 | 362 | 32
   40000007ee6dc8c7 itmEnhancementCategory                     99895 obj  enum         [itm 99895]  5 values, 2..6: enum 6 | enum 2 | enum 3
-  400000164512e6c1 itmEnhancementSlots                        99895 obj  list         [itm 99895]  1 values: list[6]
-  4000002f55809161 itmEnhancementDefaults                     99895 obj  list         [itm 99895]  1 values: list[6]
   4000000886e13073 itmEnhancementSubCategory                  99884 obj  enum         [itm 99884]  22 values, 2..26: enum 22 | enum 2 | enum 11
-  40000006183ef1e8 effFloatListParams                         90146 obj  map          [abl 90146]  2 values: map[0] | map[2]
-  40000040b4ed1090 effIdListParams                            90146 obj  map          [abl 90146]  2 values: map[0] | map[1]
-  4000004c65bd7ee0 effTagExclusions                           90146 obj  map          [abl 90146]  6 values: map[0] | map[1] | map[2]
-  4000004ddc9f9a89 effIdLookupListParams                      90146 obj  map          [abl 90146]  2 values: map[0] | map[1]
-  4000004ef70dd988 effIntLookupListParams                     90146 obj  map          [abl 90146]  2 values: map[0] | map[1]
+  40000006183ef1e8 effFloatListParams                         90145 obj  map          [abl 90145]  2 values: map[0] | map[2]
+  40000040b4ed1090 effIdListParams                            90145 obj  map          [abl 90145]  2 values: map[0] | map[1]
+  4000004c65bd7ee0 effTagExclusions                           90145 obj  map          [abl 90145]  6 values: map[0] | map[1] | map[2]
+  4000004ddc9f9a89 effIdLookupListParams                      90145 obj  map          [abl 90145]  2 values: map[0] | map[1]
+  4000004ef70dd988 effIntLookupListParams                     90145 obj  map          [abl 90145]  2 values: map[0] | map[1]
   40000007d852e84f prfDisassembleCategory                     88762 obj  enum         [itm 88762]  54 values, 2..88: enum 59 | enum 86 | enum 60
   4000000031d37823 spnSpawnerType                             82806 obj  string       [spn 82806]  4 values: "creature" | "placeable" | "list"
   4000000031d37b8f spnIsNonFarmable                           82806 obj  bool         [spn 82806]  1 values: true
@@ -669,9 +664,9 @@ The 80 most used fields the emu names that OpenHero does not mention:
   40000002c7c48e86 itmMaxDurability                           79942 obj  int          [itm 79942]  22 values, 1..300: 200 | 120 | 100
   40000010b9f780e7 itmDurability                              79942 obj  float        [itm 79942]  1 values: 1
   40000007ee6dc8cc itmHasAppearanceSlot                       66733 obj  bool         [itm 66733]  1 values: true
-  40000040e7478982 effFunctionId                              60973 obj  ref          [abl 60973]  >64 values: ref 000d693600000104 | ref 0011601900000131 | ref 000c3fc600000101
-  4000001134607a88 effConditionFailureStringId                60964 obj  int          [abl 60964]  >64 values, 620395141005572..5094436803444998: 3774855346389251 | 4890735094530352 | 3447819356602624
-  4000000c084c9198 effIsInstant                               59950 obj  bool         [abl 59950]  1 values: true
+  40000040e7478982 effFunctionId                              60970 obj  ref          [abl 60970]  >64 values: ref 000d693600000104 | ref 0011601900000131 | ref 000c3fc600000101
+  4000001134607a88 effConditionFailureStringId                60961 obj  int          [abl 60961]  >64 values, 620395141005572..5094436803444998: 3774855346389251 | 4890735094530352 | 3447819356602624
+  4000000c084c9198 effIsInstant                               59952 obj  bool         [abl 59952]  1 values: true
   4000004053270142 spnChanceMappingToEntityIndex              57144 obj  list         [spn 57144]  16 values: list[1] | list[2] | list[0]
   4000004bf242d0a7 spnSpawnChances                            57144 obj  list         [spn 57144]  7 values: list[1] | list[2] | list[4]
   400000082cfbe218 npcHasVisualData                           55230 obj  bool         [npc 55230]  1 values: true
@@ -681,34 +676,39 @@ The 80 most used fields the emu names that OpenHero does not mention:
   40000004dda27a71 npcAppearanceOverride                      54437 obj  enum         [npc 54437]  3 values, 2..4: enum 3 | enum 4 | enum 2
   4000004053270141 spnDefaultSpawnChanceIndex                 52706 obj  int          [spn 52706]  1 values: 1
   4000004ec802b2aa npcCommandPointsAndRenown                  50285 obj  int          [npc 50285]  35 values, 8..30000: 16 | 40 | 500
-  400000008e6e2740 ablIsValid                                 36830 obj  bool         [abl 36830]  1 values: true
-  40000044acbe1b41 ablUIDisplay                               35532 obj  enum         [abl 35532]  3 values, 2..4: enum 3 | enum 4 | enum 2
-  400000412cd932f0 ablHasEffectActionName                     34661 obj  list         [abl 34661]  4 values: list[1] | list[3] | list[2]
+  400000008e6e2740 ablIsValid                                 36831 obj  bool         [abl 36831]  1 values: true
+  40000044acbe1b41 ablUIDisplay                               35533 obj  enum         [abl 35533]  3 values, 2..4: enum 3 | enum 4 | enum 2
+  400000412cd932f0 ablHasEffectActionName                     34662 obj  list         [abl 34662]  4 values: list[1] | list[3] | list[2]
   4000004eca638608 itmGCDisintegrateValue                     33809 obj  int          [itm 33809]  27 values, 1..40000: 2000 | 10 | 40000
   400000098a308cf7 npcCreatureTypes                           33030 obj  map          [npc 33030]  7 values: map[1] | map[2] | map[5]
-  400000002f5d7051 effIsHidden                                32580 obj  bool         [abl 32580]  1 values: true
-  400000024db5b1e6 ablAutoAddCoverbarIndex                    32013 obj  int          [abl 32013]  13 values, -1..12: -1 | 1 | 12
+  400000002f5d7051 effIsHidden                                32579 obj  bool         [abl 32579]  1 values: true
+  400000024db5b1e6 ablAutoAddCoverbarIndex                    32014 obj  int          [abl 32014]  13 values, -1..12: -1 | 1 | 12
   4000001236eb0090 itmEnhanceableCache_Level                  29868 obj  int          [itm 29868]  60 values, 1..140: 98 | 52 | 42
-  400000003d2e41e7 ablQuickslotNumber                         28334 obj  int          [abl 28334]  13 values, -1..12: -1 | 6 | 5
+  400000003d2e41e7 ablQuickslotNumber                         28335 obj  int          [abl 28335]  13 values, -1..12: -1 | 6 | 5
   4000004efc1318f8 itmRecommendedDisciplineSpecs              26994 obj  map          [itm 26994]  17 values: map[6] | map[2] | map[10]
-  400000003d2e41fc ablAiType                                  26846 obj  enum         [abl 26846]  8 values, 2..10: enum 10 | enum 2 | enum 4
-  4000000aa7f0b618 effDurationAddedDelayMaxToughness          25484 obj  enum         [abl 25484]  8 values, 2..11: enum 3 | enum 6 | enum 4
+  400000003d2e41fc ablAiType                                  26847 obj  enum         [abl 26847]  8 values, 2..10: enum 10 | enum 2 | enum 4
+  4000000aa7f0b618 effDurationAddedDelayMaxToughness          25485 obj  enum         [abl 25485]  8 values, 2..11: enum 3 | enum 6 | enum 4
   400000445ce48466 appAppearanceSlotFxData                    22004 obj  map          [npp 21615, pcs 212, ipp 177]  5 values: map[0] | map[8] | map[4]
   40000042cc086e30 appAppearanceSlotFxSpecs                   21827 obj  map          [npp 21615, pcs 212]  1 values: map[0]
-  4000000cd8c36ecc nppVocalSoundsetOverride                   21766 obj  map          [npp 21766]  1 values: map[3]
   4000000767b1e637 nppNppType                                 21765 obj  enum         [npp 21765]  2 values, 2..3: enum 2 | enum 3
-  400000429f09b929 cndWithEffectEffects                       21495 obj  map          [cnd 21495]  5 values: map[0] | map[1] | map[2]
   400000429f09b92a cndWithEffectEffectTags                    21495 obj  map          [cnd 21495]  3 values: map[0] | map[1] | map[4]
-  40000043bd2cc2c4 cndTypeBitSet                              21495 obj  list         [cnd 21495]  3 values: list[1] | list[3] | list[2]
   40000043ff106fc2 cndItemSources                             21495 obj  list         [cnd 21495]  2 values: list[0] | list[1]
-  400000448d60c770 cndTypeBitList                             21495 obj  list         [cnd 21495]  9 values: list[1] | list[2] | list[3]
   40000044bee2e1c0 cndOfClassCombatClasses                    21495 obj  map          [cnd 21495]  2 values: map[0] | map[4]
-  4000004e2b65777b cndContactStatusStatuses                   21495 obj  list         [cnd 21495]  5 values: list[0] | list[2] | list[1]
-  400003d3056907a0 cndConditionalIdList                       21495 obj  list         [cnd 21495]  13 values: list[0] | list[1] | list[6]
   400003d329923b64 cndConditionalIntegerList                  21495 obj  list         [cnd 21495]  4 values: list[0] | list[2] | list[1]
   400003d34da0bb32 cndConditionalIntegers                     21495 obj  map          [cnd 21495]  2 values: map[0] | map[2]
   40000002f5e6dc59 effSubEffectEppDependent                   21488 obj  bool         [abl 21488]  1 values: true
   40000000622500cf effAppearanceName                          21032 obj  string       [epp 21032]  >64 values: "epp.qtr.1x1.flashpoint.kaon.enemy.infect"... | "epp.qtr.1x6.raid.darvannis.trash.hardene"... | "epp.qtr.1x4.raid.asation.boss.dread_guar"...
   40000040c3ee9e10 effAppIDListParams                         20826 obj  map          [epp 20826]  2 values: map[0] | map[1]
   400000355f990b41 chrNPCGenderComplete                       20800 obj  enum         [npc 20800]  5 values, 2..6: enum 5 | enum 2 | enum 3
-  400000002f5d7052 effIsPassive                               18927 obj  bool         [abl 18927]  1 values: true
+  400000002f5d7052 effIsPassive                               18925 obj  bool         [abl 18925]  1 values: true
+  40000005dfa8409a prfSchematicYellow                         17764 obj  int          [schem 17764]  >64 values, 1..730: 395 | 515 | 455
+  40000005dfa8409b prfSchematicGreen                          17764 obj  int          [schem 17764]  >64 values, 1..760: 410 | 530 | 470
+  40000005dfa8409c prfSchematicGrey                           17764 obj  int          [schem 17764]  >64 values, 1..800: 425 | 545 | 485
+  4000000c9dbe7097 prfSchematicCraftingTime                   17764 obj  list         [schem 17764]  2 values: list[4] | list[1]
+  400000099cef75d6 prfSchematicResearchMaterials              16642 obj  map          [schem 16642]  1 values: map[3]
+  400000079ab76c46 prfProfessionSubtype                       16628 obj  enum         [schem 16628]  48 values, 2..80: enum 62 | enum 10 | enum 51
+  400000078f17f593 prfWorkstationRequired                     16062 obj  enum         [schem 16062]  1 values: enum 2
+  4000000b48c70717 prfSchematicMaterialOrder                  15936 obj  list         [schem 15936]  5 values: list[4] | list[5] | list[2]
+  4000000de986726f mpnConditionEType                          15350 obj  enum         [mpn 15350]  15 values, 2..16: enum 8 | enum 6 | enum 14
+  4000000027bda151 npcCharBibleEntry                          14344 obj  string       [npc 14344]  >64 values: "chr.cinematics_placeholder_no_lines" | "chr.dynamic_events_naive_rookie" | "chr.sergeant_slarin"
+  40000005fa3c2503 dynFqn                                     14252 obj  string       [dyn 14252]  >64 values: "dyn.operation.iokath.boss.scyva.combat.r"... | "dyn.alliance.galactic_threads.hoth.pipe_"... | "dyn.exp.uprisings.rakata_prime.landing.a"...

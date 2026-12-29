@@ -1,31 +1,28 @@
 
-== abl (150244 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant   36830 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant   36830 map      1 values: map[0]
-  4000000a1d6b491c effAbilitySpec                                113414 ref      >64 values: ref e000a581df59c214 | ref e000bbabf93b9997 | ref e0006723e4d09b9a
-  40000006183ef1e8 effFloatListParams                             90146 map      2 values: map[0] | map[2]
-  40000040b4ed1090 effIdListParams                                90146 map      2 values: map[0] | map[1]
-  4000004c65bd7ee0 effTagExclusions                               90146 map      6 values: map[0] | map[1] | map[2]
-  4000004ddc9f9a89 effIdLookupListParams                          90146 map      2 values: map[0] | map[1]
-  4000004ef70dd988 effIntLookupListParams                         90146 map      2 values: map[0] | map[1]
-  40000040e7478982 effFunctionId                                  60973 ref      >64 values: ref 000d693600000104 | ref 0011601900000131 | ref 000c3fc600000101
-  4000001134607a88 effConditionFailureStringId                    60964 int      >64 values, 620395141005572..5094436803444998: 3774855346389251 | 4890735094530352 | 34478
-  4000000c084c9198 effIsInstant                                   59950 bool     1 values: true
-  400000008e6e2740 ablIsValid                                     36830 bool     1 values: true
-  40000044acbe1b41 ablUIDisplay                                   35532 enum     3 values, 2..4: enum 3 | enum 4 | enum 2
-  400000412cd932f0 ablHasEffectActionName                         34661 list     4 values: list[1] | list[3] | list[2]
-  400000002f5d7051 effIsHidden                                    32580 bool     1 values: true
-  400000024db5b1e6 ablAutoAddCoverbarIndex                        32013 int      13 values, -1..12: -1 | 1 | 12
-  400000003d2e41e7 ablQuickslotNumber                             28334 int      13 values, -1..12: -1 | 6 | 5
-  400000003d2e41fc ablAiType                                      26846 enum     8 values, 2..10: enum 10 | enum 2 | enum 4
-  4000000aa7f0b618 effDurationAddedDelayMaxToughness              25484 enum     8 values, 2..11: enum 3 | enum 6 | enum 4
+== abl (150246 objects): fields OpenHero does not mention, most used first
+  4000000a1d6b491c effAbilitySpec                                113415 ref      >64 values: ref e000a581df59c214 | ref e000bbabf93b9997 | ref e0006723e4d09b9a
+  40000006183ef1e8 effFloatListParams                             90145 map      2 values: map[0] | map[2]
+  40000040b4ed1090 effIdListParams                                90145 map      2 values: map[0] | map[1]
+  4000004c65bd7ee0 effTagExclusions                               90145 map      6 values: map[0] | map[1] | map[2]
+  4000004ddc9f9a89 effIdLookupListParams                          90145 map      2 values: map[0] | map[1]
+  4000004ef70dd988 effIntLookupListParams                         90145 map      2 values: map[0] | map[1]
+  40000040e7478982 effFunctionId                                  60970 ref      >64 values: ref 000d693600000104 | ref 0011601900000131 | ref 000c3fc600000101
+  4000001134607a88 effConditionFailureStringId                    60961 int      >64 values, 620395141005572..5094436803444998: 3774855346389251 | 4890735094530352 | 34478
+  4000000c084c9198 effIsInstant                                   59952 bool     1 values: true
+  400000008e6e2740 ablIsValid                                     36831 bool     1 values: true
+  40000044acbe1b41 ablUIDisplay                                   35533 enum     3 values, 2..4: enum 3 | enum 4 | enum 2
+  400000412cd932f0 ablHasEffectActionName                         34662 list     4 values: list[1] | list[3] | list[2]
+  400000002f5d7051 effIsHidden                                    32579 bool     1 values: true
+  400000024db5b1e6 ablAutoAddCoverbarIndex                        32014 int      13 values, -1..12: -1 | 1 | 12
+  400000003d2e41e7 ablQuickslotNumber                             28335 int      13 values, -1..12: -1 | 6 | 5
+  400000003d2e41fc ablAiType                                      26847 enum     8 values, 2..10: enum 10 | enum 2 | enum 4
+  4000000aa7f0b618 effDurationAddedDelayMaxToughness              25485 enum     8 values, 2..11: enum 3 | enum 6 | enum 4
   40000002f5e6dc59 effSubEffectEppDependent                       21488 bool     1 values: true
-  400000002f5d7052 effIsPassive                                   18927 bool     1 values: true
-  40000003f293eb69 effIcon                                        13424 string   >64 values: "armorReduced" | "deflection" | "burned"
+  400000002f5d7052 effIsPassive                                   18925 bool     1 values: true
+  40000003f293eb69 effIcon                                        13425 string   >64 values: "armorReduced" | "deflection" | "burned"
   40000040e0f57ec1 effCannotToggleOff                              7853 bool     1 values: true
-  4000000a4fa14a20 effHydra                                        7692 ref      >64 values: ref e000532a8c9cc0c8 | ref e0009101dccea510 | ref e000295057caacea
   400000004285e8bc effDoesPersistAfterDeath                        7334 bool     1 values: true
-  400000089d5b473f effIsDebuff                                     3393 bool     1 values: true
+  400000089d5b473f effIsDebuff                                     3394 bool     1 values: true
   400000008fb69079 ablIsHidden                                     3133 bool     1 values: true
   400000002f5d7056 effInitialCharges                               2563 int      37 values, 1..500: 1 | 4 | 6
   40000003fd97be28 effCharges                                      2563 int      37 values, 1..500: 1 | 4 | 6
@@ -66,8 +63,6 @@
   40000044e085dfd1 ablDescriptionTokenStat                            1 enum     1 values: enum 128
 
 == itm (146279 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant  146279 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant  146279 map      1 values: map[0]
   40000002ae773353 itmStackCount                                 146279 int      1 values: 1
   4000001cf0708c60 itmTypeBitSet                                 146279 int      >64 values, 16384..404766732: 201342980 | 268453132 | 17802
   4000004c8cb3b551 itmEquipSlotOverride                          146279 enum     1 values: enum 33
@@ -77,8 +72,6 @@
   400003d2a9eaf0f2 itmRepairValueMultiplier                      103080 float    2 values, 1..1.149999976158142: 1 | 1.15
   400000410f505109 itmBaseRating                                 102894 int      >64 values, 1..412: 134 | 362 | 32
   40000007ee6dc8c7 itmEnhancementCategory                         99895 enum     5 values, 2..6: enum 6 | enum 2 | enum 3
-  400000164512e6c1 itmEnhancementSlots                            99895 list     1 values: list[6]
-  4000002f55809161 itmEnhancementDefaults                         99895 list     1 values: list[6]
   4000000886e13073 itmEnhancementSubCategory                      99884 enum     22 values, 2..26: enum 22 | enum 2 | enum 11
   40000007d852e84f prfDisassembleCategory                         88762 enum     54 values, 2..88: enum 59 | enum 86 | enum 60
   40000002c7c48e86 itmMaxDurability                               79942 int      22 values, 1..300: 200 | 120 | 100
@@ -100,11 +93,9 @@
   40000046658c5411 itmRequiredCharacterType                        5166 enum     1 values: enum 3
   4000004381e41061 itmGCDisintegrateRewardType                     4964 enum     1 values: enum 3
   40000043f84d7ac4 itmModdableSetId                                4866 int      >64 values, -9196626807751253000..9141800037284063000: -7355325406206050692 | 155858197035
-  40000010520a476b itmRequiredClasses                              4814 map      5 values: map[1] | map[2] | map[4]
   400001057c8da5f1 prfItemResearchSchematic                        4508 ref      >64 values: ref e0002d1bf0c813ba | ref e000f859b971b1e1 | ref e0008d4551f3f0e2
   40000013407c89a3 itmTreasurePackageId                            4249 int      >64 values, -9222049436255489000..9222528915523457000: -5845667668167454165 | 234576344641
   40000004ecb0d949 itmAlignmentRequired                            3455 bool     1 values: true
-  40000004ecb0d94a itmRequiredAlignmentTier                        3439 int      11 values, -100..5: -1 | 4 | -3
   4000003de12e4961 itmEnhancementSlotRestrictionList               1992 list     2 values: list[1] | list[2]
   40000042ab535291 itmRefundTimerType                              1833 enum     2 values, 2..3: enum 2 | enum 3
   4000004ec1774868 itmGiftboxPreviewItems                          1722 list     11 values: list[2] | list[8] | list[7]
@@ -116,9 +107,7 @@
   4000004ca2b02c08 itmBindToSlot                                   1005 bool     1 values: true
   40000002c7c48e82 itmUniqueLimit                                   842 int      11 values, 1..9999: 1 | 9999 | 10
   4000000a4e63e82b itmUniformNppSpec                                481 ref      >64 values: ref e0007987a69eac32 | ref e0008fa6a3f17e0f | ref e00036805ca38df2
-  4000000849010a75 itmGiftType                                      323 enum     12 values, 2..13: enum 8 | enum 4 | enum 11
   40000034e94bdb71 itmRequiredValorRank                             272 int      16 values, 2..70: 60 | 46 | 5
-  4000000849010a7a itmGiftAffectionRank                             268 enum     5 values, 2..6: enum 6 | enum 3 | enum 5
   4000004c98709f20 itmReputationTrophyGroup                         207 int      32 values, 1..37: 37 | 6 | 9
   400000495150a480 itmRequiredLegacyLevel                           155 int      5 values, 5..40: 20 | 5 | 10
   4000004e978006f9 itmMtxIsPack                                     139 bool     1 values: true
@@ -135,7 +124,6 @@
   400000440e249ae2 itmDescriptionConditionalIds                       1 map      1 values: map[1]
 
 == spn (82806 objects): fields OpenHero does not mention, most used first
-  4000000028cf666a utlTemplateId                                  82806 string   >64 values: "spn.qtr.1x4.raid.asation.enemy.trash.rui"... | "ipp.class.tro.bis.rdps1.t5x1.
   4000000031d37823 spnSpawnerType                                 82806 string   4 values: "creature" | "placeable" | "list"
   4000000031d37b8f spnIsNonFarmable                               82806 bool     1 values: true
   40000002996ed537 spnMaxLivePerGroupSize                         82806 list     1 values: list[4]
@@ -152,7 +140,6 @@
   4000004053270142 spnChanceMappingToEntityIndex                  57144 list     16 values: list[1] | list[2] | list[0]
   4000004bf242d0a7 spnSpawnChances                                57144 list     7 values: list[1] | list[2] | list[4]
   4000004053270141 spnDefaultSpawnChanceIndex                     52706 int      1 values: 1
-  400000429b5d2c09 spnClientVisibilityConditionalId                1902 ref      >64 values: ref e000833da4b3467e | ref e0001a90f9ed6a7b | ref e000874fdf46b7c6
   4000000b15ac2497 spnResetDelay                                    556 int      12 values, -8382170770659401000..6429759812948499000: -4800501206968948704 | -838217077065
   400000041dac06bc spnIdleLifespan                                  494 float    >64 values, 0.10000000149011612..86400: 6000 | 30 | 120
   4000004e47bb57a8 spnPathFollowMode                                469 enum     1 values: enum 2
@@ -175,13 +162,10 @@
   4000000047c91e78 spnBarkOverride                                    3 ref      3 values: ref e0005bee34d178d9 | ref e00016b2e522c562 | ref e000c7cdc3adcf2c
 
 == ipp (63364 objects): fields OpenHero does not mention, most used first
-  4000000028cf666a utlTemplateId                                  63363 string   >64 values: "spn.qtr.1x4.raid.asation.enemy.trash.rui"... | "ipp.class.tro.bis.rdps1.t5x1.
   400000445ce48466 appAppearanceSlotFxData                          177 map      5 values: map[0] | map[8] | map[4]
   400000445ce48465 fxColorSource                                    146 enum     1 values: enum 2
 
 == npc (55230 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant   55230 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant   55230 map      1 values: map[0]
   400000082cfbe218 npcHasVisualData                               55230 bool     1 values: true
   4000000a4e63e821 chrNonPlayerCharacterSpec                      55230 ref      >64 values: ref e000006034f8723a | ref e000064d06458fb5 | ref e00009c36d2ab413
   40000007ee70d684 npcCoverPackage                                55079 string   3 values: "pkg.cover.npc.regular" | "pkg.cover.none" | "pkg.cover.companion"
@@ -191,10 +175,8 @@
   400000098a308cf7 npcCreatureTypes                               33030 map      7 values: map[1] | map[2] | map[5]
   400000355f990b41 chrNPCGenderComplete                           20800 enum     5 values, 2..6: enum 5 | enum 2 | enum 3
   4000000027bda151 npcCharBibleEntry                              14344 string   >64 values: "chr.cinematics_placeholder_no_lines" | "chr.dynamic_events_naive_rookie" | "c
-  4000004ec802b2a8 npcAbilityPackages                             12574 list     8 values: list[1] | list[2] | list[3]
   4000000bdd779ad1 npcProfessionRequired                           6512 enum     2 values, 3..4: enum 3 | enum 4
   40000003b9756bb4 npcLevelAdjust                                  4396 bool     1 values: true
-  400000110d71700e spnDifficultyLevelFlags                         3175 int      17 values, 1..31: 1 | 5 | 2
   4000000e582939a7 brkResourceName                                 3089 ref      >64 values: ref e000d16ee9d69913 | ref e000a3e4275aae4c | ref e000c970f186eec0
   40000009d3254f2b npcItemsPackage                                 2989 int      >64 values, -9158703893247421000..9207779076512981000: -8702689744285669011 | 667652765445
   400000430be9e290 npcInteractionOverride                          1992 enum     8 values, 2..11: enum 11 | enum 10 | enum 4
@@ -223,28 +205,17 @@
   400000082de6de60 npcTemplateVisualDataWeight                        1 int      1 values: 1
   4000000becbce797 npcWeaponFxSpec                                    1 string   1 values: "pve_rifle_sniperhigh07_a01_v01"
 
-== hyd (35968 objects): fields OpenHero does not mention, most used first
+== hyd (35970 objects): fields OpenHero does not mention, most used first
 
 == plc (24023 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant   24023 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant   24023 map      1 values: map[0]
-  4000000028cf666a utlTemplateId                                  24023 string   >64 values: "spn.qtr.1x4.raid.asation.enemy.trash.rui"... | "ipp.class.tro.bis.rdps1.t5x1.
-  40000004ac4218f1 plcdynEndState                                  7367 string   >64 values: "Deactivated" | "Destroyed" | "Bag_Placed"
   4000000896914d57 plcAreaReplicate                                4934 bool     1 values: true
   40000004d5a13910 plcdynLootState                                 4476 string   >64 values: "Destroyed" | "Bag_Placed" | "Off"
-  40000006b0e1a6e5 plcDespawnTime                                  4127 time     >64 values, 500..7200000: time 20000 | time 45000 | time 25000
-  40000000dda7d057 plcDespawnOnUse                                 3996 bool     1 values: true
-  400000110d71700e spnDifficultyLevelFlags                          249 int      17 values, 1..31: 1 | 5 | 2
   4000000b0be2a617 plcTemplateNoGlow                               2509 bool     1 values: true
   400000087545c31c plcTemplateUseDistance                          2497 float    59 values, 0.003000000026077032..10: 2.5 | 1.2 | 0.075
   40000008ea82413f plcTemplateUseDistanceSq                        2497 float    59 values, 0.000009000000318337698..100: 6.25 | 1.44 | 0.005625
-  4000000710d3bd72 plcPathfindingBehavior                          1922 enum     2 values, 2..3: enum 2 | enum 3
-  40000006b0e1a6e4 plcDisableTime                                  1270 time     34 values, 500..6000000: time 15000 | time 2000 | time 32000
   400000087e508067 plcPartialLootTime                               884 time     18 values, 2000..600000: time 90000 | time 360000 | time 10000
   400000409f05008b plcMacrobinocularFqn                             714 ref      >64 values: ref 151d3df6572744b9 | ref f398a17e8edc51b4 | ref 3850a0d3f66a7cf5
   40000004072ee197 plcInstigatorOnly                                674 bool     1 values: true
-  40000003de4e6751 plcDisableForTime                                532 bool     1 values: true
-  4000001ccb271b90 plcAlwaysVisible                                 423 bool     1 values: true
   4000000d429ffe87 plcFaction                                       399 int      4 values, -5750514287198089000..3780939478746130000: 3780939478746129694 | 108696621036257
   40000041c9d1fba2 plcUtilityType                                   386 enum     10 values, 2..11: enum 5 | enum 2 | enum 8
   40000007eed0f758 plcMissionBoardPkg                               375 string   9 values: "msb.bounty_board.yellow" | "msb.bounty_board.advanced" | "msb.datapad.yellow"
@@ -252,7 +223,6 @@
   4000000aa935b938 plcSoundPackage                                  201 string   16 values: "plcsnd.platform.1" | "plcsnd.platform.large_1" | "vehsnd.ship.rep_troop_transp
   4000004d71b092be plcRoomB                                         165 int      41 values, 256..322: 284 | 308 | 310
   40000003d9a09721 plcUsableVFX                                     158 string   9 values: "items/all_loot_harvest_objects" | "104" | "1"
-  400000039378fe72 plcDisableOnUse                                  111 bool     1 values: true
   4000004988ce4520 plcRequiredLevelForUse                           111 int      11 values, 1..48: 35 | 30 | 1
   4000004d71b092bd plcRoomA                                         104 int      27 values, 256..318: 282 | 306 | 308
   40000008d92e8668 plcAuctionNetwork                                 59 enum     3 values, 2..4: enum 2 | enum 4 | enum 3
@@ -265,58 +235,29 @@
   400000088aaba5da plcRandomLockState                                 1 bool     1 values: true
 
 == npp (21766 objects): fields OpenHero does not mention, most used first
-  4000000028cf666a utlTemplateId                                  21766 string   >64 values: "spn.qtr.1x4.raid.asation.enemy.trash.rui"... | "ipp.class.tro.bis.rdps1.t5x1.
   400000445ce48466 appAppearanceSlotFxData                        21615 map      5 values: map[0] | map[8] | map[4]
   40000042cc086e30 appAppearanceSlotFxSpecs                       21615 map      1 values: map[0]
-  4000000cd8c36ecc nppVocalSoundsetOverride                       21766 map      1 values: map[3]
   4000000767b1e637 nppNppType                                     21765 enum     2 values, 2..3: enum 2 | enum 3
   4000000f2479eb37 nppVoiceEffectSoundsetOverride                  2338 int      53 values, -7919671247912269000..7621851842984784000: 3607298461335206744 | 36072951628003
-  4000004e6243cad8 nppIsInvisibleAppearance                         162 bool     1 values: true
 
 == cnd (21497 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant   21493 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant   21493 map      1 values: map[0]
-  400000429f09b929 cndWithEffectEffects                           21495 map      5 values: map[0] | map[1] | map[2]
   400000429f09b92a cndWithEffectEffectTags                        21495 map      3 values: map[0] | map[1] | map[4]
-  40000043bd2cc2c4 cndTypeBitSet                                  21495 list     3 values: list[1] | list[3] | list[2]
   40000043ff106fc2 cndItemSources                                 21495 list     2 values: list[0] | list[1]
-  400000448d60c770 cndTypeBitList                                 21495 list     9 values: list[1] | list[2] | list[3]
   40000044bee2e1c0 cndOfClassCombatClasses                        21495 map      2 values: map[0] | map[4]
-  4000004e2b65777b cndContactStatusStatuses                       21495 list     5 values: list[0] | list[2] | list[1]
-  400003d3056907a0 cndConditionalIdList                           21495 list     13 values: list[0] | list[1] | list[6]
   400003d329923b64 cndConditionalIntegerList                      21495 list     4 values: list[0] | list[2] | list[1]
   400003d34da0bb32 cndConditionalIntegers                         21495 map      2 values: map[0] | map[2]
-  400000448d60c771 cndIsServerCacheable                           18786 bool     1 values: true
-  400000448f1aac70 cndIsClientCacheable                           18379 bool     1 values: true
-  400000429d291241 cndQuestVariableList                            3514 list     29 values: list[3] | list[1] | list[6]
-  4000004e0c0f2895 cndGlobalVariableId                             3106 ref      >64 values: ref 000feef500000153 | ref 000ef6d500000105 | ref 000ceabe00000128
-  4000004e0c0f2894 cndGlobalVariableComparison                     3090 enum     4 values, 3..6: enum 4 | enum 3 | enum 6
-  4000004e0c0f2892 cndGlobalVariableBooleanValue                   2932 bool     1 values: true
-  4000004403a9ce02 cndIsTimeLimited                                1057 bool     1 values: true
   4000004f362260fb cndHasItemRatingOp                               942 enum     5 values, 2..6: enum 4 | enum 2 | enum 5
   4000004f362260f8 cndItemRating                                    941 int      >64 values, -1..380: 330 | 331 | 370
   40000043fbaafda2 cndSubSlotIndex                                  682 int      2 values, 1..2: 1 | 2
   40000043fbaafda3 cndSlotType                                      682 enum     17 values, 3..49: enum 9 | enum 3 | enum 34
-  4000004f07b0e208 cndWevEventId                                    507 ref      >64 values: ref dfcb7777292b089d | ref 525338bcf7e0b62f | ref d357bede76ac6778
-  4000004e2b65777a cndContactStatusContactId                        405 ref      >64 values: ref e00031cc8f3ecbe0 | ref e0009dac65f52e1f | ref e000de1bed920ba3
-  400003d2f2be2131 cndConditionalInteger                            339 int      19 values, -8486540994454472000..3600: 1 | 2 | 3
-  400000462dbe4982 cndConditionalTargetCharacterType                247 enum     1 values: enum 2
-  400003d2e9ae7d13 cndConditionalId                                 238 ref      >64 values: ref e0000951ce538208 | ref e0004b731d22cdc9 | ref e00098cd2b43f748
-  400003d2f2be2130 cndConditionalComparisonOp                       236 enum     3 values, 4..6: enum 4 | enum 6 | enum 5
-  4000004e0c0f288d cndInfluenceContactId                            176 ref      43 values: ref e00061806a3077c5 | ref e0005c6c9e2fd57c | ref e0009dac65f52e1f
-  4000004e0c0f288f cndInfluenceComparison                           174 enum     4 values, 2..6: enum 5 | enum 2 | enum 6
-  4000004e0c0f288e cndInfluenceValue                                170 int      25 values, 1..250000: 2500 | 82500 | 14400
   4000004f2fb0c049 cndCollectionItemMtxId                           116 int      >64 values, -9157522251330910000..8398819448836256000: 2735705878299231028 | 8338793223943
   4000004e0c0f2889 cndReputationRankGroup                           111 int      22 values, 1..37: 29 | 30 | 32
   4000004e0c0f288c cndReputationRankComparison                      111 enum     5 values, 2..6: enum 5 | enum 2 | enum 6
   4000004e0c0f2888 cndReputationRankReputation                      110 int      6 values, 1..6: 2 | 6 | 1
-  40000042b7433340 cndHasContactId                                   68 ref      43 values: ref e000ef7bc457cbf5 | ref e0007b67dabe6a14 | ref e00006d1ae0a2d01
-  4000004f5b0e216e cndPerkSId                                        56 int      >64 values, -9103107238386656000..9148838682207583000: 4405412612497525832 | -503491020921
   40000043665b1d21 cndOfFactionUseCurrent                            50 bool     1 values: true
   400000439428baf1 cndSubscriptionLevel                              44 enum     1 values: enum 3
   4000004f362260fa cndActiveConquest                                 39 int      19 values, -9146709086480742000..8949493691076064000: -4197367448652473882 | -808889687050
   4000004e97b63228 cndPaidPermission                                 35 int      29 values, 117..3658: 3474 | 3456 | 3658
-  4000004e0c0f2891 cndGlobalVariableIntegerValue                     26 int      8 values, 2..10: 10 | 5 | 3
   400003d348c1ef80 cndTargetQuestEraState                            26 enum     2 values, 2..4: enum 2 | enum 4
   4000004331eb58c4 cndCommandRankOp                                  24 enum     2 values, 3..5: enum 5 | enum 3
   4000004e63645617 cndCurrencyAmount                                 24 int      15 values, 1..100000: 30 | 12 | 200
@@ -326,28 +267,22 @@
   4000004f819198d8 cndTargetProfessionLevel                          22 int      2 values, 1..600: 1 | 600
   4000004f819198d9 cndTargetProfession                               22 enum     14 values, 2..15: enum 10 | enum 6 | enum 13
   4000004ed2c70ba8 cndActivityType                                   20 enum     7 values, 2..8: enum 6 | enum 8 | enum 4
-  4000004386bf3291 cndIsDateTimeOp                                   18 enum     4 values, 2..6: enum 6 | enum 2 | enum 3
-  4000004386bf3290 cndTargetDateTime                                 17 ?        17 values, 12985664819000..13211841600000: time 12991809775000 | time 13169646000000 | tim
   4000004f2fb0c048 cndPhaseType                                      15 enum     9 values, 4..15: enum 5 | enum 11 | enum 15
   4000004f42e5be48 cndEntitlementBit                                 15 int      16 values, 1922..50224: 50223 | 1942 | 50139
   40000043ff106fc1 cndItemBaseLevel                                  14 int      2 values, -1..50: -1 | 50
   40000043ff106fc3 cndItemQuality                                    14 int      3 values, -1..6: -1 | 6 | 5
   4000004f5b0e2169 cndApartmentFqn                                   14 ref      2 values: ref e0005b35fb3d9a3e | ref e0008cfaec8ed692
   4000004f5b0e216a cndApartmentRoomId                                14 int      9 values, 261..282: 272 | 274 | 267
-  4000004331eb58c0 cndServerAlignmentRank                            13 int      10 values, -5..5: -5 | -4 | 3
-  4000004331eb58c1 cndServerAlignmentOp                              13 enum     2 values, 3..5: enum 3 | enum 5
   4000004f5c32a438 cndPerkTag                                        13 enum     13 values, 2..15: enum 12 | enum 15 | enum 10
   4000004f5c32a439 cndPerkTagComparisonOp                            13 enum     1 values: enum 5
   4000004f5c32a43a cndExpectedPerkTagCount                           13 int      2 values, 1..4: 1 | 4
   4000004f63c98b0a cndTalentId                                       12 ref      12 values: ref e0001ab96e508b4e | ref e0007754327497d1 | ref e000f9dcfec9c626
   40000043fdef4852 cndBadLuckPreventionSpec                          11 int      6 values, -5752274282234273000..7538028907253959000: -3090746252340433176 | 21481151924972
-  4000004e04ee5c1b cndForceAlignmentComparison                       11 enum     4 values, 2..5: enum 5 | enum 3 | enum 4
   4000004f362260f9 cndDayOfTheWeek                                   11 int      7 values, 1..7: 6 | 1 | 2
   40000043665b1d23 cndUniqueActivePhaseSId                           10 int      10 values, -9156438518223800000..8064825394614561000: 5738833725915396595 | 76352979777638
   4000004371ede9b1 cndLegacyUnlockId                                 10 ref      10 values: ref e00033de33e71eb3 | ref e000b62235b1823e | ref e000fcabd90f494b
   4000004e0c0f2893 cndGlobalVariableVariableID                       10 int      28 values, 481598977868049..4804384777044227: 481598977868050 | 481598977868053 | 48159897
   4000004e0ea6c358 cndGlobalVariableComparisonIsGlobalVariable       10 bool     1 values: true
-  4000004e04ee5c1c cndForceAlignmentValue                             9 int      8 values, -100000..10000: -4000 | 4000 | -10000
   4000004e04ee5c23 cndIconName                                        9 string   2 values: "stimpack" | "Test Icon"
   400000452d41bbf0 cndTargetRole                                      8 enum     3 values, 2..4: enum 4 | enum 3 | enum 2
   400003d25f81b761 cndTargetAdvancedClassId                           8 ref      8 values: ref e000a531ec9ac259 | ref e0002331f076abca | ref e00044044e9106a3
@@ -360,7 +295,6 @@
   4000004e2b657778 cndValorRankValue                                  5 int      3 values, 10..100: 40 | 10 | 100
   4000004f59c3c719 cndApartmentAccessType                             5 enum     4 values, 2..5: enum 5 | enum 4 | enum 2
   4000004f77b04cd9 cndAptBindPointValue                               5 int      5 values, 1..5: 3 | 5 | 1
-  40000042b75b0101 cndInfluenceCompareContactId                       4 ref      4 values: ref e0007b67dabe6a14 | ref e000f08a713f60fc | ref e0004e147fade6bb
   40000044f0b7aff0 cndTargetActiveQuests                              4 int      2 values, 23..25: 25 | 23
   400000439428baf0 cndAreaFocus                                       2 enum     2 values, 2..3: enum 3 | enum 2
   40000043fbaafda4 cndTargetInventorySpace                            2 int      2 values, 1..2: 2 | 1
@@ -405,8 +339,6 @@
   4000000bbcf6fc39 prfMissionRewardLightCritical                     69 int      44 values, 4..320: 156 | 104 | 120
 
 == mpn (16499 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant   16499 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant   16499 map      1 values: map[0]
   4000000de986726f mpnConditionEType                              15350 enum     15 values, 2..16: enum 8 | enum 6 | enum 14
   4000000bb7fe6703 mpnHuntingRadius                               13839 int      22 values, -9157026497624579000..6285207690743881000: 589686270506543030 | 583634051293127
   4000000bb7fe6704 mpnHuntingRadiusBonus                          13778 int      21 values, -9157026497624579000..6285207690743881000: 5836340512931272827 | 29599994361540
@@ -427,11 +359,8 @@
   40000004a5db4db1 dynTransitionEndState                           7928 string   >64 values: "State_1" | "State_2" | "State_0"
   40000004a5db4db3 dynTransitions                                  7928 list     53 values: list[6] | list[2] | list[12]
   40000004a5db4db4 dynTransitionHook                               7784 string   >64 values: "On Custom:stage_1" | "On Custom:stage_2" | "On Custom:stage_0"
-  400000411e8c7680 dynUsableStates                                 6209 map      19 values: map[1] | map[3] | map[2]
   40000043e13c7b11 dynIsUseable                                    6209 bool     1 values: true
-  4000000d15e1ff74 dynStateToDoorEnum                              1335 map      13 values: map[5] | map[2] | map[3]
   40000004950f6073 dynMagName                                       498 string   >64 values: "SnapClose" | "SnapOpen" | "SnapLanded"
-  400000411e8c7681 dynScannableStates                               261 map      7 values: map[1] | map[2] | map[4]
 
 == enc (12472 objects): fields OpenHero does not mention, most used first
   40000004566bea5a spnEncounterAlways0                            12472 string   1 values: "0"
@@ -451,8 +380,6 @@
   400003d359d0d932 -                                                  3 bool     1 values: true
 
 == cnv (10801 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant    9991 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant    9991 map      1 values: map[0]
   4000000bada88739 cnvTreeNpcIDToData                             10799 map      >64 values: map[4] | map[1] | map[2]
   4000000bfd6ee4e9 cnvTreeNpcDataNpcInStartNodes                  10799 map      43 values: map[1] | map[2] | map[6]
   400000004a55533b cnvLevelConditionMax                           10586 int      1 values: -1
@@ -478,7 +405,6 @@
   400000426c54c422 cnvReactionType                                 2171 int      >64 values, -9005056013315165000..9162491183318824000: 4428691168655495967 | 8469785202589
   400000426c54c423 cnvReactionIsNpcPresenceRequired                1968 bool     1 values: true
   40000007f3f446c2 cnvAlienConvosRequiredLookup                    1487 map      8 values: map[1] | map[4] | map[2]
-  40000011238b658a cnvAmbientTag                                   1225 int      >64 values, -9212044252988583000..9223337346220086000: -8515594585201739527 | 102450851815
   40000042999711e2 cnvConditionType                                1041 enum     4 values, 2..6: enum 2 | enum 5 | enum 3
   4000000ace00f95f cnvVoiceEffectId                                 837 int      48 values, -7919675645958782000..7621851842984784000: -6382160005220863585 | -791966794937
   40000043f63a7940 hydActionCameraRotateModeX                       788 bool     1 values: true
@@ -531,8 +457,6 @@
   4000004e43444e79 cnvRandomPoolType                                  2 enum     1 values: enum 2
 
 == qst (9751 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant    9751 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant    9751 map      1 values: map[0]
   4000001ce4ee1382 qstAlternateEndingVariableID                    9751 int      >64 values, -9222747545418662000..9222045358117159000: 672058869481275392 | 35197594554482
   40000029d93890d0 qstQuestBitIndex                                9751 int      >64 values, 1..20313: 7663 | 5616 | 2676
   40000029e237e188 qstVersion                                      9751 int      >64 values, 1..195: 3 | 12 | 5
@@ -583,7 +507,6 @@
   400000004cd16b6f qstItemMax                                      2831 int      17 values, 1..999: 1 | 7 | 3
   400003d32f27d3f1 qstItemUseInventoryCount                        2831 bool     1 values: true
   400000051d4649a2 qstQuestRewardsVisibility                       2803 enum     2 values, 2..3: enum 3 | enum 2
-  4000000dbd7c6f8d plcStateObject                                  2291 object   3 values: object[0] | object[2] | object[1]
   4000002795cf8e6e qstrepeatinterval                               2051 int      9 values, -8707517121542326000..6544778359364409000: -5303584831447202882 | -6861156100148
   400000497ba659a0 qstXpUsePlayerLevel                             1759 bool     1 values: true
   40000009ec8806d8 qstStepIsShareable                              1526 bool     1 values: true
@@ -683,8 +606,6 @@
   40000004ece4bb3a qstReqAlignment                                    1 bool     1 values: true
 
 == ach (9604 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant    9604 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant    9604 map      1 values: map[0]
   4000004bda0a8e61 achUniqueEntryBitMap                            9604 map      24 values: map[0] | map[3] | map[2]
   4000004c8ce6ac36 achActions                                      9604 map      19 values: map[1] | map[2] | map[6]
   4000004c8ce6ac37 achEvents                                       9604 map      32 values: map[1] | map[9] | map[4]
@@ -719,17 +640,13 @@
   4000004bdeaaa360 achPrerequisites                                  18 list     1 values: list[1]
 
 == stg (8032 objects): fields OpenHero does not mention, most used first
-  4000000028cf666a utlTemplateId                                   8032 string   >64 values: "spn.qtr.1x4.raid.asation.enemy.trash.rui"... | "ipp.class.tro.bis.rdps1.t5x1.
   40000001759193b1 stgLength                                       8015 float    >64 values, 0.10000000149011612..80: 0.6 | 0.8 | 1.5
   40000001759193b2 stgWidth                                        8015 float    >64 values, 0.10000000149011612..90: 1 | 0.45 | 1.2
   400000018f67a728 stgMarkLeash                                    7971 string   >64 values: "UNINITIALIZED" | "PC1" | "NPC1"
   40000003d0b8ed12 stgMarkStageSpec                                7971 string   >64 values: "stg.location.hoth.class.spy.supply_cache"... | "stg.alliance.masters_enigma.s
   40000001a3c9da35 stgMarkPreviewActive                            7815 bool     1 values: true
   40000003e7b94ada stgCameraRedirectList                           7625 list     13 values: list[0] | list[4] | list[2]
-  40000001be54e5a5 stgCameraDOFFocus                               7205 float    >64 values, 0.0001500000071246177..100: 0.15 | 0.1 | 0.2
   4000000a4e63e824 stgMarkPreviewNPC                               7156 ref      >64 values: ref e000bb2de2ca0653 | ref e0004b24b2a27c82 | ref e000432486814f16
-  400000051d4649be stgCameraDOFBlur                                6768 float    >64 values, 0.009999999776482582..5: 0.2 | 0.8 | 0.25
-  40000001be54e5a3 stgCameraDOFNear                                6433 float    >64 values, -1..100: 0.1 | 0.2 | 0.55
   40000001a3c9da34 stgMarkPreviewLoop                              4473 bool     1 values: true
   40000003e7b94ad2 stgCameraRedirectPrimaryCameraID                3899 string   >64 values: "CAM5" | "CAM9" | "CAM14"
   40000003e7b94ad3 stgCameraRedirectFocalMarkID                    3899 string   >64 values: "PC2" | "PC3" | "PC4"
@@ -737,7 +654,6 @@
   40000003e7b94ad5 stgCameraRedirectAlternateCameraID              3899 string   >64 values: "CAM6" | "CAM7" | "CAM8"
   400000018f67a729 stgMarkLeashDistance                            3386 float    >64 values, 0.000029261769668664783..99.9000015258789: 0.2 | 0.11 | 0.1974457
   400003d2b95ad0a1 stgCameraHide                                   1675 bool     1 values: true
-  400000051d4649bf stgCameraDOFTimer                                819 float    50 values, 0.10000000149011612..25: 1 | 2 | 2.5
   40000003e7b94ad9 stgCameraRedirectType                            291 enum     1 values: enum 2
   40000005ac0a2390 stgTemplateLightMarkList_ForPrototype            124 map      7 values: map[4] | map[2] | map[1]
   4000000bc4768a77 stgTemplateAutoCameraRedirectList_ForPrototype      52 map      17 values: map[30] | map[6] | map[8]
@@ -774,12 +690,8 @@
   400003d2e9b2c2d0 decAllowQuestUsability                             1 bool     1 values: true
 
 == cdx (3999 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant    3999 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant    3999 map      1 values: map[0]
   4000000a2d7b878d cdxPlanets                                      1000 list     3 values: list[1] | list[2] | list[3]
-  4000001036f1a22d cdxClassesLookupList                             473 map      3 values: map[1] | map[2] | map[8]
   40000034c78a0ac0 cdxTypeStyleType                                 412 enum     1 values: enum 2
-  4000000ab3933a1a cdxUncountedTestData                              53 bool     1 values: true
 
 == pth (2539 objects): fields OpenHero does not mention, most used first
   40000002d9da28db pthPointHydraFqn                                   7 string   6 values: "hyd.test.brad.spawn_vfx" | "hyd.tool.generic.path.arrival_pause_resu"... | "hyd
@@ -795,19 +707,14 @@
   40000044acb25b76 phsHardModeScalingStableId                        61 int      8 values, -8384189907181185000..9071578305584995000: -3331830030091782812 | -6036265233551
   40000007fd8241fa phsRepublicExitAreaID                             53 ref      6 values: ref 40000029db8f7920 | ref 4000003d84d82401 | ref 400000088d543125
   4000003075bd0522 phsProgressInsidePhaseLogicQuest                  50 ref      50 values: ref e000aca9e1237e26 | ref e000af6b7ff51879 | ref e00050d0b7780c10
-  40000034bed0c400 phsNormalModeAccessQuestIDs                       50 map      2 values: map[2] | map[1]
-  40000035476b29e0 phsHardModeAccessQuestIDs                         42 map      2 values: map[2] | map[1]
-  40000041cd4bb910 phsSoloModeAccessQuestIds                         27 map      2 values: map[1] | map[2]
   40000044ab8218d0 phsSoloModeLevelSyncStableId                      27 int      12 values, 4212566720095347000..4221142910793690000: 4221142910793690020 | 421830946932835
   400000426936e2e9 phsStoryModeBolsterLevel                          22 int      6 values, 50..80: 80 | 70 | 75
   4000000fb155675a phsAssociatedRaidPrototype                        19 ref      19 values: ref e000bbc2a70d406d | ref e0000f49e58a3096 | ref e000af1233d807e4
   40000044acb25b77 phsNightmareModeScalingStableId                   18 int      3 values, -8384189907181185000..9071578305584995000: 3089378854321145262 | 907157830558499
-  4000004356f17f02 phsMasterModeAccessQuestIDs                       10 map      1 values: map[2]
   40000044ab8218d2 phsHardModeLevelSyncStableId                      10 int      1 values: -2756855943444957119
   40000044aea9e5b2 phsMasterModeBolsterLevel                         10 int      1 values: 85
   40000044aea9e5b4 phsMasterModeLevelSyncStableId                    10 int      1 values: -2756855943444957119
   40000044aea9e5b5 phsMasterModeScalingStableId                      10 int      1 values: -6036264134040160178
-  40000042e92b8970 phsOnlySoloModeAccessQuestIDs                      9 map      1 values: map[1]
   4000004327f8a7a0 phsGroupFlagshipTransportDisabled                  8 bool     1 values: true
 
 == class (2120 objects): fields OpenHero does not mention, most used first
@@ -818,7 +725,6 @@
   400000111ab9188b chrClassDataShieldBonusStat                       30 enum     2 values, 2..4: enum 4 | enum 2
   40000041aacd2811 chrAdvancedClassDataDescriptionId                 16 string   16 values: "836028269069088" | "836028269068489" | "836028269068589"
   40000041aad4f040 chrAdvancedClassDataBulletIds                     16 list     1 values: list[4]
-  4000004eab9ec8c0 chrAdvancedClassDataStarterItemPkg                16 int      16 values, -6688669776340510000..8453560733194127000: 4589916473491615481 | 55708525487004
 
 == apc (1823 objects): fields OpenHero does not mention, most used first
   40000009f4787f5a ablPackageSpec                                  1823 ref      >64 values: ref e0001b492fe3d7da | ref e00059a783928a5a | ref e00059ef8fdcee06
@@ -837,8 +743,6 @@
   40000044b79e87c5 talTalentDataModSelectedByDefault                 38 bool     1 values: true
 
 == tal (1210 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant    1210 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant    1210 map      1 values: map[0]
   40000040d954fb05 talStatsList                                    1210 list     7 values: list[0] | list[2] | list[1]
   40000044b704dfd0 -                                               1210 list     1 values: list[0]
   40000044b704dfd1 talStatsIfTagExists                             1210 list     3 values: list[0] | list[1] | list[2]
@@ -867,10 +771,6 @@
   4000000e938509c7 conContainerDataSlotExpansionLevels               93 map      12 values: map[24] | map[4] | map[1]
   400000110d54723a conContainerEventType                             93 string   >64 values: "conSpec_trooper_equip" | "conSpec_scff_equip_min_CMRT" | "conSpec_scff_equip_
   4000001ce4e6c080 conContainerDataSlotLookUp                        93 map      35 values: map[26] | map[4] | map[120]
-  4000002f5537a180 conContainerDataTypeToSlots                       93 map      12 values: map[24] | map[4] | map[1]
-  400000305b6b3250 conGuiSlotIndexMap                                93 map      35 values: map[26] | map[4] | map[120]
-  400000305b6b3251 conGuiSlotNameMap                                 93 map      35 values: map[26] | map[4] | map[120]
-  4000004e6fc2aff8 conContainerDataMaxSlotIndex                      93 int      34 values, 2..2000: 26 | 4 | 120
   400003d305114ab0 conContainerDataSlotsHiddenFromGui                93 map      12 values: map[24] | map[4] | map[1]
   4000000b612f807a conContainerDataExpansionType                     92 enum     2 values, 2..33: enum 33 | enum 2
   4000004ce7bda1b9 sccPositionOffset                                  1 vec3     19 values: (0, 0.24, 0.4) | (0, 0.05, 1.85) | (0, 0.4, 1.15)
@@ -884,7 +784,6 @@
   4000004d0d41aa96 scFFDamageFxNames_GroupC                          50 list     1 values: list[1]
   4000004d0d41aa97 scFFDamageFxNames_GroupB_LLOD                     50 list     1 values: list[1]
   4000004d0d41aa98 scFFDamageFxNames_GroupC_LLOD                     50 list     1 values: list[1]
-  4000004294dce531 cntMapNoteId                                       1 ref      62 values: ref 4000004e435f297b | ref 400000429d5e7a22 | ref 400000429d5e7a23
   400000416e096e75 scFFForeTopRightShieldFxSpec                      36 string   1 values: "space_pvp/shields/spvp_universal_lowpoly"...
   400000416e096e76 scFFAftTopRightShieldFxSpec                       36 string   1 values: "space_pvp/shields/spvp_universal_lowpoly"...
   400000416e096e78 scFFShieldMeshOverride                            36 string   13 values: "/art/dynamic/space_pvp/ships/imp_striker"... | "/art/dynamic/space_pvp/ships/i
@@ -922,8 +821,6 @@
   40000041a3f105c1 scFFBlasterMuzzleFlashFxMaxDist                   25 float    1 values: 5
   40000041a3f105c2 scFFBlasterMuzzleSound                            25 string   21 values: "play_spvp_blaster_burst_laser_rep" | "play_spvp_blaster_burst_laser_imp" | "pl
   4000004d161a1208 scFFBlasterHueName                                25 string   3 values: "RED" | "GREEN" | "BLUE"
-  40000042a063cae4 cntQuestId                                         1 ref      >64 values: ref e00048b51b148276 | ref e00072823ab2cd75 | ref e0007fd0c17e3bef
-  40000042a8f0aa70 cntAlertOwnerId                                    1 ref      21 values: ref e000428e46389557 | ref e000e2e4bd7fa5d8 | ref e0000195d006fb9e
   40000000006ad803 utlDatatableHeadings                              20 list     10 values: list[3] | list[2] | list[9]
   4000000059ea3ab2 utlDatatableFqn                                   20 string   20 values: "qstrewardscreditsdifficultyscale" | "cnvsoundbankshortnames" | "utlhydraanimat
   40000000dde58220 utlDatatableHeadingsIndex                         20 map      10 values: map[3] | map[2] | map[9]
@@ -984,7 +881,6 @@
   4000004cf64432dc scFFShipTargetZoneRadius                           2 float    3 values, 0.02500000037252903..0.05000000074505806: 0.05 | 0.025 | 0.032
   4000004cf64432dd scFFShipDeadZoneRadius                             2 float    2 values, 0.30000001192092896..0.6000000238418579: 0.6 | 0.3
   4000004cf64432df scFFShipDeadZoneMinimumAccuracy                    2 float    1 values: 0.6
-  4000004ea741891f gmGuiCallout                                       2 enum     6 values, 2..8: enum 7 | enum 4 | enum 8
   4000004ef6ba3b48 utlTweakableStrings                                2 map      2 values: map[3] | map[7]
   4000004f38f1ad98 cnqPlanetInfoImage                                 2 string   24 values: "_pla_rishi" | "_pla_dantooine" | "_pla_belsavis"
   4000004f6362d9fb guiPreviewAppearanceEffectSpec                     2 ref      15 values: ref e000d7e9d3c52379 | ref e00065d26c6708ed | ref e0002db800429bc4
@@ -1013,9 +909,6 @@
   40000005537f3532 npcTitleFqn                                        1 string   >64 values: "npc.title.daily_area.ruhnuk.world.mob.ac"... | "npc.title.daily_area.ruhnuk.w
   40000005537f3533 npcTitleDisplayNameStringId                        1 int      >64 values, 1002..836157118205162: 836157118205121 | 836157118205116 | 836157118205118
   40000005537f3537 npcTitlesLookupList                                1 map      1 values: map[329]
-  40000005de8974c3 itmStowedOffset                                    1 vec3     >64 values: (0, -0.005, 0.0035) | (-0.007, 0, 0.004) | (-0.01, 0.015, 0.004)
-  40000005de8974c4 itmStowedRotation                                  1 vec3     >64 values: (0, -3, -2) | (0, 60, 0) | (0, -195, 0)
-  40000005de8974c5 itmStowedScale                                     1 vec3     26 values: (-0.12, -0.12, -0.12) | (0.106, 0.105, 0.1) | (-0.075, -0.075, -0.075)
   40000005de8974c6 itmDrawnScale                                      1 vec3     23 values: (0.5, 0.5, 0.5) | (-0.025, -0.025, -0.025) | (0.25, 0.25, 0.25)
   40000005de8974c7 itmDrawnRotation                                   1 vec3     31 values: (0, 0, -4) | (0, 0, -1.5) | (0, 0, 2.5)
   40000005de8974c8 itmDrawnOffset                                     1 vec3     25 values: (0, -0.002, -0.001) | (0, -0.002, 0) | (0, -0.002, -0.0025)
@@ -1102,13 +995,9 @@
   40000007ee6dc8bc itmEnhancementModificationType                     1 enum     4 values, 2..5: enum 4 | enum 2 | enum 3
   40000007ee6dc8ea itmSetBonusDisplayName                             1 int      >64 values, 898408374075393..3304281549570414: 898408374075406 | 898408374075698 | 8984083
   40000007ee6dc8ed itmSetBonusItemCount                               1 int      4 values, 4..7: 7 | 4 | 6
-  40000007ee6dc935 itmSetTablePackageItems                            1 list     18 values: list[12] | list[14] | list[7]
-  40000007ee6dc937 itmSetTableItemDescQuantity                        1 int      5 values, 1..50: 1 | 2 | 25
   40000007ee6dc939 itmSetTableItemDescEntitlements                    1 string   >64 values: "1910" | "1931" | "1932"
   400000080027bf77 mapAreasDataAreaId                                 1 ref      >64 values: ref 0000000000000032 | ref 0000000000000033 | ref 400000000003ffe4
   400000080027bf79 mapAreasDataExplorationType                        1 enum     2 values, 2..3: enum 3 | enum 2
-  400000080027bf7b mapAreasDataObjectList                             1 map      1 values: map[258]
-  400000080027bf7f mapAreasDataDisplayNameId                          1 int      >64 values, 50000..3541801830973440: 50000 | 50001 | 137438987025
   4000000817a0a8b8 chrCompanionInfo_Number                            1 int      9 values, 1..9: 8 | 9 | 4
   4000000820e3e28e prfCraftingTblProfession                           1 enum     6 values, 5..10: enum 7 | enum 9 | enum 8
   4000000820e3e28f prfCraftingTblBasicOrUpgrade                       1 enum     2 values, 2..3: enum 2 | enum 3
@@ -1121,23 +1010,14 @@
   40000008257639ee prfCraftingTblModifiers                            1 map      1 values: map[0]
   400000083538a5de msbSkinInfo                                        1 enum     2 values, 2..3: enum 3 | enum 2
   400000083538a5df msbSpecToInfo                                      1 map      1 values: map[11]
-  4000000849010a7f chrCompanionInfo_Gift_Interest_Unromanced_Map       1 map      1 values: map[12]
-  4000000849010a80 chrCompanionInfo_Gift_Interest_Romanced_Map        1 map      7 values: map[0] | map[1] | map[3]
   400000084bae28dc wzArbiterUITypesMap                                1 map      1 values: map[34]
   400000084bae28dd wzArbiterUIElementsMap                             1 map      1 values: map[39]
-  4000000854bd7f19 itmGiftQualityMap                                  1 map      1 values: map[7]
-  4000000854bd7f1a itmGiftCategoryInterestMap                         1 map      1 values: map[4]
-  4000000854bd7f1b itmGiftDeltaRankMap                                1 map      1 values: map[19]
   400000085cd72a38 mapAreasDataDefaultZoneName                        1 string   >64 values: "unk_chat" | "off_chat" | "tat_chat"
   400000085cd72a39 mapAreasDataDefaultZoneID                          1 int      >64 values, 1000..6654: 1017 | 1010 | 1015
   40000008623c15e2 itmGiftCategoryInterestBarkMap                     1 map      1 values: map[4]
   40000008623c15ea cdxCompletionBonusPlanetLookupList                 1 map      1 values: map[1]
-  40000008623c15ef chrCompanionAffectionValueToRankMap                1 map      1 values: map[9]
-  400000087545c2f3 sndSoundsetPackageSoundsets                        1 map      2 values: map[3] | map[1]
   400000087545c2f4 sndSoundsetPackageImpactClass                      1 string   3 values: "FLESH" | "METAL" | "flesh"
   400000087545c2f5 sndSoundsetPackageFootstepClass                    1 string   46 values: "creature_small" | "humanoid" | "creature_colossal"
-  400000087545c2f8 sndSoundsetPackageRecords                          1 map      1 values: map[531]
-  400000087545c2f9 sndSoundsetPackageSpec                             1 string   >64 values: "creature_pet_turtle" | "alien_transhodan_medium" | "creature_uberrakghoul"
   400000087e551418 npcIdlePackageSpec                                 1 string   >64 values: "ACPT_Walker" | "ATST_Factory" | "ATST_Shutdown_Loop"
   400000087e551419 npcIdlePackageAnim                                 1 string   >64 values: "ambient.dg_shutdown_loop" | "A_Test" | "ambient.acklay_deactivated"
   400000087e55141a npcIdlePackageEpp                                  1 string   >64 values: "epp.mount.deco_vfx.acpt_walker" | "epp.mount.deco_vfx.atst_factory" | "epp.wo
@@ -1159,12 +1039,10 @@
   400000096506b224 ahDepositRates                                     1 map      1 values: map[5]
   400000096c20047c scDamageTrailOverride                              1 string   3 values: "space_combat/sc_death_brewup_satellite" | "space_combat/sc_death_electro_mine" 
   400000096c20047d scDamageTrailType                                  1 enum     5 values, 2..6: enum 5 | enum 6 | enum 4
-  400000096d066cda chrFactionPackageDefendedFactions                  1 map      3 values: map[0] | map[1] | map[2]
   400000097ff7ab17 scHighlightAppearance                              1 string   1 values: "epp.space_combat.ambient.objective_highl"...
   400000098933413f wzArbiterUIMapNotesStateMap                        1 map      1 values: map[66]
   40000009899e15d1 hydAnimationLocoNetwork                            1 string   >64 values: "humanoid_action_autogen000396" | "humanoid_action_autogen000397" | "creature_
   4000000991190b59 chrFactionPackageFakeFightingInstaKillRate         1 enum     2 values, 3..5: enum 3 | enum 5
-  40000009930c01b7 chrFactionPackageDealRealDamageToNpcs              1 bool     1 values: true
   400000099cef75d2 prfCraftingTblStageSpec                            1 ref      12 values: ref e000f28baa4fdd9c | ref e00049aa7b4d010f | ref e000371ec7c44647
   400000099cef75d3 prfProfessionAbilitySpec                           1 ref      14 values: ref e000cd97d374b371 | ref e000872d37c475e3 | ref e0007b63c5c2ae8a
   400000099cef75d4 prfProfessionCompanionAbilitySpec                  1 ref      4 values: ref e000945f8123d28a | ref e000a23c264a7969 | ref e000107e5fe92876
@@ -1172,8 +1050,6 @@
   40000009a6c08ff8 prfProfessionSchematicsList                        1 list     5 values: list[0] | list[8] | list[5]
   40000009a6c08ff9 prfProfessionCraftingTable                         1 ref      6 values: ref 4e7844ff10dab29d | ref 9b59e3e40e1106c8 | ref 04c82accbe2defb3
   40000009af9f120f mapAreasDataLootPackage                            1 int      58 values, -8220234720690609000..9158793182157885000: 8196351619502967668 | -4993060062704
-  40000009c78efff9 itmSetTableItemDescSpec                            1 ref      >64 values: ref e000dd6be37cc4bb | ref e0007f0283a06c1b | ref e000b152e313ad4d
-  40000009c78efffa itmSetTablePackageMap                              1 map      1 values: map[2247]
   40000009c78efffb tmrDurations                                       1 map      1 values: map[241]
   40000009f4787f67 spnMedCenterModel                                  1 string   2 values: "\\art\\static\\designblockout\\designutility"... | "\\art\\static\\item\\contai
   40000009f4787f69 spnMedCenters                                      1 map      1 values: map[1160]
@@ -1187,7 +1063,6 @@
   4000000a10823b5b chrSpecBounds                                      1 vec3     41 values: (0.1131, 0.2781, 0.1238) | (1.1, 1.1, 1.1) | (0.2878, 0.1953, 0.3022)
   4000000a1171cb77 stgCameraOffsets                                   1 map      1 values: map[12]
   4000000a16707b38 hydAreaIdToPlanetAliasTable                        1 map      1 values: map[121]
-  4000000a2bc8a757 vehAppScale                                        1 float    20 values, 0.05000000074505806..20: 1 | 0.25 | 0.65
   4000000a2bc8a75c vehAppSpawnAppearance                              1 string   11 values: "epp.qtr.1x3.event.scavenger_hunt.shared."... | "epp.world_design.flashpoint.ta
   4000000a2bc8a75d vehAppDespawnAppearance                            1 string   4 values: "epp.taxi.spawn_out" | "epp.taxi.spawn_out_car" | "epp.world_design.flashpoint.t
   4000000a2bc8a75e vehAppDespawnTime                                  1 float    5 values, 0.0010000000474974513..3: 0.25 | 2.3 | 0.001
@@ -1197,8 +1072,6 @@
   4000000a2bcec1d8 vehAppScaleTable                                   1 map      1 values: map[8]
   4000000a2d7b877e itmSetBonuses                                      1 map      1 values: map[221]
   4000000a2d7b8781 itmSetBonusBonuses                                 1 map      4 values: map[6] | map[2] | map[3]
-  4000000a2d7b8784 chrCompanionInfo_Equipment_Container               1 ref      15 values: ref e000f9a3de0750e6 | ref e000eaf3c65310e7 | ref e000a5682cef63fd
-  4000000a2d7b8787 cbtWpnDataRequiredAbility                          1 ref      16 values: ref e000d91a6f3f21f6 | ref e000859c6b252d0b | ref e000ccdcb679592f
   4000000a2d7b8792 cdxCompletionBonusCategoryLookupList               1 map      1 values: map[1]
   4000000a2d7b8795 cdxCompletionBonusPlanetCategoryLookupList         1 map      1 values: map[1]
   4000000a4208c27f scUpgradeType                                      1 enum     4 values, 2..6: enum 2 | enum 6 | enum 4
@@ -1215,13 +1088,10 @@
   4000000a9b2f5497 sndSoundsetPackageContinuousMovement               1 bool     1 values: true
   4000000aa7845fc0 chrBgDataAblPackage                                1 ref      13 values: ref e00011cbddf9e95c | ref e0007e549f0cdedd | ref e000a46b4e87a00e
   4000000aa7845fc1 chrBgDataRace                                      1 string   10 values: "zabrak" | "human" | "mirialan"
-  4000000aa998e7dc gmPoiRegionSId                                     1 int      6 values, -3253450096280322000..9145012568441425000: -3253450096280321865 | 91450125684414
-  4000000aa998e7e3 gmLzFactionControl                                 1 enum     4 values, 2..5: enum 5 | enum 2 | enum 3
   4000000aac015c58 chrBgDataRaceIsAlien                               1 bool     1 values: true
   4000000ace00f95c sndVoiceProcessingMap                              1 map      1 values: map[67]
   4000000ace00f95e sndVoiceProcessingIdToString                       1 map      1 values: map[67]
   4000000af1abd557 cbtFaction                                         1 int      >64 values, -9168132803403589000..8758438452262607000: 134927758664102568 | 56257323463832
-  4000000af35ba845 gmRegionNameLocId                                  1 int      6 values, 836079808675843..836079808675880: 836079808675877 | 836079808675879 | 8360798086
   4000000b34f57afa modStatIsClientMetaStat                            1 bool     1 values: true
   4000000b34f57afb modStatClientMetastats                             1 map      1 values: map[71]
   4000000b522edd57 scUpgradeData                                      1 map      1 values: map[138]
@@ -1245,7 +1115,6 @@
   4000000b815924f7 ablPushbackLimit                                   1 time     1 values: time 1000
   4000000b8251dcd7 scShipTypes                                        1 map      1 values: map[93]
   4000000b8c279056 chrCompanionTableNameList                          1 list     2 values: list[9] | list[8]
-  4000000b93aebf77 chrFactionPackageOpposingFactions                  1 map      15 values: map[9] | map[0] | map[2]
   4000000b93aebf78 spnMedCenterFaction                                1 int      4 values, -1855280666668608300..2335206996959772000: -1855280666668608219 | 10869662103625
   4000000bb7fe6701 qstHuntingRadiusNameMap                            1 map      1 values: map[24]
   4000000bbd01aa97 prfProfessionBaseCriticals                         1 map      1 values: map[4]
@@ -1257,7 +1126,6 @@
   4000000bc36d0a86 prfMissionResultStringId                           1 int      3 values, 100..20109: 100 | 200 | 20109
   4000000bc36d0a87 prfMissionResultMap                                1 map      1 values: map[1060]
   4000000c06bfd718 prfCraftingTableSpecMap                            1 map      1 values: map[12]
-  4000000c5b206ddf chrCompanionInfo_Portrait                          1 string   >64 values: "img://gfx/portraits/Companions/Crafting_"... | "img://gfx/portraits/Companion
   4000000cc4e26058 mapAOI_MissionGiverRadiusSq                        1 int      1 values: 25
   4000000cc4e2605a mapAOI_DefaultAOIList                              1 map      1 values: map[1]
   4000000cce5ca621 prfProfessionAbilityTag                            1 int      14 values, -9023082792726356000..8721562689485809000: -2527731792470085196 | -694789526454
@@ -1325,7 +1193,6 @@
   4000000db186ad60 optDescriptionGUIOption                            1 bool     1 values: true
   4000000dbc3ebe9f dcvPCAttacksNPCDefenseBonusMax                     1 float    1 values: 200
   4000000dd968da0f ahTweakablesPageSize                               1 int      1 values: 50
-  4000000ddd1e5927 chrCompanionInfo_AffectionMultiplier               1 float    1 values: 1
   4000000e68c43613 qstExperienceMultiplierBonus                       1 map      1 values: map[10]
   4000000e7da6a199 chrCreationClassEnabled                            1 bool     1 values: true
   4000000e7da6a19a chrCreationClassStartingArea                       1 ref      4 values: ref 4000000106296b6d | ref 4000000051fbcab7 | ref 4000000051fbc315
@@ -1336,7 +1203,6 @@
   4000000ec8ced122 -                                                  1 float    1 values: 15
   4000000eef60b262 sysAreaAwarenessRange                              1 float    17 values, 30..1000000: 1000000 | 70 | 100
   4000000eef60b263 sysAreaRestrictDueling                             1 bool     1 values: true
-  4000000eef60b264 sysAreaInfoList                                    1 map      1 values: map[262]
   4000000ef8ab924c cmdEmoteGroupList                                  1 list     1 values: list[12]
   4000000ef8ab924d cmdEmoteGroupingGroup                              1 string   12 values: "Emotion" | "Action" | "Celebration"
   4000000ef925a3c8 qstSharedNameMap                                   1 map      1 values: map[9751]
@@ -1405,7 +1271,6 @@
   40000010b93d58ac dcvPCAttacksPCDefenseBonusMax                      1 float    1 values: 67
   40000010b93d58ad dcvPCAttacksPCDefenseBonusLevelDifferenceThreshold       1 float    1 values: 11
   40000010b93d58ae dcvPCAttacksPCDefensePenaltyLevelDifferenceThreshold       1 float    1 values: -11
-  40000010dae90947 chrCompanionInfo_Gender_Male                       1 bool     1 values: true
   400000111af7a827 itmEnhancementTypeIconAsset                        1 string   8 values: "gfx/icons/slot_barrel.dds" | "gfx/icons/slot_modulator.dds" | "gfx/icons/slot_c
   40000011235a9187 optDescriptionDebugName                            1 string   >64 values: "Social_Legacy_Category" | "GroupFinder_CategorySelected_grpFinderCa"... | "GU
   40000011266dec0a mntDataMaxPitch                                    1 float    10 values, 5..80: 60 | 30 | 10
@@ -1417,8 +1282,6 @@
   400000113ac12b48 itmCurrencyPvpList                                 1 list     1 values: list[1]
   400000113bc18447 optDescriptions                                    1 map      1 values: map[678]
   400000113c032129 mntAbilityMap                                      1 map      1 values: map[808]
-  40000011434ece27 gmLzMinLevel                                       1 int      20 values, 1..80: 24 | 10 | 65
-  40000011434ece28 gmLzMaxLevel                                       1 int      19 values, 10..85: 28 | 16 | 70
   400000115988cec7 prfProfessionTableNameIds                          1 map      1 values: map[3]
   400000116a00cfaa sysInputBindingsTables                             1 map      1 values: map[4]
   400000118829c227 optDescriptionMinimumValue                         1 float    7 values, -10..10: 5 | -10 | 0.1
@@ -1440,7 +1303,6 @@
   40000012feebdf10 mmsChallengeAreaDevName                            1 string   22 values: "alderaan cival war" | "huttball" | "voidstar"
   40000012feebdf52 dcvShutdownCountdownTime                           1 int      1 values: 10
   40000013216714ac scExperiencePoints                                 1 int      19 values, 1..1000: 75 | 100 | 50
-  4000001339834246 itmRatings                                         1 map      1 values: map[201]
   40000013720f45a5 itmEnhancementTypeIsArmor                          1 bool     1 values: true
   400000138a626246 prfSchematicVariationsToIndex                      1 map      1 values: map[180]
   400000138a626248 prfSchematicVariationDebugNamesList                1 map      1 values: map[180]
@@ -1508,13 +1370,11 @@
   400000308a28ae61 dcvStaminaDecay                                    1 float    1 values: 100
   40000033145d2ab0 chrCurrencyDetailsShowInGUI                        1 bool     1 values: true
   400000331ccfcb48 vehBoneName                                        1 string   >64 values: "shieldgen_right_a" | "shieldgen_right_b" | "engine_bottom_right_b"
-  400000331eb88878 chrCompanionInfo_Appearance_Class                  1 ref      8 values: ref e0000a960d20ecc9 | ref e00041f86a600b22 | ref e00001a9ecaaafc9
   400000331eb88879 chrCurrencyDetailsGroupToken                       1 bool     1 values: true
   400000331f043779 dcvStaminaDecayAmount                              1 float    1 values: 50
   400000331f04377a dcvStaminaDecayInterval                            1 float    1 values: 2
   400000332671eb68 tutPhaseLookupList                                 1 map      1 values: map[8]
   4000003337893e4e chrCompanionSpecMap                                1 map      1 values: map[29]
-  40000034b21e56a2 qstSharedQuestIdToFqnIdMap                         1 map      1 values: map[9751]
   40000034b21f4101 chrCompanionTableTrackerCompanion                  1 ref      8 values: ref e0000a75927bbb05 | ref e000d3673b794475 | ref e000790335642c76
   40000034b21f4102 chrCompanionTableTrackerFaction                    1 ref      2 values: ref e0007742842a984c | ref e0009bdfbb947f8c
   40000034b21f4103 chrCompanionTableTrackerGlobal                     1 ref      1 values: ref e00080f141ca6f4c
@@ -1612,7 +1472,7 @@
   4000003f8612b325 scFormationIsOrbiterMaster                         1 map      1 values: map[1]
   4000003f8612b326 scFormationShieldGeneratorBones                    1 map      1 values: map[17]
   40000040551822e1 dataEnumIdToStringMap                              1 map      1 values: map[1]
-  4000004055f64de0 achAchievementEventToAchievements                  1 map      1 values: map[13635]
+  4000004055f64de0 achAchievementEventToAchievements                  1 map      1 values: map[13634]
   4000004062efd6a9 sysAreaAlways50                                    1 int      1 values: 50
   4000004072260872 prfItmTier                                         1 int      12 values, 1..12: 1 | 2 | 3
   4000004072260875 prfItmTierMinItmLevel                              1 int      12 values, 1..171: 1 | 17 | 25
@@ -1702,7 +1562,7 @@
   40000040e2c11700 mtxRestrictedContentDataPaidPermissionBitIndex       1 int      5 values, 86..1921: 90 | 88 | 86
   40000040e2c11701 mtxRestrictedContentDataTimestamp                  1 enum     5 values, 2..10: enum 2 | enum 3 | enum 4
   40000040e2c11702 mtxRestrictedContentDataAllowance                  1 int      1 values: 10
-  40000040e48caf43 chrCurrencyDetailsWeeklyCap                        1 int      7 values, 10..2800: 200 | 250 | 100
+  40000040e48caf43 chrCurrencyDetailsWeeklyCap                        1 int      6 values, 10..2800: 200 | 250 | 100
   40000040eded80bd modDerivedStatMappingDiminishingReturns            1 bool     1 values: true
   40000040f6395f91 repGroupInfoGroupId                                1 int      37 values, 1..37: 1 | 2 | 3
   40000040f6395f92 repGroupInfoEmpireNameId                           1 int      37 values, 3171541290320150..3171541290320251: 3171541290320167 | 3171541290320169 | 31715
@@ -1766,7 +1626,6 @@
   400000411428b418 colCollectionTags                                  1 list     1 values: list[16149]
   400000411428b419 colCollectionRootTagIndices                        1 map      1 values: map[198]
   400000411428b41a colTagChildTags                                    1 map      51 values: map[126] | map[95] | map[1]
-  4000004114b05ace itmRatingToItemLevel                               1 map      1 values: map[7]
   400000411664e876 mtxStorefrontItemIsActive                          1 bool     1 values: true
   400000411664e879 mtxStorefrontItemCategories                        1 map      4 values: map[0] | map[1] | map[2]
   4000004116d0a292 colItemAssociatedMountSpecs                        1 list     2 values: list[0] | list[1]
@@ -2053,12 +1912,8 @@
   4000004270f28f31 cnvReactionStringId                                1 int      >64 values, 3574465057259776..3574465057259850: 3574465057259779 | 3574465057259781 | 3574
   4000004270f28f32 cnvReactionInfluence                               1 int      10 values, -1..10000: 50 | 500 | 200
   4000004270f28f35 cnvNpcReactionMap                                  1 map      1 values: map[75]
-  4000004273335770 chrCompanionInfoTankStatPkg                        1 ref      1 values: ref 7574066a18e88a66
-  4000004273335771 chrCompanionInfoDpsStatPkg                         1 ref      1 values: ref 0c110bf7d7500853
-  4000004273335772 chrCompanionInfoHealStatPkg                        1 ref      1 values: ref 0c110bf7d7500853
   400000427ad561d0 cntContactToNpcSpecMap                             1 map      1 values: map[176]
   400000427f381fb0 sysAreaLevelSyncStableId                           1 ref      20 values: ref 3a807d1cdff37868 | ref 3a83861cdff5bd8a | ref 3a94801ce004268b
-  400000427f381fb1 sysAreaLevelSync                                   1 int      18 values, 10..75: 50 | 45 | 33
   4000004284669200 qstIconDetails_2                                   1 map      1 values: map[7]
   400000428b61fc20 chrAllianceContactInfluenceLevels                  1 list     1 values: list[50]
   400000428e75a4c1 ablAbilityReplacementMap                           1 map      1 values: map[61]
@@ -2070,15 +1925,11 @@
   400000429bb759d0 dcvArmorMedium                                     1 ref      1 values: ref 082efc89ea77a7b6
   400000429bb759d1 dcvArmorLight                                      1 ref      1 values: ref 4ffc75c0873a346f
   400000429bb759d2 dcvArmorHeavy                                      1 ref      1 values: ref 88568fb9815107a0
-  400000429d749a30 chrCompanionInfoWeaponSpec                         1 ref      4 values: ref e00028a8c471f254 | ref e00003600e8dd7f9 | ref e000230f15417122
   40000042a56bf081 prfItmTierDisassembleRequirement                   1 int      12 values, 1..650: 1 | 80 | 160
-  40000042a56bf082 chrCompanionInfoCanSellJunk                        1 bool     1 values: true
-  40000042a56bf083 chrCompanionInfoExcludeFromCinematics              1 bool     1 values: true
   40000042a79a4231 prfMissionPoolStringId                             1 int      11 values, 20651..21109: 20651 | 20652 | 20653
   40000042aedc0420 mntDataSupportsCloth                               1 bool     1 values: true
   40000042b0a72730 repGroupInfoDeveloperName                          1 string   37 values: "Makeb" | "GSI" | "Hutt Space Navigators"
   40000042bc284080 cntContactAltCompanion                             1 map      1 values: map[1]
-  40000042bee871f0 cntGrantedQuestIdToContactAlerts                   1 map      1 values: map[67]
   40000042d2116201 chrCompanionInfoConvertsLegacyAffection            1 bool     1 values: true
   40000042d2914060 wzKingOfTheHillMedCenters                          1 map      1 values: map[1]
   40000042d291406b wzControlPointConfigurationMedCenterMapping        1 map      1 values: map[2]
@@ -2096,9 +1947,6 @@
   40000042f2dd39f0 mntDataCanFavorite                                 1 bool     1 values: true
   40000042f4f4f7a9 -                                                  1 int      1 values: 5
   4000004308c32721 chrCurrentSeason                                   1 int      1 values: 1
-  400000431183c0e0 gmLzAreaId                                         1 ref      >64 values: ref 400000000003ffe4 | ref 4000000024fbcf55 | ref 4000000046fd234a
-  4000004311893f20 itmOffhandBoneName                                 1 string   1 values: "socket_weapon_back_left_upper"
-  4000004313c09180 gmPoiAreaId                                        1 ref      >64 values: ref 400000000003ffe4 | ref 4000000024fbcf55 | ref 4000000046fd234a
   400000431f13e411 scPvpGlobal_StarfighterAlignmentPoints             1 int      1 values: 140
   400000431f6670e1 crdCreditsScreens                                  1 map      1 values: map[10]
   400000431f6670e2 crdCreditsFilePath                                 1 string   10 values: "/gfx/credits/credits.xml" | "/gfx/credits/rothc_credits.xml" | "/gfx/credits/s
@@ -2134,7 +1982,6 @@
   4000004343d0cc51 -                                                  1 float    1 values: 60
   4000004356f17f00 phsMasterUprisingQuestToPhase                      1 map      1 values: map[20]
   400000435deebde0 gmGuiIcon                                          1 enum     1 values: enum 2
-  400000435deebde1 gmLzCodexEntryId                                   1 ref      >64 values: ref e000fc07fd72c38a | ref e000e6f2e2d96a8a | ref e0003e1b93b87173
   400000435deebde2 gmPoiPerkOverrideList                              1 list     3 values: list[0] | list[1] | list[2]
   400000436a0b53e1 chrCreationClassStartingAreaName                   1 string   4 values: "kor_rebuild_test" | "ord_resize" | "hut_main"
   400000436e7e6570 lgcPerkReqConditionalId                            1 ref      3 values: ref e0009b49f6d5e801 | ref e0005a616dd8231e | ref e000bc5de0b9bec9
@@ -2158,10 +2005,10 @@
   400000438c7daff0 cnqConquestInfoCharPointsTarget                    1 int      1 values: 100000
   400000438d0e3010 cnqConquestInfoIsRandom                            1 bool     1 values: true
   400000438dcc7703 cnqScheduleEntryConquestInfoId                     1 int      17 values, -9146709086480742000..8949493691076064000: 512650592509100030 | 894949369107606
-  400000438dcc7705 cnqScheduleEntryList                               1 list     1 values: list[532]
+  400000438dcc7705 cnqScheduleEntryList                               1 list     1 values: list[533]
   400000438f33cf59 cnqConquestInfoAchievementMap                      1 map      16 values: map[757] | map[789] | map[755]
   400000438faa37b0 cnqConquestInfoActivePlanetMap                     1 map      6 values: map[3] | map[5] | map[28]
-  400000438fbb75c0 cnqScheduleEntryConquestEventId                    1 int      >64 values, 1001..1532: 1001 | 1002 | 1003
+  400000438fbb75c0 cnqScheduleEntryConquestEventId                    1 int      >64 values, 1001..1533: 1001 | 1002 | 1003
   400000438fbb75c1 cnqConquestInfoId                                  1 int      21 values, -9146709086480742000..8949493691076064000: 203402223019095043 | 512650592509100
   400000439873d220 cnqConquestInfoActiveEvents                        1 list     2 values: list[1] | list[0]
   4000004398b0db20 cnqConquestInfoCharRewardQuest                     1 ref      20 values: ref e000d3b79b3acd00 | ref e0001c8e61f99a3e | ref e0008052604cd5e6
@@ -2313,7 +2160,7 @@
   400000455791cbc8 achCategoryTagsTableRowIconPath                    1 string   3 values: "dps" | "heal" | "tank"
   4000004558213a84 guiInfoPopupMap                                    1 map      1 values: map[30]
   4000004558213a85 guiInfoPopupType                                   1 enum     3 values, 2..5: enum 2 | enum 5 | enum 4
-  40000045597a88f3 achAchievementEventToBitIndexedAchievements        1 map      1 values: map[13597]
+  40000045597a88f3 achAchievementEventToBitIndexedAchievements        1 map      1 values: map[13596]
   400000455cf70581 lgcVentureSId                                      1 ref      17 values: ref 4929ebe03050623f | ref 4929f3e030506fd7 | ref 494137e03063c244
   400000455cf70582 lgcVenturesMap                                     1 map      1 values: map[17]
   400000455d2604c1 lgcVentureAchievementGroupSId                      1 int      >64 values, -9156662897344927000..9027241562009745000: 3308307135630126922 | 3308306036118
@@ -2472,7 +2319,6 @@
   4000004c113701c4 prfDisassembleLoot_2                               1 map      1 values: map[1261]
   4000004c1138af70 prfBundlesIdToIndex                                1 map      1 values: map[42]
   4000004c1138af71 prfBundlesCrewSkillToExpansionToBundle             1 map      1 values: map[14]
-  4000004c165d5dc1 gmPoiTravelCost                                    1 int      25 values, 100..5000: 450 | 100 | 200
   4000004c165d5dc3 utlTweakableIntegersPerLevel                       1 map      1 values: map[44]
   4000004c165d5dc4 utlTweakableFloatsPerLevel                         1 map      1 values: map[44]
   4000004c2b2b9962 utlShardIdToNameIdMap                              1 map      1 values: map[448]
@@ -2646,7 +2492,6 @@
   4000004d8c22e5d8 decCategoryIsAllCategory                           1 bool     1 values: true
   4000004d8c22e5d9 decSubCategoryIsSelected                           1 bool     1 values: true
   4000004d8da19698 decParentCategory                                  1 int      12 values, -8735236521440088000..8315536796010073000: -8735236521440088203 | -207860672645
-  4000004d9d6eff98 sysAreaAreaId                                      1 ref      >64 values: ref 40000044578a2010 | ref 40000005786a8070 | ref 40000008460c3439
   4000004d9ef1a7f9 itmSources                                         1 map      1 values: map[428]
   4000004da4555b18 decCategorySubCategoryMap                          1 map      1 values: map[11]
   4000004dab92fe58 decAbilityDecorations                              1 map      1 values: map[1222]
@@ -2662,10 +2507,6 @@
   4000004e050d55ca mpnFowRegionId                                     1 ref      >64 values: ref 00000000000000af | ref 00000000000000c6 | ref 00000000000000cb
   4000004e050d55cb mpnAreaId                                          1 ref      27 values: ref 400000014450fb0a | ref 40000000e21dd4ec | ref 4000000510fd7371
   4000004e050d55cd mpnBindpointsFowMap                                1 map      1 values: map[291]
-  4000004e074bfb28 chrCompanionInfo_TankSpec                          1 ref      47 values: ref e0004c05f9ece526 | ref e000f83a1cae4af1 | ref e0002be4e09ea81d
-  4000004e074bfb29 chrCompanionInfo_DpsSpec                           1 ref      46 values: ref e0003503d85224dd | ref e0008cf9f8bdc7ab | ref e0000dcecf249fc4
-  4000004e074bfb2a chrCompanionInfo_HealSpec                          1 ref      45 values: ref e000df0ca2f69019 | ref e0009550db6668e5 | ref e0007e1402d5e0b3
-  4000004e18da26f8 cntContactsById                                    1 map      1 values: map[187]
   4000004e1c69dd7e colCollectionSourceIdToSource                      1 map      1 values: map[62]
   4000004e1c69dd7f colSourceNameId                                    1 int      61 values, 3214469488443655..3214469488443871: 3214469488443760 | 3214469488443719 | 32144
   4000004e1c69dd80 colSourceTags                                      1 list     1 values: list[1]
@@ -2698,19 +2539,7 @@
   4000004ea6127efa lgcStashAHCategoryToStashCategory                  1 map      1 values: map[11]
   4000004ea6127efb lgcStashAHSubcategoryToStashCategory               1 map      1 values: map[13]
   4000004ea6127efc lgcStashFilterEnumToCategoryNameId                 1 map      1 values: map[18]
-  4000004ea741891b gmRegionLookupList                                 1 map      1 values: map[6]
-  4000004ea743d309 gmRegionGUICenterXPosition                         1 int      5 values, -2637..-18: -2637 | -2428 | -18
-  4000004ea743d30a gmRegionGUICenterYPosition                         1 int      6 values, -926..200: -374 | -926 | -151
-  4000004ea743d30b gmRegionGuiZoom                                    1 int      4 values, 130..250: 250 | 230 | 130
   4000004ea743d30c gmRegionPoiList                                    1 list     1 values: list[0]
-  4000004ea743d30f gmRegionGuiAssetName                               1 string   6 values: "mc_regionSeatOfTheEmpire" | "mc_regionHuttSpace" | "mc_regionWildSpace"
-  4000004ea869dc78 gmPoiXPosition                                     1 int      >64 values, 4..1406: 882 | 728 | 1391
-  4000004ea869dc79 gmPoiYPosition                                     1 int      >64 values, 22..898: 863 | 317 | 287
-  4000004ea869dc7b gmPoiGuiImageFile                                  1 string   48 values: "PLA_Tatooine" | "PLA_Coruscant" | "PLA_DromundKaas"
-  4000004ea869dc7c gmPoiGuiFlaFile                                    1 string   1 values: "bwaui_gmpoi_test"
-  4000004ea869dc81 gmLzXPosition                                      1 int      >64 values, 208..772: 399 | 609 | 655
-  4000004ea869dc82 gmLzYPosition                                      1 int      >64 values, 255..694: 409 | 263 | 327
-  4000004ea869dc84 gmLzVisibilityConditionalId                        1 ref      54 values: ref e000284fd44ca8f5 | ref e0000beab125d183 | ref e00020d16220edc1
   4000004ea869dc8a scmAreaId                                          1 ref      14 values: ref 400000496d257516 | ref 40000006c9d681c7 | ref 400000095440df57
   4000004ea869dc8b scmRegionSId                                       1 int      5 values, -3253450096280322000..9145012568441425000: -866879374893073226 | 914501256844142
   4000004ea869dc8c scmFactionControl                                  1 enum     3 values, 2..5: enum 5 | enum 3 | enum 2
@@ -2719,13 +2548,8 @@
   4000004ea869dc8f scmMinLevel                                        1 int      14 values, 12..50: 50 | 20 | 45
   4000004ea869dc92 scmTravelCost                                      1 int      15 values, 25..600: 600 | 75 | 475
   4000004eab7c4c99 scmMissionsLookupList                              1 map      1 values: map[40]
-  4000004eaba02848 gmLzGuiIcon                                        1 enum     1 values: enum 3
   4000004eade75928 lgcStashItemFqnToPlateImageOverride                1 map      1 values: map[2638]
-  4000004eb22d6748 gmPoiLzLookupList                                  1 map      3 values: map[1] | map[2] | map[3]
-  4000004eb22d6749 gmPoiLookupList                                    1 map      1 values: map[80]
   4000004eb2ef7ec9 lgcStashDataStringSubcategoryIconsMap              1 map      1 values: map[17]
-  4000004eb4dbe578 gmLzTravelConditionalId                            1 ref      6 values: ref e000d3e3595873e4 | ref e000e47db79ce9f5 | ref e000d95e0c692d2e
-  4000004eb4dbe579 gmPoiTravelToHydrasLookupList                      1 map      2 values: map[8] | map[4]
   4000004eb4dbe57a scmXPosition                                       1 int      36 values, 202..1536: 756 | 764 | 426
   4000004eb4dbe57b scmYPosition                                       1 int      39 values, 24..887: 24 | 321 | 657
   4000004eb58ce5f9 qstAlignmentPointsPerLevel                         1 map      1 values: map[75]
@@ -2921,7 +2745,6 @@
   400003d26f1f36c0 chrStoryClassMirrorReverseAlignmentTierRequirement       1 int      2 values, -5..5: -5 | 5
   400003d26f1f36c1 chrStoryClassMirrorReverseLegacyUnlockRequirement       1 ref      2 values: ref e000e88b5a90d125 | ref e00033de33e71eb3
   400003d273ca2130 conSlotToAdvancedClasses                           1 map      1 values: map[5]
-  400003d27e56c860 chrCompanionInfoBlockGearReclaim                   1 bool     1 values: true
   400003d282b42f12 lgcPvPSeasonsMap                                   1 map      1 values: map[10]
   400003d297c84d50 pvpTweakableWzWinPointsPerMedal                    1 list     1 values: list[7]
   400003d297c84d51 pvpTweakableWzLossPointsPerMedal                   1 list     1 values: list[7]
@@ -3093,7 +2916,7 @@
   400003d433c7f382 lgcLegendaryStatusFeatIcon                         1 string   8 values: "sithsorcerer" | "sithwarrior" | "jediconsular"
   400003d433c7f383 lgcLegendaryStatusOrderedList                      1 list     1 values: list[3]
   400003d4463052b0 -                                                  1 map      1 values: map[120]
-  7ffffff69886e159 tagTableIdToFqn                                    1 map      1 values: map[7371]
+  7ffffff69886e159 tagTableIdToFqn                                    1 map      1 values: map[7372]
   800000096b45115c bugTopicsDefault                                   1 int      1 values: 201
 
 == tax (627 objects): fields OpenHero does not mention, most used first
@@ -3101,8 +2924,6 @@
   40000034047bf5c0 taxTeleportObjId                                  14 ref      14 values: ref 400000108739c4ff | ref 400000108739c500 | ref 400000108739c4fa
 
 == world (450 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant     351 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant     351 map      1 values: map[0]
   4000001cbafd9c82 mapType                                          380 enum     4 values, 2..5: enum 2 | enum 4 | enum 3
   4000001ce96c48ad mapFowHexGroupIds                                380 list     >64 values: list[0] | list[682] | list[960]
   4000001ceea5de80 mapFowHexIdsLocalToArea                          380 map      31 values: map[0] | map[9] | map[7]
@@ -3141,8 +2962,6 @@
   40000010520a4767 cmdEmoteAppearancePerClass                         1 map      1 values: map[8]
 
 == lky (259 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant     259 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant     259 map      1 values: map[0]
   400000442ce894ee lkyDeepLinkIdArguments                           255 map      3 values: map[1] | map[2] | map[3]
   400000442ce894e9 lkyDeepLinkActionType                            237 enum     5 values, 2..6: enum 5 | enum 3 | enum 2
   400003d241ec7962 lkyDeepLinkSystemTags                            186 int      30 values, 1..278528: 65945 | 4120 | 24
@@ -3151,28 +2970,15 @@
   4000004558e24091 lkyDeepLinkButtonType                             11 enum     2 values, 2..3: enum 2 | enum 3
 
 == pcs (214 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant     212 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant     212 map      1 values: map[0]
-  4000000028cf666a utlTemplateId                                    214 string   >64 values: "spn.qtr.1x4.raid.asation.enemy.trash.rui"... | "ipp.class.tro.bis.rdps1.t5x1.
   400000445ce48466 appAppearanceSlotFxData                          212 map      5 values: map[0] | map[8] | map[4]
   40000042cc086e30 appAppearanceSlotFxSpecs                         212 map      1 values: map[0]
   400000411ce9ea10 appAppearanceSlotPaidPermissionBit               193 int      30 values, 451..3681: 454 | 452 | 451
   4000003de4efbe30 appAppearanceSlotLockType                         18 enum     1 values: enum 2
 
 == nco (187 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant     187 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant     187 map      1 values: map[0]
-  4000004e1a616338 cntContactCategory                               185 int      16 values, 3599878378750211..3599878378750261: 3599878378750234 | 3599878378750250 | 35998
-  4000004e1a616339 cntFollowerCategory                              185 int      18 values, 3599878378750211..3599878378750261: 3599878378750249 | 3599878378750250 | 35998
   4000004ea60315a9 cntInteractionConditionId                        123 ref      >64 values: ref e00076a2d3703ad7 | ref e0000182e0adc4d5 | ref e000237ce5471e8f
   4000004ea60315aa cntInteractionStringId                           123 ref      >64 values: ref 000cbfb800000010 | ref 000cbfbd00000010 | ref 000cbfba00000010
   4000004ea60315ab cntInteractions_2                                123 list     13 values: list[1] | list[4] | list[8]
-  400003d3c0c16330 cntReactivationConditionalId                      55 ref      55 values: ref e00027ee82893c4b | ref e00025372da9f612 | ref e000a4a6db16541f
-  4000004294dce531 cntMapNoteId                                      47 ref      62 values: ref 4000004e435f297b | ref 400000429d5e7a22 | ref 400000429d5e7a23
-  4000004294dce534 cntLocations                                      37 list     4 values: list[2] | list[1] | list[5]
-  40000042a063cae4 cntQuestId                                        21 ref      >64 values: ref e00048b51b148276 | ref e00072823ab2cd75 | ref e0007fd0c17e3bef
-  40000042a8f0aa70 cntAlertOwnerId                                   21 ref      21 values: ref e000428e46389557 | ref e000e2e4bd7fa5d8 | ref e0000195d006fb9e
-  40000042a063cae3 cntAlerts                                         21 list     10 values: list[24] | list[7] | list[6]
   4000004e03059eed cntTraits                                          2 map      1 values: map[1]
   4000004e03059eea cntRewards                                         1 map      1 values: map[2]
 
@@ -3267,8 +3073,6 @@
   4000004d031c77b8 scFFHyperspaceCameraTransitionTime                 1 float    1 values: 1
 
 == svy (78 objects): fields OpenHero does not mention, most used first
-  400000490b57e470 strLocalizedTextRetrieverExpectedVersionByVariant      78 map      2 values: map[1] | map[0]
-  400000490b57e471 strLocalizedTextRetrieverDesignModeTextByVariant      78 map      1 values: map[0]
   40000003d2f9b535 svyIntroStringID                                  78 int      >64 values, 517758307532801..4629867370905601: 3029579736285185 | 2283762960302081 | 27339
   40000003d2f9b536 svyTitleStringID                                  78 int      >64 values, 517758307532800..4629867370905600: 3029579736285184 | 2283762960302080 | 27339
   400000040deb1fdc svyGUID                                           78 ref      >64 values: ref 000ac36300000000 | ref 00081d1200000000 | ref 0009b68900000000
@@ -3294,6 +3098,3 @@
 
 == cam (44 objects): fields OpenHero does not mention, most used first
   400000018f67a728 stgMarkLeash                                      44 string   >64 values: "UNINITIALIZED" | "PC1" | "NPC1"
-  40000001be54e5a5 stgCameraDOFFocus                                 39 float    >64 values, 0.0001500000071246177..100: 0.15 | 0.1 | 0.2
-  400000051d4649be stgCameraDOFBlur                                  31 float    >64 values, 0.009999999776482582..5: 0.2 | 0.8 | 0.25
-  40000001be54e5a3 stgCameraDOFNear                                  40 float    >64 values, -1..100: 0.1 | 0.2 | 0.55
