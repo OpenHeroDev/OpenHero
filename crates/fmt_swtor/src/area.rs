@@ -122,7 +122,7 @@ pub const POSITION: u32 = 0x4f77_e269;
 pub const SCALE: u32 = 0xb181_622a;
 pub const ROTATION: u32 = 0x8c64_af1e;
 pub const PARENT: u32 = 0x4086_5e7f;
-/// A cover point's kind (`cvrType`): a group of 1 for automatic, 2 for
+/// A cover point's kind: a group of 1 for automatic, 2 for
 /// manual and 3 for an exclusion.
 pub const COVER_TYPE: u32 = 0x9b6d_63d9;
 /// A point on a cover point's edge, in the instance's own frame.

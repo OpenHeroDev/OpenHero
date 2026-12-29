@@ -33,7 +33,7 @@ const EXCLUSION_HALF_EXTENT: f64 = 0.1;
 /// scale is near 1000 and it holds every spot of that area.
 const WHOLE_AREA_SCALE: f32 = 100.0;
 
-/// What a cover instance is for (`cvrType`).
+/// What a cover instance is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoverKind {
     /// A spot the area's tools generated.

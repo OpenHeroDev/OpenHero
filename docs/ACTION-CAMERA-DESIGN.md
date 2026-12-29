@@ -188,7 +188,7 @@ A lock keeps the target wherever the player looks.
 - The lock button locks the enemy under the crosshair. It moves the lock if another enemy is locked. It ends the lock when the crosshair is on the locked enemy or on nobody.
 - Tab picks the next enemy within 40 m and locks it. It takes enemies within 60 degrees of the view first.
 - A lock ends when the enemy dies, goes out of sight or is more than about 40 m from the character.
-- The locked enemy has an outline and a diamond at the crosshair.
+- The locked enemy has an outline, and a rounded square appears around the crosshair.
 
 SWTOR's option that picks the closest enemy by itself does nothing in the action camera.
 
@@ -232,6 +232,9 @@ Recoil and crosshair spread are only for show and never change what an attack hi
 | Shotgun | 0.24 | 1.4 | 6 | 80% | 1.0 | 0.40 | 1.0 |
 | Force or tech at range | 0.18 | 1.0 | 12 | 65% | 0 | 0.10 | 1.0 |
 
+- The crosshair is the ring of SWTOR's own macrobinoculars view, read from the player's game files. OpenHero tints it by what it points at. A plain dot marks the middle.
+- The crosshair shows only while the player is in combat. A stealthed character sees the stealth eye in its place, also out of combat.
+- Plain bars and corners draw the crosshair if the game's pictures cannot be read.
 - Aiming makes the crosshair up to 35% smaller.
 - Shots can open the crosshair to at most 2.5 times its size.
 - `magnetism_cone_rad` in `data/tuning/action.txt` widens or narrows every cone together. Its default is 0.18.
@@ -266,6 +269,14 @@ A survey of 17 areas found about 258,000 of them. The largest area has about 106
 - A grid of 10 m squares keeps the search fast.
 
 The `cover_points` example in `crates/cli` prints an area's points and the spots they become.
+
+### Cover and line of sight
+
+- An enemy has to see a character in cover at a height of 0.8 m. A standing character is seen at 1.5 m. A crate or a low wall between them therefore hides a character who crouches in cover.
+- An enemy who cannot see the character cannot attack them, and walks to a place with a clear line.
+- The character in cover rises to shoot, so their own attacks use the full height of 1.5 m.
+- Allies see and heal a character in cover as if they stood.
+- The height of 0.8 m is inferred. SWTOR's files do not name one.
 
 ### Taking cover
 
@@ -372,5 +383,4 @@ A change to the rules has to go through `World::set_rules`, which also clears wh
 - **Companion orders.** The action camera has no way to order a companion to attack or move.
 - **Weak points on droids and beasts.** Only a head joint counts. An enemy without one has no weak point.
 - **Shotgun feel.** The numbers exist, but nothing chooses them.
-- **Low cover and line of sight.** A low cover edge does not block an enemy's sight or shots. It only adds defense.
 - **Standing beside a corner.** SWTOR has poses for cover on the left and right side. OpenHero uses only the crouch, except for a body type that has no crouch.

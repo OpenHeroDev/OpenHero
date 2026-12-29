@@ -27,7 +27,9 @@ Keyboard and mouse and a gamepad work at the same time.
 **Cover.** Snipers and Gunslingers roll to the nearest cover spot within
 15 metres when they take cover. Cover spots are places that the game marks, such
 as the back of a crate. A spot gives 20% more defense against ranged attacks
-from its front. Your character crouches in place when no spot is near. Other
+from its front. An enemy cannot see or attack you over a crate or a low wall while
+you crouch behind it, and walks around it instead. Your character crouches in
+place when no spot is near. Other
 classes always crouch in place. Moving or jumping ends cover. Cover spots work in
 all three combat styles. They are new and have not been tested in the game yet.
 
@@ -71,7 +73,8 @@ off. Ranged characters cannot block, so they have no button for Bash. They also
 have no gamepad button for Break Free. You can give both a key or button of
 their own in the controls.
 
-A gold marker on the ground shows the cover spot at your crosshair. Snipers and
+The crosshair shows only in combat. A gold marker on the ground shows the cover
+spot in the middle of your view. Snipers and
 Gunslingers take that spot with the cover key.
 
 ### Extra rules of the Action style

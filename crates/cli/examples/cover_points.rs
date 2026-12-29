@@ -17,12 +17,12 @@ fn property_name(id: u32) -> &'static str {
         area::ROTATION => "rotation",
         area::SCALE => "scale",
         area::PARENT => "parent",
-        area::COVER_TYPE => "cvrType",
-        area::COVER_EDGE_POINT => "cvrEdgePoint",
-        area::COVER_EDGE_LENGTH => "cvrEdgeLength",
+        area::COVER_TYPE => "cover type",
+        area::COVER_EDGE_POINT => "edge point",
+        area::COVER_EDGE_LENGTH => "edge length",
         // These two are only named here. Nothing reads them.
-        0x7d9c_b993 => "cvrDirty",
-        0x1373_8cc3 => "cvrEdgeDirection",
+        0x7d9c_b993 => "changed flag",
+        0x1373_8cc3 => "edge direction",
         _ => "-",
     }
 }
