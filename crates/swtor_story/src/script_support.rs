@@ -56,7 +56,7 @@ pub const COMMANDS: &[(&str, Support)] = &[
     ("-", Working),
     ("set counter", Working),
     ("add counter", Working),
-    ("wait for owner", LogOnly),
+    ("wait for owner", Working),
     // Missions.
     ("set quest granted", Working),
     ("set quest failed", Working),
@@ -65,10 +65,10 @@ pub const COMMANDS: &[(&str, Support)] = &[
     ("take items", Working),
     ("give quest item", Working),
     ("take quest item", Working),
-    ("roll loot package", LogOnly),
+    ("roll loot package", Working),
     ("send mail", Working),
     ("achievement event", LogOnly),
-    ("unlock additional advanced class", LogOnly),
+    ("unlock additional advanced class", Working),
     // Conversations and messages.
     ("play conversation", Working),
     ("play ambush conversation", Working),
@@ -94,7 +94,7 @@ pub const COMMANDS: &[(&str, Support)] = &[
     ("deactivate dispensed encounter", Working),
     ("set attack wave", Working),
     ("set faction", Working),
-    ("set owner", LogOnly),
+    ("set owner", Working),
     ("force leash", Working),
     ("start dynamic world event", Working),
     ("stop dynamic world event", Working),
@@ -133,6 +133,20 @@ pub const COMMANDS: &[(&str, Support)] = &[
     // Codex and titles.
     ("grant codex", Working),
     ("grant title", LogOnly),
+    // Companions, styles and unlocks. The last three are saved, and nothing
+    // reads them yet.
+    ("contact revive", Working),
+    ("contact grant reaction", Working),
+    ("prime quest state", Working),
+    ("fail absent owners", Working),
+    ("stop dynamic world events from group", Working),
+    ("set discipline", Working),
+    ("mirror advanced class", Working),
+    ("reload ability packages", Working),
+    ("boost to max level", Working),
+    ("grant collection unlock", LogOnly),
+    ("grant mount", LogOnly),
+    ("grant player flair", LogOnly),
     // Sound.
     ("play sfx", Working),
     ("play sfx from camera", Working),

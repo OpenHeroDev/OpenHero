@@ -8,7 +8,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+use bevy::prelude::*;
 use flash_hud::Value;
+use viewer_area::hydra_runner::character_requests::{self, CharacterRequest};
 
 /// A `dis.*` record's short line ("Tank + Melee"), into `str/gui/disciplines`.
 const DIS_LINE: u64 = 0x4000_0044_b8f3_9070;
@@ -206,6 +208,68 @@ pub(super) fn story_class_key(class: &str) -> &str {
         "sith_inquisitor" => "sith_sorcerer",
         "agent" => "spy",
         other => other,
+    }
+}
+
+/// The last part of a record's name.
+fn tail(record: &str) -> &str {
+    record.rsplit('.').next().unwrap_or(record)
+}
+
+/// Carries out what mission scripts change about the character's combat
+/// styles, discipline and level. It waits while the kit cannot change, and
+/// until the character's own level is read.
+pub(super) fn apply_script_requests(
+    commands: &mut Commands,
+    o: &mut super::Overlay,
+    game: &mut crate::Game,
+    inventory: Option<&mut super::inventory_ui::PlayerInventory>,
+) {
+    let toon = crate::story::current_toon();
+    if character_requests::is_empty()
+        || (toon.is_some() && game.progress_toon != toon)
+        || super::commands::kit_locked(game).is_some()
+    {
+        return;
+    }
+    let mut rebuild = false;
+    for request in character_requests::take(toon) {
+        let done = match &request {
+            CharacterRequest::AddStyle(record) => {
+                crate::charselect::add_second_style(game, style_key(tail(record)))
+            }
+            CharacterRequest::MirrorStyle(record) => {
+                let changed = crate::charselect::mirror_style(game, style_key(tail(record)));
+                rebuild |= changed == Some(true);
+                changed.is_some()
+            }
+            CharacterRequest::SetDiscipline(record) => {
+                let mut parts = record.trim_start_matches("dis.").splitn(2, '.');
+                let style = parts.next().unwrap_or_default();
+                let key = options_discipline_key(style, parts.next().unwrap_or_default());
+                let changed = crate::charselect::set_discipline(game, style, key);
+                rebuild |= changed;
+                changed
+            }
+            CharacterRequest::ReloadAbilities => {
+                rebuild = true;
+                true
+            }
+            CharacterRequest::RaiseLevel(level) => {
+                crate::charselect::raise_level(game, *level);
+                true
+            }
+        };
+        info!("hydra_runner: {request:?}: done: {done}");
+    }
+    crate::charselect::save_loadouts(game);
+    o.last_discipline = None;
+    if rebuild {
+        o.last_ability_tree = None;
+        if let Some(inventory) = inventory {
+            inventory.dirty = true;
+        }
+        commands.insert_resource(crate::LoadoutRequest);
     }
 }
 

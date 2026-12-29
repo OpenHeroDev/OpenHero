@@ -280,6 +280,10 @@ pub enum WorldCommand {
         contact: String,
         arg: String,
     },
+    /// The player gets what a loot package holds.
+    RollLootPackage {
+        package: String,
+    },
     /// An enemy gives up its fight and walks home.
     ForceLeash {
         target: String,

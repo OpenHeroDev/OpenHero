@@ -121,11 +121,16 @@ pub fn change_bag(script: Option<&Script>, action: &Action, give: bool) {
         );
         return;
     };
+    queue_bag_change(give, record, asked_count(action));
+}
+
+/// Queues a change to the bag of the character now played.
+pub fn queue_bag_change(give: bool, record: String, count: u32) {
     let change = BagChange {
         toon: (openhero_state::hooks().current_toon)(),
         give,
         record,
-        count: asked_count(action),
+        count,
     };
     if let Ok(mut queue) = BAG_CHANGES.lock() {
         queue.push(change);
@@ -315,9 +320,9 @@ pub fn deliver_letter(
     }
 }
 
-/// Carries out `Send Mail`. The client files hold the words of the letters, but
-/// not which words belong to the letter a script names. It arrives without
-/// them and says so.
+/// Carries out `Send Mail`. The letter arrives with its own title and words,
+/// which `LetterTexts::script` looks up in `data/quests/letters.txt`. A letter
+/// that is not in that list arrives with a note that gives its name.
 pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
     let letter = letter.trim();
     let Some(dir) = ::input::settings_dir().filter(|_| !letter.is_empty()) else {

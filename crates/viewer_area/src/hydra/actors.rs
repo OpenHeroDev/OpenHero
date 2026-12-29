@@ -68,10 +68,18 @@ impl ActorSelector {
                 .instigator
                 .clone()
                 .or_else(|| Some(PLAYER_ACTOR.to_string())),
-            Self::InstigatorGroup | Self::InstigatorOwner => ctx
+            Self::InstigatorGroup => ctx
                 .instigator
                 .clone()
                 .or_else(|| Some(PLAYER_ACTOR.to_string())),
+            // OpenHero is played alone, so whatever no script gave another
+            // owner belongs to the player.
+            Self::InstigatorOwner => Some(
+                ctx.instigator
+                    .as_deref()
+                    .and_then(actor_owner)
+                    .unwrap_or_else(|| PLAYER_ACTOR.to_string()),
+            ),
             Self::InstigatorCompanion => Some("companion".to_string()),
             Self::PhaseOwner | Self::PhaseOwnerGroup | Self::PhaseOccupants => ctx
                 .phase_owner
@@ -186,14 +194,8 @@ struct HydraWorldState {
     actor_factions: HashMap<String, String>,
     /// Named contacts (lowercase) -> contact state.
     contacts: HashMap<String, ContactState>,
-    /// Discovered bindpoints (lowercase).
-    bindpoints: HashSet<String>,
-    /// Unlocked taxi destinations (lowercase).
-    unlocked_taxis: HashSet<String>,
-    /// Explored area/map regions (lowercase).
-    explored_areas: HashSet<String>,
-    /// Granted player titles (lowercase).
-    titles: HashSet<String>,
+    /// Actor (lowercase) -> the owner a script gave it.
+    actor_owners: HashMap<String, String>,
     /// Quick travel forbidden flag in current area/phase.
     quick_travel_forbidden: bool,
     /// Current phase difficulty mode.
@@ -218,6 +220,7 @@ pub fn clear_area_registries() {
         s.cleared_encounters.clear();
         s.actor_states.clear();
         s.actor_factions.clear();
+        s.actor_owners.clear();
         s.quick_travel_forbidden = false;
         let player_key = norm(PLAYER_ACTOR);
         s.actor_tags.retain(|k, _| k == &player_key);
@@ -428,6 +431,22 @@ pub fn actor_faction(actor: &str) -> Option<String> {
         .and_then(|s| s.actor_factions.get(&actor_key).cloned())
 }
 
+/// Gives `actor` an owner (`Set Owner`, `Set Active and Owned`).
+pub fn set_actor_owner(actor: &str, owner: &str) {
+    let (actor, owner) = (norm(actor), owner.trim());
+    if !actor.is_empty()
+        && !owner.is_empty()
+        && let Ok(mut s) = state().lock()
+    {
+        s.actor_owners.insert(actor, owner.to_string());
+    }
+}
+
+/// The owner a script gave `actor`.
+pub fn actor_owner(actor: &str) -> Option<String> {
+    state().lock().ok()?.actor_owners.get(&norm(actor)).cloned()
+}
+
 pub fn update_contact(op: &str, contact: &str, arg: &str) {
     let key = norm(contact);
     if key.is_empty() {
@@ -436,7 +455,7 @@ pub fn update_contact(op: &str, contact: &str, arg: &str) {
     if let Ok(mut s) = state().lock() {
         let entry = s.contacts.entry(key).or_default();
         match op.trim().to_ascii_lowercase().as_str() {
-            "contact add at status" | "contact set status" => {
+            "contact add at status" | "contact set status" | "contact revive" => {
                 entry.status = arg.trim().to_string();
             }
             "contact modify influence" => {
@@ -473,47 +492,6 @@ pub fn has_contact(contact: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn record_bindpoint(bindpoint: &str) {
-    let key = norm(bindpoint);
-    if !key.is_empty()
-        && let Ok(mut s) = state().lock()
-    {
-        s.bindpoints.insert(key);
-    }
-}
-
-#[allow(dead_code)]
-pub fn has_bindpoint(bindpoint: &str) -> bool {
-    let key = norm(bindpoint);
-    !key.is_empty()
-        && state()
-            .lock()
-            .map(|s| s.bindpoints.contains(&key))
-            .unwrap_or(false)
-}
-
-pub fn record_unlocked_taxi(terminal: &str) {
-    let key = norm(terminal);
-    if !key.is_empty()
-        && let Ok(mut s) = state().lock()
-    {
-        s.unlocked_taxis.insert(key);
-    }
-}
-
-pub fn record_area_explored(area: &str, explored: bool) {
-    let key = norm(area);
-    if !key.is_empty()
-        && let Ok(mut s) = state().lock()
-    {
-        if explored {
-            s.explored_areas.insert(key);
-        } else {
-            s.explored_areas.remove(&key);
-        }
-    }
-}
-
 pub fn set_quick_travel_forbidden(forbid: bool) {
     if let Ok(mut s) = state().lock() {
         s.quick_travel_forbidden = forbid;
@@ -526,15 +504,6 @@ pub fn is_quick_travel_forbidden() -> bool {
         .lock()
         .map(|s| s.quick_travel_forbidden)
         .unwrap_or(false)
-}
-
-pub fn record_title(title: &str) {
-    let key = norm(title);
-    if !key.is_empty()
-        && let Ok(mut s) = state().lock()
-    {
-        s.titles.insert(key);
-    }
 }
 
 #[allow(dead_code)]

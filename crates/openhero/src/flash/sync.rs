@@ -23,6 +23,7 @@ pub(super) fn send(
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
     area: Option<Res<viewer::AreaPlay>>,
+    mut inventory: Option<ResMut<super::inventory_ui::PlayerInventory>>,
 ) {
     if crate::ccs::active() && !game.as_deref().is_some_and(|g| g.flash_prefs_open) {
         return;
@@ -69,6 +70,14 @@ pub(super) fn send(
             shared_install.as_deref().map(|s| &*s.0),
             shared_catalog.as_deref().map(|c| &*c.0),
             area.as_deref().map(|a| a.id.as_str()),
+        );
+    }
+    if let Some(g) = game.as_deref_mut() {
+        super::discipline::apply_script_requests(
+            &mut commands,
+            &mut overlay,
+            g,
+            inventory.as_deref_mut(),
         );
     }
     for msg in crate::hydra_runner::take_system_messages() {

@@ -10,14 +10,20 @@
 
 #[path = "hydra/actors.rs"]
 pub mod actors;
+#[path = "hydra/character_requests.rs"]
+pub mod character_requests;
 #[path = "hydra/commands.rs"]
 pub mod commands;
 #[path = "hydra/conditions.rs"]
 pub mod conditions;
+#[path = "hydra/owner_wait.rs"]
+pub mod owner_wait;
 #[path = "hydra/queues.rs"]
 pub mod queues;
 #[path = "hydra/script_items.rs"]
 pub mod script_items;
+#[path = "hydra/script_records.rs"]
+pub mod script_records;
 #[path = "hydra/timers.rs"]
 pub mod timers;
 #[path = "hydra/travel_requests.rs"]
@@ -788,6 +794,7 @@ pub fn run(world: &mut World) {
     for fire in timers::advance_timers(dt, &here) {
         enqueue_event(&fire.script, &fire.event, &fire.area, false, fire.ctx);
     }
+    owner_wait::step(world, dt);
 
     let install_catalog = match (
         world.get_resource::<viewer::SharedInstall>(),

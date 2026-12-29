@@ -391,6 +391,167 @@ pub(crate) fn take_style(
     .unwrap_or(Ok(None))
 }
 
+/// The options' (loadout, discipline) indices of a combat style's discipline.
+fn indices_of_discipline(style: &str, key: &str) -> Option<(usize, usize)> {
+    input::options::DISCIPLINES
+        .iter()
+        .enumerate()
+        .find_map(|(li, list)| {
+            let di = list
+                .iter()
+                .position(|d| d.advanced == style && d.key == key)?;
+            Some((li, di))
+        })
+}
+
+/// Each Force discipline and the one that plays the same in the other
+/// faction's style: `(style, discipline, mirror style, mirror discipline)`.
+/// Only Force styles have mirrors in the scripts.
+const MIRRORS: [(&str, &str, &str, &str); 12] = [
+    ("guardian", "defense", "juggernaut", "immortal"),
+    ("guardian", "focus", "juggernaut", "rage"),
+    ("guardian", "vigilance", "juggernaut", "vengeance"),
+    ("sentinel", "combat", "marauder", "carnage"),
+    ("sentinel", "concentration", "marauder", "fury"),
+    ("sentinel", "watchman", "marauder", "annihilation"),
+    ("sage", "balance", "sorcerer", "madness"),
+    ("sage", "seer", "sorcerer", "corruption"),
+    ("sage", "telekinetics", "sorcerer", "lightning"),
+    ("shadow", "combat", "assassin", "darkness"),
+    ("shadow", "infiltration", "assassin", "deception"),
+    ("shadow", "serenity", "assassin", "hatred"),
+];
+
+/// The mirror of a discipline, as (style, discipline).
+fn mirror_of(style: &str, key: &str) -> Option<(&'static str, &'static str)> {
+    MIRRORS.iter().find_map(|&(s, d, ms, md)| {
+        if (s, d) == (style, key) {
+            Some((ms, md))
+        } else {
+            ((ms, md) == (style, key)).then_some((s, d))
+        }
+    })
+}
+
+/// Makes `style` the second one of a character who fights as `now`. `false`
+/// when both are chosen or it is theirs already.
+fn put_second_style(state: &mut LoadoutState, style: &str, now: &str) -> bool {
+    if state.second_style.is_some() || now == style || state.first_style.as_deref() == Some(style) {
+        return false;
+    }
+    state.first_style = Some(now.into());
+    state.second_style = Some(style.into());
+    state.second_style_unlocked = true;
+    true
+}
+
+/// Gives the character a second combat style, as a mission does. They go on
+/// fighting with the one in use.
+pub(crate) fn add_second_style(game: &Game, style: &str) -> bool {
+    let fits = kit_of_style(style).is_some()
+        && origin_key().is_none_or(|o| crate::flash::style_matches_origin(o, style));
+    let now = game.menu.gameplay.chosen().advanced;
+    fits && with_loadouts(game, |state| {
+        put_second_style(state, style, now).then_some(())
+    })
+    .is_some()
+}
+
+/// Turns the combat style `style` and its loadouts into the mirror style.
+/// Their bars are left empty, which gives the mirror's default bar. `false`
+/// when the character does not have the style or has its mirror too.
+fn put_mirror_style(state: &mut LoadoutState, style: &str, now: &str) -> bool {
+    let Some(other) = MIRRORS.iter().find_map(|&(s, _, m, _)| match style {
+        x if x == s => Some(m),
+        x if x == m => Some(s),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let has = |wanted: &str| {
+        now == wanted
+            || state.first_style.as_deref() == Some(wanted)
+            || state.second_style.as_deref() == Some(wanted)
+    };
+    if !has(style) || has(other) {
+        return false;
+    }
+    for chosen in [&mut state.first_style, &mut state.second_style] {
+        if chosen.as_deref() == Some(style) {
+            *chosen = Some(other.into());
+        }
+    }
+    for kit in &mut state.slots {
+        if style_of_kit(kit) != style {
+            continue;
+        }
+        if let Some((li, di)) = mirror_of(style, &kit.discipline_key)
+            .and_then(|(style, key)| indices_of_discipline(style, key))
+        {
+            (kit.loadout_key, kit.discipline_key) = kit_keys(li, di);
+            kit.quickbar.clear();
+        }
+    }
+    true
+}
+
+/// Swaps a combat style of the character for its mirror. Returns whether the
+/// style in use changed, or `None` when nothing did.
+pub(crate) fn mirror_style(game: &mut Game, style: &str) -> Option<bool> {
+    keep_active_kit(game);
+    let now = game.menu.gameplay.chosen();
+    with_loadouts(game, |state| {
+        put_mirror_style(state, style, now.advanced).then_some(())
+    })?;
+    if now.advanced != style {
+        return Some(false);
+    }
+    let (style, key) = mirror_of(now.advanced, now.key)?;
+    let (loadout, discipline) = indices_of_discipline(style, key)?;
+    game.menu.gameplay.loadout = loadout;
+    game.menu.gameplay.discipline = discipline;
+    game.bar_layout.clear();
+    Some(true)
+}
+
+/// Changes to another discipline of the style in use.
+pub(crate) fn set_discipline(game: &mut Game, style: &str, key: &str) -> bool {
+    let now = game.menu.gameplay.chosen();
+    if now.advanced != style || now.key == key {
+        return false;
+    }
+    let Some((loadout, discipline)) = indices_of_discipline(style, key) else {
+        return false;
+    };
+    game.menu.gameplay.loadout = loadout;
+    game.menu.gameplay.discipline = discipline;
+    game.menu.gameplay.reset_utilities();
+    game.bar_layout.clear();
+    true
+}
+
+/// The level a raise to `level` ends at, and how many levels it adds. `None`
+/// when the character is that high already.
+fn raise_from(now: u8, level: u8) -> Option<(u8, u8)> {
+    let highest = sim::progression::ProgressionTable::shared()
+        .xp_to_next
+        .len();
+    let level = level.min(u8::try_from(highest).unwrap_or(u8::MAX));
+    let gained = level.checked_sub(now).filter(|n| *n > 0)?;
+    Some((level, gained))
+}
+
+/// Raises the character to `level`, one level after another, so that each
+/// level's abilities open. A character already that high stays as they are.
+pub(crate) fn raise_level(game: &mut Game, level: u8) {
+    let Some((level, gained)) = raise_from(game.player_level, level) else {
+        return;
+    };
+    game.player_xp = 0;
+    // One point fills each level here, so the points are the levels gained.
+    crate::experience::grant_with_needs(game, u32::from(gained), "level boost", level, |_| 1);
+}
+
 /// Writes the kit in use and the loadouts into `toon`.
 fn put_loadouts(toon: &mut Toon, game: &Game) {
     let g = &game.menu.gameplay;
@@ -2844,6 +3005,73 @@ mod origin_tests {
         assert_eq!(origin_of_class(" Sith_Sorcerer "), Some("Sith Inquisitor"));
         assert_eq!(origin_of_class("spy"), Some("Imperial Agent"));
         assert_eq!(origin_of_class("nobody"), None);
+    }
+
+    #[test]
+    fn a_mission_gives_the_second_style_once() {
+        let mut state = LoadoutState {
+            second_style_unlocked: false,
+            ..Default::default()
+        };
+        assert!(!put_second_style(&mut state, "guardian", "guardian"));
+        assert!(put_second_style(&mut state, "sorcerer", "guardian"));
+        assert_eq!(state.first_style.as_deref(), Some("guardian"));
+        assert_eq!(state.second_style.as_deref(), Some("sorcerer"));
+        assert!(state.second_style_unlocked);
+        assert!(!put_second_style(&mut state, "shadow", "guardian"));
+        assert_eq!(state.second_style.as_deref(), Some("sorcerer"));
+        // The style is saved with the character.
+        let mut t = toon(12);
+        t.first_style = state.first_style;
+        t.second_style = state.second_style;
+        t.second_style_unlocked = true;
+        assert_eq!(Toon::read(12, &t.write()).unwrap(), t);
+    }
+
+    #[test]
+    fn a_mirrored_style_takes_its_loadouts_along() {
+        for (style, key, mirror, mirror_key) in MIRRORS {
+            assert!(indices_of_discipline(style, key).is_some(), "{style} {key}");
+            assert!(
+                indices_of_discipline(mirror, mirror_key).is_some(),
+                "{mirror} {mirror_key}"
+            );
+            assert_eq!(mirror_of(mirror, mirror_key), Some((style, key)));
+        }
+        let (li, di) = indices_of_discipline("guardian", "focus").unwrap();
+        let mut kit = bare_kit(li, di, [1; 8]);
+        kit.quickbar = vec!["7".into()];
+        let mut state = LoadoutState {
+            first_style: Some("guardian".into()),
+            second_style: Some("sorcerer".into()),
+            slots: vec![kit],
+            ..Default::default()
+        };
+        assert!(!put_mirror_style(&mut state, "sentinel", "guardian"));
+        assert!(!put_mirror_style(&mut state, "sniper", "guardian"));
+        assert!(put_mirror_style(&mut state, "guardian", "guardian"));
+        assert_eq!(state.first_style.as_deref(), Some("juggernaut"));
+        assert_eq!(state.second_style.as_deref(), Some("sorcerer"));
+        let kit = &state.slots[0];
+        assert_eq!(style_of_kit(kit), "juggernaut");
+        assert_eq!(kit.discipline_key, "rage");
+        assert!(kit.quickbar.is_empty());
+    }
+
+    #[test]
+    fn a_script_raises_the_level_and_sets_the_discipline() {
+        assert_eq!(raise_from(72, 75), Some((75, 3)));
+        assert_eq!(raise_from(79, 200), Some((80, 1)));
+        assert_eq!(raise_from(75, 75), None);
+        assert_eq!(raise_from(80, 75), None);
+
+        let mut game = crate::new_game(true);
+        let (li, di) = indices_of_discipline("guardian", "defense").unwrap();
+        game.menu.gameplay.loadout = li;
+        game.menu.gameplay.discipline = di;
+        assert!(!set_discipline(&mut game, "sentinel", "combat"));
+        assert!(set_discipline(&mut game, "guardian", "vigilance"));
+        assert_eq!(game.menu.gameplay.chosen().key, "vigilance");
     }
 
     #[test]

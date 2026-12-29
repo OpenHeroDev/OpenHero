@@ -6,9 +6,10 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use viewer_area::hydra_runner::{actors::target_matches, travel_requests};
+use viewer_area::hydra_runner::{actors::target_matches, script_items, travel_requests};
 
 use super::*;
+use crate::loot_tables::{Foe, FoeKind, LootConfig, LootTables, PlayerGear, Rng};
 
 /// Something asked for the defeated player to return to the medical center.
 static RETURN: AtomicBool = AtomicBool::new(false);
@@ -44,6 +45,55 @@ fn enemies_named(g: &Game, target: &str) -> Vec<EntityId> {
         })
         .map(|u| u.id)
         .collect()
+}
+
+/// Rolls the item a script's loot package gives the player.
+///
+/// The game files name the packages by number and do not hold what is in
+/// them. The item comes from the same estimated tables as a chest's
+/// (`loot_tables`), at the player's level and for their class.
+fn roll_package(tables: &LootTables, player: &PlayerGear, level: u32, seed: u64) -> Option<String> {
+    let chest = Foe {
+        level,
+        toughness: 5,
+        kind: FoeKind::Humanoid,
+        junk: "npchumanoid",
+    };
+    let rolled = tables.roll(&chest, player, 0.0, true, &mut Rng::new(seed));
+    rolled.items.into_iter().next()
+}
+
+/// The estimated loot tables, read when a script first rolls a package.
+fn package_tables(catalog: &swtor_world::catalog::PrototypeCatalog) -> &'static LootTables {
+    static TABLES: std::sync::OnceLock<LootTables> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let names: Vec<String> = ["itm.eq.random.", crate::loot::JUNK_PREFIX]
+            .iter()
+            .flat_map(|prefix| catalog.names_starting_with(prefix))
+            .collect();
+        let mut tables = LootTables::from_names(names.iter().map(String::as_str));
+        tables.config = LootConfig::load();
+        tables
+    })
+}
+
+/// Carries out `Roll Loot Package`: the item goes in the player's bag.
+fn give_package(game: &Game, catalog: &swtor_world::catalog::PrototypeCatalog, package: &str) {
+    let class = viewer::run_env::var("OPENHERO_CLASS").unwrap_or_else(|_| "jedi_knight".into());
+    let discipline = viewer::run_env::var("OPENHERO_DISCIPLINE").ok();
+    let smart = viewer::run_env::var("OPENHERO_SMART_LOOT").as_deref() != Ok("0");
+    let player = PlayerGear::of_class_and_discipline(&class, discipline.as_deref(), smart);
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64);
+    let level = u32::from(game.player_level.max(1));
+    match roll_package(package_tables(catalog), &player, level, seed) {
+        Some(item) => {
+            info!("hydra_world: loot package {package} gives {item}");
+            script_items::queue_bag_change(true, item, 1);
+        }
+        None => warn!("hydra_world: loot package {package}: the tables hold no item"),
+    }
 }
 
 /// Opens or closes the medical centers that `spawner` places. Returns how
@@ -761,6 +811,10 @@ pub fn consume_hydra_commands(
             WorldCommand::ContactUpdate { op, contact, arg } => {
                 info!("hydra_world: Contact {op} on '{contact}' ({arg})");
             }
+            WorldCommand::RollLootPackage { package } => match shared_catalog.as_deref() {
+                Some(catalog) => give_package(&game, &catalog.0, &package),
+                None => warn!("hydra_world: loot package {package}: the game files are not read"),
+            },
             WorldCommand::ForceLeash { target } => {
                 let mut sent = 0usize;
                 for id in enemies_named(&game, &target) {
@@ -844,6 +898,26 @@ mod tests {
             switch_medical_centers(&mut centers, &placed, "spn.test.other", false),
             0
         );
+    }
+
+    #[test]
+    fn a_loot_package_gives_one_item_near_the_player_s_level() {
+        let names = [
+            "itm.eq.random.chest.medium.premium.level_010",
+            "itm.eq.random.chest.medium.premium.level_050",
+        ];
+        let mut tables = LootTables::from_names(names);
+        assert_eq!(tables.gear.len(), 2);
+        // Every roll asks for the quality these two have.
+        tables.config.rarity_weights = [[0, 1, 0]; 6];
+        let player = PlayerGear::of_class("jedi_knight");
+        for seed in 1..20 {
+            assert_eq!(
+                roll_package(&tables, &player, 12, seed).as_deref(),
+                Some(names[0])
+            );
+        }
+        assert_eq!(roll_package(&LootTables::default(), &player, 12, 1), None);
     }
 
     #[test]

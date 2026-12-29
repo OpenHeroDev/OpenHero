@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use swtor_story::hydra::{Action, Script};
+use swtor_story::script_unlocks::UnlockKind;
 
 use super::actors::{self, resolve_actor, resolve_actor_with_key, target_matches};
+use super::character_requests::{self, CharacterRequest};
 use super::conditions;
 use super::queues::{
     self, ActorContext, AnimCommand, AudioCommand, CameraShakeCommand, GuiCommand, MovementCommand,
@@ -13,6 +15,7 @@ use super::queues::{
 };
 use super::script_items;
 use super::travel_requests::{self, BindRequest, TaxiRequest};
+use super::{owner_wait, script_records};
 use crate::Game;
 
 /// Parses a `Fade to Color` / `Fade from Color` argument string for RGB and duration.
@@ -531,11 +534,36 @@ pub fn dispatch_command(
                     Some(o) => o.parse::<u64>().ok(),
                     None => None,
                 };
+                if let Some(owner) = owner.as_deref() {
+                    actors::set_actor_owner(target, owner);
+                }
                 apply_active_state_owned(world, target, true, owner_id);
                 queues::push_world(WorldCommand::SetActiveAndOwned {
                     target: target.to_string(),
                     owner,
                 });
+            }
+            true
+        }
+
+        // The owner is who `INSTIGATOR OWNER` means in the actor's scripts.
+        "set owner" => {
+            let owner = resolve_actor(Some(arg), ctx, thread_target);
+            if let (Some(target), Some(owner)) = (resolved_subj.as_deref().or(raw_subj), owner) {
+                actors::set_actor_owner(target, &owner);
+            }
+            true
+        }
+        "wait for owner" => {
+            if !owner_wait::start(world, ctx, script_name, area, arg) {
+                info!("hydra_runner: Wait For Owner: no walking character runs {script_name:?}");
+            }
+            true
+        }
+        // The player owns every escort, so only their absence can fail it.
+        "fail absent owners" => {
+            if owner_wait::owner_missed(world, ctx) {
+                apply_quest_lifecycle(world, "set quest failed", arg);
             }
             true
         }
@@ -554,7 +582,6 @@ pub fn dispatch_command(
                 arg.to_string()
             };
             if !bp.is_empty() {
-                actors::record_bindpoint(&bp);
                 travel_requests::push_bind(BindRequest::Discover(bp.clone()));
                 queues::push_gui(GuiCommand::DiscoverBindpoint { bindpoint: bp });
             }
@@ -567,7 +594,6 @@ pub fn dispatch_command(
                 arg.to_string()
             };
             if !term.is_empty() {
-                actors::record_unlocked_taxi(&term);
                 travel_requests::push_taxi(TaxiRequest::Unlock(term.clone()));
                 queues::push_gui(GuiCommand::UnlockTaxiDestination { terminal: term });
             }
@@ -595,7 +621,6 @@ pub fn dispatch_command(
         // needs no consent, so both do the same.
         "bind to mapnote" | "force bind to mapnote" => {
             if !arg.is_empty() {
-                actors::record_bindpoint(arg);
                 travel_requests::push_bind(BindRequest::Bind(arg.to_string()));
             }
             true
@@ -644,7 +669,7 @@ pub fn dispatch_command(
             } else {
                 arg.to_string()
             };
-            actors::record_area_explored(&region, true);
+            character_requests::save_unlock(UnlockKind::Explored, &region, true);
             queues::push_gui(GuiCommand::SetAreaExplored {
                 area: region,
                 explored: true,
@@ -657,7 +682,7 @@ pub fn dispatch_command(
             } else {
                 arg.to_string()
             };
-            actors::record_area_explored(&region, false);
+            character_requests::save_unlock(UnlockKind::Explored, &region, false);
             queues::push_gui(GuiCommand::SetAreaExplored {
                 area: region,
                 explored: false,
@@ -674,7 +699,7 @@ pub fn dispatch_command(
         }
         "grant title" => {
             if !arg.is_empty() {
-                actors::record_title(arg);
+                character_requests::save_unlock(UnlockKind::Title, arg, true);
                 queues::push_gui(GuiCommand::GrantTitle {
                     title: arg.to_string(),
                 });
@@ -942,6 +967,10 @@ pub fn dispatch_command(
             }
             true
         }
+        "stop dynamic world events from group" => {
+            stop_event_group(world, arg);
+            true
+        }
         "set all companions status to hidden" => {
             let hidden = !arg.eq_ignore_ascii_case("false")
                 && !arg.eq_ignore_ascii_case("off")
@@ -1085,7 +1114,8 @@ pub fn dispatch_command(
         | "delete companion"
         | "contact modify influence"
         | "contact set influence level"
-        | "contact set role" => {
+        | "contact set role"
+        | "contact revive" => {
             let contact = opt_str
                 .map(str::to_string)
                 .or_else(|| resolved_subj.clone())
@@ -1097,6 +1127,58 @@ pub fn dispatch_command(
                 contact,
                 arg: arg.to_string(),
             });
+            true
+        }
+
+        "contact grant reaction" => {
+            grant_reaction(world, action, opt_str, arg);
+            true
+        }
+
+        // --- The character's styles, level, rewards and unlocks ---
+        "roll loot package" => {
+            queues::push_world(WorldCommand::RollLootPackage {
+                package: arg.to_string(),
+            });
+            true
+        }
+        "unlock additional advanced class" => {
+            character_requests::push(CharacterRequest::AddStyle(record_name(world, arg)));
+            true
+        }
+        "mirror advanced class" => {
+            character_requests::push(CharacterRequest::MirrorStyle(record_name(world, arg)));
+            true
+        }
+        "set discipline" => {
+            character_requests::push(CharacterRequest::SetDiscipline(record_name(world, arg)));
+            true
+        }
+        "reload ability packages" => {
+            character_requests::push(CharacterRequest::ReloadAbilities);
+            true
+        }
+        "boost to max level" => {
+            match character_requests::boost_level(arg) {
+                Some(level) => character_requests::push(CharacterRequest::RaiseLevel(level)),
+                None => warn!("hydra_runner: {}: no level is known for {arg}", action.name),
+            }
+            true
+        }
+        "prime quest state" => {
+            prime_missions(world, arg);
+            true
+        }
+        "grant collection unlock" => {
+            character_requests::save_unlock(UnlockKind::Collection, arg, true);
+            true
+        }
+        "grant mount" => {
+            character_requests::save_unlock(UnlockKind::Mount, arg, true);
+            true
+        }
+        "grant player flair" => {
+            character_requests::save_unlock(UnlockKind::Flair, arg, true);
             true
         }
 
@@ -1115,17 +1197,92 @@ pub fn dispatch_command(
         }
 
         // --- Auxiliary commands ---
-        "achievement event"
-        | "unlock additional advanced class"
-        | "space combat encounter"
-        | "wait for owner"
-        | "roll loot package"
-        | "set owner" => {
+        "achievement event" | "space combat encounter" => {
             info!("hydra_runner: auxiliary command {} ({arg})", action.name);
             true
         }
 
         _ => false,
+    }
+}
+
+/// The record a command names by its id, which scripts write with or without a
+/// sign. A name stands for itself.
+fn record_name(world: &World, arg: &str) -> String {
+    let id = arg
+        .parse::<u64>()
+        .ok()
+        .or_else(|| arg.parse::<i64>().ok().map(|id| id as u64));
+    id.and_then(|id| {
+        let install = &world.get_resource::<viewer::SharedInstall>()?.0;
+        let catalog = &world.get_resource::<viewer::SharedCatalog>()?.0;
+        catalog.name_by_id(install, id)
+    })
+    .unwrap_or_else(|| arg.to_string())
+}
+
+fn read_record(world: &World, name: &str) -> Option<fmt_swtor::gom::fields::Fields> {
+    let install = &world.get_resource::<viewer::SharedInstall>()?.0;
+    let catalog = &world.get_resource::<viewer::SharedCatalog>()?.0;
+    catalog.fields_by_name(install, name).ok()
+}
+
+/// Carries out `Stop Dynamic World Events From Group`.
+fn stop_event_group(world: &mut World, group: &str) {
+    let events = group
+        .parse::<i64>()
+        .ok()
+        .zip(read_record(world, script_records::EVENT_GROUPS_RECORD))
+        .map(|(id, record)| script_records::events_in_group(&record, id))
+        .unwrap_or_default();
+    if events.is_empty() {
+        warn!("hydra_runner: the game files name no world event in the group {group}");
+        return;
+    }
+    let mut phases = world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
+    for event in events {
+        phases.stop_world_event(&event.to_string());
+    }
+}
+
+/// Carries out `Contact Grant Reaction`. The reaction pays the contact the
+/// command names, or else the companion who is out.
+fn grant_reaction(world: &mut World, action: &Action, contact: Option<&str>, reaction: &str) {
+    let points = read_record(world, script_records::REACTIONS_RECORD)
+        .and_then(|record| script_records::reaction_influence(&record, reaction));
+    let who = match contact {
+        Some(contact) => resolve_companion_spec_id(world, action, contact, ""),
+        None => world
+            .get_resource::<Game>()
+            .and_then(|g| g.world.companions().summoned_id()),
+    };
+    let (Some(points), Some(who)) = (points, who) else {
+        info!("hydra_runner: the reaction {reaction} pays nobody ({contact:?}, {points:?})");
+        return;
+    };
+    if let Some(mut game) = world.get_resource_mut::<Game>() {
+        game.world.quests.add_influence(who, points);
+        (openhero_state::hooks().save_quests)(&mut game);
+    }
+}
+
+/// Carries out `Prime Quest State`. The mission that marks the story before a
+/// season as done counts as finished.
+fn prime_missions(world: &mut World, season: &str) {
+    let marker = season
+        .parse::<i64>()
+        .ok()
+        .zip(read_record(world, script_records::SEASONS_RECORD))
+        .and_then(|(season, record)| script_records::season_marker(&record, season));
+    let Some(marker) = marker else {
+        warn!("hydra_runner: Prime Quest State: the game files name no mission for {season}");
+        return;
+    };
+    if let Some(mut game) = world.get_resource_mut::<Game>()
+        && game.world.quests.progress(marker).is_none()
+    {
+        game.world.quests.finish(marker);
+        (openhero_state::hooks().save_quests)(&mut game);
     }
 }
 
@@ -1310,6 +1467,15 @@ fn apply_companion_command(
             if let Some(id) = spec_id {
                 let unlocked = !arg.eq_ignore_ascii_case("locked") && arg != "0";
                 game.world.companions_mut().set_unlocked(id, unlocked);
+                changed = true;
+            }
+        }
+        // A revived contact is back in the list with the influence it had. It
+        // can be called only when the script says so.
+        "contact revive" => {
+            if let Some(id) = spec_id {
+                let usable = arg.eq_ignore_ascii_case("cntAllianceStatus_Summonable");
+                game.world.companions_mut().set_unlocked(id, usable);
                 changed = true;
             }
         }
@@ -1547,6 +1713,114 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_revived_contact_keeps_its_influence() {
+        let _guard = crate::hydra_runner::test_guard();
+        let mut world = World::new();
+        world.insert_resource(crate::config::new_game(false));
+        let mut revive = |status: &str| {
+            {
+                let mut game = world.resource_mut::<Game>();
+                let roster = game.world.companions_mut();
+                roster.grant(KIRA);
+                roster.set_influence(KIRA, 700);
+                roster.set_unlocked(KIRA, false);
+            }
+            let action = make_action("Contact Revive", Some(KIRA), status);
+            assert!(dispatch_command(
+                &mut world,
+                &action,
+                "contact revive",
+                &ActorContext::default(),
+                None,
+                None,
+                ""
+            ));
+            let game = world.resource::<Game>();
+            let kira = game.world.companions().get(KIRA).unwrap();
+            (kira.unlocked, kira.influence)
+        };
+        assert_eq!(revive("cntAllianceStatus_Summonable"), (true, 700));
+        assert_eq!(revive("cntAllianceStatus_Hidden"), (false, 700));
+        let _ = queues::take_world_commands();
+    }
+
+    #[test]
+    fn character_commands_reach_their_queue() {
+        let _guard = crate::hydra_runner::test_guard();
+        let mut world = World::new();
+        let me = (openhero_state::hooks().current_toon)();
+        let _ = character_requests::take(me);
+        let _ = queues::take_world_commands();
+        for (name, arg) in [
+            (
+                "Unlock Additional Advanced Class",
+                "class.pc.advanced.sorcerer",
+            ),
+            ("Mirror Advanced Class", "class.pc.advanced.guardian"),
+            ("Set Discipline", "dis.guardian.vigilance"),
+            ("Reload Ability Packages", ""),
+            ("Boost To Max Level", "chrInGameBoost_Six"),
+            ("Boost To Max Level", "chrInGameBoost_One"),
+            ("Roll Loot Package", "5279214163414692802"),
+        ] {
+            run_on(&mut world, name, Some("INSTIGATOR"), arg);
+        }
+        assert_eq!(
+            character_requests::take(me),
+            [
+                CharacterRequest::AddStyle("class.pc.advanced.sorcerer".into()),
+                CharacterRequest::MirrorStyle("class.pc.advanced.guardian".into()),
+                CharacterRequest::SetDiscipline("dis.guardian.vigilance".into()),
+                CharacterRequest::ReloadAbilities,
+                CharacterRequest::RaiseLevel(80),
+            ]
+        );
+        assert_eq!(
+            queues::take_world_commands(),
+            [WorldCommand::RollLootPackage {
+                package: "5279214163414692802".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn an_owner_set_by_a_script_is_who_its_actor_belongs_to() {
+        let _guard = crate::hydra_runner::test_guard();
+        actors::clear_all_registries();
+        let mut world = World::new();
+        let ctx = ActorContext {
+            instigator: Some("npc.a.scout".into()),
+            ..Default::default()
+        };
+        let owner = || resolve_actor(Some("INSTIGATOR OWNER"), &ctx, None);
+        assert_eq!(owner().as_deref(), Some(actors::PLAYER_ACTOR));
+        run_on(&mut world, "Set Owner", Some("npc.a.scout"), "npc.a.leader");
+        assert_eq!(owner().as_deref(), Some("npc.a.leader"));
+        actors::clear_all_registries();
+    }
+
+    /// Without the game files, or without anyone to pay, these commands change
+    /// nothing and do not fail.
+    #[test]
+    fn commands_that_read_records_do_nothing_without_them() {
+        let _guard = crate::hydra_runner::test_guard();
+        let mut world = World::new();
+        world.insert_resource(crate::config::new_game(false));
+        let before = world.resource::<Game>().world.quests.to_text();
+        run_on(
+            &mut world,
+            "Stop Dynamic World Events From Group",
+            None,
+            "7",
+        );
+        run_on(&mut world, "Contact Grant Reaction", None, "a_reaction");
+        run_on(&mut world, "Prime Quest State", None, "3");
+        run_on(&mut world, "Fail Absent Owners", None, "qst.a");
+        run_on(&mut world, "Wait For Owner", None, "30");
+        assert_eq!(world.resource::<Game>().world.quests.to_text(), before);
     }
 
     #[test]
