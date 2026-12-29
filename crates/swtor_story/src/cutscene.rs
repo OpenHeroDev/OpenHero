@@ -507,16 +507,31 @@ const AUTO_RANGES: [(f32, [[f32; 3]; 3]); 14] = [
     (1.5, [[0.3, 7.5, 0.35], [0.3, 7.5, 0.35], [0.5, 15.0, 0.0]]),
     (2.0, [[0.3, 7.5, 0.35], [0.2, 7.5, 0.35], [0.1, 10.0, 0.25]]),
     (2.5, [[0.2, 7.5, 0.35], [0.2, 7.5, 0.35], [0.0, 15.0, 0.0]]),
-    (3.0, [[0.25, 7.5, 0.35], [0.25, 7.5, 0.35], [0.2, 0.55, 0.0]]),
+    (
+        3.0,
+        [[0.25, 7.5, 0.35], [0.25, 7.5, 0.35], [0.2, 0.55, 0.0]],
+    ),
     (3.5, [[0.3, 10.0, 0.5], [0.3, 10.0, 0.5], [0.3, 10.0, 0.5]]),
-    (4.0, [[0.0, 0.918, 0.0], [0.3, 10.0, 0.5], [0.0, 0.918, 0.0]]),
-    (4.5, [[0.7, 15.0, 0.35], [0.7, 15.0, 0.35], [0.2, 0.65, 0.0]]),
+    (
+        4.0,
+        [[0.0, 0.918, 0.0], [0.3, 10.0, 0.5], [0.0, 0.918, 0.0]],
+    ),
+    (
+        4.5,
+        [[0.7, 15.0, 0.35], [0.7, 15.0, 0.35], [0.2, 0.65, 0.0]],
+    ),
     (5.0, [[0.2, 10.0, 0.5], [0.4, 10.0, 0.5], [0.2, 10.0, 0.0]]),
     (6.0, [[0.3, 10.0, 0.5], [0.4, 10.0, 0.5], [0.3, 10.0, 0.0]]),
     (7.0, [[0.3, 10.0, 0.5], [0.55, 10.0, 0.5], [0.3, 10.0, 0.0]]),
-    (8.0, [[0.4, 10.0, 0.51], [0.6, 10.0, 0.51], [0.4, 10.0, 0.0]]),
+    (
+        8.0,
+        [[0.4, 10.0, 0.51], [0.6, 10.0, 0.51], [0.4, 10.0, 0.0]],
+    ),
     (10.0, [[0.4, 10.0, 0.5], [0.7, 10.0, 0.5], [0.4, 10.0, 0.0]]),
-    (12.0, [[0.5, 10.0, 0.5], [0.75, 10.1, 0.5], [0.5, 10.0, 0.0]]),
+    (
+        12.0,
+        [[0.5, 10.0, 0.5], [0.75, 10.1, 0.5], [0.5, 10.0, 0.0]],
+    ),
 ];
 /// The same for the two templates that hold for every distance.
 const AUTO_CLOSE_UP: [f32; 3] = [0.2, 0.5, 0.8];
@@ -1836,11 +1851,8 @@ impl Director {
             // conversation. `AUTO_RANGES` serves for the others.
             for auto in &decoded.auto_cameras {
                 if !auto_templates.contains_key(&auto.template)
-                    && let Ok(fields) = catalog.find_fields_by_name(
-                        install,
-                        &auto.template,
-                        &stg::CAM_FOCUS_FIELDS,
-                    )
+                    && let Ok(fields) =
+                        catalog.find_fields_by_name(install, &auto.template, &stg::CAM_FOCUS_FIELDS)
                 {
                     let values = stg::depth_of_field(&fields).unwrap_or_default();
                     auto_templates.insert(auto.template.clone(), values);
@@ -4486,13 +4498,7 @@ mod tests {
         };
         let mut dir = director_on("stg.focus", stage);
         assert!(dir.focus.is_none(), "no camera, no depth of field");
-        let node = filmed(
-            1,
-            &[
-                (0.0, "stg.focus:CAM1"),
-                (2.0, "stg.focus:CAM2"),
-            ],
-        );
+        let node = filmed(1, &[(0.0, "stg.focus:CAM1"), (2.0, "stg.focus:CAM2")]);
         dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
         let depth = |dir: &Director| dir.focus.expect("a focus").now().depth;
         assert_eq!(depth(&dir), 0.2);

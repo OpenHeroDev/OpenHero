@@ -252,7 +252,9 @@ fn trigger_ready_and_arm(
     true
 }
 
-fn is_conversation_action(a: &hydra::Action) -> bool {
+/// Whether an action plays a conversation: one in person, an ambush or a holo
+/// transmission.
+pub fn is_conversation_action(a: &hydra::Action) -> bool {
     (a.name.contains("Conversation") || a.name.eq_ignore_ascii_case("Play Transmission"))
         && a.arg.starts_with("cnv.")
 }
@@ -2319,8 +2321,7 @@ mod tests {
         let room = volumes
             .iter()
             .find(|v| {
-                v.kind == hydra::TRIGGER_PHASE_INSIDE
-                    && v.name.eq_ignore_ascii_case("kor_spindral")
+                v.kind == hydra::TRIGGER_PHASE_INSIDE && v.name.eq_ignore_ascii_case("kor_spindral")
             })
             .unwrap();
         let away = [room.centre[0] + 1000.0, room.centre[1], room.centre[2]];

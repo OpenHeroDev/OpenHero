@@ -821,6 +821,7 @@ fn load_slot_into_session(
     let meta = restore_save_slot(&dir, cid, slot_id)?;
     // The slot takes the place of everything a scene changed.
     game.forget_scene();
+    crate::story::forget_intro();
     crate::flash::built_saber::mark_changed();
     crate::flash::codex::reload();
     crate::flash::currencies::reload();

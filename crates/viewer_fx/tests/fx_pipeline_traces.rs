@@ -3626,7 +3626,10 @@ fn trace_16_innervate_on_its_caster_and_on_an_ally() {
                 .fold(f32::MAX, f32::min);
             assert!(nearest < 1.5, "a bolt ends {nearest} m from the ally");
         }
-        eprintln!("[trace 16] target {target:?}: {seen:?}, {} bolts", bolts.len());
+        eprintln!(
+            "[trace 16] target {target:?}: {seen:?}, {} bolts",
+            bolts.len()
+        );
         caster_action_finished(caster, true);
         app.update();
     }

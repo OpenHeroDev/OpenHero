@@ -240,7 +240,7 @@ static COMING_SCENE: AtomicU64 = AtomicU64::new(0);
 fn plays_conversation(actions: &[Action]) -> bool {
     actions
         .iter()
-        .any(|a| !a.ignored && a.name.contains("Conversation") && a.arg.starts_with("cnv."))
+        .any(|a| !a.ignored && crate::area_triggers::is_conversation_action(a))
 }
 
 /// Whether a script asked for since the scene with this number began has yet to
@@ -2104,7 +2104,8 @@ mod tests {
     fn apply_placeable_state_off_unlocks_esseles_lounge_door() {
         let _guard = test_guard();
         clear_area_state();
-        let record = "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge";
+        let record =
+            "plc.location.flashpoint.republic.act_one.capital.object.repship_smalldoor_lounge";
         let mut world = World::new();
         let mut pp = openhero_state::phases::PhasedPlaceables::default();
         pp.push(openhero_state::phases::PhasedPlaceableEntry {

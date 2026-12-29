@@ -64,9 +64,15 @@ impl KeptVariables {
     pub fn now() -> Self {
         Self {
             numbers: script_vars().lock().map(|v| v.clone()).unwrap_or_default(),
-            texts: script_str_vars().lock().map(|v| v.clone()).unwrap_or_default(),
+            texts: script_str_vars()
+                .lock()
+                .map(|v| v.clone())
+                .unwrap_or_default(),
             counters: counters().lock().map(|v| v.clone()).unwrap_or_default(),
-            contacts: CONTACT_STATUSES.lock().map(|v| v.clone()).unwrap_or_default(),
+            contacts: CONTACT_STATUSES
+                .lock()
+                .map(|v| v.clone())
+                .unwrap_or_default(),
         }
     }
 

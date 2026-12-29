@@ -21,7 +21,10 @@ fn main() {
             );
         }
         for a in &stage.auto_cameras {
-            println!("  {} of {} with {}: {}", a.name, a.subject, a.other, a.template);
+            println!(
+                "  {} of {} with {}: {}",
+                a.name, a.subject, a.other, a.template
+            );
         }
     }
 }

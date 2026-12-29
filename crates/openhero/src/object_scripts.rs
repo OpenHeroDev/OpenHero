@@ -178,7 +178,7 @@ fn run_script_on_use(
         && group
             .actions
             .iter()
-            .any(|a| a.name.contains("Conversation") && a.arg.starts_with("cnv."))
+            .any(viewer_area::area_triggers::is_conversation_action)
     {
         g.begin_scene();
     }

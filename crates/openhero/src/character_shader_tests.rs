@@ -1436,8 +1436,9 @@ fn a_white_wall_does_not_bloom_and_a_fixture_does() {
     assert!(!extract.contains("smoothstep"));
 
     // The same sums on the CPU, with the client's default bloom numbers.
-    let [emissive_scale, _, cutoff, intensity] =
-        viewer::uber::SwtorLightingUniform::default().bloom_params.to_array();
+    let [emissive_scale, _, cutoff, intensity] = viewer::uber::SwtorLightingUniform::default()
+        .bloom_params
+        .to_array();
     let share: f32 = bloom
         .split("const MASKED_SHARE: f32 = ")
         .nth(1)
@@ -1455,7 +1456,10 @@ fn a_white_wall_does_not_bloom_and_a_fixture_does() {
     assert_eq!(extracted(1.0, highlight(1.0, 0.1, 0.5), 0.0), 0.0);
     // A lamp fixture whose glow is 0.7 in sRGB, over a diffuse colour of 0.8.
     let shown = Color::srgb(0.7, 0.7, 0.7).to_linear().red;
-    assert!(shown < cutoff, "a test of its brightness would leave it out");
+    assert!(
+        shown < cutoff,
+        "a test of its brightness would leave it out"
+    );
     assert!(extracted(shown, 0.0, 0.7 / 0.8) > 0.1);
     // A strong highlight on polished metal blooms as well.
     assert!(extracted(0.9, highlight(1.0, 0.9, 1.0), 0.0) > 0.0);

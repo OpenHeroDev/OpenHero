@@ -1079,13 +1079,7 @@ pub fn step_fx_instances(
         ResMut<Assets<crate::distortion::DistortionMaterial>>,
     ),
     mut sound_queue: ResMut<FxSoundQueue>,
-    (
-        cameras,
-        bodies,
-        places,
-        children,
-        skies,
-    ): (
+    (cameras, bodies, places, children, skies): (
         Query<
             (
                 &GlobalTransform,
@@ -4474,11 +4468,7 @@ mod timer_tests {
         schedule.run(&mut world);
 
         assert!(
-            world
-                .get::<FxInstance>(npc_new)
-                .unwrap()
-                .owned
-                .is_empty(),
+            world.get::<FxInstance>(npc_new).unwrap().owned.is_empty(),
             "new distant non-player effect node must be refused when over budget"
         );
         assert!(

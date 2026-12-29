@@ -137,6 +137,12 @@ pub fn read_input(
         }
         return;
     }
+    // A scene whose conversation has yet to open, because the screen fades
+    // first, is left the same way.
+    if g.scene.open().is_some() && !g.menu.open && keys.just_pressed(KeyCode::Escape) {
+        g.close_talk(true);
+        return;
+    }
     for k in keys.get_just_pressed() {
         g.mapper.press(Source::Key(key_name(*k)));
         double_tap(g, *k, real.elapsed().as_millis() as u64);
@@ -5820,7 +5826,9 @@ pub fn step(
     if let Some(ch) = g.interact_channel {
         let pos = walk.feet(&g.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
         let hurt = channel_broken_by_damage(&g.interactables, ch.target_id, &g.world.events);
-        if ch.broken_by_move(pos) || jumping || hurt {
+        // Nothing can be gained while a scene holds saving back, so the object
+        // stays as it is for later.
+        if ch.broken_by_move(pos) || jumping || hurt || g.saves_held() {
             g.interact_channel = None;
             g.log.push("interaction cancelled".into());
         } else if ch.finished(g.world.now) {

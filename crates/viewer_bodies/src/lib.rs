@@ -15313,8 +15313,7 @@ mod m1_tests {
             ("bmn", Some(name)),
         );
         world.flush();
-        let [hand, hip] =
-            [(); 2].map(|()| world.spawn((Transform::IDENTITY, ChildOf(root))).id());
+        let [hand, hip] = [(); 2].map(|()| world.spawn((Transform::IDENTITY, ChildOf(root))).id());
         let mut body = world.get_mut::<SkinnedBody>(root).unwrap();
         let anchor = body.melee_pieces[0];
         body.weapon_homes = vec![(anchor, hand, hip)];

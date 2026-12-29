@@ -460,12 +460,7 @@ fn put_player_back(world: &mut World, place: Place) {
         game.facing = place.facing;
         game.body_yaw = place.body_yaw;
         game.rig.yaw = place.camera_yaw;
-        if let Some(me) = game
-            .world
-            .units
-            .iter_mut()
-            .find(|u| u.id == viewer::PLAYER)
-        {
+        if let Some(me) = game.world.units.iter_mut().find(|u| u.id == viewer::PLAYER) {
             me.position = place.position;
         }
     }

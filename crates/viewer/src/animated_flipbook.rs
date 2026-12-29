@@ -19,7 +19,8 @@ use bevy::shader::{ShaderDefVal, ShaderRef};
 
 use crate::bindless::Bindless;
 
-pub type AnimatedFlipbookMaterial = ExtendedMaterial<StandardMaterial, Bindless<AnimatedFlipbookExt>>;
+pub type AnimatedFlipbookMaterial =
+    ExtendedMaterial<StandardMaterial, Bindless<AnimatedFlipbookExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct AnimatedFlipbookUniform {

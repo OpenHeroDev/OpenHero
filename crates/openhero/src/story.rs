@@ -519,6 +519,7 @@ pub(crate) fn apply_start(
     // Nothing is saved until the intro plays. A character file with an area
     // would never play it again.
     game.forget_scene();
+    forget_intro();
     game.scene.intro_waits = true;
     // A new character: this mission alone, at the intro's step.
     game.world.quests = sim::quests::Log::default();
@@ -679,6 +680,13 @@ pub(crate) fn play_intro(
                 shared_catalog.as_deref(),
                 pending,
             ) else {
+                // Saving waits for the intro, so it must not wait forever.
+                if run.since.elapsed().as_secs_f32() > INTRO_WAIT_SECONDS {
+                    game.log
+                        .push("story intro: the game's files never came".into());
+                    game.scene.intro_waits = false;
+                    commands.remove_resource::<StoryRun>();
+                }
                 return;
             };
             let names = match catalog
@@ -756,6 +764,7 @@ pub(crate) fn play_intro(
     }
     let from = game.log.len();
     let intro = Intro {
+        toon: current_toon(),
         npc: npc.name.clone(),
         conversation: run.start.conversation.clone(),
         node: run.start.node,
@@ -795,12 +804,22 @@ pub(crate) fn play_intro(
 /// it part way (Escape) and talking to the NPC again starts it over.
 #[derive(Clone)]
 struct Intro {
+    /// The character whose story it opens.
+    toon: Option<u32>,
     npc: String,
     conversation: String,
     node: i64,
 }
 
 static INTRO: Mutex<Option<Intro>> = Mutex::new(None);
+
+/// Forgets an intro that was left part way, because the story is read again
+/// from a file or starts over.
+pub(crate) fn forget_intro() {
+    if let Ok(mut intro) = INTRO.lock() {
+        *intro = None;
+    }
+}
 
 /// Opens `intro`'s conversation with its NPC from the intro's own start
 /// node.
@@ -839,7 +858,7 @@ pub(crate) fn reopen_intro(
         .lock()
         .ok()
         .and_then(|i| i.clone())
-        .filter(|i| i.npc == npc)
+        .filter(|i| i.npc == npc && i.toon == current_toon())
     else {
         return false;
     };
@@ -854,7 +873,10 @@ pub(crate) fn has_pending_intro(npc_name: &str) -> bool {
     INTRO
         .lock()
         .ok()
-        .and_then(|i| i.as_ref().map(|intro| intro.npc == npc_name))
+        .and_then(|i| {
+            i.as_ref()
+                .map(|intro| intro.npc == npc_name && intro.toon == current_toon())
+        })
         .unwrap_or(false)
 }
 
