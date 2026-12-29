@@ -207,8 +207,10 @@ placeholders until records are read for them.
 rolls to the nearest cover spot within 15 m. The spots come from the area files
 of the install. A spot gives 20% more defense against Ranged attacks from its
 front. The character crouches in place when there is no spot in reach, and every
-other class always does. The roll's range and speed, and the angle a spot
-protects, are inferred, because SWTOR's server decides them. The
+other class always does. An enemy has to see a character in cover at a height of
+0.8 m, so a crate or a low wall hides anyone who crouches behind it. A standing
+character is seen at 1.5 m. The roll's range and speed, the angle a spot
+protects and the height of 0.8 m are inferred, because SWTOR's server decides them. The
 [action camera design](ACTION-CAMERA-DESIGN.md#cover) has the details. Cover
 spots have not been tested in the game yet.
 

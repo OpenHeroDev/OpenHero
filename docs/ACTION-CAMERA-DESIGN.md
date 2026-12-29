@@ -4,7 +4,8 @@ This document describes the action style, which is one of OpenHero's three comba
 The other two are the Classic style, which plays as SWTOR does, and the Tactical style.
 The action style is off by default.
 
-**Nothing in this document has been tested in the game yet.** The code was finished on 29 December 2026.
+**Nobody has tried anything in this document in the game yet.** The code was finished on 29 December 2026.
+It passes the automated tests, and cover was also run on the real files of one area ([Testing](#testing)).
 Every number below was read from the code.
 Numbers marked as inferred or as chosen by feel are not from SWTOR's data.
 
@@ -177,7 +178,7 @@ The crosshair picks the target in two steps.
 2. If there is none, the visible enemy nearest to the crosshair becomes the target, if it is inside the weapon's cone.
 
 The cone's size depends on the weapon ([Weapon feel](#weapon-feel)).
-The camera finds enemies up to 40 m from the character.
+The camera finds enemies up to 40 m from the character. The camera's own distance behind the character does not shorten this.
 
 - Another enemy has to be clearly nearer to the crosshair to take over.
 - A target that slips out of the cone stays for 0.4 seconds.
@@ -245,7 +246,7 @@ Recoil and crosshair spread are only for show and never change what an attack hi
 
 Cover has two forms.
 
-- **Crouching in place** works for every class, as it did before.
+- **Crouching in place** works for every class, as it did before. Low cover also hides a character who crouches this way.
 - **A cover spot** is a place that SWTOR's area files mark, such as the back of a crate. Only Snipers and Gunslingers can use one.
 
 ### Cover spots from SWTOR's data
@@ -276,6 +277,7 @@ The `cover_points` example in `crates/cli` prints an area's points and the spots
 - An enemy who cannot see the character cannot attack them, and walks to a place with a clear line.
 - The character in cover rises to shoot, so their own attacks use the full height of 1.5 m.
 - Allies see and heal a character in cover as if they stood.
+- This works in all three combat styles and for every unit in cover.
 - The height of 0.8 m is inferred. SWTOR's files do not name one.
 
 ### Taking cover
@@ -331,6 +333,8 @@ It is on the Combat page of the Addons tab in Preferences.
 - The ring holds the hotbar's abilities first, in the bar's order. The character's other active abilities follow, and then the kinds of item in the bag. The groups have a small gap between them. Passive abilities are left out.
 - The kinds of item are medpacs, stims and adrenals. Other usable items, such as grenades, are not on the wheel.
 - Items of one kind share one entry. An outer rim lists each of them, best first. Pushing further out or turning the mouse wheel picks one.
+- An entry does not show how many charges an ability has left.
+- Items on the wheel do not work while SWTOR's Flash HUD is off. The hotbar itself cannot hold items.
 - At most 28 entries and 7 rim items show at once. The mouse wheel turns a longer ring.
 - The game runs at 25% speed while the wheel is open. The player can turn this off.
 - An entry that cannot be used is dim, and the middle of the wheel says why or how long is left.
@@ -377,9 +381,45 @@ An older OpenHero build cannot read the updated control files of the action styl
 
 A change to the rules has to go through `World::set_rules`, which also clears what a switched-off rule left on each character.
 
+The files in `data/profiles` list the default controls. The `write_profiles` example of the `input` crate writes them again after a change.
+
+## What changed in the other styles
+
+- The Classic and Tactical styles no longer have the free 4 m dodge.
+- The second shot of a flurry and the shot of an off-hand weapon now meet the defense that cover gives.
+- A kill by the off-hand weapon after the main hand missed is now reported.
+- Low cover hides a character who crouches in cover.
+
+## Testing
+
+These results are from 29 December 2026.
+
+- The automated tests of the crates that this work changed pass.
+- The existing traces on real game data pass. They cover blasters, lightsabers, lightning, particles, dodge rolls and other effects.
+- The crosshair's pictures are read from the install at the expected size.
+- Every cover clip exists in the two humanoid clip folders that the test reads. SWTOR's cover script brings its dust and its slide sound.
+
+The test `crates/viewer_area/tests/cover_live.rs` sends a character to a sample of Tython's cover spots, with the area's real walls and terrain.
+
+| Step | Spots |
+|---|---|
+| Tried, starting 3 m behind the spot | 204 |
+| Reached | 173 |
+| Reached, and a standing character is visible to an enemy 10 m in front | 108 |
+| Of those 108, a crouched character is hidden | 58 |
+| Of those 108, the character can shoot back | 107 |
+
+About half of the exposed spots therefore give the extra defense without hiding the character.
+At one spot the enemy could see the standing character, but the character could not see the enemy. The area's collision can answer differently for the two directions of one line. Cover did not cause this, because the character's own view is the same with and without it.
+
+**Look at these first in the game:** the roll to cover, the cover poses, the head test on real skeletons, the strength of the recoil, and the place of the endurance bar.
+
 ## Not done
 
-- **Testing.** Nothing has been tried in the game. The roll to cover against real walls, the head test on real skeletons, the strength of the recoil and the place of the endurance bar need a look first.
+- **Assault cannon.** It has no aiming pose.
+- **Hits in cover.** A character in cover plays the standing hit reactions.
+- **Headshot mark.** The mark can appear before the damage number while a shot is in flight.
+- **Gamepad.** The Classic and Tactical styles have no button for the ability wheel.
 - **Companion orders.** The action camera has no way to order a companion to attack or move.
 - **Weak points on droids and beasts.** Only a head joint counts. An enemy without one has no weak point.
 - **Shotgun feel.** The numbers exist, but nothing chooses them.

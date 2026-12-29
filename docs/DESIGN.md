@@ -238,9 +238,12 @@ button. A block covers the front half circle.
   style. They break an interruptible cast and lock that ability for a while.
 
 **Cover spots** are part of SWTOR and work in every style. Snipers and
-Gunslingers roll to the spots that the area files place.
+Gunslingers roll to the spots that the area files place. Low cover hides a
+character of any class who crouches behind it.
 
 **The ability wheel** is an option for every style and is off by default.
+
+**The crosshair** uses SWTOR's own art and shows only in combat.
 
 Most numbers of this style are placeholders to tune in play.
 

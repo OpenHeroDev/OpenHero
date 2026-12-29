@@ -28,10 +28,11 @@ Keyboard and mouse and a gamepad work at the same time.
 15 metres when they take cover. Cover spots are places that the game marks, such
 as the back of a crate. A spot gives 20% more defense against ranged attacks
 from its front. An enemy cannot see or attack you over a crate or a low wall while
-you crouch behind it, and walks around it instead. Your character crouches in
-place when no spot is near. Other
-classes always crouch in place. Moving or jumping ends cover. Cover spots work in
-all three combat styles. They are new and have not been tested in the game yet.
+you crouch behind it, and walks around it instead. Many spots give the extra
+defense without hiding you. Your character crouches in place when no spot is
+near. Other classes always crouch in place, and low cover hides them too. Moving
+or jumping ends cover. Cover works in all three combat styles. The cover spots
+are new and have not been tried in the game yet.
 
 **Action style** adds an action camera, which SWTOR does not have. The enemy at
 your crosshair is your target, and SWTOR's own rules decide whether your attack
@@ -73,9 +74,10 @@ off. Ranged characters cannot block, so they have no button for Bash. They also
 have no gamepad button for Break Free. You can give both a key or button of
 their own in the controls.
 
-The crosshair shows only in combat. A gold marker on the ground shows the cover
-spot in the middle of your view. Snipers and
-Gunslingers take that spot with the cover key.
+The crosshair shows only in combat. While you are stealthed, an eye takes its
+place, and the eye also shows out of combat. For Snipers and Gunslingers, a gold
+marker on the ground shows the cover spot in the middle of your view. The cover
+key takes that spot.
 
 ### Extra rules of the Action style
 
@@ -131,8 +133,8 @@ style. Point at an entry with the mouse or the right stick, and let go to use it
 Letting go in the middle uses nothing. The wheel holds the abilities on your
 hotbar first, then your other abilities, and then the medpacs, stims and
 adrenals in your bag. The mouse wheel turns a long ring, and it also picks
-between several items of one kind. The game runs at 25% speed while the wheel is
-open, and you can turn that off.
+between several items of one kind. Grenades are not on the wheel. The game runs
+at 25% speed while the wheel is open, and you can turn that off.
 
 **Tactical style** adds a pause and a line of up to six actions, like *Knights
 of the Old Republic*. The rules are still SWTOR's own. Turn it on in the same

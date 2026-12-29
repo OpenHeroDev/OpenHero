@@ -37,6 +37,9 @@ up.
 - **Animations, sound and dust.** Characters with a pistol, two pistols or a
   rifle use SWTOR's own cover poses, dive rolls and cover shots. The roll plays
   SWTOR's own slide sound and dust.
+- **Low cover.** An enemy has to see a unit in cover at 0.8 m above the ground
+  instead of 1.5 m, so a crate or a low wall hides it. The unit's own sight and
+  its allies' sight stay at 1.5 m.
 - **The action style.** The single rule switch is gone. `sim::Rules` has ten
   separate switches, and blocking now lets 50% of weapon damage through instead
   of 25%.
@@ -48,13 +51,15 @@ These values are inferred, because the game files do not hold them:
 - the protected angle of 90 degrees to each side of the spot's front, and the
   20% defense of a natural spot
 - the clear way at 50 cm above the ground
+- the height of 0.8 m at which an enemy sees a unit in cover
 - the size of an exclusion box, which is 1 m to each side times its scale
 - the rule that an exclusion scaled by more than 100 removes all cover from its
   area
 - keeping manual points and points with a width of zero
 
-The first things to check in the game are the roll against real walls, the
-direction a spot protects, and the poses.
+The test `cover_live` ran the roll, the protected side and the line of sight on
+Tython's real walls. `ACTION-CAMERA-DESIGN.md` has the results. The first things
+to check in the game are the roll, the direction a spot protects, and the poses.
 
 The older sections below say in several places that `AE-M06` is open. They
 describe the state on their own dates.

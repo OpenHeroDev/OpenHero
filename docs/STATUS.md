@@ -27,6 +27,19 @@ Automated tests cover these changes, and several of the tests read the real game
 - **Hair detail.** Hair colours are drawn at full detail. Before, they were drawn at half detail, which made some hair look flat. Nearly black hair still looks flat.
 - **Planet reports.** The `tor planet` command reports on one planet, and `tor diff` compares two saved reports. `tor quest --check` says for each mission task whether it can be finished.
 
+### Action camera and cover
+
+These changes are on a branch and are not in `main` yet. The automated tests pass, but nobody has tried the changes in the game. [`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) has the details.
+
+- **Action camera.** The action style now follows the action camera of Guild Wars 2. The enemy at the crosshair is the target, and SWTOR's own rules decide whether an attack hits. The style is off by default ([#143](https://github.com/OpenHeroDev/OpenHero/issues/143)).
+- **Blocking and aiming.** The right mouse button and Q block for melee characters and aim for ranged characters. The middle mouse button locks the target.
+- **Extra rules.** Dodge rolls, blocking, light and heavy attacks, bash, break free, off balance, combat sprint, free aim, an aiming bonus and headshots each have their own switch. Only blocking is on by default.
+- **Crosshair.** The crosshair uses SWTOR's own art and shows only in combat.
+- **Cover spots.** Snipers and Gunslingers roll to the cover spots that SWTOR's areas mark, in every combat style. They use SWTOR's own cover poses, dive rolls, slide sound and dust.
+- **Low cover.** An enemy cannot see or attack a character who crouches in cover behind a crate or a low wall.
+- **Ability wheel.** A wheel holds the hotbar's abilities, the other abilities, and the medpacs, stims and adrenals in the bag. It works in every combat style and is off by default.
+- **Dodging.** The Classic and Tactical styles no longer have a free 4 m dodge.
+
 ## Added on 26 December 2026
 
 - **Touch screens on Linux (X11).** A tap now counts as a left click. Before, a tap moved the cursor but pressed nothing. It has not been tried on a Steam Deck or another touch screen yet ([#36](https://github.com/OpenHeroDev/OpenHero/issues/36)).
@@ -37,7 +50,7 @@ These changes are on `main`. Automated tests cover most of them, and many of the
 
 - **Galaxy map.** The holo console aboard the ship and the Galaxy Map entry in the menu bar open the game's own galaxy map. It shows the planets the character has unlocked, with their prices, level ranges and descriptions. Aboard the ship, Travel Now docks the ship at the planet. Anywhere else, it takes the player to the planet's surface. The map does not show space combat missions, world events or group members yet.
 - **Starting weapons.** A new character holds the weapon and off-hand item that the game's data gives their combat style. Force users start with a training blade or an electrostaff, not with a lightsaber.
-- **Lightsaber marks.** A lit lightsaber burns marks into walls and floors and leaves cuts on the characters it hits. SWTOR does not have this effect. The Lightsaber Marks option on the Lightsaber Effects page of the Addons tab in Preferences turns it off.
+- **Lightsaber marks.** A lit lightsaber burns marks into walls and floors and leaves cuts on the characters it hits. The look is OpenHero's own. SWTOR has slash marks of its own, which it draws mostly on critical hits, and OpenHero does not draw those yet ([note](LIGHTSABER-SLASH-MARKS.md)). The Lightsaber Marks option on the Lightsaber Effects page of the Addons tab in Preferences turns it off.
 - **Lightsaber smear.** A lightsaber that is swung fast leaves a white fan of light with a coloured rim, as in the films. SWTOR does not have this effect. The Lightsaber Smear option on the Lightsaber Effects page of the Addons tab in Preferences turns it on, and it is off by default.
 - **Phase walls.** SWTOR's green wall fills the entrance of a story area the player may enter, and its red wall fills one the player may not enter yet. The red wall is solid from outside. The class, the level and the active mission step decide which one shows. The Hide Open Phase Walls option on the Graphics page hides the green walls, and it is off by default. The walls have not been seen in the game yet.
 - **Rounded lightsaber blades.** A lightsaber's blade can be drawn as a round beam, so it does not look like a star from its tip. SWTOR draws the blade as several flat planes that cross. The Rounded Lightsaber Blades option on the Lightsaber Effects page of the Addons tab in Preferences turns it on, and it is off by default.

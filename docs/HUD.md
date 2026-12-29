@@ -4,6 +4,11 @@ The last section of `UI-PARTS.md` covers the generic window route. This file is
 about the combat HUD, which the game builds from many small movies rather than
 one.
 
+The crosshair, the endurance bar, the cover marker and the ability wheel are
+OpenHero's own and are not part of SWTOR's combat HUD. The crosshair's pictures
+come from the game's macrobinoculars view.
+[`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) describes all four.
+
 ## What the install says
 
 Every HUD element is its own movie, and the big movie `ui_hud` places none of

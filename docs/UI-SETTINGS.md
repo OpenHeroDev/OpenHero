@@ -78,11 +78,27 @@ left here is what the parts are *for*.
 `input/options.rs` is a row the window grows, because both are driven from the
 same array.
 
-The counts and tables in this section and the next describe an older list.
-`ROWS` has grown since. On 29 December 2026 it gained the action style's preset,
-its ten rule switches, "Ground Abilities on the Target", and two rows for the
-ability wheel. It also gained the bindings for the new controls. The Block
-binding is now called "Block or aim (hold)". The player finds these settings on
+On 29 December 2026 `ROWS` has 103 rows. 36 of them are bindings, 66 are
+settings and actions, and the last one is the reset. The tables in this section
+and the page counts in the next one describe the older list of 39 rows, which
+this design was planned around.
+
+These rows belong to the action style and the ability wheel:
+
+- **Rules:** the preset and the ten rule switches.
+- **Ground abilities:** "Ground Abilities on the Target" and the quick cast mode.
+- **Camera:** shoulder offset, height, shoulder side, the changing field of view,
+  and free orbit out of combat.
+- **Controls:** dodge on a double tap, repeating light attacks while the button is
+  held, and the bar layout.
+- **Display:** crosshair opacity, the interact prompt, the minimal HUD and the
+  compass.
+- **Ability wheel:** the wheel itself and its slow motion.
+- **Bindings:** Attack, "Block or aim (hold)", Dodge, Bash, Break free, Swap
+  shoulder, Bar swap, "Abilities 7 to 12 (hold)", "Ability wheel (hold)", Take
+  cover, Lock target, "Action camera on/off" and "Free the cursor".
+
+The player finds these settings on
 the Action Style and Combat pages of the Addons tab, and
 [`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) describes them.
 

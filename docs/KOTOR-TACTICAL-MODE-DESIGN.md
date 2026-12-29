@@ -82,6 +82,7 @@ Selectable in Options under **Combat style** (`Classic / Action / KOTOR Tactical
 
 ### A. Multi-Step Queue & Tactical State (`crates/play`, `crates/sim`)
 - **Extend `crates/play/src/queue.rs`:**
+  - The rules of the action style are all off in this style. Cover spots, low cover and the ability wheel work in it, and a choice on the wheel is lined up like any other ([`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md)).
   - Keep `play::queue::Queue` (single 400 ms pre-GCD buffer) intact for Classic/Action styles.
   - Add `TacticalQueue` (a fixed-capacity ring buffer, e.g. `[Option<QueuedAction>; 6]`, zero heap allocations) storing `QueuedAction { press: Press, target: Option<EntityId> }`.
   - On each unpaused sim tick when `busy_until <= now`, `TacticalQueue::pop_ready()` emits the next `Intent` using the exact same `World::use_ability` path.

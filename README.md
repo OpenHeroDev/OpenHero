@@ -28,6 +28,9 @@ I have experience with game/software development, but not much on the coding fro
 - **Action camera.** An optional combat style where the enemy at your crosshair is
   your target. Dodging, blocking and other extra rules each have their own
   switch. The current version has not been tested in the game yet.
+- **Cover and ability wheel.** Snipers and Gunslingers roll to the game's own
+  cover spots, and an optional wheel holds abilities and items. Both work in
+  every combat style, and neither has been tested in the game yet.
 - **Story.** Missions, voiced conversations and cutscenes, and companions.
 - **Travel.** Area doors, elevators, taxis and the galaxy map.
 - **Interface.** The game's own HUD, inventory, maps, menus, and docked Preferences and Addons window.
