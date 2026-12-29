@@ -150,6 +150,12 @@ impl ModelLevels {
         Some((level, self.schema.span(level, self.present)?))
     }
 
+    /// The model's occluder: a mesh at level -3, which is never drawn and
+    /// marks what nothing can be seen through. The game uses only the first.
+    pub fn occluder(&self) -> Option<usize> {
+        self.levels.iter().position(|&level| level == -3)
+    }
+
     /// The levels that are drawn at some distance.
     pub fn reached(&self) -> [bool; LEVELS] {
         std::array::from_fn(|level| self.schema.span(level, self.present).is_some())
@@ -306,6 +312,15 @@ mod tests {
         assert_eq!(levels.span(2), Some((2, (0.0034, 0.05))));
         assert_eq!(levels.span(3), None, "a portal is not drawn");
         assert_eq!(levels.reached(), [true, true, true, false]);
+        assert_eq!(levels.occluder(), None);
+
+        let hiding = gr2::Detail {
+            schema: None,
+            levels: vec![0, -2, -3, -3],
+        };
+        let hiding = ModelLevels::new(&model, Some(&hiding), &schemas);
+        assert_eq!(hiding.occluder(), Some(2), "the first one");
+        assert_eq!(hiding.span(2), None, "an occluder is not drawn");
 
         let unread = ModelLevels::new(&model, None, &schemas);
         assert_eq!(unread.span(1), Some((0, (0.0, 0.06))));

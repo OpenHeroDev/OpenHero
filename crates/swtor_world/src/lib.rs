@@ -27,6 +27,7 @@ pub mod minimap;
 pub mod models;
 pub mod music;
 pub mod names;
+pub mod occluder_walls;
 pub mod occlusion;
 pub mod palette;
 pub mod pcs;

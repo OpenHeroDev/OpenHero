@@ -103,7 +103,7 @@ anything. The log counts what the pass hides and what it costs — its own
 time each frame and each look that decoded a prop's maps (`occlusion: 12 of
 412 placed props hidden …; pass 0.08 ms/frame smoothed; 118 maps decoded in
 3 looks, 214.5 ms in all (last 41.2 ms)`) — and it is off unless
-`OPENHERO_OCCLUSION=1` turns it on. While it is off, every prop draws and is
+`OPENHERO_OCCLUSION=boxes` turns it on. While it is off, every prop draws and is
 decoded as the area is built. `tor occlusion <area id> [--eye x,y,z] [--look
 x,y,z] [--fov deg]` checks a frame without opening the viewer: from the eye
 given, or the arrival path's own, it builds the same grid the pass builds,

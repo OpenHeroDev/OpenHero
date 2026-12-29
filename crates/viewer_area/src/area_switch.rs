@@ -201,6 +201,7 @@ pub fn unload_area(world: &mut World) -> usize {
         crate::area_prefetch::AreaGeometryBuild,
         openhero_state::CharacterUpscalePairs,
         crate::area_stream::PropChunks,
+        crate::occluder_walls::OccluderWalls,
         crate::area_stream::RoomPvs,
         crate::area_stream::AreaNpcPatrols,
         crate::area_stream::PendingAreaNpcs,

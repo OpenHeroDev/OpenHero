@@ -262,7 +262,7 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_PLAYER` | An `npc.…` or `npp.…` record the player wears in an area, skinned to its body type and playing that body type's idle, walk, run and backward clips. The options screen's Player model row switches to Kira Carsen, Vette, Doc or Scourge after the area loads. |
 | `OPENHERO_CLIP`, `OPENHERO_IDLE_CLIP`, `OPENHERO_WALK_CLIP` | A `.jba` clip, or a `find:` name to search for, to play on the mannequin and the placeholder player. Without the idle and walk ones, `OPENHERO_CLIP` is used for both. A dressed player uses its own body type's clips instead. |
 | `OPENHERO_SKELETON` | The skeleton the clips are played on, instead of the built-in one. |
-| `OPENHERO_OCCLUSION=1` | Turns the occlusion pass on (`1`, `on`, `true` or `yes`). It is off by default, and every prop then draws and is decoded as the area is built. |
+| `OPENHERO_OCCLUSION=0` | Draws objects that are behind the occluder walls which the game's level designers placed. By default (unset or `1`) those objects are not drawn. `boxes` uses the boxes of large props instead of the walls, for comparison, and decodes a prop's textures when it first comes into view. |
 | `OPENHERO_LIGHT_PROFILE` | The room lighting profile to light the area with, instead of the one belonging to the room the arrival point stands in. `tor lights <area id>` prints the profiles an area carries. |
 | `OPENHERO_LIGHT_SCALE` | A multiplier on the lights a room's profile makes, so two runs can be compared without a build. |
 | `OPENHERO_LAMP_LIGHT` | A multiplier on the lights an area places in its rooms, so their share of the light can be tried without a build. |

@@ -728,7 +728,8 @@ pub struct AreaMaterials {
     /// What the log line last said, so it is only rewritten when the library
     /// has decoded something new.
     pub reported: usize,
-    /// Whether the occlusion pass runs: only `OPENHERO_OCCLUSION=1` turns it on.
+    /// Whether the occlusion pass over the props' own boxes runs: only
+    /// `OPENHERO_OCCLUSION=boxes` turns it on.
     pub enabled: bool,
     /// Maximum draw distance in metres for placed props (0 disables).
     pub draw_distance: f32,

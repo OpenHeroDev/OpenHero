@@ -4644,6 +4644,51 @@ pub fn show_area(
                 });
             }
             let model_levels = read_model_levels(&install, &unique_paths);
+            // The designers' occluder shapes. Placeables are left out, since
+            // a use or a mission can move or hide them. So is the sky, which
+            // is drawn at another scale.
+            let walls = if viewer::occlusion_mode() == viewer::OcclusionMode::Walls {
+                // Models that draw nothing, such as the plain occluder slabs,
+                // are not among the ones above.
+                let mut others: Vec<(&fmt_swtor::gr2::Model, &str)> = Vec::new();
+                let mut other_index: std::collections::HashMap<
+                    *const fmt_swtor::gr2::Model,
+                    usize,
+                > = Default::default();
+                let world = &placed[..first_placeable.min(placed.len())];
+                for p in world {
+                    let ptr = std::sync::Arc::as_ptr(&p.model);
+                    if !model_index.contains_key(&ptr) {
+                        other_index.entry(ptr).or_insert_with(|| {
+                            others.push((&*p.model, p.path.as_str()));
+                            others.len() - 1
+                        });
+                    }
+                }
+                let other_levels = read_model_levels(&install, &others);
+                swtor_world::occluder_walls::Walls::of_area(world, |p| {
+                    if sky_anchors.contains_key(&p.room.to_ascii_lowercase()) {
+                        return None;
+                    }
+                    let ptr = std::sync::Arc::as_ptr(&p.model);
+                    match model_index.get(&ptr) {
+                        Some(&at) => model_levels[at].occluder(),
+                        None => other_levels[*other_index.get(&ptr)?].occluder(),
+                    }
+                })
+            } else {
+                Default::default()
+            };
+            if walls.is_empty() {
+                commands.remove_resource::<crate::occluder_walls::OccluderWalls>();
+            } else {
+                game.log.push(format!(
+                    "occluder walls: {} placed in {} rooms",
+                    walls.len(),
+                    walls.rooms.len()
+                ));
+                commands.insert_resource(crate::occluder_walls::OccluderWalls::new(walls));
+            }
             let n_models = unique_models.len();
             let workers = std::thread::available_parallelism()
                 .map(|p| p.get())
@@ -6559,7 +6604,7 @@ pub fn show_area_people(
     } else {
         game.log.push(library.report());
         game.log.push(
-            "occlusion: off (OPENHERO_OCCLUSION=1 turns it on); every placed prop draws and is decoded up front"
+            "occlusion by boxes: off (OPENHERO_OCCLUSION=boxes turns it on); every placed prop is decoded up front"
                 .into(),
         );
     }
@@ -7296,11 +7341,12 @@ pub fn occlude(
     mut area: Option<ResMut<AreaMaterials>>,
     mut pending: Option<ResMut<PendingPropMaterials>>,
     area_lighting: Option<Res<viewer_lighting::AreaLighting>>,
-    (transition, room_pvs, walk, floor_rooms): (
+    (transition, room_pvs, walk, floor_rooms, walls): (
         Option<Res<viewer_lighting::RoomTransition>>,
         Option<Res<RoomPvs>>,
         Option<Res<Walk>>,
         Option<Res<viewer_lighting::FloorRooms>>,
+        Option<ResMut<crate::occluder_walls::OccluderWalls>>,
     ),
     camera: Query<(&Transform, &Projection, Option<&Camera>), With<MainCamera>>,
     dir_lights: Query<
@@ -7390,6 +7436,7 @@ pub fn occlude(
     let max_shadow_dist_sq = max_shadow_dist * max_shadow_dist;
 
     if area_lighting.as_ref().is_some_and(|al| al.is_changed()) || !cache.cached_outdoor_built {
+        let known = cache.cached_outdoor_rooms.len();
         cache.cached_outdoor_rooms.clear();
         if let Some(al) = area_lighting.as_deref() {
             for z in &al.zones {
@@ -7401,6 +7448,13 @@ pub fn occlude(
             }
             cache.cached_outdoor_built = true;
         }
+        // The walls' rooms go by this list, also while the camera is still.
+        if walls.is_some() && cache.cached_outdoor_rooms.len() != known {
+            cache.last_view = None;
+        }
+    }
+    if walls.as_ref().is_some_and(|w| !w.rooms_chosen()) {
+        cache.last_view = None;
     }
     let active_zone = transition.as_deref().and_then(|t| t.active_zone);
 
@@ -7763,6 +7817,13 @@ pub fn occlude(
             && pending_res.hide_outdoor != hide_outdoor
         {
             pending_res.hide_outdoor = hide_outdoor;
+        }
+        if let Some(mut walls) = walls {
+            walls.choose_rooms(
+                transform.translation,
+                visible_rooms_set.as_ref(),
+                &cache.cached_outdoor_rooms,
+            );
         }
         cache.room_visible_mask.clear();
         match &visible_rooms_set {

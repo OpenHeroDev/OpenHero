@@ -301,23 +301,39 @@ pub fn talk_camera(pose: &CameraPose) -> (Vec3, Quat, f32) {
     )
 }
 
-/// Whether an `OPENHERO_OCCLUSION` value turns the 64x36 OBB software depth
-/// occlusion pass on. The OBB pass is off by default (opt-in via `1`, `on`,
-/// `true`, or `yes`) because coarse box occluders can hide props behind open
-/// doorways; portal/PVS room culling still runs by default.
-pub fn occlusion_on(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "on" | "true" | "yes"
-        )
-    })
+/// Which occlusion pass runs, by `OPENHERO_OCCLUSION`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcclusionMode {
+    /// None. Portal and room culling still run.
+    Off,
+    /// The shapes that the game's level designers placed to hide what is
+    /// behind them.
+    Walls,
+    /// The boxes of large solid props, in a coarse grid. They can hide props
+    /// that stand behind an open doorway, so this mode is only for comparison.
+    Boxes,
 }
 
-/// The same, as the run's environment has it: `OPENHERO_OCCLUSION`.
+/// The mode an `OPENHERO_OCCLUSION` value names. Anything but an "off" word or
+/// `boxes` means the designers' walls.
+pub fn occlusion_mode_from(value: Option<&str>) -> OcclusionMode {
+    let value = value.map(|v| v.trim().to_ascii_lowercase());
+    match value.as_deref() {
+        Some("0" | "off" | "false" | "no") => OcclusionMode::Off,
+        Some("boxes") => OcclusionMode::Boxes,
+        _ => OcclusionMode::Walls,
+    }
+}
+
+/// The same, as the run's environment has it.
+pub fn occlusion_mode() -> OcclusionMode {
+    static VAL: std::sync::OnceLock<OcclusionMode> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| occlusion_mode_from(std::env::var("OPENHERO_OCCLUSION").ok().as_deref()))
+}
+
+/// Whether the pass over the props' own boxes runs.
 pub fn occlusion_enabled() -> bool {
-    static VAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *VAL.get_or_init(|| occlusion_on(std::env::var("OPENHERO_OCCLUSION").ok().as_deref()))
+    occlusion_mode() == OcclusionMode::Boxes
 }
 
 /// Default maximum draw distance in metres for placed area props.
@@ -567,13 +583,14 @@ mod tests {
     }
 
     #[test]
-    fn the_occlusion_switch_is_on_only_when_said_so() {
-        for on in ["1", "on", "true", " yes ", " ON "] {
-            assert!(occlusion_on(Some(on)), "{on} turns the pass on");
+    fn the_occlusion_switch_uses_the_walls_unless_told_otherwise() {
+        for walls in [None, Some(""), Some("1"), Some("on"), Some(" yes ")] {
+            assert_eq!(occlusion_mode_from(walls), OcclusionMode::Walls, "{walls:?}");
         }
-        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no")] {
-            assert!(!occlusion_on(off), "{off:?} leaves the pass off");
+        for off in ["0", "off", "false", " No "] {
+            assert_eq!(occlusion_mode_from(Some(off)), OcclusionMode::Off, "{off}");
         }
+        assert_eq!(occlusion_mode_from(Some("Boxes")), OcclusionMode::Boxes);
     }
 
     #[test]

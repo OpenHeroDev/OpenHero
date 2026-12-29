@@ -65,9 +65,10 @@
 //! is not set. `OPENHERO_PLAYER=character` asks for it by name, and
 //! `OPENHERO_PLAYER=look:<file>` wears any saved look.
 //!
-//! The occlusion pass is off unless `OPENHERO_OCCLUSION=1` turns it on.
-//! While it is off, every placed prop draws and is decoded as the area is
-//! built, rather than as the frame comes to see it. The log counts what the pass hides and times it — the pass's
+//! Objects behind the occluder walls that the game's level designers placed
+//! are not drawn. `OPENHERO_OCCLUSION=0` draws them. `OPENHERO_OCCLUSION=boxes`
+//! hides props behind the boxes of large props instead, and decodes a prop's
+//! textures once the frame comes to see it. In that mode the log counts what the pass hides and times it — the pass's
 //! own cost each frame, and each look that decoded a prop's maps — so a prop
 //! that vanished, or a hitch when a room came into view, can be laid at the
 //! pass's door.
@@ -840,6 +841,12 @@ fn main() {
     .add_systems(
         PostUpdate,
         grass::hide_faded.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    )
+    .add_systems(
+        PostUpdate,
+        viewer_area::occluder_walls::hide_behind_walls
+            .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+            .before(bevy::light::SimulationLightSystems::CheckLightVisibility),
     )
     .add_systems(Update, sync.in_set(Stage::World))
     .add_systems(Update, graphics::sync_depth_of_field.after(sync))

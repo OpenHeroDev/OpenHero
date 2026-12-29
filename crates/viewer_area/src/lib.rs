@@ -27,6 +27,7 @@ pub mod elevators;
 pub mod grass;
 pub mod hydra_runner;
 pub mod loading_screen;
+pub mod occluder_walls;
 pub mod pop;
 pub mod uploads;
 

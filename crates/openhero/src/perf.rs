@@ -1020,6 +1020,7 @@ pub(crate) fn log_fps(
     chunks: Option<Res<PropChunks>>,
     terrains: Query<(&TerrainTile, &Visibility)>,
     lamps: Query<&Visibility, With<viewer_lighting::RoomLamp>>,
+    walls: Option<Res<viewer_area::occluder_walls::OccluderWalls>>,
     mut timings: Option<ResMut<StageTimings>>,
     mut accum: Local<(f64, u32, f64)>,
 ) {
@@ -1115,8 +1116,9 @@ pub(crate) fn log_fps(
             each(wait)
         );
         let streamed = chunks.as_deref().map_or(0, |c| c.total_streamed_props);
+        let behind = walls.as_deref().map(|w| w.report()).unwrap_or_default();
         println!(
-            "fps: {fps:.1} (avg {avg_ms:.1} ms, max {max_ms:.1} ms){stage_str} | props {props_vis}/{props_tot} (streamed {streamed}) | terrain {terr_vis}/{terr_tot} (coarse {terr_coarse}) | lamps {lamps_vis}/{lamps_tot}"
+            "fps: {fps:.1} (avg {avg_ms:.1} ms, max {max_ms:.1} ms){stage_str} | props {props_vis}/{props_tot} (streamed {streamed}{behind}) | terrain {terr_vis}/{terr_tot} (coarse {terr_coarse}) | lamps {lamps_vis}/{lamps_tot}"
         );
         *accum = (0.0, 0, 0.0);
     }
