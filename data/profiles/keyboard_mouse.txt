@@ -3,6 +3,8 @@ look_speed 1
 mouse_speed 1
 invert_y false
 chord none
+wheel_key true
+bind key:Alt+KeyF = focus_target
 bind key:Digit0 = slot 0 9
 bind key:Digit1 = slot 0 0
 bind key:Digit2 = slot 0 1
@@ -15,10 +17,19 @@ bind key:Digit8 = slot 0 7
 bind key:Digit9 = slot 0 8
 bind key:Equal = slot 0 11
 bind key:Escape = menu
+bind key:F1 = target_self
+bind key:Home = camera_reset
+bind key:KeyC = take_cover
 bind key:KeyF = interact
 bind key:KeyI = inventory
 bind key:KeyM = map
 bind key:KeyR = rotation
+bind key:KeyT = ability_wheel
+bind key:KeyX = sit
+bind key:KeyZ = holster
 bind key:Minus = slot 0 10
+bind key:NumLock = autorun
+bind key:ShiftLeft = sprint
+bind key:Slash = walk
 bind key:Space = jump
 bind key:Tab = target_next

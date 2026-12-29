@@ -2,23 +2,31 @@ dead_zone 0.15
 look_speed 3
 mouse_speed 1
 invert_y false
-chord lt
+chord lb+rb
+action_controls 1
+wheel_key true
 bind pad:down = interact
-bind pad:east = slot 0 1
-bind pad:east lt = slot 1 1
-bind pad:lb = block
-bind pad:left = target_previous
+bind pad:down rb = slot 0 11
+bind pad:east = slot 0 2
+bind pad:east lb = slot 0 9
+bind pad:east rb = slot 0 5
+bind pad:left = bar_swap
 bind pad:ls = sprint
-bind pad:north = slot 0 3
-bind pad:north lt = slot 1 3
-bind pad:rb = dodge
-bind pad:right = target_next
+bind pad:lt = block
+bind pad:north = slot 0 1
+bind pad:north lb = slot 0 8
+bind pad:north rb = slot 0 4
+bind pad:rb lb = ability_wheel
+bind pad:right = swap_shoulder
 bind pad:rs = lock_target
 bind pad:rt = attack
 bind pad:select = toggle_action_camera
-bind pad:south = slot 0 0
-bind pad:south lt = slot 1 0
+bind pad:south = jump
+bind pad:south lb = slot 0 10
+bind pad:south rb = slot 0 6
 bind pad:start = menu
-bind pad:up = rotation
-bind pad:west = slot 0 2
-bind pad:west lt = slot 1 2
+bind pad:up = take_cover
+bind pad:up lb = rotation
+bind pad:west = slot 0 0
+bind pad:west lb = slot 0 7
+bind pad:west rb = slot 0 3

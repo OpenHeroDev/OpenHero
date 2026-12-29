@@ -3,6 +3,7 @@ look_speed 1
 mouse_speed 1
 invert_y false
 chord none
+wheel_key true
 bind key:Alt+Backspace = order_clear
 bind key:Alt+KeyF = focus_target
 bind key:ArrowDown = pick_next
@@ -31,6 +32,7 @@ bind key:KeyG = pick_use
 bind key:KeyI = inventory
 bind key:KeyM = map
 bind key:KeyR = rotation
+bind key:KeyT = ability_wheel
 bind key:KeyV = jump
 bind key:KeyX = sit
 bind key:KeyZ = holster
