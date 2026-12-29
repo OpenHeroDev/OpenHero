@@ -53,7 +53,8 @@ fn take_pending_credits() -> i64 {
     std::mem::take(&mut *pending)
 }
 
-fn drain_pending_credits(taxis: &mut Taxis) -> i64 {
+/// Adds the queued credits to the character's. Returns how many there were.
+pub(crate) fn drain_pending_credits(taxis: &mut Taxis) -> i64 {
     let earned = take_pending_credits();
     if earned > 0 {
         let total = taxis.credits().saturating_add(earned);
@@ -134,6 +135,10 @@ pub(crate) struct Taxis {
     /// The player is on board for the next waiting ride: they used a taxi
     /// pad, or a scripted ride just ended.
     boarded: bool,
+    /// The character's credits and terminals were read once for `toon`.
+    read: bool,
+    /// A save slot was loaded, so the window and the ride of before go.
+    left_behind: bool,
 }
 
 /// A ride a script asked for.
@@ -169,6 +174,8 @@ impl Default for Taxis {
             locked: HashSet::new(),
             waiting: VecDeque::new(),
             boarded: false,
+            read: false,
+            left_behind: false,
         }
     }
 }
@@ -176,6 +183,17 @@ impl Default for Taxis {
 impl Taxis {
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Whether the credits and terminals held are those of `toon`.
+    pub(crate) fn is_read_for(&self, toon: Option<u32>) -> bool {
+        self.read && self.toon == toon
+    }
+
+    /// Forgets the rides that have not left yet.
+    fn drop_rides(&mut self) {
+        self.waiting.clear();
+        self.boarded = false;
     }
 
     fn by_id(&self, id: u64) -> Option<&Terminal> {
@@ -306,13 +324,34 @@ impl Taxis {
         self.discovered.iter().cloned().collect()
     }
 
-    /// Replaces the discovered taxi set after loading a save slot.
-    pub(crate) fn reload_discovered(&mut self, names: Vec<String>) {
-        self.discovered = names.into_iter().collect();
+    /// Takes over the found and the locked terminals of the save slot just
+    /// loaded. `names` is `None` for a slot without a travel record: then
+    /// nothing is found or locked. What scripts asked for before the load is
+    /// dropped, and so are the window and the ride under way.
+    pub(crate) fn reload_discovered(&mut self, names: Option<Vec<String>>) {
         self.locked = input::settings_dir()
             .map(|dir| load_locked(&dir, &char_id(self.toon)))
             .unwrap_or_default();
+        self.take_over(names);
+        let _ = travel_requests::take_rides();
+        let _ = travel_requests::take_terminal_changes();
+    }
+
+    fn take_over(&mut self, names: Option<Vec<String>>) {
+        // The slot is no new character, so it gets no first terminal.
+        self.fresh = false;
+        self.discovered = names.unwrap_or_default().into_iter().collect();
+        self.drop_rides();
+        self.left_behind = true;
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Has the character's credits and terminals read again, after a save
+    /// slot replaced their files.
+    pub(crate) fn read_again(&mut self) {
+        self.read = false;
+        self.drop_rides();
+        self.left_behind = true;
     }
 }
 
@@ -389,9 +428,10 @@ pub(crate) fn track(
     loading: Query<(), With<crate::LoadingScreen>>,
 ) {
     let toon = crate::story::current_toon();
-    if taxis.toon != toon || (taxis.discovered.is_empty() && taxis.toon.is_none()) {
-        let toon_changed = taxis.toon != toon;
+    if !taxis.is_read_for(toon) {
         taxis.toon = toon;
+        taxis.read = true;
+        taxis.drop_rides();
         let id = char_id(toon);
         taxis.credits = input::settings_dir()
             .map(|dir| swtor_world::save::SaveProfile::load_credits(&dir, &id))
@@ -404,9 +444,7 @@ pub(crate) fn track(
         taxis.locked = input::settings_dir()
             .map(|dir| load_locked(&dir, &id))
             .unwrap_or_default();
-        if toon_changed || !taxis.discovered.is_empty() {
-            taxis.generation = taxis.generation.wrapping_add(1);
-        }
+        taxis.generation = taxis.generation.wrapping_add(1);
     }
     drain_pending_credits(&mut taxis);
     if taxis.change_terminals(travel_requests::take_terminal_changes()) {
@@ -422,8 +460,7 @@ pub(crate) fn track(
     };
     if taxis.area != area.id {
         taxis.area = area.id.clone();
-        taxis.waiting.clear();
-        taxis.boarded = false;
+        taxis.drop_rides();
         taxis.terminals = swtor_world::taxi::terminals(&install.0, &catalog.0, &area.id);
         taxis.generation = taxis.generation.wrapping_add(1);
         if !taxis.terminals.is_empty() {
@@ -488,6 +525,7 @@ pub(crate) struct TaxiWindow {
 
 /// Opens the taxi window when the player uses a pad: the area's terminals
 /// on its map, with each one's fare from here.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open(
     mut commands: Commands,
     mut taxis: ResMut<Taxis>,
@@ -496,10 +534,14 @@ pub(crate) fn open(
     window: Option<Res<TaxiWindow>>,
     walk: Option<Res<viewer::Walk>>,
     mut missions: ResMut<crate::combat_input::QuestIndex>,
+    ride: Option<Res<TaxiRide>>,
 ) {
     let Some(at) = USED.lock().ok().and_then(|mut u| u.take()) else {
         return;
     };
+    if ride.is_some() {
+        return;
+    }
     // A ride a script holds leaves when the player boards at any pad.
     if taxis.waiting.iter().any(|w| w.held) {
         taxis.boarded = true;
@@ -668,6 +710,10 @@ pub(crate) struct TaxiRide {
     rider: Vec3,
     speeder: Option<Entity>,
     done: bool,
+    /// Where the ride last put the player's feet.
+    placed: Option<Vec3>,
+    /// The player died or was moved away, so the ride is over ([`leave`]).
+    broken: bool,
     /// The area and character the ride is in.
     held: (String, Option<u32>),
 }
@@ -1083,6 +1129,34 @@ fn refuse(commands: &mut Commands, game: &mut Game, overlay: Option<&Overlay>, l
     game.log.push(line.to_string());
 }
 
+/// Whether the player is dead.
+fn player_down(game: &Game) -> bool {
+    game.defeat.is_some()
+        || game
+            .world
+            .unit(sim::demo::PLAYER)
+            .is_some_and(|me| !me.alive())
+}
+
+/// Whether a ride a script asked for can start now.
+fn can_leave(game: &Game) -> bool {
+    game.talk.is_none() && !player_down(game)
+}
+
+/// How far something else has to move the player from where the ride put
+/// them to end it, in metres. Gravity and the ground move them less between
+/// two ticks.
+const MOVED_AWAY: f32 = 5.0;
+
+/// Whether the ride is over before it lands. `feet` is where the player
+/// stands before the ride places them again.
+fn breaks_ride(down: bool, landed: bool, placed: Option<Vec3>, feet: Option<Vec3>) -> bool {
+    down || (!landed
+        && placed
+            .zip(feet)
+            .is_some_and(|(placed, feet)| placed.distance(feet) > MOVED_AWAY))
+}
+
 /// Acts on the window: a clicked terminal is paid for and flown to; a
 /// closed window goes. A ride a script asked for starts here too.
 #[allow(clippy::too_many_arguments)]
@@ -1101,7 +1175,22 @@ pub(crate) fn choose(
     travel_requests::set_on_taxi(ride.is_some());
     taxis.line_up(travel_requests::take_rides());
     let feet = walk.as_deref().and_then(|w| w.feet(&game.world));
+    let picked = PICKED.lock().ok().and_then(|mut p| p.take());
+    let closed = CLOSED
+        .lock()
+        .map(|mut c| std::mem::take(&mut *c))
+        .unwrap_or(false);
+    let shut = |commands: &mut Commands, overlay: &mut Option<ResMut<Overlay>>| {
+        if let Some(o) = overlay.as_deref_mut() {
+            o.thread
+                .invoke("onChangedGuiTaxiEnabled", vec![Value::Bool(false)]);
+            crate::flash::redraw_maps(o);
+        }
+        commands.remove_resource::<TaxiWindow>();
+    };
+    // A scripted ride waits while the player is dead or in a conversation.
     if ride.is_none()
+        && can_leave(&game)
         && !taxis.waiting.is_empty()
         && let (Some(area), Some(install), Some(catalog), Some(feet)) =
             (area.as_deref(), install, catalog, feet)
@@ -1115,13 +1204,11 @@ pub(crate) fn choose(
             feet,
         )
     {
+        if window.is_some() {
+            shut(&mut commands, &mut overlay);
+        }
         return;
     }
-    let picked = PICKED.lock().ok().and_then(|mut p| p.take());
-    let closed = CLOSED
-        .lock()
-        .map(|mut c| std::mem::take(&mut *c))
-        .unwrap_or(false);
     // The HUD's credits are this character's, once the HUD has drawn its
     // own starting amount.
     if !taxis.money_shown
@@ -1138,15 +1225,9 @@ pub(crate) fn choose(
         taxis.money_shown = true;
     }
     let Some(window) = window else { return };
-    let shut = |commands: &mut Commands, overlay: &mut Option<ResMut<Overlay>>| {
-        if let Some(o) = overlay.as_deref_mut() {
-            o.thread
-                .invoke("onChangedGuiTaxiEnabled", vec![Value::Bool(false)]);
-            crate::flash::redraw_maps(o);
-        }
-        commands.remove_resource::<TaxiWindow>();
-    };
-    if closed && picked.is_none() {
+    // Nobody picks another flight during a ride or while dead, so nothing is
+    // charged.
+    if ride.is_some() || player_down(&game) || (closed && picked.is_none()) {
         shut(&mut commands, &mut overlay);
         return;
     }
@@ -1309,6 +1390,8 @@ fn start_ride(
         rider: Vec3::ZERO,
         speeder: None,
         done: false,
+        placed: None,
+        broken: false,
     });
 }
 
@@ -1337,6 +1420,14 @@ pub(crate) fn fly(
     let (Some(mut ride), Some(mut walk)) = (ride, walk) else {
         return;
     };
+    if ride.broken {
+        return;
+    }
+    let stands = walk.feet(&game.world);
+    if breaks_ride(player_down(&game), ride.done, ride.placed, stands) {
+        ride.broken = true;
+        return;
+    }
     game.movement = (0.0, 0.0);
     if ride.done {
         return;
@@ -1402,6 +1493,7 @@ pub(crate) fn fly(
     ride.at = here;
     // The sim's player goes with the speeder's origin; `lean` seats them.
     let feet = here;
+    ride.placed = Some(feet);
     walk.motion = viewer::collision::Motion {
         feet: viewer::bevy_to_area(feet),
         ..Default::default()
@@ -1462,7 +1554,9 @@ pub(crate) fn speeder(
         ResMut<Assets<Image>>,
     ),
 ) {
-    let Some(mut ride) = ride else { return };
+    let Some(mut ride) = ride.filter(|r| !r.broken) else {
+        return;
+    };
     let player = bodies
         .iter_mut()
         .find(|(b, _)| b.0 == sim::demo::PLAYER)
@@ -1818,7 +1912,7 @@ pub(crate) fn lean(
     mut bodies: Query<(&viewer_bodies::Body, &mut Transform)>,
 ) {
     let Some(ride) = ride else { return };
-    if ride.speeder.is_none() || ride.done {
+    if ride.speeder.is_none() || ride.done || ride.broken {
         return;
     }
     if let Some((_, mut t)) = bodies.iter_mut().find(|(b, _)| b.0 == sim::demo::PLAYER) {
@@ -1878,19 +1972,26 @@ pub(crate) fn notice(
     ));
 }
 
-/// A window or ride the player left behind, by logging out or changing
-/// area, goes: the window shuts, the speeder goes, and the passenger stands
-/// with the camera back where it was.
+/// A window or ride the player left behind goes. They leave one by logging
+/// out, changing area or loading a save slot, and a ride also by dying or by
+/// being moved away. The window shuts, the speeder goes, the rides still
+/// waiting are dropped, and the passenger stands with the camera back where
+/// it was.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn leave(
     mut commands: Commands,
     mut game: ResMut<Game>,
+    mut taxis: ResMut<Taxis>,
     area: Option<Res<viewer::AreaPlay>>,
     window: Option<Res<TaxiWindow>>,
     ride: Option<Res<TaxiRide>>,
     mut overlay: Option<ResMut<Overlay>>,
     mut bodies: Query<(&viewer_bodies::Body, &mut viewer_bodies::SkinnedBody)>,
 ) {
+    let loaded = taxis.left_behind;
+    if loaded {
+        taxis.left_behind = false;
+    }
     if window.is_none() && ride.is_none() {
         return;
     }
@@ -1898,7 +1999,7 @@ pub(crate) fn leave(
         area.map(|a| a.id.clone()).unwrap_or_default(),
         crate::story::current_toon(),
     );
-    if window.is_some_and(|w| w.held != now) {
+    if window.is_some_and(|w| loaded || w.held != now) {
         if let Some(o) = overlay.as_deref_mut() {
             o.thread
                 .invoke("onChangedGuiTaxiEnabled", vec![Value::Bool(false)]);
@@ -1906,7 +2007,10 @@ pub(crate) fn leave(
         commands.remove_resource::<TaxiWindow>();
         info!("taxis: window left behind, closed");
     }
-    if let Some(ride) = ride.filter(|r| r.held != now) {
+    if let Some(ride) = ride.filter(|r| loaded || r.broken || r.held != now) {
+        if ride.broken {
+            taxis.drop_rides();
+        }
         if let Some(e) = ride.speeder {
             commands.entity(e).try_despawn();
         }
@@ -2001,6 +2105,64 @@ mod script_tests {
         );
         assert!(swtor_world::travel::load_travel_state(&dir, "7").is_discovered("mpn.test.bind"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_ride_ends_when_the_player_dies_or_is_moved_away() {
+        let at = Some(Vec3::new(10.0, 50.0, -20.0));
+        let near = Some(Vec3::new(10.2, 49.5, -20.0));
+        let away = Some(Vec3::new(300.0, 2.0, 40.0));
+        assert!(!breaks_ride(false, false, None, near), "the first tick");
+        assert!(!breaks_ride(false, false, at, near));
+        assert!(breaks_ride(false, false, at, away));
+        assert!(breaks_ride(true, false, at, near));
+        // Once landed, only a death ends it early.
+        assert!(!breaks_ride(false, true, at, away));
+        assert!(breaks_ride(true, true, at, near));
+    }
+
+    #[test]
+    fn a_scripted_ride_waits_while_the_player_is_dead() {
+        let mut game = openhero_state::new_game(false);
+        assert!(can_leave(&game));
+        let me = game
+            .world
+            .units
+            .iter_mut()
+            .find(|u| u.id == sim::demo::PLAYER)
+            .expect("player");
+        me.hp = 0;
+        assert!(!can_leave(&game));
+    }
+
+    #[test]
+    fn a_loaded_slot_drops_the_rides_and_the_terminals_it_does_not_have() {
+        let mut taxis = Taxis {
+            toon: Some(7),
+            discovered: HashSet::from(["tax.test.here".to_string()]),
+            boarded: true,
+            fresh: true,
+            ..Default::default()
+        };
+        let (from, to) = ("tax.a".to_string(), "tax.b".to_string());
+        taxis.line_up(vec![TaxiRequest::Queue { from, to }]);
+        taxis.take_over(None);
+        assert!(taxis.discovered.is_empty() && !taxis.fresh);
+        assert!(taxis.waiting.is_empty() && !taxis.boarded);
+        assert!(taxis.left_behind);
+        taxis.take_over(Some(vec!["tax.test.away".into()]));
+        assert!(taxis.discovered.contains("tax.test.away"));
+    }
+
+    #[test]
+    fn a_character_without_terminals_is_read_once() {
+        let mut taxis = Taxis::default();
+        assert!(!taxis.is_read_for(None));
+        taxis.read = true;
+        assert!(taxis.is_read_for(None), "nothing found is no reason");
+        assert!(!taxis.is_read_for(Some(7)));
+        taxis.read_again();
+        assert!(!taxis.is_read_for(None));
     }
 
     #[test]

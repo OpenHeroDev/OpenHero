@@ -419,7 +419,13 @@ pub(crate) fn update_ui(
                     match result {
                         Ok(meta) => {
                             #[cfg(feature = "flash_hud")]
-                            crate::flash::currencies::reload();
+                            {
+                                crate::flash::currencies::reload();
+                                crate::flash::mail_ui::reload();
+                                if let Some(t) = taxis.as_deref_mut() {
+                                    t.read_again();
+                                }
+                            }
                             if let Some(toon) = cid
                                 .parse::<u32>()
                                 .ok()
@@ -800,7 +806,7 @@ fn load_slot_into_session(
     slot_id: &str,
     commands: &mut Commands,
     game: &mut Game,
-    taxis: Option<&mut crate::taxi::Taxis>,
+    mut taxis: Option<&mut crate::taxi::Taxis>,
     qt: Option<&mut crate::travel::QuickTravel>,
     walk: Option<&mut viewer::Walk>,
     area: Option<&viewer::AreaPlay>,
@@ -811,6 +817,10 @@ fn load_slot_into_session(
     crate::flash::built_saber::mark_changed();
     crate::flash::codex::reload();
     crate::flash::currencies::reload();
+    crate::flash::mail_ui::reload();
+    if let Some(t) = taxis.as_deref_mut() {
+        t.reload_discovered(swtor_world::save::load_discovered_taxis(&dir, cid));
+    }
 
     if let Some(profile) = SaveProfile::load(&dir, cid) {
         game.player_level = profile.level.clamp(1, u32::from(u8::MAX)) as u8;
@@ -823,9 +833,6 @@ fn load_slot_into_session(
         }
         if let Some(t) = taxis {
             t.set_credits(profile.credits);
-            if let Some(saved_taxis) = swtor_world::save::load_discovered_taxis(&dir, cid) {
-                t.reload_discovered(saved_taxis);
-            }
         }
     }
 
