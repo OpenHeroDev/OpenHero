@@ -59,6 +59,9 @@ pub const PERFECT_BLOCK_BUILDS: Centi = 100;
 /// The most Focus or Rage that a unit can owe for blocked hits.
 pub const BLOCK_DEBT_MAX: Centi = 300;
 
+/// The Perfect Block window opens at most once in this time (ms), so tapping
+/// the block button is not better than timing it.
+pub const PERFECT_BLOCK_PAUSE_MS: Ms = 1_000;
 /// Time between two payments for blocked hits (ms). Hits in between cost
 /// nothing.
 pub const BLOCK_COST_COOLDOWN_MS: Ms = 250;

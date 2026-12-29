@@ -2740,6 +2740,7 @@ pub fn reset_action_camera(g: &mut Game) {
     g.reticle_bloom = 0.0;
     g.cover_mark = None;
     g.free_shot = None;
+    g.struck_along = None;
     g.action_double_tap.reset();
 }
 
@@ -5978,6 +5979,15 @@ pub fn step(
     // The attack along the crosshair, and who it is drawn at. The target the
     // player had before is not touched by it.
     let along = along.map(|(ability, ahead)| (ability, struck_along(&g.world, ability, ahead)));
+    let attacked = |e: &Event| match *e {
+        Event::Used { by, ability, .. } if by == PLAYER => {
+            g.world.ability(ability).is_some_and(|d| harms(&g.world, d))
+        }
+        _ => false,
+    };
+    if g.world.events.iter().any(attacked) {
+        g.struck_along = along.and_then(|(ability, struck)| Some((ability, struck?)));
+    }
     for e in &g.world.events {
         match *e {
             Event::CastBroken { by, ability } => {

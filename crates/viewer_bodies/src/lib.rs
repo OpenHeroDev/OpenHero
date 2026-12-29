@@ -8441,16 +8441,20 @@ pub fn animate_skinned_bodies(
         normalize_weights(&mut body.weights);
         // Where the player's attack goes while they make one without a target.
         // No target turns the body then.
-        let free = if player && !in_cutscene {
+        let (free, struck) = if player && !in_cutscene {
             let started = asked.iter().rev().find_map(|(who, ask)| match ask {
                 driven::Ask::Ability(a) | driven::Ask::Use(a) if *who == PLAYER => Some(*a),
                 _ => None,
             });
-            driven::free_attack(&game, started)
+            let free = driven::free_attack(&game, started);
+            // An attack along the crosshair can strike another unit than the
+            // player's target. It is aimed at that unit while it plays.
+            let struck = driven::struck_now(&game, started).filter(|_| free.is_none());
+            (free, struck)
         } else {
-            None
+            (None, None)
         };
-        let chosen = if player && free.is_none() {
+        let chosen = if player && free.is_none() && struck.is_none() {
             chosen_target(&game)
         } else {
             None
@@ -8546,7 +8550,7 @@ pub fn animate_skinned_bodies(
             }
             d.target_bearing = id
                 .and_then(|i| game.world.unit(i))
-                .and_then(|u| u.target)
+                .and_then(|u| struck.or(u.target))
                 .filter(|t| Some(*t) != id && free.is_none())
                 .and_then(bearing_of);
             for ta in target_actions.iter().filter(|t| Some(t.who) == id) {
@@ -8611,7 +8615,7 @@ pub fn animate_skinned_bodies(
                             }
                         };
                         let from = feet(me) + Vec3::Y * 1.4;
-                        let target = me.target.filter(|_| free.is_none());
+                        let target = struck.or(me.target).filter(|_| free.is_none());
                         let to = if let Some(shot) = free {
                             shot.point
                         } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
@@ -8708,7 +8712,7 @@ pub fn animate_skinned_bodies(
                     }
                 };
                 let from = feet(me) + Vec3::Y * 1.4;
-                let target = me.target.filter(|_| free.is_none());
+                let target = struck.or(me.target).filter(|_| free.is_none());
                 let to = if let Some(shot) = free {
                     shot.point
                 } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
@@ -8801,7 +8805,7 @@ pub fn animate_skinned_bodies(
             // evaluation and combat IK (head look-at, ranged aim-pitch, foot grounding).
             let target_unit = id
                 .and_then(|i| game.world.unit(i))
-                .and_then(|u| u.target)
+                .and_then(|u| struck.or(u.target))
                 .filter(|t| Some(*t) != id && free.is_none())
                 .and_then(|t| game.world.unit(t));
             let target_pitch_deg = target_unit
@@ -12122,6 +12126,28 @@ mod m1_tests {
         assert_eq!(driven::free_shot(&g, foe, id(1)), None);
         assert_eq!(driven::free_attack(&g, Some(id(1))), Some(shot));
         assert_eq!(driven::free_attack(&g, Some(id(2))), None);
+        // Damage over time alone makes an attack too.
+        let mut poison = sim::AbilityDef::instant(id(5), 0, 3_000);
+        poison.periodic = Some(sim::PeriodicEffect {
+            tick_amount: 100,
+            interval_ms: 1_000,
+            duration_ms: 6_000,
+            is_heal: false,
+        });
+        g.world.abilities.push(poison);
+        assert_eq!(driven::free_shot(&g, PLAYER, id(5)), Some(shot));
+    }
+
+    #[test]
+    fn an_attack_along_the_crosshair_is_drawn_at_the_unit_it_struck() {
+        let id = play::AbilityId;
+        let mut g = make_test_game();
+        let near = EntityId(PLAYER.0 + 1);
+        assert_eq!(driven::struck_now(&g, Some(id(1))), None);
+        g.struck_along = Some((id(1), near));
+        assert_eq!(driven::struck_now(&g, Some(id(1))), Some(near));
+        // Another ability goes to the player's own target again.
+        assert_eq!(driven::struck_now(&g, Some(id(2))), None);
     }
 
     fn make_test_game() -> Game {
@@ -12243,6 +12269,7 @@ mod m1_tests {
             action_telegraphs: vec![],
             action_suspicious_until: 0,
             free_shot: None,
+            struck_along: None,
         }
     }
 

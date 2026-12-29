@@ -100,14 +100,16 @@ pub(super) fn send(
                 quickbars: g.menu.gameplay.tactical_quickbars,
                 swapped: g.menu.gameplay.tactical_swap_corners,
             });
-    // Without a key for the wheel, the quickbars are the only place that
+    // Without a key for the wheel on the device in use, the quickbars are the only place that
     // shows the abilities.
     overlay.tactical_layout.wheel = game.as_deref().is_some_and(|g| {
+        let device = match g.frame.last_device {
+            input::Device::Gamepad => input::options::PAD,
+            input::Device::KeyboardMouse => input::options::KEYBOARD,
+        };
+        let profile = g.mapper.profiles.get(device);
         g.menu.gameplay.ability_wheel
-            && g.mapper
-                .profiles
-                .iter()
-                .any(|p| p.has_action(input::Action::AbilityWheel))
+            && profile.is_some_and(|p| p.has_action(input::Action::AbilityWheel))
     });
     super::tactical_layout::sync(&mut overlay);
     // SWTOR's interface counts its timers down by itself, so a pause has to

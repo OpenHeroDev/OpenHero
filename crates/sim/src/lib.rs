@@ -1140,7 +1140,8 @@ pub struct Unit {
     pub head_aim: Option<EntityId>,
     /// When a blocked hit can cost or build something again (250 ms apart).
     pub block_cost_cd_until: Ms,
-    /// Timestamp when the current block began (for Timed Perfect Block window).
+    /// When the latest Perfect Block window opened. A block that begins less
+    /// than [`action::PERFECT_BLOCK_PAUSE_MS`] later opens none.
     pub block_started_at: Ms,
     /// Active timed Roll Dodge state (`None` when not rolling).
     pub dodge: Option<DodgeState>,
@@ -3551,7 +3552,9 @@ impl World {
                     self.defensive_cancel(who, false);
                     if let Some(u) = self.unit_mut(who) {
                         u.blocking = true;
-                        if !already {
+                        let last = u.block_started_at;
+                        let opens = last == 0 || now >= last + action::PERFECT_BLOCK_PAUSE_MS;
+                        if !already && opens {
                             u.block_started_at = now;
                         }
                     }

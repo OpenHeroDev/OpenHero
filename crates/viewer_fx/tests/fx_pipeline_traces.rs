@@ -3357,6 +3357,7 @@ fn empty_game() -> Game {
         action_telegraphs: vec![],
         action_suspicious_until: 0,
         free_shot: None,
+        struck_along: None,
     }
 }
 

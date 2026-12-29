@@ -617,9 +617,27 @@ fn points_gained_later_pay_what_was_borrowed_first() {
     // A well-timed block.
     let mut w = in_debt(2);
     go(&mut w, Intent::Block(false));
+    // The last Perfect Block window was long ago.
+    w.units[0].block_started_at = 0;
     go(&mut w, Intent::Block(true));
     assert_eq!(built(&struck(&mut w)), Some(100));
     assert_eq!(owed(&w), (0, 100));
+}
+
+#[test]
+fn tapping_block_opens_one_perfect_block_window_a_second() {
+    let mut w = blocker(focus(0));
+    go(&mut w, Intent::Block(false));
+    w.units[0].block_started_at = 0;
+    let mut opened = std::collections::BTreeSet::new();
+    let from = w.now;
+    while w.now < from + 2_900 {
+        go(&mut w, Intent::Block(true));
+        opened.insert(w.unit(ME).unwrap().block_started_at);
+        go(&mut w, Intent::Block(false));
+        run(&mut w, 100);
+    }
+    assert_eq!(opened.len(), 3, "{opened:?}");
 }
 
 #[test]

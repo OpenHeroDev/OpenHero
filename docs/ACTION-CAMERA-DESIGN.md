@@ -73,6 +73,7 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 - A block lets 50% of the damage of a weapon attack through.
 - A block lets 65% of the damage of an instant single-target Force or tech attack through. It does nothing against Force and tech attacks with a cast time, against Force and tech area attacks, or against attacks on a patch of ground.
 - A hit in the first 0.25 seconds of a block is a Perfect Block. It lets 25% through and costs nothing. It also builds 1 point for a class that uses Focus or Rage.
+- The time for a Perfect Block opens at most once a second, so tapping the block button quickly is not better than one well-timed block.
 - The character pays for at most one hit every 0.25 seconds, so a flurry does not empty the bar at once.
 - The table below shows what a blocked hit costs.
 - Focus and Rage start at 0 and are built by attacks. A character with too few points can therefore borrow up to 3 points for blocked hits. The next points the character gains pay those back first. The debt also ends when combat ends, when the character dies or is revived, and when Blocking is turned off.
@@ -352,7 +353,7 @@ It is on the Combat page of the Addons tab in Preferences.
 - Holding the key opens a ring in the middle of the screen. The mouse or the right stick points at an entry. Letting go uses the lit entry, and letting go in the middle uses nothing.
 - The ring holds the hotbar's abilities first, in the bar's order. An empty place on the bar leaves no gap. The character's other active abilities follow, then the kinds of item in the bag, and then the toggles that are not on the bar. The groups have a small gap between them. Passive abilities are left out.
 - The items and toggles are the same ones that the Tactical style's cards hold. A toggle that is on shows ON.
-- The first two quickbars are hidden while the option is on and the wheel has a key. The keys of the bar still work. The bars come back while the Abilities window or the Interface Editor is open.
+- The first two quickbars are hidden while the option is on and the wheel has a key on the device in use. The keys of the bar still work. The bars come back while the Abilities window or the Interface Editor is open.
 - The kinds of item are medpacs, stims and adrenals. Other usable items, such as grenades, are not on the wheel.
 - Items of one kind share one entry. An outer rim lists each of them, best first. Pushing further out or turning the mouse wheel picks one.
 - An entry does not show how many charges an ability has left.

@@ -2154,13 +2154,12 @@ pub fn ability_is_attack(def: &sim::AbilityDef) -> bool {
 /// Whether an attack with `def` may go along the crosshair and strike nobody.
 /// These are the same abilities for which the fight sets
 /// [`viewer::state::Game::free_shot`].
-fn goes_free(def: &sim::AbilityDef) -> bool {
-    let harms = def.damage > 0 || !def.follow_ups.is_empty() || !def.off_hand.is_empty();
+fn goes_free(w: &sim::World, def: &sim::AbilityDef) -> bool {
     let on_the_ground = matches!(
         def.target_rule,
         sim::TargetRule::GroundAoE | sim::TargetRule::PersistentGround
     ) || matches!(def.aoe, sim::AoE::GroundCircle { .. });
-    harms
+    w.does_damage(def)
         && def.range > 0
         && def.heal.is_none()
         && !def.leap
@@ -2181,26 +2180,39 @@ pub fn free_shot(
     let shot = g.free_shot.filter(|_| who == viewer::PLAYER)?;
     g.world
         .ability(ability)
-        .is_some_and(goes_free)
+        .is_some_and(|def| goes_free(&g.world, def))
         .then_some(shot)
 }
 
+/// The ability that the player is using now. `asked` is one that they started
+/// this frame. Without one, it is the running cast or channel, or else the one
+/// whose animation still plays.
+fn used_now(g: &viewer::state::Game, asked: Option<play::AbilityId>) -> Option<play::AbilityId> {
+    asked
+        .or_else(|| {
+            let act = g.world.unit(viewer::PLAYER)?.caster.activating?;
+            g.world.abilities.get(act.ability as usize).map(|d| d.id)
+        })
+        .or_else(|| crate::fx::caster_action(viewer::PLAYER))
+}
+
+/// The unit that the player's attack strikes when the attack went along the
+/// crosshair. It takes the place of the player's target while that attack
+/// plays, because the target may be somebody else.
+pub fn struck_now(g: &viewer::state::Game, asked: Option<play::AbilityId>) -> Option<EntityId> {
+    let (ability, struck) = g.struck_along?;
+    (used_now(g, asked) == Some(ability)).then_some(struck)
+}
+
 /// Where the attack that the player is making now goes when it has no target.
-/// `asked` is an ability that the player started this frame. Without one, the
-/// ability is the running cast or channel, or else the one whose animation
-/// still plays. This is `None` as soon as that animation is over.
+/// `asked` is an ability that the player started this frame. This is `None` as
+/// soon as the attack's animation is over.
 pub fn free_attack(
     g: &viewer::state::Game,
     asked: Option<play::AbilityId>,
 ) -> Option<viewer::state::FreeShot> {
     g.free_shot?;
-    let ability = asked
-        .or_else(|| {
-            let act = g.world.unit(viewer::PLAYER)?.caster.activating?;
-            g.world.abilities.get(act.ability as usize).map(|d| d.id)
-        })
-        .or_else(|| crate::fx::caster_action(viewer::PLAYER))?;
-    free_shot(g, viewer::PLAYER, ability)
+    free_shot(g, viewer::PLAYER, used_now(g, asked)?)
 }
 
 fn is_non_offensive_action(action: &str) -> bool {

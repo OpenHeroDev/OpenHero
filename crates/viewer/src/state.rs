@@ -364,6 +364,9 @@ pub struct Game {
     /// place under the crosshair, up to the ability's reach. It is `None`
     /// when the latest attack has a target.
     pub free_shot: Option<FreeShot>,
+    /// The player's latest attack and the unit it struck, if the attack went
+    /// along the crosshair. That unit may be another than the player's target.
+    pub struck_along: Option<(play::AbilityId, EntityId)>,
     /// Whether the player's weapon is currently drawn (for OOC free-orbit).
     pub action_weapon_drawn: bool,
     /// Optional double-tap W/A/S/D Roll Dodge detector.
