@@ -6,6 +6,9 @@ collect every live output path and metadata hash, aborts immediately if Cargo
 attempts to compile any outside crate, and removes only unreferenced deps/,
 older incremental/ sessions per crate, and stale examples/. The libraries of
 outside crates stay. Never runs cargo clean.
+
+It compiles whatever is out of date, a dry run included. Run
+openhero-close-game first, and make sure that no other build is running.
 """
 
 from __future__ import annotations
@@ -143,7 +146,9 @@ def load_workspace_crates(repo_root: Path) -> set[str]:
     return allowed
 
 
-def stop_cargo(proc: subprocess.Popen, repo_root: Path) -> None:
+def stop_cargo(
+    proc: subprocess.Popen, repo_root: Path, cargo_args: list[str]
+) -> None:
     """Stop the wrapper and the Cargo it started.
 
     Cargo runs inside the container, so stopping the wrapper alone would leave
@@ -158,8 +163,9 @@ def stop_cargo(proc: subprocess.Popen, repo_root: Path) -> None:
             cwd = os.readlink(entry / "cwd").removeprefix("/run/host")
         except OSError:
             continue
-        is_cargo = Path(os.fsdecode(args[0])).name == "cargo"
-        if is_cargo and b"--message-format=json" in args and Path(cwd) == repo_root:
+        words = [os.fsdecode(arg) for arg in args if arg]
+        is_cargo = bool(words) and Path(words[0]).name == "cargo"
+        if is_cargo and words[1:] == cargo_args[1:] and Path(cwd) == repo_root:
             try:
                 os.kill(int(entry.name), signal.SIGTERM)
             except OSError:
@@ -215,8 +221,11 @@ def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
             in_crates = pkg_id.startswith("path+file://") and "/crates/" in pkg_id
             own = crate_name in allowed_crates or in_crates
             if not msg.get("fresh", True) and not own:
-                stop_cargo(proc, repo_root)
-                proc.wait(timeout=5)
+                stop_cargo(proc, repo_root, cargo_args)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
                 print(
                     f"Error: Cargo started compiling outside crate '{crate_name}' ({pkg_id}). "
                     "Aborted immediately to protect target-box/release.",
@@ -358,8 +367,19 @@ def sweep_deps_and_examples(
 
     examples_dir = release_dir / "examples"
     if examples_dir.is_dir():
+        # An example exists twice, with and without the hash in its name. Both
+        # names belong to one file on the disk.
+        live_inodes = {
+            path.stat().st_ino
+            for path in live_paths
+            if path.parent == examples_dir.resolve() and path.is_file()
+        }
         for entry in examples_dir.iterdir():
             if entry.resolve() in live_paths:
+                continue
+            if entry.is_file() and entry.stat().st_ino in live_inodes:
+                continue
+            if any(h in entry.name for h in live_hashes):
                 continue
             size = path_size(entry)
             freed += size
