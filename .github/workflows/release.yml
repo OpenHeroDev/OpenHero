@@ -1,13 +1,14 @@
 name: Release
 
 # Builds the viewer and the `tor` tool for Windows, macOS and Linux and
-# attaches them to a GitHub release. Run it by pushing a tag (v0.1.0), by
+# attaches them to a GitHub release. Run it by pushing a tag (v0.1.0, or
+# build-23 for a pre-release), by
 # pushing the `release` branch (the release is tagged v<viewer version>,
 # made here), or by hand from the Actions tab (then it makes a pre-release
 # named after the run). No game data is ever included.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "build-*"]
     branches: [release]
   workflow_dispatch:
 
@@ -29,7 +30,11 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.ref_type }}" = "tag" ]; then
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"; echo "pre=false" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            case "${{ github.ref_name }}" in
+              build-*) echo "pre=true" >> "$GITHUB_OUTPUT" ;;
+              *) echo "pre=false" >> "$GITHUB_OUTPUT" ;;
+            esac
           elif [ "${{ github.ref_name }}" = "release" ]; then
             v=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/viewer/Cargo.toml | head -1)
             echo "tag=v$v" >> "$GITHUB_OUTPUT"; echo "pre=false" >> "$GITHUB_OUTPUT"
@@ -102,9 +107,23 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # The text under the first line of an annotated tag's message goes
+      # above the notes that GitHub writes. Without a tag, or with a plain
+      # one, the file is empty.
+      - name: Release notes
+        shell: bash
+        run: |
+          : > notes.md
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            git fetch --force --depth 1 origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+            if [ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = "tag" ]; then
+              git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME" > notes.md
+            fi
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip
+          body_path: notes.md
           tag_name: ${{ needs.name.outputs.tag }}
           target_commitish: ${{ github.sha }}
           prerelease: ${{ needs.name.outputs.pre == 'true' }}
