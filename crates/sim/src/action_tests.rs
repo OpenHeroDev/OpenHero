@@ -5,9 +5,9 @@ use play::{AbilityId, Aim, EntityId, Intent};
 use swtor_prep::combat::{Activation, Ms, Pool};
 
 use crate::action::{
-    BASH_COST, BLOCK_HIT_COST, BREAK_FREE_COST, DODGE_COST, DODGE_DISTANCE_CM, DODGE_DURATION_MS,
-    DODGE_IFRAMES_MS, ENDURANCE_MAX, HEAVY_HEAT_VENT, HEAVY_RAGE_FOCUS_RESTORE,
-    LIGHT_ATTACK_COOLDOWN_MS, OFF_BALANCE_DURATION_MS, PERFECT_BLOCK_COST, SPRINT_COST_PER_SEC,
+    BASH_COST, BLOCK_COST_SMALL_POOL, BREAK_FREE_COST, DODGE_COST, DODGE_DISTANCE_CM,
+    DODGE_DURATION_MS, DODGE_IFRAMES_MS, ENDURANCE_MAX, HEAVY_HEAT_VENT, HEAVY_RAGE_FOCUS_RESTORE,
+    LIGHT_ATTACK_COOLDOWN_MS, OFF_BALANCE_DURATION_MS, SPRINT_COST_PER_SEC,
 };
 use crate::aura::AuraDef;
 use crate::resolve::{Attack, DamageType, Stats};
@@ -314,7 +314,9 @@ fn endurance_is_in_the_hash() {
 #[test]
 fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
     let mut w = action_world();
-    // 1. Perfect Block (within 250ms): 9 points, 75% mitigation (1000 -> 250).
+    // Energy that does not come back, so only blocks change it.
+    w.unit_mut(ME).unwrap().resource = Pool::new(10_000, 10_000, 0, 0);
+    // 1. Perfect Block (within 250ms): free, 75% mitigation (1000 -> 250).
     w.step(&[(ME, Intent::Block(true))]);
     w.step(&[(
         FOE,
@@ -331,14 +333,10 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
             ..
         }
     )));
-    assert_eq!(
-        w.unit(ME).unwrap().endurance,
-        ENDURANCE_MAX - PERFECT_BLOCK_COST
-    );
+    assert_eq!(w.unit(ME).unwrap().resource.current, 10_000);
 
-    // 2. Internal 250ms block cost cooldown: immediate second hit costs 0 extra.
+    // 2. A second hit in the window is free too.
     w.unit_mut(FOE).unwrap().gcd_until = 0;
-    let res_before = w.unit(ME).unwrap().endurance;
     w.step(&[(
         FOE,
         Intent::Use {
@@ -346,12 +344,11 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
             aim: Aim::Target(ME),
         },
     )]);
-    assert_eq!(w.unit(ME).unwrap().endurance, res_before);
+    assert_eq!(w.unit(ME).unwrap().resource.current, 10_000);
 
-    // 3. Normal block (after 250ms window): 18 points, 50% weapon mitigation (1000 -> 500).
+    // 3. Normal block (after 250ms window): 10 Energy, 50% weapon mitigation (1000 -> 500).
     advance(&mut w, 300);
     w.unit_mut(FOE).unwrap().gcd_until = 0;
-    let res_before = w.unit(ME).unwrap().endurance;
     w.step(&[(
         FOE,
         Intent::Use {
@@ -367,7 +364,10 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
             ..
         }
     )));
-    assert_eq!(w.unit(ME).unwrap().endurance, res_before - BLOCK_HIT_COST);
+    assert_eq!(
+        w.unit(ME).unwrap().resource.current,
+        10_000 - BLOCK_COST_SMALL_POOL
+    );
 
     // 4. Non-telegraphed Force single-target: 35% mitigation (1000 -> 650).
     advance(&mut w, 300);
@@ -408,9 +408,9 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
         }
     )));
 
-    // 6. Guard Break below 18 points: block drops and blow lands unblocked.
+    // 6. Guard Break below 10 Energy: block drops and blow lands unblocked.
     w.unit_mut(FOE).unwrap().position = [0, 300, 0];
-    w.unit_mut(ME).unwrap().endurance = 1_000;
+    w.unit_mut(ME).unwrap().resource.current = BLOCK_COST_SMALL_POOL - 1;
     w.unit_mut(FOE).unwrap().gcd_until = 0;
     w.step(&[(
         FOE,
@@ -433,6 +433,11 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
             ..
         }
     )));
+    assert_eq!(
+        w.unit(ME).unwrap().endurance,
+        ENDURANCE_MAX,
+        "blocks never touch endurance"
+    );
 }
 
 #[test]

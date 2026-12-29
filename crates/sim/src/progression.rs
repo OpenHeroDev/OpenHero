@@ -14,6 +14,7 @@ pub fn restore_unit_full(unit: &mut Unit) {
     } else {
         unit.resource.max
     };
+    unit.resource_debt = 0;
 }
 
 /// Applies a recalculated [`Sheet`] for `new_level` onto `unit`, restores HP

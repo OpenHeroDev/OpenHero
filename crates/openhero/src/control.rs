@@ -1588,6 +1588,7 @@ fn poll_control(
                     p.stunned_until = 0;
                     p.hp = p.max_hp;
                     p.resource.current = p.resource.max;
+                    p.resource_debt = 0;
                 }
                 let _ = req.reply.send(json!({ "ok": true }));
             }

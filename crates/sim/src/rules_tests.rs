@@ -1,13 +1,14 @@
 //! Tests of the rule switches one by one, aiming, headshots and cover.
 
 use play::{AbilityId, Aim, EntityId, Intent};
-use swtor_prep::combat::{Activation, Ms};
+use swtor_prep::combat::{Activation, Ms, Pool};
 
-use crate::aura::AuraDef;
+use crate::aura::{AuraDef, AuraUse, Deed, On, PERMANENT, Reaction, Whom};
 use crate::resolve::{Attack, Rng, Stats};
 use crate::{
-    AbilityDef, AoE, COVER_COOLDOWN_MS, COVER_ROLL_RANGE_CM, CoverOrder, CoverPoint, DamageFormula,
-    Event, GCD, Heal, PeriodicEffect, Refusal, Rules, SightHook, TICK, Travel, Unit, World,
+    AbilityDef, AoE, BLOCK_DEBT_MAX, COVER_COOLDOWN_MS, COVER_ROLL_RANGE_CM, CoverOrder,
+    CoverPoint, DamageFormula, ENDURANCE_MAX, Event, GCD, Heal, PeriodicEffect, Refusal, Rules,
+    SightHook, StackKind, TICK, Travel, Unit, World,
 };
 
 const ME: EntityId = EntityId(1);
@@ -421,6 +422,612 @@ fn light_attacks_without_free_aim_go_to_the_target() {
         );
         assert_eq!(w.unit(ME).unwrap().light_attack_cd_until, 0);
     }
+}
+
+// --- What blocking costs ---------------------------------------------------
+
+/// Focus or Rage with `current` hundredths in it.
+fn focus(current: i64) -> Pool {
+    Pool::new(current, 1_200, 0, 0)
+}
+
+/// A player with `pool` who has just raised a block.
+fn guard_up(pool: Pool) -> World {
+    let mut w = field(only(|r| r.block = true));
+    w.units[0].resource = pool;
+    go(&mut w, Intent::Block(true));
+    w
+}
+
+/// The same player once the first 250 ms of the block are over.
+fn blocker(pool: Pool) -> World {
+    let mut w = guard_up(pool);
+    run(&mut w, 300);
+    w
+}
+
+/// The enemy uses `ability` on the player, without waiting.
+fn struck_with(w: &mut World, ability: AbilityId) -> Vec<Event> {
+    w.units[1].gcd_until = 0;
+    w.step(&[(
+        FOE,
+        Intent::Use {
+            ability,
+            aim: Aim::Target(ME),
+        },
+    )]);
+    w.events.clone()
+}
+
+fn struck(w: &mut World) -> Vec<Event> {
+    struck_with(w, FOE_HIT)
+}
+
+fn blocked(events: &[Event]) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, Event::Blocked { on: ME, .. }))
+}
+
+fn built(events: &[Event]) -> Option<i64> {
+    events.iter().find_map(|e| match e {
+        Event::BlockBuilt { who: ME, amount } => Some(*amount),
+        _ => None,
+    })
+}
+
+fn owed(w: &World) -> (i64, i64) {
+    let me = w.unit(ME).unwrap();
+    (me.resource.current, me.resource_debt)
+}
+
+/// A player with no Focus who owes `hits` points for that many blocked hits.
+fn in_debt(hits: i64) -> World {
+    let mut w = blocker(focus(0));
+    for _ in 0..hits {
+        assert!(blocked(&struck(&mut w)));
+        run(&mut w, 300);
+    }
+    assert_eq!(owed(&w), (0, hits * 100));
+    w
+}
+
+#[test]
+fn each_class_resource_pays_for_a_blocked_hit() {
+    for (pool, after) in [
+        (Pool::new(10_000, 10_000, 0, 0), 9_000),
+        (Pool::new(60_000, 60_000, 0, 0), 57_000),
+        (focus(500), 400),
+        (Pool::new(2_000, 10_000, 0, 0).inverted(), 3_000),
+    ] {
+        let mut w = blocker(pool);
+        assert!(blocked(&struck(&mut w)));
+        assert_eq!(owed(&w), (after, 0));
+        // Another hit within 250 ms is blocked for nothing.
+        assert!(blocked(&struck(&mut w)));
+        assert_eq!(owed(&w), (after, 0));
+        assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX);
+    }
+}
+
+#[test]
+fn a_resource_that_cannot_pay_breaks_the_block() {
+    for pool in [
+        Pool::new(999, 10_000, 0, 0),
+        Pool::new(2_999, 60_000, 0, 0),
+        Pool::new(9_001, 10_000, 0, 0).inverted(),
+    ] {
+        let mut w = blocker(pool);
+        let events = struck(&mut w);
+        assert!(!blocked(&events));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::GuardBroken { who: ME, by: FOE }))
+        );
+        assert!(!w.unit(ME).unwrap().blocking);
+        assert_eq!(owed(&w), (pool.current, 0), "nothing is spent or owed");
+    }
+}
+
+#[test]
+fn a_well_timed_block_is_free_or_builds_a_point() {
+    for pool in [
+        Pool::new(0, 10_000, 0, 0),
+        Pool::new(0, 60_000, 0, 0),
+        Pool::new(10_000, 10_000, 0, 0).inverted(),
+    ] {
+        let mut w = guard_up(pool);
+        let events = struck(&mut w);
+        assert!(blocked(&events));
+        assert_eq!(built(&events), None);
+        assert_eq!(owed(&w), (pool.current, 0));
+    }
+    let mut w = guard_up(focus(500));
+    assert_eq!(built(&struck(&mut w)), Some(100));
+    assert_eq!(built(&struck(&mut w)), None, "one point in 250 ms");
+    assert_eq!(owed(&w), (600, 0));
+    // A full bar builds nothing.
+    let mut w = guard_up(focus(1_200));
+    let events = struck(&mut w);
+    assert!(blocked(&events));
+    assert_eq!(built(&events), None);
+}
+
+#[test]
+fn focus_borrows_three_points_and_the_fourth_hit_breaks_the_block() {
+    let mut w = in_debt(3);
+    assert_eq!(owed(&w).1, BLOCK_DEBT_MAX);
+    let events = struck(&mut w);
+    assert!(!blocked(&events));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::GuardBroken { who: ME, .. }))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Hit {
+            on: ME,
+            amount: 1_000,
+            ..
+        }
+    )));
+    assert!(!w.unit(ME).unwrap().blocking);
+    assert_eq!(owed(&w), (0, BLOCK_DEBT_MAX));
+    // Part of a point is paid, and only the rest is borrowed.
+    let mut w = blocker(focus(40));
+    struck(&mut w);
+    assert_eq!(owed(&w), (0, 60));
+}
+
+#[test]
+fn points_gained_later_pay_what_was_borrowed_first() {
+    const BUILDER: AbilityId = AbilityId(30);
+    let mut w = in_debt(2);
+    let mut builder = AbilityDef::instant(BUILDER, 1_000, 400);
+    builder.builds = 300;
+    w.abilities.push(builder);
+    go(&mut w, Intent::Block(false));
+    uses(&mut w, BUILDER);
+    assert_eq!(owed(&w), (100, 0));
+
+    // An effect that restores points.
+    let mut w = in_debt(2);
+    w.run_deeds(ME, ME, SHOT, &[(Whom::Wearer, Deed::Resource(100))]);
+    assert_eq!(owed(&w), (0, 100));
+    w.run_deeds(ME, ME, SHOT, &[(Whom::Wearer, Deed::Resource(250))]);
+    assert_eq!(owed(&w), (150, 0));
+
+    // A full heavy attack, which gives three points.
+    let mut w = in_debt(2);
+    go(&mut w, Intent::Block(false));
+    w.rules.light_heavy = true;
+    go(
+        &mut w,
+        Intent::HeavyAttack {
+            ability: SWING,
+            aim: Aim::Target(FOE),
+            charge_ms: 1_200,
+            full: true,
+        },
+    );
+    assert_eq!(owed(&w), (100, 0));
+
+    // A well-timed block.
+    let mut w = in_debt(2);
+    go(&mut w, Intent::Block(false));
+    go(&mut w, Intent::Block(true));
+    assert_eq!(built(&struck(&mut w)), Some(100));
+    assert_eq!(owed(&w), (0, 100));
+}
+
+#[test]
+fn borrowed_points_are_forgotten_after_the_fight() {
+    let mut w = in_debt(2);
+    w.units[1].target = Some(ME);
+    run(&mut w, 100);
+    assert_eq!(owed(&w), (0, 200), "still fighting");
+    w.units[1].target = None;
+    w.step(&[]);
+    assert_eq!(owed(&w), (0, 0));
+
+    let mut w = in_debt(2);
+    assert!(crate::defeat::hurt_by_area(&mut w, ME, FOE_HIT, 200_000));
+    assert_eq!(owed(&w).1, 0, "death");
+
+    let mut w = in_debt(2);
+    w.units[0].hp = 0;
+    assert!(crate::defeat::revive(&mut w, ME, [0, 0, 0]));
+    assert_eq!(owed(&w).1, 0, "revival");
+
+    let mut w = in_debt(2);
+    w.reset_unit_for_respawn(ME);
+    assert_eq!(owed(&w).1, 0, "respawn");
+
+    let mut w = in_debt(2);
+    w.set_rules(Rules::default());
+    assert_eq!(owed(&w).1, 0, "the rule goes off");
+}
+
+#[test]
+fn only_a_players_blocked_hits_cost_anything() {
+    // A companion.
+    let mut w = blocker(focus(500));
+    w.units[0].master = Some(OTHER);
+    assert!(blocked(&struck(&mut w)));
+    assert_eq!(owed(&w), (500, 0));
+    // An enemy, whose pool is empty.
+    let mut w = field(only(|r| r.block = true));
+    run(&mut w, 300);
+    w.units[1].blocking = true;
+    let before = w.unit(FOE).unwrap().resource;
+    assert!(
+        uses(&mut w, SWING)
+            .iter()
+            .any(|e| matches!(e, Event::Blocked { on: FOE, .. }))
+    );
+    let foe = w.unit(FOE).unwrap();
+    assert!(foe.blocking);
+    assert_eq!(foe.resource.current, before.current);
+    assert_eq!(foe.resource_debt, 0);
+}
+
+#[test]
+fn one_attack_costs_one_blocked_hit() {
+    // Follow-ups, off-hand strikes and damage over time cost nothing more.
+    for ability in [DOUBLE, DOT] {
+        let mut w = blocker(Pool::new(10_000, 10_000, 0, 0));
+        assert!(blocked(&struck_with(&mut w, ability)));
+        assert_eq!(owed(&w), (9_000, 0));
+        run(&mut w, 2_000);
+        assert_eq!(owed(&w), (9_000, 0), "{ability:?}");
+    }
+}
+
+// --- Attacks along a direction ---------------------------------------------
+
+const UP: [f32; 3] = [0.0, 0.0, 1.0];
+const DOWN: [f32; 3] = [0.0, 0.0, -1.0];
+const AHEAD: [f32; 3] = [0.0, 1.0, 0.0];
+const BEHIND: [f32; 3] = [0.0, -1.0, 0.0];
+
+fn along(w: &mut World, ability: AbilityId, dir: [f32; 3]) -> Vec<Event> {
+    go(
+        w,
+        Intent::Use {
+            ability,
+            aim: Aim::Facing(dir),
+        },
+    )
+}
+
+fn hit_foe(events: &[Event]) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, Event::Hit { on: FOE, .. }))
+}
+
+fn whiffs(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, Event::Whiffed { by: ME, .. }))
+        .count()
+}
+
+fn refused(events: &[Event]) -> Option<Refusal> {
+    events.iter().find_map(|e| match e {
+        Event::Refused { by: ME, why, .. } => Some(*why),
+        _ => None,
+    })
+}
+
+/// A field with free aim, where nobody is targeted.
+fn range() -> World {
+    let mut w = field(only(|r| r.free_aim = true));
+    w.units[0].target = None;
+    w
+}
+
+fn change(w: &mut World, ability: AbilityId, set: impl FnOnce(&mut AbilityDef)) {
+    set(w.abilities.iter_mut().find(|d| d.id == ability).unwrap());
+}
+
+#[test]
+fn a_shot_at_the_sky_or_the_floor_costs_but_gives_nothing() {
+    for (dir, line) in [(UP, [0, 0, 1_000]), (DOWN, [0, 0, -1_000])] {
+        let mut w = range();
+        w.units[0].resource = Pool::new(5_000, 10_000, 0, 0);
+        change(&mut w, SHOT, |d| {
+            d.cost = 300;
+            d.builds = 100;
+            d.cooldown = 5_000;
+            d.stack_gain = Some((StackKind::UpperHand, 1));
+            let mut own = AuraDef::new(AbilityId(40), 5_000);
+            own.positive = true;
+            d.auras = vec![
+                AuraUse {
+                    aura: own,
+                    on_self: true,
+                    whom: None,
+                },
+                AuraUse {
+                    aura: AuraDef::new(AbilityId(41), 5_000),
+                    on_self: false,
+                    whom: None,
+                },
+            ];
+        });
+        // A passive that gives points whenever an ability is used.
+        let mut passive = AuraDef::new(AbilityId(42), PERMANENT);
+        passive.reactions = vec![Reaction {
+            on: On::AbilityUsed,
+            every: 0,
+            checks: vec![],
+            to: Whom::Wearer,
+            deeds: vec![Deed::Resource(500)],
+        }];
+        w.apply_aura(ME, ME, &passive);
+        let stacks = |w: &World| w.unit(ME).unwrap().stacks[StackKind::UpperHand.index()].count;
+
+        let events = along(&mut w, SHOT, dir);
+        assert!(events.iter().any(|e| matches!(e, Event::Used { .. })));
+        assert_eq!(whiffs(&events), 1);
+        assert_eq!(w.free_shot(ME), Some(line));
+        assert_eq!(w.unit(ME).unwrap().resource.current, 4_700);
+        assert!(w.unit(ME).unwrap().gcd_until > w.now);
+        assert_eq!(stacks(&w), 0);
+        assert!(!w.auras.iter().any(|a| a.def.id != AbilityId(42)));
+        assert_eq!(w.unit(FOE).unwrap().hp, 100_000);
+        assert!(!w.unit(ME).unwrap().in_combat);
+        assert!(!w.unit(FOE).unwrap().in_combat);
+        run(&mut w, GCD);
+        assert_eq!(refused(&along(&mut w, SHOT, dir)), Some(Refusal::Cooling));
+
+        // The same shot at the enemy gives everything.
+        run(&mut w, 5_000);
+        assert!(hit_foe(&along(&mut w, SHOT, AHEAD)));
+        assert_eq!(w.free_shot(ME), None);
+        assert_eq!(
+            w.unit(ME).unwrap().resource.current,
+            4_700 - 300 + 100 + 500
+        );
+        assert_eq!(stacks(&w), 1);
+        assert!(w.auras.iter().any(|a| a.def.id == AbilityId(41)));
+    }
+}
+
+#[test]
+fn a_ranged_line_strikes_who_is_on_it() {
+    for (at, dir, hits) in [
+        // Straight above and straight below.
+        ([0, 0, 1_000], UP, true),
+        ([0, 0, -1_000], DOWN, true),
+        ([0, 300, 0], UP, false),
+        ([0, 300, 0], DOWN, false),
+        // A camera above the shooter looks down at an enemy 2 m away.
+        ([0, 200, 0], [0.0, 0.95, -0.31], true),
+        // The line goes over the head of an enemy far away.
+        ([0, 2_000, 0], [0.0, 0.94, 0.34], false),
+        // Past the shoulder of an enemy, and well beside one.
+        ([40, 300, 0], AHEAD, true),
+        ([120, 300, 0], AHEAD, false),
+        ([0, 300, 0], BEHIND, false),
+        // Out of reach.
+        ([0, 3_100, 0], AHEAD, false),
+    ] {
+        let mut w = range();
+        w.units[1].position = at;
+        let events = along(&mut w, SHOT, dir);
+        assert_eq!(hit_foe(&events), hits, "{at:?} {dir:?}");
+        assert_eq!(whiffs(&events), usize::from(!hits));
+        assert_eq!(w.free_shot(ME).is_none(), hits);
+    }
+    // A wall stops the shot, and it still goes off.
+    let mut w = range();
+    w.sight = Some(SightHook::new(|_: [i32; 3], _: [i32; 3]| true));
+    assert_eq!(whiffs(&along(&mut w, SHOT, AHEAD)), 1);
+}
+
+#[test]
+fn casts_channels_and_projectiles_go_off_at_nothing() {
+    for (ability, ms, times) in [(BOLT, 600, 1), (CAST, 1_100, 1), (CHANNEL, 2_100, 2)] {
+        let mut w = range();
+        change(&mut w, ability, |d| d.builds = 100);
+        let mut events = along(&mut w, ability, BEHIND);
+        assert_eq!(refused(&events), None);
+        // Turning to a target in the middle changes nothing.
+        go(&mut w, Intent::SetTarget(Some(FOE)));
+        assert_eq!(w.free_shot(ME), Some([0, -1_000, 0]));
+        events.extend(run(&mut w, ms));
+        assert_eq!(whiffs(&events), times, "{ability:?}");
+        assert_eq!(w.free_shot(ME), Some([0, -1_000, 0]));
+        assert_eq!(w.unit(ME).unwrap().resource.current, 0);
+        assert_eq!(w.unit(FOE).unwrap().hp, 100_000);
+        // An attack on a target ends it.
+        run(&mut w, GCD);
+        uses(&mut w, SHOT);
+        assert_eq!(w.free_shot(ME), None);
+    }
+}
+
+#[test]
+fn areas_and_cones_follow_the_direction() {
+    const CONE: AbilityId = AbilityId(31);
+    let ready = || {
+        let mut w = range();
+        change(&mut w, AREA, |d| d.builds = 100);
+        let mut cone = AbilityDef::instant(CONE, 1_000, 1_000);
+        cone.attack = Attack::Ranged;
+        cone.builds = 100;
+        cone.aoe = AoE::Cone {
+            range_cm: 1_000,
+            half_arc_deg: 45,
+            max_targets: 8,
+        };
+        w.abilities.push(cone);
+        w
+    };
+    for (ability, dir, hits) in [
+        (AREA, AHEAD, true),
+        // The enemy stands within the blast's radius of the player, but the
+        // blast does not go off there.
+        (AREA, BEHIND, false),
+        (AREA, UP, false),
+        (CONE, AHEAD, true),
+        // Not on the line, but inside the cone around it.
+        (CONE, [0.6, 0.8, 0.0], true),
+        // The player still faces the enemy.
+        (CONE, BEHIND, false),
+        (CONE, UP, false),
+        (CONE, DOWN, false),
+    ] {
+        let mut w = ready();
+        let events = along(&mut w, ability, dir);
+        assert_eq!(refused(&events), None);
+        assert_eq!(hit_foe(&events), hits, "{ability:?} {dir:?}");
+        assert_eq!(whiffs(&events), usize::from(!hits));
+        let built = if hits { 100 } else { 0 };
+        assert_eq!(w.unit(ME).unwrap().resource.current, built);
+    }
+}
+
+#[test]
+fn leaps_pulls_and_harmless_abilities_need_somebody() {
+    let sets: [fn(&mut AbilityDef); 3] = [
+        |d| d.leap = true,
+        |d| d.pull = true,
+        |d| {
+            d.damage = 0;
+            d.stun = 1_000;
+        },
+    ];
+    for set in sets {
+        let mut w = range();
+        change(&mut w, SHOT, set);
+        for dir in [UP, DOWN, BEHIND] {
+            assert_eq!(
+                refused(&along(&mut w, SHOT, dir)),
+                Some(Refusal::NoTarget),
+                "{dir:?}"
+            );
+        }
+        let me = w.unit(ME).unwrap();
+        assert_eq!(me.gcd_until, 0);
+        assert!(me.leaping.is_none());
+        assert_eq!(w.free_shot(ME), None);
+        assert_eq!(refused(&along(&mut w, SHOT, AHEAD)), None);
+    }
+    // Damage over time alone is damage.
+    let mut w = range();
+    change(&mut w, DOT, |d| d.damage = 0);
+    assert_eq!(whiffs(&along(&mut w, DOT, UP)), 1);
+    // What a player does to themselves needs no target.
+    let mut w = range();
+    w.units[0].hp = 50_000;
+    assert_eq!(refused(&along(&mut w, HEAL, UP)), None);
+    assert!(w.unit(ME).unwrap().hp > 50_000);
+    assert_eq!(w.free_shot(ME), None);
+}
+
+#[test]
+fn light_and_heavy_attacks_go_along_a_direction() {
+    let rules = only(|r| {
+        r.free_aim = true;
+        r.light_heavy = true;
+    });
+    for (ability, dir, line) in [
+        (SHOT, UP, [0, 0, 1_000]),
+        (SHOT, DOWN, [0, 0, -1_000]),
+        (SWING, BEHIND, [0, -1_000, 0]),
+    ] {
+        let mut w = field(rules);
+        let aim = Aim::Facing(dir);
+        assert_eq!(whiffs(&go(&mut w, Intent::LightAttack { ability, aim })), 1);
+        assert_eq!(w.free_shot(ME), Some(line));
+        let heavy = |aim| Intent::HeavyAttack {
+            ability,
+            aim,
+            charge_ms: 1_400,
+            full: true,
+        };
+        assert_eq!(whiffs(&go(&mut w, heavy(aim))), 1);
+        assert_eq!(w.free_shot(ME), Some(line));
+        assert_eq!(w.unit(ME).unwrap().resource.current, 0);
+        assert_eq!(w.unit(FOE).unwrap().hp, 100_000);
+        go(&mut w, heavy(Aim::Facing(AHEAD)));
+        assert_eq!(w.free_shot(ME), None);
+        assert_eq!(w.unit(ME).unwrap().resource.current, 1_800);
+        assert!(w.unit(FOE).unwrap().hp < 100_000);
+    }
+}
+
+#[test]
+fn without_free_aim_an_attack_still_needs_its_target() {
+    for (target, at, why) in [
+        (None, 300, Refusal::NoTarget),
+        (Some(FOE), 3_100, Refusal::OutOfRange),
+    ] {
+        let mut w = field(Rules::default());
+        w.units[0].target = target;
+        w.units[1].position = [0, at, 0];
+        for dir in [UP, DOWN, AHEAD] {
+            assert_eq!(refused(&along(&mut w, SHOT, dir)), Some(why));
+        }
+        assert_eq!(w.unit(ME).unwrap().gcd_until, 0);
+        assert_eq!(w.free_shot(ME), None);
+    }
+}
+
+#[test]
+fn block_costs_and_free_shots_replay_the_same() {
+    let play = || {
+        let mut w = field(Rules::all_extras());
+        for u in &mut w.units {
+            u.stats = Stats::PLAYER;
+        }
+        w.units[0].resource = focus(200);
+        let mut hashes = vec![];
+        for i in 0..1_200u32 {
+            let mut intents = match i % 160 {
+                1 => vec![Intent::Use {
+                    ability: CHANNEL,
+                    aim: Aim::Facing([0.3, -0.5, 0.8]),
+                }],
+                90 => vec![Intent::LightAttack {
+                    ability: SHOT,
+                    aim: Aim::Facing(DOWN),
+                }],
+                95 => vec![Intent::Block(true)],
+                150 => vec![Intent::Block(false)],
+                _ => vec![],
+            }
+            .into_iter()
+            .map(|x| (ME, x))
+            .collect::<Vec<_>>();
+            if i % 160 > 95 && i % 12 == 0 {
+                intents.push((
+                    FOE,
+                    Intent::Use {
+                        ability: FOE_HIT,
+                        aim: Aim::Target(ME),
+                    },
+                ));
+            }
+            w.step(&intents);
+            hashes.push(w.hash());
+        }
+        hashes
+    };
+    assert_eq!(play(), play());
+    // Both kinds of state count for the hash.
+    let w = field(Rules::all_extras());
+    let mut owes = w.clone();
+    owes.units[0].resource_debt = 100;
+    assert_ne!(w.hash(), owes.hash());
+    let mut shot = w.clone();
+    shot.units[0].free_shot = Some([0, 0, 1_000]);
+    assert_ne!(w.hash(), shot.hash());
 }
 
 // --- Aiming ---------------------------------------------------------------

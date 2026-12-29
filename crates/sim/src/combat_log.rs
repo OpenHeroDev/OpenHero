@@ -158,6 +158,7 @@ pub fn format_event(
         Event::Dodged { .. }
         | Event::ActionStaminaLow { .. }
         | Event::HeavyImpact { .. }
+        | Event::BlockBuilt { .. }
         | Event::Headshot { .. } => {
             return None;
         }
@@ -563,6 +564,7 @@ pub fn format_ui_event(
         Event::Dodged { .. }
         | Event::ActionStaminaLow { .. }
         | Event::HeavyImpact { .. }
+        | Event::BlockBuilt { .. }
         | Event::Headshot { .. } => {
             return None;
         }

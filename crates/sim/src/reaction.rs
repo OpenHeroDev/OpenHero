@@ -28,6 +28,9 @@ pub struct Ctx {
     pub critical: bool,
     /// The aura that went on was one already there, refreshed.
     pub refresh: bool,
+    /// The ability was an attack along a direction that strikes nobody. What
+    /// it sets off builds no resource and strikes nobody either.
+    pub hit_nobody: bool,
 }
 
 impl World {
@@ -500,9 +503,12 @@ impl World {
                     });
                 }
                 Deed::Resource(amount) => {
+                    if *amount > 0 && ctx.hit_nobody {
+                        continue;
+                    }
                     if let Some(u) = self.unit_mut(to) {
                         if *amount >= 0 {
-                            u.resource.gain(*amount);
+                            u.gain_resource(*amount);
                         } else {
                             u.resource.spend(-*amount);
                         }
@@ -569,6 +575,9 @@ impl World {
                     let attack = self
                         .ability(*ability)
                         .is_some_and(|d| d.target_rule == TargetRule::Enemy);
+                    if attack && ctx.hit_nobody {
+                        continue;
+                    }
                     let to = if attack && to == a.source {
                         let foe = ctx
                             .other
@@ -826,6 +835,7 @@ impl World {
             ability: Some(ability),
             critical,
             refresh: false,
+            hit_nobody: false,
         };
         self.react(by, On::DamageDealt, ctx(on));
         self.react(on, On::DamageTaken, ctx(by));
@@ -884,6 +894,7 @@ impl World {
             ability: Some(ability),
             critical: false,
             refresh: false,
+            hit_nobody: false,
         };
         for (whom, deed) in deeds {
             let r = Reaction {
@@ -907,6 +918,7 @@ impl World {
                 ability: Some(ability),
                 critical: false,
                 refresh: false,
+                hit_nobody: false,
             },
         );
     }
@@ -928,6 +940,7 @@ impl World {
             ability: Some(ability),
             critical,
             refresh: false,
+            hit_nobody: false,
         };
         self.react(by, On::HealingDealt, ctx(on));
         self.react(on, On::HealingTaken, ctx(by));

@@ -4,17 +4,17 @@
 //! while that switch is off. Everything uses whole numbers and fixed ticks,
 //! so co-op peers and replays stay in step.
 //!
-//! Dodging, blocking, bashing, breaking free and sprinting spend endurance
-//! (`Unit::endurance`), a bar of 100 points that every class shares. These
-//! rules never spend, pause or hold up a class's own resource. A full heavy
-//! attack gives some of it back.
+//! Dodging, bashing, breaking free and sprinting spend endurance
+//! (`Unit::endurance`), a bar of 100 points that every class shares. Blocked
+//! hits spend the class's own resource instead ([`block_cost`]), and a full
+//! heavy attack gives some of that resource back.
 
 use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::{self, CastEvent, Centi, Ms, Pool};
 
 use crate::{
-    AbilityDef, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, Rules, Sight, Stats, TICK,
-    TargetRule, Unit, World, dist2, isqrt,
+    AbilityDef, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, Rules, SIGHT_EYE_HEIGHT_CM,
+    Sight, Stats, TICK, TargetRule, Unit, World, dist2, isqrt,
 };
 
 // --- Constants (whole numbers, deterministic) ----------------------------
@@ -28,10 +28,6 @@ pub const ENDURANCE_REGEN_DELAY_MS: Ms = 500;
 
 /// What a dodge spends without Dodge Fatigue, in hundredths of a point.
 pub const DODGE_COST: Centi = 2_800;
-/// What blocking one hit spends.
-pub const BLOCK_HIT_COST: Centi = 1_800;
-/// What blocking one hit inside the Perfect Block window spends.
-pub const PERFECT_BLOCK_COST: Centi = 900;
 /// What a bash spends.
 pub const BASH_COST: Centi = 1_600;
 /// What breaking free spends.
@@ -47,7 +43,24 @@ pub const AIM_CRIT_BONUS: i32 = 100;
 /// to tune in play.
 pub const HEADSHOT_CRIT_BONUS: i32 = 400;
 
-/// Internal cooldown between block endurance costs (ms).
+/// What a blocked hit costs in Focus or Rage, in hundredths of a point.
+pub const BLOCK_COST_FOCUS_RAGE: Centi = 100;
+/// What a blocked hit costs in Energy, in cells or in a Force pool of 100
+/// points. It is also the heat that a blocked hit adds.
+pub const BLOCK_COST_SMALL_POOL: Centi = 1_000;
+/// What a blocked hit costs from a Force pool of 600 points.
+pub const BLOCK_COST_LARGE_POOL: Centi = 3_000;
+/// A pool with at least this maximum pays [`BLOCK_COST_LARGE_POOL`]. It lies
+/// between the two Force pools, so a talent that raises the smaller one
+/// changes nothing.
+const LARGE_POOL_MIN: Centi = 30_000;
+/// What a hit inside the Perfect Block window builds in Focus or Rage.
+pub const PERFECT_BLOCK_BUILDS: Centi = 100;
+/// The most Focus or Rage that a unit can owe for blocked hits.
+pub const BLOCK_DEBT_MAX: Centi = 300;
+
+/// Time between two payments for blocked hits (ms). Hits in between cost
+/// nothing.
 pub const BLOCK_COST_COOLDOWN_MS: Ms = 250;
 /// Perfect Block window after raising block (ms).
 pub const PERFECT_BLOCK_WINDOW_MS: Ms = 250;
@@ -124,6 +137,13 @@ pub const MELEE_CLEAVE_SECONDARY_PCT: i64 = 50;
 pub const MELEE_ARC_COS_1000: i64 = 707;
 /// cos(8 deg) * 1000 for strict 8-degree ranged single-target line.
 pub const RANGED_LINE_COS_1000: i64 = 990;
+/// Heights above an enemy's feet that a ranged line is tested against, in cm.
+/// Together they stand for a body 1.8 m tall.
+const BODY_HEIGHTS_CM: [i64; 5] = [20, 60, 100, 140, 180];
+/// A ranged line that passes this close to a body strikes it, in cm. Near the
+/// shooter this is wider than the 8 degrees, which cover only a hand's width
+/// there.
+const BODY_RADIUS_CM: i64 = 50;
 
 /// Synthetic ability id used for Bash events and combat log entries.
 pub const BASH_ABILITY_ID: AbilityId = AbilityId(0xBA5B_0001);
@@ -175,6 +195,9 @@ pub struct ShotAim {
     pub aimed: bool,
     /// Whose head the crosshair was on, with the headshot rule on.
     pub head: Option<EntityId>,
+    /// The direction the attack was made along, times 1000, with the free aim
+    /// rule on. `None` for an attack made at a target or at a point.
+    pub dir: Option<[i32; 3]>,
 }
 
 impl ShotAim {
@@ -188,6 +211,53 @@ impl ShotAim {
         let head = self.head.map_or(0, |t| i64::from(t.0) + 1);
         (head << 1) | i64::from(self.aimed)
     }
+
+    /// The direction as one number, for the world's hash. It is -1 without a
+    /// direction.
+    pub(crate) fn dir_bits(self) -> i64 {
+        dir_bits(self.dir)
+    }
+}
+
+/// A direction times 1000 as one number, for the world's hash.
+pub(crate) fn dir_bits(dir: Option<[i32; 3]>) -> i64 {
+    dir.map_or(-1, |d| {
+        d.iter()
+            .fold(0i64, |bits, v| (bits << 12) | i64::from(v + 1_000))
+    })
+}
+
+/// `dir` as a whole-number direction of length 1000. It is all zeros when
+/// `dir` has no length.
+pub(crate) fn dir_1000(dir: [f32; 3]) -> [i32; 3] {
+    let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    if len == 0.0 || !len.is_finite() {
+        return [0; 3];
+    }
+    dir.map(|v| (v / len * 1_000.0).round() as i32)
+}
+
+/// Whether a ranged attack along `dir` (length 1000) strikes a body that
+/// stands at `feet`. The line starts at the eyes of a shooter who stands at
+/// `from`. It strikes within 8 degrees of any part of the body, or within
+/// [`BODY_RADIUS_CM`] of it.
+pub(crate) fn line_strikes_body(from: [i32; 3], dir: [i32; 3], feet: [i32; 3]) -> bool {
+    let [dx, dy, dz] = dir.map(i64::from);
+    let ox = i64::from(feet[0] - from[0]);
+    let oy = i64::from(feet[1] - from[1]);
+    let rise = i64::from(feet[2] - from[2]) - i64::from(SIGHT_EYE_HEIGHT_CM);
+    let near2 = BODY_RADIUS_CM * BODY_RADIUS_CM;
+    BODY_HEIGHTS_CM.iter().any(|height| {
+        let oz = rise + height;
+        let d2 = ox * ox + oy * oy + oz * oz;
+        if d2 <= near2 {
+            return true;
+        }
+        let dot = ox * dx + oy * dy + oz * dz;
+        dot > 0
+            && (dot >= RANGED_LINE_COS_1000 * isqrt(d2)
+                || d2 * 1_000_000 - dot * dot <= near2 * 1_000_000)
+    })
 }
 
 /// What a [`ShotAim`] adds to one attack on one target.
@@ -213,6 +283,18 @@ pub fn is_focus_rage(pool: &Pool) -> bool {
     !pool.inverted && pool.max <= 1_500 && pool.per_second == 0
 }
 
+/// What one blocked hit costs from `pool`, in hundredths of a point. A heat
+/// pool gains this much heat.
+pub fn block_cost(pool: &Pool) -> Centi {
+    if is_focus_rage(pool) {
+        BLOCK_COST_FOCUS_RAGE
+    } else if !pool.inverted && pool.max >= LARGE_POOL_MIN {
+        BLOCK_COST_LARGE_POOL
+    } else {
+        BLOCK_COST_SMALL_POOL
+    }
+}
+
 /// Endurance a dodge costs with `stacks` of Dodge Fatigue (+33% for each).
 pub fn dodge_cost(stacks: u8) -> Centi {
     let pct = 100 + i64::from(stacks) * DODGE_FATIGUE_STEP_PCT;
@@ -220,6 +302,39 @@ pub fn dodge_cost(stacks: u8) -> Centi {
 }
 
 impl Unit {
+    /// Gives the unit `amount` of its class resource. Focus and Rage pay back
+    /// what the unit borrowed for blocks first. Everything that adds to a
+    /// unit's resource goes through here.
+    pub fn gain_resource(&mut self, amount: Centi) {
+        let mut left = amount;
+        if self.resource_debt > 0 && is_focus_rage(&self.resource) {
+            let paid = self.resource_debt.min(amount.max(0));
+            self.resource_debt -= paid;
+            left -= paid;
+        }
+        self.resource.gain(left);
+    }
+
+    /// Pays `cost` for a blocked hit. Focus and Rage users with too few
+    /// points borrow the rest, up to [`BLOCK_DEBT_MAX`] in all. `false`
+    /// changes nothing.
+    fn pay_for_block(&mut self, cost: Centi) -> bool {
+        if self.resource.spend(cost) {
+            return true;
+        }
+        if !is_focus_rage(&self.resource) {
+            return false;
+        }
+        let have = self.resource.current;
+        let debt = self.resource_debt + cost - have;
+        if debt > BLOCK_DEBT_MAX {
+            return false;
+        }
+        self.resource.spend(have);
+        self.resource_debt = debt;
+        true
+    }
+
     /// Holds endurance back for a moment, as spending it does.
     pub(crate) fn delay_endurance(&mut self, now: Ms) {
         self.endurance_delay_until = self
@@ -257,6 +372,7 @@ impl Unit {
         self.blocking = false;
         self.block_cost_cd_until = 0;
         self.block_started_at = 0;
+        self.resource_debt = 0;
     }
 
     fn clear_light_heavy(&mut self) {
@@ -283,6 +399,7 @@ impl Unit {
         self.action_sprinting = false;
         self.aiming = false;
         self.cover_ready_at = 0;
+        self.free_shot = None;
     }
 }
 
@@ -377,18 +494,69 @@ impl World {
             if all_off || (old.headshots && !rules.headshots) {
                 u.head_aim = None;
             }
+            if old.free_aim && !rules.free_aim {
+                u.free_shot = None;
+            }
             if old.spends_endurance() && !rules.spends_endurance() {
                 u.fill_endurance();
             }
         }
     }
 
-    /// How `who` is aiming now, for an attack it is about to make.
-    pub(crate) fn shot_of(&self, who: EntityId) -> ShotAim {
+    /// How `who` is aiming now, for an attack it is about to make with `aim`.
+    pub(crate) fn shot_of(&self, who: EntityId, aim: Aim) -> ShotAim {
         self.unit(who).map_or(ShotAim::default(), |u| ShotAim {
             aimed: self.rules.aim_bonus && u.aiming,
             head: u.head_aim.filter(|_| self.rules.headshots),
+            dir: match aim {
+                Aim::Facing(dir) if self.rules.free_aim => Some(dir_1000(dir)),
+                _ => None,
+            },
         })
+    }
+
+    /// The direction, times 1000 and in the sim's axes, of `who`'s latest or
+    /// current attack, if that attack went along a direction and has no
+    /// target. A cast or a channel keeps the direction it started with. It is
+    /// `None` after an attack with a target.
+    pub fn free_shot(&self, who: EntityId) -> Option<[i32; 3]> {
+        self.unit(who)?.free_shot.filter(|dir| *dir != [0; 3])
+    }
+
+    /// `t` pays for a hit it blocked, and answers whether its guard holds. A
+    /// hit in the Perfect Block window costs nothing, and builds a point for
+    /// a unit with Focus or Rage. Only a player pays or builds. No enemy and
+    /// no companion blocks today, and their pools are not made for it.
+    pub(crate) fn pay_for_blocked_hit(&mut self, t: EntityId, perfect: bool) -> bool {
+        let now = self.now;
+        let pays = self.unit(t).is_some_and(|u| {
+            self.is_player_unit(u) && u.master.is_none() && u.companion_brain.is_none()
+        });
+        let Some(u) = self.unit_mut(t) else {
+            return false;
+        };
+        if !pays || now < u.block_cost_cd_until {
+            return true;
+        }
+        if perfect {
+            if is_focus_rage(&u.resource) {
+                let before = u.resource.current - u.resource_debt;
+                u.gain_resource(PERFECT_BLOCK_BUILDS);
+                let amount = u.resource.current - u.resource_debt - before;
+                if amount > 0 {
+                    u.block_cost_cd_until = now + BLOCK_COST_COOLDOWN_MS;
+                    self.events.push(Event::BlockBuilt { who: t, amount });
+                }
+            }
+            return true;
+        }
+        if u.pay_for_block(block_cost(&u.resource)) {
+            u.block_cost_cd_until = now + BLOCK_COST_COOLDOWN_MS;
+            return true;
+        }
+        // The guard breaks: the block drops and the blow lands in full.
+        u.blocking = false;
+        false
     }
 
     /// What `shot` adds to `by`'s strikes with `def` on `t`. Only direct
@@ -469,7 +637,9 @@ impl World {
                     u.endurance_carry = 0;
                 }
             } else if u.endurance < ENDURANCE_MAX && !u.blocking && now >= u.endurance_delay_until {
-                // Holding a block keeps endurance from coming back.
+                // Holding a block keeps endurance from coming back, though
+                // blocked hits do not spend it. Nobody recovers behind a
+                // raised guard.
                 let total = ENDURANCE_REGEN_PER_SEC * TICK as i64 + u.endurance_carry;
                 u.endurance = (u.endurance + total / 1_000).min(ENDURANCE_MAX);
                 u.endurance_carry = if u.endurance == ENDURANCE_MAX {
@@ -861,7 +1031,7 @@ impl World {
             return;
         };
         let def = self.take_def_scratch(idx);
-        let shot = self.shot_of(who);
+        let shot = self.shot_of(who, aim);
         let aim = match self.weapon_strike_aim(who, &def, aim) {
             Ok(aim) => aim,
             Err(why) => {
@@ -924,7 +1094,7 @@ impl World {
             return;
         };
         let def = self.take_def_scratch(idx);
-        let shot = self.shot_of(who);
+        let shot = self.shot_of(who, aim);
         let aim = match self.weapon_strike_aim(who, &def, aim) {
             Ok(aim) => aim,
             Err(why) => {
@@ -1019,6 +1189,9 @@ impl World {
             Aim::Ground(_) => {}
         }
 
+        if let Some(u) = self.unit_mut(who) {
+            u.free_shot = shot.dir.filter(|_| count == 0);
+        }
         if count == 0 {
             self.events.push(Event::Whiffed {
                 by: who,
@@ -1114,14 +1287,14 @@ impl World {
         }
         if u.resource.inverted {
             // Bounty Hunter Heat: vent 18 Heat (36 on Off-Balance).
-            u.resource.gain(HEAVY_HEAT_VENT * mult);
+            u.gain_resource(HEAVY_HEAT_VENT * mult);
         } else if is_focus_rage(&u.resource) {
             // Sith Warrior Rage / Jedi Knight Focus: build +3 (+6 on Off-Balance).
-            u.resource.gain(HEAVY_RAGE_FOCUS_RESTORE * mult);
+            u.gain_resource(HEAVY_RAGE_FOCUS_RESTORE * mult);
         } else {
             // Force, Energy, Ammo: restore 18% of max (36% on Off-Balance).
             let gain = u.resource.max * HEAVY_RESOURCE_RESTORE_PCT / 100 * mult;
-            u.resource.gain(gain);
+            u.gain_resource(gain);
         }
     }
 

@@ -5557,7 +5557,8 @@ pub fn arm_player(
         // and Sorcerer at 8 a second, 100 for the Shadow and Assassin at
         // 10 a second ([verify] the 10). A Bounty Hunter's Heat starts at
         // 0 and counts up to 100. The pools count hundredths.
-        me.resource = match class.resource {
+        me.resource_debt = 0;
+    me.resource = match class.resource {
             swtor_combat_data::arsenal::Resource::Focus
             | swtor_combat_data::arsenal::Resource::Rage => {
                 swtor_prep::combat::Pool::new(0, 1_200, 0, now)

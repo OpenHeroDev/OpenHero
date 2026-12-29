@@ -42,7 +42,9 @@ pub mod stealth;
 pub mod tactical;
 pub mod tuning;
 
-pub use action::{DodgeState, ENDURANCE_MAX, HEADSHOT_CRIT_BONUS, ShotAim, TelegraphKind};
+pub use action::{
+    BLOCK_DEBT_MAX, DodgeState, ENDURANCE_MAX, HEADSHOT_CRIT_BONUS, ShotAim, TelegraphKind,
+};
 pub use factions::{FactionEntry, FactionMatrix};
 pub use play::{CoverOrder, CoverPoint};
 pub use pop::{Alignment, PopArchetype, PopBehavior};
@@ -309,8 +311,8 @@ pub struct Rules {
     /// Players can roll out of the way (`Intent::Dodge`), and attacks miss
     /// them during the first part of the roll.
     pub dodge: bool,
-    /// Players with a melee weapon can block (`Intent::Block`). A blocked
-    /// heavy blow staggers its attacker.
+    /// Players with a melee weapon can block (`Intent::Block`). A blocked hit
+    /// costs their class resource. A blocked heavy blow staggers its attacker.
     pub block: bool,
     /// Players have light and heavy attacks outside the global cooldown.
     pub light_heavy: bool,
@@ -359,7 +361,7 @@ impl Rules {
 
     /// Whether a rule that spends endurance is on.
     pub fn spends_endurance(self) -> bool {
-        self.dodge || self.block || self.bash || self.break_free || self.sprint
+        self.dodge || self.bash || self.break_free || self.sprint
     }
 }
 
@@ -935,6 +937,22 @@ impl AbilityDef {
                 && self.auras.iter().any(|u| u.on_self && u.aura.positive))
     }
 
+    /// Whether the ability is aimed at a point on the ground.
+    fn goes_on_the_ground(&self) -> bool {
+        matches!(
+            self.target_rule,
+            TargetRule::GroundAoE | TargetRule::PersistentGround
+        ) && matches!(self.aoe, AoE::GroundCircle { .. })
+    }
+
+    /// Whether the ability's area lies around the target it is used on, and
+    /// not around its user or a point on the ground.
+    fn lands_on_its_target(&self) -> bool {
+        self.range > 0
+            && matches!(self.aoe, AoE::Sphere { .. } | AoE::GroundCircle { .. })
+            && !self.goes_on_the_ground()
+    }
+
     /// An ability that heals instead of striking: no damage, and with no
     /// reach it heals the caster.
     pub fn healing(id: AbilityId, heal: Heal, range: i32) -> Self {
@@ -1102,18 +1120,25 @@ pub struct Unit {
     /// When the unit can take cover again ([`COVER_COOLDOWN_MS`]).
     pub cover_ready_at: Ms,
     // --- State of the extra combat rules (`Rules`) -------------------------
-    /// What dodging, blocking, bashing, breaking free and sprinting spend,
-    /// from 0 to [`ENDURANCE_MAX`].
+    /// What dodging, bashing, breaking free and sprinting spend, from 0 to
+    /// [`ENDURANCE_MAX`].
     pub endurance: Centi,
     /// Endurance does not come back before this time.
     pub(crate) endurance_delay_until: Ms,
     /// Thousandths of endurance carried from one tick to the next.
     pub(crate) endurance_carry: i64,
+    /// Focus or Rage borrowed for blocked hits, in hundredths, at most
+    /// [`BLOCK_DEBT_MAX`]. The next points the unit gains pay it back. A unit
+    /// that owes any has none of the resource.
+    pub resource_debt: Centi,
+    /// The direction of the unit's latest attack, times 1000, if that attack
+    /// has no target ([`World::free_shot`]).
+    pub(crate) free_shot: Option<[i32; 3]>,
     /// True while the unit aims its ranged weapon.
     pub aiming: bool,
     /// Whose head or weak point the player's crosshair is on.
     pub head_aim: Option<EntityId>,
-    /// Internal cooldown timestamp between block endurance costs (250 ms).
+    /// When a blocked hit can cost or build something again (250 ms apart).
     pub block_cost_cd_until: Ms,
     /// Timestamp when the current block began (for Timed Perfect Block window).
     pub block_started_at: Ms,
@@ -1233,6 +1258,8 @@ impl Unit {
             endurance: ENDURANCE_MAX,
             endurance_delay_until: 0,
             endurance_carry: 0,
+            resource_debt: 0,
+            free_shot: None,
             aiming: false,
             head_aim: None,
             block_cost_cd_until: 0,
@@ -1450,10 +1477,17 @@ pub enum Event {
         ability: AbilityId,
         why: Avoided,
     },
-    /// A blocker lacked the endurance to pay for a blocked hit: guard broke.
+    /// A blocker could neither pay nor borrow for a blocked hit, so the
+    /// block broke and the hit landed in full.
     GuardBroken {
         who: EntityId,
         by: EntityId,
+    },
+    /// A well-timed block built Focus or Rage. `amount` is in hundredths, and
+    /// counts what paid back borrowed points.
+    BlockBuilt {
+        who: EntityId,
+        amount: Centi,
     },
     /// A unit rolled out of the way.
     Dodged {
@@ -2382,6 +2416,7 @@ impl World {
                 u.left_combat_at = now;
                 u.medpac_used_in_combat = false;
                 u.adrenal_used_in_combat = false;
+                u.resource_debt = 0;
                 left.push(u.id);
             }
             if !u.in_combat && eng {
@@ -3236,6 +3271,7 @@ impl World {
             u.cast_pushed_ms = 0;
             u.off_balance_until = 0;
             u.off_balance_immune_until = 0;
+            u.resource_debt = 0;
             if let Some(b) = &mut u.brain {
                 b.threat.clear();
                 b.forced = None;
@@ -4056,15 +4092,25 @@ impl World {
             return self.check(who, ability, Some(t)).map(|_| Some(t));
         }
         // Aiming along a direction is the free aim rule's; SWTOR always
-        // needs a target, so without it a direction means the target.
+        // needs a target, so without it a direction means the target. It does
+        // so too for an ability used on friends, which strikes nobody.
+        let friendly = self
+            .ability(ability)
+            .is_some_and(|d| d.target_rule == TargetRule::Friendly);
         let aim = match aim {
-            Aim::Facing(_) if !self.rules.free_aim => Aim::None,
+            Aim::Facing(_) if !self.rules.free_aim || friendly => Aim::None,
             other => other,
         };
         match aim {
             Aim::Facing(d) => {
                 self.check_ready(who, ability)?;
                 let def = self.ability(ability).unwrap();
+                if def.stealth
+                    && !self.unit(who).is_some_and(|u| u.stealthed)
+                    && self.in_combat(who)
+                {
+                    return Err(Refusal::InCombat);
+                }
                 if def.range == 0 {
                     return Ok(None);
                 }
@@ -4072,14 +4118,23 @@ impl World {
                 if reach <= 0 {
                     return Ok(None);
                 }
-                let hit = self.along_with_min(who, reach, def.min_range, d);
-                if let Some(t) = hit
-                    && def.flags.requires_line_of_sight
-                    && self.sight_blocked(who, t)
-                {
-                    return Err(Refusal::NoLineOfSight);
+                let moves = def.leap || def.pull;
+                // Only an enemy in sight counts as being there.
+                if let Some(t) = self.along_with_min(who, reach, def.min_range, d) {
+                    if moves && !def.flags.ignores_cover && self.unit(t).is_some_and(|u| u.in_cover)
+                    {
+                        return Err(Refusal::TargetInCover);
+                    }
+                    return Ok(Some(t));
                 }
-                Ok(hit)
+                // Nobody is there. An attack goes off all the same. A leap and
+                // a pull need somebody, and so does an ability that does no
+                // damage, such as a taunt.
+                if def.goes_on_the_ground() || (!moves && self.does_damage(def)) {
+                    Ok(None)
+                } else {
+                    Err(Refusal::NoTarget)
+                }
             }
             Aim::Target(t) => self.check(who, ability, Some(t)).map(|_| Some(t)),
             Aim::Ground(_) => unreachable!("handled above"),
@@ -4088,6 +4143,72 @@ impl World {
                 self.check(who, ability, t).map(|_| t)
             }
         }
+    }
+
+    /// Whether `def` hurts whoever it strikes: with a hit, with damage over
+    /// time, or with something it sets off.
+    pub fn does_damage(&self, def: &AbilityDef) -> bool {
+        self.does_damage_within(def, 3)
+    }
+
+    /// As [`World::does_damage`], following at most `depth` abilities that
+    /// use one another.
+    fn does_damage_within(&self, def: &AbilityDef, depth: u8) -> bool {
+        def.damage > 0
+            || def.formula.is_some()
+            || !def.follow_ups.is_empty()
+            || !def.off_hand.is_empty()
+            || def.periodic.is_some_and(|p| !p.is_heal)
+            || def
+                .auras
+                .iter()
+                .any(|u| !u.on_self && u.whom.is_none() && self.aura_hurts(&u.aura, depth))
+            || def.deeds.iter().any(|(_, d)| self.deed_hurts(d, depth))
+    }
+
+    fn aura_hurts(&self, aura: &aura::AuraDef, depth: u8) -> bool {
+        !aura.positive
+            && (aura.tick.is_some_and(|t| !t.heal)
+                || aura
+                    .reactions
+                    .iter()
+                    .flat_map(|r| &r.deeds)
+                    .any(|d| self.deed_hurts(d, depth)))
+    }
+
+    fn deed_hurts(&self, deed: &aura::Deed, depth: u8) -> bool {
+        match deed {
+            aura::Deed::Damage(t) => !t.heal,
+            aura::Deed::Apply(a) => self.aura_hurts(a, depth),
+            aura::Deed::When { then, .. } => self.deed_hurts(then, depth),
+            aura::Deed::Execute(id) => {
+                depth > 0
+                    && self
+                        .ability(*id)
+                        .is_some_and(|d| self.does_damage_within(d, depth - 1))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an attack `who` makes now along a direction strikes nobody.
+    fn strikes_nobody(
+        &mut self,
+        who: EntityId,
+        def: &AbilityDef,
+        target: Option<EntityId>,
+        shot: ShotAim,
+    ) -> bool {
+        if shot.dir.is_none() || !self.does_damage(def) {
+            return false;
+        }
+        if def.aoe == AoE::None {
+            return def.range > 0 && target.is_none();
+        }
+        self.collect_aoe_targets_into(who, def, target, None, shot.dir);
+        let nobody = self.scratch.aoe_targets.is_empty();
+        self.scratch.aoe_targets.clear();
+        nobody
     }
 
     /// The first opposing unit an attack aimed along `dir` (play space,
@@ -4150,15 +4271,14 @@ impl World {
             }
             best.map(|(_, id)| id)
         } else {
-            // Full 3D unit vector quantized to 1000, strict 8° single-target cone, and LoS check.
-            let len3d = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-            if len3d == 0.0 {
+            // A line in all three dimensions from the shooter's eyes, tested
+            // against the enemy's whole body. Positions are at the feet, and
+            // the camera looks down at an enemy who stands near, so a line
+            // from feet to feet would miss that enemy.
+            let line = action::dir_1000(dir);
+            if line == [0; 3] {
                 return None;
             }
-            let dx = (dir[0] / len3d * 1_000.0).round() as i64;
-            let dy = (dir[1] / len3d * 1_000.0).round() as i64;
-            let dz = (dir[2] / len3d * 1_000.0).round() as i64;
-            let cos_min: i64 = action::RANGED_LINE_COS_1000;
             let mut best: Option<(i64, EntityId)> = None;
             for u in &self.units {
                 if !u.alive() || !me.opposes(u) {
@@ -4174,9 +4294,7 @@ impl World {
                 if min_range > 0 && d2 < min_sq {
                     continue;
                 }
-                let dot = ox * dx + oy * dy + oz * dz;
-                let dist = isqrt(d2);
-                if dist > 0 && dot < cos_min * dist {
+                if !action::line_strikes_body(me.position, line, u.position) {
                     continue;
                 }
                 if self.sight_to(me, u) {
@@ -4205,7 +4323,7 @@ impl World {
             ]),
             _ => None,
         };
-        let shot = self.shot_of(who);
+        let mut shot = self.shot_of(who, aim);
         let Some(idx) = self.ability_idx_mut(ability) else {
             return Err(Refusal::UnknownAbility);
         };
@@ -4214,6 +4332,13 @@ impl World {
         if radius_bonus != 0 {
             def.aoe = add_aoe_radius(def.aoe, radius_bonus);
         }
+        // Only an attack goes along a direction.
+        let for_friends = def.heal.is_some() || def.target_rule == TargetRule::Friendly;
+        if for_friends {
+            shot.dir = None;
+        }
+        let attacks = !for_friends && (def.range > 0 || self.does_damage(&def));
+        let hits_nobody = self.strikes_nobody(who, &def, target, shot);
         let mut cast_until;
         // A rest (a channel that restores health) waits for the fight to end.
         if def.regen > 0 && self.in_combat(who) {
@@ -4312,11 +4437,18 @@ impl World {
             u.cast_pushed_ms = 0;
             cast_until = u.caster.activating.map(|a| a.ends);
         }
+        if attacks {
+            // An area around its user goes in no direction.
+            let directed = def.range > 0 || matches!(def.aoe, AoE::Cone { .. });
+            u.free_shot = shot.dir.filter(|_| directed && target.is_none());
+        }
         u.resource.spend(cost);
         if let Some((kind, n)) = def.stack_cost {
             u.stacks[kind.index()].spend(n);
         }
-        if let Some((kind, n)) = def.stack_gain {
+        if let Some((kind, n)) = def.stack_gain
+            && !hits_nobody
+        {
             u.stacks[kind.index()].add(n);
         }
         if def.on_gcd {
@@ -4357,6 +4489,7 @@ impl World {
                 ability: Some(ability),
                 critical: false,
                 refresh: false,
+                hit_nobody: hits_nobody,
             },
         );
         if def.stealth {
@@ -4414,7 +4547,11 @@ impl World {
                 self.launch(who, &def, target, ground_cm, shot);
             }
         }
-        if let Some(until) = cast_until {
+        // An area that needs a target and has none lands nowhere.
+        let nowhere = shot.dir.is_some() && target.is_none() && def.lands_on_its_target();
+        if let Some(until) = cast_until
+            && !nowhere
+        {
             if let Some(center) = self.ground_center_of(who, &def, target, ground_cm) {
                 let radius_cm = match def.aoe {
                     AoE::GroundCircle { radius_cm, .. } => radius_cm,
@@ -4703,12 +4840,15 @@ impl World {
         self.scratch.flights_due = due;
     }
 
+    /// Finds whom `def`'s area strikes. `dir` is the direction an attack was
+    /// made along ([`ShotAim::dir`]).
     fn collect_aoe_targets_into(
         &mut self,
         by: EntityId,
         def: &AbilityDef,
         primary: Option<EntityId>,
         ground_cm: Option<[i32; 3]>,
+        dir: Option<[i32; 3]>,
     ) {
         self.scratch.aoe_targets.clear();
         let Some(me_idx) = self.unit_idx(by) else {
@@ -4726,6 +4866,20 @@ impl World {
             }
         };
         let primary_pos = primary.and_then(|t| self.unit(t)).map(|u| u.position);
+        // A direction counts only when no target gives a place.
+        let dir = dir.filter(|_| primary_pos.is_none());
+        if let Some([x, y, z]) = dir {
+            // An area around a target needs one. Without it, the area must
+            // not go off around its user.
+            if def.lands_on_its_target() && ground_cm.is_none() {
+                return;
+            }
+            // A cone lies flat, so one aimed more than 60 degrees up or down
+            // goes over everybody's head or into the floor.
+            if matches!(def.aoe, AoE::Cone { .. }) && z * z > 3 * (x * x + y * y) {
+                return;
+            }
+        }
         match def.aoe {
             AoE::None => {
                 if let Some(p) = primary {
@@ -4785,6 +4939,7 @@ impl World {
             } => {
                 let dir_vec = primary_pos
                     .map(|p| [(p[0] - me_pos[0]) as f32, (p[1] - me_pos[1]) as f32])
+                    .or(dir.map(|d| [d[0] as f32, d[1] as f32]))
                     .filter(|v| v[0] * v[0] + v[1] * v[1] > 1.0)
                     .unwrap_or_else(|| {
                         let rad = (me_facing_deg as f32).to_radians();
@@ -4887,19 +5042,20 @@ impl World {
                 can_crit: def.can_crit,
                 is_heal,
             };
+            self.collect_circle_targets_into(
+                by,
+                center,
+                radius_cm,
+                max_targets,
+                def.heal.is_some(),
+            );
+            // An attack along a direction builds nothing when it hits nobody.
+            let builds =
+                def.builds > 0 && (shot.dir.is_none() || !self.scratch.aoe_targets.is_empty());
             if def.damage > 0 || def.heal.is_some() {
-                self.collect_circle_targets_into(
-                    by,
-                    center,
-                    radius_cm,
-                    max_targets,
-                    def.heal.is_some(),
-                );
                 if self.scratch.aoe_targets.is_empty() {
-                    if def.builds > 0
-                        && let Some(u) = self.unit_mut(by)
-                    {
-                        u.resource.gain(def.builds);
+                    if builds && let Some(u) = self.unit_mut(by) {
+                        u.gain_resource(def.builds);
                     }
                 } else {
                     let mut targets = std::mem::take(&mut self.scratch.aoe_targets);
@@ -4912,27 +5068,26 @@ impl World {
                     }
                 }
             } else if def.periodic.is_some() {
-                if def.builds > 0
-                    && let Some(u) = self.unit_mut(by)
-                {
-                    u.resource.gain(def.builds);
+                if builds && let Some(u) = self.unit_mut(by) {
+                    u.gain_resource(def.builds);
                 }
                 self.apply_ground_zone_tick(zone);
-            } else if def.builds > 0
-                && let Some(u) = self.unit_mut(by)
-            {
-                u.resource.gain(def.builds);
+            } else if builds && let Some(u) = self.unit_mut(by) {
+                u.gain_resource(def.builds);
             }
             self.ground_zones.push(zone);
             return;
         }
         if def.aoe != AoE::None {
-            self.collect_aoe_targets_into(by, def, target, ground_cm);
+            self.collect_aoe_targets_into(by, def, target, ground_cm, shot.dir);
             if self.scratch.aoe_targets.is_empty() {
+                // An attack along a direction builds nothing when it hits
+                // nobody.
                 if def.builds > 0
+                    && shot.dir.is_none()
                     && let Some(u) = self.unit_mut(by)
                 {
-                    u.resource.gain(def.builds);
+                    u.gain_resource(def.builds);
                 }
                 self.events.push(Event::Whiffed {
                     by,
@@ -5211,6 +5366,18 @@ impl World {
         damage_scale_pct: i64,
         shot: ShotAim,
     ) {
+        // An attack along a direction that finds nobody does nothing at all:
+        // it builds no resource and puts no aura on its user.
+        if shot.dir.is_some()
+            && def.range > 0
+            && !target.is_some_and(|t| self.unit(t).is_some_and(|u| u.alive()))
+        {
+            self.events.push(Event::Whiffed {
+                by,
+                ability: def.id,
+            });
+            return;
+        }
         let now = self.now;
         let regen = if primary_caster_effects { def.regen } else { 0 };
         let builds = if primary_caster_effects {
@@ -5241,7 +5408,7 @@ impl World {
         if builds > 0
             && let Some(u) = self.unit_mut(by)
         {
-            u.resource.gain(builds)
+            u.gain_resource(builds)
         }
         // Its buffs on its user go on whatever it strikes; those for its
         // group, companion or master go to them. A channel's own state
@@ -5567,27 +5734,7 @@ impl World {
                 let perfect = self
                     .unit(t)
                     .is_some_and(|u| action::is_perfect_block(u, now));
-                let paid = {
-                    let tu = self.unit_mut(t).unwrap();
-                    let cost = if perfect {
-                        action::PERFECT_BLOCK_COST
-                    } else {
-                        action::BLOCK_HIT_COST
-                    };
-                    if now < tu.block_cost_cd_until {
-                        true
-                    } else if tu.spend_endurance(cost, now) {
-                        tu.block_cost_cd_until = now + action::BLOCK_COST_COOLDOWN_MS;
-                        true
-                    } else {
-                        // Too little endurance breaks the guard: the block
-                        // drops and the blow lands in full.
-                        tu.blocking = false;
-                        tu.delay_endurance(now);
-                        false
-                    }
-                };
-                if paid {
+                if self.pay_for_blocked_hit(t, perfect) {
                     blocked = true;
                     perfect_block = perfect;
                     let through_pct = if perfect {
@@ -6056,12 +6203,15 @@ impl World {
             eat(u.endurance);
             eat(u.endurance_delay_until as i64);
             eat(u.endurance_carry);
+            eat(u.resource_debt);
+            eat(action::dir_bits(u.free_shot));
             eat(u.aiming as i64);
             eat(u.head_aim.map_or(-1, |t| i64::from(t.0)));
             eat(u.cover_point.map_or(-1, |i| i as i64));
             eat(u.cover_ready_at as i64);
             if u.caster.activating.is_some() {
                 eat(u.cast_shot.bits());
+                eat(u.cast_shot.dir_bits());
             }
             eat(u.block_cost_cd_until as i64);
             eat(u.block_started_at as i64);
@@ -6083,6 +6233,7 @@ impl World {
         for f in &self.flights {
             eat(f.at as i64 ^ f.ability.0 as i64 ^ (f.target.0 as i64) << 40);
             eat(f.shot.bits());
+            eat(f.shot.dir_bits());
         }
         for z in &self.ground_zones {
             eat(z.ability.0 as i64);
