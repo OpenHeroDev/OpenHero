@@ -94,8 +94,14 @@ impl CompanionRoster {
     /// currently active companion. Returns `false` if `spec_id` is absent or
     /// locked.
     pub fn summon(&mut self, spec_id: u64) -> bool {
-        let can_summon = self.entries.get(&spec_id).is_some_and(|c| c.unlocked);
-        if !can_summon {
+        self.is_unlocked(spec_id) && self.summon_by_script(spec_id)
+    }
+
+    /// Summons `spec_id` for a mission script. Missions bring companions that
+    /// the player cannot call, so a locked companion comes too. Returns `false`
+    /// if `spec_id` is not in the roster.
+    pub fn summon_by_script(&mut self, spec_id: u64) -> bool {
+        if !self.entries.contains_key(&spec_id) {
             return false;
         }
         for c in self.entries.values_mut() {
@@ -129,7 +135,7 @@ impl CompanionRoster {
 
     /// The currently summoned companion, if any.
     pub fn summoned(&self) -> Option<&CompanionState> {
-        self.entries.values().find(|c| c.summoned && c.unlocked)
+        self.entries.values().find(|c| c.summoned)
     }
 
     /// The spec id of the currently summoned companion, if any.
@@ -229,10 +235,7 @@ impl CompanionRoster {
 
     /// Inserts a parsed companion state, preserving the invariant that at most
     /// one companion is summoned.
-    pub fn insert(&mut self, mut state: CompanionState) {
-        if !state.unlocked {
-            state.summoned = false;
-        }
+    pub fn insert(&mut self, state: CompanionState) {
         if state.summoned {
             self.dismiss();
         }
@@ -295,7 +298,7 @@ impl CompanionRoster {
             unlocked,
             influence,
             role,
-            summoned: unlocked && summoned,
+            summoned,
             gear,
             switched_off: BTreeSet::new(),
         })
@@ -399,6 +402,28 @@ mod tests {
         assert_eq!(roster.dismiss(), Some(T7));
         assert_eq!(roster.summoned_id(), None);
         assert_eq!(roster.dismiss(), None);
+    }
+
+    #[test]
+    fn a_script_summons_a_locked_companion_and_the_player_cannot() {
+        let mut roster = CompanionRoster::default();
+        assert!(!roster.summon_by_script(KIRA), "Kira is not in the roster");
+        roster.grant(KIRA);
+        roster.grant(T7);
+        roster.summon(T7);
+        roster.set_unlocked(KIRA, false);
+        assert!(!roster.summon(KIRA));
+        assert_eq!(roster.summoned_id(), Some(T7));
+
+        assert!(roster.summon_by_script(KIRA));
+        assert_eq!(roster.summoned_id(), Some(KIRA));
+        assert!(!roster.is_unlocked(KIRA));
+        let (back, bad) = CompanionRoster::from_text(&roster.to_text());
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(back, roster, "the companion is still out after a reload");
+
+        roster.set_unlocked(KIRA, false);
+        assert_eq!(roster.summoned_id(), None, "locking sends Kira away");
     }
 
     #[test]

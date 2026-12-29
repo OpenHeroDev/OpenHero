@@ -733,7 +733,7 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
         }
         "has contact" | "cndhascontactid" => {
             let in_roster = parse_companion_id(&c.value, ctx)
-                .is_some_and(|id| ctx.log.companions().is_unlocked(id));
+                .is_some_and(|id| ctx.log.companions().get(id).is_some());
             Some(in_roster || actors::has_contact(&c.value))
         }
         "cndsummonedcompanionid" | "summoned companion" => {

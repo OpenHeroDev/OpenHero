@@ -1427,6 +1427,18 @@ fn resolve_companion_spec_id(
         .find_map(|name| catalog.0.id_by_name(&install.0, name))
 }
 
+/// Whether the player can call a contact that has `status`, which is a
+/// `cntAllianceStatus` name or its last word. No script uses the other names
+/// (such as Alert), and they leave the contact callable.
+fn status_can_be_called(status: &str) -> bool {
+    let status = status.trim().to_ascii_lowercase();
+    let word = status.strip_prefix("cntalliancestatus_").unwrap_or(&status);
+    !matches!(
+        word,
+        "hidden" | "unavailable" | "known" | "dead" | "joined" | "locked" | "0"
+    )
+}
+
 fn apply_companion_command(
     world: &mut World,
     op_lower: &str,
@@ -1441,7 +1453,7 @@ fn apply_companion_command(
     };
     let mut changed = false;
     match op_lower {
-        "grant companion" | "contact add" | "contact add at status" => {
+        "grant companion" | "contact add" => {
             if let Some(id) = spec_id {
                 game.world.companions_mut().grant(id);
                 changed = true;
@@ -1449,7 +1461,7 @@ fn apply_companion_command(
         }
         "summon companion" | "contact summon" | "contact summon active" => {
             if let Some(id) = spec_id {
-                changed = game.world.companions_mut().summon(id);
+                changed = game.world.companions_mut().summon_by_script(id);
             }
         }
         "dismiss_companion" | "dismiss companion" => {
@@ -1463,20 +1475,17 @@ fn apply_companion_command(
                 changed = game.world.companions_mut().remove(id).is_some();
             }
         }
-        "contact set status" => {
+        // The influence is kept whatever the status is. A locked entry counts
+        // as a lost companion, so only the command that adds a contact makes one
+        // for a companion the player never had.
+        "contact add at status" | "contact set status" | "contact revive" => {
             if let Some(id) = spec_id {
-                let unlocked = !arg.eq_ignore_ascii_case("locked") && arg != "0";
-                game.world.companions_mut().set_unlocked(id, unlocked);
-                changed = true;
-            }
-        }
-        // A revived contact is back in the list with the influence it had. It
-        // can be called only when the script says so.
-        "contact revive" => {
-            if let Some(id) = spec_id {
-                let usable = arg.eq_ignore_ascii_case("cntAllianceStatus_Summonable");
-                game.world.companions_mut().set_unlocked(id, usable);
-                changed = true;
+                let roster = game.world.companions_mut();
+                let callable = status_can_be_called(arg);
+                if callable || op_lower == "contact add at status" || roster.get(id).is_some() {
+                    roster.set_unlocked(id, callable);
+                    changed = true;
+                }
             }
         }
         "contact modify influence" => {
@@ -1716,34 +1725,93 @@ mod tests {
     }
 
     #[test]
-    fn a_revived_contact_keeps_its_influence() {
+    fn a_contact_status_decides_whether_the_player_can_call_the_companion() {
         let _guard = crate::hydra_runner::test_guard();
         let mut world = World::new();
         world.insert_resource(crate::config::new_game(false));
-        let mut revive = |status: &str| {
-            {
-                let mut game = world.resource_mut::<Game>();
-                let roster = game.world.companions_mut();
+        let mut run = |name: &str, had: bool, status: &str| {
+            let mut roster = sim::companions::CompanionRoster::default();
+            if had {
                 roster.grant(KIRA);
                 roster.set_influence(KIRA, 700);
-                roster.set_unlocked(KIRA, false);
             }
-            let action = make_action("Contact Revive", Some(KIRA), status);
+            *world.resource_mut::<Game>().world.companions_mut() = roster;
+            let action = make_action(name, Some(KIRA), status);
             assert!(dispatch_command(
                 &mut world,
                 &action,
-                "contact revive",
+                &name.to_ascii_lowercase(),
                 &ActorContext::default(),
                 None,
                 None,
                 ""
             ));
-            let game = world.resource::<Game>();
-            let kira = game.world.companions().get(KIRA).unwrap();
-            (kira.unlocked, kira.influence)
+            let roster = world.resource::<Game>().world.companions();
+            roster.get(KIRA).map(|c| (c.unlocked, c.influence))
         };
-        assert_eq!(revive("cntAllianceStatus_Summonable"), (true, 700));
-        assert_eq!(revive("cntAllianceStatus_Hidden"), (false, 700));
+        let callable = [
+            "cntAllianceStatus_Summonable",
+            "cntAllianceStatus_Guest",
+            "Summonable",
+        ];
+        let not_callable = [
+            "cntAllianceStatus_Hidden",
+            "cntAllianceStatus_Unavailable",
+            "cntAllianceStatus_Known",
+            "cntAllianceStatus_Dead",
+            "cntAllianceStatus_Joined",
+            "hidden",
+            "locked",
+            "0",
+        ];
+        for name in [
+            "Contact Set Status",
+            "Contact Add At Status",
+            "Contact Revive",
+        ] {
+            for status in callable {
+                assert_eq!(run(name, true, status), Some((true, 700)), "{name}");
+                assert_eq!(run(name, false, status), Some((true, 0)), "{name}");
+            }
+            for status in not_callable {
+                assert_eq!(
+                    run(name, true, status),
+                    Some((false, 700)),
+                    "{name} {status}"
+                );
+                // Only the command that adds a contact may bring a new one.
+                let added = (name == "Contact Add At Status").then_some((false, 0));
+                assert_eq!(run(name, false, status), added, "{name} {status}");
+            }
+        }
+        let _ = queues::take_world_commands();
+    }
+
+    /// Several missions add a contact as Known, set its influence and summon it.
+    #[test]
+    fn a_script_summons_a_contact_that_the_player_cannot_call() {
+        let _guard = crate::hydra_runner::test_guard();
+        let mut world = World::new();
+        world.insert_resource(crate::config::new_game(false));
+        for (name, arg) in [
+            ("Contact Add At Status", "cntAllianceStatus_Known"),
+            ("Contact Set Influence Level", "25"),
+            ("Contact Summon", ""),
+        ] {
+            assert!(dispatch_command(
+                &mut world,
+                &make_action(name, Some(KIRA), arg),
+                &name.to_ascii_lowercase(),
+                &ActorContext::default(),
+                None,
+                None,
+                ""
+            ));
+        }
+        let roster = world.resource::<Game>().world.companions();
+        assert_eq!(roster.summoned_id(), Some(KIRA));
+        let kira = roster.get(KIRA).unwrap();
+        assert_eq!((kira.unlocked, kira.influence), (false, 25));
         let _ = queues::take_world_commands();
     }
 
