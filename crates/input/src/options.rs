@@ -920,10 +920,24 @@ impl ActionRule {
     }
 }
 
+/// The line in `gameplay.txt` that says which set of action style defaults the
+/// file was saved with. A file without it is from before the "Action camera"
+/// preset had dodge rolls and free aim.
+const ACTION_DEFAULTS_KEY: &str = "action_defaults";
+/// The number of the current set of defaults.
+const ACTION_DEFAULTS: u32 = 2;
+
+/// Whether the "Action camera" preset had `rule` on before
+/// [`ACTION_DEFAULTS_KEY`] existed.
+fn old_camera_preset_has(rule: ActionRule) -> bool {
+    rule == ActionRule::Block
+}
+
 /// A ready-made set of the action style's extra combat rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionPreset {
-    /// The action camera with blocking, and SWTOR's own combat otherwise.
+    /// The action camera with blocking, dodge rolls and free aim, and SWTOR's
+    /// own combat otherwise. This is the default.
     Camera,
     /// Every extra rule except headshots.
     AllExtras,
@@ -943,7 +957,10 @@ impl ActionPreset {
     /// Whether the preset has `rule` on, or `None` for `Custom`.
     fn has(self, rule: ActionRule) -> Option<bool> {
         match self {
-            Self::Camera => Some(rule == ActionRule::Block),
+            Self::Camera => Some(matches!(
+                rule,
+                ActionRule::Block | ActionRule::Dodge | ActionRule::FreeAim
+            )),
             Self::AllExtras => Some(rule != ActionRule::Headshots),
             Self::Custom => None,
         }
@@ -1101,14 +1118,14 @@ impl Default for Gameplay {
             unlock_all_appearances: false,
             ability_wheel: false,
             ability_wheel_slow: true,
-            action_dodge: false,
+            action_dodge: true,
             action_block: true,
             action_light_heavy: false,
             action_bash: false,
             action_break_free: false,
             action_off_balance: false,
             action_sprint: false,
-            action_free_aim: false,
+            action_free_aim: true,
             action_aim_bonus: false,
             action_headshots: false,
             action_ground_on_target: false,
@@ -1120,7 +1137,7 @@ impl Default for Gameplay {
             action_dynamic_fov: true,
             action_free_orbit_ooc: false,
             quick_cast_ground: QuickCastGround::Off,
-            action_double_tap_dodge: false,
+            action_double_tap_dodge: true,
             action_hold_repeat_light: false,
             action_bar_style: ActionBarStyle::FullSwtor,
             action_reticle_opacity: 0.9,
@@ -1199,15 +1216,46 @@ impl Gameplay {
     /// The settings in `gameplay.txt`, whose text is `None` when there is no
     /// file. A player who used the action style before its rules had
     /// switches keeps all the rules that style had then.
+    ///
+    /// A file from before [`ACTION_DEFAULTS_KEY`] with exactly the old
+    /// "Action camera" preset gets the new one, with the dodge on a double tap.
+    /// Every other choice of rules stays. [`Gameplay::to_text`] writes the
+    /// line, so this happens only until the settings are saved again.
     pub fn load(text: Option<&str>, style_was_action: bool) -> Gameplay {
         let mut out = text.map_or_else(Self::default, Self::from_text);
-        let has_rules = text.is_some_and(|t| {
-            t.lines()
-                .filter_map(|l| l.split_whitespace().next())
-                .any(|key| ActionRule::from_key(key).is_some())
-        });
-        if style_was_action && !has_rules {
-            out.set_action_preset(ActionPreset::AllExtras);
+        let text = text.unwrap_or("");
+        let names = |key: &str| {
+            text.lines()
+                .any(|l| l.split_whitespace().next() == Some(key))
+        };
+        let marked = names(ACTION_DEFAULTS_KEY);
+        if !ActionRule::ALL.into_iter().any(|r| names(r.key())) {
+            if style_was_action {
+                out.set_action_preset(ActionPreset::AllExtras);
+            } else if !marked {
+                // This player never used the rules and gets the new preset,
+                // so the saved double tap switch is only the old default.
+                out.action_double_tap_dodge = true;
+            }
+            return out;
+        }
+        if marked {
+            return out;
+        }
+        // A line that is missing in an older file stands for the old default.
+        for rule in ActionRule::ALL {
+            if !names(rule.key()) {
+                out.set_action_rule(rule, old_camera_preset_has(rule));
+            }
+        }
+        if ActionRule::ALL
+            .into_iter()
+            .all(|r| out.action_rule(r) == old_camera_preset_has(r))
+        {
+            out.set_action_preset(ActionPreset::Camera);
+            out.action_double_tap_dodge = true;
+        } else if !names("action_double_tap_dodge") {
+            out.action_double_tap_dodge = false;
         }
         out
     }
@@ -1387,7 +1435,7 @@ impl Gameplay {
             .map(|r| format!("{} {}\n", r.key(), u8::from(self.action_rule(r))))
             .collect();
         rules.push_str(&format!(
-            "action_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\n",
+            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\n",
             u8::from(self.action_ground_on_target),
             u8::from(self.ability_wheel),
             u8::from(self.ability_wheel_slow),
@@ -3521,7 +3569,7 @@ mod tests {
             action_dynamic_fov: false,
             action_free_orbit_ooc: true,
             quick_cast_ground: QuickCastGround::Automatic,
-            action_double_tap_dodge: true,
+            action_double_tap_dodge: false,
             action_hold_repeat_light: true,
             action_bar_style: ActionBarStyle::EsoDual5Plus1,
             action_reticle_opacity: 0.6,
@@ -3582,8 +3630,13 @@ mod tests {
         assert!(!default.action_ground_on_target);
         assert_eq!(default.action_bar_style, ActionBarStyle::FullSwtor);
         for r in ActionRule::ALL {
-            assert_eq!(default.action_rule(r), r == ActionRule::Block, "{r:?}");
+            let on = matches!(
+                r,
+                ActionRule::Block | ActionRule::Dodge | ActionRule::FreeAim
+            );
+            assert_eq!(default.action_rule(r), on, "{r:?}");
         }
+        assert!(default.action_double_tap_dodge);
         let mut g = with_preset(ActionPreset::AllExtras);
         assert_eq!(g.action_preset(), ActionPreset::AllExtras);
         for r in ActionRule::ALL {
@@ -3639,13 +3692,111 @@ mod tests {
             with_preset(ActionPreset::AllExtras)
         );
         assert_eq!(Gameplay::load(None, false), Gameplay::default());
-        // A file with a rule in it is a new one, so its choices stay.
+        // A file with a rule in it is a newer one, so its choices stay. The
+        // lines it lacks stand for the defaults of that time.
         assert_eq!(
             Gameplay::load(Some("action_block 0\n"), true),
             Gameplay {
+                action_dodge: false,
                 action_block: false,
+                action_free_aim: false,
+                action_double_tap_dodge: false,
                 ..Gameplay::default()
             }
+        );
+    }
+
+    /// `text` as the game wrote it before the line with the defaults' number.
+    fn before_the_new_defaults(text: &str) -> String {
+        text.lines()
+            .filter(|l| !l.starts_with(ACTION_DEFAULTS_KEY))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    }
+
+    /// The settings with the "Action camera" preset as it was before.
+    fn old_camera_preset(double_tap: bool) -> Gameplay {
+        let mut g = Gameplay {
+            loadout: 1,
+            action_shoulder_left: true,
+            action_double_tap_dodge: double_tap,
+            ..Gameplay::default()
+        };
+        for r in ActionRule::ALL {
+            g.set_action_rule(r, r == ActionRule::Block);
+        }
+        g
+    }
+
+    #[test]
+    fn the_old_default_preset_becomes_the_new_one_once() {
+        for double_tap in [false, true] {
+            for style_was_action in [false, true] {
+                let old = old_camera_preset(double_tap);
+                let text = before_the_new_defaults(&old.to_text());
+                assert!(text.contains("action_block 1\n") && text.contains("action_dodge 0\n"));
+                let now = Gameplay::load(Some(&text), style_was_action);
+                let mut want = old;
+                want.set_action_preset(ActionPreset::Camera);
+                want.action_double_tap_dodge = true;
+                assert_eq!(now, want);
+                assert!(now.action_dodge && now.action_free_aim && now.action_block);
+                // A second start before anything was saved gives the same.
+                assert_eq!(Gameplay::load(Some(&text), style_was_action), now);
+                assert_eq!(Gameplay::load(Some(&now.to_text()), style_was_action), now);
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_who_turns_the_new_defaults_off_keeps_that() {
+        // These are exactly the old defaults, saved by this version.
+        for double_tap in [false, true] {
+            let choice = old_camera_preset(double_tap);
+            let text = choice.to_text();
+            assert!(text.contains("action_defaults 2\n"));
+            assert_eq!(Gameplay::load(Some(&text), true), choice);
+            assert_eq!(Gameplay::load(Some(&text), false), choice);
+        }
+    }
+
+    #[test]
+    fn an_older_file_with_other_rules_keeps_them() {
+        for rule in ActionRule::ALL {
+            let mut g = old_camera_preset(false);
+            g.set_action_rule(rule, !g.action_rule(rule));
+            let text = before_the_new_defaults(&g.to_text());
+            assert_eq!(Gameplay::load(Some(&text), true), g, "{rule:?}");
+            assert_eq!(Gameplay::load(Some(&text), false), g, "{rule:?}");
+        }
+        let mut extras = old_camera_preset(false);
+        extras.set_action_preset(ActionPreset::AllExtras);
+        let text = before_the_new_defaults(&extras.to_text());
+        assert_eq!(Gameplay::load(Some(&text), true), extras);
+    }
+
+    #[test]
+    fn a_player_from_before_the_rules_gets_the_new_defaults_in_another_style() {
+        let saved = Gameplay {
+            action_double_tap_dodge: false,
+            ..Gameplay::default()
+        };
+        let old = before_the_new_defaults(&before_the_rules(&saved.to_text()));
+        assert_eq!(Gameplay::load(Some(&old), false), Gameplay::default());
+        // The action style's old player keeps the double tap choice.
+        let kept = Gameplay::load(Some(&old), true);
+        assert_eq!(kept.action_preset(), ActionPreset::AllExtras);
+        assert!(!kept.action_double_tap_dodge);
+    }
+
+    #[test]
+    fn a_line_with_an_unknown_name_changes_nothing() {
+        let g = old_camera_preset(true);
+        let text = format!("{}some_later_line 7\naction_defaults\n", g.to_text());
+        assert_eq!(Gameplay::from_text(&text), g);
+        assert_eq!(
+            Gameplay::from_text("action_defaults 2\n"),
+            Gameplay::default()
         );
     }
 

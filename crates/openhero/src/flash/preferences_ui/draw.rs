@@ -632,7 +632,7 @@ pub(super) fn rule_text(rule: ActionRule) -> &'static str {
             "The dodge key rolls the character 4.5 metres for 28 endurance. Attacks miss the character for the first 0.4 seconds of the roll. Each further roll within 4 seconds costs 33% more."
         }
         ActionRule::Block => {
-            "This is for melee characters, who take 50% of the damage of weapon attacks from the front while they hold block. A block started just before the hit lowers that to 25%. Ranged characters aim with the same button instead."
+            "Melee characters take 50% of the damage of weapon attacks from the front while they hold block. Each blocked hit costs 10 Force, energy or energy cells, or 1 Focus or Rage, or adds 10 heat. A character with 600 Force pays 30. A character without enough Focus or Rage borrows up to 3 points, and the next points they gain pay those back. A hit in the first 0.25 seconds of a block does 25% of its damage, costs nothing, and builds 1 Focus or Rage. Ranged characters aim with the same button instead."
         }
         ActionRule::LightHeavy => {
             "A tap of the attack button makes a light attack. Holding it for 1.2 seconds with a melee weapon, or 1.4 seconds with a ranged weapon, makes a full heavy attack that restores class resources."
@@ -650,7 +650,7 @@ pub(super) fn rule_text(rule: ActionRule) -> &'static str {
             "The sprint key makes the character 35% faster and uses 11 endurance each second."
         }
         ActionRule::FreeAim => {
-            "Attacks go where the crosshair points, so they can hit an enemy that is not the target, or hit nothing."
+            "Attacks go where the crosshair points and need no target. They can hit another enemy, a wall, the ground or nothing. They still cost their resource and start their cooldown. Leaps and pulls need a target."
         }
         ActionRule::AimBonus => {
             "Ranged and tech attacks made while aiming have 5% more accuracy and 10% more critical chance. The character moves at 50% speed while aiming."
@@ -1545,7 +1545,7 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
         note(
             card,
             ctx,
-            "The settings on this page apply while Combat Style is set to Action. SWTOR has none of the rules below. Dodging, blocking, bashing, breaking free and sprinting use a separate endurance bar of 100 points, which refills by 5 points each second.",
+            "The settings on this page apply while Combat Style is set to Action. SWTOR has none of the rules below. Dodging, bashing, breaking free and sprinting use a separate endurance bar of 100 points, which refills by 5 points each second. Blocking uses the class's own resource.",
         );
         control_row(card, ctx, |r| {
             draw_dropdown(r, ctx, snap, "Preset", DropdownId::ActionPreset, true);
@@ -1573,6 +1573,17 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 "An ability that is placed on the ground lands on the current target at once, with no placement step.",
             )],
         );
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Double-Tap Roll Dodge",
+                BoolId::ActionDoubleTapDodge,
+                gp.action_dodge,
+                "Pressing a movement key twice quickly rolls the character that way. The dodge key works too. This needs Dodge rolls.",
+            )],
+        );
         control_row(card, ctx, |r| {
             draw_dropdown(
                 r,
@@ -1587,18 +1598,11 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             card,
             ctx,
             snap,
-            &[
-                (
-                    "Double-Tap Roll Dodge",
-                    BoolId::ActionDoubleTapDodge,
-                    gp.action_dodge,
-                ),
-                (
-                    "Hold Attack Repeats Light",
-                    BoolId::ActionHoldRepeatLight,
-                    gp.action_light_heavy,
-                ),
-            ],
+            &[(
+                "Hold Attack Repeats Light",
+                BoolId::ActionHoldRepeatLight,
+                gp.action_light_heavy,
+            )],
         );
     });
     section_card(parent, ctx, "DISPLAY", |card| {

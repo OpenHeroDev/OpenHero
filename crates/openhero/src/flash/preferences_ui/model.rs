@@ -1685,6 +1685,8 @@ mod tests {
                 game.world.rules,
                 sim::Rules {
                     block: true,
+                    dodge: true,
+                    free_aim: true,
                     ..Default::default()
                 }
             );
@@ -1702,7 +1704,7 @@ mod tests {
             // for one from before the rules had switches.
             assert_eq!(CombatStyle::saved(), CombatStyle::Action);
             let saved = std::fs::read_to_string(dir.join("gameplay.txt")).unwrap();
-            assert!(saved.contains("action_block 1") && saved.contains("action_dodge 0"));
+            assert!(saved.contains("action_block 1") && saved.contains("action_bash 0"));
             assert_eq!(
                 crate::config::load_gameplay().action_preset(),
                 opts::ActionPreset::Camera
