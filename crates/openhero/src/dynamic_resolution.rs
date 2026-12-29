@@ -12,7 +12,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{Monitor, OnMonitor, PrimaryWindow, WindowOccluded};
 use viewer::Stage;
-use viewer::display::Display;
+use viewer::display::{Display, VsyncMode};
 use viewer::drawn::DrawnFrames;
 use viewer::gpu_time::{GpuFrameTime, MeasureGpuTime};
 
@@ -61,8 +61,9 @@ fn stop_percent(stop: usize) -> u32 {
 }
 
 /// The share of the GPU time at full size that does not depend on the size
-/// of the picture, such as shadow maps and the HUD. This is an estimate. The
-/// other 65% is taken to follow the number of pixels.
+/// of the picture, such as shadow maps and the post-processing. This is an
+/// estimate. The other 65% is taken to follow the number of pixels. The HUD's
+/// own drawing is measured apart and is not part of either share.
 const FIXED_SHARE: f32 = 0.35;
 
 /// The GPU time expected at stop `to`, from the time measured at stop
@@ -103,17 +104,47 @@ const MAX_BOUNCES: u32 = 2;
 const BOUNCE_WINDOWS: u32 = 15;
 /// One bounce is forgotten after this many windows without a step down.
 const FORGET_WINDOWS: u32 = 120;
+/// How many good windows lead to a trial step up, at first. The driver lowers
+/// the GPU's clock until it is busy for most of the budget. The GPU time then
+/// never shows how much room there is, and only a trial can tell.
+const TRIAL_WINDOWS: u32 = 30;
+/// Each failure doubles the wait for the next trial, up to this many windows.
+const LONGEST_TRIAL_WAIT: u32 = 300;
+/// The number of failures that reaches [`LONGEST_TRIAL_WAIT`].
+const MAX_FAILURES: u32 = 4;
+/// A trial has passed after this many windows without a step down. Three
+/// overloaded windows are enough to end a trial, so a stop that is too much
+/// fails long before this. It is no longer than the first wait, so a GPU with
+/// room climbs one stop for every 30 windows. A trial that ends sooner has
+/// failed. There is no length in between that is neither.
+const TRIAL_PASSED: u32 = 30;
 
 /// What about one second of play measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct WindowSummary {
-    /// The average GPU time of a frame, in milliseconds.
+    /// The average GPU time of a frame without the HUD's own drawing, in
+    /// milliseconds.
     gpu_ms: f32,
+    /// The GPU time that the HUD's own drawing takes for each frame, in
+    /// milliseconds. It does not change with the scale.
+    hud_ms: f32,
     /// The frame rate over the whole window.
     fps: f32,
     /// The time one frame may take at the target frame rate, in
     /// milliseconds.
     budget_ms: f32,
+}
+
+impl WindowSummary {
+    /// All the GPU time a frame takes at the stop it was measured at.
+    fn load_ms(&self) -> f32 {
+        self.gpu_ms + self.hud_ms
+    }
+
+    /// The same for stop `to`, after a measurement at stop `from`.
+    fn load_at(&self, from: usize, to: usize) -> f32 {
+        projected_ms(self.gpu_ms, from, to) + self.hud_ms
+    }
 }
 
 /// A change from one stop to another.
@@ -132,8 +163,8 @@ struct Controller {
     overloaded: u32,
     /// How many windows in a row were severely overloaded.
     severe: u32,
-    /// The lowest GPU time of the severely overloaded windows in a row.
-    severe_low_ms: f32,
+    /// The one with the lowest GPU time of those windows.
+    severe_low: Option<WindowSummary>,
     /// How many windows in a row had room for a step up.
     calm: u32,
     /// How many windows ago the last step down was.
@@ -147,47 +178,58 @@ struct Controller {
     /// How many windows have passed since the last step down or the last
     /// time a bounce was forgotten.
     quiet: u32,
+    /// How many good windows count towards the next trial.
+    good: u32,
+    /// Whether the last step was a trial that has not passed yet.
+    trial: bool,
+    /// How many steps up have failed since a trial passed.
+    failures: u32,
 }
 
 impl Controller {
     /// Judges one window. Returns the step it causes, if any.
     fn judge(&mut self, window: WindowSummary) -> Option<Step> {
-        let WindowSummary {
-            gpu_ms,
-            fps,
-            budget_ms,
-        } = window;
         self.pass_window();
+        let budget_ms = window.budget_ms;
+        let load_ms = window.load_ms();
 
         // The GPU lowers its clock under a light load, and its time per
         // frame then grows although it could go faster. A long GPU time
         // therefore counts only while the frame rate falls short.
-        let short = fps < FPS_MET * 1000.0 / budget_ms;
-        if short && gpu_ms > OVERLOADED * budget_ms {
+        let short = window.fps < FPS_MET * 1000.0 / budget_ms;
+        if short && load_ms > OVERLOADED * budget_ms {
             self.overloaded += 1;
         } else {
             self.overloaded = 0;
         }
-        if short && gpu_ms >= SEVERE * budget_ms {
-            self.severe_low_ms = if self.severe == 0 {
-                gpu_ms
-            } else {
-                self.severe_low_ms.min(gpu_ms)
-            };
+        if short && load_ms >= SEVERE * budget_ms {
             self.severe += 1;
+            if self.severe_low.is_none_or(|low| load_ms < low.load_ms()) {
+                self.severe_low = Some(window);
+            }
         } else {
             self.severe = 0;
+            self.severe_low = None;
         }
-        if gpu_ms < CALM * budget_ms && self.fits_above(gpu_ms, budget_ms) {
+        if load_ms < CALM * budget_ms && self.fits_above(window) {
             self.calm += 1;
         } else {
             self.calm = 0;
         }
+        if load_ms >= OVERLOADED * budget_ms {
+            self.good = 0;
+        } else if !short {
+            // A window that is short for another reason, such as a single
+            // hitch, neither counts nor starts the wait over.
+            self.good += 1;
+        }
 
         if self.stop < LOWEST_STOP {
-            if self.severe >= SEVERE_WINDOWS {
+            if self.severe >= SEVERE_WINDOWS
+                && let Some(low) = self.severe_low
+            {
                 let to = (self.stop + 1..STOPS)
-                    .find(|&to| projected_ms(self.severe_low_ms, self.stop, to) <= budget_ms)
+                    .find(|&to| low.load_at(self.stop, to) <= budget_ms)
                     .unwrap_or(LOWEST_STOP);
                 return Some(self.step_down(to));
             }
@@ -198,14 +240,24 @@ impl Controller {
         let cooled = self
             .since_down
             .is_none_or(|windows| windows >= self.cooldown());
-        if self.calm >= CALM_WINDOWS && cooled {
-            return Some(self.step_up());
+        if self.stop > 0 && cooled {
+            if self.calm >= CALM_WINDOWS {
+                return Some(self.step_up(false));
+            }
+            if self.good >= self.trial_wait() {
+                return Some(self.step_up(true));
+            }
         }
         None
     }
 
-    /// Counts one more window, and forgets a bounce after a long time
-    /// without a step down.
+    /// How many good windows lead to the next trial.
+    fn trial_wait(&self) -> u32 {
+        (TRIAL_WINDOWS << self.failures).min(LONGEST_TRIAL_WAIT)
+    }
+
+    /// Counts one more window. It forgets a bounce after a long time without
+    /// a step down, and ends a trial that has passed.
     fn pass_window(&mut self) {
         for count in [&mut self.since_down, &mut self.since_up]
             .into_iter()
@@ -220,6 +272,10 @@ impl Controller {
                 self.bounces -= 1;
             }
         }
+        if self.trial && self.since_up.is_some_and(|windows| windows >= TRIAL_PASSED) {
+            self.trial = false;
+            self.failures = 0;
+        }
     }
 
     /// How many windows must pass after a step down before a step up.
@@ -230,7 +286,7 @@ impl Controller {
     /// Whether the next stop up is expected to leave enough room. There is
     /// no stop above the full size. A stop that bounced needs more room, and
     /// so do the larger ones behind it.
-    fn fits_above(&self, gpu_ms: f32, budget_ms: f32) -> bool {
+    fn fits_above(&self, window: WindowSummary) -> bool {
         let Some(next) = self.stop.checked_sub(1) else {
             return false;
         };
@@ -238,28 +294,49 @@ impl Controller {
         if next <= self.bounced_stop {
             room -= ROOM_PER_BOUNCE * self.bounces as f32;
         }
-        projected_ms(gpu_ms, self.stop, next) < room * budget_ms
+        window.load_at(self.stop, next) < room * window.budget_ms
     }
 
+    /// Steps down to `to`. A trial that has not passed only goes back to the
+    /// stop it came from, because the GPU may not have raised its clock yet.
+    /// If the load really grew, that stop is judged next and the scale drops
+    /// further from there.
+    ///
+    /// A failed trial is no bounce. It makes the next trial wait longer, but
+    /// leaves the rule for a GPU with measured room alone. A bounce counts
+    /// against both, so that a trial does not soon repeat it.
     fn step_down(&mut self, to: usize) -> Step {
         let from = self.stop;
-        if self
-            .since_up
-            .is_some_and(|windows| windows <= BOUNCE_WINDOWS)
-        {
+        let to = if self.trial { from + 1 } else { to };
+        let bounced = !self.trial
+            && self
+                .since_up
+                .is_some_and(|windows| windows <= BOUNCE_WINDOWS);
+        if bounced {
             self.bounces = (self.bounces + 1).min(MAX_BOUNCES);
             self.bounced_stop = from;
         }
+        if bounced || self.trial {
+            self.failures = (self.failures + 1).min(MAX_FAILURES);
+        }
+        self.trial = false;
         self.stop = to;
         self.since_down = Some(0);
         self.since_up = None;
         self.quiet = 0;
+        self.good = 0;
         self.break_streaks();
         Step { from, to }
     }
 
-    fn step_up(&mut self) -> Step {
+    fn step_up(&mut self, trial: bool) -> Step {
         let from = self.stop;
+        if self.trial {
+            // The GPU showed room at the stop under trial, so that one passed.
+            self.failures = 0;
+        }
+        self.trial = trial;
+        self.good = 0;
         self.stop = from - 1;
         self.since_up = Some(0);
         self.break_streaks();
@@ -270,10 +347,12 @@ impl Controller {
     }
 
     /// Forgets the windows in a row, so that windows from before a pause or
-    /// a loading screen do not add up with the ones after it.
+    /// a loading screen do not add up with the ones after it. The wait for a
+    /// trial goes on, because it may be minutes long.
     fn break_streaks(&mut self) {
         self.overloaded = 0;
         self.severe = 0;
+        self.severe_low = None;
         self.calm = 0;
     }
 
@@ -321,6 +400,8 @@ struct FrameInput {
     /// How long the frame took, in real seconds.
     seconds: f32,
     gpu: GpuFrameTime,
+    /// The GPU time the HUD's own drawing takes in a second, in milliseconds.
+    hud_ms_per_second: f32,
     /// The renderer's count of frames drawn with every shader ready.
     drawn: Option<u32>,
     hold: Option<Hold>,
@@ -342,6 +423,8 @@ struct Partial {
     frames: u32,
     gpu_ms: f32,
     gpu_samples: u32,
+    /// The sum of each frame's [`FrameInput::hud_ms_per_second`].
+    hud_ms_per_second: f32,
     /// The renderer's count of complete frames when the window started.
     drawn: Option<u32>,
 }
@@ -415,6 +498,7 @@ impl Driver {
         }
         self.partial.seconds += input.seconds;
         self.partial.frames += 1;
+        self.partial.hud_ms_per_second += input.hud_ms_per_second;
         if new_sample && let Some(ms) = input.gpu.ms.filter(|ms| ms.is_finite() && *ms > 0.0) {
             self.partial.gpu_ms += ms;
             self.partial.gpu_samples += 1;
@@ -439,9 +523,15 @@ impl Driver {
         }
         self.compiling_windows = 0;
 
+        let fps = window.frames as f32 / window.seconds;
         let summary = WindowSummary {
             gpu_ms: window.gpu_ms / window.gpu_samples as f32,
-            fps: window.frames as f32 / window.seconds,
+            hud_ms: hud_ms_per_frame(
+                window.hud_ms_per_second / window.frames as f32,
+                fps,
+                self.target_fps,
+            ),
+            fps,
             budget_ms: 1000.0 / self.target_fps,
         };
         let step = self.controller.judge(summary)?;
@@ -468,6 +558,33 @@ impl Driver {
     }
 }
 
+/// The HUD's GPU time for each frame of the game.
+///
+/// The HUD draws on a thread of its own, so its cost per second is spread
+/// over the frames. When the game falls short of the target, the cost is
+/// spread over the target's frames instead. A slow processor would otherwise
+/// make the HUD look expensive, and the scale would drop for nothing. A GPU
+/// that is the real bottleneck still counts as fully loaded that way.
+fn hud_ms_per_frame(ms_per_second: f32, fps: f32, target_fps: f32) -> f32 {
+    if ms_per_second.is_finite() {
+        ms_per_second.max(0.0) / fps.max(target_fps)
+    } else {
+        0.0
+    }
+}
+
+/// The GPU time the Flash HUD's own drawing takes in a second. The frame's
+/// GPU time does not cover it.
+#[cfg(feature = "flash_hud")]
+fn hud_ms_per_second() -> f32 {
+    ::flash_hud::gpu_ms_per_second()
+}
+
+#[cfg(not(feature = "flash_hud"))]
+fn hud_ms_per_second() -> f32 {
+    0.0
+}
+
 /// True when shaders were still compiling in more than half of the window's
 /// frames. Those frames leave out whatever waits for its shader, so their
 /// GPU time is too short.
@@ -486,18 +603,20 @@ const UNKNOWN_REFRESH: f32 = 60.0;
 ///
 /// Auto takes the frame limit, but no more than the monitor's refresh rate.
 /// Without a frame limit it takes the refresh rate. A chosen rate is lowered
-/// to the frame limit, and to the refresh rate while vsync is on. The game
+/// to the frame limit, and to the refresh rate under `VsyncMode::On`. The game
 /// could never reach a higher target, and the scale would sink for nothing.
+/// `VsyncMode::Mailbox` draws more frames than the monitor shows, so the
+/// refresh rate does not lower a chosen rate there.
 fn target_fps(
     setting: Option<u32>,
     frame_limit: Option<u32>,
     refresh_hz: Option<f32>,
-    vsync: bool,
+    vsync: VsyncMode,
 ) -> f32 {
     let refresh = refresh_hz.filter(|hz| hz.is_finite() && *hz >= 1.0);
     let limit = frame_limit.filter(|&fps| fps > 0).map(|fps| fps as f32);
     let (wanted, refresh_cap) = match setting {
-        Some(fps) => (fps as f32, refresh.filter(|_| vsync)),
+        Some(fps) => (fps as f32, refresh.filter(|_| vsync == VsyncMode::On)),
         None => (limit.or(refresh).unwrap_or(UNKNOWN_REFRESH), refresh),
     };
     [limit, refresh_cap]
@@ -587,13 +706,14 @@ fn choose_scale(
         monitor
             .and_then(|monitor| monitor.refresh_rate_millihertz)
             .map(|millihertz| millihertz as f32 / 1000.0),
-        display.vsync,
+        display.vsync_mode(),
     );
     let window_size = window.physical_size();
     let driver = driver.get_or_insert_with(|| Driver::new(target_fps, window_size, gpu.serial));
     let outcome = driver.frame(FrameInput {
         seconds: time.delta_secs(),
         gpu: *gpu,
+        hud_ms_per_second: hud_ms_per_second(),
         drawn: drawn.as_deref().map(DrawnFrames::count),
         hold: signals.hold(window, *occluded),
         target_fps,
@@ -601,10 +721,11 @@ fn choose_scale(
     });
     match outcome {
         Some(Outcome::Stepped { step, window }) => info!(
-            "dynamic resolution: the 3D world goes from {}% to {}% of each side (GPU time {:.1} ms, budget {:.1} ms)",
+            "dynamic resolution: the 3D world goes from {}% to {}% of each side (GPU time {:.1} ms, and {:.1} ms more for the HUD, of a budget of {:.1} ms)",
             stop_percent(step.from),
             stop_percent(step.to),
             window.gpu_ms,
+            window.hud_ms,
             window.budget_ms
         ),
         Some(Outcome::NoGpuTime) => info!(
@@ -627,6 +748,7 @@ mod tests {
     fn window(gpu: f32, fps: f32) -> WindowSummary {
         WindowSummary {
             gpu_ms: gpu * BUDGET,
+            hud_ms: 0.0,
             fps: fps * 60.0,
             budget_ms: BUDGET,
         }
@@ -769,7 +891,7 @@ mod tests {
     #[test]
     fn windows_with_room_must_come_in_a_row() {
         let mut c = at(3);
-        for _ in 0..10 {
+        for _ in 0..2 {
             assert!(repeat(&mut c, window(0.5, 1.0), 9).is_empty());
             assert_eq!(c.judge(window(0.7, 1.0)), None);
         }
@@ -826,6 +948,8 @@ mod tests {
         let mut c = at(4);
         c.bounces = 1;
         c.bounced_stop = 2;
+        // The wait for a trial is long enough to leave this test alone.
+        c.failures = MAX_FAILURES;
         let w = window(0.66, 1.0);
         // Stop 3 did not bounce, so the usual room is enough for it.
         assert_eq!(repeat(&mut c, w, 10), [(10, step(4, 3))]);
@@ -839,6 +963,8 @@ mod tests {
         c.bounces = 2;
         c.bounced_stop = 2;
         c.since_down = Some(0);
+        // No trial comes before the bounces are forgotten.
+        c.failures = MAX_FAILURES;
         let steps = repeat(&mut c, window(0.66, 1.0), 2 * FORGET_WINDOWS + 10);
         assert_eq!(c.bounces, 0);
         assert_eq!(c.cooldown(), COOLDOWN_WINDOWS);
@@ -861,12 +987,34 @@ mod tests {
                 let fps = (1000.0 / gpu_ms).min(cpu_fps).min(60.0 * 0.999);
                 c.judge(WindowSummary {
                     gpu_ms,
+                    hud_ms: 0.0,
                     fps,
                     budget_ms: BUDGET,
                 })
                 .map(|step| (n, step))
             })
             .collect()
+    }
+
+    /// The windows of the steps down.
+    fn downs(steps: &[(u32, Step)]) -> Vec<u32> {
+        steps
+            .iter()
+            .filter(|(_, s)| s.to > s.from)
+            .map(|(n, _)| *n)
+            .collect()
+    }
+
+    /// How many stops lie between the highest and the lowest one that the
+    /// steps touch from window `from` on.
+    fn range_after(steps: &[(u32, Step)], from: u32) -> usize {
+        let stops = || {
+            steps
+                .iter()
+                .filter(move |(n, _)| *n >= from)
+                .flat_map(|(_, s)| [s.from, s.to])
+        };
+        stops().max().unwrap_or(0) - stops().min().unwrap_or(0)
     }
 
     #[test]
@@ -876,25 +1024,22 @@ mod tests {
                 let load = load as f32;
                 for start in 0..STOPS {
                     let mut c = at(start);
-                    let cost = |_, scale: f32| load * (fixed + (1.0 - fixed) * scale * scale);
-                    let steps = simulate(&mut c, 400, 1000.0, cost);
-                    // A direct drop can go too far when the GPU has less fixed
-                    // work than expected. The scale may then climb back, but
-                    // it must not drop a second time.
-                    let turns = steps
-                        .windows(2)
-                        .filter(|pair| {
-                            (pair[0].1.to > pair[0].1.from) != (pair[1].1.to > pair[1].1.from)
-                        })
-                        .count();
-                    assert!(
-                        turns <= 1,
-                        "fixed {fixed}, load {load}, start {start}: {steps:?}"
-                    );
-                    assert!(steps.iter().all(|(n, _)| *n < 100));
-                    // The rate is on target, or nothing smaller is left.
-                    let gpu_ms = cost(0, stop_scale(c.stop));
-                    assert!(gpu_ms <= BUDGET / FPS_MET + 1e-3 || c.stop == LOWEST_STOP);
+                    let mut missed = 0;
+                    let steps = simulate(&mut c, 1200, 1000.0, |n, scale: f32| {
+                        let gpu_ms = load * (fixed + (1.0 - fixed) * scale * scale);
+                        let lowest = scale == stop_scale(LOWEST_STOP);
+                        if n >= 400 && !lowest && gpu_ms > BUDGET / FPS_MET {
+                            missed += 1;
+                        }
+                        gpu_ms
+                    });
+                    let case = format!("fixed {fixed}, load {load}, start {start}: {steps:?}");
+                    // Only the rare trial of the next stop up is left. Each
+                    // one that fails misses the target for three windows.
+                    let late = downs(&steps).iter().filter(|n| **n >= 400).count();
+                    assert!(late <= 4, "{case}");
+                    assert!(missed <= 12, "{missed} missed, {case}");
+                    assert!(range_after(&steps, 400) <= 1, "{case}");
                 }
             }
         }
@@ -905,13 +1050,185 @@ mod tests {
         let mut noise = 12345u32;
         for load in 10..=40 {
             let mut c = Controller::default();
-            let steps = simulate(&mut c, 600, 1000.0, |_, scale| {
+            let steps = simulate(&mut c, 1200, 1000.0, |_, scale| {
                 noise = noise.wrapping_mul(1_103_515_245).wrapping_add(12345);
                 let wobble = 0.95 + 0.10 * ((noise >> 16) & 0x7fff) as f32 / 32767.0;
                 load as f32 * wobble * (0.3 + 0.7 * scale * scale)
             });
-            assert!(steps.len() <= LOWEST_STOP, "load {load}: {steps:?}");
-            assert!(steps.iter().all(|(_, s)| s.to > s.from), "load {load}");
+            // A stop right at the limit can hold for a while and then fail.
+            let late = downs(&steps).iter().filter(|n| **n >= 400).count();
+            assert!(late <= 12, "load {load}: {steps:?}");
+            assert!(range_after(&steps, 400) <= 2, "load {load}: {steps:?}");
+        }
+    }
+
+    /// The GPU time of a GPU that lowers its clock until it is busy for
+    /// `share` of the budget. `work_ms` is its time at full clock.
+    fn lowered_clock(work_ms: f32, share: f32) -> f32 {
+        if work_ms <= BUDGET {
+            work_ms.max(share * BUDGET)
+        } else {
+            work_ms
+        }
+    }
+
+    #[test]
+    fn a_gpu_that_lowers_its_clock_gets_back_to_the_full_size() {
+        for share in [0.70, 0.80, 0.88, 0.91] {
+            for work in [3.0, 8.0, 14.0, 16.0] {
+                let mut c = at(LOWEST_STOP);
+                let steps = simulate(&mut c, 200, 1000.0, |_, scale| {
+                    lowered_clock(work * (0.35 + 0.65 * scale * scale), share)
+                });
+                assert_eq!(c.stop, 0, "share {share}, work {work}: {steps:?}");
+                assert!(downs(&steps).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_gpu_that_lowers_its_clock_stops_where_it_is_really_full() {
+        // At full clock, stop 4 takes 15.3 ms and stop 3 takes 17.2 ms.
+        let mut c = at(LOWEST_STOP);
+        let steps = simulate(&mut c, 1200, 1000.0, |_, scale| {
+            lowered_clock(24.0 * (0.35 + 0.65 * scale * scale), 0.8)
+        });
+        assert_eq!(range_after(&steps, 100), 1, "{steps:?}");
+        assert!(steps.iter().all(|(_, s)| s.to >= 3));
+        assert!(downs(&steps).len() <= 7, "{steps:?}");
+    }
+
+    #[test]
+    fn a_fixed_clock_at_85_percent_sees_only_rare_trials() {
+        let mut c = at(4);
+        let steps = simulate(&mut c, 3600, 1000.0, |_, scale| {
+            BUDGET * if scale < 0.7 { 0.85 } else { 1.05 }
+        });
+        let failed = downs(&steps);
+        // The wait doubles up to 300 windows, and each trial ends at once.
+        let gaps: Vec<u32> = failed.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(gaps[..4], [63, 123, 243, 303]);
+        assert!(gaps[4..].iter().all(|gap| *gap == 303));
+        assert!(steps.iter().all(|(_, s)| s.from + s.to == 7));
+        assert_eq!(c.bounces, 0);
+    }
+
+    #[test]
+    fn a_trial_needs_good_windows() {
+        // An overloaded window starts the wait over.
+        let mut c = at(3);
+        for _ in 0..10 {
+            assert!(repeat(&mut c, window(0.85, 1.0), TRIAL_WINDOWS - 1).is_empty());
+            assert_eq!(c.judge(window(0.95, 1.0)), None);
+        }
+        // A hitch does not, but it does not count either.
+        let mut c = at(3);
+        assert!(repeat(&mut c, window(0.85, 1.0), TRIAL_WINDOWS - 1).is_empty());
+        assert!(repeat(&mut c, window(0.85, 0.9), 50).is_empty());
+        assert_eq!(c.judge(window(0.85, 1.0)), Some(step(3, 2)));
+    }
+
+    #[test]
+    fn a_failed_trial_goes_back_only_to_where_it_came_from() {
+        let mut c = at(4);
+        let good = window(0.85, 1.0);
+        assert_eq!(repeat(&mut c, good, 30), [(30, step(4, 3))]);
+        assert_eq!(repeat(&mut c, window(2.0, 0.5), 2), [(2, step(3, 4))]);
+        assert_eq!(c.trial_wait(), 60);
+        // The load really rose, so the next two windows drop the scale.
+        assert_eq!(
+            repeat(&mut c, window(2.0, 0.5), 2),
+            [(2, step(4, LOWEST_STOP))]
+        );
+        // The second drop was no trial, so the wait stays the same.
+        assert_eq!(c.trial_wait(), 60);
+        assert_eq!(c.bounces, 0);
+    }
+
+    #[test]
+    fn a_trial_that_lasts_resets_the_wait() {
+        let mut c = at(4);
+        c.failures = 2;
+        let good = window(0.85, 1.0);
+        assert_eq!(repeat(&mut c, good, 120), [(120, step(4, 3))]);
+        assert!(repeat(&mut c, good, TRIAL_PASSED - 1).is_empty());
+        assert_eq!(c.trial_wait(), 120);
+        assert_eq!(c.judge(good), Some(step(3, 2)));
+        assert_eq!(c.trial_wait(), TRIAL_WINDOWS);
+        // A trial that ends just before that has failed.
+        assert!(repeat(&mut c, window(0.95, 1.0), TRIAL_PASSED - 4).is_empty());
+        assert_eq!(repeat(&mut c, window(1.1, 0.9), 3), [(3, step(2, 3))]);
+        assert_eq!(c.trial_wait(), 2 * TRIAL_WINDOWS);
+    }
+
+    #[test]
+    fn a_bounce_also_makes_the_next_trial_wait() {
+        let mut c = at(3);
+        assert_eq!(repeat(&mut c, window(0.5, 1.0), 10), [(10, step(3, 2))]);
+        assert_eq!(repeat(&mut c, window(1.1, 0.9), 3), [(3, step(2, 3))]);
+        assert_eq!((c.bounces, c.trial_wait()), (1, 60));
+    }
+
+    /// A window with a HUD that takes `hud` of the budget for each frame.
+    fn with_hud(gpu: f32, hud: f32, fps: f32) -> WindowSummary {
+        WindowSummary {
+            hud_ms: hud * BUDGET,
+            ..window(gpu, fps)
+        }
+    }
+
+    #[test]
+    fn the_hud_counts_towards_the_load() {
+        // Neither part is too much alone.
+        let mut c = Controller::default();
+        assert_eq!(
+            repeat(&mut c, with_hud(0.80, 0.25, 0.95), 3),
+            [(3, step(0, 1))]
+        );
+        let mut c = Controller::default();
+        assert!(repeat(&mut c, with_hud(0.80, 0.0, 0.95), 100).is_empty());
+        // It also takes away the room for a step up.
+        let mut c = at(3);
+        let w = with_hud(0.50, 0.25, 1.0);
+        assert!(repeat(&mut c, w, TRIAL_WINDOWS - 1).is_empty());
+    }
+
+    #[test]
+    fn the_hud_does_not_shrink_with_the_scale() {
+        // The same total fits at stop 3 without a HUD.
+        let mut c = Controller::default();
+        assert_eq!(repeat(&mut c, window(1.3, 0.75), 2), [(2, step(0, 3))]);
+        let mut c = Controller::default();
+        assert_eq!(
+            repeat(&mut c, with_hud(0.9, 0.4, 0.75), 2),
+            [(2, step(0, 4))]
+        );
+        let w = with_hud(0.9, 0.4, 0.75);
+        let there = w.load_at(0, LOWEST_STOP) / BUDGET;
+        assert!((there - (0.9 * 0.5125 + 0.4)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_slow_processor_does_not_make_the_hud_look_expensive() {
+        // 120 ms a second are 2 ms for each frame at 60 fps.
+        assert!((hud_ms_per_frame(120.0, 60.0, 60.0) - 2.0).abs() < 1e-4);
+        assert!((hud_ms_per_frame(120.0, 120.0, 60.0) - 1.0).abs() < 1e-4);
+        assert!((hud_ms_per_frame(120.0, 10.0, 60.0) - 2.0).abs() < 1e-4);
+        assert_eq!(hud_ms_per_frame(f32::NAN, 60.0, 60.0), 0.0);
+        assert_eq!(hud_ms_per_frame(-1.0, 60.0, 60.0), 0.0);
+    }
+
+    #[test]
+    fn a_full_gpu_counts_as_overloaded_however_the_hud_shares_it() {
+        // The HUD is drawn once for each frame, and the GPU never rests.
+        for gpu_ms in [4.0, 8.0, 12.0, 16.0] {
+            for hud_ms in [1.0, 4.0, 8.0, 16.0] {
+                let fps = 1000.0 / (gpu_ms + hud_ms);
+                if fps < 60.0 * FPS_MET {
+                    let hud = hud_ms_per_frame(hud_ms * fps, fps, 60.0);
+                    assert!(gpu_ms + hud > OVERLOADED * BUDGET);
+                }
+            }
         }
     }
 
@@ -964,6 +1281,7 @@ mod tests {
                         ms: Some(10.0),
                         serial: 0,
                     },
+                    hud_ms_per_second: 0.0,
                     drawn: Some(0),
                     hold: None,
                     target_fps: 60.0,
@@ -999,6 +1317,21 @@ mod tests {
         assert!((window.fps - 55.0).abs() < 0.1);
         assert!((window.budget_ms - BUDGET).abs() < 0.001);
         assert_eq!(play.driver.scale(), 11.0 / 12.0);
+    }
+
+    #[test]
+    fn the_hud_that_fills_the_frame_lowers_the_scale() {
+        // The game's frame takes 14 ms and the HUD 4 ms, so neither shows an
+        // overload by itself.
+        let mut play = Play::new();
+        play.input.hud_ms_per_second = 4.0 * 55.0;
+        let outcomes = play.seconds(4.5, 55.0, 14.0);
+        let [Outcome::Stepped { step: s, window }] = outcomes[..] else {
+            panic!("{outcomes:?}");
+        };
+        assert_eq!(s, step(0, 1));
+        assert!((window.gpu_ms - 14.0).abs() < 0.01);
+        assert!((window.hud_ms - 220.0 / 60.0).abs() < 0.01);
     }
 
     #[test]
@@ -1076,7 +1409,10 @@ mod tests {
             bounces: 2,
             bounced_stop: 2,
             quiet: 7,
-            severe_low_ms: 30.0,
+            severe_low: Some(window(1.8, 0.5)),
+            good: 20,
+            trial: true,
+            failures: 3,
         };
         let before = play.driver.controller.clone();
         for change in 0..2 {
@@ -1091,6 +1427,7 @@ mod tests {
             assert_eq!(c.stop, 3);
             assert_eq!((c.overloaded, c.severe, c.calm, c.bounces), (0, 0, 0, 0));
             assert_eq!((c.since_down, c.since_up), (None, None));
+            assert_eq!((c.good, c.trial, c.trial_wait()), (0, false, TRIAL_WINDOWS));
             assert!(play.driver.settle > 0.0);
         }
     }
@@ -1126,7 +1463,7 @@ mod tests {
 
     #[test]
     fn auto_follows_the_frame_limit_and_the_monitor() {
-        let auto = |limit, refresh| target_fps(None, limit, refresh, false);
+        let auto = |limit, refresh| target_fps(None, limit, refresh, VsyncMode::Off);
         assert_eq!(auto(Some(60), Some(144.0)), 60.0);
         assert_eq!(auto(Some(240), Some(144.0)), 144.0);
         assert_eq!(auto(None, Some(144.0)), 144.0);
@@ -1138,14 +1475,18 @@ mod tests {
 
     #[test]
     fn a_chosen_target_is_capped_to_what_can_be_reached() {
+        use VsyncMode::{Mailbox, Off, On};
         let chosen = |limit, refresh, vsync| target_fps(Some(120), limit, refresh, vsync);
-        assert_eq!(chosen(None, Some(60.0), false), 120.0);
-        assert_eq!(chosen(None, Some(60.0), true), 60.0);
-        assert_eq!(chosen(None, Some(144.0), true), 120.0);
-        assert_eq!(chosen(None, None, true), 120.0);
-        assert_eq!(chosen(Some(90), Some(60.0), false), 90.0);
-        assert_eq!(chosen(Some(90), Some(60.0), true), 60.0);
-        assert_eq!(chosen(Some(0), None, false), 120.0);
+        assert_eq!(chosen(None, Some(60.0), Off), 120.0);
+        assert_eq!(chosen(None, Some(60.0), Mailbox), 120.0);
+        assert_eq!(chosen(None, Some(60.0), On), 60.0);
+        assert_eq!(chosen(None, Some(144.0), On), 120.0);
+        assert_eq!(chosen(None, None, On), 120.0);
+        assert_eq!(chosen(Some(90), Some(60.0), Mailbox), 90.0);
+        assert_eq!(chosen(Some(90), Some(60.0), On), 60.0);
+        assert_eq!(chosen(Some(0), None, Off), 120.0);
+        // Auto stays at the refresh rate, whatever vsync does.
+        assert_eq!(target_fps(None, Some(240), Some(60.0), Mailbox), 60.0);
     }
 
     #[test]

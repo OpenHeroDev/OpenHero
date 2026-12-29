@@ -1144,7 +1144,7 @@ fn build_graphics_page(
         note(
             card,
             ctx,
-            "Dynamic Resolution draws the 3D world at 50% to 100% of the window's width and height. It changes the resolution by itself to hold the target frame rate. It needs FSR 1.0 as the upscaler, and Upscaling Quality is not used while it is on. An Auto target uses the frame rate limit. It uses the display's refresh rate instead when there is no limit or the limit is higher than the refresh rate.",
+            "Dynamic Resolution draws the 3D world at 50% to 100% of the window's width and height. It changes the resolution by itself to hold the target frame rate. It needs FSR 1.0 as the upscaler, and Upscaling Quality is not used while it is on. An Auto target uses the frame rate limit. It uses the display's refresh rate instead when there is no limit or the limit is higher than the refresh rate. A target above the Frame Rate Limit counts as the limit. While Vertical Sync is set to On, a target above the display's refresh rate counts as the refresh rate. The Mailbox setting of Vertical Sync has no such cap for a target you choose.",
         );
     });
 

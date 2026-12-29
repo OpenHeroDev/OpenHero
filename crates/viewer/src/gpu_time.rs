@@ -22,7 +22,8 @@
 //!   `gpu_blit.rs`, `live_image.rs` and `gpu_clock.rs`. Its work runs before
 //!   the first timestamp or after the second one, never between them. A
 //!   slow HUD can therefore hold the frame rate down while the measured time
-//!   stays low.
+//!   stays low. `flash_hud::gpu_ms_per_second` tells what Ruffle's drawing of
+//!   the HUD and the nameplates costs, and dynamic resolution adds it.
 //! - Uploads through `RenderQueue::write_buffer` and `write_texture`. wgpu
 //!   runs them ahead of the submission's command buffers.
 //! - Work that Bevy submits by itself. This covers sparse buffer updates,

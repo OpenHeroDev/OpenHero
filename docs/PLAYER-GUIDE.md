@@ -295,7 +295,10 @@ the window's width and height, and the interface always stays at full resolution
 2. Turn on Dynamic Resolution. The game then ignores Upscaling Quality.
 3. Choose a Target Frame Rate from 20 to 240, or leave it on Auto. Auto uses your
    frame rate limit. If you have no limit, or the limit is higher than your
-   display's refresh rate, Auto uses the refresh rate.
+   display's refresh rate, Auto uses the refresh rate. A target above your Frame
+   Rate Limit counts as the limit. While Vertical Sync is set to On, a target
+   above your display's refresh rate counts as the refresh rate. The Mailbox
+   setting of Vertical Sync has no such cap for a target you choose.
 
 ### Settings folder
 

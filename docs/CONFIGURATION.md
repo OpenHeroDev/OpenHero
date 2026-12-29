@@ -42,7 +42,10 @@ the others are on the Graphics page:
 - **Target Frame Rate** sets the frame rate that Dynamic Resolution tries to hold.
   It goes from 20 to 240 frames per second in steps of 5. The default is Auto,
   which uses the frame rate limit. Auto uses the display's refresh rate instead
-  when there is no limit or the limit is higher than the refresh rate.
+  when there is no limit or the limit is higher than the refresh rate. A target
+  above the Frame Rate Limit counts as the limit. While Vertical Sync is set to
+  On, a target above the display's refresh rate counts as the refresh rate. The
+  Mailbox setting of Vertical Sync has no such cap for a target you choose.
   `gameplay.txt` saves the target as `dynamic_resolution_fps`, and 0 means Auto.
   OpenHero reads a value from 1 to 9 as 0 and a value from 10 to 19 as 20.
 - **Lightsaber Marks** turns the marks on walls and floors and the cuts on

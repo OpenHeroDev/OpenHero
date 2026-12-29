@@ -527,7 +527,7 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             record_float(
                 "openhero_dynamic_resolution_fps",
                 "Target Frame Rate",
-                "Sets the frame rate that Dynamic Resolution tries to hold, from 20 to 240 frames per second. At 0 the target is Auto. Auto uses the frame rate limit. It uses the display's refresh rate instead when there is no limit or the limit is higher than the refresh rate. A value from 1 to 9 counts as 0, and a value from 10 to 19 counts as 20. This option works only while Dynamic Resolution is on with FSR 1.0.",
+                "Sets the frame rate that Dynamic Resolution tries to hold, from 20 to 240 frames per second. At 0 the target is Auto. Auto uses the frame rate limit. It uses the display's refresh rate instead when there is no limit or the limit is higher than the refresh rate. A target above the frame rate limit counts as the limit. While Vertical Sync is set to On, a target above the display's refresh rate counts as the refresh rate. The Mailbox setting of Vertical Sync has no such cap for a target you choose. A value from 1 to 9 counts as 0, and a value from 10 to 19 counts as 20. This option works only while Dynamic Resolution is on with FSR 1.0.",
                 0.0,
                 g.dynamic_resolution_fps,
                 0.0,
