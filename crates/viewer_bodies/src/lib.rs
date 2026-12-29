@@ -12,6 +12,7 @@
 //! systems in the animation stage, and lip sync in the audio stage.
 
 pub mod action_anim;
+pub mod cover_anim;
 pub mod custom_saber;
 pub mod dismember;
 pub mod driven;
@@ -7330,12 +7331,14 @@ pub fn aim_offset(want: f32, facing: f32) -> f32 {
 /// faces, as a Bevy turn about +Y. The action camera's soft target wins,
 /// then the classic camera's tab target, then the camera's own yaw in
 /// Action mode, or `g.facing` when `strafe_body_turn` is disabled so the
-/// spine counter-twists forward.
+/// spine counter-twists forward. While the player aims by hand in Action mode,
+/// the camera goes before any target.
 pub fn aim_twist(g: &Game) -> f32 {
     let Some(me) = g.world.unit(PLAYER) else {
         return 0.0;
     };
-    let target = g.soft.current.or(me.target);
+    let by_hand = me.aiming && g.rig.mode == Mode::Action;
+    let target = g.soft.current.or(me.target).filter(|_| !by_hand);
     let want = match target.and_then(|t| g.world.unit(t)) {
         Some(u) => targeting::face_yaw(me.position.map(|v| v as f32), u.position.map(|v| v as f32)),
         None if g.rig.mode == Mode::Action => g.rig.yaw,
@@ -8419,7 +8422,14 @@ pub fn animate_skinned_bodies(
         }
         normalize_weights(&mut body.weights);
         let aim = if player && !in_cutscene {
-            forced_aim().unwrap_or_else(|| aim_twist(&game))
+            forced_aim().unwrap_or_else(|| {
+                // A body that hides in cover keeps its back straight.
+                if driven.as_deref().is_some_and(|d| d.hiding()) {
+                    0.0
+                } else {
+                    aim_twist(&game)
+                }
+            })
         } else {
             0.0
         };
@@ -8512,7 +8522,7 @@ pub fn animate_skinned_bodies(
                 let bearing = bearing_of(ta.by).unwrap_or(0.0);
                 d.react(ta, bearing, &mut bank, install, &body.set);
             }
-            d.action.action_mode = game.world.rules.action;
+            d.action.set_rules(game.world.rules);
             for (who, ask) in &asked {
                 if Some(*who) == id {
                     if let driven::Ask::RollDodge { dir, .. } = ask {
@@ -8759,12 +8769,18 @@ pub fn animate_skinned_bodies(
             } else {
                 0.0
             };
+            // A gun aimed by hand follows the camera up and down.
+            let aim_pitch_deg = (player
+                && game.rig.mode == Mode::Action
+                && game.world.unit(PLAYER).is_some_and(|u| u.aiming))
+            .then(|| game.rig.pitch.to_degrees());
             d.driver
                 .set_combat_params(swtor_physics::driver::CombatParameters {
                     move_speed,
                     strafe: if player { game.movement.0 } else { 0.0 },
                     target_bearing_deg: d.target_bearing.unwrap_or(0.0),
                     target_pitch_deg,
+                    aim_pitch_deg,
                     has_target: target_unit.is_some(),
                     in_combat: matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_)),
                     in_cover: d.driver.in_cover(),
@@ -8780,12 +8796,14 @@ pub fn animate_skinned_bodies(
                     left_foot_offset_y: 0.0,
                     right_foot_offset_y: 0.0,
                 });
-            if game.world.rules.action
-                && let Some(u) = id.and_then(|i| game.world.unit(i))
-            {
+            if let Some(u) = id.and_then(|i| game.world.unit(i)) {
+                // The rules decide whether either pose shows.
                 d.action.blocking = u.blocking;
                 d.action.heavy_charging = u.heavy_charge_started_at.is_some();
+                let seen = cover_anim::CoverSeen::of(u, game.world.now);
+                d.follow_cover(seen, &mut bank, install, &body.set);
                 if u.blocking
+                    && game.world.rules.block
                     && !matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_))
                 {
                     d.ask(driven::Ask::Fight, &mut bank, install, &body.set);
@@ -8976,7 +8994,7 @@ pub fn animate_skinned_bodies(
             .max(0.001);
         let hitstopped = driven
             .as_deref()
-            .is_some_and(|d| d.action.action_mode && d.action.hitstop_remaining > 0.0);
+            .is_some_and(|d| d.action.hitstop_remaining > 0.0);
         if !hitstopped {
             if player {
                 // At Sprint speed the run clip plays faster, by the share
@@ -11941,6 +11959,21 @@ mod m1_tests {
         g.rig.mode = play::camera::Mode::Action;
         g.rig.yaw = g.facing;
         assert!((aim_twist(&g) - 0.8).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_gun_aimed_by_hand_follows_the_camera_and_not_the_target() {
+        let mut g = make_test_game();
+        g.world = sim::demo::demo_world().0;
+        g.rig.mode = play::camera::Mode::Action;
+        g.rig.yaw = 0.3;
+        g.body_yaw = 0.1;
+        let foe = g.world.units.iter().find(|u| u.id != PLAYER).unwrap().id;
+        let me = g.world.units.iter_mut().find(|u| u.id == PLAYER).unwrap();
+        me.target = Some(foe);
+        me.aiming = true;
+        // The chest turns by the 0.2 between the body and the camera.
+        assert!((aim_twist(&g) + 0.2).abs() < 1e-5);
     }
 
     fn make_test_game() -> Game {

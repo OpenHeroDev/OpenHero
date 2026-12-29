@@ -1,15 +1,19 @@
-//! Action Mode character animation state: guard posture, roll dodge, heavy
-//! attack wind-up/release, bash hilt-shove, and 35 ms hitstop.
+//! Timed poses the fight lays over a body: the guard, the roll dodge, a heavy
+//! attack's wind-up and release, the bash, the dive roll into cover, the drop
+//! into cover, a gun raised to aim, and the short hitstop.
 //!
-//! Every feature in this module is active only when `Rules::action` is true.
-//! When Action Mode is off, [`ActionAnimState::reset`] clears all state so
-//! Classic SWTOR animations are completely unaffected.
+//! The guard, the dodge, the heavy attack and the bash each follow their own
+//! switch in [`sim::Rules`]. A switch that turns off fades its pose out at
+//! once, so nothing stays stuck. The cover poses and the raised gun follow the
+//! simulation in every combat style and need no switch.
 
 use std::collections::BTreeSet;
 
 use bevy::prelude::*;
 use swtor_physics::driver::Sets;
-use swtor_world::clipset::{Role, Stance, Weapon};
+use swtor_world::clipset::{
+    Role, Stance, Weapon, aim_idle_clip, cover_enter_clip, cover_roll_clip,
+};
 
 use crate::AnimationSet;
 use crate::driven::{ClipBank, clip_fits};
@@ -22,6 +26,13 @@ pub const HITSTOP_DURATION_SECS: f32 = 0.035;
 
 /// Duration of the Bash hilt-shove / pommel-strike clip in seconds.
 pub const BASH_DURATION_SECS: f32 = 0.35;
+
+/// How long a timed pose that is broken off takes to fade out, in seconds.
+pub const CUT_FADE_SECS: f32 = 0.12;
+
+/// How far, in seconds, a cover roll may run ahead of the simulation's leap.
+/// The simulation moves in steps of 25 ms, and the clip runs on between them.
+const COVER_ROLL_AHEAD_SECS: f32 = 0.05;
 
 /// Direction of a Roll Dodge relative to the character's facing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -75,8 +86,43 @@ impl RollDir {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionOverrideKind {
     RollDodge,
-    HeavyRelease { full: bool },
+    HeavyRelease {
+        full: bool,
+    },
     Bash,
+    /// The dive roll to a cover spot. It follows the simulation's leap.
+    CoverRoll,
+    /// The drop into cover on the spot.
+    CoverEnter,
+}
+
+impl ActionOverrideKind {
+    /// Whether the rules in force let this pose play.
+    fn allowed(self, rules: sim::Rules) -> bool {
+        match self {
+            ActionOverrideKind::RollDodge => rules.dodge,
+            ActionOverrideKind::HeavyRelease { .. } => rules.light_heavy,
+            ActionOverrideKind::Bash => rules.bash,
+            ActionOverrideKind::CoverRoll | ActionOverrideKind::CoverEnter => true,
+        }
+    }
+
+    /// Whether the pose rolls the body over the ground, so that the clip's own
+    /// travel has to come out and a crouched dash can stand in for it.
+    fn rolls(self) -> bool {
+        matches!(
+            self,
+            ActionOverrideKind::RollDodge | ActionOverrideKind::CoverRoll
+        )
+    }
+
+    /// Whether the pose belongs to cover.
+    pub fn is_cover(self) -> bool {
+        matches!(
+            self,
+            ActionOverrideKind::CoverRoll | ActionOverrideKind::CoverEnter
+        )
+    }
 }
 
 /// Active timed Action Mode animation override on a body.
@@ -89,6 +135,8 @@ pub struct ActionOverride {
     pub full_body: bool,
     /// Normalized start offset in `[0.0, 1.0)` within the sampled `.jba` clip.
     pub clip_start_frac: f32,
+    /// Set when the pose is broken off before its end: the seconds since.
+    pub cut: Option<f32>,
 }
 
 impl ActionOverride {
@@ -100,39 +148,86 @@ impl ActionOverride {
         let p = self.progress();
         let fade_in = (p / 0.12).min(1.0);
         let fade_out = ((1.0 - p) / 0.18).min(1.0);
-        fade_in.min(fade_out).clamp(0.0, 1.0)
+        let left = self
+            .cut
+            .map_or(1.0, |t| 1.0 - (t / CUT_FADE_SECS).clamp(0.0, 1.0));
+        fade_in.min(fade_out).clamp(0.0, 1.0) * left
     }
 }
 
-/// Per-body Action Mode animation state held inside [`crate::driven::Driven`].
+/// One body's timed poses, held inside [`crate::driven::Driven`].
 #[derive(Debug, Default, Clone)]
 pub struct ActionAnimState {
-    pub action_mode: bool,
+    /// The rules in force. Change them with [`Self::set_rules`].
+    rules: sim::Rules,
     pub blocking: bool,
     pub guard_weight: f32,
     pub heavy_charging: bool,
     pub charge_weight: f32,
     pub charge_elapsed: f32,
     pub hitstop_remaining: f32,
+    /// Whether the body aims a gun by hand.
+    pub aiming: bool,
+    /// How far the gun is raised, from 0 to 1.
+    pub aim_weight: f32,
+    /// Seconds into the raised pose's idle clip.
+    aim_time: f32,
     pub override_clip: Option<ActionOverride>,
 }
 
 impl ActionAnimState {
-    /// Clears all Action Mode animation state (used when Action Mode is off).
-    pub fn reset(&mut self) {
-        self.action_mode = false;
-        self.blocking = false;
-        self.guard_weight = 0.0;
-        self.heavy_charging = false;
-        self.charge_weight = 0.0;
-        self.charge_elapsed = 0.0;
-        self.hitstop_remaining = 0.0;
-        self.override_clip = None;
+    /// The rules in force.
+    pub fn rules(&self) -> sim::Rules {
+        self.rules
+    }
+
+    /// Takes the rules in force. A pose whose rule just turned off starts to
+    /// fade out, and a hitstop ends when no rule that causes one is left.
+    pub fn set_rules(&mut self, rules: sim::Rules) {
+        if self.rules == rules {
+            return;
+        }
+        self.rules = rules;
+        if !Self::hitstops(rules) {
+            self.hitstop_remaining = 0.0;
+        }
+        if self
+            .override_clip
+            .as_ref()
+            .is_some_and(|ov| !ov.kind.allowed(rules))
+        {
+            self.cut_override();
+        }
+    }
+
+    /// Whether a rule that causes hitstop is on: a perfect block, a bash that
+    /// interrupts, and a full heavy attack each cause one.
+    fn hitstops(rules: sim::Rules) -> bool {
+        rules.block || rules.bash || rules.light_heavy
+    }
+
+    /// Breaks off the timed pose, which fades out over [`CUT_FADE_SECS`].
+    pub fn cut_override(&mut self) {
+        if let Some(ov) = self.override_clip.as_mut() {
+            ov.cut.get_or_insert(0.0);
+        }
+    }
+
+    /// Breaks off a dive roll into cover or a drop into cover. Other timed
+    /// poses play on.
+    pub fn cut_cover(&mut self) {
+        if self
+            .override_clip
+            .as_ref()
+            .is_some_and(|ov| ov.kind.is_cover())
+        {
+            self.cut_override();
+        }
     }
 
     /// Triggers a hitstop pause of `secs` seconds (keeping the longest active pause).
     pub fn trigger_hitstop(&mut self, secs: f32) {
-        if secs > self.hitstop_remaining {
+        if Self::hitstops(self.rules) && secs > self.hitstop_remaining {
             self.hitstop_remaining = secs;
         }
     }
@@ -147,21 +242,17 @@ impl ActionAnimState {
         0.0
     }
 
-    /// Whether any Action Mode animation layer is currently influencing the skeleton.
+    /// Whether any of these poses is on the skeleton now.
     pub fn is_active(&self) -> bool {
-        self.action_mode
-            && (self.guard_weight > 1e-3
-                || self.charge_weight > 1e-3
-                || self.override_clip.is_some())
+        self.guard_weight > 1e-3
+            || self.charge_weight > 1e-3
+            || self.aim_weight > 1e-3
+            || self.override_clip.is_some()
     }
 
     /// Advances guard, heavy-charge, and override timers by `eff_dt`.
     pub fn step(&mut self, eff_dt: f32) {
-        if !self.action_mode {
-            self.reset();
-            return;
-        }
-        let guard_target = if self.blocking && self.override_clip.is_none() {
+        let guard_target = if self.rules.block && self.blocking && self.override_clip.is_none() {
             1.0
         } else {
             0.0
@@ -173,7 +264,8 @@ impl ActionAnimState {
             self.guard_weight = (self.guard_weight - guard_rate).max(guard_target);
         }
 
-        let charge_target = if self.heavy_charging && self.override_clip.is_none() {
+        let charging = self.rules.light_heavy && self.heavy_charging;
+        let charge_target = if charging && self.override_clip.is_none() {
             1.0
         } else {
             0.0
@@ -184,15 +276,31 @@ impl ActionAnimState {
         } else {
             self.charge_weight = (self.charge_weight - charge_rate).max(charge_target);
         }
-        if self.heavy_charging {
+        if charging {
             self.charge_elapsed += eff_dt;
         } else {
             self.charge_elapsed = 0.0;
         }
 
+        let aim_target = if self.aiming { 1.0 } else { 0.0 };
+        let aim_rate = 6.0 * eff_dt;
+        if self.aim_weight < aim_target {
+            self.aim_weight = (self.aim_weight + aim_rate).min(aim_target);
+        } else {
+            self.aim_weight = (self.aim_weight - aim_rate).max(aim_target);
+        }
+        self.aim_time = if self.aim_weight > 0.0 {
+            self.aim_time + eff_dt
+        } else {
+            0.0
+        };
+
         if let Some(ov) = self.override_clip.as_mut() {
             ov.elapsed += eff_dt;
-            if ov.elapsed >= ov.duration {
+            if let Some(cut) = ov.cut.as_mut() {
+                *cut += eff_dt;
+            }
+            if ov.elapsed >= ov.duration || ov.cut.is_some_and(|t| t >= CUT_FADE_SECS) {
                 self.override_clip = None;
             }
         }
@@ -206,7 +314,7 @@ impl ActionAnimState {
         dir: RollDir,
         duration: f32,
     ) {
-        if !self.action_mode {
+        if !self.rules.dodge {
             return;
         }
         let clip = find_dodge_clip(present, weapon, dir);
@@ -223,12 +331,13 @@ impl ActionAnimState {
             },
             full_body: true,
             clip_start_frac: 0.0,
+            cut: None,
         });
     }
 
     /// Starts a Bash hilt-shove / pommel-strike override.
     pub fn start_bash(&mut self, present: &BTreeSet<String>, sets: &Sets, weapon: Weapon) {
-        if !self.action_mode {
+        if !self.rules.bash {
             return;
         }
         let clip = find_bash_clip(present, sets, weapon);
@@ -241,6 +350,7 @@ impl ActionAnimState {
             duration: BASH_DURATION_SECS,
             full_body: false,
             clip_start_frac: 0.0,
+            cut: None,
         });
     }
 
@@ -252,7 +362,7 @@ impl ActionAnimState {
         weapon: Weapon,
         full: bool,
     ) {
-        if !self.action_mode {
+        if !self.rules.light_heavy {
             return;
         }
         let clip = find_heavy_release_clip(present, sets, weapon, full);
@@ -265,12 +375,60 @@ impl ActionAnimState {
             duration: if full { 0.45 } else { 0.35 },
             full_body: false,
             clip_start_frac: 0.22,
+            cut: None,
         });
     }
 
-    /// Applies Action Mode animation layers (guard pose, heavy wind-up, and
-    /// roll/bash/heavy-release overrides) onto `local`.
-    #[allow(clippy::too_many_arguments)]
+    /// Starts the dive roll to a cover spot. The roll lasts as long as the
+    /// simulation's leap, and starts `elapsed` seconds into it.
+    pub fn start_cover_roll(
+        &mut self,
+        present: &BTreeSet<String>,
+        weapon: Weapon,
+        dir: RollDir,
+        elapsed: f32,
+        duration: f32,
+    ) {
+        self.heavy_charging = false;
+        self.charge_weight = 0.0;
+        self.override_clip = Some(ActionOverride {
+            kind: ActionOverrideKind::CoverRoll,
+            clip: find_cover_roll_clip(present, weapon, dir),
+            elapsed: elapsed.max(0.0),
+            duration: duration.max(0.05),
+            full_body: true,
+            clip_start_frac: 0.0,
+            cut: None,
+        });
+    }
+
+    /// Keeps a running cover roll in time with the simulation's leap, which
+    /// is `elapsed` seconds old. The roll waits while the simulation runs
+    /// slowly, and catches up when it is behind.
+    pub fn follow_cover_roll(&mut self, elapsed: f32) {
+        if let Some(ov) = self.override_clip.as_mut()
+            && ov.kind == ActionOverrideKind::CoverRoll
+            && ov.cut.is_none()
+        {
+            let elapsed = elapsed.max(0.0);
+            ov.elapsed = ov.elapsed.clamp(elapsed, elapsed + COVER_ROLL_AHEAD_SECS);
+        }
+    }
+
+    /// Starts the drop into cover on the spot, with the clip's own length. A
+    /// body without the clip only blends into the crouch.
+    pub fn start_cover_enter(&mut self, clip: String, length: f32) {
+        self.override_clip = Some(ActionOverride {
+            kind: ActionOverrideKind::CoverEnter,
+            clip: Some(clip),
+            elapsed: 0.0,
+            duration: length.max(0.05),
+            full_body: true,
+            clip_start_frac: 0.0,
+            cut: None,
+        });
+    }
+
     /// Pre-resolves any clips [`Self::apply_cached`] will sample for this frame.
     pub fn prewarm_clips(
         &self,
@@ -280,10 +438,15 @@ impl ActionAnimState {
         install: &tor_vfs::Install,
         set: &AnimationSet,
     ) {
-        if !self.action_mode {
+        if !self.is_active() {
             return;
         }
         let present = bank.folder_clips(install, &set.folder);
+        if self.aim_weight > 1e-3
+            && let Some(clip_name) = find_aim_clip(&present, weapon)
+        {
+            let _ = bank.clip(install, &set.folder, &set.skeleton, clip_name);
+        }
         if self.guard_weight > 1e-3
             && let Some(clip_name) = find_guard_clip(&present, sets, weapon)
         {
@@ -297,7 +460,7 @@ impl ActionAnimState {
         if let Some(ov) = &self.override_clip {
             if let Some(clip_name) = ov.clip.as_deref() {
                 let _ = bank.clip(install, &set.folder, &set.skeleton, clip_name);
-            } else if ov.kind == ActionOverrideKind::RollDodge
+            } else if ov.kind.rolls()
                 && let Some(run_name) = sets
                     .clip(Stance::Combat(weapon), Role::RunForward)
                     .or_else(|| sets.clip(Stance::Normal, Role::RunForward))
@@ -307,7 +470,40 @@ impl ActionAnimState {
         }
     }
 
-    /// Applies active Action Mode layers using read-only [`ClipBank`] lookups.
+    /// Raises the gun over the movement pose, on the upper body only. It goes
+    /// under the body's own actions, so a shot plays over it.
+    pub fn apply_aim(
+        &self,
+        local: &mut [viewer::model::LocalBone],
+        upper_mask: Option<&[bool]>,
+        weapon: Weapon,
+        bank: &ClipBank,
+        set: &AnimationSet,
+        scratch: &mut Vec<viewer::model::LocalBone>,
+    ) {
+        // Without a mask the pose would take the legs as well.
+        if self.aim_weight <= 1e-3 || upper_mask.is_none() {
+            return;
+        }
+        if let Some(present) = bank.folder_clips_cached(&set.folder)
+            && let Some(clip_name) = find_aim_clip(present, weapon)
+            && let Some(loaded) = bank.clip_cached(&set.folder, &set.skeleton, clip_name)
+        {
+            let t = self.aim_time % loaded.clip.length.max(0.001);
+            viewer::model::sample_local_into(
+                &set.compiled,
+                &loaded.clip,
+                &loaded.bones,
+                t,
+                scratch,
+            );
+            let w = viewer::blend::smoothstep(self.aim_weight);
+            viewer::blend::blend_local_masked(local, scratch, w, upper_mask);
+        }
+    }
+
+    /// Lays the guard, the wind-up and the timed pose over `local`, using
+    /// read-only [`ClipBank`] lookups.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_cached(
         &self,
@@ -319,7 +515,7 @@ impl ActionAnimState {
         set: &AnimationSet,
         scratch: &mut Vec<viewer::model::LocalBone>,
     ) {
-        if !self.action_mode {
+        if !self.is_active() {
             return;
         }
         let Some(present) = bank.folder_clips_cached(&set.folder) else {
@@ -374,108 +570,15 @@ impl ActionAnimState {
                     t,
                     scratch,
                 );
-                if ov.kind == ActionOverrideKind::RollDodge {
+                if ov.kind.rolls() || ov.kind.is_cover() {
                     keep_roll_over_body(&set.skeleton, &set.compiled, local, scratch);
                 }
                 viewer::blend::blend_local_masked(local, scratch, w, mask);
-            } else if ov.kind == ActionOverrideKind::RollDodge {
+            } else if ov.kind.rolls() {
                 if let Some(run_name) = sets
                     .clip(Stance::Combat(weapon), Role::RunForward)
                     .or_else(|| sets.clip(Stance::Normal, Role::RunForward))
                     && let Some(loaded) = bank.clip_cached(&set.folder, &set.skeleton, run_name)
-                {
-                    let t = ((p * 2.0) % 1.0) * loaded.clip.length.max(0.0);
-                    viewer::model::sample_local_into(
-                        &set.compiled,
-                        &loaded.clip,
-                        &loaded.bones,
-                        t,
-                        scratch,
-                    );
-                    viewer::blend::blend_local_masked(local, scratch, w, None);
-                }
-                apply_crouch_dash_pose(&set.compiled, local, w);
-            }
-        }
-    }
-
-    pub fn apply(
-        &self,
-        local: &mut [viewer::model::LocalBone],
-        upper_mask: Option<&[bool]>,
-        sets: &Sets,
-        weapon: Weapon,
-        bank: &mut ClipBank,
-        install: &tor_vfs::Install,
-        set: &AnimationSet,
-        scratch: &mut Vec<viewer::model::LocalBone>,
-    ) {
-        if !self.action_mode {
-            return;
-        }
-        let present = bank.folder_clips(install, &set.folder);
-
-        // 1. Upper-body weapon guard / parry-ready posture while blocking.
-        if self.guard_weight > 1e-3
-            && let Some(clip_name) = find_guard_clip(&present, sets, weapon)
-            && let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, &clip_name)
-        {
-            let t = (loaded.clip.length * 0.35).min(loaded.clip.length.max(0.0));
-            viewer::model::sample_local_into(
-                &set.compiled,
-                &loaded.clip,
-                &loaded.bones,
-                t,
-                scratch,
-            );
-            viewer::blend::blend_local_masked(local, scratch, self.guard_weight, upper_mask);
-        }
-
-        // 2. Upper-body wind-up pose while charging a Heavy Attack.
-        if self.charge_weight > 1e-3
-            && let Some(clip_name) = find_heavy_charge_clip(&present, sets, weapon)
-            && let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, &clip_name)
-        {
-            let hold_frac = (0.14 + (self.charge_elapsed * 0.08).min(0.08)).min(0.24);
-            let t = (loaded.clip.length * hold_frac).min(loaded.clip.length.max(0.0));
-            viewer::model::sample_local_into(
-                &set.compiled,
-                &loaded.clip,
-                &loaded.bones,
-                t,
-                scratch,
-            );
-            viewer::blend::blend_local_masked(local, scratch, self.charge_weight, upper_mask);
-        }
-
-        // 3. Active one-shot override (Roll Dodge, Bash, or Heavy Release).
-        if let Some(ov) = &self.override_clip {
-            let p = ov.progress();
-            let w = ov.blend_weight();
-            let mask = if ov.full_body { None } else { upper_mask };
-            if let Some(clip_name) = ov.clip.as_deref()
-                && let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, clip_name)
-            {
-                let span = (1.0 - ov.clip_start_frac).max(0.1);
-                let frac = (ov.clip_start_frac + p * span).clamp(0.0, 1.0);
-                let t = (frac * loaded.clip.length).min(loaded.clip.length.max(0.0));
-                viewer::model::sample_local_into(
-                    &set.compiled,
-                    &loaded.clip,
-                    &loaded.bones,
-                    t,
-                    scratch,
-                );
-                if ov.kind == ActionOverrideKind::RollDodge {
-                    keep_roll_over_body(&set.skeleton, &set.compiled, local, scratch);
-                }
-                viewer::blend::blend_local_masked(local, scratch, w, mask);
-            } else if ov.kind == ActionOverrideKind::RollDodge {
-                // Fast crouch-dash fallback when a body lacks a native dodge/roll clip.
-                if let Some(run_name) = sets
-                    .clip(Stance::Combat(weapon), Role::RunForward)
-                    .or_else(|| sets.clip(Stance::Normal, Role::RunForward))
-                    && let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, run_name)
                 {
                     let t = ((p * 2.0) % 1.0) * loaded.clip.length.max(0.0);
                     viewer::model::sample_local_into(
@@ -645,6 +748,30 @@ pub fn find_dodge_clip(present: &BTreeSet<String>, weapon: Weapon, dir: RollDir)
         .cloned()
 }
 
+/// Picks the dive roll that ends in the cover crouch. A body without the roll
+/// for `dir` rolls forward, and one without any rolls as a dodge does.
+pub fn find_cover_roll_clip(
+    present: &BTreeSet<String>,
+    weapon: Weapon,
+    dir: RollDir,
+) -> Option<String> {
+    [dir, RollDir::Forward]
+        .into_iter()
+        .filter_map(|d| cover_roll_clip(weapon, d.as_str()))
+        .find(|c| present.contains(c))
+        .or_else(|| find_dodge_clip(present, weapon, dir))
+}
+
+/// Picks the clip that drops a standing body into cover.
+pub fn find_cover_enter_clip(present: &BTreeSet<String>, weapon: Weapon) -> Option<String> {
+    cover_enter_clip(weapon).filter(|c| present.contains(c))
+}
+
+/// Picks the two-handed aiming idle, when the body has it.
+pub fn find_aim_clip(present: &BTreeSet<String>, weapon: Weapon) -> Option<&'static str> {
+    aim_idle_clip(weapon).filter(|c| present.contains(*c))
+}
+
 /// Picks a Heavy Attack wind-up clip for `weapon`.
 pub fn find_heavy_charge_clip(
     _present: &BTreeSet<String>,
@@ -703,10 +830,15 @@ pub fn find_bash_clip(present: &BTreeSet<String>, sets: &Sets, weapon: Weapon) -
 mod tests {
     use super::*;
 
+    fn all_on() -> ActionAnimState {
+        let mut state = ActionAnimState::default();
+        state.set_rules(sim::Rules::all_extras());
+        state
+    }
+
     #[test]
     fn hitstop_pauses_effective_dt_for_35ms_then_resumes() {
-        let mut state = ActionAnimState::default();
-        state.action_mode = true;
+        let mut state = all_on();
         state.trigger_hitstop(HITSTOP_DURATION_SECS);
         assert_eq!(state.step_hitstop(0.016), 0.0);
         assert_eq!(state.step_hitstop(0.016), 0.0);
@@ -715,33 +847,180 @@ mod tests {
     }
 
     #[test]
-    fn classic_mode_reset_clears_all_action_anim_state() {
-        let mut state = ActionAnimState {
-            action_mode: true,
-            blocking: true,
-            guard_weight: 0.8,
-            heavy_charging: true,
-            charge_weight: 0.6,
-            charge_elapsed: 0.5,
-            hitstop_remaining: 0.035,
-            override_clip: Some(ActionOverride {
-                kind: ActionOverrideKind::RollDodge,
-                clip: Some("ev_dodge_right_1".into()),
-                elapsed: 0.1,
-                duration: 0.5,
-                full_body: true,
-                clip_start_frac: 0.0,
-            }),
-        };
-        state.step(0.016);
-        assert!(state.is_active());
+    fn hitstop_needs_a_rule_that_causes_one_and_ends_with_the_last() {
+        let mut state = ActionAnimState::default();
+        state.set_rules(sim::Rules {
+            dodge: true,
+            ..Default::default()
+        });
+        state.trigger_hitstop(HITSTOP_DURATION_SECS);
+        assert_eq!(state.hitstop_remaining, 0.0);
+        for rules in [
+            sim::Rules {
+                block: true,
+                ..Default::default()
+            },
+            sim::Rules {
+                bash: true,
+                ..Default::default()
+            },
+            sim::Rules {
+                light_heavy: true,
+                ..Default::default()
+            },
+        ] {
+            state.set_rules(rules);
+            state.trigger_hitstop(HITSTOP_DURATION_SECS);
+            assert!(state.hitstop_remaining > 0.0);
+            state.set_rules(sim::Rules::default());
+            assert_eq!(state.hitstop_remaining, 0.0);
+        }
+    }
 
-        state.action_mode = false;
-        state.step(0.016);
+    #[test]
+    fn each_timed_pose_follows_its_own_rule() {
+        let present = BTreeSet::new();
+        let sets = Sets::from_clips(&present, Weapon::Saber);
+        let started = |rules: sim::Rules| -> [bool; 3] {
+            let mut dodge = ActionAnimState::default();
+            dodge.set_rules(rules);
+            let (mut bash, mut heavy) = (dodge.clone(), dodge.clone());
+            dodge.start_roll_dodge(&present, Weapon::Saber, RollDir::Back, 0.5);
+            bash.start_bash(&present, &sets, Weapon::Saber);
+            heavy.start_heavy_release(&present, &sets, Weapon::Saber, true);
+            [dodge, bash, heavy].map(|s| s.override_clip.is_some())
+        };
+        let none = sim::Rules::default();
+        assert_eq!(started(none), [false; 3]);
+        assert_eq!(
+            started(sim::Rules {
+                dodge: true,
+                ..none
+            }),
+            [true, false, false]
+        );
+        assert_eq!(
+            started(sim::Rules { bash: true, ..none }),
+            [false, true, false]
+        );
+        assert_eq!(
+            started(sim::Rules {
+                light_heavy: true,
+                ..none
+            }),
+            [false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_rule_that_turns_off_leaves_no_pose_behind() {
+        let present = BTreeSet::new();
+        let mut state = all_on();
+        state.blocking = true;
+        state.heavy_charging = true;
+        for _ in 0..30 {
+            state.step(0.016);
+        }
+        assert_eq!((state.guard_weight, state.charge_weight), (1.0, 1.0));
+        // Block alone turns off. The wind-up stays.
+        state.set_rules(sim::Rules {
+            block: false,
+            ..sim::Rules::all_extras()
+        });
+        for _ in 0..30 {
+            state.step(0.016);
+        }
+        assert_eq!((state.guard_weight, state.charge_weight), (0.0, 1.0));
+
+        state.start_roll_dodge(&present, Weapon::Saber, RollDir::Back, 5.0);
+        state.step(1.0);
+        assert_eq!(state.override_clip.as_ref().unwrap().blend_weight(), 1.0);
+        state.set_rules(sim::Rules::default());
+        state.step(0.06);
+        let fading = state.override_clip.as_ref().unwrap().blend_weight();
+        assert!(fading > 0.0 && fading < 1.0);
+        for _ in 0..30 {
+            state.step(0.016);
+        }
         assert!(!state.is_active());
-        assert_eq!(state.guard_weight, 0.0);
-        assert_eq!(state.charge_weight, 0.0);
+        assert_eq!(state.charge_elapsed, 0.0);
+    }
+
+    #[test]
+    fn a_cover_roll_needs_no_rule_and_keeps_time_with_the_leap() {
+        let present = BTreeSet::from(["cb_dive_roll_rifle_crouch_left_01".to_string()]);
+        let mut state = ActionAnimState::default();
+        state.start_cover_roll(&present, Weapon::Rifle, RollDir::Left, 0.0, 0.5);
+        state.set_rules(sim::Rules::all_extras());
+        state.set_rules(sim::Rules::default());
+        let ov = state.override_clip.as_ref().unwrap();
+        assert_eq!(
+            ov.clip.as_deref(),
+            Some("cb_dive_roll_rifle_crouch_left_01")
+        );
+        assert!(ov.cut.is_none());
+        // The simulation is still at the start, so the roll waits for it.
+        state.step(0.3);
+        state.follow_cover_roll(0.0);
+        assert_eq!(
+            state.override_clip.as_ref().unwrap().elapsed,
+            COVER_ROLL_AHEAD_SECS
+        );
+        // The roll catches up when it is behind.
+        state.follow_cover_roll(0.4);
+        assert_eq!(state.override_clip.as_ref().unwrap().elapsed, 0.4);
+        state.cut_cover();
+        state.step(CUT_FADE_SECS);
         assert!(state.override_clip.is_none());
+    }
+
+    #[test]
+    fn cutting_cover_leaves_a_dodge_alone() {
+        let mut state = all_on();
+        state.start_roll_dodge(&BTreeSet::new(), Weapon::Pistol, RollDir::Back, 0.5);
+        state.cut_cover();
+        assert!(state.override_clip.as_ref().unwrap().cut.is_none());
+    }
+
+    #[test]
+    fn a_cover_roll_falls_back_to_what_the_body_has() {
+        let clips =
+            |names: &[&str]| -> BTreeSet<String> { names.iter().map(|n| n.to_string()).collect() };
+        let some = clips(&[
+            "cb_dive_roll_2pistol_crouch_forward_01",
+            "cb_dive_roll_bfg_stand_forward_01",
+        ]);
+        assert_eq!(
+            find_cover_roll_clip(&some, Weapon::DualPistol, RollDir::Back).as_deref(),
+            Some("cb_dive_roll_2pistol_crouch_forward_01")
+        );
+        assert_eq!(
+            find_cover_roll_clip(&some, Weapon::Cannon, RollDir::Forward).as_deref(),
+            Some("cb_dive_roll_bfg_stand_forward_01")
+        );
+        let none = BTreeSet::new();
+        assert_eq!(
+            find_cover_roll_clip(&none, Weapon::Rifle, RollDir::Left),
+            None
+        );
+        assert_eq!(find_cover_enter_clip(&none, Weapon::Rifle), None);
+        assert_eq!(find_aim_clip(&none, Weapon::Rifle), None);
+    }
+
+    #[test]
+    fn aiming_raises_the_gun_and_lowers_it_again() {
+        let mut state = ActionAnimState::default();
+        state.aiming = true;
+        for _ in 0..30 {
+            state.step(0.016);
+        }
+        assert_eq!(state.aim_weight, 1.0);
+        assert!(state.is_active());
+        state.aiming = false;
+        for _ in 0..30 {
+            state.step(0.016);
+        }
+        assert!(!state.is_active());
     }
 
     #[test]

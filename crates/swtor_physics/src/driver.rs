@@ -179,6 +179,9 @@ pub struct CombatParameters {
     pub target_bearing_deg: f32,
     /// Vertical pitch to the active combat target in degrees (`-45..45`, positive up).
     pub target_pitch_deg: f32,
+    /// The pitch a gun is aimed at by hand, in degrees, positive up. It goes
+    /// before the target's pitch, and needs no target.
+    pub aim_pitch_deg: Option<f32>,
     /// Whether the actor currently has an active combat target.
     pub has_target: bool,
     /// Whether the actor is in a combat stance.
@@ -575,6 +578,12 @@ pub struct Driver {
     stun: Option<(f32, String)>,
     /// Whether the body is currently taking cover.
     in_cover: bool,
+    /// Whether the body keeps its weapon out however long the fight is calm,
+    /// because it is in cover or aims.
+    holds_weapon: bool,
+    /// Whether the body crouches in cover. Its feet stay put while it turns,
+    /// and its spine does not follow a target's height.
+    crouched: bool,
     /// Whether the body is currently stealthed.
     stealthed: bool,
     /// Whether the weapon was drawn by hand ([`Request::ToggleWeapon`]), so
@@ -607,6 +616,8 @@ impl Driver {
             defences: Vec::new(),
             stun: None,
             in_cover: false,
+            holds_weapon: false,
+            crouched: false,
             stealthed: false,
             drawn_by_hand: false,
             combat_params: CombatParameters::default(),
@@ -677,6 +688,26 @@ impl Driver {
 
     pub fn in_cover(&self) -> bool {
         self.in_cover
+    }
+
+    /// Keeps the weapon out for as long as `on` stays true. The usual calm
+    /// time before the weapon goes away starts when it turns false.
+    pub fn hold_weapon(&mut self, on: bool) {
+        self.holds_weapon = on;
+    }
+
+    /// Tells the driver whether the body's idle is the cover crouch.
+    pub fn set_crouched(&mut self, on: bool) {
+        self.crouched = on;
+    }
+
+    /// Whether the body plays an action of its own. The weapon's draw, a hit
+    /// reaction, a defence and a clip that is already fading out do not count.
+    pub fn attacking(&self) -> bool {
+        [&self.full, &self.upper]
+            .into_iter()
+            .flatten()
+            .any(|l| !l.yields && l.leaving.is_none())
     }
 
     pub fn stealthed(&self) -> bool {
@@ -1030,7 +1061,11 @@ impl Driver {
             self.step_air(dt, motion, sets, lengths);
             self.step_turn(motion, sets, lengths);
             if matches!(self.stance, Stance::Combat(_)) {
-                self.calm += dt;
+                self.calm = if self.holds_weapon {
+                    0.0
+                } else {
+                    self.calm + dt
+                };
                 let busy = self.full.is_some() || self.upper.is_some();
                 if self.calm >= COMBAT_LINGER && !busy && !self.drawn_by_hand {
                     self.leave_combat(sets, lengths);
@@ -1129,10 +1164,16 @@ impl Driver {
                 self.weapon,
                 Weapon::Pistol | Weapon::DualPistol | Weapon::Rifle | Weapon::Cannon
             );
-            if params.in_combat && (ranged || self.swinging()) {
+            if params.in_combat && !self.crouched && (ranged || self.swinging()) {
                 ik.aim_pitch = (-params.target_pitch_deg.to_radians())
                     .clamp(-28f32.to_radians(), 28f32.to_radians());
             }
+        }
+        if let Some(pitch) = params.aim_pitch_deg
+            && params.in_combat
+            && !self.crouched
+        {
+            ik.aim_pitch = (-pitch.to_radians()).clamp(-28f32.to_radians(), 28f32.to_radians());
         }
         if motion.grounded {
             ik.left_foot_y = params.left_foot_offset_y.clamp(-0.25, 0.25);
@@ -1300,7 +1341,7 @@ impl Driver {
     }
 
     fn step_turn(&mut self, motion: Motion, sets: &Sets, lengths: &dyn Lengths) {
-        let standing = motion.grounded && !motion.moving && self.full.is_none();
+        let standing = motion.grounded && !motion.moving && !self.crouched && self.full.is_none();
         let turning = motion.turn_rate.abs() > TURN_IN_PLACE_RATE;
         if !(standing && turning) {
             if let Some(t) = self.turn.as_mut() {
@@ -1475,6 +1516,36 @@ mod tests {
             t += 1.0 / 60.0;
         }
         pose
+    }
+
+    #[test]
+    fn a_held_weapon_stays_out_and_a_crouch_stays_still() {
+        let s = sets();
+        let mut d = settled(Weapon::Rifle, &s);
+        d.request(Request::EnterCombat, &s, &lengths);
+        d.hold_weapon(true);
+        d.set_combat_params(CombatParameters {
+            aim_pitch_deg: Some(10.0),
+            ..Default::default()
+        });
+        let pose = run(&mut d, COMBAT_LINGER * 2.0, Motion::default(), &s);
+        assert_eq!(pose.stance, Stance::Combat(Weapon::Rifle));
+        // Aiming by hand bends the spine without any target.
+        assert!((pose.ik.aim_pitch + 10f32.to_radians()).abs() < 1e-5);
+        assert!(!d.attacking());
+
+        d.set_crouched(true);
+        let turning = Motion {
+            turn_rate: 3.0,
+            ..Motion::default()
+        };
+        let pose = run(&mut d, 0.5, turning, &s);
+        assert!(pose.turn.is_none());
+        assert_eq!(pose.ik.aim_pitch, 0.0);
+
+        d.hold_weapon(false);
+        let pose = run(&mut d, COMBAT_LINGER * 2.0, Motion::default(), &s);
+        assert_eq!(pose.stance, Stance::Normal);
     }
 
     #[test]

@@ -607,28 +607,95 @@ pub fn incap_clips(kind: IncapKind) -> (&'static str, &'static str, &'static str
     }
 }
 
-/// Returns cover crouch idle clip for ranged weapons when taking cover.
+/// The clip token of a weapon that has cover clips. SWTOR has them for one
+/// blaster pistol, two blaster pistols and a rifle.
+fn cover_token(weapon: Weapon) -> Option<&'static str> {
+    matches!(weapon, Weapon::Pistol | Weapon::DualPistol | Weapon::Rifle).then(|| weapon.token())
+}
+
+/// The idle clips of a body that hides in cover, in the order they are
+/// preferred. The first three are the low crouch and its variations. The last
+/// one stands beside a corner, and serves a body type without the crouch. The
+/// list is empty for a weapon without cover clips.
 pub fn cover_idle_clips(weapon: Weapon) -> Vec<String> {
+    let Some(tok) = cover_token(weapon) else {
+        return Vec::new();
+    };
+    let mut clips: Vec<String> = (1..=COVER_IDLE_VARIANTS)
+        .map(|n| format!("cb_{tok}_cover_crouch_hide_idle_{n}"))
+        .collect();
+    clips.push(match weapon {
+        Weapon::Rifle => "cb_rifle_cover_hide_idle_right_1".to_string(),
+        _ => format!("cb_{tok}_cover_idle_right_1"),
+    });
+    clips
+}
+
+/// How many crouched cover idles each weapon has.
+pub const COVER_IDLE_VARIANTS: usize = 3;
+
+/// The idle clip of a body that aims a gun with both hands. In cover it is
+/// the pose the body rises to when it shoots over the edge.
+pub fn aim_idle_clip(weapon: Weapon) -> Option<&'static str> {
     match weapon {
-        Weapon::DualPistol => vec![
-            "cb_2pistol_cover_crouch_hide_idle_1".to_string(),
-            "cb_2pistol_cover_idle_right_1".to_string(),
-        ],
-        Weapon::Pistol => vec![
-            "cb_pistol_cover_crouch_hide_idle_1".to_string(),
-            "cb_pistol_cover_idle_right_1".to_string(),
-        ],
-        Weapon::Rifle => vec![
-            "cb_rifle_cover_crouch_hide_idle_1".to_string(),
-            "cb_rifle_cover_idle_right_1".to_string(),
-        ],
-        _ => Vec::new(),
+        Weapon::Pistol => Some("cb_pistol_2h_idle_1"),
+        Weapon::DualPistol => Some("cb_2pistol_2h_idle_1"),
+        Weapon::Rifle => Some("cb_rifle_sniper_idle_1"),
+        _ => None,
     }
+}
+
+/// The clip that drops a standing body into the cover crouch.
+pub fn cover_enter_clip(weapon: Weapon) -> Option<String> {
+    cover_token(weapon).map(|tok| format!("cb_{tok}_cover_crouch_enter_far"))
+}
+
+/// The dive roll that ends in the cover crouch. `dir` is `forward`, `back`,
+/// `left` or `right`, seen from where the body faces.
+pub fn cover_roll_clip(weapon: Weapon, dir: &str) -> Option<String> {
+    cover_token(weapon).map(|tok| format!("cb_dive_roll_{tok}_crouch_{dir}_01"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_clips_follow_the_weapon() {
+        assert_eq!(
+            cover_idle_clips(Weapon::DualPistol),
+            [
+                "cb_2pistol_cover_crouch_hide_idle_1",
+                "cb_2pistol_cover_crouch_hide_idle_2",
+                "cb_2pistol_cover_crouch_hide_idle_3",
+                "cb_2pistol_cover_idle_right_1",
+            ]
+        );
+        assert_eq!(
+            cover_idle_clips(Weapon::Rifle)[3],
+            "cb_rifle_cover_hide_idle_right_1"
+        );
+        assert_eq!(
+            cover_roll_clip(Weapon::Rifle, "left").as_deref(),
+            Some("cb_dive_roll_rifle_crouch_left_01")
+        );
+        assert_eq!(
+            cover_enter_clip(Weapon::Pistol).as_deref(),
+            Some("cb_pistol_cover_crouch_enter_far")
+        );
+        for weapon in [
+            Weapon::Unarmed,
+            Weapon::Saber,
+            Weapon::DualSaber,
+            Weapon::Staff,
+            Weapon::Cannon,
+        ] {
+            assert!(cover_idle_clips(weapon).is_empty());
+            assert_eq!(cover_roll_clip(weapon, "forward"), None);
+            assert_eq!(cover_enter_clip(weapon), None);
+            assert_eq!(aim_idle_clip(weapon), None);
+        }
+    }
 
     fn names(list: &[&str]) -> BTreeSet<String> {
         list.iter().map(|s| s.to_string()).collect()

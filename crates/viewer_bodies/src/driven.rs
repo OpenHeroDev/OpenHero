@@ -20,6 +20,11 @@ use swtor_physics::driver::{ActionClip, Driver, Motion, Pose, Request, Sets};
 use swtor_world::clipset::{Role, Stance, Weapon};
 
 use super::AnimationSet;
+use crate::cover_anim::{CoverPose, CoverSeen, RISE_LINGER_SECS, set_cover_inputs};
+
+/// The movement sets of one skeleton, by the stance and the cover pose they
+/// were built for. `None` is a stance whose clips could not be loaded.
+type StanceSets = HashMap<(Stance, CoverPose), Option<Arc<AnimationSet>>>;
 
 /// How long a stance change takes to blend the legs from the old set to the
 /// new one, in seconds.
@@ -188,9 +193,9 @@ pub struct ClipBank {
     /// failed one only then.
     any_failed: bool,
     paths: HashMap<String, HashMap<String, String>>,
-    /// Shared movement animation sets per `(folder, skeleton_key, stance)` so
-    /// NPCs sharing both skeleton and folder reuse the same `Arc<AnimationSet>`.
-    stance_sets: HashMap<String, HashMap<u64, HashMap<Stance, Option<Arc<AnimationSet>>>>>,
+    /// Shared movement animation sets per folder, skeleton, stance and cover
+    /// pose, so NPCs sharing them all reuse the same `Arc<AnimationSet>`.
+    stance_sets: HashMap<String, HashMap<u64, StanceSets>>,
 }
 
 impl ClipBank {
@@ -528,6 +533,31 @@ impl ClipBank {
             let _ = self.clip(install, &set.folder, &set.skeleton, &name);
         }
     }
+
+    /// Starts decoding the clips a body holding `weapon` plays in cover, so
+    /// its first roll into cover shows at once.
+    fn prewarm_cover(&mut self, install: &tor_vfs::Install, set: &AnimationSet, weapon: Weapon) {
+        use swtor_world::clipset::{
+            aim_idle_clip, cover_enter_clip, cover_idle_clips, cover_roll_clip,
+        };
+        // Without the shared install every load would block this frame.
+        if self.install.is_none() {
+            return;
+        }
+        let present = self.folder_clips(install, &set.folder);
+        let names = cover_idle_clips(weapon)
+            .into_iter()
+            .chain(aim_idle_clip(weapon).map(str::to_string))
+            .chain(cover_enter_clip(weapon))
+            .chain(
+                ["forward", "back", "left", "right"]
+                    .into_iter()
+                    .filter_map(|dir| cover_roll_clip(weapon, dir)),
+            );
+        for name in names.filter(|n| present.contains(n)) {
+            let _ = self.clip(install, &set.folder, &set.skeleton, &name);
+        }
+    }
 }
 
 /// The clips the caster animations of `bar`'s abilities can play on a body
@@ -574,8 +604,15 @@ fn ability_clip_names(
                 else {
                     continue;
                 };
-                for swing in 0..4 {
-                    let inputs = caster_inputs(weapon, 0.0, swing);
+                // A gun's shots from cover are clips of their own.
+                let covers = swtor_world::clipset::aim_idle_clip(weapon).is_some();
+                let tries: u32 = if covers { 8 } else { 4 };
+                for n in 0..tries {
+                    let swing = n % 4;
+                    let mut inputs = caster_inputs(weapon, 0.0, swing);
+                    if n >= 4 {
+                        set_cover_inputs(&mut inputs, weapon);
+                    }
                     let mut seed = swing;
                     let resolved = swtor_combat_data::actions::resolve_action(
                         install,
@@ -745,19 +782,22 @@ pub enum Ask {
     SetCover(bool),
     /// Enters or exits stealth posture.
     SetStealth(bool),
-    /// Action Mode: upper-body block/parry reaction on `Event::Blocked`.
+    /// Upper-body block/parry reaction on `Event::Blocked`. It follows the
+    /// block rule.
     BlockReaction {
         by: EntityId,
         ability: play::AbilityId,
         perfect: bool,
     },
-    /// Action Mode: timed 500 ms Roll Dodge.
+    /// Timed 500 ms Roll Dodge. It follows the dodge rule.
     RollDodge { dir: [i32; 2], duration_secs: f32 },
-    /// Action Mode: quick hilt-shove / pommel bash.
+    /// Quick hilt-shove / pommel bash. It follows the bash rule.
     Bash,
-    /// Action Mode: Heavy Attack release strike.
+    /// Heavy Attack release strike. It follows the light and heavy attack
+    /// rule.
     HeavyRelease { full: bool },
-    /// Action Mode: 35 ms animation hitstop pause.
+    /// 35 ms animation hitstop pause. It follows the block, bash and heavy
+    /// attack rules.
     Hitstop(f32),
 }
 
@@ -2059,10 +2099,26 @@ pub struct Driven {
     sample_scratch: Vec<viewer::model::LocalBone>,
     /// Per-ability offensive classification pushed from `sim::AbilityDef` when available.
     offensive_abilities: HashMap<play::AbilityId, bool>,
-    /// Action Mode animation state (guard posture, roll dodge, heavy charge, bash, hitstop).
+    /// The timed poses (guard, roll dodge, heavy charge, bash, cover roll, raised gun, hitstop).
     pub action: crate::action_anim::ActionAnimState,
     /// Optional body-relative roll direction computed by `animate_skinned_bodies`.
     pub roll_dir: Option<crate::action_anim::RollDir>,
+    /// What the simulation last said about this body's cover and aim. `None`
+    /// until the first frame.
+    cover: Option<CoverSeen>,
+    /// The cover pose the movement set was built for.
+    cover_pose: CoverPose,
+    /// The start of the leap to a cover spot that the body last rolled for,
+    /// so that each leap starts one roll.
+    cover_roll: Option<u64>,
+    /// How many times the body has taken cover, which varies its crouch.
+    covers_taken: u32,
+    /// Seconds the body still stays up after its last shot.
+    rise_left: f32,
+    /// The weapon whose cover clips were last loaded ahead of time.
+    prewarmed_cover: Option<Weapon>,
+    /// The set that stands in while the stance's own set decodes.
+    stand_in: Option<Arc<AnimationSet>>,
 }
 
 /// Whether a [`sim::AbilityDef`] represents an offensive attack ability rather
@@ -2179,6 +2235,13 @@ impl Driven {
             offensive_abilities: HashMap::new(),
             action: crate::action_anim::ActionAnimState::default(),
             roll_dir: None,
+            cover: None,
+            cover_pose: CoverPose::Stand,
+            cover_roll: None,
+            covers_taken: seed,
+            rise_left: 0.0,
+            prewarmed_cover: None,
+            stand_in: None,
         }
     }
 
@@ -2227,6 +2290,13 @@ impl Driven {
             offensive_abilities: HashMap::new(),
             action: crate::action_anim::ActionAnimState::default(),
             roll_dir: None,
+            cover: None,
+            cover_pose: CoverPose::Stand,
+            cover_roll: None,
+            covers_taken: seed,
+            rise_left: 0.0,
+            prewarmed_cover: None,
+            stand_in: None,
         }
     }
 
@@ -2381,7 +2451,7 @@ impl Driven {
                     ability,
                     perfect,
                 } => {
-                    if self.action.action_mode {
+                    if self.action.rules().block {
                         let action_name = if perfect { "Parry" } else { "OverlayBlock" };
                         let ta = TargetAction {
                             who: EntityId(self.id),
@@ -2427,9 +2497,7 @@ impl Driven {
                     return;
                 }
                 Ask::Hitstop(secs) => {
-                    if self.action.action_mode {
-                        self.action.trigger_hitstop(secs);
-                    }
+                    self.action.trigger_hitstop(secs);
                     return;
                 }
                 Ask::Ability(id) | Ask::Use(id) => {
@@ -2814,6 +2882,9 @@ impl Driven {
             self.swings,
         );
         inputs.set("MoveSpeed", if self.moving { "1.0" } else { "0.0" });
+        if self.cover.is_some_and(|c| c.in_cover) {
+            set_cover_inputs(&mut inputs, self.driver.weapon);
+        }
         if let Some(n) = chain {
             inputs.set("ChainCounter", &n.to_string());
         }
@@ -2987,6 +3058,132 @@ impl Driven {
         self.seed = self.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
     }
 
+    /// Whether the body aims, casts or shoots, or has only just stopped. In
+    /// cover it stays up for as long as this is true.
+    pub fn shooting(&self) -> bool {
+        self.rise_left > 0.0
+    }
+
+    /// Whether the body hides in cover in one of the crouched idles.
+    pub fn hiding(&self) -> bool {
+        self.cover_pose.hides()
+    }
+
+    /// Takes the simulation's word on the body's cover and aim, once a frame
+    /// before [`Self::step`]. It starts the dive roll to a spot or the drop
+    /// into cover, and draws the weapon of a body that hides or aims. A body
+    /// first seen in cover is already crouched.
+    pub fn follow_cover(
+        &mut self,
+        seen: CoverSeen,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) {
+        use crate::action_anim::{ActionOverrideKind, find_cover_enter_clip};
+        let before = self.cover.replace(seen);
+        if self.driver.dead() {
+            self.action.aiming = false;
+            self.action.cut_cover();
+            self.driver.hold_weapon(false);
+            return;
+        }
+        let stunned = self.driver.stunned();
+        // A stun and a knockdown clear the driver's own flag, and the
+        // simulation may keep the unit in cover through both.
+        if self.driver.in_cover() != seen.in_cover {
+            self.ask(Ask::SetCover(seen.in_cover), bank, install, set);
+        }
+        let weapon = self.driver.weapon;
+        if (seen.can_take_cover || seen.in_cover) && self.prewarmed_cover != Some(weapon) {
+            self.prewarmed_cover = Some(weapon);
+            bank.prewarm_cover(install, set, weapon);
+        }
+        let entered = seen.in_cover && before.is_some_and(|b| !b.in_cover);
+        if entered || (seen.leap.is_some() && seen.leap.map(|l| l.start) != self.cover_roll) {
+            self.covers_taken = self.covers_taken.wrapping_add(1);
+        }
+        let present = bank.folder_clips(install, &set.folder);
+        let hides = CoverPose::choose(&present, weapon, seen.in_cover, false, 0).hides();
+        self.action.aiming = seen.aiming && shoots(weapon) && !stunned;
+        let armed = hides || self.action.aiming;
+        self.driver.hold_weapon(armed);
+        if armed && !stunned {
+            self.ask(Ask::Fight, bank, install, set);
+        }
+
+        let stopped = stunned || self.pose.as_ref().is_some_and(|p| p.locked);
+        if !seen.in_cover || stopped {
+            self.action.cut_cover();
+        }
+        let playing = self.action.override_clip.as_ref().map(|ov| ov.kind);
+        match seen.leap {
+            Some(leap) if self.cover_roll != Some(leap.start) => {
+                self.cover_roll = Some(leap.start);
+                if !stopped {
+                    self.action.start_cover_roll(
+                        &present,
+                        weapon,
+                        leap.dir,
+                        leap.elapsed,
+                        leap.duration,
+                    );
+                }
+            }
+            Some(leap) => self.action.follow_cover_roll(leap.elapsed),
+            None if playing == Some(ActionOverrideKind::CoverRoll) => self.action.cut_cover(),
+            None if entered && hides && !stopped => {
+                if let Some(clip) = find_cover_enter_clip(&present, weapon)
+                    && let Some(facts) = bank.facts(install, &set.folder, &clip)
+                {
+                    self.action.start_cover_enter(clip, facts.length);
+                }
+            }
+            // The body's own shot, cast or aim breaks off the drop into cover.
+            None if playing == Some(ActionOverrideKind::CoverEnter)
+                && (self.action.aiming || self.activating || self.driver.attacking()) =>
+            {
+                self.action.cut_cover();
+            }
+            None => {}
+        }
+    }
+
+    /// Counts down the time the body stays up after a shot, and picks the
+    /// idle it takes now in `stance`.
+    fn step_cover_pose(
+        &mut self,
+        dt: f32,
+        stance: Stance,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        folder: &str,
+    ) -> CoverPose {
+        let busy = !self.driver.dead()
+            && !self.driver.stunned()
+            && (self.action.aiming || self.activating || self.driver.attacking());
+        self.rise_left = if busy {
+            RISE_LINGER_SECS
+        } else {
+            (self.rise_left - dt).max(0.0)
+        };
+        let in_cover = self.cover.is_some_and(|c| c.in_cover);
+        if self.driver.dead()
+            || !(in_cover || self.action.aiming)
+            || stance != Stance::Combat(self.driver.weapon)
+        {
+            return CoverPose::Stand;
+        }
+        let present = bank.folder_clips(install, folder);
+        CoverPose::choose(
+            &present,
+            self.driver.weapon,
+            in_cover,
+            self.rise_left > 0.0,
+            self.covers_taken,
+        )
+    }
+
     /// Steps the driver and returns the movement set the legs use.
     #[allow(clippy::too_many_arguments)]
     pub fn step(
@@ -3048,11 +3245,15 @@ impl Driven {
         };
         let applied_prev = std::mem::take(&mut self.applied_last_frame);
         let pose = self.driver.step(dt, motion, &self.sets, &lengths);
-        if pose.stance != self.stance {
+        let cover_pose = self.step_cover_pose(dt, pose.stance, bank, install, &base.folder);
+        if pose.stance != self.stance || cover_pose != self.cover_pose {
             let old_set = self.movement_set(bank, install, base);
             self.fade_from(applied_prev, &old_set);
             self.set_pending = false;
+            self.stand_in = None;
             self.stance = pose.stance;
+            self.cover_pose = cover_pose;
+            self.driver.set_crouched(cover_pose.hides());
         }
         if let Some((_, t)) = self.fade.as_mut() {
             *t += dt;
@@ -3078,11 +3279,14 @@ impl Driven {
             }
         }
         self.pose = Some(pose);
-        let was_pending = self.set_pending;
+        let stood_in = self.stand_in.take();
         let set = self.movement_set(bank, install, base);
-        // The stance's own set replaces the plain one that stood in for it.
-        if was_pending && !self.set_pending && !Arc::ptr_eq(&set, base) {
-            self.fade_from(applied_prev, base);
+        // The stance's own set replaces the one that stood in for it.
+        if let Some(stood_in) = stood_in
+            && !self.set_pending
+            && !Arc::ptr_eq(&set, &stood_in)
+        {
+            self.fade_from(applied_prev, &stood_in);
         }
         set
     }
@@ -3109,8 +3313,9 @@ impl Driven {
     /// The movement set for the current stance, built from the stance's own
     /// clips the first time it is used. A stance whose clips cannot be
     /// loaded keeps the body's own set. While the stance's clips are still
-    /// decoding the body's own set stands in, and nothing is remembered, so
-    /// the stance gets all of its clips once they arrive.
+    /// decoding another set stands in, and nothing is remembered, so the
+    /// stance gets all of its clips once they arrive. For a cover pose that is
+    /// the stance's plain set when it is ready, and otherwise the body's own.
     fn movement_set(
         &mut self,
         bank: &mut ClipBank,
@@ -3118,34 +3323,49 @@ impl Driven {
         base: &Arc<AnimationSet>,
     ) -> Arc<AnimationSet> {
         if self.stance == Stance::Normal {
+            self.set_pending = false;
             return base.clone();
         }
         let stance = self.stance;
+        let pose = self.cover_pose;
         let skel_key = skeleton_key(&base.skeleton);
         if let Some(hit) = bank
             .stance_sets
             .get(&base.folder)
             .and_then(|by_skel| by_skel.get(&skel_key))
-            .and_then(|m| m.get(&stance))
+            .and_then(|m| m.get(&(stance, pose)))
         {
             self.set_pending = false;
             return hit.clone().unwrap_or_else(|| base.clone());
         }
         self.set_pending = false;
-        for role in MOVEMENT_ROLES {
-            if let Some(name) = self.sets.clip(stance, role)
-                && bank
-                    .clip(install, &base.folder, &base.skeleton, name)
-                    .is_none()
+        let idle = pose.idle_clip(self.driver.weapon);
+        let names = MOVEMENT_ROLES
+            .into_iter()
+            .filter_map(|role| self.sets.clip(stance, role))
+            .chain(idle.as_deref());
+        for name in names {
+            if bank
+                .clip(install, &base.folder, &base.skeleton, name)
+                .is_none()
                 && bank.pending(&base.folder, &base.skeleton, name)
             {
                 self.set_pending = true;
             }
         }
         if self.set_pending {
-            return base.clone();
+            let plain = bank
+                .stance_sets
+                .get(&base.folder)
+                .and_then(|by_skel| by_skel.get(&skel_key))
+                .and_then(|m| m.get(&(stance, CoverPose::Stand)))
+                .and_then(Option::clone);
+            let stand_in = plain.unwrap_or_else(|| base.clone());
+            self.stand_in = Some(stand_in.clone());
+            return stand_in;
         }
-        let built = build_set(bank, install, base, &self.sets, stance).map(Arc::new);
+        let built =
+            build_set(bank, install, base, &self.sets, stance, idle.as_deref()).map(Arc::new);
         if built.is_none() {
             eprintln!("driver: no movement clips for {stance:?}; the plain set is used");
         }
@@ -3154,11 +3374,10 @@ impl Driven {
             .or_default()
             .entry(skel_key)
             .or_default()
-            .insert(stance, built.clone());
+            .insert((stance, pose), built.clone());
         built.unwrap_or_else(|| base.clone())
     }
 
-    /// Lays the driver's layers over `local`, the body's movement pose.
     /// Pre-resolves any clips that [`Self::apply_cached`] will sample for this
     /// frame so [`ClipBank`] can be borrowed read-only during parallel pose
     /// evaluation.
@@ -3193,6 +3412,10 @@ impl Driven {
 
     /// Applies active animation layers using only read-only [`ClipBank`]
     /// lookups. Call [`Self::prewarm_clips`] first on the main thread.
+    ///
+    /// An overlay lays its turns over the pose, and a whole-pose overlay clip
+    /// blends over the upper body. It fades in and out over 0.1 s (OpenHero's
+    /// own blend, inferred).
     pub fn apply_cached(
         &mut self,
         local: &mut Vec<viewer::model::LocalBone>,
@@ -3204,6 +3427,14 @@ impl Driven {
             let w = 1.0 - viewer::blend::smoothstep(t / STANCE_FADE);
             viewer::blend::blend_local_masked(local, before, w, None);
         }
+        self.action.apply_aim(
+            local,
+            self.upper_mask.as_deref(),
+            self.driver.weapon,
+            bank,
+            set,
+            &mut self.sample_scratch,
+        );
         if let Some(pose) = self.pose.as_ref() {
             let folder = set.folder.as_str();
             let skeleton = &set.skeleton;
@@ -3275,6 +3506,8 @@ impl Driven {
         }
     }
 
+    /// Lays the driver's layers over `local`, the body's movement pose, and
+    /// loads the clips they need first.
     pub fn apply(
         &mut self,
         local: &mut Vec<viewer::model::LocalBone>,
@@ -3282,84 +3515,8 @@ impl Driven {
         install: &tor_vfs::Install,
         set: &AnimationSet,
     ) {
-        self.applied_last_frame = true;
-        if let Some((before, t)) = &self.fade {
-            let w = 1.0 - viewer::blend::smoothstep(t / STANCE_FADE);
-            viewer::blend::blend_local_masked(local, before, w, None);
-        }
-        if let Some(pose) = self.pose.as_ref() {
-            let folder = set.folder.as_str();
-            let skeleton = &set.skeleton;
-            let compiled = &set.compiled;
-            let scratch = &mut self.sample_scratch;
-            let upper_mask = self.upper_mask.as_deref();
-            let mut layer = |local: &mut Vec<viewer::model::LocalBone>,
-                             play: &swtor_physics::driver::Play,
-                             mask: Option<&[bool]>| {
-                let Some(loaded) = bank.clip(install, folder, skeleton, &play.clip) else {
-                    return;
-                };
-                let t = play.time.min(loaded.clip.length.max(0.0));
-                viewer::model::sample_local_into(compiled, &loaded.clip, &loaded.bones, t, scratch);
-                viewer::blend::blend_local_masked(local, scratch, play.weight, mask);
-            };
-            if let Some(turn) = &pose.turn {
-                layer(local, turn, None);
-            }
-            if let Some(full_prev) = &pose.full_prev {
-                layer(local, full_prev, None);
-            }
-            if let Some(full) = &pose.full {
-                layer(local, full, None);
-            }
-            if let Some(upper_prev) = &pose.upper_prev {
-                layer(local, upper_prev, upper_mask);
-            }
-            if let Some(upper) = &pose.upper {
-                layer(local, upper, upper_mask);
-            }
-        }
-        // An overlay lays its turns over the pose; a whole-pose overlay clip
-        // blends over the upper body. It fades in and out over 0.1 s
-        // (OpenHero's own blend, inferred).
-        if self.id == viewer::PLAYER.0 && (self.driver.swinging() || self.activating) {
-            self.overlay = None;
-        }
-        if let Some((clip, time, length)) = &self.overlay
-            && let Some(loaded) = bank.clip(install, &set.folder, &set.skeleton, clip)
-        {
-            let t = time.min(loaded.clip.length.max(0.0));
-            let w = (time / 0.1).min((length - time) / 0.1).clamp(0.0, 1.0);
-            let scratch = &mut self.sample_scratch;
-            viewer::model::sample_local_into(
-                &set.compiled,
-                &loaded.clip,
-                &loaded.bones,
-                t,
-                scratch,
-            );
-            if viewer::blend::is_additive(&loaded.clip) {
-                viewer::blend::add_local(local, scratch, &loaded.bones, w);
-            } else {
-                viewer::blend::blend_local_masked(local, scratch, w, self.upper_mask.as_deref());
-            }
-        }
-        self.action.apply(
-            local,
-            self.upper_mask.as_deref(),
-            &self.sets,
-            self.driver.weapon,
-            bank,
-            install,
-            set,
-            &mut self.sample_scratch,
-        );
-        if self.has_active_layers() || self.last.is_none() {
-            match &mut self.last {
-                Some(buf) => buf.clone_from(local),
-                None => self.last = Some(local.clone()),
-            }
-        }
+        self.prewarm_clips(bank, install, set);
+        self.apply_cached(local, bank, set);
     }
 
     /// Blends a runtime `.mph` [`fmt_swtor::mph::BlendTreeEval`] onto `local`,
@@ -3416,20 +3573,25 @@ const MOVEMENT_ROLES: [Role; 5] = [
     Role::RunBack,
 ];
 
-/// A movement set from a stance's own clips.
+/// A movement set from a stance's own clips. `idle` replaces the stance's idle
+/// when that clip loads.
 fn build_set(
     bank: &mut ClipBank,
     install: &tor_vfs::Install,
     base: &AnimationSet,
     sets: &Sets,
     stance: Stance,
+    idle: Option<&str>,
 ) -> Option<AnimationSet> {
+    let posed = idle.and_then(|name| bank.clip(install, &base.folder, &base.skeleton, name));
     let mut get = |role: Role| -> Option<Arc<Loaded>> {
         let name = sets.clip(stance, role)?;
         bank.clip(install, &base.folder, &base.skeleton, name)
     };
-    let idle = get(Role::Idle)?;
-    let walk = get(Role::WalkForward).unwrap_or_else(|| idle.clone());
+    let plain = get(Role::Idle);
+    let idle = posed.or_else(|| plain.clone())?;
+    // A stance without a walk stands still in its own idle, not in the crouch.
+    let walk = get(Role::WalkForward).unwrap_or_else(|| plain.unwrap_or_else(|| idle.clone()));
     let run = get(Role::RunForward).unwrap_or_else(|| walk.clone());
     let walk_back = get(Role::WalkBack).unwrap_or_else(|| walk.clone());
     let run_back = get(Role::RunBack).unwrap_or_else(|| run.clone());
@@ -4675,6 +4837,151 @@ mod defeat_ragdoll_tests {
         assert!(!driven.set_pending);
         assert_eq!(late.idle.length, 2.0);
         assert_eq!(late.run.length, 3.0, "the run must not fall back to idle");
+    }
+
+    const HIDE: &str = "cb_rifle_cover_crouch_hide_idle_1";
+    const AIM: &str = "cb_rifle_sniper_idle_1";
+    const ENTER: &str = "cb_rifle_cover_crouch_enter_far";
+    const ROLL: &str = "cb_dive_roll_rifle_crouch_left_01";
+
+    /// A body with a rifle, and a bank whose folder holds the cover clips.
+    /// Each clip has a length of its own.
+    fn cover_body(name: &str) -> (Arc<AnimationSet>, Arc<tor_vfs::Install>, ClipBank, Driven) {
+        let base = empty_set();
+        let install = empty_install(name);
+        let mut bank = ClipBank::default();
+        let lengths = [
+            ("cb_rifle_idle", 2.0),
+            (HIDE, 4.0),
+            (AIM, 5.0),
+            (ENTER, 1.5),
+            (ROLL, 1.0),
+        ];
+        let names: BTreeSet<String> = lengths.iter().map(|(n, _)| n.to_string()).collect();
+        for (clip, length) in lengths {
+            let loaded = Loaded {
+                clip: jba(length),
+                bones: Vec::new(),
+                strike: None,
+                fire: None,
+                fires: Vec::new(),
+                events: Vec::new(),
+            };
+            bank.insert_test_clip("bfnnew", &base.skeleton, clip, loaded);
+        }
+        let mut driven = Driven::new_for_test(&base, Weapon::Rifle, 0);
+        driven.sets = Arc::new(Sets::from_clips(&names, Weapon::Rifle));
+        bank.folders.insert("bfnnew".to_string(), Arc::new(names));
+        (base, install, bank, driven)
+    }
+
+    fn in_cover() -> CoverSeen {
+        CoverSeen {
+            in_cover: true,
+            can_take_cover: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_body_in_cover_crouches_rises_to_aim_and_stands_up_after() {
+        let (base, install, mut bank, mut d) = cover_body("openhero_driven_cover_pose");
+        let mut frame = |d: &mut Driven, seen: CoverSeen| -> Arc<AnimationSet> {
+            d.follow_cover(seen, &mut bank, &install, &base);
+            d.step(0.02, Motion::default(), None, &mut bank, &install, &base)
+        };
+        let out = CoverSeen::default();
+        frame(&mut d, out);
+        assert!(!d.hiding());
+
+        // Taking cover on the spot draws the weapon, drops and crouches.
+        let set = frame(&mut d, in_cover());
+        assert_eq!(set.idle.length, 4.0);
+        assert!(d.hiding() && d.fade.is_some());
+        assert_eq!(d.driver.stance(), Stance::Combat(Weapon::Rifle));
+        let entry = d.action.override_clip.clone().expect("the drop into cover");
+        assert_eq!(entry.clip.as_deref(), Some(ENTER));
+        assert_eq!(entry.duration, 1.5);
+
+        // The weapon stays out for as long as the cover lasts.
+        for _ in 0..500 {
+            frame(&mut d, in_cover());
+        }
+        assert_eq!(d.driver.stance(), Stance::Combat(Weapon::Rifle));
+        assert!(d.action.override_clip.is_none() && d.hiding());
+
+        // Aiming raises the body, and it ducks again a moment later.
+        let aims = CoverSeen {
+            aiming: true,
+            ..in_cover()
+        };
+        assert_eq!(frame(&mut d, aims).idle.length, 5.0);
+        assert!(!d.hiding() && d.shooting());
+        assert_eq!(frame(&mut d, in_cover()).idle.length, 5.0);
+        for _ in 0..40 {
+            frame(&mut d, in_cover());
+        }
+        assert!(d.hiding());
+
+        // Leaving cover goes back to the stance's own idle with a fade.
+        let set = frame(&mut d, out);
+        assert_eq!(set.idle.length, 2.0);
+        assert!(!d.hiding() && d.fade.is_some());
+        assert!(d.action.override_clip.is_none());
+        // The crouch, the aim and the plain stance are three sets.
+        let key = skeleton_key(&base.skeleton);
+        assert_eq!(bank.stance_sets["bfnnew"][&key].len(), 3);
+    }
+
+    #[test]
+    fn a_leap_to_a_spot_rolls_once_and_ends_with_cover() {
+        let (base, install, mut bank, mut d) = cover_body("openhero_driven_cover_roll");
+        let leap = |elapsed: f32| CoverSeen {
+            leap: Some(crate::cover_anim::CoverLeap {
+                start: 1_000,
+                elapsed,
+                duration: 0.5,
+                dir: crate::action_anim::RollDir::Left,
+            }),
+            ..in_cover()
+        };
+        d.follow_cover(CoverSeen::default(), &mut bank, &install, &base);
+        d.follow_cover(leap(0.0), &mut bank, &install, &base);
+        let roll = d.action.override_clip.clone().expect("the roll");
+        assert_eq!(roll.clip.as_deref(), Some(ROLL));
+        assert_eq!(roll.duration, 0.5);
+        // The same leap does not start a second roll.
+        d.follow_cover(leap(0.3), &mut bank, &install, &base);
+        assert_eq!(d.action.override_clip.as_ref().unwrap().elapsed, 0.3);
+        // A stun in the middle breaks the roll off, and it does not come back.
+        let stun = Request::Stun {
+            start: "none".into(),
+            loop_clip: "none".into(),
+            end: "none".into(),
+            duration: 1.0,
+        };
+        let none = |_: &str| None;
+        d.driver.request(stun, &d.sets, &none);
+        assert!(!d.driver.in_cover());
+        d.follow_cover(leap(0.35), &mut bank, &install, &base);
+        assert!(d.action.override_clip.as_ref().unwrap().cut.is_some());
+        // The simulation still holds the cover, so the driver does too.
+        assert!(d.driver.in_cover());
+        d.follow_cover(CoverSeen::default(), &mut bank, &install, &base);
+        assert!(!d.driver.in_cover());
+    }
+
+    #[test]
+    fn a_body_without_cover_clips_keeps_its_stance() {
+        let (base, install, mut bank, mut d) = cover_body("openhero_driven_cover_none");
+        d.driver.weapon = Weapon::Saber;
+        d.follow_cover(CoverSeen::default(), &mut bank, &install, &base);
+        d.follow_cover(in_cover(), &mut bank, &install, &base);
+        d.step(0.02, Motion::default(), None, &mut bank, &install, &base);
+        assert!(!d.hiding());
+        assert!(d.action.override_clip.is_none());
+        assert_eq!(d.driver.stance(), Stance::Normal);
+        assert!(d.driver.in_cover());
     }
 
     /// Reads real clips, so it does nothing on a machine without the game.
