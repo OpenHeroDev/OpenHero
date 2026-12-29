@@ -474,7 +474,7 @@ pub(super) fn redress(
                 commands.entity(other).despawn();
             } else {
                 commands.entity(other).remove::<viewer_bodies::Body>();
-                commands.entity(other).insert(Visibility::Hidden);
+                commands.entity(other).try_insert(Visibility::Hidden);
             }
         }
     }

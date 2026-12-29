@@ -742,7 +742,7 @@ fn dress(
     for (other, body) in bodies {
         if body.0 == PLAYER && other != entity && Some(other) != old {
             commands.entity(other).remove::<Body>();
-            commands.entity(other).insert(Visibility::Hidden);
+            commands.entity(other).try_insert(Visibility::Hidden);
         }
     }
     if let Some(head) = head_height(sets, &appearance.body_type) {

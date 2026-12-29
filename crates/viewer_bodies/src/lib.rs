@@ -2687,7 +2687,7 @@ fn attach_outfit_inner(
     let melee_in_hand = !melee_pieces.is_empty();
     for piece in &ranged_pieces {
         if melee_in_hand {
-            commands.entity(*piece).insert(Visibility::Hidden);
+            commands.entity(*piece).try_insert(Visibility::Hidden);
         }
     }
     if muzzle.is_none() {
@@ -6789,7 +6789,7 @@ pub fn update_character_lods(
                 let wanted = best_le.or(min_any).unwrap_or(0);
                 let show =
                     level == wanted && !(body.helmet_hidden && body.helmet_pieces.contains(&piece));
-                commands.entity(piece).insert(if show {
+                commands.entity(piece).try_insert(if show {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden

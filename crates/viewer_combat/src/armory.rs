@@ -4485,7 +4485,7 @@ pub fn arm_area_enemies(
                         }
                         // It does not come, so it does not count as sent.
                         ledger.refused(&post_key);
-                        commands.entity(entity).insert(Visibility::Hidden);
+                        commands.entity(entity).try_insert(Visibility::Hidden);
                         continue;
                     }
                 }

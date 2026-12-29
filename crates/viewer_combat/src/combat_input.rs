@@ -605,7 +605,7 @@ pub fn switch_test_player(
     for (old, body) in bodies {
         if body.0 == PLAYER && old != entity {
             commands.entity(old).remove::<Body>();
-            commands.entity(old).insert(Visibility::Hidden);
+            commands.entity(old).try_insert(Visibility::Hidden);
         }
     }
     let feet = g

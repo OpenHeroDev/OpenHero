@@ -6777,7 +6777,7 @@ pub fn show_area_people(
                                 &pctx,
                                 &quest_step_refs,
                             ) {
-                                commands.entity(entity).insert(Visibility::Hidden);
+                                commands.entity(entity).try_insert(Visibility::Hidden);
                                 for npc in &mut game.npcs {
                                     if npc.record == spawner.fqn {
                                         npc.phased_out = true;
@@ -9387,7 +9387,7 @@ pub fn stream_area_npcs(
                 &pctx,
                 &quest_step_refs,
             ) {
-                commands.entity(entity).insert(Visibility::Hidden);
+                commands.entity(entity).try_insert(Visibility::Hidden);
                 for npc in &mut game.npcs {
                     if npc.record == spawner.fqn {
                         npc.phased_out = true;

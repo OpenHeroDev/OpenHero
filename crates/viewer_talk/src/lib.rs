@@ -1629,7 +1629,7 @@ pub fn film(
                     // Stay hidden until `PlaceActor` puts the companion on its
                     // stage mark (`CC1`..`CC4`), so scenes without companion
                     // marks do not show an unplaced companion at the player.
-                    commands.entity(ent).insert(Visibility::Hidden);
+                    commands.entity(ent).try_insert(Visibility::Hidden);
                     cutscene.spawned_cast.push((fqn, ent));
                     preload_state.companion_entities[idx] = Some(ent);
                 }
@@ -1725,7 +1725,7 @@ pub fn film(
                         // the companions above: T7's recording at the Tech Cache
                         // comes late in its scene, and until then the Flesh
                         // Raider in it stood where the player does.
-                        commands.entity(ent).insert(Visibility::Hidden);
+                        commands.entity(ent).try_insert(Visibility::Hidden);
                     }
                     dressed.push((fqn.clone(), ent));
                     cutscene.spawned_cast.push((fqn, ent));
@@ -2876,10 +2876,10 @@ pub fn film(
                         }
                         let melee = !body.melee_pieces.is_empty();
                         for piece in &body.melee_pieces {
-                            commands.entity(*piece).insert(Visibility::Inherited);
+                            commands.entity(*piece).try_insert(Visibility::Inherited);
                         }
                         for piece in &body.ranged_pieces {
-                            commands.entity(*piece).insert(if melee {
+                            commands.entity(*piece).try_insert(if melee {
                                 Visibility::Hidden
                             } else {
                                 Visibility::Inherited
@@ -3158,14 +3158,14 @@ pub fn film(
                     let changed = body.weapon_drawn != drawn;
                     body.weapon_drawn = drawn;
                     for piece in &body.melee_pieces {
-                        commands.entity(*piece).insert(if show_melee {
+                        commands.entity(*piece).try_insert(if show_melee {
                             Visibility::Inherited
                         } else {
                             Visibility::Hidden
                         });
                     }
                     for piece in &body.ranged_pieces {
-                        commands.entity(*piece).insert(if show_ranged {
+                        commands.entity(*piece).try_insert(if show_ranged {
                             Visibility::Inherited
                         } else {
                             Visibility::Hidden
@@ -3199,7 +3199,7 @@ pub fn film(
                     let changed = body.helmet_hidden != hide;
                     body.helmet_hidden = hide;
                     for piece in &body.helmet_pieces {
-                        commands.entity(*piece).insert(if hide {
+                        commands.entity(*piece).try_insert(if hide {
                             Visibility::Hidden
                         } else {
                             Visibility::Inherited
@@ -3273,7 +3273,7 @@ pub fn film(
                     && actors.get(entity).is_err()
                 {
                     // A temporary cast actor not flushed yet.
-                    commands.entity(entity).insert(if hidden {
+                    commands.entity(entity).try_insert(if hidden {
                         Visibility::Hidden
                     } else {
                         Visibility::Inherited
@@ -3300,14 +3300,14 @@ pub fn film(
                     // the deck after the scene hid the Masters.
                     let melee = !body.melee_pieces.is_empty();
                     for piece in &body.melee_pieces {
-                        commands.entity(*piece).insert(if hidden {
+                        commands.entity(*piece).try_insert(if hidden {
                             Visibility::Hidden
                         } else {
                             Visibility::Inherited
                         });
                     }
                     for piece in &body.ranged_pieces {
-                        commands.entity(*piece).insert(if hidden || melee {
+                        commands.entity(*piece).try_insert(if hidden || melee {
                             Visibility::Hidden
                         } else {
                             Visibility::Inherited
