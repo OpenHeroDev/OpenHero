@@ -21,6 +21,7 @@
 #import viewer::swtor_lighting::{
     SWTOR_MIN_RETURN_COLOR,
     SwtorPreparedFog,
+    swtor_add_glow,
     swtor_bloom_alpha,
     swtor_emissive_bloom_strength,
     swtor_emissive_mask,
@@ -34,7 +35,6 @@
     swtor_read_room_params,
     swtor_resolve_world_room_light,
     swtor_sample_ramp,
-    swtor_srgb_to_linear,
     swtor_world_alpha,
 }
 
@@ -107,6 +107,7 @@ fn swtor_vegetation_lighting(
     let n_dir = view_bindings::lights.n_directional_lights;
 
     var lit_srgb = vec3<f32>(0.0);
+    let glow_mask = swtor_emissive_mask(in.material.emissive.rgb, diffuse_srgb);
     // Only a high quality leaf blooms.
     var bloom = 0.0;
     if !fog.fully_fogged {
@@ -228,8 +229,9 @@ fn swtor_vegetation_lighting(
             lit_srgb = diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25));
         }
 
-        // The local lamps' light, worked out by the caller.
-        lit_srgb = lit_srgb + lamps_srgb;
+        // The local lamps' light, worked out by the caller. A glowing part shows
+        // its glow instead of the light that falls on it.
+        lit_srgb = (lit_srgb + lamps_srgb) * (1.0 - glow_mask);
     }
 
     // The fog, and then the least colour the game ever shows.
@@ -243,11 +245,9 @@ fn swtor_vegetation_lighting(
     }
     let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
     let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
-    let final_linear = swtor_srgb_to_linear(final_srgb) + in.material.emissive.rgb * emissive_atten;
+    let final_linear = swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten);
     if leaf.high_quality {
-        bloom = bloom
-            + swtor_emissive_bloom_strength()
-                * swtor_emissive_mask(in.material.emissive.rgb, diffuse_srgb);
+        bloom = bloom + swtor_emissive_bloom_strength() * glow_mask;
     }
     return vec4<f32>(
         final_linear, swtor_world_alpha(in.material.flags, in.material.base_color.a, bloom),

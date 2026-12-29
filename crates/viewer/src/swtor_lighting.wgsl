@@ -238,6 +238,14 @@ fn swtor_emissive_mask(emissive_linear: vec3<f32>, diffuse_srgb: vec3<f32>) -> f
     return clamp(glow / max(diffuse, 0.004), 0.0, 1.0);
 }
 
+/// Adds a surface's glow to its fogged colour and returns linear light. The game
+/// adds the two as display values, at a scale of 1, and its picture holds no more
+/// than 1. `atten` is how much of the glow the fog lets through.
+fn swtor_add_glow(final_srgb: vec3<f32>, emissive_linear: vec3<f32>, atten: f32) -> vec3<f32> {
+    let glow = swtor_linear_to_srgb(emissive_linear / SWTOR_WORLD_EMISSIVE_SCALE);
+    return swtor_srgb_to_linear(min(final_srgb + glow * atten, vec3<f32>(1.0)));
+}
+
 /// A character preview (the character sheet's 3D view, the portraits) lights
 /// its character with its own fixed rig instead of the area's: its key
 /// light carries this mark in its shadow depth bias (`PREVIEW_LIGHT_MARK`
@@ -1026,7 +1034,7 @@ fn swtor_apply_fog_no_sky(
 }
 
 /// Evaluates the full SWTOR `Uber` lighting model (primary directional light +
-/// local lamps + two-color sky-elevation fog + black-floor lift + post-fog HDR
+/// local lamps + two-color sky-elevation fog + black-floor lift + post-fog
 /// emissive) and returns linear RGB ready for post-processing. The caller works
 /// out the lamps' light, in sRGB.
 fn apply_swtor_uber_lighting_with_lamps(
@@ -1111,6 +1119,7 @@ fn swtor_uber_lighting(
     let ambient_srgb = swtor_linear_to_srgb(view_bindings::lights.ambient_color.rgb * 0.0012);
     let n_dir = view_bindings::lights.n_directional_lights;
 
+    let emissive_mask = swtor_emissive_mask(in.material.emissive.rgb, diffuse_srgb);
     var lit_srgb = vec3<f32>(0.0);
     if !fully_fogged {
         if n_dir > 0u {
@@ -1155,8 +1164,9 @@ fn swtor_uber_lighting(
             lit_srgb = diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25));
         }
 
-        // The local lamps' light, worked out by the caller.
-        lit_srgb = lit_srgb + lamps_srgb;
+        // The local lamps' light, worked out by the caller. A glowing part shows
+        // its glow instead of the light that falls on it.
+        lit_srgb = (lit_srgb + lamps_srgb) * (1.0 - emissive_mask);
     }
 
     // SWTOR two-color sky-elevation distance fog + `minReturnColor` floor.
@@ -1169,9 +1179,8 @@ fn swtor_uber_lighting(
     }
     let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
     let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
-    let final_linear = swtor_srgb_to_linear(final_srgb) + in.material.emissive.rgb * emissive_atten;
-    let bloom = swtor_highlight_bloom
-        + swtor_emissive_bloom_strength() * swtor_emissive_mask(in.material.emissive.rgb, diffuse_srgb);
+    let final_linear = swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten);
+    let bloom = swtor_highlight_bloom + swtor_emissive_bloom_strength() * emissive_mask;
     return vec4<f32>(
         final_linear,
         swtor_world_alpha(in.material.flags, in.material.base_color.a, bloom),

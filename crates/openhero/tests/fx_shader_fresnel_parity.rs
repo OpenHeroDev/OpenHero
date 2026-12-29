@@ -459,6 +459,19 @@ fn layered_effects_ignore_flat_alpha_and_share_the_bloom_formula() {
     );
 }
 
+/// A glowing world surface shows its glow at a scale of 1, added as a display
+/// value, in place of the light that falls on it.
+#[test]
+fn world_glow_is_added_in_display_values() {
+    let wgsl = include_str!("../../viewer/src/swtor_lighting.wgsl");
+    let scale = viewer::materials::material_emissive_color(false).red;
+    assert!(wgsl.contains(&format!(
+        "const SWTOR_WORLD_EMISSIVE_SCALE: f32 = {scale:?};"
+    )));
+    assert!(wgsl.contains("(lit_srgb + lamps_srgb) * (1.0 - emissive_mask)"));
+    assert!(wgsl.contains("swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten)"));
+}
+
 #[test]
 fn viewer_fx_wgsl_shaders_compile_and_validate() {
     let mut cache = ShaderCache::new((), Default::default(), DownlevelFlags::empty(), load_stub);
