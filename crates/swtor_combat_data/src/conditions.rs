@@ -38,6 +38,9 @@ const CND_INFLUENCE_CONTACT_ID: u64 = 0x4000_004e_0c0f_288d;
 const CND_INFLUENCE_VALUE: u64 = 0x4000_004e_0c0f_288e;
 const CND_INFLUENCE_COMPARISON: u64 = 0x4000_004e_0c0f_288f;
 const CND_INFLUENCE_COMPARE_CONTACT_ID: u64 = 0x4000_0042_b75b_0101;
+const CND_CURRENCY_AMOUNT: u64 = 0x4000_004e_6364_5617;
+const CND_CURRENCY_TYPE: u64 = 0x4000_004e_6364_5618;
+const CND_CURRENCY_OP: u64 = 0x4000_004e_6364_561b;
 const CND_WEV_EVENT_ID: u64 = 0x4000_004f_07b0_e208;
 const CND_FORCE_ALIGNMENT_COMPARISON: u64 = 0x4000_004e_04ee_5c1b;
 const CND_FORCE_ALIGNMENT_VALUE: u64 = 0x4000_004e_04ee_5c1c;
@@ -215,6 +218,10 @@ pub struct PlayerContext {
     pub active_world_events: Vec<String>,
     /// Active world-event record IDs (`wev.*`).
     pub active_world_event_ids: Vec<u64>,
+    /// How much the player has of each currency, by the currency's number.
+    /// Credits are number 1. A currency that is not listed is one they have
+    /// none of.
+    pub currencies: Option<HashMap<i64, i64>>,
 }
 
 impl PlayerContext {
@@ -270,7 +277,13 @@ impl PlayerContext {
             return true;
         }
         if let Some(id) = event_id
-            && self.active_world_event_ids.contains(&id)
+            && (self.active_world_event_ids.contains(&id)
+                // A script starts an event by its number, written with a sign.
+                || self.active_world_events.iter().any(|tag| {
+                    let tag = tag.trim();
+                    tag.parse::<i64>().is_ok_and(|n| n as u64 == id)
+                        || tag.parse::<u64>().is_ok_and(|n| n == id)
+                }))
         {
             return true;
         }
@@ -632,6 +645,7 @@ const KIND_RAID_DIFFICULTY: i64 = 23;
 const KIND_PAID_PERMISSION: i64 = 25;
 const KIND_LEVEL: i64 = 27;
 const KIND_ACHIEVEMENT: i64 = 28;
+const KIND_CURRENCY: i64 = 29;
 const KIND_SERVER_ALIGNMENT: i64 = 31;
 const KIND_COMMAND_RANK: i64 = 32;
 const KIND_MATCHES_SERVER_ALIGNMENT: i64 = 33;
@@ -701,7 +715,6 @@ const KIND_RESTING: i64 = 145;
 /// caller can say. These tests are refused by name.
 fn refused(kind: i64) -> &'static str {
     match kind {
-        29 => "how much of a currency the player has",
         37 => "whether the player may travel to a shared phase",
         40 => "whether a legacy unlock is owned",
         41 => "how much of the shop currency the player has",
@@ -876,6 +889,14 @@ fn test_clause(kind: i64, clause: &[Field], ctx: &PlayerContext, records: &dyn R
                 ctx.has_world_event(Some(event), records.name(event).as_deref()),
             )
         }
+        KIND_CURRENCY => match &ctx.currencies {
+            Some(held) => compare(
+                held.get(&int(CND_CURRENCY_TYPE)).copied().unwrap_or(0),
+                int(CND_CURRENCY_AMOUNT),
+                op(CND_CURRENCY_OP),
+            ),
+            None => Err((true, "the player's currencies are not read yet".to_string())),
+        },
         KIND_DATE_TIME => compare(
             now_ms_since_1601(),
             int(CND_TARGET_DATE_TIME),

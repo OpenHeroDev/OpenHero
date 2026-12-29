@@ -180,6 +180,40 @@ fn an_unknown_test_names_the_record_that_holds_it() {
 }
 
 #[test]
+fn a_test_for_credits_counts_them() {
+    let test = |ctx: &PlayerContext| {
+        one(
+            KIND_CURRENCY,
+            vec![
+                (CND_CURRENCY_AMOUNT, Value::Int(1600)),
+                (CND_CURRENCY_TYPE, Value::Int(1)),
+                (CND_CURRENCY_OP, Value::Enum(5)),
+            ],
+            ctx,
+        )
+    };
+    let with = |held: &[(i64, i64)]| PlayerContext {
+        currencies: Some(held.iter().copied().collect()),
+        ..Default::default()
+    };
+    assert_eq!(test(&with(&[(1, 1600)])), YES);
+    assert_eq!(test(&with(&[(1, 1599), (56, 9000)])), NO);
+    assert_eq!(test(&with(&[])), NO);
+    assert_eq!(test(&PlayerContext::default()), None);
+}
+
+#[test]
+fn a_world_event_started_by_its_signed_number_is_active() {
+    let id: u64 = 0xd768_59f9_2172_7831;
+    let ctx = PlayerContext {
+        active_world_events: vec![(id as i64).to_string()],
+        ..Default::default()
+    };
+    assert!(ctx.has_world_event(Some(id), None));
+    assert!(!ctx.has_world_event(Some(id + 1), None));
+}
+
+#[test]
 fn the_strict_reader_gives_an_error_with_the_name() {
     struct Source;
     impl PrototypeSource for Source {

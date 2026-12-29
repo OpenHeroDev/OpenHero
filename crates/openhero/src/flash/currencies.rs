@@ -10,7 +10,8 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use flash_hud::panels::CurrencyEntry;
 use swtor_world::currencies::{
-    Amounts, Currency, CurrencyTable, Limit, Price, Wallet, character_file, legacy_file,
+    Amounts, CREDITS, CREDITS_RECORD, Currency, CurrencyTable, Limit, Price, Spendable, Wallet,
+    character_file, legacy_file, publish_spendable,
 };
 
 use super::inventory_ui::{self, PlayerInventory};
@@ -230,6 +231,50 @@ impl Purse {
         paid
     }
 
+    /// Takes up to `count` of the currency the item `record` stands for.
+    /// Returns how many there were to take.
+    pub(crate) fn take_item(&mut self, record: &str, count: u32) -> u32 {
+        let Some(price) = self.ready().and_then(|table| {
+            let currency = table
+                .iter()
+                .find(|c| c.record.eq_ignore_ascii_case(record))?;
+            Some(Price {
+                currency: currency.id,
+                amount: count.min(self.wallet.amount(currency)),
+                name: currency.name.clone(),
+            })
+        }) else {
+            return 0;
+        };
+        let amount = price.amount;
+        if amount > 0 && self.pay(&[price]) {
+            amount
+        } else {
+            0
+        }
+    }
+
+    /// Everything the character can spend, credits included.
+    fn spendable(&self, credits: Option<i64>) -> Option<Vec<Spendable>> {
+        let table = self.ready()?;
+        let credits = credits.map(|amount| Spendable {
+            id: CREDITS,
+            record: CREDITS_RECORD.into(),
+            amount,
+        });
+        Some(
+            table
+                .iter()
+                .map(|c| Spendable {
+                    id: c.id,
+                    record: c.record.clone(),
+                    amount: i64::from(self.wallet.amount(c)),
+                })
+                .chain(credits)
+                .collect(),
+        )
+    }
+
     /// Gives a paid price back.
     pub(crate) fn refund(&mut self, prices: &[Price]) {
         if prices.is_empty() {
@@ -344,8 +389,10 @@ pub(super) fn sync(
     mut inventory: ResMut<PlayerInventory>,
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
+    taxis: Option<Res<crate::taxi::Taxis>>,
     mut reading: Local<Reading>,
     mut looked_at: Local<i64>,
+    mut told_credits: Local<Option<i64>>,
 ) {
     let purse = &mut *purse;
     let mut overlay = overlay;
@@ -415,6 +462,7 @@ pub(super) fn sync(
         }
     }
     if purse.owner != Some(toon) {
+        publish_spendable(None);
         return;
     }
 
@@ -455,6 +503,12 @@ pub(super) fn sync(
             let line = "Your currencies could not be saved. The game will try again.";
             emit_chat(thread, BAD, line.into());
         }
+    }
+
+    let credits = taxis.as_deref().map(crate::taxi::Taxis::credits);
+    if next_second || purse.stale || *told_credits != credits {
+        *told_credits = credits;
+        publish_spendable(purse.spendable(credits));
     }
 
     let Some(overlay) = overlay.as_deref_mut() else {
@@ -528,6 +582,21 @@ mod tests {
             amount,
             name: name.into(),
         }
+    }
+
+    #[test]
+    fn a_script_takes_a_currency_from_the_purse() {
+        let mut purse = test_purse(None);
+        purse.earn(&[(56, 300)]).unwrap();
+        assert_eq!(purse.take_item("itm.test.currency_56", 200), 200);
+        assert_eq!(purse.take_item("ITM.test.currency_56", 200), 100);
+        assert_eq!(purse.take_item("itm.test.currency_56", 200), 0);
+        assert_eq!(purse.take_item("itm.other", 1), 0);
+        let held = purse.spendable(Some(1_600)).unwrap();
+        assert!(
+            held.iter()
+                .any(|c| c.record == CREDITS_RECORD && c.amount == 1_600)
+        );
     }
 
     #[test]

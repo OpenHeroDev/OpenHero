@@ -39,12 +39,27 @@ fn give(count: u32, put: impl FnOnce(u32) -> Option<u32>) -> Given {
     }
 }
 
+/// Whether scripts mean credits by the item `record`.
+fn is_credits(record: &str) -> bool {
+    record.eq_ignore_ascii_case(swtor_world::currencies::CREDITS_RECORD)
+}
+
+/// Takes up to `count` credits. Returns how many there were to take.
+fn take_credits(taxis: Option<&mut crate::taxi::Taxis>, count: u32) -> u32 {
+    let Some(taxis) = taxis else { return 0 };
+    let taken = taxis.credits().clamp(0, i64::from(count));
+    if taken > 0 {
+        taxis.set_credits(taxis.credits() - taken);
+    }
+    taken as u32
+}
+
 /// Carries out what the scripts asked for, once the bag is the playing
 /// character's.
 pub(super) fn apply(
     o: &Overlay,
     inventory: &mut inventory_ui::PlayerInventory,
-    ctx: &CommandContext,
+    ctx: &mut CommandContext,
 ) {
     if inventory.seeded_key() != Some(inventory_ui::seed_key().as_str()) {
         return;
@@ -75,11 +90,25 @@ pub(super) fn apply(
                 );
                 continue;
             }
-            let taken = inventory.remove_count(&change.record, change.count);
+            let mut taken = inventory.remove_count(&change.record, change.count);
+            // Currencies and credits are not in the bag.
+            let left = change.count - taken;
+            if left > 0 {
+                taken += if is_credits(&change.record) {
+                    take_credits(ctx.taxis.as_deref_mut(), left)
+                } else {
+                    ctx.purse.take_item(&change.record, left)
+                };
+            }
             info!(
                 "script items: took {taken} of {} x{}",
                 change.record, change.count
             );
+            continue;
+        }
+        if !away && is_credits(&change.record) {
+            crate::taxi::queue_credits(i64::from(change.count));
+            info!("script items: gave {} credits", change.count);
             continue;
         }
         let given = if away {

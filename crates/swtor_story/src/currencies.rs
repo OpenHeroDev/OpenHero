@@ -416,6 +416,36 @@ pub struct Earned {
     pub lost: Option<(u32, Limit)>,
 }
 
+/// What the played character can spend now, for the tests of scripts.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Spendable {
+    /// The currency's number. Credits are number 1.
+    pub id: u32,
+    /// Its `itm.*` record.
+    pub record: String,
+    pub amount: i64,
+}
+
+/// The number of credits among the currencies.
+pub const CREDITS: u32 = 1;
+/// The item that stands for credits in scripts.
+pub const CREDITS_RECORD: &str = "itm.cash_drop";
+
+static SPENDABLE: std::sync::Mutex<Option<Vec<Spendable>>> = std::sync::Mutex::new(None);
+
+/// Tells the scripts what the character can spend. `None` while the amounts
+/// are not read.
+pub fn publish_spendable(now: Option<Vec<Spendable>>) {
+    if let Ok(mut held) = SPENDABLE.lock() {
+        *held = now;
+    }
+}
+
+/// What the character can spend, or `None` while it is not known.
+pub fn spendable() -> Option<Vec<Spendable>> {
+    SPENDABLE.lock().ok()?.clone()
+}
+
 /// An amount of one currency that something costs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Price {

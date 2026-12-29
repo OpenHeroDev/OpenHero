@@ -185,6 +185,9 @@ pub struct EvalContext {
     pub catalog: Option<Arc<swtor_world::catalog::PrototypeCatalog>>,
     /// Active dynamic world-event tags from `PhaseState::active_world_events`.
     pub active_world_events: HashSet<String>,
+    /// How much the player has of each currency, by its number. `None` while
+    /// the amounts are not read.
+    pub currencies: Option<HashMap<i64, i64>>,
     /// Which of the effects, items and events above were looked up. A `cnd.*`
     /// record that asks about one that was not is unknown.
     pub looked_up: Vec<Fact>,
@@ -229,6 +232,19 @@ impl EvalContext {
             actor_ctx,
             ..Default::default()
         };
+        // A currency is not kept in the bag, but scripts ask for it as an item.
+        if let Some(held) = swtor_story::currencies::spendable() {
+            ctx.inventory_items.extend(
+                held.iter()
+                    .filter(|c| c.amount > 0)
+                    .map(|c| c.record.clone()),
+            );
+            ctx.currencies = Some(
+                held.into_iter()
+                    .map(|c| (i64::from(c.id), c.amount))
+                    .collect(),
+            );
+        }
         if let Some(ps) = phase_state {
             ctx.active_world_events = ps.0.active_world_events.clone();
             ctx.looked_up.push(Fact::Events);
@@ -616,6 +632,7 @@ pub fn player_context(
         walking: ctx.walking,
         resting: ctx.resting,
         active_world_events: ctx.active_world_events.iter().cloned().collect(),
+        currencies: ctx.currencies.clone(),
         ..player
     }
 }
