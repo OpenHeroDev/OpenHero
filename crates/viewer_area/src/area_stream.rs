@@ -7872,7 +7872,14 @@ pub fn occlude(
         .map(|(lamp, at, light)| (lamp, at.translation(), light.range))
         .collect();
     casting_lamps.sort_unstable_by_key(|&(lamp, _, _)| lamp);
-    if cache.casting_lamps != casting_lamps {
+    // A small move of a lamp does not matter, because its reach is wide.
+    let same_lamps = cache.casting_lamps.len() == casting_lamps.len()
+        && cache.casting_lamps.iter().zip(&casting_lamps).all(
+            |(&(old, was, reach), &(lamp, at, wide))| {
+                old == lamp && reach == wide && was.distance_squared(at) < 0.25
+            },
+        );
+    if !same_lamps {
         cache.casting_lamps = casting_lamps;
         cache.last_view = None;
     }

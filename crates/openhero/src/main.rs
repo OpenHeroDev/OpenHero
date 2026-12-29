@@ -648,7 +648,6 @@ fn main() {
     // settings textures and prop culling read are set now.
     viewer::set_draw_distance_setting(game.menu.gameplay.graphics.view_distance_metres());
     viewer::set_anisotropy_cap(game.menu.gameplay.graphics.max_anisotropy());
-    let shadow_spec = game.menu.gameplay.shadow_quality_spec();
     let shadow_tier = game.menu.gameplay.shadow_quality.min(2) as u32;
     let point_shadow_size = scene_setup::point_shadow_size(shadow_tier);
     // Bevy packs shadow-casting SpotLight textures into layers of the shadow map array.
@@ -661,7 +660,7 @@ fn main() {
         size: point_shadow_size,
     })
     .insert_resource(viewer_lighting::LampShadowLimit(Some(
-        shadow_spec.lamp_shadows_near,
+        game.menu.gameplay.lamp_shadows(),
     )))
     .insert_resource(viewer_lighting::LitLampLimit(
         game.menu.gameplay.graphics.lit_lamps(),

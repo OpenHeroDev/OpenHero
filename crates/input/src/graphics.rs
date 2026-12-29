@@ -19,6 +19,10 @@ pub const GRAPHICS_PRESETS: [&str; 6] = ["Low", "Medium", "High", "Very High", "
 /// The index of "Custom" in [`GRAPHICS_PRESETS`].
 pub const PRESET_CUSTOM: usize = 5;
 
+/// The first of [`GRAPHICS_PRESETS`] with lamp shadows: High. The game has none
+/// on its two lowest presets.
+pub const FIRST_PRESET_WITH_LAMP_SHADOWS: usize = 2;
+
 /// How many lamps of a place are lit at once, in [`GRAPHICS_PRESETS`] order.
 /// These are the game's own numbers for the same presets.
 pub const LIT_LAMPS: [usize; 6] = [20, 28, 35, 40, 45, 45];

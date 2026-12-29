@@ -1409,6 +1409,17 @@ impl Gameplay {
     }
 
     /// The chosen shadow quality preset.
+    /// How many lamps cast shadows at once. The Low and Medium graphics presets
+    /// have no lamp shadows, as in the game. Elsewhere the shadow quality
+    /// decides.
+    pub fn lamp_shadows(self) -> usize {
+        if self.graphics.preset < FIRST_PRESET_WITH_LAMP_SHADOWS {
+            0
+        } else {
+            self.shadow_quality_spec().lamp_shadows_near
+        }
+    }
+
     pub fn shadow_quality_spec(self) -> ShadowQualityPreset {
         SHADOW_QUALITY[self.shadow_quality.min(SHADOW_QUALITY.len() - 1)]
     }
@@ -3074,6 +3085,25 @@ mod tests {
         ROWS.iter()
             .position(|r| matches!(r, Row::Bind(keys, _, _) if *keys == action))
             .expect("an action row")
+    }
+
+    #[test]
+    fn lamp_shadows_follow_the_graphics_preset() {
+        let mut play = Gameplay::default();
+        let lamps = [0, 0, EVERY_LAMP, EVERY_LAMP, EVERY_LAMP];
+        let lit = [20, 28, 35, 40, 45];
+        for index in 0..PRESET_CUSTOM {
+            play.apply_graphics_preset(index);
+            assert_eq!(play.lamp_shadows(), lamps[index], "{index}");
+            assert_eq!(play.graphics.lit_lamps(), lit[index], "{index}");
+        }
+        // With custom settings the shadow quality decides.
+        play.graphics.preset = PRESET_CUSTOM;
+        play.shadow_quality = 0;
+        assert_eq!(play.lamp_shadows(), 0);
+        play.shadow_quality = 1;
+        assert_eq!(play.lamp_shadows(), EVERY_LAMP);
+        assert_eq!(play.graphics.lit_lamps(), 45);
     }
 
     #[test]

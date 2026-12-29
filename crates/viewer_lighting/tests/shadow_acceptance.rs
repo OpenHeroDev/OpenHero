@@ -8,9 +8,9 @@ use viewer::swtor_lights::{
 };
 use viewer::tune::{Lighting, Tunable, TuningPlugin};
 use viewer_lighting::{
-    AreaLighting, LampShadowLimit, LightFocus, LoadedZone, RoomLamp, RoomLightSlot, RoomTransition,
-    can_reach_outdoor_room, lamp_shadow_count_with_limit, room_light, shadow_near_lamps,
-    update_room_lighting,
+    AreaLighting, EVERY_LAMP, LampShadowLimit, LightFocus, LoadedZone, RoomLamp, RoomLightSlot,
+    RoomTransition, can_reach_outdoor_room, lamp_shadow_count_with_limit, room_light,
+    shadow_near_lamps, update_room_lighting,
 };
 
 fn test_lighting(outdoor: bool, shadows: bool, polar: f32) -> SwtorLighting {

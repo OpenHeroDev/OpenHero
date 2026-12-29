@@ -2580,9 +2580,6 @@ pub fn shadow_near_lamps(
             lamp.fade += (lamp.target_fade - lamp.fade) * step;
         } else {
             lamp.fade = lamp.target_fade;
-            if !left_out.contains(&entity) {
-                limit_fading.remove(&entity);
-            }
         }
         let visible = lamp.fade > LAMP_DARK;
         let wanted_vis = if visible {
@@ -2594,6 +2591,14 @@ pub fn shadow_near_lamps(
             *visibility = wanted_vis;
         }
     }
+
+    // A lamp that is back at its full light fades at the usual pace again.
+    limit_fading.retain(|&entity| {
+        left_out.contains(&entity)
+            || lights
+                .get(entity)
+                .is_ok_and(|(_, _, _, _, lamp, _)| lamp.fade != lamp.target_fade)
+    });
 
     // Smoothly fade area `_fxLightList` point lights by room/portal visibility.
     if fx_lamps.is_empty() {
@@ -4434,6 +4439,7 @@ mod tests {
             return;
         }
         let mut app = lamp_shadow_app(EVERY_LAMP);
+        app.insert_resource(make_test_area(Vec::new()));
         app.insert_resource(LitLampLimit(2)).insert_resource(
             bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(100)),
         );

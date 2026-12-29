@@ -1595,7 +1595,11 @@ fn swtor_sample_local_light(
 
     let min_shadow = swtor_local_min_shadow(light);
     var raw_shadow: f32 = 1.0;
-    if min_shadow < 0.999 {
+    // A world surface turned this far away takes nothing from the lamp's shadow.
+    // Skin and hair still do.
+    let faces = surface_bit == SWTOR_SURFACE_CHARACTER
+        || max(dot(normalize(in.N), L), dot(normalize(in.world_normal), L)) > -0.1;
+    if min_shadow < 0.999 && faces {
         raw_shadow = swtor_fetch_local_shadow(in, view_z, light, dist, L);
     }
     let shadow = mix(min_shadow, 1.0, raw_shadow);

@@ -177,7 +177,7 @@ pub(crate) fn sync_shadow_settings(
         With<MainCamera>,
     >,
 ) {
-    let spec = game.menu.gameplay.shadow_quality_spec();
+    let lamp_shadows = game.menu.gameplay.lamp_shadows();
     let tier = game.menu.gameplay.shadow_quality.min(2) as u32;
     let point_size = point_shadow_size(tier);
     let graphics = game.menu.gameplay.graphics;
@@ -194,9 +194,9 @@ pub(crate) fn sync_shadow_settings(
         map.size = point_size;
     }
     if let Some(limit) = lamp_limit.as_deref_mut()
-        && limit.0 != Some(spec.lamp_shadows_near)
+        && limit.0 != Some(lamp_shadows)
     {
-        limit.0 = Some(spec.lamp_shadows_near);
+        limit.0 = Some(lamp_shadows);
     }
     if let Some(lit) = lit_lamps.as_mut() {
         lit.set_if_neq(viewer_lighting::LitLampLimit(graphics.lit_lamps()));
