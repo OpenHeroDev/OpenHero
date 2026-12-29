@@ -326,7 +326,9 @@ fn fragment(
     }
 #ifdef USE_PALETTE
     if (hair_ext.palette_flags & 1u) != 0u && has_mask {
-        let h_tex = tex_level(palette_map_texture, palette_map_sampler, in.uv, 1.0);
+        // SWTOR always reads this map at half its size, which blurs the strands
+        // in a close-up. OpenHero reads the size that fits the distance.
+        let h_tex = tex_sample(palette_map_texture, palette_map_sampler, in.uv);
         diffuse_srgb = hair_recolour_diffuse(diffuse_srgb, h_tex, mask_sample);
     }
     if (hair_ext.palette_flags & 2u) != 0u && has_mask {
