@@ -405,8 +405,7 @@ impl Walk {
     fn speaks_alone(&self, n: &fmt_swtor::cnv::Node) -> bool {
         self.node().is_some_and(|at| at.next.len() == 1)
             && n.transaction_cost.is_none()
-            && (self.unprompted.contains(&n.id)
-                || (self.silent_reply && self.says_something(n)))
+            && (self.unprompted.contains(&n.id) || (self.silent_reply && self.says_something(n)))
     }
 
     pub fn node(&self) -> Option<&fmt_swtor::cnv::Node> {
