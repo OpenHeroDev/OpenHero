@@ -6,9 +6,10 @@
 //! All of those stay `Visibility::Hidden` whenever Classic Mode is active, so
 //! toggling back to Classic leaves zero lingering Action Mode UI elements.
 //!
-//! Two parts do not need the action camera. The endurance bar shows whenever
-//! a rule spends endurance, and the cover marker shows whenever the client
-//! names a cover spot (`Game::cover_mark`).
+//! Three parts do not need the action camera. The endurance bar shows whenever
+//! a rule spends endurance. The cover marker shows whenever the client names a
+//! cover spot (`Game::cover_mark`). The block marks show whenever the player
+//! owes Focus or Rage for blocked hits, or an enemy broke the player's block.
 
 use bevy::prelude::*;
 use input::Action;
@@ -116,6 +117,11 @@ fn headshot_color(opacity: f32) -> Color {
     Color::srgba(1.0, 0.45, 0.05, opacity)
 }
 
+/// The colour of the words for a broken block.
+fn block_broken_color(opacity: f32) -> Color {
+    Color::srgba(1.0, 0.30, 0.22, opacity)
+}
+
 /// The endurance bar this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct EnduranceState {
@@ -138,6 +144,28 @@ pub(crate) fn compute_endurance(g: &Game) -> Option<EnduranceState> {
         filled,
         opacity: if rested { 0.18 } else { 1.0 },
     })
+}
+
+/// The most marks for borrowed Focus or Rage, one for each point.
+const DEBT_MARKS: usize = (sim::BLOCK_DEBT_MAX / 100) as usize;
+
+/// Whether the block marks beside the crosshair can show. The ability wheel
+/// opens in the same place.
+fn block_marks_fit(g: &Game) -> bool {
+    in_play(g) && g.defeat.is_none() && !g.ability_wheel.open
+}
+
+/// How many marks for borrowed Focus or Rage show. A part of a point counts as
+/// a whole one.
+pub(crate) fn compute_debt_marks(g: &Game) -> usize {
+    if !block_marks_fit(g) {
+        return 0;
+    }
+    g.world
+        .unit(PLAYER)
+        .filter(|u| u.alive() && u.resource_debt > 0)
+        .map_or(0, |u| ((u.resource_debt + 99) / 100) as usize)
+        .min(DEBT_MARKS)
 }
 
 /// Where the cover key would take the player.
@@ -579,6 +607,14 @@ struct EnduranceRoot;
 #[derive(Component)]
 struct EnduranceFill;
 
+/// One borrowed point of Focus or Rage. The lowest mark is number 0.
+#[derive(Component)]
+struct DebtMark(usize);
+
+/// The words that show for a moment after an enemy broke the player's block.
+#[derive(Component)]
+struct BlockBrokenMark;
+
 /// The cover marker on the ground.
 #[derive(Component)]
 struct CoverGround;
@@ -670,6 +706,8 @@ pub(crate) struct ActionHudAnim {
     endurance_flash: f32,
     /// From 1 to 0 after the player's headshot.
     headshot: f32,
+    /// From 1 to 0 after an enemy broke the player's block.
+    block_broken: f32,
     /// The sim time whose events were read. The events of a step stay in the
     /// world for several frames, and each one counts once.
     read_at: Option<swtor_prep::combat::Ms>,
@@ -690,6 +728,9 @@ impl ActionHudAnim {
                 sim::Event::ActionStaminaLow { who } if *who == PLAYER => {
                     self.endurance_flash = 1.0;
                 }
+                sim::Event::GuardBroken { who, .. } if *who == PLAYER => {
+                    self.block_broken = 1.0;
+                }
                 _ => {}
             }
         }
@@ -698,6 +739,14 @@ impl ActionHudAnim {
 
 /// How long the headshot mark shows, in seconds.
 const HEADSHOT_MARK_SECS: f32 = 0.35;
+/// How long the words for a broken block show, in seconds.
+const BLOCK_BROKEN_SECS: f32 = 0.9;
+/// How far the marks for borrowed points are to the right of the crosshair's
+/// middle, and how far they are from each other, in UI pixels.
+const DEBT_MARK_LEFT: f32 = 48.0;
+const DEBT_MARK_STEP: f32 = 14.0;
+/// The side of one of those marks, in UI pixels.
+const DEBT_MARK_SIDE: f32 = 8.0;
 /// How long the endurance bar flashes, in seconds.
 const ENDURANCE_FLASH_SECS: f32 = 0.5;
 /// How far the endurance bar is from the bottom of the screen over the
@@ -734,6 +783,7 @@ impl Plugin for ActionHudPlugin {
                     update_minimal_hud,
                     update_compass,
                     update_endurance_and_marks,
+                    update_block_marks.after(update_endurance_and_marks),
                     update_cover_marker,
                 )
                     .in_set(viewer::Stage::Hud)
@@ -912,6 +962,65 @@ fn setup_action_hud(mut commands: Commands) {
                         ..default()
                     },
                     TextColor(Color::WHITE),
+                ));
+            });
+        });
+
+    // The block marks have a root of their own, because the crosshair hides
+    // out of combat and without the action camera. Violet diamonds to the
+    // right of the crosshair stand for borrowed points. The words for a broken
+    // block are above it, and the interact prompt is below it.
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Percent(50.0),
+                width: Val::Px(0.0),
+                height: Val::Px(0.0),
+                ..default()
+            },
+            GlobalZIndex(20),
+            bevy::ui::FocusPolicy::Pass,
+        ))
+        .with_children(|root| {
+            for i in 0..DEBT_MARKS {
+                let up = (i as f32 - (DEBT_MARKS as f32 - 1.0) * 0.5) * DEBT_MARK_STEP;
+                root.spawn((
+                    DebtMark(i),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(DEBT_MARK_LEFT),
+                        top: Val::Px(-up - DEBT_MARK_SIDE * 0.5),
+                        width: Val::Px(DEBT_MARK_SIDE),
+                        height: Val::Px(DEBT_MARK_SIDE),
+                        border: UiRect::all(Val::Px(1.0)),
+                        ..default()
+                    },
+                    UiTransform::from_rotation(Rot2::degrees(45.0)),
+                    BackgroundColor(Color::srgba(0.66, 0.36, 1.0, 0.95)),
+                    BorderColor::all(Color::srgba(0.93, 0.86, 1.0, 0.95)),
+                    Visibility::Hidden,
+                ));
+            }
+            root.spawn(Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(-80.0),
+                top: Val::Px(-68.0),
+                width: Val::Px(160.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            })
+            .with_children(|line| {
+                line.spawn((
+                    BlockBrokenMark,
+                    Text::new("Block broken"),
+                    TextFont {
+                        font_size: FontSize::Px(15.0),
+                        ..default()
+                    },
+                    TextColor(block_broken_color(1.0)),
+                    Visibility::Hidden,
                 ));
             });
         });
@@ -1416,6 +1525,7 @@ fn update_endurance_and_marks(
     let dt = time.delta_secs();
     anim.headshot = (anim.headshot - dt / HEADSHOT_MARK_SECS).max(0.0);
     anim.endurance_flash = (anim.endurance_flash - dt / ENDURANCE_FLASH_SECS).max(0.0);
+    anim.block_broken = (anim.block_broken - dt / BLOCK_BROKEN_SECS).max(0.0);
     anim.read_events(&g.world);
 
     // The marks are inside the crosshair and hide with it.
@@ -1463,6 +1573,39 @@ fn update_endurance_and_marks(
     if let Ok((mut node, mut color)) = fill.single_mut() {
         node.width = Val::Percent(state.filled * 100.0);
         color.0 = Color::srgba(mix(0.50, 1.0), mix(0.82, 0.25), mix(0.32, 0.18), 0.95 * a);
+    }
+}
+
+/// The marks for borrowed Focus or Rage, and the words for a broken block.
+fn update_block_marks(
+    game: Res<Game>,
+    anim: Res<ActionHudAnim>,
+    loading: Query<(), With<crate::LoadingScreen>>,
+    mut debts: Query<(&DebtMark, &mut Visibility)>,
+    mut broken: Query<
+        (&mut TextColor, &mut Visibility),
+        (With<BlockBrokenMark>, Without<DebtMark>),
+    >,
+) {
+    let shown = |on: bool| {
+        if on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    };
+    let ready = loading.is_empty();
+    let owed = if ready { compute_debt_marks(&game) } else { 0 };
+    for (mark, mut vis) in &mut debts {
+        vis.set_if_neq(shown(mark.0 < owed));
+    }
+    let on = ready && anim.block_broken > 0.0 && block_marks_fit(&game);
+    for (mut color, mut vis) in &mut broken {
+        vis.set_if_neq(shown(on));
+        if on {
+            // The words stay clear for the first half and then fade.
+            color.0 = block_broken_color((anim.block_broken * 2.0).min(1.0));
+        }
     }
 }
 
@@ -2156,6 +2299,9 @@ mod tests {
     fn the_endurance_bar_shows_only_while_a_rule_spends_endurance() {
         let mut g = fight();
         assert_eq!(compute_endurance(&g), None);
+        // Blocked hits cost the class's own resource.
+        g.world.rules.block = true;
+        assert_eq!(compute_endurance(&g), None);
         g.world.rules.dodge = true;
         let full = compute_endurance(&g).expect("dodging spends endurance");
         assert!((full.filled - 1.0).abs() < 1e-6 && full.opacity < 0.5);
@@ -2184,21 +2330,88 @@ mod tests {
                 on: play::EntityId(2),
             },
             sim::Event::ActionStaminaLow { who: PLAYER },
+            sim::Event::GuardBroken {
+                who: PLAYER,
+                by: play::EntityId(2),
+            },
         ];
         anim.read_events(&g.world);
         assert!(anim.headshot > 0.99 && anim.endurance_flash > 0.99);
+        assert!(anim.block_broken > 0.99);
         // The same step is still there in the next frame.
         anim.headshot = 0.0;
+        anim.block_broken = 0.0;
         anim.read_events(&g.world);
         assert_eq!(anim.headshot, 0.0);
-        // Somebody else's headshot is not the player's.
+        assert_eq!(anim.block_broken, 0.0);
+        // Somebody else's headshot or broken block is not the player's.
         g.world.now += 100;
-        g.world.events = vec![sim::Event::Headshot {
-            by: play::EntityId(2),
-            on: PLAYER,
-        }];
+        g.world.events = vec![
+            sim::Event::Headshot {
+                by: play::EntityId(2),
+                on: PLAYER,
+            },
+            sim::Event::GuardBroken {
+                who: play::EntityId(2),
+                by: PLAYER,
+            },
+        ];
         anim.read_events(&g.world);
         assert_eq!(anim.headshot, 0.0);
+        assert_eq!(anim.block_broken, 0.0);
+    }
+
+    #[test]
+    fn a_mark_shows_for_each_borrowed_point() {
+        let mut g = fight();
+        assert_eq!(DEBT_MARKS, 3);
+        for (debt, marks) in [(0, 0), (50, 1), (100, 1), (200, 2), (300, 3), (900, 3)] {
+            g.world.units[0].resource_debt = debt;
+            assert_eq!(compute_debt_marks(&g), marks, "{debt}");
+        }
+        // They need neither the crosshair nor the action camera.
+        g.rig.mode = Mode::Classic;
+        assert_eq!(compute_debt_marks(&g), 3);
+        g.ability_wheel.open();
+        assert_eq!(compute_debt_marks(&g), 0);
+        g.ability_wheel.open = false;
+        g.menu.open = true;
+        assert_eq!(compute_debt_marks(&g), 0);
+        // An enemy's debt is not the player's.
+        g.menu.open = false;
+        g.world.units[0].resource_debt = 0;
+        g.world.units[1].resource_debt = 300;
+        assert_eq!(compute_debt_marks(&g), 0);
+    }
+
+    #[test]
+    fn the_block_marks_show_and_hide_on_the_screen() {
+        fn visible<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> usize {
+            let world = app.world_mut();
+            let mut marks = world.query_filtered::<&Visibility, F>();
+            marks
+                .iter(world)
+                .filter(|v| **v != Visibility::Hidden)
+                .count()
+        }
+        let mut app = App::new();
+        app.insert_resource(fight());
+        app.init_resource::<ActionHudAnim>();
+        app.add_systems(Startup, setup_action_hud);
+        app.add_systems(Update, update_block_marks);
+        app.update();
+        assert_eq!(visible::<With<DebtMark>>(&mut app), 0);
+        assert_eq!(visible::<With<BlockBrokenMark>>(&mut app), 0);
+        app.world_mut().resource_mut::<Game>().world.units[0].resource_debt = 200;
+        app.world_mut().resource_mut::<ActionHudAnim>().block_broken = 1.0;
+        app.update();
+        assert_eq!(visible::<With<DebtMark>>(&mut app), 2);
+        assert_eq!(visible::<With<BlockBrokenMark>>(&mut app), 1);
+        app.world_mut().resource_mut::<Game>().world.units[0].resource_debt = 0;
+        app.world_mut().resource_mut::<ActionHudAnim>().block_broken = 0.0;
+        app.update();
+        assert_eq!(visible::<With<DebtMark>>(&mut app), 0);
+        assert_eq!(visible::<With<BlockBrokenMark>>(&mut app), 0);
     }
 
     #[test]
@@ -2280,6 +2493,7 @@ mod tests {
                 update_minimal_hud,
                 update_compass,
                 update_endurance_and_marks,
+                update_block_marks,
                 update_cover_marker,
             ),
         );
