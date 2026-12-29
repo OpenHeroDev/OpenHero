@@ -41,13 +41,15 @@ pub(crate) static PLAYER_INTERRUPT: std::sync::Mutex<Option<AbilityId>> =
 
 /// Enemies about to land something on the player, and the answer to each.
 pub(crate) fn threats(w: &World) -> Vec<String> {
+    // Only a melee character can block, and only while that rule is on.
+    let can_block = w.rules.block && w.unit(PLAYER).is_some_and(|me| !me.ranged_style);
     w.units
         .iter()
         .filter(|u| u.alive() && u.hostile && u.target == Some(PLAYER))
         .filter_map(|u| {
             let a = u.caster.activating?;
             let d = w.abilities.get(a.ability as usize)?;
-            let answer = match (w.rules.action, d.defence) {
+            let answer = match (can_block, d.defence) {
                 (_, _) if d.interruptible => {
                     let kick = PLAYER_INTERRUPT
                         .lock()
@@ -190,10 +192,12 @@ pub(crate) fn resource_regen_telemetry(pool: &swtor_prep::combat::Pool, pace: u3
     (tier, scaled_rate)
 }
 
-/// Whether the given combat style loadout uses SWTOR's cover quickbar.
+/// Whether an advanced class uses SWTOR's cover quickbar. It takes the
+/// advanced class's key (`Gameplay::advanced_key`), such as `sniper`, and not
+/// the key of the class it belongs to, such as `agent`.
 #[cfg(feature = "flash_hud")]
-pub(crate) fn is_cover_class(loadout_key: &str) -> bool {
-    matches!(loadout_key, "gunslinger" | "sniper")
+pub(crate) fn is_cover_class(advanced_key: &str) -> bool {
+    matches!(advanced_key, "gunslinger" | "sniper")
 }
 
 /// Subtitle line for a combat NPC target based on its toughness rank and role.
@@ -405,11 +409,11 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 caster_is_player: u.id != PLAYER,
             });
         }
-        if w.rules.action && u.off_balance_until > w.now {
+        if w.rules.off_balance && u.off_balance_until > w.now {
             effects.push(flash::EffectSlot {
                 id: 0x7000_0005 ^ u.id.0,
                 name: "Off-Balance".into(),
-                description: "Vulnerable to a Fully Charged Heavy Attack (+40% damage, knockdown, double resource restore).".into(),
+                description: "A full heavy attack deals 40% more damage to this enemy, knocks it down and restores twice as much of the attacker's resource.".into(),
                 icon: "forcepush".into(),
                 positive: false,
                 quantity: 0,
@@ -960,7 +964,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 Some(((a.0 as u32).max(1), *next_at as i64, recharge_ms as i64))
             })
             .collect(),
-        cover_bar_access: is_cover_class(loadout_key),
+        cover_bar_access: is_cover_class(g.menu.gameplay.advanced_key()),
         gcd: w
             .gcd_of(PLAYER)
             .map(|(ends, length)| (ends as i64, length as i64)),
@@ -1090,25 +1094,40 @@ pub(crate) fn slot_model(
     }
 }
 
-pub(crate) fn controls_text(action: bool, pad: bool) -> &'static str {
+/// The default controls in one line. `action` is the action style, whose
+/// extra rules decide which of its controls do something.
+pub(crate) fn controls_text(action: bool, pad: bool, rules: sim::Rules) -> String {
+    let hold = if rules.block { "block or aim" } else { "aim" };
+    let when = |on: bool, text: &'static str| if on { text } else { "" };
     match (action, pad) {
-        (true, true) => {
-            "Pad: L stick move, R stick look, RT hold attack, A/B/X/Y abilities (LT: blast, kick), \
-             LB block, D-pad up rotation, R stick click lock, D-pad L/R targets, RB dodge, View camera"
-        }
-        (true, false) => {
-            "Keys: WASD move, left mouse hold attack, 1 to 0, minus and equals abilities (the last \
-             one interrupts), R rotation, Q or right mouse block, Tab target, V action camera, \
-             Shift dodge. Esc: options"
-        }
+        (true, true) => format!(
+            "Pad: L stick move, R stick look, RT hold attack, LT {hold}, {}X/Y/B abilities 1 to 3, \
+             RB with X/Y/B/A abilities 4 to 7, LB with X/Y/B/A abilities 8 to 11, LB with D-pad up \
+             rotation, A jump, {}{}D-pad up cover, D-pad down interact, R stick click lock target, \
+             View camera. Menu: options",
+            when(rules.bash, "LT+RT bash, "),
+            when(rules.dodge, "LT+A dodge, "),
+            when(rules.sprint, "L stick click sprint, "),
+        ),
+        (true, false) => format!(
+            "Keys: WASD move, left mouse hold attack, Q or right mouse {hold}, {}middle mouse lock \
+             target, Tab next target, 1 to 0, minus and equals abilities, E with 1 to 6 abilities 7 \
+             to 12, R rotation, C cover, {}{}{}V action camera. Esc: options",
+            when(rules.bash, "left mouse while blocking bash, "),
+            when(rules.dodge, "Shift dodge, "),
+            when(rules.sprint, "right Shift sprint, "),
+            when(rules.break_free, "G break free, "),
+        ),
         (false, true) => {
             "Pad: L stick move, R stick look, A/B/X/Y abilities (LT, RT, both: more bars), \
              D-pad up rotation, bumpers target. Menu: options (combat style)"
+                .into()
         }
         (false, false) => {
             "Keys: W and S move, A and D turn (strafe with right mouse held), Q and E strafe, \
              right mouse look, Shift sprint, Z walk, 1 to 0, minus and equals abilities (the last \
              one interrupts), Tab or left click target, R one-button rotation. Esc: options (loadout, combat style)"
+                .into()
         }
     }
 }
@@ -1202,7 +1221,11 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
     m.slots = slots;
     m.threats = threats(w);
     m.log = g.log.iter().rev().take(6).rev().cloned().collect();
-    m.help = controls_text(w.rules.action, pad).into();
+    m.help = controls_text(
+        g.style == viewer::options::CombatStyle::Action,
+        pad,
+        w.rules,
+    );
     let interact_key = bound(
         &g.mapper.profiles[if pad { PAD } else { KEYBOARD }],
         Action::Interact,
@@ -1384,7 +1407,8 @@ pub(crate) fn hud(
                     || (0..g.world.abilities.len() as u32)
                         .any(|i| u.caster.ready_at(i, g.world.now).is_some())
             });
-        let timer_bucket = if player_cast.is_some() || target_cast.is_some() || item_cast.is_some() {
+        let timer_bucket = if player_cast.is_some() || target_cast.is_some() || item_cast.is_some()
+        {
             (g.world.now / 33) + 1
         } else if has_timers {
             (g.world.now / 250) + 1
@@ -1392,12 +1416,9 @@ pub(crate) fn hud(
             0
         };
         let mut group_hasher = std::collections::hash_map::DefaultHasher::new();
-        for group_id in [
-            g.focus_target,
-            target_unit.and_then(|u| u.target),
-        ]
-        .into_iter()
-        .flatten()
+        for group_id in [g.focus_target, target_unit.and_then(|u| u.target)]
+            .into_iter()
+            .flatten()
         {
             if let Some(u) = g.world.unit(group_id) {
                 u.id.hash(&mut group_hasher);
@@ -1405,7 +1426,10 @@ pub(crate) fn hud(
                 u.max_hp.hash(&mut group_hasher);
                 u.resource.current.hash(&mut group_hasher);
                 u.in_combat.hash(&mut group_hasher);
-                u.caster.activating.map(|a| a.ability).hash(&mut group_hasher);
+                u.caster
+                    .activating
+                    .map(|a| a.ability)
+                    .hash(&mut group_hasher);
             }
         }
         if let Some(u) = me {
@@ -1781,6 +1805,89 @@ mod tests {
         assert!(is_cover_class("sniper"));
         assert!(is_cover_class("gunslinger"));
         assert!(!is_cover_class("guardian"));
+    }
+
+    #[test]
+    fn only_snipers_and_gunslingers_get_the_cover_bar() {
+        let mut g = crate::config::new_game(true);
+        let mut with_cover = 0;
+        for (loadout, disciplines) in input::options::DISCIPLINES.iter().enumerate() {
+            for (discipline, d) in disciplines.iter().enumerate() {
+                g.menu.gameplay.loadout = loadout;
+                g.menu.gameplay.discipline = discipline;
+                let wanted = matches!(d.advanced, "sniper" | "gunslinger");
+                assert_eq!(flash_feed(&g).cover_bar_access, wanted, "{}", d.key);
+                with_cover += usize::from(wanted);
+            }
+        }
+        // Each of the two has three disciplines.
+        assert_eq!(with_cover, 6);
+    }
+
+    #[test]
+    fn the_warnings_and_effects_follow_their_own_rules() {
+        let mut g = crate::config::new_game(true);
+        g.world.set_rules(sim::Rules::default());
+        g.world.units.clear();
+        g.world.abilities.clear();
+        let mut blow = sim::AbilityDef::instant(play::AbilityId(9003), 100, 3_000);
+        blow.activation = Some(swtor_prep::combat::Activation::Cast { ms: 2_000 });
+        blow.interruptible = false;
+        blow.defence = Defence::Staggers;
+        g.world.abilities.push(blow);
+        g.world
+            .units
+            .push(sim::Unit::new(PLAYER, 100_000, [0, 0, 0], false));
+        let mut foe = sim::Unit::new(EntityId(2), 50_000, [200, 0, 0], true);
+        foe.target = Some(PLAYER);
+        foe.off_balance_until = g.world.now + 5_000;
+        let _ = foe.caster.start(
+            0,
+            0,
+            Some(PLAYER.0),
+            swtor_prep::combat::Activation::Cast { ms: 2_000 },
+            false,
+            100,
+        );
+        g.world.units.push(foe);
+        g.world.units[0].target = Some(EntityId(2));
+
+        let says_block = |g: &Game| threats(&g.world).iter().any(|t| t.contains("BLOCK"));
+        let off_balance = |g: &Game| {
+            let feed = flash_feed(g);
+            let target = feed.target.expect("target unit");
+            target.effects.iter().any(|e| &*e.name == "Off-Balance")
+        };
+        assert!(!says_block(&g) && !off_balance(&g));
+        // The rules are set directly, because `set_rules` would clear what the
+        // enemy already has.
+        g.world.rules.block = true;
+        assert!(says_block(&g) && !off_balance(&g));
+        g.world.units[0].ranged_style = true;
+        assert!(!says_block(&g), "a ranged character cannot block");
+        g.world.rules = sim::Rules {
+            off_balance: true,
+            ..Default::default()
+        };
+        assert!(!says_block(&g) && off_balance(&g));
+    }
+
+    #[test]
+    fn the_controls_text_names_only_what_works() {
+        let none = sim::Rules::default();
+        let all = sim::Rules::all_extras();
+        let keys = controls_text(true, false, none);
+        assert!(keys.contains("lock target") && keys.contains("C cover"));
+        assert!(!keys.contains("dodge") && !keys.contains("block"));
+        let keys = controls_text(true, false, all);
+        assert!(keys.contains("Shift dodge") && keys.contains("block or aim"));
+        let pad = controls_text(true, true, all);
+        assert!(pad.contains("LT block or aim") && pad.contains("LT+A dodge"));
+        assert!(pad.contains("D-pad up cover") && pad.contains("LB"));
+        for pad in [false, true] {
+            // The other styles have no extra rules and no lock.
+            assert!(!controls_text(false, pad, none).contains("lock"));
+        }
     }
 
     #[test]
