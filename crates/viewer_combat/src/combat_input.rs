@@ -5598,9 +5598,7 @@ pub fn step(
     });
     driven::asks_from_events_at(&shown_now, now, &mut asks);
     if let Some(mut queue) = action_fx {
-        let rules = g.world.rules;
-        let shows = rules.block || rules.bash || rules.break_free;
-        viewer_bodies::fx::push_action_fx_events(&shown_now, shows, &mut queue);
+        viewer_bodies::fx::push_action_fx_events(&shown_now, g.world.rules, &mut queue);
     }
     for h in &mut held {
         let mut reactions = driven::Asks::default();
@@ -5791,7 +5789,10 @@ pub fn step(
                 }
             }
             Event::CoverChanged { who, .. } | Event::StealthChanged { who, .. } => {
-                if let Some(u) = g.world.unit(who) {
+                // SWTOR's own slide sound plays when a class with the cover
+                // ability takes cover (`viewer_fx`'s `cover_fx`).
+                let slides = matches!(e, Event::CoverChanged { in_cover: true, .. });
+                if let Some(u) = g.world.unit(who).filter(|u| !(slides && u.can_take_cover)) {
                     combat_sounds.0.push(driven::CombatSoundEvent::one_shot(
                         swtor_combat_data::combat_audio::ARMOR_FOLEY,
                         to_bevy(u.position),

@@ -1,9 +1,11 @@
-//! Action Mode combat VFX: weapon-clash/deflect sparks on `Event::Blocked`,
-//! yellow and red radiating spark telegraph emitters on enemies, and the
-//! Break Free burst effect.
+//! The effects of the optional combat rules: weapon-clash sparks on
+//! `Event::Blocked`, yellow and red radiating spark warnings on enemies, and
+//! the Break Free burst.
 //!
-//! All effects in this module are strictly gated behind `Rules::action` so
-//! Classic SWTOR visuals are completely unaffected when Action Mode is off.
+//! Each effect follows its own switch in `sim::Rules` (see
+//! [`ActionFxTrigger::allowed`]). Every switch is off outside the Action combat
+//! style, so SWTOR's own visuals stay as they are there. A warning that is
+//! still sparking when its rule turns off ends at once.
 
 use bevy::prelude::*;
 use play::EntityId;
@@ -98,6 +100,18 @@ fn radial_dir(seed: &mut u32) -> Vec3 {
     Vec3::new(r * theta.cos(), z, r * theta.sin()).normalize_or_zero()
 }
 
+/// Whether a warning goes on sparking: its attack is still to come, the
+/// attacker can still make it, and the warning's rule is on.
+fn warning_shows(
+    kind: ActionTelegraphKind,
+    until_ms: u64,
+    now_ms: u64,
+    alive: bool,
+    rules: sim::Rules,
+) -> bool {
+    alive && now_ms < until_ms && kind.allowed(rules)
+}
+
 fn actor_anchor_pos(
     who: EntityId,
     bodies: &Query<(Entity, &Body, Option<&SkinnedBody>, &GlobalTransform)>,
@@ -181,8 +195,8 @@ pub fn step_action_fx(
         *seed = 0x9a1c_3e77;
     }
 
-    let action_enabled = game.as_ref().is_some_and(|g| g.world.rules.action);
-    if !action_enabled {
+    let rules = game.as_ref().map(|g| g.world.rules);
+    if rules.is_none() {
         queue.0.clear();
         for (ent, _) in &emitters {
             commands.entity(ent).despawn();
@@ -192,9 +206,9 @@ pub fn step_action_fx(
     let assets =
         assets_cache.get_or_insert_with(|| ActionFxAssets::new(&mut meshes, &mut materials));
 
-    // 1. Process queued triggers when Action Mode is active.
-    if action_enabled && let Some(game) = game.as_ref() {
-        for trigger in queue.0.drain(..) {
+    // 1. Process queued triggers. One whose rule turned off since is dropped.
+    if let (Some(rules), Some(game)) = (rules, game.as_ref()) {
+        for trigger in queue.0.drain(..).filter(|t| t.allowed(rules)) {
             match trigger {
                 ActionFxTrigger::BlockSparks {
                     defender,
@@ -310,6 +324,8 @@ pub fn step_action_fx(
                         }
                     }
                 }
+                // `cue_cover_effects` has taken these out of the queue already.
+                ActionFxTrigger::TakeCover { .. } => {}
                 ActionFxTrigger::BreakFreeBurst { who } => {
                     let Some((_, pos)) =
                         actor_anchor_pos(who, &bodies, &places, &["vfx_chest", "Chest"], 1.15)
@@ -369,7 +385,7 @@ pub fn step_action_fx(
                 .world
                 .unit(em.who)
                 .is_some_and(|u| u.alive() && u.stunned_until <= now_ms);
-            if !alive || now_ms >= em.until_ms {
+            if !warning_shows(em.kind, em.until_ms, now_ms, alive, rules) {
                 commands.entity(ent).despawn();
                 continue;
             }
@@ -473,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn push_action_fx_events_is_a_noop_when_action_mode_is_off() {
+    fn each_effect_follows_its_own_rule() {
         let events = vec![
             sim::Event::Blocked {
                 by: EntityId(2),
@@ -490,16 +506,72 @@ mod tests {
                 radius_cm: 200,
                 until: 2000,
             },
+            sim::Event::Telegraph {
+                by: EntityId(3),
+                ability: play::AbilityId(12),
+                kind: sim::TelegraphKind::RedSparks,
+                center: [0, 0, 0],
+                radius_cm: 200,
+                until: 2000,
+            },
             sim::Event::BrokeFree {
                 who: EntityId(1),
                 immune_until: 5000,
             },
         ];
-        let mut q = ActionFxQueue::default();
-        push_action_fx_events(&events, false, &mut q);
-        assert!(q.0.is_empty());
+        let queued = |rules: sim::Rules| {
+            let mut q = ActionFxQueue::default();
+            push_action_fx_events(&events, rules, &mut q);
+            q.0
+        };
+        let off = sim::Rules::default();
+        assert!(queued(off).is_empty());
+        assert_eq!(queued(sim::Rules::all_extras()).len(), 4);
+        // Dodging has no effect here.
+        assert!(queued(sim::Rules { dodge: true, ..off }).is_empty());
+        assert!(matches!(
+            queued(sim::Rules { block: true, ..off })[..],
+            [
+                ActionFxTrigger::BlockSparks { .. },
+                ActionFxTrigger::StartTelegraph {
+                    kind: ActionTelegraphKind::YellowSparks,
+                    ..
+                },
+            ]
+        ));
+        assert!(matches!(
+            queued(sim::Rules { bash: true, ..off })[..],
+            [ActionFxTrigger::StartTelegraph {
+                kind: ActionTelegraphKind::RedSparks,
+                ..
+            }]
+        ));
+        assert!(matches!(
+            queued(sim::Rules {
+                break_free: true,
+                ..off
+            })[..],
+            [ActionFxTrigger::BreakFreeBurst { .. }]
+        ));
+    }
 
-        push_action_fx_events(&events, true, &mut q);
-        assert_eq!(q.0.len(), 3);
+    #[test]
+    fn a_warning_ends_when_its_rule_turns_off() {
+        use ActionTelegraphKind::{RedSparks, YellowSparks};
+        let block = sim::Rules {
+            block: true,
+            ..Default::default()
+        };
+        assert!(warning_shows(YellowSparks, 2_000, 1_000, true, block));
+        assert!(!warning_shows(RedSparks, 2_000, 1_000, true, block));
+        assert!(!warning_shows(
+            YellowSparks,
+            2_000,
+            1_000,
+            true,
+            sim::Rules::default()
+        ));
+        assert!(!warning_shows(YellowSparks, 2_000, 2_000, true, block));
+        assert!(!warning_shows(YellowSparks, 2_000, 1_000, false, block));
     }
 }

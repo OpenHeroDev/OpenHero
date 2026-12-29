@@ -480,7 +480,7 @@ pub enum ActionTelegraphKind {
     RedSparks,
 }
 
-/// Queued Action Mode VFX trigger drained each frame by `viewer_fx`.
+/// A queued effect trigger of the fight, drained each frame by `viewer_fx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionFxTrigger {
     BlockSparks {
@@ -499,24 +499,61 @@ pub enum ActionFxTrigger {
     BreakFreeBurst {
         who: EntityId,
     },
+    /// SWTOR's own effect for taking cover: the slide's sound and its dust.
+    TakeCover {
+        who: EntityId,
+    },
 }
 
-/// Queue of Action Mode VFX triggers.
+impl ActionFxTrigger {
+    /// Whether the rules in force let this effect show. The block's sparks and
+    /// the yellow warning of an attack to block follow the block rule. The red
+    /// warning of a cast to interrupt follows the bash rule, and the burst
+    /// follows the break free rule. Taking cover and ending a warning need no
+    /// rule.
+    pub fn allowed(&self, rules: sim::Rules) -> bool {
+        match self {
+            ActionFxTrigger::BlockSparks { .. } => rules.block,
+            ActionFxTrigger::StartTelegraph { kind, .. } => kind.allowed(rules),
+            ActionFxTrigger::BreakFreeBurst { .. } => rules.break_free,
+            ActionFxTrigger::StopTelegraph { .. } | ActionFxTrigger::TakeCover { .. } => true,
+        }
+    }
+}
+
+impl ActionTelegraphKind {
+    /// Whether the rules in force let this warning show.
+    pub fn allowed(self, rules: sim::Rules) -> bool {
+        match self {
+            ActionTelegraphKind::YellowSparks => rules.block,
+            ActionTelegraphKind::RedSparks => rules.bash,
+        }
+    }
+}
+
+/// Queue of the fight's effect triggers.
 #[derive(Resource, Default)]
 pub struct ActionFxQueue(pub Vec<ActionFxTrigger>);
 
-/// Translates simulation events into Action Mode VFX triggers when
-/// `rules_action` is true. Leaves `queue` untouched when Action Mode is off.
-pub fn push_action_fx_events(events: &[sim::Event], rules_action: bool, queue: &mut ActionFxQueue) {
-    if !rules_action {
-        return;
-    }
+/// Translates simulation events into effect triggers. An event whose rule is
+/// off queues nothing. Taking cover needs no rule, because cover works in every
+/// combat style.
+pub fn push_action_fx_events(events: &[sim::Event], rules: sim::Rules, queue: &mut ActionFxQueue) {
+    let mut push = |trigger: ActionFxTrigger| {
+        if trigger.allowed(rules) {
+            queue.0.push(trigger);
+        }
+    };
     for e in events {
         match *e {
+            sim::Event::CoverChanged {
+                who,
+                in_cover: true,
+            } => push(ActionFxTrigger::TakeCover { who }),
             sim::Event::Blocked {
                 by, on, perfect, ..
             } => {
-                queue.0.push(ActionFxTrigger::BlockSparks {
+                push(ActionFxTrigger::BlockSparks {
                     defender: on,
                     attacker: by,
                     perfect,
@@ -528,7 +565,7 @@ pub fn push_action_fx_events(events: &[sim::Event], rules_action: bool, queue: &
                 until,
                 ..
             } => {
-                queue.0.push(ActionFxTrigger::StartTelegraph {
+                push(ActionFxTrigger::StartTelegraph {
                     who: by,
                     kind: ActionTelegraphKind::YellowSparks,
                     until_ms: until,
@@ -540,7 +577,7 @@ pub fn push_action_fx_events(events: &[sim::Event], rules_action: bool, queue: &
                 until,
                 ..
             } => {
-                queue.0.push(ActionFxTrigger::StartTelegraph {
+                push(ActionFxTrigger::StartTelegraph {
                     who: by,
                     kind: ActionTelegraphKind::RedSparks,
                     until_ms: until,
@@ -550,10 +587,10 @@ pub fn push_action_fx_events(events: &[sim::Event], rules_action: bool, queue: &
             | sim::Event::CastBroken { by: who, .. }
             | sim::Event::Died { who }
             | sim::Event::Stunned { who, .. } => {
-                queue.0.push(ActionFxTrigger::StopTelegraph { who });
+                push(ActionFxTrigger::StopTelegraph { who });
             }
             sim::Event::BrokeFree { who, .. } => {
-                queue.0.push(ActionFxTrigger::BreakFreeBurst { who });
+                push(ActionFxTrigger::BreakFreeBurst { who });
             }
             _ => {}
         }

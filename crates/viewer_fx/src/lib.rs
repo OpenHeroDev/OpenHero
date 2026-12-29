@@ -61,7 +61,12 @@ impl Plugin for FxPlugin {
             .add_systems(
                 Update,
                 (
-                    (release_held_hits, fx::spawn_fx, fx::watch_activations)
+                    (
+                        release_held_hits,
+                        fx::cue_cover_effects,
+                        fx::spawn_fx,
+                        fx::watch_activations,
+                    )
                         .chain()
                         .after(viewer_bodies::attach_drivers)
                         .before(viewer_bodies::animate_skinned_bodies),
