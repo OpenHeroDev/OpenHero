@@ -372,6 +372,28 @@ impl Amounts {
         })
     }
 
+    /// These amounts together with what another copy of the game wrote.
+    /// `base` is what the file held when these amounts were last read or
+    /// written, and `on_disk` is what it holds now. What was earned and spent
+    /// here since then is applied to `on_disk`.
+    pub fn join(&self, base: &Self, on_disk: &Self, now: i64) -> Self {
+        let mut out = on_disk.clone();
+        for (id, mine) in &self.0 {
+            let before = base.0.get(id).copied().unwrap_or_default();
+            let held = out.0.entry(*id).or_default();
+            let change = i64::from(mine.amount) - i64::from(before.amount);
+            held.amount = (i64::from(held.amount) + change).clamp(0, i64::from(u32::MAX)) as u32;
+            let earned = mine
+                .week
+                .counts(now)
+                .saturating_sub(before.week.counts(now));
+            if earned > 0 {
+                held.week.add(earned, now);
+            }
+        }
+        out
+    }
+
     /// Writes the amounts. The amounts of the write before stay in a backup,
     /// which reaches the disk before the file is replaced.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -633,6 +655,34 @@ mod tests {
             std::env::temp_dir().join(format!("openhero-currencies-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn two_copies_of_the_game_keep_both_earnings() {
+        let table = table();
+        let (tech, relics) = (table.get(56).unwrap(), table.get(64).unwrap());
+        let mut base = Wallet::default();
+        base.earn(tech, 100, RESET);
+        base.earn(relics, 10, RESET);
+        let (mut here, mut there) = (base.clone(), base.clone());
+        here.earn(tech, 30, RESET + DAY);
+        here.earn(relics, 5, RESET + DAY);
+        there.earn(tech, 7, RESET + DAY);
+        there.earn(relics, 20, RESET + DAY);
+        there.pay(&table, &[price(56, 50)]).unwrap();
+        let now = RESET + DAY;
+        let both = Wallet {
+            legacy: here.legacy.join(&base.legacy, &there.legacy, now),
+            character: here.character.join(&base.character, &there.character, now),
+        };
+        assert_eq!(both.amount(tech), 100 + 30 + 7 - 50);
+        assert_eq!(both.amount(relics), 35);
+        assert_eq!(both.earned_this_week(relics, now), 35);
+        // Nothing changed here, so the other copy's amounts stand.
+        assert_eq!(
+            base.legacy.join(&base.legacy, &there.legacy, now),
+            there.legacy
+        );
     }
 
     #[test]

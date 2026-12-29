@@ -45,6 +45,8 @@ struct Files {
 #[derive(Resource, Default)]
 pub(crate) struct Purse {
     table: Option<Arc<CurrencyTable>>,
+    /// The install was read, and it has no currency table.
+    no_table: bool,
     wallet: Wallet,
     files: Option<Files>,
     /// The character being played.
@@ -126,8 +128,39 @@ impl Purse {
         Ok(())
     }
 
+    /// Takes over what another copy of the game wrote to the legacy's file
+    /// since it was last read or written here. What was earned and spent here
+    /// stays.
+    fn join_legacy(&mut self) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+        let Some(files) = &mut self.files else {
+            return Ok(());
+        };
+        let (path, known) = &mut files.legacy;
+        let on_disk = match std::fs::read_to_string(&*path) {
+            Ok(text) => text,
+            // A file that is gone or no text is written again.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => {
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        if on_disk == *known {
+            return Ok(());
+        }
+        if let (Some(base), Some(theirs)) =
+            (Amounts::from_text(known), Amounts::from_text(&on_disk))
+        {
+            self.wallet.legacy = self.wallet.legacy.join(&base, &theirs, self.now);
+            *known = on_disk;
+            self.stale = true;
+        }
+        Ok(())
+    }
+
     /// Writes the amounts that changed.
     fn save(&mut self) -> std::io::Result<()> {
+        self.join_legacy()?;
         if let Some(files) = &mut self.files {
             for (amounts, (path, written)) in [
                 (&self.wallet.legacy, &mut files.legacy),
@@ -152,6 +185,12 @@ impl Purse {
             .filter(|_| self.owner == Some(self.player))
     }
 
+    /// Whether the table and the character's amounts are read, or there is no
+    /// table to wait for.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.no_table || self.ready().is_some()
+    }
+
     /// The currency an item is, by its record id. `None` as long as the
     /// currencies are not read, so the item goes to the bag. It is taken from
     /// there later.
@@ -169,6 +208,9 @@ impl Purse {
             return Ok(Vec::new());
         };
         self.stale = true;
+        // Before the copy, so that taking the earning back leaves what
+        // another copy of the game earned.
+        self.join_legacy()?;
         let before = self.wallet.clone();
         let mut lines = Vec::new();
         for (id, amount) in gains {
@@ -326,7 +368,9 @@ impl Purse {
     }
 
     /// A row for every currency, for the currency tab and the tooltips. The
-    /// movie leaves out a currency the player has none of.
+    /// movie lists a currency once the player has some of it. A currency that
+    /// is spent afterwards stays in the list with an amount of 0 until the
+    /// movie loads the tab again, so its row has to be sent too.
     fn rows(&self) -> Vec<CurrencyEntry> {
         let Some(table) = self.ready() else {
             return Vec::new();
@@ -411,6 +455,7 @@ pub(super) fn sync(
                 if table.is_none() {
                     warn!("currencies: the install has no currency table");
                 }
+                purse.no_table = table.is_none();
                 purse.table = table.map(Arc::new);
                 purse.stale = true;
                 *reading = Reading::Done;
@@ -641,6 +686,35 @@ mod tests {
         assert_eq!(row(&purse, "Tech Fragments").amount, 200);
         assert_eq!(row(&purse, "Relics of Ossus").current_weekly, 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_copies_of_the_game_keep_both_earnings_of_the_legacy() {
+        let dir = folder("two-copies");
+        let mut here = test_purse(Some(&dir));
+        let mut there = test_purse(Some(&dir));
+        here.earn(&[(56, 100)]).unwrap();
+        there.earn(&[(56, 30)]).unwrap();
+        assert_eq!(row(&there, "Tech Fragments").amount, 130);
+        assert!(here.pay(&[price(56, 40, "Tech Fragments")]));
+        here.save().unwrap();
+        assert_eq!(row(&here, "Tech Fragments").amount, 90);
+        assert_eq!(row(&test_purse(Some(&dir)), "Tech Fragments").amount, 90);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_purse_is_settled_once_there_is_nothing_to_wait_for() {
+        assert!(!Purse::default().is_settled());
+        let none = Purse {
+            no_table: true,
+            ..Default::default()
+        };
+        assert!(none.is_settled());
+        let mut purse = test_purse(None);
+        assert!(purse.is_settled());
+        purse.player = Some(8);
+        assert!(!purse.is_settled(), "another character's amounts");
     }
 
     #[test]
