@@ -750,6 +750,38 @@ fn dump_player_cast_bar() {
     }
 }
 
+/// The game asks for the tactical style's arrangement while the HUD is still
+/// loading, when that style was on at the last exit.
+#[test]
+#[ignore]
+fn live_layout_overrides_hold_when_set_before_the_hud_is_ready() {
+    let root = tor_vfs::Install::find().expect("no SWTOR install found");
+    let corner = |overrides: Vec<crate::game::ProfileOption>| {
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let mut hud = FlashHud::new(install, 1920, 1080).expect("boot FlashHud");
+        assert_ne!(hud.stage(), Stage::Ready);
+        hud.set_layout_overrides(overrides);
+        let dt = std::time::Duration::from_secs_f64(1.0 / 30.0);
+        for _ in 0..200 {
+            hud.tick(dt);
+            if matches!(hud.stage(), Stage::Ready) {
+                break;
+            }
+        }
+        assert_eq!(hud.stage(), Stage::Ready);
+        hud.get("_global.as.Menubar.m_menubar", "m_anchorAlignment")
+    };
+    let top_right = crate::game::ProfileOption {
+        bucket: "MenuBar_v2".into(),
+        option: "anchorAlignment".into(),
+        value: OptionValue::Number(4.0),
+    };
+    let own = corner(vec![]);
+    assert!(own.is_some());
+    assert_ne!(own.as_deref(), Some("Number(4.0)"));
+    assert_eq!(corner(vec![top_right]).as_deref(), Some("Number(4.0)"));
+}
+
 /// A conversation or the galaxy map hides the menubar, and the movie fills
 /// the dropdowns with its own items when it comes back.
 #[test]

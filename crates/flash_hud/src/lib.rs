@@ -1704,6 +1704,7 @@ impl FlashHud {
                 self.enable_movable_windows();
                 self.hide_empty_party_frames();
                 self.send_default_gui_options();
+                self.send_layout_overrides(&[]);
                 while let Some(cmd) = self.queued.pop_front() {
                     match cmd {
                         QueuedCommand::Invoke(name, args) => self.dispatch(&name, args),
@@ -2257,12 +2258,18 @@ impl FlashHud {
     /// saved of it, does not change.
     pub fn set_layout_overrides(&mut self, overrides: Vec<game::ProfileOption>) {
         let old = std::mem::replace(&mut self.layout_overrides, overrides);
-        if self.stage != Stage::Ready {
-            return;
+        // The HUD gets those set earlier when it is ready.
+        if self.stage == Stage::Ready {
+            self.send_layout_overrides(&old);
         }
+    }
+
+    /// Tells the interface what the overrides change, when it was last told
+    /// `old`.
+    fn send_layout_overrides(&mut self, old: &[game::ProfileOption]) {
         let changes = override_changes(
             &self.bridge.borrow().profile_edits,
-            &old,
+            old,
             &self.layout_overrides,
         );
         for option in changes {
