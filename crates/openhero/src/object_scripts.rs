@@ -332,6 +332,7 @@ mod tests {
     /// remembers the rest for it.
     #[test]
     fn an_objects_script_sees_what_the_script_runner_last_saw() {
+        let _guard = viewer_area::hydra_runner::test_guard();
         const CHOICE: u64 = 0xa1_0070;
         let set = |value: &str| Group {
             actions: vec![act("=", value, Some(("qst.a.choice", Some(CHOICE))))],

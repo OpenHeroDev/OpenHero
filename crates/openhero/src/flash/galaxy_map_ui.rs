@@ -883,6 +883,7 @@ mod tests {
         let _live = super::super::live_trace_tests::LIVE_STATE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _guard = viewer_area::hydra_runner::test_guard();
         let class = "sith_warrior";
         viewer::run_env::set("OPENHERO_CLASS", class);
         let install = Arc::new(tor_vfs::Install::open(&root).expect("open the install"));
