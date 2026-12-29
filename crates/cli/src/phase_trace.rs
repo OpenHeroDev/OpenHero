@@ -8,7 +8,9 @@ use std::path::Path;
 
 use fmt_swtor::gom::known::PhaseRecord;
 use sim::quests::Log;
-use swtor_combat_data::conditions::{PlayerContext, evaluate_by_id};
+use swtor_combat_data::conditions::{
+    Fact, PlayerContext, class_record, evaluate_by_id, quest_owners,
+};
 use swtor_story::phase_access::PhaseAccess;
 use swtor_story::phases::{PhaseOverlay, PhaseRuleTable, VisibilityInput, resolve_visibility};
 use swtor_story::placeables::{PlaceableMeta, placeable_meta};
@@ -112,11 +114,14 @@ fn gateway_eligible_summary(
     log: &Log,
     access: &PhaseAccess,
 ) -> (bool, String) {
-    let Ok(fields) = catalog.fields_by_name(install, phs_fqn) else {
+    // The catalog finds no phase by its name alone. The game reads them by
+    // the start of the name too.
+    let found = catalog.records_starting_with(install, phs_fqn);
+    let Some((_, _, fields)) = found.into_iter().find(|(_, name, _)| name == phs_fqn) else {
         return (false, format!("no record {phs_fqn}"));
     };
     let phs = PhaseRecord::from_fields(&fields);
-    let class_id = catalog.id_by_name(install, &format!("class.pc.{class}"));
+    let class_id = catalog.id_by_name(install, &class_record(class));
     if !phs.required_classes.is_empty()
         && class_id.is_none_or(|id| !phs.required_classes.contains(&id))
     {
@@ -253,6 +258,7 @@ fn trace_2_jedi_knight_ship(install: &Install, catalog: &PrototypeCatalog, rules
     let overlay = PhaseOverlay::new();
     let pctx = PlayerContext {
         level: 1,
+        filled: vec![Fact::Missions],
         ..Default::default()
     };
     let cond_result = alliance_meta
@@ -304,7 +310,9 @@ fn trace_2_jedi_knight_ship(install: &Install, catalog: &PrototypeCatalog, rules
     );
 
     let mut pctx_kotfe = pctx;
-    pctx_kotfe.quest_variables.insert(0x000c_9bfe_0000_0002, 1);
+    // The condition names the first KOTFE chapter by the id of its texts.
+    let chapter = quest_owners(install, catalog).get(&0x000c_9bfe_0000_0000);
+    pctx_kotfe.completed_quests.extend(chapter);
     let cond_result_b = alliance_meta
         .client_visibility_conditional_id
         .and_then(|cid| evaluate_by_id(install, catalog, cid, &pctx_kotfe));

@@ -387,7 +387,7 @@ const QUEST_LINKS: u64 = 0x4000_0034_b21e_56a2;
 
 /// Each quest's record id by the quest's text id (`fmt_swtor::qst::TITLE`),
 /// read once.
-fn quest_owners(install: &Install, catalog: &PrototypeCatalog) -> &'static HashMap<u64, u64> {
+pub fn quest_owners(install: &Install, catalog: &PrototypeCatalog) -> &'static HashMap<u64, u64> {
     static OWNERS: OnceLock<HashMap<u64, u64>> = OnceLock::new();
     OWNERS.get_or_init(|| {
         let fields = catalog.fields_by_name(install, QUEST_LINKS_RECORD).ok();
