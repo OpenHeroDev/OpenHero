@@ -44,13 +44,19 @@ impl QuestIndex {
     /// waiting for it.
     pub fn loaded(&mut self) -> Option<&swtor_story::quests::Missions> {
         if self.missions.is_none() {
+            use std::sync::mpsc::TryRecvError;
             let read = self
                 .pending
                 .as_ref()
-                .and_then(|p| p.lock().ok().and_then(|r| r.try_recv().ok()));
-            if read.is_some() {
-                self.missions = read;
-                self.pending = None;
+                .and_then(|p| p.lock().ok().map(|r| r.try_recv()));
+            match read {
+                Some(Ok(missions)) => {
+                    self.missions = Some(missions);
+                    self.pending = None;
+                }
+                // The read broke off, so there is nothing left to wait for.
+                Some(Err(TryRecvError::Disconnected)) => self.pending = None,
+                Some(Err(TryRecvError::Empty)) | None => {}
             }
         }
         self.missions.as_ref()
