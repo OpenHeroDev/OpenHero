@@ -14,6 +14,7 @@
 pub mod attack;
 pub mod bar;
 pub mod camera;
+pub mod cover;
 pub mod interact;
 pub mod motion;
 pub mod queue;
@@ -22,6 +23,7 @@ pub mod rotation;
 pub mod steer;
 pub mod tactical;
 pub mod targeting;
+pub mod weapon_feel;
 
 /// An ability's id, as the GOM names it (`abl.*`); kept as a hash so a
 /// renamed display string never breaks a binding or a rotation.
@@ -40,6 +42,35 @@ pub enum Aim {
     /// A direction, for cones and dashes in the action camera.
     Facing([f32; 3]),
     None,
+}
+
+/// A natural cover spot of an area, in the sim's axes and centimetres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoverPoint {
+    /// Where the unit crouches.
+    pub position: [i32; 3],
+    /// The direction the cover protects from, in degrees (`0..360`). 0 is
+    /// along +y and 90 is along +x.
+    pub facing_deg: i32,
+    /// Half the length of the cover's edge.
+    pub half_length_cm: i32,
+    /// Height of the edge above the spot. The game's data also has negative
+    /// and very tall values.
+    pub height_cm: i32,
+}
+
+/// What a unit does about cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverOrder {
+    /// Leaves cover, or rolls to the nearest spot, or crouches in place if
+    /// there is none.
+    Toggle,
+    /// Goes to this spot, by its index in the world's list. A unit in cover
+    /// can go straight to another spot.
+    Take(usize),
+    /// Crouches in place.
+    Crouch,
+    Leave,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +92,12 @@ pub enum Intent {
     },
     /// Start (true) or stop (false) blocking.
     Block(bool),
+    /// Start (true) or stop (false) aiming with a ranged weapon.
+    Aim(bool),
+    /// Whose head or weak point the crosshair is on. Sent only when it
+    /// changes.
+    HeadAim(Option<EntityId>),
+    Cover(CoverOrder),
     /// Start (true) or stop (false) Action Mode combat sprint.
     Sprint(bool),
     /// Interrupt bash while blocking or via dedicated Bash keybind.

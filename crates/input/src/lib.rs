@@ -8,7 +8,8 @@
 //!
 //! Gamepads get chords: hold a trigger and a face button picks a slot on
 //! another bar (a "cross hotbar"), so 4 face buttons x (none, LT, RT, LT+RT)
-//! reach 16 abilities without a mouse.
+//! reach 16 abilities without a mouse. The action scheme holds a bumper
+//! instead, because its triggers block and attack.
 
 pub mod graphics;
 pub mod options;
@@ -131,6 +132,9 @@ pub enum Action {
     PickRight,
     /// In the tactical style: lines up what the chosen card shows.
     PickUse,
+    /// Held: the keys for slots 1 to 6 of the main bar use slots 7 to 12
+    /// (`Mapper::press`).
+    AbilityGroup,
 }
 
 /// Held buttons that change what other buttons do (gamepad bars).
@@ -138,6 +142,40 @@ pub enum Action {
 pub struct Modifiers {
     pub lt: bool,
     pub rt: bool,
+    pub lb: bool,
+    pub rb: bool,
+}
+
+impl Modifiers {
+    pub const NONE: Modifiers = Modifiers::triggers(false, false);
+    pub const LB: Modifiers = Modifiers {
+        lb: true,
+        ..Modifiers::NONE
+    };
+    pub const RB: Modifiers = Modifiers {
+        rb: true,
+        ..Modifiers::NONE
+    };
+
+    /// The triggers alone, with no bumper held.
+    pub const fn triggers(lt: bool, rt: bool) -> Modifiers {
+        Modifiers {
+            lt,
+            rt,
+            lb: false,
+            rb: false,
+        }
+    }
+
+    /// Each modifier with its name in a profile file.
+    fn named(self) -> [(bool, &'static str); 4] {
+        [
+            (self.lt, "lt"),
+            (self.rt, "rt"),
+            (self.lb, "lb"),
+            (self.rb, "rb"),
+        ]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -159,8 +197,33 @@ pub struct Profile {
     pub invert_y: bool,
     /// Which triggers act as bar modifiers. A trigger that isn't one is an
     /// ordinary button (the action scheme's attack on the right trigger).
+    /// A bumper works the same way.
     pub chord_triggers: Modifiers,
+    /// Which set of default action controls this profile has been brought up
+    /// to ([`Profile::migrate_action`]). It is 0 in the other styles, and in
+    /// a file saved before the marker existed.
+    pub action_version: u32,
 }
+
+/// The current set of default action controls.
+pub const ACTION_VERSION: u32 = 1;
+
+/// What the action scheme's gamepad does while a bumper is held. The first
+/// list is the right bumper's, and the second is the left bumper's.
+const RB_CHORDS: [(PadButton, Action); 5] = [
+    (PadButton::West, Action::Slot { bar: 0, slot: 3 }),
+    (PadButton::North, Action::Slot { bar: 0, slot: 4 }),
+    (PadButton::East, Action::Slot { bar: 0, slot: 5 }),
+    (PadButton::South, Action::Slot { bar: 0, slot: 6 }),
+    (PadButton::DPadDown, Action::Slot { bar: 0, slot: 11 }),
+];
+const LB_CHORDS: [(PadButton, Action); 5] = [
+    (PadButton::West, Action::Slot { bar: 0, slot: 7 }),
+    (PadButton::North, Action::Slot { bar: 0, slot: 8 }),
+    (PadButton::East, Action::Slot { bar: 0, slot: 9 }),
+    (PadButton::South, Action::Slot { bar: 0, slot: 10 }),
+    (PadButton::DPadUp, Action::Rotation),
+];
 
 impl Default for Profile {
     fn default() -> Self {
@@ -171,6 +234,7 @@ impl Default for Profile {
             mouse_speed: 1.0,
             invert_y: false,
             chord_triggers: Modifiers::default(),
+            action_version: 0,
         }
     }
 }
@@ -281,7 +345,10 @@ impl Profile {
 
     /// The opt-in action style on keyboard and mouse: the classic scheme
     /// plus a held attack on the left mouse button, block on Q or the right
-    /// mouse button, dodge on Shift, and V for the action camera.
+    /// mouse button, target lock on the middle mouse button, dodge on Shift,
+    /// and V for the action camera. The client turns block into aim for a
+    /// ranged character. Bash has no key, because a left click while
+    /// blocking bashes. E held turns the keys 1 to 6 into slots 7 to 12.
     pub fn keyboard_action() -> Self {
         let mut p = Profile::keyboard_mouse();
         let none = Modifiers::default();
@@ -294,10 +361,12 @@ impl Profile {
             .bind(Source::Key("ShiftLeft".into()), none, Action::Dodge)
             // Right Shift runs, because Shift is the dodge key here.
             .bind(Source::Key("ShiftRight".into()), none, Action::Sprint)
-            .bind(Source::Mouse(2), none, Action::Bash)
+            .bind(Source::Mouse(2), none, Action::LockTarget)
+            .bind(Source::Key("KeyE".into()), none, Action::AbilityGroup)
             .bind(Source::Key("KeyG".into()), none, Action::BreakFree)
             .bind(Source::Key("KeyH".into()), none, Action::SwapShoulder)
             .bind(Source::Key("Backquote".into()), none, Action::BarSwap);
+        p.action_version = ACTION_VERSION;
         p
     }
 
@@ -330,7 +399,7 @@ impl Profile {
     pub fn gamepad_tactical() -> Self {
         use PadButton::{DPadDown, DPadLeft, DPadRight, DPadUp};
         let mut p = Profile::gamepad();
-        let held = |lt, rt| Modifiers { lt, rt };
+        let held = Modifiers::triggers;
         p.bind(
             Source::Pad(DPadLeft),
             held(false, false),
@@ -357,7 +426,7 @@ impl Profile {
         let mut p = Profile {
             dead_zone: 0.15,
             look_speed: 3.0,
-            chord_triggers: Modifiers { lt: true, rt: true },
+            chord_triggers: Modifiers::triggers(true, true),
             ..Default::default()
         };
         let faces = [South, East, West, North];
@@ -366,7 +435,7 @@ impl Profile {
             for (slot, b) in faces.iter().enumerate() {
                 p.bind(
                     Source::Pad(*b),
-                    Modifiers { lt: *lt, rt: *rt },
+                    Modifiers::triggers(*lt, *rt),
                     Action::Slot {
                         bar: bar as u8,
                         slot: slot as u8,
@@ -387,22 +456,25 @@ impl Profile {
         p
     }
 
-    /// The Elder Scrolls Online inspired action-camera gamepad scheme:
-    /// right trigger attacks (tap light, hold heavy), left trigger blocks,
-    /// `West`/`North`/`East`/`LeftBumper`/`RightBumper` fire the five active
-    /// bar slots (`LeftBumper + RightBumper` for the 6th Ultimate slot in
-    /// `play`), `South` jumps (`LeftTrigger + South` dodges), `DPadLeft` swaps
-    /// bars, `DPadDown` interacts, `DPadRight` swaps shoulder, `LeftStick`
-    /// sprints, and `RightStick` sets Target Focus.
+    /// The action style's gamepad scheme. The left trigger blocks or aims,
+    /// and the right trigger attacks. X, Y and B use slots 1 to 3. With the
+    /// right bumper held, X, Y, B, A and D-pad down use slots 4 to 7 and 12.
+    /// With the left bumper held, X, Y, B and A use slots 8 to 11, and D-pad
+    /// up is the one-button rotation. A jumps, and dodges while the left
+    /// trigger is held. The right stick's click locks the target, the left
+    /// stick's click sprints, D-pad up takes cover, D-pad down interacts,
+    /// D-pad left swaps bars and D-pad right swaps the camera's shoulder.
     pub fn gamepad_action() -> Self {
         use PadButton::*;
         let mut p = Profile {
             dead_zone: 0.15,
             look_speed: 3.0,
             chord_triggers: Modifiers {
-                lt: false,
-                rt: false,
+                lb: true,
+                rb: true,
+                ..Modifiers::NONE
             },
+            action_version: ACTION_VERSION,
             ..Default::default()
         };
         let none = Modifiers::default();
@@ -411,26 +483,120 @@ impl Profile {
             .bind(Source::Pad(West), none, Action::Slot { bar: 0, slot: 0 })
             .bind(Source::Pad(North), none, Action::Slot { bar: 0, slot: 1 })
             .bind(Source::Pad(East), none, Action::Slot { bar: 0, slot: 2 })
-            .bind(
-                Source::Pad(LeftBumper),
-                none,
-                Action::Slot { bar: 0, slot: 3 },
-            )
-            .bind(
-                Source::Pad(RightBumper),
-                none,
-                Action::Slot { bar: 0, slot: 4 },
-            )
             .bind(Source::Pad(South), none, Action::Jump)
             .bind(Source::Pad(DPadLeft), none, Action::BarSwap)
             .bind(Source::Pad(DPadDown), none, Action::Interact)
-            .bind(Source::Pad(DPadUp), none, Action::Rotation)
+            .bind(Source::Pad(DPadUp), none, Action::TakeCover)
             .bind(Source::Pad(DPadRight), none, Action::SwapShoulder)
             .bind(Source::Pad(LeftStick), none, Action::Sprint)
             .bind(Source::Pad(RightStick), none, Action::LockTarget)
             .bind(Source::Pad(Start), none, Action::Menu)
             .bind(Source::Pad(Select), none, Action::ToggleActionCamera);
+        for (when, chords) in [(Modifiers::RB, RB_CHORDS), (Modifiers::LB, LB_CHORDS)] {
+            for (button, action) in chords {
+                p.bind(Source::Pad(button), when, action);
+            }
+        }
         p
+    }
+
+    fn has(&self, action: Action) -> bool {
+        self.binds.values().any(|a| *a == action)
+    }
+
+    /// Binds `source` only if nothing is bound to it with these modifiers.
+    fn bind_unused(&mut self, source: Source, when: Modifiers, action: Action) {
+        self.binds.entry(Binding { source, when }).or_insert(action);
+    }
+
+    /// Brings a saved action profile up to the current default controls, once.
+    /// Only a button that still does what the old defaults gave it changes,
+    /// so a key the player chose stays. Returns true when the profile has to
+    /// be saved, which keeps the marker that stops a second run.
+    ///
+    /// Call it only on a profile of the action style.
+    pub fn migrate_action(&mut self) -> bool {
+        if self.action_version >= ACTION_VERSION {
+            return false;
+        }
+        self.action_version = ACTION_VERSION;
+        let is_pad = |b: &Binding| matches!(b.source, Source::Pad(_));
+        let has_pad = self.binds.keys().any(is_pad);
+        let has_keys = self.binds.keys().any(|b| !is_pad(b));
+        if has_keys {
+            self.migrate_action_keys();
+        }
+        if has_pad {
+            self.migrate_action_pad();
+        }
+        true
+    }
+
+    /// The middle mouse button moves from Bash to the target lock, and the
+    /// new ability group key is added.
+    fn migrate_action_keys(&mut self) {
+        let none = Modifiers::default();
+        let middle = Binding {
+            source: Source::Mouse(2),
+            when: none,
+        };
+        if !self.has(Action::LockTarget) && self.binds.get(&middle) == Some(&Action::Bash) {
+            self.binds.insert(middle, Action::LockTarget);
+        }
+        if !self.has(Action::AbilityGroup) {
+            self.bind_unused(Source::Key("KeyE".into()), none, Action::AbilityGroup);
+        }
+    }
+
+    /// The bumpers become modifiers if both still have their old slots, or
+    /// none at all. D-pad up then takes cover if it is still the rotation.
+    fn migrate_action_pad(&mut self) {
+        let none = Modifiers::default();
+        let plain = |b: PadButton| Binding {
+            source: Source::Pad(b),
+            when: none,
+        };
+        let bumpers = [(PadButton::LeftBumper, 3), (PadButton::RightBumper, 4)];
+        let free = bumpers.iter().all(|(b, slot)| {
+            self.binds.get(&plain(*b)).is_none_or(|a| {
+                *a == Action::Slot {
+                    bar: 0,
+                    slot: *slot,
+                }
+            })
+        });
+        if free {
+            for (b, _) in bumpers {
+                self.binds.remove(&plain(b));
+            }
+            self.chord_triggers.lb = true;
+            self.chord_triggers.rb = true;
+            for (when, chords) in [(Modifiers::RB, RB_CHORDS), (Modifiers::LB, LB_CHORDS)] {
+                for (button, action) in chords {
+                    self.bind_unused(Source::Pad(button), when, action);
+                }
+            }
+            let up = plain(PadButton::DPadUp);
+            if !self.has(Action::TakeCover) && self.binds.get(&up) == Some(&Action::Rotation) {
+                self.binds.insert(up, Action::TakeCover);
+            }
+        }
+        if !self.has(Action::TakeCover) {
+            self.bind_unused(Source::Pad(PadButton::DPadUp), none, Action::TakeCover);
+        }
+    }
+
+    /// The modifiers to save with a button pressed while `held` were down.
+    /// Only the ones this profile uses as modifiers count, and a bumper is
+    /// not its own modifier.
+    pub fn chord_for(&self, source: &Source, held: Modifiers) -> Modifiers {
+        let used = self.chord_triggers;
+        Modifiers {
+            lt: held.lt && used.lt,
+            rt: held.rt && used.rt,
+            lb: held.lb && used.lb && *source != Source::Pad(PadButton::LeftBumper),
+            rb: held.rb && used.rb && *source != Source::Pad(PadButton::RightBumper),
+        }
     }
 }
 
@@ -441,7 +607,9 @@ impl Profile {
 // ```text
 // dead_zone 0.15
 // look_speed 3
-// chord lt            # which triggers pick bars: lt, rt, both, none
+// chord lt            # what picks bars: none, both (lt and rt), or any of
+//                     # lt, rt, lb and rb joined with +
+// action_controls 1   # the action style's default controls, already updated
 // bind pad:south lt = slot 1 0
 // bind key:KeyR = rotation
 // bind mouse:0 = attack
@@ -474,7 +642,7 @@ impl PadButton {
     }
 }
 
-const SIMPLE_ACTIONS: [(Action, &str); 39] = [
+const SIMPLE_ACTIONS: [(Action, &str); 40] = [
     (Action::Rotation, "rotation"),
     (Action::Attack, "attack"),
     (Action::LockTarget, "lock_target"),
@@ -514,6 +682,7 @@ const SIMPLE_ACTIONS: [(Action, &str); 39] = [
     (Action::PickLeft, "pick_left"),
     (Action::PickRight, "pick_right"),
     (Action::PickUse, "pick_use"),
+    (Action::AbilityGroup, "ability_group"),
 ];
 
 impl Action {
@@ -563,28 +732,37 @@ impl Source {
     }
 }
 
-fn modifiers_text(m: Modifiers) -> &'static str {
-    match (m.lt, m.rt) {
-        (false, false) => "none",
-        (true, false) => "lt",
-        (false, true) => "rt",
-        (true, true) => "both",
+fn modifiers_text(m: Modifiers) -> String {
+    if m == Modifiers::default() {
+        return "none".into();
     }
+    if m == Modifiers::triggers(true, true) {
+        return "both".into();
+    }
+    let held: Vec<_> = m
+        .named()
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    held.join("+")
 }
 fn parse_modifiers(t: &str) -> Option<Modifiers> {
-    Some(match t {
-        "none" => Modifiers::default(),
-        "lt" => Modifiers {
-            lt: true,
-            rt: false,
-        },
-        "rt" => Modifiers {
-            lt: false,
-            rt: true,
-        },
-        "both" => Modifiers { lt: true, rt: true },
-        _ => return None,
-    })
+    match t {
+        "none" => return Some(Modifiers::default()),
+        "both" => return Some(Modifiers::triggers(true, true)),
+        _ => {}
+    }
+    let mut m = Modifiers::default();
+    for name in t.split('+') {
+        match name {
+            "lt" => m.lt = true,
+            "rt" => m.rt = true,
+            "lb" => m.lb = true,
+            "rb" => m.rb = true,
+            _ => return None,
+        }
+    }
+    Some(m)
 }
 
 #[derive(Debug, PartialEq)]
@@ -605,6 +783,10 @@ impl Profile {
             self.invert_y,
             modifiers_text(self.chord_triggers)
         );
+        // Only the action style's files have the marker.
+        if self.action_version > 0 {
+            out.push_str(&format!("action_controls {}\n", self.action_version));
+        }
         let mut binds: Vec<_> = self
             .binds
             .iter()
@@ -664,8 +846,15 @@ impl Profile {
                         .map_err(|_| err("invert_y is true or false"))?
                 }
                 "chord" => {
-                    p.chord_triggers = parse_modifiers(rest.trim())
-                        .ok_or_else(|| err("chord is lt, rt, both or none"))?
+                    p.chord_triggers = parse_modifiers(rest.trim()).ok_or_else(|| {
+                        err("chord is none, both, or lt, rt, lb and rb joined with +")
+                    })?
+                }
+                "action_controls" => {
+                    p.action_version = rest
+                        .trim()
+                        .parse()
+                        .map_err(|_| err("action_controls needs a whole number"))?
                 }
                 "bind" => {
                     let (lhs, action) =
@@ -677,9 +866,9 @@ impl Profile {
                         .ok_or_else(|| err("unknown input, e.g. key:KeyR, mouse:0, pad:south"))?;
                     let when = match w.next() {
                         None => Modifiers::default(),
-                        Some(m) => {
-                            parse_modifiers(m).ok_or_else(|| err("modifier is lt, rt or both"))?
-                        }
+                        Some(m) => parse_modifiers(m).ok_or_else(|| {
+                            err("modifier is both, or lt, rt, lb and rb joined with +")
+                        })?,
                     };
                     let action =
                         Action::parse(action.trim()).ok_or_else(|| err("unknown action"))?;
@@ -747,6 +936,7 @@ impl HeldActions {
             Action::PickLeft => 84,
             Action::PickRight => 85,
             Action::PickUse => 86,
+            Action::AbilityGroup => 87,
         };
         Some(1u128 << idx)
     }
@@ -787,12 +977,14 @@ impl HeldActions {
 pub struct Frame {
     pub pressed: Vec<Action>,
     pub held: HeldActions,
+    /// Actions that no key or button holds any more.
     pub released: Vec<Action>,
     /// Movement, x right / y forward, length at most 1.
     pub movement: (f32, f32),
     /// Camera look, radians this frame (mouse delta or right stick).
     pub look: (f32, f32),
-    /// Which bar a gamepad's triggers are selecting, for the UI to show.
+    /// Which bar a gamepad's triggers or bumpers are selecting, for the UI
+    /// to show.
     pub modifiers: Modifiers,
     /// The device that last gave input: the UI shows its button prompts.
     pub last_device: Device,
@@ -849,6 +1041,8 @@ impl Mapper {
         Modifiers {
             lt: chord(|m| m.lt) && t(PadButton::LeftTrigger),
             rt: chord(|m| m.rt) && t(PadButton::RightTrigger),
+            lb: chord(|m| m.lb) && t(PadButton::LeftBumper),
+            rb: chord(|m| m.rb) && t(PadButton::RightBumper),
         }
     }
 
@@ -859,14 +1053,22 @@ impl Mapper {
         } else {
             Modifiers::default()
         };
-        self.profiles.iter().find_map(|p| {
-            p.binds
-                .get(&Binding {
-                    source: source.clone(),
-                    when,
-                })
-                .copied()
-        })
+        let find = |when: Modifiers| {
+            self.profiles.iter().find_map(|p| {
+                p.binds
+                    .get(&Binding {
+                        source: source.clone(),
+                        when,
+                    })
+                    .copied()
+            })
+        };
+        // A button with no meaning under the held bumpers keeps its plain
+        // one, so the player can attack and block with a bumper held.
+        find(when)
+            .or_else(|| find(Modifiers { lb: false, ..when }))
+            .or_else(|| find(Modifiers { rb: false, ..when }))
+            .or_else(|| find(Modifiers::triggers(when.lt, when.rt)))
     }
 
     fn device(&mut self, s: &Source) {
@@ -908,7 +1110,8 @@ impl Mapper {
 
     /// Presses `s`. A key pressed with Ctrl or Alt held starts the chord's
     /// action when the chord is bound (`Alt+KeyF`), and the key's own
-    /// action otherwise, so a held modifier never stops movement keys.
+    /// action otherwise, so a held modifier never stops movement keys. With
+    /// the ability group key held, slots 1 to 6 become slots 7 to 12.
     pub fn press(&mut self, s: Source) {
         self.device(&s);
         if !self.down.insert(s.clone()) {
@@ -918,6 +1121,15 @@ impl Mapper {
             .chord_of(&s)
             .and_then(|c| self.lookup(&c))
             .or_else(|| self.lookup(&s));
+        let grouped =
+            !matches!(s, Source::Pad(_)) && self.frame.held.contains(&Action::AbilityGroup);
+        let action = match action {
+            Some(Action::Slot { bar: 0, slot }) if grouped && slot < 6 => Some(Action::Slot {
+                bar: 0,
+                slot: slot + 6,
+            }),
+            a => a,
+        };
         if let Some(a) = action {
             self.active.insert(s, a);
             // Already held from another device: one action, not two presses.
@@ -927,13 +1139,16 @@ impl Mapper {
         }
     }
 
+    /// Lets go of `s`. Its action counts as released only when no other key
+    /// or button still holds it, so a block held with Q and the right mouse
+    /// button goes on until both are up.
     pub fn release(&mut self, s: Source) {
         self.down.remove(&s);
-        if let Some(a) = self.active.remove(&s) {
+        if let Some(a) = self.active.remove(&s)
+            && !self.active.values().any(|x| *x == a)
+        {
             self.frame.released.push(a);
-            if !self.active.values().any(|x| *x == a) {
-                self.frame.held.remove(&a);
-            }
+            self.frame.held.remove(&a);
         }
     }
 
@@ -1109,35 +1324,287 @@ mod tests {
     }
 
     #[test]
-    fn action_scheme_eso_triggers_and_slots() {
+    fn the_action_pad_blocks_and_attacks_with_the_triggers() {
         let mut m = Mapper::new(vec![Profile::gamepad_action()]);
         m.axis(PadAxis::RightTrigger, 0.9);
         m.axis(PadAxis::LeftTrigger, 0.9);
         let f = m.finish(0.016);
         assert_eq!(f.pressed, vec![Action::Attack, Action::Block]);
-        assert!(
-            !f.modifiers.rt && !f.modifiers.lt,
-            "triggers are ordinary buttons in ESO action scheme"
-        );
-        m.press(Source::Pad(West));
-        assert_eq!(
-            m.finish(0.016).pressed,
-            vec![Action::Slot { bar: 0, slot: 0 }]
-        );
-        m.release(Source::Pad(West));
-        m.press(Source::Pad(RightBumper));
-        assert_eq!(
-            m.finish(0.016).pressed,
-            vec![Action::Slot { bar: 0, slot: 4 }]
-        );
-        m.release(Source::Pad(RightBumper));
-        m.press(Source::Pad(DPadLeft));
-        assert_eq!(m.finish(0.016).pressed, vec![Action::BarSwap]);
-        m.release(Source::Pad(DPadLeft));
+        assert_eq!(f.modifiers, Modifiers::default());
+        m.press(Source::Pad(South));
+        assert_eq!(m.finish(0.016).pressed, vec![Action::Jump]);
+        m.release(Source::Pad(South));
         m.axis(PadAxis::RightTrigger, 0.1);
         m.axis(PadAxis::LeftTrigger, 0.1);
         let released = m.finish(0.016).released;
         assert!(released.contains(&Action::Attack) && released.contains(&Action::Block));
+        // A held bumper does nothing alone and leaves the triggers working.
+        m.press(Source::Pad(RightBumper));
+        m.axis(PadAxis::RightTrigger, 0.9);
+        let f = m.finish(0.016);
+        assert_eq!(f.pressed, vec![Action::Attack]);
+        assert!(f.modifiers.rb && !f.modifiers.lb);
+    }
+
+    /// Everything the pad reaches with each bumper alone, or neither.
+    fn pad_reach(p: &Profile) -> Vec<Action> {
+        let mut out = vec![];
+        for bumper in [None, Some(LeftBumper), Some(RightBumper)] {
+            for (button, _) in PadButton::ALL {
+                if [LeftBumper, RightBumper].contains(&button) {
+                    continue;
+                }
+                let mut m = Mapper::new(vec![p.clone()]);
+                if let Some(b) = bumper {
+                    m.press(Source::Pad(b));
+                    m.finish(0.016);
+                }
+                m.press(Source::Pad(button));
+                out.extend(m.finish(0.016).pressed);
+            }
+        }
+        out
+    }
+
+    fn assert_pad_reaches_everything(p: &Profile) {
+        let reach = pad_reach(p);
+        for slot in 0..12 {
+            assert!(
+                reach.contains(&Action::Slot { bar: 0, slot }),
+                "slot {slot}"
+            );
+        }
+        for a in [
+            Action::Jump,
+            Action::Interact,
+            Action::LockTarget,
+            Action::Sprint,
+            Action::TakeCover,
+            Action::Rotation,
+            Action::Attack,
+            Action::Block,
+        ] {
+            assert!(reach.contains(&a), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn the_action_pad_reaches_all_twelve_slots() {
+        assert_pad_reaches_everything(&Profile::gamepad_action());
+        // Letting go of the bumper first still releases its slot.
+        let mut m = Mapper::new(vec![Profile::gamepad_action()]);
+        m.press(Source::Pad(RightBumper));
+        m.press(Source::Pad(West));
+        assert_eq!(
+            m.finish(0.016).pressed,
+            vec![Action::Slot { bar: 0, slot: 3 }]
+        );
+        m.release(Source::Pad(RightBumper));
+        m.release(Source::Pad(West));
+        assert_eq!(
+            m.finish(0.016).released,
+            vec![Action::Slot { bar: 0, slot: 3 }]
+        );
+    }
+
+    #[test]
+    fn bumpers_change_nothing_in_the_other_styles() {
+        for p in [Profile::gamepad(), Profile::gamepad_tactical()] {
+            assert!(!p.chord_triggers.lb && !p.chord_triggers.rb);
+            assert!(!p.to_text().contains("action_controls"));
+            let mut m = Mapper::new(vec![p]);
+            m.press(Source::Pad(RightBumper));
+            m.press(Source::Pad(South));
+            let f = m.finish(0.016);
+            assert_eq!(
+                f.pressed,
+                vec![Action::TargetNext, Action::Slot { bar: 0, slot: 0 }]
+            );
+            assert_eq!(f.modifiers, Modifiers::default());
+        }
+    }
+
+    #[test]
+    fn block_goes_on_while_either_button_holds_it() {
+        let q = || Source::Key("KeyQ".into());
+        for (first, second) in [(q(), Source::Mouse(1)), (Source::Mouse(1), q())] {
+            let mut m = Mapper::new(vec![Profile::keyboard_action()]);
+            m.press(q());
+            m.press(Source::Mouse(1));
+            assert_eq!(m.finish(0.016).pressed, vec![Action::Block]);
+            m.release(first);
+            let f = m.finish(0.016);
+            assert!(f.released.is_empty());
+            assert!(f.held.contains(&Action::Block));
+            m.release(second);
+            let f = m.finish(0.016);
+            assert_eq!(f.released, vec![Action::Block]);
+            assert!(!f.held.contains(&Action::Block));
+        }
+        // Letting go of everything reports the shared action once.
+        let mut m = Mapper::new(vec![Profile::keyboard_action()]);
+        m.press(q());
+        m.press(Source::Mouse(1));
+        m.finish(0.016);
+        m.release_all();
+        assert_eq!(m.finish(0.016).released, vec![Action::Block]);
+    }
+
+    #[test]
+    fn the_ability_group_key_reaches_the_second_half_of_the_bar() {
+        let key = |k: &str| Source::Key(k.into());
+        let slot = |slot| Action::Slot { bar: 0, slot };
+        let mut m = Mapper::new(vec![Profile::keyboard_action()]);
+        m.press(key("KeyE"));
+        m.finish(0.016);
+        for (i, k) in ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6"]
+            .iter()
+            .enumerate()
+        {
+            m.press(key(k));
+            assert_eq!(m.finish(0.016).pressed, vec![slot(i as u8 + 6)]);
+            m.release(key(k));
+            m.finish(0.016);
+        }
+        // Key 7 keeps its own slot. The group key can come up first.
+        m.press(key("Digit7"));
+        assert_eq!(m.finish(0.016).pressed, vec![slot(6)]);
+        m.release(key("Digit7"));
+        m.press(key("Digit1"));
+        m.finish(0.016);
+        m.release(key("KeyE"));
+        m.release(key("Digit1"));
+        assert_eq!(
+            m.finish(0.016).released,
+            vec![Action::AbilityGroup, slot(6)]
+        );
+        m.press(key("Digit1"));
+        assert_eq!(m.finish(0.016).pressed, vec![slot(0)]);
+    }
+
+    /// The action keyboard's defaults before the target lock had a button.
+    fn old_action_keys() -> Profile {
+        let mut p = Profile::keyboard_action();
+        p.binds.retain(|_, a| *a != Action::AbilityGroup);
+        p.bind(Source::Mouse(2), Modifiers::default(), Action::Bash);
+        p.action_version = 0;
+        p
+    }
+
+    /// The action pad's defaults before the bumpers were modifiers.
+    fn old_action_pad() -> Profile {
+        let mut p = Profile::gamepad_action();
+        p.binds.retain(|b, _| b.when == Modifiers::default());
+        p.chord_triggers = Modifiers::default();
+        let none = Modifiers::default();
+        p.bind(Source::Pad(DPadUp), none, Action::Rotation)
+            .bind(
+                Source::Pad(LeftBumper),
+                none,
+                Action::Slot { bar: 0, slot: 3 },
+            )
+            .bind(
+                Source::Pad(RightBumper),
+                none,
+                Action::Slot { bar: 0, slot: 4 },
+            );
+        p.action_version = 0;
+        p
+    }
+
+    #[test]
+    fn untouched_old_action_profiles_get_the_new_defaults() {
+        for (old, new) in [
+            (old_action_keys(), Profile::keyboard_action()),
+            (old_action_pad(), Profile::gamepad_action()),
+        ] {
+            let text = old.to_text();
+            assert!(!text.contains("action_controls"));
+            let mut p = Profile::parse(&text).unwrap();
+            assert!(p.migrate_action());
+            assert_eq!(p.binds, new.binds);
+            assert_eq!(p.chord_triggers, new.chord_triggers);
+            assert!(!p.migrate_action(), "it runs once");
+        }
+    }
+
+    #[test]
+    fn the_migration_runs_once_even_after_a_save() {
+        let mut p = old_action_keys();
+        assert!(p.migrate_action());
+        // The player wants Bash back on the middle button.
+        p.rebind(Action::Bash, Source::Mouse(2), Modifiers::default());
+        let mut back = Profile::parse(&p.to_text()).unwrap();
+        assert!(!back.migrate_action());
+        assert_eq!(back.binds, p.binds);
+        // The defaults never need it, so no file is written for them.
+        assert!(!Profile::keyboard_action().migrate_action());
+        assert!(!Profile::gamepad_action().migrate_action());
+    }
+
+    #[test]
+    fn the_migration_never_takes_a_key_the_player_chose() {
+        let none = Modifiers::default();
+        let plain = |source| Binding { source, when: none };
+        let middle = plain(Source::Mouse(2));
+        let e = plain(Source::Key("KeyE".into()));
+
+        // The lock already has a key, so the middle button stays Bash.
+        let mut p = old_action_keys();
+        p.bind(Source::Key("KeyT".into()), none, Action::LockTarget)
+            .bind(e.source.clone(), none, Action::Holster);
+        let before = p.binds.clone();
+        assert!(p.migrate_action());
+        assert_eq!(p.binds, before);
+
+        // The middle button does something else, so it stays.
+        let mut p = old_action_keys();
+        p.bind(Source::Mouse(2), none, Action::Jump);
+        p.migrate_action();
+        assert_eq!(p.binds.get(&middle), Some(&Action::Jump));
+        assert_eq!(p.binds.get(&e), Some(&Action::AbilityGroup));
+
+        // A bumper has the player's own action, so both stay buttons.
+        let mut p = old_action_pad();
+        p.bind(Source::Pad(LeftBumper), none, Action::Dodge);
+        let before = p.binds.clone();
+        assert!(p.migrate_action());
+        assert_eq!(p.binds, before);
+        assert_eq!(p.chord_triggers, none);
+
+        // The bumpers are free, but D-pad up has the player's own action.
+        let mut p = old_action_pad();
+        p.bind(Source::Pad(DPadUp), none, Action::Holster);
+        p.migrate_action();
+        assert_eq!(
+            p.binds.get(&plain(Source::Pad(DPadUp))),
+            Some(&Action::Holster)
+        );
+        assert!(p.chord_triggers.lb && p.chord_triggers.rb);
+    }
+
+    #[test]
+    fn a_new_binding_keeps_only_the_modifiers_its_profile_uses() {
+        let all = Modifiers {
+            lt: true,
+            rt: true,
+            lb: true,
+            rb: true,
+        };
+        let pad = Profile::gamepad();
+        assert_eq!(
+            pad.chord_for(&Source::Pad(South), all),
+            Modifiers::triggers(true, true)
+        );
+        let action = Profile::gamepad_action();
+        assert_eq!(
+            action.chord_for(&Source::Pad(RightBumper), Modifiers::RB),
+            Modifiers::default()
+        );
+        assert_eq!(
+            action.chord_for(&Source::Pad(South), Modifiers::RB),
+            Modifiers::RB
+        );
     }
 
     #[test]
@@ -1155,15 +1622,31 @@ mod tests {
         for p in [
             Profile::keyboard_mouse(),
             Profile::keyboard_action(),
+            Profile::keyboard_tactical(),
             Profile::gamepad(),
             Profile::gamepad_action(),
+            Profile::gamepad_tactical(),
         ] {
             let text = p.to_text();
             let back = Profile::parse(&text).unwrap();
             assert_eq!(back.binds, p.binds);
+            assert_eq!(back.action_version, p.action_version);
             assert_eq!(back.chord_triggers, p.chord_triggers);
             assert_eq!(back.to_text(), text);
         }
+        for text in [
+            "none",
+            "lt",
+            "rt",
+            "both",
+            "lb",
+            "rb",
+            "lt+rb",
+            "lt+rt+lb+rb",
+        ] {
+            assert_eq!(modifiers_text(parse_modifiers(text).unwrap()), text);
+        }
+        assert_eq!(parse_modifiers("lt+up"), None);
         let e = Profile::parse("dead_zone 0.1\nbind pad:nope = jump\n").unwrap_err();
         assert_eq!(e.line, 2);
     }

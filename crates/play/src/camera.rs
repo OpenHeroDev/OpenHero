@@ -1,6 +1,8 @@
 //! Camera modes. The renderer reads `Rig` each frame; switching mode keeps
 //! the camera where it is, so the toggle never jumps.
 
+use crate::weapon_feel::FeelValues;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     /// SWTOR-style: free cursor, orbit while a mouse button is held,
@@ -22,16 +24,15 @@ pub const MAX_SHOULDER_OFFSET: f32 = 1.0;
 pub const DEFAULT_VERTICAL_OFFSET: f32 = 0.15;
 /// Smooth easing rate (per second) when toggling modes or swapping shoulders.
 pub const DEFAULT_SHOULDER_SWAP_RATE: f32 = 10.0;
-/// Boom distance (metres) where collision-aware shoulder compression begins.
-pub const COLLISION_COMPRESS_START_M: f32 = 2.0;
-/// Boom distance (metres) where horizontal shoulder offset compresses to zero.
-pub const COLLISION_COMPRESS_END_M: f32 = 0.7;
 /// Default FOV kick easing duration in seconds.
 pub const DEFAULT_FOV_EASE_SECS: f32 = 0.25;
 /// Vertical FOV kick in degrees during Action Sprint.
 pub const SPRINT_FOV_KICK_DEG: f32 = 4.0;
 /// Vertical FOV kick in degrees during Roll Dodge.
 pub const DODGE_FOV_KICK_DEG: f32 = 5.0;
+/// Easing rate (per second) of the aim zoom, in and out. It covers 95% of
+/// the way in a quarter of a second.
+pub const AIM_ZOOM_RATE: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Rig {
@@ -274,17 +275,6 @@ impl Rig {
         self.shoulder
     }
 
-    /// Returns `shoulder` scaled down linearly to `0.0` as `boom_distance` compresses
-    /// from `COLLISION_COMPRESS_START_M` (2.0 m) down to `COLLISION_COMPRESS_END_M` (0.7 m).
-    pub fn effective_shoulder(&self, boom_distance: f32) -> f32 {
-        let span = COLLISION_COMPRESS_START_M - COLLISION_COMPRESS_END_M;
-        if span <= 0.0 {
-            return self.shoulder;
-        }
-        let t = ((boom_distance - COLLISION_COMPRESS_END_M) / span).clamp(0.0, 1.0);
-        self.shoulder * t
-    }
-
     /// Applies a frame's look. In classic mode the mouse only looks while
     /// `orbit_held`; a gamepad's stick always looks, in either mode.
     pub fn look(&mut self, dx: f32, dy: f32, orbit_held: bool, from_pad: bool) {
@@ -317,24 +307,64 @@ impl Rig {
         self.mode == Mode::Action || moving
     }
 
-    /// Extended facing check supporting Action Mode's optional out-of-combat free orbit.
+    /// Whether the character should turn to face the camera's yaw now, with
+    /// the action camera's free orbit out of combat.
     ///
-    /// When `free_orbit_ooc` is enabled, out of combat with weapons holstered and no
-    /// combat action pressed, standing still lets the camera orbit freely without
-    /// turning the character, and moving turns the character toward movement instead
-    /// of locking to the camera yaw.
-    pub fn character_follows_ex(
-        &self,
-        moving: bool,
-        in_combat: bool,
-        weapon_drawn: bool,
-        free_orbit_ooc: bool,
-        combat_action_pressed: bool,
-    ) -> bool {
+    /// With `free_orbit_ooc` on, the camera orbits freely while the player is
+    /// out of combat, has the weapon put away and presses no combat button.
+    /// The character then turns only toward where it moves.
+    pub fn character_follows_ex(&self, now: FollowState) -> bool {
         match self.mode {
-            Mode::Classic => moving,
-            Mode::Action => !free_orbit_ooc || in_combat || weapon_drawn || combat_action_pressed,
+            Mode::Classic => now.moving,
+            Mode::Action => {
+                !now.free_orbit_ooc || now.in_combat || now.weapon_drawn || now.combat_action
+            }
         }
+    }
+}
+
+/// What [`Rig::character_follows_ex`] looks at. The fields have names
+/// because five bools in a row are easy to swap by mistake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FollowState {
+    pub moving: bool,
+    pub in_combat: bool,
+    pub weapon_drawn: bool,
+    /// The free orbit option (`Gameplay::action_free_orbit_ooc`).
+    pub free_orbit_ooc: bool,
+    /// The player blocks, aims or attacks.
+    pub combat_action: bool,
+}
+
+/// The zoom while the player aims, eased in and out. How far it zooms is the
+/// weapon's own ([`FeelValues`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AimZoom {
+    /// How far the zoom is in, from 0 to 1.
+    pub amount: f32,
+}
+
+impl AimZoom {
+    /// Moves the zoom on by `dt` seconds. The result depends only on the time
+    /// that passed, not on how many frames it took.
+    pub fn step(&mut self, aiming: bool, dt: f32) {
+        let goal = if aiming { 1.0 } else { 0.0 };
+        let left = (self.amount - goal) * (-AIM_ZOOM_RATE * dt.max(0.0)).exp();
+        self.amount = if left.abs() < 1e-3 {
+            goal
+        } else {
+            (goal + left).clamp(0.0, 1.0)
+        };
+    }
+
+    /// Degrees to add to the vertical field of view.
+    pub fn fov_offset(&self, f: &FeelValues) -> f32 {
+        self.amount * f.aim_fov_offset_deg
+    }
+
+    /// What to multiply the camera's distance by.
+    pub fn boom_scale(&self, f: &FeelValues) -> f32 {
+        1.0 + (f.aim_boom_scale - 1.0) * self.amount
     }
 }
 
@@ -404,6 +434,7 @@ pub fn orbit(rig: &Rig, feet: [f32; 3]) -> ([f32; 3], [f32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::weapon_feel::WeaponFeel;
 
     #[test]
     fn modes_differ_in_who_looks() {
@@ -466,22 +497,50 @@ mod tests {
     }
 
     #[test]
-    fn shoulder_compression_near_walls() {
-        let mut r = Rig {
-            mode: Mode::Action,
-            shoulder: 0.55,
-            ..Rig::default()
-        };
-        assert!((r.effective_shoulder(3.0) - 0.55).abs() < 1e-5);
-        assert!((r.effective_shoulder(2.0) - 0.55).abs() < 1e-5);
-        assert!((r.effective_shoulder(1.35) - 0.275).abs() < 1e-4);
-        assert_eq!(r.effective_shoulder(0.7), 0.0);
-        assert_eq!(r.effective_shoulder(0.3), 0.0);
-
+    fn the_shoulder_setting_stays_within_a_metre() {
+        let mut r = Rig::default();
         r.set_shoulder_offset(2.5);
         assert_eq!(r.shoulder_offset, MAX_SHOULDER_OFFSET);
         r.set_shoulder_offset(-2.5);
         assert_eq!(r.shoulder_offset, MIN_SHOULDER_OFFSET);
+    }
+
+    #[test]
+    fn the_aim_zoom_is_the_same_at_every_frame_rate() {
+        let after = |fps: u32| {
+            let mut z = AimZoom::default();
+            // A tenth of a second of aiming, then a twentieth without.
+            for _ in 0..fps / 10 {
+                z.step(true, 1.0 / fps as f32);
+            }
+            let most = z.amount;
+            for _ in 0..fps / 20 {
+                z.step(false, 1.0 / fps as f32);
+            }
+            (most, z.amount)
+        };
+        let (most, end) = after(20);
+        assert!(most > 0.6 && most < 0.8, "{most}");
+        assert!(end > 0.0 && end < most, "{end}");
+        for fps in [60, 120, 240] {
+            let (m, e) = after(fps);
+            assert!((m - most).abs() < 1e-3 && (e - end).abs() < 1e-3, "{fps}");
+        }
+    }
+
+    #[test]
+    fn the_aim_zoom_ends_exactly_and_uses_the_weapon() {
+        let f = WeaponFeel::Sniper.values();
+        let mut z = AimZoom::default();
+        assert_eq!((z.fov_offset(&f), z.boom_scale(&f)), (0.0, 1.0));
+        z.step(true, 0.0);
+        assert_eq!(z.amount, 0.0, "no time, no zoom");
+        z.step(true, 5.0);
+        assert_eq!(z.amount, 1.0);
+        assert_eq!(z.fov_offset(&f), f.aim_fov_offset_deg);
+        assert!((z.boom_scale(&f) - f.aim_boom_scale).abs() < 1e-6);
+        z.step(false, 5.0);
+        assert_eq!(z.amount, 0.0);
     }
 
     #[test]
@@ -500,16 +559,37 @@ mod tests {
 
     #[test]
     fn ooc_free_orbit_respects_combat_and_weapon_state() {
+        let idle = FollowState {
+            free_orbit_ooc: true,
+            ..FollowState::default()
+        };
         let mut r = Rig::default();
-        assert!(!r.character_follows_ex(false, false, false, true, false));
-        assert!(r.character_follows_ex(true, false, false, true, false));
+        assert!(!r.character_follows_ex(idle));
+        assert!(r.character_follows_ex(FollowState {
+            moving: true,
+            ..idle
+        }));
 
         r.toggle();
-        assert!(!r.character_follows_ex(false, false, false, true, false));
-        assert!(r.character_follows_ex(false, true, false, true, false));
-        assert!(r.character_follows_ex(false, false, true, true, false));
-        assert!(r.character_follows_ex(false, false, false, true, true));
-        assert!(r.character_follows_ex(false, false, false, false, false));
+        assert!(!r.character_follows_ex(idle));
+        for now in [
+            FollowState {
+                in_combat: true,
+                ..idle
+            },
+            FollowState {
+                weapon_drawn: true,
+                ..idle
+            },
+            FollowState {
+                combat_action: true,
+                ..idle
+            },
+            // With the option off the character always follows.
+            FollowState::default(),
+        ] {
+            assert!(r.character_follows_ex(now), "{now:?}");
+        }
     }
 }
 

@@ -88,6 +88,12 @@ pub enum Row {
     CharacterUpscale2x,
     /// Skin normal map strength multiplier (`Off`, `2x`, `4x`).
     SkinNormalStrength,
+    /// Which set of extra combat rules the action style uses.
+    ActionPreset,
+    /// One extra combat rule of the action style.
+    ActionRule(ActionRule),
+    /// Whether a ground ability in the action style lands on the target.
+    ActionGroundOnTarget,
     /// Action camera horizontal shoulder offset in metres (`0.0` to `1.0`).
     ActionShoulderOffset,
     /// Action camera vertical offset above eye height in metres (`-0.5` to `0.5`).
@@ -164,6 +170,18 @@ pub const ROWS: &[Row] = &[
     Row::ConversationSharpen,
     Row::CharacterUpscale2x,
     Row::SkinNormalStrength,
+    Row::ActionPreset,
+    Row::ActionRule(ActionRule::Dodge),
+    Row::ActionRule(ActionRule::Block),
+    Row::ActionRule(ActionRule::LightHeavy),
+    Row::ActionRule(ActionRule::Bash),
+    Row::ActionRule(ActionRule::BreakFree),
+    Row::ActionRule(ActionRule::OffBalance),
+    Row::ActionRule(ActionRule::Sprint),
+    Row::ActionRule(ActionRule::FreeAim),
+    Row::ActionRule(ActionRule::AimBonus),
+    Row::ActionRule(ActionRule::Headshots),
+    Row::ActionGroundOnTarget,
     Row::ActionShoulderOffset,
     Row::ActionVerticalOffset,
     Row::CameraSideOffset,
@@ -180,7 +198,7 @@ pub const ROWS: &[Row] = &[
     Row::ActionMinimalHud,
     Row::ActionTopCompass,
     Row::Bind(Action::Attack, Action::Attack, "Attack (hold)"),
-    Row::Bind(Action::Block, Action::Block, "Block (hold)"),
+    Row::Bind(Action::Block, Action::Block, "Block or aim (hold)"),
     Row::Bind(Action::Dodge, Action::Dodge, "Dodge"),
     Row::Bind(Action::Bash, Action::Bash, "Bash"),
     Row::Bind(Action::BreakFree, Action::BreakFree, "Break free"),
@@ -239,6 +257,12 @@ pub const ROWS: &[Row] = &[
     // The keyboard's bar has 12 slots; the pad's bars 4 each.
     Row::Bind(slot(0, 4), slot(1, 0), "Ability 5"),
     Row::Bind(slot(0, 5), slot(1, 1), "Ability 6 (kick)"),
+    Row::Bind(
+        Action::AbilityGroup,
+        Action::AbilityGroup,
+        "Abilities 7 to 12 (hold)",
+    ),
+    Row::Bind(Action::TakeCover, Action::TakeCover, "Take cover"),
     Row::Bind(Action::LockTarget, Action::LockTarget, "Lock target"),
     Row::Bind(Action::TargetNext, Action::TargetNext, "Next target"),
     Row::Bind(
@@ -818,6 +842,103 @@ impl ActionBarStyle {
     }
 }
 
+/// An extra combat rule of the action style. SWTOR has none of them, and
+/// each has its own switch in [`Gameplay`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionRule {
+    Dodge,
+    Block,
+    LightHeavy,
+    Bash,
+    BreakFree,
+    OffBalance,
+    Sprint,
+    FreeAim,
+    AimBonus,
+    Headshots,
+}
+
+impl ActionRule {
+    pub const ALL: [ActionRule; 10] = [
+        Self::Dodge,
+        Self::Block,
+        Self::LightHeavy,
+        Self::Bash,
+        Self::BreakFree,
+        Self::OffBalance,
+        Self::Sprint,
+        Self::FreeAim,
+        Self::AimBonus,
+        Self::Headshots,
+    ];
+
+    /// The switch's name in `gameplay.txt`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Dodge => "action_dodge",
+            Self::Block => "action_block",
+            Self::LightHeavy => "action_light_heavy",
+            Self::Bash => "action_bash",
+            Self::BreakFree => "action_break_free",
+            Self::OffBalance => "action_off_balance",
+            Self::Sprint => "action_sprint",
+            Self::FreeAim => "action_free_aim",
+            Self::AimBonus => "action_aim_bonus",
+            Self::Headshots => "action_headshots",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.key() == key)
+    }
+
+    /// The switch's name on screen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dodge => "Dodge rolls",
+            Self::Block => "Blocking",
+            Self::LightHeavy => "Light and heavy attacks",
+            Self::Bash => "Bash",
+            Self::BreakFree => "Break free",
+            Self::OffBalance => "Off balance",
+            Self::Sprint => "Combat sprint",
+            Self::FreeAim => "Free aim",
+            Self::AimBonus => "Aiming bonus",
+            Self::Headshots => "Headshots",
+        }
+    }
+}
+
+/// A ready-made set of the action style's extra combat rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionPreset {
+    /// The action camera with blocking, and SWTOR's own combat otherwise.
+    Camera,
+    /// Every extra rule except headshots.
+    AllExtras,
+    /// Any other choice of rules.
+    Custom,
+}
+
+impl ActionPreset {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Camera => "Action camera",
+            Self::AllExtras => "Action camera with all extras",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Whether the preset has `rule` on, or `None` for `Custom`.
+    fn has(self, rule: ActionRule) -> Option<bool> {
+        match self {
+            Self::Camera => Some(rule == ActionRule::Block),
+            Self::AllExtras => Some(rule != ActionRule::Headshots),
+            Self::Custom => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gameplay {
     /// Index into [`LOADOUTS`].
@@ -869,6 +990,21 @@ pub struct Gameplay {
     /// Every wardrobe appearance can be used, collected or not (a testing
     /// option).
     pub unlock_all_appearances: bool,
+    /// The action style's extra combat rules, one switch each
+    /// ([`ActionRule`]). They count only while that style is on.
+    pub action_dodge: bool,
+    pub action_block: bool,
+    pub action_light_heavy: bool,
+    pub action_bash: bool,
+    pub action_break_free: bool,
+    pub action_off_balance: bool,
+    pub action_sprint: bool,
+    pub action_free_aim: bool,
+    pub action_aim_bonus: bool,
+    pub action_headshots: bool,
+    /// When true, a ground ability in the action style lands on the target
+    /// without a placement step. No preset sets it.
+    pub action_ground_on_target: bool,
     /// Action camera horizontal shoulder offset in metres (`0.0` to `1.0`).
     pub action_shoulder_offset: f32,
     /// Action camera vertical offset above eye height in metres (`-0.5` to `0.5`).
@@ -946,6 +1082,17 @@ impl Default for Gameplay {
             god_mode: false,
             autoplay: false,
             unlock_all_appearances: false,
+            action_dodge: false,
+            action_block: true,
+            action_light_heavy: false,
+            action_bash: false,
+            action_break_free: false,
+            action_off_balance: false,
+            action_sprint: false,
+            action_free_aim: false,
+            action_aim_bonus: false,
+            action_headshots: false,
+            action_ground_on_target: false,
             action_shoulder_offset: 0.55,
             action_vertical_offset: 0.15,
             camera_side_offset: 0.0,
@@ -976,6 +1123,76 @@ impl Default for Gameplay {
 }
 
 impl Gameplay {
+    /// Whether the action style's `rule` is switched on.
+    pub fn action_rule(&self, rule: ActionRule) -> bool {
+        match rule {
+            ActionRule::Dodge => self.action_dodge,
+            ActionRule::Block => self.action_block,
+            ActionRule::LightHeavy => self.action_light_heavy,
+            ActionRule::Bash => self.action_bash,
+            ActionRule::BreakFree => self.action_break_free,
+            ActionRule::OffBalance => self.action_off_balance,
+            ActionRule::Sprint => self.action_sprint,
+            ActionRule::FreeAim => self.action_free_aim,
+            ActionRule::AimBonus => self.action_aim_bonus,
+            ActionRule::Headshots => self.action_headshots,
+        }
+    }
+
+    /// Switches one of the action style's rules on or off.
+    pub fn set_action_rule(&mut self, rule: ActionRule, on: bool) {
+        let switch = match rule {
+            ActionRule::Dodge => &mut self.action_dodge,
+            ActionRule::Block => &mut self.action_block,
+            ActionRule::LightHeavy => &mut self.action_light_heavy,
+            ActionRule::Bash => &mut self.action_bash,
+            ActionRule::BreakFree => &mut self.action_break_free,
+            ActionRule::OffBalance => &mut self.action_off_balance,
+            ActionRule::Sprint => &mut self.action_sprint,
+            ActionRule::FreeAim => &mut self.action_free_aim,
+            ActionRule::AimBonus => &mut self.action_aim_bonus,
+            ActionRule::Headshots => &mut self.action_headshots,
+        };
+        *switch = on;
+    }
+
+    /// The preset whose rules are exactly the ones switched on now.
+    pub fn action_preset(&self) -> ActionPreset {
+        [ActionPreset::Camera, ActionPreset::AllExtras]
+            .into_iter()
+            .find(|p| {
+                ActionRule::ALL
+                    .into_iter()
+                    .all(|r| p.has(r) == Some(self.action_rule(r)))
+            })
+            .unwrap_or(ActionPreset::Custom)
+    }
+
+    /// Switches the rules to a preset's. `Custom` changes nothing.
+    pub fn set_action_preset(&mut self, preset: ActionPreset) {
+        for rule in ActionRule::ALL {
+            if let Some(on) = preset.has(rule) {
+                self.set_action_rule(rule, on);
+            }
+        }
+    }
+
+    /// The settings in `gameplay.txt`, whose text is `None` when there is no
+    /// file. A player who used the action style before its rules had
+    /// switches keeps all the rules that style had then.
+    pub fn load(text: Option<&str>, style_was_action: bool) -> Gameplay {
+        let mut out = text.map_or_else(Self::default, Self::from_text);
+        let has_rules = text.is_some_and(|t| {
+            t.lines()
+                .filter_map(|l| l.split_whitespace().next())
+                .any(|key| ActionRule::from_key(key).is_some())
+        });
+        if style_was_action && !has_rules {
+            out.set_action_preset(ActionPreset::AllExtras);
+        }
+        out
+    }
+
     /// Picks a shadow quality preset and sets the shadow map size and
     /// cascade count to that preset's own.
     pub fn set_shadow_quality(&mut self, index: usize) {
@@ -1146,6 +1363,14 @@ impl Gameplay {
 
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
+        let mut rules: String = ActionRule::ALL
+            .into_iter()
+            .map(|r| format!("{} {}\n", r.key(), u8::from(self.action_rule(r))))
+            .collect();
+        rules.push_str(&format!(
+            "action_ground_on_target {}\n",
+            u8::from(self.action_ground_on_target)
+        ));
         format!(
             "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
             self.loadout_key(),
@@ -1194,7 +1419,8 @@ impl Gameplay {
             u8::from(self.nameplate_friendly_health_bar),
             u8::from(self.nameplate_enemy_health_bar),
             u8::from(self.nameplate_health_only_damaged),
-        ) + &self.graphics.to_text()
+        ) + &rules
+            + &self.graphics.to_text()
     }
 
     /// Reads what [`Gameplay::to_text`] writes. A missing or unknown value
@@ -1216,7 +1442,14 @@ impl Gameplay {
                 occlusion_saved |= key == "ambient_occlusion";
                 continue;
             }
+            if let Some(rule) = ActionRule::from_key(key) {
+                out.set_action_rule(rule, value == "1" || value == "true");
+                continue;
+            }
             match key {
+                "action_ground_on_target" => {
+                    out.action_ground_on_target = value == "1" || value == "true";
+                }
                 "loadout" => {
                     if let Some(i) = loadouts().iter().position(|(k, _)| *k == value) {
                         out.loadout = i;
@@ -1674,6 +1907,9 @@ pub enum Outcome {
     PropDetailChanged,
     /// The shadow quality preset changed.
     ShadowQualityChanged,
+    /// The action style's extra combat rules changed: the viewer gives the
+    /// sim the new ones.
+    ActionRulesChanged,
     /// Player god mode was turned on or off.
     GodModeChanged,
     /// The player's autoplay was turned on or off.
@@ -1741,7 +1977,7 @@ impl Menu {
                 self.note = match self.style {
                     CombatStyle::Classic => "SWTOR style: the original's combat.",
                     CombatStyle::Action => {
-                        "Action style: action camera, aiming, block and stagger. Not in the original."
+                        "Action style: action camera, aiming and blocking. Not in the original."
                     }
                     CombatStyle::Tactical => {
                         "Tactical style: pause and line up actions. Not in the original."
@@ -1776,6 +2012,31 @@ impl Menu {
                     self.gameplay.discipline_label()
                 );
                 return Outcome::LoadoutChanged;
+            }
+            Nav::Left | Nav::Right if ROWS[self.cursor] == Row::ActionPreset => {
+                // Custom is what other choices of rules make, so the row
+                // only goes between the two real presets.
+                let next = match (self.gameplay.action_preset(), sign > 0.0) {
+                    (ActionPreset::Camera, _) | (ActionPreset::Custom, false) => {
+                        ActionPreset::AllExtras
+                    }
+                    (ActionPreset::AllExtras, _) | (ActionPreset::Custom, true) => {
+                        ActionPreset::Camera
+                    }
+                };
+                self.gameplay.set_action_preset(next);
+                self.dirty = true;
+                self.note = format!("Action rules: {}.", next.name());
+                return Outcome::ActionRulesChanged;
+            }
+            Nav::Left | Nav::Right if matches!(ROWS[self.cursor], Row::ActionRule(_)) => {
+                if let Row::ActionRule(rule) = ROWS[self.cursor] {
+                    let on = !self.gameplay.action_rule(rule);
+                    self.gameplay.set_action_rule(rule, on);
+                    self.dirty = true;
+                    self.note = format!("{}: {}.", rule.name(), if on { "On" } else { "Off" });
+                }
+                return Outcome::ActionRulesChanged;
             }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::HudLayout => {
                 let n = self.hud_profiles.len().max(1);
@@ -2113,6 +2374,18 @@ impl Menu {
                             self.gameplay.quick_cast_ground.name()
                         );
                     }
+                    Row::ActionGroundOnTarget => {
+                        self.gameplay.action_ground_on_target =
+                            !self.gameplay.action_ground_on_target;
+                        self.note = format!(
+                            "Ground abilities land on the target: {}.",
+                            if self.gameplay.action_ground_on_target {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
                     Row::ActionDoubleTapDodge => {
                         self.gameplay.action_double_tap_dodge =
                             !self.gameplay.action_double_tap_dodge;
@@ -2223,6 +2496,9 @@ impl Menu {
                 | Row::ConversationSharpen
                 | Row::CharacterUpscale2x
                 | Row::SkinNormalStrength
+                | Row::ActionPreset
+                | Row::ActionRule(_)
+                | Row::ActionGroundOnTarget
                 | Row::ActionShoulderSide
                 | Row::ActionDynamicFov
                 | Row::ActionFreeOrbitOoc
@@ -2269,7 +2545,7 @@ impl Menu {
 
     /// The key or button pressed while awaiting one. Keyboard and mouse
     /// rebind the keyboard scheme, pad buttons the pad scheme (with any bar
-    /// modifier held). Returns true if it was taken.
+    /// modifier held that the scheme uses). Returns true if it was taken.
     pub fn capture(&mut self, source: Source, held: Modifiers, profiles: &mut [Profile]) -> bool {
         let Some(row) = self.awaiting.take() else {
             return false;
@@ -2278,7 +2554,11 @@ impl Menu {
             return false;
         };
         let (i, when, action) = match source {
-            Source::Pad(_) => (PAD, held, pad),
+            Source::Pad(_) => (
+                PAD,
+                profiles[PAD].chord_for(&source, held),
+                self.pad_action(keys, pad),
+            ),
             _ => (KEYBOARD, Modifiers::default(), keys),
         };
         let replaced = profiles[i].rebind(action, source.clone(), when);
@@ -2293,6 +2573,17 @@ impl Menu {
             _ => format!("{} is now {}.", source_name(&source), action.to_text()),
         };
         true
+    }
+
+    /// A binding row's action on the pad. The action style's pad reaches the
+    /// main bar's 12 slots as the keyboard does, and the other styles' pads
+    /// have bars of 4.
+    fn pad_action(&self, keys: Action, pad: Action) -> Action {
+        if self.style == CombatStyle::Action {
+            keys
+        } else {
+            pad
+        }
     }
 
     /// One row as the window draws it: the label on the left and the value
@@ -2438,6 +2729,18 @@ impl Menu {
                 "Skin normal strength".into(),
                 self.subtitle.skin_normal_strength_name().into(),
             ),
+            Row::ActionPreset => (
+                "Action rules".into(),
+                self.gameplay.action_preset().name().into(),
+            ),
+            Row::ActionRule(rule) => (
+                format!("{} (action)", rule.name()),
+                on_off(self.gameplay.action_rule(*rule)).into(),
+            ),
+            Row::ActionGroundOnTarget => (
+                "Ground abilities on target (action)".into(),
+                on_off(self.gameplay.action_ground_on_target).into(),
+            ),
             Row::ActionShoulderOffset => (
                 "Action shoulder offset".into(),
                 format!("{:.2} m", self.gameplay.action_shoulder_offset),
@@ -2513,7 +2816,7 @@ impl Menu {
                 format!(
                     "keys: {:<22} pad: {}",
                     bound(&profiles[KEYBOARD], *keys),
-                    bound(&profiles[PAD], *pad)
+                    bound(&profiles[PAD], self.pad_action(*keys, *pad))
                 ),
             ),
             Row::Reset => ("Reset controls to defaults".into(), String::new()),
@@ -2609,12 +2912,18 @@ pub fn bound(p: &Profile, a: Action) -> String {
         .filter(|(_, x)| **x == a)
         .map(|(b, _)| {
             let src = source_name(&b.source);
-            match (b.when.lt, b.when.rt) {
-                (false, false) => src,
-                (true, false) => format!("LT+{src}"),
-                (false, true) => format!("RT+{src}"),
-                (true, true) => format!("LT+RT+{src}"),
+            let mut name = String::new();
+            for (held, modifier) in [
+                (b.when.lt, "LT+"),
+                (b.when.rt, "RT+"),
+                (b.when.lb, "LB+"),
+                (b.when.rb, "RB+"),
+            ] {
+                if held {
+                    name.push_str(modifier);
+                }
             }
+            name + &src
         })
         .collect();
     v.sort();
@@ -3181,6 +3490,149 @@ mod tests {
         assert_eq!(m.gameplay.action_bar_style, ActionBarStyle::FullSwtor);
         m.nav(Nav::Select, &mut p);
         assert_eq!(m.gameplay.action_bar_style, ActionBarStyle::EsoDual5Plus1);
+    }
+
+    /// The settings with the rules of `preset`.
+    fn with_preset(preset: ActionPreset) -> Gameplay {
+        let mut g = Gameplay::default();
+        g.set_action_preset(preset);
+        g
+    }
+
+    /// `text` without the lines a file from before the rule switches lacks.
+    fn before_the_rules(text: &str) -> String {
+        text.lines()
+            .filter(|l| {
+                let key = l.split_whitespace().next().unwrap_or("");
+                ActionRule::from_key(key).is_none() && key != "action_ground_on_target"
+            })
+            .map(|l| format!("{l}\n"))
+            .collect()
+    }
+
+    #[test]
+    fn action_presets_set_exactly_their_rules() {
+        let default = Gameplay::default();
+        assert_eq!(default.action_preset(), ActionPreset::Camera);
+        assert!(!default.action_ground_on_target);
+        assert_eq!(default.action_bar_style, ActionBarStyle::FullSwtor);
+        for r in ActionRule::ALL {
+            assert_eq!(default.action_rule(r), r == ActionRule::Block, "{r:?}");
+        }
+        let mut g = with_preset(ActionPreset::AllExtras);
+        assert_eq!(g.action_preset(), ActionPreset::AllExtras);
+        for r in ActionRule::ALL {
+            assert_eq!(g.action_rule(r), r != ActionRule::Headshots, "{r:?}");
+        }
+        g.action_headshots = true;
+        assert_eq!(g.action_preset(), ActionPreset::Custom);
+        let before = g;
+        g.set_action_preset(ActionPreset::Custom);
+        assert_eq!(g, before);
+        // The ground option is not part of a preset.
+        g.action_ground_on_target = true;
+        g.set_action_preset(ActionPreset::Camera);
+        assert_eq!(g.action_preset(), ActionPreset::Camera);
+        assert!(g.action_ground_on_target);
+    }
+
+    #[test]
+    fn each_action_rule_round_trips_under_its_own_name() {
+        for r in ActionRule::ALL {
+            assert_eq!(ActionRule::from_key(r.key()), Some(r));
+            let mut g = Gameplay::default();
+            g.set_action_rule(r, !g.action_rule(r));
+            let text = g.to_text();
+            assert_eq!(Gameplay::from_text(&text), g, "{r:?}");
+            assert_eq!(Gameplay::load(Some(&text), true), g, "{r:?}");
+            assert_eq!(Gameplay::load(Some(&text), false), g, "{r:?}");
+        }
+        let g = Gameplay {
+            action_ground_on_target: true,
+            ..Gameplay::default()
+        };
+        assert_eq!(Gameplay::from_text(&g.to_text()), g);
+    }
+
+    #[test]
+    fn an_old_action_player_keeps_every_rule_and_setting() {
+        let saved = Gameplay {
+            loadout: 1,
+            action_bar_style: ActionBarStyle::EsoDual5Plus1,
+            action_reticle_opacity: 0.6,
+            action_shoulder_left: true,
+            ..Gameplay::default()
+        };
+        let old = before_the_rules(&saved.to_text());
+        let mut extras = saved;
+        extras.set_action_preset(ActionPreset::AllExtras);
+        assert_eq!(Gameplay::load(Some(&old), true), extras);
+        assert_eq!(Gameplay::load(Some(&old), false), saved);
+        // With no file, only the saved style decides.
+        assert_eq!(
+            Gameplay::load(None, true),
+            with_preset(ActionPreset::AllExtras)
+        );
+        assert_eq!(Gameplay::load(None, false), Gameplay::default());
+        // A file with a rule in it is a new one, so its choices stay.
+        assert_eq!(
+            Gameplay::load(Some("action_block 0\n"), true),
+            Gameplay {
+                action_block: false,
+                ..Gameplay::default()
+            }
+        );
+    }
+
+    #[test]
+    fn the_action_rule_rows_change_the_rules() {
+        let mut p = profiles();
+        let mut m = Menu {
+            cursor: ROWS.iter().position(|r| *r == Row::ActionPreset).unwrap(),
+            ..Menu::default()
+        };
+        assert_eq!(m.nav(Nav::Right, &mut p), Outcome::ActionRulesChanged);
+        assert_eq!(m.gameplay.action_preset(), ActionPreset::AllExtras);
+        for rule in ActionRule::ALL {
+            m.cursor = ROWS
+                .iter()
+                .position(|r| *r == Row::ActionRule(rule))
+                .expect("a row for every rule");
+            let was = m.gameplay.action_rule(rule);
+            assert_eq!(m.nav(Nav::Select, &mut p), Outcome::ActionRulesChanged);
+            assert_eq!(m.gameplay.action_rule(rule), !was);
+        }
+        assert_eq!(m.gameplay.action_preset(), ActionPreset::Custom);
+        m.cursor = ROWS.iter().position(|r| *r == Row::ActionPreset).unwrap();
+        m.nav(Nav::Right, &mut p);
+        assert_eq!(m.gameplay.action_preset(), ActionPreset::Camera);
+        m.cursor = ROWS
+            .iter()
+            .position(|r| *r == Row::ActionGroundOnTarget)
+            .unwrap();
+        m.nav(Nav::Select, &mut p);
+        assert!(m.gameplay.action_ground_on_target);
+        assert!(m.dirty);
+    }
+
+    #[test]
+    fn the_action_pads_ability_rows_show_and_take_bumper_chords() {
+        let mut p = profiles();
+        let cursor = bind_row(slot(0, 4));
+        let mut m = Menu {
+            style: CombatStyle::Action,
+            cursor,
+            ..Menu::default()
+        };
+        assert!(m.row_text(cursor, &p).1.contains("pad: RB+Y"));
+        m.nav(Nav::Select, &mut p);
+        assert!(m.capture(Source::Pad(PadButton::DPadLeft), Modifiers::LB, &mut p));
+        assert_eq!(bound(&p[PAD], slot(0, 4)), "LB+D-pad left");
+        assert_eq!(
+            bound(&p[PAD], Action::BarSwap),
+            "D-pad left",
+            "the plain button is untouched"
+        );
     }
 
     #[test]

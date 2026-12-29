@@ -7,6 +7,9 @@ use crate::EntityId;
 pub const DEFAULT_MAGNETISM_CONE_RAD: f32 = 0.18;
 /// Default sticky decay grace period (ms) before a soft target drops after leaving the cone.
 pub const DEFAULT_GRACE_MS: u64 = 400;
+/// How many times the cone's half-angle the player can look away from a soft
+/// target before it drops at once, with no grace period.
+pub const LOOK_AWAY_CONES: f32 = 2.0;
 /// Default enemy bounding capsule width in metres.
 pub const DEFAULT_CAPSULE_WIDTH_M: f32 = 0.8;
 /// Default enemy bounding capsule radius in metres (`DEFAULT_CAPSULE_WIDTH_M * 0.5`).
@@ -24,13 +27,13 @@ pub struct Candidate {
     pub visible: bool,
 }
 
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn len(a: [f32; 3]) -> f32 {
+pub(crate) fn len(a: [f32; 3]) -> f32 {
     dot(a, a).sqrt()
 }
 
@@ -160,7 +163,8 @@ pub fn soft_target(
 /// Two-stage reticle targeting over time:
 /// 1. Stage 1 exact capsule raycast against enemy bounding capsules.
 /// 2. Stage 2 tighter magnetism cone (`0.18` rad) with sticky decay (`grace_ms`,
-///    default `400` ms) when leaving the cone.
+///    default `400` ms) when leaving the cone. The decay is only for small
+///    slips, and a target the player clearly looks away from drops at once.
 /// 3. Distinct Target Focus (`focus`) with a generous `25°` priority cone.
 #[derive(Debug, Clone, Copy)]
 pub struct Soft {
@@ -171,7 +175,8 @@ pub struct Soft {
     /// Radians a new enemy must be closer to the reticle's centre than the
     /// current one before it takes over.
     pub switch_margin: f32,
-    /// Stage 2 magnetism cone half-angle in radians.
+    /// Stage 2 magnetism cone half-angle in radians. It may change every
+    /// frame with the weapon ([`crate::weapon_feel::FeelValues::cone_with`]).
     pub cone: f32,
     /// Target Focus priority cone half-angle in radians (default 25 degrees).
     pub focus_cone: f32,
@@ -185,6 +190,9 @@ pub struct Soft {
     /// Sticky decay grace period in milliseconds when `current` leaves `cone`.
     pub grace_ms: u64,
     grace_until_ms: Option<u64>,
+    /// The enemy under the crosshair at the last update. A lock does not
+    /// change it, so the lock can move to another enemy.
+    under: Option<EntityId>,
 }
 
 impl Default for Soft {
@@ -201,6 +209,7 @@ impl Default for Soft {
             capsule_height: DEFAULT_CAPSULE_HEIGHT_M,
             grace_ms: DEFAULT_GRACE_MS,
             grace_until_ms: None,
+            under: None,
         }
     }
 }
@@ -249,6 +258,19 @@ impl Soft {
             .and_then(|c| angle_to(eye, forward, c.position))
             .filter(|(_, d)| *d <= self.range);
 
+        // Stage 1: exact capsule raycast.
+        let hit = ray_capsule_target(
+            eye,
+            forward,
+            cands,
+            self.capsule_radius,
+            self.capsule_height,
+            self.range,
+        );
+        // Stage 2: tighter magnetism cone with sticky grace decay.
+        let best = soft_target(eye, forward, cands, self.cone, self.range);
+        self.under = hit.or(best);
+
         if self.locked {
             if cur_angle.is_none() {
                 self.locked = false;
@@ -271,22 +293,12 @@ impl Soft {
             return self.current;
         }
 
-        // Stage 1: exact capsule raycast.
-        if let Some(hit) = ray_capsule_target(
-            eye,
-            forward,
-            cands,
-            self.capsule_radius,
-            self.capsule_height,
-            self.range,
-        ) {
-            self.current = Some(hit);
+        if hit.is_some() {
+            self.current = hit;
             self.grace_until_ms = None;
             return self.current;
         }
 
-        // Stage 2: tighter magnetism cone with sticky grace decay.
-        let best = soft_target(eye, forward, cands, self.cone, self.range);
         match (cur_angle, best) {
             (Some((a, _)), Some(b)) if a <= self.cone => {
                 self.grace_until_ms = None;
@@ -295,9 +307,16 @@ impl Soft {
                     .find(|c| c.id == b)
                     .and_then(|c| angle_to(eye, forward, c.position))
                     .map_or(f32::MAX, |x| x.0);
-                if b_angle + self.switch_margin < a {
+                // A narrow cone needs a smaller margin, or nothing inside it
+                // could ever take over.
+                if b_angle + self.switch_margin.min(self.cone * 2.0 / 3.0) < a {
                     self.current = Some(b);
                 }
+            }
+            (Some((a, dist)), None) if a > self.look_away_angle(dist) => {
+                // The player looked away on purpose.
+                self.current = None;
+                self.grace_until_ms = None;
             }
             (Some(_), None) => {
                 // Current target slipped out of the cone and nothing else is in it:
@@ -328,9 +347,37 @@ impl Soft {
         self.update_at(eye, forward, cands, 0)
     }
 
-    /// Lock the current target, or unlock if locked.
+    /// How far from the crosshair a target `dist` away can be before it drops
+    /// at once. The angle is to the target's middle, so a body close to the
+    /// camera gets the room its own height takes up.
+    fn look_away_angle(&self, dist: f32) -> f32 {
+        let body = (self.capsule_height * 0.5).atan2(dist);
+        (self.cone * LOOK_AWAY_CONES).max(self.cone + body)
+    }
+
+    /// The lock button. It locks the enemy under the crosshair, and moves the
+    /// lock there from another enemy. With the locked enemy or nothing under
+    /// the crosshair, it ends the lock.
     pub fn toggle_lock(&mut self) {
-        self.locked = !self.locked && self.current.is_some();
+        // Taken, not read: `under` is old if the action camera is off now.
+        let under = self.under.take();
+        if self.locked {
+            match under.filter(|id| self.current != Some(*id)) {
+                Some(other) => self.lock_on(other),
+                None => self.locked = false,
+            }
+        } else {
+            self.locked = self.current.is_some();
+        }
+    }
+
+    /// Locks `target`, wherever the player looks. The next-target key uses it
+    /// with [`cycle_cone`]'s answer, because an unlocked target away from the
+    /// crosshair would drop at the next update.
+    pub fn lock_on(&mut self, target: EntityId) {
+        self.current = Some(target);
+        self.locked = true;
+        self.grace_until_ms = None;
     }
 }
 
@@ -566,12 +613,112 @@ mod tests {
             t.update_at([0.0; 3], [0.0, 1.0, 0.0], &cs, 1_000),
             Some(EntityId(1))
         );
-        // Look away outside the 0.18 rad cone: held during 400ms grace.
-        let away = [1.0, 0.0, 0.0];
+        // A slip to 0.25 rad, outside the 0.18 rad cone: held during 400ms grace.
+        let away = [0.25_f32.sin(), 0.25_f32.cos(), 0.0];
         assert_eq!(t.update_at([0.0; 3], away, &cs, 1_200), Some(EntityId(1)));
         assert_eq!(t.update_at([0.0; 3], away, &cs, 1_399), Some(EntityId(1)));
         // Grace expires at 1_200 + 400 = 1_600 ms.
         assert_eq!(t.update_at([0.0; 3], away, &cs, 1_600), None);
+    }
+
+    /// The look direction `angle` radians to the right of +y.
+    fn turned(angle: f32) -> [f32; 3] {
+        [angle.sin(), angle.cos(), 0.0]
+    }
+
+    #[test]
+    fn looking_away_lets_go_at_once() {
+        let cs = [c(1, [0.0, 10.0, 0.0])];
+        for cone in [0.07, DEFAULT_MAGNETISM_CONE_RAD, 0.25] {
+            let look = |angle: f32| {
+                let mut t = Soft {
+                    cone,
+                    ..Soft::default()
+                };
+                t.update_at([0.0; 3], turned(0.0), &cs, 1_000);
+                assert_eq!(t.current, Some(EntityId(1)));
+                t.update_at([0.0; 3], turned(angle), &cs, 1_016)
+            };
+            assert_eq!(look(cone * 1.3), Some(EntityId(1)), "a slip, cone {cone}");
+            assert_eq!(look(cone * 2.0 + 0.1), None, "looked away, cone {cone}");
+        }
+        // Close up, a glance over the enemy's head is still a slip.
+        let near = [c(1, [0.0, 1.5, 0.0])];
+        let mut t = Soft::default();
+        t.update_at([0.0; 3], turned(0.0), &near, 1_000);
+        let up = [0.0, 0.7_f32.cos(), 0.7_f32.sin()];
+        assert_eq!(t.update_at([0.0; 3], up, &near, 1_016), Some(EntityId(1)));
+    }
+
+    #[test]
+    fn a_narrow_cone_still_switches_to_the_enemy_nearer_the_crosshair() {
+        let mut t = Soft {
+            cone: 0.07,
+            // Thin bodies, so that only the cone decides.
+            capsule_radius: 0.01,
+            ..Soft::default()
+        };
+        let cs = [c(1, [0.0, 20.0, 0.0]), c(2, [1.5, 20.0, 0.0])];
+        t.update_at([0.0; 3], turned(0.0), &cs, 0);
+        assert_eq!(t.current, Some(EntityId(1)));
+        t.update_at([0.0; 3], turned(0.065), &cs, 16);
+        assert_eq!(t.current, Some(EntityId(2)));
+    }
+
+    #[test]
+    fn the_lock_button_locks_moves_and_clears() {
+        let mut t = Soft::default();
+        // The two stand 90 degrees apart.
+        let cs = [c(1, [0.0, 10.0, 0.0]), c(2, [10.0, 0.0, 0.0])];
+        let right = std::f32::consts::FRAC_PI_2;
+        let look = |t: &mut Soft, angle: f32| t.update_at([0.0; 3], turned(angle), &cs, 0);
+        // Nothing under the crosshair: nothing to lock.
+        look(&mut t, right / 2.0);
+        t.toggle_lock();
+        assert!(!t.locked);
+        look(&mut t, 0.0);
+        t.toggle_lock();
+        assert!(t.locked);
+        // The lock holds while the player looks elsewhere, and moves there
+        // when they press the button on another enemy.
+        assert_eq!(look(&mut t, right), Some(EntityId(1)));
+        t.toggle_lock();
+        assert_eq!((t.current, t.locked), (Some(EntityId(2)), true));
+        // The button on the locked enemy ends the lock.
+        look(&mut t, right);
+        t.toggle_lock();
+        assert_eq!((t.current, t.locked), (Some(EntityId(2)), false));
+        // So does the button with nothing under the crosshair, and the enemy
+        // is let go at the next update.
+        t.toggle_lock();
+        assert!(t.locked);
+        look(&mut t, right / 2.0);
+        t.toggle_lock();
+        assert!(!t.locked);
+        assert_eq!(look(&mut t, right / 2.0), None);
+    }
+
+    #[test]
+    fn the_next_target_can_be_locked_away_from_the_crosshair() {
+        let mut t = Soft::default();
+        let cs = [c(1, [0.0, 10.0, 0.0]), c(2, [8.0, 10.0, 0.0])];
+        t.update_at([0.0; 3], turned(0.0), &cs, 0);
+        let next = cycle_cone(
+            [0.0; 3],
+            turned(0.0),
+            &cs,
+            t.current,
+            30.0,
+            TAB_CONE_HALF_RAD,
+            1,
+        );
+        assert_eq!(next, Some(EntityId(2)));
+        t.lock_on(next.unwrap());
+        assert_eq!(
+            t.update_at([0.0; 3], turned(0.0), &cs, 16),
+            Some(EntityId(2))
+        );
+        assert!(t.locked);
     }
 
     #[test]
