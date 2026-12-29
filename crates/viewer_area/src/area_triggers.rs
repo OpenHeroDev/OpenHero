@@ -535,13 +535,9 @@ pub fn walk_into_triggers(
                 continue;
             }
             let ctx_ref = eval_ctx.get_or_insert_with(|| {
-                crate::hydra_runner::conditions::EvalContext::from_game(
-                    Some(&game),
+                crate::hydra_runner::conditions::EvalContext::in_play(
+                    &game,
                     &parsed.0.area_id,
-                    &parsed.0.area_id,
-                    Some(install.0.clone()),
-                    Some(catalog.0.clone()),
-                    phase_state.as_deref(),
                     Default::default(),
                 )
             });
@@ -607,13 +603,9 @@ pub fn walk_into_triggers(
                 continue;
             }
             let ctx_ref = eval_ctx.get_or_insert_with(|| {
-                crate::hydra_runner::conditions::EvalContext::from_game(
-                    Some(&game),
+                crate::hydra_runner::conditions::EvalContext::in_play(
+                    &game,
                     &parsed.0.area_id,
-                    &parsed.0.area_id,
-                    Some(install.0.clone()),
-                    Some(catalog.0.clone()),
-                    phase_state.as_deref(),
                     Default::default(),
                 )
             });
