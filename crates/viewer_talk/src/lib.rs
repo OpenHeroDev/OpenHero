@@ -657,6 +657,13 @@ pub fn open_conversation_with(
                 .filter(|n| n.line.is_some() && !lines.contains_key(&n.id))
                 .map(|n| n.id)
                 .collect();
+            walk.unprompted = c
+                .nodes
+                .iter()
+                .filter(|n| n.speaker.is_none() && n.line.is_some() && n.generic.is_none())
+                .map(|n| n.id)
+                .filter(|id| !wheel_lines.contains_key(id))
+                .collect();
             walk.know(&game.world.quests);
             walk.know_starting_values(quests);
             walk.skip_silent_routing(&class, female);

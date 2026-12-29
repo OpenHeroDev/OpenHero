@@ -261,6 +261,12 @@ pub struct Walk {
     /// shown or voiced for them; they play their own timeline, if any, and
     /// pass on like a node with no line ([`Walk::says_something`]).
     pub mute: std::collections::HashSet<i64>,
+    /// The player's lines that have no text for the wheel. One that is the
+    /// only thing to follow is spoken without asking ([`Walk::speaks_alone`]).
+    pub unprompted: std::collections::HashSet<i64>,
+    /// The player picked a reply that says nothing, and nobody has said
+    /// anything since.
+    silent_reply: bool,
 }
 
 /// Returns the real `.stb` dialogue-wheel paraphrase when present, falling back
@@ -299,6 +305,8 @@ impl Walk {
             known: HashMap::new(),
             starting: HashMap::new(),
             mute: Default::default(),
+            unprompted: Default::default(),
+            silent_reply: false,
         };
         walk.note_action(start);
         walk
@@ -309,10 +317,12 @@ impl Walk {
     pub fn restart_at(&mut self, start: i64, log: &sim::quests::Log) {
         let starting = std::mem::take(&mut self.starting);
         let mute = std::mem::take(&mut self.mute);
+        let unprompted = std::mem::take(&mut self.unprompted);
         let conversation = std::mem::take(&mut self.conversation);
         *self = Walk::new(conversation, start);
         self.starting = starting;
         self.mute = mute;
+        self.unprompted = unprompted;
         self.know(log);
     }
 
@@ -379,6 +389,24 @@ impl Walk {
             self.note_action(id);
         }
         self.at = id;
+        if let Some(n) = self.node() {
+            let reply = n.speaker.is_none() && n.line.is_some();
+            self.silent_reply = !self.says_something(n) && (reply || self.silent_reply);
+        }
+    }
+
+    /// Whether the player's line `n` is spoken without a wheel, being the only
+    /// node that follows the current one. That is so for a line without a text
+    /// for the wheel. It is also so when the player has just picked a reply that
+    /// says nothing, because the line then gives that reply its voice (Relnex:
+    /// "I'll bring them back." leads to "We'll get them back."). Any other
+    /// single reply is a prompt, such as "[Open the backpack]". One that costs
+    /// something is always asked for.
+    fn speaks_alone(&self, n: &fmt_swtor::cnv::Node) -> bool {
+        self.node().is_some_and(|at| at.next.len() == 1)
+            && n.transaction_cost.is_none()
+            && (self.unprompted.contains(&n.id)
+                || (self.silent_reply && self.says_something(n)))
     }
 
     pub fn node(&self) -> Option<&fmt_swtor::cnv::Node> {
@@ -403,11 +431,14 @@ impl Walk {
     }
 
     /// Whether the player must pick among [`Walk::options`]: several of
-    /// them, or a single line of the player's own. A single silent player
-    /// node (no line) is just passed through with Space.
+    /// them, or a single line of the player's own that is not spoken without
+    /// asking. A single silent player node (no line) is just passed through
+    /// with Space.
     pub fn is_choice(&self) -> bool {
         let o = self.options();
-        o.len() > 1 || o.iter().any(|n| n.speaker.is_none() && n.line.is_some())
+        o.len() > 1
+            || o.iter()
+                .any(|n| n.speaker.is_none() && n.line.is_some() && !self.speaks_alone(n))
     }
 
     /// Follow-on nodes that a player of `class` and gender may enter. A
@@ -440,7 +471,7 @@ impl Walk {
     pub fn is_choice_for(&self, class: &str, female: bool) -> bool {
         self.options_for(class, female)
             .iter()
-            .any(|n| n.speaker.is_none() && n.line.is_some())
+            .any(|n| n.speaker.is_none() && n.line.is_some() && !self.speaks_alone(n))
     }
 
     /// Follow option `i` (0-based) among the `class`-eligible options, ending
@@ -2066,6 +2097,59 @@ mod tests {
         w.skip_silent_routing("bounty_hunter", false);
         assert_eq!(w.at, Some(4), "the NPC answers at once");
         assert_eq!(w.entered, vec![1, 2, 4], "the reply still counts");
+    }
+
+    /// Relnex: "I'll bring them back." says nothing, and the one line after it
+    /// gives it its voice. The same line is a reply of its own elsewhere.
+    #[test]
+    fn a_single_line_that_voices_the_picked_reply_is_not_asked_for() {
+        let npc = Some(0xe000_0000_0000_0001);
+        let line = |n: u64| Some(("str.cnv.t".to_string(), n));
+        let node = |id: i64, next: &[i64], speaker: Option<u64>, says: bool| Node {
+            id,
+            next: next.to_vec(),
+            speaker,
+            line: says.then(|| line(id as u64)).flatten(),
+            ..Default::default()
+        };
+        let conv = Conversation {
+            nodes: vec![
+                node(1, &[2, 5], npc, true),
+                node(2, &[3], None, true),
+                node(3, &[4], npc, false),
+                node(4, &[6], None, true),
+                node(5, &[], None, true),
+                node(6, &[7], npc, true),
+                node(7, &[], None, true),
+            ],
+            root: vec![1],
+            ..Default::default()
+        };
+        let mut w = Walk::new(conv.clone(), 1);
+        w.mute.insert(2);
+        assert!(w.is_choice_for("jedi_wizard", false));
+        assert!(w.pick_for("jedi_wizard", false, 0));
+        w.skip_silent_routing("jedi_wizard", false);
+        assert_eq!(w.at, Some(4), "the voiced line follows at once");
+        // Someone has spoken since, so a single reply is a prompt again.
+        assert!(w.pick_for("jedi_wizard", false, 0));
+        assert_eq!(w.at, Some(6));
+        assert!(w.is_choice_for("jedi_wizard", false));
+        assert!(w.is_choice());
+        // Without a text for the wheel there is nothing to ask.
+        w.unprompted.insert(7);
+        assert!(!w.is_choice_for("jedi_wizard", false));
+        assert!(!w.is_choice());
+
+        // One that costs something is asked for all the same.
+        let mut costly = conv;
+        costly.nodes[3].transaction_cost = Some(Default::default());
+        let mut w = Walk::new(costly, 1);
+        w.mute.insert(2);
+        assert!(w.pick_for("jedi_wizard", false, 0));
+        w.skip_silent_routing("jedi_wizard", false);
+        assert_eq!(w.at, Some(3));
+        assert!(w.is_choice_for("jedi_wizard", false));
     }
 
     /// A stage with two camera marks, for filming without an install.
