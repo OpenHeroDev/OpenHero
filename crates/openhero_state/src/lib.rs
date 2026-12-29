@@ -683,6 +683,29 @@ pub struct CreatorRequest;
 /// Origin of the off-stage character creator studio room.
 pub const STUDIO_ORIGIN: Vec3 = Vec3::new(0.0, -500.0, 0.0);
 
+/// The extra combat rules the simulation uses. The action style uses the ones
+/// the player switched on. The other styles use none of them.
+pub fn action_rules(
+    style: viewer::options::CombatStyle,
+    gameplay: &input::options::Gameplay,
+) -> sim::Rules {
+    if style != viewer::options::CombatStyle::Action {
+        return sim::Rules::default();
+    }
+    sim::Rules {
+        dodge: gameplay.action_dodge,
+        block: gameplay.action_block,
+        light_heavy: gameplay.action_light_heavy,
+        bash: gameplay.action_bash,
+        break_free: gameplay.action_break_free,
+        off_balance: gameplay.action_off_balance,
+        sprint: gameplay.action_sprint,
+        free_aim: gameplay.action_free_aim,
+        aim_bonus: gameplay.action_aim_bonus,
+        headshots: gameplay.action_headshots,
+    }
+}
+
 /// Builds a fresh `Game` resource for startup or unit tests.
 pub fn new_game(scripted: bool) -> Game {
     use viewer::options::CombatStyle;
@@ -694,7 +717,6 @@ pub fn new_game(scripted: bool) -> Game {
     };
     let action = style == CombatStyle::Action;
     let (mut world, rotation) = viewer::demo_world();
-    world.rules.action = action;
     if scripted {
         world.units[0].position = [0, 550, 0];
     }
@@ -711,9 +733,12 @@ pub fn new_game(scripted: bool) -> Game {
             .iter()
             .zip(defaults)
             .map(|(path, d)| {
-                let (p, warning) = input::Profile::load_or(path, d);
+                let (mut p, warning) = input::Profile::load_or(path, d);
                 if let Some(w) = warning {
                     log.push(format!("controls: {w}"));
+                }
+                if action && p.migrate_action() {
+                    let _ = p.save(path);
                 }
                 p
             })
@@ -727,12 +752,10 @@ pub fn new_game(scripted: bool) -> Game {
         .map_or_else(viewer::options::SubtitleStyle::default, |s| {
             viewer::options::SubtitleStyle::from_text(&s)
         });
-    let mut gameplay = input::settings_dir()
+    let saved = input::settings_dir()
         .map(|d| d.join("gameplay.txt"))
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map_or_else(input::options::Gameplay::default, |s| {
-            input::options::Gameplay::from_text(&s)
-        });
+        .and_then(|p| std::fs::read_to_string(p).ok());
+    let mut gameplay = input::options::Gameplay::load(saved.as_deref(), action);
     if let Ok(v) = std::env::var("OPENHERO_CLOTH_PHYSICS") {
         gameplay.cloth_physics = v != "0" && !v.eq_ignore_ascii_case("false");
     }
@@ -763,6 +786,7 @@ pub fn new_game(scripted: bool) -> Game {
     {
         gameplay.discipline = i;
     }
+    world.set_rules(action_rules(style, &gameplay));
     let hud_scale = std::env::var("OPENHERO_HUD_SCALE")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
@@ -908,6 +932,10 @@ pub fn new_game(scripted: bool) -> Game {
         action_bars: play::bar::ActionBars::default(),
         action_bar_pool: Vec::new(),
         action_fov_kick: play::camera::FovKick::default(),
+        aim_zoom: play::camera::AimZoom::default(),
+        weapon_feel: play::weapon_feel::WeaponFeel::default(),
+        reticle_bloom: 0.0,
+        cover_mark: None,
         action_camera_shake: 0.0,
         action_camera_shake_phase: 0.0,
         action_hitstop_secs: 0.0,

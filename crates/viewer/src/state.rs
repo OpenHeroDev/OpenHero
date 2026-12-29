@@ -328,6 +328,14 @@ pub struct Game {
     pub action_bar_pool: Vec<play::bar::AbilityMeta>,
     /// Smoothed vertical FOV kick for Action Sprint (+4°) and Roll Dodge (+5°).
     pub action_fov_kick: play::camera::FovKick,
+    /// The zoom while a ranged character aims in the action camera.
+    pub aim_zoom: play::camera::AimZoom,
+    /// How the held weapon feels to aim. It follows the basic attack.
+    pub weapon_feel: play::weapon_feel::WeaponFeel,
+    /// How far recent shots have opened the crosshair. It is only for show.
+    pub reticle_bloom: f32,
+    /// The cover spot under the crosshair, by its index in the world's list.
+    pub cover_mark: Option<usize>,
     /// Damped micro-camera shake amplitude in degrees (1.5° kick on Perfect Block, Bash interrupt, Full Heavy on Off-Balance).
     pub action_camera_shake: f32,
     /// Phase accumulator for the damped camera kick oscillation.
