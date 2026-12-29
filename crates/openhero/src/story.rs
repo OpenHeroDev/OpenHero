@@ -1150,10 +1150,11 @@ pub(crate) fn follow_conversations(
     // test command took out was neither failed nor given up.
     if index.loaded().is_some() {
         let started_over = std::mem::take(&mut index.started_over);
-        // Timers wait while no area is loaded. Whole milliseconds are taken
+        // Timers wait while no area is loaded and during conversations, in
+        // which the player can do nothing about them. Whole milliseconds are taken
         // from the running total, so that no frame's fraction is lost.
         let before = time.elapsed().saturating_sub(time.delta());
-        let dt_ms = area_play.as_ref().map_or(0, |_| {
+        let dt_ms = area_play.as_ref().filter(|_| game.talk.is_none()).map_or(0, |_| {
             (time.elapsed().as_millis() - before.as_millis()) as i64
         });
         if let Some(missions) = index.loaded() {
