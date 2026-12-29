@@ -50,6 +50,8 @@ pub enum Row {
     AutoFaceTarget,
     /// Whether a basic attack's flurry swings come in a random order.
     RandomFlurry,
+    /// Whether the tactical style's basic attack goes on by itself.
+    TacticalAutoAttack,
     /// Whether activating an offensive ability with no target acquires the nearest hostile.
     AutoTargetClosest,
     /// Whether the player takes no damage in combat.
@@ -132,6 +134,7 @@ pub const ROWS: &[Row] = &[
     Row::AbilityQueue,
     Row::AutoFaceTarget,
     Row::RandomFlurry,
+    Row::TacticalAutoAttack,
     Row::AutoTargetClosest,
     Row::GodMode,
     Row::Autoplay,
@@ -834,6 +837,9 @@ pub struct Gameplay {
     /// When true, the swings of a flurry (Strike's three) come in a random
     /// order instead of the game's first, second, third.
     pub random_flurry: bool,
+    /// When true, the tactical style goes on with the basic attack while
+    /// nothing is lined up.
+    pub tactical_auto_attack: bool,
     /// When true, activating an offensive ability with no target selects the closest hostile.
     pub auto_target_closest: bool,
     /// When true, the player cannot lose health or die in combat.
@@ -909,6 +915,7 @@ impl Default for Gameplay {
             ability_queue_ms: 500,
             auto_face_target: true,
             random_flurry: false,
+            tactical_auto_attack: true,
             auto_target_closest: true,
             god_mode: false,
             autoplay: false,
@@ -1112,7 +1119,7 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
             self.loadout_key(),
             self.discipline_key(),
             self.utilities_text(),
@@ -1131,6 +1138,7 @@ impl Gameplay {
             u8::from(self.god_mode),
             u8::from(self.autoplay),
             u8::from(self.random_flurry),
+            u8::from(self.tactical_auto_attack),
             u8::from(self.unlock_all_appearances),
             self.action_shoulder_offset.clamp(0.0, 1.0),
             self.action_vertical_offset.clamp(-0.5, 0.5),
@@ -1249,6 +1257,9 @@ impl Gameplay {
                     out.unlock_all_appearances = value == "1" || value == "true";
                 }
                 "random_flurry" => out.random_flurry = value == "1" || value == "true",
+                "tactical_auto_attack" => {
+                    out.tactical_auto_attack = value == "1" || value == "true";
+                }
                 "action_shoulder_offset" => {
                     if let Ok(v) = value.parse::<f32>()
                         && v.is_finite()
@@ -1835,6 +1846,16 @@ impl Menu {
                 };
                 return Outcome::Stay;
             }
+            Nav::Left | Nav::Right if ROWS[self.cursor] == Row::TacticalAutoAttack => {
+                self.gameplay.tactical_auto_attack = !self.gameplay.tactical_auto_attack;
+                self.dirty = true;
+                self.note = if self.gameplay.tactical_auto_attack {
+                    "Tactical style: basic attacks go on while nothing is lined up.".into()
+                } else {
+                    "Tactical style: your character waits for the next action.".into()
+                };
+                return Outcome::Stay;
+            }
             Nav::Left | Nav::Right if ROWS[self.cursor] == Row::AutoTargetClosest => {
                 self.gameplay.auto_target_closest = !self.gameplay.auto_target_closest;
                 self.dirty = true;
@@ -2095,6 +2116,7 @@ impl Menu {
                 | Row::AbilityQueue
                 | Row::AutoFaceTarget
                 | Row::RandomFlurry
+                | Row::TacticalAutoAttack
                 | Row::AutoTargetClosest
                 | Row::GodMode
                 | Row::Autoplay
@@ -2244,6 +2266,10 @@ impl Menu {
             Row::RandomFlurry => (
                 "Random basic attack swings".into(),
                 on_off(self.gameplay.random_flurry).into(),
+            ),
+            Row::TacticalAutoAttack => (
+                "Autoattack (tactical)".into(),
+                on_off(self.gameplay.tactical_auto_attack).into(),
             ),
             Row::AutoTargetClosest => (
                 "Auto-target closest".into(),
@@ -2514,6 +2540,7 @@ mod tests {
             autoplay: true,
             unlock_all_appearances: true,
             random_flurry: true,
+            tactical_auto_attack: false,
             ..Gameplay::default()
         };
         assert_eq!(Gameplay::from_text(&saved.to_text()), saved);

@@ -5,8 +5,8 @@
 //! in the same `Intent::Use` a key press makes, so costs, cooldowns and
 //! damage stay the game's own (`sim::tactical` judges the next action).
 
-use crate::Aim;
 use crate::queue::Press;
+use crate::{Aim, EntityId};
 
 /// How many actions can wait at once.
 pub const CAPACITY: usize = 6;
@@ -168,12 +168,23 @@ impl Picker {
     }
 }
 
+/// The enemy the character goes on attacking with the basic attack while
+/// nothing is lined up, as in KOTOR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoAttack {
+    pub foe: EntityId,
+    /// The fight has begun, so the end of it ends this too.
+    pub fought: bool,
+}
+
 /// One player's tactical state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tactical {
     /// The sim is not stepped while this is set.
     pub paused: bool,
     pub orders: Orders,
+    /// Whom the basic attack goes on against while the line is empty.
+    pub auto: Option<AutoAttack>,
     pub picker: Picker,
     /// Keys and buttons for the selector, for the interface to act on.
     pub picks: Vec<Pick>,
@@ -303,8 +314,12 @@ mod tests {
         t.picker.cycle(2, &list, 1);
         t.paused = true;
         t.orders.push(order(1));
+        t.auto = Some(AutoAttack {
+            foe: EntityId(2),
+            fought: true,
+        });
         t.reset();
-        assert!(!t.paused && t.orders.is_empty());
+        assert!(!t.paused && t.orders.is_empty() && t.auto.is_none());
         assert_eq!(t.picker.at(2, &list), 1);
     }
 }

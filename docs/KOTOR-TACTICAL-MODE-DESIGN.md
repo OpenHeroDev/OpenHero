@@ -27,6 +27,15 @@ Step 1 of [issue 84](https://github.com/OpenHeroDev/OpenHero/issues/84), the pau
 
 A skipped order shows the game's own message for that refusal. These rules are OpenHero's choice, not KOTOR's or SWTOR's.
 
+**Autoattack.** KOTOR's characters go on attacking once a fight has begun, and SWTOR's do not. This style follows KOTOR. An attack that deals damage to an enemy, once used, makes that enemy the autoattack's (`sim::tactical::engage`). While nothing is lined up, the character then uses the class's own basic attack on that enemy each time it can be used (`sim::tactical::auto_attack`), at SWTOR's own cost, damage and global cooldown.
+
+- Selecting an enemy, or being hit by one, does not start it. Selecting another enemy does not move it; attacking another one does.
+- It holds off while the character moves, while the enemy is out of range or sight, and while the enemy is under crowd control that damage would break. The character does not walk after the enemy.
+- It ends when the enemy or the character dies, when the fight ends, and with Cancel Combat. The fight goes on while any enemy is after the character, or the autoattacked enemy is after anyone, such as a companion. It does not pick another enemy.
+- A lined-up action always goes first, after the global cooldown at most. That holds while the action waits for something else too, such as range.
+- The option is `tactical_auto_attack` in `gameplay.txt`, on by default, and has no effect in the other styles.
+- `auto_pause_queue_empty`, once built, should be off by default, because it would stop the fight just as the autoattack takes over.
+
 ### The interface's look
 
 The interface has the arrangement of KOTOR's combat interface in OpenHero's own Bevy theme (`docs/DOCKED-BEVY-PANELS.md`, `crates/openhero/src/flash/ui_theme.rs`). It uses plain Bevy UI, not the sprites that part 2B planned. KOTOR's art and colours are not copied, and ability icons come from the player's SWTOR files.

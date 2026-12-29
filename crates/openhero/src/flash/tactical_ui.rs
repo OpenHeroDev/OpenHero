@@ -91,6 +91,8 @@ struct View {
     /// The key that goes on with the fight.
     resume: String,
     cells: Vec<Cell>,
+    /// The basic attack that goes on while nothing is lined up.
+    auto: Option<Cell>,
 }
 
 #[derive(Default)]
@@ -157,7 +159,8 @@ pub(super) fn update(
     let since = drawn.waiting_since.filter(|_| waiting);
     drawn.waiting_since = since.or_else(|| waiting.then(Instant::now));
     let settled = g.tactical.paused || since.is_some_and(|t| t.elapsed() > SETTLE);
-    let fighting = g.world.unit(sim::demo::PLAYER).is_some_and(|u| u.in_combat);
+    let fighting =
+        g.tactical.auto.is_some() || g.world.unit(sim::demo::PLAYER).is_some_and(|u| u.in_combat);
     let shows = (g.tactical.paused || fighting || (waiting && settled))
         && may_show(g, overlay.as_deref(), &loading);
     let view = windows.single().ok().filter(|_| shows).map(|w| View {
@@ -192,6 +195,13 @@ pub(super) fn update(
                 }
             })
             .collect(),
+        auto: g.tactical.auto.map(|_| {
+            let text = crate::armory::effect_text(g.basic);
+            Cell {
+                name: text.name.to_string(),
+                icon: drawn.icons.get(&text.icon, install.as_deref(), &mut images),
+            }
+        }),
     });
     if view == drawn.view {
         return;
@@ -541,13 +551,19 @@ pub(super) fn corner(to: &mut Parent, paint: &Paint, text: String, size: f32) {
 }
 
 /// One place of the line, as a quickbar slot: a steel rim, a dark well, the
-/// icon, and its number in the corner.
-fn slot(to: &mut Parent, paint: &Paint, n: usize, action: Option<&Cell>) {
+/// icon, and its number in the corner. An empty first place shows the basic
+/// attack that goes on meanwhile, darkened; a click does nothing to it.
+fn slot(to: &mut Parent, paint: &Paint, n: usize, action: Option<&Cell>, auto: Option<&Cell>) {
     let (x, y, size) = layout::cell(n);
     let node = slot_node(paint, x, y, size);
     let well = BackgroundColor(ui_theme::INPUT_BG);
     let Some(action) = action else {
-        to.spawn((node, well, BorderColor::all(ui_theme::BORDER_SUBTLE)));
+        let mut made = to.spawn((node, well, BorderColor::all(ui_theme::BORDER_SUBTLE)));
+        if let Some(auto) = auto.filter(|_| n == 0) {
+            made.with_children(|b| {
+                slot_face(b, paint, size, &auto.name, auto.icon.as_ref(), 0.45);
+            });
+        }
         return;
     };
     let click = Click::Remove(n);
@@ -570,7 +586,11 @@ fn strip(to: &mut Parent, paint: &Paint, v: &View) {
     tray(to, paint, (0.0, top, BAR_W + 4.0, BAR_H), true);
     points(to, paint, top + BAR_H * 0.5);
     tray(to, paint, (BAR_W, 0.0, NEXT, NEXT), false);
-    if let Some(next) = v.cells.first() {
+    let named = match v.cells.first() {
+        Some(next) => Some((next, ui_theme::TEXT_HEADER_GOLD)),
+        None => v.auto.as_ref().map(|a| (a, ui_theme::TEXT_COUNT)),
+    };
+    if let Some((next, tone)) = named {
         // A band under the name, so it can be read over a bright place.
         let band = BAND.with_alpha(0.88);
         to.spawn((
@@ -582,11 +602,10 @@ fn strip(to: &mut Parent, paint: &Paint, v: &View) {
             ])),
         ));
         let at = (BAR_W - 10.0, (top - 2.0) * 0.5, BAR_W - 20.0);
-        let gold = ui_theme::TEXT_HEADER_GOLD;
-        paint.write(to, at, Right, next.name.clone(), 15.0, gold, true);
+        paint.write(to, at, Right, next.name.clone(), 15.0, tone, true);
     }
     for n in 0..CAPACITY {
-        slot(to, paint, n, v.cells.get(n));
+        slot(to, paint, n, v.cells.get(n), v.auto.as_ref());
     }
 
     let kind = ui_theme::ButtonKind::Secondary;
@@ -673,6 +692,7 @@ mod tests {
                 paused: true,
                 resume: "Space".into(),
                 cells: cells(n),
+                auto: cells(1).pop(),
             };
             draw(&mut world.commands(), &view, None, None);
             world.flush();

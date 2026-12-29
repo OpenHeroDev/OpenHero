@@ -21,7 +21,7 @@
 
 use crate::{Refusal, TargetRule, World};
 use play::queue::Press;
-use play::tactical::{Order, Orders};
+use play::tactical::{AutoAttack, Order, Orders};
 use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::Ms;
 
@@ -159,6 +159,66 @@ pub fn next(
     Next::Skipped { ability, why }
 }
 
+/// Whether `who`'s fight with `foe` is on: an enemy is after `who`, or `foe`
+/// is after anyone, such as a companion who holds its attention.
+fn fighting(world: &World, who: EntityId, foe: EntityId) -> bool {
+    world.unit(who).is_some_and(|u| u.in_combat)
+        || world.unit(foe).is_some_and(|u| u.target.is_some())
+}
+
+/// The autoattack that `who` using `ability` on `aim` starts: only an attack
+/// that deals damage to an enemy starts one.
+pub fn engage(world: &World, who: EntityId, ability: AbilityId, aim: Aim) -> Option<AutoAttack> {
+    let me = world.unit(who)?;
+    let foe = match aim {
+        Aim::Target(t) => t,
+        Aim::None => me.target?,
+        _ => return None,
+    };
+    let def = world.ability(ability)?;
+    let strikes = def.heal.is_none() && (def.damage > 0 || def.formula.is_some());
+    let enemy = world.unit(foe).is_some_and(|u| u.alive() && me.opposes(u));
+    (strikes && def.range > 0 && enemy).then_some(AutoAttack {
+        foe,
+        fought: fighting(world, who, foe),
+    })
+}
+
+/// Whether `who` may use `basic` on the enemy they are autoattacking this
+/// tick, facing aside. Ends the autoattack once that enemy is dead or gone,
+/// or the fight is over.
+///
+/// It holds off, without ending, while `who` moves, and while the enemy is
+/// under crowd control that the damage would break.
+pub fn auto_attack(
+    world: &World,
+    who: EntityId,
+    auto: &mut Option<AutoAttack>,
+    basic: AbilityId,
+    moving: bool,
+) -> Option<EntityId> {
+    let on = auto.as_mut()?;
+    let foe = on.foe;
+    let me = world.unit(who).filter(|u| u.alive());
+    let enemy = |me: &crate::Unit| world.unit(foe).is_some_and(|u| u.alive() && me.opposes(u));
+    let fighting = fighting(world, who, foe);
+    if !me.is_some_and(enemy) || (on.fought && !fighting) {
+        *auto = None;
+        return None;
+    }
+    on.fought |= fighting;
+    let held = world
+        .auras_on(foe)
+        .any(|a| a.def.breaks_on_damage && !a.def.positive);
+    if moving || held {
+        return None;
+    }
+    match world.check_aim(who, basic, Aim::Target(foe)) {
+        Ok(_) | Err(Refusal::OutOfArc) => Some(foe),
+        Err(_) => None,
+    }
+}
+
 /// Why `who` can't use `ability` on `aim` now, if they can't.
 fn refusal(world: &World, who: EntityId, ability: AbilityId, aim: Aim) -> Option<Refusal> {
     // `check_aim` gives a heal whose target has fallen to its caster, and
@@ -281,6 +341,112 @@ mod tests {
         assert!(w.now >= first + crate::GCD);
         assert_eq!(tick(&mut w, &mut t), Next::Empty);
         assert!(!w.events.iter().any(|e| matches!(e, Event::Refused { .. })));
+    }
+
+    fn auto(w: &World, on: &mut Option<AutoAttack>, moving: bool) -> Option<EntityId> {
+        auto_attack(w, ME, on, HIT, moving)
+    }
+
+    fn hit(w: &mut World) {
+        w.step(&[(
+            ME,
+            Intent::Use {
+                ability: HIT,
+                aim: Aim::Target(FOE),
+            },
+        )]);
+    }
+
+    #[test]
+    fn only_an_attack_on_an_enemy_starts_the_autoattack() {
+        let w = world();
+        let foe = |aim| engage(&w, ME, HIT, aim).map(|a| a.foe);
+        assert_eq!(foe(Aim::Target(OTHER)), Some(OTHER));
+        assert_eq!(foe(Aim::None), Some(FOE), "the target of the moment");
+        assert_eq!(foe(Aim::Target(ALLY)), None);
+        assert_eq!(engage(&w, ME, MEND, Aim::Target(FOE)), None);
+    }
+
+    #[test]
+    fn the_autoattack_goes_again_each_global_cooldown_until_the_enemy_falls() {
+        let mut w = world();
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        unit(&mut w, FOE).target = Some(ME);
+        hit(&mut w);
+        assert_eq!(auto(&w, &mut on, false), None, "the global cooldown runs");
+        let mut hits = 0;
+        let until = w.now + 10 * crate::GCD;
+        while w.now < until {
+            if auto(&w, &mut on, false).is_some() {
+                hits += 1;
+                hit(&mut w);
+            } else {
+                w.step(&[]);
+            }
+        }
+        assert!((9..=10).contains(&hits), "{hits}");
+        assert!(on.is_some_and(|a| a.fought));
+        unit(&mut w, FOE).hp = 0;
+        assert_eq!(auto(&w, &mut on, false), None);
+        assert_eq!(on, None, "no other enemy is picked");
+    }
+
+    #[test]
+    fn the_autoattack_holds_off_for_a_step_and_for_range() {
+        let mut w = world();
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        assert_eq!(auto(&w, &mut on, true), None);
+        assert_eq!(auto(&w, &mut on, false), Some(FOE));
+        unit(&mut w, FOE).position = [0, 9_000, 0];
+        assert_eq!(auto(&w, &mut on, false), None);
+        unit(&mut w, FOE).position = [0, 200, 0];
+        assert_eq!(auto(&w, &mut on, false), Some(FOE));
+    }
+
+    #[test]
+    fn the_autoattack_ends_with_the_fight() {
+        let mut w = world();
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        assert!(auto(&w, &mut on, false).is_some(), "not begun yet");
+        unit(&mut w, ME).in_combat = true;
+        auto(&w, &mut on, false);
+        unit(&mut w, ME).in_combat = false;
+        assert_eq!(auto(&w, &mut on, false), None);
+        assert_eq!(on, None);
+    }
+
+    #[test]
+    fn the_autoattack_goes_on_while_a_companion_holds_the_enemy() {
+        let mut w = world();
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        unit(&mut w, ME).in_combat = true;
+        unit(&mut w, FOE).target = Some(ME);
+        auto(&w, &mut on, false);
+        unit(&mut w, ME).in_combat = false;
+        unit(&mut w, FOE).target = Some(ALLY);
+        assert_eq!(auto(&w, &mut on, false), Some(FOE));
+        unit(&mut w, FOE).target = None;
+        assert_eq!(auto(&w, &mut on, false), None);
+        assert_eq!(on, None);
+    }
+
+    #[test]
+    fn the_autoattack_does_not_wake_a_sleeping_enemy() {
+        let mut w = world();
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        let mut sleep = crate::aura::AuraDef::new(AbilityId(50), 2_000);
+        sleep.stun = true;
+        sleep.positive = false;
+        sleep.breaks_on_damage = true;
+        w.apply_aura(ME, FOE, &sleep);
+        assert_eq!(auto(&w, &mut on, false), None);
+        assert!(on.is_some(), "it only waits");
+        let until = w.now + 2_500;
+        while w.now < until {
+            w.step(&[]);
+        }
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        assert_eq!(auto(&w, &mut on, false), Some(FOE));
     }
 
     #[test]

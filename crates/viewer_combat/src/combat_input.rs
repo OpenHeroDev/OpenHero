@@ -4544,6 +4544,7 @@ pub fn step(
             None => g.world.check_aim(PLAYER, basic, attack_aim).is_ok(),
         };
         if g.repeat.tick(ready) {
+            crate::tactical::engage(g, basic, auto_target.map_or(attack_aim, Aim::Target));
             intents.push((
                 PLAYER,
                 Intent::Use {

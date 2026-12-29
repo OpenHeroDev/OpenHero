@@ -61,6 +61,14 @@ hold your weapon attacks, your Force or tech powers, and the medpacs, stims and
 adrenals in your bag. Click an arrow or use the mouse wheel to turn a card, and
 click its icon to line that up.
 
+Once you use an attack on an enemy, your character goes on using their basic
+attack on that enemy while nothing is lined up. The large box shows the basic
+attack darkened while they do. A lined-up action goes first. Autoattack waits
+while you walk, while the enemy is out of range, and while the enemy is under
+an effect that damage would break, such as a sleep. It stops when the enemy
+dies, when the fight ends, or when you press Cancel Combat. You can turn it off
+with Autoattack (Tactical) on the Controls & Camera page of Preferences.
+
 The regular quickbars are hidden while the selector is up, and their keys still
 work. They come back when you have no target, and while the Abilities window or
 the Interface Editor is open.

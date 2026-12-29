@@ -21,9 +21,10 @@ pub fn toggle_pause(g: &mut Game) {
     g.tactical.paused = !g.tactical.paused && may_pause(g);
 }
 
-/// Cancels every lined-up action, and stops a held attack.
+/// Cancels every lined-up action, and stops the autoattack and a held attack.
 pub fn cancel_all(g: &mut Game) {
     g.tactical.orders.clear();
+    g.tactical.auto = None;
     g.repeat.release();
 }
 
@@ -101,31 +102,80 @@ pub(crate) fn collect(g: &mut Game) {
     }
 }
 
+/// Turns the player to `target` when only the facing keeps `ability` from
+/// being used on it, and the auto-face option is on.
+fn turn_if_needed(g: &mut Game, ability: AbilityId, target: EntityId) {
+    if !g.menu.gameplay.auto_face_target
+        || viewer::tune::Movement::current().auto_face_target <= 0.5
+        || g.world.check_aim(PLAYER, ability, Aim::Target(target)) != Err(Refusal::OutOfArc)
+    {
+        return;
+    }
+    let at = |id| {
+        g.world
+            .unit(id)
+            .map_or([0.0; 3], |u| u.position.map(|v| v as f32))
+    };
+    g.facing = targeting::face_yaw(at(PLAYER), at(target));
+    if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.facing_deg = g.facing.to_degrees().rem_euclid(360.0).round() as i32;
+    }
+}
+
+/// Notes an attack the player makes in the tactical style: the basic attack
+/// goes on against that enemy while nothing is lined up.
+pub(crate) fn engage(g: &mut Game, ability: AbilityId, aim: Aim) {
+    if g.style == CombatStyle::Tactical
+        && g.menu.gameplay.tactical_auto_attack
+        && let Some(auto) = sim::tactical::engage(&g.world, PLAYER, ability, aim)
+    {
+        g.tactical.auto = Some(auto);
+    }
+}
+
+/// One sim tick of the autoattack, with nothing lined up.
+fn auto_attack(g: &mut Game, moving: bool) {
+    if !g.menu.gameplay.tactical_auto_attack {
+        g.tactical.auto = None;
+        return;
+    }
+    // A held attack and Autoplay already attack each time they can.
+    if g.repeat.is_held() || g.menu.gameplay.autoplay {
+        return;
+    }
+    let basic = g.basic;
+    let Some(foe) =
+        sim::tactical::auto_attack(&g.world, PLAYER, &mut g.tactical.auto, basic, moving)
+    else {
+        return;
+    };
+    turn_if_needed(g, basic, foe);
+    let aim = Aim::Target(foe);
+    if g.world.check_aim(PLAYER, basic, aim).is_ok() {
+        g.queued.push(Intent::Use {
+            ability: basic,
+            aim,
+        });
+    }
+}
+
 /// One sim tick of the line: the first action goes out if it can be used,
 /// and one that never can be is dropped. `walking` is whether the player takes
 /// a step this tick. Returns the game's own refusal message for a dropped
 /// action, which the caller adds to the world's events.
 pub(crate) fn use_next(g: &mut Game, walking: bool) -> Option<Event> {
     collect(g);
-    let first = g.tactical.orders.first()?;
     let moving = (walking && !g.world.rooted(PLAYER)) || g.queued.contains(&Intent::Jump);
+    let Some(first) = g.tactical.orders.first() else {
+        auto_attack(g, moving);
+        return None;
+    };
     // A classic press turns the player to the target as it is used. The
     // facing is checked first here, so turn before asking.
     if let (Press::Ability(a), Aim::Target(t)) = (first.press, first.aim)
         && t != PLAYER
-        && g.menu.gameplay.auto_face_target
-        && viewer::tune::Movement::current().auto_face_target > 0.5
-        && g.world.check_aim(PLAYER, a, first.aim) == Err(Refusal::OutOfArc)
     {
-        let at = |id| {
-            g.world
-                .unit(id)
-                .map_or([0.0; 3], |u| u.position.map(|v| v as f32))
-        };
-        g.facing = targeting::face_yaw(at(PLAYER), at(t));
-        if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
-            me.facing_deg = g.facing.to_degrees().rem_euclid(360.0).round() as i32;
-        }
+        turn_if_needed(g, a, t);
     }
     let Game {
         world,
@@ -139,7 +189,10 @@ pub(crate) fn use_next(g: &mut Game, walking: bool) -> Option<Event> {
     match next {
         Next::Empty | Next::Wait => {}
         Next::Item(item) => g.tactical.items.push(item),
-        Next::Use { ability, aim } => g.queued.push(Intent::Use { ability, aim }),
+        Next::Use { ability, aim } => {
+            engage(g, ability, aim);
+            g.queued.push(Intent::Use { ability, aim });
+        }
         Next::Skipped { ability, why } => {
             g.log.push(format!(
                 "skipped {}: {why:?}",
@@ -284,6 +337,62 @@ mod tests {
             );
             g.queued.clear();
         }
+    }
+
+    fn uses(g: &Game) -> Vec<(AbilityId, Aim)> {
+        g.queued
+            .iter()
+            .filter_map(|i| match i {
+                Intent::Use { ability, aim } => Some((*ability, *aim)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_basic_attack_goes_on_when_the_line_runs_dry() {
+        const BASIC: AbilityId = AbilityId(78);
+        let mut g = game(CombatStyle::Tactical);
+        g.world
+            .abilities
+            .push(sim::AbilityDef::instant(BASIC, 100, 1_000));
+        g.basic = BASIC;
+        g.menu.gameplay.tactical_auto_attack = true;
+        g.menu.gameplay.autoplay = false;
+        use_next(&mut g, false);
+        assert!(uses(&g).is_empty(), "a target alone starts nothing");
+
+        press(&mut g, Press::Ability(HIT));
+        use_next(&mut g, false);
+        assert_eq!(uses(&g), [(HIT, Aim::Target(FOE))]);
+        g.queued.clear();
+
+        // Another target does not move it.
+        g.queued.push(Intent::SetTarget(Some(OTHER)));
+        use_next(&mut g, false);
+        assert_eq!(uses(&g), [(BASIC, Aim::Target(FOE))]);
+        g.queued.clear();
+        use_next(&mut g, true);
+        assert!(uses(&g).is_empty(), "a step holds it off");
+
+        // A lined-up action goes first.
+        press(&mut g, Press::Ability(HIT));
+        g.queued.clear();
+        use_next(&mut g, false);
+        assert_eq!(uses(&g).len(), 1);
+        assert_eq!(uses(&g)[0].0, HIT);
+        g.queued.clear();
+
+        cancel_all(&mut g);
+        use_next(&mut g, false);
+        assert!(uses(&g).is_empty(), "Cancel Combat ends it");
+
+        g.menu.gameplay.tactical_auto_attack = false;
+        press(&mut g, Press::Ability(HIT));
+        use_next(&mut g, false);
+        g.queued.clear();
+        use_next(&mut g, false);
+        assert!(uses(&g).is_empty(), "the option is off");
     }
 
     #[test]

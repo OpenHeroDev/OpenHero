@@ -1180,6 +1180,7 @@ fn build_controls_page(
                 ("Auto-Face Target", BoolId::AutoFaceTarget, true),
                 ("Auto-Target Closest Enemy", BoolId::AutoTargetClosest, true),
                 ("Random Flurry Order", BoolId::RandomFlurry, true),
+                ("Autoattack (Tactical)", BoolId::TacticalAutoAttack, true),
                 ("Require Class Trainer", BoolId::RequireClassTrainer, true),
             ],
         );

@@ -447,6 +447,7 @@ impl PreferencesDraft {
                 self.draft.gameplay.auto_face_target = def_gp.auto_face_target;
                 self.draft.gameplay.auto_target_closest = def_gp.auto_target_closest;
                 self.draft.gameplay.random_flurry = def_gp.random_flurry;
+                self.draft.gameplay.tactical_auto_attack = def_gp.tactical_auto_attack;
                 self.draft.gameplay.action_shoulder_offset = def_gp.action_shoulder_offset;
                 self.draft.gameplay.action_vertical_offset = def_gp.action_vertical_offset;
                 self.draft.gameplay.action_shoulder_left = def_gp.action_shoulder_left;
