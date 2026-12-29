@@ -4074,6 +4074,13 @@ pub fn arm_area_enemies(
     let empire_player =
         empire_player(input::options::LOADOUTS[loadout.min(input::options::LOADOUTS.len() - 1)].0);
     populate_world_factions(&mut game.world, &armory.factions, empire_player);
+    if let Some(npcs) = &mut pending_npcs {
+        let world = &game.world;
+        let more = ledger.due_top_ups(world.now, |who| world.unit(who).map(|u| u.alive()));
+        if !more.is_empty() {
+            npcs.pending.extend(more);
+        }
+    }
     if pending.queue.is_empty() {
         return;
     }
@@ -4452,6 +4459,8 @@ pub fn arm_area_enemies(
                         {
                             ps.set_hydra_active(spawner.fqn.clone(), false, None);
                         }
+                        // It does not come, so it does not count as sent.
+                        ledger.refused(&post_key);
                         commands.entity(entity).insert(Visibility::Hidden);
                         continue;
                     }
@@ -4527,9 +4536,14 @@ pub fn arm_area_enemies(
                     ),
                 );
                 let rules = PostRules::new(values, encounter.refill_ms);
-                if ledger.arm(id, &post_key, rules, extra + 1)
-                    && let Some(npcs) = pending_npcs.as_deref_mut()
+                let first = ledger.arm(id, &post_key, rules, extra + 1);
+                // A full encounter has no room for more. Without a limit or a
+                // world encounter, more would come after everyone was defeated.
+                if first && extra + 1 == values.first_wave() && (values.limit.is_some() || respawns)
                 {
+                    ledger.top_up(&post_key, &spawner, values, g.world.now);
+                }
+                if first && let Some(npcs) = pending_npcs.as_deref_mut() {
                     // The streamer dresses the further ones like any other
                     // NPC, and they come back here to be armed.
                     for copy in spawner.ring(extra) {

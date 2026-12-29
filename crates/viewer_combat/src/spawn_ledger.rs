@@ -20,9 +20,13 @@ pub struct PostRules {
 impl PostRules {
     /// `encounter_refill_ms` is the time the encounter's own record gives. A
     /// spawner's dispense timer comes before it. A time of 0 is not a respawn
-    /// time, because the foe would never be gone.
+    /// time, because the foe would never be gone. A dispense timer that never
+    /// runs out gives no time at all, so the encounter's own time counts.
     pub fn new(values: GroupValues, encounter_refill_ms: Option<u64>) -> Self {
-        let dispense = values.dispense.and_then(SpawnTimer::millis);
+        let dispense = values
+            .dispense
+            .filter(|timer| !timer.is_never())
+            .and_then(SpawnTimer::millis);
         let own = dispense.filter(|_| values.limit.is_none());
         let some_time = |ms: &u64| *ms > 0;
         Self {
@@ -38,11 +42,32 @@ impl PostRules {
 #[derive(Debug, Default)]
 struct Post {
     rules: PostRules,
+    /// How many bodies the spawner has in the world. A defeated foe stands up
+    /// again in its own body, so this is also the most that can be alive.
+    bodies: u32,
     /// How many of the limit are used up.
     sent: u32,
     /// Goes up each time a spent spawner of a standing world encounter starts
     /// over.
     cycle: u32,
+    /// Set while the spawner has fewer bodies than it may keep alive.
+    top_up: Option<TopUp>,
+}
+
+/// How a spawner whose first wave is smaller than its live maximum sends the
+/// rest.
+///
+/// That the game goes on until the maximum is reached is inferred from the
+/// record, which has one number for each wave and another for the most alive.
+#[derive(Debug)]
+struct TopUp {
+    spawner: viewer::model::Spawner,
+    /// How many bodies there are when it is done.
+    most: u32,
+    /// How many come at a time.
+    wave: u32,
+    every_ms: u64,
+    next_at: u64,
 }
 
 /// What a foe's defeat means for its spawner.
@@ -142,13 +167,133 @@ impl SpawnLedger {
                 first = true;
                 Post {
                     rules,
+                    bodies: first_wave,
                     sent: first_wave,
                     cycle: 0,
+                    top_up: None,
                 }
             })
             .cycle;
         self.foes.insert(who, (post, cycle));
         first
+    }
+
+    /// Has the spawner at the place `key` names send more on its dispense
+    /// timer until it has as many alive as `values` allows. `spawner` is the
+    /// placed one that its first foe came from.
+    pub fn top_up(
+        &mut self,
+        key: &str,
+        spawner: &viewer::model::Spawner,
+        values: GroupValues,
+        now: u64,
+    ) {
+        let Some(post) = self.posts.get_mut(key) else {
+            return;
+        };
+        let (Some(max_live), Some(every_ms)) = (values.max_live, post.rules.refill_ms) else {
+            return;
+        };
+        let most = values.limit.map_or(max_live, |limit| max_live.min(limit));
+        if post.bodies < most {
+            post.top_up = Some(TopUp {
+                spawner: spawner.clone(),
+                most,
+                wave: values.first_wave(),
+                every_ms,
+                next_at: now + every_ms,
+            });
+        }
+    }
+
+    /// The further ones that spawners send now to reach their live maximum.
+    /// `alive` gives whether a foe is alive, and `None` for one that is not in
+    /// the world. A spawner sends nothing while all of its foes are out of the
+    /// world, or defeated with none on the way back.
+    pub fn due_top_ups(
+        &mut self,
+        now: u64,
+        alive: impl Fn(EntityId) -> Option<bool>,
+    ) -> Vec<viewer::model::Spawner> {
+        let mut coming = Vec::new();
+        for (key, post) in &mut self.posts {
+            let Some(top_up) = &mut post.top_up else {
+                continue;
+            };
+            if now < top_up.next_at {
+                continue;
+            }
+            top_up.next_at = now + top_up.every_ms.max(1);
+            let stands = self.foes.iter().any(|(who, (own, _))| {
+                own == key && alive(*who).is_some_and(|up| up || self.refilling.contains(who))
+            });
+            if !stands {
+                continue;
+            }
+            let left = post
+                .rules
+                .limit
+                .map_or(u32::MAX, |limit| limit.saturating_sub(post.sent));
+            let wave = top_up
+                .wave
+                .min(top_up.most.saturating_sub(post.bodies))
+                .min(left);
+            // The ring's first places belong to those already there.
+            let taken = post.bodies.saturating_sub(1);
+            for copy in top_up
+                .spawner
+                .ring(taken + wave)
+                .into_iter()
+                .skip(taken as usize)
+            {
+                let copy_key = viewer_area::area_stream::spawner_look_key(&copy);
+                self.copies.insert(copy_key, key.clone());
+                coming.push(copy);
+            }
+            post.bodies += wave;
+            post.sent += wave;
+            if post.bodies >= top_up.most {
+                post.top_up = None;
+            }
+        }
+        coming
+    }
+
+    /// Takes back the count of a further one that its encounter had no room
+    /// for. Its spawner sends no more to reach its live maximum.
+    pub fn refused(&mut self, key: &str) {
+        if let Some(post) = self.copies.get(key)
+            && let Some(post) = self.posts.get_mut(post)
+        {
+            post.bodies = post.bodies.saturating_sub(1);
+            post.sent = post.sent.saturating_sub(1);
+            post.top_up = None;
+        }
+    }
+
+    /// Starts the counts of the spawners of `foes` over, once a script has put
+    /// all of these foes back at their places. The bodies that stand there are
+    /// the first wave again.
+    pub fn reset(&mut self, foes: &[EntityId]) {
+        let mut reset = HashSet::new();
+        for who in foes {
+            self.refilling.remove(who);
+            if let Some((key, _)) = self.foes.get(who) {
+                reset.insert(key.clone());
+            }
+        }
+        for key in &reset {
+            if let Some(post) = self.posts.get_mut(key) {
+                post.sent = post.bodies;
+            }
+        }
+        for (key, cycle) in self.foes.values_mut() {
+            if reset.contains(&*key)
+                && let Some(post) = self.posts.get(&*key)
+            {
+                *cycle = post.cycle;
+            }
+        }
     }
 
     /// Counts a defeat. `world_mob` says that the encounter's foes come back.
@@ -248,6 +393,7 @@ impl SpawnLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fmt_swtor::gom::spawner::{EncounterRefill, NEVER_SECS};
 
     const A: EntityId = EntityId(101);
     const B: EntityId = EntityId(102);
@@ -320,6 +466,148 @@ mod tests {
         assert_eq!(respawn(zero, Some(9_000)), Some(9_000));
         assert_eq!(respawn(zero, None), None);
         assert_eq!(respawn(None, None), None);
+    }
+
+    #[test]
+    fn a_timer_that_never_runs_out_gives_no_time() {
+        let never = Some(SpawnTimer::Seconds(NEVER_SECS));
+        let values = GroupValues {
+            dispense: never,
+            ..Default::default()
+        };
+        // In a world encounter the encounter's own time counts.
+        let own = PostRules::new(values, Some(9_000));
+        assert_eq!((own.refill_ms, own.respawn_ms), (None, Some(9_000)));
+        let mut ledger = SpawnLedger::default();
+        ledger.arm(A, "post", own, 1);
+        assert_eq!(ledger.fell(A, true), Fall::Encounter(Some(9_000)));
+
+        // An encounter whose own time is also 999 gives none, so its foes come
+        // back after the six minutes.
+        let encounter = EncounterRefill {
+            refill: never,
+            ..Default::default()
+        };
+        let neither = PostRules::new(values, encounter.refill_ms());
+        let mut ledger = SpawnLedger::default();
+        ledger.arm(A, "post", neither, 1);
+        let Fall::Encounter(authored) = ledger.fell(A, true) else {
+            panic!("a spawner that never sends another one does not refill");
+        };
+        assert_eq!(
+            respawn_delay_ms(true, true, authored),
+            Some(WORLD_MOB_RESPAWN_MS)
+        );
+
+        // Outside a world encounter the foe stays gone, with a limit or
+        // without one.
+        for limit in [None, Some(4)] {
+            let mut ledger = SpawnLedger::default();
+            ledger.arm(A, "post", rules(limit, never), 1);
+            let Fall::Encounter(authored) = ledger.fell(A, false) else {
+                panic!("a spawner that never sends another one does not refill");
+            };
+            assert_eq!(respawn_delay_ms(true, false, authored), None);
+            assert_eq!(ledger.refilling().count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_reset_starts_the_counts_over() {
+        let mut ledger = SpawnLedger::default();
+        let rules = rules(Some(2), Some(SpawnTimer::Seconds(5)));
+        ledger.arm(A, "post", rules, 1);
+        assert_eq!(ledger.fell(A, false), Fall::Refill(5_000));
+        // The encounter is reset while the second one is on its way.
+        ledger.reset(&[A]);
+        assert_eq!(ledger.refilling().count(), 0);
+        assert_eq!(ledger.fell(A, false), Fall::Refill(5_000));
+        ledger.revived(A);
+        assert_eq!(ledger.fell(A, false), Fall::Encounter(None));
+    }
+
+    #[test]
+    fn a_refused_one_does_not_count_as_sent() {
+        let mut ledger = SpawnLedger::default();
+        let rules = rules(Some(3), Some(SpawnTimer::Seconds(5)));
+        ledger.arm(A, "post", rules, 2);
+        ledger.add_copy("copy".into(), "post");
+        ledger.refused("copy");
+        for _ in 0..2 {
+            assert_eq!(ledger.fell(A, false), Fall::Refill(5_000));
+            ledger.revived(A);
+        }
+        assert_eq!(ledger.fell(A, false), Fall::Encounter(None));
+    }
+
+    fn placed() -> viewer::model::Spawner {
+        viewer::model::Spawner {
+            name: "wave".into(),
+            path: "wave".into(),
+            fqn: "spn.test.wave".into(),
+            kind: viewer::model::SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            position: [10.0, 0.0, 10.0],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn a_small_first_wave_grows_to_the_live_maximum() {
+        let values = GroupValues {
+            count: Some(2),
+            max_live: Some(5),
+            limit: Some(6),
+            dispense: Some(SpawnTimer::Seconds(5)),
+        };
+        let mut ledger = SpawnLedger::default();
+        ledger.arm(A, "post", PostRules::new(values, None), 2);
+        ledger.top_up("post", &placed(), values, 1_000);
+        let up = |_| Some(true);
+        assert!(ledger.due_top_ups(5_999, up).is_empty());
+        // Nobody comes while the first ones are out of the world.
+        assert!(ledger.due_top_ups(6_000, |_| None).is_empty());
+        assert!(ledger.due_top_ups(6_001, up).is_empty());
+        let second = ledger.due_top_ups(11_000, up);
+        assert_eq!(second.len(), 2);
+        let third = ledger.due_top_ups(16_000, up);
+        assert_eq!(third.len(), 1);
+        assert!(ledger.due_top_ups(60_000, up).is_empty());
+        // Each has a place of its own, beside the first wave's copy.
+        let first = placed().ring(1);
+        let mut places: Vec<_> = first
+            .iter()
+            .chain(&second)
+            .chain(&third)
+            .map(viewer_area::area_stream::spawner_look_key)
+            .collect();
+        assert!(places[1..].iter().all(|key| ledger.is_copy(key)));
+        places.sort();
+        places.dedup();
+        assert_eq!(places.len(), 4);
+        // Five of the six have come, so one more follows.
+        assert_eq!(ledger.fell(A, false), Fall::Refill(5_000));
+        ledger.revived(A);
+        assert_eq!(ledger.fell(A, false), Fall::Encounter(None));
+    }
+
+    #[test]
+    fn a_total_limit_also_ends_the_growth() {
+        let values = GroupValues {
+            count: Some(1),
+            max_live: Some(3),
+            limit: Some(3),
+            dispense: Some(SpawnTimer::Seconds(5)),
+        };
+        let mut ledger = SpawnLedger::default();
+        ledger.arm(A, "post", PostRules::new(values, None), 1);
+        ledger.top_up("post", &placed(), values, 0);
+        assert_eq!(ledger.fell(A, false), Fall::Refill(5_000));
+        // The first one is on its way back, so the spawner is still at work.
+        let down = |_| Some(false);
+        assert_eq!(ledger.due_top_ups(5_000, down).len(), 1);
+        assert!(ledger.due_top_ups(10_000, down).is_empty());
     }
 
     #[test]

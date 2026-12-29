@@ -10,6 +10,7 @@ use viewer_area::hydra_runner::{actors::target_matches, script_items, travel_req
 
 use super::*;
 use crate::loot_tables::{Foe, FoeKind, LootConfig, LootTables, PlayerGear, Rng};
+use crate::spawn_ledger::SpawnLedger;
 
 /// Something asked for the defeated player to return to the medical center.
 static RETURN: AtomicBool = AtomicBool::new(false);
@@ -141,6 +142,44 @@ fn jump_to_medical_center(g: &mut Game, walk: Option<&mut Walk>) {
     }
 }
 
+/// Puts every unit of `encounter` back at its post at full health, also those
+/// kept out of the world, and starts their spawners' counts over. Returns how
+/// many units there are.
+fn reset_encounter(g: &mut Game, ledger: Option<&mut SpawnLedger>, encounter: &str) -> usize {
+    let members: Vec<EntityId> = g
+        .foe_spawners
+        .iter()
+        .filter(|(_, (_, e))| e.as_deref().is_some_and(|e| target_matches(e, encounter)))
+        .map(|(id, _)| *id)
+        .collect();
+    let (back, out): (Vec<sim::Unit>, Vec<sim::Unit>) = std::mem::take(&mut g.phased_units)
+        .into_iter()
+        .partition(|u| members.contains(&u.id));
+    g.phased_units = out;
+    for mut u in back {
+        let id = u.id;
+        u.hp = u.max_hp;
+        u.in_combat = false;
+        u.target = None;
+        g.world.units.push(u);
+        g.world.settle(id);
+    }
+    let mut reset = 0usize;
+    for id in &members {
+        if g.world.unit(*id).is_none() {
+            continue;
+        }
+        g.world.reset_unit_for_respawn(*id);
+        g.respawn.retain(|(who, _)| who != id);
+        g.foe_died_at.remove(id);
+        reset += 1;
+    }
+    if let Some(ledger) = ledger {
+        ledger.reset(&members);
+    }
+    reset
+}
+
 fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityId>, Option<Vec3>) {
     let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) else {
         return (
@@ -197,11 +236,12 @@ pub fn consume_hydra_commands(
     mut music: Option<ResMut<viewer_music::MusicPlayer>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
-    (area_play, parsed_area, placed, mut walk): (
+    (area_play, parsed_area, placed, mut walk, mut ledger): (
         Option<Res<AreaPlay>>,
         Option<Res<openhero_state::ParsedAreaCache>>,
         Option<Res<viewer::AreaPropSpawners>>,
         Option<ResMut<Walk>>,
+        Option<ResMut<SpawnLedger>>,
     ),
     armory: Option<Res<crate::armory::Armory>>,
     mut pending_enemies: Option<ResMut<PendingAreaEnemies>>,
@@ -558,51 +598,7 @@ pub fn consume_hydra_commands(
     for cmd in viewer_area::hydra_runner::take_world_commands() {
         match cmd {
             WorldCommand::ResetEncounter { encounter } => {
-                let mut restored = 0usize;
-                let mut to_restore = Vec::new();
-                for (i, u) in game.phased_units.iter().enumerate() {
-                    if game
-                        .foe_spawners
-                        .get(&u.id)
-                        .and_then(|(_, e)| e.as_deref())
-                        .is_some_and(|e| {
-                            viewer_area::hydra_runner::actors::target_matches(e, &encounter)
-                        })
-                    {
-                        to_restore.push(i);
-                    }
-                }
-                for i in to_restore.into_iter().rev() {
-                    let mut u = game.phased_units.swap_remove(i);
-                    let id = u.id;
-                    u.hp = u.max_hp;
-                    u.in_combat = false;
-                    u.target = None;
-                    game.world.units.push(u);
-                    game.world.settle(id);
-                    restored += 1;
-                }
-                {
-                    let mut reset_ids = Vec::new();
-                    for u in &game.world.units {
-                        if game
-                            .foe_spawners
-                            .get(&u.id)
-                            .and_then(|(_, e)| e.as_deref())
-                            .is_some_and(|e| {
-                                viewer_area::hydra_runner::actors::target_matches(e, &encounter)
-                            })
-                        {
-                            reset_ids.push(u.id);
-                        }
-                    }
-                    for id in reset_ids {
-                        game.world.reset_unit_for_respawn(id);
-                        game.respawn.retain(|(w, _)| *w != id);
-                        game.foe_died_at.remove(&id);
-                        restored += 1;
-                    }
-                }
+                let restored = reset_encounter(&mut game, ledger.as_deref_mut(), &encounter);
                 viewer_area::hydra_runner::set_encounter_cleared(&encounter, false);
                 if let (Some(install), Some(catalog)) =
                     (shared_install.as_deref(), shared_catalog.as_deref())
@@ -931,6 +927,40 @@ mod tests {
         g.foe_records.insert(id, record.into());
         assert_eq!(enemies_named(&g, record), [id]);
         assert!(enemies_named(&g, "npc.test.other").is_empty());
+    }
+
+    #[test]
+    fn a_reset_encounter_sends_its_whole_limit_again() {
+        use crate::spawn_ledger::{Fall, PostRules};
+        let mut g = openhero_state::new_game(false);
+        let id = EntityId(900);
+        let mut foe = sim::Unit::new(id, 1_000, [0, 0, 0], true);
+        foe.hp = 0;
+        g.world.units.push(foe);
+        g.foe_spawners
+            .insert(id, ("spn.test.wave".into(), Some("enc.test.wave".into())));
+        let rules = PostRules {
+            limit: Some(2),
+            refill_ms: Some(5_000),
+            respawn_ms: None,
+        };
+        let mut ledger = SpawnLedger::default();
+        ledger.arm(id, "post", rules, 1);
+        // The reset comes during the five seconds before the second one.
+        assert_eq!(ledger.fell(id, false), Fall::Refill(5_000));
+        g.respawn.push((id, 5_000));
+        g.foe_died_at.insert(id, 0);
+        assert_eq!(
+            reset_encounter(&mut g, Some(&mut ledger), "enc.test.wave"),
+            1
+        );
+        assert!(g.world.unit(id).expect("the foe").alive());
+        assert!(g.respawn.is_empty() && g.foe_died_at.is_empty());
+        assert_eq!(ledger.refilling().count(), 0);
+        // Two come again, as before the reset.
+        assert_eq!(ledger.fell(id, false), Fall::Refill(5_000));
+        ledger.revived(id);
+        assert_eq!(ledger.fell(id, false), Fall::Encounter(None));
     }
 
     #[test]
