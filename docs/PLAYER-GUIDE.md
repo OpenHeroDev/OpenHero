@@ -25,8 +25,8 @@ Keyboard and mouse and a gamepad work at the same time.
 | Escape menu | Esc | Menu |
 
 **Action style** adds an action camera, aimed attacks, blocking and dodging,
-which SWTOR does not have. Turn it on under Combat Style on the Testing page of
-Preferences.
+which SWTOR does not have. Turn it on under Combat Style on the Controls &
+Camera page of Preferences.
 
 | Action style | Keyboard and mouse | Gamepad |
 |---|---|---|
@@ -85,10 +85,10 @@ on a Steam Deck yet.
 Press Esc (Menu on a gamepad) and open Preferences. As well as the game's own
 pages, OpenHero adds:
 
-- **Testing:** combat style, class loadout, god mode, the enemy spawner and the
-  map picker, which loads any area. It can also restart the Esseles or the
-  Black Talon as if never played.
-- **Camera & Controls:** mouse and stick sensitivity, and inverted look.
+- **Testing:** class loadout, god mode, the enemy spawner and the map picker,
+  which loads any area. It can also restart the Esseles or the Black Talon as
+  if never played.
+- **Controls & Camera:** combat style, mouse and stick sensitivity, and inverted look.
 - **Subtitles & Visuals:** subtitle position, size and colours.
 - **Nameplates:** who has a nameplate and a health bar.
 - **Menubar:** which icons the menu bar shows, and in what order.

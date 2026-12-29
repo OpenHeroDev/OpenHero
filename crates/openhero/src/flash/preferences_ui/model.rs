@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use bevy::prelude::*;
 use flash_hud::Value;
 use flash_hud::options::{CustomOptionPage, OptionControlKind, OptionPageRegistry};
-use input::options::{self as opts, Gameplay, KEYBOARD, PAD, SubtitleStyle};
+use input::options::{self as opts, CombatStyle, Gameplay, KEYBOARD, PAD, SubtitleStyle};
 use input::{Action, Binding, Modifiers, PadButton, Profile, Source};
 use viewer::display::{Display, DisplayMode};
 
@@ -274,7 +274,7 @@ pub(crate) struct PreferencesSnapshot {
     pub display: Display,
     pub available_resolutions: Vec<String>,
     pub dlss_available: bool,
-    pub action_style: bool,
+    pub style: CombatStyle,
     pub require_class_trainer: bool,
     pub hud_profiles: Vec<String>,
     pub hud_profile: usize,
@@ -333,7 +333,7 @@ impl PartialEq for PreferencesSnapshot {
     fn eq(&self, other: &Self) -> bool {
         self.gameplay == other.gameplay
             && self.display == other.display
-            && self.action_style == other.action_style
+            && self.style == other.style
             && self.require_class_trainer == other.require_class_trainer
             && self.hud_profile == other.hud_profile
             && (self.hud_scale - other.hud_scale).abs() < 1e-4
@@ -375,13 +375,13 @@ impl PreferencesDraft {
             .profiles
             .get(KEYBOARD)
             .cloned()
-            .unwrap_or_else(|| opts::defaults(game.menu.action_style).0);
+            .unwrap_or_else(|| opts::defaults(game.style).0);
         let pad_profile = game
             .mapper
             .profiles
             .get(PAD)
             .cloned()
-            .unwrap_or_else(|| opts::defaults(game.menu.action_style).1);
+            .unwrap_or_else(|| opts::defaults(game.style).1);
 
         let available_resolutions = build_resolution_choices(display.size.or(window_size));
 
@@ -390,7 +390,7 @@ impl PreferencesDraft {
             display: display.clone(),
             available_resolutions,
             dlss_available: viewer::fsr::dlss_available(),
-            action_style: game.menu.action_style,
+            style: game.style,
             require_class_trainer: crate::config::require_class_trainer(),
             hud_profiles: game.menu.hud_profiles.clone(),
             hud_profile: game.menu.hud_profile,
@@ -440,7 +440,7 @@ impl PreferencesDraft {
             }
             SidebarItem::Game(GameCategory::ControlsCamera) => {
                 let def_gp = Gameplay::default();
-                self.draft.action_style = false;
+                self.draft.style = CombatStyle::default();
                 self.draft.require_class_trainer = false;
                 self.draft.gameplay.smart_camera = def_gp.smart_camera;
                 self.draft.gameplay.ability_queue_ms = def_gp.ability_queue_ms;
@@ -460,7 +460,7 @@ impl PreferencesDraft {
                 self.draft.gameplay.action_interact_prompt = def_gp.action_interact_prompt;
                 self.draft.gameplay.action_minimal_hud = def_gp.action_minimal_hud;
                 self.draft.gameplay.action_top_compass = def_gp.action_top_compass;
-                let (def_kb, def_pad) = opts::defaults(self.draft.action_style);
+                let (def_kb, def_pad) = opts::defaults(self.draft.style);
                 self.draft.kb_profile.mouse_speed = def_kb.mouse_speed;
                 self.draft.kb_profile.invert_y = def_kb.invert_y;
                 self.draft.pad_profile.look_speed = def_pad.look_speed;
@@ -507,7 +507,7 @@ impl PreferencesDraft {
                 self.draft.gameplay.fx_limit = def_gp.fx_limit;
             }
             SidebarItem::KeyBind(cat) => {
-                let (def_kb, def_pad) = opts::defaults(self.draft.action_style);
+                let (def_kb, def_pad) = opts::defaults(self.draft.style);
                 let (target, def_prof) = match kb_kind {
                     KeyBindProfileKind::KeyboardMouse => (&mut self.draft.kb_profile, &def_kb),
                     KeyBindProfileKind::Gamepad => (&mut self.draft.pad_profile, &def_pad),
@@ -582,10 +582,9 @@ impl PreferencesDraft {
             *display = self.draft.display.clone();
         }
 
-        let style_changed = self.draft.action_style != game.menu.action_style;
+        let style_changed = self.draft.style != game.style;
         if style_changed {
-            game.menu.action_style = self.draft.action_style;
-            crate::set_style(game, self.draft.action_style, true);
+            crate::set_style(game, self.draft.style, true);
         }
 
         let gameplay_before = game.menu.gameplay;
@@ -747,6 +746,15 @@ const COMBAT_QUICKBAR_ROWS: &[KeyBindRowDef] = &[
     kb_row("Break Free", Action::BreakFree),
     kb_row("One-Button Rotation", Action::Rotation),
     kb_row("Bar Swap", Action::BarSwap),
+    kb_row("Pause (Tactical)", Action::TacticalPause),
+    kb_row("Cancel Last Action (Tactical)", Action::OrderCancel),
+    kb_row("Cancel All Actions (Tactical)", Action::OrderClear),
+    kb_row("Last Action First (Tactical)", Action::OrderFirst),
+    kb_row("Selector Previous (Tactical)", Action::PickPrevious),
+    kb_row("Selector Next (Tactical)", Action::PickNext),
+    kb_row("Selector Card Left (Tactical)", Action::PickLeft),
+    kb_row("Selector Card Right (Tactical)", Action::PickRight),
+    kb_row("Selector Line Up (Tactical)", Action::PickUse),
     kb_row("Quickbar Slot 1", slot_act(0, 0)),
     kb_row("Quickbar Slot 2", slot_act(0, 1)),
     kb_row("Quickbar Slot 3", slot_act(0, 2)),
@@ -1164,6 +1172,15 @@ mod tests {
         assert_eq!(get_bool(&draft.draft, &BoolId::MinspecShaders), !before);
         assert_eq!(draft.draft.gameplay.graphics.preset_name(), "Custom");
 
+        // The Combat Style list offers every style and takes the one chosen.
+        use super::super::{DropdownId, dropdown_options, select_dropdown};
+        for (at, style) in CombatStyle::ALL.into_iter().enumerate() {
+            select_dropdown(&mut draft.draft, &DropdownId::CombatStyle, at, None);
+            assert_eq!(draft.draft.style, style);
+            let (shown, names) = dropdown_options(&draft.draft, &DropdownId::CombatStyle, None);
+            assert_eq!(names[shown], style.name());
+        }
+
         match prev {
             Some(v) => unsafe { std::env::set_var("OPENHERO_SETTINGS", v) },
             None => unsafe { std::env::remove_var("OPENHERO_SETTINGS") },
@@ -1282,8 +1299,8 @@ mod tests {
 
     #[test]
     fn a_new_combat_style_keeps_its_own_keys() {
-        let (classic, _) = opts::defaults(false);
-        let (action, _) = opts::defaults(true);
+        let (classic, _) = opts::defaults(CombatStyle::Classic);
+        let (action, _) = opts::defaults(CombatStyle::Action);
         assert_ne!(classic.binds, action.binds);
         let mut draft = classic.clone();
         draft.mouse_speed += 0.5;
@@ -1301,6 +1318,31 @@ mod tests {
         let mut untouched = action.clone();
         carry_profile_changes(&classic, &classic, &mut untouched);
         assert!(profiles_equal(&untouched, &action));
+    }
+
+    #[test]
+    fn every_tactical_control_has_a_key_binding_row() {
+        let (keys, pad) = opts::defaults(CombatStyle::Tactical);
+        for action in [
+            Action::TacticalPause,
+            Action::OrderCancel,
+            Action::OrderClear,
+            Action::OrderFirst,
+            Action::PickPrevious,
+            Action::PickNext,
+            Action::PickLeft,
+            Action::PickRight,
+            Action::PickUse,
+        ] {
+            assert!(
+                KeyBindCategory::ALL
+                    .iter()
+                    .any(|c| keybind_rows(*c).iter().any(|r| r.kb_action == action)),
+                "{action:?} has no row"
+            );
+            assert!(action_slots(&keys, action)[0].is_some(), "{action:?}");
+        }
+        assert!(action_slots(&pad, Action::TacticalPause)[0].is_some());
     }
 
     #[test]

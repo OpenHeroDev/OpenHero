@@ -883,7 +883,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             PrefAction::ResetKeyBindRow(action) => {
                 let kb_profile = env.state.kb_profile;
                 if let Some(draft) = env.state.draft.as_mut() {
-                    let (def_kb, def_pad) = opts::defaults(draft.draft.action_style);
+                    let (def_kb, def_pad) = opts::defaults(draft.draft.style);
                     match kb_profile {
                         KeyBindProfileKind::KeyboardMouse => {
                             reset_action_to_default(&mut draft.draft.kb_profile, &def_kb, action);
@@ -1076,7 +1076,7 @@ fn handle_testing_action(
     }
     if act == TestingAction::ResetControls {
         if let Some(d) = draft {
-            let (def_kb, def_pad) = opts::defaults(d.draft.action_style);
+            let (def_kb, def_pad) = opts::defaults(d.draft.style);
             d.draft.kb_profile = def_kb.clone();
             d.draft.pad_profile = def_pad.clone();
             d.original.kb_profile = def_kb;
@@ -1617,8 +1617,14 @@ pub(super) fn dropdown_options(
                 .collect(),
         ),
         DropdownId::CombatStyle => (
-            usize::from(s.action_style),
-            vec!["Classic".to_string(), "Action".to_string()],
+            opts::CombatStyle::ALL
+                .iter()
+                .position(|c| *c == s.style)
+                .unwrap_or(0),
+            opts::CombatStyle::ALL
+                .iter()
+                .map(|c| c.name().to_string())
+                .collect(),
         ),
         DropdownId::QuickCastGround => {
             let items = vec!["Off".to_string(), "Automatic".to_string(), "On".to_string()];
@@ -1802,7 +1808,7 @@ fn select_dropdown(
             s.subtitle.skin_normal_strength = idx.min(opts::SKIN_NORMAL_STRENGTH.len() - 1);
         }
         DropdownId::CombatStyle => {
-            s.action_style = idx == 1;
+            s.style = opts::CombatStyle::ALL.get(idx).copied().unwrap_or_default();
         }
         DropdownId::QuickCastGround => {
             s.gameplay.quick_cast_ground = match idx {

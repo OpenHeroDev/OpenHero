@@ -219,6 +219,7 @@ pub(super) fn may_show(
         && !overlay.is_some_and(|o| !o.shown || o.modal_open())
         && loading.is_empty()
         && !crate::charselect::active()
+        && !crate::ccs::active()
         && !g.menu.open
         && !g.flash_prefs_open
         && !g.creating
