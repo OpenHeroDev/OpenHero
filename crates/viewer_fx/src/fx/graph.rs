@@ -496,6 +496,8 @@ fn make_lower<'a>(buf: &'a mut String, s: &str) -> &'a str {
 /// avoid per-frame temporary `Vec` and lowercase key `String` allocations.
 #[derive(Default)]
 pub struct FxStepScratch {
+    /// The ids of this frame's sky markers, which the budget leaves alone.
+    sky_casters: HashSet<EntityId>,
     events: Vec<FxEvent>,
     due: Vec<ActionKind>,
     fired_groups: Vec<(String, Option<u32>)>,
@@ -1076,6 +1078,7 @@ pub fn step_fx_instances(
         bodies,
         places,
         children,
+        skies,
     ): (
         Query<
             (
@@ -1088,6 +1091,7 @@ pub fn step_fx_instances(
         Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
         Query<&GlobalTransform>,
         Query<&Children>,
+        Query<&FxId, With<viewer::skydome::SkysceneFxRoot>>,
     ),
     mut node_transforms: Query<&mut Transform, With<FxNode>>,
     mesh_mats: Query<(
@@ -1112,7 +1116,15 @@ pub fn step_fx_instances(
                 (Some(xf.translation()), fov)
             })
             .unwrap_or((None, std::f32::consts::FRAC_PI_3));
-    let active_fx_count = instances.iter().len();
+    // A sky's effects (its suns, moons, ships and clouds) always play. They
+    // are thousands of metres away, so the budget would refuse them all, and
+    // they must not use up what it allows a fight.
+    scratch.sky_casters.clear();
+    scratch.sky_casters.extend(skies.iter().map(|id| id.0));
+    let active_fx_count = instances
+        .iter()
+        .filter(|(_, inst, _)| !scratch.sky_casters.contains(&inst.caster))
+        .count();
     if let Some(g) = game.as_ref()
         && g.is_changed()
     {
@@ -2178,6 +2190,11 @@ pub fn step_fx_instances(
             // Korriban's shuttle hangs from a chain of nodes, and one near
             // the end of it starts together with the first.
             let settled = scratch.events.is_empty() && !starts_a_parent;
+            // Effects whose nodes start whatever the budget says.
+            let exempt = inst.owner_caster == viewer::PLAYER
+                || inst.caster == viewer::PLAYER
+                || spec.master_critical
+                || scratch.sky_casters.contains(&inst.caster);
             for action in scratch.due.drain(..) {
                 if !settled
                     && let Some(needed) = action.needs(&spec)
@@ -2240,13 +2257,7 @@ pub fn step_fx_instances(
                         let model_pos =
                             super::place::rough_position(&inst, &m.place, &bodies, &places);
                         let est_radius = m.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
-                        let is_player = inst.owner_caster == viewer::PLAYER
-                            || inst.caster == viewer::PLAYER;
-                        if is_player
-                            || spec.master_critical
-                            || m.critical
-                            || budget.passes(model_pos, est_radius)
-                        {
+                        if exempt || m.critical || budget.passes(model_pos, est_radius) {
                             let mut custom_shaders = super::spawn_nodes::FxCustomShaderMaterials {
                                 vfx: anim_vfx_mats.as_deref_mut(),
                                 uv: anim_uv_mats.as_deref_mut(),
@@ -2273,9 +2284,7 @@ pub fn step_fx_instances(
                         let emitter_pos =
                             super::place::rough_position(&inst, &e.place, &bodies, &places);
                         let est_radius = e.scale.iter().copied().fold(1.5f32, f32::max).max(1.5);
-                        let is_player = inst.owner_caster == viewer::PLAYER
-                            || inst.caster == viewer::PLAYER;
-                        if is_player || spec.master_critical || budget.passes(emitter_pos, est_radius) {
+                        if exempt || budget.passes(emitter_pos, est_radius) {
                             let life_ovr = inst.overrides.emitter_lifespan(i);
                             spawn_emitter_node(
                                 &mut commands,
@@ -2304,9 +2313,7 @@ pub fn step_fx_instances(
                         let proj_pos =
                             super::place::rough_position(&inst, &p.place, &bodies, &places);
                         let est_radius = p.scale.iter().copied().fold(2.0f32, f32::max).max(2.0);
-                        let is_player = inst.owner_caster == viewer::PLAYER
-                            || inst.caster == viewer::PLAYER;
-                        if is_player || spec.master_critical || budget.passes(proj_pos, est_radius) {
+                        if exempt || budget.passes(proj_pos, est_radius) {
                             spawn_projector_node(
                                 &mut commands,
                                 &mut inst,
@@ -2328,12 +2335,7 @@ pub fn step_fx_instances(
                         let l = &spec.lights[i];
                         let light_pos =
                             super::place::rough_position(&inst, &l.place, &bodies, &places);
-                        let is_player = inst.owner_caster == viewer::PLAYER
-                            || inst.caster == viewer::PLAYER;
-                        if is_player
-                            || spec.master_critical
-                            || budget.passes(light_pos, (l.range_he * 10.0).max(3.0))
-                        {
+                        if exempt || budget.passes(light_pos, (l.range_he * 10.0).max(3.0)) {
                             spawn_light_node(&mut commands, &mut inst, l, &bodies, &places);
                         }
                     }
@@ -2345,9 +2347,7 @@ pub fn step_fx_instances(
                             .map(|(_, _, _, xf)| xf.translation())
                             .or(inst.ground_pos)
                             .unwrap_or(Vec3::ZERO);
-                        let is_player = inst.owner_caster == viewer::PLAYER
-                            || inst.caster == viewer::PLAYER;
-                        if is_player || spec.master_critical || budget.passes(ln_pos, 6.0) {
+                        if exempt || budget.passes(ln_pos, 6.0) {
                             spawn_lightning_node(
                                 &mut commands,
                                 &mut inst,
@@ -4303,11 +4303,9 @@ mod timer_tests {
         );
     }
 
-    #[test]
-    fn busy_fight_keeps_running_effects_and_always_plays_player_effects() {
-        use fmt_swtor::fxspec::{Curve, StartGate};
-        use swtor_combat_data::fx::{Placement, ResolvedFx, ResolvedLight};
-
+    /// A world whose 30 running effects have put the budget over its limit,
+    /// the schedule that steps it, and those effects.
+    fn busy_fight() -> (World, Schedule, Vec<Entity>) {
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
         world.insert_resource(Assets::<Mesh>::default());
@@ -4360,24 +4358,14 @@ mod timer_tests {
             schedule.run(&mut world);
         }
 
-        let budget = world.resource::<crate::fx_budget::FxRelevanceBudget>();
-        assert_eq!(
-            budget.last_active_count, 30,
-            "budget must count FxInstance effects only"
-        );
-        assert!(
-            budget.threshold > 0.01,
-            "expected budget threshold > 0.01 in busy fight, got {}",
-            budget.threshold
-        );
-        for &e in &running {
-            assert!(
-                world.get::<FxInstance>(e).is_some(),
-                "running effect must not be destroyed mid-play when over budget"
-            );
-        }
+        (world, schedule, running)
+    }
 
-        // Now spawn a new distant NPC effect and a distant player effect with a light node.
+    /// An effect with one light, which starts with it.
+    fn light_fx() -> Arc<ResolvedFx> {
+        use fmt_swtor::fxspec::{Curve, StartGate};
+        use swtor_combat_data::fx::{Placement, ResolvedLight};
+
         let mut light_spec = ResolvedFx::default();
         light_spec.name = "light_fx".into();
         light_spec.lights.push(ResolvedLight {
@@ -4422,8 +4410,33 @@ mod timer_tests {
             fade_out: None,
             use_hue: false,
         });
-        let light_fx = Arc::new(light_spec);
+        Arc::new(light_spec)
+    }
 
+    #[test]
+    fn busy_fight_keeps_running_effects_and_always_plays_player_effects() {
+        let (mut world, mut schedule, running) = busy_fight();
+        let budget = world.resource::<crate::fx_budget::FxRelevanceBudget>();
+        assert_eq!(
+            budget.last_active_count, 30,
+            "budget must count FxInstance effects only"
+        );
+        assert!(
+            budget.threshold > 0.01,
+            "expected budget threshold > 0.01 in busy fight, got {}",
+            budget.threshold
+        );
+        for &e in &running {
+            assert!(
+                world.get::<FxInstance>(e).is_some(),
+                "running effect must not be destroyed mid-play when over budget"
+            );
+        }
+
+        // Now spawn a new distant NPC effect and a distant player effect with a light node.
+        let light_fx = light_fx();
+        let npc_caster = play::EntityId(99);
+        let far_pos = Vec3::new(150.0, 0.0, 0.0);
         let npc_new = spawn_fx_instance(
             &mut world.commands(),
             light_fx.clone(),
@@ -4463,6 +4476,49 @@ mod timer_tests {
                 .owned
                 .is_empty(),
             "player effect must always play even when over budget"
+        );
+    }
+
+    #[test]
+    fn busy_fight_leaves_sky_effects_out_of_the_budget() {
+        let (mut world, mut schedule, _) = busy_fight();
+        let sky_pos = Vec3::new(7000.0, 0.0, 0.0);
+        let sky_caster = play::EntityId(500);
+        world.spawn((
+            viewer::skydome::SkysceneFxRoot::default(),
+            FxId(sky_caster),
+            GlobalTransform::from_translation(sky_pos),
+        ));
+        let light_fx = light_fx();
+        let [sky, normal] = [sky_caster, play::EntityId(99)].map(|caster| {
+            spawn_fx_instance(
+                &mut world.commands(),
+                light_fx.clone(),
+                caster,
+                None,
+                play::AbilityId(2),
+                sky_pos,
+                2.0,
+            )
+        });
+        world.flush();
+        world
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(0.05));
+        schedule.run(&mut world);
+
+        assert!(
+            !world.get::<FxInstance>(sky).unwrap().owned.is_empty(),
+            "a sky's effect must play even when over budget"
+        );
+        assert!(
+            world.get::<FxInstance>(normal).unwrap().owned.is_empty(),
+            "an effect as far away that is not a sky's must be refused"
+        );
+        let budget = world.resource::<crate::fx_budget::FxRelevanceBudget>();
+        assert_eq!(
+            budget.last_active_count, 31,
+            "a sky's effect must not count against the budget"
         );
     }
 }
