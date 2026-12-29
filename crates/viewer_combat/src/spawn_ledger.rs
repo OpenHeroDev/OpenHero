@@ -360,4 +360,85 @@ mod tests {
         ledger.enter(Some(2));
         assert!(ledger.arm(B, "post", rules, 1));
     }
+
+    /// Follows placed spawners of five planets from the room files to the
+    /// ledger: which enemy the chances pick, and who comes back.
+    #[test]
+    fn real_spawners_choose_their_enemy_and_keep_their_limit() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            eprintln!("skipped: no game install");
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        for (area, part, slot) in [
+            (
+                "4611686022825732973",
+                "slaying_the_beast.ancient_beast",
+                "a",
+            ),
+            (
+                "4611686019047870293",
+                "poi11_guild_warehouses_mob01_sf01",
+                "",
+            ),
+            ("4611686018427650020", "poi13_camp_utbara_mob01_sf01", "d"),
+            ("4611686019869492753", "callef_flesh_raiders", "a"),
+            ("4611686019802841877", "poi14_rust_yards_mob01_sf01", "a"),
+        ] {
+            let placed: Vec<_> = swtor_world::spawners::area_spawners(&install, area)
+                .unwrap()
+                .into_iter()
+                .filter(|s| {
+                    s.encounter.as_ref().is_some_and(|e| {
+                        e.fqn.ends_with(part)
+                            && (slot.is_empty() || e.slot.eq_ignore_ascii_case(slot))
+                    })
+                })
+                .collect();
+            assert!(!placed.is_empty(), "{part} is placed in {area}");
+            let mut ledger = SpawnLedger::default();
+            let mut enemies = std::collections::BTreeMap::<String, usize>::new();
+            for (at, spawner) in placed.iter().enumerate() {
+                let npc = swtor_combat_data::encounter::posted_record(&source, spawner).unwrap();
+                *enemies.entry(npc).or_default() += 1;
+                let record = ledger.record(&source, spawner);
+                let values = record.for_group(1);
+                let rules = PostRules::new(values, None);
+                if at == 0 {
+                    println!("{part}: {} placed, {values:?}, {rules:?}", placed.len());
+                    if part.ends_with("ancient_beast") {
+                        assert!(values.dispense.unwrap().is_never());
+                        assert_eq!((values.first_wave(), values.limit), (1, None));
+                    }
+                }
+                // The first wave falls, and then everyone who replaces it.
+                let (first, key) = (values.first_wave(), format!("{part} {at}"));
+                let mut alive: Vec<EntityId> = (0..first).map(|n| EntityId(1_000 + n)).collect();
+                for who in &alive {
+                    ledger.arm(*who, &key, rules, first);
+                }
+                let mut fallen = 0;
+                while let Some(who) = alive.pop() {
+                    fallen += 1;
+                    assert!(fallen <= 100, "{part} never stops");
+                    if let Fall::Refill(_) = ledger.fell(who, false) {
+                        ledger.revived(who);
+                        alive.push(who);
+                    }
+                }
+                if let (Some(limit), Some(_)) = (values.limit, rules.refill_ms) {
+                    assert_eq!(fallen, limit, "{part}");
+                } else {
+                    assert_eq!(fallen, first, "{part}");
+                }
+            }
+            println!("  {enemies:?}");
+        }
+    }
 }

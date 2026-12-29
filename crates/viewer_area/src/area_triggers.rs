@@ -14,7 +14,6 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
-use fmt_swtor::gom::fields::Value;
 use swtor_story::hydra::{self, Script, Trigger};
 use swtor_story::phase_access::PhaseAccess;
 use swtor_story::quests::MapTarget;
