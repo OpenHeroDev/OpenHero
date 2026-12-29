@@ -9,6 +9,7 @@ use std::path::Path;
 use fmt_swtor::gom::known::PhaseRecord;
 use sim::quests::Log;
 use swtor_combat_data::conditions::{PlayerContext, evaluate_by_id};
+use swtor_story::phase_access::PhaseAccess;
 use swtor_story::phases::{PhaseOverlay, PhaseRuleTable, VisibilityInput, resolve_visibility};
 use swtor_story::placeables::{PlaceableMeta, placeable_meta};
 use swtor_story::quests::Missions;
@@ -106,28 +107,40 @@ fn gateway_eligible_summary(
     install: &Install,
     catalog: &PrototypeCatalog,
     phs_fqn: &str,
+    class: &str,
     level: u8,
     log: &Log,
+    access: &PhaseAccess,
 ) -> (bool, String) {
     let Ok(fields) = catalog.fields_by_name(install, phs_fqn) else {
-        return (true, "no PhaseRecord found".to_string());
+        return (false, format!("no record {phs_fqn}"));
     };
     let phs = PhaseRecord::from_fields(&fields);
-    if phs.always_enter {
-        return (true, "always_enter".to_string());
-    }
-    if phs.hydra_lock_pass {
-        return (false, "phsHydraLockPass".to_string());
+    let class_id = catalog.id_by_name(install, &format!("class.pc.{class}"));
+    if !phs.required_classes.is_empty()
+        && class_id.is_none_or(|id| !phs.required_classes.contains(&id))
+    {
+        return (false, format!("closed to {class}"));
     }
     if let Some(req_lvl) = phs.required_level
         && i64::from(level) < req_lvl
     {
         return (false, format!("requires level {req_lvl}"));
     }
-    if !phs.access_quests.is_empty()
-        && !phs.access_quests.iter().any(|&q| log.progress(q).is_some())
+    let listed = phs.name_id.filter(|phase| access.lists(*phase));
+    let mut missions = phs
+        .access_quests
+        .iter()
+        .chain(&phs.normal_mode_access_quests)
+        .chain(&phs.solo_mode_access_quests)
+        .chain(&phs.only_solo_mode_access_quests)
+        .peekable();
+    if !phs.always_enter
+        && (listed.is_some() || missions.peek().is_some())
+        && !listed.is_some_and(|phase| access.granted(phase, log))
+        && !missions.any(|&q| log.progress(q).is_some() || log.has_finished(q))
     {
-        return (false, "requires access quest".to_string());
+        return (false, "requires a mission that leads there".to_string());
     }
     (true, "eligible".to_string())
 }
@@ -362,14 +375,34 @@ fn trace_3_korriban_tremel(
         rules,
     );
     println!("  Phase B (step 10): missions_phase={phase_b:?} decision={d_b:?}");
-    let gw = gateway_eligible_summary(
-        install,
-        catalog,
-        "phs.location.korriban.class.sith_warrior.tremel_office",
-        1,
-        &log,
-    );
-    println!("  PhaseGateway check: eligible={} ({})", gw.0, gw.1);
+    // Arm Yourself lists Tremel's chamber on its steps 6, 7 and 8.
+    let access = PhaseAccess::load(install, catalog);
+    let arm_yourself = missions
+        .find("qst.location.korriban.class.sith_warrior.arm_yourself")
+        .expect("Arm Yourself is in the install");
+    for (class, step, enters) in [
+        ("sith_warrior", 5, false),
+        ("sith_warrior", 6, true),
+        ("jedi_knight", 6, false),
+    ] {
+        let mut log = Log::default();
+        log.take(arm_yourself.id);
+        log.set_step(arm_yourself.id, step);
+        let (open, why) = gateway_eligible_summary(
+            install,
+            catalog,
+            "phs.kor_academy_tremel_chamber",
+            class,
+            1,
+            &log,
+            &access,
+        );
+        println!("  Phase wall for {class} on step {step}: open={open} ({why})");
+        assert_eq!(
+            open, enters,
+            "Tremel's chamber for {class} on step {step}: {why}"
+        );
+    }
 }
 
 fn trace_4_korriban_warblade(

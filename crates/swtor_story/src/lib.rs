@@ -16,6 +16,7 @@ pub mod loadout_slots;
 pub mod mail;
 pub mod overlays;
 pub mod patrols;
+pub mod phase_access;
 pub mod phases;
 pub mod placeables;
 pub mod pop;

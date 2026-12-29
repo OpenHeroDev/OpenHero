@@ -16,85 +16,20 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use fmt_swtor::gom::fields::Value;
 use swtor_story::hydra::{self, Script, Trigger};
+use swtor_story::phase_access::PhaseAccess;
 use swtor_story::quests::MapTarget;
 
 use crate::{Game, QuestIndex};
+
+mod phase_walls;
+
+use phase_walls::{PhaseRecords, PhaseWall, WallEffects};
 
 /// How near the player must come to the place of a volume the area lacks
 /// (an estimate: a hallway volume's reach).
 const STAND_IN_REACH_M: f32 = 10.0;
 /// `phsConditionalHydraScript` on `phs.*` GOM records.
 const PHS_CONDITIONAL_HYDRA_SCRIPT: u64 = 0x4000_000a_4e63_e81d;
-/// Height of spawned glowing phase-door curtains in metres.
-const PHASE_DOOR_HEIGHT_M: f32 = 4.0;
-
-#[derive(Debug, Clone, PartialEq)]
-struct PhaseGateway {
-    name: String,
-    dest_area: String,
-    centre: [f32; 3],
-    half: [f32; 3],
-    yaw_rad: f32,
-    door_y: f32,
-    always_enter: bool,
-    required_level: Option<u8>,
-    class_requirements: Vec<u64>,
-    access_quest_ids: Vec<u64>,
-    condition_id: Option<u64>,
-    hydra_lock_pass: bool,
-    eligible: bool,
-    ineligible_reason: Option<String>,
-    curtain_entity: Option<Entity>,
-    curtain_material: Option<Handle<StandardMaterial>>,
-    collider_instances: Vec<usize>,
-}
-
-impl PhaseGateway {
-    fn contains(&self, p: [f32; 3]) -> bool {
-        (0..3).all(|i| (p[i] - self.centre[i]).abs() <= self.half[i])
-    }
-}
-
-/// Evaluates whether a player satisfies a [`PhaseGateway`]'s `phs.*` requirements.
-fn evaluate_gateway_eligibility(
-    gw: &PhaseGateway,
-    player_level: u8,
-    player_class_id: Option<u64>,
-    log: &sim::quests::Log,
-    cond_eval: &dyn Fn(u64) -> Option<bool>,
-) -> Result<(), String> {
-    if gw.always_enter {
-        return Ok(());
-    }
-    if gw.hydra_lock_pass {
-        return Err(format!("{}: locked by phase state", gw.name));
-    }
-    if let Some(req_lvl) = gw.required_level
-        && player_level < req_lvl
-    {
-        return Err(format!("{}: requires level {req_lvl}", gw.name));
-    }
-    if !gw.class_requirements.is_empty()
-        && player_class_id.is_none_or(|cid| !gw.class_requirements.contains(&cid))
-    {
-        return Err(format!("{}: requires a different class", gw.name));
-    }
-    if !gw.access_quest_ids.is_empty()
-        && !gw
-            .access_quest_ids
-            .iter()
-            .any(|&qid| log.progress(qid).is_some() || log.has_finished(qid))
-    {
-        return Err(format!("{}: requires an active phase mission", gw.name));
-    }
-    if let Some(cond_id) = gw.condition_id
-        && cond_eval(cond_id) == Some(false)
-    {
-        return Err(format!("{}: phase requirements not met", gw.name));
-    }
-    Ok(())
-}
-
 /// One NPC: its record, which several NPCs can share, and a number that tells
 /// those apart.
 type NpcKey = (String, u64);
@@ -102,6 +37,9 @@ type NpcKey = (String, u64);
 /// Set in an [`NpcKey`]'s number for the area's placed NPCs, which are counted
 /// by record. The others carry their unit's id.
 const PLACED_NPC: u64 = 1 << 63;
+
+/// The mission steps that let the player into each phase, once read.
+static PHASE_ACCESS: std::sync::OnceLock<PhaseAccess> = std::sync::OnceLock::new();
 
 #[derive(Default)]
 pub struct Triggers {
@@ -128,12 +66,16 @@ pub struct Triggers {
     heartbeat_accum: f32,
     /// Whether `On Phase Needs Continue` has fired for the current area.
     phase_continue_fired: bool,
-    /// Cross-area phase gateway volumes and their destinations.
-    gateways: Vec<PhaseGateway>,
-    /// The gateway volumes the player stands in.
-    inside_gateways: HashSet<usize>,
-    /// Seeded on the first tick after area load so spawning inside a gateway does not loop.
-    gateways_seeded: bool,
+    /// The walls at the entrances of phases, and the ways into areas that
+    /// are phases.
+    walls: Vec<PhaseWall>,
+    /// The walls the player is in or touches.
+    at_walls: HashSet<usize>,
+    /// Set on the first tick after area load, so arriving in an entrance does
+    /// not send the player back.
+    walls_seeded: bool,
+    /// The walls' open and closed effects.
+    wall_effects: WallEffects,
     /// Area id for which `grant_entered_area_quests` has already run.
     area_quests_checked: String,
     /// The scripts of a mission's folder that set each of its variables,
@@ -149,11 +91,14 @@ pub struct Triggers {
     area_spinups: Option<Vec<Script>>,
     /// Those that played or fired, while their conditions still hold.
     spun: HashSet<String>,
-    /// Last quest-log fingerprint, player level, and `PhaseState::dirty_epoch`
-    /// observed for trigger and `PhaseGateway` re-evaluation.
+    /// The quest log, player level, `PhaseState::dirty_epoch` and class the
+    /// volumes and phase walls were last worked out for.
     last_log_fingerprint: u64,
     last_player_level: u8,
     last_phase_epoch: u64,
+    last_class: Option<String>,
+    /// Whether [`PHASE_ACCESS`] was read by then.
+    knew_access: bool,
 }
 
 /// Bounded heartbeat cadence in seconds for `On Heartbeat` and
@@ -286,110 +231,6 @@ fn evaluate_volume_event(
     }
 }
 
-fn build_phase_gateways(
-    area_id: &str,
-    notes: &[swtor_world::map_notes::AreaNote],
-    triggers: &[hydra::PhaseTrigger],
-    phase_records: &[fmt_swtor::gom::known::PhaseRecord],
-    area_exists: &dyn Fn(&str) -> bool,
-) -> Vec<PhaseGateway> {
-    let mut out = Vec::new();
-    for note in notes {
-        let Some(dest) = note.link_area else {
-            continue;
-        };
-        let dest_area = dest.to_string();
-        if dest_area == area_id || !area_exists(&dest_area) {
-            continue;
-        }
-        let nearest = triggers
-            .iter()
-            .filter_map(|t| {
-                let d = Vec3::from(t.centre).distance(Vec3::from(note.at));
-                (d <= 15.0).then_some((d, t))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, t)| t);
-        let (name, centre, half, yaw_rad) = match nearest {
-            Some(t) => (
-                format!("{} ({})", t.name, note.record),
-                [t.centre[0], note.at[1] + 1.5, t.centre[2]],
-                [t.half[0].max(1.5), 2.5, t.half[2].max(1.5)],
-                t.yaw_rad,
-            ),
-            None => (
-                note.record.clone(),
-                [note.at[0], note.at[1] + 1.5, note.at[2]],
-                [2.5, 2.5, 2.5],
-                0.0,
-            ),
-        };
-        let matched_phs = phase_records.iter().find(|p| {
-            p.exit_area_id == Some(dest)
-                || p.implicitly_phased_area_id == Some(dest)
-                || p.exit_map_note_id == Some(note.id)
-        });
-        let (always_enter, required_level, class_requirements, access_quest_ids, hydra_lock_pass) =
-            match matched_phs {
-                Some(p) => {
-                    let mut quests = p.access_quests.clone();
-                    quests.extend(&p.normal_mode_access_quests);
-                    quests.extend(&p.solo_mode_access_quests);
-                    quests.extend(&p.only_solo_mode_access_quests);
-                    (
-                        p.always_enter,
-                        p.required_level.and_then(|l| u8::try_from(l).ok()),
-                        p.required_classes.clone(),
-                        quests,
-                        p.hydra_lock_pass,
-                    )
-                }
-                None => (true, None, Vec::new(), Vec::new(), false),
-            };
-        out.push(PhaseGateway {
-            name,
-            dest_area,
-            centre,
-            half,
-            yaw_rad,
-            door_y: note.at[1],
-            always_enter,
-            required_level,
-            class_requirements,
-            access_quest_ids,
-            condition_id: None,
-            hydra_lock_pass,
-            eligible: true,
-            ineligible_reason: None,
-            curtain_entity: None,
-            curtain_material: None,
-            collider_instances: Vec::new(),
-        });
-    }
-    out
-}
-
-fn step_phase_gateways(
-    gateways: &[PhaseGateway],
-    inside: &mut HashSet<usize>,
-    seeded: &mut bool,
-    me: [f32; 3],
-) -> Option<usize> {
-    let now_inside: HashSet<usize> = gateways
-        .iter()
-        .enumerate()
-        .filter_map(|(i, g)| g.contains(me).then_some(i))
-        .collect();
-    if !*seeded {
-        *inside = now_inside;
-        *seeded = true;
-        return None;
-    }
-    let entered = now_inside.difference(inside).copied().min();
-    *inside = now_inside;
-    entered
-}
-
 fn quest_log_fingerprint(log: &sim::quests::Log) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for (quest, progress) in log.iter() {
@@ -405,26 +246,10 @@ fn quest_log_fingerprint(log: &sim::quests::Log) -> u64 {
     h
 }
 
-fn curtain_colors(eligible: bool) -> (Color, LinearRgba) {
-    if eligible {
-        (
-            Color::srgba(0.12, 0.90, 0.38, 0.38),
-            LinearRgba::rgb(0.18, 1.8, 0.55),
-        )
-    } else {
-        (
-            Color::srgba(0.90, 0.16, 0.16, 0.45),
-            LinearRgba::rgb(1.8, 0.20, 0.20),
-        )
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn walk_into_triggers(
     mut commands: Commands,
     time: Res<Time>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
     mut game: ResMut<Game>,
     mut walk: ResMut<viewer::Walk>,
     mut index: ResMut<QuestIndex>,
@@ -439,14 +264,31 @@ pub fn walk_into_triggers(
 ) {
     state.area_clock += time.delta_secs().clamp(0.0, 0.25);
     *frame = frame.wrapping_add(1);
-    if !(*frame).is_multiple_of(6) || game.talk.is_some() || game.menu.open {
+    if !(*frame).is_multiple_of(6) {
         return;
     }
     let (Some(parsed), Some(install), Some(catalog)) = (parsed, install, catalog) else {
         return;
     };
     let generation = generation.map_or(0, |g| g.0);
-    if state.area != parsed.0.area_id || state.generation != generation {
+    let entered_area = state.area != parsed.0.area_id || state.generation != generation;
+    // The option that hides open walls is switched in the menu, so the
+    // effects follow it while the menu is open.
+    if !entered_area && let Some(player) = game.world.unit(viewer::PLAYER) {
+        let triggers = &mut *state;
+        phase_walls::update_effects(
+            &mut commands,
+            &install.0,
+            &mut triggers.wall_effects,
+            &mut triggers.walls,
+            crate::to_bevy(player.position),
+            game.menu.gameplay.graphics.hide_open_phase_walls,
+        );
+    }
+    if game.talk.is_some() || game.menu.open {
+        return;
+    }
+    if entered_area {
         let mut volumes = vec![];
         for t in hydra::area_triggers(&parsed.0) {
             let Ok(fields) = catalog.0.fields_by_name(&install.0, &t.script) else {
@@ -459,24 +301,25 @@ pub fn walk_into_triggers(
         }
         let notes = swtor_world::map_notes::load(&install.0, &catalog.0, &parsed.0.area_id);
         let p_triggers = hydra::phase_triggers(&parsed.0);
-        static PHASE_RECORDS: std::sync::OnceLock<Vec<fmt_swtor::gom::known::PhaseRecord>> =
-            std::sync::OnceLock::new();
-        let phase_records: &[fmt_swtor::gom::known::PhaseRecord] =
-            if notes.iter().any(|n| n.link_area.is_some()) {
-                PHASE_RECORDS
-                    .get_or_init(|| {
-                        catalog
-                            .0
-                            .fields_starting_with(&install.0, "phs.")
-                            .into_iter()
-                            .map(|(_, f)| fmt_swtor::gom::known::PhaseRecord::from_fields(&f))
-                            .collect()
+        static PHASE_RECORDS: std::sync::OnceLock<PhaseRecords> = std::sync::OnceLock::new();
+        let none = PhaseRecords::new();
+        let phase_records = if p_triggers.is_empty() && notes.iter().all(|n| n.link_area.is_none())
+        {
+            &none
+        } else {
+            PHASE_RECORDS.get_or_init(|| {
+                catalog
+                    .0
+                    .fields_starting_with(&install.0, "phs.")
+                    .into_iter()
+                    .filter_map(|(name, f)| {
+                        let name = name.to_ascii_lowercase().strip_prefix("phs.")?.to_string();
+                        Some((name, fmt_swtor::gom::known::PhaseRecord::from_fields(&f)))
                     })
-                    .as_slice()
-            } else {
-                &[]
-            };
-        let mut gateways = build_phase_gateways(
+                    .collect()
+            })
+        };
+        let mut walls = phase_walls::build(
             &parsed.0.area_id,
             &notes,
             &p_triggers,
@@ -484,59 +327,61 @@ pub fn walk_into_triggers(
             &|id| crate::area_exits::area_exists(&install.0, id),
         );
         if let Some(pp) = phased_placeables.as_deref() {
-            for g in &mut gateways {
-                let gw_pos = Vec3::from(g.centre);
+            // A door inside this area opens and closes by its own rules.
+            for wall in walls.iter_mut().filter(|w| w.dest_area.is_some()) {
+                let at = wall.centre();
                 for entry in &pp.entries {
                     if entry.collision_instances.is_empty() {
                         continue;
                     }
                     if let Some(id) = entry.interactable_id
                         && let Some(item) = game.interactables.iter().find(|i| i.id == id)
-                        && Vec3::from(item.position).distance_squared(gw_pos) <= 3.5 * 3.5
+                        && Vec3::from(item.position).distance_squared(at) <= 3.5 * 3.5
                     {
-                        g.collider_instances.extend(&entry.collision_instances);
+                        wall.placed_colliders.extend(&entry.collision_instances);
                     }
                 }
             }
         }
-        for g in &mut gateways {
-            let (base_color, emissive) = curtain_colors(g.eligible);
-            let mat = materials.add(StandardMaterial {
-                base_color,
-                emissive,
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                cull_mode: None,
-                double_sided: true,
-                ..default()
-            });
-            let width = (g.half[0].max(g.half[2]) * 2.0).clamp(3.0, 5.5);
-            let ent = commands
-                .spawn((
-                    Mesh3d(meshes.add(Cuboid::new(width, PHASE_DOOR_HEIGHT_M, 0.08))),
-                    MeshMaterial3d(mat.clone()),
-                    Transform::from_xyz(
-                        g.centre[0],
-                        g.door_y + PHASE_DOOR_HEIGHT_M * 0.5 - 0.2,
-                        g.centre[2],
-                    )
-                    .with_rotation(Quat::from_rotation_y(g.yaw_rad)),
-                ))
-                .id();
-            g.curtain_entity = Some(ent);
-            g.curtain_material = Some(mat);
-        }
         info!(
-            "area triggers: {} active volumes and {} phase gateways in {}",
+            "area triggers: {} active volumes and {} phase walls in {}",
             volumes.len(),
-            gateways.len(),
+            walls.len(),
             parsed.0.area_id
         );
+        for wall in &mut state.walls {
+            phase_walls::stop_effect(&mut commands, wall);
+        }
+        let wall_effects = std::mem::take(&mut state.wall_effects);
+        // Phases share scripts, such as the one of a class's hangars.
+        let mut scripts: HashMap<u64, Option<Script>> = HashMap::new();
+        for wall in &mut walls {
+            if let Some(id) = wall.script_id() {
+                wall.script = scripts
+                    .entry(id)
+                    .or_insert_with(|| {
+                        let (name, f) = catalog.0.fields_and_name_by_id(&install.0, id).ok()?;
+                        Some(hydra::read(&name, &f.fields))
+                    })
+                    .clone();
+            }
+        }
+        // Reading every mission takes seconds, so a thread does it, once.
+        static READING: std::sync::Once = std::sync::Once::new();
+        if !walls.is_empty() {
+            READING.call_once(|| {
+                let (install, catalog) = (install.0.clone(), catalog.0.clone());
+                std::thread::spawn(move || {
+                    let _ = PHASE_ACCESS.set(PhaseAccess::load(&install, &catalog));
+                });
+            });
+        }
         *state = Triggers {
             area: parsed.0.area_id.clone(),
             generation,
             volumes,
-            gateways,
+            walls,
+            wall_effects,
             last_phase_epoch: u64::MAX,
             ..Default::default()
         };
@@ -544,9 +389,13 @@ pub fn walk_into_triggers(
 
     let log_fp = quest_log_fingerprint(&game.world.quests);
     let phase_epoch = phase_state.as_ref().map_or(0, |ps| ps.0.dirty_epoch);
+    let class = viewer::run_env::var("OPENHERO_CLASS").ok();
+    let access = PHASE_ACCESS.get();
     let state_changed = log_fp != state.last_log_fingerprint
         || game.player_level != state.last_player_level
-        || phase_epoch != state.last_phase_epoch;
+        || phase_epoch != state.last_phase_epoch
+        || class != state.last_class
+        || access.is_some() != state.knew_access;
     let quest_or_phase_changed =
         log_fp != state.last_log_fingerprint || phase_epoch != state.last_phase_epoch;
 
@@ -555,53 +404,23 @@ pub fn walk_into_triggers(
         state.last_player_level = game.player_level;
         state.last_phase_epoch = phase_epoch;
 
-        let class_id = viewer::run_env::var("OPENHERO_CLASS")
-            .ok()
+        let class_id = class
+            .as_deref()
             .and_then(|c| catalog.0.id_by_name(&install.0, &format!("class.pc.{c}")));
-        let pctx = swtor_combat_data::conditions::PlayerContext {
-            class_id,
+        state.last_class = class;
+        state.knew_access = access.is_some();
+        let entrant = phase_walls::Entrant {
             level: game.player_level.max(1),
-            completed_quests: game.world.quests.finished().collect(),
-            active_quests: game
-                .world
-                .quests
-                .iter()
-                .filter_map(|(q, p)| match p {
-                    sim::quests::Progress::At(s) => Some((q, s)),
-                    sim::quests::Progress::Done => None,
-                })
-                .collect(),
-            ..Default::default()
+            class: class_id,
+            log: &game.world.quests,
+            access,
         };
-
-        for g in &mut state.gateways {
-            let res = evaluate_gateway_eligibility(
-                g,
-                game.player_level.max(1),
-                class_id,
-                &game.world.quests,
-                &|cid| {
-                    swtor_combat_data::conditions::evaluate_by_id(
-                        &install.0, &catalog.0, cid, &pctx,
-                    )
-                },
-            );
-            let now_eligible = res.is_ok();
-            g.ineligible_reason = res.err();
-            if g.eligible != now_eligible || g.curtain_material.is_some() {
-                g.eligible = now_eligible;
-                if let Some(mat_handle) = &g.curtain_material
-                    && let Some(mut mat) = materials.get_mut(mat_handle)
-                {
-                    let (base_color, emissive) = curtain_colors(now_eligible);
-                    mat.base_color = base_color;
-                    mat.emissive = emissive;
-                }
-                if !g.collider_instances.is_empty() {
-                    let collision = std::sync::Arc::make_mut(&mut walk.collision);
-                    for &idx in &g.collider_instances {
-                        collision.set_instance_active(idx, !now_eligible);
-                    }
+        for wall in &mut state.walls {
+            phase_walls::judge(wall, &entrant);
+            if !wall.placed_colliders.is_empty() {
+                let collision = std::sync::Arc::make_mut(&mut walk.collision);
+                for &idx in &wall.placed_colliders {
+                    collision.set_instance_active(idx, !wall.open());
                 }
             }
         }
@@ -615,34 +434,35 @@ pub fn walk_into_triggers(
         return;
     };
     let triggers = &mut *state;
-    if let Some(idx) = step_phase_gateways(
-        &triggers.gateways,
-        &mut triggers.inside_gateways,
-        &mut triggers.gateways_seeded,
+    let companion = game
+        .world
+        .unit(viewer::PLAYER)
+        .and_then(|u| u.companion)
+        .and_then(|id| game.world.unit(id))
+        .map(|u| crate::to_bevy(u.position).to_array());
+    phase_walls::update_solid(
+        &mut triggers.walls,
+        &mut walk.collision,
+        me,
+        companion,
+        // This system runs on every sixth frame.
+        time.delta_secs().clamp(0.0, 0.25) * 6.0,
+    );
+    if let Some(idx) = phase_walls::step(
+        &triggers.walls,
+        &mut triggers.at_walls,
+        &mut triggers.walls_seeded,
         me,
     ) {
-        let gw = &triggers.gateways[idx];
-        if gw.eligible {
-            info!(
-                "area triggers: phase gateway {} -> {}",
-                gw.name, gw.dest_area
-            );
-            crate::area_exits::ask_trip(crate::area_exits::Trip {
-                area: gw.dest_area.clone(),
-                path: None,
-            });
+        let wall = &triggers.walls[idx];
+        if let Some(reason) = wall.message() {
+            info!("area triggers: closed phase wall {} ({reason})", wall.name);
+            // The HUD puts a system message in the game's log as well.
+            crate::hydra_runner::push_system_message(reason);
+        } else if let Some(area) = wall.dest_area.clone() {
+            info!("area triggers: phase entrance {} -> {area}", wall.name);
+            crate::area_exits::ask_trip(crate::area_exits::Trip { area, path: None });
             return;
-        } else {
-            let reason = gw
-                .ineligible_reason
-                .as_deref()
-                .unwrap_or("Phase requirements not met");
-            info!(
-                "area triggers: blocked phase gateway {} ({reason})",
-                gw.name
-            );
-            crate::hydra_runner::push_system_message(reason.to_string());
-            game.log.push(reason.to_string());
         }
     }
     let Some(missions) = index.loaded() else {
@@ -1751,119 +1571,6 @@ mod tests {
         assert_eq!(
             actions[0].arg,
             "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
-        );
-    }
-
-    #[test]
-    fn phase_gateways_pair_with_nearest_trigger_and_fire_only_on_entry() {
-        let note = swtor_world::map_notes::AreaNote {
-            id: 1,
-            at: [-4815.5, 5.4, -2646.8],
-            pages: vec![],
-            record: "mpn.location.flashpoint.republic.act_one.capital.flashpoint_gateway".into(),
-            icon: "DefaultMapLink".into(),
-            hidden: false,
-            hidden_on_minimap: false,
-            offmap_arrow: false,
-            breadcrumb_only: false,
-            do_not_breadcrumb: false,
-            show_ghosted: false,
-            rotation_y: 0.0,
-            text: None,
-            taxi: None,
-            link_area: Some(4611686033507370314),
-            link_map: None,
-            metadata_int: None,
-            metadata_id: None,
-        };
-        let trigger = hydra::PhaseTrigger {
-            name: "flashpoint_transition_rep_act1".into(),
-            centre: [-4815.5, 8.19, -2646.0],
-            half: [2.2, 2.0, 2.2],
-            yaw_rad: std::f32::consts::PI,
-        };
-        let gateways =
-            build_phase_gateways("4611686198204660000", &[note], &[trigger], &[], &|id| {
-                id == "4611686033507370314"
-            });
-        assert_eq!(gateways.len(), 1);
-        assert_eq!(gateways[0].dest_area, "4611686033507370314");
-
-        // Starting inside the gateway seeds without firing.
-        let mut inside = HashSet::new();
-        let mut seeded = false;
-        assert_eq!(
-            step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]),
-            None
-        );
-        assert!(seeded);
-        assert!(inside.contains(&0));
-
-        // Walking out and back in triggers once.
-        assert_eq!(
-            step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2660.0]),
-            None
-        );
-        let fired =
-            step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]);
-        assert_eq!(fired, Some(0));
-        // Staying inside does not re-trigger.
-        assert_eq!(
-            step_phase_gateways(&gateways, &mut inside, &mut seeded, [-4815.5, 5.4, -2646.0]),
-            None
-        );
-    }
-
-    #[test]
-    fn phase_gateway_eligibility_checks_level_class_quest_and_hydra_lock() {
-        let mut phs = fmt_swtor::gom::known::PhaseRecord::default();
-        phs.exit_area_id = Some(4611686033507370314);
-        phs.required_level = Some(10);
-        phs.required_classes = vec![0x1111];
-        phs.access_quests = vec![0x2222];
-
-        let note = swtor_world::map_notes::AreaNote {
-            id: 1,
-            at: [0.0, 0.0, 0.0],
-            pages: vec![],
-            record: "mpn.test.gateway".into(),
-            icon: "DefaultMapLink".into(),
-            hidden: false,
-            hidden_on_minimap: false,
-            offmap_arrow: false,
-            breadcrumb_only: false,
-            do_not_breadcrumb: false,
-            show_ghosted: false,
-            rotation_y: 0.0,
-            text: None,
-            taxi: None,
-            link_area: Some(4611686033507370314),
-            link_map: None,
-            metadata_int: None,
-            metadata_id: None,
-        };
-        let mut gateways =
-            build_phase_gateways("1", &[note], &[], &[phs], &|id| id == "4611686033507370314");
-        let mut log = sim::quests::Log::default();
-        assert!(
-            evaluate_gateway_eligibility(&gateways[0], 5, Some(0x1111), &log, &|_| None).is_err()
-        );
-        assert!(
-            evaluate_gateway_eligibility(&gateways[0], 10, Some(0x9999), &log, &|_| None).is_err()
-        );
-        assert!(
-            evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_err()
-        );
-
-        log.take(0x2222);
-        log.set_step(0x2222, 1);
-        assert!(
-            evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_ok()
-        );
-
-        gateways[0].hydra_lock_pass = true;
-        assert!(
-            evaluate_gateway_eligibility(&gateways[0], 10, Some(0x1111), &log, &|_| None).is_err()
         );
     }
 

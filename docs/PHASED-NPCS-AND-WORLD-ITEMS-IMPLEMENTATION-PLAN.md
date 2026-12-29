@@ -296,6 +296,8 @@ Every viewer and simulation subsystem obeys the single visibility state produced
 
 ### 4.5 Dynamic placeable states, timers, doors, and phase gateways
 
+> **Update of 2026-12-29:** The code behind this section was replaced. `crates/viewer_area/src/area_triggers/phase_walls.rs` now finds an entrance by the kind of its trigger volume. The player's class and level, the active mission step and the phase's script decide whether the entrance is open. SWTOR's own green and red wall effects fill it, and a closed wall is solid from outside. The Hide Open Phase Walls option hides the green ones. The names `PhaseGateway`, `build_phase_gateways` and `step_phase_gateways` below no longer exist.
+
 1. **Dynamic placeable (`dyn.*`) piece visibility and usability**:
    - `placeable_models_with_placements` parses `dynObjectList`, `dynObjectStates`, `dynUsableStates`, `dynScannableStates`, `dynStateToDoorEnum`, `plcAlwaysVisible`, `plcDespawnOnUse`, `plcDespawnTime`, `plcDisableOnUse`, `plcDisableForTime`, and `plcDisableTime` into a `PlaceableMeta` struct stored in `PhasedPlaceables`.
    - When a placeable's active `dyn.*` state changes (from `plcdynStartState`, `qstSpawners` `plcStateObject`, player interaction, or Hydra `Set Dynamic Placeable State` / `Transition to State`), `sync_phase_visibility` sets each child piece's `Visibility` from `dynObjectStates.get(state)` combined with any `hydra_dyn_piece` override.

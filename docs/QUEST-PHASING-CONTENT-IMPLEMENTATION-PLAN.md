@@ -104,6 +104,8 @@ Acceptance criteria:
 
 ### WP-1.2 Gate PhaseGateway entry on PhaseRecord and ConditionRecord
 
+> **Update of 2026-12-29:** The code behind this section was replaced. `crates/viewer_area/src/area_triggers/phase_walls.rs` now finds an entrance by the kind of its trigger volume. The player's class and level, the active mission step and the phase's script decide whether the entrance is open. SWTOR's own green and red wall effects fill it, and a closed wall is solid from outside. The Hide Open Phase Walls option hides the green ones. The names `PhaseGateway`, `build_phase_gateways` and `step_phase_gateways` below no longer exist.
+
 ```yaml
 id: WP-1.2
 title: Gate PhaseGateway entry on PhaseRecord and ConditionRecord

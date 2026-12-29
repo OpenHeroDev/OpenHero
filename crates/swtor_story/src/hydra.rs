@@ -1069,7 +1069,17 @@ pub struct PhaseTrigger {
     pub half: [f32; 3],
     /// Y-axis yaw rotation in radians.
     pub yaw_rad: f32,
+    /// What the volume is for: [`TRIGGER_PHASE_INSIDE`],
+    /// [`TRIGGER_PHASE_GATE`] or another kind. 0 when the room gives none.
+    pub kind: i32,
 }
+
+/// The instance property that gives a trigger volume's kind.
+const TRIGGER_KIND: u32 = 0x80af_3c1a;
+/// A volume that covers the inside of a phase.
+pub const TRIGGER_PHASE_INSIDE: i32 = 3;
+/// A volume that stands in the entrance of a phase.
+pub const TRIGGER_PHASE_GATE: i32 = 4;
 
 /// The instance properties giving a trigger volume's size along x, y and
 /// z, in the rooms' unit (tens of metres).
@@ -1140,6 +1150,12 @@ impl Trigger {
 }
 
 impl PhaseTrigger {
+    /// A point in the volume's own axes, from its centre: x and z along its
+    /// sides, y up, in metres.
+    pub fn to_local(&self, p: [f32; 3]) -> [f32; 3] {
+        to_local_obb(p, self.centre, self.yaw_rad)
+    }
+
     /// Whether a point lies inside this yaw-oriented phase trigger box.
     pub fn contains(&self, p: [f32; 3]) -> bool {
         obb_contains(self.centre, self.half, self.yaw_rad, p)
@@ -1154,7 +1170,7 @@ impl PhaseTrigger {
 
 fn collect_triggers<T>(
     parsed: &swtor_world::areas::ParsedArea,
-    build: &mut dyn FnMut(&str, [f32; 3], [f32; 3], f32) -> Option<T>,
+    build: &mut dyn FnMut(&str, i32, [f32; 3], [f32; 3], f32) -> Option<T>,
 ) -> Vec<T> {
     use fmt_swtor::area::Prop;
     let assets = parsed.area.asset_map();
@@ -1199,7 +1215,16 @@ fn collect_triggers<T>(
             let half = [0, 1, 2].map(|i| (size[i] * scale[i]).abs() * m * 0.5);
             let fwd = turn.rotate(fmt_swtor::math::V3::new(0.0, 0.0, 1.0));
             let yaw_rad = fwd.x.atan2(fwd.z);
-            if let Some(item) = build(script, centre, half, yaw_rad) {
+            let kind = inst
+                .props
+                .iter()
+                .find_map(|(p, v)| match v {
+                    Prop::Group(n) if *p == TRIGGER_KIND => i32::try_from(*n).ok(),
+                    Prop::Int(n) if *p == TRIGGER_KIND => Some(*n),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            if let Some(item) = build(script, kind, centre, half, yaw_rad) {
                 out.push(item);
             }
         }
@@ -1220,7 +1245,7 @@ pub fn area_triggers_with_events(
     parsed: &swtor_world::areas::ParsedArea,
     active_events: &[&str],
 ) -> Vec<Trigger> {
-    collect_triggers(parsed, &mut |script, centre, half, yaw_rad| {
+    collect_triggers(parsed, &mut |script, _, centre, half, yaw_rad| {
         (script.starts_with("hyd.")
             && swtor_world::spawners::event_content_active(script, active_events))
         .then(|| Trigger {
@@ -1234,12 +1259,13 @@ pub fn area_triggers_with_events(
 
 /// Every non-Hydra trigger volume of an area (such as phase gateway triggers).
 pub fn phase_triggers(parsed: &swtor_world::areas::ParsedArea) -> Vec<PhaseTrigger> {
-    collect_triggers(parsed, &mut |script, centre, half, yaw_rad| {
+    collect_triggers(parsed, &mut |script, kind, centre, half, yaw_rad| {
         (!script.starts_with("hyd.")).then(|| PhaseTrigger {
             name: script.to_string(),
             centre,
             half,
             yaw_rad,
+            kind,
         })
     })
 }
