@@ -179,6 +179,73 @@ fn swtor_set_occlusion(ao: f32) {
     swtor_occlusion = ao;
 }
 
+/// How much of this pixel the material's glow covers, from 0 to 1. The base
+/// pass takes that share away from the lit colour, because the glow is added
+/// in its place.
+var<private> swtor_glow_mask: f32 = 0.0;
+
+/// The bloom the primary light's highlight gives this pixel.
+var<private> swtor_highlight_bloom: f32 = 0.0;
+
+/// The room's bloom numbers: the glow's scale, 1, and the highlight's cut-off
+/// and scale. These are the client's own defaults, which stay unless the
+/// material's shader calls [`swtor_set_bloom_numbers`].
+var<private> swtor_bloom_numbers: vec4<f32> = vec4<f32>(1.0, 1.0, 0.75, 1.0);
+
+/// Reads the bloom numbers from the room's lighting texels. The second number
+/// is always 1 there, so a picture without it leaves the defaults in place.
+fn swtor_set_bloom_numbers(lighting_tex: SwtorTexture) {
+    let numbers = tex_load(lighting_tex, vec2<i32>(17, 0));
+    if numbers.y > 0.5 {
+        swtor_bloom_numbers = numbers;
+    }
+}
+
+/// The material's glow in sRGB, and in `w` how much of the pixel it covers.
+///
+/// The glow picture already holds the diffuse colour times the glow mask, so
+/// dividing by the diffuse colour gives the mask back.
+fn swtor_world_glow(in: PbrInput) -> vec4<f32> {
+    let glow = swtor_linear_to_srgb(in.material.emissive.rgb);
+    let glow_peak = max(glow.r, max(glow.g, glow.b));
+    if glow_peak <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let base = swtor_linear_to_srgb(in.material.base_color.rgb);
+    let base_peak = max(base.r, max(base.g, base.b));
+    return vec4<f32>(glow, clamp(glow_peak / max(base_peak, 1e-4), 0.0, 1.0));
+}
+
+/// The alpha a world surface writes. A solid surface writes how much it blooms,
+/// which is its highlight and its glow and never its plain brightness. A
+/// blended surface must keep its opacity there.
+fn swtor_world_bloom_alpha(
+    material_flags: u32,
+    opacity: f32,
+    highlight: f32,
+    glow_mask: f32,
+) -> f32 {
+    // The top three flag bits hold the alpha mode: 0 is opaque, 1 is masked,
+    // and the rest are blended.
+    if (material_flags >> 29u) >= 2u {
+        return opacity;
+    }
+    return clamp(highlight + swtor_bloom_numbers.x * glow_mask, 0.0, 1.0);
+}
+
+/// Turns a fogged world colour into the frame's linear colour and alpha. The
+/// glow is added in sRGB after the fog, which fades it by
+/// `saturate(1.4 - fog)`. The game's 8-bit target stops the sum at white.
+fn swtor_finish_world_colour(in: PbrInput, fogged: vec4<f32>, glow: vec4<f32>) -> vec4<f32> {
+    let shown = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
+    let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
+    let final_srgb = clamp(shown + glow.rgb * emissive_atten, vec3<f32>(0.0), vec3<f32>(1.0));
+    let alpha = swtor_world_bloom_alpha(
+        in.material.flags, in.material.base_color.a, swtor_highlight_bloom, glow.w,
+    );
+    return vec4<f32>(swtor_srgb_to_linear(final_srgb), alpha);
+}
+
 /// The scrolling light mask (`texture_scrolling_map` weighed by the squared
 /// channels of `mask_scrolling_map`) from the room's lighting texels, the
 /// same ones the characters read. A room whose scheme has the mask off costs
@@ -336,6 +403,13 @@ fn swtor_uber_directional(
     var lit = diffuse_srgb * base_light + spec;
 
 #ifndef MINSPEC
+    // Only the part of the highlight above the room's cut-off blooms.
+    swtor_highlight_bloom = max(
+        0.0,
+        dot(vec3<f32>(0.333333), base_light * gloss.rgb)
+            * (shadow_term * spec_term - swtor_bloom_numbers.z) * swtor_bloom_numbers.w,
+    );
+
     // Stylized rim light (`Uber#firstPass`).
     let ndotv = dot(N, V);
     let rim_gloss = clamp(dot(gloss.rgb, vec3<f32>(0.5)), 0.0, 1.0) * 0.6 + 0.06;
@@ -359,6 +433,9 @@ fn swtor_uber_directional(
     // The environment reflection takes the light's colour in shadow and is
     // shown as it is in full light.
     lit = lit + swtor_reflection * mix(base_light, vec3<f32>(1.0), shadow_term);
+
+    // The glow takes the place of the light where the glow map covers.
+    lit = lit * (1.0 - swtor_glow_mask);
 
     // Dynamic per-pixel contrast curve (`Uber` and `TerrainAntiTile`).
     if apply_contrast_gamma {
@@ -872,9 +949,10 @@ fn swtor_apply_fog(
 }
 
 /// Evaluates the full SWTOR `Uber` lighting model (primary directional light +
-/// local lamps + two-color sky-elevation fog + black-floor lift + post-fog HDR
-/// emissive) and returns linear RGB ready for post-processing. The caller works
-/// out the lamps' light, in sRGB.
+/// local lamps + two-color sky-elevation fog + black-floor lift + post-fog
+/// emissive) and returns linear RGB ready for post-processing. The alpha is the
+/// bloom mask of a solid surface and the opacity of a blended one. The caller
+/// works out the lamps' light, in sRGB.
 fn apply_swtor_uber_lighting_with_lamps(
     in: PbrInput,
     ramp_tex: SwtorTexture,
@@ -938,6 +1016,8 @@ fn swtor_uber_lighting(
     view_z: f32,
 ) -> vec4<f32> {
     let max_spec_power = swtor_specular_aa_max_power(N);
+    let glow = swtor_world_glow(in);
+    swtor_glow_mask = glow.w;
 
     // Cache row-3 ramp loads once per fragment.
     let p0 = tex_load(ramp_tex, vec2<i32>(0, 3));
@@ -1013,10 +1093,7 @@ fn swtor_uber_lighting(
         }
         fogged = vec4<f32>(mix(lit_srgb, fog_val.rgb, fog_val.w), fog_val.w);
     }
-    let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
-    let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
-    let final_linear = swtor_srgb_to_linear(final_srgb) + in.material.emissive.rgb * emissive_atten;
-    return vec4<f32>(final_linear, in.material.base_color.a);
+    return swtor_finish_world_colour(in, fogged, glow);
 }
 
 struct SwtorPreparedFog {
@@ -1096,6 +1173,7 @@ fn swtor_vegetation_lighting(
     view_z: f32,
 ) -> vec4<f32> {
     let V = normalize(in.V);
+    let glow = swtor_world_glow(in);
     let p0 = tex_load(ramp_tex, vec2<i32>(0, 3));
     let room_params = vec4<f32>(p0.x * 4.0, p0.y * 4.0, p0.z * 4.0, p0.w);
     let t2 = fog.t2;
@@ -1170,10 +1248,7 @@ fn swtor_vegetation_lighting(
         }
         fogged = vec4<f32>(mix(lit_srgb, fog_val.rgb, fog_val.w), fog_val.w);
     }
-    let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
-    let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
-    let final_linear = swtor_srgb_to_linear(final_srgb) + in.material.emissive.rgb * emissive_atten;
-    return vec4<f32>(final_linear, in.material.base_color.a);
+    return swtor_finish_world_colour(in, fogged, glow);
 }
 
 /// The light on a blade of terrain grass in display space, before the fog. It

@@ -202,6 +202,8 @@ impl AnimatedFlipbookExt {
                 target.blend = blend_state;
             }
         }
+        // The shader puts the bloom in the colour itself.
+        crate::upgrades::effect_alpha_channel_blend(descriptor);
 
         for def in defs {
             descriptor.vertex.shader_defs.push(def.into());

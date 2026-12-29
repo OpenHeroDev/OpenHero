@@ -23,6 +23,7 @@
     swtor_extract_gloss,
     swtor_is_fully_fogged,
     swtor_linear_to_srgb,
+    swtor_set_bloom_numbers,
     swtor_set_sun_mask,
     swtor_world_sun_mask,
 }
@@ -339,6 +340,7 @@ fn fragment(
                 );
             }
         }
+        swtor_set_bloom_numbers(room_lighting);
         out.color = apply_swtor_uber_lighting_with_lamps(
             pbr_input,
             ramp_texture,

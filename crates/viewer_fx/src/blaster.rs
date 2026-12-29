@@ -104,6 +104,7 @@ impl MaterialExtension for BlasterBoltExt {
             .mesh_key
             .contains(MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA)
         {
+            viewer::upgrades::effect_alpha_channel_blend(descriptor);
             return Ok(());
         }
         let add = BlendComponent {
@@ -124,6 +125,8 @@ impl MaterialExtension for BlasterBoltExt {
                 });
             }
         }
+        // The shader puts the bloom in the colour itself.
+        viewer::upgrades::effect_alpha_channel_blend(descriptor);
         Ok(())
     }
 }

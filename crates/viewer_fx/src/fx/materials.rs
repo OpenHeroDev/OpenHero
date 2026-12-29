@@ -1236,6 +1236,8 @@ pub(super) fn blend_as_particle(descriptor: &mut RenderPipelineDescriptor, src: 
     {
         target.blend = blend_state;
     }
+    // The shaders put the bloom in the colour itself.
+    viewer::upgrades::effect_alpha_channel_blend(descriptor);
 }
 
 /// Fresnel-modulated character/UVSPACE, planar, and 3D volume projector decal material.
@@ -1374,6 +1376,7 @@ impl MaterialExtension for ProjectorDecalExt {
             .mesh_key
             .contains(MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA)
         {
+            viewer::upgrades::effect_alpha_channel_blend(descriptor);
             return Ok(());
         }
         let add = BlendComponent {
@@ -1394,6 +1397,7 @@ impl MaterialExtension for ProjectorDecalExt {
                 });
             }
         }
+        viewer::upgrades::effect_alpha_channel_blend(descriptor);
         Ok(())
     }
 }

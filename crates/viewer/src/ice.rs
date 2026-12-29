@@ -122,6 +122,7 @@ impl MaterialExtension for IceMaterialExt {
         {
             fragment.shader_defs.push("SWTOR_WORLD_ENVMAP".into());
         }
+        crate::upgrades::game_alpha_channel_blend(descriptor);
         Ok(())
     }
 }
