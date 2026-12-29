@@ -1019,6 +1019,14 @@ mod tests {
         g.queued.iter().filter_map(used).collect()
     }
 
+    /// The character creator's tests switch its screen on for the whole
+    /// program, and the wheel does not open over it. They hold this lock.
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        crate::flash::LIVE_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     fn app() -> App {
         let mut app = App::new();
         app.insert_resource(game())
@@ -1045,6 +1053,7 @@ mod tests {
 
     #[test]
     fn letting_go_uses_the_entry_that_was_shown_and_only_once() {
+        let _alone = alone();
         let mut app = app();
         app.update();
         assert_eq!(root(&mut app), None, "nothing is drawn while closed");
@@ -1071,6 +1080,7 @@ mod tests {
 
     #[test]
     fn a_ground_ability_waits_for_its_place_after_the_wheel_closes() {
+        let _alone = alone();
         let mut app = app();
         with_game(&mut app, |g| {
             g.bar = vec![BLAST];
@@ -1091,6 +1101,7 @@ mod tests {
 
     #[test]
     fn a_menu_closes_it_with_no_use() {
+        let _alone = alone();
         let mut app = app();
         with_game(&mut app, |g| g.ability_wheel.open());
         app.update();
@@ -1106,6 +1117,7 @@ mod tests {
 
     #[test]
     fn the_pointer_moves_without_drawing_again() {
+        let _alone = alone();
         let mut app = app();
         with_game(&mut app, |g| g.ability_wheel.open());
         app.update();
@@ -1127,6 +1139,7 @@ mod tests {
 
     #[test]
     fn a_kind_with_several_items_stands_on_a_stack_and_opens_a_rim() {
+        let _alone = alone();
         let mut app = app();
         with_game(&mut app, |g| g.ability_wheel.open());
         app.update();
