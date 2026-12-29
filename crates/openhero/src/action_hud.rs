@@ -3,15 +3,19 @@
 //! Class Resource bars with OOC fade, Dual 5+1 bar, Target Bar with
 //! Off-Balance/debuffs/cast bar, and top Compass).
 //!
-//! All nodes stay `Visibility::Hidden` whenever Classic Mode is active so
+//! All of those stay `Visibility::Hidden` whenever Classic Mode is active, so
 //! toggling back to Classic leaves zero lingering Action Mode UI elements.
+//!
+//! Two parts do not need the action camera. The endurance bar shows whenever
+//! a rule spends endurance, and the cover marker shows whenever the client
+//! names a cover spot (`Game::cover_mark`).
 
 use bevy::prelude::*;
 use input::Action;
 use play::camera::Mode;
-use viewer::options::{KEYBOARD, PAD, bound};
+use viewer::options::{CombatStyle, KEYBOARD, PAD, bound};
 use viewer::tune::Tunable;
-use viewer::{Game, PLAYER};
+use viewer::{Game, MainCamera, PLAYER};
 
 use crate::combat_input::{Pick, hovered, npc_opens_vendor};
 use crate::hud_bridge::{npc_class_label, short_name, unit_name};
@@ -44,7 +48,12 @@ pub(crate) struct ReticleState {
     pub allegiance: ReticleAllegiance,
     pub opacity: f32,
     pub soft_targeted: bool,
-    pub hard_focused: bool,
+    /// The player locked the current target.
+    pub locked: bool,
+    /// The crosshair is on the current target's head, and headshots count.
+    pub head_aim: bool,
+    /// How large the crosshair is. 1 is its normal size.
+    pub scale: f32,
     pub light_pulse: f32,
     pub heavy_charge: Option<f32>,
     pub stealth_eye: Option<StealthEyeState>,
@@ -55,6 +64,127 @@ pub(crate) struct ReticleState {
 pub(crate) struct InteractPromptState {
     pub text: String,
     pub greyed: bool,
+}
+
+/// The player looks at the game itself, with no window, menu or conversation
+/// over it.
+fn in_play(g: &Game) -> bool {
+    !crate::charselect::active()
+        && !g.menu.open
+        && !g.flash_prefs_open
+        && !g.flash_window_open
+        && !g.creating
+        && g.talk.is_none()
+}
+
+/// The action style's camera is on and nothing covers the game.
+fn action_view(g: &Game) -> bool {
+    g.style == CombatStyle::Action && g.rig.mode == Mode::Action && in_play(g)
+}
+
+/// The enemy the HUD tells about: the player's target, else the locked one.
+fn shown_target(g: &Game) -> Option<&sim::Unit> {
+    g.world
+        .unit(PLAYER)
+        .and_then(|me| me.target)
+        .or(g.soft.current.filter(|_| g.soft.locked))
+        .and_then(|id| g.world.unit(id))
+        .filter(|u| u.alive())
+}
+
+/// The first key or button of `action` on the device the player used last, or
+/// `None` when it has none.
+fn key_name(g: &Game, action: Action) -> Option<String> {
+    let pad = g.frame.last_device == input::Device::Gamepad;
+    let names = bound(
+        g.mapper.profiles.get(if pad { PAD } else { KEYBOARD })?,
+        action,
+    );
+    let name = names.split(',').next()?.trim().trim_start_matches("Key");
+    (!name.is_empty() && name != "-").then(|| name.to_string())
+}
+
+/// The crosshair's size. Each weapon has its own, aiming makes it up to 35%
+/// smaller, and shots fired in a row make it larger.
+pub(crate) fn reticle_scale(weapon: f32, aim: f32, bloom: f32) -> f32 {
+    (weapon * (1.0 - 0.35 * aim.clamp(0.0, 1.0)) * (1.0 + bloom.max(0.0))).clamp(0.3, 4.0)
+}
+
+/// The crosshair's colour while it is on the target's head.
+fn headshot_color(opacity: f32) -> Color {
+    Color::srgba(1.0, 0.45, 0.05, opacity)
+}
+
+/// The endurance bar this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EnduranceState {
+    /// How full it is, from 0 to 1.
+    pub filled: f32,
+    /// The opacity it fades to.
+    pub opacity: f32,
+}
+
+/// The endurance bar, or `None` while no rule spends endurance or something
+/// covers the game. It does not need the action camera or the minimal HUD.
+pub(crate) fn compute_endurance(g: &Game) -> Option<EnduranceState> {
+    if !g.world.rules.spends_endurance() || !in_play(g) || g.defeat.is_some() {
+        return None;
+    }
+    let me = g.world.unit(PLAYER).filter(|u| u.alive())?;
+    let filled = (me.endurance as f32 / sim::ENDURANCE_MAX as f32).clamp(0.0, 1.0);
+    let rested = !me.in_combat && me.endurance >= sim::ENDURANCE_MAX;
+    Some(EnduranceState {
+        filled,
+        opacity: if rested { 0.18 } else { 1.0 },
+    })
+}
+
+/// Where the cover key would take the player.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CoverMarker {
+    /// The cover spot, by its index in the world's list.
+    pub point: usize,
+    /// The place on the ground, in Bevy metres.
+    pub place: Vec3,
+    /// The turn that points a mesh facing -Z the way the player will face.
+    pub turn: Quat,
+    /// How high above the place the label stands, in metres.
+    pub label_height: f32,
+    /// The cover key does not work yet, because the player took cover less
+    /// than a second ago.
+    pub cooling: bool,
+}
+
+/// The cover marker, or `None` when there is none to show. `last` is the spot
+/// it showed last. During the cooldown no spot can be reached, so the client
+/// names none, and the marker then stays dimmed on that spot.
+pub(crate) fn compute_cover_marker(g: &Game, last: Option<usize>) -> Option<CoverMarker> {
+    if !in_play(g) || g.defeat.is_some() {
+        return None;
+    }
+    let me = g.world.unit(PLAYER).filter(|u| u.alive())?;
+    let cooling = g.world.now < me.cover_ready_at;
+    let point = g.cover_mark.or(last.filter(|_| cooling))?;
+    // The player is there already.
+    if me.in_cover && me.cover_point == Some(point) {
+        return None;
+    }
+    let spot = g.world.cover_points.get(point)?;
+    Some(CoverMarker {
+        point,
+        place: viewer::to_bevy(sim::cover_place(spot, me.position)),
+        turn: Quat::from_rotation_y(-(spot.facing_deg as f32).to_radians()),
+        label_height: (spot.height_cm as f32 / 100.0).clamp(0.6, 1.4),
+        cooling,
+    })
+}
+
+/// The cover marker's label, with the cover key's name if it has a key.
+pub(crate) fn cover_label(g: &Game) -> String {
+    match key_name(g, Action::TakeCover) {
+        Some(key) => format!("[{key}] Take cover"),
+        None => "Take cover".into(),
+    }
 }
 
 /// Returns the reticle RGBA color for `allegiance` with `opacity`.
@@ -71,15 +201,8 @@ pub(crate) fn reticle_color(allegiance: ReticleAllegiance, opacity: f32) -> Colo
 
 /// Evaluates the current frame's [`ReticleState`] from [`Game`].
 pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
-    let visible = g.rig.mode == Mode::Action
-        && g.world.rules.action
-        && !crate::charselect::active()
-        && !g.rig.cursor_free
-        && !g.menu.open
-        && !g.flash_prefs_open
-        && !g.flash_window_open
-        && !g.creating
-        && g.talk.is_none();
+    // The ability wheel opens where the crosshair is.
+    let visible = action_view(g) && !g.rig.cursor_free && !g.ability_wheel.open;
 
     let opacity = g.menu.gameplay.action_reticle_opacity.clamp(0.1, 1.0);
     let me = g.world.unit(PLAYER);
@@ -140,7 +263,14 @@ pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
     }
 
     let soft_targeted = g.soft.current.is_some();
-    let hard_focused = g.soft.focus.is_some() || g.soft.locked;
+    let locked = g.soft.locked && g.soft.current.is_some();
+    let head_aim = g.world.rules.headshots
+        && me.is_some_and(|m| m.head_aim.is_some() && m.head_aim == m.target);
+    let scale = reticle_scale(
+        g.weapon_feel.values().crosshair_scale,
+        g.aim_zoom.amount,
+        g.reticle_bloom,
+    );
     let heavy_charge = g.attack_charge.charge_progress(g.world.now);
 
     let stealth_eye = me.filter(|m| m.stealthed).map(|m| {
@@ -163,7 +293,9 @@ pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
         allegiance,
         opacity,
         soft_targeted,
-        hard_focused,
+        locked,
+        head_aim,
+        scale,
         light_pulse: g.action_reticle_pulse.clamp(0.0, 1.0),
         heavy_charge,
         stealth_eye,
@@ -173,16 +305,10 @@ pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
 /// Evaluates the diegetic contextual interact prompt for the entity under the
 /// center-screen reticle within 6.0 metres.
 pub(crate) fn compute_interact_prompt(g: &Game) -> Option<InteractPromptState> {
-    if g.rig.mode != Mode::Action
-        || !g.world.rules.action
-        || crate::charselect::active()
+    if !action_view(g)
         || g.rig.cursor_free
+        || g.ability_wheel.open
         || !g.menu.gameplay.action_interact_prompt
-        || g.menu.open
-        || g.flash_prefs_open
-        || g.flash_window_open
-        || g.creating
-        || g.talk.is_some()
     {
         return None;
     }
@@ -195,15 +321,7 @@ pub(crate) fn compute_interact_prompt(g: &Game) -> Option<InteractPromptState> {
     if hover.distance_m > max_reach {
         return None;
     }
-    let pad = g.frame.last_device == input::Device::Gamepad;
-    let profile = if pad { PAD } else { KEYBOARD };
-    let key = bound(&g.mapper.profiles[profile], Action::Interact)
-        .split(',')
-        .next()
-        .unwrap_or("E")
-        .trim()
-        .trim_start_matches("Key")
-        .to_string();
+    let key = key_name(g, Action::Interact).unwrap_or_else(|| "-".into());
 
     let (verb, target_name, restricted) = match pick {
         Pick::Npc(i) => {
@@ -310,7 +428,27 @@ struct ReticleTick(u8); // 0=Top, 1=Bottom, 2=Left, 3=Right
 struct ReticleBracket(u8); // 0=TL, 1=TR, 2=BL, 3=BR
 
 #[derive(Component)]
-struct ReticleFocusDiamond;
+struct ReticleLockDiamond;
+
+/// One of the two crossed bars that show for a moment after a headshot.
+#[derive(Component)]
+struct ReticleHeadshotMark;
+
+#[derive(Component)]
+struct EnduranceRoot;
+
+#[derive(Component)]
+struct EnduranceFill;
+
+/// The cover marker on the ground.
+#[derive(Component)]
+struct CoverGround;
+
+#[derive(Component)]
+struct CoverLabelRoot;
+
+#[derive(Component)]
+struct CoverLabelText;
 
 #[derive(Component)]
 struct ReticleChargeRing;
@@ -388,6 +526,51 @@ const COMPASS_MARKER_SLOTS: usize = 8;
 #[derive(Resource, Default)]
 struct ActionHudAnim {
     ooc_alpha: f32,
+    endurance_alpha: f32,
+    /// From 1 to 0 after the player had too little endurance for something.
+    endurance_flash: f32,
+    /// From 1 to 0 after the player's headshot.
+    headshot: f32,
+    /// The sim time whose events were read. The events of a step stay in the
+    /// world for several frames, and each one counts once.
+    read_at: Option<swtor_prep::combat::Ms>,
+    /// The cover spot the marker showed last.
+    cover: Option<usize>,
+}
+
+impl ActionHudAnim {
+    /// Starts the marks for what happened in the sim's last step.
+    fn read_events(&mut self, world: &sim::World) {
+        if self.read_at == Some(world.now) {
+            return;
+        }
+        self.read_at = Some(world.now);
+        for event in &world.events {
+            match event {
+                sim::Event::Headshot { by, .. } if *by == PLAYER => self.headshot = 1.0,
+                sim::Event::ActionStaminaLow { who } if *who == PLAYER => {
+                    self.endurance_flash = 1.0;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// How long the headshot mark shows, in seconds.
+const HEADSHOT_MARK_SECS: f32 = 0.35;
+/// How long the endurance bar flashes, in seconds.
+const ENDURANCE_FLASH_SECS: f32 = 0.5;
+/// How far the endurance bar is from the bottom of the screen over the
+/// minimal HUD's bars, and over SWTOR's own quickbars.
+const ENDURANCE_BOTTOM_MINIMAL: f32 = 80.0;
+const ENDURANCE_BOTTOM: f32 = 193.0;
+
+/// The cover marker's two looks.
+#[derive(Resource)]
+struct CoverMarkAssets {
+    ready: Handle<StandardMaterial>,
+    cooling: Handle<StandardMaterial>,
 }
 
 pub struct ActionHudPlugin;
@@ -395,13 +578,15 @@ pub struct ActionHudPlugin;
 impl Plugin for ActionHudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ActionHudAnim>()
-            .add_systems(Startup, setup_action_hud)
+            .add_systems(Startup, (setup_action_hud, setup_cover_marker))
             .add_systems(
                 Update,
                 (
                     update_reticle_and_prompt,
                     update_minimal_hud,
                     update_compass,
+                    update_endurance_and_marks,
+                    update_cover_marker,
                 )
                     .in_set(viewer::Stage::Hud)
                     .after(crate::hud_bridge::hud),
@@ -454,7 +639,7 @@ fn setup_action_hud(mut commands: Commands) {
                     BackgroundColor(Color::WHITE),
                 ));
             }
-            // 4 corner brackets for soft-target & hard Target Focus
+            // 4 corner brackets for the soft target and the locked target
             for idx in 0..4u8 {
                 let border = match idx {
                     0 => UiRect {
@@ -491,9 +676,26 @@ fn setup_action_hud(mut commands: Commands) {
                     Visibility::Hidden,
                 ));
             }
-            // Target Focus crisp white diamond accent
+            // Two bars that cross in the middle after a headshot
+            for turn in [45.0, -45.0] {
+                root.spawn((
+                    ReticleHeadshotMark,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(-11.0),
+                        top: Val::Px(-1.0),
+                        width: Val::Px(22.0),
+                        height: Val::Px(2.0),
+                        ..default()
+                    },
+                    UiTransform::from_rotation(Rot2::degrees(turn)),
+                    BackgroundColor(headshot_color(1.0)),
+                    Visibility::Hidden,
+                ));
+            }
+            // The locked target's crisp white diamond accent
             root.spawn((
-                ReticleFocusDiamond,
+                ReticleLockDiamond,
                 Text::new("<>"),
                 TextFont {
                     font_size: FontSize::Px(14.0),
@@ -884,6 +1086,303 @@ fn setup_action_hud(mut commands: Commands) {
                 ));
             });
         });
+
+    // 6. Endurance bar, over the player's other bars.
+    commands
+        .spawn((
+            EnduranceRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                bottom: Val::Px(ENDURANCE_BOTTOM),
+                margin: UiRect {
+                    left: Val::Px(-100.0),
+                    ..default()
+                },
+                width: Val::Px(200.0),
+                height: Val::Px(8.0),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
+            GlobalZIndex(18),
+            bevy::ui::FocusPolicy::Pass,
+            Visibility::Hidden,
+        ))
+        .with_children(|bar| {
+            bar.spawn((
+                EnduranceFill,
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+            ));
+        });
+
+    // 7. The cover marker's label, in the interact prompt's look.
+    commands
+        .spawn((
+            CoverLabelRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(COVER_LABEL_WIDTH),
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.04, 0.06, 0.10, 0.78)),
+            BorderColor::all(Color::srgba(0.95, 0.82, 0.35, 0.65)),
+            GlobalZIndex(17),
+            bevy::ui::FocusPolicy::Pass,
+            Visibility::Hidden,
+        ))
+        .with_children(|p| {
+            p.spawn((
+                CoverLabelText,
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(13.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.98, 0.94, 0.80)),
+            ));
+        });
+}
+
+/// The cover label's width in UI pixels. It is centred on the marker.
+const COVER_LABEL_WIDTH: f32 = 150.0;
+
+/// The cover marker's shape on the ground, in metres. A bar stands for the
+/// edge of the cover, and an arrow behind it points the way the player will
+/// face, which is -Z here.
+fn cover_marker_mesh() -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let corners: [[f32; 2]; 10] = [
+        // The bar.
+        [-0.45, -0.42],
+        [0.45, -0.42],
+        [0.45, -0.34],
+        [-0.45, -0.34],
+        // The arrow: its tip, its two ends, and the same three further back.
+        [0.0, -0.24],
+        [-0.26, 0.04],
+        [0.26, 0.04],
+        [0.0, -0.10],
+        [-0.26, 0.18],
+        [0.26, 0.18],
+    ];
+    let positions: Vec<[f32; 3]> = corners.iter().map(|[x, z]| [*x, 0.0, *z]).collect();
+    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    let uvs = vec![[0.5, 0.5]; positions.len()];
+    let indices: Vec<u32> = vec![
+        0, 2, 1, 0, 3, 2, // the bar
+        4, 5, 8, 4, 8, 7, // the arrow's left side
+        4, 7, 9, 4, 9, 6, // the arrow's right side
+    ];
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
+}
+
+fn setup_cover_marker(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut look = |alpha: f32| {
+        materials.add(StandardMaterial {
+            base_color: Color::srgba(0.95, 0.82, 0.35, alpha),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            cull_mode: None,
+            depth_bias: 40.0,
+            ..default()
+        })
+    };
+    let assets = CoverMarkAssets {
+        ready: look(0.85),
+        cooling: look(0.28),
+    };
+    commands.spawn((
+        CoverGround,
+        Mesh3d(meshes.add(cover_marker_mesh())),
+        MeshMaterial3d(assets.ready.clone()),
+        Transform::default(),
+        Visibility::Hidden,
+        bevy::light::NotShadowCaster,
+    ));
+    commands.insert_resource(assets);
+}
+
+/// The endurance bar and the headshot mark.
+#[allow(clippy::type_complexity)]
+fn update_endurance_and_marks(
+    game: Res<Game>,
+    time: Res<Time>,
+    loading: Query<(), With<crate::LoadingScreen>>,
+    mut anim: ResMut<ActionHudAnim>,
+    mut marks: Query<(&mut BackgroundColor, &mut Visibility), With<ReticleHeadshotMark>>,
+    mut bar: Query<
+        (
+            &mut Node,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            &mut Visibility,
+        ),
+        (With<EnduranceRoot>, Without<ReticleHeadshotMark>),
+    >,
+    mut fill: Query<
+        (&mut Node, &mut BackgroundColor),
+        (
+            With<EnduranceFill>,
+            Without<EnduranceRoot>,
+            Without<ReticleHeadshotMark>,
+        ),
+    >,
+) {
+    let g = &*game;
+    let dt = time.delta_secs();
+    anim.headshot = (anim.headshot - dt / HEADSHOT_MARK_SECS).max(0.0);
+    anim.endurance_flash = (anim.endurance_flash - dt / ENDURANCE_FLASH_SECS).max(0.0);
+    anim.read_events(&g.world);
+
+    // The marks are inside the crosshair and hide with it.
+    for (mut color, mut vis) in &mut marks {
+        color.0 = headshot_color(anim.headshot);
+        *vis = if anim.headshot > 0.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+
+    let Ok((mut node, mut back, mut border, mut vis)) = bar.single_mut() else {
+        return;
+    };
+    let Some(state) = compute_endurance(g).filter(|_| loading.is_empty()) else {
+        *vis = Visibility::Hidden;
+        return;
+    };
+    *vis = Visibility::Visible;
+    let minimal = action_view(g) && g.menu.gameplay.action_minimal_hud;
+    node.bottom = Val::Px(if minimal {
+        ENDURANCE_BOTTOM_MINIMAL
+    } else {
+        ENDURANCE_BOTTOM
+    });
+    // It comes up at once and fades slowly.
+    if state.opacity >= anim.endurance_alpha {
+        anim.endurance_alpha = state.opacity;
+    } else {
+        let k = (dt * 3.0).clamp(0.0, 1.0);
+        anim.endurance_alpha += (state.opacity - anim.endurance_alpha) * k;
+    }
+    let flash = anim.endurance_flash;
+    let a = anim.endurance_alpha.max(flash);
+    // The flash turns the bar and its frame red.
+    let mix = |calm: f32, red: f32| calm + (red - calm) * flash;
+    back.0 = Color::srgba(mix(0.05, 0.45), mix(0.08, 0.04), 0.04, 0.85 * a);
+    *border = BorderColor::all(Color::srgba(
+        mix(0.55, 1.0),
+        mix(0.80, 0.20),
+        mix(0.35, 0.15),
+        mix(0.65, 1.0) * a,
+    ));
+    if let Ok((mut node, mut color)) = fill.single_mut() {
+        node.width = Val::Percent(state.filled * 100.0);
+        color.0 = Color::srgba(mix(0.50, 1.0), mix(0.82, 0.25), mix(0.32, 0.18), 0.95 * a);
+    }
+}
+
+/// The marker on the ground and its label at the cover the player would take.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn update_cover_marker(
+    game: Res<Game>,
+    ui_scale: Res<UiScale>,
+    assets: Res<CoverMarkAssets>,
+    loading: Query<(), With<crate::LoadingScreen>>,
+    mut anim: ResMut<ActionHudAnim>,
+    cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    mut ground: Query<
+        (
+            &mut Transform,
+            &mut MeshMaterial3d<StandardMaterial>,
+            &mut Visibility,
+        ),
+        (With<CoverGround>, Without<CoverLabelRoot>),
+    >,
+    mut label: Query<(&mut Node, &mut Visibility), With<CoverLabelRoot>>,
+    mut text: Query<(&mut Text, &mut TextColor), With<CoverLabelText>>,
+) {
+    let g = &*game;
+    let marker = compute_cover_marker(g, anim.cover).filter(|_| loading.is_empty());
+    // The spot stays known while the player stands in the cover, so that the
+    // cooldown shows on it if they leave at once.
+    if marker.is_some() || g.cover_mark.is_some() {
+        anim.cover = marker.map(|m| m.point).or(g.cover_mark);
+    } else if g
+        .world
+        .unit(PLAYER)
+        .is_none_or(|me| g.world.now >= me.cover_ready_at)
+    {
+        anim.cover = None;
+    }
+    if let Ok((mut at, mut material, mut vis)) = ground.single_mut() {
+        if let Some(m) = marker {
+            // A little above the ground, so the floor does not cut it.
+            *at = Transform::from_translation(m.place + Vec3::Y * 0.04).with_rotation(m.turn);
+            let look = if m.cooling {
+                &assets.cooling
+            } else {
+                &assets.ready
+            };
+            if material.0 != *look {
+                material.0 = look.clone();
+            }
+            *vis = Visibility::Visible;
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
+    let Ok((mut node, mut vis)) = label.single_mut() else {
+        return;
+    };
+    let spot = marker.filter(|_| !g.ability_wheel.open).and_then(|m| {
+        let (camera, at) = cameras.single().ok()?;
+        let top = m.place + Vec3::Y * m.label_height;
+        let on_screen = camera.world_to_viewport(at, top).ok()?;
+        Some((m, on_screen / ui_scale.0.max(0.01)))
+    });
+    let Some((m, spot)) = spot else {
+        *vis = Visibility::Hidden;
+        return;
+    };
+    node.left = Val::Px(spot.x - COVER_LABEL_WIDTH * 0.5);
+    node.top = Val::Px(spot.y - 12.0);
+    *vis = Visibility::Visible;
+    if let Ok((mut text, mut color)) = text.single_mut() {
+        let words = cover_label(g);
+        if text.0 != words {
+            text.0 = words;
+        }
+        color.0 = if m.cooling {
+            Color::srgb(0.62, 0.62, 0.66)
+        } else {
+            Color::srgb(0.98, 0.94, 0.80)
+        };
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -893,7 +1392,7 @@ fn update_reticle_and_prompt(
     mut vis_set: ParamSet<(
         Query<&mut Visibility, With<ActionReticleRoot>>,
         Query<&mut Visibility, With<InteractPromptRoot>>,
-        Query<(&mut BackgroundColor, &mut Visibility), With<ReticleDot>>,
+        Query<(&mut Node, &mut BackgroundColor, &mut Visibility), With<ReticleDot>>,
         Query<(
             &ReticleTick,
             &mut Node,
@@ -906,7 +1405,7 @@ fn update_reticle_and_prompt(
             &mut BorderColor,
             &mut Visibility,
         )>,
-        Query<&mut Visibility, With<ReticleFocusDiamond>>,
+        Query<(&mut Node, &mut Visibility), With<ReticleLockDiamond>>,
         Query<(&mut Node, &mut BorderColor, &mut Visibility), With<ReticleChargeRing>>,
         Query<(&mut Node, &mut BorderColor, &mut Visibility), With<ReticleStealthEye>>,
     )>,
@@ -935,9 +1434,19 @@ fn update_reticle_and_prompt(
         }
     }
     if rs.visible {
-        let col = reticle_color(rs.allegiance, rs.opacity);
+        let col = if rs.head_aim {
+            headshot_color(rs.opacity)
+        } else {
+            reticle_color(rs.allegiance, rs.opacity)
+        };
         let stealthed = rs.stealth_eye.is_some();
-        if let Ok((mut bg, mut vis)) = vis_set.p2().single_mut() {
+        if let Ok((mut node, mut bg, mut vis)) = vis_set.p2().single_mut() {
+            // The dot grows while the crosshair is on the target's head.
+            let size = if rs.head_aim { 7.0 } else { 4.0 };
+            node.width = Val::Px(size);
+            node.height = Val::Px(size);
+            node.left = Val::Px(-size * 0.5);
+            node.top = Val::Px(-size * 0.5);
             bg.0 = col;
             *vis = if stealthed {
                 Visibility::Hidden
@@ -945,7 +1454,8 @@ fn update_reticle_and_prompt(
                 Visibility::Inherited
             };
         }
-        let spread = 6.0 + rs.light_pulse * 7.0;
+        let spread = 6.0 * rs.scale + rs.light_pulse * 7.0;
+        let tick_len = (7.0 * rs.scale).clamp(4.0, 10.0);
         for (tick, mut node, mut bg, mut vis) in &mut vis_set.p3() {
             bg.0 = col;
             *vis = if stealthed {
@@ -953,17 +1463,22 @@ fn update_reticle_and_prompt(
             } else {
                 Visibility::Inherited
             };
+            if tick.0 < 2 {
+                node.height = Val::Px(tick_len);
+            } else {
+                node.width = Val::Px(tick_len);
+            }
             match tick.0 {
                 0 => {
                     node.left = Val::Px(-1.0);
-                    node.top = Val::Px(-spread - 7.0);
+                    node.top = Val::Px(-spread - tick_len);
                 }
                 1 => {
                     node.left = Val::Px(-1.0);
                     node.top = Val::Px(spread);
                 }
                 2 => {
-                    node.left = Val::Px(-spread - 7.0);
+                    node.left = Val::Px(-spread - tick_len);
                     node.top = Val::Px(-1.0);
                 }
                 _ => {
@@ -972,8 +1487,9 @@ fn update_reticle_and_prompt(
                 }
             }
         }
-        let b_off = if rs.hard_focused { 11.0 } else { 15.0 };
-        let b_col = if rs.hard_focused {
+        // The brackets stay outside the ticks.
+        let b_off = (if rs.locked { 11.0 } else { 15.0 } * rs.scale).max(8.0);
+        let b_col = if rs.locked {
             Color::srgba(1.0, 1.0, 1.0, rs.opacity)
         } else {
             col
@@ -1004,8 +1520,9 @@ fn update_reticle_and_prompt(
                 }
             }
         }
-        if let Ok(mut vis) = vis_set.p5().single_mut() {
-            *vis = if rs.hard_focused && !stealthed {
+        if let Ok((mut node, mut vis)) = vis_set.p5().single_mut() {
+            node.top = Val::Px(-b_off - 15.0);
+            *vis = if rs.locked && !stealthed {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -1112,16 +1629,7 @@ fn update_minimal_hud(
     )>,
 ) {
     let g = &*game;
-    let action_active = g.rig.mode == Mode::Action
-        && g.world.rules.action
-        && !crate::charselect::active()
-        && loading.is_empty()
-        && !g.menu.open
-        && !g.flash_prefs_open
-        && !g.creating
-        && g.talk.is_none();
-
-    let show_minimal = action_active && g.menu.gameplay.action_minimal_hud && !g.flash_window_open;
+    let show_minimal = action_view(g) && loading.is_empty() && g.menu.gameplay.action_minimal_hud;
 
     if let Ok(mut vis) = roots.p0().single_mut() {
         *vis = if show_minimal {
@@ -1195,13 +1703,7 @@ fn update_minimal_hud(
     }
 
     // Top-center Target Bar (when minimal Action HUD is active)
-    let target_unit = g
-        .world
-        .unit(PLAYER)
-        .and_then(|me| me.target)
-        .or(g.soft.focus)
-        .and_then(|tid| g.world.unit(tid))
-        .filter(|u| u.alive());
+    let target_unit = shown_target(g);
     let show_target = show_minimal && target_unit.is_some();
     if let Ok(mut vis) = roots.p1().single_mut() {
         *vis = if show_target {
@@ -1213,15 +1715,15 @@ fn update_minimal_hud(
     if show_target && let Some(tu) = target_unit {
         let name = unit_name(tu, &g.foe_names);
         let rank = npc_class_label(tu, g.foe_toughness.get(&tu.id).copied());
-        let focus_tag = if g.soft.focus == Some(tu.id) {
-            " [FOCUS]"
+        let lock_tag = if g.soft.locked && g.soft.current == Some(tu.id) {
+            " [LOCKED]"
         } else {
             ""
         };
         let header = if rank.is_empty() {
-            format!("{name}{focus_tag}")
+            format!("{name}{lock_tag}")
         } else {
-            format!("{name} ({rank}){focus_tag}")
+            format!("{name} ({rank}){lock_tag}")
         };
         if let Ok(mut txt) = texts.p2().single_mut()
             && txt.0 != header
@@ -1237,7 +1739,7 @@ fn update_minimal_hud(
             node.width = Val::Percent(hp_pct);
         }
         let mut debuffs = Vec::new();
-        if tu.off_balance_until > g.world.now {
+        if g.world.rules.off_balance && tu.off_balance_until > g.world.now {
             let secs = tu.off_balance_until.saturating_sub(g.world.now) as f32 / 1000.0;
             debuffs.push(format!("[OFF-BALANCE {secs:.1}s]"));
         }
@@ -1312,15 +1814,7 @@ fn update_compass(
     >,
 ) {
     let g = &*game;
-    let action_active = g.rig.mode == Mode::Action
-        && g.world.rules.action
-        && !crate::charselect::active()
-        && loading.is_empty()
-        && !g.menu.open
-        && !g.flash_prefs_open
-        && !g.creating
-        && g.talk.is_none();
-    let show_compass = action_active && g.menu.gameplay.action_top_compass && !g.flash_window_open;
+    let show_compass = action_view(g) && loading.is_empty() && g.menu.gameplay.action_top_compass;
     if let Ok(mut vis) = compass_root.single_mut() {
         *vis = if show_compass {
             Visibility::Visible
@@ -1370,13 +1864,7 @@ fn update_compass(
             break;
         }
     }
-    let target_unit = g
-        .world
-        .unit(PLAYER)
-        .and_then(|me| me.target)
-        .or(g.soft.focus)
-        .and_then(|tid| g.world.unit(tid))
-        .filter(|u| u.alive());
+    let target_unit = shown_target(g);
     if pts.len() < COMPASS_MARKER_SLOTS
         && let Some(tu) = target_unit
     {
@@ -1405,11 +1893,13 @@ mod tests {
     #[test]
     fn reticle_hides_when_cursor_free_or_classic_mode() {
         let mut g = crate::config::new_game(false);
-        g.world.rules.action = false;
+        g.style = CombatStyle::Classic;
         g.rig.mode = Mode::Classic;
         assert!(!compute_reticle_state(&g).visible);
 
-        g.world.rules.action = true;
+        // The crosshair belongs to the style and needs none of its rules.
+        g.style = CombatStyle::Action;
+        g.world.set_rules(sim::Rules::default());
         g.rig.mode = Mode::Action;
         g.rig.cursor_free = false;
         assert!(compute_reticle_state(&g).visible);
@@ -1417,6 +1907,142 @@ mod tests {
         // Freeing the cursor (AltLeft / FreeCursor) must immediately hide the reticle.
         g.rig.cursor_free = true;
         assert!(!compute_reticle_state(&g).visible);
+
+        g.rig.cursor_free = false;
+        g.ability_wheel.open();
+        assert!(!compute_reticle_state(&g).visible);
+    }
+
+    #[test]
+    fn aiming_narrows_the_crosshair_and_shots_widen_it() {
+        assert!((reticle_scale(1.0, 0.0, 0.0) - 1.0).abs() < 1e-6);
+        assert!((reticle_scale(1.0, 1.0, 0.0) - 0.65).abs() < 1e-6);
+        assert!((reticle_scale(1.0, 0.0, 1.0) - 2.0).abs() < 1e-6);
+        assert!(reticle_scale(0.55, 0.0, 0.0) < reticle_scale(1.5, 0.0, 0.0));
+    }
+
+    /// A game whose player fights the enemy with id 2.
+    fn fight() -> Game {
+        let mut g = crate::config::new_game(true);
+        g.style = CombatStyle::Action;
+        g.rig.mode = Mode::Action;
+        g.world.set_rules(sim::Rules::default());
+        g.world.units.clear();
+        g.world
+            .units
+            .push(sim::Unit::new(PLAYER, 1_000, [0, 0, 0], false));
+        g.world
+            .units
+            .push(sim::Unit::new(play::EntityId(2), 1_000, [0, 500, 0], true));
+        g.world.units[0].target = Some(play::EntityId(2));
+        g
+    }
+
+    #[test]
+    fn the_head_mark_needs_the_rule_and_the_current_target() {
+        let mut g = fight();
+        g.world.units[0].head_aim = Some(play::EntityId(2));
+        assert!(!compute_reticle_state(&g).head_aim);
+        g.world.rules.headshots = true;
+        assert!(compute_reticle_state(&g).head_aim);
+        g.world.units[0].target = None;
+        assert!(!compute_reticle_state(&g).head_aim);
+    }
+
+    #[test]
+    fn the_endurance_bar_shows_only_while_a_rule_spends_endurance() {
+        let mut g = fight();
+        assert_eq!(compute_endurance(&g), None);
+        g.world.rules.dodge = true;
+        let full = compute_endurance(&g).expect("dodging spends endurance");
+        assert!((full.filled - 1.0).abs() < 1e-6 && full.opacity < 0.5);
+        // It needs neither the minimal HUD nor the action camera.
+        g.menu.gameplay.action_minimal_hud = false;
+        g.rig.mode = Mode::Classic;
+        assert!(compute_endurance(&g).is_some());
+        // It stands out in combat and while it refills.
+        g.world.units[0].in_combat = true;
+        assert!(compute_endurance(&g).unwrap().opacity > 0.99);
+        g.world.units[0].in_combat = false;
+        g.world.units[0].endurance = sim::ENDURANCE_MAX / 2;
+        let half = compute_endurance(&g).unwrap();
+        assert!((half.filled - 0.5).abs() < 1e-6 && half.opacity > 0.99);
+        g.menu.open = true;
+        assert_eq!(compute_endurance(&g), None);
+    }
+
+    #[test]
+    fn each_event_starts_its_mark_once() {
+        let mut g = fight();
+        let mut anim = ActionHudAnim::default();
+        g.world.events = vec![
+            sim::Event::Headshot {
+                by: PLAYER,
+                on: play::EntityId(2),
+            },
+            sim::Event::ActionStaminaLow { who: PLAYER },
+        ];
+        anim.read_events(&g.world);
+        assert!(anim.headshot > 0.99 && anim.endurance_flash > 0.99);
+        // The same step is still there in the next frame.
+        anim.headshot = 0.0;
+        anim.read_events(&g.world);
+        assert_eq!(anim.headshot, 0.0);
+        // Somebody else's headshot is not the player's.
+        g.world.now += 100;
+        g.world.events = vec![sim::Event::Headshot {
+            by: play::EntityId(2),
+            on: PLAYER,
+        }];
+        anim.read_events(&g.world);
+        assert_eq!(anim.headshot, 0.0);
+    }
+
+    #[test]
+    fn the_cover_marker_dims_during_the_cooldown_and_points_into_the_cover() {
+        let mut g = fight();
+        g.world.cover_points = vec![sim::CoverPoint {
+            position: [0, 300, 0],
+            facing_deg: 90,
+            half_length_cm: 100,
+            height_cm: 100,
+        }];
+        assert_eq!(compute_cover_marker(&g, None), None);
+        g.cover_mark = Some(0);
+        let m = compute_cover_marker(&g, None).expect("a marked spot");
+        assert!(!m.cooling);
+        // 90 degrees is the sim's +x, which is Bevy's +X.
+        assert!((m.turn * Vec3::NEG_Z).distance(Vec3::X) < 1e-4);
+        // The edge runs along the sim's y axis here, so the player goes to
+        // the end of it that is nearest.
+        assert!(m.place.distance(Vec3::new(0.0, 0.0, -2.0)) < 0.02);
+
+        // During the cooldown the client names no spot.
+        g.cover_mark = None;
+        g.world.units[0].cover_ready_at = g.world.now + 1_000;
+        assert_eq!(compute_cover_marker(&g, None), None);
+        assert!(compute_cover_marker(&g, Some(0)).unwrap().cooling);
+        g.world.units[0].in_cover = true;
+        g.world.units[0].cover_point = Some(0);
+        assert_eq!(compute_cover_marker(&g, Some(0)), None);
+        g.world.units[0].in_cover = false;
+        g.world.units[0].cover_ready_at = g.world.now;
+        assert_eq!(compute_cover_marker(&g, Some(0)), None);
+        // An index of another area is not a spot here.
+        g.cover_mark = Some(9);
+        assert_eq!(compute_cover_marker(&g, None), None);
+    }
+
+    #[test]
+    fn the_cover_label_names_the_key() {
+        let mut g = fight();
+        let (keys, pad) = viewer::options::defaults(CombatStyle::Action);
+        g.mapper.profiles = vec![keys, pad];
+        assert_eq!(cover_label(&g), "[C] Take cover");
+        g.mapper.profiles[KEYBOARD]
+            .binds
+            .retain(|_, a| *a != Action::TakeCover);
+        assert_eq!(cover_label(&g), "Take cover");
     }
 
     #[test]
@@ -1436,13 +2062,18 @@ mod tests {
         app.insert_resource(crate::config::new_game(false));
         app.insert_resource(Time::<()>::default());
         app.init_resource::<ActionHudAnim>();
-        app.add_systems(Startup, setup_action_hud);
+        app.init_resource::<UiScale>();
+        app.init_resource::<Assets<Mesh>>();
+        app.init_resource::<Assets<StandardMaterial>>();
+        app.add_systems(Startup, (setup_action_hud, setup_cover_marker));
         app.add_systems(
             Update,
             (
                 update_reticle_and_prompt,
                 update_minimal_hud,
                 update_compass,
+                update_endurance_and_marks,
+                update_cover_marker,
             ),
         );
         // Runs Startup + first Update frame; any Bevy B0001 query conflict panics here.
@@ -1450,13 +2081,25 @@ mod tests {
         // Flip into Action Mode and run a second Update frame.
         {
             let mut g = app.world_mut().resource_mut::<Game>();
-            g.world.rules.action = true;
+            g.style = CombatStyle::Action;
+            g.world.set_rules(sim::Rules::all_extras());
             g.rig.mode = Mode::Action;
             g.rig.cursor_free = false;
             g.menu.gameplay.action_minimal_hud = true;
             g.menu.gameplay.action_top_compass = true;
         }
         app.update();
+        let world = app.world_mut();
+        let mut bar = world.query_filtered::<&Visibility, With<EnduranceRoot>>();
+        assert_eq!(bar.single(world).unwrap(), Visibility::Visible);
+        world
+            .resource_mut::<Game>()
+            .world
+            .set_rules(sim::Rules::default());
+        app.update();
+        let world = app.world_mut();
+        let mut bar = world.query_filtered::<&Visibility, With<EnduranceRoot>>();
+        assert_eq!(bar.single(world).unwrap(), Visibility::Hidden);
     }
 
     #[test]

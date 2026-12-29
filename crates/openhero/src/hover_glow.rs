@@ -33,8 +33,9 @@ pub(crate) enum HoverKind {
     Neutral,
     Friendly,
     Focus,
-    /// ESO-style Action Mode Target Focus (`Tab` / `Action::LockTarget`): bright white outline.
-    TargetFocus,
+    /// The target the player locked in the action camera
+    /// (`Action::LockTarget`): a bright white outline.
+    Locked,
     LootCorpse,
     Interactable,
 }
@@ -46,10 +47,17 @@ pub(crate) fn rim_color(kind: HoverKind) -> LinearRgba {
         HoverKind::Neutral => LinearRgba::new(1.0, 0.84, 0.18, 0.95),
         HoverKind::Friendly => LinearRgba::new(0.05, 0.22, 1.0, 0.95),
         HoverKind::Focus => LinearRgba::new(0.22, 0.80, 1.0, 0.95),
-        HoverKind::TargetFocus => LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+        HoverKind::Locked => LinearRgba::new(1.0, 1.0, 1.0, 1.0),
         HoverKind::LootCorpse => LinearRgba::new(1.0, 0.86, 0.28, 0.95),
         HoverKind::Interactable => LinearRgba::new(0.45, 0.42, 1.0, 0.95),
     }
+}
+
+/// The enemy the player has locked in the action camera.
+pub(crate) fn locked_target(game: &Game) -> Option<play::EntityId> {
+    game.soft
+        .current
+        .filter(|_| game.soft.locked && game.rig.mode == play::camera::Mode::Action)
 }
 
 /// What the glow draws into and who it is on.
@@ -233,29 +241,28 @@ fn mark(
             .iter()
             .find(|(_, b, _)| b.is_some_and(|b| b.0 == id))
             .map(|(e, _, _)| {
-                let kind =
-                    if game.rig.mode == play::camera::Mode::Action && game.soft.focus == Some(id) {
-                        HoverKind::TargetFocus
-                    } else if game.focus_target == Some(id) {
-                        HoverKind::Focus
-                    } else if let Some(u) = game.world.unit(id) {
-                        if u.hostile {
-                            let passive = game
-                                .foe_spawners
-                                .get(&id)
-                                .and_then(|(spn, _)| game.npc_attitudes.get(spn))
-                                .is_some_and(|&(_, aggressive)| !aggressive);
-                            if passive {
-                                HoverKind::Neutral
-                            } else {
-                                HoverKind::Hostile
-                            }
+                let kind = if locked_target(&game) == Some(id) {
+                    HoverKind::Locked
+                } else if game.focus_target == Some(id) {
+                    HoverKind::Focus
+                } else if let Some(u) = game.world.unit(id) {
+                    if u.hostile {
+                        let passive = game
+                            .foe_spawners
+                            .get(&id)
+                            .and_then(|(spn, _)| game.npc_attitudes.get(spn))
+                            .is_some_and(|&(_, aggressive)| !aggressive);
+                        if passive {
+                            HoverKind::Neutral
                         } else {
-                            HoverKind::Friendly
+                            HoverKind::Hostile
                         }
                     } else {
-                        HoverKind::Interactable
-                    };
+                        HoverKind::Friendly
+                    }
+                } else {
+                    HoverKind::Interactable
+                };
                 (e, kind)
             }),
         Some(Pick::Npc(i)) => game.npcs.get(i).and_then(|npc| {
@@ -281,17 +288,15 @@ fn mark(
         _ => None,
     }
     .or_else(|| {
-        if game.rig.mode != play::camera::Mode::Action {
-            return None;
-        }
-        let fid = game.soft.focus?;
-        if !game.world.unit(fid).is_some_and(|u| u.alive()) {
+        // A locked target keeps its outline while the mouse is over nobody.
+        let id = locked_target(&game)?;
+        if !game.world.unit(id).is_some_and(|u| u.alive()) {
             return None;
         }
         bodies
             .iter()
-            .find(|(_, b, _)| b.is_some_and(|b| b.0 == fid))
-            .map(|(e, _, _)| (e, HoverKind::TargetFocus))
+            .find(|(_, b, _)| b.is_some_and(|b| b.0 == id))
+            .map(|(e, _, _)| (e, HoverKind::Locked))
     });
     let root = picked.map(|(e, _)| e);
     if let Some((_, kind)) = picked {
@@ -523,9 +528,23 @@ mod tests {
         assert!(friendly.blue > 2.0 * friendly.green && friendly.blue > 2.0 * friendly.red);
         assert!(focus.blue > focus.red && focus.green > 0.5);
         assert_ne!(loot, interactable);
+        assert_ne!(rim_color(HoverKind::Locked), focus);
         assert_ne!(hostile, friendly);
         // The focus target's blue is far paler.
         assert!(focus.green > 2.0 * friendly.green);
+    }
+
+    #[test]
+    fn only_a_locked_target_of_the_action_camera_is_marked() {
+        let mut g = crate::config::new_game(false);
+        g.rig.mode = play::camera::Mode::Action;
+        g.soft.current = Some(play::EntityId(7));
+        g.soft.locked = false;
+        assert_eq!(locked_target(&g), None);
+        g.soft.locked = true;
+        assert_eq!(locked_target(&g), Some(play::EntityId(7)));
+        g.rig.mode = play::camera::Mode::Classic;
+        assert_eq!(locked_target(&g), None);
     }
 
     #[test]
@@ -539,7 +558,10 @@ mod tests {
 
     #[test]
     fn half_res_mask_size_halves_and_clamps_to_one() {
-        assert_eq!(half_res_mask_size(UVec2::new(1920, 1080)), UVec2::new(960, 540));
+        assert_eq!(
+            half_res_mask_size(UVec2::new(1920, 1080)),
+            UVec2::new(960, 540)
+        );
         assert_eq!(half_res_mask_size(UVec2::new(1, 1)), UVec2::new(1, 1));
     }
 }
