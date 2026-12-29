@@ -265,6 +265,13 @@ pub(crate) fn sync_shadow_settings(
 /// the game takes 60 degrees here is inferred.
 const LAMP_SHADOW_ANGLE_DEFAULT: f32 = std::f32::consts::FRAC_PI_3;
 
+/// The half angle of a lamp's shadow map with its range worked in.
+fn lamp_shadow_angle_or_default(lamp: &swtor_world::lighting::Lamp) -> f32 {
+    lamp.shadow_angle.unwrap_or_else(|| {
+        swtor_world::lighting::lamp_shadow_angle(LAMP_SHADOW_ANGLE_DEFAULT, Some(lamp.range_factor))
+    })
+}
+
 /// What one lamp of a room is spawned with: its place, its fade state and what
 /// the shaders read of it.
 pub(crate) fn room_lamp_parts(
@@ -359,9 +366,10 @@ pub(crate) fn room_lamp_parts(
         proj_up,
         inner_angle,
         outer_angle,
-        shadow_angle: lamp.shadow_angle.unwrap_or(LAMP_SHADOW_ANGLE_DEFAULT),
+        shadow_angle: lamp_shadow_angle_or_default(lamp),
         shadow_dead_zone: lamp.shadow_dead_zone,
         shadow_depth_bias: lamp.shadow_depth_bias_modifier,
+        range_factor: lamp.range_factor,
         flags,
         gobo_uv_rect,
         falloff_v,
@@ -593,6 +601,7 @@ pub(crate) fn setup(
                 shadow_angle: 1.570_796_4,
                 shadow_dead_zone: 0.01,
                 shadow_depth_bias: 0.0,
+                range_factor: 1.0,
                 flags: fx_flags,
                 gobo_uv_rect: [0.0; 4],
                 falloff_v: -1.0,
@@ -1055,9 +1064,10 @@ mod tests {
                     proj_up: up,
                     inner_angle: l.inner_angle.unwrap_or(0.35),
                     outer_angle: l.outer_angle.unwrap_or(0.9),
-                    shadow_angle: l.shadow_angle.unwrap_or(LAMP_SHADOW_ANGLE_DEFAULT),
+                    shadow_angle: lamp_shadow_angle_or_default(l),
                     shadow_dead_zone: l.shadow_dead_zone,
                     shadow_depth_bias: l.shadow_depth_bias_modifier,
+                    range_factor: l.range_factor,
                     flags,
                     gobo_uv_rect: gobo_rect,
                     falloff_v,
@@ -1126,6 +1136,7 @@ mod tests {
             shadow_angle: 1.2,
             shadow_dead_zone: 0.25,
             shadow_depth_bias: 0.0,
+            range_factor: 1.0,
             flags: viewer::swtor_lights::SwtorLocalLightSource::build_flags(
                 false, false, true, true, true, true, true, true, true, true, true, true,
             ),

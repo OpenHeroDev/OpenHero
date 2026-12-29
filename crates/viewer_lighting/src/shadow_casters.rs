@@ -562,6 +562,7 @@ mod tests {
             shadow_angle: tan.atan(),
             shadow_dead_zone: 0.1,
             shadow_depth_bias: 0.0,
+            range_factor: 1.0,
             flags: viewer::swtor_lights::SWTOR_LIGHT_FLAG_CASTS_SHADOWS,
             gobo_uv_rect: [0.0; 4],
             falloff_v: -1.0,

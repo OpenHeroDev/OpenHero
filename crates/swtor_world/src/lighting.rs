@@ -742,6 +742,9 @@ pub struct Lamp {
     pub shadow_dead_zone: f32,
     /// Shadow depth-bias modifier (`0x00e272d3`).
     pub shadow_depth_bias_modifier: f32,
+    /// The lamp's `Range` as stored, which [`Self::half_extents`] already
+    /// holds. It is 1 for a lamp that names none.
+    pub range_factor: f32,
     /// Light source offset (`0x6cb280ce`).
     pub source_offset: f32,
     /// Whether the light casts shadows (`0xdbcfd77f`).
@@ -790,7 +793,7 @@ impl Lamp {
             return None;
         }
         let position = instance.position()?.map(|value| value * GR2_TO_METRES);
-        let range_he = f32_prop(instance, LAMP_RANGE).filter(|r| r.is_finite() && *r > 0.01);
+        let range_he = lamp_range(instance);
         let scale = instance
             .scale()
             .filter(|s| s.iter().all(|v| v.is_finite()) && s.iter().any(|v| v.abs() > 0.001));
@@ -834,6 +837,7 @@ impl Lamp {
                 .unwrap_or(0.0)
                 .max(0.01)
                 * GR2_TO_METRES,
+            range_factor: range_he.unwrap_or(1.0),
             shadow_depth_bias_modifier: f32_prop(instance, LAMP_SHADOW_DEPTH_BIAS_MODIFIER)
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0),
@@ -999,6 +1003,7 @@ impl Lamp {
                 .map(|v| lamp_shadow_angle(v, shadow_range)),
             shadow_dead_zone: 0.01 * GR2_TO_METRES,
             shadow_depth_bias_modifier: 0.0,
+            range_factor: shadow_range.unwrap_or(1.0),
             source_offset: float("SourceOffset")
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0),
@@ -1034,12 +1039,25 @@ fn colour_prop(instance: &area::Instance, id: u32) -> Option<[f32; 3]> {
     }
 }
 
+/// The `Range` of a lamp. A room stores it twice: first as the number 0, and
+/// then as text with the real value, so this reads the last value above 0.
+fn lamp_range(instance: &area::Instance) -> Option<f32> {
+    let stored = instance.props.iter().filter(|(key, _)| *key == LAMP_RANGE);
+    stored
+        .filter_map(|(_, value)| f32_of(value))
+        .rfind(|r| r.is_finite() && *r > 0.01)
+}
+
 pub(crate) fn f32_prop(instance: &area::Instance, id: u32) -> Option<f32> {
-    match prop(instance, id) {
-        Some(area::Prop::Word(bytes)) => Some(f32::from_le_bytes(*bytes)),
-        Some(area::Prop::Str(text)) => text.trim().parse::<f32>().ok(),
-        Some(area::Prop::Int(v)) => Some(*v as f32),
-        Some(area::Prop::Long(v)) => Some(*v as f32),
+    f32_of(prop(instance, id)?)
+}
+
+fn f32_of(value: &area::Prop) -> Option<f32> {
+    match value {
+        area::Prop::Word(bytes) => Some(f32::from_le_bytes(*bytes)),
+        area::Prop::Str(text) => text.trim().parse::<f32>().ok(),
+        area::Prop::Int(v) => Some(*v as f32),
+        area::Prop::Long(v) => Some(*v as f32),
         _ => None,
     }
 }
@@ -2983,6 +3001,28 @@ mod tests {
         let lamp = Lamp::of("commons", LIGHT_ASSET, &bare).unwrap();
         assert_eq!(lamp.colour, [1.0; 3]);
         assert_eq!(lamp.intensity, 1.0);
+    }
+
+    #[test]
+    fn a_lamps_range_is_its_last_stored_value() {
+        // The hall of the Jedi Temple stores its lamps this way.
+        let mut instance = area::Instance {
+            id: 1,
+            asset: 2,
+            props: vec![
+                (area::POSITION, area::Prop::Vec3([0.0; 3])),
+                (area::SCALE, area::Prop::Vec3([2.0, 3.0, 4.0])),
+                (LAMP_RANGE, area::Prop::Word(0.0_f32.to_le_bytes())),
+                (LAMP_RANGE, area::Prop::Str(".6".into())),
+            ],
+        };
+        let lamp = Lamp::of("hall", LIGHT_ASSET, &instance).unwrap();
+        assert_eq!(lamp.range_factor, 0.6);
+        assert!((lamp.range - 24.0).abs() < 1e-3, "{}", lamp.range);
+        // The number alone names no range.
+        instance.props.pop();
+        let lamp = Lamp::of("hall", LIGHT_ASSET, &instance).unwrap();
+        assert_eq!((lamp.range_factor, lamp.range), (1.0, 40.0));
     }
 
     #[test]

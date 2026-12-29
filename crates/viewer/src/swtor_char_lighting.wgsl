@@ -1797,10 +1797,15 @@ fn swtor_eval_diffuse_local_light_one(
     let eff_N = select(geom_N, N, (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_BUMP) != 0u);
     let ndotl = dot(eff_N, s.L);
     let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
-    // Plants do not count `term` twice, unlike the other surfaces.
+    // Plants do not count `term` twice, unlike the other surfaces. A leaf whose
+    // unbumped normal is turned well away from the lamp is dark all the same.
     var shadow_term = term;
     if s.shadow.sampled {
-        shadow_term = term * mix(s.shadow.lifted, 1.0, s.shadow.visible);
+        shadow_term = select(
+            term * mix(s.shadow.lifted, 1.0, s.shadow.visible),
+            0.0,
+            s.shadow.facing + 0.4 <= 0.0,
+        );
     }
 
     let lamp_ramp = swtor_sample_local_ramp(light, ndotl, shadow_term, falloff_ramp_tex, ramp_samp);

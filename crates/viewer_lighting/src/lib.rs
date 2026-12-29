@@ -5458,6 +5458,7 @@ mod tests {
             shadow_angle: 1.0,
             shadow_dead_zone: 0.05,
             shadow_depth_bias: 0.0,
+            range_factor: 1.0,
             flags: viewer::swtor_lights::SWTOR_LIGHT_FLAG_DO_CHARACTERS
                 | viewer::swtor_lights::SWTOR_LIGHT_FLAG_DO_GRANNY,
             gobo_uv_rect: [0.0; 4],

@@ -167,6 +167,7 @@ mod tests {
             shadow_angle: None,
             shadow_dead_zone: 0.01,
             shadow_depth_bias_modifier: 0.0,
+            range_factor: 1.0,
             source_offset: 0.0,
             casts_shadows: false,
             restrict_to_room: false,

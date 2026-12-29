@@ -79,6 +79,7 @@ fn test_source(light_type: u32) -> SwtorLocalLightSource {
         shadow_angle: 1.0,
         shadow_dead_zone: 0.1,
         shadow_depth_bias: 0.0,
+        range_factor: 1.0,
         flags: SWTOR_LIGHT_FLAG_DO_GRANNY,
         gobo_uv_rect: [0.0; 4],
         falloff_v: -1.0,

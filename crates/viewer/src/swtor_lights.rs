@@ -635,6 +635,9 @@ pub struct SwtorLocalLightSource {
     /// The lamp's own factor on the constant shadow bias, as the room stores
     /// it. A value of 0 or less counts as 1 ([`lamp_shadow_constant_bias`]).
     pub shadow_depth_bias: f32,
+    /// The lamp's own `Range`, which [`Self::half_extents`] already holds. The
+    /// size the room gives the lamp is the half extents over this factor.
+    pub range_factor: f32,
     pub flags: u32,
     pub gobo_uv_rect: [f32; 4],
     pub falloff_v: f32,
@@ -756,11 +759,13 @@ impl SwtorLocalLightSource {
     ///
     /// The map looks along `dir` with `proj_up` at its top. It is a rectangle
     /// of the [`Self::shadow_half_tangents`] and ends at the lamp's longest
-    /// half extent. The map of a directional lamp is a box as wide and as high
-    /// as the lamp's own box. It starts one longest half extent behind the lamp
+    /// half extent. The map of a directional lamp is a box as wide as the
+    /// lamp's own box. As in the game, the lamp's range does not change its
+    /// height. It starts one longest half extent behind the lamp
     /// and ends one in front of it.
     pub fn shadow_projection(&self, pos: Vec3, large: bool) -> SpotLightShadowProjection {
         let half = self.half_extents.max(Vec3::splat(0.1));
+        let size = half / self.range_factor.max(0.01);
         let near = self.shadow_near();
         let far = half.max_element().max(near + 0.1);
         let back = -self.dir.normalize_or(Vec3::NEG_Y);
@@ -798,7 +803,7 @@ impl SwtorLocalLightSource {
                 let depth = 1.0 / (end - near);
                 Mat4::from_cols(
                     Vec4::new(1.0 / half.x, 0.0, 0.0, 0.0),
-                    Vec4::new(0.0, 1.0 / half.y, 0.0, 0.0),
+                    Vec4::new(0.0, 1.0 / size.y, 0.0, 0.0),
                     Vec4::new(0.0, 0.0, depth, 0.0),
                     Vec4::new(0.0, 0.0, depth * end, 1.0),
                 )
@@ -808,10 +813,8 @@ impl SwtorLocalLightSource {
             world_from_view,
             clip_from_view,
             orthographic: tangents.is_none(),
-            // The half extents hold the lamp's range as well as its size. The
-            // two are the same for the usual range of 1.
             constant_bias: lamp_shadow_constant_bias(
-                half / GAME_UNIT_M,
+                size / GAME_UNIT_M,
                 pos / GAME_UNIT_M,
                 near / GAME_UNIT_M,
                 self.shadow_depth_bias,
@@ -1126,6 +1129,7 @@ mod tests {
             shadow_angle: 1.2,
             shadow_dead_zone: 0.25,
             shadow_depth_bias: 0.0,
+            range_factor: 1.0,
             flags,
             gobo_uv_rect: [0.01, 0.01, 0.48, 0.48],
             falloff_v: 0.125,
@@ -1183,6 +1187,7 @@ mod tests {
             shadow_angle: swtor_world::lighting::lamp_shadow_angle(angle, Some(range)),
             shadow_dead_zone: 0.1,
             shadow_depth_bias: 0.0,
+            range_factor: range,
             flags: SWTOR_LIGHT_FLAG_CASTS_SHADOWS | SWTOR_LIGHT_FLAG_DO_GRANNY,
             gobo_uv_rect: [0.0; 4],
             falloff_v: -1.0,
@@ -1315,6 +1320,17 @@ mod tests {
             let corner = on_map(&map, at + dir * along + right * 10.0 + up * 20.0);
             assert!(corner.truncate().distance(Vec2::ZERO) < 1e-4, "{corner}");
         }
+    }
+
+    #[test]
+    fn a_lamps_range_does_not_change_its_shadow_bias() {
+        let at = Vec3::new(-350.6, -58.6, -443.3);
+        let bias = |range: f32| {
+            temple_lamp([1.69, 5.38, 1.7], [90.0, 0.0, 0.0], range, 0.82)
+                .shadow_projection(at, true)
+                .constant_bias
+        };
+        assert!((bias(0.6) / bias(1.0) - 1.0).abs() < 1e-3);
     }
 
     #[test]

@@ -51,6 +51,7 @@ fn temple_lamp(casts: bool) -> (SwtorLocalLightSource, RoomLamp) {
         shadow_angle: 1.0,
         shadow_dead_zone: 0.01,
         shadow_depth_bias: 0.0,
+        range_factor: 1.0,
         flags,
         gobo_uv_rect: [0.0; 4],
         falloff_v: -1.0,
@@ -438,7 +439,8 @@ fn the_temple_hall_shades_the_floor_behind_people() {
             )
         })
         .collect();
-    let run = |casts: bool| {
+    // `only` leaves one lamp of the list lit.
+    let run = |casts: bool, only: Option<usize>| {
         let setup = |app: &mut App| {
             let (gobo, gobo_rects) = viewer::swtor_lights::pack_gobo_atlas(&gobos);
             let (curves, falloff_rows, ramp_rows, height) =
@@ -456,7 +458,8 @@ fn the_temple_hall_shades_the_floor_behind_people() {
             *images.get_mut(&read.falloff_ramp_atlas).unwrap() = curves;
             let tune = viewer::tune::Lighting::default();
             let dark = std::env::var_os("LAMP_SHADOW_DARK").is_some();
-            for lamp in lamps.iter().filter(|_| !dark) {
+            let lit = |at: usize| !dark && only.is_none_or(|only| only == at);
+            for (_, lamp) in lamps.iter().enumerate().filter(|(at, _)| lit(*at)) {
                 let (place, mut fade, source) =
                     crate::scene_setup::room_lamp_parts(lamp, &tune, Some(&read));
                 fade.casts_shadows &= casts;
@@ -500,11 +503,23 @@ fn the_temple_hall_shades_the_floor_behind_people() {
             eye,
             Vec3::new(-370.0, floor - 0.1, -443.0),
             &people,
-            if casts { "hall-shaded" } else { "hall-open" },
+            &match only {
+                Some(at) => format!("lamp-{at:02}"),
+                None if casts => "hall-shaded".to_string(),
+                None => "hall-open".to_string(),
+            },
         )
     };
-    let (open, _) = run(false);
-    let (shaded, counts) = run(true);
+    // One picture for each lamp, to find the lamp behind a bright surface.
+    if std::env::var_os("LAMP_SHADOW_EACH").is_some() {
+        for (at, lamp) in lamps.iter().enumerate() {
+            println!("lamp {at}: {lamp:?}");
+            run(true, Some(at));
+        }
+        return;
+    }
+    let (open, _) = run(false, None);
+    let (shaded, counts) = run(true, None);
     println!("{counts:?}");
     save("hall", "open", &open);
     save("hall", "shaded", &shaded);
