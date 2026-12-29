@@ -288,7 +288,7 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_GRASS_SHADOWS=1` | Lets the scattered stones and other small ground models cast shadows. Grass blades never cast them. |
 | `OPENHERO_GRASS_PREPASS=0` | Leaves grass out of the depth prepass, to compare. Every layer of grass is then lit. |
 | `OPENHERO_FOLIAGE_PREPASS=0` | Leaves trees and bushes out of the depth prepass, to compare. Every layer of leaves is then lit. |
-| `OPENHERO_SHADOW_CASTER_CULL=0` | Draws every shadow caster that Bevy finds for a cascade, also those whose shadow cannot be seen. |
+| `OPENHERO_SHADOW_CASTER_CULL=0` | Draws every shadow caster that Bevy finds for a cascade, also those whose shadow cannot be seen. Objects that are marked to cast no shadow from the sun, or none from lamps, are still left out. |
 | `OPENHERO_SPAWN_AT`, `OPENHERO_SPAWN_TURN`, `OPENHERO_TAXI` | Start at `x,y,z[,yaw]` (metres), an initial heading in degrees, or an area's taxi point. |
 | `OPENHERO_NPC_STREAM_ALL`, `OPENHERO_NPC_STREAM_RADIUS`, `OPENHERO_SYNC_MATERIALS` | Opt-in NPC look streaming controls and synchronous material decode fallback. |
 | `OPENHERO_DRAW_DISTANCE` | How far away placed props are drawn, in metres, in place of the View Distance setting. |
