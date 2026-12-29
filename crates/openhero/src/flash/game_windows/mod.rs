@@ -19,7 +19,9 @@ use bevy::ui::{ComputedNode, ComputedStackIndex, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
 use flash_hud::hsl_enums as con;
+use swtor_world::currencies::Price;
 
+use super::currencies::Purse;
 use super::docks::{modern_window_covers, modern_window_dock_frac, rust_frame_spec_at};
 use super::inventory_ui::PlayerInventory;
 use super::kit::{self, Paint, Tip};
@@ -290,6 +292,8 @@ struct Row {
     name: String,
     quality: u32,
     price: u32,
+    /// What it costs in other currencies, on top of the credits.
+    currencies: Vec<Price>,
     affordable: bool,
 }
 
@@ -297,7 +301,7 @@ struct Row {
 fn vendor_rows(
     vendor: &VendorSession,
     inventory: &PlayerInventory,
-    credits: i64,
+    (credits, purse): (i64, &Purse),
     (page, filter, sort): (Page, usize, usize),
 ) -> Vec<Row> {
     let row = |act, item: &flash_hud::panels::ItemEntry, price: u32| Row {
@@ -306,13 +310,19 @@ fn vendor_rows(
         name: item.name.clone(),
         quality: item.quality,
         price,
+        currencies: Vec::new(),
         affordable: credits >= i64::from(price),
     };
     let mut rows: Vec<Row> = match page {
         Page::Sale => vendor
             .offers
             .iter()
-            .map(|x| row(Act::Offer(x.ui_id), &x.item, x.buy_price))
+            .map(|x| {
+                let mut row = row(Act::Offer(x.ui_id), &x.item, x.buy_price);
+                row.affordable &= purse.can_pay(&x.currency_prices).is_ok();
+                row.currencies.clone_from(&x.currency_prices);
+                row
+            })
             .collect(),
         Page::Buyback => vendor
             .buyback
@@ -332,7 +342,11 @@ fn vendor_rows(
     };
     rows.retain(|r| filter == 0 || r.affordable);
     match sort {
-        1 => rows.sort_by_key(|r| r.price),
+        // SWTOR adds up the prices of every currency here.
+        1 => rows.sort_by_key(|r| {
+            let others = r.currencies.iter().map(|p| u64::from(p.amount));
+            u64::from(r.price) + others.sum::<u64>()
+        }),
         2 => rows.sort_by_key(|r| r.quality),
         _ => rows.sort_by_cached_key(|r| r.name.to_lowercase()),
     }
@@ -396,6 +410,7 @@ pub(crate) struct Hands<'w, 's> {
 pub(crate) struct Facts<'w> {
     feed: Res<'w, Feed>,
     inventory: Res<'w, PlayerInventory>,
+    purse: Res<'w, Purse>,
     taxis: Option<Res<'w, crate::taxi::Taxis>>,
     install: Option<Res<'w, viewer::SharedInstall>>,
     ui_scale: Res<'w, UiScale>,
@@ -675,7 +690,7 @@ pub(super) fn update(
     let rows = vendor_rows(
         &vendor,
         &facts.inventory,
-        credits,
+        (credits, &facts.purse),
         (state.page, state.filter, state.sort),
     );
     let abilities = found(&facts.feed.bar, &state.search);

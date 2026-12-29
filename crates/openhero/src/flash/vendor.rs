@@ -7,8 +7,10 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use flash_hud::panels::ItemEntry;
 use flash_hud::{HudThread, Value};
+use swtor_world::currencies::Price;
 use viewer::tune::Tunable as _;
 
+use super::currencies::{Purse, full_price_text};
 use super::inventory_ui::{self, PlayerInventory};
 use crate::loot_tables::QUALITY_CHEAP;
 
@@ -48,7 +50,10 @@ pub(crate) struct VendorOffer {
     pub ui_id: u32,
     pub fqn: String,
     pub item: ItemEntry,
+    /// The credits it costs.
     pub buy_price: u32,
+    /// What it costs in other currencies, on top of the credits.
+    pub currency_prices: Vec<Price>,
     pub sell_value: u32,
     pub armor_type: String,
 }
@@ -75,6 +80,8 @@ pub(crate) struct VendorSession {
     /// Bag `item.id -> purchase_price` for full-price non-buyback refunds during
     /// the current open session.
     pub bought_this_session: HashMap<u32, u32>,
+    /// The other currencies paid for those items, by the same ids.
+    currencies_paid: HashMap<u32, Vec<Price>>,
     stock_cache: HashMap<(Vec<String>, u8), Vec<VendorOffer>>,
     item_catalog: Option<swtor_world::item_catalog::ItemCatalog>,
 }
@@ -524,6 +531,9 @@ pub(crate) fn resolve_stock_for_packages_with_item_catalog(
             fqn,
             item,
             buy_price,
+            // The install holds no price in a currency. The live game's
+            // servers send them.
+            currency_prices: Vec::new(),
             sell_value,
             armor_type: res.armor_type,
         });
@@ -544,7 +554,8 @@ pub(super) fn has_junk(inventory: &PlayerInventory) -> bool {
         .any(|it| it.quality <= QUALITY_CHEAP)
 }
 
-fn emit_chat(thread: Option<&HudThread>, color: u32, text: String) {
+/// Writes a line in the player's chat.
+pub(super) fn emit_chat(thread: Option<&HudThread>, color: u32, text: String) {
     if let Some(t) = thread {
         t.invoke(
             "addChatMessage",
@@ -649,6 +660,7 @@ impl VendorSession {
         if !same_vendor {
             self.buyback.clear();
             self.bought_this_session.clear();
+            self.currencies_paid.clear();
             self.sync_buyback_hud(Some(thread));
         }
 
@@ -681,11 +693,13 @@ impl VendorSession {
         self.open = false;
         self.buyback.clear();
         self.bought_this_session.clear();
+        self.currencies_paid.clear();
         self.sync_buyback_hud(Some(thread));
         thread.set_vendor_open(false);
     }
 
-    /// Buys a vendor offer into a free (or requested empty) bag slot.
+    /// Buys a vendor offer into a free (or requested empty) bag slot. The
+    /// whole price is paid and the item is placed, or nothing changes.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn buy_offer(
         &mut self,
@@ -694,6 +708,7 @@ impl VendorSession {
         target_slot: i32,
         inventory: &mut PlayerInventory,
         taxis: &mut crate::taxi::Taxis,
+        purse: &mut Purse,
         thread: Option<&HudThread>,
         install: Option<&tor_vfs::Install>,
     ) -> bool {
@@ -710,6 +725,10 @@ impl VendorSession {
         };
         if taxis.credits() < i64::from(offer.buy_price) {
             emit_chat(thread, 0xFF6666, "Insufficient Credits".into());
+            return false;
+        }
+        if let Err(why) = purse.can_pay(&offer.currency_prices) {
+            emit_chat(thread, 0xFF6666, why);
             return false;
         }
         let mut item = offer.item.clone();
@@ -732,7 +751,14 @@ impl VendorSession {
             inventory.set_item_meta(assigned_id, offer.sell_value, offer.armor_type.clone());
             self.bought_this_session
                 .insert(assigned_id, offer.buy_price);
+            if !offer.currency_prices.is_empty() {
+                self.currencies_paid
+                    .insert(assigned_id, offer.currency_prices.clone());
+            }
         }
+        // Checked above, and nothing was spent since.
+        let paid = purse.pay(&offer.currency_prices);
+        debug_assert!(paid, "the price was checked");
         let next_credits = taxis.credits() - i64::from(offer.buy_price);
         taxis.set_credits(next_credits);
         emit_money(thread, next_credits);
@@ -740,8 +766,9 @@ impl VendorSession {
             thread,
             0x66CCFF,
             format!(
-                "Purchased {} for {} credits.",
-                offer.item.name, offer.buy_price
+                "Purchased {} for {}.",
+                offer.item.name,
+                full_price_text(offer.buy_price, &offer.currency_prices)
             ),
         );
         crate::ui_sound::request("play_gui_interface_vendor_purchaseitem");
@@ -755,6 +782,7 @@ impl VendorSession {
         item_id: u32,
         inventory: &mut PlayerInventory,
         taxis: &mut crate::taxi::Taxis,
+        purse: &mut Purse,
         thread: Option<&HudThread>,
     ) -> bool {
         if !self.open {
@@ -779,6 +807,8 @@ impl VendorSession {
             .remove(&item_id)
             .unwrap_or_default();
 
+        let returned = self.currencies_paid.remove(&item_id).unwrap_or_default();
+        purse.refund(&returned);
         let gained = if let Some(refund) = self.bought_this_session.remove(&item_id) {
             i64::from(refund)
         } else {
@@ -805,7 +835,11 @@ impl VendorSession {
         emit_chat(
             thread,
             0x66CCFF,
-            format!("Sold {} for {gained} credits.", item.name),
+            format!(
+                "Sold {} for {}.",
+                item.name,
+                full_price_text(u32::try_from(gained).unwrap_or(u32::MAX), &returned)
+            ),
         );
         crate::ui_sound::request("play_gui_interface_vendor_sellitem");
         true
@@ -816,6 +850,7 @@ impl VendorSession {
         &mut self,
         inventory: &mut PlayerInventory,
         taxis: &mut crate::taxi::Taxis,
+        purse: &mut Purse,
         thread: Option<&HudThread>,
     ) -> u32 {
         if !self.open {
@@ -841,6 +876,7 @@ impl VendorSession {
                 .item_armor_types
                 .remove(&item.id)
                 .unwrap_or_default();
+            purse.refund(&self.currencies_paid.remove(&item.id).unwrap_or_default());
             let gained = if let Some(refund) = self.bought_this_session.remove(&item.id) {
                 refund
             } else {
@@ -1088,6 +1124,7 @@ mod tests {
                 weapon: None,
             },
             buy_price,
+            currency_prices: Vec::new(),
             sell_value,
             armor_type: "Medium Armor".into(),
         }
@@ -1114,6 +1151,7 @@ mod tests {
         let mut inv = PlayerInventory::default();
         let mut taxis = Taxis::default();
         taxis.set_credits(1_000);
+        let mut purse = Purse::default();
 
         // Buying an affordable offer deducts credits and inserts a fresh item.
         assert!(session.buy_offer(
@@ -1122,6 +1160,7 @@ mod tests {
             -1,
             &mut inv,
             &mut taxis,
+            &mut purse,
             None,
             None,
         ));
@@ -1138,6 +1177,7 @@ mod tests {
             -1,
             &mut inv,
             &mut taxis,
+            &mut purse,
             None,
             None,
         ));
@@ -1153,6 +1193,7 @@ mod tests {
             -1,
             &mut inv,
             &mut taxis,
+            &mut purse,
             None,
             None,
         ));
@@ -1169,10 +1210,68 @@ mod tests {
             -1,
             &mut inv,
             &mut taxis,
+            &mut purse,
             None,
             None,
         ));
         assert_eq!(taxis.credits(), 600);
+    }
+
+    #[test]
+    fn a_price_in_a_currency_is_paid_with_the_item_or_not_at_all() {
+        let price = |amount| Price {
+            currency: 56,
+            amount,
+            name: "Tech Fragments".into(),
+        };
+        let mut offer = sample_offer(1, "Tactical", 200, 40);
+        offer.currency_prices = vec![price(50)];
+        let mut session = open_session(vec![offer]);
+        let mut inv = PlayerInventory::default();
+        let mut taxis = Taxis::default();
+        taxis.set_credits(1_000);
+        let mut purse = super::super::currencies::test_purse(None);
+        let buy = |session: &mut VendorSession,
+                   inv: &mut PlayerInventory,
+                   taxis: &mut Taxis,
+                   purse: &mut Purse| {
+            session.buy_offer(
+                VENDOR_OFFER_ID_BASE | 1,
+                1,
+                -1,
+                inv,
+                taxis,
+                purse,
+                None,
+                None,
+            )
+        };
+
+        // Too few Tech Fragments.
+        purse.earn(&[(56, 49)]).unwrap();
+        assert!(!buy(&mut session, &mut inv, &mut taxis, &mut purse));
+        assert_eq!((taxis.credits(), inv.bag_used()), (1_000, 0));
+        assert!(purse.can_pay(&[price(49)]).is_ok());
+
+        // A full bag.
+        purse.earn(&[(56, 31)]).unwrap();
+        for slot in &mut inv.bag {
+            *slot = Some(ItemEntry::default());
+        }
+        assert!(!buy(&mut session, &mut inv, &mut taxis, &mut purse));
+        assert_eq!(taxis.credits(), 1_000);
+        assert!(purse.can_pay(&[price(80)]).is_ok());
+
+        // Both prices are taken, and both come back with a refund.
+        inv.bag[0] = None;
+        assert!(buy(&mut session, &mut inv, &mut taxis, &mut purse));
+        assert_eq!(taxis.credits(), 800);
+        assert!(purse.can_pay(&[price(30)]).is_ok());
+        assert!(purse.can_pay(&[price(31)]).is_err());
+        let bought = inv.bag[0].as_ref().unwrap().id;
+        assert!(session.sell_bag_item(bought, &mut inv, &mut taxis, &mut purse, None));
+        assert_eq!(taxis.credits(), 1_000);
+        assert!(purse.can_pay(&[price(80)]).is_ok());
     }
 
     #[test]
@@ -1181,6 +1280,7 @@ mod tests {
         let mut inv = PlayerInventory::default();
         let mut taxis = Taxis::default();
         taxis.set_credits(1_000);
+        let mut purse = Purse::default();
 
         // Buy item and sell it in the same session -> full 300 refund, no buyback.
         assert!(session.buy_offer(
@@ -1189,12 +1289,13 @@ mod tests {
             -1,
             &mut inv,
             &mut taxis,
+            &mut purse,
             None,
             None,
         ));
         assert_eq!(taxis.credits(), 700);
         let bought_id = inv.bag[0].as_ref().unwrap().id;
-        assert!(session.sell_bag_item(bought_id, &mut inv, &mut taxis, None));
+        assert!(session.sell_bag_item(bought_id, &mut inv, &mut taxis, &mut purse, None));
         assert_eq!(taxis.credits(), 1_000);
         assert!(inv.bag[0].is_none());
         assert!(session.buyback.is_empty());
@@ -1216,7 +1317,7 @@ mod tests {
             let id = inv.bag[slot as usize - 1].as_ref().unwrap().id;
             inv.set_item_meta(id, 25, String::new());
             let before = taxis.credits();
-            assert!(session.sell_bag_item(id, &mut inv, &mut taxis, None));
+            assert!(session.sell_bag_item(id, &mut inv, &mut taxis, &mut purse, None));
             assert_eq!(taxis.credits(), before + 75);
         }
         assert_eq!(session.buyback.len(), MAX_BUYBACK);
@@ -1239,6 +1340,7 @@ mod tests {
         let mut inv = PlayerInventory::default();
         let mut taxis = Taxis::default();
         taxis.set_credits(500);
+        let mut purse = Purse::default();
 
         let j1_slot = inv
             .put_in_bag(
@@ -1283,7 +1385,7 @@ mod tests {
         let j2_id = inv.bag[j2_slot as usize - 1].as_ref().unwrap().id;
         inv.set_item_meta(j2_id, 8, String::new());
 
-        let sold = session.sell_junk(&mut inv, &mut taxis, None);
+        let sold = session.sell_junk(&mut inv, &mut taxis, &mut purse, None);
         assert_eq!(sold, 2);
         assert_eq!(taxis.credits(), 500 + 24 + 8);
         assert!(inv.bag[j1_slot as usize - 1].is_none());

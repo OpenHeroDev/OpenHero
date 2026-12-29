@@ -858,7 +858,7 @@ pub(super) fn sync_panels(
     // A panel opening this frame is filled before its open event is sent.
     let opening_panel = !overlay.pending_panel_events.is_empty();
 
-    // 1. Inventory capacity, wallet currencies, and quickbar unlock (once after HUD is ready).
+    // 1. Inventory capacity, credits, and quickbar unlock (once after HUD is ready).
     if !overlay.inventory_init_sent {
         overlay.thread.invoke(
             "setInventoryCapacity",
@@ -878,32 +878,6 @@ pub(super) fn sync_panels(
                 Value::Number(credits as f64),
             ],
         );
-        let currencies = vec![
-            flash_hud::panels::CurrencyEntry {
-                id: 9501,
-                name: "Tech Fragments".to_string(),
-                icon: String::new(),
-                amount: 1_500,
-                quality: 3,
-                max_allowed: 11_000,
-                max_weekly: 0,
-                current_weekly: 0,
-                order: 1,
-            },
-            flash_hud::panels::CurrencyEntry {
-                id: 9502,
-                name: "Conquest Commendations".to_string(),
-                icon: String::new(),
-                amount: 500,
-                quality: 2,
-                max_allowed: 2_500,
-                max_weekly: 0,
-                current_weekly: 0,
-                order: 2,
-            },
-        ];
-        overlay.currencies.clone_from(&currencies);
-        overlay.thread.set_currencies(currencies);
         overlay
             .thread
             .invoke("setMaxPermittedQuickslotIndex", vec![Value::Number(72.0)]);

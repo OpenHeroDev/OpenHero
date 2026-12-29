@@ -391,7 +391,7 @@ pub struct DisciplineEntry {
 }
 
 /// One Currency row for `Inventory.Currency.updateCurrency` (`getsGuiCurrency`,
-/// sprite 21365): 9-element `IconButtonIdItem` payload + 4 numeric fields = 13 elements.
+/// sprite 21365): 9-element `IconButtonIdItem` payload + 7 more fields = 16 elements.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CurrencyEntry {
     pub id: u32,
@@ -402,11 +402,18 @@ pub struct CurrencyEntry {
     pub max_allowed: u32,
     pub max_weekly: u32,
     pub current_weekly: u32,
+    /// Its place inside its category.
     pub order: u32,
+    pub category: u32,
+    pub category_label: String,
+    /// The place of its category in the tab.
+    pub category_order: u32,
+    /// The tooltip line that says whether the legacy shares it.
+    pub type_line: String,
 }
 
 impl CurrencyEntry {
-    /// Pack into the exact 13-element flat layout expected by `Inventory.Currency.updateCurrency`.
+    /// Pack into the exact 16-element flat layout expected by `Inventory.Currency.updateCurrency`.
     pub fn push_values(&self, out: &mut Vec<Value>) {
         out.push(Value::Number(ICON_TYPE_ITEM));
         out.push(Value::Number(f64::from(self.id)));
@@ -421,6 +428,9 @@ impl CurrencyEntry {
         out.push(Value::Number(f64::from(self.max_weekly)));
         out.push(Value::Number(f64::from(self.current_weekly)));
         out.push(Value::Number(f64::from(self.order)));
+        out.push(Value::Number(f64::from(self.category)));
+        out.push(Value::String(self.category_label.clone()));
+        out.push(Value::Number(f64::from(self.category_order)));
     }
 }
 

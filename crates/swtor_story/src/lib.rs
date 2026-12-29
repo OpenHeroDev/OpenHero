@@ -7,6 +7,7 @@ pub mod codex;
 pub mod companion_gear;
 pub mod companions;
 pub mod crafting;
+pub mod currencies;
 pub mod cutscene;
 pub mod galaxy_map;
 pub mod gifts;

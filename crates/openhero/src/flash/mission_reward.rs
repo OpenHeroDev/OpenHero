@@ -702,7 +702,8 @@ impl PendingRewards {
         }
     }
 
-    /// Validates and grants the front pending reward.
+    /// Validates and grants the front pending reward. A currency goes to
+    /// `purse` and takes no place in the bag.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn accept_front(
         &mut self,
@@ -710,6 +711,7 @@ impl PendingRewards {
         item_spec: u32,
         game: &mut crate::Game,
         inventory: &mut PlayerInventory,
+        purse: &mut super::currencies::Purse,
         missions: Option<&swtor_world::quests::Missions>,
         install: Option<&tor_vfs::Install>,
         catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
@@ -734,24 +736,35 @@ impl PendingRewards {
             Some(found.clone())
         };
 
-        let needed_slots: usize = front
-            .provided_items
-            .iter()
-            .chain(selected.iter())
-            .map(ResolvedRewardItem::slots_needed)
-            .sum();
-        if inventory.bag_free() < needed_slots {
-            if let Some(t) = thread {
-                t.invoke(
-                    "addChatMessage",
-                    vec![
-                        Value::Number(0.0),
-                        Value::Number(f64::from(0xFF6666u32)),
-                        Value::String(inventory_ui::inventory_full_text(install)),
-                    ],
-                );
+        let mut gains: Vec<(u32, u32)> = Vec::new();
+        let mut items: Vec<ResolvedRewardItem> = Vec::new();
+        for item in front.provided_items.iter().chain(selected.iter()) {
+            match purse.currency_of(item.item_id) {
+                Some(currency) => gains.push((currency, item.count.max(1))),
+                None => items.push(item.clone()),
             }
+        }
+        let say = |colour: u32, text: String| {
+            super::vendor::emit_chat(thread, colour, text);
+        };
+        let needed_slots: usize = items.iter().map(ResolvedRewardItem::slots_needed).sum();
+        if inventory.bag_free() < needed_slots {
+            say(0xFF6666, inventory_ui::inventory_full_text(install));
             return false;
+        }
+        // The currencies are on disk before the reward leaves its queue.
+        match purse.earn(&gains) {
+            Ok(lines) => lines
+                .into_iter()
+                .for_each(|(colour, line)| say(colour, line)),
+            Err(e) => {
+                warn!("mission reward: the currencies were not saved: {e}");
+                say(
+                    0xFF6666,
+                    "Your currencies could not be saved, so the reward waits. Try again.".into(),
+                );
+                return false;
+            }
         }
 
         let front = self.queue.remove(0);
@@ -765,10 +778,10 @@ impl PendingRewards {
             crate::taxi::queue_credits(front.credits);
         }
 
-        for item in front.provided_items.iter().chain(selected.iter()) {
+        for item in &items {
             materialize_reward_item(item, inventory, install, catalog);
         }
-        if !front.provided_items.is_empty() || selected.is_some() {
+        if !items.is_empty() {
             inventory.dirty = true;
         }
 
@@ -978,18 +991,25 @@ mod tests {
 
         let mut game = crate::config::new_game(false);
         let mut inv = PlayerInventory::default();
+        let mut purse = super::super::currencies::Purse::default();
 
         // Wrong mission_id rejected.
-        assert!(!pending.accept_front(999, s1.ui_id, &mut game, &mut inv, None, None, None, None));
+        assert!(!pending.accept_front(
+            999, s1.ui_id, &mut game, &mut inv, &mut purse, None, None, None, None
+        ));
         assert_eq!(pending.queue.len(), 1);
 
         // Missing/invalid choice rejected when selectable_items is non-empty.
-        assert!(!pending.accept_front(0x55, 999_999, &mut game, &mut inv, None, None, None, None));
+        assert!(!pending.accept_front(
+            0x55, 999_999, &mut game, &mut inv, &mut purse, None, None, None, None
+        ));
         assert_eq!(pending.queue.len(), 1);
         assert_eq!(inv.bag_used(), 0);
 
         // Valid choice accepted: Medpac (stack 2) + Knight Saber only.
-        assert!(pending.accept_front(0x55, s1.ui_id, &mut game, &mut inv, None, None, None, None));
+        assert!(pending.accept_front(
+            0x55, s1.ui_id, &mut game, &mut inv, &mut purse, None, None, None, None
+        ));
         assert!(pending.queue.is_empty());
         assert_eq!(inv.bag_used(), 2);
         assert_eq!(inv.bag[0].as_ref().unwrap().name, "Medpac");
@@ -1019,6 +1039,7 @@ mod tests {
 
         let mut game = crate::config::new_game(false);
         let mut inv = PlayerInventory::default();
+        let mut purse = super::super::currencies::Purse::default();
         // Leave only 3 free slots out of 50 (need 4).
         for slot in inv.bag.iter_mut().take(inv.bag_capacity - 3) {
             *slot = Some(ItemEntry::default());
@@ -1029,6 +1050,7 @@ mod tests {
             stackable.ui_id,
             &mut game,
             &mut inv,
+            &mut purse,
             None,
             None,
             None,
@@ -1045,6 +1067,7 @@ mod tests {
             stackable.ui_id,
             &mut game,
             &mut inv,
+            &mut purse,
             None,
             None,
             None,
@@ -1052,6 +1075,33 @@ mod tests {
         ));
         assert!(pending.queue.is_empty());
         assert_eq!(inv.bag_free(), 0);
+    }
+
+    #[test]
+    fn a_currency_reward_fills_the_purse_and_needs_no_bag_slot() {
+        let mut pending = PendingRewards::default();
+        let relics = reward_item(0xe000_0000_0000_0040, "Relics of Ossus", 60, 1, true);
+        pending.enqueue(
+            sample_reward(0xe000_0000_0000_0033, 0, vec![relics], vec![]),
+            None,
+        );
+        let mut game = crate::config::new_game(false);
+        let mut inv = PlayerInventory::default();
+        for slot in &mut inv.bag {
+            *slot = Some(ItemEntry::default());
+        }
+        let mut purse = super::super::currencies::test_purse(None);
+        assert!(pending.accept_front(
+            0x33, 0, &mut game, &mut inv, &mut purse, None, None, None, None
+        ));
+        assert!(pending.queue.is_empty());
+        let price = |amount| swtor_world::currencies::Price {
+            currency: 64,
+            amount,
+            name: "Relics of Ossus".into(),
+        };
+        assert!(purse.can_pay(&[price(60)]).is_ok());
+        assert!(purse.can_pay(&[price(61)]).is_err());
     }
 
     #[test]

@@ -203,7 +203,7 @@ mod tests {
         );
 
         game.set_currencies(vec![crate::panels::CurrencyEntry {
-            id: 9501,
+            id: 56,
             name: "Tech Fragments".into(),
             icon: String::new(),
             amount: 1500,
@@ -212,11 +212,27 @@ mod tests {
             max_weekly: 0,
             current_weekly: 0,
             order: 1,
+            type_line: "Currency Type: Legacy".into(),
+            ..Default::default()
         }]);
+        let currency = |name: &str| dispatch_query(&game, name, &[Value::Number(56.0)]);
+        assert_eq!(currency("getsItemIsCurrency"), Some(Value::Bool(true)));
+        assert_eq!(
+            currency("getsItemCurrencyCount"),
+            Some(Value::Number(1500.0))
+        );
+        assert_eq!(
+            currency("getsItemCurrencyType"),
+            Some(Value::String("Currency Type: Legacy".into()))
+        );
+        assert_eq!(
+            dispatch_query(&game, "getsItemIsCurrency", &[Value::Number(7.0)]),
+            Some(Value::Bool(false))
+        );
         let Some(Value::List(curr)) = dispatch_query(&game, "getsGuiCurrency", &[]) else {
             panic!("expected currency list");
         };
-        assert_eq!(curr.len(), 13);
+        assert_eq!(curr.len(), 16);
 
         let Some(Value::List(slot_info)) =
             dispatch_query(&game, "getsPlayerEquipmentSlotInfo", &[])

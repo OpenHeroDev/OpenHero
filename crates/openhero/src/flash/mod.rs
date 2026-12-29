@@ -18,6 +18,7 @@ pub(crate) mod codex;
 pub(crate) mod collections;
 mod commands;
 mod companion_ui;
+pub(crate) mod currencies;
 pub(crate) mod custom_menus;
 pub(crate) mod death_window;
 pub(crate) mod destroy;
@@ -1134,6 +1135,7 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
             .init_resource::<vendor::VendorSession>()
+            .init_resource::<currencies::Purse>()
             .init_resource::<gifts::Giving>()
             .add_systems(Update, gifts::run.after(FlashSet))
             .init_resource::<codex::Codex>()
@@ -1197,6 +1199,7 @@ impl Plugin for FlashHudPlugin {
                         holocom::sync,
                         loot_ui::sync,
                         vendor::sync,
+                        currencies::sync,
                         mission_reward::sync,
                         portraits::update_portraits,
                     )

@@ -418,6 +418,8 @@ pub(crate) fn update_ui(
                         .and_then(|dir| restore_save_slot(&dir, &cid, slot_id));
                     match result {
                         Ok(meta) => {
+                            #[cfg(feature = "flash_hud")]
+                            crate::flash::currencies::reload();
                             if let Some(toon) = cid
                                 .parse::<u32>()
                                 .ok()
@@ -808,6 +810,7 @@ fn load_slot_into_session(
     let meta = restore_save_slot(&dir, cid, slot_id)?;
     crate::flash::built_saber::mark_changed();
     crate::flash::codex::reload();
+    crate::flash::currencies::reload();
 
     if let Some(profile) = SaveProfile::load(&dir, cid) {
         game.player_level = profile.level.clamp(1, u32::from(u8::MAX)) as u8;

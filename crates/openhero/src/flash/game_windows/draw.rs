@@ -10,6 +10,7 @@ use bevy::text::LetterSpacing;
 use bevy::ui::widget::ImageNode;
 
 use super::super::Slot;
+use super::super::currencies::prices_text;
 use super::super::inventory_ui::PlayerInventory;
 use super::super::kit::{Left, Paint, Parent, Right, Tip};
 use super::super::sheet_ui::data::{ability_tip, item_tip_with, quality_colour, with_unmet};
@@ -115,7 +116,12 @@ pub(super) fn tip(
             let x = vendor.find_offer(id)?;
             let price = ("Price", i64::from(x.buy_price));
             let tip = item_tip_with(&x.item, &x.armor_type, None, price, "Right-click to buy");
-            with_unmet(tip, &inventory.unmet_record(&x.fqn))
+            let mut tip = with_unmet(tip, &inventory.unmet_record(&x.fqn));
+            if !x.currency_prices.is_empty() {
+                let line = format!("Also costs {}", prices_text(&x.currency_prices));
+                tip.lines.push((line, ui_theme::TEXT_MUTED));
+            }
+            tip
         }
         Act::Buyback(id) => {
             let n = (id & !super::super::vendor::VENDOR_BUYBACK_ID_BASE) as usize;
@@ -745,7 +751,17 @@ impl View<'_> {
             self.credits(to, (16.0, mid, 110.0), false, i64::from(row.price), price);
         } else {
             self.write(to, (72.0, mid, 310.0), Left, name, 14.0, tone, false);
-            self.credits(to, (502.0, mid, 110.0), true, i64::from(row.price), price);
+            // A price in currencies stands under the credits, or alone.
+            let others = !row.currencies.is_empty();
+            if !others || row.price > 0 {
+                let y = if others { mid - 9.0 } else { mid };
+                self.credits(to, (502.0, y, 110.0), true, i64::from(row.price), price);
+            }
+            if others {
+                let y = if row.price > 0 { mid + 9.0 } else { mid };
+                let text = prices_text(&row.currencies);
+                self.write(to, (502.0, y, 220.0), Right, &text, 12.5, price, false);
+            }
         }
     }
 }

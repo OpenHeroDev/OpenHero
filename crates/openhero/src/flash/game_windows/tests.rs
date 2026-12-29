@@ -22,6 +22,7 @@ fn offer(n: u32, name: &str, quality: u32, price: u32) -> VendorOffer {
         fqn: format!("itm.test.{n}"),
         item: item(id, name, quality),
         buy_price: price,
+        currency_prices: Vec::new(),
         sell_value: 1,
         armor_type: String::new(),
     }
@@ -88,7 +89,7 @@ fn vendor_rows_are_filtered_and_sorted_as_swtor_does() {
     ]);
     let inventory = PlayerInventory::default();
     let names = |vendor: &VendorSession, how| -> Vec<String> {
-        vendor_rows(vendor, &inventory, 200, how)
+        vendor_rows(vendor, &inventory, (200, &Purse::default()), how)
             .into_iter()
             .map(|r| r.name)
             .collect()
@@ -109,7 +110,12 @@ fn vendor_rows_are_filtered_and_sorted_as_swtor_does() {
             armor_type: String::new(),
         })
         .collect();
-    let rows = vendor_rows(&vendor, &inventory, 0, (Page::Buyback, 0, 0));
+    let rows = vendor_rows(
+        &vendor,
+        &inventory,
+        (0, &Purse::default()),
+        (Page::Buyback, 0, 0),
+    );
     // The id still says which entry it is once the rows are sorted.
     assert_eq!(rows[0].act, Act::Buyback(VENDOR_BUYBACK_ID_BASE | 1));
     assert_eq!(rows[1].act, Act::Buyback(VENDOR_BUYBACK_ID_BASE));
@@ -161,7 +167,7 @@ fn drawn(
     let rows = vendor_rows(
         vendor,
         &inventory,
-        500,
+        (500, &Purse::default()),
         (state.page, state.filter, state.sort),
     );
     let waits = HashMap::from([(1, 5)]);
@@ -290,7 +296,12 @@ fn real_vendors_fill_the_window() {
         );
         let vendor = trade(stock);
         let inventory = PlayerInventory::default();
-        let rows = vendor_rows(&vendor, &inventory, 300, (Page::Sale, 0, 0));
+        let rows = vendor_rows(
+            &vendor,
+            &inventory,
+            (300, &Purse::default()),
+            (Page::Sale, 0, 0),
+        );
         assert!(!rows.is_empty(), "{fqn}");
         for r in &rows {
             assert!(!r.name.is_empty() && r.price > 0, "{r:?}");

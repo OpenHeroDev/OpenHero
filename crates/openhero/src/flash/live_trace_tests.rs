@@ -456,6 +456,7 @@ fn trace_live_vendor_stock_buy_sell_buyback_and_armor_stats() {
     let mut inv = inventory_ui::PlayerInventory::default();
     let mut taxis = crate::taxi::Taxis::default();
     taxis.set_credits(25_000);
+    let mut purse = super::currencies::Purse::default();
 
     assert!(session.buy_offer(
         armor_offer.ui_id,
@@ -463,6 +464,7 @@ fn trace_live_vendor_stock_buy_sell_buyback_and_armor_stats() {
         -1,
         &mut inv,
         &mut taxis,
+        &mut purse,
         None,
         Some(&install),
     ));
@@ -579,7 +581,7 @@ fn trace_live_vendor_stock_buy_sell_buyback_and_armor_stats() {
     // 4. Sell + buyback round-trip:
     //    (a) Same-session refund returns full purchase price without entering buyback.
     let credits_before_refund = taxis.credits();
-    assert!(session.sell_bag_item(bought_item.id, &mut inv, &mut taxis, None));
+    assert!(session.sell_bag_item(bought_item.id, &mut inv, &mut taxis, &mut purse, None));
     assert_eq!(
         taxis.credits(),
         credits_before_refund + i64::from(armor_offer.buy_price)
@@ -602,7 +604,7 @@ fn trace_live_vendor_stock_buy_sell_buyback_and_armor_stats() {
     let expected_sell = inv.sell_value_of(&owned_item);
     assert!(expected_sell > 0);
     let credits_before_sell = taxis.credits();
-    assert!(session.sell_bag_item(owned_item.id, &mut inv, &mut taxis, None));
+    assert!(session.sell_bag_item(owned_item.id, &mut inv, &mut taxis, &mut purse, None));
     assert_eq!(
         taxis.credits(),
         credits_before_sell + i64::from(expected_sell)
@@ -645,7 +647,7 @@ fn trace_live_vendor_stock_buy_sell_buyback_and_armor_stats() {
     let junk_id = inv.bag[(junk_slot as usize) - 1].as_ref().unwrap().id;
     inv.set_item_meta(junk_id, 15, String::new());
     let credits_before_junk = taxis.credits();
-    let sold_junk = session.sell_junk(&mut inv, &mut taxis, None);
+    let sold_junk = session.sell_junk(&mut inv, &mut taxis, &mut purse, None);
     assert_eq!(sold_junk, 1);
     assert_eq!(taxis.credits(), credits_before_junk + 30);
     assert_eq!(inv.bag_used(), 1);
@@ -915,12 +917,14 @@ fn trace_live_mission_rewards_end_to_end() {
     );
 
     let mut inv = inventory_ui::PlayerInventory::default();
+    let mut purse = super::currencies::Purse::default();
     // Invalid selectable item ID must be rejected without modifying queue, bag, or XP.
     assert!(!reloaded.accept_front(
         resolved.ui_id,
         0xDEAD_BEEF,
         &mut game,
         &mut inv,
+        &mut purse,
         Some(&missions),
         Some(&install),
         Some(&catalog),
@@ -945,6 +949,7 @@ fn trace_live_mission_rewards_end_to_end() {
         chosen.ui_id,
         &mut game,
         &mut inv,
+        &mut purse,
         Some(&missions),
         Some(&install),
         Some(&catalog),
@@ -1203,6 +1208,7 @@ fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
     let mut inv = inventory_ui::PlayerInventory::default();
     let mut taxis = crate::taxi::Taxis::default();
     taxis.set_credits(50_000);
+    let mut purse = super::currencies::Purse::default();
 
     // 1. Buyback eviction (>12 sold items) and clearing on switching vendors or closing.
     let offer_item = flash_hud::panels::ItemEntry {
@@ -1227,6 +1233,7 @@ fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
         item: offer_item,
         buy_price: 400,
         sell_value: 75,
+        currency_prices: Vec::new(),
         armor_type: "Medium Armor".into(),
     }];
 
@@ -1237,6 +1244,7 @@ fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
         -1,
         &mut inv,
         &mut taxis,
+        &mut purse,
         None,
         None,
     ));
@@ -1262,7 +1270,7 @@ fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
             "runtime item IDs must not collide with 1..=50 slot indices"
         );
         inv.set_item_meta(id, 20, String::new());
-        assert!(session.sell_bag_item(id, &mut inv, &mut taxis, None));
+        assert!(session.sell_bag_item(id, &mut inv, &mut taxis, &mut purse, None));
     }
     assert_eq!(session.buyback.len(), vendor::MAX_BUYBACK);
     assert_eq!(session.buyback[0].item.name, "Old Loot 12");
@@ -1279,7 +1287,7 @@ fn challenger_r1_vendor_buyback_switch_close_and_prefilter_perf() {
     // and enters buyback rather than refunding 400.
     session.open = true;
     let credits_before = taxis.credits();
-    assert!(session.sell_bag_item(bought_id, &mut inv, &mut taxis, Some(&thread)));
+    assert!(session.sell_bag_item(bought_id, &mut inv, &mut taxis, &mut purse, Some(&thread)));
     assert_eq!(taxis.credits(), credits_before + 75);
     assert_eq!(session.buyback.len(), 1);
     assert_eq!(session.buyback[0].item.name, "Session Vest");
@@ -1458,17 +1466,22 @@ fn challenger_r2_reward_edge_cases_and_headless_grant() {
 
     let mut game = crate::config::new_game(false);
     let mut inv = inventory_ui::PlayerInventory::default();
+    let mut purse = super::currencies::Purse::default();
     for slot in inv.bag.iter_mut().take(inv.bag_capacity - 2) {
         *slot = Some(flash_hud::panels::ItemEntry::default());
     }
     assert_eq!(inv.bag_free(), 2);
-    assert!(!pending.accept_front(0x8888, 0, &mut game, &mut inv, None, None, None, None));
+    assert!(!pending.accept_front(
+        0x8888, 0, &mut game, &mut inv, &mut purse, None, None, None, None
+    ));
     assert_eq!(pending.queue.len(), 1);
     assert_eq!(inv.bag_free(), 2);
 
     inv.bag[0] = None;
     assert_eq!(inv.bag_free(), 3);
-    assert!(pending.accept_front(0x8888, 0, &mut game, &mut inv, None, None, None, None));
+    assert!(pending.accept_front(
+        0x8888, 0, &mut game, &mut inv, &mut purse, None, None, None, None
+    ));
     assert!(pending.queue.is_empty());
     assert_eq!(inv.bag_free(), 0);
 

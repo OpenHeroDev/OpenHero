@@ -2001,7 +2001,18 @@ impl View<'_> {
 
     fn currencies(&self, to: &mut Parent) {
         let mut list: Vec<_> = self.money.iter().collect();
-        list.sort_by_key(|c| c.order);
+        list.sort_by_key(|c| (c.category_order, c.order));
+        if list.is_empty() {
+            self.write(
+                to,
+                (1295.0, 140.0, 420.0),
+                Middle,
+                "You have no currencies besides credits.",
+                14.0,
+                ui_theme::TEXT_MUTED,
+                false,
+            );
+        }
         let first = self.first(List::Currency, list.len(), at::CURRENCY_ROWS);
         let area = (1050.0, 40.0, 490.0, 680.0);
         let bar = (1530.0, 60.0, 640.0);

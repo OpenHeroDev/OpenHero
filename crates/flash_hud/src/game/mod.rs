@@ -1263,10 +1263,18 @@ impl GameData {
     }
 
     pub fn set_currencies(&self, list: Vec<crate::panels::CurrencyEntry>) {
-        self.prefetch_images(list.iter().map(|c| c.icon.clone()));
+        // The tab leaves out the currencies the player has none of.
+        let held = list.iter().filter(|c| c.amount > 0);
+        self.prefetch_images(held.map(|c| c.icon.clone()));
         if let Ok(mut guard) = self.currencies.lock() {
             *guard = list;
         }
+    }
+
+    /// The currency the item `id` is, when it is one.
+    pub fn currency(&self, id: u32) -> Option<crate::panels::CurrencyEntry> {
+        let list = self.currencies.lock().ok()?;
+        list.iter().find(|c| c.id == id).cloned()
     }
 
     pub fn currencies(&self) -> Vec<crate::panels::CurrencyEntry> {

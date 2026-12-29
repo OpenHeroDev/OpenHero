@@ -59,6 +59,7 @@ fn closed_window_toggle(key: &str) -> Option<&'static str> {
 pub(super) struct CommandContext<'w> {
     pub virtual_room: Option<ResMut<'w, crate::portrait::VirtualRoomState>>,
     pub vendor: ResMut<'w, super::vendor::VendorSession>,
+    pub purse: ResMut<'w, super::currencies::Purse>,
     pub pending_rewards: ResMut<'w, super::mission_reward::PendingRewards>,
     pub taxis: Option<ResMut<'w, crate::taxi::Taxis>>,
     pub quest_index: Option<ResMut<'w, crate::QuestIndex>>,
@@ -538,6 +539,7 @@ pub(super) fn drain_hud_commands(
                                 target_slot,
                                 inventory,
                                 t,
+                                &mut ctx.purse,
                                 Some(&o.thread),
                                 ctx.install.as_deref().map(|i| &*i.0),
                             );
@@ -560,7 +562,13 @@ pub(super) fn drain_hud_commands(
                         && dst_target == flash_hud::hsl_enums::CON_DRAGGER_VENDOR_SALE
                     {
                         if let Some(ref mut t) = ctx.taxis {
-                            ctx.vendor.sell_bag_item(src, inventory, t, Some(&o.thread));
+                            ctx.vendor.sell_bag_item(
+                                src,
+                                inventory,
+                                t,
+                                &mut ctx.purse,
+                                Some(&o.thread),
+                            );
                         }
                     } else if src_target == inventory_ui::CON_DRAGGER_INVENTORY
                         && dst_target == inventory_ui::CON_DRAGGER_INVENTORY
@@ -676,8 +684,13 @@ pub(super) fn drain_hud_commands(
                     }
                     Some(VendorUseRoute::SellBag(item_id)) => {
                         if let Some(ref mut t) = ctx.taxis {
-                            ctx.vendor
-                                .sell_bag_item(item_id, inventory, t, Some(&o.thread));
+                            ctx.vendor.sell_bag_item(
+                                item_id,
+                                inventory,
+                                t,
+                                &mut ctx.purse,
+                                Some(&o.thread),
+                            );
                         }
                     }
                     None => {}
@@ -693,6 +706,7 @@ pub(super) fn drain_hud_commands(
                         target_slot,
                         inventory,
                         t,
+                        &mut ctx.purse,
                         Some(&o.thread),
                         ctx.install.as_deref().map(|i| &*i.0),
                     );
@@ -703,7 +717,8 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdRequestVendorSellJunk", _) => {
                 if let Some(ref mut t) = ctx.taxis {
-                    ctx.vendor.sell_junk(inventory, t, Some(&o.thread));
+                    ctx.vendor
+                        .sell_junk(inventory, t, &mut ctx.purse, Some(&o.thread));
                 }
             }
             ("cmdRequestVendorRepairAll", _) => {
@@ -725,6 +740,7 @@ pub(super) fn drain_hud_commands(
                     item_spec,
                     game,
                     inventory,
+                    &mut ctx.purse,
                     missions,
                     ctx.install.as_deref().map(|i| &*i.0),
                     ctx.catalog.as_deref().map(|c| &*c.0),

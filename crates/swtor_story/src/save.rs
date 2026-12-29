@@ -808,7 +808,7 @@ pub fn save_codex(settings_dir: &Path, char_id: &str, found: &Found) -> std::io:
 }
 
 /// Per-character files copied into and restored from a manual save slot.
-const SLOT_CHAR_FILES: [&str; 11] = [
+const SLOT_CHAR_FILES: [&str; 12] = [
     "character.txt",
     "character.look",
     "quests.txt",
@@ -820,6 +820,7 @@ const SLOT_CHAR_FILES: [&str; 11] = [
     "crafting.txt",
     "mail.txt",
     "companions.txt",
+    "currencies.txt",
 ];
 
 /// Metadata stored in `saves/<char_id>/slots/<slot_id>/slot.txt`.

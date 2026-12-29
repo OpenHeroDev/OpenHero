@@ -162,6 +162,7 @@ fn item_stats(game: &GameData, item: &ItemEntry, compared: Option<&ItemEntry>) -
 pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
     let id = || arg_u32(args, 0);
     let item = || id().and_then(|i| game.item_arc(i));
+    let currency = || id().and_then(|i| game.currency(i));
 
     let val = match name {
         // Core item identity, stats, and equipment queries.
@@ -175,6 +176,7 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         "getsItemArmorRating" => Value::Number(item().map_or(0.0, |it| f64::from(it.armor_rating))),
         "getsItemQuality" => Value::Number(item().map_or(1.0, |it| f64::from(it.quality))),
         "getsItemMaxQuantity" => Value::Number(match item() {
+            _ if currency().is_some() => currency().map_or(1.0, |c| f64::from(c.max_allowed)),
             Some(it) if it.is_consumable || it.stack_count > 1 => 99.0,
             _ => 1.0,
         }),
@@ -271,6 +273,20 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
 
         "getsItemIsBuyBack" => Value::Bool(id().is_some_and(|i| game.is_buyback_item(i))),
 
+        // A currency's own tooltip lines.
+        "getsItemIsCurrency" => Value::Bool(currency().is_some()),
+        "getsItemCurrencyCount" => Value::Number(currency().map_or(0.0, |c| f64::from(c.amount))),
+        "getsItemCurrencyType" => {
+            Value::String(currency().map(|c| c.type_line).unwrap_or_default())
+        }
+        "getsItemWeeklyAccquisition" => {
+            let (now, most) = currency().map_or((0, 0), |c| (c.current_weekly, c.max_weekly));
+            Value::List(vec![
+                Value::Number(f64::from(now)),
+                Value::Number(f64::from(most)),
+            ])
+        }
+
         // Boolean item capability/flag queries.
         "getsEnhancementIsArmorEnhancement"
         | "getsEnhancementIsBaseEnhancement"
@@ -282,7 +298,6 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         | "getsItemInCollections"
         | "getsItemIsBindToLegacy"
         | "getsItemIsCartel"
-        | "getsItemIsCurrency"
         | "getsItemIsDecoration"
         | "getsItemIsModifiable"
         | "getsItemIsReputation"
@@ -298,13 +313,10 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         | "getsDelayedBindTime"
         | "getsItemAbilityCooldown"
         | "getsItemCartelRarity"
-        | "getsItemCurrencyCount"
-        | "getsItemCurrencyType"
         | "getsItemShieldAbsorb"
         | "getsItemShieldChance"
         | "getsItemWeaponFlurryBlows"
-        | "getsItemWeaponFlurryDelay"
-        | "getsItemWeeklyAccquisition" => Value::Number(0.0),
+        | "getsItemWeaponFlurryDelay" => Value::Number(0.0),
 
         // String item queries.
         "getsAugmentTierName"

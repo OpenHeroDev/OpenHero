@@ -16,7 +16,7 @@ pub fn handle(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
         }
         "getsGuiCurrency" => {
             let list = game.currencies();
-            let mut out = Vec::with_capacity(list.len() * 13);
+            let mut out = Vec::with_capacity(list.len() * 16);
             for entry in &list {
                 entry.push_values(&mut out);
             }
