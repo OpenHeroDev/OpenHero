@@ -406,7 +406,7 @@ pub fn walk_into_triggers(
 
         let class_id = class
             .as_deref()
-            .and_then(|c| catalog.0.id_by_name(&install.0, &format!("class.pc.{c}")));
+            .and_then(|c| catalog.0.id_by_name(&install.0, &swtor_combat_data::conditions::class_record(c)));
         state.last_class = class;
         state.knew_access = access.is_some();
         let entrant = phase_walls::Entrant {

@@ -299,7 +299,7 @@ pub(super) fn class_id(
     catalog: &viewer::talk::PrototypeCatalog,
     origin: &str,
 ) -> Option<u64> {
-    catalog.id_by_name(install, &format!("class.pc.{origin}"))
+    catalog.id_by_name(install, &swtor_world::conditions::class_record(origin))
 }
 
 type LookCache = HashMap<(String, Option<u64>), Option<Option<Slot>>>;

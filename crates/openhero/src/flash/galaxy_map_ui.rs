@@ -418,7 +418,7 @@ fn travel_script(world: &World, scripts: &[(u64, u64)]) -> Option<String> {
     let install = &world.get_resource::<viewer::SharedInstall>()?.0;
     let catalog = &world.get_resource::<viewer::SharedCatalog>()?.0;
     let class = viewer::run_env::var("OPENHERO_CLASS").ok()?;
-    let class = catalog.id_by_name(install, &format!("class.pc.{class}"))?;
+    let class = catalog.id_by_name(install, &swtor_world::conditions::class_record(&class))?;
     let (_, script) = scripts.iter().find(|(c, _)| *c == class)?;
     catalog.name_by_id(install, *script)
 }
