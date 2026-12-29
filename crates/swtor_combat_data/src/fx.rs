@@ -1612,6 +1612,19 @@ where
     Some(resolve_xml(fx_name, default_target, depth, &xml, read_file))
 }
 
+/// A projector's tile rate, kept away from zero, which would stretch one texel
+/// over the whole box. A negative rate mirrors the picture (live specs use
+/// -1.0), so the sign stays.
+fn tile_rate(rate: f32) -> f32 {
+    if rate.abs() >= 0.01 {
+        rate
+    } else if rate < 0.0 {
+        -0.01
+    } else {
+        0.01
+    }
+}
+
 /// Builds a lightweight moving projectile [`ResolvedFx`] for `epp`
 /// `COMMAND_KIND = 7` (`LAUNCH_PROJECTILE`) entries whose projectile name
 /// (such as `"blaster_bolt"`) has no standalone `.fxspec` file.
@@ -3299,10 +3312,8 @@ where
             how_to_stop: p.how_to_stop.clone(),
             u_scroll: p.u_scroll_rate,
             v_scroll: p.v_scroll_rate,
-            // Defensive UV tile floor: authored tile rates <= 0 (e.g. -1.0 in live specs)
-            // would invert or collapse projected UVs in the decal shader.
-            u_tile: p.u_tile_rate.max(0.01),
-            v_tile: p.v_tile_rate.max(0.01),
+            u_tile: tile_rate(p.u_tile_rate),
+            v_tile: tile_rate(p.v_tile_rate),
             project_on_world: !p.project_on_models_in_fx_only
                 && (p.project_on_heightmaps
                     || (p.project_on_objects
@@ -3373,9 +3384,8 @@ where
                     },
                     u_scroll: l1.u_scroll_rate,
                     v_scroll: l1.v_scroll_rate,
-                    // Defensive UV tile floor matching layer 0.
-                    u_tile: l1.u_tile_rate.max(0.01),
-                    v_tile: l1.v_tile_rate.max(0.01),
+                    u_tile: tile_rate(l1.u_tile_rate),
+                    v_tile: tile_rate(l1.v_tile_rate),
                 }
             }),
         });
@@ -3727,6 +3737,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_rates_keep_their_sign_and_stay_off_zero() {
+        for (rate, expected) in [
+            (1.0, 1.0),
+            (-1.0, -1.0),
+            (-2.5, -2.5),
+            (0.004, 0.01),
+            (-0.004, -0.01),
+            (0.0, 0.01),
+            (-0.0, 0.01),
+        ] {
+            assert_eq!(tile_rate(rate), expected, "{rate}");
+        }
+    }
 
     #[test]
     fn resolves_muzzle_flash_chain_and_light() {
