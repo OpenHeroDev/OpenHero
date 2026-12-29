@@ -91,8 +91,8 @@ These rows belong to the action style and the ability wheel:
   and free orbit out of combat.
 - **Controls:** dodge on a double tap, repeating light attacks while the button is
   held, and the bar layout.
-- **Display:** crosshair opacity, the interact prompt, the minimal HUD and the
-  compass.
+- **Display:** crosshair opacity, the key over what you can use, the minimal
+  HUD and the compass.
 - **Ability wheel:** the wheel itself and its slow motion.
 - **Bindings:** Attack, "Block or aim (hold)", Dodge, Bash, Break free, Swap
   shoulder, Bar swap, "Abilities 7 to 12 (hold)", "Ability wheel (hold)", Take

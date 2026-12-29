@@ -21,7 +21,7 @@ Keyboard and mouse and a gamepad work at the same time.
 | Abilities | 1 to 0, minus and equals (the last one is the interrupt) | A, B, X, Y; hold LT, RT or both for more bars |
 | One-button rotation | R | D-pad up |
 | Targets | Tab, or left click on an enemy, NPC or interactable | bumpers |
-| Interact | F | |
+| Interact, or answer a holocomm call | F | |
 | Escape menu | Esc | Menu |
 
 **Cover.** Snipers and Gunslingers roll to the nearest cover spot within
@@ -54,7 +54,7 @@ the game yet.
 | Lock the next target | Tab | |
 | Take or leave cover | C | D-pad up |
 | Jump | Space | A |
-| Interact | F | D-pad down |
+| Interact, or answer a holocomm call | F | D-pad down |
 | Look over the other shoulder | H | D-pad right |
 | Swap bars (Dual 5+1 bar style) | ` | D-pad left |
 | Action camera on or off | V | View |
@@ -78,6 +78,14 @@ The crosshair shows only in combat. While you are stealthed, an eye takes its
 place, and the eye also shows out of combat. For Snipers and Gunslingers, a gold
 marker on the ground shows the cover spot in the middle of your view. The cover
 key takes that spot.
+
+A small yellow key hangs over the character, corpse or object that the Interact
+key would use. That is what your crosshair is on, or else the closest one in
+reach. With nothing in reach, the key answers a holocomm call that is waiting,
+unless you are in combat.
+
+The action camera lets go of your mouse while a window, a menu or a question is
+open. Quit Game and Exit to Main Menu in the Escape menu both ask you first.
 
 ### Extra rules of the Action style
 

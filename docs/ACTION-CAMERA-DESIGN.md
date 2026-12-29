@@ -188,6 +188,19 @@ Ground abilities have two settings.
 A window, a menu, a conversation, a defeat or a loading screen ends the block, the aim, the sprint, the charge and the held attack.
 The block or the aim starts again after a stun or a roll if the button is still held.
 
+### Interact key
+
+- The key uses what the crosshair is on, if the player can use it from there. If not, it uses the closest thing in reach. That is an NPC who talks or trades, a taxi droid, a corpse with loot, or an object such as a chest, terminal or door.
+- An object that would turn the player away, such as one of another mission, is skipped. With nothing else in reach, the key says why the object cannot be used. A locked door is skipped without a message.
+- A small yellow key hangs over the thing that the key would use. It is just above the nameplate, or where a nameplate would be. It shows the gamepad button after a gamepad was used. "Key Over What You Can Use" in Preferences turns it off.
+- With nothing in reach, the key answers a holocomm call that is waiting. This works in every combat style, but not in combat, when SWTOR also dims the call button.
+- The classic camera has no key marker. It keeps SWTOR's order, in which the NPC the player clicked comes first.
+
+### Mouse and windows
+
+- The action camera lets go of the mouse while a window, a menu, a list or a dialog is open, and takes it back when the last one closes.
+- OpenHero asks SWTOR's interface several times a second what it has open. Questions such as "Exit to Main Menu" and "Exit to Desktop" count too.
+
 ## Targeting and lock
 
 The crosshair picks the target in two steps.
@@ -395,7 +408,7 @@ An older OpenHero build cannot read the updated control files of the action styl
 | Targeting, cover marking, weapon feel, aim zoom and wheel logic | `targeting.rs`, `cover.rs`, `weapon_feel.rs`, `camera.rs` and `wheel.rs` in `crates/play/src` |
 | Switches turned into rules | `action_rules` in `crates/openhero_state/src/lib.rs` |
 | Input, aiming, headshot test and recoil | `crates/viewer_combat/src/combat_input.rs` |
-| Crosshair, block marks and cover marker | `crates/openhero/src/action_hud.rs` |
+| Crosshair, Interact key marker, block marks and cover marker | `crates/openhero/src/action_hud.rs` |
 | Wheel drawing and use | `crates/openhero/src/flash/ability_wheel.rs` |
 | Cover poses | `crates/viewer_bodies/src/cover_anim.rs` |
 | Cover sound and dust | `crates/viewer_fx/src/fx/cover_fx.rs` |

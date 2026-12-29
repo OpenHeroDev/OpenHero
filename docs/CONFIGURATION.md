@@ -197,7 +197,7 @@ be changed while the viewer runs. There are six files:
 - `movement.txt` holds classic/action movement rates, sprint/backpedal ratios,
   how the body turns while strafing, jump speed and gravity, camera
   zoom/follow tuning, and the ability queue and auto-target settings.
-- `action.txt` holds the action style's camera, field of view, interact reach,
+- `action.txt` holds the action style's camera, field of view,
   targeting cone, attack timing and hit pause settings. The numbers of its extra
   rules, such as cooldowns, are in `crates/sim/src/action.rs` and need a
   rebuild. `ACTION-CAMERA-DESIGN.md` lists them, and the names under which
