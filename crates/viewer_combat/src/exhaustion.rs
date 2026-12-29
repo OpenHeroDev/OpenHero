@@ -215,6 +215,8 @@ struct Zones {
     /// The abilities of the zones the player stands in.
     held: Vec<Arc<ZoneAbility>>,
     running: Vec<Running>,
+    /// The player was defeated at the last step.
+    defeated: bool,
 }
 
 impl Zones {
@@ -232,6 +234,9 @@ impl Zones {
     /// is a player no zone reaches, such as a taxi's passenger.
     fn advance(&mut self, at: Option<[f32; 3]>, mut alive: bool, now: u64) -> Vec<Act> {
         let mut acts = Vec::new();
+        // A zone the player is revived in takes hold of them again, as it does
+        // when they walk in.
+        let revived = std::mem::replace(&mut self.defeated, !alive) && alive;
         let here = at.map(|at| self.inside(at)).unwrap_or_default();
         // Leaving a zone ends what its ability applied itself. An effect that
         // one called stays until it runs out, unless the ending takes it off.
@@ -300,15 +305,16 @@ impl Zones {
                 let entered = !self.held.iter().any(|a| Arc::ptr_eq(a, &ability));
                 let roots = ability.roots();
                 // A zone the player stays in applies its lasting effect again
-                // once that has run out.
-                let ran_out = roots
+                // once that has run out. One still on them runs to its end
+                // first, such as a deadly fall's.
+                let lasts = roots
                     .iter()
-                    .any(|n| ability.effect(*n).is_some_and(EffectRecord::lasts))
-                    && !self
-                        .running
-                        .iter()
-                        .any(|r| Arc::ptr_eq(&r.ability, &ability) && roots.contains(&r.number));
-                if entered || ran_out {
+                    .any(|n| ability.effect(*n).is_some_and(EffectRecord::lasts));
+                let running = self
+                    .running
+                    .iter()
+                    .any(|r| Arc::ptr_eq(&r.ability, &ability) && roots.contains(&r.number));
+                if entered || ((lasts || revived) && !running) {
                     for number in roots {
                         self.apply(&ability, number, false, alive, now, 0, &mut acts);
                     }
@@ -830,6 +836,69 @@ mod tests {
         zones.advance(Some([0.0; 3]), true, 0);
         let acts = zones.advance(Some([0.0; 3]), false, 9_000);
         assert!(hurt(&acts) == 0.0 && zones.running.is_empty());
+    }
+
+    #[test]
+    fn a_zone_that_does_not_last_hurts_a_player_revived_in_it() {
+        let damage = known::Action {
+            floats: vec![(P_AMOUNT_PERCENT, 0.1)],
+            ..action(ACTION_DAMAGE)
+        };
+        let burn = EffectRecord {
+            subs: vec![part(
+                vec![trigger(TRIGGER_ON_APPLY, None)],
+                &[],
+                vec![damage],
+            )],
+            ..Default::default()
+        };
+        let mut zones = one_zone(Arc::new(ZoneAbility {
+            name: "abl.world_design.environmental.fire".into(),
+            effects: vec![(1, burn)],
+            ..Default::default()
+        }));
+        let inside = Some([0.0; 3]);
+        assert!(hurt(&zones.advance(inside, true, 0)) > 0.0);
+        assert!(zones.advance(inside, true, 100).is_empty());
+        assert!(zones.advance(inside, false, 200).is_empty());
+        assert!(hurt(&zones.advance(inside, true, 300)) > 0.0);
+        assert!(zones.advance(inside, true, 400).is_empty());
+    }
+
+    #[test]
+    fn a_deadly_fall_still_returns_the_player() {
+        let fall = EffectRecord {
+            duration_ms: Some(1_500),
+            tick_ms: Some(1_000),
+            subs: vec![
+                part(
+                    vec![trigger(TRIGGER_ON_TICK, Some(1))],
+                    &[],
+                    vec![action(ACTION_INSTANT_KILL)],
+                ),
+                part(
+                    vec![trigger(TRIGGER_ON_TIMER_EXPIRED, None)],
+                    &[COND_IS_DEAD],
+                    vec![action(ACTION_REVIVE)],
+                ),
+            ],
+            ..Default::default()
+        };
+        let mut zones = one_zone(Arc::new(ZoneAbility {
+            name: "abl.world_design.environmental.fall".into(),
+            effects: vec![(1, fall)],
+            ..Default::default()
+        }));
+        let inside = Some([0.0; 3]);
+        zones.advance(inside, true, 0);
+        let acts = zones.advance(inside, true, 1_000);
+        assert!(acts.iter().any(|a| matches!(a, Act::Kill { .. })));
+        assert!(zones.advance(inside, false, 1_200).is_empty());
+        assert!(zones.advance(inside, false, 1_500).contains(&Act::Return));
+        // Back at the medical center, nothing of the fall is left.
+        let away = Some([50.0, 0.0, 0.0]);
+        assert!(zones.advance(away, true, 1_600).is_empty());
+        assert!(zones.advance(away, true, 9_000).is_empty());
     }
 
     #[test]
