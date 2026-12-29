@@ -1088,10 +1088,11 @@ mod tests {
 
     #[test]
     fn a_gpu_that_lowers_its_clock_stops_where_it_is_really_full() {
-        // At full clock, stop 4 takes 15.3 ms and stop 3 takes 17.2 ms.
+        // At full clock, stop 4 takes 15.2 ms, which is 91% of the budget, and
+        // stop 3 takes 17.0 ms, which is too much.
         let mut c = at(LOWEST_STOP);
         let steps = simulate(&mut c, 1200, 1000.0, |_, scale| {
-            lowered_clock(24.0 * (0.35 + 0.65 * scale * scale), 0.8)
+            lowered_clock(23.8 * (0.35 + 0.65 * scale * scale), 0.8)
         });
         assert_eq!(range_after(&steps, 100), 1, "{steps:?}");
         assert!(steps.iter().all(|(_, s)| s.to >= 3));
