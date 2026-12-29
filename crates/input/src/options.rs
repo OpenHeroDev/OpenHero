@@ -3498,6 +3498,43 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_resolution_saves_loads_and_stays_out_of_the_presets() {
+        // A file from before the two settings loads with the defaults, and
+        // its preset does not change.
+        let new_text = Gameplay::default().to_text();
+        let old_text: String = new_text
+            .lines()
+            .filter(|line| !line.starts_with("dynamic_resolution"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(new_text.lines().count(), old_text.lines().count() + 2);
+        let old = Gameplay::from_text(&old_text);
+        assert_eq!(old, Gameplay::default());
+        assert!(!old.graphics.dynamic_resolution);
+        assert_eq!(old.graphics.dynamic_resolution_fps, 0);
+
+        let mut gp = Gameplay::default();
+        gp.graphics.upscaler = UPSCALER_FSR;
+        gp.graphics.dynamic_resolution = true;
+        gp.graphics.dynamic_resolution_fps = 90;
+        assert_eq!(Gameplay::from_text(&gp.to_text()), gp);
+        for index in 0..=PRESET_CUSTOM {
+            gp.apply_graphics_preset(index);
+            assert!(gp.graphics.dynamic_resolution, "preset {index}");
+            assert_eq!(gp.graphics.dynamic_resolution_fps, 90, "preset {index}");
+        }
+
+        // The two settings do not make a file without a preset read Custom,
+        // and a bad value does not stop the lines after it from loading.
+        let bad = Gameplay::from_text(
+            "dynamic_resolution 1\ndynamic_resolution_fps fast\nupscaler fsr_1.0\n",
+        );
+        assert!(bad.graphics.dynamic_resolution_active());
+        assert_eq!(bad.graphics.dynamic_resolution_fps(), None);
+        assert_eq!(bad.graphics.preset_name(), "High");
+    }
+
+    #[test]
     fn only_the_low_preset_uses_the_reduced_shaders() {
         let mut gp = Gameplay::default();
         gp.graphics.minspec_shaders = true;

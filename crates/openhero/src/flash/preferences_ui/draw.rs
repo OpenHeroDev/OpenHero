@@ -1033,6 +1033,8 @@ fn build_graphics_page(
     let shadows_on = gr.shadows;
     let clutter_on = gr.ground_clutter;
     let upscaler_on = gr.upscaler != 0;
+    let fsr_on = gr.upscaler() == input::options::UPSCALER_FSR;
+    let dynamic_on = gr.dynamic_resolution_active();
     let cloth_on = snap.gameplay.cloth_physics;
 
     section_card(parent, ctx, "DISPLAY", |card| {
@@ -1110,7 +1112,7 @@ fn build_graphics_page(
                 snap,
                 "Upscaling Quality",
                 DropdownId::UpscaleQuality,
-                upscaler_on,
+                upscaler_on && !dynamic_on,
             );
             draw_slider(
                 r,
@@ -1121,6 +1123,29 @@ fn build_graphics_page(
                 upscaler_on,
             );
         });
+        control_row(card, ctx, |r| {
+            draw_checkbox(
+                r,
+                ctx,
+                "Dynamic Resolution",
+                gr.dynamic_resolution,
+                BoolId::DynamicResolution,
+                fsr_on,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Target Frame Rate",
+                SliderId::DynamicResolutionFps,
+                dynamic_on,
+            );
+        });
+        note(
+            card,
+            ctx,
+            "Dynamic Resolution draws the 3D world at 50% to 100% of the window's width and height. It changes the resolution by itself to hold the target frame rate. It needs FSR 1.0 as the upscaler, and Upscaling Quality is not used while it is on. An Auto target uses the frame rate limit. It uses the display's refresh rate instead when there is no limit or the limit is higher than the refresh rate.",
+        );
     });
 
     section_card(parent, ctx, "SHADOWS & WORLD", |card| {
