@@ -867,6 +867,10 @@ pub struct Unit {
     /// Bosses: block cuts their damage but never staggers them, and a stun
     /// does not hold them either.
     pub staggerable: bool,
+    /// Knockbacks do not throw the unit. Other crowd control still holds it.
+    pub knockback_immune: bool,
+    /// The ability the unit uses on itself when its fight ends in peace.
+    pub combat_end_ability: Option<AbilityId>,
     /// A stun holds the unit still and silent until this time.
     pub stunned_until: Ms,
     /// The unit is in the air: jumping, falling or leaping. The viewer sets
@@ -1041,6 +1045,8 @@ impl Unit {
             staggered_until: 0,
             stagger_immune_until: 0,
             staggerable: true,
+            knockback_immune: false,
+            combat_end_ability: None,
             stunned_until: 0,
             airborne: false,
             level: 0,
@@ -2277,6 +2283,7 @@ impl World {
         for &who in &left {
             self.events.push(Event::LeftCombat { who });
             self.react(who, aura::On::ExitCombat, reaction::Ctx::default());
+            self.use_combat_end_ability(who);
         }
         for &who in &entered {
             // Entering combat cancels any active out-of-combat class rest channel.
@@ -2310,6 +2317,32 @@ impl World {
         self.scratch.combat_engaged = engaged;
         self.scratch.combat_left = left;
         self.scratch.combat_entered = entered;
+    }
+
+    /// `who` left combat, and uses the ability it keeps for that. The game's
+    /// records give it to enemies that surrender. An enemy that still opposes
+    /// the player only lost its target or beat them, so it does not use it
+    /// (inferred: the game decides this on its server).
+    fn use_combat_end_ability(&mut self, who: EntityId) {
+        let Some(u) = self.unit(who).filter(|u| u.alive()) else {
+            return;
+        };
+        let Some(ability) = u.combat_end_ability else {
+            return;
+        };
+        let still_an_enemy = self
+            .units
+            .iter()
+            .any(|o| self.is_player_unit(o) && self.opposes(u, o));
+        if still_an_enemy || self.ability(ability).is_none() {
+            return;
+        }
+        self.events.push(Event::Used {
+            by: who,
+            ability,
+            at: self.now,
+        });
+        self.execute(who, who, ability);
     }
 
     /// Whether `who` is currently engaged in combat with any living opposing unit.

@@ -7,6 +7,7 @@
 
 use fmt_swtor::cnv::Conversation;
 use fmt_swtor::gom::fields::{Field, Fields, Value};
+use fmt_swtor::gom::npc_extra::{self, NpcExtra};
 use fmt_swtor::gom::spawner::{CHANCE_FIELDS, SpawnChances};
 use fmt_swtor::gom::{bucket, pack, prototype};
 use fmt_swtor::qst::Quest;
@@ -106,6 +107,8 @@ pub struct PrototypeCatalog {
     /// its first use.
     weapon_rows:
         std::sync::OnceLock<HashMap<String, fmt_swtor::gom::outfits::WeaponAppearanceEntry>>,
+    /// The NPC records' own rules by record name, each read at its first use.
+    npc_extras: std::sync::Mutex<HashMap<String, Arc<NpcExtra>>>,
 }
 
 /// Where one field record sits inside its bucket: the bucket entry hash, the
@@ -522,6 +525,7 @@ impl PrototypeCatalog {
             objects_by_id,
             bucket_cache: std::sync::Mutex::new(BucketCache::default()),
             weapon_rows: std::sync::OnceLock::new(),
+            npc_extras: std::sync::Mutex::default(),
         }
     }
 
@@ -724,6 +728,44 @@ impl PrototypeCatalog {
             guard.entries.clear();
             guard.order.clear();
         }
+        if let Ok(mut known) = self.npc_extras.lock() {
+            known.clear();
+        }
+    }
+
+    /// The rules an `npc.*` record sets beside its fight, such as its
+    /// creature types. The record is read once, so this may be asked for
+    /// every unit a condition tests.
+    pub fn npc_extra(&self, install: &tor_vfs::Install, record: &str) -> Option<Arc<NpcExtra>> {
+        if let Ok(known) = self.npc_extras.lock()
+            && let Some(extra) = known.get(record)
+        {
+            return Some(Arc::clone(extra));
+        }
+        let fields = self
+            .find_fields_by_name(install, record, &npc_extra::FIELDS)
+            .ok()?;
+        let extra = Arc::new(NpcExtra::from_fields(&fields));
+        if let Ok(mut known) = self.npc_extras.lock() {
+            known.insert(record.to_string(), Arc::clone(&extra));
+        }
+        Some(extra)
+    }
+
+    /// The codex entry carried by the NPC at a spawner, by its record's name.
+    /// A spawner whose NPCs do not all carry the same entry answers `None`,
+    /// because its name alone does not tell which of them stands there.
+    pub fn codex_of_spawner(&self, install: &tor_vfs::Install, spawner: &str) -> Option<String> {
+        let source = InstallSource {
+            catalog: self,
+            install,
+        };
+        let entry = shared_codex(
+            npc_records_from(&source, spawner)
+                .iter()
+                .map(|record| self.npc_extra(install, record)?.codex),
+        )?;
+        self.name_by_id(install, entry)
     }
 
     /// Sorts ids so those in one bucket come together (ids outside the
@@ -1430,6 +1472,30 @@ pub fn spawns_nothing_from(source: &dyn PrototypeSource, spawner: &Spawner) -> b
             .and_then(as_text)
             .is_some_and(|name| name.starts_with(prefix))
     })
+}
+
+/// The `npc.*` records a spawner's rows name. An `npc.*` name is its own.
+pub fn npc_records_from(source: &dyn PrototypeSource, spawner: &str) -> Vec<String> {
+    if spawner.starts_with("npc.") {
+        return vec![spawner.to_string()];
+    }
+    let Ok(fields) = find_fields_by_spawner_name(source, spawner, &[SPAWNER_ROWS]) else {
+        return vec![];
+    };
+    field_in(&fields, SPAWNER_ROWS)
+        .map(rows)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|row| object_field(row, SPAWNED_FQN).and_then(as_text))
+        .filter(|name| name.starts_with("npc."))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The entry every one of `entries` names.
+fn shared_codex(mut entries: impl Iterator<Item = Option<u64>>) -> Option<u64> {
+    let first = entries.next()??;
+    entries.all(|entry| entry == Some(first)).then_some(first)
 }
 
 /// Decodes [`SpawnerVisibilityMeta`] for `spawner` from `source`.
@@ -2170,5 +2236,42 @@ mod tests {
         assert_eq!(ov_find_id[0].value, Value::Int(99));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_spawner_names_its_npc_records_and_their_one_codex_entry() {
+        let row = |fqn: &str| {
+            Value::Object(vec![Field {
+                id: SPAWNED_FQN,
+                kind: 6,
+                value: Value::Str(fqn.into()),
+            }])
+        };
+        let source = MockSource {
+            by_name: HashMap::from([(
+                "spn.test.trainers".to_string(),
+                Fields {
+                    header_ids: vec![],
+                    class: 0,
+                    fields: vec![Field {
+                        id: SPAWNER_ROWS,
+                        kind: 7,
+                        value: Value::List(vec![row("npc.a"), row("plc.box"), row("npc.b")]),
+                    }],
+                },
+            )]),
+            by_id: HashMap::new(),
+        };
+        assert_eq!(
+            npc_records_from(&source, "spn.test.trainers"),
+            ["npc.a", "npc.b"]
+        );
+        assert_eq!(npc_records_from(&source, "npc.own"), ["npc.own"]);
+        assert!(npc_records_from(&source, "spn.missing").is_empty());
+
+        assert_eq!(shared_codex([Some(3), Some(3)].into_iter()), Some(3));
+        assert_eq!(shared_codex([Some(3), None].into_iter()), None);
+        assert_eq!(shared_codex([None, Some(3)].into_iter()), None);
+        assert_eq!(shared_codex(std::iter::empty()), None);
     }
 }

@@ -262,9 +262,23 @@ pub(crate) fn grant_with_needs(
     }
 }
 
-/// The experience a defeated foe gives, by its level and rank, scaled by
-/// active group sharing and rested XP reserves.
+/// What a defeated foe gives: the codex entry its record carries, and
+/// experience by its level and rank, scaled by active group sharing and
+/// rested XP reserves. Some records give no experience.
 pub(crate) fn grant_for_kill(g: &mut Game, index: &mut QuestIndex, who: play::EntityId) {
+    let extra = g
+        .foe_records
+        .get(&who)
+        .and_then(|record| crate::armory::foe_extra(record));
+    if let Some(extra) = extra {
+        #[cfg(feature = "flash_hud")]
+        if let Some(entry) = &extra.codex {
+            crate::flash::codex::grant(entry.clone());
+        }
+        if extra.no_experience {
+            return;
+        }
+    }
     let Some(missions) = index.loaded() else {
         return;
     };
@@ -465,6 +479,39 @@ mod tests {
         assert_eq!(rested, 25);
         assert_eq!(apply_rested_xp(55, &mut rested), (80, 25));
         assert_eq!(rested, 0);
+    }
+
+    /// Rested experience is spent by exactly the kills that give experience,
+    /// so it shows which ones do without the install's tables.
+    #[test]
+    fn a_foe_marked_without_experience_gives_none() {
+        const FOE: play::EntityId = play::EntityId(77);
+        let rested_after = |record: &str| {
+            let mut g = crate::new_game(false);
+            g.player_level = 1;
+            g.player_rested_xp = 1_000;
+            g.foe_records.insert(FOE, record.into());
+            g.foe_levels.insert(FOE, 1);
+            g.foe_toughness.insert(FOE, 3);
+            let mut index = QuestIndex {
+                missions: Some(Default::default()),
+                ..Default::default()
+            };
+            grant_for_kill(&mut g, &mut index, FOE);
+            g.player_rested_xp
+        };
+        for (record, no_experience) in [("npc.test.xp.gives", false), ("npc.test.xp.none", true)] {
+            crate::armory::remember_foe_extra(
+                record,
+                crate::armory::FoeExtra {
+                    no_experience,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(rested_after("npc.test.xp.gives") < 1_000);
+        assert!(rested_after("npc.test.xp.unknown") < 1_000);
+        assert_eq!(rested_after("npc.test.xp.none"), 1_000);
     }
 
     /// Held by the tests that gain a level: they share the list of level-ups.

@@ -1,6 +1,6 @@
-//! The codex of the character being played: what area scripts grant is kept
-//! in their save folder (`codex.txt`), pays its experience once, and shows in
-//! the Codex window.
+//! The codex of the character being played: what area scripts, defeated
+//! enemies and the NPCs they talk to grant is kept in their save folder
+//! (`codex.txt`), pays its experience once, and shows in the Codex window.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,6 +11,7 @@ use swtor_world::codex::{Catalog, Entry, Found, Reader, experience};
 use swtor_world::save;
 
 use super::Overlay;
+use super::vendor::VendorSession;
 use crate::Game;
 
 /// The sound of a new entry (`GUI_INTERFACE_SOUND_CODEXDISCOVERY`).
@@ -29,7 +30,7 @@ static ASKED: Mutex<Asked> = Mutex::new(Asked {
 });
 
 /// Gives the character being played an entry, by its record's name.
-pub(super) fn grant(name: String) {
+pub(crate) fn grant(name: String) {
     if let Ok(mut asked) = ASKED.lock() {
         asked.grants.push(name);
     }
@@ -63,6 +64,47 @@ pub(crate) struct Codex {
     waiting: Vec<String>,
     /// The class and area the window's lists were last made for.
     shown_for: Option<(&'static str, String)>,
+    /// The talk or trade whose NPC's entry was already looked up.
+    greeted: Option<Greeting>,
+}
+
+/// A conversation or a trade the player has open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Greeting {
+    /// The conversation, and the NPC's name.
+    Talk(String, String),
+    /// The vendor's spawner.
+    Trade(String),
+}
+
+impl Greeting {
+    fn open(game: &Game, vendor: Option<&VendorSession>) -> Option<Self> {
+        if let Some(talk) = &game.talk {
+            return Some(Self::Talk(talk.name.clone(), talk.npc.clone()?));
+        }
+        vendor
+            .filter(|v| v.open)
+            .map(|v| Self::Trade(v.vendor_record.clone()))
+    }
+
+    /// The spawner of the NPC greeted. Of several with one name it is the one
+    /// nearest to the player.
+    fn spawner(&self, game: &Game) -> Option<String> {
+        let name = match self {
+            Self::Trade(spawner) => return Some(spawner.clone()),
+            Self::Talk(_, name) => name,
+        };
+        let at = game.world.unit(crate::PLAYER)?.position;
+        game.npcs
+            .iter()
+            .filter(|n| !n.phased_out && n.name == *name)
+            .min_by_key(|n| {
+                (0..3)
+                    .map(|i| (i64::from(n.position[i]) - i64::from(at[i])).pow(2))
+                    .sum::<i64>()
+            })
+            .map(|n| n.record.clone())
+    }
 }
 
 impl Codex {
@@ -95,6 +137,7 @@ impl Codex {
 
 /// Keeps the character's codex: whose it is, what they were granted, what
 /// they opened, and the window's lists.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     mut codex: ResMut<Codex>,
     mut game: ResMut<Game>,
@@ -103,6 +146,7 @@ pub(super) fn run(
     install: Option<Res<viewer::SharedInstall>>,
     catalog: Option<Res<viewer::SharedCatalog>>,
     area: Option<Res<viewer::AreaPlay>>,
+    vendor: Option<Res<VendorSession>>,
 ) {
     let codex = &mut *codex;
     let asked = take_asked();
@@ -111,6 +155,8 @@ pub(super) fn run(
         // Read again once a character is played: this one may be deleted.
         codex.character = None;
         codex.waiting.clear();
+        codex.greeted = None;
+        crate::armory::take_greeted_npcs();
         return;
     }
     let toon: Option<u32> = crate::story::current_toon();
@@ -139,6 +185,18 @@ pub(super) fn run(
     let (Some(overlay), Some(install), Some(prototypes)) = (overlay, install, catalog) else {
         return;
     };
+    // Trainers carry entries too, and nobody defeats them.
+    let mut greeted = crate::armory::take_greeted_npcs();
+    let greeting = Greeting::open(&game, vendor.as_deref());
+    if codex.greeted != greeting {
+        greeted.extend(greeting.as_ref().and_then(|g| g.spawner(&game)));
+        codex.greeted = greeting;
+    }
+    for spawner in greeted {
+        codex
+            .waiting
+            .extend(prototypes.0.codex_of_spawner(&install.0, &spawner));
+    }
     let Some(entries) = codex.catalog.clone() else {
         let task = codex.reading.get_or_insert_with(|| {
             let install = install.0.clone();
@@ -238,4 +296,73 @@ fn window_lists(
         }
     }
     (categories, list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::armory::{FoeExtra, remember_foe_extra};
+
+    /// The entry is given even where the foe gives no experience, and before
+    /// the missions and their tables are read. The player is in combat then.
+    #[test]
+    fn a_defeated_foe_gives_its_codex_entry() {
+        const FOE: play::EntityId = play::EntityId(78);
+        const ENTRY: &str = "cdx.test.npc.defeated";
+        remember_foe_extra(
+            "npc.test.codex.carrier",
+            FoeExtra {
+                no_experience: true,
+                codex: Some(ENTRY.into()),
+                ..Default::default()
+            },
+        );
+        let mut g = crate::new_game(false);
+        if let Some(me) = g.world.units.iter_mut().find(|u| u.id == crate::PLAYER) {
+            me.in_combat = true;
+        }
+        g.foe_records.insert(FOE, "npc.test.codex.carrier".into());
+        crate::experience::grant_for_kill(&mut g, &mut crate::QuestIndex::default(), FOE);
+        assert!(take_asked().grants.iter().any(|name| name == ENTRY));
+    }
+
+    /// Defeating the same kind of foe again gives nothing new.
+    #[test]
+    fn an_entry_is_found_once() {
+        let mut found = Found::default();
+        assert!(found.add("cdx.species.killik"));
+        assert!(!found.add("cdx.species.killik"));
+    }
+
+    #[test]
+    fn a_greeting_finds_the_npc_talked_to() {
+        let mut g = crate::new_game(false);
+        let at = g.world.unit(crate::PLAYER).expect("player").position;
+        let npc = |record: &str, name: &str, away: i32, phased_out| viewer::Npc {
+            name: name.into(),
+            record: record.into(),
+            position: [at[0] + away, at[1], at[2]],
+            conversation: None,
+            screen_name: None,
+            phased_out,
+            vendor_packages: vec![],
+            vendor_repair: false,
+        };
+        g.npcs = vec![
+            npc("spn.far", "trainer", 900, false),
+            npc("spn.near", "trainer", 200, false),
+            npc("spn.hidden", "trainer", 50, true),
+            npc("spn.other", "guard", 10, false),
+        ];
+        let talk = Greeting::Talk("cnv.test".into(), "trainer".into());
+        assert_eq!(talk.spawner(&g).as_deref(), Some("spn.near"));
+        let trade = Greeting::Trade("spn.shop".into());
+        assert_eq!(trade.spawner(&g).as_deref(), Some("spn.shop"));
+
+        let mut shop = VendorSession::default();
+        assert_eq!(Greeting::open(&g, Some(&shop)), None);
+        shop.open = true;
+        shop.vendor_record = "spn.shop".into();
+        assert_eq!(Greeting::open(&g, Some(&shop)), Some(trade));
+    }
 }

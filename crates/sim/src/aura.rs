@@ -1969,19 +1969,19 @@ pub const KNOCKDOWN_STAND_MS: Ms = 800;
 
 impl World {
     /// Throws `on` straight away from `by`, `cm` further off, along the
-    /// ground: a boss, a unit in cover or one with a full white bar stays
-    /// put. A knockback adds Resolve.
+    /// ground: a boss, a unit in cover, one immune to knockbacks or one with
+    /// a full white bar stays put. A knockback adds Resolve.
     pub fn knock_back(&mut self, by: EntityId, on: EntityId, cm: i32, flight: Ms) -> bool {
         let now = self.now;
         let (Some(from), Some(to)) = (
             self.unit(by).map(|u| u.position),
             self.unit(on)
-                .map(|u| (u.position, u.staggerable, u.in_cover)),
+                .map(|u| (u.position, u.staggerable && !u.knockback_immune, u.in_cover)),
         ) else {
             return false;
         };
-        let (at, staggerable, in_cover) = to;
-        if !staggerable || in_cover || self.resolve_immune(on) {
+        let (at, movable, in_cover) = to;
+        if !movable || in_cover || self.resolve_immune(on) {
             return false;
         }
         self.fill_resolve_points(on, resolve_bar::KNOCKBACK_RESOLVE);

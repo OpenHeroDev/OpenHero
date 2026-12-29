@@ -28,6 +28,7 @@ pub mod effect;
 pub mod epp;
 pub mod fields;
 pub mod known;
+pub mod npc_extra;
 pub mod outfits;
 pub mod pack;
 pub mod prototype;

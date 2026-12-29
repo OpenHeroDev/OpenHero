@@ -621,6 +621,78 @@ fn knockback_grants_resolve_and_knockdown_lands() {
 }
 
 #[test]
+fn a_unit_immune_to_knockback_stays_put_but_can_be_stunned() {
+    use crate::aura::Knockdown;
+    let mut push = AuraDef::new(ability("t.push"), 2_000);
+    push.knockback = 400;
+    push.knockdown = Knockdown::Immediately;
+    let mut hold = AuraDef::new(ability("t.hold"), 2_000);
+    hold.stun = true;
+    let mut w = world(vec![
+        strike("t.push_use", 0, vec![on_target(push)]),
+        strike("t.hold_use", 0, vec![on_target(hold)]),
+    ]);
+    w.units[1].knockback_immune = true;
+    let events = use_(&mut w, ME, "t.push_use");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::KnockedDown { .. }))
+    );
+    let foe = w.unit(FOE).unwrap();
+    assert!(foe.leaping.is_none());
+    assert_eq!((foe.position, foe.resolve), ([0, 300, 0], 0));
+    use_(&mut w, ME, "t.hold_use");
+    assert!(w.unit(FOE).unwrap().staggered(w.now));
+}
+
+/// A fight with an enemy that surrenders, one step in.
+fn surrender_fight() -> World {
+    let mut pose = AuraDef::new(ability("t.surrender"), crate::aura::PERMANENT);
+    pose.hidden = true;
+    let mut w = world(vec![strike("t.surrender", 0, vec![on_self(pose)])]);
+    w.units[1].combat_end_ability = Some(ability("t.surrender"));
+    w.step(&[]);
+    assert!(w.unit(FOE).unwrap().in_combat);
+    w
+}
+
+fn surrendered(w: &World) -> bool {
+    let used = w.events.iter().any(|e| {
+        matches!(e, Event::Used { by, ability: a, .. } if *by == FOE && *a == ability("t.surrender"))
+    });
+    let held = w.auras_on(FOE).any(|a| a.def.id == ability("t.surrender"));
+    assert_eq!(used, held);
+    used
+}
+
+#[test]
+fn an_enemy_made_peaceful_uses_its_combat_end_ability() {
+    let mut w = surrender_fight();
+    let foe = w.unit_mut(FOE).unwrap();
+    foe.hostile = false;
+    foe.alignment = Alignment::FriendlyPop;
+    w.step(&[]);
+    assert!(w.events.contains(&Event::LeftCombat { who: FOE }));
+    assert!(surrendered(&w));
+}
+
+#[test]
+fn an_enemy_that_only_loses_its_target_does_not_surrender() {
+    // The player lets go of the enemy, which is still hostile.
+    let mut w = surrender_fight();
+    w.unit_mut(ME).unwrap().target = None;
+    w.step(&[]);
+    assert!(w.events.contains(&Event::LeftCombat { who: FOE }));
+    assert!(!surrendered(&w));
+    // The enemy beat the player.
+    let mut w = surrender_fight();
+    w.unit_mut(ME).unwrap().hp = 0;
+    w.step(&[]);
+    assert!(!surrendered(&w));
+}
+
+#[test]
 fn an_absorb_takes_its_amount_then_comes_off() {
     let mut bubble = AuraDef::new(ability("t.bubble"), 30_000);
     bubble.absorb = Some(Absorb {

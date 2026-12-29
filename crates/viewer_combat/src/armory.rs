@@ -3,6 +3,9 @@
 use super::*;
 use crate::spawn_ledger::{Hold, PostRules, SpawnLedger};
 
+mod foe_extra;
+pub use foe_extra::*;
+
 /// The on-screen names of the abilities the armory read, by id, so the log
 /// and the bar can name a real ability.
 pub static ABILITY_NAMES: std::sync::Mutex<Option<std::collections::HashMap<AbilityId, String>>> =
@@ -266,6 +269,10 @@ pub struct AreaEnemySpec {
     pub dual_wielding: bool,
     /// The melee weapon the enemy carries, for how it avoids attacks.
     pub blade: sim::Blade,
+    /// What its record says beside its fight.
+    pub extra: std::sync::Arc<FoeExtra>,
+    /// The ability it uses when its fight ends in peace.
+    pub combat_end: Option<AbilityId>,
 }
 
 /// The melee weapon a set of weapon meshes holds, for how its holder
@@ -3740,13 +3747,16 @@ pub fn spawn_enemy(
             return;
         }
     };
-    let fight = swtor_combat_data::arsenal::npc_fight(
+    let mut fight = swtor_combat_data::arsenal::npc_fight(
         &source,
         &armory.tables,
         &armory.keys,
         &fields,
         &armory.practice,
     );
+    let extra = read_foe_extra(&source, &record);
+    let combat_end =
+        add_combat_end_ability(&extra, &source, &armory.tables, &armory.keys, &mut fight);
     let (level, max_hp, rank) = (fight.level, fight.max_hp, fight.rank);
     let toughness = fight.toughness;
     let kit = fight.kit;
@@ -3878,14 +3888,13 @@ pub fn spawn_enemy(
     brain.attack_waves = kit.attack_waves.clone();
     unit.brain = Some(brain);
     unit.passives = kit.passives.as_slice().into();
+    unit.knockback_immune = extra.npc.knockback_immune;
+    unit.combat_end_ability = combat_end;
     g.world.units.push(unit);
     walk.foes.insert(
         id,
         FoeWalk {
-            motion: viewer::collision::Motion {
-                feet: bevy_to_area(at),
-                ..Default::default()
-            },
+            motion: first_motion(&extra, bevy_to_area(at)),
             moving: false,
             ..Default::default()
         },
@@ -4465,6 +4474,8 @@ pub fn arm_area_enemies(
                 });
                 unit.brain = Some(brain);
                 unit.passives = spec.fight.kit.passives.as_slice().into();
+                unit.knockback_immune = spec.extra.npc.knockback_immune;
+                unit.combat_end_ability = spec.combat_end;
                 if phase_visible {
                     g.world.units.push(unit);
                 } else {
@@ -4473,10 +4484,7 @@ pub fn arm_area_enemies(
                 walk.foes.insert(
                     id,
                     FoeWalk {
-                        motion: viewer::collision::Motion {
-                            feet: bevy_to_area(at),
-                            ..Default::default()
-                        },
+                        motion: first_motion(&spec.extra, bevy_to_area(at)),
                         moving: false,
                         active: phase_visible,
                         ..Default::default()
@@ -4881,6 +4889,9 @@ impl EnemyReader {
             &armory.practice,
             solo_flashpoint,
         );
+        let extra = read_foe_extra(source, record);
+        let combat_end =
+            add_combat_end_ability(&extra, source, &armory.tables, &armory.keys, &mut fight);
         let weapons =
             viewer::appearance::weapon_meshes_for_record(install, &armory.catalog, &fields, "bmf");
         if fight.kit.bar.is_empty() {
@@ -4924,6 +4935,8 @@ impl EnemyReader {
             reach_cm,
             dual_wielding: weapons.dual_wielding(),
             blade: blade_of_meshes(&weapons),
+            extra,
+            combat_end,
         }))
     }
 }
@@ -5596,6 +5609,11 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
             continue;
         }
         add_kit(&mut g.world, kit);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &armory.catalog,
+            install,
+        };
+        let extra = read_foe_extra(&source, record);
         // The last look's passives come off before this one's go in.
         g.world.settle(id);
         let health = fight.max_hp;
@@ -5622,6 +5640,7 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
             brain.attack_waves = kit.attack_waves.clone();
             u.brain = Some(brain);
             u.passives = kit.passives.as_slice().into();
+            u.knockback_immune = extra.npc.knockback_immune;
         }
         g.foe_records.insert(id, record.to_string());
         g.foe_levels.insert(id, fight.level);
@@ -5772,6 +5791,8 @@ mod event_pair_tests {
                 reach_cm: 500,
                 dual_wielding: false,
                 blade: sim::Blade::None,
+                extra: Default::default(),
+                combat_end: None,
             })
         };
         cache.insert(open_key.clone(), make_spec(400_000));
