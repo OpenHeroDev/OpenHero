@@ -863,6 +863,8 @@ pub(crate) struct SavedGear {
     pub equipped: Vec<(u8, String)>,
     /// (bag slot 1..=50, item record).
     pub bag: Vec<(u8, String)>,
+    /// (bag slot 1..=50, how many) for the stacks of more than one.
+    pub counts: Vec<(u8, u32)>,
     pub hide_helmet: bool,
     pub unlocked: Option<u32>,
     pub active: u32,
@@ -900,6 +902,7 @@ impl SavedGear {
     }
 
     /// Lines: `equip <slot> <record>`, `bag <slot> <record>`,
+    /// `count <bag slot> <n>`,
     /// `hide_helmet 0|1`, `outfits <unlocked> <active>`,
     /// `outfit <id> <favorite 0|1> <name…>`,
     /// `stamp <outfit id> <slot> <quality> <record> <icon> <name…>`,
@@ -910,6 +913,14 @@ impl SavedGear {
         for line in text.lines().map(str::trim) {
             let mut words = line.split_whitespace();
             match words.next() {
+                Some("count") => {
+                    if let (Some(slot), Some(n)) = (
+                        words.next().and_then(|s| s.parse().ok()),
+                        words.next().and_then(|s| s.parse().ok()),
+                    ) {
+                        out.counts.push((slot, n));
+                    }
+                }
                 Some("equip" | "bag") => {
                     let (Some(slot), Some(record)) =
                         (words.next().and_then(|s| s.parse().ok()), words.next())
@@ -1017,6 +1028,9 @@ impl SavedGear {
         for (slot, record) in &self.bag {
             s += &format!("bag {slot} {record}\n");
         }
+        for (slot, n) in &self.counts {
+            s += &format!("count {slot} {n}\n");
+        }
         s += &format!("hide_helmet {}\n", u8::from(self.hide_helmet));
         if let Some(unlocked) = self.unlocked {
             s += &format!("outfits {unlocked} {}\n", self.active);
@@ -1066,6 +1080,15 @@ impl SavedGear {
                 .collect(),
             bag: (0..inventory.bag.len())
                 .filter_map(|i| Some(((i + 1) as u8, record(&inventory.bag[i])?)))
+                .collect(),
+            counts: inventory
+                .bag
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    let n = item.as_ref()?.stack_count;
+                    (n > 1).then_some(((i + 1) as u8, n))
+                })
                 .collect(),
             hide_helmet: inventory.hide_helmet,
             unlocked: Some(outfits.unlocked),

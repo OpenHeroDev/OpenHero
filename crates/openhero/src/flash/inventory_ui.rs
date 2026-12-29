@@ -729,16 +729,26 @@ pub(crate) struct Seed {
     pub hide_helmet: bool,
 }
 
+/// Gives saved bag items their stack counts, by bag slot. An item without a
+/// saved count is a single one.
+fn restore_counts(bag: &mut [(u8, ItemEntry, String)], counts: &[(u8, u32)]) {
+    for (slot, item, _) in bag {
+        if let Some((_, count)) = counts.iter().find(|(at, _)| at == slot) {
+            item.stack_count = (*count).max(1);
+        }
+    }
+}
+
 pub(crate) fn resolve_seed(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
 ) -> Seed {
     let key = seed_key();
     let style = crate::charselect::style();
-    let (equipped, bag, hide_helmet) = match super::outfitter::SavedGear::load() {
+    let (equipped, bag, counts, hide_helmet) = match super::outfitter::SavedGear::load() {
         Some(mut saved) => {
             fit_starters(&mut saved.equipped, &saved.bag, style);
-            (saved.equipped, saved.bag, saved.hide_helmet)
+            (saved.equipped, saved.bag, saved.counts, saved.hide_helmet)
         }
         None => {
             let given: Vec<(u8, String)> = std::env::var("OPENHERO_GIVE_ITEMS")
@@ -759,7 +769,7 @@ pub(crate) fn resolve_seed(
                 .enumerate()
                 .map(|(i, r)| ((i + 1) as u8, r))
                 .collect();
-            (starter_records(origin(), style), given, false)
+            (starter_records(origin(), style), given, Vec::new(), false)
         }
     };
     let records: Vec<String> = equipped
@@ -780,7 +790,8 @@ pub(crate) fn resolve_seed(
             .collect()
     };
     let equipped = take(equipped);
-    let bag = take(bag);
+    let mut bag = take(bag);
+    restore_counts(&mut bag, &counts);
     Seed {
         key,
         equipped,
@@ -1296,6 +1307,76 @@ impl PlayerInventory {
     ) -> Option<u32> {
         let item = item_from_record(install, catalog, fqn)?;
         self.put_in_bag(item, Some(fqn))
+    }
+
+    /// Adds `count` of `item`, whose record is `record`: first onto stacks of
+    /// the record that hold fewer than `most`, then in free slots. Returns how
+    /// many found room.
+    pub fn add_count(&mut self, item: &ItemEntry, record: &str, most: u32, count: u32) -> u32 {
+        let most = most.max(1);
+        let mut left = count;
+        if most > 1 {
+            let records = &self.item_records;
+            for held in self.bag.iter_mut().flatten() {
+                let has = held.stack_count.max(1);
+                if left == 0 {
+                    break;
+                }
+                if has < most && records.get(&held.id).is_some_and(|r| r == record) {
+                    let more = left.min(most - has);
+                    held.stack_count = has + more;
+                    left -= more;
+                    self.dirty = true;
+                }
+            }
+        }
+        while left > 0 {
+            let more = left.min(most);
+            let stack = ItemEntry {
+                id: 0,
+                stack_count: more,
+                ..item.clone()
+            };
+            if self.put_in_bag(stack, Some(record)).is_none() {
+                break;
+            }
+            left -= more;
+        }
+        count - left
+    }
+
+    /// Takes up to `count` items of `record` out of the bag, across every
+    /// stack of it. Returns how many were taken, which is fewer when the bag
+    /// holds fewer. Worn items stay on.
+    pub fn remove_count(&mut self, record: &str, count: u32) -> u32 {
+        let mut left = count;
+        for slot in &mut self.bag {
+            if left == 0 {
+                break;
+            }
+            let Some(held) = slot.as_mut() else {
+                continue;
+            };
+            let id = held.id;
+            if !self
+                .item_records
+                .get(&id)
+                .is_some_and(|r| r.eq_ignore_ascii_case(record))
+            {
+                continue;
+            }
+            let has = held.stack_count.max(1);
+            if has > left {
+                held.stack_count = has - left;
+                left = 0;
+            } else {
+                left -= has;
+                *slot = None;
+                self.item_records.remove(&id);
+            }
+            self.dirty = true;
+        }
+        count - left
     }
 
     /// Stores explicit sell value and armor type metadata for `id`.
@@ -2064,6 +2145,83 @@ mod tests {
             slot.get_or_insert_with(ItemEntry::default);
         }
         assert_eq!(inv.put_in_bag(ItemEntry::default(), None), None);
+    }
+
+    fn token() -> ItemEntry {
+        ItemEntry {
+            name: "Token".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_grant_fills_stacks_then_slots_and_a_full_bag_keeps_the_rest_out() {
+        const TOKEN: &str = "itm.test.token";
+        let mut inv = PlayerInventory::default();
+        assert_eq!(inv.add_count(&token(), TOKEN, 10, 25), 25);
+        let counts = |inv: &PlayerInventory| -> Vec<u32> {
+            inv.bag.iter().flatten().map(|it| it.stack_count).collect()
+        };
+        assert_eq!(counts(&inv), [10, 10, 5]);
+        // Another record does not join the stack.
+        assert_eq!(inv.add_count(&token(), "itm.test.other", 10, 1), 1);
+        // Everything else is taken: only the open stack has room.
+        for slot in inv.bag.iter_mut() {
+            slot.get_or_insert_with(ItemEntry::default);
+        }
+        assert_eq!(inv.add_count(&token(), TOKEN, 10, 8), 5);
+        assert_eq!(inv.add_count(&token(), TOKEN, 10, 8), 0);
+        // Gear does not stack.
+        let mut inv = PlayerInventory::default();
+        assert_eq!(inv.add_count(&token(), TOKEN, 1, 3), 3);
+        assert_eq!(counts(&inv), [1, 1, 1]);
+    }
+
+    #[test]
+    fn a_removal_spans_stacks_and_stops_at_none() {
+        const TOKEN: &str = "itm.test.token";
+        let mut inv = PlayerInventory::default();
+        inv.add_count(&token(), TOKEN, 10, 25);
+        inv.add_count(&token(), "itm.test.other", 10, 4);
+        assert_eq!(inv.remove_count(TOKEN, 12), 12);
+        let left = |inv: &PlayerInventory, record: &str| -> u32 {
+            inv.bag
+                .iter()
+                .flatten()
+                .filter(|it| inv.item_records.get(&it.id).is_some_and(|r| r == record))
+                .map(|it| it.stack_count)
+                .sum()
+        };
+        assert_eq!(left(&inv, TOKEN), 13);
+        assert_eq!(inv.remove_count(TOKEN, 4000), 13);
+        assert_eq!(left(&inv, TOKEN), 0);
+        assert_eq!(inv.remove_count(TOKEN, 1), 0);
+        assert_eq!(inv.remove_count("itm.unknown", 1), 0);
+        assert_eq!(left(&inv, "itm.test.other"), 4);
+    }
+
+    #[test]
+    fn stack_counts_come_back_after_a_reload() {
+        const TOKEN: &str = "itm.test.token";
+        let mut inv = PlayerInventory::default();
+        inv.add_count(&token(), TOKEN, 10, 25);
+        let outfits = super::super::outfitter::Outfits::new(vec![0], vec![0]);
+        let text = super::super::outfitter::SavedGear::of(&inv, &outfits).write();
+        let saved = super::super::outfitter::SavedGear::parse(&text).unwrap();
+        let mut bag: Vec<_> = saved
+            .bag
+            .iter()
+            .map(|(slot, record)| (*slot, token(), record.clone()))
+            .collect();
+        restore_counts(&mut bag, &saved.counts);
+        let mut back = PlayerInventory::default();
+        back.apply_seed(Seed {
+            key: "test".into(),
+            equipped: Vec::new(),
+            bag,
+            hide_helmet: false,
+        });
+        assert_eq!(back.remove_count(TOKEN, 100), 25);
     }
 
     #[test]
