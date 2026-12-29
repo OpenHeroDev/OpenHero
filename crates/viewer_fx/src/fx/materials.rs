@@ -1380,6 +1380,7 @@ impl MaterialExtension for ProjectorDecalExt {
             .mesh_key
             .contains(MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA)
         {
+            viewer::uber::keep_bloom_amount(descriptor);
             return Ok(());
         }
         let add = BlendComponent {

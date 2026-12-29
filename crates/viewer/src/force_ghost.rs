@@ -69,7 +69,23 @@ pub struct ForceGhostUniform {
     pub _pad2: u32,
 }
 
+/// Whether a body is drawn straight into the main picture, as the stealth look
+/// is. The ghost look is drawn into a picture of its own first.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ForceGhostKey {
+    pub direct: bool,
+}
+
+impl From<&ForceGhostMaterialExt> for ForceGhostKey {
+    fn from(ext: &ForceGhostMaterialExt) -> Self {
+        Self {
+            direct: ext.render_mode == 1,
+        }
+    }
+}
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+#[bind_group_data(ForceGhostKey)]
 #[data(100, ForceGhostUniform, binding_array(104))]
 #[bindless(index_table(range(100..103), binding(103)))]
 pub struct ForceGhostMaterialExt {
@@ -117,6 +133,20 @@ impl From<&ForceGhostMaterialExt> for ForceGhostUniform {
 }
 
 impl MaterialExtension for ForceGhostMaterialExt {
+    /// The ghost's own picture needs its coverage in the alpha. In the main
+    /// picture the alpha is the bloom amount of what lies behind the body.
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        key: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        if key.bind_group_data.direct {
+            crate::uber::keep_bloom_amount(descriptor);
+        }
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer/force_ghost.wgsl".into()
     }

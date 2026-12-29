@@ -232,6 +232,9 @@ impl VegetationMaterialExt {
             .shader_defs
             .iter()
             .any(|d| matches!(d, bevy::shader::ShaderDefVal::Bool(name, true) if name == "PREPASS_PIPELINE"));
+        if !prepass {
+            crate::uber::keep_bloom_amount(descriptor);
+        }
         if !prepass
             && in_prepass
             && depth_already_drawn(mesh_key, layout.0.contains(Mesh::ATTRIBUTE_COLOR))
