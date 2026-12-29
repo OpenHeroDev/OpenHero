@@ -2604,6 +2604,8 @@ mod tests {
             model,
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
         };
         let mut c = Collision::from_placed(std::slice::from_ref(&placed));
         let lift = lift_shaft().platforms.remove(0);
@@ -2794,6 +2796,8 @@ mod tests {
             model: model.clone(),
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
         };
         // One model, placed twice: two floors, not one read twice.
         let collision = Collision::from_placed(&[placed(0.0), placed(20.0)]);
@@ -3244,6 +3248,8 @@ mod tests {
             model,
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
         };
         let mut world = Collision::from_placed(&[placed]);
         world.add_triangles(floor(0.0, 10.0));
@@ -3461,6 +3467,8 @@ mod tests {
             scale: [1.0, 1.0, 1.0],
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
             model,
         };
         let mut world = Collision::from_placed(&[placed]);
@@ -3664,6 +3672,8 @@ mod tests {
             model,
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
         };
         let col = Collision::from_placed(&[placed]);
         let body = Body::default();

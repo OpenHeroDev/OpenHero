@@ -35,6 +35,12 @@ pub struct Placed {
     /// `envMaterialIndex` picks it when it is above 0 (the id is one less),
     /// otherwise its room's profile does. `None` when neither names one.
     pub env_blend: Option<u32>,
+    /// The placement lets the model into the sun's shadow maps
+    /// ([`casts_with_style`]).
+    pub casts_sun_shadow: bool,
+    /// The placement lets the model into the shadow maps of lamps
+    /// ([`casts_with_style`]).
+    pub casts_lamp_shadow: bool,
 }
 
 /// The colour a placement gives its model (`0x1aa15a81`), as four numbers.
@@ -331,6 +337,8 @@ pub fn area_models_from(
                 model,
                 tint: placed_tint(path, inst),
                 env_blend: instance_env_blend(inst).or_else(|| room_blends.get(room).copied()),
+                casts_sun_shadow: casts_with_style(inst, SUN_SHADOW_STYLE),
+                casts_lamp_shadow: casts_with_style(inst, LAMP_SHADOW_STYLE),
             });
         }
     }
@@ -354,6 +362,25 @@ fn instance_env_blend(inst: &fmt_swtor::area::Instance) -> Option<u32> {
             (ENV_MATERIAL_INDEX, fmt_swtor::area::Prop::Group(n)) if *n > 0 => Some(*n - 1),
             _ => None,
         })
+}
+
+/// The instance property that says how one placed model casts into the shadow
+/// maps of the sun.
+const SUN_SHADOW_STYLE: u32 = 0x2044_7338;
+/// The same for the shadow maps of lamps.
+const LAMP_SHADOW_STYLE: u32 = 0x9fdc_4087;
+
+/// Whether an instance casts a shadow by its casting style, the whole number
+/// in the property `style`. The styles 0 (none chosen), 1 (always) and 2
+/// (near) cast. The styles 3 (never) and 4 (only receives) do not. An instance
+/// without the property has style 1.
+fn casts_with_style(inst: &area::Instance, style: u32) -> bool {
+    let chosen = inst.props.iter().find_map(|(key, value)| match value {
+        area::Prop::Int(n) if *key == style => Some(i64::from(*n)),
+        area::Prop::Group(n) if *key == style => Some(i64::from(*n)),
+        _ => None,
+    });
+    !matches!(chosen, Some(3 | 4))
 }
 
 /// A `.gr2` model by its path as an area or a record writes it, with either
@@ -1154,6 +1181,8 @@ mod tests {
             model: Arc::new(model),
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
         }
     }
 
@@ -1165,6 +1194,28 @@ mod tests {
             ("standard_light_fog_box_suv", Some([0.5, 0.25, 1.0, 1.0]))
         );
         assert_eq!(split_tint("plain"), ("plain", None));
+    }
+
+    #[test]
+    fn a_placements_casting_style_decides_its_shadow() {
+        let casts = |props: Vec<(u32, area::Prop)>| {
+            let inst = area::Instance {
+                id: 1,
+                asset: 2,
+                props,
+            };
+            (
+                casts_with_style(&inst, SUN_SHADOW_STYLE),
+                casts_with_style(&inst, LAMP_SHADOW_STYLE),
+            )
+        };
+        assert_eq!(casts(vec![]), (true, true), "no style is style 1");
+        for (style, wanted) in [(0, true), (1, true), (2, true), (3, false), (4, false)] {
+            let sun = casts(vec![(SUN_SHADOW_STYLE, area::Prop::Int(style))]);
+            assert_eq!(sun, (wanted, true), "sun style {style}");
+            let lamp = casts(vec![(LAMP_SHADOW_STYLE, area::Prop::Group(style as u32))]);
+            assert_eq!(lamp, (true, wanted), "lamp style {style}");
+        }
     }
 
     #[test]

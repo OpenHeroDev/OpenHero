@@ -3213,6 +3213,12 @@ pub struct Flags {
     pub collides: bool,
     /// `GeometryType` is `Decal`: it lies on another surface.
     pub decal: bool,
+    /// The game draws it into shadow maps: `AlphaMode` is `None` or `Test`,
+    /// and `GeometryType` is not `Decal`. A material that names no
+    /// `AlphaMode` counts as `None`. Every blending mode is left out. This
+    /// goes by what the file says and not by the [`Alpha`] it is drawn with
+    /// here, because a few shaders replace that one.
+    pub casts_shadows: bool,
 }
 
 /// The material's [`Flags`], or `None` when its file cannot be read.
@@ -3224,6 +3230,11 @@ pub fn flags(files: &dyn Files, name: &str) -> Option<Flags> {
         hidden: material.hidden,
         collides: !material.poly_type.eq_ignore_ascii_case("ignore"),
         decal: material.decal,
+        casts_shadows: !material.decal
+            && matches!(
+                material.alpha_mode,
+                mat::AlphaMode::None | mat::AlphaMode::Test
+            ),
     })
 }
 
@@ -3574,7 +3585,8 @@ mod tests {
             assert!(surface.decal, "{name}");
             assert_eq!(surface.alpha, alpha, "{name}");
             assert!(!surface.solid(), "{name}");
-            assert!(flags(&install, name).expect(name).decal, "{name}");
+            let flags = flags(&install, name).expect(name);
+            assert!(flags.decal && !flags.casts_shadows, "{name}");
             let made = Library::default().named(&install, name).expect(name);
             assert!(made.decal, "{name}");
         }
@@ -4163,6 +4175,43 @@ mod tests {
             "{}",
             library.report()
         );
+    }
+
+    #[test]
+    fn only_solid_and_cut_out_materials_cast_shadows() {
+        let casts = |inside: &str| {
+            let text = format!("<Material><Derived>Uber</Derived>{inside}</Material>");
+            let files = Map::new().file("resources/art/a.mat", text);
+            flags(&files, r"\art\a")
+                .expect("a readable file")
+                .casts_shadows
+        };
+        assert!(casts(""), "no mode at all is a solid material");
+        for mode in ["None", "Test"] {
+            let mode = format!("<AlphaMode>{mode}</AlphaMode>");
+            assert!(casts(&mode), "{mode}");
+            assert!(
+                !casts(&format!("{mode}<GeometryType>Decal</GeometryType>")),
+                "{mode}"
+            );
+        }
+        for mode in ["Full", "MultipassFull", "Add", "Multiply"] {
+            assert!(!casts(&format!("<AlphaMode>{mode}</AlphaMode>")), "{mode}");
+        }
+        // A skin is drawn solid whatever its file says, and an effect that
+        // names no blending is drawn see-through. The file decides for both.
+        let shader = |derived: &str, mode: &str| {
+            let text = format!(
+                "<Material><Derived>{derived}</Derived><AlphaMode>{mode}</AlphaMode></Material>"
+            );
+            let files = Map::new().file("resources/art/a.mat", text);
+            flags(&files, r"\art\a")
+                .expect("a readable file")
+                .casts_shadows
+        };
+        assert!(!shader("SkinB", "Full"));
+        assert!(shader("AnimatedUVAlphaBlend", "None"));
+        assert!(flags(&Map::new(), r"\art\gone").is_none());
     }
 
     #[test]

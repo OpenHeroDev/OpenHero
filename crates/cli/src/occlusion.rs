@@ -1105,6 +1105,8 @@ mod tests {
             }),
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
         }];
         let parts = vec![PlacedPart {
             placement: 0,

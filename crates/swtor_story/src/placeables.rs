@@ -1354,6 +1354,8 @@ pub fn placeable_models_with_placements(
                 model,
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             });
             placements.push(PlaceablePlacement {
                 record: record_name.clone(),
@@ -1998,6 +2000,8 @@ mod tests {
             model: model.clone(),
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
         };
         let placement = |x: f32, role| PlaceablePlacement {
             record: "plc.lift".into(),
@@ -2242,6 +2246,8 @@ mod tests {
             model: model.clone(),
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
         };
         assert!(blocks_walking(&placed_in(FIXED_PLACEABLE_ROOM)));
         assert!(blocks_walking(&placed_in(TOGGLEABLE_PLACEABLE_ROOM)));
