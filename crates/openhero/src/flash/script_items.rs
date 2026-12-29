@@ -44,9 +44,11 @@ fn is_credits(record: &str) -> bool {
     record.eq_ignore_ascii_case(swtor_world::currencies::CREDITS_RECORD)
 }
 
-/// Takes up to `count` credits. Returns how many there were to take.
+/// Takes up to `count` credits. Returns how many there were to take. Credits
+/// given before are still queued, so they are added first.
 fn take_credits(taxis: Option<&mut crate::taxi::Taxis>, count: u32) -> u32 {
     let Some(taxis) = taxis else { return 0 };
+    crate::taxi::drain_pending_credits(taxis);
     let taken = taxis.credits().clamp(0, i64::from(count));
     if taken > 0 {
         taxis.set_credits(taxis.credits() - taken);
@@ -73,11 +75,18 @@ pub(super) fn apply(
     let (Some(install), Some(catalog)) = (ctx.install.as_deref(), ctx.catalog.as_deref()) else {
         return;
     };
+    let toon = crate::story::current_toon();
+    // A script can take currencies and credits, so the requests stay queued
+    // until this character's amounts are read.
+    let amounts_read =
+        ctx.purse.is_settled() && ctx.taxis.as_deref().is_none_or(|t| t.is_read_for(toon));
+    if !amounts_read {
+        return;
+    }
     let changes = take_bag_changes();
     if changes.is_empty() {
         return;
     }
-    let toon = crate::story::current_toon();
     let mut retry = Vec::new();
     for change in changes {
         // The player went to another character before this ran.
