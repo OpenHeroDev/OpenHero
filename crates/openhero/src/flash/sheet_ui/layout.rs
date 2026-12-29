@@ -108,8 +108,9 @@ pub(super) fn design(character: bool) -> Vec2 {
 
 /// The size of the frame around a window on a stage of `stage` pixels: SWTOR
 /// draws its windows 1 to 1 on a stage 1200 high and larger on a higher one.
-/// The frame never leaves the stage.
-pub(super) fn frame_size(character: bool, stage: Vec2) -> Vec2 {
+/// The HUD scale the player chose sizes it too. The frame never leaves the
+/// stage.
+pub(super) fn frame_size(character: bool, stage: Vec2, hud_scale: f32) -> Vec2 {
     use super::{CHARACTER_ID, INVENTORY_ID};
     let id = if character {
         CHARACTER_ID
@@ -121,7 +122,7 @@ pub(super) fn frame_size(character: bool, stage: Vec2) -> Vec2 {
     let border = Vec2::new(left + right, top + strip + bottom);
     let design = design(character);
     let room = (stage - border - Vec2::splat(8.0)).max(Vec2::splat(64.0)) / design;
-    let scale = (stage.y / 1200.0).max(1.0).min(room.x.min(room.y));
+    let scale = ((stage.y / 1200.0).max(1.0) * hud_scale.clamp(0.5, 1.5)).min(room.x.min(room.y));
     (design * scale + border).round()
 }
 
@@ -188,8 +189,10 @@ mod tests {
         ] {
             for character in [true, false] {
                 let stage = Vec2::new(w, h);
-                let size = frame_size(character, stage);
-                assert!(size.x <= w && size.y <= h, "{size} on {stage}");
+                for hud in [0.5, 1.0, 1.5] {
+                    let size = frame_size(character, stage, hud);
+                    assert!(size.x <= w && size.y <= h, "{size} on {stage}");
+                }
             }
         }
     }

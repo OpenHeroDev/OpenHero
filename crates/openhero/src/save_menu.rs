@@ -30,6 +30,8 @@ pub(crate) struct SaveMenuState {
     pub modal_rect: Option<[f32; 4]>,
     pub dirty: bool,
     pub was_open: bool,
+    /// The scale the window's contents were last built at.
+    pub drawn_scale: f32,
     pub target_char_id: Option<String>,
     pub from_char_select: bool,
 }
@@ -232,9 +234,10 @@ pub(crate) fn update_ui(
     modal_btns: Query<(&Interaction, &SaveModalBtn), Changed<Interaction>>,
     font: Option<Res<crate::flash::GameUiFont>>,
     mut rust_frames: ResMut<crate::flash::window_frame::RustWindowFrames>,
+    ui_scale: Res<UiScale>,
 ) {
-    use crate::flash::custom_menus::{LOAD_GAME_ID, SAVE_GAME_ID};
-    use crate::flash::docks::modern_window_dock_frac;
+    use crate::flash::custom_menus::{LOAD_GAME_ID, SAVE_GAME_ID, SAVE_MENU_SIZE};
+    use crate::flash::docks::{modern_window_dock_frac, panel_content_scale};
 
     let char_loaded = area.is_some() && loading.is_empty();
     let char_select_load_ok = state.from_char_select && crate::charselect::active();
@@ -487,6 +490,15 @@ pub(crate) fn update_ui(
         node.height = Val::Percent((place[3] - place[1]).max(0.001) * 100.0);
         z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(menu_id)));
         state.modal_rect = Some(place);
+        // The sizes below are for a 1080p screen, where the interface's own
+        // scale is 1.5.
+        let scale = 1.5 * panel_content_scale(menu_id, SAVE_MENU_SIZE, stage, ui_scale.0, place);
+        if (scale - state.drawn_scale).abs() > 0.005 {
+            state.drawn_scale = scale;
+            state.dirty = true;
+        }
+        node.padding = UiRect::all(Val::Px(12.0 * scale));
+        node.row_gap = Val::Px(8.0 * scale);
         let was_hidden = *vis == Visibility::Hidden;
         *vis = Visibility::Visible;
         if was_hidden || state.dirty {
@@ -497,6 +509,7 @@ pub(crate) fn update_ui(
                 &state.slots,
                 state.status.as_deref(),
                 ui_font,
+                scale,
             );
             state.dirty = false;
         }
@@ -511,6 +524,7 @@ fn rebuild_modal_ui(
     slots: &[SaveSlotMeta],
     status: Option<&str>,
     font: Option<Handle<Font>>,
+    scale: f32,
 ) {
     use crate::flash::ui_theme::{self, ButtonKind};
 
@@ -530,7 +544,7 @@ fn rebuild_modal_ui(
             };
             parent.spawn((
                 Text::new(msg),
-                ui_theme::text_font(font.as_ref(), 12.0),
+                ui_theme::text_font(font.as_ref(), 12.0 * scale),
                 TextColor(status_color),
             ));
         }
@@ -547,12 +561,12 @@ fn rebuild_modal_ui(
             .with_children(|hdr| {
                 hdr.spawn((
                     Text::new("SAVE SLOTS"),
-                    ui_theme::text_font(font.as_ref(), 12.0),
+                    ui_theme::text_font(font.as_ref(), 12.0 * scale),
                     TextColor(ui_theme::TEXT_HEADER_CYAN),
                 ));
                 hdr.spawn((
                     Text::new(format!("{} saved", slots.len())),
-                    ui_theme::text_font(font.as_ref(), 11.5),
+                    ui_theme::text_font(font.as_ref(), 11.5 * scale),
                     TextColor(ui_theme::TEXT_COUNT),
                 ));
             });
@@ -562,7 +576,7 @@ fn rebuild_modal_ui(
         parent
             .spawn(Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(5.0),
+                row_gap: Val::Px(5.0 * scale),
                 width: Val::Percent(100.0),
                 flex_grow: 1.0,
                 min_height: Val::Px(0.0),
@@ -573,7 +587,7 @@ fn rebuild_modal_ui(
                 if slots.is_empty() {
                     list.spawn((
                         Text::new("No manual saves yet for this character."),
-                        ui_theme::text_font(font.as_ref(), 12.0),
+                        ui_theme::text_font(font.as_ref(), 12.0 * scale),
                         TextColor(ui_theme::TEXT_MUTED),
                     ));
                     return;
@@ -585,10 +599,10 @@ fn rebuild_modal_ui(
                             justify_content: JustifyContent::SpaceBetween,
                             align_items: AlignItems::Center,
                             width: Val::Percent(100.0),
-                            padding: UiRect::axes(Val::Px(9.0), Val::Px(6.5)),
+                            padding: UiRect::axes(Val::Px(9.0 * scale), Val::Px(6.5 * scale)),
                             border: UiRect::all(Val::Px(1.0)),
-                            border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                            column_gap: Val::Px(7.0),
+                            border_radius: ui_theme::radius(ui_theme::RADIUS_MD * scale),
+                            column_gap: Val::Px(7.0 * scale),
                             flex_shrink: 0.0,
                             ..default()
                         },
@@ -601,13 +615,13 @@ fn rebuild_modal_ui(
                         row.spawn(Node {
                             flex_direction: FlexDirection::Column,
                             flex_grow: 1.0,
-                            row_gap: Val::Px(1.5),
+                            row_gap: Val::Px(1.5 * scale),
                             ..default()
                         })
                         .with_children(|info| {
                             info.spawn((
                                 Text::new(&slot.label),
-                                ui_theme::text_font(font.as_ref(), 11.5),
+                                ui_theme::text_font(font.as_ref(), 11.5 * scale),
                                 TextColor(ui_theme::TEXT_PRIMARY),
                             ));
                             info.spawn((
@@ -617,7 +631,7 @@ fn rebuild_modal_ui(
                                     slot.credits,
                                     format_saved_at(slot.saved_at)
                                 )),
-                                ui_theme::text_font(font.as_ref(), 10.0),
+                                ui_theme::text_font(font.as_ref(), 10.0 * scale),
                                 TextColor(ui_theme::TEXT_COUNT),
                             ));
                         });
@@ -634,9 +648,9 @@ fn rebuild_modal_ui(
                             Button,
                             primary_action,
                             Node {
-                                padding: UiRect::axes(Val::Px(9.0), Val::Px(4.0)),
+                                padding: UiRect::axes(Val::Px(9.0 * scale), Val::Px(4.0 * scale)),
                                 border: UiRect::all(Val::Px(1.0)),
-                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM * scale),
                                 ..default()
                             },
                             BackgroundColor(primary_bg),
@@ -646,7 +660,7 @@ fn rebuild_modal_ui(
                         .with_children(|b| {
                             b.spawn((
                                 Text::new(primary_label),
-                                ui_theme::text_font(font.as_ref(), 11.0),
+                                ui_theme::text_font(font.as_ref(), 11.0 * scale),
                                 TextColor(primary_text),
                             ));
                         });
@@ -655,9 +669,9 @@ fn rebuild_modal_ui(
                             Button,
                             SaveModalBtn::Delete(slot.slot_id.clone()),
                             Node {
-                                padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)),
+                                padding: UiRect::axes(Val::Px(7.0 * scale), Val::Px(4.0 * scale)),
                                 border: UiRect::all(Val::Px(1.0)),
-                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM * scale),
                                 ..default()
                             },
                             BackgroundColor(danger_bg),
@@ -667,7 +681,7 @@ fn rebuild_modal_ui(
                         .with_children(|b| {
                             b.spawn((
                                 Text::new("Delete"),
-                                ui_theme::text_font(font.as_ref(), 11.0),
+                                ui_theme::text_font(font.as_ref(), 11.0 * scale),
                                 TextColor(danger_text),
                             ));
                         });
@@ -684,9 +698,9 @@ fn rebuild_modal_ui(
                         width: Val::Percent(100.0),
                         justify_content: JustifyContent::Center,
                         align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                        padding: UiRect::axes(Val::Px(12.0 * scale), Val::Px(8.0 * scale)),
                         border: UiRect::all(Val::Px(1.0)),
-                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD * scale),
                         flex_shrink: 0.0,
                         ..default()
                     },
@@ -698,7 +712,7 @@ fn rebuild_modal_ui(
                 .with_children(|b| {
                     b.spawn((
                         Text::new("New Save"),
-                        ui_theme::text_font(font.as_ref(), 13.0),
+                        ui_theme::text_font(font.as_ref(), 13.0 * scale),
                         TextColor(primary_text),
                     ));
                 });

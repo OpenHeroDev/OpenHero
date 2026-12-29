@@ -13,9 +13,7 @@ use crate::{Game, area_stream, spawner};
 pub(crate) const TRAVEL_ID: &str = "openhero_travel";
 pub(crate) const SPAWNER_ID: &str = "openhero_spawner";
 
-#[allow(dead_code)]
 pub(crate) const TRAVEL_SHELL_SIZE: [f32; 2] = [860.0, 620.0];
-#[allow(dead_code)]
 pub(crate) const SPAWNER_SHELL_SIZE: [f32; 2] = [920.0, 680.0];
 
 #[derive(Component)]
@@ -86,6 +84,7 @@ fn list_fingerprint(
     rows: &[String],
     hint: &str,
     has_font: bool,
+    scale: f32,
 ) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     title.hash(&mut h);
@@ -94,6 +93,7 @@ fn list_fingerprint(
     rows.hash(&mut h);
     hint.hash(&mut h);
     has_font.hash(&mut h);
+    ((scale * 200.0).round() as i32).hash(&mut h);
     h.finish()
 }
 
@@ -107,6 +107,7 @@ fn populate_pick_list(
     rows: &[String],
     hint: &str,
     font: Option<&Handle<Font>>,
+    scale: f32,
 ) {
     let (input_bg, input_border) = ui_theme::input_colors(!filter.is_empty());
     commands
@@ -119,18 +120,18 @@ fn populate_pick_list(
                     width: Val::Percent(100.0),
                     justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::Center,
-                    margin: UiRect::bottom(Val::Px(6.0)),
+                    margin: UiRect::bottom(Val::Px(6.0 * scale)),
                     ..default()
                 })
                 .with_children(|hdr| {
                     hdr.spawn((
                         Text::new(title.to_string()),
-                        ui_theme::text_font(font, 15.5),
+                        ui_theme::text_font(font, 15.5 * scale),
                         TextColor(ui_theme::TEXT_HEADER_CYAN),
                     ));
                     hdr.spawn((
                         Text::new(count_label.to_string()),
-                        ui_theme::text_font(font, 13.0),
+                        ui_theme::text_font(font, 13.0 * scale),
                         TextColor(ui_theme::TEXT_COUNT),
                     ));
                 });
@@ -142,12 +143,12 @@ fn populate_pick_list(
                 .spawn((
                     Node {
                         width: Val::Percent(100.0),
-                        padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
-                        margin: UiRect::axes(Val::Px(0.0), Val::Px(8.0)),
+                        padding: UiRect::axes(Val::Px(10.0 * scale), Val::Px(6.0 * scale)),
+                        margin: UiRect::axes(Val::Px(0.0), Val::Px(8.0 * scale)),
                         border: UiRect::all(Val::Px(1.0)),
-                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD * scale),
                         align_items: AlignItems::Center,
-                        column_gap: Val::Px(6.0),
+                        column_gap: Val::Px(6.0 * scale),
                         ..default()
                     },
                     BackgroundColor(input_bg),
@@ -156,7 +157,7 @@ fn populate_pick_list(
                 .with_children(|bar| {
                     bar.spawn((
                         Text::new("FILTER:"),
-                        ui_theme::text_font(font, 12.0),
+                        ui_theme::text_font(font, 12.0 * scale),
                         TextColor(ui_theme::TEXT_MUTED),
                     ));
                     bar.spawn((
@@ -165,7 +166,7 @@ fn populate_pick_list(
                         } else {
                             filter.to_string()
                         }),
-                        ui_theme::text_font(font, 13.5),
+                        ui_theme::text_font(font, 13.5 * scale),
                         TextColor(if filter.is_empty() {
                             ui_theme::TEXT_MUTED
                         } else {
@@ -180,10 +181,10 @@ fn populate_pick_list(
                     Node {
                         flex_grow: 1.0,
                         flex_direction: FlexDirection::Column,
-                        padding: UiRect::all(Val::Px(6.0)),
-                        row_gap: Val::Px(3.0),
+                        padding: UiRect::all(Val::Px(6.0 * scale)),
+                        row_gap: Val::Px(3.0 * scale),
                         border: UiRect::all(Val::Px(1.0)),
-                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                        border_radius: ui_theme::radius(ui_theme::RADIUS_MD * scale),
                         overflow: Overflow::clip(),
                         ..default()
                     },
@@ -198,9 +199,9 @@ fn populate_pick_list(
                         let mut row_cmd = list.spawn((
                             Node {
                                 width: Val::Percent(100.0),
-                                padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
+                                padding: UiRect::axes(Val::Px(8.0 * scale), Val::Px(4.0 * scale)),
                                 border: UiRect::all(Val::Px(1.0)),
-                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+                                border_radius: ui_theme::radius(ui_theme::RADIUS_SM * scale),
                                 ..default()
                             },
                             BackgroundColor(if picked {
@@ -219,7 +220,7 @@ fn populate_pick_list(
                         }
                         row_cmd.with_child((
                             Text::new(line.clone()),
-                            ui_theme::text_font(font, 13.5),
+                            ui_theme::text_font(font, 13.5 * scale),
                             TextColor(if picked {
                                 ui_theme::TEXT_PRIMARY
                             } else {
@@ -230,15 +231,15 @@ fn populate_pick_list(
                 });
 
             let (mut div_node, div_bg) = ui_theme::divider_node();
-            div_node.margin = UiRect::top(Val::Px(8.0));
+            div_node.margin = UiRect::top(Val::Px(8.0 * scale));
             parent.spawn((div_node, div_bg));
 
             parent.spawn((
                 Text::new(hint.to_string()),
-                ui_theme::text_font(font, 12.0),
+                ui_theme::text_font(font, 12.0 * scale),
                 TextColor(ui_theme::TEXT_MUTED),
                 Node {
-                    margin: UiRect::top(Val::Px(6.0)),
+                    margin: UiRect::top(Val::Px(6.0 * scale)),
                     ..default()
                 },
             ));
@@ -257,6 +258,7 @@ pub(crate) fn update_docks(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut rust_frames: ResMut<RustWindowFrames>,
     mut roots: Query<(Entity, &mut Node, &mut Visibility, &mut GlobalZIndex)>,
+    ui_scale: Res<UiScale>,
 ) {
     let Some(overlay) = overlay.as_deref_mut() else {
         return;
@@ -308,6 +310,8 @@ pub(crate) fn update_docks(
     if let Some(frac) = travel_rect
         && let Some(p) = picker.as_deref()
     {
+        let scale =
+            docks::panel_content_scale(TRAVEL_ID, TRAVEL_SHELL_SIZE, stage, ui_scale.0, frac);
         let root = match state.travel.root {
             Some(e) => e,
             None => {
@@ -339,6 +343,7 @@ pub(crate) fn update_docks(
             node.top = Val::Percent(frac[1] * 100.0);
             node.width = Val::Percent((frac[2] - frac[0]).max(0.01) * 100.0);
             node.height = Val::Percent((frac[3] - frac[1]).max(0.01) * 100.0);
+            node.padding = UiRect::all(Val::Px(12.0 * scale));
             z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(TRAVEL_ID)));
             *vis = Visibility::Inherited;
         }
@@ -354,6 +359,7 @@ pub(crate) fn update_docks(
             &rows,
             hint,
             font_handle.is_some(),
+            scale,
         );
         if state.travel.fingerprint != fp {
             state.travel.fingerprint = fp;
@@ -366,6 +372,7 @@ pub(crate) fn update_docks(
                 &rows,
                 hint,
                 font_handle.as_ref(),
+                scale,
             );
         }
     } else if let Some(root) = state.travel.root
@@ -381,6 +388,8 @@ pub(crate) fn update_docks(
     if let Some(frac) = spawner_rect
         && let Some(ep) = enemy_picker.as_deref()
     {
+        let scale =
+            docks::panel_content_scale(SPAWNER_ID, SPAWNER_SHELL_SIZE, stage, ui_scale.0, frac);
         let root = match state.spawner.root {
             Some(e) => e,
             None => {
@@ -412,6 +421,7 @@ pub(crate) fn update_docks(
             node.top = Val::Percent(frac[1] * 100.0);
             node.width = Val::Percent((frac[2] - frac[0]).max(0.01) * 100.0);
             node.height = Val::Percent((frac[3] - frac[1]).max(0.01) * 100.0);
+            node.padding = UiRect::all(Val::Px(12.0 * scale));
             z.set_if_neq(GlobalZIndex(rust_frames.content_z_index(SPAWNER_ID)));
             *vis = Visibility::Inherited;
         }
@@ -425,6 +435,7 @@ pub(crate) fn update_docks(
             &pl.rows,
             &pl.hint,
             font_handle.is_some(),
+            scale,
         );
         if state.spawner.fingerprint != fp {
             state.spawner.fingerprint = fp;
@@ -437,6 +448,7 @@ pub(crate) fn update_docks(
                 &pl.rows,
                 &pl.hint,
                 font_handle.as_ref(),
+                scale,
             );
         }
     } else if let Some(root) = state.spawner.root

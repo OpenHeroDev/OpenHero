@@ -245,6 +245,46 @@ pub(crate) fn insets(menu_id: &str) -> [f32; 4] {
     ]
 }
 
+/// The size of the frame of a window whose inside has no layout units of its
+/// own, on a stage of `stage` pixels. `design` is the frame's size on a 1080p
+/// stage at 100% HUD scale. The frame always fits the stage.
+pub(crate) fn panel_frame_size(
+    menu_id: &str,
+    design: [f32; 2],
+    stage: Vec2,
+    hud_scale: f32,
+) -> Vec2 {
+    let (border, body) = panel_border_and_body(menu_id, design);
+    let room = (stage - border - Vec2::splat(24.0)).max(Vec2::splat(64.0)) / body;
+    let scale = ((stage.y / 1080.0).clamp(1.0, 2.5) * hud_scale.clamp(0.5, 1.5))
+        .max(SMALLEST_PANEL)
+        .min(room.min_element());
+    (body * scale + border).round()
+}
+
+/// The least a panel shrinks to: below this its text cannot be read.
+const SMALLEST_PANEL: f32 = 0.6;
+
+fn panel_border_and_body(menu_id: &str, design: [f32; 2]) -> (Vec2, Vec2) {
+    let [left, top, right, bottom] = insets(menu_id);
+    let border = Vec2::new(left + right, top + bottom);
+    (border, Vec2::from_array(design) - border)
+}
+
+/// What to multiply the sizes inside such a window by, `place` being its
+/// inside in screen fractions: 1 at the design size with `ui_scale` 1.
+pub(crate) fn panel_content_scale(
+    menu_id: &str,
+    design: [f32; 2],
+    stage: Vec2,
+    ui_scale: f32,
+    place: [f32; 4],
+) -> f32 {
+    let (_, body) = panel_border_and_body(menu_id, design);
+    let inside = stage * Vec2::new(place[2] - place[0], place[3] - place[1]);
+    (inside / body).min_element().max(0.2) / ui_scale.max(0.1)
+}
+
 /// Computes the docked Bevy interior rectangle in screen fractions
 /// `[left, top, right, bottom]` (`0.0..=1.0`) from the live [`RustWindowFrames`]
 /// bounds, so the interior moves in the same frame as the window around it.
@@ -341,5 +381,41 @@ pub(super) fn step_aside(
         if *v != np_want {
             *v = np_want;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panels_fit_the_stage_and_follow_the_hud_scale() {
+        use crate::flash::custom_menus::{LOAD_GAME_ID, SAVE_MENU_SIZE, SPAWNER_MENU_SIZE};
+        for design in [SAVE_MENU_SIZE, SPAWNER_MENU_SIZE] {
+            for stage in [
+                Vec2::new(614.0, 384.0),
+                Vec2::new(1280.0, 720.0),
+                Vec2::new(1280.0, 800.0),
+                Vec2::new(1920.0, 1080.0),
+                Vec2::new(3840.0, 2160.0),
+            ] {
+                let mut last = Vec2::ZERO;
+                for hud in [0.5, 0.75, 1.0, 1.5] {
+                    let size = panel_frame_size(LOAD_GAME_ID, design, stage, hud);
+                    assert!(size.x <= stage.x && size.y <= stage.y, "{size} on {stage}");
+                    assert!(size.x >= last.x && size.y >= last.y);
+                    last = size;
+                }
+            }
+        }
+        let deck = Vec2::new(1280.0, 800.0);
+        let at = |hud| panel_frame_size(LOAD_GAME_ID, SAVE_MENU_SIZE, deck, hud);
+        assert!(at(0.7).x < at(0.8).x && at(0.8).x < at(1.0).x);
+        // Unchanged at 1080p and 100%.
+        let hd = Vec2::new(1920.0, 1080.0);
+        assert_eq!(
+            panel_frame_size(LOAD_GAME_ID, SAVE_MENU_SIZE, hd, 1.0).to_array(),
+            SAVE_MENU_SIZE
+        );
     }
 }

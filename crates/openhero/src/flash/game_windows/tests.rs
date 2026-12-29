@@ -70,8 +70,10 @@ fn every_window_has_a_frame_that_fits_the_stage() {
             Vec2::new(2560.0, 1440.0),
             Vec2::new(3840.0, 2160.0),
         ] {
-            let size = layout::frame_size(win, stage);
-            assert!(size.x <= stage.x && size.y <= stage.y, "{win:?} on {stage}");
+            for hud in [0.5, 1.0, 1.5] {
+                let size = layout::frame_size(win, stage, hud);
+                assert!(size.x <= stage.x && size.y <= stage.y, "{win:?} on {stage}");
+            }
         }
     }
     assert!(frame_spec("openhero_wardrobe").is_none());

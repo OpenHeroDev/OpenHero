@@ -29,7 +29,7 @@ use crate::portrait::VirtualRoomState;
 /// Custom Flash menu ID for the SWTOR `DockedPanel` shell hosting the Wardrobe.
 pub(crate) const WARDROBE_ID: &str = "openhero_wardrobe";
 
-const SHELL_SIZE: [f32; 2] = [1360.0, 840.0];
+pub(crate) const SHELL_SIZE: [f32; 2] = [1360.0, 840.0];
 /// The height the window is laid out for, in UI pixels.
 const DESIGN_HEIGHT: f32 = 740.0;
 
