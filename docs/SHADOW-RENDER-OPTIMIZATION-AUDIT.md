@@ -300,9 +300,9 @@ Adding a smooth distance fade in `vegetation.wgsl` removes hard grass chunk popp
 Defined in `crates/input/src/options.rs:529-588`, `crates/tuning/src/sets.rs:59-61`, and `crates/openhero/src/scene_setup.rs:115-190, 336-515`:
 
 - **Low:** `DirectionalLightShadowMap { size: 1024 }`, `3` cascades, no lamp shadows, `PointLightShadowMap` unset (Bevy default `1024`).
-- **Medium (default):** `DirectionalLightShadowMap { size: 1024 }`, `4` cascades, a shadow for every casting lamp in reach, `PointLightShadowMap` unset (Bevy default `1024`).
-- **High:** `DirectionalLightShadowMap { size: 2048 }`, `4` cascades, a shadow for every casting lamp in reach, `PointLightShadowMap` unset (Bevy default `1024`).
-- **Directional cascade bounds:** `shadow_distance` default `140 m` (range `40..=260 m`), `minimum_distance: 0.1 m`, `first_cascade_far_bound: 9.1 m` at `140 m`, `overlap_proportion: 0.1`.
+- **Medium (default):** `DirectionalLightShadowMap { size: 1024 }`, `4` cascades, a shadow for every casting lamp in reach (none on the Low and Medium graphics presets), `PointLightShadowMap` unset (Bevy default `1024`).
+- **High:** `DirectionalLightShadowMap { size: 2048 }`, `4` cascades, a shadow for every casting lamp in reach (none on the Low and Medium graphics presets), `PointLightShadowMap` unset (Bevy default `1024`).
+- **Directional cascade bounds:** `shadow_distance` default `140 m` (range `40..=500 m`), `minimum_distance: 0.1 m`, `first_cascade_far_bound: 9.1 m` at `140 m`, `overlap_proportion: 0.1`.
 - **Biases and filtering:** directional `shadow_depth_bias: 0.02`, `shadow_normal_bias: 1.6`; room lamp `shadow_depth_bias: (0.015 + modifier).clamp(0.001, 0.25)`, `shadow_normal_bias: 0.8`; `lamp_shadow_reach: 30.0 m`; `ShadowFilteringMethod` unset (Bevy default `Hardware2x2` for local lights, custom 7-tap dithered PCF for directional lights).
 
 ### All 28 3D Material Pipelines and 1 UI Material

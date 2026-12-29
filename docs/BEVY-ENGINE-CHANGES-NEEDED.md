@@ -78,6 +78,11 @@ for a solid surface, so such a surface blooms fully.
 
 - The known cases are the grey stand-ins shown while an area loads, the wounds
   of cut limbs and the ring of the practice area.
+- A see-through plain material raises the bloom amount of the surface behind it
+  by its own opacity. Its blend should leave the alpha alone. The known cases
+  are the lightsaber smears, the marks on bodies and walls that are blended,
+  particles and effect models that use a plain material, the target ring and
+  the mission markers.
 - The change belongs in `src/render/pbr.wgsl`. A solid plain material would
   write 0, except where the picture's alpha means coverage.
 - These cases can also be fixed one by one with an OpenHero material, without a

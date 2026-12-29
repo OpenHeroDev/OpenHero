@@ -97,7 +97,7 @@ Given clip-space distance `dist = length(clip_pos.xyz)` and view distance `view_
 
 1. `fog_amt = saturate(dist * FogParams1.x) * FogParams0.x + saturate(dist * FogParams1.y - FogParams1.z) * FogParams0.y`
 2. `fog_col = IsTwoColorFog ? (FogColor0.rgb + FogColorRange.rgb * saturate(dist * FogParams0.z - FogParams0.w)) : FogColor0.rgb`
-3. When `IsTwoColorFog` is enabled, elevation blend `sky_t = saturate(((worldPos.y - cameraPos.y) * 1.75) / view_dist)` blends `fog_col = lerp(fog_col, FogColorSky.rgb, sky_t)` and boosts `fog_amt = fog_amt * (1.0 + sky_t * sky_fog_boost)`.
+3. When `IsTwoColorFog` is enabled, elevation blend `sky_t = saturate(((worldPos.y - cameraPos.y) * 1.75) / view_dist)` blends `fog_col = lerp(fog_col, FogColorSky.rgb, sky_t)` and scales `fog_amt = fog_amt * (1.0 + sky_t * (sky_fog_boost - 1.0))`, so a value of 1 changes nothing.
 4. `out.rgb = saturate(lerp(lit, fog_col, fog_amt) + minReturnColor)` (default `minReturnColor = vec3(0.005882)`).
 5. When `#emissive` is enabled, emissive adds after fog: `out.rgb += D.rgb * diffuseFlatColorProp.rgb * emissive_mask * saturate(1.4 - fog_amt)`.
 
@@ -115,8 +115,8 @@ Point, spot, and projected lights execute as additive forward passes over affect
 
 1. Sample `lightIlluminationMap` (projected cone/gobo) and `lightFalloffMap` at `(radial_dist, 0.5)`.
 2. `atten = illum.rgb * falloff.rgb`; discard fragment if `dot(vec3(1.0), atten) < 0.0078125`.
-3. Sample `rampLightMap` at `(NdotL * 0.484375 + 0.5, shadow * 0.5 + 0.25)` and multiply by:
-   `ramp_col * 1.05 * (0.5 + shadow * 0.15 * saturate(NdotL) + saturate(saturate(-0.25 - NdotL) + shadow) * 0.45) * diffuseLightColor.rgb * atten`.
+3. Sample `rampLightMap` at `(NdotL * 0.484375 + 0.5, shadow * ao * 0.5 + 0.25)` and multiply by the line below. With ambient occlusion, `ao_light` is `(saturate(shadow - 0.15) * (1 - ao) + ao) * (1 + 0.05 * ao)`. Without it, `ao` is 1 and `ao_light` is 1.05:
+   `ramp_col * ao_light * (0.5 + shadow * 0.15 * saturate(NdotL) + saturate(saturate(-0.25 - NdotL) + shadow) * 0.45) * diffuseLightColor.rgb * atten`.
 4. Evaluate the same Phong specular (`G.a * 63.0 + 1.0`), stylized rim (with fixed multiplier `1.5`), contrast curve `pow(abs(lit), 1.08 - 0.13 * NdotL * shadow)`, and fog.
 
 ## 4. Character Shader Equations
@@ -177,6 +177,6 @@ Point, spot, and projected lights execute as additive forward passes over affect
 | Hair (`HairC`) | `directionMap` anisotropic LUT + `HuePixel` occlusion `lerp(r, 1, r * bri)` | `hair.wgsl` on top of Bevy PBR; `palette.rs` uses raw `r` | Moderate: palette occlusion formula and lighting model differ. |
 | Eyes (`Eye`) | Dual `pow(9)` iris + `pow(25)` cornea glint + `+0.3/+0.2` lift | `eye.wgsl` on top of Bevy PBR | Moderate: different specular exponents and missing ambient lift. |
 | Garment (`Garment`) | `pow(|N·H|, 7)` sheen + Phong (`gloss.a * 64 + 1`) + ramp | `garment.wgsl` only runs CAS sharpening + Bevy PBR | Major: missing ramp lighting, sheen, and Phong specular. |
-| Terrain (`TerrainAntiTile`) | Same `Uber` ramp + Phong + rim + sky reflection + contrast curve + distant anti-tile | `terrain_splat.wgsl` / `terrain_hms.wgsl` on Bevy PBR | Major: missing `Uber` lighting model and contrast curve. |
+| Terrain (`Uber`, and `TerrainAntiTile` for a few Tython materials) | Same `Uber` ramp + Phong + rim + sky reflection + contrast curve + distant anti-tile | `terrain_splat.wgsl` / `terrain_hms.wgsl` on Bevy PBR | Major: missing `Uber` lighting model and contrast curve. |
 | Bloom | Alpha-channel bloom mask + 3-tier composite (`0.4 / 0.7 / 1.0`) | Bevy HDR `Bloom` | Moderate: HDR threshold bloom instead of per-material alpha-channel bloom mask. |
 | 3D Color LUT | 32x32x32 3D LUT at `rgb * 0.96875 + 0.015625` | `colorcube.wgsl` at `(dims - 1)/dims * srgb + 0.5/dims` | **Exact match** (for 32x32x32 LUTs). |

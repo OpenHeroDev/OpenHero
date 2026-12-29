@@ -3,7 +3,7 @@
 //!
 //! Replaces Bevy's default HDR `Bloom` and the standalone `ColorCube` pass with
 //! a single `Core3d` pipeline:
-//! - Tier 1 (1/4 res): Karis-averaged bright-pass extract + 7-tap separable blur
+//! - Tier 1 (1/4 res): Karis-averaged extract of each pixel's bloom amount + 7-tap separable blur
 //! - Tier 2 (1/8 res): downsample + 7-tap separable blur
 //! - Tier 3 (1/16 res): downsample + 7-tap separable blur
 //! - Composite: 4-tap full-res combine (1 scene + 1 bilinear tap per tier)

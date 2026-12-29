@@ -159,7 +159,7 @@ fog_colour = IsTwoColorFog ? FogColor0.rgb + FogColorRange.rgb * saturate(dist *
                           : FogColor0.rgb
 ```
 
-When two-colour fog is on, the elevation blend uses `sky_t = saturate(((world.y - camera.y) * 1.75) / view_dist)`, blends toward `FogColorSky`, and scales the fog amount by `1 + sky_t * FogColorSky.w`.
+When two-colour fog is on, the elevation blend uses `sky_t = saturate(((world.y - camera.y) * 1.75) / view_dist)`, blends toward `FogColorSky`, and scales the fog amount by `1 + sky_t * (FogColorSky.w - 1)`, so a value of 1 changes nothing.
 
 ### 5.7 Bloom mask
 
@@ -289,7 +289,7 @@ The projection is inside a branch that the shipped effect enables for this mater
 
 ### 6.6 TerrainAntiTile
 
-`TerrainAntiTile` uses the `Uber` lighting skeleton with the terrain splat. The base pass is documented in `SHADER-LIGHTING-MATH-SPEC.md` section 2. The anti-tile stage blends a second material sample at distance so that the repeated tile pattern breaks up. The distant sample uses the terrain mask scale and offset, and the blend range is `blendRangeInner` to `blendRangeOuter`.
+`TerrainAntiTile` uses the `Uber` lighting skeleton with the terrain splat. The base pass is documented in `SHADER-LIGHTING-MATH-SPEC.md` section 2. Few terrain materials use it: 76 of the 79 terrain materials that were checked derive from `Uber`, and the other three belong to Tython. The anti-tile stage blends in a second, turned copy of the texture with distance, so that the repeated tile pattern breaks up. The weight of the copy is `saturate((d - 1.5) * 0.25)`, where `d` is the distance in units of ten metres.
 
 ### 6.7 Vegetation, VegetationHighQuality, Grass, Tree
 
@@ -323,9 +323,9 @@ Grass uses the same contrast curve with `luma(back)`.
 
 `Tree` uses the same model for `branch`, `leaf`, `leafMesh`, and `frond` techniques. The leaf techniques add the alpha test and the leaf-angle wind rotation. The branch technique uses the bark texture and no translucency.
 
-`VegetationHighQuality` adds two normal-map samples and a per-vertex ambient term. Its technique list also includes the emissive and envmap permutations. The lighting skeleton is the same as `Vegetation`.
+`VegetationHighQuality` adds a normal map and a highlight from the gloss map to the lighting of `Vegetation`. The highlight also sets how much the leaf blooms. Its technique list also includes the emissive and envmap permutations.
 
-`vegetationParams1` and `vegetationParams2` are material inputs, and both default to `(1, 1, 1, 1)`.
+`vegetationParams1` and `vegetationParams2` are material inputs. They default to `(0.5, 100, 1, 0.3)` and `(1, 1, 1, 0)`.
 
 ### 6.8 Water
 
@@ -1441,7 +1441,7 @@ The families differ in what else they bind.
 - 83 read `lightInv_x`, `lightInv_y`, and `lightInv_z`. These build a light-space basis. The projector shaders use it to turn the vertex position into projection coordinates: `o2.xyz = normalize(lightSpacePosition) * 2 - 1`. The character shaders use it to pass the light-space view vector.
 - 34 read `WindMatrices` or `WindMatrixOffset`. These are the vegetation and tree shaders. They transform each vertex by up to four wind matrices, weighted by the vertex colour and the wind weights in the UV channels.
 - 21 read `terrainNodeScale`, `terrainMaskScale`, or `uvscale`. These are the heightmap, terrain, and terrain-brush shaders. They build the world position from the heightmap grid instead of from the mesh position.
-- 52 read the fog constants `FogColor0`, `FogColorRange`, `FogParams0`, `FogParams1`, and `IsTwoColorFog`. They write the fog colour and density to an interpolator, so the pixel shader only adds the term. Most `minspec_` vertex shaders are in this group. The unlit exceptions are `minspec_Cloud`, `minspec_EmissiveOnly`, `minspec_NoShadeTex`, and `minspec_Water`, whose vertex shaders carry no fog constants. The full-quality Uber, atlas, and character vertex shaders also carry no fog constants, so their pixel shaders compute fog from the view depth instead.
+- 52 read the fog constants `FogColor0`, `FogColorRange`, `FogParams0`, `FogParams1`, and `IsTwoColorFog`. They write the fog colour and density to an interpolator, so the pixel shader only adds the term. Most `minspec_` vertex shaders are in this group. The unlit exceptions are `minspec_Cloud`, `minspec_EmissiveOnly`, `minspec_NoShadeTex`, and `minspec_Water`, whose vertex shaders carry no fog constants. The full-quality Uber, atlas, and character vertex shaders also carry no fog constants, so their pixel shaders compute fog from the distance to the camera instead.
 - One vertex shader has no constants at all. It is the full-screen quad passthrough: `o0 = position`, `o0.w = 1`, and `o1 = texcoord0`. The post-processing chain, `Holo`, and `RTCopy` use it.
 - The `FowHex` vertex shader has its own path. It maps the hex cell with `o0.xy = fowParams.z * position.xy + fowParams.xy`, copies that to `o1.xy`, and writes the raw position to `o1.zw`.
 
