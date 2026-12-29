@@ -130,6 +130,21 @@ const VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE: u32 = 64u;
 @group(0) @binding(38) var dfg_lut_sampler: sampler;
 #endif // DFG_LUT
 
+// OpenHero change: spot shadow maps have their own texture and per-light data. Read them through
+// `bevy_pbr::spot_shadow`.
+#ifdef NO_ARRAY_TEXTURES_SUPPORT
+@group(0) @binding(39) var spot_shadow_textures: texture_depth_2d;
+#else
+@group(0) @binding(39) var spot_shadow_textures: texture_depth_2d_array;
+#endif
+// NOTE: the 6 must match SPOT_SHADOW_STORAGE_BUFFER_COUNT and the array size must match
+// MAX_UNIFORM_SPOT_SHADOWS in bevy_pbr/src/render/spot_shadow.rs
+#if AVAILABLE_STORAGE_BUFFER_BINDINGS >= 6
+@group(0) @binding(40) var<storage> spot_shadow_views: array<types::SpotShadowViewData>;
+#else
+@group(0) @binding(40) var<uniform> spot_shadow_views: array<types::SpotShadowViewData, 128u>;
+#endif
+
 #ifdef ENVIRONMENT_MAP
 #ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
 @group(1) @binding(0) var diffuse_environment_maps: binding_array<texture_cube<f32>, 8u>;

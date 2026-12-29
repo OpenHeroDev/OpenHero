@@ -197,6 +197,7 @@ impl Plugin for PbrPlugin {
         load_shader_library!(app, "deferred/pbr_deferred_types.wgsl");
         load_shader_library!(app, "deferred/pbr_deferred_functions.wgsl");
         load_shader_library!(app, "render/shadow_sampling.wgsl");
+        load_shader_library!(app, "render/spot_shadow.wgsl"); // OpenHero change
         load_shader_library!(app, "render/pbr_functions.wgsl");
         load_shader_library!(app, "render/rgb9e5.wgsl");
         load_shader_library!(app, "render/pbr_ambient.wgsl");
@@ -212,6 +213,7 @@ impl Plugin for PbrPlugin {
 
         app.register_asset_reflect::<StandardMaterial>()
             .init_resource::<DefaultOpaqueRendererMethod>()
+            .init_resource::<SpotLightShadowMap>() // OpenHero change
             .add_plugins((
                 MeshRenderPlugin {
                     use_gpu_instance_buffer_builder: self.use_gpu_instance_buffer_builder,
@@ -370,6 +372,7 @@ impl Plugin for PbrPlugin {
                 (
                     init_shadow_samplers,
                     init_global_clusterable_object_meta,
+                    init_spot_shadow_meta, // OpenHero change
                     init_fallback_bindless_resources,
                 ),
             )
@@ -528,6 +531,7 @@ impl SyncComponent<PbrPlugin> for PointLight {
 impl SyncComponent<PbrPlugin> for SpotLight {
     type Target = (
         Self,
+        SpotLightShadowProjection, // OpenHero change
         ExtractedPointLight,
         RenderExtractedShadowMapVisibleEntities,
         RenderShadowMapVisibleEntities,

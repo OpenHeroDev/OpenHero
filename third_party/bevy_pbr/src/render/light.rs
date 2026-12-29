@@ -23,9 +23,9 @@ use bevy_light::cascade::Cascade;
 use bevy_light::cluster::assign::{calculate_cluster_factors, ClusterableObjectType};
 use bevy_light::SunDisk;
 use bevy_light::{
-    spot_light_clip_from_view, spot_light_world_from_view, AmbientLight, CascadeShadowConfig,
-    Cascades, DirectionalLight, DirectionalLightShadowMap, GlobalAmbientLight, PointLight,
-    PointLightShadowMap, RectLight, ShadowFilteringMethod, SpotLight, VolumetricLight,
+    AmbientLight, CascadeShadowConfig, Cascades, DirectionalLight, DirectionalLightShadowMap,
+    GlobalAmbientLight, PointLight, PointLightShadowMap, RectLight, ShadowFilteringMethod,
+    SpotLight, VolumetricLight,
 };
 use bevy_log::warn_once;
 use bevy_material::{
@@ -203,7 +203,8 @@ pub struct GpuLights {
     // w is cluster_dimensions.z * log(near) / log(far / near)
     cluster_factors: Vec4,
     n_directional_lights: u32,
-    // offset from spot light's light index to spot light's shadow map index
+    // OpenHero change: spot shadow maps have their own texture. This is the offset from a
+    // spot light's index in the clustered lights to its index in `spot_shadow_views`.
     spot_light_shadowmap_offset: i32,
     ambient_light_affects_lightmapped_meshes: u32,
     n_rect_lights: u32,
@@ -320,6 +321,15 @@ pub fn extract_lights(
     mut commands: Commands,
     point_light_shadow_map: Extract<Res<PointLightShadowMap>>,
     directional_light_shadow_map: Extract<Res<DirectionalLightShadowMap>>,
+    // OpenHero change: spot shadow maps have their own size and an optional projection.
+    (spot_light_shadow_map, render_device): (
+        Extract<Res<SpotLightShadowMap>>,
+        Option<Res<RenderDevice>>,
+    ),
+    (spot_shadow_projections, mut removed_spot_shadow_projections): (
+        Extract<Query<(), With<SpotLightShadowProjection>>>,
+        Extract<RemovedComponents<SpotLightShadowProjection>>,
+    ),
     point_lights: Extract<
         Query<
             (
@@ -356,6 +366,7 @@ pub fn extract_lights(
                 &Frustum,
                 Option<&RenderLayers>,
                 Option<&VolumetricLight>,
+                Option<&SpotLightShadowProjection>,
             ),
             Or<(
                 Changed<SpotLight>,
@@ -365,6 +376,7 @@ pub fn extract_lights(
                 Changed<RenderLayers>,
                 Changed<Frustum>,
                 Changed<VolumetricLight>,
+                Changed<SpotLightShadowProjection>,
             )>,
         >,
     >,
@@ -439,6 +451,26 @@ pub fn extract_lights(
         commands.insert_resource(directional_light_shadow_map.clone());
     }
 
+    // OpenHero change: the render world holds the size that the device allows.
+    // The smallest size is 2, so that a quarter of a layer still has a texel.
+    let max_spot_shadow_size = render_device.map_or(usize::MAX, |render_device| {
+        render_device.limits().max_texture_dimension_2d as usize
+    });
+    let spot_light_shadow_map = SpotLightShadowMap {
+        size: spot_light_shadow_map.size.clamp(2, max_spot_shadow_size),
+    };
+    commands.insert_resource(spot_light_shadow_map);
+
+    // OpenHero change: a removed component doesn't match the `Changed` filters below.
+    for main_entity in removed_spot_shadow_projections.read() {
+        if !spot_shadow_projections.contains(main_entity)
+            && let Ok(render_entity) = mapper.get(main_entity)
+            && let Ok(mut entity_commands) = commands.get_entity(**render_entity)
+        {
+            entity_commands.remove::<SpotLightShadowProjection>();
+        }
+    }
+
     // This is the point light shadow map texel size for one face of the cube as a distance of 1.0
     // world unit from the light.
     // point_light_texel_size = 2.0 * 1.0 * tan(PI / 4.0) / cube face width in texels
@@ -462,7 +494,10 @@ pub fn extract_lights(
     {
         if !view_visibility.get() {
             if let Ok(mut entity_commands) = commands.get_entity(render_entity) {
-                entity_commands.remove::<ExtractedPointLight>();
+                // OpenHero change: also remove the shadow views. They would keep an old shadow
+                // texture alive. `remove_point_and_spot_light_view_entities` despawns them, and
+                // `ExtractedPointLight` requires the component, so it returns with the light.
+                entity_commands.remove::<(ExtractedPointLight, PointAndSpotLightViewEntities)>();
             }
             continue;
         }
@@ -572,11 +607,13 @@ pub fn extract_lights(
         frustum,
         maybe_render_layers,
         volumetric_light,
+        maybe_shadow_projection,
     ) in spot_lights.iter()
     {
         if !view_visibility.get() {
             if let Ok(mut entity_commands) = commands.get_entity(render_entity) {
-                entity_commands.remove::<ExtractedPointLight>();
+                // OpenHero change: also remove the shadow views, as for point lights above.
+                entity_commands.remove::<(ExtractedPointLight, PointAndSpotLightViewEntities)>();
             }
             continue;
         }
@@ -652,7 +689,7 @@ pub fn extract_lights(
             (spot_light.inner_angle.min(outer_angle), outer_angle)
         };
 
-        let texel_size = 2.0 * ops::tan(outer_angle) / directional_light_shadow_map.size as f32;
+        let texel_size = 2.0 * ops::tan(outer_angle) / spot_light_shadow_map.size as f32;
 
         let mut entity_commands = commands.entity(render_entity);
         let extracted_spot_light = ExtractedPointLight {
@@ -689,6 +726,15 @@ pub fn extract_lights(
             MainEntity::from(main_entity),
             maybe_render_layers.unwrap_or_default().clone(),
         ));
+        // OpenHero change: extract the optional projection.
+        match maybe_shadow_projection {
+            Some(shadow_projection) => {
+                entity_commands.insert(*shadow_projection);
+            }
+            None => {
+                entity_commands.remove::<SpotLightShadowProjection>();
+            }
+        }
     }
 
     for (
@@ -954,6 +1000,9 @@ pub struct PointAndSpotLightViewEntities(Vec<Entity>);
 pub struct ShadowView {
     pub depth_attachment: DepthAttachment,
     pub pass_name: String,
+    /// OpenHero change: the part of the attachment to draw into, as position (xy) and size (zw) in
+    /// texels, for a shadow map that shares its layer. `None` draws into the whole attachment.
+    pub viewport: Option<UVec4>,
 }
 
 #[derive(Component)]
@@ -962,6 +1011,9 @@ pub struct ViewShadowBindings {
     pub point_light_depth_texture_view: TextureView,
     pub directional_light_depth_texture: Texture,
     pub directional_light_depth_texture_view: TextureView,
+    // OpenHero change: spot shadow maps have their own texture.
+    pub spot_light_depth_texture: Texture,
+    pub spot_light_depth_texture_view: TextureView,
 }
 
 /// A component that holds the shadow cascade views for all shadow cascades
@@ -1080,6 +1132,20 @@ pub fn prepare_lights(
         ResMut<LightKeyCache>,
         ResMut<SpecializedShadowMaterialPipelineCache>,
     ),
+    // OpenHero change: the state of the separate spot shadow texture.
+    (
+        spot_light_shadow_map,
+        spot_shadow_projections,
+        spot_shadow_slots,
+        mut spot_shadow_meta,
+        mut spot_shadow_attachments,
+    ): (
+        Res<SpotLightShadowMap>,
+        Query<&SpotLightShadowProjection>,
+        Query<&SpotShadowSlot>,
+        ResMut<SpotShadowMeta>,
+        Local<SpotShadowAttachments>,
+    ),
 ) {
     let views_iter = views.iter();
     let views_count = views_iter.len();
@@ -1185,33 +1251,6 @@ pub fn prepare_lights(
         .count()
         .min(max_texture_array_layers / MAX_CASCADES_PER_LIGHT);
 
-    let directional_shadow_enabled_count = directional_lights
-        .iter()
-        .take(MAX_DIRECTIONAL_LIGHTS)
-        .filter(|(_, _, light, _)| light.shadow_maps_enabled)
-        .count()
-        .min(max_texture_array_layers / MAX_CASCADES_PER_LIGHT);
-
-    let spot_light_count = point_lights
-        .iter()
-        .filter(|(_, _, light, _, _, _)| light.spot_light_angles.is_some())
-        .count()
-        .min(max_texture_array_layers - directional_shadow_enabled_count * MAX_CASCADES_PER_LIGHT);
-
-    let spot_light_volumetric_enabled_count = point_lights
-        .iter()
-        .filter(|(_, _, light, _, _, _)| light.volumetric && light.spot_light_angles.is_some())
-        .count()
-        .min(max_texture_array_layers - directional_shadow_enabled_count * MAX_CASCADES_PER_LIGHT);
-
-    let spot_light_shadow_maps_count = point_lights
-        .iter()
-        .filter(|(_, _, light, _, _, _)| {
-            light.shadow_maps_enabled && light.spot_light_angles.is_some()
-        })
-        .count()
-        .min(max_texture_array_layers - directional_shadow_enabled_count * MAX_CASCADES_PER_LIGHT);
-
     // Sort lights by
     // - point-light vs spot-light, so that we can iterate point lights and spot lights in contiguous blocks in the fragment shader,
     // - then those with shadows enabled first, so that the index can be used to render at most `point_light_shadow_maps_count`
@@ -1223,6 +1262,30 @@ pub fn prepare_lights(
             *entity,
         )
     });
+
+    // OpenHero change: spot shadow maps no longer share the layers of the directional shadow
+    // texture. Each one gets a place in their own texture, in the sorted order, so the first
+    // `spot_light_shadow_maps_count` spot lights are the ones with a shadow map.
+    let (spot_shadow_tiles, spot_shadow_layer_count) = pack_spot_shadow_tiles(
+        point_light_entities
+            .iter()
+            .skip(point_light_count)
+            .filter(|entity| point_lights.get(**entity).unwrap().2.shadow_maps_enabled)
+            .map(|entity| {
+                spot_shadow_projections
+                    .get(*entity)
+                    .map_or(true, |projection| projection.large)
+            }),
+        max_texture_array_layers,
+        spot_shadow_meta.max_views(),
+    );
+    let spot_light_shadow_maps_count = spot_shadow_tiles.len();
+
+    let spot_light_volumetric_enabled_count = point_lights
+        .iter()
+        .filter(|(_, _, light, _, _, _)| light.volumetric && light.spot_light_angles.is_some())
+        .count()
+        .min(spot_light_shadow_maps_count);
 
     // Sort lights by
     // - those with volumetric (and shadows) enabled first, so that the
@@ -1393,7 +1456,6 @@ pub fn prepare_lights(
     live_shadow_mapping_lights.clear();
 
     let mut point_light_depth_attachments = HashMap::<u32, DepthAttachment>::default();
-    let mut directional_light_depth_attachments = HashMap::<u32, DepthAttachment>::default();
 
     let point_light_depth_texture = texture_cache.get(
         &render_device,
@@ -1451,9 +1513,8 @@ pub fn prepare_lights(
                     .min(render_device.limits().max_texture_dimension_2d),
                 height: (directional_light_shadow_map.size as u32)
                     .min(render_device.limits().max_texture_dimension_2d),
-                depth_or_array_layers: (num_directional_cascades_enabled
-                    + spot_light_shadow_maps_count)
-                    .max(1) as u32,
+                // OpenHero change: this texture holds only cascades.
+                depth_or_array_layers: num_directional_cascades_enabled.max(1) as u32,
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -1486,6 +1547,55 @@ pub fn prepare_lights(
                 base_array_layer: 0,
                 array_layer_count: None,
             });
+
+    // OpenHero change: the separate texture of the spot shadow maps. Without any map it is a
+    // single texel, which is never drawn into and reads as lit.
+    let spot_shadow_layer_size = if spot_shadow_layer_count == 0 {
+        1
+    } else {
+        spot_light_shadow_map.size as u32
+    };
+    let spot_light_depth_texture = texture_cache.get(
+        &render_device,
+        TextureDescriptor {
+            size: Extent3d {
+                width: spot_shadow_layer_size,
+                height: spot_shadow_layer_size,
+                depth_or_array_layers: spot_shadow_layer_count.max(1) as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: CORE_3D_DEPTH_FORMAT,
+            label: Some("spot_light_shadow_map_texture"),
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+    );
+    let spot_light_depth_texture_view =
+        spot_light_depth_texture
+            .texture
+            .create_view(&TextureViewDescriptor {
+                label: Some("spot_light_shadow_map_array_texture_view"),
+                format: None,
+                #[cfg(any(
+                    not(feature = "webgl"),
+                    not(target_arch = "wasm32"),
+                    feature = "webgpu"
+                ))]
+                dimension: Some(TextureViewDimension::D2Array),
+                #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+                dimension: Some(TextureViewDimension::D2),
+                usage: None,
+                aspect: TextureAspect::DepthOnly,
+                base_mip_level: 0,
+                mip_level_count: None,
+                base_array_layer: 0,
+                array_layer_count: None,
+            });
+    spot_shadow_attachments
+        .prepare_for_new_frame(&spot_light_depth_texture.texture, spot_shadow_layer_count);
+    spot_shadow_meta.clear();
 
     let mut live_views = EntityHashSet::with_capacity(views_count);
 
@@ -1567,7 +1677,6 @@ pub fn prepare_lights(
     for (light_index, light_entity) in point_light_entities
         .iter()
         .skip(point_light_count)
-        .take(spot_light_count)
         .enumerate()
     {
         let (
@@ -1579,47 +1688,56 @@ pub fn prepare_lights(
             (_, spot_light_frustum),
         ) = point_lights.get_mut(*light_entity).unwrap();
 
-        if !light.shadow_maps_enabled {
+        // OpenHero change: the lights with a place in the spot shadow texture come first. The
+        // others have no shadow, or didn't fit.
+        let Some(tile) = spot_shadow_tiles.get(light_index).copied() else {
             despawn_entities(
                 &mut commands,
                 mem::take(&mut point_and_spot_light_view_entities.0),
             );
             continue;
-        }
+        };
 
         // Spot light shadow maps are shared across all cameras,
         // so the retained view entity must not include the camera.
         let retained_view_entity = RetainedViewEntity::new(*light_main_entity, None, 0);
 
-        if point_and_spot_light_view_entities.0.is_empty() {
-            let view_light_entity = commands.spawn_empty().id();
+        // OpenHero change: `slot` holds everything besides the light that the view depends on.
+        // The view must be rebuilt when any of it changes, or it would keep drawing into an old
+        // texture, layer or tile.
+        let slot = SpotShadowSlot {
+            texture: spot_light_depth_texture.texture.id(),
+            layer_size: spot_shadow_layer_size,
+            tile,
+            projection: spot_shadow_projections.get(*light_entity).ok().copied(),
+        };
+        let camera = SpotShadowCamera::new(light, slot.projection.as_ref());
+        spot_shadow_meta.push(GpuSpotShadowView::new(&camera, &slot));
 
+        // There should only be one view light entity for spotlights
+        let existing_view_light_entity = point_and_spot_light_view_entities.0.first().copied();
+        let view_light_entity =
+            existing_view_light_entity.unwrap_or_else(|| commands.spawn_empty().id());
+
+        if existing_view_light_entity.is_none()
+            || changed_point_lights.get(*light_entity).is_ok()
+            || spot_shadow_slots.get(view_light_entity).ok() != Some(&slot)
+        {
             create_spot_shadow_map(
                 &mut commands,
-                &mut directional_light_depth_attachments,
-                (num_directional_cascades_enabled, light_index),
-                &directional_light_depth_texture,
+                spot_shadow_attachments.layer(tile.layer),
+                light_index,
+                slot,
+                &camera,
                 view_light_entity,
-                (light_entity, light_main_entity, light, light_render_layers),
+                (light_entity, light_main_entity, light_render_layers),
                 spot_light_frustum,
-                directional_light_shadow_map.size as u32,
                 gpu_preprocessing_support.max_supported_mode,
             );
+        }
 
+        if existing_view_light_entity.is_none() {
             point_and_spot_light_view_entities.0 = vec![view_light_entity];
-        } else if changed_point_lights.get(*light_entity).is_ok() {
-            create_spot_shadow_map(
-                &mut commands,
-                &mut directional_light_depth_attachments,
-                (num_directional_cascades_enabled, light_index),
-                &directional_light_depth_texture,
-                // There should only be one view light entity for spotlights
-                point_and_spot_light_view_entities.0[0],
-                (light_entity, light_main_entity, light, light_render_layers),
-                spot_light_frustum,
-                directional_light_shadow_map.size as u32,
-                gpu_preprocessing_support.max_supported_mode,
-            );
         }
 
         shadow_render_phases.prepare_for_new_frame(
@@ -1628,6 +1746,8 @@ pub fn prepare_lights(
         );
         live_shadow_mapping_lights.insert(retained_view_entity);
     }
+
+    spot_shadow_meta.write_buffer(&render_device, &render_queue);
 
     // set up light data for each view
     for (
@@ -1763,11 +1883,10 @@ pub fn prepare_lights(
             ),
             cluster_dimensions: clusters.dimensions.extend(n_clusters),
             n_directional_lights: num_directional_lights_for_this_view as u32,
-            // spotlight shadow maps are stored in the directional light array, starting at num_directional_cascades_enabled.
-            // the spot lights themselves start in the light array at point_light_count. so to go from light
-            // index to shadow map index, we need to subtract point light count and add directional shadowmap count.
-            spot_light_shadowmap_offset: num_directional_cascades_enabled as i32
-                - point_light_count as i32,
+            // OpenHero change: `spot_shadow_views` starts with the first spot light, and the spot
+            // lights start in the light array at point_light_count. So to go from light index to
+            // shadow map index, we need to subtract the point light count.
+            spot_light_shadowmap_offset: -(point_light_count as i32),
             ambient_light_affects_lightmapped_meshes: ambient_light.affects_lightmapped_meshes
                 as u32,
             n_rect_lights: 0,
@@ -1905,6 +2024,7 @@ pub fn prepare_lights(
                         pass_name: format!(
                             "shadow_directional_light_{light_index}_cascade_{cascade_index}"
                         ),
+                        viewport: None,
                     },
                     ExtractedView {
                         retained_view_entity,
@@ -1996,6 +2116,8 @@ pub fn prepare_lights(
                 point_light_depth_texture_view: point_light_depth_texture_view.clone(),
                 directional_light_depth_texture: directional_light_depth_texture.texture.clone(),
                 directional_light_depth_texture_view: directional_light_depth_texture_view.clone(),
+                spot_light_depth_texture: spot_light_depth_texture.texture.clone(),
+                spot_light_depth_texture_view: spot_light_depth_texture_view.clone(),
             },
             ViewLightEntities {
                 lights: view_lights,
@@ -2109,6 +2231,7 @@ fn create_point_shadow_maps(
                     light_index,
                     face_index_to_name(face_index)
                 ),
+                viewport: None,
             },
             ExtractedView {
                 retained_view_entity,
@@ -2145,80 +2268,53 @@ fn create_point_shadow_maps(
 
 /// Creates the spot shadow map for a `RetainedViewEntity` identified by the `light_main_entity`.
 /// This shadow map is shared across all cameras.
+///
+/// OpenHero change: the map is a tile of the spot shadow texture, and `camera` may hold a
+/// projection that the application supplied.
 fn create_spot_shadow_map(
     commands: &mut Commands,
-    directional_light_depth_attachments: &mut HashMap<u32, DepthAttachment>,
-    (num_directional_cascades_enabled, light_index): (usize, usize),
-    directional_light_depth_texture: &CachedTexture,
+    depth_attachment: DepthAttachment,
+    light_index: usize,
+    slot: SpotShadowSlot,
+    camera: &SpotShadowCamera,
     view_light_entity: Entity,
-    (light_entity, light_main_entity, light, light_render_layers): (
-        &Entity,
-        &MainEntity,
-        &ExtractedPointLight,
-        &RenderLayers,
-    ),
+    (light_entity, light_main_entity, light_render_layers): (&Entity, &MainEntity, &RenderLayers),
     spot_light_frustum: Option<&Frustum>,
-    directional_light_shadow_map_size: u32,
     gpu_preprocessing_support_max_supported_mode: GpuPreprocessingMode,
 ) {
-    let spot_world_from_view = spot_light_world_from_view(&light.transform);
-    let spot_world_from_view = spot_world_from_view.into();
+    let viewport = slot.tile.rect(slot.layer_size);
 
-    let angle = light.spot_light_angles.expect("lights should be sorted so that \
-                [point_light_count..point_light_count + spot_light_shadow_maps_count] are spot lights").1;
-    let spot_projection = spot_light_clip_from_view(angle, light.shadow_map_near_z);
-
-    let base_array_layer = (num_directional_cascades_enabled + light_index) as u32;
-
-    let depth_attachment = directional_light_depth_attachments
-        .entry(base_array_layer)
-        .or_insert_with(|| {
-            let depth_texture_view =
-                directional_light_depth_texture
-                    .texture
-                    .create_view(&TextureViewDescriptor {
-                        label: Some("spot_light_shadow_map_texture_view"),
-                        format: None,
-                        dimension: Some(TextureViewDimension::D2),
-                        usage: None,
-                        aspect: TextureAspect::All,
-                        base_mip_level: 0,
-                        mip_level_count: None,
-                        base_array_layer,
-                        array_layer_count: Some(1u32),
-                    });
-
-            DepthAttachment::new(depth_texture_view, Some(0.0))
-        })
-        .clone();
+    // The frustum of the light belongs to its cone. A supplied projection needs its own.
+    let (frustum, clip_from_world) = if slot.projection.is_some() {
+        (camera.frustum(), Some(camera.clip_from_world))
+    } else {
+        (*spot_light_frustum.unwrap(), None)
+    };
 
     let retained_view_entity = RetainedViewEntity::new(*light_main_entity, None, 0);
     commands.entity(view_light_entity).insert((
         ShadowView {
             depth_attachment,
             pass_name: format!("shadow_spot_light_{light_index}"),
+            viewport: slot.tile.quarter.is_some().then_some(viewport),
         },
         ExtractedView {
             retained_view_entity,
-            viewport: UVec4::new(
-                0,
-                0,
-                directional_light_shadow_map_size,
-                directional_light_shadow_map_size,
-            ),
-            world_from_view: spot_world_from_view,
-            clip_from_view: spot_projection,
-            clip_from_world: None,
+            viewport,
+            world_from_view: camera.world_from_view,
+            clip_from_view: camera.clip_from_view,
+            clip_from_world,
             target_format: CORE_3D_DEPTH_FORMAT,
             color_grading: Default::default(),
             invert_culling: false,
         },
-        *spot_light_frustum.unwrap(),
+        frustum,
         LightEntity::Spot {
             light_entity: *light_entity,
         },
         (*light_render_layers).clone(),
         RootNonCameraView(Core3d.intern()),
+        slot,
     ));
 
     if !matches!(
@@ -2257,25 +2353,35 @@ pub struct SpecializedShadowMaterialViewPipelineCache {
 }
 
 pub fn check_views_lights_need_specialization(
-    view_light_entities: Query<(&LightEntity, &ExtractedView)>,
+    view_light_entities: Query<(&LightEntity, &ExtractedView, Option<&SpotShadowSlot>)>,
     shadow_render_phases: Res<ViewBinnedRenderPhases<Shadow>>,
     mut light_key_cache: ResMut<LightKeyCache>,
     mut dirty_specializations: ResMut<DirtySpecializations>,
 ) {
-    for (light_entity, extracted_view_light) in &view_light_entities {
+    for (light_entity, extracted_view_light, spot_shadow_slot) in &view_light_entities {
         if !shadow_render_phases.contains_key(&extracted_view_light.retained_view_entity) {
             continue;
         }
 
         let is_directional_light = matches!(light_entity, LightEntity::Directional { .. });
         let mut light_key = MeshPipelineKey::DEPTH_PREPASS;
+        // OpenHero change: a spot light with a supplied projection draws its casters with a slope
+        // bias, and may be orthographic. Its near plane clips, unlike that of a directional light.
+        let spot_shadow_projection = spot_shadow_slot.and_then(|slot| slot.projection);
+        let is_orthographic = is_directional_light
+            || spot_shadow_projection.is_some_and(|projection| projection.orthographic);
+        light_key.set(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO, is_directional_light);
         light_key.set(
-            MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC | MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO,
-            is_directional_light,
+            MeshPipelineKey::VIEW_PROJECTION_ORTHOGRAPHIC,
+            is_orthographic,
         );
         light_key.set(
             MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE,
-            !is_directional_light,
+            !is_orthographic,
+        );
+        light_key.set(
+            MeshPipelineKey::SPOT_SHADOW_SLOPE_BIAS,
+            spot_shadow_projection.is_some(),
         );
         if let Some(current_key) =
             light_key_cache.get_mut(&extracted_view_light.retained_view_entity)
@@ -2889,6 +2995,20 @@ fn view_shadow_pass<const IS_LATE: bool>(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+
+    // OpenHero change: a shadow map that shares its layer must stay inside its tile. All other
+    // shadow passes keep the default viewport, which is the whole attachment.
+    if let Some(viewport) = view_light.viewport {
+        render_pass.set_viewport(
+            viewport.x as f32,
+            viewport.y as f32,
+            viewport.z as f32,
+            viewport.w as f32,
+            0.0,
+            1.0,
+        );
+        render_pass.set_scissor_rect(viewport.x, viewport.y, viewport.z, viewport.w);
+    }
 
     if let Err(err) = shadow_phase.render(&mut render_pass, world, view_light_entity) {
         error!("Error encountered while rendering the shadow phase {err:?}");

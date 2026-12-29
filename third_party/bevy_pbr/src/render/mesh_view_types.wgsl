@@ -52,6 +52,18 @@ const DIRECTIONAL_LIGHT_FLAGS_VOLUMETRIC_BIT: u32                       = 1u << 
 const DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT: u32 = 1u << 2u;
 const DIRECTIONAL_LIGHT_FLAGS_CONTACT_SHADOWS_ENABLED_BIT: u32           = 1u << 3u;
 
+// OpenHero change: where and how the shadow map of one spot light was drawn.
+// `bevy_pbr::spot_shadow::SpotShadowView` is the same data for the shaders that sample it. The
+// struct is needed twice because `spot_shadow` imports the bindings, which use this type.
+// NOTE: this must match GpuSpotShadowView in bevy_pbr/src/render/spot_shadow.rs
+struct SpotShadowViewData {
+    clip_from_world: mat4x4<f32>,
+    // xy = offset, zw = scale, from tile uv to layer uv
+    atlas: vec4<f32>,
+    // 1 / tile width in texels, constant bias, layer, 1 if the application supplied the projection
+    params: vec4<f32>,
+}
+
 struct RectLight {
     color: vec4<f32>,
     position: vec3<f32>,
@@ -80,6 +92,8 @@ struct Lights {
     // w is cluster_dimensions.z / (-far - -near)
     cluster_factors: vec4<f32>,
     n_directional_lights: u32,
+    // OpenHero change: add this to the index of a shadow casting spot light in `clustered_lights`
+    // to get its index in `spot_shadow_views`. It is no longer a texture layer.
     spot_light_shadowmap_offset: i32,
     ambient_light_affects_lightmapped_meshes: u32,
     n_rect_lights: u32,

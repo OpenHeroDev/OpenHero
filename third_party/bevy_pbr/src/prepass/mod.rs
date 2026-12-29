@@ -9,7 +9,7 @@ use crate::{
     PrepassAlphaMaskDrawFunction, PrepassFragmentShader, PrepassOpaqueDepthOnlyDrawFunction,
     PrepassOpaqueDrawFunction, PrepassVertexShader, RenderLightmaps, RenderMaterialInstances,
     RenderMeshInstanceFlags, RenderMeshInstances, SetMaterialBindGroup, SetMeshBindGroup,
-    ShadowView,
+    ShadowView, SPOT_SHADOW_SLOPE_BIAS,
 };
 use bevy_app::{App, Plugin, PreUpdate};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
@@ -356,12 +356,10 @@ impl SpecializedMeshPipeline for PrepassPipelineSpecializer {
         if self.properties.bindless {
             shader_defs.push("BINDLESS".into());
         }
-        let mut descriptor = self.pipeline.specialize(
-            key.mesh_key.downcast(),
-            shader_defs,
-            layout,
-            &self.properties,
-        )?;
+        let mesh_key: MeshPipelineKey = key.mesh_key.downcast();
+        let mut descriptor =
+            self.pipeline
+                .specialize(mesh_key, shader_defs, layout, &self.properties)?;
 
         // This is a bit risky because it's possible to change something that would
         // break the prepass but be fine in the main pass.
@@ -373,6 +371,16 @@ impl SpecializedMeshPipeline for PrepassPipelineSpecializer {
                 layout,
                 key,
             )?;
+        }
+
+        // OpenHero change: the slope bias of spot lights with a supplied shadow projection. It is
+        // set after the material's own hook, which may write the same state. A depth bias is only
+        // valid for triangles.
+        if mesh_key.contains(MeshPipelineKey::SPOT_SHADOW_SLOPE_BIAS)
+            && descriptor.primitive.topology.is_triangles()
+            && let Some(depth_stencil) = descriptor.depth_stencil.as_mut()
+        {
+            depth_stencil.bias.slope_scale = SPOT_SHADOW_SLOPE_BIAS;
         }
 
         Ok(descriptor)

@@ -2,7 +2,8 @@
 
 This note lists the lighting improvements that OpenHero's own code cannot make
 by itself. Each one needs a change to our patched copy of Bevy's renderer in
-`third_party/bevy_pbr`. None of them has been started.
+`third_party/bevy_pbr`. The separate shadow maps for lamps are written. None of
+the other changes has been started.
 
 A change there makes Cargo compile `bevy_pbr` again, along with every crate
 that uses it. It is best to make all of these changes in one round, so that the
@@ -32,24 +33,71 @@ the sharpest. SWTOR offers 4, 6 or 8 ranges. OpenHero offers 1 to 4.
 
 The setting with 4 ranges needs no change to Bevy.
 
-## Sharper and cheaper lamp shadow maps
+## Separate shadow maps for lamps
+
+This change is written. It has not been compiled or tested yet.
 
 SWTOR gives a shadow to every casting lamp near the camera, without a limit on
 their number. It draws the lamps one after another into the same square map.
 The map is twice as wide as the shadow resolution setting, so it is 2048 pixels
 wide at a setting of 1024 and 4096 pixels wide at 2048.
 
-- Bevy draws all of the lamps' maps first and keeps each one in a layer of the
-  sun's shadow texture. Every layer has the size of a sun range, so a lamp's
-  map has half the width it has in SWTOR.
-- Bevy makes that texture again whenever the number of casting lamps changes.
-  This can cost a moment when the player walks past a lamp. The texture should
+Bevy keeps the lamps' maps in layers of the sun's shadow texture. Every map
+there has the width of a sun range. Each map is a square that never turns with
+its lamp. Our copy of Bevy now works as follows.
+
+### The texture
+
+- The spot lights have a shadow texture of their own. The sun's texture holds
+  only the sun's ranges.
+- The `SpotLightShadowMap` resource sets the width of one layer. The default is
+  2048 pixels. The width is limited to the largest texture that the graphics
+  card supports.
+- A light either takes a whole layer or a quarter of one. A quarter has half
+  the width and half the height of the layer.
+- The lights get their places in a fixed order, so the same lights always get
+  the same places. If the graphics card has too few layers, the last lights
+  lose their shadow.
+- A light's view is built again when its light, projection, texture, layer or
+  quarter changes.
+- The lights on one layer share one clear. The first light that draws into the
+  layer clears all of it, even if that light has no objects to draw.
+- If no lamp casts a shadow, the texture shrinks to a single pixel.
+
+### The projection
+
+- The `SpotLightShadowProjection` component stands beside a `SpotLight`. It
+  supplies the position and direction of the map, its projection, a constant
+  depth offset and the choice between a whole layer and a quarter.
+- The projection can be a perspective or an orthographic one. It needs reverse
+  depth and a finite far plane.
+- Objects drawn for such a light get a slope scaled depth bias of -3.5. The
+  value is negative because depth is reversed.
+- The normal and depth biases of the `SpotLight` are not used for such a light.
+- A point outside the map of such a light is lit.
+- A light without the component keeps Bevy's square map and Bevy's biases, and
+  takes a whole layer.
+
+### The shaders
+
+- The shader module `bevy_pbr::spot_shadow` finds the map of a light, projects a
+  position into it and compares the depth. A lookup cannot read the quarter of
+  another light.
+- The texture is binding 39 of the view, and the data of each light is binding
+  40.
+- `spot_light_shadowmap_offset` leads from the index of a light to its data in
+  binding 40. It used to lead to a layer of the sun's texture.
+- Bevy's own spot light shadows and its volumetric fog use the new texture.
+
+### Memory
+
+- A lamp or point light that no camera sees now gives up its shadow views.
+  They used to keep old shadow textures in memory.
+- A layer takes 16 MB at 2048 pixels and 64 MB at 4096. Four lamps that each
+  take a quarter share one layer.
+- Bevy still makes the texture again whenever the number of layers changes.
+  This can cost a moment when the player walks past a lamp. The texture could
   grow in steps and keep its size for a while.
-- The memory grows with the number of lamps. A layer takes 16 MB at 2048 pixels
-  and would take 64 MB at 4096.
-- The lamps need a texture of their own with its own size. Maps of 4096 pixels
-  for many lamps only fit in memory if several lamps share a layer, or if the
-  lamps are drawn one after another as in SWTOR.
 
 ## Reuse of lamp shadows
 
@@ -58,12 +106,15 @@ SWTOR does this too, so the reuse would only save time and would not bring
 OpenHero closer to SWTOR. A shadow could be kept while nothing near its lamp
 has changed.
 
-- Bevy keeps the lamps' shadows in layers of the sun's shadow texture. It takes
-  that texture from a shared pool and clears every layer when it draws. The
-  lamps would need a texture of their own that stays from frame to frame.
-- Each lamp would need a layer that stays the same while the lamp is in use.
-- Bevy would have to skip the drawing of a layer whose lamp has not changed.
-- A layer must be drawn again when an object enters, leaves, moves or changes
+- The lamps' own shadow texture comes from a shared pool, and every layer is
+  cleared when it is drawn. The lamps would need a texture that stays from frame
+  to frame.
+- Each lamp would need a place that stays the same while the lamp is in use.
+  Today the places move when another lamp gains or loses its shadow.
+- Lamps that share a layer also share its clear. Each lamp would have to clear
+  only its own quarter.
+- Bevy would have to skip the drawing of a map whose lamp has not changed.
+- A map must be drawn again when an object enters, leaves, moves or changes
   near its lamp. Moving characters, plants in the wind and scrolling cut-out
   textures must always be drawn again.
 - A debug switch should turn the reuse off, so that the two pictures can be

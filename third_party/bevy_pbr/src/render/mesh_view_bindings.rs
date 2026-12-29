@@ -57,9 +57,9 @@ use crate::{
     Bluenoise, ExtractedAtmosphere, FogMeta, GlobalClusterableObjectMeta, GpuClusteredLights,
     GpuFog, GpuLights, LightMeta, LightProbesBuffer, LightProbesUniform, MeshPipeline,
     MeshPipelineKey, RenderViewLightProbes, ScreenSpaceAmbientOcclusionResources,
-    ScreenSpaceReflectionsBuffer, ScreenSpaceReflectionsUniform, ShadowSamplers,
+    ScreenSpaceReflectionsBuffer, ScreenSpaceReflectionsUniform, ShadowSamplers, SpotShadowMeta,
     ViewClusterBindings, ViewShadowBindings, ViewTransmissionTexture,
-    CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT,
+    CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT, SPOT_SHADOW_STORAGE_BUFFER_COUNT,
 };
 
 #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
@@ -242,6 +242,7 @@ fn layout_entries(
     &MeshPipelineViewLayoutParams {
         clustered_forward_buffer_binding_type,
         visibility_ranges_buffer_binding_type,
+        spot_shadow_buffer_binding_type,
         environment_map_entries,
         irradiance_volume_entries,
         clustered_decal_entries,
@@ -352,6 +353,34 @@ fn layout_entries(
             ),
         ),
     );
+
+    // OpenHero change: the separate spot shadow texture and its per-light data. Every layout
+    // variant has them.
+    entries = entries.extend_with_indices((
+        // Spot Shadow Texture Array
+        (
+            39,
+            #[cfg(any(
+                not(feature = "webgl"),
+                not(target_arch = "wasm32"),
+                feature = "webgpu"
+            ))]
+            texture_2d_array(TextureSampleType::Depth),
+            #[cfg(all(feature = "webgl", target_arch = "wasm32", not(feature = "webgpu")))]
+            texture_2d(TextureSampleType::Depth),
+        ),
+        // Spot shadow views
+        (
+            40,
+            buffer_layout(
+                spot_shadow_buffer_binding_type,
+                false,
+                Some(SpotShadowMeta::min_size_binding(
+                    spot_shadow_buffer_binding_type,
+                )),
+            ),
+        ),
+    ));
 
     if layout_key.contains(MeshPipelineViewLayoutKey::DISTANCE_FOG) {
         entries = entries.extend_with_indices((
@@ -523,6 +552,7 @@ fn layout_entries(
 struct MeshPipelineViewLayoutParams {
     clustered_forward_buffer_binding_type: BufferBindingType,
     visibility_ranges_buffer_binding_type: BufferBindingType,
+    spot_shadow_buffer_binding_type: BufferBindingType, // OpenHero change
     environment_map_entries: [BindGroupLayoutEntryBuilder; 3],
     irradiance_volume_entries: [BindGroupLayoutEntryBuilder; 2],
     clustered_decal_entries: Option<[BindGroupLayoutEntryBuilder; 3]>,
@@ -544,11 +574,15 @@ pub fn init_mesh_pipeline_view_layouts(
         render_device.get_supported_read_only_binding_type(CLUSTERED_FORWARD_STORAGE_BUFFER_COUNT);
     let visibility_ranges_buffer_binding_type =
         render_device.get_supported_read_only_binding_type(VISIBILITY_RANGES_STORAGE_BUFFER_COUNT);
+    // OpenHero change
+    let spot_shadow_buffer_binding_type =
+        render_device.get_supported_read_only_binding_type(SPOT_SHADOW_STORAGE_BUFFER_COUNT);
 
     let res = MeshPipelineViewLayouts {
         params: Arc::new(MeshPipelineViewLayoutParams {
             clustered_forward_buffer_binding_type,
             visibility_ranges_buffer_binding_type,
+            spot_shadow_buffer_binding_type,
             environment_map_entries: environment_map::get_bind_group_layout_entries(
                 &render_device,
                 &render_adapter,
@@ -632,9 +666,10 @@ pub fn prepare_mesh_view_bind_groups(
     ),
     mesh_pipeline: Res<MeshPipeline>,
     shadow_samplers: Res<ShadowSamplers>,
-    (light_meta, global_clusterable_object_meta, fog_meta, view_uniforms): (
+    (light_meta, global_clusterable_object_meta, spot_shadow_meta, fog_meta, view_uniforms): (
         Res<LightMeta>,
         Res<GlobalClusterableObjectMeta>,
+        Res<SpotShadowMeta>, // OpenHero change
         Res<FogMeta>,
         Res<ViewUniforms>,
     ),
@@ -706,6 +741,7 @@ pub fn prepare_mesh_view_bind_groups(
         Some(view_binding),
         Some(light_binding),
         Some(clusterable_objects_binding),
+        Some(spot_shadow_views_binding),
         Some(globals),
         Some(light_probes_binding),
         Some(visibility_ranges_buffer),
@@ -715,6 +751,7 @@ pub fn prepare_mesh_view_bind_groups(
         global_clusterable_object_meta
             .gpu_clustered_lights
             .binding(),
+        spot_shadow_meta.binding(),
         globals_buffer.buffer.binding(),
         light_probes_buffer.binding(),
         visibility_ranges.buffer().buffer(),
@@ -790,6 +827,12 @@ pub fn prepare_mesh_view_bind_groups(
                 (11, globals.clone()),
                 (12, light_probes_binding.clone()),
                 (14, visibility_ranges_buffer.as_entire_binding()),
+            ));
+
+            // OpenHero change: the separate spot shadow texture and its per-light data.
+            entries = entries.extend_with_indices((
+                (39, &shadow_bindings.spot_light_depth_texture_view),
+                (40, spot_shadow_views_binding.clone()),
             ));
 
             if let Some(view_fog_offset) = view_fog_offset {

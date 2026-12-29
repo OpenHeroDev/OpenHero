@@ -2,6 +2,7 @@
 
 #import bevy_pbr::{
     mesh_view_bindings as view_bindings,
+    spot_shadow::{SpotShadowView, spot_shadow_compare, spot_shadow_layer_uv},
     utils::interleaved_gradient_noise,
     utils,
 }
@@ -606,4 +607,220 @@ fn sample_shadow_cubemap_pcss(
     return sample_shadow_cubemap_jittered(
         light_local, depth, frag_coord_xy, POINT_SHADOW_SCALE * blur_size, distance_to_light, light_id, false);
 #endif
+}
+
+// OpenHero change: the functions below are copies of the directional ones above for the separate
+// spot shadow texture. `light_local` is uv inside the tile of the light, and every lookup stays
+// inside that tile. The directional functions keep their names and signatures.
+
+fn search_for_blockers_in_spot_shadow_map_hardware(
+    shadow: SpotShadowView,
+    light_local: vec2<f32>,
+    depth: f32,
+) -> vec2<f32> {
+#ifdef WEBGL2
+    // Make sure that the WebGL 2 compiler doesn't see `sampled_depth` sampled
+    // with different samplers, or it'll blow up.
+    return vec2(0.0);
+#else   // WEBGL2
+
+#ifdef PCSS_SAMPLERS_AVAILABLE
+    let layer_uv = spot_shadow_layer_uv(shadow, light_local);
+
+#ifdef NO_ARRAY_TEXTURES_SUPPORT
+    let sampled_depth = textureSampleLevel(
+        view_bindings::spot_shadow_textures,
+        view_bindings::directional_shadow_textures_linear_sampler,
+        layer_uv,
+        0u,
+    );
+#else   // NO_ARRAY_TEXTURES_SUPPORT
+    let sampled_depth = textureSampleLevel(
+        view_bindings::spot_shadow_textures,
+        view_bindings::directional_shadow_textures_linear_sampler,
+        layer_uv,
+        i32(shadow.params.z),
+        0u,
+    );
+#endif  // NO_ARRAY_TEXTURES_SUPPORT
+    return select(vec2(0.0), vec2(sampled_depth, 1.0), sampled_depth >= depth);
+
+#else   // PCSS_SAMPLERS_AVAILABLE
+    return vec2(0.0);
+#endif  // PCSS_SAMPLERS_AVAILABLE
+
+#endif  // WEBGL2
+}
+
+fn sample_spot_shadow_map_castano_thirteen(shadow: SpotShadowView, light_local: vec2<f32>, depth: f32) -> f32 {
+    let shadow_map_size = vec2<f32>(1.0 / shadow.params.x);
+    let inv_shadow_map_size = 1.0 / shadow_map_size;
+
+    let uv = light_local * shadow_map_size;
+    var base_uv = floor(uv + 0.5);
+    let s = (uv.x + 0.5 - base_uv.x);
+    let t = (uv.y + 0.5 - base_uv.y);
+    base_uv -= 0.5;
+    base_uv *= inv_shadow_map_size;
+
+    let uw0 = (4.0 - 3.0 * s);
+    let uw1 = 7.0;
+    let uw2 = (1.0 + 3.0 * s);
+
+    let u0 = (3.0 - 2.0 * s) / uw0 - 2.0;
+    let u1 = (3.0 + s) / uw1;
+    let u2 = s / uw2 + 2.0;
+
+    let vw0 = (4.0 - 3.0 * t);
+    let vw1 = 7.0;
+    let vw2 = (1.0 + 3.0 * t);
+
+    let v0 = (3.0 - 2.0 * t) / vw0 - 2.0;
+    let v1 = (3.0 + t) / vw1;
+    let v2 = t / vw2 + 2.0;
+
+    var sum = 0.0;
+
+    sum += uw0 * vw0 * spot_shadow_compare(shadow, base_uv + (vec2(u0, v0) * inv_shadow_map_size), depth);
+    sum += uw1 * vw0 * spot_shadow_compare(shadow, base_uv + (vec2(u1, v0) * inv_shadow_map_size), depth);
+    sum += uw2 * vw0 * spot_shadow_compare(shadow, base_uv + (vec2(u2, v0) * inv_shadow_map_size), depth);
+
+    sum += uw0 * vw1 * spot_shadow_compare(shadow, base_uv + (vec2(u0, v1) * inv_shadow_map_size), depth);
+    sum += uw1 * vw1 * spot_shadow_compare(shadow, base_uv + (vec2(u1, v1) * inv_shadow_map_size), depth);
+    sum += uw2 * vw1 * spot_shadow_compare(shadow, base_uv + (vec2(u2, v1) * inv_shadow_map_size), depth);
+
+    sum += uw0 * vw2 * spot_shadow_compare(shadow, base_uv + (vec2(u0, v2) * inv_shadow_map_size), depth);
+    sum += uw1 * vw2 * spot_shadow_compare(shadow, base_uv + (vec2(u1, v2) * inv_shadow_map_size), depth);
+    sum += uw2 * vw2 * spot_shadow_compare(shadow, base_uv + (vec2(u2, v2) * inv_shadow_map_size), depth);
+
+    return sum * (1.0 / 144.0);
+}
+
+fn calculate_spot_uv_offset_scale_jimenez_fourteen(shadow: SpotShadowView, texel_size: f32, blur_size: f32) -> vec2<f32> {
+    let shadow_map_size = vec2<f32>(1.0 / shadow.params.x);
+
+    // Empirically chosen fudge factor to make PCF look better across different CSM cascades
+    let f = map(0.00390625, 0.022949219, 0.015, 0.035, texel_size);
+    return f * blur_size / (texel_size * shadow_map_size);
+}
+
+fn sample_spot_shadow_map_jimenez_fourteen(
+    shadow: SpotShadowView,
+    light_local: vec2<f32>,
+    depth: f32,
+    frag_coord_xy: vec2<f32>,
+    texel_size: f32,
+    blur_size: f32,
+    temporal: bool,
+) -> f32 {
+    let rotation_matrix = random_rotation_matrix(frag_coord_xy, temporal);
+    let uv_offset_scale = calculate_spot_uv_offset_scale_jimenez_fourteen(shadow, texel_size, blur_size);
+
+    // https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare (slides 120-135)
+    let sample_offset0 = (rotation_matrix * utils::SPIRAL_OFFSET_0_) * uv_offset_scale;
+    let sample_offset1 = (rotation_matrix * utils::SPIRAL_OFFSET_1_) * uv_offset_scale;
+    let sample_offset2 = (rotation_matrix * utils::SPIRAL_OFFSET_2_) * uv_offset_scale;
+    let sample_offset3 = (rotation_matrix * utils::SPIRAL_OFFSET_3_) * uv_offset_scale;
+    let sample_offset4 = (rotation_matrix * utils::SPIRAL_OFFSET_4_) * uv_offset_scale;
+    let sample_offset5 = (rotation_matrix * utils::SPIRAL_OFFSET_5_) * uv_offset_scale;
+    let sample_offset6 = (rotation_matrix * utils::SPIRAL_OFFSET_6_) * uv_offset_scale;
+    let sample_offset7 = (rotation_matrix * utils::SPIRAL_OFFSET_7_) * uv_offset_scale;
+
+    var sum = 0.0;
+    sum += spot_shadow_compare(shadow, light_local + sample_offset0, depth);
+    sum += spot_shadow_compare(shadow, light_local + sample_offset1, depth);
+    sum += spot_shadow_compare(shadow, light_local + sample_offset2, depth);
+    sum += spot_shadow_compare(shadow, light_local + sample_offset3, depth);
+    sum += spot_shadow_compare(shadow, light_local + sample_offset4, depth);
+    sum += spot_shadow_compare(shadow, light_local + sample_offset5, depth);
+    sum += spot_shadow_compare(shadow, light_local + sample_offset6, depth);
+    sum += spot_shadow_compare(shadow, light_local + sample_offset7, depth);
+    return sum / 8.0;
+}
+
+fn search_for_blockers_in_spot_shadow_map(
+    shadow: SpotShadowView,
+    light_local: vec2<f32>,
+    depth: f32,
+    texel_size: f32,
+    search_size: f32,
+) -> f32 {
+    let shadow_map_size = vec2<f32>(1.0 / shadow.params.x);
+    let uv_offset_scale = search_size / (texel_size * shadow_map_size);
+
+    let offset0 = D3D_SAMPLE_POINT_POSITIONS[0] * uv_offset_scale;
+    let offset1 = D3D_SAMPLE_POINT_POSITIONS[1] * uv_offset_scale;
+    let offset2 = D3D_SAMPLE_POINT_POSITIONS[2] * uv_offset_scale;
+    let offset3 = D3D_SAMPLE_POINT_POSITIONS[3] * uv_offset_scale;
+    let offset4 = D3D_SAMPLE_POINT_POSITIONS[4] * uv_offset_scale;
+    let offset5 = D3D_SAMPLE_POINT_POSITIONS[5] * uv_offset_scale;
+    let offset6 = D3D_SAMPLE_POINT_POSITIONS[6] * uv_offset_scale;
+    let offset7 = D3D_SAMPLE_POINT_POSITIONS[7] * uv_offset_scale;
+
+    var sum = vec2(0.0);
+    sum += search_for_blockers_in_spot_shadow_map_hardware(shadow, light_local + offset0, depth);
+    sum += search_for_blockers_in_spot_shadow_map_hardware(shadow, light_local + offset1, depth);
+    sum += search_for_blockers_in_spot_shadow_map_hardware(shadow, light_local + offset2, depth);
+    sum += search_for_blockers_in_spot_shadow_map_hardware(shadow, light_local + offset3, depth);
+    sum += search_for_blockers_in_spot_shadow_map_hardware(shadow, light_local + offset4, depth);
+    sum += search_for_blockers_in_spot_shadow_map_hardware(shadow, light_local + offset5, depth);
+    sum += search_for_blockers_in_spot_shadow_map_hardware(shadow, light_local + offset6, depth);
+    sum += search_for_blockers_in_spot_shadow_map_hardware(shadow, light_local + offset7, depth);
+
+    if (sum.y == 0.0) {
+        return 0.0;
+    }
+    return sum.x / sum.y;
+}
+
+fn sample_spot_shadow_map(
+    shadow: SpotShadowView,
+    light_local: vec2<f32>,
+    depth: f32,
+    frag_coord_xy: vec2<f32>,
+    texel_size: f32,
+) -> f32 {
+#ifdef SHADOW_FILTER_METHOD_GAUSSIAN
+    return sample_spot_shadow_map_castano_thirteen(shadow, light_local, depth);
+#else ifdef SHADOW_FILTER_METHOD_TEMPORAL
+    return sample_spot_shadow_map_jimenez_fourteen(
+        shadow, light_local, depth, frag_coord_xy, texel_size, 1.0, true);
+#else ifdef SHADOW_FILTER_METHOD_HARDWARE_2X2
+    return spot_shadow_compare(shadow, light_local, depth);
+#else
+    // This needs a default return value to avoid shader compilation errors if it's compiled with no SHADOW_FILTER_METHOD_* defined.
+    // (eg. if the normal prepass is enabled it ends up compiling this due to the normal prepass depending on pbr_functions, which depends on shadows)
+    // This should never actually get used, as anyone using bevy's lighting/shadows should always have a SHADOW_FILTER_METHOD defined.
+    // Set to 0 to make it obvious that something is wrong.
+    return 0.0;
+#endif
+}
+
+fn sample_spot_shadow_map_pcss(
+    shadow: SpotShadowView,
+    light_local: vec2<f32>,
+    depth: f32,
+    frag_coord_xy: vec2<f32>,
+    texel_size: f32,
+    light_size: f32,
+) -> f32 {
+    // Determine the average Z value of the closest blocker.
+    let z_blocker = search_for_blockers_in_spot_shadow_map(
+        shadow, light_local, depth, texel_size, light_size);
+
+    // Don't let the blur size go below 0.5, or shadows will look unacceptably aliased.
+    let blur_size = max((z_blocker - depth) * light_size / depth, 0.5);
+
+    // FIXME: We can't use Castano '13 here because that has a hard-wired fixed
+    // size. So we instead use Jimenez '14 unconditionally. In the non-temporal
+    // variant this is unfortunately rather noisy. This may be improvable in the
+    // future by generating a mip chain of the shadow map and using that to
+    // provide better blurs.
+#ifdef SHADOW_FILTER_METHOD_TEMPORAL
+    return sample_spot_shadow_map_jimenez_fourteen(
+        shadow, light_local, depth, frag_coord_xy, texel_size, blur_size, true);
+#else   // SHADOW_FILTER_METHOD_TEMPORAL
+    return sample_spot_shadow_map_jimenez_fourteen(
+        shadow, light_local, depth, frag_coord_xy, texel_size, blur_size, false);
+#endif  // SHADOW_FILTER_METHOD_TEMPORAL
 }

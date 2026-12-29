@@ -32,9 +32,10 @@
 #import bevy_pbr::shadow_sampling::{
     sample_shadow_map_hardware,
     sample_shadow_cubemap,
-    sample_shadow_map,
+    sample_spot_shadow_map,
     SPOT_SHADOW_TEXEL_SIZE
 }
+#import bevy_pbr::spot_shadow::{spot_shadow_project, spot_shadow_view}
 #import bevy_pbr::shadows::{get_cascade_index, world_to_directional_light_local}
 #import bevy_pbr::utils::interleaved_gradient_noise
 #import bevy_pbr::view_transformations::{
@@ -480,6 +481,23 @@ fn fetch_point_shadow_without_normal(light_id: u32, frag_position: vec4<f32>, fr
 fn fetch_spot_shadow_without_normal(light_id: u32, frag_position: vec4<f32>, frag_coord_xy: vec2<f32>) -> f32 {
     let light = &clustered_lights.data[light_id];
 
+    // OpenHero change: spot shadow maps have their own texture. See `fetch_spot_shadow` in
+    // shadows.wgsl for the maps whose projection the application supplied.
+    let shadow = spot_shadow_view(light_id);
+    if (shadow.params.w > 0.5) {
+        let projected = spot_shadow_project(shadow, frag_position.xyz);
+        if (!projected.valid || any(projected.uv < vec2<f32>(0.0)) || any(projected.uv > vec2<f32>(1.0))) {
+            return 1.0;
+        }
+        return sample_spot_shadow_map(
+            shadow,
+            projected.uv,
+            projected.depth + shadow.params.y,
+            frag_coord_xy,
+            SPOT_SHADOW_TEXEL_SIZE,
+        );
+    }
+
     let surface_to_light = (*light).position_radius.xyz - frag_position.xyz;
 
     // construct the light view matrix
@@ -513,10 +531,10 @@ fn fetch_spot_shadow_without_normal(light_id: u32, frag_position: vec4<f32>, fra
     // 0.1 must match POINT_LIGHT_NEAR_Z
     let depth = 0.1 / -projected_position.z;
 
-    return sample_shadow_map(
+    return sample_spot_shadow_map(
+        shadow,
         shadow_uv,
         depth,
-        i32(light_id) + lights.spot_light_shadowmap_offset,
         frag_coord_xy,
         SPOT_SHADOW_TEXEL_SIZE
     );
