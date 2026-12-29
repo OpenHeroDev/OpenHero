@@ -3,7 +3,10 @@
 //!
 //! `LAMP_SHADOW_OUT=<folder>` saves the pictures. `LAMP_SHADOW_AREA=1` adds
 //! the lamps of the whole area to the Jedi Temple's hall, and
-//! `LAMP_SHADOW_HALL=1` adds the hall's walls, floors and furniture.
+//! `LAMP_SHADOW_HALL=1` adds the hall's walls, floors and furniture in their
+//! own textures, under the hall's own base light, fog and environment map.
+//! The hall's pictures are also saved in colour, before the colour grade.
+//! `LAMP_SHADOW_DARK=1` leaves the lamps out of them.
 
 use std::sync::{Arc, Mutex};
 
@@ -85,6 +88,7 @@ fn draw(casts: bool, lamps: &[Vec3]) -> (Vec<f32>, LampCasterCounts) {
         eye,
         Vec3::new(0.0, -0.1, 0.0),
         &[Vec3::new(0.0, 0.9, 0.0)],
+        "one-lamp",
     )
 }
 
@@ -100,6 +104,16 @@ fn save(name: &str, kind: &str, light: &[f32]) {
     std::fs::write(format!("{folder}/{name}-{kind}.pgm"), text).unwrap();
 }
 
+/// Writes a colour picture to the folder that `LAMP_SHADOW_OUT` names.
+fn save_colour(name: &str, rgba: &[u8]) {
+    let Ok(folder) = std::env::var("LAMP_SHADOW_OUT") else {
+        return;
+    };
+    let mut bytes = format!("P6 {WIDE} {TALL} 255\n").into_bytes();
+    bytes.extend(rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+    std::fs::write(format!("{folder}/{name}.ppm"), bytes).unwrap();
+}
+
 /// Draws a floor and `people` from `eye` after `setup` added the lamps.
 /// Returns the brightness of each pixel, and the counts of lamps and casters.
 fn draw_scene(
@@ -108,6 +122,7 @@ fn draw_scene(
     eye: Transform,
     ground: Vec3,
     people: &[Vec3],
+    name: &str,
 ) -> (Vec<f32>, LampCasterCounts) {
     let mut app = App::new();
     #[cfg(target_os = "linux")]
@@ -181,6 +196,19 @@ fn draw_scene(
     setup(&mut app);
     app.finish();
     app.cleanup();
+    if let Some(HallMap(environment_map)) = app.world_mut().remove_resource() {
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<MainCamera>>()
+            .single(world)
+            .expect("the camera");
+        world
+            .entity_mut(camera)
+            .insert(bevy::light::GeneratedEnvironmentMapLight {
+                environment_map,
+                ..default()
+            });
+    }
     for _ in 0..60 {
         app.update();
         std::thread::sleep(std::time::Duration::from_millis(15));
@@ -213,6 +241,7 @@ fn draw_scene(
     let counts = *app.world().resource::<LampCasterCounts>();
     let image = shot.lock().unwrap().take().expect("a picture");
     let data = image.data.expect("its pixels");
+    save_colour(name, &data);
     let light = data
         .chunks_exact(4)
         .map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 765.0)
@@ -261,6 +290,45 @@ fn a_temple_lamp_casts_the_shadow_of_a_person() {
     assert!(darker(0.95) > 0.002, "{name} casts no shadow");
 }
 
+/// The environment map that the camera gets once Bevy has started.
+#[derive(Resource)]
+struct HallMap(Handle<Image>);
+
+/// The base light and fog of the hall. It also leaves the hall's environment
+/// map for the camera.
+fn hall_light(
+    world: &mut World,
+    install: &tor_vfs::Install,
+    area: &str,
+) -> viewer::uber::RoomLighting {
+    let zones = swtor_world::lighting::room_zones(install, area).unwrap();
+    let hall = zones
+        .iter()
+        .find(|zone| zone.room.eq_ignore_ascii_case("academy_interior"))
+        .expect("the hall");
+    let ramp = hall.lighting.illumination_map.as_deref().expect("its ramp");
+    let [shadow, lit] = swtor_world::lighting::ramp_2d(install, ramp).unwrap();
+    println!(
+        "the hall's ramp {ramp}: back {:?}, side {:?}, front {:?}",
+        lit.first(),
+        lit.get(lit.len() / 2),
+        lit.last()
+    );
+    let pixels = viewer_lighting::build_zone_ramp_pixels(&hall.lighting, Some(&shadow), Some(&lit));
+    let values = viewer_lighting::build_zone_lighting_uniform(&hall.lighting).to_image();
+    let map = hall.lighting.environment_map.as_deref().expect("its map");
+    let (size, faces) = swtor_world::lighting::environment_faces(install, map).unwrap();
+    let mut images = world.resource_mut::<Assets<Image>>();
+    let environment_map = images.add(viewer_lighting::cube_image(size, faces));
+    let light = viewer::uber::RoomLighting(viewer::uber::SwtorRoomHandle {
+        ramp: images.add(viewer::uber::make_ramp_image(pixels)),
+        lighting: images.add(values),
+        ..default()
+    });
+    world.insert_resource(HallMap(environment_map));
+    light
+}
+
 /// Adds the walls, floors and furniture of the Jedi Temple's hall. Each piece
 /// casts or does not cast by the rule of `viewer_area::area_stream`.
 fn add_hall(world: &mut World, install: &tor_vfs::Install, area: &str) {
@@ -269,6 +337,8 @@ fn add_hall(world: &mut World, install: &tor_vfs::Install, area: &str) {
     let paint = world
         .resource_mut::<Assets<StandardMaterial>>()
         .add(StandardMaterial::from(Color::srgb(0.7, 0.7, 0.7)));
+    let light = hall_light(world, install, area);
+    let mut library = viewer::materials::Library::default();
     let mut read = std::collections::HashMap::new();
     let (mut casting, mut silent) = (0, 0);
     for part in viewer::model::placed_parts(install, &placed) {
@@ -290,11 +360,17 @@ fn add_hall(world: &mut World, install: &tor_vfs::Install, area: &str) {
             continue;
         };
         let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
-        let size = Vec3::from(part.bounds.half()).length() * 2.0;
-        let silences = size < 2.5 || flags.is_some_and(|f| f.decal);
+        let material =
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                let mut images = world.resource_mut::<Assets<Image>>();
+                let name = part.material.as_deref()?;
+                library.named(install, name, &mut materials, &mut images)
+            });
+        let silences = flags.is_some_and(|f| !f.casts_shadows) || !piece.casts_lamp_shadow;
         let mut spawned = world.spawn((
             Mesh3d(mesh),
-            MeshMaterial3d(paint.clone()),
+            MeshMaterial3d(material.unwrap_or_else(|| paint.clone())),
+            light.clone(),
             Transform::from_translation(Vec3::from(piece.position))
                 .with_rotation(viewer::model::placement_rotation(piece.rotation))
                 .with_scale(Vec3::from(piece.scale)),
@@ -379,7 +455,8 @@ fn the_temple_hall_shades_the_floor_behind_people() {
             *images.get_mut(&read.gobo_atlas).unwrap() = gobo;
             *images.get_mut(&read.falloff_ramp_atlas).unwrap() = curves;
             let tune = viewer::tune::Lighting::default();
-            for lamp in &lamps {
+            let dark = std::env::var_os("LAMP_SHADOW_DARK").is_some();
+            for lamp in lamps.iter().filter(|_| !dark) {
                 let (place, mut fade, source) =
                     crate::scene_setup::room_lamp_parts(lamp, &tune, Some(&read));
                 fade.casts_shadows &= casts;
@@ -423,6 +500,7 @@ fn the_temple_hall_shades_the_floor_behind_people() {
             eye,
             Vec3::new(-370.0, floor - 0.1, -443.0),
             &people,
+            if casts { "hall-shaded" } else { "hall-open" },
         )
     };
     let (open, _) = run(false);
@@ -440,5 +518,9 @@ fn the_temple_hall_shades_the_floor_behind_people() {
         darker(0.8),
         darker(0.6)
     );
-    assert!(darker(0.8) > 0.002, "the people cast no shadow to see");
+    let dark = std::env::var_os("LAMP_SHADOW_DARK").is_some();
+    assert!(
+        dark || darker(0.8) > 0.002,
+        "the people cast no shadow to see"
+    );
 }
