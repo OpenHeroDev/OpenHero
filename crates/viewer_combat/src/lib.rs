@@ -64,6 +64,7 @@ pub mod combat_input;
 pub mod loot;
 pub mod loot_tables;
 pub mod script_requests;
+pub mod spawn_ledger;
 pub mod tactical;
 pub mod target_ring;
 

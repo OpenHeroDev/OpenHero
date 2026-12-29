@@ -26,8 +26,7 @@ use fmt_swtor::gom::known;
 use play::{AbilityId, EntityId};
 use std::collections::{BTreeSet, HashMap};
 use swtor_world::catalog::{
-    PrototypeSource, SPAWNED_FQN, SPAWNER_ROWS, as_text, field, object_field, rows,
-    spawner_fields_from,
+    PrototypeSource, SPAWNED_FQN, as_text, entity_rows, object_field, spawner_fields_from,
 };
 use swtor_world::spawners::{GR2_TO_METRES, Spawner, SpawnerKind};
 
@@ -82,61 +81,6 @@ impl Arena {
     }
 }
 
-/// Runtime wave, max-alive cap, and band state for an encounter instance.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EncounterWaveState {
-    pub encounter_fqn: String,
-    pub max_alive: Option<usize>,
-    pub active_wave: i64,
-    pub band: Option<u32>,
-}
-
-impl EncounterWaveState {
-    pub fn new(
-        encounter_fqn: impl Into<String>,
-        max_alive: Option<usize>,
-        band: Option<u32>,
-    ) -> Self {
-        Self {
-            encounter_fqn: encounter_fqn.into(),
-            max_alive,
-            active_wave: 0,
-            band,
-        }
-    }
-
-    pub fn can_spawn_more(&self, living_count: usize) -> bool {
-        self.max_alive.is_none_or(|cap| living_count < cap)
-    }
-
-    pub fn advance_wave(&mut self) -> i64 {
-        self.active_wave += 1;
-        self.active_wave
-    }
-
-    pub fn reset(&mut self) {
-        self.active_wave = 0;
-    }
-}
-
-/// Filters encounter `postings` by optional encounter `band` (`0x7f39e1ff`)
-/// and `max_alive` cap.
-pub fn filter_postings_by_cap_and_band(
-    postings: Vec<Posting>,
-    max_alive: Option<usize>,
-    band: Option<u32>,
-    posting_band: impl Fn(&Posting) -> Option<u32>,
-) -> Vec<Posting> {
-    let mut out: Vec<Posting> = postings
-        .into_iter()
-        .filter(|p| band.is_none_or(|b| posting_band(p) == Some(b)))
-        .collect();
-    if let Some(cap) = max_alive {
-        out.truncate(cap);
-    }
-    out
-}
-
 /// The built encounter: the world it runs in, the player and every enemy.
 #[derive(Debug, Clone)]
 pub struct Encounter {
@@ -172,12 +116,13 @@ pub fn arrival_position(area: &Area) -> Option<[i32; 3]> {
 
 /// The `npc.` record a creature spawner's own rows name, or why none is.
 /// An encounter path is followed through its slot first, by
-/// [`spawner_fields_from`], so this never matches a name by hand.
+/// [`spawner_fields_from`], so this never matches a name by hand. Where the
+/// rows name several, it is the one [`entity_rows`] chooses.
 pub fn posted_record(source: &dyn PrototypeSource, spawner: &Spawner) -> Result<String, String> {
     let fields = spawner_fields_from(source, spawner)?;
-    let list =
-        field(&fields, SPAWNER_ROWS).ok_or_else(|| "its spawner record has no rows".to_string())?;
-    for row in rows(list) {
+    let list = entity_rows(&fields.fields, spawner)
+        .ok_or_else(|| "its spawner record has no rows".to_string())?;
+    for row in list {
         if let Some(record) = object_field(row, SPAWNED_FQN)
             .and_then(as_text)
             .filter(|record| record.starts_with("npc."))
@@ -390,7 +335,7 @@ mod tests {
     use std::collections::HashMap;
     use swtor_prep::combat::Pool;
     use swtor_prep::stats::NpcRank;
-    use swtor_world::catalog::{ENCOUNTER_SPAWNERS, SPAWNED_ID};
+    use swtor_world::catalog::{ENCOUNTER_SPAWNERS, SPAWNED_ID, SPAWNER_ROWS};
     use swtor_world::spawners::EncounterSlot;
 
     // The fields an ability's record holds its numbers in
@@ -1134,45 +1079,5 @@ mod tests {
         );
         assert!(tython_friendly > 0);
         assert!(tython_hostile.len() > 20);
-    }
-
-    #[test]
-    fn encounter_max_alive_and_wave_progression() {
-        let mut wave = EncounterWaveState::new("enc.test.waves", Some(2), Some(3));
-        assert!(wave.can_spawn_more(0));
-        assert!(wave.can_spawn_more(1));
-        assert!(!wave.can_spawn_more(2));
-        assert_eq!(wave.active_wave, 0);
-        assert_eq!(wave.advance_wave(), 1);
-        assert_eq!(wave.advance_wave(), 2);
-        wave.reset();
-        assert_eq!(wave.active_wave, 0);
-
-        let postings = vec![
-            Posting {
-                spawner: "spn.a".into(),
-                record: "npc.a".into(),
-                position: [0, 0, 0],
-            },
-            Posting {
-                spawner: "spn.b".into(),
-                record: "npc.b".into(),
-                position: [100, 0, 0],
-            },
-            Posting {
-                spawner: "spn.c".into(),
-                record: "npc.c".into(),
-                position: [200, 0, 0],
-            },
-        ];
-        let filtered = filter_postings_by_cap_and_band(postings, Some(1), Some(3), |p| {
-            if p.record == "npc.a" {
-                Some(1)
-            } else {
-                Some(3)
-            }
-        });
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].record, "npc.b");
     }
 }

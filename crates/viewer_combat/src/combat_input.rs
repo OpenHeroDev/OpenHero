@@ -1,6 +1,7 @@
 //! Player input, menu/picker actions, target picking, missions, combat step, and sync.
 
 use super::*;
+use crate::spawn_ledger::{Fall, SpawnLedger};
 
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
@@ -982,45 +983,11 @@ pub fn interact_mailbox(
     g: &mut Game,
     settings_dir: Option<&std::path::Path>,
     char_id: &str,
-    install: Option<&tor_vfs::Install>,
-    catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
     commands: Option<&mut Commands>,
 ) {
-    let mut inbox = settings_dir
+    let inbox = settings_dir
         .and_then(|dir| swtor_story::mail::MailInbox::load(dir, char_id).ok())
         .unwrap_or_default();
-
-    let triggers = swtor_story::mail::MailTriggerTable::load(std::path::Path::new(
-        "data/quests/mail_triggers.txt",
-    ));
-    let mut stb_cache = std::collections::HashMap::new();
-    let now_secs = g.world.now / 1000;
-    let mut delivered_any = false;
-    // A mission's mail is filed under step 1 and sent once, the first time
-    // the mission is finished.
-    let step = 1u32;
-    for quest_id in g.world.quests.finished() {
-        let mission_fqn = install
-            .zip(catalog)
-            .and_then(|(inst, cat)| cat.name_by_id(inst, quest_id))
-            .unwrap_or_else(|| quest_id.to_string());
-        let delivered = if let Some(inst) = install {
-            inbox.deliver_for_step(&triggers, &mission_fqn, step, now_secs, &mut |t, id| {
-                let spec = format!("{t}:{id}");
-                let resolved =
-                    swtor_story::mail::resolve_stb_from_install(&spec, inst, &mut stb_cache);
-                (resolved != spec).then_some(resolved)
-            })
-        } else {
-            inbox.deliver_for_step(&triggers, &mission_fqn, step, now_secs, &mut |_, _| None)
-        };
-        if !delivered.is_empty() {
-            delivered_any = true;
-        }
-    }
-    if delivered_any && let Some(dir) = settings_dir {
-        let _ = inbox.save(dir, char_id);
-    }
 
     g.log.push(format!(
         "mailbox: {} message(s), {} unread",
@@ -2185,6 +2152,22 @@ pub fn encounter_has_remaining_members(
         enc_fqn,
         aggro_group,
     )
+}
+
+/// Whether a spawner of the encounter has another foe on the way, so that its
+/// last defeat is not yet the end of the fight.
+fn encounter_refills(
+    g: &Game,
+    ledger: Option<&SpawnLedger>,
+    enc_fqn: Option<&str>,
+    aggro_group: Option<u32>,
+) -> bool {
+    ledger.is_some_and(|ledger| {
+        ledger
+            .refilling()
+            .filter_map(|id| g.world.unit(id))
+            .any(|u| unit_matches_encounter(g, u, enc_fqn, aggro_group))
+    })
 }
 
 /// [`encounter_has_remaining_members`] without those the player's missions
@@ -3704,18 +3687,21 @@ pub fn autoplay(g: &mut Game, locked: bool) {
 pub const PRACTICE_RESPAWN_MS: u64 = 5_000;
 
 /// How long after its death a world mob encounter's foe comes back at its
-/// post: 6 minutes. The game keeps this on its servers, so it is our choice.
+/// post, when its records give no time we know: 6 minutes. The records mostly
+/// name a timer whose length the game keeps on its servers, so this is our
+/// choice.
 pub const WORLD_MOB_RESPAWN_MS: u64 = 360_000;
 
 pub use openhero_state::{CORPSE_FADE_MS, corpse_fade};
 
 /// When a foe that died comes back, if ever: soon in the practice arena;
-/// in an area only a world mob encounter's foe, after its respawn time. A
-/// dynamic event's foe (or one without an encounter) stays gone.
-pub fn respawn_delay_ms(in_area: bool, world_mob: bool) -> Option<u64> {
+/// in an area only a world mob encounter's foe, after the time `authored` in
+/// its records. A dynamic event's foe (or one without an encounter) stays
+/// gone.
+pub fn respawn_delay_ms(in_area: bool, world_mob: bool, authored: Option<u64>) -> Option<u64> {
     match (in_area, world_mob) {
         (false, _) => Some(PRACTICE_RESPAWN_MS),
-        (true, true) => Some(WORLD_MOB_RESPAWN_MS),
+        (true, true) => Some(authored.unwrap_or(WORLD_MOB_RESPAWN_MS)),
         (true, false) => None,
     }
 }
@@ -4379,10 +4365,11 @@ pub fn step(
     ),
     mut held_hits: ResMut<viewer_bodies::held_hits::HeldHits>,
     (locked, mut index, mut commands): (Res<driven::PlayerLocked>, ResMut<QuestIndex>, Commands),
-    (shared_install, shared_catalog, armory): (
+    (shared_install, shared_catalog, armory, mut ledger): (
         Option<Res<viewer::SharedInstall>>,
         Option<Res<viewer::SharedCatalog>>,
         Option<Res<crate::armory::Armory>>,
+        Option<ResMut<SpawnLedger>>,
     ),
     (
         mut using,
@@ -4770,14 +4757,7 @@ pub fn step(
                 || swtor_story::save::DEFAULT_CHAR_ID.to_string(),
                 |id| id.to_string(),
             );
-            interact_mailbox(
-                g,
-                settings_dir.as_deref(),
-                &char_id,
-                shared_install.as_deref().map(|s| &*s.0),
-                shared_catalog.as_deref().map(|c| &*c.0),
-                Some(&mut commands),
-            );
+            interact_mailbox(g, settings_dir.as_deref(), &char_id, Some(&mut commands));
         }
         if !chest && (use_ability.is_some() || kolto) {
             let before_events = g.world.events.len();
@@ -5638,7 +5618,27 @@ pub fn step(
                     // and the way in, rather than the practice respawn.
                     g.defeat = Some(sim::defeat::Defeat::start(PLAYER, now, g.return_to));
                 } else {
-                    if let Some(delay) = respawn_delay_ms(area_play.is_some(), world_mob) {
+                    let fall = match ledger.as_deref_mut() {
+                        Some(ledger) if area_play.is_some() => {
+                            let group = g
+                                .world
+                                .unit(who)
+                                .and_then(|u| u.brain.as_ref())
+                                .and_then(|b| b.aggro_group);
+                            if let Some(group) = group {
+                                ledger.note_fall(group, now);
+                            }
+                            ledger.fell(who, world_mob)
+                        }
+                        _ => Fall::Encounter(None),
+                    };
+                    let delay = match fall {
+                        Fall::Refill(ms) => Some(ms),
+                        Fall::Encounter(authored) => {
+                            respawn_delay_ms(area_play.is_some(), world_mob, authored)
+                        }
+                    };
+                    if let Some(delay) = delay {
                         g.respawn.push((who, now + delay));
                     }
                     g.foe_died_at.insert(who, now);
@@ -5672,16 +5672,17 @@ pub fn step(
                             let group =
                                 unit.and_then(|u| u.brain.as_ref().and_then(|b| b.aggro_group));
                             let key = encounter_key_for(unit, &g.foe_spawners, who);
-                            let over = !encounter_still_stands(
-                                g,
-                                pending_npcs
-                                    .as_deref()
-                                    .map_or(&[], |p| p.pending.as_slice()),
-                                pending_enemies.as_deref(),
-                                who,
-                                Some(&e),
-                                group,
-                            );
+                            let over =
+                                !encounter_still_stands(
+                                    g,
+                                    pending_npcs
+                                        .as_deref()
+                                        .map_or(&[], |p| p.pending.as_slice()),
+                                    pending_enemies.as_deref(),
+                                    who,
+                                    Some(&e),
+                                    group,
+                                ) && !encounter_refills(g, ledger.as_deref(), Some(&e), group);
                             (over && key.is_none_or(|k| fell_now.insert(k))).then_some(e)
                         }
                         _ => Some(record),
@@ -5710,7 +5711,7 @@ pub fn step(
                                     who,
                                     Some(encounter),
                                     None,
-                                )
+                                ) || encounter_refills(g, ledger.as_deref(), Some(encounter), None)
                             });
                             g.world.quests = log;
                             if !changes.is_empty() {
@@ -6093,6 +6094,7 @@ pub fn step(
                             enc_fqn,
                             aggro_group,
                         )
+                        && !encounter_refills(g, ledger.as_deref(), enc_fqn, aggro_group)
                     {
                         hydra_state.engaged_encounters.remove(&key);
                         if hydra_state.cleared_encounters.insert(key) {
@@ -6219,6 +6221,9 @@ pub fn step(
     g.log.drain(..keep);
     let revived = revive_due(&mut g.world, &mut g.respawn, &mut g.foe_died_at, now);
     for who in revived {
+        if let Some(ledger) = ledger.as_deref_mut() {
+            ledger.revived(who);
+        }
         hydra_state.spawned_units.remove(&who);
         if let Some(key) = encounter_key_for(g.world.unit(who), &g.foe_spawners, who) {
             hydra_state.cleared_encounters.remove(&key);
@@ -6705,7 +6710,7 @@ mod respawn_tests {
     fn a_world_mob_foe_stays_down_until_its_respawn() {
         let mut w = downed_foe();
         let died = 1_000;
-        let delay = respawn_delay_ms(true, true).unwrap();
+        let delay = respawn_delay_ms(true, true, None).unwrap();
         let mut respawn = vec![(FOE, died + delay)];
         let mut died_at = std::collections::HashMap::from([(FOE, died)]);
         // Ten seconds on, and a minute on, the corpse is still a corpse.
@@ -6725,8 +6730,26 @@ mod respawn_tests {
     }
 
     #[test]
+    fn an_authored_time_replaces_the_six_minutes() {
+        let mut w = downed_foe();
+        let died = 1_000;
+        let delay = respawn_delay_ms(true, true, Some(5_000)).unwrap();
+        let mut respawn = vec![(FOE, died + delay)];
+        let mut died_at = std::collections::HashMap::from([(FOE, died)]);
+        revive_due(&mut w, &mut respawn, &mut died_at, died + 4_999);
+        assert!(!w.unit(FOE).unwrap().alive());
+        revive_due(&mut w, &mut respawn, &mut died_at, died + 5_000);
+        assert!(w.unit(FOE).unwrap().alive());
+        // The practice arena keeps its own time.
+        assert_eq!(
+            respawn_delay_ms(false, true, Some(60_000)),
+            Some(PRACTICE_RESPAWN_MS)
+        );
+    }
+
+    #[test]
     fn a_dynamic_event_foe_never_comes_back() {
-        assert_eq!(respawn_delay_ms(true, false), None);
+        assert_eq!(respawn_delay_ms(true, false, Some(5_000)), None);
     }
 
     #[test]
@@ -6789,7 +6812,7 @@ mod respawn_tests {
     #[test]
     fn a_practice_foe_comes_back_soon() {
         let mut w = downed_foe();
-        let mut respawn = vec![(FOE, respawn_delay_ms(false, false).unwrap())];
+        let mut respawn = vec![(FOE, respawn_delay_ms(false, false, None).unwrap())];
         revive_due(
             &mut w,
             &mut respawn,
@@ -7695,31 +7718,23 @@ mod respawn_tests {
     }
 
     #[test]
-    fn mailbox_interaction_delivers_completed_story_mail() {
+    fn mailbox_interaction_keeps_the_letters_scripts_delivered() {
         let mut g = crate::new_game(false);
         g.world.now = 5_000;
-        let quest_id = 0x1234_5678u64;
-        g.world.quests.take(quest_id);
-        g.world.quests.finish(quest_id);
 
         let dir = std::env::temp_dir().join(format!("openhero_mail_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let triggers = swtor_story::mail::MailTriggerTable::from_text(&format!(
-            "{quest_id} | * | Master Orgus Din | Test Subject | Test Body | 250 | none\n"
-        ));
         let mut inbox = swtor_story::mail::MailInbox::default();
-        inbox.deliver_for_step(&triggers, &quest_id.to_string(), 1, 5, &mut |_, _| None);
+        inbox.deliver_script_letter("mail.a", Default::default(), 5);
         inbox.save(&dir, "hero_1").unwrap();
 
-        interact_mailbox(&mut g, Some(&dir), "hero_1", None, None, None);
+        interact_mailbox(&mut g, Some(&dir), "hero_1", None);
 
         let loaded = swtor_story::mail::MailInbox::load(&dir, "hero_1").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(loaded.messages.len(), 1);
-        assert_eq!(loaded.messages[0].sender, "Master Orgus Din");
-        assert_eq!(loaded.messages[0].credits, 250);
     }
 
     #[test]

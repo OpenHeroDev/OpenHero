@@ -7,6 +7,7 @@
 
 use fmt_swtor::cnv::Conversation;
 use fmt_swtor::gom::fields::{Field, Fields, Value};
+use fmt_swtor::gom::spawner::{CHANCE_FIELDS, SpawnChances};
 use fmt_swtor::gom::{bucket, pack, prototype};
 use fmt_swtor::qst::Quest;
 use fmt_swtor::stg;
@@ -416,7 +417,8 @@ impl PrototypeCatalog {
                             || node.name.starts_with("dynamic.eyecolor.")
                             || node.name.starts_with("dynamic.garmenthue.")))
                     || (node.kind() == "itm"
-                        && (node.name.contains(".ilvl_0160.artifact.")
+                        && (crate::scripted_items::named_by_scripts(node.name)
+                            || node.name.contains(".ilvl_0160.artifact.")
                             // A new character's gear (the inventory's
                             // starter items).
                             || node.name.starts_with("itm.gen.quest.starting_items.")
@@ -1189,7 +1191,7 @@ impl PrototypeCatalog {
             install,
         };
         let spawner_fields = spawner_rows_fields_from(&source, spawner).ok()?;
-        let rows = field_in(&spawner_fields, SPAWNER_ROWS).map(rows)?;
+        let rows = entity_rows(&spawner_fields, spawner)?;
         rows.into_iter().find_map(|row| {
             let record_name = object_field(row, SPAWNED_FQN)
                 .and_then(as_text)
@@ -1268,11 +1270,14 @@ fn spawner_rows_fields_from(
     source: &dyn PrototypeSource,
     spawner: &Spawner,
 ) -> Result<Vec<Field>, String> {
+    let [weights, default_set, sets] = CHANCE_FIELDS;
+    let wanted = [SPAWNER_ROWS, weights, default_set, sets];
     let Some(encounter) = &spawner.encounter else {
-        return find_fields_by_spawner_name(source, &spawner.fqn, &[SPAWNER_ROWS]);
+        return find_fields_by_spawner_name(source, &spawner.fqn, &wanted);
     };
-    let encounter_fields =
-        find_fields_by_spawner_name(source, &encounter.fqn, &[ENCOUNTER_SPAWNERS, SPAWNER_ROWS])?;
+    let mut wanted_here = wanted.to_vec();
+    wanted_here.push(ENCOUNTER_SPAWNERS);
+    let encounter_fields = find_fields_by_spawner_name(source, &encounter.fqn, &wanted_here)?;
     let Some(map) = field_in(&encounter_fields, ENCOUNTER_SPAWNERS) else {
         if field_in(&encounter_fields, SPAWNER_ROWS).is_some() {
             return Ok(encounter_fields);
@@ -1294,7 +1299,23 @@ fn spawner_rows_fields_from(
             encounter.fqn, encounter.slot
         ));
     }
-    find_fields_by_spawner_name(source, fqn, &[SPAWNER_ROWS])
+    find_fields_by_spawner_name(source, fqn, &wanted)
+}
+
+/// A spawner's entity rows, with the one its chances choose for this place
+/// first. Everything that asks which NPC stands at a spawner takes the first
+/// usable row, so its body, its fight and its talk stay the same NPC. The
+/// others follow in case the chosen one cannot be read. The roll comes from
+/// the spawner's place ([`Spawner::roll`]), so it is the same in every
+/// session and for every player. A placeable keeps its rows in order.
+pub fn entity_rows<'a>(fields: &'a [Field], spawner: &Spawner) -> Option<Vec<&'a Value>> {
+    let mut list = rows(field_in(fields, SPAWNER_ROWS)?);
+    if spawner.kind == SpawnerKind::Creature && list.len() > 1 {
+        const SOLO: i64 = 1;
+        let chosen = SpawnChances::from_fields(fields).choose(spawner.roll(), list.len(), SOLO);
+        list[..=chosen].rotate_right(1);
+    }
+    Some(list)
 }
 
 pub fn spawner_fields_from(
@@ -1351,8 +1372,7 @@ pub fn spawned_records_from(
         )]);
     }
     let spawner_fields = spawner_rows_fields_from(source, spawner)?;
-    let rows = field_in(&spawner_fields, SPAWNER_ROWS)
-        .map(rows)
+    let rows = entity_rows(&spawner_fields, spawner)
         .ok_or_else(|| "spawner has no spawn rows".to_string())?;
     let prefix = match spawner.kind {
         SpawnerKind::Creature => "npc.",
@@ -1513,8 +1533,7 @@ pub fn conversation_spec_for_spawner_from(
     spawner: &Spawner,
 ) -> Result<String, String> {
     let spawner_fields = spawner_rows_fields_from(source, spawner)?;
-    let rows = field_in(&spawner_fields, SPAWNER_ROWS)
-        .map(rows)
+    let rows = entity_rows(&spawner_fields, spawner)
         .ok_or_else(|| "spawner has no spawn rows".to_string())?;
     let prefix = match spawner.kind {
         SpawnerKind::Creature => "npc.",
@@ -1851,6 +1870,59 @@ mod tests {
             position: [0.0; 3],
             rotation: Quat::IDENTITY,
         }
+    }
+
+    #[test]
+    fn every_reader_gets_the_entity_the_chances_choose() {
+        use fmt_swtor::gom::spawner::SPN_CHANCE_WEIGHTS;
+        let row = |name: &str| {
+            Value::Object(vec![Field {
+                id: SPAWNED_FQN,
+                kind: 0,
+                value: Value::Str(name.into()),
+            }])
+        };
+        let mut source = MockSource {
+            by_name: HashMap::new(),
+            by_id: HashMap::new(),
+        };
+        for name in ["npc.a", "npc.b"] {
+            source.by_name.insert(name.into(), mk_fields(vec![]));
+        }
+        let rows = (SPAWNER_ROWS, Value::List(vec![row("npc.a"), row("npc.b")]));
+        let first = |source: &MockSource, spawner: &Spawner| {
+            spawned_records_from(source, spawner).unwrap()[0].0.clone()
+        };
+        let mut spawner = mk_spawner("spn.test.pair", SpawnerKind::Creature, None);
+
+        // Without weights the first row stands there, as before.
+        source
+            .by_name
+            .insert("spn.test.pair".into(), mk_fields(vec![rows.clone()]));
+        assert_eq!(first(&source, &spawner), "npc.a");
+
+        let weights = |a, b| Value::List(vec![Value::Int(a), Value::Int(b)]);
+        source.by_name.insert(
+            "spn.test.pair".into(),
+            mk_fields(vec![rows.clone(), (SPN_CHANCE_WEIGHTS, weights(0, 1))]),
+        );
+        let records = spawned_records_from(&source, &spawner).unwrap();
+        let names: Vec<&str> = records.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["npc.b", "npc.a"]);
+
+        // Even weights give both across an area, and the same one each time.
+        source.by_name.insert(
+            "spn.test.pair".into(),
+            mk_fields(vec![rows, (SPN_CHANCE_WEIGHTS, weights(1, 1))]),
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for x in 0..40 {
+            spawner.position = [x as f32, 0.0, 0.0];
+            let name = first(&source, &spawner);
+            assert_eq!(first(&source, &spawner), name);
+            seen.insert(name);
+        }
+        assert_eq!(seen.len(), 2);
     }
 
     #[test]

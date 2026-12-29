@@ -1549,7 +1549,7 @@
       "subsystem": "ai_and_threat",
       "title": "Implement Encounter Waves, Dynamic Event Spawners, and Hydra Combat Triggers",
       "description": "Wire encounter max_alive caps, encounter band filtering, attack wave orchestration, Reset Encounter, is_event_content scheduler gating, and On Survive Combat / On Damaged / On Encounter Reset / On Arrive / On Depart Hydra triggers.",
-      "status": "implemented",
+      "status": "in_progress",
       "priority": "P2_medium",
       "requires_ssd2": false,
       "depends_on": [
@@ -1577,7 +1577,7 @@
         "execute_hydra_ability_request"
       ],
       "acceptance_criteria": [
-        "Encounters enforce max_alive caps and advance attack waves cleanly",
+        "Encounters enforce max_alive caps, and an attack wave changes the abilities a boss may use",
         "Combat Hydra triggers fire on encounter reset, damage, and survival"
       ],
       "verification": {

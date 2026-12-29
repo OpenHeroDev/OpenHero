@@ -1,6 +1,7 @@
 //! Ability metadata, kit/weapon loading, background asset builders, and FX audio.
 
 use super::*;
+use crate::spawn_ledger::{Hold, PostRules, SpawnLedger};
 
 /// The on-screen names of the abilities the armory read, by id, so the log
 /// and the bar can name a real ability.
@@ -217,11 +218,8 @@ pub struct Armory {
     pub area_enemies: std::sync::Mutex<
         std::collections::HashMap<(String, bool, bool), Option<std::sync::Arc<AreaEnemySpec>>>,
     >,
-    /// Cached encounter facts, keyed by `enc.*` FQN: the pull delay in
-    /// milliseconds, whether its units respawn (a world mob encounter), and
-    /// optional `max_alive` cap.
-    pub encounter_delays:
-        std::sync::Mutex<std::collections::HashMap<String, (Option<u64>, bool, Option<i64>)>>,
+    /// Cached encounter facts, keyed by `enc.*` FQN.
+    pub encounter_delays: std::sync::Mutex<std::collections::HashMap<String, EncounterFacts>>,
     /// Cached encounter music cues (`spnEncounterMusicCombat*`), keyed by `enc.*` FQN.
     pub encounter_music:
         std::sync::Mutex<std::collections::HashMap<String, swtor_world::music::EncounterMusicSpec>>,
@@ -245,6 +243,18 @@ pub(crate) fn empire_player(loadout: &str) -> bool {
         Some(side) => side == "empire",
         None => swtor_combat_data::arsenal::class_kit(loadout).is_empire(),
     }
+}
+
+/// What an `enc.*` record says about its members.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EncounterFacts {
+    pub pull_delay_ms: Option<u64>,
+    /// A standing world encounter, whose units come back.
+    pub world_mob: bool,
+    /// How many may be alive at once.
+    pub max_alive: Option<i64>,
+    /// How long until the next member takes a free place, when that is known.
+    pub refill_ms: Option<u64>,
 }
 
 /// Cached combat specification for one live area enemy `npc.*` record.
@@ -4014,7 +4024,13 @@ pub fn arm_area_enemies(
     mut sounds: ResMut<viewer_music::sfx::AbilitySounds>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut index: ResMut<crate::QuestIndex>,
-    area_patrols: Option<Res<viewer_area::area_stream::AreaNpcPatrols>>,
+    (area_patrols, mut pending_npcs, ledger, generation, shown): (
+        Option<Res<viewer_area::area_stream::AreaNpcPatrols>>,
+        Option<ResMut<viewer_area::area_stream::PendingAreaNpcs>>,
+        Option<ResMut<SpawnLedger>>,
+        Option<Res<openhero_state::AreaGeneration>>,
+        Query<&Visibility>,
+    ),
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
     mut spawner_factions_cache: Local<std::collections::HashMap<String, Option<i64>>>,
     mut combat_hydra_cache: Local<std::collections::HashMap<String, bool>>,
@@ -4023,6 +4039,11 @@ pub fn arm_area_enemies(
     let Some(pending) = pending.as_deref_mut() else {
         return;
     };
+    let Some(mut ledger) = ledger else {
+        commands.init_resource::<SpawnLedger>();
+        return;
+    };
+    ledger.enter(generation.as_deref().map(|g| g.0));
     let (Some(armory), Some(area), Some(walk)) = (armory, area, walk.as_deref_mut()) else {
         return;
     };
@@ -4058,6 +4079,31 @@ pub fn arm_area_enemies(
         && let Some((entity, spawner)) = pending.queue.pop()
     {
         turns -= 1;
+        if ledger.is_held(entity) {
+            // Those on their way back keep their places.
+            let coming: Vec<EntityId> = ledger.refilling().collect();
+            let living = |group: u32| {
+                let refilling = coming.iter().filter_map(|id| game.world.unit(*id));
+                game.world
+                    .units
+                    .iter()
+                    .filter(|u| u.alive())
+                    .chain(refilling)
+                    .filter(|u| u.brain.as_ref().and_then(|b| b.aggro_group) == Some(group))
+                    .count()
+            };
+            let Some(was_visible) = ledger.release(entity, game.world.now, living) else {
+                // Something else may have shown it again.
+                if shown.get(entity).is_ok_and(|v| *v != Visibility::Hidden) {
+                    commands.entity(entity).try_insert(Visibility::Hidden);
+                }
+                pending.queue.insert(0, (entity, spawner));
+                continue;
+            };
+            if was_visible {
+                commands.entity(entity).try_insert(Visibility::Inherited);
+            }
+        }
         processed += 1;
         if let Ok(record) = swtor_combat_data::encounter::posted_record(&source, &spawner) {
             // Every placed NPC's nameplate colour, fighter or not.
@@ -4159,6 +4205,27 @@ pub fn arm_area_enemies(
                 );
                 known = Some(spec);
             }
+            let post_key = viewer_area::area_stream::spawner_look_key(&spawner);
+            let post = fights.then(|| ledger.record(&source, &spawner));
+            // A foe a mission turns on the player is there already, and the
+            // further ones of a spawner follow the first.
+            if let Some(delay) = post
+                .as_ref()
+                .and_then(|p| p.spawn_delay)
+                .and_then(|t| t.millis())
+                .filter(|ms| *ms > 0)
+                && !forced
+                && !ledger.is_copy(&post_key)
+                && !ledger.delay_served(entity)
+            {
+                let until = game.world.now + delay;
+                // One made this frame cannot be read yet, and counts as shown.
+                let was_visible = shown.get(entity).map_or(true, |v| *v != Visibility::Hidden);
+                ledger.hold(entity, Hold::Delay { until }, was_visible);
+                commands.entity(entity).try_insert(Visibility::Hidden);
+                pending.queue.insert(0, (entity, spawner));
+                continue;
+            }
             pending.forced.remove(&entity);
             pending.faction_overrides.remove(&entity);
             let spec = known.flatten().filter(|_| fights);
@@ -4189,10 +4256,21 @@ pub fn arm_area_enemies(
                     .is_some_and(|f| armory.factions.is_hostile_to(f, empire_player))
                     || forced
                     || is_mission_foe;
+                let post = post.unwrap_or_default();
+                // A spawner can name an aggro package of its own, in place of
+                // its NPC's (inferred from the field's name).
+                let (aggro_cm, friend_aggro_cm) = match (&post.aggro_package, &npc_proto) {
+                    (Some(package), Some(npc)) => {
+                        let mut npc = npc.clone();
+                        npc.aggro_package = Some(package.clone());
+                        area_enemy_aggro_and_friend_cm(&npc)
+                    }
+                    _ => (spec.aggro_cm, spec.friend_aggro_cm),
+                };
                 let g = &mut *game;
                 g.npc_attitudes.insert(
                     spawner.fqn.clone(),
-                    (is_hostile, is_hostile && spec.aggro_cm > 0),
+                    (is_hostile, is_hostile && aggro_cm > 0),
                 );
                 add_kit(&mut g.world, &spec.fight.kit);
                 let id = openhero_state::free_id(&g.world);
@@ -4225,10 +4303,10 @@ pub fn arm_area_enemies(
                     sim_at,
                     spec.fight.kit.bar.clone(),
                     spec.reach_cm,
-                    spec.aggro_cm,
+                    aggro_cm,
                     aggro_group,
                 );
-                brain.friend_aggro = spec.friend_aggro_cm;
+                brain.friend_aggro = friend_aggro_cm;
                 brain.non_lethal_floor_pct = effective_faction
                     .and_then(|f| armory.factions.packages.get(&f))
                     .and_then(|pkg| {
@@ -4298,17 +4376,18 @@ pub fn arm_area_enemies(
                     info!("foes: {} turns on the player", spawner.fqn);
                 }
                 // Without an encounter there is nothing that says it respawns.
-                let mut respawns = false;
-                let mut max_alive: Option<i64> = None;
+                let mut encounter = EncounterFacts::default();
                 if let Some(enc) = &spawner.encounter {
-                    let (delay, world_mob, cap) = cached_encounter(&armory, install, &enc.fqn);
-                    if let Some(delay_ms) = delay {
+                    encounter = cached_encounter(&armory, install, &enc.fqn);
+                    if let Some(delay_ms) = encounter.pull_delay_ms {
                         brain.pull_delay_ms = delay_ms;
                     }
-                    respawns = world_mob;
-                    max_alive = cap;
                 }
-                if let (Some(group), Some(cap)) = (aggro_group, max_alive)
+                let respawns = encounter.world_mob;
+                // Every spawner serves the one player there is.
+                let values = post.for_group(1);
+                let mut extra = values.first_wave() - 1;
+                if let (Some(group), Some(cap)) = (aggro_group, encounter.max_alive)
                     && cap > 0
                 {
                     let living = g
@@ -4319,8 +4398,35 @@ pub fn arm_area_enemies(
                             u.alive() && u.brain.as_ref().and_then(|b| b.aggro_group) == Some(group)
                         })
                         .count();
+                    extra = extra.min((cap as usize).saturating_sub(living + 1) as u32);
                     if living >= cap as usize {
-                        if let Some(ps) = phase_state.as_deref_mut() {
+                        // A standing world encounter's own foes come back to
+                        // their places, so nobody waits for one.
+                        if let Some(refill_ms) = encounter.refill_ms.filter(|_| !respawns) {
+                            let hold = Hold::Full {
+                                group,
+                                cap: cap as usize,
+                                refill_ms,
+                            };
+                            // One made this frame cannot be read yet, and counts as shown.
+                            let was_visible =
+                                shown.get(entity).map_or(true, |v| *v != Visibility::Hidden);
+                            ledger.hold(entity, hold, was_visible);
+                            commands.entity(entity).try_insert(Visibility::Hidden);
+                            if forced {
+                                pending.forced.insert(entity);
+                            }
+                            if let Some(faction) = faction_override {
+                                pending.faction_overrides.insert(entity, faction);
+                            }
+                            pending.queue.insert(0, (entity, spawner));
+                            continue;
+                        }
+                        // The override goes by the record's name, which the
+                        // further ones of a spawner share with the first.
+                        if !ledger.is_copy(&post_key)
+                            && let Some(ps) = phase_state.as_deref_mut()
+                        {
                             ps.set_hydra_active(spawner.fqn.clone(), false, None);
                         }
                         commands.entity(entity).insert(Visibility::Hidden);
@@ -4398,6 +4504,18 @@ pub fn arm_area_enemies(
                         spawner.encounter.as_ref().map(|e| e.fqn.clone()),
                     ),
                 );
+                let rules = PostRules::new(values, encounter.refill_ms);
+                if ledger.arm(id, &post_key, rules, extra + 1)
+                    && let Some(npcs) = pending_npcs.as_deref_mut()
+                {
+                    // The streamer dresses the further ones like any other
+                    // NPC, and they come back here to be armed.
+                    for copy in spawner.ring(extra) {
+                        let key = viewer_area::area_stream::spawner_look_key(&copy);
+                        ledger.add_copy(key, &post_key);
+                        npcs.pending.push(copy);
+                    }
+                }
                 let colour = Color::srgb(0.25, 0.45, 0.85);
                 let paint = materials.add(StandardMaterial {
                     base_color: colour,
@@ -4842,23 +4960,21 @@ fn record_attitude(
     attitude
 }
 
-/// An encounter's pull delay in milliseconds, whether it is a world mob
-/// encounter whose units respawn, and its optional `max_alive` cap.
+/// What an encounter's record says about its members, read once.
 fn cached_encounter(
     armory: &Armory,
     install: &tor_vfs::Install,
     encounter_fqn: &str,
-) -> (Option<u64>, bool, Option<i64>) {
+) -> EncounterFacts {
     if let Ok(cache) = armory.encounter_delays.lock()
         && let Some(cached) = cache.get(encounter_fqn)
     {
         return *cached;
     }
-    let enc_opt = armory
-        .catalog
-        .fields_by_name(install, encounter_fqn)
-        .ok()
-        .map(|fields| fmt_swtor::gom::known::Encounter::from_fields(&fields));
+    let fields = armory.catalog.fields_by_name(install, encounter_fqn).ok();
+    let enc_opt = fields
+        .as_ref()
+        .map(fmt_swtor::gom::known::Encounter::from_fields);
     if let Some(ref e) = enc_opt {
         let music_spec = swtor_world::music::EncounterMusicSpec {
             intro: e.music_combat_intro.clone(),
@@ -4871,8 +4987,14 @@ fn cached_encounter(
             mcache.insert(encounter_fqn.to_string(), music_spec);
         }
     }
-    let facts = enc_opt.map_or((None, false, None), |e| {
-        (e.pull_delay_ms(), e.world_mob, e.max_alive)
+    let refill_ms = fields
+        .as_ref()
+        .and_then(|f| fmt_swtor::gom::spawner::EncounterRefill::from_fields(f).refill_ms());
+    let facts = enc_opt.map_or_else(EncounterFacts::default, |e| EncounterFacts {
+        pull_delay_ms: e.pull_delay_ms(),
+        world_mob: e.world_mob,
+        max_alive: e.max_alive,
+        refill_ms,
     });
     if let Ok(mut cache) = armory.encounter_delays.lock() {
         cache.insert(encounter_fqn.to_string(), facts);

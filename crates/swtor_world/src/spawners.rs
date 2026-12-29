@@ -42,6 +42,50 @@ pub struct Spawner {
     pub rotation: Quat,
 }
 
+impl Spawner {
+    /// A number for this placement's random choices. It comes from the record,
+    /// the encounter and the place, so it is the same in every session and on
+    /// every machine.
+    pub fn roll(&self) -> u64 {
+        let slot = self.encounter.as_ref().map_or("", |e| e.slot.as_str());
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |bytes: &[u8]| {
+            for byte in bytes {
+                hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        add(self.fqn.as_bytes());
+        add(slot.as_bytes());
+        add(&self.encounter_instance.unwrap_or(0).to_le_bytes());
+        for axis in self.position {
+            add(&axis.to_bits().to_le_bytes());
+        }
+        // The hash's low bits hardly mix, and a choice between two looks only
+        // at them.
+        hash ^= hash >> 33;
+        hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        hash ^ (hash >> 33)
+    }
+
+    /// `extra` more of this spawner, for one that keeps several alive. They
+    /// stand in a ring around its place. The records give one place for all of
+    /// them, so the ring and its size are our choice.
+    pub fn ring(&self, extra: u32) -> Vec<Spawner> {
+        const RADIUS_M: f32 = 1.5;
+        const PER_RING: u32 = 6;
+        (0..extra)
+            .map(|n| {
+                let radius = RADIUS_M * (n / PER_RING + 1) as f32;
+                let angle = (n % PER_RING) as f32 * std::f32::consts::TAU / PER_RING as f32;
+                let mut one = self.clone();
+                one.position[0] += radius * angle.cos();
+                one.position[2] += radius * angle.sin();
+                one
+            })
+            .collect()
+    }
+}
+
 /// A [`Spawner`] paired with its visibility metadata decoded from
 /// [`crate::catalog::PrototypeCatalog`].
 #[derive(Clone, Debug)]
@@ -619,6 +663,34 @@ mod tests {
             (forward.x - 1.0).abs() < 1e-4 && forward.y.abs() < 1e-4,
             "{forward:?}"
         );
+    }
+
+    #[test]
+    fn a_ring_keeps_the_spawner_and_gives_each_a_place() {
+        let one = Spawner {
+            name: "a".into(),
+            path: "a".into(),
+            fqn: "spn.a".into(),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: Some(4),
+            position: [10.0, 2.0, 5.0],
+            rotation: Quat::IDENTITY,
+        };
+        assert!(one.ring(0).is_empty());
+        let more = one.ring(8);
+        assert_eq!(more.len(), 8);
+        let mut rolls: Vec<u64> = more.iter().map(Spawner::roll).collect();
+        rolls.push(one.roll());
+        rolls.sort_unstable();
+        rolls.dedup();
+        assert_eq!(rolls.len(), 9);
+        for copy in &more {
+            assert_eq!(copy.position[1], 2.0);
+            assert_eq!((&copy.fqn, copy.encounter_instance), (&one.fqn, Some(4)));
+            let [dx, dz] = [copy.position[0] - 10.0, copy.position[2] - 5.0];
+            assert!(dx.hypot(dz) > 1.4);
+        }
     }
 
     #[test]

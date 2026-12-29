@@ -32,6 +32,7 @@ pub mod outfits;
 pub mod pack;
 pub mod prototype;
 pub mod schema;
+pub mod spawner;
 
 use std::fmt;
 

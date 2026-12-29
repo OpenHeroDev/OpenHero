@@ -142,7 +142,7 @@ the census's count of that kind's fields mentioned in OpenHero.
 | `schem` | 17,764 | 35 | 7 | 20 | not used; crafting |
 | `mpn` | 16,499 | 23 | 16 | 70 | used for the world map and minimap |
 | `dyn` | 14,252 | 30 | 17 | 57 | used for placeable objects and their looks |
-| `enc` | 12,472 | 25 | 10 | 40 | used for encounter groups, waves, aggro and music |
+| `enc` | 12,472 | 25 | 10 | 40 | used for encounter groups, refills, aggro and music |
 | `cnv` | 10,801 | 162 | 87 | 54 | used for the conversation system |
 | `qst` | 9,751 | 229 | 82 | 36 | used for missions: title, level, steps, tasks and objectives |
 | `stg` | 8,032 | 40 | 23 | 58 | used for cutscene stages |
