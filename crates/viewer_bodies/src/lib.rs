@@ -8113,6 +8113,25 @@ fn pose_shared(job: &SharedPoseJob, scratch: &mut viewer::model::PoseScratch, ou
     }
 }
 
+/// Whether a body this far from the player casts no shadow by its distance.
+/// `was` is the answer of the frame before. A body stops past 58 m and starts
+/// again within 52 m, so one that stands near the limit does not flicker.
+fn too_far_to_cast(was: bool, distance_sq: f32) -> bool {
+    let limit: f32 = if was { 52.0 } else { 58.0 };
+    distance_sq > limit * limit
+}
+
+/// How far in metres any part of a body is taken to be from its feet.
+const BODY_REACH_M: f32 = 5.0;
+
+/// Whether a body at `feet` can be in the shadow map of a lamp. `lamps` holds
+/// where each lamp with a shadow map is and how far in metres it reaches.
+fn near_casting_lamp(lamps: &[(Vec3, f32)], feet: Vec3) -> bool {
+    lamps
+        .iter()
+        .any(|&(at, reach)| at.distance_squared(feet) <= (reach + BODY_REACH_M).powi(2))
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_skinned_bodies(
     mut commands: Commands,
@@ -8141,10 +8160,11 @@ pub fn animate_skinned_bodies(
         ),
         Without<SkinnedBody>,
     >,
-    (mut transforms, cameras, mut wrinkles): (
+    (mut transforms, cameras, mut wrinkles, lamps): (
         Query<&mut Transform, Without<SkinnedBody>>,
         Query<(&Camera, &GlobalTransform, Has<viewer::MainCamera>)>,
         Query<&mut viewer::skin::AnimatedWrinkles>,
+        Query<(&GlobalTransform, &SpotLight)>,
     ),
     (area, area_play): (Option<Res<AreaMaterials>>, Option<Res<AreaPlay>>),
     mut bank: ResMut<driven::ClipBank>,
@@ -8168,6 +8188,7 @@ pub fn animate_skinned_bodies(
         mut own_jobs,
         mut shared_jobs,
         mut write_jobs,
+        mut casting_lamps,
     ): (
         Local<AnimStats>,
         Local<std::collections::HashMap<Entity, Vec3>>,
@@ -8183,6 +8204,7 @@ pub fn animate_skinned_bodies(
         Local<std::collections::HashMap<Entity, OwnPoseJob>>,
         Local<Vec<SharedPoseJob>>,
         Local<Vec<WritePoseJob>>,
+        Local<Vec<(Vec3, f32)>>,
     ),
 ) {
     static STATS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -8266,6 +8288,14 @@ pub fn animate_skinned_bodies(
     let clock_phase = clock.phase;
     const MAX_SHADOW_TRANSITIONS_PER_FRAME: usize = 32;
     let mut shadow_transitions_left = MAX_SHADOW_TRANSITIONS_PER_FRAME;
+    // A lamp has a Bevy light only while it has a shadow map.
+    casting_lamps.clear();
+    casting_lamps.extend(
+        lamps
+            .iter()
+            .filter(|(_, light)| light.shadow_maps_enabled)
+            .map(|(at, light)| (at.translation(), light.range)),
+    );
     for (
         entity,
         mut body,
@@ -8303,16 +8333,11 @@ pub fn animate_skinned_bodies(
         // Toggle NotShadowCaster on distant NPC pieces with a 52 m / 58 m
         // hysteresis band, skipping steady-state frames and rate-limiting
         // transitions per frame to prevent bulk archetype-migration spikes.
+        // A body that a lamp's shadow map can show keeps its shadow.
         if !player && let Some(d2) = dist_sq {
-            let want_culled = if in_cutscene {
-                false
-            } else if !body.shadow_culled && d2 > 58.0 * 58.0 {
-                true
-            } else if body.shadow_culled && d2 < 52.0 * 52.0 {
-                false
-            } else {
-                body.shadow_culled
-            };
+            let want_culled = !in_cutscene
+                && too_far_to_cast(body.shadow_culled, d2)
+                && !near_casting_lamp(&casting_lamps, transform.translation);
             if want_culled != body.shadow_culled && (in_cutscene || shadow_transitions_left > 0) {
                 let mut changed = 0usize;
                 for &piece in &body.pieces {
@@ -15186,6 +15211,22 @@ mod m1_tests {
                 },
             ))
             .id()
+    }
+
+    #[test]
+    fn a_far_body_keeps_its_shadow_only_beside_a_casting_lamp() {
+        let sq = |metres: f32| metres * metres;
+        assert!(!too_far_to_cast(false, sq(57.0)));
+        assert!(too_far_to_cast(false, sq(59.0)));
+        // Between the two limits the answer of the frame before stays.
+        assert!(too_far_to_cast(true, sq(55.0)));
+        assert!(!too_far_to_cast(false, sq(55.0)));
+        assert!(!too_far_to_cast(true, sq(51.0)));
+
+        let lamps = [(Vec3::new(70.0, 4.0, 0.0), 8.0), (Vec3::ZERO, 2.0)];
+        assert!(near_casting_lamp(&lamps, Vec3::new(75.0, 0.0, 0.0)));
+        assert!(!near_casting_lamp(&lamps, Vec3::new(90.0, 0.0, 0.0)));
+        assert!(!near_casting_lamp(&[], Vec3::ZERO));
     }
 
     #[test]
