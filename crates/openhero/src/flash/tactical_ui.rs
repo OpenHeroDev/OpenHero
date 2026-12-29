@@ -493,6 +493,11 @@ pub(super) fn slot_node(paint: &Paint, x: f32, y: f32, size: f32) -> Node {
     }
 }
 
+/// How dark a slot's lower edge gets, and how light its upper one, over the
+/// icon.
+const SHADE: f32 = 0.10;
+const SHINE: f32 = 0.015;
+
 /// What a slot shows: the icon, or the name when there is none, with light
 /// on its upper half. `light` under 1 darkens it.
 pub(super) fn slot_face(
@@ -526,10 +531,10 @@ pub(super) fn slot_face(
     to.spawn((
         full(),
         BackgroundGradient::from(LinearGradient::to_bottom(vec![
-            ColorStop::percent(Color::WHITE.with_alpha(0.055), 0.0),
-            ColorStop::percent(Color::WHITE.with_alpha(0.015), 46.0),
+            ColorStop::percent(Color::WHITE.with_alpha(SHINE), 0.0),
+            ColorStop::percent(Color::WHITE.with_alpha(SHINE * 0.3), 46.0),
             ColorStop::percent(Color::BLACK.with_alpha(0.0), 48.0),
-            ColorStop::percent(Color::BLACK.with_alpha(0.38), 100.0),
+            ColorStop::percent(Color::BLACK.with_alpha(SHADE), 100.0),
         ])),
     ));
 }
