@@ -36,7 +36,8 @@ the others are on the Graphics page:
 - **Upscaling Sharpness** sets the sharpening after upscaling, from 0 to 1.
 - **Lightsaber Marks** turns the marks on walls and floors and the cuts on
   characters on or off. It is on by default. Marks and cuts disappear after
-  10 seconds.
+  10 seconds. They are OpenHero's own. SWTOR's slash marks are not drawn yet
+  ([note](LIGHTSABER-SLASH-MARKS.md)).
 - **Lightsaber Smear** draws a white fan of light with a rim in the blade's
   colour behind a lightsaber that is swung fast. It is off by default. The
   fan covers the last 1/48 of a second of the swing, which is how long a film

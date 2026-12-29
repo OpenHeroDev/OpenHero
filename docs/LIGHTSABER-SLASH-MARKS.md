@@ -1,0 +1,186 @@
+# Lightsaber slash marks and blaster marks
+
+This note describes the marks that SWTOR draws on a character who is hit, and what OpenHero draws today.
+It was written on 29 December 2026 from the game's own effect files and ability scripts.
+
+**No code has been changed yet, and nobody has compared these findings with the running game.**
+The player-facing decision in [Proposed change](#proposed-change) is still open.
+
+Each finding below has one of three labels.
+
+- **Checked** means that it was read in the game's files or in OpenHero's code a second time.
+- **Reported** means that it comes from one research pass and was not read a second time.
+- **Inferred** means that the files do not say it.
+
+## Summary
+
+- SWTOR draws slash marks on the body of a character who is hit by a lightsaber. It paints a picture of a glowing gash onto the chest.
+- A basic lightsaber strike leaves this mark only on a critical hit. Some abilities have marks of their own.
+- An ordinary blaster hit leaves no mark. It shows sparks and a flash, and plays a sound.
+- OpenHero draws cuts of its own in place of SWTOR's marks. SWTOR's marks most likely never appear.
+
+## When SWTOR draws a mark
+
+The ability's appearance script starts the mark when the attack animation reaches its hit and the result matches.
+This table shows the basic Jedi Knight attack `epp.flurry.melee.jedi_knight.tripleblow`. Its effect names are checked. The results are reported.
+
+| Result of the attack | Effect | Mark on the body |
+|---|---|---|
+| Hit | `all_saber_attack_hit_01`, with a flash and sparks | No |
+| Critical hit | `all_saber_attack_crit_01` and `abilities/all/all_saber_crit_slash_01` | Yes |
+| Glance | `all_saber_attack_parry_01` | No |
+| Parry or deflect | `all_saber_attack_clash_01` | No |
+| Miss or dodge | None of these | No |
+
+- **Checked:** 127 script steps in 90 appearance scripts use `all_saber_crit_slash_01`. They include the basic attacks of the Jedi Knight, Jedi Consular, Sith Warrior and Sith Inquisitor, the melee attacks of NPCs, Guardian Slash, Crushing Blow, Sweeping Slash, Cauterize and Twin Arcs.
+- **Reported:** Slash has sparks and flashes but no mark.
+- **Reported:** Zealous Strike plays its own mark, `jk_momentumblow_impact`, with the hit.
+- **Reported:** A critical hit that kills still leaves the mark. No rule was found for death, for leaving combat or for stealth.
+- **Inferred:** A shielded attack behaves like a normal or a critical hit.
+
+## The critical hit mark
+
+All values in this table are checked in `all_saber_crit_slash_01.fxspec`. One unit in an effect file is 10 m.
+
+| Property | Value |
+|---|---|
+| Kind | A flat projector that paints only the target |
+| Texture | `art/fx/texture/weapon_melee/saber_scorch_01.dds` |
+| Place | The bone `vfx_aim01` on the chest, moved by 7 cm |
+| Size of the box | 0.15 m wide, 0.9 m long and 0.35 m deep |
+| Growth | The width grows to 1.35 times over 2 seconds |
+| Start | 0.033 seconds after the effect starts |
+| Life | 2 seconds |
+| Falloff | From 20 to 60 degrees |
+| Blend | Alpha blend |
+
+The colour runs through these values and does not depend on the blade's colour.
+
+| Share of the 2 seconds | Red, green, blue | Opacity |
+|---|---|---|
+| 0% | 0.786, 0.701, 0.555 (pale) | 100% |
+| 9.1% | 0.838, 0.442, 0.262 (orange) | 100% |
+| 62.2% | 0.735, 0.430, 0.265 (orange) | 100% |
+| 82.6% | 0.225, 0.107, 0.106 (dark red) | 100% |
+| 100% | 0.218, 0.102, 0.102 (dark red) | 0% |
+
+**The angle does not follow the blade.**
+
+- **Checked:** The script passes `ATTACKSIDE` as `ODD` or `EVEN`, and the effect starts one of two groups that match it. Each group has its own helper particle, which the projector is attached to.
+- **Reported:** The helper for `ODD` rolls by a random 0 to 40 degrees. The helper for `EVEN` rolls by 0 to 40 degrees the other way.
+- **Inferred:** The projector takes that roll from its helper.
+- **Inferred:** The mark follows the chest bone. It is projected again every frame, so it may slide a little on the skin.
+- **Inferred:** The mark does not turn toward the attacker. The direction in which the bone faces has not been checked.
+
+**Every target gets the same mark.** The effect file has no condition on the kind of target, so flesh, armour, droids and beasts look alike. This is checked.
+
+## Blasters
+
+- **Reported:** An ordinary shot shows sparks, a flash and a sound, and none of its hit effects has a projector.
+- **Reported:** Of the Smuggler, Agent and Trooper shot effects that were looked at, only Leg Shot leaves a mark. The Bounty Hunter's shots were not named in that check.
+- **Checked:** Leg Shot's mark uses `art/fx/texture/damage/fx_impact_mark_01.dds` and lasts 2 seconds. Its box is 2 by 2 by 3 m, so its look on the screen is uncertain.
+- **Reported:** The general effect for a shot that hits the surroundings leaves no mark on a wall.
+
+A blaster burn on an ordinary hit would therefore be OpenHero's own invention. Issue 151 asks for scorch marks from blaster shots as an addon.
+
+## Walls and floors
+
+- **Reported:** Only particular scripted effects mark walls and floors. Examples are the walkers on Ilum, the explosions of turrets and some attacks of bosses.
+- **Not found:** No effect was found for a lightsaber that touches a wall. The effect files of the blades themselves were not found, so this is not certain.
+
+## Effects that paint a mark on a character
+
+A search of the effects that appearance scripts use found 48 files whose texture name fits a mark.
+The textures and times below were read from the effect files again.
+"Repeats" means that the colour runs in a loop. "Steady" means that the colour does not change, so the mark probably lasts as long as the effect.
+
+| Effect | Texture | Colour time |
+|---|---|---|
+| `all_saber_crit_slash_01` | `saber_scorch_01` | 2 s |
+| `all_overheated` | `saber_scorch_01` | repeats every 3 s |
+| `jk_momentumblow_impact` | `saber_scorch_01` | 2 s |
+| `jk_cauterize_impact` | `saber_scorch_01` | 5 s |
+| `jk_lance_hit_01` | `saber_scorch_01` | 5 s |
+| `jk_spinningslash_impact` | `saber_scorch_01` | 5 s |
+| `jk_censuring_slice_projectile_hit_01` | `saber_scorch_01` | 15 s |
+| `jk_zen_watchman_sentinel_aoe_impact` | `bw_blood_replacement_01` | 1.5 s |
+| `jc_run_through_hit` | `bw_fx_proj_melted_hole` | 3 s |
+| `jc_hemorrhage_debuff` | `impact_scorch_01` | steady |
+| `sw_execute_01` | `saber_scorch_01` | 2.5 s |
+| `sw_vampiric_slash_heal` | `saber_scorch_01` | 2 s |
+| `sw_gore_hit_01` | `saber_scorch_01` | 5 s |
+| `sw_hew_projectile_hit_01` | `saber_scorch_01` | 15 s |
+| `sw_rupture_hit_01` | `saber_scorch_01` | 15 s |
+| `sw_draining_presence_debuff` | `saber_scorch_01` | 1.3 s |
+| `sw_tramatic_slash_debuff` | `saber_scorch_01` | steady |
+| `sw_impale_impact_projectors` | `bw_fx_proj_melted_hole` | 3 s |
+| `sw_berserk_annhilation_maurader_aoe_impact` | `bw_blood_replacement_01` | 1.5 s |
+| `sw_bloody_slashes` | `bw_blood_replacement_01` | steady |
+| `sw_force_gash_bleed` | `bw_blood_replacement_01` | repeats every 4 s |
+| `si_hiddenstrike_strike_01` | `saber_scorch_01` | 3 s |
+| `si_hiddenstrike_debuff_01` | `impact_scorch_01` | steady |
+| `si_maul_01` | `impact_scorch_01` | steady |
+| `bh_retractable_blade_target` | `saber_scorch_01` | 3 s |
+| `sm_leg_shot_impact` | `fx_impact_mark_01` | 2 s |
+| `sm_scoundrel_scrapper_knifedmg` | `fx_gun_damage_buff_slashes` | 0.75 s |
+| `sp_backstab_01` | `saber_scorch_01` | 3 s |
+| `sp_debilitate_01` | `impact_scorch_01` | 3 s |
+| `sp_lethalthrow_01` | `saber_scorch_01` | 3 s |
+| `sp_shiv_01` | `saber_scorch_01` | 3 s |
+| `sp_operative_concealment_knifedmg` | `fx_knifedamage_buff_slashes` | 0.75 s |
+| `fx_op_rishi_double_debuff_debuff` | `saber_scorch_01` | 2 s |
+| `jedi_tank_droid_sleep_dart_debuff` | `saber_scorch_01` | steady |
+| `trama_debuff` | `saber_scorch_01` | steady |
+| `fx_deepening_wounds_debuff` | `saber_scorch_01` | steady |
+| `fx_pvp_turret_impact_large` | `bw_blastermark_small` | 5 s |
+| `droid_boss_impale_projector` | `bw_fx_proj_melted_hole` | 6 s |
+| `valss_shoto_throw_impact` | `bw_fx_proj_melted_hole` | steady |
+| `electrostaff_impale_target_loop` | `bw_fx_proj_melted_hole` | steady |
+| `saber_throw_impale_target_loop` | `bw_fx_proj_melted_hole` | steady |
+| `player_stab_damage` | `bw_fx_proj_melted_hole` | repeats every 3 s |
+
+These six files are on the list too, but the second reading did not confirm their mark texture and time. Read them again before using them.
+
+- `sw_impale_impact_01`
+- `sw_shatter_dot`
+- `sm_shrap_bomb_dot`
+- `pvp_ilum_walker_burnmarks`
+- `pvp_ilum_tall_walker_burnmarks`
+- `mtx_emo_pocket_sarlacc_spit_out`
+
+## What OpenHero draws today
+
+OpenHero has two effects of its own, which were adapted from KJK. The Lightsaber Marks option on the Lightsaber Effects page of the Addons tab turns both off. It is on by default.
+
+| | SWTOR's critical hit mark | OpenHero's cuts on characters |
+|---|---|---|
+| When | Critical hits | Every hit, and every body that the blade passes through |
+| Shape | One picture of a gash | The path of the blade over the skin |
+| Angle | Random, up to 40 degrees to one side | The angle of the blade |
+| Life | 2 seconds | 10 seconds, with a glow for the first 3 |
+| Limit | None found | 8 on one body and 96 in total |
+
+The second effect burns marks into walls and floors, which also last 10 seconds.
+
+OpenHero cannot draw SWTOR's own marks correctly. This comes from reading `crates/viewer_fx/src/fx/projectors_lights.rs`, and nothing was run to confirm it.
+
+- **A projector that paints only the target**, such as the critical hit mark, is treated as a projector on the area. It is set to paint neither objects nor terrain, so it finds no surface and draws nothing.
+- **A projector that paints characters and is attached to the target**, such as those of Rupture, Hew, Gore and Execute, is drawn over every piece of the body with the body's own texture coordinates. The gash is therefore smeared over the whole body.
+- **A projector that paints characters and is attached to a helper particle**, such as those of Zealous Strike and Leg Shot, looks for a body and finds the helper. It draws nothing.
+
+## Proposed change
+
+This is a proposal. None of it is decided or written.
+
+1. Projectors that paint the target, the caster or characters should paint the skinned meshes of the body, cut to the projector's box. The box has to follow its bone or helper every frame.
+2. The shell over the whole body should stay only for projectors with the `UVSPACE` shape.
+3. SWTOR's own marks should be the default, because OpenHero shows the original first. OpenHero's cuts should become an option that is off by default, so that the two do not overlap.
+4. The marks on walls and floors can stay as an OpenHero extra.
+5. Ordinary blaster hits should leave no mark in the default game.
+
+**Still to check**
+
+- A critical hit with a basic lightsaber attack in the real game, for the look and the direction of the mark.
+- Whether `ATTACKSIDE` reaches the start conditions of the effect in OpenHero.
+- These effects in the running engine: `all_saber_crit_slash_01` with `ODD` and with `EVEN`, `jk_cauterize_impact`, `sw_rupture_hit_01`, `sw_impale_impact_projectors` and `sm_leg_shot_impact`.
+- Effect files that no appearance script uses. They were not searched. About 100 names that scripts use were not found in the archives.

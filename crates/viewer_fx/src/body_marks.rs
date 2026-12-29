@@ -1,8 +1,10 @@
 //! The glowing cut a lightsaber leaves on a character it hits.
 //!
 //! Adapted from KJK's `body_marks` module (MIT, see
-//! `THIRD_PARTY_NOTICES.md`). SWTOR has no such effect. The Lightsaber Marks
-//! option on the Lightsaber Effects page turns it off, together with [`saber_marks`].
+//! `THIRD_PARTY_NOTICES.md`). Its look is OpenHero's own. SWTOR has slash marks
+//! too, mostly on critical hits (`docs/LIGHTSABER-SLASH-MARKS.md`), and OpenHero
+//! does not draw those yet. The Lightsaber Marks option on the Lightsaber
+//! Effects page turns this effect off, together with [`saber_marks`].
 //!
 //! - The sim decides a hit when the ability is used, before the swing reaches
 //!   its target. A mark waits for the moment the attacker's clip lands its

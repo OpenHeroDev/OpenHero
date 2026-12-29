@@ -387,6 +387,10 @@ The four places that started an effect's sounds by hand follow the rule:
 5. Parse two-stage curves and ranges inside keyframes, draw ranges for each particle, and keep curves animated through to the runtime. Remove the made-up limits that the client does not have.
 6. Trace 3 to 5 real abilities through the running engine, and compare spawn times, positions, colors and node counts with the authored data.
 
+## Projectors on characters
+
+This was found on 29 December 2026 by reading the code, and it is not fixed. A flat projector that paints a character is either not drawn or smeared over the whole body, so SWTOR's lightsaber slash marks do not appear correctly. [`LIGHTSABER-SLASH-MARKS.md`](LIGHTSABER-SLASH-MARKS.md) has the cases and a proposed change.
+
 ## Appendix A. Every `_fxStartIF` entry
 
 The complete list is in `census/fx-startif-entries.txt`. It has 929 distinct entries, 567 bindings and 362 conditions, with the number of nodes that use each one.

@@ -329,7 +329,7 @@ The table below assigns all 40 open `addon`-labeled GitHub issues to their recom
 | `#136` | Addon: use the Gravestone and other story ships as the player's ship | Native `OpenHeroModule` | `sim`, `world_read`, `ui`, `storage` |
 | `#143` | Rework action mode around Guild Wars 2's action camera, with better ranged combat. This is now built into the engine with a switch for each rule ([design](ACTION-CAMERA-DESIGN.md)), and it is not tested in the game yet. | Native `OpenHeroModule` | `sim`, `world_read`, `ui`, `fx` |
 | `#148` | Addon: photo mode | Native `OpenHeroModule` | `world_read`, `ui`, `fx` |
-| `#151` | Addon: blaster shots leave scorch marks | Native `OpenHeroModule` | `world_read`, `fx` |
+| `#151` | Addon: blaster shots leave scorch marks. Ordinary shots leave none in SWTOR ([note](LIGHTSABER-SLASH-MARKS.md)). | Native `OpenHeroModule` | `world_read`, `fx` |
 | `#162` | Addon: an overhead tactical camera | Native `OpenHeroModule` | `world_read`, `ui` |
 | `#174` | Addon: build your own lightsaber from parts | Native `OpenHeroModule` | `world_read`, `ui`, `fx`, `storage` |
 | `#177` | Addon: build your own blaster from parts | Native `OpenHeroModule` | `world_read`, `ui`, `fx`, `storage` |
