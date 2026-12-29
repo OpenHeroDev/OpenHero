@@ -2662,6 +2662,10 @@ pub fn interact(
     }
 }
 
+/// How far from the character the crosshair, the next-target key and a lock
+/// reach, in centimetres.
+const TARGET_REACH_CM: f32 = 4_000.0;
+
 /// Whether the action style's camera and controls are in use. The style can
 /// also be played with the classic camera.
 pub fn action_camera(g: &Game) -> bool {
@@ -3165,7 +3169,7 @@ pub fn act(g: &mut Game, f: &Frame) {
                     fwd,
                     &candidates(&g.world),
                     current,
-                    4_000.0,
+                    TARGET_REACH_CM,
                     targeting::TAB_CONE_HALF_RAD,
                     step,
                 );
@@ -4198,6 +4202,12 @@ pub fn aim(
     g.soft.capsule_radius = (tuned.capsule_width * 0.5) * 100.0;
     g.soft.capsule_height = tuned.capsule_height * 100.0;
     let (eye, dir) = crosshair_ray(g, &walk);
+    // The reach is measured from the character, as an ability's range is, so
+    // the camera's distance behind the character is added.
+    let back = g.world.unit(PLAYER).map_or(0.0, |me| {
+        eye.distance(to_bevy(me.position)) * 100.0
+    });
+    g.soft.range = TARGET_REACH_CM + back;
     let before = g.soft.current;
     let now = g.soft.update_at(
         from_bevy(eye),

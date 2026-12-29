@@ -251,8 +251,6 @@ crate::tunables! {
         magnetism_cone_rad: f32 = 0.18,
         /// Grace window in milliseconds before a soft target drops after leaving the cone.
         soft_target_grace_ms: usize = 400,
-        /// Priority cone half-angle in degrees for the hard-focused Target Focus enemy.
-        target_focus_cone_deg: f32 = 25.0,
 
         /// Maximum tap hold time in milliseconds for a Light Attack.
         light_tap_threshold_ms: usize = 250,

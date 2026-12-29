@@ -20,7 +20,6 @@ capsule_width 0.8
 capsule_height 1.9
 magnetism_cone_rad 0.18
 soft_target_grace_ms 400
-target_focus_cone_deg 25.0
 
 # Light and heavy attack timing.
 light_tap_threshold_ms 250

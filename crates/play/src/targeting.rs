@@ -1,5 +1,5 @@
 //! Choosing targets: tab order for classic play and gamepads, the reticle's
-//! two-stage soft target and Target Focus for the action camera.
+//! two-stage soft target and the lock for the action camera.
 
 use crate::EntityId;
 
@@ -16,8 +16,6 @@ pub const DEFAULT_CAPSULE_WIDTH_M: f32 = 0.8;
 pub const DEFAULT_CAPSULE_RADIUS_M: f32 = 0.4;
 /// Default enemy bounding capsule height in metres.
 pub const DEFAULT_CAPSULE_HEIGHT_M: f32 = 1.9;
-/// Default Target Focus priority cone half-angle in radians (25 degrees).
-pub const TARGET_FOCUS_CONE_RAD: f32 = 25.0 * std::f32::consts::PI / 180.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Candidate {
@@ -165,12 +163,11 @@ pub fn soft_target(
 /// 2. Stage 2 tighter magnetism cone (`0.18` rad) with sticky decay (`grace_ms`,
 ///    default `400` ms) when leaving the cone. The decay is only for small
 ///    slips, and a target the player clearly looks away from drops at once.
-/// 3. Distinct Target Focus (`focus`) with a generous `25°` priority cone.
+/// 3. A lock (`locked`) that holds one enemy wherever the player looks, until
+///    the enemy is gone or out of `range`.
 #[derive(Debug, Clone, Copy)]
 pub struct Soft {
     pub current: Option<EntityId>,
-    /// Optional ESO-style Target Focus (`Tab` priority), distinct from `current`.
-    pub focus: Option<EntityId>,
     pub locked: bool,
     /// Radians a new enemy must be closer to the reticle's centre than the
     /// current one before it takes over.
@@ -178,8 +175,6 @@ pub struct Soft {
     /// Stage 2 magnetism cone half-angle in radians. It may change every
     /// frame with the weapon ([`crate::weapon_feel::FeelValues::cone_with`]).
     pub cone: f32,
-    /// Target Focus priority cone half-angle in radians (default 25 degrees).
-    pub focus_cone: f32,
     /// In the same units as the candidates' positions (metres in unit tests,
     /// centimetres in `openhero`).
     pub range: f32,
@@ -199,11 +194,9 @@ impl Default for Soft {
     fn default() -> Self {
         Soft {
             current: None,
-            focus: None,
             locked: false,
             switch_margin: 0.12,
             cone: DEFAULT_MAGNETISM_CONE_RAD,
-            focus_cone: TARGET_FOCUS_CONE_RAD,
             range: 30.0,
             capsule_radius: DEFAULT_CAPSULE_RADIUS_M,
             capsule_height: DEFAULT_CAPSULE_HEIGHT_M,
@@ -221,20 +214,6 @@ fn angle_to(eye: [f32; 3], forward: [f32; 3], p: [f32; 3]) -> Option<(f32, f32)>
 }
 
 impl Soft {
-    /// Sets or clears the ESO-style Target Focus.
-    pub fn set_focus(&mut self, target: Option<EntityId>) {
-        self.focus = target;
-    }
-
-    /// Toggles Target Focus on `candidate` (clears if already focused on it).
-    pub fn toggle_focus(&mut self, candidate: Option<EntityId>) {
-        match (self.focus, candidate) {
-            (Some(cur), Some(c)) if cur == c => self.focus = None,
-            (_, Some(c)) => self.focus = Some(c),
-            (_, None) => self.focus = None,
-        }
-    }
-
     /// Frame update with millisecond timestamp `now_ms` for `grace_ms` sticky decay.
     pub fn update_at(
         &mut self,
@@ -243,14 +222,6 @@ impl Soft {
         cands: &[Candidate],
         now_ms: u64,
     ) -> Option<EntityId> {
-        // Clear Target Focus if the focused enemy is gone, dead, or non-hostile.
-        if let Some(fid) = self.focus {
-            let alive = cands.iter().any(|c| c.id == fid && c.hostile);
-            if !alive {
-                self.focus = None;
-            }
-        }
-
         let cur = self
             .current
             .and_then(|id| cands.iter().find(|c| c.id == id && c.hostile && c.visible));
@@ -277,19 +248,6 @@ impl Soft {
                 self.current = None;
                 self.grace_until_ms = None;
             }
-            return self.current;
-        }
-
-        // Target Focus priority: if the focused enemy is visible, in range, and inside
-        // the 25-degree priority cone, select it immediately.
-        if let Some(fid) = self.focus
-            && let Some(fc) = cands.iter().find(|c| c.id == fid && c.hostile && c.visible)
-            && let Some((angle, dist)) = angle_to(eye, forward, fc.position)
-            && dist <= self.range
-            && angle <= self.focus_cone
-        {
-            self.current = Some(fid);
-            self.grace_until_ms = None;
             return self.current;
         }
 
@@ -719,23 +677,6 @@ mod tests {
             Some(EntityId(2))
         );
         assert!(t.locked);
-    }
-
-    #[test]
-    fn target_focus_takes_priority_inside_25_deg_cone() {
-        let mut t = Soft::default();
-        let cs = [c(1, [-3.0, 10.0, 0.0]), c(2, [3.0, 10.0, 0.0])];
-        t.set_focus(Some(EntityId(2)));
-        // Enemy 2 is Focused and within 25 degrees of +Y (atan2(3, 10) ~= 16.7 deg < 25 deg).
-        assert_eq!(
-            t.update_at([0.0; 3], [0.0, 1.0, 0.0], &cs, 100),
-            Some(EntityId(2))
-        );
-        // Look directly at Enemy 1 so Enemy 2 is outside 25 degrees (~33.4 deg):
-        // Stage 1 selects Enemy 1.
-        let left_len = (3.0_f32 * 3.0 + 10.0 * 10.0).sqrt();
-        let left = [-3.0 / left_len, 10.0 / left_len, 0.0];
-        assert_eq!(t.update_at([0.0; 3], left, &cs, 200), Some(EntityId(1)));
     }
 
     #[test]

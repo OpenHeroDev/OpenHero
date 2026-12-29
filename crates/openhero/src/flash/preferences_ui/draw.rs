@@ -632,13 +632,13 @@ pub(super) fn rule_text(rule: ActionRule) -> &'static str {
             "The dodge key rolls the character 4.5 metres for 28 endurance. Attacks miss the character for the first 0.4 seconds of the roll. Each further roll within 4 seconds costs 33% more."
         }
         ActionRule::Block => {
-            "This is for melee characters, who take 50% of the damage of weapon attacks from the front while they hold block. Ranged characters aim with the same button instead."
+            "This is for melee characters, who take 50% of the damage of weapon attacks from the front while they hold block. A block started just before the hit lowers that to 25%. Ranged characters aim with the same button instead."
         }
         ActionRule::LightHeavy => {
             "A tap of the attack button makes a light attack. Holding it for 1.2 seconds with a melee weapon, or 1.4 seconds with a ranged weapon, makes a full heavy attack that restores class resources."
         }
         ActionRule::Bash => {
-            "Pressing attack while blocking hits an enemy within 3.5 metres and interrupts its cast. It costs 16 endurance."
+            "Pressing attack while blocking hits an enemy within 3.5 metres and interrupts its cast. It costs 16 endurance. It needs Blocking and a melee character, unless you give Bash its own key."
         }
         ActionRule::BreakFree => {
             "The break free key ends a stun or a knockdown for 40 endurance. The character cannot be stunned or knocked down again for 4 seconds."

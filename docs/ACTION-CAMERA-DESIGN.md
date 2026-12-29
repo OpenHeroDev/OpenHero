@@ -177,7 +177,7 @@ The crosshair picks the target in two steps.
 2. If there is none, the visible enemy nearest to the crosshair becomes the target, if it is inside the weapon's cone.
 
 The cone's size depends on the weapon ([Weapon feel](#weapon-feel)).
-The camera finds enemies up to 30 m away.
+The camera finds enemies up to 40 m from the character.
 
 - Another enemy has to be clearly nearer to the crosshair to take over.
 - A target that slips out of the cone stays for 0.4 seconds.
@@ -187,7 +187,7 @@ A lock keeps the target wherever the player looks.
 
 - The lock button locks the enemy under the crosshair. It moves the lock if another enemy is locked. It ends the lock when the crosshair is on the locked enemy or on nobody.
 - Tab picks the next enemy within 40 m and locks it. It takes enemies within 60 degrees of the view first.
-- A lock ends when the enemy dies, goes out of sight or is more than 30 m from the camera.
+- A lock ends when the enemy dies, goes out of sight or is more than about 40 m from the character.
 - The locked enemy has an outline and a diamond at the crosshair.
 
 SWTOR's option that picks the closest enemy by itself does nothing in the action camera.
@@ -374,4 +374,3 @@ A change to the rules has to go through `World::set_rules`, which also clears wh
 - **Shotgun feel.** The numbers exist, but nothing chooses them.
 - **Low cover and line of sight.** A low cover edge does not block an enemy's sight or shots. It only adds defense.
 - **Standing beside a corner.** SWTOR has poses for cover on the left and right side. OpenHero uses only the crouch, except for a body type that has no crouch.
-- **Targets beyond 30 m.** Tab can pick an enemy up to 40 m away, but the lock drops when the enemy is more than 30 m from the camera. An ability with a longer range cannot use its full range in the action camera.
