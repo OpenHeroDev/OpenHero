@@ -7,9 +7,11 @@
 
 use std::collections::BTreeSet;
 
+use fmt_swtor::appearance::Index;
 use swtor_world::appearance::{creature_heads, head_index, listed};
+use swtor_world::areas::ParsedArea;
 use swtor_world::catalog::PrototypeCatalog;
-use swtor_world::spawners::{Spawner, SpawnerKind, area_spawners_with_problems};
+use swtor_world::spawners::{Spawner, SpawnerKind, area_spawners_from};
 use tor_vfs::Install;
 
 use crate::json;
@@ -169,12 +171,23 @@ impl Content {
 
 /// An area's spawners, with the head and conversation each one reaches.
 pub fn collect(install: &Install, id: &str) -> Result<Content, String> {
-    let (area, spawners, problems) = area_spawners_with_problems(install, id)?;
+    let parsed = ParsedArea::read(install, id)?;
     let index = head_index(install).ok();
-    // One catalog for the whole area: it is the expensive read, and every
-    // spawner's head and conversation come out of the same one.
     let catalog = PrototypeCatalog::new(install);
-    let heads = creature_heads(install, &catalog, index.as_ref(), &spawners);
+    Ok(collect_from(install, &catalog, index.as_ref(), &parsed))
+}
+
+/// [`collect`] for an area already read, with the caller's catalog and head
+/// index: they are the expensive reads, and `tor planet` goes through several
+/// areas with the same ones.
+pub fn collect_from(
+    install: &Install,
+    catalog: &PrototypeCatalog,
+    index: Option<&Index>,
+    parsed: &ParsedArea,
+) -> Content {
+    let (area, spawners, problems) = area_spawners_from(parsed);
+    let heads = creature_heads(install, catalog, index, &spawners);
     let by_name: std::collections::HashMap<&str, &str> = heads
         .resolved
         .iter()
@@ -182,7 +195,7 @@ pub fn collect(install: &Install, id: &str) -> Result<Content, String> {
         .collect();
     let mut rows = Vec::with_capacity(spawners.len());
     for spawner in &spawners {
-        let conversation = conversation_of(install, &catalog, spawner);
+        let conversation = conversation_of(install, catalog, spawner);
         let voiced = conversation.as_deref().is_some_and(|name| {
             install
                 .read(&fmt_swtor::cnv::voice_bank_path("en-us", name))
@@ -198,7 +211,7 @@ pub fn collect(install: &Install, id: &str) -> Result<Content, String> {
     // A spawner that reached no head is named by the shared resolution; the
     // per-row reasons are shown in the table, so nothing is added twice.
     content.problems.retain(|problem| !problem.is_empty());
-    Ok(content)
+    content
 }
 
 /// One row from what the walk found.

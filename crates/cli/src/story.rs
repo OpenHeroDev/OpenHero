@@ -8,7 +8,7 @@ use tor_vfs::Install;
 
 /// The planet part of a mission name: `qst.location.tython.class.…` is
 /// Tython; an expansion's `qst.exp.01.bothawui.…` is Bothawui.
-fn planet(name: &str) -> String {
+pub(crate) fn planet(name: &str) -> String {
     let parts: Vec<&str> = name.split('.').collect();
     let at = match parts.get(1) {
         Some(&"location") => parts.get(2),
