@@ -62,28 +62,11 @@ const VOGEL_4: array<vec2<f32>, 4> = array<vec2<f32>, 4>(
     vec2<f32>(0.5691424, 0.7423455),
 );
 
-/// A character preview (the character sheet's 3D view, the portraits) lights
-/// its character with its own fixed rig instead of the area's: its key
-/// light carries this mark in its shadow depth bias (`PREVIEW_LIGHT_MARK`
-/// on the host side).
-const SWTOR_PREVIEW_LIGHT_MARK: f32 = 7000.0;
-
-var<private> swtor_preview_cached: i32 = -1;
-
-/// Whether this view is a character preview (see [`SWTOR_PREVIEW_LIGHT_MARK`]).
+/// Whether this view is a character preview (the character sheet's 3D view, the
+/// portraits), which lights its character with its own fixed rig instead of the
+/// area's.
 fn swtor_preview_view() -> bool {
-    if swtor_preview_cached >= 0 {
-        return swtor_preview_cached != 0;
-    }
-    let n = view_bindings::lights.n_directional_lights;
-    for (var i: u32 = 0u; i < n; i = i + 1u) {
-        if view_bindings::lights.directional_lights[i].shadow_depth_bias > SWTOR_PREVIEW_LIGHT_MARK {
-            swtor_preview_cached = 1;
-            return true;
-        }
-    }
-    swtor_preview_cached = 0;
-    return false;
+    return swtor_is_preview();
 }
 
 /// Kaplanyan/Toksvig geometric normal derivative specular anti-aliasing cap.

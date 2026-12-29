@@ -45,27 +45,54 @@ use crate::colorcube::{
 /// `viewer_lighting::update_room_lighting`.
 #[derive(Component, Clone, Copy, Debug, ExtractComponent)]
 pub struct SwtorBloomParams {
-    /// Overall bloom intensity multiplier (0 disables the pass).
+    /// The room's `bloom_intensity` (0 disables the pass). The composite
+    /// multiplies it by [`TIER_WEIGHTS`].
     pub intensity: f32,
-    /// Luminance threshold above which LDR highlights contribute to bloom.
-    pub cutoff: f32,
-    /// Per-tier composite weights (`bloom_layer0/1/2_intensity`, defaults `0.4, 0.7, 1.0`).
-    pub layers: [f32; 3],
+    /// How much of the colour above 1 blooms. The game has no such colour.
+    pub hdr_share: f32,
+}
+
+/// The game's weights of the three bloom tiers, from the finest to the
+/// coarsest.
+pub const TIER_WEIGHTS: [f32; 3] = [0.2, 0.6, 0.7];
+
+/// Colour above 1 used to be composited with tier weights of 0.4, 0.7 and 1.0
+/// times the `bloom` tuning value. Their sum is 1.4 times that of
+/// [`TIER_WEIGHTS`], and this factor keeps such colour as bright as it was.
+const HDR_SHARE_PER_TUNED_BLOOM: f32 = 1.4;
+
+impl SwtorBloomParams {
+    /// The bloom of a room with this `bloom_intensity`. `scale` is the user's
+    /// own multiplier. `tuned` is the tuning file's `bloom`, which sets how
+    /// much colour above 1 blooms and turns the bloom off at 0. `tuned_max` is
+    /// its `bloom_max`, which caps the room's intensity at
+    /// `tuned_max / tuned`.
+    pub fn for_room(bloom_intensity: f32, scale: f32, tuned: f32, tuned_max: f32) -> Self {
+        if tuned <= 0.0 {
+            return Self {
+                intensity: 0.0,
+                hdr_share: 0.0,
+            };
+        }
+        Self {
+            intensity: (bloom_intensity * scale).clamp(0.0, (tuned_max / tuned).max(0.0)),
+            hdr_share: tuned * HDR_SHARE_PER_TUNED_BLOOM,
+        }
+    }
 }
 
 impl Default for SwtorBloomParams {
     fn default() -> Self {
         Self {
-            intensity: 0.25,
-            cutoff: 0.75,
-            layers: [0.4, 0.7, 1.0],
+            intensity: 1.0,
+            hdr_share: 0.196,
         }
     }
 }
 
 #[derive(Clone, Copy, Default, ShaderType)]
 struct BloomPassUniform {
-    step_and_cutoff: Vec4,
+    step_and_strength: Vec4,
     layer_weights: Vec4,
     grade_params: Vec4,
     colorblind_mode: u32,
@@ -570,36 +597,36 @@ fn apply_swtor_bloom(
 
     let offsets = if bloom_active {
         let off_extract = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(
+            step_and_strength: Vec4::new(
                 1.0 / size.width.max(1) as f32,
                 1.0 / size.height.max(1) as f32,
-                bloom_p.cutoff,
+                bloom_p.hdr_share,
                 bloom_p.intensity,
             ),
             ..default()
         });
         let off_t1_h = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(inv1.x, 0.0, 0.0, 0.0),
+            step_and_strength: Vec4::new(inv1.x, 0.0, 0.0, 0.0),
             ..default()
         });
         let off_t1_v = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(0.0, inv1.y, 0.0, 0.0),
+            step_and_strength: Vec4::new(0.0, inv1.y, 0.0, 0.0),
             ..default()
         });
         let off_t2_h = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(inv2.x, 0.0, 0.0, 0.0),
+            step_and_strength: Vec4::new(inv2.x, 0.0, 0.0, 0.0),
             ..default()
         });
         let off_t2_v = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(0.0, inv2.y, 0.0, 0.0),
+            step_and_strength: Vec4::new(0.0, inv2.y, 0.0, 0.0),
             ..default()
         });
         let off_t3_h = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(inv3.x, 0.0, 0.0, 0.0),
+            step_and_strength: Vec4::new(inv3.x, 0.0, 0.0, 0.0),
             ..default()
         });
         let off_t3_v = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(0.0, inv3.y, 0.0, 0.0),
+            step_and_strength: Vec4::new(0.0, inv3.y, 0.0, 0.0),
             ..default()
         });
         Some([
@@ -621,13 +648,13 @@ fn apply_swtor_bloom(
         0.0
     };
     let off_comp = cache.uniforms.push(&BloomPassUniform {
-        step_and_cutoff: Vec4::new(
+        step_and_strength: Vec4::new(
             0.0,
             0.0,
-            bloom_p.cutoff,
+            bloom_p.hdr_share,
             if bloom_active { bloom_p.intensity } else { 0.0 },
         ),
-        layer_weights: Vec4::new(bloom_p.layers[0], bloom_p.layers[1], bloom_p.layers[2], 0.0),
+        layer_weights: Vec4::new(TIER_WEIGHTS[0], TIER_WEIGHTS[1], TIER_WEIGHTS[2], 0.0),
         grade_params: Vec4::new(
             blend,
             effective_grade_strength,
@@ -827,6 +854,24 @@ fn apply_swtor_bloom(
             comp_bg,
             off_comp,
             "swtor_bloom_composite",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rooms_bloom_is_the_games_and_the_tuning_only_caps_it() {
+        let room = SwtorBloomParams::for_room(1.5, 1.0, 0.14, 0.45);
+        assert_eq!(room.intensity, 1.5);
+        assert!((room.hdr_share - 0.196).abs() < 1e-5);
+        let bright = SwtorBloomParams::for_room(50.0, 1.0, 0.14, 0.45);
+        assert!((bright.intensity - 0.45 / 0.14).abs() < 1e-4);
+        assert_eq!(
+            SwtorBloomParams::for_room(1.0, 1.0, 0.0, 0.45).intensity,
+            0.0
         );
     }
 }

@@ -185,6 +185,100 @@ fn swtor_set_occlusion(ao: f32) {
 /// one texel load and gives 1. The `MINSPEC` tier has no mask.
 fn swtor_world_sun_mask(
     lighting_tex: SwtorTexture,
+/// The room's bloom values: the strength of glowing parts, the cut-off of the
+/// highlight and the strength of the highlight. [`swtor_prepare_fog`] reads
+/// them, and they are 0, which means no bloom, in a shader that never calls it.
+var<private> swtor_room_bloom: vec3<f32> = vec3<f32>(0.0);
+
+/// The bloom amount of this pixel's highlight, which
+/// [`swtor_uber_directional`] works out.
+var<private> swtor_highlight_bloom: f32 = 0.0;
+
+/// Reads the room's bloom values from texel `(9, 3)` of the ramp image, which
+/// `pack_world_bloom` writes.
+fn swtor_read_room_bloom(ramp_tex: SwtorTexture) -> vec3<f32> {
+    return tex_load(ramp_tex, vec2<i32>(9, 3)).xyz * vec3<f32>(8.0, 2.0, 8.0);
+}
+
+/// How much a solid surface's highlight blooms. `light_gloss` is the primary
+/// light's colour times the gloss colour, and `spec_visible` is the highlight
+/// times how much of the light reaches the surface. The caller must have
+/// called [`swtor_prepare_fog`], which reads the room's bloom values. The
+/// `MINSPEC` tier has no such bloom.
+fn swtor_bloom_alpha(light_gloss: vec3<f32>, spec_visible: f32) -> f32 {
+#ifdef MINSPEC
+    return 0.0;
+#else
+    return max(
+        0.0,
+        dot(vec3<f32>(0.333333), light_gloss) * (spec_visible - swtor_room_bloom.y) * swtor_room_bloom.z,
+    );
+#endif
+}
+
+/// How strongly the glowing parts of a surface bloom in this room. A glowing
+/// surface adds this times its mask to its bloom amount. The caller must have
+/// called [`swtor_prepare_fog`].
+fn swtor_emissive_bloom_strength() -> f32 {
+    return swtor_room_bloom.x;
+}
+
+/// The multiplier `material_emissive_color` gives the glow of world materials.
+const SWTOR_WORLD_EMISSIVE_SCALE: f32 = 3.2;
+
+/// The glow mask of a surface. The loader stores the glow as the diffuse
+/// colour times the mask, in sRGB, so the mask is the ratio of the two.
+fn swtor_emissive_mask(emissive_linear: vec3<f32>, diffuse_srgb: vec3<f32>) -> f32 {
+    let brightest = max(emissive_linear.r, max(emissive_linear.g, emissive_linear.b));
+    if brightest <= 0.0 {
+        return 0.0;
+    }
+    let glow = swtor_linear_to_srgb(vec3<f32>(brightest / SWTOR_WORLD_EMISSIVE_SCALE)).r;
+    let diffuse = max(diffuse_srgb.r, max(diffuse_srgb.g, diffuse_srgb.b));
+    return clamp(glow / max(diffuse, 0.004), 0.0, 1.0);
+}
+
+/// A character preview (the character sheet's 3D view, the portraits) lights
+/// its character with its own fixed rig instead of the area's: its key
+/// light carries this mark in its shadow depth bias (`PREVIEW_LIGHT_MARK`
+/// on the host side).
+const SWTOR_PREVIEW_LIGHT_MARK: f32 = 7000.0;
+
+var<private> swtor_preview_cached: i32 = -1;
+
+/// Whether this view is a character preview (see [`SWTOR_PREVIEW_LIGHT_MARK`]).
+fn swtor_is_preview() -> bool {
+    if swtor_preview_cached >= 0 {
+        return swtor_preview_cached != 0;
+    }
+    let n = view_bindings::lights.n_directional_lights;
+    for (var i: u32 = 0u; i < n; i = i + 1u) {
+        if view_bindings::lights.directional_lights[i].shadow_depth_bias > SWTOR_PREVIEW_LIGHT_MARK {
+            swtor_preview_cached = 1;
+            return true;
+        }
+    }
+    swtor_preview_cached = 0;
+    return false;
+}
+
+/// The alpha a world shader writes. A blended surface writes its opacity,
+/// because the blending needs it. A solid surface writes its bloom amount,
+/// which the bloom pass multiplies its colour by. A character preview has no
+/// bloom pass, and there the alpha of a solid surface is its coverage.
+///
+/// `material_flags` are the standard material's flags. Their top three bits
+/// are 0 for an opaque material, 1 for a masked one and more for blended ones.
+fn swtor_world_alpha(material_flags: u32, opacity: f32, bloom: f32) -> f32 {
+    if (material_flags >> 29u) >= 2u {
+        return opacity;
+    }
+    if swtor_is_preview() {
+        return 1.0;
+    }
+    return clamp(bloom, 0.0, 1.0);
+}
+
     world_pos: vec3<f32>,
     cloud_tex: SwtorTexture,
     cloud_samp: SwtorSampler,
@@ -338,6 +432,7 @@ fn swtor_uber_directional(
 #ifndef MINSPEC
     // Stylized rim light (`Uber#firstPass`).
     let ndotv = dot(N, V);
+    swtor_highlight_bloom = swtor_bloom_alpha(base_light * gloss.rgb, shadow_term * spec_term);
     let rim_gloss = clamp(dot(gloss.rgb, vec3<f32>(0.5)), 0.0, 1.0) * 0.6 + 0.15;
     let rim_up = clamp(1.1 - N.y * N.y, 0.0, 1.0);
     let rim_fresnel = clamp((0.5 - abs(ndotv)) * 2.5, 0.0, 1.0);
@@ -798,6 +893,15 @@ fn swtor_eval_fog(
     world_pos: vec3<f32>,
     t2: vec4<f32>,
     t3: vec4<f32>,
+/// The distance the game's fog is measured by: the length of the clip-space
+/// position with depth growing away from the camera. It is longer than the
+/// world distance towards the edges of the picture. Bevy's depth runs the
+/// other way, so its clip `z` is turned around first.
+fn swtor_clip_fog_distance(world_pos: vec3<f32>) -> f32 {
+    let clip_pos = view_bindings::view.clip_from_world * vec4<f32>(world_pos, 1.0);
+    return length(vec3<f32>(clip_pos.xy, clip_pos.w - clip_pos.z));
+}
+
     t4: vec4<f32>,
     t5: vec4<f32>,
     t6: vec4<f32>,
@@ -807,6 +911,31 @@ fn swtor_eval_fog(
     }
     let dist = swtor_clip_fog_distance(world_pos);
 
+) -> vec4<f32> {
+    return swtor_eval_fog_with(world_pos, t2, t3, t4, t5, t6, true);
+}
+
+/// [`swtor_eval_fog`] without the sky's part. Grass, water, effects and the
+/// small flat shaders take the fog by distance alone.
+fn swtor_eval_fog_no_sky(
+    world_pos: vec3<f32>,
+    t2: vec4<f32>,
+    t3: vec4<f32>,
+    t4: vec4<f32>,
+    t5: vec4<f32>,
+    t6: vec4<f32>,
+) -> vec4<f32> {
+    return swtor_eval_fog_with(world_pos, t2, t3, t4, t5, t6, false);
+}
+
+fn swtor_eval_fog_with(
+    world_pos: vec3<f32>,
+    t2: vec4<f32>,
+    t3: vec4<f32>,
+    t4: vec4<f32>,
+    t5: vec4<f32>,
+    t6: vec4<f32>,
+    takes_sky: bool,
     let fog_start = max(t5.x * 512.0, 1.0);
     let fog_ramp = max(t5.y * 1024.0, 1.0);
     let fog_min = t3.w;
@@ -878,6 +1007,24 @@ fn swtor_apply_fog(
 /// out the lamps' light, in sRGB.
 fn apply_swtor_uber_lighting_with_lamps(
     in: PbrInput,
+/// [`swtor_apply_fog`] without the sky's part (see [`swtor_eval_fog_no_sky`]).
+fn swtor_apply_fog_no_sky(
+    lit_srgb: vec3<f32>,
+    world_pos: vec3<f32>,
+    ramp_tex: SwtorTexture,
+) -> vec4<f32> {
+    let t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
+    if t6.y < 0.5 {
+        return vec4<f32>(lit_srgb, 0.0);
+    }
+    let t2 = tex_load(ramp_tex, vec2<i32>(2, 3));
+    let t3 = tex_load(ramp_tex, vec2<i32>(3, 3));
+    let t4 = tex_load(ramp_tex, vec2<i32>(4, 3));
+    let t5 = tex_load(ramp_tex, vec2<i32>(5, 3));
+    let fog = swtor_eval_fog_no_sky(world_pos, t2, t3, t4, t5, t6);
+    return vec4<f32>(mix(lit_srgb, fog.rgb, fog.w), fog.w);
+}
+
     ramp_tex: SwtorTexture,
     ramp_samp: SwtorSampler,
     spec_power_scale: f32,
@@ -894,15 +1041,6 @@ fn apply_swtor_uber_lighting_with_lamps(
         view_bindings::view.view_from_world[2].z,
         view_bindings::view.view_from_world[3].z,
     ), in.world_position);
-/// The distance the game's fog is measured by: the length of the clip-space
-/// position with depth growing away from the camera. It is longer than the
-/// world distance towards the edges of the picture. Bevy's depth runs the
-/// other way, so its clip `z` is turned around first.
-fn swtor_clip_fog_distance(world_pos: vec3<f32>) -> f32 {
-    let clip_pos = view_bindings::view.clip_from_world * vec4<f32>(world_pos, 1.0);
-    return length(vec3<f32>(clip_pos.xy, clip_pos.w - clip_pos.z));
-}
-
     let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
     return swtor_uber_lighting(
         in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, local_srgb,
@@ -912,31 +1050,6 @@ fn swtor_clip_fog_distance(world_pos: vec3<f32>) -> f32 {
 
 /// [`apply_swtor_uber_lighting_with_lamps`] reusing fog parameters and
 /// surface inputs already prepared by the caller.
-) -> vec4<f32> {
-    return swtor_eval_fog_with(world_pos, t2, t3, t4, t5, t6, true);
-}
-
-/// [`swtor_eval_fog`] without the sky's part. Grass, water, effects and the
-/// small flat shaders take the fog by distance alone.
-fn swtor_eval_fog_no_sky(
-    world_pos: vec3<f32>,
-    t2: vec4<f32>,
-    t3: vec4<f32>,
-    t4: vec4<f32>,
-    t5: vec4<f32>,
-    t6: vec4<f32>,
-) -> vec4<f32> {
-    return swtor_eval_fog_with(world_pos, t2, t3, t4, t5, t6, false);
-}
-
-fn swtor_eval_fog_with(
-    world_pos: vec3<f32>,
-    t2: vec4<f32>,
-    t3: vec4<f32>,
-    t4: vec4<f32>,
-    t5: vec4<f32>,
-    t6: vec4<f32>,
-    takes_sky: bool,
 fn apply_swtor_uber_lighting_with_lamps_and_fog(
     in: PbrInput,
     ramp_tex: SwtorTexture,
@@ -1007,24 +1120,6 @@ fn swtor_uber_lighting(
             let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
             var shadow: f32 = 1.0;
             if term > 0.0 && swtor_sun_mask > 0.0
-/// [`swtor_apply_fog`] without the sky's part (see [`swtor_eval_fog_no_sky`]).
-fn swtor_apply_fog_no_sky(
-    lit_srgb: vec3<f32>,
-    world_pos: vec3<f32>,
-    ramp_tex: SwtorTexture,
-) -> vec4<f32> {
-    let t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
-    if t6.y < 0.5 {
-        return vec4<f32>(lit_srgb, 0.0);
-    }
-    let t2 = tex_load(ramp_tex, vec2<i32>(2, 3));
-    let t3 = tex_load(ramp_tex, vec2<i32>(3, 3));
-    let t4 = tex_load(ramp_tex, vec2<i32>(4, 3));
-    let t5 = tex_load(ramp_tex, vec2<i32>(5, 3));
-    let fog = swtor_eval_fog_no_sky(world_pos, t2, t3, t4, t5, t6);
-    return vec4<f32>(mix(lit_srgb, fog.rgb, fog.w), fog.w);
-}
-
                     && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                     && room_light.w > 0.5 {
                 shadow = swtor_fetch_directional_shadow_tiered(
@@ -1069,7 +1164,12 @@ fn swtor_apply_fog_no_sky(
     let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
     let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
     let final_linear = swtor_srgb_to_linear(final_srgb) + in.material.emissive.rgb * emissive_atten;
-    return vec4<f32>(final_linear, in.material.base_color.a);
+    let bloom = swtor_highlight_bloom
+        + swtor_emissive_bloom_strength() * swtor_emissive_mask(in.material.emissive.rgb, diffuse_srgb);
+    return vec4<f32>(
+        final_linear,
+        swtor_world_alpha(in.material.flags, in.material.base_color.a, bloom),
+    );
 }
 
 struct SwtorPreparedFog {
@@ -1085,7 +1185,8 @@ struct SwtorPreparedFog {
 
 /// Loads the room fog parameters once and checks whether `world_pos` is
 /// already 100% fogged so callers can skip local-light loops without reading
-/// the fog rows a second time.
+/// the fog rows a second time. It also reads the room's bloom values, which
+/// [`swtor_bloom_alpha`] and [`swtor_emissive_bloom_strength`] use.
 fn swtor_prepare_fog(world_pos: vec3<f32>, ramp_tex: SwtorTexture) -> SwtorPreparedFog {
     var out: SwtorPreparedFog;
     out.t2 = vec4<f32>(0.0);
@@ -1093,6 +1194,7 @@ fn swtor_prepare_fog(world_pos: vec3<f32>, ramp_tex: SwtorTexture) -> SwtorPrepa
     out.t4 = vec4<f32>(0.0);
     out.t5 = vec4<f32>(0.0);
     out.t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
+    swtor_room_bloom = swtor_read_room_bloom(ramp_tex);
     out.fog_val = vec4<f32>(0.0);
     out.fog_cached = false;
     out.fully_fogged = false;

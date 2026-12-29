@@ -278,6 +278,10 @@ impl AnimatedVfxExt {
             }
         }
 
+        if is_alpha_blend {
+            crate::uber::keep_bloom_amount(descriptor);
+        }
+
         for def in defs {
             descriptor.vertex.shader_defs.push(def.into());
             if let Some(fragment) = descriptor.fragment.as_mut() {

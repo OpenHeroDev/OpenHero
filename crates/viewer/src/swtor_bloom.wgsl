@@ -7,9 +7,9 @@
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 
 struct BloomPassUniform {
-    // x = texel_step.x, y = texel_step.y, z = cutoff, w = intensity
-    step_and_cutoff: vec4<f32>,
-    // xyz = layer0/1/2 weights (defaults 0.4, 0.7, 1.0), w = unused
+    // x = texel_step.x, y = texel_step.y, z = hdr_share, w = intensity
+    step_and_strength: vec4<f32>,
+    // xyz = the weights of the three tiers, w = unused
     layer_weights: vec4<f32>,
     // x = blend, y = grade_strength, z = colorblind_strength, w = unused
     grade_params: vec4<f32>,
@@ -36,13 +36,17 @@ fn luma_rec601(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }
 
-/// Extracts bright specular and HDR emissive energy into the 1/4-res tier-1 buffer
-/// using a Karis-averaged 4-tap downsample to suppress single-pixel firefly shimmer,
-/// weighted by SWTOR's per-material alpha bloom mask (`oC0.w`) for LDR specular.
+/// Extracts what blooms into the 1/4-res tier-1 buffer, with a Karis-averaged
+/// 4-tap downsample that suppresses single-pixel shimmer.
+///
+/// The alpha of the frame is each pixel's bloom amount. As in the game, the
+/// colour times that amount blooms, and no brightness cut-off applies. Colour
+/// above 1, which the game's frame cannot hold, blooms by `hdr_share` whatever
+/// the alpha is. Only a camera with a floating-point target has such colour.
 @fragment
 fn fs_extract(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let step = params.step_and_cutoff.xy;
-    let cutoff = params.step_and_cutoff.z;
+    let step = params.step_and_strength.xy;
+    let hdr_share = params.step_and_strength.z;
 
     let s0 = textureSampleLevel(src_tex, linear_sampler, in.uv + vec2<f32>(-step.x, -step.y), 0.0);
     let s1 = textureSampleLevel(src_tex, linear_sampler, in.uv + vec2<f32>( step.x, -step.y), 0.0);
@@ -60,25 +64,24 @@ fn fs_extract(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let w3 = 1.0 / (1.0 + luma_rec601(c3));
     let inv_w = 1.0 / (w0 + w1 + w2 + w3);
     let avg = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) * inv_w;
-    let bloom_mask = clamp((s0.a * w0 + s1.a * w1 + s2.a * w2 + s3.a * w3) * inv_w, 0.0, 1.0);
-
-    // Preserve full HDR emissive energy above 1.0 (lightsabers, consoles, VFX)
-    // and softly extract specular/sky highlights above `cutoff`, masked by
-    // SWTOR's per-material alpha bloom mask so matte surfaces do not bloom.
     let hdr_excess = max(avg - vec3<f32>(1.0), vec3<f32>(0.0));
-    let ldr = min(avg, vec3<f32>(1.0));
-    let luma = luma_rec601(ldr);
-    let soft = smoothstep(cutoff, cutoff + 0.35, luma);
-    let spec_bloom = ldr * soft * 0.35 * bloom_mask;
 
-    return vec4<f32>(hdr_excess + spec_bloom, 1.0);
+    // Each tap is weighed by its own bloom amount, so a glowing pixel does not
+    // lend its amount to a bright neighbour that does not bloom.
+    let one = vec3<f32>(1.0);
+    let masked = (min(c0, one) * (clamp(s0.a, 0.0, 1.0) * w0)
+        + min(c1, one) * (clamp(s1.a, 0.0, 1.0) * w1)
+        + min(c2, one) * (clamp(s2.a, 0.0, 1.0) * w2)
+        + min(c3, one) * (clamp(s3.a, 0.0, 1.0) * w3)) * inv_w;
+
+    return vec4<f32>(hdr_excess * hdr_share + masked, 1.0);
 }
 
 /// SWTOR `BloomBlurPass`: bilinear-paired 5-tap separable blur equivalent to the
 /// original 7-tap kernel (`w0=0.285716`, `w1+w2=0.321428` at `±1.3333313`, `w3=0.035714` at `±3.0`).
 @fragment
 fn fs_blur(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let step = params.step_and_cutoff.xy;
+    let step = params.step_and_strength.xy;
     var acc = textureSampleLevel(src_tex, linear_sampler, in.uv - step * 3.0,       0.0).rgb * 0.035714;
     acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv - step * 1.3333313, 0.0).rgb * 0.321428;
     acc = acc + textureSampleLevel(src_tex, linear_sampler, in.uv,                    0.0).rgb * 0.285716;
@@ -145,7 +148,7 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let scene = textureSampleLevel(src_tex, linear_sampler, in.uv, 0.0);
     var rgb = scene.rgb;
 
-    let intensity = params.step_and_cutoff.w;
+    let intensity = params.step_and_strength.w;
     if intensity > 0.001 {
         let t1 = textureSampleLevel(tier1_tex, linear_sampler, in.uv, 0.0).rgb;
         let t2 = textureSampleLevel(tier2_tex, linear_sampler, in.uv, 0.0).rgb;

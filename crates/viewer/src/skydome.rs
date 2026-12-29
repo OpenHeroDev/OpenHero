@@ -80,6 +80,7 @@ impl MaterialExtension for SkydomeMaterialExt {
         _key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         clear_depth_test_bias(descriptor);
+        crate::uber::keep_bloom_amount(descriptor);
         Ok(())
     }
 

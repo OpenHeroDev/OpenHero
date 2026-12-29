@@ -217,7 +217,16 @@ fn fragment(
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
         out.color = vec4<f32>(
             swtor_srgb_to_linear(pbr_input.material.base_color.rgb),
-            pbr_input.material.base_color.a,
+            // An unlit solid surface does not bloom.
+            swtor_output_bloom_alpha(
+                pbr_input.material.flags,
+                pbr_input.material.base_color.a,
+                0.0,
+                0.0,
+                swtor_lighting,
+                vec2<f32>(1.0, 0.0),
+                1.0,
+            ),
         );
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
         return out;

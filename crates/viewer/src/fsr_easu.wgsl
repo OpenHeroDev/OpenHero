@@ -36,6 +36,12 @@
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> view: View;
 
+// The alpha of one tap. It is the pixel's bloom amount, and the bloom pass runs
+// after this one.
+fn tap_alpha(base: vec2<i32>, offset: vec2<i32>, first: vec2<i32>, last: vec2<i32>) -> f32 {
+    return textureLoad(source, clamp(base + offset, first, last), 0).a;
+}
+
 // One tap of the input, clamped to the drawn corner.
 fn tap(base: vec2<i32>, offset: vec2<i32>, first: vec2<i32>, last: vec2<i32>) -> vec3<f32> {
     return textureLoad(source, clamp(base + offset, first, last), 0).rgb;
@@ -202,5 +208,19 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     easu_tap(&acc_c, &acc_w, vec2<f32>(0.0, 2.0) - pp, dir, len2, lob, clp, n);
 
     let color = min(max4, max(min4, acc_c / max(acc_w, 1.0e-20)));
-    return vec4<f32>(color, 1.0);
+    // The bloom amount needs no sharp edges, so four taps are blended.
+    let alpha = mix(
+        mix(
+            tap_alpha(base, vec2<i32>(0, 0), first, last),
+            tap_alpha(base, vec2<i32>(1, 0), first, last),
+            pp.x,
+        ),
+        mix(
+            tap_alpha(base, vec2<i32>(0, 1), first, last),
+            tap_alpha(base, vec2<i32>(1, 1), first, last),
+            pp.x,
+        ),
+        pp.y,
+    );
+    return vec4<f32>(color, alpha);
 }

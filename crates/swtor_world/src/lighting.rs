@@ -295,14 +295,12 @@ pub struct Lighting {
     pub fog_colors_start: f32,
     pub fog_colors_end: f32,
     pub is_two_color_fog: bool,
-    /// Bloom intensities and threshold cutoffs from the room profile.
+    /// The bloom's strength, the strength of glowing parts, and the strength
+    /// and cut-off of highlights (`specular_bloom_cutoff`).
     pub bloom_intensity: f32,
     pub emissive_bloom: f32,
     pub specular_bloom: f32,
     pub bloom_cutoff: f32,
-    /// `bloom_layer0_intensity` through `bloom_layer2_intensity`: the per-tier
-    /// weights of the three-tier bloom composite.
-    pub bloom_layers: [f32; 3],
     /// `skybox_bloom_cutoff` and `skybox_bloom_intensity`: how bright the sky
     /// must be before it blooms, and how strongly it then blooms. The game's
     /// defaults are 0.5 and 1.
@@ -563,15 +561,7 @@ impl Lighting {
             bloom_intensity: profile.number("bloom_intensity").unwrap_or(1.0),
             emissive_bloom: profile.number("emissive_bloom_intensity").unwrap_or(1.0),
             specular_bloom: profile.number("specular_bloom_intensity").unwrap_or(1.0),
-            bloom_cutoff: profile
-                .number("specular_bloom_cutoff")
-                .or_else(|| profile.number("diffuse_bloom_cutoff"))
-                .unwrap_or(0.75),
-            bloom_layers: [
-                profile.number("bloom_layer0_intensity").unwrap_or(0.4),
-                profile.number("bloom_layer1_intensity").unwrap_or(0.7),
-                profile.number("bloom_layer2_intensity").unwrap_or(1.0),
-            ],
+            bloom_cutoff: profile.number("specular_bloom_cutoff").unwrap_or(0.75),
             sky_bloom_cutoff: profile.number("skybox_bloom_cutoff").unwrap_or(0.5),
             sky_bloom_intensity: profile.number("skybox_bloom_intensity").unwrap_or(1.0),
             skyspec_intensity: profile.number("skyspec_intensity").unwrap_or(1.0),

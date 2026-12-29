@@ -45,6 +45,7 @@
     swtor_prepare_fog,
     swtor_set_reflection,
     swtor_set_sun_mask,
+    swtor_world_alpha,
     swtor_world_reflection,
     swtor_world_sun_mask,
 }
@@ -162,7 +163,11 @@ fn fragment(
     let detail_map = ice_idx.detail_map;
 #endif
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
-        out.color = pbr_input.material.base_color;
+        // An unlit solid surface does not bloom.
+        out.color = vec4<f32>(
+            pbr_input.material.base_color.rgb,
+            swtor_world_alpha(pbr_input.material.flags, pbr_input.material.base_color.a, 0.0),
+        );
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
         return out;
     }

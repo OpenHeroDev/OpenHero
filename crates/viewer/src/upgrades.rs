@@ -50,30 +50,3 @@ pub fn prune<C: ForgetMaterials + Component<Mutability = bevy::ecs::component::M
         cache.forget(&gone);
     }
 }
-
-/// Makes a blended pass write the frame's alpha the way the game does.
-///
-/// The game's blend phases never turn on separate alpha blending, so the
-/// alpha channel uses the colour's factors: the new alpha is the source
-/// alpha squared plus the old alpha times one minus the source alpha. Bevy's
-/// standard blend adds the source alpha unsquared instead. The frame's alpha
-/// is each pixel's bloom amount, so a half see-through surface would add
-/// twice the game's bloom.
-pub fn game_alpha_channel_blend(
-    descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
-) {
-    use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, BlendState};
-    if let Some(fragment) = descriptor.fragment.as_mut() {
-        for target in fragment.targets.iter_mut().flatten() {
-            if let Some(blend) = target.blend.as_mut()
-                && *blend == BlendState::ALPHA_BLENDING
-            {
-                blend.alpha = BlendComponent {
-                    src_factor: BlendFactor::SrcAlpha,
-                    dst_factor: BlendFactor::OneMinusSrcAlpha,
-                    operation: BlendOperation::Add,
-                };
-            }
-        }
-    }
-}

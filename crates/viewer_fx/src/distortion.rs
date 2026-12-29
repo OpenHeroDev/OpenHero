@@ -51,6 +51,18 @@ impl From<&DistortionExt> for DistortionUniform {
 }
 
 impl MaterialExtension for DistortionExt {
+    /// Leaves the frame's alpha, which is the bloom amount of what lies behind;
+    /// see [`viewer::uber::keep_bloom_amount`].
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        viewer::uber::keep_bloom_amount(descriptor);
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer_fx/distortion.wgsl".into()
     }

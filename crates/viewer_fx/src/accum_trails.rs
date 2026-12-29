@@ -49,6 +49,18 @@ impl From<&PostAccumBlendExt> for PostAccumBlendUniform {
 }
 
 impl MaterialExtension for PostAccumBlendExt {
+    /// Leaves the frame's alpha, which is the bloom amount of what lies behind;
+    /// see [`viewer::uber::keep_bloom_amount`].
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        viewer::uber::keep_bloom_amount(descriptor);
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer_fx/post_accum_blend.wgsl".into()
     }

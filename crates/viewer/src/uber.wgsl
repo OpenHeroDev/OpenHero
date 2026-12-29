@@ -52,6 +52,7 @@
     swtor_set_reflection,
     swtor_set_sun_mask,
     swtor_srgb_to_linear,
+    swtor_world_alpha,
     swtor_world_reflection,
     swtor_world_sun_mask,
 }
@@ -275,6 +276,8 @@ fn fragment(
         pbr_input.world_position = vertex_output.world_position;
         pbr_input.frag_coord = vertex_output.position;
         pbr_input.is_orthographic = view_bindings::view.clip_from_view[3].w == 1.0;
+        // An unlit solid surface does not bloom.
+        base_color.a = swtor_world_alpha(material.flags, base_color.a, 0.0);
         out.color = main_pass_post_lighting_processing(pbr_input, base_color);
         return out;
     }
@@ -430,7 +433,10 @@ fn fragment(
 #endif
 #endif
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
-        out.color = vec4<f32>(swtor_srgb_to_linear(diffuse_srgb), pbr_input.material.base_color.a);
+        out.color = vec4<f32>(
+            swtor_srgb_to_linear(diffuse_srgb),
+            swtor_world_alpha(pbr_input.material.flags, pbr_input.material.base_color.a, 0.0),
+        );
     } else {
         // The placed lamps, each through its own ramp, falloff and projected
         // map, as the characters take them.

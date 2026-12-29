@@ -67,9 +67,10 @@ crate::tunables! {
         /// How fast the colour grading fades to a new room's, in fades per
         /// second.
         colour_cube_blend_rate: f32 = 1.4,
-        /// Bloom strength per unit of the room's own bloom setting.
+        /// How strongly colour brighter than white blooms. 0 turns the bloom off.
         bloom: f32 = 0.14,
-        /// The most bloom any room gets.
+        /// The most bloom any room gets. A room's own bloom setting is capped at
+        /// this number divided by `bloom`.
         bloom_max: f32 = 0.45,
         /// The sun of the practice arena, which has no lighting profile, in lux.
         arena_sun: f32 = 2_400.0,

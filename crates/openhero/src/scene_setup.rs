@@ -309,10 +309,9 @@ pub(crate) fn setup(
             ..default()
         },
     };
-    let bloom_scale = lighting
+    let room_bloom = lighting
         .as_ref()
-        .map_or(1.0, |l| l.lighting.bloom_intensity)
-        * bloom_light();
+        .map_or(1.0, |l| l.lighting.bloom_intensity);
     let camera = camera.entity();
     commands.entity(camera).insert(ambient);
     // SWTOR 3-tier `BloomComposite` replaces Bevy's legacy HDR `Bloom`, and
@@ -320,15 +319,12 @@ pub(crate) fn setup(
     // shaders via `SwtorRampTexture` rather than Bevy's linear `DistanceFog`.
     commands
         .entity(camera)
-        .insert(viewer::swtor_bloom::SwtorBloomParams {
-            intensity: (tune.bloom * bloom_scale).clamp(0.0, tune.bloom_max),
-            cutoff: lighting
-                .as_ref()
-                .map_or(0.75, |l| l.lighting.bloom_cutoff.clamp(0.25, 2.0)),
-            layers: lighting
-                .as_ref()
-                .map_or([0.4, 0.7, 1.0], |l| l.lighting.bloom_layers),
-        });
+        .insert(viewer::swtor_bloom::SwtorBloomParams::for_room(
+            room_bloom,
+            bloom_light(),
+            tune.bloom,
+            tune.bloom_max,
+        ));
     // The room's own cubemap, filtered on the GPU into its diffuse and
     // specular light by Bevy's probe pass.
     if let Some((environment, mean)) = lighting.as_ref().and_then(|lighting| {

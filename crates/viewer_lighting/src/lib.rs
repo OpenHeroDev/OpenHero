@@ -471,6 +471,16 @@ fn ramp_fog(air: &SceneAir) -> viewer::uber::SwtorFogParams {
     }
 }
 
+/// Writes a scheme's bloom values into the ramp the world shaders read.
+fn pack_ramp_bloom(pixels: &mut [u8], air: &SceneAir) {
+    viewer::uber::pack_world_bloom(
+        pixels,
+        air.emissive_bloom,
+        air.bloom_cutoff,
+        air.specular_bloom,
+    );
+}
+
 /// Replaces the fog and bloom of a room's lighting values with `air`'s.
 fn apply_air(uniform: &mut viewer::uber::SwtorLightingUniform, air: &SceneAir) {
     let made = viewer::uber::SwtorLightingUniform::from_room(
@@ -492,8 +502,9 @@ fn apply_air(uniform: &mut viewer::uber::SwtorLightingUniform, air: &SceneAir) {
     uniform.apply_bloom(air.emissive_bloom, air.bloom_cutoff, air.specular_bloom);
 }
 
-/// Replaces the fog texels in row 3 of a ramp image with `air`'s. The shadow
-/// quality and room direction bytes that share the last texel are kept.
+/// Replaces the fog and bloom texels in row 3 of a ramp image with `air`'s. The
+/// shadow quality and room direction bytes that share the last fog texel are
+/// kept, and so is the room number between the two.
 fn write_ramp_air(pixels: &mut [u8], air: &SceneAir) {
     const WIDTH: usize = viewer::uber::RAMP_WIDTH;
     let fog_texels = (3 * WIDTH + 2) * 4..(3 * WIDTH + 6) * 4 + 2;
@@ -512,6 +523,7 @@ fn write_ramp_air(pixels: &mut [u8], air: &SceneAir) {
         true,
     );
     pixels[fog_texels.clone()].copy_from_slice(&made[fog_texels]);
+    pack_ramp_bloom(pixels, air);
 }
 
 /// The environment regions of the loaded area.
@@ -697,6 +709,7 @@ pub fn build_zone_ramp_pixels(
         },
         true,
     );
+    pack_ramp_bloom(&mut pixels, &SceneAir::of(lighting));
     pixels
 }
 
@@ -1157,6 +1170,7 @@ pub fn sync_swtor_ramp(
                 viewer::uber::SwtorRoomLightParams::default(),
                 false,
             );
+            viewer::uber::pack_world_bloom(&mut studio_pixels, 1.0, 0.75, 1.0);
             sync_state.target_pixels = studio_pixels;
             sync_state.target_uniform = viewer::uber::SwtorLightingUniform::from_room(
                 [1.0, 1.0, 1.0],
@@ -3496,25 +3510,21 @@ pub fn update_room_lighting(
             }
         }
     }
-    // Smoothly blend SWTOR 3-tier bloom parameters (`bloom_intensity`, cutoff,
-    // and per-tier layer weights). Two-color sky-elevation fog is synced into
-    // `SwtorRampTexture` by `sync_swtor_ramp`.
+    // Smoothly blend the strength of the bloom. The cut-off and strength of
+    // highlights and glowing parts are in the ramps, which `sync_swtor_ramp`
+    // writes together with the fog.
     if let Some(mut bloom) = bloom {
-        // The game's composite weights are `bloom_intensity` times 0.2, 0.6
-        // and 0.7 for the three tiers.
-        let target_bloom = (tune.bloom * air.bloom * bloom_light()).clamp(0.0, tune.bloom_max);
-        if (bloom.intensity - target_bloom).abs() > 0.001 {
-            bloom.intensity += (target_bloom - bloom.intensity) * alpha;
+        let wanted = viewer::swtor_bloom::SwtorBloomParams::for_room(
+            air.bloom,
+            bloom_light(),
+            tune.bloom,
+            tune.bloom_max,
+        );
+        if (bloom.intensity - wanted.intensity).abs() > 0.001 {
+            bloom.intensity += (wanted.intensity - bloom.intensity) * alpha;
         }
-        let target_thresh = air.bloom_cutoff.clamp(0.25, 2.0);
-        if (bloom.cutoff - target_thresh).abs() > 0.01 {
-            bloom.cutoff += (target_thresh - bloom.cutoff) * alpha;
-        }
-        for i in 0..3 {
-            let tgt_layer = target.zone.lighting.bloom_layers[i].clamp(0.0, 2.0);
-            if (bloom.layers[i] - tgt_layer).abs() > 0.005 {
-                bloom.layers[i] += (tgt_layer - bloom.layers[i]) * alpha;
-            }
+        if bloom.hdr_share != wanted.hdr_share {
+            bloom.hdr_share = wanted.hdr_share;
         }
     }
 
@@ -5521,8 +5531,12 @@ mod tests {
         let near = (3 * viewer::uber::RAMP_WIDTH + 2) * 4;
         for (index, (ramp, lighting)) in bytes(&app).iter().enumerate() {
             assert_eq!(ramp[near..near + 3], [255, 0, 0], "ramp {index}");
-            // The room number and the shading rows stay as they were.
-            assert_eq!(ramp[near + 24..], before[index].0[near + 24..]);
+            // The room number and the shading rows stay as they were, and the
+            // emissive bloom beside them is the region's.
+            let bloom = viewer::uber::WORLD_BLOOM_TEXEL;
+            assert_eq!(ramp[near + 24..bloom], before[index].0[near + 24..bloom]);
+            assert_eq!(ramp[bloom + 4..], before[index].0[bloom + 4..]);
+            assert_eq!(ramp[bloom], 96, "emissive bloom of ramp {index}");
             assert_eq!(ramp[..near], before[index].0[..near]);
             let number = |texel: usize| {
                 let at = texel * 16;

@@ -24,12 +24,13 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
 use bevy::render::render_resource::{
     AddressMode, AsBindGroup, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntries, BlendState, BufferId, CachedRenderPipelineId, ColorTargetState,
-    ColorWrites, DynamicUniformBuffer, Extent3d, FilterMode, FragmentState, LoadOp, Operations,
-    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
+    BindGroupLayoutEntries, BlendComponent, BlendFactor, BlendOperation, BlendState, BufferId,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, DynamicUniformBuffer, Extent3d,
+    FilterMode, FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::{GpuImage, TextureCache};
@@ -950,7 +951,15 @@ impl SpecializedRenderPipeline for ForceGhostPostPipeline {
                 "openhero_force_ghost_composite_pipeline",
                 "fs_composite",
                 self.composite_layout.clone(),
-                Some(BlendState::ALPHA_BLENDING),
+                // The frame's alpha is the bloom amount, and it stays.
+                Some(BlendState {
+                    color: BlendState::ALPHA_BLENDING.color,
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                }),
             ),
         };
         RenderPipelineDescriptor {

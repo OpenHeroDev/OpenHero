@@ -1219,6 +1219,7 @@ pub(super) fn blend_as_particle(descriptor: &mut RenderPipelineDescriptor, src: 
         // (SRCALPHA, INVSRCALPHA) and fallback standard alpha blend.
         _ => (Some(BlendState::ALPHA_BLENDING), false, false),
     };
+    let covers = blend_state == Some(BlendState::ALPHA_BLENDING);
     if strip_premul {
         descriptor
             .vertex
@@ -1235,6 +1236,11 @@ pub(super) fn blend_as_particle(descriptor: &mut RenderPipelineDescriptor, src: 
         && let Some(Some(target)) = fragment.targets.first_mut()
     {
         target.blend = blend_state;
+    }
+    // A particle that covers what lies behind does not change how much it
+    // blooms.
+    if covers {
+        viewer::uber::keep_bloom_amount(descriptor);
     }
 }
 

@@ -71,14 +71,14 @@ impl From<&WaterfallMaterialExt> for WaterfallUniform {
 
 impl MaterialExtension for WaterfallMaterialExt {
     /// Blended passes write alpha the way the game does; see
-    /// [`crate::upgrades::game_alpha_channel_blend`].
+    /// [`crate::uber::keep_bloom_amount`].
     fn specialize(
         _pipeline: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
         _key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
-        crate::upgrades::game_alpha_channel_blend(descriptor);
+        crate::uber::keep_bloom_amount(descriptor);
         Ok(())
     }
 

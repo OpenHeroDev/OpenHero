@@ -117,6 +117,7 @@ impl MaterialExtension for IceMaterialExt {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        crate::uber::keep_bloom_amount(descriptor);
         if key.bind_group_data.reflects
             && let Some(fragment) = descriptor.fragment.as_mut()
         {
