@@ -118,6 +118,7 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
+        g.frame.stick_walk = false;
         g.steer_keys = play::steer::Keys::default();
         g.mouse_steer = false;
         g.autorun = false;
@@ -258,7 +259,7 @@ pub fn read_input(
         g.orbit = right;
         g.mouse_run = false;
     }
-    let frame = g.mapper.finish(dt);
+    let mut frame = g.mapper.finish(dt);
     if g.ability_wheel.open {
         let height = windows.single().map_or(1_080.0, |w| w.height().max(1.0));
         let wheel = &mut g.ability_wheel;
@@ -301,6 +302,7 @@ pub fn read_input(
         cover_hold.step(g);
         crate::tactical::keep_walking(g);
     }
+    frame.stick_walk = stick_walks(g, &frame);
     g.frame = frame;
     if g.menu.open || g.flash_prefs_open {
         // The menu takes over: let go of everything held (running,
@@ -316,6 +318,38 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
+        g.frame.stick_walk = false;
+    }
+}
+
+/// Whether the left stick's small tilt makes the player walk this frame. It
+/// does not when the keys or Autoplay move the player, and a held combat
+/// sprint goes before it. Call it after [`steer`]. The simulation step walks
+/// by `Game::frame`, and so do the bodies.
+fn stick_walks(g: &Game, f: &Frame) -> bool {
+    f.stick_walk
+        && !g.steered
+        && !g.menu.gameplay.autoplay
+        && !g.world.unit(PLAYER).is_some_and(|u| u.action_sprinting)
+}
+
+/// Shortens the player's steps to the walk's length while the stick walks
+/// them. Sprint and other speed buffs stay on the player, so that a small tilt
+/// does not take the Sprint buff off and put it back on. A slow that is
+/// already slower than a walk stays as it is.
+fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)]) {
+    let speed = w.speed_of(PLAYER);
+    if speed <= sim::WALK_SPEED {
+        return;
+    }
+    let share = sim::WALK_SPEED as f32 / speed as f32;
+    for (who, intent) in intents {
+        if let Intent::Move { x, y } = intent
+            && *who == PLAYER
+        {
+            *x *= share;
+            *y *= share;
+        }
     }
 }
 
@@ -5642,11 +5676,15 @@ pub fn step(
         if me.god_mode && me.hp < me.max_hp {
             me.hp = me.max_hp;
         }
-        me.speed = if g.walking {
+        // The walk toggle and a small tilt of the stick both walk.
+        me.speed = if g.walking || g.frame.stick_walk {
             sim::WALK_SPEED
         } else {
             sim::BASE_RUN_SPEED
         };
+    }
+    if g.frame.stick_walk {
+        walk_by_stick(&g.world, &mut intents);
     }
     if *post_step_events > 0 {
         let keep = g.world.events.len().saturating_sub(*post_step_events);
@@ -9454,6 +9492,13 @@ mod action_control_tests {
         assert!(!wheel_allowed(&g));
     }
 
+    /// `g` with the keys of `keys` instead of the ones saved on this machine.
+    fn with_keys(mut g: Game, keys: input::Profile) -> Game {
+        let pad = input::Profile::gamepad_action();
+        g.mapper = input::Mapper::new(vec![keys, pad]);
+        g
+    }
+
     /// The program's input system on `g`, without a window.
     fn input_app(g: Game) -> App {
         let mut app = App::new();
@@ -9554,7 +9599,7 @@ mod action_control_tests {
     #[test]
     fn two_quick_taps_roll_the_way_the_camera_sees_the_key() {
         use KeyCode::{KeyA, KeyD, KeyW};
-        let mut app = input_app(game(BLADE));
+        let mut app = input_app(with_keys(game(BLADE), input::Profile::keyboard_action()));
         input_frame(&mut app, 1_000, &[KeyW]);
         input_frame(&mut app, 100, &[]);
         input_frame(&mut app, 100, &[KeyW]);
@@ -9574,6 +9619,56 @@ mod action_control_tests {
         let rolled = rolls(&mut app);
         assert_eq!(rolled.len(), 1);
         assert!(rolled[0].0.abs() < 1e-4 && (rolled[0].1 + 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_small_tilt_of_the_stick_walks_without_the_walk_toggle() {
+        let mut g = with_keys(game(BLADE), input::Profile::keyboard_action());
+        g.menu.gameplay.autoplay = false;
+        g.walking = false;
+        // One frame with the stick forward: whether it walks, and how far the
+        // player asks to go.
+        let push = |g: &mut Game, raw: f32| {
+            g.mapper.axis(PadAxis::LeftY, raw);
+            let f = g.mapper.finish(0.016);
+            steer(g, &f, 0.016);
+            let walks = stick_walks(g, &f);
+            assert!(!g.walking, "the toggle stays off");
+            (walks, g.movement.0.hypot(g.movement.1))
+        };
+        for mode in [Mode::Action, Mode::Classic] {
+            g.rig.mode = mode;
+            for (raw, walks) in [(0.35, true), (1.0, false)] {
+                let (walked, length) = push(&mut g, raw);
+                assert_eq!(walked, walks, "{raw}");
+                assert!((length - 1.0).abs() < 1e-4, "{length}");
+            }
+        }
+        // A held combat sprint goes before the small tilt.
+        push(&mut g, 0.0);
+        me(&mut g).action_sprinting = true;
+        assert!(!push(&mut g, 0.35).0);
+        me(&mut g).action_sprinting = false;
+
+        // A walk covers 8 cm a tick, also with a speed buff.
+        let step = |g: &Game| {
+            let mut intents = [
+                (PLAYER, Intent::Move { x: 0.0, y: 1.0 }),
+                (FOE, Intent::Move { x: 0.0, y: 1.0 }),
+            ];
+            walk_by_stick(&g.world, &mut intents);
+            intents.map(|(_, i)| match i {
+                Intent::Move { y, .. } => y,
+                _ => unreachable!(),
+            })
+        };
+        me(&mut g).speed = sim::WALK_SPEED;
+        assert_eq!(step(&g), [1.0, 1.0]);
+        me(&mut g).speed = sim::SPRINT_SPEED;
+        let [mine, theirs] = step(&g);
+        let covered = mine * g.world.speed_of(PLAYER) as f32;
+        assert!((covered - sim::WALK_SPEED as f32).abs() < 1e-3);
+        assert_eq!(theirs, 1.0);
     }
 
     #[test]

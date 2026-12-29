@@ -1052,8 +1052,13 @@ pub struct Frame {
     pub held: HeldActions,
     /// Actions that no key or button holds any more.
     pub released: Vec<Action>,
-    /// Movement, x right / y forward, length at most 1.
+    /// Movement, x right / y forward, length at most 1. The left stick alone
+    /// always gives a length of 1, because its tilt chooses between walking
+    /// and running (`stick_walk`) and not the speed.
     pub movement: (f32, f32),
+    /// The left stick is tilted only a little, so the character walks for as
+    /// long as it is. The walk toggle is separate and stays as it was.
+    pub stick_walk: bool,
     /// Camera look, radians this frame (mouse delta or right stick).
     pub look: (f32, f32),
     /// The right stick itself after its dead zone, x right / y down, length
@@ -1083,12 +1088,24 @@ pub struct Mapper {
     active: HashMap<Source, Action>,
     axes: HashMap<PadAxis, f32>,
     keys_move: (f32, f32),
+    /// The left stick was tilted far enough to run ([`STICK_RUN_TILT`]) and
+    /// has not come back below [`STICK_WALK_TILT`] since.
+    stick_runs: bool,
     mouse: (f32, f32),
     frame: Frame,
 }
 
 /// Trigger travel that counts as held for chords.
 const TRIGGER_HELD: f32 = 0.5;
+
+/// A left stick tilted at least this far makes the character run. The tilt is
+/// measured from the edge of the dead zone (0) to the rim (1). SWTOR has no
+/// value to copy, so both thresholds are OpenHero's own choice.
+pub const STICK_RUN_TILT: f32 = 0.6;
+/// A running character goes back to a walk below this tilt. It is lower than
+/// [`STICK_RUN_TILT`], so a stick held near the edge does not switch back and
+/// forth.
+pub const STICK_WALK_TILT: f32 = 0.5;
 
 impl Mapper {
     pub fn new(profiles: Vec<Profile>) -> Self {
@@ -1311,7 +1328,16 @@ impl Mapper {
         let ax = |a| self.axes.get(&a).copied().unwrap_or(0.0);
         let (mx, my) = stick(ax(PadAxis::LeftX), ax(PadAxis::LeftY));
         let (kx, ky) = self.keys_move;
-        let (x, y) = (mx + kx, my + ky);
+        let tilt = (mx * mx + my * my).sqrt();
+        self.stick_runs = tilt >= STICK_RUN_TILT || (self.stick_runs && tilt >= STICK_WALK_TILT);
+        // Movement keys always run, also with the stick tilted a little.
+        let stick_alone = tilt > 0.0 && (kx, ky) == (0.0, 0.0);
+        self.frame.stick_walk = stick_alone && !self.stick_runs;
+        let (x, y) = if stick_alone {
+            (mx / tilt, my / tilt)
+        } else {
+            (mx + kx, my + ky)
+        };
         let len = (x * x + y * y).sqrt();
         self.frame.movement = if len > 1.0 {
             (x / len, y / len)
@@ -1961,6 +1987,39 @@ mod tests {
             p.binds.values().filter(|a| **a == Action::Rotation).count(),
             1
         );
+    }
+
+    /// What a frame gives with the left stick pushed forward by `raw`.
+    fn stick(m: &mut Mapper, raw: f32) -> (f32, bool) {
+        m.axis(PadAxis::LeftY, raw);
+        let f = m.finish(0.016);
+        assert!(f.movement.0.abs() < 1e-6);
+        (f.movement.1, f.stick_walk)
+    }
+
+    #[test]
+    fn a_small_tilt_walks_and_a_larger_one_runs() {
+        let mut m = Mapper::new(vec![Profile::gamepad()]);
+        // The raw reading that gives a tilt past the dead zone of 0.15.
+        let raw = |tilt: f32| 0.15 + tilt * 0.85;
+        assert_eq!(stick(&mut m, 0.1), (0.0, false));
+        assert_eq!(stick(&mut m, raw(0.05)), (1.0, true));
+        // Between the thresholds the character keeps the pace it had.
+        let between = raw((STICK_RUN_TILT + STICK_WALK_TILT) / 2.0);
+        assert_eq!(stick(&mut m, between), (1.0, true));
+        assert_eq!(stick(&mut m, raw(STICK_RUN_TILT + 0.01)), (1.0, false));
+        assert_eq!(stick(&mut m, between), (1.0, false));
+        assert_eq!(stick(&mut m, raw(STICK_WALK_TILT - 0.01)), (1.0, true));
+        // A released stick starts over with a walk.
+        assert_eq!(stick(&mut m, 1.0), (1.0, false));
+        assert_eq!(stick(&mut m, 0.0), (0.0, false));
+        assert_eq!(stick(&mut m, between), (1.0, true));
+        // The movement keys run whatever the stick does.
+        m.key_movement(0.0, 1.0);
+        assert_eq!(stick(&mut m, raw(0.05)), (1.0, false));
+        m.key_movement(0.0, 0.0);
+        m.release_all();
+        assert!(!m.finish(0.016).stick_walk);
     }
 
     #[test]

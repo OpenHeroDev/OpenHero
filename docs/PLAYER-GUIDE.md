@@ -9,8 +9,8 @@ Keyboard and mouse and a gamepad work at the same time.
 
 | Classic style (default) | Keyboard and mouse | Gamepad |
 |---|---|---|
-| Move | W and S move, A and D turn, Q and E strafe | left stick |
-| Look | right mouse (A and D strafe while it is held) | right stick |
+| Move | W and S move, A and D turn, Q and E strafe | left stick (a small tilt walks, a larger one runs) |
+| Look | right mouse (the turn keys strafe while it is held) | right stick |
 | Sprint (toggle) | Shift | left stick click |
 | Walk (toggle) | / | |
 | Draw or put away the weapon | Z | |

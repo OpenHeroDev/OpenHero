@@ -8299,6 +8299,8 @@ pub fn animate_skinned_bodies(
         }
         let player = sim.is_some_and(|body| body.0 == PLAYER);
         let in_cutscene = game.talk.is_some();
+        // The walk toggle and a small tilt of the stick both walk.
+        let walks = game.walking || game.frame.stick_walk;
         let dist_sq = player_pos.map(|origin| transform.translation.distance_squared(origin));
         // Toggle NotShadowCaster on distant NPC pieces with a 52 m / 58 m
         // hysteresis band, skipping steady-state frames and rate-limiting
@@ -8424,7 +8426,7 @@ pub fn animate_skinned_bodies(
         let target = if player && !in_cutscene {
             // Compare movement against steering `facing` (not lagging `body_yaw`)
             // so turning into or out of a strafe never flashes `RunBack`.
-            locomotion_weights(game.movement, game.facing, !game.walking)
+            locomotion_weights(game.movement, game.facing, !walks)
         } else if npc_moving && !in_cutscene {
             // An NPC faces where it goes, so it walks or runs straight ahead.
             locomotion_weights((0.0, 1.0), 0.0, !npc_walking)
@@ -8781,7 +8783,7 @@ pub fn animate_skinned_bodies(
             let motion = if player {
                 swtor_physics::driver::Motion {
                     moving: game.movement != (0.0, 0.0),
-                    running: !game.walking,
+                    running: !walks,
                     grounded: walk.collision.is_empty() || walk.motion.grounded,
                     vertical_speed: if walk.collision.is_empty() {
                         0.0
