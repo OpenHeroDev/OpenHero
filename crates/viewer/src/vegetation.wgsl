@@ -1,11 +1,14 @@
-// Foliage and grass material extension shader (`Vegetation` / `Grass`).
+// Foliage material extension shader (`Vegetation`), for trees and bushes.
 //
 // Adds backlit leaf subsurface translucency and soft overhead-sun wrap so
-// outdoor canopies and grass blades glow naturally against sunlight instead
-// of going pitch-black on their shaded side.
+// outdoor canopies glow naturally against sunlight instead of going
+// pitch-black on their shaded side.
+//
+// `VEGETATION_DEPTH_DRAWN` says that the depth prepass has already drawn this
+// mesh with the same alpha test, and that the depth test lets only the nearest
+// leaf through. The shader then has nothing left to discard.
 
 #import bevy_pbr::{
-    mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
 }
@@ -29,7 +32,6 @@
     swtor_set_sun_mask,
     swtor_world_sun_mask,
 }
-#ifndef VEGETATION_GRASS
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_SPEED_TREE,
     swtor_eval_diffuse_local_light_one,
@@ -40,13 +42,10 @@
     swtor_set_surface_room,
 }
 #endif
-#endif
 
 struct VegetationMaterialUniform {
     translucency: f32,
     wrap_strength: f32,
-    fade_start: f32,
-    fade_end: f32,
     wind1: vec4<f32>,
     wind2: vec4<f32>,
 }
@@ -132,12 +131,11 @@ fn fragment(
 ) -> FragmentOutput {
     bind_material(vertex_output.instance_index);
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
-    if veg_ext.fade_end > veg_ext.fade_start {
-        let cam_dist = distance(view.world_position, vertex_output.world_position.xyz);
-        let grass_fade = 1.0 - smoothstep(veg_ext.fade_start, veg_ext.fade_end, cam_dist);
-        pbr_input.material.base_color.a = pbr_input.material.base_color.a * grass_fade;
-    }
+#ifdef VEGETATION_DEPTH_DRAWN
+    pbr_input.material.base_color.a = 1.0;
+#else
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
+#endif
 
 #ifdef PREPASS_PIPELINE
     return deferred_output(vertex_output, pbr_input);
@@ -165,10 +163,6 @@ fn fragment(
         ));
     }
     var lamps = vec3<f32>(0.0);
-    // Grass chunks define VEGETATION_GRASS to compile out the local-light grid
-    // and gobo/falloff loop, keeping register pressure low across dense grass
-    // fields while trees and bushes still receive local lamp lighting.
-#ifndef VEGETATION_GRASS
     let geom_N = normalize(pbr_input.world_normal);
     if !fog.fully_fogged {
         swtor_set_surface_room(ramp_texture);
@@ -189,7 +183,6 @@ fn fragment(
             );
         }
     }
-#endif
     out.color = apply_swtor_vegetation_lighting_with_lamps_and_fog(
         pbr_input,
         ramp_texture,

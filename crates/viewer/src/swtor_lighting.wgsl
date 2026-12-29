@@ -1093,9 +1093,9 @@ fn swtor_vegetation_lighting(
                 shadow = swtor_fetch_directional_shadow_tiered(
                     key_idx, in.world_position, in.world_normal, view_z, in.frag_coord.xy, quality_tier,
                 );
-                shadow = shadow * swtor_contact_shadow(
-                    in.world_position.xyz, L, ndotl, shadow, view_z, in.frag_coord.xy, quality_tier,
-                );
+                // Plants take no contact shadow, as in the game. Leaves are in
+                // the depth prepass, so a contact shadow would let the cards of
+                // one tree darken each other.
             }
             shadow = shadow * swtor_sun_mask;
             let shadow_term = shadow * term;

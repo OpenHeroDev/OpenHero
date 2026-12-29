@@ -813,8 +813,9 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         }
     }
 
-    // The foliage vertex shader, for a tree (sway alone) and for a grass card
-    // (sway and foot), with bind groups shared and not.
+    // The foliage vertex shader, for the main pass, for the shadow maps and the
+    // depth prepass, and for a prepass that also writes motion vectors. Each is
+    // built with and without sway, and with bind groups shared and not.
     let vertex_id = test_asset_id(114);
     cache.set_shader(
         vertex_id,
@@ -823,27 +824,50 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             "viewer/vegetation_vertex.wgsl",
         ),
     );
-    for foot in [false, true] {
-        for bindless in [false, true] {
-            let mut defs = vec![ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)];
-            for (name, on) in [
-                ("VERTEX_POSITIONS", true),
-                ("VERTEX_NORMALS", true),
-                ("VERTEX_UVS_A", true),
-                ("VERTEX_OUTPUT_INSTANCE_INDEX", true),
-                ("VEGETATION_SWAY", true),
-                ("VEGETATION_FOOT", foot),
-                ("BINDLESS", bindless),
-            ] {
-                if on {
-                    defs.push(ShaderDefVal::Bool(name.into(), true));
-                }
+    for flags in 0..16u32 {
+        let (bindless, sway) = (flags & 1 != 0, flags & 2 != 0);
+        let (prepass, motion) = (flags & 4 != 0, flags & 8 != 0);
+        if motion && !prepass {
+            continue;
+        }
+        let mut defs = vec![ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)];
+        for (name, on) in [
+            ("VERTEX_POSITIONS", true),
+            ("VERTEX_NORMALS", !prepass),
+            ("VERTEX_UVS_A", true),
+            ("VERTEX_OUTPUT_INSTANCE_INDEX", true),
+            ("VEGETATION_SWAY", sway),
+            ("PREPASS_PIPELINE", prepass),
+            ("DEPTH_PREPASS", prepass),
+            ("MOTION_VECTOR_PREPASS", motion),
+            ("BINDLESS", bindless),
+        ] {
+            if on {
+                defs.push(ShaderDefVal::Bool(name.into(), true));
             }
-            if let Err(err) = cache.get(0, vertex_id, &defs) {
-                panic!(
-                    "WGSL validation failed for the foliage vertex shader (foot {foot}, shared {bindless}): {err:?}"
-                );
+        }
+        if let Err(err) = cache.get(0, vertex_id, &defs) {
+            panic!(
+                "WGSL validation failed for the foliage vertex shader (shared {bindless}, sway {sway}, prepass {prepass}, motion {motion}): {err:?}"
+            );
+        }
+    }
+
+    // The foliage shader once the depth prepass has drawn the leaves.
+    for bindless in [false, true] {
+        let mut defs = def_sets[0].to_vec();
+        for (name, on) in [
+            ("DEPTH_PREPASS", true),
+            ("MAY_DISCARD", true),
+            ("VEGETATION_DEPTH_DRAWN", true),
+            ("BINDLESS", bindless),
+        ] {
+            if on {
+                defs.push(ShaderDefVal::Bool(name.into(), true));
             }
+        }
+        if let Err(err) = cache.get(0, test_asset_id(1002), &defs) {
+            panic!("WGSL validation failed for drawn foliage (shared {bindless}): {err:?}");
         }
     }
 
@@ -949,6 +973,35 @@ fn shadow_wgsl_shaders_remove_far_cascade_loop_and_use_pcf7_filtering() {
         fetch_body.contains("swtor_sample_cascade_pcf7("),
         "swtor_fetch_directional_shadow in swtor_lighting.wgsl must route through swtor_sample_cascade_pcf7"
     );
+}
+
+/// The main pass lights a leaf only where its depth equals the depth of the
+/// prepass, so both passes must promise the same position.
+#[test]
+fn foliage_has_the_same_position_in_both_passes() {
+    let vertex = include_str!("../../viewer/src/vegetation_vertex.wgsl");
+    assert_eq!(
+        vertex
+            .matches("@builtin(position) @invariant position: vec4<f32>")
+            .count(),
+        2,
+        "the prepass output and the main pass output"
+    );
+    assert_eq!(vertex.matches("-> FoliageOutput {").count(), 1);
+    assert_eq!(vertex.matches("position_world_to_clip(out.").count(), 1);
+}
+
+/// Leaves are in the prepass depth, so a contact shadow would let the cards of
+/// one tree darken each other.
+#[test]
+fn foliage_takes_no_contact_shadow() {
+    let body = include_str!("../../viewer/src/swtor_lighting.wgsl")
+        .split("\nfn swtor_vegetation_lighting(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn ").next())
+        .expect("the foliage lighting");
+    assert!(body.contains("swtor_fetch_directional_shadow_tiered("));
+    assert!(!body.contains("swtor_contact_shadow("));
 }
 
 /// Every world shader the game dims with its scrolling light mask hands the

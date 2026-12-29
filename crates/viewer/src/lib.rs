@@ -708,6 +708,9 @@ mod tests {
         );
         assert_draws_depth::<uber_hueable::UberHueableMaterial>("UberHueableMaterial");
         assert_draws_depth::<ice::IceMaterial>("IceMaterial");
+        // Leaves and blades lie many layers deep, so the prepass keeps the
+        // hidden ones from being lit.
+        assert_draws_depth::<vegetation::VegetationMaterial>("VegetationMaterial");
 
         assert_flags::<terrain_hms::HmsTerrainMaterial>("HmsTerrainMaterial", true, false);
         assert_flags::<terrain_splat::TerrainSplatMaterial>("TerrainSplatMaterial", true, false);

@@ -1,17 +1,23 @@
-//! Custom Bevy PBR material extension for outdoor foliage and grass
-//! (`Vegetation` and `Grass` `.mat` shaders).
+//! Custom Bevy PBR material extension for trees, bushes and other plants
+//! (`Vegetation` `.mat` shaders).
+//!
+//! Leaves overlap each other many times over. The depth prepass draws them
+//! first with the alpha test alone, and the main pass then lights only the
+//! nearest leaf of each pixel.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use bevy::asset::embedded_asset;
 use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MeshPipelineKey,
 };
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType,
+    SpecializedMeshPipelineError,
 };
 use bevy::shader::ShaderRef;
 
@@ -19,12 +25,6 @@ use bevy::shader::ShaderRef;
 /// the model's green vertex colour byte.
 pub const ATTRIBUTE_SWAY: MeshVertexAttribute =
     MeshVertexAttribute::new("Vertex_Sway", 0x5357_7203, VertexFormat::Float32);
-
-/// Where a grass card stands, as world x and z, on each of its corners. The
-/// vertex shader drops a card whose foot is past the fade distance. Only a mesh
-/// built in world space, with [`ATTRIBUTE_SWAY`], may carry it.
-pub const ATTRIBUTE_FOOT: MeshVertexAttribute =
-    MeshVertexAttribute::new("Vertex_Foot", 0x5357_7204, VertexFormat::Float32x2);
 
 /// Each vegetation material's `vegetationParams1` and `vegetationParams2`.
 static WIND: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, ([f32; 4], [f32; 4])>>> =
@@ -49,8 +49,6 @@ pub type VegetationMaterial = ExtendedMaterial<StandardMaterial, Bindless<Vegeta
 pub struct VegetationMaterialUniform {
     pub translucency: f32,
     pub wrap_strength: f32,
-    pub fade_start: f32,
-    pub fade_end: f32,
     /// `vegetationParams1`; zero for no sway.
     pub wind1: Vec4,
     /// `vegetationParams2`.
@@ -63,8 +61,6 @@ pub struct VegetationMaterialUniform {
 pub struct VegetationMaterialExt {
     pub translucency: f32,
     pub wrap_strength: f32,
-    pub fade_start: f32,
-    pub fade_end: f32,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
@@ -91,8 +87,6 @@ impl Default for VegetationMaterialExt {
         Self {
             translucency: 0.28,
             wrap_strength: 0.08,
-            fade_start: 0.0,
-            fade_end: 0.0,
             ramp_texture: Handle::default(),
             local_lights: Handle::default(),
             gobo_atlas_texture: Handle::default(),
@@ -111,17 +105,39 @@ impl From<&VegetationMaterialExt> for VegetationMaterialUniform {
         Self {
             translucency: ext.translucency,
             wrap_strength: ext.wrap_strength,
-            fade_start: ext.fade_start,
-            fade_end: ext.fade_end,
             wind1: ext.wind1,
             wind2: ext.wind2,
         }
     }
 }
 
+/// Whether trees and bushes are drawn in the depth prepass.
+/// `OPENHERO_FOLIAGE_PREPASS=0` turns it off, to compare the two ways.
+fn foliage_prepass() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        foliage_prepass_from(std::env::var("OPENHERO_FOLIAGE_PREPASS").ok().as_deref())
+    })
+}
+
+fn foliage_prepass_from(value: Option<&str>) -> bool {
+    value != Some("0")
+}
+
+/// Whether the camera's depth prepass has drawn a mesh before the main pass
+/// draws it. The prepass leaves out see-through materials. Its alpha test does
+/// not know vertex colours, so a mesh that has them keeps its own test.
+fn depth_already_drawn(mesh_key: MeshPipelineKey, vertex_colours: bool) -> bool {
+    mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
+        && !mesh_key.intersects(
+            MeshPipelineKey::BLEND_RESERVED_BITS | MeshPipelineKey::READS_VIEW_TRANSMISSION_TEXTURE,
+        )
+        && !vertex_colours
+}
+
 impl MaterialExtension for VegetationMaterialExt {
     fn enable_prepass() -> bool {
-        false
+        foliage_prepass()
     }
 
     fn vertex_shader() -> ShaderRef {
@@ -140,36 +156,50 @@ impl MaterialExtension for VegetationMaterialExt {
         "embedded://viewer/vegetation.wgsl".into()
     }
 
-    /// Feeds the sway weights and grass billboard foot positions to both the
-    /// main pass and prepass/shadow vertex shaders, and lays out attributes at
-    /// the locations expected by `vegetation_vertex.wgsl`.
+    /// Lays out the sway weights and sets the depth test of the main pass.
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        Self::specialize_pipeline(descriptor, layout, key.mesh_key, foliage_prepass())
+    }
+}
+
+impl VegetationMaterialExt {
+    /// Feeds the sway weights to the vertex shader of the main pass, the
+    /// prepass and the shadow maps, and lays out the attributes at the
+    /// locations `vegetation_vertex.wgsl` expects. Where `in_prepass` is set and
+    /// the prepass has drawn the mesh, the main pass lights only the pixels
+    /// whose depth equals the depth the prepass wrote.
+    fn specialize_pipeline(
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        mesh_key: MeshPipelineKey,
+        in_prepass: bool,
     ) -> Result<(), SpecializedMeshPipelineError> {
         let prepass = descriptor
             .vertex
             .shader_defs
             .iter()
             .any(|d| matches!(d, bevy::shader::ShaderDefVal::Bool(name, true) if name == "PREPASS_PIPELINE"));
-        // Grass chunks carry `ATTRIBUTE_FOOT` and render across thousands of
-        // alpha-tested chunks (for example 2,644 chunks in The Gnarls). Skip the
-        // local-light grid and gobo/falloff evaluation in their fragment shader
-        // so register pressure and overdraw stay low, while trees and bushes
-        // keep full local lamp lighting.
-        if layout.0.contains(ATTRIBUTE_FOOT)
+        if !prepass
+            && in_prepass
+            && depth_already_drawn(mesh_key, layout.0.contains(Mesh::ATTRIBUTE_COLOR))
+            && let Some(depth) = descriptor.depth_stencil.as_mut()
             && let Some(fragment) = descriptor.fragment.as_mut()
         {
-            fragment.shader_defs.push("VEGETATION_GRASS".into());
+            depth.depth_compare = Some(CompareFunction::Equal);
+            depth.depth_write_enabled = Some(false);
+            fragment.shader_defs.push("VEGETATION_DEPTH_DRAWN".into());
         }
         let has_sway = layout.0.contains(ATTRIBUTE_SWAY);
         if !prepass && !has_sway {
             return Ok(());
         }
         // The attributes Bevy's mesh pipeline asks for, at the locations
-        // `vegetation_vertex.wgsl` declares, followed by sway and foot.
+        // `vegetation_vertex.wgsl` declares, followed by sway.
         let mut attributes = Vec::new();
         for (attribute, location) in [
             (Mesh::ATTRIBUTE_POSITION, 0),
@@ -189,36 +219,24 @@ impl MaterialExtension for VegetationMaterialExt {
             attributes.push(ATTRIBUTE_SWAY.at_shader_location(8));
             descriptor.vertex.shader_defs.push("VEGETATION_SWAY".into());
         }
-        if layout.0.contains(ATTRIBUTE_FOOT) {
-            attributes.push(ATTRIBUTE_FOOT.at_shader_location(9));
-            descriptor.vertex.shader_defs.push("VEGETATION_FOOT".into());
-        }
         descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
         Ok(())
     }
 }
 
-/// Marker attached to foliage and grass mesh entities so `VegetationPlugin`
+/// Marker attached to foliage mesh entities so `VegetationPlugin`
 /// upgrades their `StandardMaterial` into a `VegetationMaterial`.
 #[derive(Component, Clone, Copy, Default)]
 pub struct VegetationMesh;
 
-/// Optional smooth distance fade range (in meters) for grass chunks so
-/// SpeedTrees using `VegetationMaterial` are unaffected.
-#[derive(Component, Clone, Copy)]
-pub struct VegetationDistanceFade {
-    pub start: f32,
-    pub end: f32,
-}
-
 #[derive(Resource, Default)]
 struct UpgradedVegetation(
-    HashMap<(AssetId<StandardMaterial>, AssetId<Image>, u32, u32), Handle<VegetationMaterial>>,
+    HashMap<(AssetId<StandardMaterial>, AssetId<Image>), Handle<VegetationMaterial>>,
 );
 
 impl crate::upgrades::ForgetMaterials for UpgradedVegetation {
     fn forget(&mut self, gone: &std::collections::HashSet<AssetId<StandardMaterial>>) {
-        self.0.retain(|(id, _, _, _), _| !gone.contains(id));
+        self.0.retain(|(id, _), _| !gone.contains(id));
         if let Ok(mut map) = WIND.lock() {
             map.retain(|id, _| !gone.contains(id));
         }
@@ -315,7 +333,6 @@ fn upgrade_vegetation_materials(
             Entity,
             &MeshMaterial3d<StandardMaterial>,
             Option<&RoomLighting>,
-            Option<&VegetationDistanceFade>,
         ),
         Added<VegetationMesh>,
     >,
@@ -325,11 +342,10 @@ fn upgrade_vegetation_materials(
     ramp: Res<SwtorRampTexture>,
     local_lights: Res<SwtorLocalLightsResource>,
 ) {
-    for (entity, mat, room_light, fade) in &query {
+    for (entity, mat, room_light) in &query {
         let id = mat.0.id();
         let room = ramp.room(room_light);
-        let (fade_start, fade_end) = fade.map(|f| (f.start, f.end)).unwrap_or((0.0, 0.0));
-        let key = (id, room.ramp.id(), fade_start.to_bits(), fade_end.to_bits());
+        let key = (id, room.ramp.id());
         let veg_handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
@@ -342,8 +358,6 @@ fn upgrade_vegetation_materials(
             let handle = vegs.add(VegetationMaterial {
                 base: base.clone(),
                 extension: Bindless(VegetationMaterialExt {
-                    fade_start,
-                    fade_end,
                     ramp_texture: room.ramp,
                     local_lights: local_lights.lights.clone(),
                     gobo_atlas_texture: local_lights.gobo_atlas.clone(),
@@ -462,5 +476,100 @@ mod tests {
                 .get::<bevy::light::NotShadowCaster>(tree)
                 .is_some()
         );
+    }
+
+    fn plant(colours: bool, sway: bool) -> MeshVertexBufferLayoutRef {
+        let mut mesh = Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]; 3]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; 3]);
+        if colours {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0, 1.0, 1.0, 1.0]; 3]);
+        }
+        if sway {
+            mesh.insert_attribute(ATTRIBUTE_SWAY, vec![1.0f32; 3]);
+        }
+        mesh.get_mesh_vertex_buffer_layout(&mut bevy::mesh::MeshVertexBufferLayouts::default())
+    }
+
+    /// The pipeline of a plant drawn with `key`. The result says whether the
+    /// main pass leans on the depth the prepass wrote.
+    fn leans_on_prepass(
+        layout: &MeshVertexBufferLayoutRef,
+        key: MeshPipelineKey,
+        prepass: bool,
+        on: bool,
+    ) -> bool {
+        use bevy::render::render_resource::{
+            DepthStencilState, FragmentState, TextureFormat, VertexState,
+        };
+        let mut descriptor = RenderPipelineDescriptor {
+            vertex: VertexState::default(),
+            fragment: Some(FragmentState::default()),
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: default(),
+                bias: default(),
+            }),
+            ..default()
+        };
+        if prepass {
+            descriptor
+                .vertex
+                .shader_defs
+                .push("PREPASS_PIPELINE".into());
+        }
+        VegetationMaterialExt::specialize_pipeline(&mut descriptor, layout, key, on)
+            .expect("plant pipeline");
+        let depth = descriptor.depth_stencil.expect("depth state");
+        let told = descriptor
+            .fragment
+            .expect("fragment state")
+            .shader_defs
+            .contains(&"VEGETATION_DEPTH_DRAWN".into());
+        // The shader may skip its alpha test only together with both changes.
+        assert_eq!(told, depth.depth_compare == Some(CompareFunction::Equal));
+        assert_eq!(told, depth.depth_write_enabled == Some(false));
+        told
+    }
+
+    #[test]
+    fn the_main_pass_leans_on_the_prepass_only_where_it_drew_the_plant() {
+        let drawn = MeshPipelineKey::DEPTH_PREPASS;
+        let leaf = drawn | MeshPipelineKey::MAY_DISCARD;
+        for sway in [false, true] {
+            let tree = plant(false, sway);
+            assert!(leans_on_prepass(&tree, leaf, false, true), "leaves");
+            assert!(leans_on_prepass(&tree, drawn, false, true), "a trunk");
+            assert!(
+                !leans_on_prepass(&tree, MeshPipelineKey::MAY_DISCARD, false, true),
+                "a camera without a prepass"
+            );
+            assert!(
+                !leans_on_prepass(&tree, drawn | MeshPipelineKey::BLEND_ALPHA, false, true),
+                "a see-through plant"
+            );
+            assert!(
+                !leans_on_prepass(&tree, leaf, true, true),
+                "the prepass and the shadow maps write depth"
+            );
+            assert!(!leans_on_prepass(&tree, leaf, false, false), "turned off");
+        }
+        assert!(
+            !leans_on_prepass(&plant(true, true), leaf, false, true),
+            "a plant with vertex colours"
+        );
+    }
+
+    #[test]
+    fn foliage_prepass_is_on_unless_turned_off() {
+        assert!(foliage_prepass_from(None));
+        assert!(foliage_prepass_from(Some("1")));
+        assert!(!foliage_prepass_from(Some("0")));
     }
 }
