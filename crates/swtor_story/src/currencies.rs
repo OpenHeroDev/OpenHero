@@ -34,7 +34,7 @@ const CATEGORY_ROWS: u64 = 0x4000_0035_0ca6_9ba4;
 const CATEGORY_ORDER: u64 = 0x4000_0035_0ca6_9ba2;
 
 /// The id of credits in the table.
-const CREDITS: u32 = 1;
+pub const CREDITS: u32 = 1;
 
 /// Lines of `str.gui.tooltips`: "Currency Type: <<1>>", "Legacy" and
 /// "Character".
@@ -426,8 +426,6 @@ pub struct Spendable {
     pub amount: i64,
 }
 
-/// The number of credits among the currencies.
-pub const CREDITS: u32 = 1;
 /// The item that stands for credits in scripts.
 pub const CREDITS_RECORD: &str = "itm.cash_drop";
 
