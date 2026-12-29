@@ -215,6 +215,7 @@ mod companions;
 mod config;
 #[cfg(feature = "flash_hud")]
 mod flash;
+mod dynamic_resolution;
 mod graphics;
 mod harness;
 mod hover_glow;
@@ -570,6 +571,7 @@ fn main() {
     .add_plugins(viewer::swtor_bloom::SwtorBloomPlugin)
     .add_plugins(viewer::fsr::Fsr1Plugin)
     .add_plugins(viewer::gpu_time::GpuTimePlugin)
+    .add_plugins(dynamic_resolution::DynamicResolutionPlugin)
     .add_plugins(viewer::swtor_ssao::SwtorSsaoPlugin)
     .add_plugins(viewer::swtor_dof::SwtorDofPlugin)
     .add_plugins(viewer::colorcube::ColorCubePlugin)
