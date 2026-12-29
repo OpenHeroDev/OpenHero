@@ -289,6 +289,7 @@ pub fn read_input(
         g.movement = (0.0, 0.0);
     } else {
         steer(g, &frame, dt);
+        crate::tactical::keep_walking(g);
     }
     g.frame = frame;
     if g.menu.open || g.flash_prefs_open {
@@ -4475,11 +4476,10 @@ pub fn step(
     if let Some(p) = g.queue.ready(now, held_busy) {
         fire(g, p);
     }
-    let walking = g.movement != (0.0, 0.0) && !locked.0;
     let skipped = if defeated {
         None
     } else {
-        crate::tactical::use_next(g, walking)
+        crate::tactical::use_next(g, locked.0)
     };
     if g.menu.gameplay.autoplay {
         autoplay(g, locked.0);

@@ -23,14 +23,18 @@ Step 1 of [issue 84](https://github.com/OpenHeroDev/OpenHero/issues/84), the pau
 - An order with a cast or channel that moving would break off waits until you stand still.
 - An order is skipped at once if its target or its user is dead or gone, if the ability is unknown, or if it cannot be used in combat.
 - An order whose cooldown has more than five seconds left is skipped at once.
-- Anything else, such as range, line of sight or resources, waits up to five seconds of game time and is then skipped. A stun or silence in between starts those five seconds again.
+- An action against an enemy within 40 m who is out of reach or out of sight makes the character walk there by itself, as in KOTOR, so a first action starts the fight (`sim::tactical::approach`). They walk in a straight line. A step of the player's own goes first, and Cancel Combat stops the walk.
+- Anything else, such as resources, or a way to the enemy that brings the character no nearer, waits up to five seconds of game time and is then skipped. A stun or silence in between starts those five seconds again.
 
 A skipped order shows the game's own message for that refusal. These rules are OpenHero's choice, not KOTOR's or SWTOR's.
 
-**Autoattack.** KOTOR's characters go on attacking once a fight has begun, and SWTOR's do not. This style follows KOTOR. An attack that deals damage to an enemy, once used, makes that enemy the autoattack's (`sim::tactical::engage`). While nothing is lined up, the character then uses the class's own basic attack on that enemy each time it can be used (`sim::tactical::auto_attack`), at SWTOR's own cost, damage and global cooldown.
+**Autoattack.** KOTOR's characters go on attacking once a fight has begun, and SWTOR's do not. This style follows KOTOR. An ability used against an enemy, other than crowd control that damage breaks, makes that enemy the autoattack's (`sim::tactical::engage`). While nothing is lined up, the character then uses the class's own basic attack on that enemy each time it can be used (`sim::tactical::auto_attack`), at SWTOR's own cost, damage and global cooldown.
 
 - Selecting an enemy, or being hit by one, does not start it. Selecting another enemy does not move it; attacking another one does.
-- It holds off while the character moves, while the enemy is out of range or sight, and while the enemy is under crowd control that damage would break. The character does not walk after the enemy.
+- It holds off while the character moves, while the enemy is out of range or sight, and while the enemy is under crowd control that damage would break.
+- The character follows an enemy who leaves the basic attack's reach or sight, up to 40 m away, and stops as soon as the attack reaches again (`sim::tactical::follow`). A blaster therefore keeps its distance, and a lightsaber closes in.
+- It follows only an enemy the basic attack has reached since the last ability used. A Sorcerer who fights from afar is not walked into lightsaber range.
+- When the player's own steps take the character out of reach, it does not walk back until the enemy is in reach again or an ability is used. It also stops after five seconds of coming less than a metre along, such as at a wall.
 - It ends when the enemy or the character dies, when the fight ends, and with Cancel Combat. The fight goes on while any enemy is after the character, or the autoattacked enemy is after anyone, such as a companion. It does not pick another enemy.
 - A lined-up action always goes first, after the global cooldown at most. That holds while the action waits for something else too, such as range.
 - The option is `tactical_auto_attack` in `gameplay.txt`, on by default, and has no effect in the other styles.

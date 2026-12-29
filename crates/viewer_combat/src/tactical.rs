@@ -127,14 +127,55 @@ fn turn_if_needed(g: &mut Game, ability: AbilityId, target: EntityId) {
 pub(crate) fn engage(g: &mut Game, ability: AbilityId, aim: Aim) {
     if g.style == CombatStyle::Tactical
         && g.menu.gameplay.tactical_auto_attack
-        && let Some(auto) = sim::tactical::engage(&g.world, PLAYER, ability, aim)
+        && let Some(auto) = sim::tactical::engage(&g.world, PLAYER, ability, aim, g.basic)
     {
         g.tactical.auto = Some(auto);
     }
 }
 
-/// One sim tick of the autoattack, with nothing lined up.
-fn auto_attack(g: &mut Game, moving: bool) {
+/// Walks the player to the first action's enemy when it is out of reach.
+fn walk_to_first(g: &mut Game) {
+    if g.style != CombatStyle::Tactical || g.menu.gameplay.autoplay {
+        return;
+    }
+    let Game {
+        world,
+        rotation,
+        tactical,
+        basic,
+        ..
+    } = g;
+    let way = sim::tactical::approach(world, PLAYER, &mut tactical.orders, *basic, || {
+        rotation.next(&world.view(PLAYER))
+    });
+    if let Some(way) = way {
+        walk(g, way);
+    }
+}
+
+/// Moves the player along `way` this tick, facing it.
+fn walk(g: &mut Game, way: (f32, f32)) {
+    g.tactical.walk = Some(way);
+    g.movement = way;
+    g.facing = targeting::face_yaw([0.0; 3], [way.0, way.1, 0.0]);
+}
+
+/// The player's steps this frame, or the way they walk by themselves when no
+/// key moves them.
+pub(crate) fn keep_walking(g: &mut Game) {
+    if g.movement == (0.0, 0.0)
+        && g.talk.is_none()
+        && g.defeat.is_none()
+        && let Some(way) = g.tactical.walk
+    {
+        g.movement = way;
+    }
+}
+
+/// One sim tick of the autoattack, with nothing lined up. `stepping` is
+/// whether the player's own keys move them, and `locked` whether their body
+/// holds them in place.
+fn auto_attack(g: &mut Game, moving: bool, stepping: bool, locked: bool) {
     if !g.menu.gameplay.tactical_auto_attack {
         g.tactical.auto = None;
         return;
@@ -147,8 +188,18 @@ fn auto_attack(g: &mut Game, moving: bool) {
     let Some(foe) =
         sim::tactical::auto_attack(&g.world, PLAYER, &mut g.tactical.auto, basic, moving)
     else {
+        if let Some(auto) = &mut g.tactical.auto
+            && !locked
+            && let Some(way) = sim::tactical::follow(&g.world, PLAYER, auto, basic, stepping)
+        {
+            walk(g, way);
+        }
         return;
     };
+    if let Some(auto) = &mut g.tactical.auto {
+        auto.follows = true;
+        auto.since = None;
+    }
     turn_if_needed(g, basic, foe);
     let aim = Aim::Target(foe);
     if g.world.check_aim(PLAYER, basic, aim).is_ok() {
@@ -160,14 +211,23 @@ fn auto_attack(g: &mut Game, moving: bool) {
 }
 
 /// One sim tick of the line: the first action goes out if it can be used,
-/// and one that never can be is dropped. `walking` is whether the player takes
-/// a step this tick. Returns the game's own refusal message for a dropped
+/// and one that never can be is dropped. `locked` is whether the player's
+/// body holds them in place. Returns the game's own refusal message for a dropped
 /// action, which the caller adds to the world's events.
-pub(crate) fn use_next(g: &mut Game, walking: bool) -> Option<Event> {
+pub(crate) fn use_next(g: &mut Game, locked: bool) -> Option<Event> {
     collect(g);
+    // The way walked for the last tick is decided again; the player's own
+    // steps go before it.
+    if g.tactical.walk.take() == Some(g.movement) {
+        g.movement = (0.0, 0.0);
+    }
+    let walking = g.movement != (0.0, 0.0) && !locked;
+    if !walking && !locked {
+        walk_to_first(g);
+    }
     let moving = (walking && !g.world.rooted(PLAYER)) || g.queued.contains(&Intent::Jump);
     let Some(first) = g.tactical.orders.first() else {
-        auto_attack(g, moving);
+        auto_attack(g, moving, walking, locked);
         return None;
     };
     // A classic press turns the player to the target as it is used. The
@@ -339,6 +399,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_autoattack_walks_after_its_enemy_and_a_key_goes_first() {
+        let mut g = game(CombatStyle::Tactical);
+        let at = g.world.unit(PLAYER).unwrap().position;
+        let put = |g: &mut Game, dx: i32| {
+            let foe = g.world.units.iter_mut().find(|u| u.id == FOE).unwrap();
+            foe.position = [at[0] + dx, at[1], at[2]];
+        };
+        g.basic = HIT;
+        g.movement = (0.0, 0.0);
+        engage(&mut g, HIT, Aim::Target(FOE));
+        put(&mut g, 2_000);
+        use_next(&mut g, false);
+        assert_eq!(g.movement, (1.0, 0.0));
+        put(&mut g, 200);
+        use_next(&mut g, false);
+        assert_eq!(g.movement, (0.0, 0.0));
+        assert_eq!(uses(&g), [(HIT, Aim::Target(FOE))]);
+
+        // The player walks off, and stays where they stop.
+        g.queued.clear();
+        put(&mut g, 2_000);
+        g.movement = (-1.0, 0.0);
+        use_next(&mut g, false);
+        assert_eq!(g.movement, (-1.0, 0.0));
+        g.movement = (0.0, 0.0);
+        use_next(&mut g, false);
+        assert_eq!(g.movement, (0.0, 0.0));
+        assert!(g.tactical.auto.is_some());
+    }
+
+    #[test]
+    fn a_far_enemy_is_walked_to_until_the_player_steps() {
+        let mut g = game(CombatStyle::Tactical);
+        let at = g.world.unit(PLAYER).unwrap().position;
+        let foe = g.world.units.iter_mut().find(|u| u.id == FOE).unwrap();
+        foe.position = [at[0] + 2_000, at[1], at[2]];
+        press(&mut g, Press::Ability(HIT));
+        g.movement = (0.0, 0.0);
+        use_next(&mut g, false);
+        assert_eq!(g.movement, (1.0, 0.0));
+        assert!(uses(&g).is_empty());
+
+        // A frame's input without a key leaves it, and a key goes first.
+        g.movement = (0.0, 0.0);
+        keep_walking(&mut g);
+        assert_eq!(g.movement, (1.0, 0.0));
+        g.movement = (0.0, -1.0);
+        keep_walking(&mut g);
+        use_next(&mut g, false);
+        assert_eq!(g.movement, (0.0, -1.0));
+        assert_eq!(g.tactical.walk, None);
+
+        // There: it stops and attacks in the same tick.
+        g.movement = (0.0, 0.0);
+        use_next(&mut g, false);
+        let foe = g.world.units.iter_mut().find(|u| u.id == FOE).unwrap();
+        foe.position = [at[0] + 200, at[1], at[2]];
+        use_next(&mut g, false);
+        assert_eq!(g.movement, (0.0, 0.0));
+        assert_eq!(uses(&g), [(HIT, Aim::Target(FOE))]);
+
+        // Cancel Combat stops the walk.
+        g.queued.clear();
+        let foe = g.world.units.iter_mut().find(|u| u.id == FOE).unwrap();
+        foe.position = [at[0] + 2_000, at[1], at[2]];
+        press(&mut g, Press::Ability(HIT));
+        use_next(&mut g, false);
+        assert_eq!(g.movement, (1.0, 0.0));
+        cancel_all(&mut g);
+        use_next(&mut g, false);
+        assert_eq!(g.movement, (0.0, 0.0));
+    }
+
     fn uses(g: &Game) -> Vec<(AbilityId, Aim)> {
         g.queued
             .iter()
@@ -372,7 +506,9 @@ mod tests {
         use_next(&mut g, false);
         assert_eq!(uses(&g), [(BASIC, Aim::Target(FOE))]);
         g.queued.clear();
-        use_next(&mut g, true);
+        g.movement = (0.0, 1.0);
+        use_next(&mut g, false);
+        g.movement = (0.0, 0.0);
         assert!(uses(&g).is_empty(), "a step holds it off");
 
         // A lined-up action goes first.
@@ -418,7 +554,9 @@ mod tests {
         def.activation = Some(swtor_prep::combat::Activation::Cast { ms: 1_500 });
         press(&mut g, Press::Ability(HIT));
         g.queued.clear();
-        use_next(&mut g, true);
+        g.movement = (0.0, 1.0);
+        use_next(&mut g, false);
+        g.movement = (0.0, 0.0);
         assert!(g.queued.is_empty());
         g.queued.push(Intent::Jump);
         use_next(&mut g, false);

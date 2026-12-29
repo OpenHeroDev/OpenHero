@@ -16,10 +16,12 @@
 //! - a cooldown longer than [`PATIENCE_MS`]: skipped at once;
 //! - a bag item: it waits only for a cast to end, since items are off the
 //!   global cooldown. The bag's own rules say whether it does anything;
+//! - an enemy out of reach: the character walks there ([`approach`]), and
+//!   the wait below starts again as long as that brings them nearer;
 //! - anything else (range, line of sight, cost, a short cooldown): it waits
 //!   up to [`PATIENCE_MS`], then is skipped.
 
-use crate::{Refusal, TargetRule, World};
+use crate::{AbilityDef, Refusal, TargetRule, Unit, World, dist2, isqrt};
 use play::queue::Press;
 use play::tactical::{AutoAttack, Order, Orders};
 use play::{AbilityId, Aim, EntityId};
@@ -166,9 +168,131 @@ fn fighting(world: &World, who: EntityId, foe: EntityId) -> bool {
         || world.unit(foe).is_some_and(|u| u.target.is_some())
 }
 
-/// The autoattack that `who` using `ability` on `aim` starts: only an attack
-/// that deals damage to an enemy starts one.
-pub fn engage(world: &World, who: EntityId, ability: AbilityId, aim: Aim) -> Option<AutoAttack> {
+/// How far away an enemy may be for the character to walk there, in cm: as
+/// far as the autopilot looks.
+pub const WALK_CM: i64 = crate::autopilot::SEEK_CM as i64;
+
+/// The way `who` has to walk for the first action to reach its enemy, as a
+/// unit vector in the world's plane, or `None` when it reaches, or when
+/// walking is no help. `basic` stands in for the one-button rotation when
+/// that finds nothing to use.
+pub fn approach(
+    world: &World,
+    who: EntityId,
+    orders: &mut Orders,
+    basic: AbilityId,
+    rotation: impl FnOnce() -> Option<AbilityId>,
+) -> Option<(f32, f32)> {
+    let first = orders.first()?;
+    let me = world.unit(who).filter(|u| u.alive())?;
+    if me.staggered(world.now) || me.caster.activating.is_some() || world.rooted(who) {
+        return None;
+    }
+    let ability = match first.press {
+        Press::Ability(a) => a,
+        Press::Rotation if world.now >= me.gcd_until && rotation().is_none() => basic,
+        Press::Rotation | Press::Item(_) => return None,
+    };
+    let foe = match first.aim {
+        Aim::Target(t) => t,
+        Aim::None => me.target?,
+        _ => return None,
+    };
+    let foe = world.unit(foe).filter(|u| u.alive() && me.opposes(u))?;
+    let def = world.ability(ability)?;
+    if def.heal.is_some() || def.range <= 0 || def.target_rule == TargetRule::Friendly {
+        return None;
+    }
+    // One that is skipped for its cooldown is no reason to walk.
+    if world
+        .cooldown_of(who, ability)
+        .is_some_and(|(ready, _)| ready > world.now + PATIENCE_MS)
+    {
+        return None;
+    }
+    if reaches(world, me, foe, def) {
+        return None;
+    }
+    let way = way_to(me, foe)?;
+    orders.on_the_way(isqrt(dist2(me.position, foe.position)));
+    Some(way)
+}
+
+/// Whether `foe` is near enough for `def` and in sight.
+fn reaches(world: &World, me: &Unit, foe: &Unit, def: &AbilityDef) -> bool {
+    dist2(me.position, foe.position) <= i64::from(world.reach_of(me.id, def)).pow(2)
+        && (!def.flags.requires_line_of_sight || !world.sight_blocked(me.id, foe.id))
+}
+
+/// The straight way to a foe near enough to walk to.
+fn way_to(me: &Unit, foe: &Unit) -> Option<(f32, f32)> {
+    if dist2(me.position, foe.position) > WALK_CM.pow(2) {
+        return None;
+    }
+    let [dx, dy] = [0, 1].map(|n| i64::from(foe.position[n] - me.position[n]));
+    let length = isqrt(dx * dx + dy * dy);
+    (length >= 50).then(|| (dx as f32 / length as f32, dy as f32 / length as f32))
+}
+
+/// The way `who` walks to keep the enemy they are autoattacking in reach of
+/// `basic`, once it has reached them. `stepping` is whether the player moves
+/// the character: walking out of reach ends the following until `basic`
+/// reaches again, so a player can back away. A character that comes less than
+/// a metre along in [`PATIENCE_MS`] stops.
+pub fn follow(
+    world: &World,
+    who: EntityId,
+    auto: &mut AutoAttack,
+    basic: AbilityId,
+    stepping: bool,
+) -> Option<(f32, f32)> {
+    let me = world.unit(who).filter(|u| u.alive())?;
+    let foe = world
+        .unit(auto.foe)
+        .filter(|u| u.alive() && me.opposes(u))?;
+    if reaches(world, me, foe, world.ability(basic)?) {
+        auto.follows = true;
+        auto.since = None;
+        return None;
+    }
+    if stepping {
+        auto.follows = false;
+    }
+    let held = me.staggered(world.now) || me.caster.activating.is_some() || world.rooted(who);
+    if !auto.follows || held || under_control(world, auto.foe) {
+        auto.since = None;
+        return None;
+    }
+    let way = way_to(me, foe)?;
+    match auto.since {
+        Some((at, when)) if dist2(at, me.position) < 100 * 100 => {
+            if world.now >= when + PATIENCE_MS {
+                auto.follows = false;
+                return None;
+            }
+        }
+        _ => auto.since = Some((me.position, world.now)),
+    }
+    Some(way)
+}
+
+/// Whether `foe` is under crowd control that damage would break.
+fn under_control(world: &World, foe: EntityId) -> bool {
+    world
+        .auras_on(foe)
+        .any(|a| a.def.breaks_on_damage && !a.def.positive)
+}
+
+/// The autoattack that `who` using `ability` on `aim` starts. Anything used
+/// against an enemy starts one, but not crowd control that damage breaks.
+/// `basic` is the attack that goes on.
+pub fn engage(
+    world: &World,
+    who: EntityId,
+    ability: AbilityId,
+    aim: Aim,
+    basic: AbilityId,
+) -> Option<AutoAttack> {
     let me = world.unit(who)?;
     let foe = match aim {
         Aim::Target(t) => t,
@@ -176,11 +300,16 @@ pub fn engage(world: &World, who: EntityId, ability: AbilityId, aim: Aim) -> Opt
         _ => return None,
     };
     let def = world.ability(ability)?;
-    let strikes = def.heal.is_none() && (def.damage > 0 || def.formula.is_some());
-    let enemy = world.unit(foe).is_some_and(|u| u.alive() && me.opposes(u));
-    (strikes && def.range > 0 && enemy).then_some(AutoAttack {
+    let sleep = |u: &crate::aura::AuraUse| !u.on_self && u.aura.breaks_on_damage;
+    let attacks = def.heal.is_none() && !def.auras.iter().any(sleep);
+    let enemy = world.unit(foe).filter(|u| u.alive() && me.opposes(u))?;
+    (attacks && def.range > 0).then(|| AutoAttack {
         foe,
         fought: fighting(world, who, foe),
+        follows: world
+            .ability(basic)
+            .is_some_and(|b| reaches(world, me, enemy, b)),
+        since: None,
     })
 }
 
@@ -207,10 +336,7 @@ pub fn auto_attack(
         return None;
     }
     on.fought |= fighting;
-    let held = world
-        .auras_on(foe)
-        .any(|a| a.def.breaks_on_damage && !a.def.positive);
-    if moving || held {
+    if moving || under_control(world, foe) {
         return None;
     }
     match world.check_aim(who, basic, Aim::Target(foe)) {
@@ -256,7 +382,7 @@ fn no_rotation(world: &World, who: EntityId) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AbilityDef, Event, Heal, TICK, Unit};
+    use crate::{Event, Heal, TICK};
     use play::Intent;
     use play::tactical::Tactical;
 
@@ -343,6 +469,66 @@ mod tests {
         assert!(!w.events.iter().any(|e| matches!(e, Event::Refused { .. })));
     }
 
+    #[test]
+    fn a_first_action_out_of_reach_walks_to_the_enemy_and_starts_the_fight() {
+        let mut w = world();
+        unit(&mut w, FOE).position = [0, 3_500, 0];
+        let mut t = Tactical::default();
+        line_up(&w, &mut t.orders, HIT);
+        let until = w.now + 20_000;
+        let mut used = false;
+        while w.now < until && !used {
+            let way = approach(&w, ME, &mut t.orders, HIT, || None);
+            let n = next(&w, ME, &mut t.orders, false, || None);
+            assert!(!matches!(n, Next::Skipped { .. }), "{n:?}");
+            let mut intents = vec![];
+            if let Next::Use { ability, aim } = n {
+                assert_eq!(way, None, "it stands as it attacks");
+                intents.push((ME, Intent::Use { ability, aim }));
+                used = true;
+            }
+            if let Some((x, y)) = way {
+                intents.push((ME, Intent::Move { x, y }));
+            }
+            w.step(&intents);
+        }
+        assert!(used);
+    }
+
+    #[test]
+    fn a_way_that_leads_nowhere_ends_the_wait() {
+        let mut w = world();
+        unit(&mut w, FOE).position = [0, 3_500, 0];
+        let mut t = Tactical::default();
+        line_up(&w, &mut t.orders, HIT);
+        let until = w.now + PATIENCE_MS + 1_000;
+        let mut skipped = false;
+        while w.now < until && !skipped {
+            // Held by a wall: the character never comes nearer.
+            assert!(approach(&w, ME, &mut t.orders, HIT, || None).is_some());
+            skipped = matches!(tick(&mut w, &mut t), Next::Skipped { .. });
+        }
+        assert!(skipped);
+    }
+
+    #[test]
+    fn only_an_enemy_out_of_reach_is_walked_to() {
+        let mut w = world();
+        let way = |w: &World, a, aim| {
+            let mut orders = Orders::default();
+            orders.push(order(w, ME, Press::Ability(a), aim, None));
+            approach(w, ME, &mut orders, HIT, || None)
+        };
+        assert_eq!(way(&w, HIT, Aim::Target(FOE)), None, "in reach");
+        unit(&mut w, FOE).position = [0, 2_000, 0];
+        unit(&mut w, ALLY).position = [0, 2_000, 0];
+        assert_eq!(way(&w, HIT, Aim::Target(FOE)), Some((0.0, 1.0)));
+        assert_eq!(way(&w, HIT, Aim::Target(ALLY)), None);
+        assert_eq!(way(&w, MEND, Aim::Target(ALLY)), None);
+        unit(&mut w, FOE).position = [0, 9_000, 0];
+        assert_eq!(way(&w, HIT, Aim::Target(FOE)), None, "too far");
+    }
+
     fn auto(w: &World, on: &mut Option<AutoAttack>, moving: bool) -> Option<EntityId> {
         auto_attack(w, ME, on, HIT, moving)
     }
@@ -360,17 +546,17 @@ mod tests {
     #[test]
     fn only_an_attack_on_an_enemy_starts_the_autoattack() {
         let w = world();
-        let foe = |aim| engage(&w, ME, HIT, aim).map(|a| a.foe);
+        let foe = |aim| engage(&w, ME, HIT, aim, HIT).map(|a| a.foe);
         assert_eq!(foe(Aim::Target(OTHER)), Some(OTHER));
         assert_eq!(foe(Aim::None), Some(FOE), "the target of the moment");
         assert_eq!(foe(Aim::Target(ALLY)), None);
-        assert_eq!(engage(&w, ME, MEND, Aim::Target(FOE)), None);
+        assert_eq!(engage(&w, ME, MEND, Aim::Target(FOE), HIT), None);
     }
 
     #[test]
     fn the_autoattack_goes_again_each_global_cooldown_until_the_enemy_falls() {
         let mut w = world();
-        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE), HIT);
         unit(&mut w, FOE).target = Some(ME);
         hit(&mut w);
         assert_eq!(auto(&w, &mut on, false), None, "the global cooldown runs");
@@ -394,7 +580,7 @@ mod tests {
     #[test]
     fn the_autoattack_holds_off_for_a_step_and_for_range() {
         let mut w = world();
-        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE), HIT);
         assert_eq!(auto(&w, &mut on, true), None);
         assert_eq!(auto(&w, &mut on, false), Some(FOE));
         unit(&mut w, FOE).position = [0, 9_000, 0];
@@ -404,9 +590,74 @@ mod tests {
     }
 
     #[test]
+    fn the_autoattack_follows_an_enemy_who_moves_away() {
+        let mut w = world();
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE), HIT).unwrap();
+        assert_eq!(follow(&w, ME, &mut on, HIT, false), None, "in reach");
+        unit(&mut w, FOE).position = [0, 2_000, 0];
+        let until = w.now + 20_000;
+        while let Some((x, y)) = follow(&w, ME, &mut on, HIT, false) {
+            assert!(w.now < until, "it gets there");
+            w.step(&[(ME, Intent::Move { x, y })]);
+        }
+        assert!(w.check_aim(ME, HIT, Aim::Target(FOE)).is_ok());
+
+        // Too far off: it stays.
+        unit(&mut w, FOE).position = [0, 9_000, 0];
+        assert_eq!(follow(&w, ME, &mut on, HIT, false), None);
+    }
+
+    #[test]
+    fn it_does_not_follow_after_the_player_backs_away() {
+        let mut w = world();
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE), HIT).unwrap();
+        unit(&mut w, FOE).position = [0, 2_000, 0];
+        assert_eq!(follow(&w, ME, &mut on, HIT, true), None);
+        assert_eq!(follow(&w, ME, &mut on, HIT, false), None);
+        // The enemy comes back into reach, and leaves again.
+        unit(&mut w, FOE).position = [0, 200, 0];
+        assert_eq!(follow(&w, ME, &mut on, HIT, false), None);
+        unit(&mut w, FOE).position = [0, 2_000, 0];
+        assert_eq!(follow(&w, ME, &mut on, HIT, false), Some((0.0, 1.0)));
+    }
+
+    #[test]
+    fn a_shot_from_afar_does_not_walk_into_reach_of_a_short_basic_attack() {
+        const SHOT: AbilityId = AbilityId(50);
+        let mut w = world();
+        w.abilities.push(AbilityDef::instant(SHOT, 1_000, 3_000));
+        unit(&mut w, FOE).position = [0, 2_500, 0];
+        let mut on = engage(&w, ME, SHOT, Aim::Target(FOE), HIT).unwrap();
+        assert_eq!(follow(&w, ME, &mut on, HIT, false), None);
+        // A blaster's basic attack reaches from there, and follows only far
+        // enough to keep doing so.
+        let mut on = engage(&w, ME, SHOT, Aim::Target(FOE), SHOT).unwrap();
+        assert_eq!(follow(&w, ME, &mut on, SHOT, false), None);
+        unit(&mut w, FOE).position = [0, 3_500, 0];
+        assert!(follow(&w, ME, &mut on, SHOT, false).is_some());
+        unit(&mut w, ME).position = [0, 501, 0];
+        assert_eq!(follow(&w, ME, &mut on, SHOT, false), None);
+    }
+
+    #[test]
+    fn a_blocked_way_ends_the_following() {
+        let mut w = world();
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE), HIT).unwrap();
+        unit(&mut w, FOE).position = [0, 2_000, 0];
+        let start = w.now;
+        // Held by a wall: the character never moves.
+        while follow(&w, ME, &mut on, HIT, false).is_some() {
+            assert!(w.now <= start + PATIENCE_MS);
+            w.step(&[]);
+        }
+        assert!(w.now >= start + PATIENCE_MS);
+        assert_eq!(follow(&w, ME, &mut on, HIT, false), None);
+    }
+
+    #[test]
     fn the_autoattack_ends_with_the_fight() {
         let mut w = world();
-        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE), HIT);
         assert!(auto(&w, &mut on, false).is_some(), "not begun yet");
         unit(&mut w, ME).in_combat = true;
         auto(&w, &mut on, false);
@@ -418,7 +669,7 @@ mod tests {
     #[test]
     fn the_autoattack_goes_on_while_a_companion_holds_the_enemy() {
         let mut w = world();
-        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE), HIT);
         unit(&mut w, ME).in_combat = true;
         unit(&mut w, FOE).target = Some(ME);
         auto(&w, &mut on, false);
@@ -433,7 +684,7 @@ mod tests {
     #[test]
     fn the_autoattack_does_not_wake_a_sleeping_enemy() {
         let mut w = world();
-        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE), HIT);
         let mut sleep = crate::aura::AuraDef::new(AbilityId(50), 2_000);
         sleep.stun = true;
         sleep.positive = false;
@@ -445,7 +696,7 @@ mod tests {
         while w.now < until {
             w.step(&[]);
         }
-        let mut on = engage(&w, ME, HIT, Aim::Target(FOE));
+        let mut on = engage(&w, ME, HIT, Aim::Target(FOE), HIT);
         assert_eq!(auto(&w, &mut on, false), Some(FOE));
     }
 

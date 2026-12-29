@@ -25,6 +25,8 @@ pub struct Orders {
     /// Since when the first action has been held up by something that may
     /// never end, in sim time.
     stuck_since: Option<u64>,
+    /// How near its user has come to its target on the way there, in cm.
+    nearest: Option<i64>,
 }
 
 impl Orders {
@@ -63,6 +65,7 @@ impl Orders {
         self.slots[at..].rotate_left(1);
         if at == 0 {
             self.stuck_since = None;
+            self.nearest = None;
         }
         Some(taken)
     }
@@ -86,6 +89,7 @@ impl Orders {
         }
         if from != to && (from == 0 || to == 0) {
             self.stuck_since = None;
+            self.nearest = None;
         }
         true
     }
@@ -98,6 +102,16 @@ impl Orders {
     /// long it has been.
     pub fn stuck_for(&mut self, now: u64) -> u64 {
         now.saturating_sub(*self.stuck_since.get_or_insert(now))
+    }
+
+    /// Notes how far the first action's target is, in cm. Coming nearer
+    /// starts the action's wait again, so a long way there does not end it,
+    /// and a wall in between does.
+    pub fn on_the_way(&mut self, distance: i64) {
+        if self.nearest.is_none_or(|n| distance + 50 <= n) {
+            self.nearest = Some(distance);
+            self.stuck_since = None;
+        }
     }
 
     /// Forgets how long the first action has been held up.
@@ -175,6 +189,11 @@ pub struct AutoAttack {
     pub foe: EntityId,
     /// The fight has begun, so the end of it ends this too.
     pub fought: bool,
+    /// The basic attack has reached the enemy since the last ability used and
+    /// the player's last own step, so the character follows them.
+    pub follows: bool,
+    /// Where the character last came some way while following, and when.
+    pub since: Option<([i32; 3], u64)>,
 }
 
 /// One player's tactical state.
@@ -185,6 +204,9 @@ pub struct Tactical {
     pub orders: Orders,
     /// Whom the basic attack goes on against while the line is empty.
     pub auto: Option<AutoAttack>,
+    /// The way the character walks by itself, to reach the first action's
+    /// target.
+    pub walk: Option<(f32, f32)>,
     pub picker: Picker,
     /// Keys and buttons for the selector, for the interface to act on.
     pub picks: Vec<Pick>,
@@ -279,6 +301,21 @@ mod tests {
     }
 
     #[test]
+    fn coming_nearer_starts_the_wait_again() {
+        let mut q = line(&[1, 2]);
+        q.on_the_way(2_000);
+        assert_eq!(q.stuck_for(1_000), 0);
+        q.on_the_way(1_980);
+        assert_eq!(q.stuck_for(4_000), 3_000, "hardly nearer");
+        q.on_the_way(1_900);
+        assert_eq!(q.stuck_for(5_000), 0);
+        q.remove(0);
+        q.stuck_for(6_000);
+        q.on_the_way(9_000);
+        assert_eq!(q.stuck_for(7_000), 0, "the next has its own way");
+    }
+
+    #[test]
     fn a_card_turns_round_and_keeps_its_entry_when_the_list_changes() {
         let list = [1, 2, 3].map(|n| Press::Ability(AbilityId(n)));
         let mut p = Picker::default();
@@ -317,6 +354,8 @@ mod tests {
         t.auto = Some(AutoAttack {
             foe: EntityId(2),
             fought: true,
+            follows: true,
+            since: None,
         });
         t.reset();
         assert!(!t.paused && t.orders.is_empty() && t.auto.is_none());

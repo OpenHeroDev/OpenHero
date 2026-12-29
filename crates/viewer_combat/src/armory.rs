@@ -6512,6 +6512,70 @@ mod script_selection_tests {
         assert!(me.stats.armour > 0);
     }
 
+    /// How far each class's basic attack reaches, which is how near the
+    /// tactical style's autoattack walks: blasters from afar, and
+    /// lightsabers up close.
+    #[test]
+    #[ignore = "reads the game install"]
+    fn live_basic_attacks_reach_as_far_as_their_weapons() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&root).expect("install"));
+        let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
+            &install,
+        ));
+        let prep = prepare_arm(
+            install.clone(),
+            catalog,
+            0,
+            String::new(),
+            Some(10),
+            None,
+            [255; 8],
+        );
+        let mut wrong = vec![];
+        for (class, advanced, blaster) in [
+            ("jedi_knight", "guardian", false),
+            ("jedi_knight", "sentinel", false),
+            ("jedi_consular", "sage", false),
+            ("jedi_consular", "shadow", false),
+            ("sith_warrior", "juggernaut", false),
+            ("sith_warrior", "marauder", false),
+            ("sith_inquisitor", "sorcerer", false),
+            ("sith_inquisitor", "assassin", false),
+            ("trooper", "commando", true),
+            ("trooper", "specialist", true),
+            ("smuggler", "gunslinger", true),
+            ("smuggler", "scoundrel", true),
+            ("bounty_hunter", "mercenary", true),
+            ("bounty_hunter", "powertech", true),
+            ("agent", "sniper", true),
+            ("agent", "operative", true),
+        ] {
+            let kit = swtor_combat_data::arsenal::advanced_kit(class, advanced);
+            assert_eq!(kit.advanced, advanced);
+            for level in [5, 80] {
+                let kit = prep
+                    .armory
+                    .player_kit(&install, kit, "", level, level, None)
+                    .expect("a kit");
+                let basic = kit.basic.or(kit.bar.first().copied());
+                let found = kit.abilities.iter().find(|(d, _)| Some(d.id) == basic);
+                let Some((def, name)) = found else {
+                    wrong.push(format!("{advanced} {level}: no basic attack"));
+                    continue;
+                };
+                let line = format!("{advanced} {level}: {name} reaches {} cm", def.range);
+                eprintln!("{line}");
+                if (def.range >= 1_000) != blaster {
+                    wrong.push(line);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// The whole chain on the live install: the armory as an area builds
     /// it, the player armed at levels 10 and 75, a real starter inventory,
     /// and the shipped level 80 gear, each through the same gear reading

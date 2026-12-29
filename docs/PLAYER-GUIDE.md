@@ -64,7 +64,10 @@ click its icon to line that up.
 
 Once you use an attack on an enemy, your character goes on using their basic
 attack on that enemy while nothing is lined up. The large box shows the basic
-attack darkened while they do. A lined-up action goes first. Autoattack waits
+attack darkened while they do. A lined-up action goes first. If the enemy
+moves away, your character follows until the basic attack reaches them again, so
+a blaster keeps its distance and a lightsaber closes in. If you walk away
+yourself, your character stays where you stop. Autoattack waits
 while you walk, while the enemy is out of range, and while the enemy is under
 an effect that damage would break, such as a sleep. It stops when the enemy
 dies, when the fight ends, or when you press Cancel Combat. You can turn it off
@@ -75,9 +78,11 @@ work. They come back when you have no target, and while the Abilities window or
 the Interface Editor is open.
 
 You can turn the camera and change targets while paused. Each action is used on
-the target you had when you lined it up. An action that cannot be used yet, for
-example because the target is out of range, waits up to five seconds and is then
-skipped. An action whose target is dead, or whose cooldown has longer than five
+the target you had when you lined it up. If the enemy is out of reach but within
+40 metres, your character walks to them by themselves, so the first action you
+line up starts the fight. Your own movement keys take over at any time. An
+action that cannot be used for another reason waits up to five seconds and is
+then skipped. An action whose target is dead, or whose cooldown has longer than five
 seconds left, is skipped at once. The game says why. An ability with a cast time
 waits until you stand still. Items used from your bag while paused wait in line
 too. A conversation or your
