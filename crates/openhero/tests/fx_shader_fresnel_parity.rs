@@ -464,11 +464,7 @@ fn layered_effects_ignore_flat_alpha_and_share_the_bloom_formula() {
 #[test]
 fn world_glow_is_added_in_display_values() {
     let wgsl = include_str!("../../viewer/src/swtor_lighting.wgsl");
-    let scale = viewer::materials::material_emissive_color(false).red;
-    assert!(wgsl.contains(&format!(
-        "const SWTOR_WORLD_EMISSIVE_SCALE: f32 = {scale:?};"
-    )));
-    assert!(wgsl.contains("(lit_srgb + lamps_srgb) * (1.0 - emissive_mask)"));
+    assert!(wgsl.contains("lit_srgb + lamps_srgb * (1.0 - swtor_glow_mask)"));
     assert!(wgsl.contains("swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten)"));
 }
 

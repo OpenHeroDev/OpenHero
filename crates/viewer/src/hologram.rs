@@ -193,14 +193,14 @@ impl HologramSettings {
 
 impl MaterialExtension for HologramMaterialExt {
     /// Leaves the frame's alpha, which is the bloom amount of what lies behind;
-    /// see [`crate::uber::keep_bloom_amount`].
+    /// see [`crate::upgrades::game_alpha_channel_blend`].
     fn specialize(
         _pipeline: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
         _key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
-        crate::uber::keep_bloom_amount(descriptor);
+        crate::upgrades::game_alpha_channel_blend(descriptor);
         Ok(())
     }
 

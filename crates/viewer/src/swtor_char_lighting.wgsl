@@ -17,15 +17,8 @@
     shadows,
     spot_shadow,
 }
-#ifdef DEPTH_PREPASS
-#ifndef PREPASS_PIPELINE
-#import bevy_pbr::{
-    prepass_utils::prepass_depth,
-    view_transformations::depth_ndc_to_view_z,
-}
-#endif
-#endif
 #import viewer::swtor_lighting::{swtor_clip_fog_distance, swtor_is_preview}
+#import bevy_render::maths::orthonormalize
 #import viewer::swtor_tex::{tex_level, tex_load}
 
 // A material's texture and sampler, as `swtor_tex.wgsl` takes them.
@@ -227,11 +220,6 @@ struct SwtorLightCell {
     count: u32,
 }
 
-/// How many lights the light texture lists.
-fn swtor_light_count(lights: SwtorTexture) -> u32 {
-    return u32(tex_load(lights, vec2<i32>(0, 9)).x);
-}
-
 var<private> swtor_y_band_ready: bool = false;
 var<private> swtor_y_band_active: bool = false;
 var<private> swtor_y_band_val: i32 = -1;
@@ -296,14 +284,6 @@ fn swtor_light_cell_index(lights: SwtorTexture, cell: SwtorLightCell, slot: u32)
     }
     let packed = u32(pair_f);
     return select(packed & 2047u, (packed >> 11u) & 2047u, (slot & 1u) != 0u);
-}
-
-/// [`swtor_local_light_reaches`] for light `index` of the light texture.
-fn swtor_listed_light_reaches(lights: SwtorTexture, index: u32, world_position: vec3<f32>) -> bool {
-    var light: GpuSwtorLocalLight;
-    light.pos_range = tex_load(lights, vec2<i32>(i32(index), 0));
-    light.extents_rear = tex_load(lights, vec2<i32>(i32(index), 7));
-    return swtor_local_light_reaches(light, world_position);
 }
 
 /// What [`swtor_listed_light_near`] read of a light, kept so that
@@ -1018,56 +998,6 @@ fn swtor_fetch_directional_shadow_ex(
     return mix(shadow, 1.0, fade_t);
 }
 
-/// 6-step screen-space contact shadow raymarch along `L` using the depth prepass.
-fn swtor_contact_shadow(
-    world_pos: vec3<f32>,
-    L: vec3<f32>,
-    ndotl: f32,
-    shadow: f32,
-    view_z: f32,
-    frag_coord_xy: vec2<f32>,
-    lighting: SwtorLightingUniform,
-) -> f32 {
-#ifdef DEPTH_PREPASS
-#ifndef PREPASS_PIPELINE
-#ifndef MINSPEC
-    let quality_tier = u32(clamp(round(lighting.fog_sky.w), 0.0, 2.0));
-    let depth = -view_z;
-    if quality_tier == 0u || swtor_preview_view() || ndotl <= 0.0 || shadow <= 0.05 || depth > 20.0 {
-        return 1.0;
-    }
-    let jitter = swtor_ign(frag_coord_xy);
-    let max_ray_len = 0.25;
-    let thickness = 0.12;
-    let clip_start = view_bindings::view.clip_from_world * vec4<f32>(world_pos, 1.0);
-    let clip_end = view_bindings::view.clip_from_world * vec4<f32>(world_pos + L * max_ray_len, 1.0);
-    for (var i: u32 = 0u; i < 6u; i = i + 1u) {
-        let t = (f32(i) + 0.25 + jitter * 0.5) * (1.0 / 6.0);
-        let clip = mix(clip_start, clip_end, t);
-        if clip.w <= 0.0 {
-            continue;
-        }
-        let ndc = clip.xyz / clip.w;
-        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        if uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 {
-            continue;
-        }
-        let sample_frag_xy = view_bindings::view.main_pass_viewport.xy + uv * view_bindings::view.main_pass_viewport.zw;
-        let scene_ndc = prepass_depth(vec4<f32>(sample_frag_xy, 0.0, 1.0), 0u);
-        let scene_z = depth_ndc_to_view_z(scene_ndc);
-        let ray_z = depth_ndc_to_view_z(ndc.z);
-        let delta = scene_z - ray_z;
-        if delta > 0.008 && delta < thickness {
-            let fade = smoothstep(14.0, 20.0, depth);
-            return mix(0.35, 1.0, fade);
-        }
-    }
-#endif
-#endif
-#endif
-    return 1.0;
-}
-
 /// Compatibility wrapper using default `SwtorLightingUniform` dither settings
 /// and no self-shadow masking.
 fn swtor_fetch_directional_shadow(
@@ -1115,32 +1045,8 @@ fn swtor_primary_dir_light_index(n_dir: u32) -> u32 {
 }
 
 // ---------------------------------------------------------------------------
-// Primary directional Uber lighting
+// Ambient occlusion
 // ---------------------------------------------------------------------------
-
-/// SWTOR's directional shadow term for one pixel.
-///
-/// `term` is `saturate((NdotL + 0.1) * 6)` and `shadow_vis` is the filtered
-/// shadow-map visibility, which is 1 past the last cascade. When the room
-/// samples shadows, the game uses `term * saturate(term * visibility)`, and
-/// it returns 0 without sampling when the surface's geometric normal faces
-/// more than a little away from the light (`dot(geometric normal, L) + 0.4`
-/// is 0 or less). When the room does not sample shadows, the term is `term`
-/// on its own.
-fn swtor_directional_shadow_term(
-    term: f32,
-    shadow_vis: f32,
-    samples_shadows: bool,
-    geom_ndotl: f32,
-) -> f32 {
-    if !samples_shadows {
-        return term;
-    }
-    if term <= 0.0 || geom_ndotl + 0.4 <= 0.0 {
-        return 0.0;
-    }
-    return term * clamp(term * shadow_vis, 0.0, 1.0);
-}
 
 /// The ambient occlusion the `Uber` and `UberHueable` shaders use, from the
 /// raw screen-space ambient occlusion sample `s`: `s * (0.5 * s + 0.5)`.
@@ -1162,93 +1068,6 @@ fn swtor_char_ao(s: f32) -> f32 {
 fn swtor_char_ao_brightness(u: f32, ao: f32, shadow: f32) -> f32 {
     let dark = (0.5 * clamp(u, 0.0, 1.0) + 0.5) * (0.7 - 0.7 * ao) + ao;
     return mix(dark, 1.0, clamp(shadow, 0.0, 1.0)) * (1.0 + 0.05 * ao);
-}
-
-/// Evaluates SWTOR's `Uber#firstPass` lighting for the primary directional light.
-///
-/// `shadow_c` is the shadow term times the cloud shadow. `ao` is the curved
-/// ambient occlusion from [`swtor_uber_ao`], and is 1 when screen-space
-/// ambient occlusion is off. With `ao` at 1 this is exactly the game's
-/// variant without ambient occlusion: the brightness factor becomes 1.05,
-/// and every occlusion factor becomes 1.
-fn swtor_uber_directional(
-    N: vec3<f32>,
-    V: vec3<f32>,
-    L: vec3<f32>,
-    shadow_c: f32,
-    ao: f32,
-    diffuse_srgb: vec3<f32>,
-    gloss: vec4<f32>,
-    diffuse_light_color: vec3<f32>,
-    ambient_srgb: vec3<f32>,
-    css: SwtorCssLight,
-    rim_scale: f32,
-    sky_refl_scale: f32,
-    spec_power_scale: f32,
-    apply_contrast_gamma: bool,
-    ramp_tex: SwtorTexture,
-    ramp_samp: SwtorSampler,
-    bloom_params_zw: vec2<f32>,
-) -> vec4<f32> {
-    let ndotl = dot(N, L);
-    let sat_ndotl = clamp(ndotl, 0.0, 1.0);
-
-    // Brightness factor of the ambient-occlusion variant. With `ao` at 1 it
-    // is 1.05, which is the constant the variant without occlusion uses.
-    let bz = (0.5 + 0.5 * sat_ndotl) * (0.7 - 0.7 * ao) + ao;
-    let bx = shadow_c - 0.15;
-    let bright = (select(0.0, (1.0 - bz) * bx, bx >= 0.0) + bz) * (1.0 + 0.05 * ao);
-
-    let ramp_col = swtor_sample_ramp(ramp_tex, ramp_samp, ndotl, shadow_c * ao) * bright;
-    let light_boost = shadow_c * sat_ndotl * 0.15 + 0.925;
-    let ramp_light = ramp_col * light_boost * diffuse_light_color;
-    // The cutscene key light and ambient are scaled by `0.25 + 0.75 * ao`.
-    // Outside cutscenes the key and ambient are zero and the weight is 1.
-    let css_ao = 0.25 + 0.75 * ao;
-    let eff_light = ramp_light * css.base_weight + css.key_rgb * css_ao;
-
-    let spec_shadow = clamp(shadow_c * 2.0 + 0.3333, 0.0, 1.0) * ao;
-    let R = reflect(-L, N);
-    let rdotv = clamp(dot(R, V), 0.0, 1.0);
-    let spec_power = min(gloss.a * spec_power_scale + 1.0, swtor_specular_aa_max_power(N));
-    let spec_term = pow(rdotv, spec_power);
-    let spec = eff_light * (spec_shadow * gloss.rgb) * spec_term;
-    let spec_bloom = swtor_spec_bloom(eff_light, gloss.rgb, shadow_c, spec_term, bloom_params_zw);
-
-    var lit = diffuse_srgb * eff_light + spec;
-
-#ifndef MINSPEC
-    let ndotv = dot(N, V);
-    let rim_gloss = clamp(dot(gloss.rgb, vec3<f32>(0.5)), 0.0, 1.0) * 0.6 + 0.15;
-    let rim_up = clamp(1.1 - N.y * N.y, 0.0, 1.0);
-    let rim_fresnel = clamp((0.5 - abs(ndotv)) * 2.5, 0.0, 1.0);
-    let rim_factor = select(
-        0.0,
-        clamp(ao * ao * rim_fresnel * rim_gloss * rim_up, 0.0, 1.0),
-        abs(ndotv) <= 1.0,
-    );
-    lit = mix(lit, eff_light * rim_scale, rim_factor);
-
-    let VR = reflect(-V, N);
-    let sky_y = normalize(VR).y * 0.5 + 0.5;
-    let sky_power = gloss.a * 16.0 + 3.0;
-    let gloss_sat = clamp(gloss.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * ao;
-    let gloss_att = 1.0 - dot(gloss_sat, vec3<f32>(0.4, 0.5, 0.1)) * 0.6;
-    // The sky reflection uses the room's light without the cutscene key.
-    lit = lit + ramp_light * gloss_att * gloss_sat * pow(abs(sky_y), sky_power) * sky_refl_scale;
-#endif
-
-    // The game adds its cutscene ambient to the diffuse here, scaled by
-    // `0.25 + 0.75 * ao`. OpenHero also adds Bevy's ambient light when the
-    // room has no lighting data; it passes zero otherwise.
-    lit = lit + diffuse_srgb * (ambient_srgb + css.amb_rgb) * css_ao;
-
-    if apply_contrast_gamma {
-        let gamma = 1.08 - 0.13 * (ndotl * shadow_c);
-        lit = pow(max(lit, vec3<f32>(1e-5)), vec3<f32>(gamma));
-    }
-
-    return vec4<f32>(lit, spec_bloom);
 }
 
 // ---------------------------------------------------------------------------
@@ -2285,222 +2104,6 @@ fn swtor_apply_character_fog(
     lighting: SwtorLightingUniform,
 ) -> vec4<f32> {
     return swtor_apply_fog_ex(lit_srgb, world_pos, lighting, false);
-}
-
-/// Evaluates the full SWTOR `Uber` lighting model (primary directional light +
-/// scrolling cloud shadows + 8-cascade dithered PCF + SWTOR-native local lights
-/// + two-color sky-elevation fog + black-floor lift + post-fog HDR emissive).
-fn apply_swtor_uber_lighting(
-    in: PbrInput,
-    ramp_tex: SwtorTexture,
-    ramp_samp: SwtorSampler,
-    lighting: SwtorLightingUniform,
-    cloud_tex: SwtorTexture,
-    cloud_samp: SwtorSampler,
-    cloud_mask_tex: SwtorTexture,
-    local_lit_srgb: vec3<f32>,
-    gloss: vec4<f32>,
-    spec_power_scale: f32,
-    apply_contrast_gamma: bool,
-    disable_self_shadowing: bool,
-    shadow_id: u32,
-) -> vec4<f32> {
-    let N = normalize(in.N);
-    let V = normalize(in.V);
-    let ao = swtor_uber_ao(swtor_sample_ssao(in.frag_coord.xy));
-    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
-    let room_params = swtor_read_room_params(lighting);
-    let rim_scale = select(1.0, room_params.x, room_params.w > 0.5);
-    let sky_refl_scale = select(0.35, room_params.y, room_params.w > 0.5);
-
-    let view_z = dot(vec4<f32>(
-        view_bindings::view.view_from_world[0].z,
-        view_bindings::view.view_from_world[1].z,
-        view_bindings::view.view_from_world[2].z,
-        view_bindings::view.view_from_world[3].z,
-    ), in.world_position);
-
-    let ambient_srgb = swtor_linear_to_srgb(view_bindings::lights.ambient_color.rgb * 0.0012);
-    let n_dir = view_bindings::lights.n_directional_lights;
-    var cloud_shadow = swtor_sample_cloud_shadow(
-        lighting, in.world_position.xyz, cloud_tex, cloud_samp, cloud_mask_tex,
-    );
-#ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
-    // The ambient-occlusion variant keeps clouds from darkening below 0.1.
-    if lighting.cloud_flags.x >= 0.5 {
-        cloud_shadow = max(0.1, cloud_shadow);
-    }
-#endif
-
-    var lit_srgb = vec3<f32>(0.0);
-    var spec_bloom: f32 = 0.0;
-    if n_dir > 0u {
-        let key_idx = swtor_primary_dir_light_index(n_dir);
-        let key = &view_bindings::lights.directional_lights[key_idx];
-        let global_shadows = ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
-        let resolved = swtor_resolve_room_light(lighting, normalize((*key).direction_to_light), global_shadows);
-        let L = resolved.xyz;
-        let samples_shadows = resolved.w > 0.5;
-        let ndotl_c = dot(N, L);
-        let term = clamp((ndotl_c + 0.1) * 6.0, 0.0, 1.0);
-        let geom_ndotl = dot(normalize(in.world_normal), L);
-        var shadow: f32 = 1.0;
-        if (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && samples_shadows
-            && term > 0.0 && geom_ndotl + 0.4 > 0.0
-        {
-            shadow = swtor_fetch_directional_shadow_ex(
-                key_idx, in.world_position, in.world_normal, view_z, in.frag_coord.xy,
-                lighting, disable_self_shadowing, shadow_id,
-            );
-            shadow = shadow * swtor_contact_shadow(
-                in.world_position.xyz, L, ndotl_c, shadow, view_z, in.frag_coord.xy, lighting,
-            );
-        }
-        let shadow_c = swtor_directional_shadow_term(term, shadow, samples_shadows, geom_ndotl)
-            * cloud_shadow;
-        let key_col = select(
-            clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0)),
-            swtor_read_diffuse_tint(lighting) * max(room_params.z, 0.25),
-            room_params.w > 0.5,
-        );
-        let eff_ambient = select(ambient_srgb, vec3<f32>(0.0), room_params.w > 0.5);
-        // The world shader takes the cutscene lights without the half-Lambert wrap.
-        let css = swtor_eval_css_lighting(lighting, N, false);
-        let dir_out = swtor_uber_directional(
-            N, V, L, shadow_c, ao, diffuse_srgb, gloss, key_col, eff_ambient, css,
-            rim_scale, sky_refl_scale, spec_power_scale, apply_contrast_gamma,
-            ramp_tex, ramp_samp, lighting.bloom_params.zw,
-        );
-        lit_srgb = dir_out.rgb;
-        spec_bloom = dir_out.w;
-    } else {
-        lit_srgb = diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25)) * ao;
-    }
-
-    lit_srgb = lit_srgb + local_lit_srgb;
-
-    let fogged = swtor_apply_fog(lit_srgb, in.world_position.xyz, lighting);
-    let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
-    let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
-    let emissive_srgb = swtor_linear_to_srgb(max(in.material.emissive.rgb, vec3<f32>(0.0)));
-    let emissive_bloom = dot(vec3<f32>(0.333333, 0.333333, 0.333333), emissive_srgb) * emissive_atten;
-    let final_linear = swtor_srgb_to_linear(final_srgb) + in.material.emissive.rgb * emissive_atten;
-    let out_alpha = swtor_output_bloom_alpha(
-        in.material.flags,
-        in.material.base_color.a,
-        spec_bloom,
-        emissive_bloom,
-        lighting,
-        vec2<f32>(1.0, 0.0),
-        1.0,
-    );
-    return vec4<f32>(final_linear, out_alpha);
-}
-
-/// Evaluates SWTOR's `Vegetation` lighting model. `.mat` `Grass` props use
-/// it too; the game's own `Grass` shader colours the backlight with
-/// per-blade vertex colours that OpenHero's placed meshes do not carry.
-///
-/// `translucency` is the material's `vegetationParams2.z` times the vertex
-/// colour's red channel, which OpenHero takes as 1.
-fn apply_swtor_vegetation_lighting(
-    in: PbrInput,
-    ramp_tex: SwtorTexture,
-    ramp_samp: SwtorSampler,
-    lighting: SwtorLightingUniform,
-    cloud_tex: SwtorTexture,
-    cloud_samp: SwtorSampler,
-    cloud_mask_tex: SwtorTexture,
-    local_lit_srgb: vec3<f32>,
-    translucency: f32,
-) -> vec4<f32> {
-    let N = normalize(in.N);
-    let V = normalize(in.V);
-    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
-    let room_params = swtor_read_room_params(lighting);
-
-    let view_z = dot(vec4<f32>(
-        view_bindings::view.view_from_world[0].z,
-        view_bindings::view.view_from_world[1].z,
-        view_bindings::view.view_from_world[2].z,
-        view_bindings::view.view_from_world[3].z,
-    ), in.world_position);
-
-    let ambient_srgb = swtor_linear_to_srgb(view_bindings::lights.ambient_color.rgb * 0.0012);
-    let n_dir = view_bindings::lights.n_directional_lights;
-    let cloud_shadow = swtor_sample_cloud_shadow(
-        lighting, in.world_position.xyz, cloud_tex, cloud_samp, cloud_mask_tex,
-    );
-
-    var lit_srgb = vec3<f32>(0.0);
-    if n_dir > 0u {
-        let key_idx = swtor_primary_dir_light_index(n_dir);
-        let key = &view_bindings::lights.directional_lights[key_idx];
-        let global_shadows = ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
-        let resolved = swtor_resolve_room_light(lighting, normalize((*key).direction_to_light), global_shadows);
-        let L = resolved.xyz;
-        let ndotl = dot(N, L);
-        // `Vegetation` has no ambient-occlusion variant and no `ndotl` shadow
-        // term. A surface facing away from the light is fully in shadow when
-        // shadows are sampled.
-        var shadow: f32 = 1.0;
-        if resolved.w > 0.5 {
-            if ndotl <= 0.0 {
-                shadow = 0.0;
-            } else if (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u {
-                shadow = swtor_fetch_directional_shadow_ex(
-                    key_idx, in.world_position, in.world_normal, view_z, in.frag_coord.xy,
-                    lighting, false, 0u,
-                );
-                shadow = shadow * swtor_contact_shadow(
-                    in.world_position.xyz, L, ndotl, shadow, view_z, in.frag_coord.xy, lighting,
-                );
-            }
-        }
-        let shadow_term = shadow * cloud_shadow;
-        let key_col = select(
-            clamp(swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0)),
-            swtor_read_diffuse_tint(lighting) * max(room_params.z, 0.25),
-            room_params.w > 0.5,
-        );
-        let eff_ambient = select(ambient_srgb, vec3<f32>(0.0), room_params.w > 0.5);
-
-        let ramp_col = swtor_sample_ramp(ramp_tex, ramp_samp, ndotl, shadow_term);
-        // Leaves seen against the light glow: `pow(saturate(dot(-V, L)), 10)`,
-        // weighted by `saturate(shadow + 0.4)`, lighting the leaf's own
-        // colour through `ramp + 0.2`.
-        let back_w = pow(clamp(dot(-V, L), 0.0, 1.0), 10.0) * translucency
-            * clamp(shadow_term + 0.4, 0.0, 1.0);
-        let backlit = diffuse_srgb * (ramp_col + vec3<f32>(0.2)) * back_w;
-        let base_light = (ramp_col + backlit) * key_col;
-
-        lit_srgb = diffuse_srgb * base_light + diffuse_srgb * eff_ambient;
-        let backlit_luma = dot(vec3<f32>(0.299, 0.587, 0.114), backlit);
-        // The game's ramp coordinate carries `ndotl` as `ndotl * 0.96875`.
-        let gamma = 1.08 - 0.13 * (ndotl * 0.96875 * shadow_term + backlit_luma);
-        lit_srgb = pow(max(lit_srgb, vec3<f32>(1e-5)), vec3<f32>(gamma));
-    } else {
-        lit_srgb = diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25));
-    }
-
-    lit_srgb = lit_srgb + local_lit_srgb;
-
-    let fogged = swtor_apply_fog(lit_srgb, in.world_position.xyz, lighting);
-    let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
-    let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
-    let emissive_srgb = swtor_linear_to_srgb(max(in.material.emissive.rgb, vec3<f32>(0.0)));
-    let emissive_bloom = dot(vec3<f32>(0.333333, 0.333333, 0.333333), emissive_srgb) * emissive_atten;
-    let final_linear = swtor_srgb_to_linear(final_srgb) + in.material.emissive.rgb * emissive_atten;
-    let out_alpha = swtor_output_bloom_alpha(
-        in.material.flags,
-        in.material.base_color.a,
-        0.0,
-        emissive_bloom,
-        lighting,
-        vec2<f32>(1.0, 0.0),
-        1.0,
-    );
-    return vec4<f32>(final_linear, out_alpha);
 }
 
 /// Evaluates an 8x8 ordered screen-space dither threshold in `[0, 1)` for

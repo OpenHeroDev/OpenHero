@@ -7123,6 +7123,7 @@ dependencies = [
  "swtor_world",
  "tor_vfs",
  "tuning",
+ "wgpu 29.0.4",
 ]
 
 [[package]]

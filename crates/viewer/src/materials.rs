@@ -324,16 +324,45 @@ fn tinted_effect(
     Some(handle)
 }
 
+/// The numbers `flat.wgsl` draws an unlit picture with, for a material that
+/// has no moving parts and no shader of its own: a see-through `NoShadeTex`,
+/// `DiffuseFlat` or `DiffuseFlatHueable`.
+///
+/// Bevy's own shader would write an alpha of 1 for a solid one, and the
+/// frame's alpha is each pixel's bloom amount. The game writes 0 there, so the
+/// picture does not bloom. Additive and multiplying pictures stay with Bevy's
+/// shader, because this one would add or multiply another colour.
+fn plain_picture_numbers(resolved: &swtor_world::materials::Resolved) -> Option<[Vec4; 6]> {
+    use swtor_world::materials::{Alpha, ShaderKind};
+    let cut = match resolved.alpha {
+        Alpha::Opaque | Alpha::Blend => 0.0,
+        Alpha::Mask(cut) => cut,
+        Alpha::Add | Alpha::Multiply => return None,
+    };
+    let plain = resolved.unlit
+        && resolved.shader == ShaderKind::Other
+        && !resolved.skydome
+        && !resolved.fogged
+        && resolved.hdr_gain <= 1.01
+        && resolved.layers.is_none()
+        && resolved.vfx_layers.is_none()
+        && resolved.anim_flipbook.is_none()
+        && resolved.uv_scroll.is_none()
+        && resolved.uv_rotation.is_none();
+    plain.then(|| {
+        let mut numbers = [Vec4::ZERO; 6];
+        numbers[0] = Vec4::from_array(resolved.tint);
+        numbers[1] = Vec4::new(cut, 1.0, 0.0, resolved.world.alpha_max);
+        numbers
+    })
+}
+
 /// Returns the `StandardMaterial::emissive` multiplier for a material.
-/// Character shaders read the glow as display values at a scale of 1. World
-/// materials carry a scale of 3.2, which `swtor_lighting.wgsl` divides out again
-/// before it adds the glow (`SWTOR_WORLD_EMISSIVE_SCALE`).
-pub fn material_emissive_color(is_character: bool) -> LinearRgba {
-    if is_character {
-        LinearRgba::WHITE
-    } else {
-        LinearRgba::rgb(3.2, 3.2, 3.2)
-    }
+/// The game adds the glow at its authored strength, so world and character
+/// shaders both add it in gamma space at a scale of 1. A world glow reaches the
+/// bloom pass through the bloom mask in the frame's alpha.
+pub fn material_emissive_color() -> LinearRgba {
+    LinearRgba::WHITE
 }
 
 /// Returns the `.mat` `FlushTone` directly in gamma space, matching `SkinB`.
@@ -1190,15 +1219,14 @@ impl Library {
                 };
                 out.normal_map_texture = Some(n1);
             }
-            let emissive_color = material_emissive_color(is_character);
+            let emissive_color = material_emissive_color();
             if let Some(emissive_gpu) = &resolved.emissive_gpu {
                 out.emissive = emissive_color;
                 out.emissive_exposure_weight = 0.0;
                 out.emissive_texture = Some(self.gpu_image(emissive_gpu, images, diffuse_linear, None));
             } else if let Some(emissive) = &resolved.emissive {
-                // Emissive strips, ceiling light panels and consoles glow into
-                // the HDR bloom pass regardless of camera exposure. Character
-                // materials read emissive in gamma space at 1.0 scale.
+                // Emissive strips, ceiling light panels and consoles glow at
+                // their authored strength, whatever the camera's exposure is.
                 out.emissive = emissive_color;
                 out.emissive_exposure_weight = 0.0;
                 out.emissive_texture = Some(self.image(emissive, images, diffuse_linear, None));
@@ -1841,7 +1869,17 @@ impl Library {
         images: &mut Assets<Image>,
     ) -> Option<crate::world_surface::WorldSurface> {
         use crate::world_surface::{SurfaceKind, SurfaceLayers, WorldSurface};
-        use swtor_world::materials::{DetailUse, ShaderKind};
+        use swtor_world::materials::{DetailUse, FlatKind, ShaderKind};
+        if let Some(numbers) = plain_picture_numbers(resolved) {
+            return Some(WorldSurface {
+                kind: SurfaceKind::Flat(FlatKind::Plain),
+                layers: Some(SurfaceLayers {
+                    numbers,
+                    ..default()
+                }),
+                ..default()
+            });
+        }
         let world = &resolved.world;
         let kind = match resolved.shader {
             ShaderKind::Waterfall => SurfaceKind::Waterfall,
@@ -3083,6 +3121,32 @@ mod tests {
         made
     }
 
+    /// An unlit picture is drawn by the shader that keeps it out of the bloom,
+    /// and a lit surface is not.
+    #[test]
+    fn a_plain_picture_does_not_go_to_bevys_shader() {
+        let numbers = |derived: &str, mode: &str| {
+            let mut files = character_files(derived, true);
+            let mat = files.0.get_mut("resources/art/t.mat").unwrap();
+            *mat = String::from_utf8(mat.clone())
+                .unwrap()
+                .replace("<AlphaMode>None<", &format!("<AlphaMode>{mode}<"))
+                .into_bytes();
+            let mut library = swtor_world::materials::Library::default();
+            let made = library.named(&files, r"\art\t").expect("the material");
+            plain_picture_numbers(&made)
+        };
+        for derived in ["NoShadeTex", "DiffuseFlat", "DiffuseFlatHueable"] {
+            let made = numbers(derived, "Full").expect(derived);
+            assert_eq!(made[0], Vec4::ONE, "{derived}: its colour is unchanged");
+            // No cut, the whole picture, no bloom and no limit on its cover.
+            assert_eq!(made[1], Vec4::new(0.0, 1.0, 0.0, 1.0), "{derived}");
+            // A solid one has the shader already.
+            assert_eq!(numbers(derived, "None"), None, "{derived}");
+        }
+        assert_eq!(numbers("Uber", "None"), None);
+    }
+
     #[test]
     fn a_decal_is_sorted_by_its_distance_alone() {
         use bevy::core_pipeline::core_3d::TransparentSortingInfo3d;
@@ -3523,12 +3587,8 @@ mod tests {
     }
 
     #[test]
-    fn character_emissive_uses_unit_scale_not_hdr_boost() {
-        assert_eq!(material_emissive_color(true), LinearRgba::WHITE);
-        assert_eq!(
-            material_emissive_color(false),
-            LinearRgba::rgb(3.2, 3.2, 3.2)
-        );
+    fn emissive_uses_unit_scale_not_hdr_boost() {
+        assert_eq!(material_emissive_color(), LinearRgba::WHITE);
     }
 
     #[test]

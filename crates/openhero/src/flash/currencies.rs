@@ -229,7 +229,9 @@ impl Purse {
         if lines.is_empty() {
             return Ok(lines);
         }
-        if let Err(e) = self.save() {
+        if super::saves_held() {
+            self.dirty = true;
+        } else if let Err(e) = self.save() {
             self.wallet = before;
             // One of the two files may hold the earning already.
             self.dirty = true;
@@ -539,7 +541,7 @@ pub(super) fn sync(
         }
     }
 
-    if purse.dirty {
+    if purse.dirty && !super::saves_held() {
         if purse.wait > 0 {
             purse.wait -= 1;
         } else if may_try && let Err(e) = purse.save() {

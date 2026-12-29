@@ -378,6 +378,21 @@ impl Slot {
 /// The HUD's type number for an ability slot (`ICONBUTTONID_TYPE_ABILITY`).
 const SLOT_ABILITY: f64 = 1.0;
 
+/// Whether the character's progress must not be written now, for the parts of
+/// the HUD that do not see the game.
+static SAVES_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`Game::saves_held`](viewer::Game::saves_held), as of the last time the
+/// conversations were followed.
+pub(crate) fn saves_held() -> bool {
+    SAVES_HELD.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn note_saves_held(game: Option<Res<crate::Game>>) {
+    let held = game.is_some_and(|g| g.saves_held());
+    SAVES_HELD.store(held, std::sync::atomic::Ordering::Release);
+}
+
 /// Orders the HUD's systems after the viewer fills the feed.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FlashSet;
@@ -417,6 +432,13 @@ pub(crate) struct WindowRegistry {
     /// and topmost at the end. Covers both shipped game windows (`__shipped:*`)
     /// and registered custom menus.
     escape_stack: Vec<String>,
+    /// What the movie itself had open when `input::window_open` last looked.
+    movie: flash_hud::MovieWindows,
+    /// The question before leaving the game (`exit_prompt`).
+    leaving: exit_prompt::Asked,
+    /// Whether the movie's warzone invitation is up. The movie does not list
+    /// it with its other windows, so its own message says so.
+    warzone_invite: bool,
 }
 
 impl WindowRegistry {
@@ -769,6 +791,31 @@ impl WindowRegistry {
 
     pub(crate) fn any_frees_cursor(&self) -> bool {
         self.entries.iter().any(|w| w.open && w.frees_cursor)
+    }
+
+    /// Whether a window, a dialog or a menu that needs the mouse is open. A
+    /// window that Escape closes, a registered window and a window of the
+    /// movie's own all count without being named here.
+    pub(crate) fn needs_mouse(&self) -> bool {
+        self.any_frees_cursor()
+            || self
+                .escape_stack
+                .iter()
+                .any(|id| id.starts_with("__shipped:"))
+            || self.dialog_open()
+            || self.movie.any()
+            || self.warzone_invite
+    }
+
+    /// Whether a dialog of the movie is up or about to be.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.movie.dialog || self.leaving.open()
+    }
+
+    /// Takes over what the movie has open now.
+    pub(crate) fn follow_movie(&mut self, movie: flash_hud::MovieWindows, now: std::time::Instant) {
+        self.movie = movie;
+        self.leaving.follow(movie.dialog, now);
     }
 
     pub(crate) fn has_blocking_modal(&self) -> bool {
@@ -1128,6 +1175,12 @@ impl Plugin for FlashHudPlugin {
             return;
         }
         crate::story::set_flash_hud_active(true);
+        app.add_systems(
+            Update,
+            note_saves_held
+                .after(crate::story::follow_conversations)
+                .before(FlashSet),
+        );
         worn_look::install_filter();
         built_saber::install();
         custom_menus::register_builtin_custom_menus();

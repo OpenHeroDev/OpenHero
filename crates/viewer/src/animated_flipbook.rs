@@ -203,12 +203,14 @@ impl AnimatedFlipbookExt {
                 target.blend = blend_state;
             }
         }
-        if is_alpha_blend {
-            crate::uber::keep_bloom_amount(descriptor);
+        // The colour of a see-through effect holds its bloom already. A solid
+        // effect writes its bloom amount into the alpha.
+        if blend_state.is_some() {
+            crate::upgrades::effect_alpha_channel_blend(descriptor);
         }
 
         // A picture drawn with several samples to a pixel has no bloom pass, and
-        // its alpha is its coverage. See `crate::uber::keep_bloom_amount`.
+        // its alpha is its coverage. See `crate::upgrades`.
         if descriptor.multisample.count > 1 {
             defs.push("AFB_COVERAGE_ALPHA");
         }

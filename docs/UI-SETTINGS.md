@@ -91,14 +91,39 @@ These rows belong to the action style and the ability wheel:
   and free orbit out of combat.
 - **Controls:** dodge on a double tap, repeating light attacks while the button is
   held, and the bar layout.
-- **Display:** crosshair opacity, the interact prompt, the minimal HUD and the
-  compass.
+- **Display:** crosshair opacity, the key over what you can use, the minimal
+  HUD and the compass.
 - **Ability wheel:** the wheel itself and its slow motion.
 - **Bindings:** Attack, "Block or aim (hold)", Dodge, Bash, Break free, Swap
   shoulder, Bar swap, "Abilities 7 to 12 (hold)", "Ability wheel (hold)", Take
   cover, Lock target, "Action camera on/off" and "Free the cursor".
 
-The player finds these settings on
+The four held actions for turning and strafing are in every style. The options
+screen lists them as "Turn left (hold)", "Turn right (hold)", "Strafe left
+(hold)" and "Strafe right (hold)", and the Preferences window has them on the
+Movement & Camera page of the Key Bindings tab. Their default keys are A, D, Q
+and E. The Action style's defaults have no strafe key, because Q blocks and E
+groups the abilities there. The files `keyboard*.txt` in the settings folder
+save them as `turn_left`, `turn_right`, `strafe_left` and `strafe_right`. A
+file from before these actions gets the default keys once, unless a key already
+does something else. The line `steer_keys true` records that, so that a key the
+player removes stays removed.
+
+The upscaler and dynamic resolution settings have no row in `ROWS`. The player
+finds them on the Graphics page of the Preferences window. Three controls there
+are greyed out when they would do nothing:
+
+- Dynamic Resolution can be changed only while the upscaler is FSR 1.0.
+- Target Frame Rate can be changed only while the upscaler is FSR 1.0 and Dynamic
+  Resolution is on. The value 0 is shown as "Auto". One step up from Auto is 20.
+- Upscaling Quality cannot be changed while Dynamic Resolution is on with
+  FSR 1.0, because the resolution is then automatic.
+
+SWTOR's own Preferences window greys out an option by itself. Each option record
+can name other options and the values they must have. That window shows an Auto
+target as the number 0.
+
+The player finds the action style and ability wheel settings on
 the Action Style and Combat pages of the Addons tab, and
 [`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) describes them.
 

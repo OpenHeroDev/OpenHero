@@ -226,10 +226,8 @@ impl AnimatedUvExt {
                 target.blend = blend_state;
             }
         }
-
-        if is_alpha_blend {
-            crate::uber::keep_bloom_amount(descriptor);
-        }
+        // The shader puts the bloom in the colour itself.
+        crate::upgrades::effect_alpha_channel_blend(descriptor);
 
         for def in defs {
             descriptor.vertex.shader_defs.push(def.into());

@@ -9,8 +9,8 @@ Keyboard and mouse and a gamepad work at the same time.
 
 | Classic style (default) | Keyboard and mouse | Gamepad |
 |---|---|---|
-| Move | W and S move, A and D turn, Q and E strafe | left stick |
-| Look | right mouse (A and D strafe while it is held) | right stick |
+| Move | W and S move, A and D turn, Q and E strafe | left stick (a small tilt walks, a larger one runs) |
+| Look | right mouse (the turn keys strafe while it is held) | right stick |
 | Sprint (toggle) | Shift | left stick click |
 | Walk (toggle) | / | |
 | Draw or put away the weapon | Z | |
@@ -21,8 +21,16 @@ Keyboard and mouse and a gamepad work at the same time.
 | Abilities | 1 to 0, minus and equals (the last one is the interrupt) | A, B, X, Y; hold LT, RT or both for more bars |
 | One-button rotation | R | D-pad up |
 | Targets | Tab, or left click on an enemy, NPC or interactable | bumpers |
-| Interact | F | |
+| Interact, or answer a holocomm call | F | |
 | Escape menu | Esc | Menu |
+
+**Movement keys.** You can choose other keys for turning and strafing under
+Movement & Camera on the Key Bindings tab in Preferences. W and S always move
+forward and back. In the Action style, Q blocks and E is the key for abilities 7
+to 12, so strafing has no key of its own there. The turn keys move you sideways
+in the action camera. If you already gave A, D, Q or E another job in an older
+version, that key keeps its job, and you have to choose a key for the movement
+it would have had.
 
 **Cover.** Snipers and Gunslingers roll to the nearest cover spot within
 15 metres when they take cover. Cover spots are places that the game marks, such
@@ -54,7 +62,7 @@ the game yet.
 | Lock the next target | Tab | |
 | Take or leave cover | C | D-pad up |
 | Jump | Space | A |
-| Interact | F | D-pad down |
+| Interact, or answer a holocomm call | F | D-pad down |
 | Look over the other shoulder | H | D-pad right |
 | Swap bars (Dual 5+1 bar style) | ` | D-pad left |
 | Action camera on or off | V | View |
@@ -78,6 +86,14 @@ The crosshair shows only in combat. While you are stealthed, an eye takes its
 place, and the eye also shows out of combat. For Snipers and Gunslingers, a gold
 marker on the ground shows the cover spot in the middle of your view. The cover
 key takes that spot.
+
+A small yellow key hangs over the character, corpse or object that the Interact
+key would use. That is what your crosshair is on, or else the closest one in
+reach. With nothing in reach, the key answers a holocomm call that is waiting,
+unless you are in combat.
+
+The action camera lets go of your mouse while a window, a menu or a question is
+open. Quit Game and Exit to Main Menu in the Escape menu both ask you first.
 
 ### Extra rules of the Action style
 
@@ -229,6 +245,12 @@ These follow SWTOR, with a few differences.
 - **Hazards.** Leaving the map, deep water, deadly cold and deadly falls hurt
   your character.
 
+### Leaving conversations and cutscenes
+
+Press Esc to leave a conversation or a cutscene. This undoes the choices you made in it, and you get none of its rewards. Talk to the character again to start it over. If a place started the scene, walk away and come back.
+
+The game does not save during a conversation or a cutscene. It saves when the scene ends. If you close the game during a scene, you continue from before the scene.
+
 ## Settings
 
 Press Esc (Menu on a gamepad) and open Preferences. The Game tab has the
@@ -263,6 +285,20 @@ upscaling. DLSS needs an NVIDIA RTX card and the Linux build. Other computers
 use FSR 1.0 instead. Lightsaber effects and dismemberment are on the Lightsaber
 Effects page of the Addons tab. Each option is explained in
 [Configuration](CONFIGURATION.md#graphics-settings).
+
+Dynamic Resolution keeps the game smooth in busy scenes. It lowers the resolution
+of the 3D world when the frame rate drops below the target, and raises it again
+when the graphics card has time to spare. The 3D world is drawn at 50% to 100% of
+the window's width and height, and the interface always stays at full resolution.
+
+1. Set Upscaler to FSR 1.0.
+2. Turn on Dynamic Resolution. The game then ignores Upscaling Quality.
+3. Choose a Target Frame Rate from 20 to 240, or leave it on Auto. Auto uses your
+   frame rate limit. If you have no limit, or the limit is higher than your
+   display's refresh rate, Auto uses the refresh rate. A target above your Frame
+   Rate Limit counts as the limit. While Vertical Sync is set to On, a target
+   above your display's refresh rate counts as the refresh rate. The Mailbox
+   setting of Vertical Sync has no such cap for a target you choose.
 
 ### Settings folder
 

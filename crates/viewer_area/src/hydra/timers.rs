@@ -21,6 +21,8 @@ pub struct CallbackTimer {
     pub area: String,
     pub fire_at: f32,
     pub ctx: ActorContext,
+    /// What asked for it ([`viewer::cause`]).
+    pub cause: u64,
 }
 
 /// An active `Start Phase Timed Run` countdown.
@@ -33,6 +35,8 @@ pub struct PhaseTimedRun {
     pub tick_interval_s: f32,
     pub next_tick_s: f32,
     pub ctx: ActorContext,
+    /// What asked for it ([`viewer::cause`]).
+    pub cause: u64,
 }
 
 /// An event emitted when a timer or timed run reaches a deadline.
@@ -42,6 +46,8 @@ pub struct TimerFire {
     pub event: String,
     pub area: String,
     pub ctx: ActorContext,
+    /// What asked for the timer ([`viewer::cause`]).
+    pub cause: u64,
 }
 
 #[derive(Default)]
@@ -98,6 +104,7 @@ pub fn schedule_callback_timer(
             area: area.to_string(),
             fire_at,
             ctx,
+            cause: viewer::cause(),
         });
         // Keep earliest deadlines first for deterministic firing order.
         s.callbacks.sort_by(|a, b| a.fire_at.total_cmp(&b.fire_at));
@@ -143,6 +150,7 @@ pub fn start_phase_timed_run(
             tick_interval_s: interval,
             next_tick_s: interval,
             ctx,
+            cause: viewer::cause(),
         });
     }
 }
@@ -182,6 +190,7 @@ pub fn advance_timers(dt: f32, area: &str) -> Vec<TimerFire> {
                 event: "On Timer Callback".to_string(),
                 area: cb.area,
                 ctx: cb.ctx,
+                cause: cb.cause,
             });
         } else {
             remaining.push(cb);
@@ -202,6 +211,7 @@ pub fn advance_timers(dt: f32, area: &str) -> Vec<TimerFire> {
                 event: "On Timed Run Timer Tick".to_string(),
                 area: run.area.clone(),
                 ctx: run.ctx.clone(),
+                cause: run.cause,
             });
             run.next_tick_s += run.tick_interval_s;
         }
@@ -211,6 +221,7 @@ pub fn advance_timers(dt: f32, area: &str) -> Vec<TimerFire> {
                 event: "On Failure".to_string(),
                 area: run.area,
                 ctx: run.ctx,
+                cause: run.cause,
             });
         } else {
             remaining_runs.push(run);
@@ -241,6 +252,15 @@ pub fn set_trigger_cooldown(script: &str, scope_key: &str, duration_s: f32) {
         let ready_at = s.clock + duration_s;
         s.cooldowns
             .insert((norm(script), norm(scope_key)), ready_at);
+    }
+}
+
+/// Drops the timers and timed runs a scene started that the player has left.
+/// Those from before the scene run on.
+pub fn drop_scene_timers(scene: viewer::CancelledScene) {
+    if let Ok(mut s) = store().lock() {
+        s.callbacks.retain(|t| !scene.asked_for(t.cause));
+        s.timed_runs.retain(|r| !scene.asked_for(r.cause));
     }
 }
 

@@ -99,7 +99,8 @@ Given clip-space distance `dist = length(clip_pos.xyz)` and view distance `view_
 2. `fog_col = IsTwoColorFog ? (FogColor0.rgb + FogColorRange.rgb * saturate(dist * FogParams0.z - FogParams0.w)) : FogColor0.rgb`
 3. When `IsTwoColorFog` is enabled, elevation blend `sky_t = saturate(((worldPos.y - cameraPos.y) * 1.75) / view_dist)` blends `fog_col = lerp(fog_col, FogColorSky.rgb, sky_t)` and scales `fog_amt = fog_amt * (1.0 + sky_t * (sky_fog_boost - 1.0))`, so a value of 1 changes nothing.
 4. `out.rgb = saturate(lerp(lit, fog_col, fog_amt) + minReturnColor)` (default `minReturnColor = vec3(0.005882)`).
-5. When `#emissive` is enabled, emissive adds after fog: `out.rgb += D.rgb * diffuseFlatColorProp.rgb * emissive_mask * saturate(1.4 - fog_amt)`.
+5. When `#emissive` is enabled, emissive adds after fog: `out.rgb += D.rgb * diffuseFlatColorProp.rgb * emissive_mask * saturate(1.4 - fog_amt)`. This sum happens in gamma space at a scale of 1. The 8-bit target stops it at 1.
+6. The glow takes the place of the light. When `#emissive` is enabled, the lit colour is multiplied by `1 - emissive_mask` before the contrast curve of the base pass. This holds for a white `diffuseFlatColorProp`.
 
 ### 2.9 Alpha-Channel Bloom Output
 
@@ -108,6 +109,9 @@ The forward render target stores the bloom mask in its alpha channel:
 1. `spec_lum = dot(vec3(0.333), eff_light * G.rgb)`
 2. `spec_bloom = max(0.0, spec_lum * (shadow * spec_term - bloomParams1.z) * bloomParams1.w)`
 3. `out.a = alphaAsBloomAmount.y * min(opacity, DiffuseTextureAlphaMax) + (spec_bloom + bloomParams.x * emissive_bloom) * alphaAsBloomAmount.x`
+4. In `Uber`, `emissive_bloom` is the emissive mask itself. The fog does not fade it. The plain diffuse brightness of a solid surface is never part of the mask.
+5. `Vegetation` and `Grass` write 0 in the alpha channel, so those plants do not bloom. `VegetationHighQuality` writes the bloom of its highlight, and its glow mask when `#emissive` is enabled.
+6. A blended surface blends the alpha channel with the same factors as the colour.
 
 ## 3. Additive Per-Light Pass (`Uber` Local Lights)
 
@@ -178,5 +182,5 @@ Point, spot, and projected lights execute as additive forward passes over affect
 | Eyes (`Eye`) | Dual `pow(9)` iris + `pow(25)` cornea glint + `+0.3/+0.2` lift | `eye.wgsl` on top of Bevy PBR | Moderate: different specular exponents and missing ambient lift. |
 | Garment (`Garment`) | `pow(|N·H|, 7)` sheen + Phong (`gloss.a * 64 + 1`) + ramp | `garment.wgsl` only runs CAS sharpening + Bevy PBR | Major: missing ramp lighting, sheen, and Phong specular. |
 | Terrain (`Uber`, and `TerrainAntiTile` for a few Tython materials) | Same `Uber` ramp + Phong + rim + sky reflection + contrast curve + distant anti-tile | `terrain_splat.wgsl` / `terrain_hms.wgsl` on Bevy PBR | Major: missing `Uber` lighting model and contrast curve. |
-| Bloom | Alpha-channel bloom mask + 3-tier composite (`0.4 / 0.7 / 1.0`) | Bevy HDR `Bloom` | Moderate: HDR threshold bloom instead of per-material alpha-channel bloom mask. |
+| Bloom | Alpha-channel bloom mask + 3-tier composite (`bloom_intensity` times `0.2 / 0.6 / 0.7`), added in gamma space | `swtor_bloom.wgsl` takes the whole masked colour in gamma space, uses the same tier weights and adds the bloom in gamma space. It also adds a share of any colour above 1 from effects. See-through effects hold their bloom in their own colour. | Minor: the blur is simpler. `SWTOR-LIGHTING-PARITY-GAPS.md` lists what remains. |
 | 3D Color LUT | 32x32x32 3D LUT at `rgb * 0.96875 + 0.015625` | `colorcube.wgsl` at `(dims - 1)/dims * srgb + 0.5/dims` | **Exact match** (for 32x32x32 LUTs). |

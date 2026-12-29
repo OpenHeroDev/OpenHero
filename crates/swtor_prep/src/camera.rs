@@ -500,6 +500,12 @@ impl FocusPull {
         }
     }
 
+    /// Puts the focus where it is going at once.
+    pub fn finish(&mut self) {
+        self.now = self.to;
+        self.left = 0.0;
+    }
+
     pub fn now(&self) -> Focus {
         self.now
     }
@@ -690,6 +696,11 @@ mod tests {
         assert_eq!(pull.now(), a);
         pull.pull(b, 0.0);
         assert_eq!(pull.now(), b);
+        pull.pull(a, 2.0);
+        pull.finish();
+        assert_eq!(pull.now(), a);
+        pull.step(1.0);
+        assert_eq!(pull.now(), a);
     }
 
     #[test]

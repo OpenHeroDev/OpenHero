@@ -157,14 +157,14 @@ impl From<&AtlasCharMaterialExt> for AtlasCharUniform {
 
 impl MaterialExtension for AtlasCharMaterialExt {
     /// Blended passes write alpha the way the game does; see
-    /// [`crate::uber::keep_bloom_amount`].
+    /// [`crate::upgrades::game_alpha_channel_blend`].
     fn specialize(
         _pipeline: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
-        crate::uber::keep_bloom_amount(descriptor);
+        crate::upgrades::game_alpha_channel_blend(descriptor);
         if let Some(fragment) = descriptor.fragment.as_mut() {
             match key.bind_group_data.mode {
                 AtlasCharMode::AtlasBody => fragment.shader_defs.push("ATLAS_BODY".into()),

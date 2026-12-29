@@ -475,12 +475,8 @@ fn double_sided_hair_and_cloth_disable_backface_culling() {
     assert!(single_sided.cull_mode.is_some());
 
     assert_eq!(
-        viewer::materials::material_emissive_color(true),
+        viewer::materials::material_emissive_color(),
         LinearRgba::WHITE
-    );
-    assert_eq!(
-        viewer::materials::material_emissive_color(false),
-        LinearRgba::rgb(3.2, 3.2, 3.2)
     );
 }
 
@@ -960,6 +956,11 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             "viewer/swtor_dof.wgsl",
             include_str!("../../viewer/src/swtor_dof.wgsl"),
             9214,
+        ),
+        (
+            "viewer/swtor_bloom.wgsl",
+            include_str!("../../viewer/src/swtor_bloom.wgsl"),
+            9215,
         ),
     ] {
         let id = test_asset_id(id_num);
@@ -1530,5 +1531,195 @@ fn gpu_recolour_limits_the_colour_and_not_the_lightness() {
             body("recolour_diffuse").contains("return clamp(mix"),
             "{name} must limit the recoloured diffuse to 0..1"
         );
+    }
+}
+
+/// The body of the WGSL function `name` in `src`.
+fn wgsl_body<'a>(src: &'a str, name: &str) -> &'a str {
+    src.split(&format!("\nfn {name}("))
+        .nth(1)
+        .and_then(|rest| rest.split("\n}").next())
+        .unwrap_or_else(|| panic!("the shader has no {name}"))
+}
+
+/// The game adds a world glow at its own strength, in sRGB and after the fog.
+/// Adding it in linear space makes a fixture far too bright.
+#[test]
+fn a_world_glow_is_added_in_srgb_after_the_fog() {
+    let light = include_str!("../../viewer/src/swtor_lighting.wgsl");
+    let glow = wgsl_body(light, "swtor_add_glow");
+    for term in [
+        "swtor_linear_to_srgb(emissive_linear)",
+        "swtor_srgb_to_linear(min(shown_srgb + glow * atten,",
+    ] {
+        assert!(glow.contains(term), "the world glow needs {term}");
+    }
+    let foliage = include_str!("../../viewer/src/swtor_foliage_lighting.wgsl");
+    for (surface, body) in [
+        ("uber", wgsl_body(light, "swtor_uber_lighting")),
+        (
+            "vegetation",
+            wgsl_body(foliage, "swtor_vegetation_lighting"),
+        ),
+    ] {
+        for term in [
+            "clamp(1.4 - fogged.w, 0.0, 1.0)",
+            "swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten)",
+        ] {
+            assert!(body.contains(term), "{surface} needs {term}");
+        }
+    }
+    // The glow takes the place of the light before the contrast curve.
+    let directional = wgsl_body(light, "swtor_uber_directional");
+    let replaced = directional.find("lit = lit * (1.0 - swtor_glow_mask);");
+    let curve = directional.find("lit = pow(max(lit");
+    assert!(replaced.is_some() && curve.is_some() && replaced < curve);
+
+    let glass = include_str!("../../viewer/src/glass.wgsl");
+    assert!(glass.contains("swtor_add_glow(shown, pbr_input.material.emissive.rgb,"));
+}
+
+/// A solid world surface blooms by its highlight and its glow. A white wall has
+/// neither, so it stays sharp, and a fixture of moderate brightness blooms.
+#[test]
+fn a_white_wall_does_not_bloom_and_a_fixture_does() {
+    let light = include_str!("../../viewer/src/swtor_lighting.wgsl");
+    let alpha = wgsl_body(light, "swtor_world_alpha");
+    assert!(alpha.contains("if (material_flags >> 29u) >= 2u {\n        return opacity;"));
+    assert!(alpha.contains("if swtor_is_preview() {\n        return 1.0;"));
+    assert!(alpha.contains("return clamp(bloom, 0.0, 1.0);"));
+    let highlight = wgsl_body(light, "swtor_bloom_alpha");
+    assert!(highlight.contains("(spec_visible - swtor_bloom_numbers.z) * swtor_bloom_numbers.w"));
+    assert!(
+        wgsl_body(light, "swtor_emissive_bloom_strength").contains("return swtor_bloom_numbers.x;")
+    );
+    assert!(
+        wgsl_body(light, "swtor_uber_lighting")
+            .contains("swtor_highlight_bloom + swtor_emissive_bloom_strength() * swtor_glow_mask")
+    );
+    // The bloom pass takes the whole of a masked colour, in display values.
+    let bloom = include_str!("../../viewer/src/swtor_bloom.wgsl");
+    let extract = wgsl_body(bloom, "fs_extract");
+    assert!(extract.contains("return vec4<f32>(hdr_excess * hdr_share + masked, 1.0);"));
+    assert!(!extract.contains("smoothstep"));
+
+    // The same sums on the CPU, with the client's default bloom numbers.
+    let [emissive_scale, _, cutoff, intensity] = viewer::uber::SwtorLightingUniform::default()
+        .bloom_params
+        .to_array();
+    let highlight = |light: f32, gloss: f32, spec_term: f32| {
+        (light * gloss * (spec_term - cutoff) * intensity).max(0.0)
+    };
+    let extracted = |shown: f32, highlight: f32, glow_mask: f32| {
+        let mask = (highlight + emissive_scale * glow_mask).clamp(0.0, 1.0);
+        shown.min(1.0) * mask
+    };
+    // The wall is as white as a wall can be, and its highlight is faint.
+    assert_eq!(extracted(1.0, highlight(1.0, 0.1, 0.5), 0.0), 0.0);
+    // A lamp fixture whose glow is 0.7 in sRGB, over a diffuse colour of 0.8.
+    let shown = 0.7;
+    assert!(
+        shown < cutoff,
+        "a test of its brightness would leave it out"
+    );
+    assert!(extracted(shown, 0.0, 0.7 / 0.8) > 0.6);
+    // A strong highlight on polished metal blooms as well.
+    assert!(extracted(0.9, highlight(1.0, 0.9, 1.0), 0.0) > 0.0);
+}
+
+/// Every solid world surface reads the room's bloom numbers before it is lit.
+/// Grass never blooms.
+#[test]
+fn world_shaders_write_the_bloom_mask() {
+    for (name, src) in [
+        ("uber", include_str!("../../viewer/src/uber.wgsl")),
+        ("ice", include_str!("../../viewer/src/ice.wgsl")),
+        (
+            "terrain_splat",
+            include_str!("../../viewer/src/terrain_splat.wgsl"),
+        ),
+        (
+            "terrain_hms",
+            include_str!("../../viewer/src/terrain_hms.wgsl"),
+        ),
+        (
+            "vegetation",
+            include_str!("../../viewer/src/vegetation.wgsl"),
+        ),
+    ] {
+        let numbers = src.find("swtor_set_bloom_numbers(room_lighting);");
+        let lit = src
+            .find("out.color = apply_swtor_")
+            .or_else(|| src.find("out.color = swtor_vegetation_lighting("));
+        assert!(
+            numbers.is_some() && lit.is_some() && numbers < lit,
+            "{name} must read the bloom numbers before it is lit"
+        );
+    }
+    assert!(
+        include_str!("../../viewer/src/grass.wgsl")
+            .contains("vec4<f32>(swtor_srgb_to_linear(shown), 0.0)")
+    );
+}
+
+/// Every see-through shader of the world decides what its blending does to the
+/// bloom mask. `viewer::upgrades` tests what each of the two choices does.
+#[test]
+fn see_through_shaders_choose_what_they_leave_in_the_bloom_mask() {
+    for (name, src) in [
+        ("water", include_str!("../../viewer/src/water.rs")),
+        ("glass", include_str!("../../viewer/src/glass.rs")),
+        (
+            "opacity_fade",
+            include_str!("../../viewer/src/opacity_fade.rs"),
+        ),
+        ("waterfall", include_str!("../../viewer/src/waterfall.rs")),
+        ("uber", include_str!("../../viewer/src/uber.rs")),
+    ] {
+        assert!(
+            src.contains("crate::upgrades::game_alpha_channel_blend(descriptor);"),
+            "{name} must blend its alpha as the game does"
+        );
+    }
+    for (name, src) in [
+        (
+            "animated_uv",
+            include_str!("../../viewer/src/animated_uv.rs"),
+        ),
+        (
+            "animated_vfx",
+            include_str!("../../viewer/src/animated_vfx.rs"),
+        ),
+        (
+            "animated_flipbook",
+            include_str!("../../viewer/src/animated_flipbook.rs"),
+        ),
+        (
+            "particles and projectors",
+            include_str!("../../viewer_fx/src/fx/materials.rs"),
+        ),
+    ] {
+        assert!(
+            src.contains("upgrades::effect_alpha_channel_blend(descriptor);"),
+            "{name} must keep its opacity out of the bloom mask"
+        );
+    }
+}
+
+/// `viewer::upgrades` tells the interface's pictures from the game's view by
+/// the number of samples per pixel, so the cameras must keep these numbers.
+#[test]
+fn only_the_interface_pictures_draw_with_several_samples() {
+    assert!(include_str!("scene_setup.rs").contains("Msaa::Off"));
+    for (name, src) in [
+        ("portrait", include_str!("portrait.rs")),
+        ("saber bench", include_str!("flash/saber_bench/stage.rs")),
+    ] {
+        assert_eq!(
+            src.matches("Camera3d::default()").count(),
+            src.matches("Msaa::Sample4").count(),
+            "{name}"
+        );
+        assert!(!src.contains("Msaa::Off"), "{name}");
     }
 }

@@ -217,6 +217,7 @@ mod ccs_ui;
 mod charselect;
 mod companions;
 mod config;
+mod dynamic_resolution;
 #[cfg(feature = "flash_hud")]
 mod flash;
 mod graphics;
@@ -573,6 +574,8 @@ fn main() {
     .add_plugins(viewer::touch::TouchClickPlugin)
     .add_plugins(viewer::swtor_bloom::SwtorBloomPlugin)
     .add_plugins(viewer::fsr::Fsr1Plugin)
+    .add_plugins(viewer::gpu_time::GpuTimePlugin)
+    .add_plugins(dynamic_resolution::DynamicResolutionPlugin)
     .add_plugins(viewer::swtor_ssao::SwtorSsaoPlugin)
     .add_plugins(viewer::swtor_dof::SwtorDofPlugin)
     .add_plugins(viewer::colorcube::ColorCubePlugin)
@@ -870,6 +873,12 @@ fn main() {
             .before(bevy::light::SimulationLightSystems::CheckLightVisibility),
     )
     .add_systems(Update, sync.in_set(Stage::World))
+    .add_systems(
+        Update,
+        combat_input::update_interact_target
+            .after(Stage::World)
+            .before(Stage::Hud),
+    )
     .add_systems(Update, graphics::sync_depth_of_field.after(sync))
     .add_systems(
         Update,
@@ -1119,6 +1128,11 @@ fn main() {
                 .in_set(Stage::World)
                 .before(sync),
         );
+    #[cfg(target_os = "linux")]
+    app.add_systems(
+        Update,
+        graphics::finish_dlss_shutdown.before(graphics::sync_upscaler),
+    );
     #[cfg(unix)]
     if let Some(socket_path) = control::socket_path_from_env() {
         app.add_plugins(control::ControlPlugin { socket_path });

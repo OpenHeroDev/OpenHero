@@ -233,7 +233,7 @@ impl VegetationMaterialExt {
             .iter()
             .any(|d| matches!(d, bevy::shader::ShaderDefVal::Bool(name, true) if name == "PREPASS_PIPELINE"));
         if !prepass {
-            crate::uber::keep_bloom_amount(descriptor);
+            crate::upgrades::game_alpha_channel_blend(descriptor);
         }
         if !prepass
             && in_prepass

@@ -81,10 +81,15 @@ pub(super) fn char_id_of(toon: Option<u32>) -> String {
     )
 }
 
-/// Changes the playing character's mailbox and saves it.
+/// Changes the playing character's mailbox and saves it. During a scene the
+/// change is made to a copy, which only serves to show the mail.
 fn edit<T>(change: impl FnOnce(&mut MailInbox) -> T) -> Option<T> {
     let dir = ::input::settings_dir()?;
     let char_id = char_id_of(crate::story::current_toon());
+    if super::saves_held() {
+        let mut copy = MailInbox::load(&dir, &char_id).ok()?;
+        return Some(change(&mut copy));
+    }
     match mail::edit(&dir, &char_id, change) {
         Ok(out) => Some(out),
         Err(e) => {
@@ -220,6 +225,16 @@ fn take(
     ids: &[u64],
     slot: Option<usize>,
 ) {
+    if super::saves_held() {
+        for &id in ids {
+            o.thread.invoke(
+                "setAttachmentExtractResponse",
+                vec![num(id as f64), num(RESPONSE_SERVER_FAIL)],
+            );
+        }
+        warn_player(o, "You cannot take mail during a conversation or cutscene.");
+        return;
+    }
     let game = ctx.install.as_deref().zip(ctx.catalog.as_deref());
     let mut unreadable = Vec::new();
     let mut left = 0;
@@ -344,7 +359,9 @@ pub(super) fn take_command(
         }),
         "cmdDeleteMailMessage" => {
             let Some(id) = letter else { return true };
-            let gone = edit(|inbox| inbox.delete_message(id));
+            let gone = (!super::saves_held())
+                .then(|| edit(|inbox| inbox.delete_message(id)))
+                .flatten();
             let result = if gone.is_some() {
                 RESPONSE_SUCCESS
             } else {

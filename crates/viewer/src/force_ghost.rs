@@ -142,7 +142,7 @@ impl MaterialExtension for ForceGhostMaterialExt {
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
         if key.bind_group_data.direct {
-            crate::uber::keep_bloom_amount(descriptor);
+            crate::upgrades::game_alpha_channel_blend(descriptor);
         }
         Ok(())
     }

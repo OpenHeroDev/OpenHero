@@ -25,6 +25,7 @@
 #import viewer::swtor_lighting::{
     swtor_linear_to_srgb,
     swtor_prepare_fog,
+    swtor_set_bloom_numbers,
     swtor_set_sun_mask,
     swtor_world_alpha,
     swtor_world_sun_mask,
@@ -217,6 +218,7 @@ fn fragment(
                 );
             }
         }
+        swtor_set_bloom_numbers(room_lighting);
         out.color = apply_swtor_terrain_lighting(
             pbr_input,
             ramp_texture,

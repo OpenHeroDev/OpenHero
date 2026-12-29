@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 35] = [
+const IDS: [&str; 37] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -44,6 +44,8 @@ const IDS: [&str; 35] = [
     "openhero_upscaler",
     "openhero_upscale_quality",
     "openhero_upscale_sharpness",
+    "openhero_dynamic_resolution",
+    "openhero_dynamic_resolution_fps",
     "openhero_ambient_occlusion",
     "openhero_minspec_shaders",
     "openhero_npc_cloth_simulation",
@@ -126,7 +128,8 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
     }
     let original = *gp;
     // Gamma, the lightsaber options, open phase walls, dismemberment, the
-    // colour-blind filter and the upscaler options are not part of any preset.
+    // colour-blind filter, the upscaler options and the dynamic resolution
+    // options are not part of any preset.
     let preset_owned = !matches!(
         id,
         "openhero_gamma"
@@ -142,6 +145,8 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
             | "openhero_upscaler"
             | "openhero_upscale_quality"
             | "openhero_upscale_sharpness"
+            | "openhero_dynamic_resolution"
+            | "openhero_dynamic_resolution_fps"
             | "openhero_npc_cloth_simulation"
             | "openhero_conversation_cloth_simulation"
             | "openhero_conversation_depth_of_field"
@@ -161,6 +166,12 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         "openhero_upscale_sharpness" => {
             if let Some(v) = number(val) {
                 g.upscale_sharpness = v.clamp(0.0, 1.0);
+            }
+        }
+        "openhero_dynamic_resolution" => g.dynamic_resolution = truthy(val),
+        "openhero_dynamic_resolution_fps" => {
+            if let Some(v) = number(val) {
+                g.dynamic_resolution_fps = o::snap_dynamic_resolution_fps(v);
             }
         }
         "openhero_gamma" => {
@@ -323,6 +334,29 @@ mod tests {
         assert_eq!(gp.graphics.upscale_quality_name(), "Performance");
         assert!((gp.graphics.upscale_sharpness - 0.8).abs() < 1e-6);
         assert_eq!(gp.graphics.preset_name(), "High");
+    }
+
+    #[test]
+    fn dynamic_resolution_applies_and_keeps_the_preset() {
+        assert!(is_graphics_option("openhero_dynamic_resolution"));
+        assert!(is_graphics_option("openhero_dynamic_resolution_fps"));
+        let mut gp = Gameplay::default();
+        apply_play(&mut gp, "openhero_upscaler", "FSR 1.0");
+        apply_play(&mut gp, "openhero_dynamic_resolution", "true");
+        assert!(gp.graphics.dynamic_resolution_active());
+        for (sent, stored) in [("60", 60), ("5", 0), ("15", 20), ("500", 240), ("0", 0)] {
+            apply_play(&mut gp, "openhero_dynamic_resolution_fps", sent);
+            assert_eq!(gp.graphics.dynamic_resolution_fps, stored, "{sent}");
+        }
+        // A value that is not a number changes nothing.
+        apply_play(&mut gp, "openhero_dynamic_resolution_fps", "144");
+        apply_play(&mut gp, "openhero_dynamic_resolution_fps", "NaN");
+        assert_eq!(gp.graphics.dynamic_resolution_fps(), Some(144));
+        assert_eq!(gp.graphics.preset_name(), "High");
+        // Choosing a preset leaves both settings alone.
+        apply_play(&mut gp, "openhero_graphics_preset", "Low");
+        assert!(gp.graphics.dynamic_resolution);
+        assert_eq!(gp.graphics.dynamic_resolution_fps, 144);
     }
 
     #[test]

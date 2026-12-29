@@ -106,9 +106,9 @@ fn kind_define(kind: FlatKind) -> &'static str {
 
 /// Gives a see-through pass the game's own blend in place of Bevy's, and
 /// returns the shader define for it. An additive surface adds its whole
-/// colour, whatever its alpha is, and adds its bloom to the frame's alpha. The
-/// others leave the frame's alpha alone, because it says how much the surface
-/// below blooms.
+/// colour, whatever its alpha is, and adds its bloom to the frame's alpha. A
+/// multiplying one leaves the frame's alpha alone, because it says how much
+/// the surface below blooms.
 fn game_blend(blend: &mut BlendState) -> Option<&'static str> {
     let part = |src_factor, dst_factor| BlendComponent {
         src_factor,
@@ -124,8 +124,8 @@ fn game_blend(blend: &mut BlendState) -> Option<&'static str> {
         blend.alpha = part(BlendFactor::Zero, BlendFactor::One);
         None
     } else if *blend == BlendState::ALPHA_BLENDING {
-        // See `crate::uber::keep_bloom_amount`.
-        blend.alpha = part(BlendFactor::Zero, BlendFactor::One);
+        // See `crate::upgrades::game_alpha_channel_blend`.
+        blend.alpha = part(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
         Some("FLAT_SEE_THROUGH")
     } else {
         None
@@ -279,8 +279,7 @@ mod tests {
 
         let mut blend = BlendState::ALPHA_BLENDING;
         assert_eq!(game_blend(&mut blend), Some("FLAT_SEE_THROUGH"));
-        assert_eq!(blend.alpha.src_factor, BlendFactor::Zero);
-        assert_eq!(blend.alpha.dst_factor, BlendFactor::One);
+        assert_eq!(blend.alpha, blend.color);
         let mut solid = BlendState::REPLACE;
         assert_eq!(game_blend(&mut solid), None);
         assert_eq!(solid, BlendState::REPLACE);

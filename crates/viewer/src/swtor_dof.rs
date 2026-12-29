@@ -1,12 +1,12 @@
 //! The game's depth of field for conversations and the character screens.
 //!
-//! A camera with [`SwtorDepthOfField`] and a depth prepass gets up to three
-//! fullscreen passes after the anti-aliasing and before the bloom. The first makes
-//! a small blurred picture of the scene, the second blurs that one again at a
-//! smaller size, and the third mixes the sharp picture and both blurred ones
-//! by how far each pixel is out of focus. The second pass is left out while
-//! the strongest blur is one half or less, because the third pass does not
-//! read it then.
+//! A camera with [`SwtorDepthOfField`] and a depth prepass gets two to four
+//! fullscreen passes after the anti-aliasing and before the bloom. The first
+//! makes a picture of half the size, and the next two make smaller and softer
+//! ones from it. The last pass mixes the sharp picture and the blurred ones by
+//! how far each pixel is out of focus. A smaller picture is left out while the
+//! strongest blur is too weak for the last pass to read it (`level_shares`).
+//! The shader says what each pass costs and where it goes beyond the game.
 //!
 //! The passes run after the upscaler, so the picture has the full size while
 //! the depth has the size of the main pass. The shader maps one to the other.
@@ -62,14 +62,48 @@ fn shader_ranges(focus: &Focus) -> Vec4 {
     )
 }
 
-/// The sizes of the two blurred pictures for a picture of `full` pixels.
-/// Both grow much slower than the window, and neither is wider than twice
-/// its height.
-pub fn level_sizes(full: UVec2) -> [UVec2; 2] {
+/// The sizes of the three blurred pictures for a picture of `full` pixels, the
+/// largest first. The first is half the size. The heights of the other two are
+/// the game's, and they grow much slower than the window. The game makes them
+/// at most twice as wide as they are high, which stretches the blur sideways
+/// in a wider window, so they keep the window's shape here.
+pub fn level_sizes(full: UVec2) -> [UVec2; 3] {
     let full = full.max(UVec2::ONE);
-    let aspect = (full.x as f32 / full.y as f32).min(2.0);
+    let aspect = full.x as f32 / full.y as f32;
     let size = |height: u32| UVec2::new((height as f32 * aspect) as u32, height).max(UVec2::ONE);
-    [size((full.y / 4 + 256) / 2), size((full.y / 7 + 128) / 2)]
+    [
+        (full + 1) / 2,
+        size((full.y / 4 + 256) / 2),
+        size((full.y / 7 + 128) / 2),
+    ]
+}
+
+/// The amount of blur that shows the half-size picture alone.
+const HALF_ALONE: f32 = 0.25;
+/// The amount of blur that shows the first of the smaller pictures alone.
+const FIRST_ALONE: f32 = 0.5;
+
+/// How much of the sharp picture and of each blurred one a pixel shows that is
+/// out of focus by `amount`. The shader's last pass does the same sum. It also
+/// keeps the edge of a sharp thing in front of a blurred background sharper.
+fn level_shares(amount: f32) -> [f32; 4] {
+    if amount <= HALF_ALONE {
+        let share = (amount / HALF_ALONE).max(0.0);
+        [1.0 - share, share, 0.0, 0.0]
+    } else if amount <= FIRST_ALONE {
+        let share = (amount - HALF_ALONE) / (FIRST_ALONE - HALF_ALONE);
+        [0.0, 1.0 - share, share, 0.0]
+    } else {
+        let share = ((amount - FIRST_ALONE) / (1.0 - FIRST_ALONE)).min(1.0);
+        [0.0, 0.0, 1.0 - share, share]
+    }
+}
+
+/// Whether the two smaller pictures are read while `blur` is the strongest
+/// blur. The second is made from the first, so it never comes alone.
+fn smaller_levels(blur: f32) -> [bool; 2] {
+    let [_, _, first, second] = level_shares(blur);
+    [first > 0.0 || second > 0.0, second > 0.0]
 }
 
 /// Registers the depth of field passes.
@@ -117,14 +151,15 @@ struct DofUniforms(DynamicUniformBuffer<DofUniform>);
 #[derive(Component)]
 struct DofOffset(u32);
 
-/// The two blurred pictures of a view, the larger one first.
+/// The three blurred pictures of a view, the largest first.
 #[derive(Component)]
-struct DofLevels([CachedTexture; 2]);
+struct DofLevels([CachedTexture; 3]);
 
 #[derive(Component)]
 struct ViewDofPipelines {
-    near_level: CachedRenderPipelineId,
-    far_level: CachedRenderPipelineId,
+    half_level: CachedRenderPipelineId,
+    first_level: CachedRenderPipelineId,
+    second_level: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
 }
 
@@ -190,7 +225,7 @@ fn prepare_dof_uniforms(
 }
 
 /// The format of the blurred pictures. It holds bright values above 1 and,
-/// in its alpha, how far each pixel is out of focus.
+/// in its alpha, the weight each colour is multiplied by.
 const LEVEL_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 fn prepare_dof_levels(
@@ -203,7 +238,7 @@ fn prepare_dof_levels(
         let Some(full) = camera.physical_viewport_size else {
             continue;
         };
-        let [first, second] = level_sizes(full);
+        let [half, first, second] = level_sizes(full);
         let mut picture = |label, size: UVec2| {
             cache.get(
                 &device,
@@ -220,6 +255,7 @@ fn prepare_dof_levels(
             )
         };
         let levels = DofLevels([
+            picture("swtor_dof_level_half", half),
             picture("swtor_dof_level_1", first),
             picture("swtor_dof_level_2", second),
         ]);
@@ -229,8 +265,9 @@ fn prepare_dof_levels(
 
 #[derive(Resource)]
 struct DofPipeline {
-    near_layout: BindGroupLayoutDescriptor,
-    far_layout: BindGroupLayoutDescriptor,
+    half_layout: BindGroupLayoutDescriptor,
+    /// For both smaller levels, which read nothing but the level before them.
+    level_layout: BindGroupLayoutDescriptor,
     composite_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen_shader: FullscreenShader,
@@ -239,8 +276,9 @@ struct DofPipeline {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum DofPass {
-    NearLevel,
-    FarLevel,
+    HalfLevel,
+    FirstLevel,
+    SecondLevel,
     Composite(TextureFormat),
 }
 
@@ -249,8 +287,9 @@ impl SpecializedRenderPipeline for DofPipeline {
 
     fn specialize(&self, pass: Self::Key) -> RenderPipelineDescriptor {
         let (entry, layout, format) = match pass {
-            DofPass::NearLevel => ("near_level", &self.near_layout, LEVEL_FORMAT),
-            DofPass::FarLevel => ("far_level", &self.far_layout, LEVEL_FORMAT),
+            DofPass::HalfLevel => ("half_level", &self.half_layout, LEVEL_FORMAT),
+            DofPass::FirstLevel => ("first_level", &self.level_layout, LEVEL_FORMAT),
+            DofPass::SecondLevel => ("second_level", &self.level_layout, LEVEL_FORMAT),
             DofPass::Composite(format) => ("composite", &self.composite_layout, format),
         };
         RenderPipelineDescriptor {
@@ -279,8 +318,8 @@ fn init_dof_pipeline(
     asset_server: Res<AssetServer>,
 ) {
     let picture = || texture_2d(TextureSampleType::Float { filterable: true });
-    let near_layout = BindGroupLayoutDescriptor::new(
-        "swtor_dof_near_layout",
+    let half_layout = BindGroupLayoutDescriptor::new(
+        "swtor_dof_half_layout",
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
             (
@@ -292,8 +331,8 @@ fn init_dof_pipeline(
             ),
         ),
     );
-    let far_layout = BindGroupLayoutDescriptor::new(
-        "swtor_dof_far_layout",
+    let level_layout = BindGroupLayoutDescriptor::new(
+        "swtor_dof_level_layout",
         &BindGroupLayoutEntries::with_indices(
             ShaderStages::FRAGMENT,
             ((3, sampler(SamplerBindingType::Filtering)), (4, picture())),
@@ -311,6 +350,7 @@ fn init_dof_pipeline(
                 (4, picture()),
                 (5, picture()),
                 (6, picture()),
+                (7, picture()),
             ),
         ),
     );
@@ -323,8 +363,8 @@ fn init_dof_pipeline(
         ..default()
     });
     commands.insert_resource(DofPipeline {
-        near_layout,
-        far_layout,
+        half_layout,
+        level_layout,
         composite_layout,
         sampler,
         fullscreen_shader: fullscreen_shader.clone(),
@@ -342,8 +382,9 @@ fn prepare_dof_pipelines(
     for (entity, view) in &views {
         let mut pass = |key| pipelines.specialize(&pipeline_cache, &pipeline, key);
         let ids = ViewDofPipelines {
-            near_level: pass(DofPass::NearLevel),
-            far_level: pass(DofPass::FarLevel),
+            half_level: pass(DofPass::HalfLevel),
+            first_level: pass(DofPass::FirstLevel),
+            second_level: pass(DofPass::SecondLevel),
             composite: pass(DofPass::Composite(view.target_format)),
         };
         commands.entity(entity).insert(ids);
@@ -351,10 +392,11 @@ fn prepare_dof_pipelines(
 }
 
 /// What the bind groups of a frame were made from: both uniform buffers, the
-/// depth, the sharp picture and the two blurred ones.
+/// depth, the sharp picture and the three blurred ones.
 type DofKey = (
     BufferId,
     BufferId,
+    TextureViewId,
     TextureViewId,
     TextureViewId,
     TextureViewId,
@@ -363,8 +405,9 @@ type DofKey = (
 
 struct DofBindGroups {
     key: DofKey,
-    near_level: BindGroup,
-    far_level: BindGroup,
+    half_level: BindGroup,
+    first_level: BindGroup,
+    second_level: BindGroup,
     composite: BindGroup,
 }
 
@@ -425,14 +468,15 @@ fn draw_dof(
 ) {
     let (target, focus, levels, offset, ids, view_offset, prepass) = view.into_inner();
     let (
-        (Some(near_level), Some(far_level), Some(composite)),
+        (Some(half_level), Some(first_level), Some(second_level), Some(composite)),
         Some(depth),
         (Some(view_buffer), Some(view_binding)),
         (Some(dof_buffer), Some(dof_binding)),
     ) = (
         (
-            pipeline_cache.get_render_pipeline(ids.near_level),
-            pipeline_cache.get_render_pipeline(ids.far_level),
+            pipeline_cache.get_render_pipeline(ids.half_level),
+            pipeline_cache.get_render_pipeline(ids.first_level),
+            pipeline_cache.get_render_pipeline(ids.second_level),
             pipeline_cache.get_render_pipeline(ids.composite),
         ),
         prepass.and_then(ViewPrepassTextures::depth_view),
@@ -446,14 +490,14 @@ fn draw_dof(
         return;
     };
 
-    let first = &levels.0[0].default_view;
-    let second = &levels.0[1].default_view;
+    let [half, first, second] = levels.0.each_ref().map(|level| &level.default_view);
     let post = target.post_process_write();
     let key: DofKey = (
         view_buffer.id(),
         dof_buffer.id(),
         depth.id(),
         post.source.id(),
+        half.id(),
         first.id(),
         second.id(),
     );
@@ -468,9 +512,9 @@ fn draw_dof(
             let device = ctx.render_device();
             cached[slot] = Some(DofBindGroups {
                 key,
-                near_level: device.create_bind_group(
-                    "swtor_dof_near",
-                    &pipeline_cache.get_bind_group_layout(&pipeline.near_layout),
+                half_level: device.create_bind_group(
+                    "swtor_dof_half",
+                    &pipeline_cache.get_bind_group_layout(&pipeline.half_layout),
                     &BindGroupEntries::with_indices((
                         (0, depth),
                         (1, view_binding.clone()),
@@ -479,9 +523,14 @@ fn draw_dof(
                         (4, post.source),
                     )),
                 ),
-                far_level: device.create_bind_group(
-                    "swtor_dof_far",
-                    &pipeline_cache.get_bind_group_layout(&pipeline.far_layout),
+                first_level: device.create_bind_group(
+                    "swtor_dof_first",
+                    &pipeline_cache.get_bind_group_layout(&pipeline.level_layout),
+                    &BindGroupEntries::with_indices(((3, &pipeline.sampler), (4, half))),
+                ),
+                second_level: device.create_bind_group(
+                    "swtor_dof_second",
+                    &pipeline_cache.get_bind_group_layout(&pipeline.level_layout),
                     &BindGroupEntries::with_indices(((3, &pipeline.sampler), (4, first))),
                 ),
                 composite: device.create_bind_group(
@@ -493,8 +542,9 @@ fn draw_dof(
                         (2, dof_binding),
                         (3, &pipeline.sampler),
                         (4, post.source),
-                        (5, first),
-                        (6, second),
+                        (5, half),
+                        (6, first),
+                        (7, second),
                     )),
                 ),
             });
@@ -508,19 +558,30 @@ fn draw_dof(
     let offsets = [view_offset.offset, offset.0];
     draw_pass(
         &mut ctx,
-        "swtor_dof_level_1",
-        first,
-        near_level,
-        &groups.near_level,
+        "swtor_dof_level_half",
+        half,
+        half_level,
+        &groups.half_level,
         &offsets,
     );
-    if focus.0.blur > 0.5 {
+    let [draw_first, draw_second] = smaller_levels(focus.0.blur);
+    if draw_first {
+        draw_pass(
+            &mut ctx,
+            "swtor_dof_level_1",
+            first,
+            first_level,
+            &groups.first_level,
+            &[],
+        );
+    }
+    if draw_second {
         draw_pass(
             &mut ctx,
             "swtor_dof_level_2",
             second,
-            far_level,
-            &groups.far_level,
+            second_level,
+            &groups.second_level,
             &[],
         );
     }
@@ -539,16 +600,70 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_blurred_pictures_have_the_games_sizes() {
+    fn the_blurred_pictures_are_half_size_and_the_games_two_sizes() {
         assert_eq!(
             level_sizes(UVec2::new(1920, 1080)),
-            [UVec2::new(467, 263), UVec2::new(250, 141)]
+            [
+                UVec2::new(960, 540),
+                UVec2::new(467, 263),
+                UVec2::new(250, 141)
+            ]
         );
-        // A very wide window gets pictures twice as wide as they are high.
-        let [first, second] = level_sizes(UVec2::new(5120, 1440));
-        assert_eq!(first, UVec2::new(616, 308));
-        assert_eq!(second.x, second.y * 2);
-        assert!(level_sizes(UVec2::ZERO)[1].min_element() >= 1);
+        // An odd size is rounded up, so the last pixels are covered.
+        assert_eq!(level_sizes(UVec2::new(1367, 769))[0], UVec2::new(684, 385));
+        // In a very wide window the pixels of the small pictures stay square.
+        let [_, first, second] = level_sizes(UVec2::new(5120, 1440));
+        assert_eq!(first, UVec2::new(1095, 308));
+        assert_eq!(second, UVec2::new(590, 166));
+        for level in level_sizes(UVec2::ZERO) {
+            assert!(level.min_element() >= 1);
+        }
+    }
+
+    #[test]
+    fn the_blend_has_no_jump_and_always_adds_up() {
+        for at in [0.0, HALF_ALONE, FIRST_ALONE, 1.0] {
+            let (below, above) = (level_shares(at - 1e-4), level_shares(at + 1e-4));
+            for (a, b) in below.into_iter().zip(above) {
+                assert!((a - b).abs() < 2e-3, "at {at}: {below:?} and {above:?}");
+            }
+        }
+        for i in 0..=100 {
+            let shares = level_shares(i as f32 / 100.0);
+            assert!((shares.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+            assert!(shares.iter().all(|s| (0.0..=1.0).contains(s)));
+        }
+        assert_eq!(level_shares(0.0), [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(level_shares(HALF_ALONE), [0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(level_shares(FIRST_ALONE), [0.0, 0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_level_is_drawn_whenever_the_blend_can_read_it() {
+        assert_eq!(smaller_levels(Focus::BLUR_MIN), [false, false]);
+        assert_eq!(smaller_levels(HALF_ALONE), [false, false]);
+        assert_eq!(smaller_levels(0.35), [true, false]);
+        assert_eq!(smaller_levels(FIRST_ALONE), [true, false]);
+        assert_eq!(smaller_levels(Focus::BLUR_MAX), [true, true]);
+        for strongest in 0..=100 {
+            let [first, second] = smaller_levels(strongest as f32 / 100.0);
+            for amount in 0..=strongest {
+                let shares = level_shares(amount as f32 / 100.0);
+                assert!(first || shares[2] == 0.0);
+                assert!(second || shares[3] == 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_shader_blends_at_the_same_amounts() {
+        let shader = include_str!("swtor_dof.wgsl");
+        for line in [
+            format!("const HALF_ALONE: f32 = {HALF_ALONE};"),
+            format!("const FIRST_ALONE: f32 = {FIRST_ALONE};"),
+        ] {
+            assert!(shader.contains(&line), "{line}");
+        }
     }
 
     #[test]

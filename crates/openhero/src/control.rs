@@ -249,6 +249,10 @@ fn parse_action(name: &str, slot: Option<u8>) -> Option<Action> {
         "block" => Some(Action::Block),
         "sprint" => Some(Action::Sprint),
         "walk" => Some(Action::Walk),
+        "strafe_left" => Some(Action::StrafeLeft),
+        "strafe_right" => Some(Action::StrafeRight),
+        "turn_left" => Some(Action::TurnLeft),
+        "turn_right" => Some(Action::TurnRight),
         "holster" => Some(Action::Holster),
         "sit" => Some(Action::Sit),
         "target_nearest" => Some(Action::TargetNearest),
@@ -1389,8 +1393,9 @@ fn poll_control(
                     .reply
                     .send(json!({ "ok": true, "ended": t.walk.ended() }));
             }
+            // As Escape does, so what the conversation changed is undone.
             "talk_close" => {
-                game.talk = None;
+                game.close_talk(true);
                 let _ = req.reply.send(json!({ "ok": true }));
             }
             "wait" => {

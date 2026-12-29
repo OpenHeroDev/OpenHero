@@ -4,7 +4,11 @@
 Runs OpenHero's active release build targets with --message-format=json to
 collect every live output path and metadata hash, aborts immediately if Cargo
 attempts to compile any outside crate, and removes only unreferenced deps/,
-older incremental/ sessions per crate, and stale examples/. Never runs cargo clean.
+older incremental/ sessions per crate, and stale examples/. The libraries of
+outside crates stay. Never runs cargo clean.
+
+It compiles whatever is out of date, a dry run included. Run
+openhero-close-game first, and make sure that no other build is running.
 """
 
 from __future__ import annotations
@@ -12,7 +16,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tomllib
@@ -64,15 +70,28 @@ WORKSPACE_CRATES = {
     "ruffle_wstr",
 }
 
+# These must match the flags in scripts/viewer-quick.sh and scripts/test-quick.sh.
+# A missing flag makes the sweep delete outputs that those scripts still use.
 QUICK_CONFIG_FLAGS = [
     "--config", "profile.release.package.openhero.incremental=true",
+    "--config", "profile.release.package.openhero_state.incremental=true",
+    "--config", "profile.release.package.viewer_area.incremental=true",
+    "--config", "profile.release.package.viewer_combat.incremental=true",
     "--config", "profile.release.package.viewer.incremental=true",
     "--config", "profile.release.package.viewer_lighting.incremental=true",
     "--config", "profile.release.package.viewer_music.incremental=true",
     "--config", "profile.release.package.viewer_bodies.incremental=true",
+    "--config", "profile.release.package.viewer_fx.incremental=true",
     "--config", "profile.release.package.viewer_talk.incremental=true",
     "--config", "profile.release.package.viewer_hud.incremental=true",
     "--config", "profile.release.package.physics.incremental=true",
+]
+
+# The crates whose test builds are kept.
+TEST_CRATES = [
+    "openhero", "viewer", "viewer_lighting", "viewer_fx", "viewer_bodies",
+    "viewer_area", "viewer_combat", "swtor_world", "input", "tuning", "play",
+    "flash_hud",
 ]
 
 
@@ -127,6 +146,33 @@ def load_workspace_crates(repo_root: Path) -> set[str]:
     return allowed
 
 
+def stop_cargo(
+    proc: subprocess.Popen, repo_root: Path, cargo_args: list[str]
+) -> None:
+    """Stop the wrapper and the Cargo it started.
+
+    Cargo runs inside the container, so stopping the wrapper alone would leave
+    it compiling. Only a Cargo in this checkout with the sweep's own arguments
+    is stopped.
+    """
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            args = (entry / "cmdline").read_bytes().split(b"\0")
+            cwd = os.readlink(entry / "cwd").removeprefix("/run/host")
+        except OSError:
+            continue
+        words = [os.fsdecode(arg) for arg in args if arg]
+        is_cargo = bool(words) and Path(words[0]).name == "cargo"
+        if is_cargo and words[1:] == cargo_args[1:] and Path(cwd) == repo_root:
+            try:
+                os.kill(int(entry.name), signal.SIGTERM)
+            except OSError:
+                pass
+    proc.terminate()
+
+
 def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
     """Run active release targets with --message-format=json and collect live paths/hashes."""
     allowed_crates = load_workspace_crates(repo_root)
@@ -134,6 +180,11 @@ def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
         ["cargo", "build", "--release", "-p", "openhero", *QUICK_CONFIG_FLAGS, "--message-format=json"],
         ["cargo", "build", "--release", "-p", "openhero", "--message-format=json"],
         ["cargo", "build", "--release", "-p", "cli", "--message-format=json"],
+        [
+            "cargo", "test", "--no-run", "--release", *QUICK_CONFIG_FLAGS,
+            *(arg for crate in TEST_CRATES for arg in ("-p", crate)),
+            "--message-format=json",
+        ],
     ]
     live_paths: set[Path] = set()
     live_hashes: set[str] = set()
@@ -165,9 +216,16 @@ def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
             pkg_id = str(msg.get("package_id", ""))
             crate_name = msg.get("target", {}).get("name", "")
             # Abort if Cargo starts compiling a non-workspace crate from scratch.
-            if not msg.get("fresh", True) and crate_name not in allowed_crates:
-                proc.terminate()
-                proc.wait(timeout=5)
+            # A crate's own tests and examples have names of their own, so a
+            # package from the crates folder counts as OpenHero's.
+            in_crates = pkg_id.startswith("path+file://") and "/crates/" in pkg_id
+            own = crate_name in allowed_crates or in_crates
+            if not msg.get("fresh", True) and not own:
+                stop_cargo(proc, repo_root, cargo_args)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
                 print(
                     f"Error: Cargo started compiling outside crate '{crate_name}' ({pkg_id}). "
                     "Aborted immediately to protect target-box/release.",
@@ -175,7 +233,8 @@ def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
                 )
                 sys.exit(2)
             for fn in msg.get("filenames", []):
-                p = Path(fn)
+                # The container sees the host's folders under /run/host.
+                p = Path(fn.removeprefix("/run/host"))
                 live_paths.add(p.resolve())
                 stem = p.name.split("-")[1].split(".")[0] if "-" in p.name else ""
                 if len(stem) == 16:
@@ -210,8 +269,13 @@ def path_size(path: Path) -> int:
     return total
 
 
+# The program's build and the test build of a crate each have their own
+# incremental folder.
+KEPT_INCREMENTAL = 2
+
+
 def sweep_incremental(release_dir: Path, dry_run: bool) -> tuple[int, int]:
-    """Keep only the newest incremental session directory per crate."""
+    """Keep only the newest incremental session directories of each crate."""
     inc_dir = release_dir / "incremental"
     if not inc_dir.is_dir():
         return 0, 0
@@ -225,19 +289,37 @@ def sweep_incremental(release_dir: Path, dry_run: bool) -> tuple[int, int]:
     removed = 0
     freed = 0
     for entries in by_crate.values():
-        if len(entries) <= 1:
-            continue
         entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for stale in entries[1:]:
-            freed += path_size(stale)
+        for stale in entries[KEPT_INCREMENTAL:]:
+            size = path_size(stale)
+            freed += size
+            if dry_run:
+                print(f"would remove {size:>12} {stale.relative_to(release_dir)}")
             removed += 1
             if not dry_run:
                 shutil.rmtree(stale)
     return removed, freed
 
 
+def is_outside_library(name: str, own_crates: set[str]) -> bool:
+    """True for a compiled library, or its .d file, that is not OpenHero's.
+
+    Other builds, such as looktool's, use outside crates that the commands
+    above do not. Compiling those again takes far longer than OpenHero's own.
+    """
+    match = re.fullmatch(r"(.+)-[0-9a-f]{16}\.(rlib|rmeta|so|d)", name)
+    if match is None:
+        return False
+    crate, kind = match.groups()
+    if kind != "d":
+        crate = crate.removeprefix("lib")
+    own = {own_crate.replace("-", "_") for own_crate in own_crates}
+    return crate not in own
+
+
 def sweep_deps_and_examples(
     release_dir: Path,
+    own_crates: set[str],
     live_paths: set[Path],
     live_hashes: set[str],
     dry_run: bool,
@@ -268,7 +350,14 @@ def sweep_deps_and_examples(
                     continue
             if any(h in entry.name for h in live_hashes):
                 continue
-            freed += path_size(entry)
+            # Test programs have no library ending, but their .d files match.
+            # Those few small files stay.
+            if is_outside_library(entry.name, own_crates):
+                continue
+            size = path_size(entry)
+            freed += size
+            if dry_run:
+                print(f"would remove {size:>12} {entry.relative_to(release_dir)}")
             removed += 1
             if not dry_run:
                 if entry.is_dir():
@@ -278,10 +367,24 @@ def sweep_deps_and_examples(
 
     examples_dir = release_dir / "examples"
     if examples_dir.is_dir():
+        # An example exists twice, with and without the hash in its name. Both
+        # names belong to one file on the disk.
+        live_inodes = {
+            path.stat().st_ino
+            for path in live_paths
+            if path.parent == examples_dir.resolve() and path.is_file()
+        }
         for entry in examples_dir.iterdir():
             if entry.resolve() in live_paths:
                 continue
-            freed += path_size(entry)
+            if entry.is_file() and entry.stat().st_ino in live_inodes:
+                continue
+            if any(h in entry.name for h in live_hashes):
+                continue
+            size = path_size(entry)
+            freed += size
+            if dry_run:
+                print(f"would remove {size:>12} {entry.relative_to(release_dir)}")
             removed += 1
             if not dry_run:
                 if entry.is_dir():
@@ -304,9 +407,15 @@ def main() -> None:
         action="store_true",
         help="Sweep only older incremental/ session directories per crate.",
     )
+    parser.add_argument(
+        "--checkout",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent,
+        help="The checkout whose target-box/release is swept. The default is this one.",
+    )
     args = parser.parse_args()
 
-    repo_root = Path(__file__).resolve().parent.parent
+    repo_root = args.checkout.resolve()
     release_dir = repo_root / "target-box" / "release"
     if not release_dir.is_dir():
         print(f"Nothing to sweep: {release_dir} does not exist.")
@@ -321,7 +430,11 @@ def main() -> None:
     if not args.incremental_only:
         live_paths, live_hashes = collect_active_outputs(repo_root)
         deps_removed, deps_freed = sweep_deps_and_examples(
-            release_dir, live_paths, live_hashes, args.dry_run
+            release_dir,
+            load_workspace_crates(repo_root),
+            live_paths,
+            live_hashes,
+            args.dry_run,
         )
 
     total_freed_gib = (inc_freed + deps_freed) / (1024**3)

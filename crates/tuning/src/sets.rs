@@ -243,10 +243,6 @@ crate::tunables! {
         /// Duration over which dynamic field-of-view kicks ease back to base, in seconds.
         fov_ease_seconds: f32 = 0.25,
 
-        /// Maximum distance in metres for reticle-driven world interaction highlights.
-        interact_reach: f32 = 6.0,
-        /// Distance in metres within which reticle-driven interaction is at full reach.
-        interact_near_reach: f32 = 4.0,
         /// Enemy bounding capsule width in metres for Stage 1 reticle raycasts.
         capsule_width: f32 = 0.8,
         /// Enemy bounding capsule height in metres for Stage 1 reticle raycasts.

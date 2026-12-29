@@ -435,14 +435,31 @@ pub(super) fn reconcile_shipped_windows(
         .reconcile_shipped_escape("__shipped:pending_rewards", rewards_open);
 }
 
-/// Notes whether any HUD window is open, so an open window frees the mouse
-/// in the action camera. The preferences window has its own flag.
+/// Whether the interface needs the mouse. `others` are the windows that
+/// neither the registry nor the movie knows. A button that closes its window
+/// may leave a command that opens the next one, so a state that `was` true
+/// stays true while such a command is `waiting`.
+fn interface_needs_mouse(
+    was: bool,
+    waiting: bool,
+    windows: &super::WindowRegistry,
+    others: &[bool],
+) -> bool {
+    windows.needs_mouse() || others.contains(&true) || (was && waiting)
+}
+
+/// Notes whether any window, dialog, menu or list of the interface is open or
+/// a text field has the keys, so it frees the mouse in the action camera. The
+/// preferences window has its own flag.
 pub(super) fn window_open(
     mut overlay: ResMut<Overlay>,
     mut game: ResMut<crate::Game>,
     taxi: Option<Res<crate::taxi::TaxiWindow>>,
     elevator: Option<Res<crate::elevators::ElevatorWindow>>,
     rewards: Option<Res<super::mission_reward::PendingRewards>>,
+    picker: Option<Res<viewer::chooser::Picker>>,
+    enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
+    shuttles: Option<Res<viewer_area::area_exits::ShuttlePicker>>,
 ) {
     let taxi_open = taxi.is_some();
     let elevator_open = elevator.is_some();
@@ -451,22 +468,25 @@ pub(super) fn window_open(
         let o = &mut *overlay;
         let g = &*game;
         reconcile_shipped_windows(o, g, taxi_open, elevator_open, rewards_open);
+        let movie = o.thread.movie_windows();
+        o.windows.follow_movie(movie, std::time::Instant::now());
     }
     let o = &*overlay;
-    let open = o.windows.any_frees_cursor()
-        || o.char_sheet_open
-        || o.inventory_open
-        || o.mission_log_open
-        || o.death_window_open
-        || o.map_open
-        || o.galaxy_map_open
-        || o.layout_editor_open
-        || o.ship_open
-        || o.crew_skills_open
-        || o.loot_open
-        || taxi_open
-        || elevator_open
-        || rewards_open;
+    let open = interface_needs_mouse(
+        game.flash_window_open,
+        !o.local_commands.is_empty(),
+        &o.windows,
+        &[
+            o.char_sheet_open,
+            o.inventory_open,
+            o.death_window_open,
+            o.loot_open,
+            o.typing(),
+            picker.is_some(),
+            enemy_list.is_some(),
+            shuttles.is_some(),
+        ],
+    );
     if game.flash_window_open != open {
         game.flash_window_open = open;
     }
@@ -487,6 +507,7 @@ pub(super) fn escape(
     picker: Option<Res<viewer::chooser::Picker>>,
     enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
     mut rust_frames: Option<ResMut<super::window_frame::RustWindowFrames>>,
+    keys: Res<ButtonInput<KeyCode>>,
 ) {
     if !std::mem::take(&mut game.escape) {
         return;
@@ -502,6 +523,16 @@ pub(super) fn escape(
     // When a Flash TextInput/SearchBar or Bevy Wardrobe text box holds focus,
     // Escape blurs the field instead of closing the window.
     if o.typing() {
+        return;
+    }
+    // The movie closes a dialog by itself when the Escape key is pressed. Its
+    // state is the one from the last frame, because the HUD thread may already
+    // have closed the dialog for this same press. The gamepad's button and
+    // another key bound to Menu do not reach the movie, so it is told.
+    if o.windows.dialog_open() {
+        if o.windows.movie.dialog && !keys.just_pressed(KeyCode::Escape) {
+            o.thread.invoke_function("onHandleGUICancel", vec![]);
+        }
         return;
     }
     let g = &mut *game;
@@ -904,4 +935,101 @@ fn bevy_key_to_ruffle(key: KeyCode) -> Option<flash_hud::KeyDescriptor> {
 
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::WindowRegistry;
+    use super::interface_needs_mouse;
+    use flash_hud::MovieWindows;
+    use std::time::Instant;
+
+    fn needs(windows: &WindowRegistry) -> bool {
+        interface_needs_mouse(false, false, windows, &[false; 7])
+    }
+
+    #[test]
+    fn everything_the_movie_opens_frees_the_mouse_until_it_closes() {
+        let open = [
+            MovieWindows {
+                dialog: true,
+                ..Default::default()
+            },
+            MovieWindows {
+                context_menu: true,
+                ..Default::default()
+            },
+            MovieWindows {
+                window: true,
+                ..Default::default()
+            },
+        ];
+        for movie in open {
+            let mut windows = WindowRegistry::default();
+            assert!(!needs(&windows));
+            // Seeing the same state again changes nothing.
+            windows.follow_movie(movie, Instant::now());
+            windows.follow_movie(movie, Instant::now());
+            assert!(needs(&windows), "{movie:?}");
+            windows.follow_movie(MovieWindows::default(), Instant::now());
+            assert!(!needs(&windows), "{movie:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_escape_closes_frees_the_mouse() {
+        let mut windows = WindowRegistry::default();
+        windows.reconcile_shipped_escape("__shipped:map", true);
+        assert!(needs(&windows));
+        windows.reconcile_shipped_escape("__shipped:map", false);
+        assert!(!needs(&windows));
+    }
+
+    #[test]
+    fn a_registered_window_frees_the_mouse() {
+        let mut windows = WindowRegistry::default();
+        windows.register_rust_frame("test_window", true, true);
+        assert!(!needs(&windows));
+        windows.set_open("test_window", true);
+        assert!(needs(&windows));
+        windows.set_open("test_window", false);
+        assert!(!needs(&windows));
+    }
+
+    #[test]
+    fn the_warzone_invitation_frees_the_mouse() {
+        let mut windows = WindowRegistry {
+            warzone_invite: true,
+            ..Default::default()
+        };
+        assert!(needs(&windows));
+        windows.warzone_invite = false;
+        assert!(!needs(&windows));
+    }
+
+    #[test]
+    fn a_new_movie_starts_with_nothing_open() {
+        // `Overlay::fresh` starts every movie with this registry.
+        assert!(!needs(&WindowRegistry::default()));
+    }
+
+    #[test]
+    fn each_other_window_frees_the_mouse_by_itself() {
+        let windows = WindowRegistry::default();
+        for i in 0..7 {
+            let mut others = [false; 7];
+            others[i] = true;
+            assert!(interface_needs_mouse(false, false, &windows, &others));
+        }
+    }
+
+    /// The Escape menu closes and leaves "cmdQuitGame" for the next frame.
+    #[test]
+    fn the_mouse_stays_free_between_the_menu_and_its_question() {
+        let windows = WindowRegistry::default();
+        assert!(interface_needs_mouse(true, true, &windows, &[]));
+        assert!(!interface_needs_mouse(true, false, &windows, &[]));
+        // A command alone does not free it.
+        assert!(!interface_needs_mouse(false, true, &windows, &[]));
+    }
 }

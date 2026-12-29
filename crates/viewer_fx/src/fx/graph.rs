@@ -1225,12 +1225,12 @@ pub fn step_fx_instances(
                     let draw = matches!(wkind, DRAW_WEAPON | TURN_WEAPON_ON | POP_WEAPON_OUT);
                     let stow = matches!(wkind, STOW_WEAPON | TURN_WEAPON_OFF | POP_WEAPON_IN);
                     if let Some(mut sb) = world.get_mut::<SkinnedBody>(caster_ent) {
+                        // `stowed` says where the weapon hangs, so only the
+                        // systems that move the weapon change it.
                         if draw {
                             sb.weapon_drawn = true;
-                            sb.stowed = false;
                         } else if stow {
                             sb.weapon_drawn = false;
-                            sb.stowed = true;
                         }
                     }
                 });

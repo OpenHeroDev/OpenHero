@@ -88,6 +88,19 @@ pub struct ActionTelegraph {
     pub yaw: f32,
 }
 
+/// Something in reach that the Interact key can use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractTarget {
+    /// An NPC, by its index in `Game::npcs`: one who talks or trades, or a
+    /// taxi droid.
+    Npc(usize),
+    /// A dead enemy that can be looted.
+    Corpse(EntityId),
+    /// A door, chest, terminal or another object, by its index in
+    /// `Game::interactables`.
+    Object(usize),
+}
+
 #[derive(Resource)]
 pub struct Game {
     pub world: World,
@@ -117,12 +130,16 @@ pub struct Game {
     /// The sit key was pressed (SWTOR's X): sit down, or stand up.
     pub sit: bool,
     /// The player left the conversation part way (Escape), rather than
-    /// playing it to its end: it does not count as spoken to.
+    /// playing it to its end. It does not count as spoken to, and what it
+    /// changed is undone ([`Game::close_talk`]).
     pub talk_left: bool,
     /// Nodes the conversation entered in the frame it closed: what they do
     /// to the quest log still happens (a fight's last silent nodes set its
     /// story flag and move the mission on).
     pub talk_tail: Vec<fmt_swtor::cnv::Node>,
+    /// The conversation or cutscene in progress: what leaving it brings back,
+    /// and what has to be saved once it is over.
+    pub scene: Scene,
     /// Escape was pressed with the SWTOR HUD up: it closes a window, clears
     /// the target or opens the game options, in that order.
     pub escape: bool,
@@ -230,6 +247,12 @@ pub struct Game {
     /// A corpse in reach the player right-clicked to loot, for the loot
     /// window to open on.
     pub loot_request: Option<EntityId>,
+    /// What the Interact key would use now. Set once a frame, so the key and
+    /// the marker over the target always agree.
+    pub interact_target: Option<InteractTarget>,
+    /// The Interact key was pressed with nothing in reach: the holocom
+    /// answers a waiting call, if there is one.
+    pub answer_call: bool,
     /// The character's level in an area or story: their health, ability
     /// damage and weapon follow it. Experience raises it.
     pub player_level: u8,
@@ -620,6 +643,94 @@ pub struct VoiceState {
     pub finished: Option<i64>,
 }
 
+/// The conversation or cutscene in progress.
+#[derive(Debug, Default)]
+pub struct Scene {
+    /// The number the scene began with ([`next_cause`]). What was asked for
+    /// since has a higher one.
+    id: u64,
+    /// What leaving the scene brings back. `None` when no scene is open.
+    start: Option<Box<SceneStart>>,
+    /// The scene that was left last. What it asked for is still to be dropped
+    /// wherever it waits.
+    cancelled: Option<CancelledScene>,
+    /// A story's opening scene waits for its cast, so nothing is saved yet.
+    pub intro_waits: bool,
+    /// The quest log was to be saved while saving was held.
+    pub quests_unsaved: bool,
+}
+
+impl Scene {
+    /// The number of the scene that is open.
+    pub fn open(&self) -> Option<u64> {
+        self.start.as_ref().map(|_| self.id)
+    }
+
+    /// The scene the player left last.
+    pub fn cancelled(&self) -> Option<CancelledScene> {
+        self.cancelled
+    }
+}
+
+/// How the character stood just before a scene.
+#[derive(Debug)]
+struct SceneStart {
+    /// The missions with their variables, the alignment, and the companions
+    /// with their influence.
+    quests: sim::quests::Log,
+    /// How many alignment gains the HUD had yet to show.
+    alignment_flash: usize,
+}
+
+/// A scene the player left part way, by the numbers of what it asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelledScene {
+    /// The number the scene began with. No two scenes share one.
+    pub from: u64,
+    until: u64,
+}
+
+impl CancelledScene {
+    /// Whether the scene asked for what has the number `cause`.
+    pub fn asked_for(&self, cause: u64) -> bool {
+        (self.from..self.until).contains(&cause)
+    }
+}
+
+static CAUSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+thread_local! {
+    static CAUSE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// A new number, higher than every one before it.
+pub fn next_cause() -> u64 {
+    CAUSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The number for something that is asked for now and done later, such as a
+/// script to run or an item to give. It tells whether a scene asked for it. A
+/// script passes its own number on to all it asks for ([`caused_by`]).
+pub fn cause() -> u64 {
+    CAUSE.get().unwrap_or_else(next_cause)
+}
+
+/// Gives everything this thread asks for the number `cause`, until the answer
+/// is dropped.
+#[must_use]
+pub fn caused_by(cause: u64) -> CausedBy {
+    CausedBy(CAUSE.replace(Some(cause)))
+}
+
+/// Puts the number from before [`caused_by`] back when it is dropped.
+pub struct CausedBy(Option<u64>);
+
+impl Drop for CausedBy {
+    fn drop(&mut self) {
+        CAUSE.set(self.0);
+    }
+}
+
 pub struct Talk {
     pub walk: crate::talk::Walk,
     /// The reply the wheel has focused.
@@ -691,11 +802,61 @@ impl Game {
         self.synced_level(self.player_level)
     }
 
-    /// Closes the conversation. Nodes it entered and the story has not
-    /// read yet go to [`Game::talk_tail`], so their quest actions still
-    /// apply. `left`: left part way (Escape), not played to its end.
+    /// Notes how the character stands, because a conversation or cutscene is
+    /// about to open. It is called before anything the scene brings with it is
+    /// recorded, such as the greeting. Calling it again before the scene is
+    /// over changes nothing, so scenes that follow each other without a break
+    /// are left together.
+    pub fn begin_scene(&mut self) {
+        if self.scene.start.is_some() {
+            return;
+        }
+        self.scene.id = next_cause();
+        self.scene.start = Some(Box::new(SceneStart {
+            quests: self.world.quests.clone(),
+            alignment_flash: self.alignment_flash.len(),
+        }));
+    }
+
+    /// Whether the character's progress must not be written to disk now. It
+    /// waits while a scene plays, and while a story's opening scene waits for
+    /// its cast. A character file that names an area would keep the opening
+    /// scene from ever playing again.
+    pub fn saves_held(&self) -> bool {
+        self.talk.is_some()
+            || self.talk_left
+            || self.scene.start.is_some()
+            || self.scene.intro_waits
+    }
+
+    /// Ends the scene once everything it leads to has been done. What it
+    /// changed stays. Answers whether the quest log has to be saved now.
+    pub fn finish_scene(&mut self) -> bool {
+        self.scene.start = None;
+        !self.saves_held() && std::mem::take(&mut self.scene.quests_unsaved)
+    }
+
+    /// Closes the conversation. `left` means that the player left it part way
+    /// (Escape). Everything the scene changed is undone then, as if it had
+    /// never opened. Otherwise it was played to its end. Nodes it entered and
+    /// the story has not read yet go to [`Game::talk_tail`], so their quest
+    /// actions still apply.
     pub fn close_talk(&mut self, left: bool) {
-        if let Some(mut t) = self.talk.take() {
+        if left {
+            self.talk = None;
+            self.talk_tail.clear();
+            self.holocall = None;
+            self.holocall_caller = None;
+            self.talk_object = None;
+            if let Some(start) = self.scene.start.take() {
+                self.world.quests = start.quests;
+                self.alignment_flash.truncate(start.alignment_flash);
+                self.scene.cancelled = Some(CancelledScene {
+                    from: self.scene.id,
+                    until: next_cause(),
+                });
+            }
+        } else if let Some(mut t) = self.talk.take() {
             let entered = std::mem::take(&mut t.walk.entered);
             self.talk_tail.extend(
                 entered
@@ -707,13 +868,27 @@ impl Game {
     }
 
     /// Cuts an open conversation short because the area is about to be built
-    /// again: it counts as left part way, and what it had yet to do is
-    /// dropped.
+    /// again. It does not count as spoken to, and what it had yet to do is
+    /// dropped. What it has done stays, because the caller has already changed
+    /// the quest log since. A caller that wants it undone closes the
+    /// conversation as left first.
     pub fn cut_talk(&mut self) {
-        if self.talk.is_some() {
-            self.close_talk(true);
+        if self.talk.take().is_some() {
             self.talk_tail.clear();
+            self.scene.start = None;
+            self.talk_left = true;
         }
+    }
+
+    /// Drops the scene, because the character is no longer played. What was
+    /// waiting to be saved is dropped too, so the files stay as they were
+    /// before the scene.
+    pub fn forget_scene(&mut self) {
+        if self.talk.is_some() || self.scene.start.is_some() {
+            self.close_talk(true);
+        }
+        self.scene.intro_waits = false;
+        self.scene.quests_unsaved = false;
     }
 }
 
@@ -813,4 +988,33 @@ pub struct OverlayRequest {
     pub overlay: swtor_story::overlays::OverlayScreen,
     pub on: bool,
     pub seconds: f32,
+}
+
+#[cfg(test)]
+mod scene_tests {
+    use super::*;
+
+    #[test]
+    fn a_left_scene_owns_what_was_asked_for_while_it_was_open() {
+        let before = cause();
+        let scene = CancelledScene {
+            from: next_cause(),
+            until: u64::MAX,
+        };
+        let (own, passed_on) = (cause(), {
+            let _script = caused_by(before);
+            cause()
+        });
+        assert!(scene.asked_for(own));
+        assert!(!scene.asked_for(before));
+        assert_eq!(passed_on, before, "a script's requests keep its number");
+        assert!(scene.asked_for(cause()), "the number is put back");
+
+        let over = CancelledScene {
+            until: next_cause(),
+            ..scene
+        };
+        assert!(over.asked_for(own));
+        assert!(!over.asked_for(cause()));
+    }
 }

@@ -57,6 +57,9 @@ glam = "0.32.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 libc = "0.2"
 rapier3d = "0.36"
+# The version Bevy and Ruffle use. `viewer` needs its query types, which Bevy
+# does not pass on.
+wgpu = { version = "29.0.4", default-features = false }
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 serde_json = "1"
 # The viewer's engine, at kjk's version and with its feature set trimmed to

@@ -117,12 +117,12 @@ impl MaterialExtension for IceMaterialExt {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        crate::uber::keep_bloom_amount(descriptor);
         if key.bind_group_data.reflects
             && let Some(fragment) = descriptor.fragment.as_mut()
         {
             fragment.shader_defs.push("SWTOR_WORLD_ENVMAP".into());
         }
+        crate::upgrades::game_alpha_channel_blend(descriptor);
         Ok(())
     }
 }

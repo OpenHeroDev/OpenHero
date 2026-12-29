@@ -14,6 +14,7 @@ use super::queues::{
     self, ActorContext, AnimCommand, AudioCommand, CameraShakeCommand, GuiCommand, MovementCommand,
     SpaceCommand, VfxCommand, WorldCommand,
 };
+use super::scenes;
 use super::script_items;
 use super::travel_requests::{self, BindRequest, TaxiRequest};
 use super::{owner_wait, script_records};
@@ -168,9 +169,24 @@ pub enum MissionCommand {
     },
 }
 
-/// The changes that came while the list was still being read, oldest first, and
-/// the character each one is for.
-static WAITING_FOR_MISSIONS: Mutex<Vec<(Option<u32>, MissionCommand)>> = Mutex::new(Vec::new());
+/// A change that waits for the list of missions.
+struct WaitingCommand {
+    /// The character it is for.
+    toon: Option<u32>,
+    /// What asked for it ([`viewer::cause`]).
+    cause: u64,
+    command: MissionCommand,
+}
+
+/// The changes that came while the list was still being read, oldest first.
+static WAITING_FOR_MISSIONS: Mutex<Vec<WaitingCommand>> = Mutex::new(Vec::new());
+
+/// Drops the changes asked for by a scene the player has left.
+pub fn drop_scene_commands(scene: viewer::CancelledScene) {
+    if let Ok(mut waiting) = WAITING_FOR_MISSIONS.lock() {
+        waiting.retain(|w| !scene.asked_for(w.cause));
+    }
+}
 
 /// Keeps `command` until the list of missions is read. Without a read under way
 /// the list never comes, so nothing is kept and this answers false.
@@ -180,7 +196,11 @@ pub fn wait_for_missions(index: &crate::QuestIndex, command: MissionCommand) -> 
     }
     info!("hydra_runner: a mission command waits for the list of missions");
     if let Ok(mut waiting) = WAITING_FOR_MISSIONS.lock() {
-        waiting.push(((openhero_state::hooks().current_toon)(), command));
+        waiting.push(WaitingCommand {
+            toon: (openhero_state::hooks().current_toon)(),
+            cause: viewer::cause(),
+            command,
+        });
     }
     true
 }
@@ -202,11 +222,12 @@ pub fn run_waiting_mission_commands(world: &mut World) {
         .map(|mut w| std::mem::take(&mut *w))
         .unwrap_or_default();
     let toon = (openhero_state::hooks().current_toon)();
-    for (of, command) in waiting {
-        if of != toon {
+    for waited in waiting {
+        if waited.toon != toon {
             continue;
         }
-        match command {
+        let _cause = viewer::caused_by(waited.cause);
+        match waited.command {
             MissionCommand::Lifecycle { op, quest } => apply_quest_lifecycle(world, &op, &quest),
             MissionCommand::State(variable) => {
                 crate::hydra_runner::set_quest_state(world, &variable);
@@ -403,6 +424,17 @@ pub fn dispatch_command(
     script_name: Option<&str>,
     area: &str,
 ) -> bool {
+    if scenes::hold_back(
+        world,
+        action,
+        name_lower,
+        ctx,
+        thread_target,
+        script_name,
+        area,
+    ) {
+        return true;
+    }
     let raw_subj = action.subject.as_ref().map(|t| t.name.as_str());
     let resolved_subj = resolve_actor_with_key(raw_subj, action.subject_key, ctx, thread_target);
     let arg = action.arg.trim();

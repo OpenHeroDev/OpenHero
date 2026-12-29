@@ -184,46 +184,49 @@ fn swtor_set_occlusion(ao: f32) {
     swtor_occlusion = ao;
 }
 
-/// The room's bloom values: the strength of glowing parts, the cut-off of the
-/// highlight and the strength of the highlight. [`swtor_prepare_fog`] reads
-/// them, and they are 0, which means no bloom, in a shader that never calls it.
-var<private> swtor_room_bloom: vec3<f32> = vec3<f32>(0.0);
+/// How much of this pixel the material's glow covers, from 0 to 1. The base
+/// pass takes that share away from the lit colour, because the glow is added
+/// in its place.
+var<private> swtor_glow_mask: f32 = 0.0;
 
-/// The bloom amount of this pixel's highlight, which
-/// [`swtor_uber_directional`] works out.
+/// The bloom the primary light's highlight gives this pixel.
 var<private> swtor_highlight_bloom: f32 = 0.0;
 
-/// Reads the room's bloom values from texel `(9, 3)` of the ramp image, which
-/// `pack_world_bloom` writes.
-fn swtor_read_room_bloom(ramp_tex: SwtorTexture) -> vec3<f32> {
-    return tex_load(ramp_tex, vec2<i32>(9, 3)).xyz * vec3<f32>(8.0, 2.0, 8.0);
+/// The room's bloom numbers: the glow's scale, 1, and the highlight's cut-off
+/// and scale. These are the client's own defaults, which stay unless the
+/// material's shader calls [`swtor_set_bloom_numbers`].
+var<private> swtor_bloom_numbers: vec4<f32> = vec4<f32>(1.0, 1.0, 0.75, 1.0);
+
+/// Reads the bloom numbers from the room's lighting texels. The second number
+/// is always 1 there, so a picture without it leaves the defaults in place.
+fn swtor_set_bloom_numbers(lighting_tex: SwtorTexture) {
+    let numbers = tex_load(lighting_tex, vec2<i32>(17, 0));
+    if numbers.y > 0.5 {
+        swtor_bloom_numbers = numbers;
+    }
 }
 
 /// How much a solid surface's highlight blooms. `light_gloss` is the primary
 /// light's colour times the gloss colour, and `spec_visible` is the highlight
-/// times how much of the light reaches the surface. The caller must have
-/// called [`swtor_prepare_fog`], which reads the room's bloom values. The
-/// `MINSPEC` tier has no such bloom.
+/// times how much of the light reaches the surface. Only the part above the
+/// room's cut-off blooms. The `MINSPEC` tier has no such bloom.
 fn swtor_bloom_alpha(light_gloss: vec3<f32>, spec_visible: f32) -> f32 {
 #ifdef MINSPEC
     return 0.0;
 #else
     return max(
         0.0,
-        dot(vec3<f32>(0.333333), light_gloss) * (spec_visible - swtor_room_bloom.y) * swtor_room_bloom.z,
+        dot(vec3<f32>(0.333333), light_gloss)
+            * (spec_visible - swtor_bloom_numbers.z) * swtor_bloom_numbers.w,
     );
 #endif
 }
 
 /// How strongly the glowing parts of a surface bloom in this room. A glowing
-/// surface adds this times its mask to its bloom amount. The caller must have
-/// called [`swtor_prepare_fog`].
+/// surface adds this times its mask to its bloom amount.
 fn swtor_emissive_bloom_strength() -> f32 {
-    return swtor_room_bloom.x;
+    return swtor_bloom_numbers.x;
 }
-
-/// The multiplier `material_emissive_color` gives the glow of world materials.
-const SWTOR_WORLD_EMISSIVE_SCALE: f32 = 3.2;
 
 /// The glow mask of a surface. The loader stores the glow as the diffuse
 /// colour times the mask, in sRGB, so the mask is the ratio of the two.
@@ -232,7 +235,7 @@ fn swtor_emissive_mask(emissive_linear: vec3<f32>, diffuse_srgb: vec3<f32>) -> f
     if brightest <= 0.0 {
         return 0.0;
     }
-    let glow = swtor_linear_to_srgb(vec3<f32>(brightest / SWTOR_WORLD_EMISSIVE_SCALE)).r;
+    let glow = swtor_linear_to_srgb(vec3<f32>(brightest)).r;
     let diffuse = max(diffuse_srgb.r, max(diffuse_srgb.g, diffuse_srgb.b));
     return clamp(glow / max(diffuse, 0.004), 0.0, 1.0);
 }
@@ -240,9 +243,9 @@ fn swtor_emissive_mask(emissive_linear: vec3<f32>, diffuse_srgb: vec3<f32>) -> f
 /// Adds a surface's glow to its fogged colour and returns linear light. The game
 /// adds the two as display values, at a scale of 1, and its picture holds no more
 /// than 1. `atten` is how much of the glow the fog lets through.
-fn swtor_add_glow(final_srgb: vec3<f32>, emissive_linear: vec3<f32>, atten: f32) -> vec3<f32> {
-    let glow = swtor_linear_to_srgb(emissive_linear / SWTOR_WORLD_EMISSIVE_SCALE);
-    return swtor_srgb_to_linear(min(final_srgb + glow * atten, vec3<f32>(1.0)));
+fn swtor_add_glow(shown_srgb: vec3<f32>, emissive_linear: vec3<f32>, atten: f32) -> vec3<f32> {
+    let glow = swtor_linear_to_srgb(emissive_linear);
+    return swtor_srgb_to_linear(min(shown_srgb + glow * atten, vec3<f32>(1.0)));
 }
 
 /// A character preview (the character sheet's 3D view, the portraits) lights
@@ -467,6 +470,9 @@ fn swtor_uber_directional(
     // The environment reflection takes the light's colour in shadow and is
     // shown as it is in full light.
     lit = lit + swtor_reflection * mix(base_light, vec3<f32>(1.0), shadow_term);
+
+    // The glow takes the place of the light where the glow map covers.
+    lit = lit * (1.0 - swtor_glow_mask);
 
     // Dynamic per-pixel contrast curve (`Uber` and `TerrainAntiTile`).
     if apply_contrast_gamma {
@@ -977,23 +983,6 @@ fn swtor_eval_fog_with(
     return vec4<f32>(fog_col, clamp(fog_amt, 0.0, 1.0));
 }
 
-/// Fast check whether `world_pos` is completely obscured by room distance fog
-/// (`fog_amt >= 0.999`), allowing callers to skip local-light loops.
-fn swtor_is_fully_fogged(world_pos: vec3<f32>, ramp_tex: SwtorTexture) -> bool {
-    let t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
-    if t6.y < 0.5 {
-        return false;
-    }
-    let t4 = tex_load(ramp_tex, vec2<i32>(4, 3));
-    if t4.w < 0.999 {
-        return false;
-    }
-    let t2 = tex_load(ramp_tex, vec2<i32>(2, 3));
-    let t3 = tex_load(ramp_tex, vec2<i32>(3, 3));
-    let t5 = tex_load(ramp_tex, vec2<i32>(5, 3));
-    return swtor_eval_fog(world_pos, t2, t3, t4, t5, t6).w >= 0.999;
-}
-
 /// Applies SWTOR's exact two-color sky-elevation distance fog (`Uber#firstPass`).
 /// Returns `vec4(fogged_srgb, fog_amt)` so callers can attenuate post-fog emissive
 /// by `clamp(1.4 - fog_amt, 0.0, 1.0)`.
@@ -1034,35 +1023,9 @@ fn swtor_apply_fog_no_sky(
 
 /// Evaluates the full SWTOR `Uber` lighting model (primary directional light +
 /// local lamps + two-color sky-elevation fog + black-floor lift + post-fog
-/// emissive) and returns linear RGB ready for post-processing. The caller works
-/// out the lamps' light, in sRGB.
-fn apply_swtor_uber_lighting_with_lamps(
-    in: PbrInput,
-    ramp_tex: SwtorTexture,
-    ramp_samp: SwtorSampler,
-    spec_power_scale: f32,
-    apply_contrast_gamma: bool,
-    local_srgb: vec3<f32>,
-) -> vec4<f32> {
-    let N = normalize(in.N);
-    let V = normalize(in.V);
-    let diffuse_srgb = swtor_linear_to_srgb(in.material.base_color.rgb);
-    let gloss = swtor_extract_gloss_srgb(in, diffuse_srgb);
-    let view_z = dot(vec4<f32>(
-        view_bindings::view.view_from_world[0].z,
-        view_bindings::view.view_from_world[1].z,
-        view_bindings::view.view_from_world[2].z,
-        view_bindings::view.view_from_world[3].z,
-    ), in.world_position);
-    let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
-    return swtor_uber_lighting(
-        in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, local_srgb,
-        fog, N, V, diffuse_srgb, gloss, view_z,
-    );
-}
-
-/// [`apply_swtor_uber_lighting_with_lamps`] reusing fog parameters and
-/// surface inputs already prepared by the caller.
+/// emissive) and returns linear RGB ready for post-processing. The alpha is the
+/// bloom mask of a solid surface and the opacity of a blended one. The caller
+/// works out the lamps' light in sRGB, the fog and the surface.
 fn apply_swtor_uber_lighting_with_lamps_and_fog(
     in: PbrInput,
     ramp_tex: SwtorTexture,
@@ -1083,7 +1046,7 @@ fn apply_swtor_uber_lighting_with_lamps_and_fog(
     );
 }
 
-/// The body of the functions above. `lamps_srgb` is the local lamps' light.
+/// The body of the function above. `lamps_srgb` is the local lamps' light.
 fn swtor_uber_lighting(
     in: PbrInput,
     ramp_tex: SwtorTexture,
@@ -1099,6 +1062,7 @@ fn swtor_uber_lighting(
     view_z: f32,
 ) -> vec4<f32> {
     let max_spec_power = swtor_specular_aa_max_power(N);
+    swtor_glow_mask = swtor_emissive_mask(in.material.emissive.rgb, diffuse_srgb);
 
     // Cache row-3 ramp loads once per fragment.
     let p0 = tex_load(ramp_tex, vec2<i32>(0, 3));
@@ -1118,7 +1082,6 @@ fn swtor_uber_lighting(
     let ambient_srgb = swtor_linear_to_srgb(view_bindings::lights.ambient_color.rgb * 0.0012);
     let n_dir = view_bindings::lights.n_directional_lights;
 
-    let emissive_mask = swtor_emissive_mask(in.material.emissive.rgb, diffuse_srgb);
     var lit_srgb = vec3<f32>(0.0);
     if !fully_fogged {
         if n_dir > 0u {
@@ -1164,8 +1127,9 @@ fn swtor_uber_lighting(
         }
 
         // The local lamps' light, worked out by the caller. A glowing part shows
-        // its glow instead of the light that falls on it.
-        lit_srgb = (lit_srgb + lamps_srgb) * (1.0 - emissive_mask);
+        // its glow instead of the light that falls on it. The primary light above
+        // has left that part out already.
+        lit_srgb = lit_srgb + lamps_srgb * (1.0 - swtor_glow_mask);
     }
 
     // SWTOR two-color sky-elevation distance fog + `minReturnColor` floor.
@@ -1179,7 +1143,7 @@ fn swtor_uber_lighting(
     let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
     let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
     let final_linear = swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten);
-    let bloom = swtor_highlight_bloom + swtor_emissive_bloom_strength() * emissive_mask;
+    let bloom = swtor_highlight_bloom + swtor_emissive_bloom_strength() * swtor_glow_mask;
     return vec4<f32>(
         final_linear,
         swtor_world_alpha(in.material.flags, in.material.base_color.a, bloom),
@@ -1201,10 +1165,8 @@ struct SwtorPreparedFog {
 
 /// Loads the room fog parameters once and checks whether `world_pos` is
 /// already 100% fogged so callers can skip local-light loops without reading
-/// the fog rows a second time. It also reads the room's bloom values, which
-/// [`swtor_bloom_alpha`] and [`swtor_emissive_bloom_strength`] use.
+/// the fog rows a second time.
 fn swtor_prepare_fog(world_pos: vec3<f32>, ramp_tex: SwtorTexture) -> SwtorPreparedFog {
-    swtor_room_bloom = swtor_read_room_bloom(ramp_tex);
     var out: SwtorPreparedFog;
     out.t2_row = vec4<f32>(0.0);
     out.t3_row = vec4<f32>(0.0);

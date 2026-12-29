@@ -180,13 +180,16 @@ real camera marks among them are few, such as `CAM9`, `CAM5` and `CAM7`. Only
 125 instructions carried a pan's seconds. This shape rule serves the fallback
 path, and it mostly feeds that path junk.
 
-## 13. Auto camera templates in stages are ignored
+## 13. Auto camera templates in stages do not set the framing
 
 2,842 stages carry 12,207 `auto_cameras` entries, such as
 `cam.auto.1-0.over_the_shoulder`, `cam.auto.1-5.medium_wide` and
 `cam.auto.1-1.custom`. Each names the stage group it belongs to in its first
 number. `auto_camera_shot` synthesizes every shot from actor positions instead,
 so the game's own framing, and its per-group difference, is not used.
+
+The depth of field of an automatic shot does come from these templates. The
+Conversation Depth of Field section of `CUTSCENE-SPEC.md` describes it.
 
 ## 14. Keyframe timestamps that are missing or negative
 
@@ -270,6 +273,18 @@ holstered. `Equip Weapon` chooses between them by the name it carries:
 shows the melee weapon when the record gives one, and the gun otherwise. An
 `itm.npc.unarmed` placeholder names no model, so an unarmed entry draws
 nothing.
+
+Every actor's weapon starts put away when a conversation opens. An actor that
+is dressed while the conversation plays starts the same way. Only
+`Equip Weapon` draws a weapon, and an actor that is dressed again keeps the
+weapon the scene had drawn. The Sith Inquisitor's introduction has no
+`Equip Weapon` on its path, so no lightsaber is lit in it.
+
+The parts of a lightsaber's effect are drawn on their own and do not hang from
+the actor. When a scene hides an actor or its weapon, the viewer therefore
+removes the blade and stops its hum in the same frame. When the scene shows
+the actor again and its weapon is still drawn, the whole blade is there at
+once. The same rule holds outside conversations.
 
 The models do not share a long axis. The rifle and blaster lie along their
 local Y, and the saber and electrostaff along their local Z. The viewer

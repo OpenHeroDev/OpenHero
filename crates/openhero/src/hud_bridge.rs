@@ -1238,7 +1238,9 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
     .unwrap_or("-")
     .trim()
     .to_string();
-    m.interact = near_npc(g).map(|npc| {
+    // The action camera shows the key over its target instead (`action_hud`).
+    let prompted = near_npc(g).filter(|_| g.rig.mode != Mode::Action);
+    m.interact = prompted.map(|npc| {
         if crate::combat_input::npc_opens_vendor(g, npc) {
             let name = npc.screen_name.as_deref().unwrap_or(&npc.name);
             format!("{interact_key}   Shop with {name}")
@@ -1573,6 +1575,27 @@ pub(crate) fn hud(
     locals.last_covered = covered;
 }
 
+/// Whether a window, a menu or a conversation has the mouse. The classic
+/// camera may still turn with a mouse button held while a HUD window is open.
+fn interface_has_mouse(game: &Game) -> bool {
+    game.menu.open
+        || game.flash_prefs_open
+        || (game.rig.mode == Mode::Action && game.flash_window_open)
+        || game.creating
+        || game.talk.is_some()
+}
+
+/// Whether the camera holds the hidden mouse. The action camera does so
+/// unless the player freed it. The classic camera does so while a mouse
+/// button turns it, as SWTOR does.
+fn camera_holds_mouse(game: &Game) -> bool {
+    let wants = match game.rig.mode {
+        Mode::Action => !game.rig.cursor_free,
+        Mode::Classic => game.orbit,
+    };
+    wants && !interface_has_mouse(game)
+}
+
 pub(crate) fn cursor(
     mut commands: Commands,
     game: Res<Game>,
@@ -1589,12 +1612,7 @@ pub(crate) fn cursor(
     let Ok((window_entity, mut c)) = windows.single_mut() else {
         return;
     };
-    let ui_blocking = game.hud_pointer
-        || game.menu.open
-        || game.flash_prefs_open
-        || (game.rig.mode == Mode::Action && game.flash_window_open)
-        || game.creating
-        || game.talk.is_some();
+    let ui_blocking = game.hud_pointer || interface_has_mouse(&game);
     if let Some(cur) = cursors.as_deref_mut() {
         let ctx = match game.ground_aim {
             Some(ab) => {
@@ -1624,16 +1642,7 @@ pub(crate) fn cursor(
             &mut commands,
         );
     }
-    // The action camera keeps the cursor; the classic camera hides and holds
-    // it while a mouse button turns the camera, as SWTOR does.
-    let grab = ((game.rig.mode == Mode::Action && !game.rig.cursor_free)
-        || (game.rig.mode == Mode::Classic && game.orbit))
-        && !crate::charselect::active()
-        && !game.menu.open
-        && !game.flash_prefs_open
-        && !(game.rig.mode == Mode::Action && game.flash_window_open)
-        && !game.creating
-        && game.talk.is_none();
+    let grab = !crate::charselect::active() && camera_holds_mouse(&game);
     let (mode, visible) = if grab {
         (CursorGrabMode::Locked, false)
     } else {
@@ -2000,5 +2009,46 @@ mod tests {
         assert_eq!(feed.party_members[0].sim_id, 11);
         assert_eq!(feed.party_targets, vec![(11, 10)]);
         assert_eq!(feed.refusal_banners, vec!["Target not in line of sight"]);
+    }
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use super::*;
+
+    #[test]
+    fn the_action_camera_gives_the_mouse_to_any_window_and_takes_it_back() {
+        let mut g = crate::config::new_game(false);
+        g.rig.mode = Mode::Action;
+        g.rig.cursor_free = false;
+        g.creating = false;
+        assert!(camera_holds_mouse(&g));
+        let states: [fn(&mut Game, bool); 5] = [
+            |g, on| g.flash_window_open = on,
+            |g, on| g.flash_prefs_open = on,
+            |g, on| g.menu.open = on,
+            |g, on| g.creating = on,
+            |g, on| g.rig.cursor_free = on,
+        ];
+        for set in states {
+            set(&mut g, true);
+            assert!(!camera_holds_mouse(&g));
+            set(&mut g, false);
+            assert!(camera_holds_mouse(&g));
+        }
+    }
+
+    #[test]
+    fn the_classic_camera_holds_the_mouse_only_while_it_turns() {
+        let mut g = crate::config::new_game(false);
+        g.rig.mode = Mode::Classic;
+        g.creating = false;
+        g.orbit = false;
+        assert!(!camera_holds_mouse(&g));
+        g.orbit = true;
+        g.flash_window_open = true;
+        assert!(camera_holds_mouse(&g));
+        g.flash_prefs_open = true;
+        assert!(!camera_holds_mouse(&g));
     }
 }

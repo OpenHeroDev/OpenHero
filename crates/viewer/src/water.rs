@@ -152,18 +152,6 @@ impl From<&WaterMaterialExt> for WaterMaterialUniform {
 }
 
 impl MaterialExtension for WaterMaterialExt {
-    /// Leaves the frame's alpha, which is the bloom amount of what lies behind;
-    /// see [`crate::uber::keep_bloom_amount`].
-    fn specialize(
-        _pipeline: &bevy::pbr::MaterialExtensionPipeline,
-        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
-        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
-        _key: bevy::pbr::MaterialExtensionKey<Self>,
-    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
-        crate::uber::keep_bloom_amount(descriptor);
-        Ok(())
-    }
-
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer/water.wgsl".into()
     }
@@ -178,6 +166,18 @@ impl MaterialExtension for WaterMaterialExt {
 
     fn enable_shadows() -> bool {
         false
+    }
+
+    /// Blended passes write alpha the way the game does; see
+    /// [`crate::upgrades::game_alpha_channel_blend`].
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        crate::upgrades::game_alpha_channel_blend(descriptor);
+        Ok(())
     }
 }
 

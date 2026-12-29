@@ -1,5 +1,5 @@
 // SWTOR's small shaders without lamps: `NoShadeTexFogged`, `EmissiveOnly`,
-// solid `DiffuseFlat`, `SimpleParallax`, `SDFTransition` and `Cloud`.
+// `NoShadeTex`, `DiffuseFlat`, `SimpleParallax`, `SDFTransition` and `Cloud`.
 //
 // One define picks the family, so each draws only its own steps. The colours
 // are worked out in the space the game stores them in and turned linear at the
@@ -236,6 +236,9 @@ fn fragment(vertex_output: VertexOutput) -> FragmentOutput {
     if colour.a * tint.a < cut {
         discard;
     }
+#ifdef FLAT_PLAIN
+    alpha = min(most, colour.a * tint.a);
+#endif
 #else
     if colour.a < cut {
         discard;

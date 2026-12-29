@@ -81,6 +81,14 @@ Strictly optional and off by default (`OPENHERO_ALT_COMPANIONS=1` / Options):
 
 ---
 
+### Saving during conversations and cutscenes
+
+- No writer of `saves/<char_id>/` writes during a conversation or cutscene. `Game::saves_held` decides it, and every writer asks it.
+- The quest log, the place, the loadouts, the gear, the credits, the taxi terminals, the currencies and the codex are marked as unsaved. They are written once the scene is over.
+- Bind points are not looked for, and mail cannot be taken or deleted, until the scene is over.
+- A new writer has to ask `Game::saves_held` too. A part of the HUD that has no access to the game asks `flash::saves_held`.
+- [`CUTSCENE-SPEC.md`](CUTSCENE-SPEC.md) describes what leaving a scene undoes.
+
 ## 5. Interaction with the Optimization Pass (`docs/OPTIMIZATION-AUDIT.md`)
 
 - **`RW-08` (`main.rs` Split):** Moving all save/load I/O out of `crates/openhero/src/main.rs` cleanly reduces `main.rs` coupling and prepares for in-session area transitions (`AREA-TRANSITIONS-TRAVEL-DESIGN.md`).

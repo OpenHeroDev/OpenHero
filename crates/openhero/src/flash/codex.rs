@@ -66,6 +66,11 @@ pub(crate) struct Codex {
     found: Found,
     /// Granted, and waiting for the catalog and the experience tables.
     waiting: Vec<String>,
+    /// The entries of those met in the open scene, and the scene's number.
+    /// They are granted once it is over, unless the player leaves it.
+    met: Option<(u64, Vec<String>)>,
+    /// Entries were opened while a scene held saving back.
+    unsaved: bool,
     /// The class and area the window's lists were last made for.
     shown_for: Option<(&'static str, String)>,
     /// The talk or trade whose NPC's entry was already looked up.
@@ -159,6 +164,10 @@ pub(super) fn run(
     let asked = take_asked();
     let opened: Vec<u32> = flash_hud::panels::take_codex_opened();
     if crate::charselect::active() {
+        if std::mem::take(&mut codex.unsaved) {
+            codex.save();
+        }
+        codex.met = None;
         // Read again once a character is played: this one may be deleted.
         codex.character = None;
         codex.waiting.clear();
@@ -230,10 +239,21 @@ pub(super) fn run(
         greeted.extend(greeting.as_ref().and_then(|g| g.spawner(&game)));
         codex.greeted = greeting;
     }
+    let scene = game.scene.open();
+    if let Some((of, met)) = codex.met.take_if(|(of, _)| scene != Some(*of))
+        && game.scene.cancelled().is_none_or(|left| left.from != of)
+    {
+        codex.waiting.extend(met);
+    }
     for spawner in greeted {
-        codex
-            .waiting
-            .extend(prototypes.0.codex_of_spawner(&install.0, &spawner));
+        let entries = prototypes.0.codex_of_spawner(&install.0, &spawner);
+        match scene {
+            Some(scene) => {
+                let (_, met) = codex.met.get_or_insert_with(|| (scene, Vec::new()));
+                met.extend(entries);
+            }
+            None => codex.waiting.extend(entries),
+        }
     }
     let Some(entries) = codex.catalog.clone() else {
         let task = codex.reading.get_or_insert_with(|| {
@@ -249,7 +269,8 @@ pub(super) fn run(
     };
 
     // A run without missions has no experience tables to wait for.
-    if !codex.waiting.is_empty() && (index.loaded().is_some() || index.pending.is_none()) {
+    let held = game.saves_held();
+    if !held && !codex.waiting.is_empty() && (index.loaded().is_some() || index.pending.is_none()) {
         let new = codex.take_new(&entries);
         if !new.is_empty() {
             codex.save();
@@ -279,7 +300,8 @@ pub(super) fn run(
             read |= codex.found.read(&entry.name);
         }
     }
-    if read {
+    codex.unsaved |= read;
+    if !held && std::mem::take(&mut codex.unsaved) {
         codex.save();
     }
 

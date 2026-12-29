@@ -1181,7 +1181,6 @@ pub(super) fn sync_nameplates(
     scratch.plated.clear();
     let mut changed = false;
     let mut count = 0usize;
-    const FLASH_NAMEPLATE_HEIGHT: f32 = 2.45;
     let np_opts = &game.menu.gameplay;
     let companion_id = game.world.unit(crate::PLAYER).and_then(|p| p.companion);
     let show_health_for = |hostile: bool, ratio: f32| -> bool {
@@ -1216,7 +1215,7 @@ pub(super) fn sync_nameplates(
         if !np_opts.nameplate_always_show && !selected && !damaged && !in_combat {
             continue;
         }
-        let head = crate::to_bevy(u.position) + Vec3::Y * FLASH_NAMEPLATE_HEIGHT;
+        let head = crate::action_hud::plate_anchor(crate::to_bevy(u.position), 1.0);
         let distance = cam_pos.distance(head);
         if distance > max_dist {
             continue;
@@ -1278,7 +1277,7 @@ pub(super) fn sync_nameplates(
         if !scratch.plated.insert(npc.name.clone()) {
             continue;
         }
-        let head = feet + Vec3::Y * FLASH_NAMEPLATE_HEIGHT * scale;
+        let head = crate::action_hud::plate_anchor(feet, scale);
         let distance = cam_pos.distance(head);
         if distance > max_dist {
             continue;
@@ -1333,6 +1332,53 @@ pub(super) fn sync_nameplates(
     if changed {
         let entries = overlay.nameplates.clone();
         overlay.thread.set_nameplates(entries);
+    }
+}
+
+/// The parts of a drawn nameplate, in the movie's own pixels at full size. The
+/// movie stacks them upwards from the plate's anchor: the health bar, the line
+/// with the name, and the arrow over the selected target.
+const PLATE_HEALTH_BAR: f32 = 14.0;
+/// The space the movie leaves under the name when there is no health bar.
+const PLATE_NO_HEALTH_BAR: f32 = 18.0;
+const PLATE_NAME: f32 = 33.0;
+const PLATE_ARROW: f32 = 43.0;
+
+/// How far `plate` reaches over its anchor, in window pixels.
+fn plate_rise(
+    plate: &flash_hud::nameplates::NameplateEntry,
+    config: &flash_hud::nameplates::NameplateConfig,
+) -> f32 {
+    let bar = if plate.show_health_bar {
+        PLATE_HEALTH_BAR
+    } else {
+        PLATE_NO_HEALTH_BAR
+    };
+    let arrow = if plate.selected { PLATE_ARROW } else { 0.0 };
+    // A plate that keeps its size is as large as one right at the camera.
+    let distance = if plate.scale_with_distance {
+        plate.distance
+    } else {
+        0.0
+    };
+    let scale = config.scale_percent(distance, 1.0) as f32 / 100.0;
+    (bar + PLATE_NAME + arrow) * scale
+}
+
+impl Overlay {
+    /// How far the nameplate with this id reaches over its anchor, in window
+    /// pixels, or `None` when the character has no plate. A plate that a wall
+    /// hides for a moment counts, so that what hangs over it does not jump.
+    pub(crate) fn plate_rise(&self, id: u64) -> Option<f32> {
+        if !self.shown {
+            return None;
+        }
+        let plate = self.nameplates.iter().find(|p| p.id == id)?;
+        let config = flash_hud::nameplates::NameplateConfig {
+            maximum_distance: self.thread.nameplate_max_distance(),
+            ..Default::default()
+        };
+        Some(plate_rise(plate, &config))
     }
 }
 
@@ -1671,6 +1717,37 @@ pub(super) fn system_message_invokes(text: &str) -> [(&'static str, Vec<Value>);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nameplate_reaches_higher_with_the_arrow_and_shrinks_with_distance() {
+        let config = flash_hud::nameplates::NameplateConfig::default();
+        let mut plate = flash_hud::nameplates::NameplateEntry {
+            id: 1,
+            name: "Derrin Weller".into(),
+            title: String::new(),
+            health_ratio: 1.0,
+            screen_x: px(0.0),
+            screen_y: px(0.0),
+            distance: 3.0,
+            hostile: false,
+            neutral: false,
+            friend: true,
+            selected: false,
+            visible: true,
+            show_health_bar: true,
+            scale_with_distance: true,
+        };
+        let near = plate_rise(&plate, &config);
+        assert!((near - (PLATE_HEALTH_BAR + PLATE_NAME)).abs() < 1e-3);
+        plate.selected = true;
+        assert!((plate_rise(&plate, &config) - near - PLATE_ARROW).abs() < 1e-3);
+        plate.selected = false;
+        plate.distance = 40.0;
+        assert!(plate_rise(&plate, &config) < near);
+        // With the distance scale off, a far plate is as large as a near one.
+        plate.scale_with_distance = false;
+        assert!((plate_rise(&plate, &config) - near).abs() < 1e-3);
+    }
 
     #[test]
     fn character_cast_args_match_seven_arg_as2_signature_and_tint_maps() {

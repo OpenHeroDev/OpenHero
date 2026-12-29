@@ -172,6 +172,16 @@ fn run_script_on_use(
             .map(|a| format!("{} {}", a.name, a.arg))
             .collect::<Vec<_>>()
     );
+    // Leaving the conversation it plays undoes the use, so that the object can
+    // be used again.
+    if g.talk.is_none()
+        && group
+            .actions
+            .iter()
+            .any(viewer_area::area_triggers::is_conversation_action)
+    {
+        g.begin_scene();
+    }
     // Its quest variable assignments first: the conversation it plays
     // reads them (which hologram statue was used).
     let assigned = {

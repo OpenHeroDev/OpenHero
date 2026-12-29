@@ -37,9 +37,6 @@ use swtor_world::materials::DetailUse;
 
 pub const RAMP_WIDTH: usize = 64;
 pub const RAMP_HEIGHT: usize = 4;
-/// The first byte of the ramp texel that [`pack_world_bloom`] writes.
-pub const WORLD_BLOOM_TEXEL: usize = (3 * RAMP_WIDTH + 9) * 4;
-
 /// Marker placed on props that are still showing a temporary grey placeholder
 /// material waiting for `reveal_materials` to decode their real `.mat`.
 /// `UberPlugin` skips entities carrying this marker so they are never stuck
@@ -714,52 +711,6 @@ pub fn pack_world_row3(
     pixels[p7 + 3] = if room_light.sample_shadows { 255 } else { 0 };
 }
 
-/// Packs a room's bloom values into texel 9 of row 3 of a ramp image, where the
-/// world shaders read them: the strength of glowing parts (up to 8), the
-/// cut-off of the highlight (up to 2) and the strength of the highlight (up
-/// to 8). Texel 8 holds the room's number.
-pub fn pack_world_bloom(
-    pixels: &mut [u8],
-    emissive_bloom: f32,
-    spec_cutoff: f32,
-    spec_intensity: f32,
-) {
-    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    if let Some(texel) = pixels.get_mut(WORLD_BLOOM_TEXEL..WORLD_BLOOM_TEXEL + 4) {
-        texel.copy_from_slice(&[
-            to_u8(emissive_bloom / 8.0),
-            to_u8(spec_cutoff / 2.0),
-            to_u8(spec_intensity / 8.0),
-            255,
-        ]);
-    }
-}
-
-/// Makes a blended pass leave the frame's alpha as it is. The alpha says how
-/// much each solid surface blooms, and the game's blended surfaces do not
-/// change it.
-///
-/// Only the character previews and portraits are drawn with several samples to
-/// a pixel. They have no bloom pass, and their alpha is the coverage of the
-/// picture, so a blended surface still adds its opacity there.
-pub fn keep_bloom_amount(descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor) {
-    use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation};
-    if descriptor.multisample.count > 1 {
-        return;
-    }
-    if let Some(fragment) = descriptor.fragment.as_mut() {
-        for target in fragment.targets.iter_mut().flatten() {
-            if let Some(blend) = target.blend.as_mut() {
-                blend.alpha = BlendComponent {
-                    src_factor: BlendFactor::Zero,
-                    dst_factor: BlendFactor::One,
-                    operation: BlendOperation::Add,
-                };
-            }
-        }
-    }
-}
-
 /// Builds the 64x4 RGBA8 2D lighting ramp curve buffer for [`SwtorRampTexture`].
 ///
 /// Rows 0..=2 encode the shadowed, mid-shadow, and lit ramp curves. Room, fog,
@@ -886,8 +837,6 @@ pub fn default_ramp_image() -> Image {
         SwtorRoomLightParams::default(),
         false,
     );
-    // The same values as `SwtorLightingUniform::from_room` starts with.
-    pack_world_bloom(&mut pixels, 1.0, 0.75, 1.0);
     make_ramp_image(pixels)
 }
 
@@ -1241,14 +1190,14 @@ impl From<&UberMaterialExt> for UberMaterialUniform {
 
 impl MaterialExtension for UberMaterialExt {
     /// Blended passes write alpha the way the game does; see
-    /// [`keep_bloom_amount`].
+    /// [`crate::upgrades::game_alpha_channel_blend`].
     fn specialize(
         _pipeline: &bevy::pbr::MaterialExtensionPipeline,
         descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
         key: bevy::pbr::MaterialExtensionKey<Self>,
     ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
-        keep_bloom_amount(descriptor);
+        crate::upgrades::game_alpha_channel_blend(descriptor);
         if let Some(fragment) = descriptor.fragment.as_mut() {
             if key.bind_group_data.env_blend {
                 fragment.shader_defs.push("UBER_ENV_BLEND".into());
@@ -1649,38 +1598,6 @@ mod tests {
         assert_eq!(uniform.shadow_override.x, 0.0);
     }
 
-    #[test]
-    fn a_blended_pass_keeps_the_bloom_amount_except_in_a_preview() {
-        use bevy::render::render_resource::{
-            BlendComponent, BlendFactor, BlendState, ColorTargetState, ColorWrites, FragmentState,
-            RenderPipelineDescriptor,
-        };
-        for (samples, kept) in [(1, true), (4, false)] {
-            let mut descriptor = RenderPipelineDescriptor {
-                fragment: Some(FragmentState {
-                    targets: vec![Some(ColorTargetState {
-                        format: TextureFormat::Rgba8UnormSrgb,
-                        blend: Some(BlendState::ALPHA_BLENDING),
-                        write_mask: ColorWrites::ALL,
-                    })],
-                    ..default()
-                }),
-                ..default()
-            };
-            descriptor.multisample.count = samples;
-            keep_bloom_amount(&mut descriptor);
-            let fragment = descriptor.fragment.unwrap();
-            let blend = fragment.targets[0].as_ref().unwrap().blend.unwrap();
-            assert_eq!(blend.color, BlendState::ALPHA_BLENDING.color);
-            if kept {
-                assert_eq!(blend.alpha.src_factor, BlendFactor::Zero);
-                assert_eq!(blend.alpha.dst_factor, BlendFactor::One);
-            } else {
-                assert_eq!(blend.alpha, BlendComponent::OVER);
-            }
-        }
-    }
-
     /// Fog is measured the same way in the world and character shaders, and a
     /// sky factor of 1 leaves it as it is.
     #[test]
@@ -1691,25 +1608,6 @@ mod tests {
             assert!(source.contains("1.0 + sky_t * (sky_factor - 1.0)"));
             assert!(source.contains("let dist = swtor_clip_fog_distance(world_pos);"));
         }
-    }
-
-    #[test]
-    fn the_bloom_texel_holds_the_rooms_values_and_nothing_else() {
-        let mut pixels = vec![7u8; RAMP_WIDTH * RAMP_HEIGHT * 4];
-        pack_world_bloom(&mut pixels, 1.5, 0.75, 9.0);
-        let texel = &pixels[WORLD_BLOOM_TEXEL..WORLD_BLOOM_TEXEL + 4];
-        // The shader multiplies these back by 8, 2 and 8.
-        let read = |byte: u8, scale: f32| f32::from(byte) / 255.0 * scale;
-        assert!((read(texel[0], 8.0) - 1.5).abs() < 0.02);
-        assert!((read(texel[1], 2.0) - 0.75).abs() < 0.005);
-        assert_eq!(read(texel[2], 8.0), 8.0);
-        assert!(pixels[..WORLD_BLOOM_TEXEL].iter().all(|b| *b == 7));
-        assert!(pixels[WORLD_BLOOM_TEXEL + 4..].iter().all(|b| *b == 7));
-        let shader = include_str!("swtor_lighting.wgsl");
-        assert!(
-            shader.contains("vec2<i32>(9, 3)).xyz * vec3<f32>(8.0, 2.0, 8.0)"),
-            "the shader must read the same texel at the same scale"
-        );
     }
 
     #[test]

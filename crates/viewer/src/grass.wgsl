@@ -293,7 +293,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var pbr_input: PbrInput;
     pbr_input.world_position = vec4<f32>(in.world_position.xyz, 1.0);
     pbr_input.frag_coord = in.position;
-    // Grass does not bloom, so its bloom amount is 0.
+    // The alpha is how much the pixel blooms, and the game's grass never blooms.
     return main_pass_post_lighting_processing(
         pbr_input, vec4<f32>(swtor_srgb_to_linear(shown), 0.0),
     );

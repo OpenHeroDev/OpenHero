@@ -254,9 +254,10 @@ fn fragment(
     }
 
     let fogged = swtor_apply_fog(lit_srgb, pbr_input.world_position.xyz, ramp_texture);
-    let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
+    let shown = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
+    // The glow is added in sRGB after the fog, as on every world surface.
     let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
-    out.color = vec4<f32>(swtor_add_glow(final_srgb, pbr_input.material.emissive.rgb, emissive_atten), alpha);
+    out.color = vec4<f32>(swtor_add_glow(shown, pbr_input.material.emissive.rgb, emissive_atten), alpha);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 #endif

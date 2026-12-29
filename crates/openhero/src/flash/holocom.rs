@@ -12,6 +12,10 @@
 //! conversation type)` back, and the call's conversation plays: the
 //! caller's own, named on their NPC record, from the mission task that
 //! waits for it ([`swtor_world::quests::Missions::waiting_calls`]).
+//!
+//! The Interact key answers too. With nothing in reach to use, a press sets
+//! `Game::answer_call`, and [`sync`] then answers the first call the window
+//! offers, as its button does.
 
 use std::collections::HashMap;
 
@@ -87,6 +91,23 @@ fn call_args(calls: &[(usize, String, f64)]) -> Vec<Value> {
         .collect()
 }
 
+/// The mission whose call the Interact key answers: the first one waiting that
+/// the HUD has been told of (`told`, by mission and step). The call the player
+/// is in (`answering`) is not offered. `free` is whether the player may take
+/// a call now.
+fn call_to_answer(
+    waiting: &[swtor_world::quests::WaitingCall],
+    told: Option<&[(usize, i64)]>,
+    answering: Option<usize>,
+    free: bool,
+) -> Option<usize> {
+    let told = told.filter(|_| free)?;
+    waiting
+        .iter()
+        .find(|c| Some(c.mission) != answering && told.contains(&(c.mission, c.step)))
+        .map(|c| c.mission)
+}
+
 /// Reads a caller's NPC record once: the conversation it names and that
 /// conversation's type.
 fn caller(
@@ -117,7 +138,7 @@ fn caller(
 }
 
 /// Tells the holocom the calls waiting and the player's combat state, and
-/// plays a call's conversation when its button is pressed.
+/// plays a call's conversation when its button or the Interact key is pressed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sync(
     overlay: Option<ResMut<Overlay>>,
@@ -131,6 +152,12 @@ pub(super) fn sync(
     mut combat_told: Local<Option<bool>>,
     mut shown_for: Local<f32>,
 ) {
+    // A press counts only in the frame it was made. It is taken before every
+    // early return, so an old one never answers a later call.
+    let key_pressed = game.answer_call;
+    if key_pressed {
+        game.answer_call = false;
+    }
     let Some(mut o) = overlay else { return };
     if !o.shown {
         return;
@@ -153,6 +180,20 @@ pub(super) fn sync(
     let Some(missions) = index.loaded() else {
         return;
     };
+    // The Interact key does what the button would. The HUD dims the button in
+    // combat, and the key does nothing then either.
+    if key_pressed && o.answer_call.is_none() {
+        o.answer_call = call_to_answer(
+            &missions.waiting_calls(&game.world.quests),
+            told.as_deref(),
+            game.holocall,
+            !in_combat && game.talk.is_none(),
+        );
+        // The button also ends the ring, which would go on without this.
+        if o.answer_call.is_some() {
+            crate::ui_sound::request("Stop_gui_interface_holoring");
+        }
+    }
     // The button pressed: the call's conversation plays, and while it does
     // the call isn't offered.
     if let Some(mission) = o.answer_call.take()
@@ -264,5 +305,50 @@ mod tests {
             conversation_kind(fmt_swtor::cnv::ConversationType::Comlink),
             CNVTYPE_COMLINK
         );
+    }
+
+    fn waiting(mission: usize, step: i64) -> swtor_world::quests::WaitingCall {
+        swtor_world::quests::WaitingCall {
+            mission,
+            quest: mission as u64,
+            step,
+            key: 1,
+            npc: "npc.test.caller".into(),
+        }
+    }
+
+    #[test]
+    fn the_key_answers_the_first_call_the_hud_offers() {
+        let calls = [waiting(3, 1), waiting(7, 2)];
+        let told = [(3, 1), (7, 2)];
+        assert_eq!(call_to_answer(&calls, Some(&told), None, true), Some(3));
+        assert_eq!(call_to_answer(&calls, Some(&told), Some(3), true), Some(7));
+        // The HUD has not been told of the first one yet, or of any.
+        assert_eq!(
+            call_to_answer(&calls, Some(&told[1..]), None, true),
+            Some(7)
+        );
+        assert_eq!(call_to_answer(&calls, None, None, true), None);
+        // The mission has moved on since the HUD was told.
+        assert_eq!(call_to_answer(&[], Some(&told), None, true), None);
+    }
+
+    #[test]
+    fn the_key_answers_no_call_in_combat_or_a_conversation() {
+        let calls = [waiting(3, 1)];
+        assert_eq!(call_to_answer(&calls, Some(&[(3, 1)]), None, false), None);
+    }
+
+    #[test]
+    fn an_old_press_is_dropped_before_the_hud_is_up() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut game = crate::new_game(false);
+        game.answer_call = true;
+        let mut app = App::new();
+        app.insert_resource(game)
+            .init_resource::<crate::QuestIndex>()
+            .init_resource::<Time>();
+        app.world_mut().run_system_once(sync).unwrap();
+        assert!(!app.world().resource::<crate::Game>().answer_call);
     }
 }

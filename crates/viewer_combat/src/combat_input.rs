@@ -118,6 +118,7 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
+        g.frame.stick_walk = false;
         g.steer_keys = play::steer::Keys::default();
         g.mouse_steer = false;
         g.autorun = false;
@@ -136,6 +137,12 @@ pub fn read_input(
         }
         return;
     }
+    // A scene whose conversation has yet to open, because the screen fades
+    // first, is left the same way.
+    if g.scene.open().is_some() && !g.menu.open && keys.just_pressed(KeyCode::Escape) {
+        g.close_talk(true);
+        return;
+    }
     for k in keys.get_just_pressed() {
         g.mapper.press(Source::Key(key_name(*k)));
         double_tap(g, *k, real.elapsed().as_millis() as u64);
@@ -143,6 +150,10 @@ pub fn read_input(
     for k in keys.get_just_released() {
         g.mapper.release(Source::Key(key_name(*k)));
     }
+    // A key that came up while a conversation or a list had the keyboard.
+    let pressed: Vec<String> = keys.get_pressed().map(|k| key_name(*k)).collect();
+    g.mapper
+        .release_missed_keys(|name| pressed.iter().any(|k| k == name));
     for (b, i) in [
         (MouseButton::Left, 0),
         (MouseButton::Right, 1),
@@ -156,21 +167,54 @@ pub fn read_input(
             g.mapper.release(Source::Mouse(i));
         }
     }
+    if motion.delta != Vec2::ZERO {
+        g.mapper.mouse_motion(motion.delta.x, motion.delta.y);
+    }
+    for pad in &pads {
+        for b in pad.digital().get_just_pressed() {
+            if let Some(p) = pad_button(*b) {
+                g.mapper.press(Source::Pad(p));
+            }
+        }
+        for b in pad.digital().get_just_released() {
+            if let Some(p) = pad_button(*b) {
+                g.mapper.release(Source::Pad(p));
+            }
+        }
+        let get = |a: GamepadAxis| pad.get(a).unwrap_or(0.0);
+        g.mapper.axis(PadAxis::LeftX, get(GamepadAxis::LeftStickX));
+        g.mapper.axis(PadAxis::LeftY, get(GamepadAxis::LeftStickY));
+        g.mapper
+            .axis(PadAxis::RightX, get(GamepadAxis::RightStickX));
+        // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
+        g.mapper
+            .axis(PadAxis::RightY, -get(GamepadAxis::RightStickY));
+        g.mapper.axis(
+            PadAxis::LeftTrigger,
+            pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
+        );
+        g.mapper.axis(
+            PadAxis::RightTrigger,
+            pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
+        );
+    }
     let axis =
         |a: KeyCode, b: KeyCode| keys.pressed(b) as i32 as f32 - keys.pressed(a) as i32 as f32;
+    // The strafe and turn keys are bindings. The action style's defaults have
+    // no strafe key, because Q blocks there and E groups the abilities.
+    let side = |left: Action, right: Action| {
+        g.mapper.is_held(right) as i32 as f32 - g.mapper.is_held(left) as i32 as f32
+    };
+    let turn = side(Action::TurnLeft, Action::TurnRight);
+    let strafe = side(Action::StrafeLeft, Action::StrafeRight);
     // In the classic camera the keys steer the way SWTOR's do (`play::steer`):
-    // W and S move along the facing, A and D turn, and Q and E strafe. Q is
-    // the block key in the action style, so it strafes only in the classic
-    // style.
+    // W and S move along the facing, the turn keys turn, and the strafe keys
+    // strafe.
     if g.rig.mode == Mode::Classic {
         g.steer_keys = play::steer::Keys {
             forward: axis(KeyCode::KeyS, KeyCode::KeyW),
-            turn: axis(KeyCode::KeyA, KeyCode::KeyD),
-            strafe: if g.style == CombatStyle::Action {
-                0.0
-            } else {
-                axis(KeyCode::KeyQ, KeyCode::KeyE)
-            },
+            turn,
+            strafe,
         };
         // Pressing W or S cancels autorun (matching SWTOR).
         if g.steer_keys.forward != 0.0 {
@@ -207,40 +251,11 @@ pub fn read_input(
         g.mapper.key_movement(0.0, 0.0);
     } else {
         g.steer_keys = play::steer::Keys::default();
+        // The action camera turns the character with the view, so the turn keys
+        // move it sideways as the strafe keys do.
         g.mapper.key_movement(
-            axis(KeyCode::KeyA, KeyCode::KeyD),
+            (turn + strafe).clamp(-1.0, 1.0),
             axis(KeyCode::KeyS, KeyCode::KeyW),
-        );
-    }
-    if motion.delta != Vec2::ZERO {
-        g.mapper.mouse_motion(motion.delta.x, motion.delta.y);
-    }
-    for pad in &pads {
-        for b in pad.digital().get_just_pressed() {
-            if let Some(p) = pad_button(*b) {
-                g.mapper.press(Source::Pad(p));
-            }
-        }
-        for b in pad.digital().get_just_released() {
-            if let Some(p) = pad_button(*b) {
-                g.mapper.release(Source::Pad(p));
-            }
-        }
-        let get = |a: GamepadAxis| pad.get(a).unwrap_or(0.0);
-        g.mapper.axis(PadAxis::LeftX, get(GamepadAxis::LeftStickX));
-        g.mapper.axis(PadAxis::LeftY, get(GamepadAxis::LeftStickY));
-        g.mapper
-            .axis(PadAxis::RightX, get(GamepadAxis::RightStickX));
-        // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
-        g.mapper
-            .axis(PadAxis::RightY, -get(GamepadAxis::RightStickY));
-        g.mapper.axis(
-            PadAxis::LeftTrigger,
-            pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
-        );
-        g.mapper.axis(
-            PadAxis::RightTrigger,
-            pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
         );
     }
     // SWTOR's mouse in the classic camera: the right button turns the
@@ -258,7 +273,7 @@ pub fn read_input(
         g.orbit = right;
         g.mouse_run = false;
     }
-    let frame = g.mapper.finish(dt);
+    let mut frame = g.mapper.finish(dt);
     if g.ability_wheel.open {
         let height = windows.single().map_or(1_080.0, |w| w.height().max(1.0));
         let wheel = &mut g.ability_wheel;
@@ -301,6 +316,7 @@ pub fn read_input(
         cover_hold.step(g);
         crate::tactical::keep_walking(g);
     }
+    frame.stick_walk = stick_walks(g, &frame);
     g.frame = frame;
     if g.menu.open || g.flash_prefs_open {
         // The menu takes over: let go of everything held (running,
@@ -316,6 +332,38 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
+        g.frame.stick_walk = false;
+    }
+}
+
+/// Whether the left stick's small tilt makes the player walk this frame. It
+/// does not when the keys or Autoplay move the player, and a held combat
+/// sprint goes before it. Call it after [`steer`]. The simulation step walks
+/// by `Game::frame`, and so do the bodies.
+fn stick_walks(g: &Game, f: &Frame) -> bool {
+    f.stick_walk
+        && !g.steered
+        && !g.menu.gameplay.autoplay
+        && !g.world.unit(PLAYER).is_some_and(|u| u.action_sprinting)
+}
+
+/// Shortens the player's steps to the walk's length while the stick walks
+/// them. Sprint and other speed buffs stay on the player, so that a small tilt
+/// does not take the Sprint buff off and put it back on. A slow that is
+/// already slower than a walk stays as it is.
+fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)]) {
+    let speed = w.speed_of(PLAYER);
+    if speed <= sim::WALK_SPEED {
+        return;
+    }
+    let share = sim::WALK_SPEED as f32 / speed as f32;
+    for (who, intent) in intents {
+        if let Intent::Move { x, y } = intent
+            && *who == PLAYER
+        {
+            *x *= share;
+            *y *= share;
+        }
     }
 }
 
@@ -801,41 +849,63 @@ pub fn is_taxi_droid(n: &Npc) -> bool {
         || n.record.to_ascii_lowercase().contains(".taxi")
 }
 
-/// A taxi droid within interaction reach: the one the player clicked, or
-/// else the nearest.
-fn near_taxi_droid(g: &Game) -> Option<&Npc> {
-    let me = g.world.unit(PLAYER)?;
+/// The square of the distance between two places, in centimetres.
+fn apart_squared(a: [i32; 3], b: [i32; 3]) -> i64 {
+    (0..3)
+        .map(|i| (i64::from(a[i]) - i64::from(b[i])).pow(2))
+        .sum()
+}
+
+/// The square of how far away an NPC may be to be talked to, in centimetres.
+fn talk_reach_squared() -> i64 {
+    // The sim counts in centimetres.
     let reach = (viewer::tune::Talk::current().interact_reach * 100.0) as i64;
-    let taxi = is_taxi_droid;
-    let d2 = |n: &Npc| -> i64 {
-        (0..3)
-            .map(|i| (i64::from(n.position[i]) - i64::from(me.position[i])).pow(2))
-            .sum()
+    reach * reach
+}
+
+/// A taxi droid within interaction reach, by its index in `Game::npcs`: the
+/// one the player clicked, or else the nearest.
+fn near_taxi_droid(g: &Game) -> Option<usize> {
+    let me = g.world.unit(PLAYER)?;
+    let reach = talk_reach_squared();
+    // The distance goes first, because the name test allocates.
+    let there = |n: &Npc| {
+        apart_squared(n.position, me.position) <= reach && !n.phased_out && is_taxi_droid(n)
     };
-    if let Some(n) = g.picked_npc.and_then(|i| g.npcs.get(i))
-        && taxi(n)
-        && d2(n) <= reach * reach
+    if let Some(i) = g.picked_npc
+        && g.npcs.get(i).is_some_and(there)
     {
-        return Some(n);
+        return Some(i);
     }
     g.npcs
         .iter()
-        .filter(|n| taxi(n) && d2(n) <= reach * reach)
-        .min_by_key(|n| d2(n))
+        .enumerate()
+        .filter(|(_, n)| there(n))
+        .min_by_key(|(_, n)| apart_squared(n.position, me.position))
+        .map(|(i, _)| i)
+}
+
+/// The posts whose NPC is up as an enemy or lies dead: the spawner record and
+/// the place of each. `Game::npcs` lists every creature's spawner, and one
+/// that fights is picked by its unit instead, wherever it has gone.
+fn fought_homes(g: &Game) -> impl Iterator<Item = (&str, [i32; 3])> {
+    g.world
+        .units
+        .iter()
+        .chain(&g.phased_units)
+        .filter(|u| u.hostile || !u.alive())
+        .filter_map(move |u| {
+            let (spawner, _) = g.foe_spawners.get(&u.id)?;
+            Some((spawner.as_str(), u.brain.as_ref()?.home))
+        })
 }
 
 /// The posts whose NPC is up as an enemy or lies dead, by spawner record.
-/// `Game::npcs` lists every creature's spawner, and one that fights is
-/// picked by its unit instead, wherever it has gone.
+/// This is for looking at many NPCs at once.
 pub fn fought_posts(g: &Game) -> std::collections::HashMap<&str, Vec<[i32; 3]>> {
     let mut posts = std::collections::HashMap::<&str, Vec<[i32; 3]>>::new();
-    for u in g.world.units.iter().chain(&g.phased_units) {
-        if (u.hostile || !u.alive())
-            && let Some((spawner, _)) = g.foe_spawners.get(&u.id)
-            && let Some(brain) = &u.brain
-        {
-            posts.entry(spawner).or_default().push(brain.home);
-        }
+    for (spawner, home) in fought_homes(g) {
+        posts.entry(spawner).or_default().push(home);
     }
     posts
 }
@@ -931,6 +1001,11 @@ pub fn harvest_gathering_node(
     items: &swtor_story::item_catalog::ItemCatalog,
     commands: Option<&mut Commands>,
 ) -> Vec<String> {
+    // The skill is written to disk at once, and nothing is saved during a
+    // scene or before a story's opening one.
+    if g.saves_held() {
+        return Vec::new();
+    }
     if !gathering.rules_loaded {
         gathering.rules = swtor_story::crafting::CraftingRules::load(std::path::Path::new(
             "data/crafting/rules.txt",
@@ -1242,60 +1317,82 @@ fn put_back_from_the_void(g: &mut Game, walk: &mut Walk) {
     };
 }
 
-/// Uses the nearest usable object in reach (mission object, loot chest, terminal,
-/// area exit, or unlocked door): a channel when its use takes time, else at once.
-fn use_near_object(
+/// What [`near_object`] found.
+struct NearObject {
+    /// Its index in `Game::interactables`.
+    index: usize,
+    /// The object's own rules turn the player away ([`object_use::refusal`]).
+    refused: bool,
+    distance_m: f32,
+}
+
+/// The nearest object in reach that Interact looks for by itself: a mission
+/// object, loot chest, terminal, area exit or unlocked door. The action camera
+/// also looks for mailboxes and taxi pads, which a click uses in the classic
+/// camera.
+fn near_object(
+    g: &Game,
+    placeables: Option<&openhero_state::phases::PhasedPlaceables>,
+) -> Option<NearObject> {
+    let at = to_bevy(g.world.unit(PLAYER)?.position).to_array();
+    let no_clicks = g.rig.mode == Mode::Action;
+    g.interactables
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| {
+            let clicked = matches!(
+                i.kind,
+                play::interact::InteractableKind::Mailbox | play::interact::InteractableKind::Taxi
+            );
+            !i.phased_out
+                && ((no_clicks && clicked)
+                    || matches!(
+                    i.kind,
+                    play::interact::InteractableKind::MissionObject
+                        | play::interact::InteractableKind::LootChest
+                        | play::interact::InteractableKind::Terminal
+                        | play::interact::InteractableKind::AreaExit
+                        | play::interact::InteractableKind::Door
+                ))
+        })
+        .map(|(n, i)| (n, i, play::interact::resolve_hover(at, i)))
+        // A locked object is not valid, and neither is one out of reach.
+        .filter(|(.., h)| h.state == play::interact::CursorState::Valid)
+        .map(|(index, i, h)| NearObject {
+            index,
+            refused: object_use::refusal(g, placeables, i.id).is_some(),
+            distance_m: h.distance_m,
+        })
+        // An object the player may use comes before a nearer one they may not.
+        .min_by(|a, b| {
+            a.refused
+                .cmp(&b.refused)
+                .then(a.distance_m.total_cmp(&b.distance_m))
+        })
+}
+
+/// Uses an object: a channel when its use takes time, else at once. An object
+/// whose rules turn the player away only says why.
+fn use_object(
     g: &mut Game,
-    missions: Option<&swtor_story::quests::Missions>,
+    n: usize,
     walk: &mut Walk,
     door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
     shared_install: Option<&viewer::SharedInstall>,
     shared_catalog: Option<&viewer::SharedCatalog>,
     placeables: Option<&openhero_state::phases::PhasedPlaceables>,
 ) {
-    let Some(me) = g.world.unit(PLAYER) else {
+    let Some(item) = g.interactables.get(n) else {
         return;
     };
-    let at = to_bevy(me.position).to_array();
-    let log = &g.world.quests;
-    let found = g
-        .interactables
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| {
-            matches!(
-                i.kind,
-                play::interact::InteractableKind::MissionObject
-                    | play::interact::InteractableKind::LootChest
-                    | play::interact::InteractableKind::Terminal
-                    | play::interact::InteractableKind::AreaExit
-            ) || (i.kind == play::interact::InteractableKind::Door
-                && (!i.restricted
-                    || missions.is_some_and(|m| m.current_use_target(log, &i.record))))
-        })
-        .map(|(n, i)| (n, play::interact::resolve_hover(at, i)))
-        .filter(|(_, h)| h.state == play::interact::CursorState::Valid)
-        .map(|(n, h)| {
-            let refused = object_use::refusal(g, placeables, g.interactables[n].id).is_some();
-            (n, refused, h.distance_m)
-        })
-        // An object the player may use comes before a nearer one they may not.
-        .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
-        .map(|(n, ..)| n);
-    let Some(n) = found else {
-        return;
-    };
-    let (id, name, record, pos, channel_ms, kind) = {
-        let item = &g.interactables[n];
-        (
-            item.id,
-            item.name.clone(),
-            item.record.clone(),
-            item.position,
-            item.channel_ms,
-            item.kind,
-        )
-    };
+    let (id, name, record, pos, channel_ms, kind) = (
+        item.id,
+        item.name.clone(),
+        item.record.clone(),
+        item.position,
+        item.channel_ms,
+        item.kind,
+    );
     if let Some(why) = object_use::refusal(g, placeables, id) {
         g.log.push(why);
         return;
@@ -1311,6 +1408,9 @@ fn use_near_object(
         );
     }
     if channel_ms > 0 {
+        // The channel breaks when the feet leave this place, so it starts from
+        // the feet too.
+        let at = walk.feet(&g.world).map_or([0.0; 3], |v| v.to_array());
         g.interact_channel = Some(play::interact::InteractChannel::start(
             id,
             g.world.now,
@@ -1319,11 +1419,18 @@ fn use_near_object(
         ));
         g.log.push(format!("activating {name}..."));
         info!("interact: using {name} for {channel_ms} ms");
-    } else {
-        if kind == play::interact::InteractableKind::Door {
-            toggle_door_at(g, walk, n, door_colliders);
+        return;
+    }
+    match kind {
+        play::interact::InteractableKind::Taxi => {
+            (openhero_state::hooks().use_taxi_pad)(pos);
+            g.log.push(format!("used {name}"));
         }
-        g.used_object = Some(id);
+        play::interact::InteractableKind::Door => {
+            toggle_door_at(g, walk, n, door_colliders);
+            g.used_object = Some(id);
+        }
+        _ => g.used_object = Some(id),
     }
 }
 
@@ -1352,42 +1459,218 @@ pub fn npc_opens_vendor(_g: &Game, npc: &Npc) -> bool {
         && !(openhero_state::hooks().has_pending_intro)(&npc.name)
 }
 
+/// Whether `n` has something to say or to sell, and stands there to do it.
+/// One a mission's step has phased out isn't there to talk to.
+fn talks_or_trades(g: &Game, n: &Npc) -> bool {
+    (n.conversation.is_some() || !n.vendor_packages.is_empty())
+        && !n.phased_out
+        && !fought_homes(g).any(|(spawner, home)| spawner == n.record && home == n.position)
+}
+
+/// The NPC in reach who talks or trades: the one the player clicked, or else
+/// the nearest.
 pub fn near_npc(g: &Game) -> Option<&Npc> {
+    near_npc_index(g).and_then(|i| g.npcs.get(i))
+}
+
+fn near_npc_index(g: &Game) -> Option<usize> {
     let me = g.world.unit(PLAYER)?;
-    // The sim counts in centimetres.
-    let reach = (viewer::tune::Talk::current().interact_reach * 100.0) as i64;
-    let within = |n: &Npc| {
-        let d2: i64 = (0..3)
-            .map(|i| (i64::from(n.position[i]) - i64::from(me.position[i])).pow(2))
-            .sum();
-        d2 <= reach * reach
-    };
-    let posts = fought_posts(g);
-    let interactive = |n: &Npc| {
-        (n.conversation.is_some() || !n.vendor_packages.is_empty())
-            && !n.phased_out
-            && !is_fought(&posts, n)
-    };
+    let reach = talk_reach_squared();
+    // The distance goes first, so the units are only looked through for an NPC
+    // in reach.
+    let there = |n: &Npc| apart_squared(n.position, me.position) <= reach && talks_or_trades(g, n);
     // The one the player clicked goes first, when it is in reach.
-    // One a mission's step has phased out isn't there to talk to.
-    if let Some(n) = g.picked_npc.and_then(|i| g.npcs.get(i))
-        && interactive(n)
-        && within(n)
+    if let Some(i) = g.picked_npc
+        && g.npcs.get(i).is_some_and(there)
     {
-        return Some(n);
+        return Some(i);
     }
     g.npcs
         .iter()
-        .filter(|n| interactive(n))
-        .filter_map(|n| {
-            let dx = i64::from(n.position[0]) - i64::from(me.position[0]);
-            let dy = i64::from(n.position[1]) - i64::from(me.position[1]);
-            let dz = i64::from(n.position[2]) - i64::from(me.position[2]);
-            let d2 = dx * dx + dy * dy + dz * dz;
-            (d2 <= reach * reach).then_some((d2, n))
-        })
-        .min_by_key(|(d2, _)| *d2)
-        .map(|(_, n)| n)
+        .enumerate()
+        .filter(|(_, n)| there(n))
+        .min_by_key(|(_, n)| apart_squared(n.position, me.position))
+        .map(|(i, _)| i)
+}
+
+/// Whether `id` is a dead enemy with something left to take, as the pointer
+/// sees it ([`click_target`]).
+fn can_loot(g: &Game, id: EntityId) -> bool {
+    g.corpse_loot.get(&id).is_some_and(Option::is_none)
+        && g.world.unit(id).is_some_and(|u| !u.alive())
+}
+
+/// Whether the crosshair decides what the Interact key uses: the action
+/// camera is on and holds the mouse.
+fn crosshair_aims(g: &Game) -> bool {
+    g.rig.mode == Mode::Action && !g.rig.cursor_free
+}
+
+/// What the crosshair is on, when the player can use it from here. `over` is
+/// what it is on ([`hovered`]), and `Game::hover` has the distance. An object
+/// comes with whether its rules turn the player away.
+fn crosshair_target(
+    g: &Game,
+    placeables: Option<&openhero_state::phases::PhasedPlaceables>,
+    over: Option<Pick>,
+    taxis: bool,
+) -> Option<(InteractTarget, bool)> {
+    if !crosshair_aims(g) {
+        return None;
+    }
+    let (over, hover) = (over?, g.hover?);
+    match over {
+        Pick::Unit(_) => None,
+        Pick::Corpse(id) => (hover.distance_m <= play::interact::DEFAULT_INTERACT_REACH_M
+            && can_loot(g, id))
+        .then_some((InteractTarget::Corpse(id), false)),
+        Pick::Npc(i) => {
+            let n = g.npcs.get(i)?;
+            (hover.distance_m <= viewer::tune::Talk::current().interact_reach
+                && (talks_or_trades(g, n) || (taxis && !n.phased_out && is_taxi_droid(n))))
+            .then_some((InteractTarget::Npc(i), false))
+        }
+        Pick::Interactable(i) => {
+            // The list can have changed since the crosshair was looked at.
+            let item = g.interactables.get(i).filter(|item| item.id == hover.id)?;
+            (hover.distance_m <= item.reach_m && !item.restricted && !item.phased_out).then(|| {
+                let refused = object_use::refusal(g, placeables, item.id).is_some();
+                (InteractTarget::Object(i), refused)
+            })
+        }
+    }
+}
+
+/// The closest thing in reach that the player can use: an NPC who talks or
+/// trades, a taxi droid, a corpse with loot or an object.
+fn closest_target(
+    g: &Game,
+    placeables: Option<&openhero_state::phases::PhasedPlaceables>,
+    taxis: bool,
+) -> Option<InteractTarget> {
+    let me = g.world.unit(PLAYER)?;
+    let metres = |at: [i32; 3]| (apart_squared(at, me.position) as f32).sqrt() / 100.0;
+    let reach = talk_reach_squared();
+    let npcs = g
+        .npcs
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| apart_squared(n.position, me.position) <= reach)
+        .filter(|(_, n)| talks_or_trades(g, n) || (taxis && !n.phased_out && is_taxi_droid(n)))
+        .map(|(i, n)| (metres(n.position), InteractTarget::Npc(i)));
+    let corpses = g
+        .world
+        .units
+        .iter()
+        .filter(|u| u.id != PLAYER && can_loot(g, u.id))
+        .map(|u| (metres(u.position), InteractTarget::Corpse(u.id)))
+        .filter(|(away, _)| *away <= play::interact::DEFAULT_INTERACT_REACH_M);
+    let object = near_object(g, placeables)
+        .filter(|o| !o.refused)
+        .map(|o| (o.distance_m, InteractTarget::Object(o.index)));
+    npcs.chain(corpses)
+        .chain(object)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, target)| target)
+}
+
+/// What Interact uses from where the player stands. `over` is what the
+/// crosshair is on, and `taxis` is whether there is a taxi window to open.
+///
+/// The action camera uses what the crosshair is on, or else the closest thing.
+/// The classic camera uses a taxi droid (the clicked one, or one in reach when
+/// nobody there talks), then the NPC who was clicked or is nearest, and then
+/// the nearest object. Something that would turn the player away is never the
+/// target.
+fn target_in_reach(
+    g: &Game,
+    placeables: Option<&openhero_state::phases::PhasedPlaceables>,
+    over: Option<Pick>,
+    taxis: bool,
+) -> Option<InteractTarget> {
+    if g.rig.mode == Mode::Action {
+        return crosshair_target(g, placeables, over, taxis)
+            .filter(|(_, refused)| !refused)
+            .map(|(target, _)| target)
+            .or_else(|| closest_target(g, placeables, taxis));
+    }
+    let npc = near_npc_index(g);
+    if taxis
+        && let Some(droid) = near_taxi_droid(g)
+        && (npc.is_none() || is_picked(g, &g.npcs[droid]))
+    {
+        return Some(InteractTarget::Npc(droid));
+    }
+    npc.map(InteractTarget::Npc).or_else(|| {
+        near_object(g, placeables)
+            .filter(|o| !o.refused)
+            .map(|o| InteractTarget::Object(o.index))
+    })
+}
+
+/// Whether `n` has the same spawner as the NPC the player clicked.
+fn is_picked(g: &Game, n: &Npc) -> bool {
+    g.picked_npc
+        .and_then(|i| g.npcs.get(i))
+        .is_some_and(|picked| picked.record == n.record)
+}
+
+/// Whether Interact opens the taxi window at `n` and does not talk to it. In
+/// the classic camera a droid with something to say is talked to, unless the
+/// player clicked it.
+fn opens_taxi(g: &Game, n: &Npc, taxis: bool) -> bool {
+    taxis
+        && is_taxi_droid(n)
+        && (g.rig.mode == Mode::Action || is_picked(g, n) || !talks_or_trades(g, n))
+}
+
+/// Whether something keeps the player from using the world: a menu, a
+/// conversation, the character creator, a defeat or the ability wheel. The
+/// HUD's windows are not in here ([`interact`] says why).
+fn interact_held_back(g: &Game) -> bool {
+    g.menu.open
+        || g.flash_prefs_open
+        || g.talk.is_some()
+        // A scene that still fades in. Leaving it undoes what happens in it.
+        || g.scene.open().is_some()
+        || g.creating
+        || g.defeat.is_some()
+        || g.ability_wheel.open
+        || g.world.unit(PLAYER).is_none_or(|u| !u.alive())
+}
+
+/// What the Interact key would use now. `None` when nothing in reach can be
+/// used, and while a window or anything else covers the game.
+pub fn interact_target(
+    g: &Game,
+    placeables: Option<&openhero_state::phases::PhasedPlaceables>,
+) -> Option<InteractTarget> {
+    if interact_held_back(g) || g.flash_window_open {
+        return None;
+    }
+    let taxis = openhero_state::hooks().flash_hud_compiled;
+    target_in_reach(g, placeables, hovered(), taxis)
+}
+
+/// Writes [`interact_target`] into the game once a frame, for the marker over
+/// the target. It runs after the world has moved, so the indices in it fit the
+/// lists the HUD then reads.
+pub fn update_interact_target(
+    mut game: ResMut<Game>,
+    phased_placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
+    flash_input: Option<Res<openhero_state::FlashInputState>>,
+    picker: Option<Res<viewer::chooser::Picker>>,
+) {
+    let covered = picker.is_some() || flash_input.is_some_and(|f| f.charselect_active);
+    let target = if covered {
+        None
+    } else {
+        interact_target(&game, phased_placeables.as_deref())
+    };
+    // Writing marks the whole game as changed, so it is done only for a change.
+    if game.interact_target != target {
+        game.interact_target = target;
+    }
 }
 
 /// A left click in the classic camera targets what is under the cursor, as
@@ -2402,9 +2685,22 @@ pub fn report_mission_changes_in_area(
     }
 }
 
-/// The Interact action opens the nearest spawner's conversation when the
-/// player is close enough. No name is assumed: the area load follows the
-/// spawner -> NPC -> conversation fields and keeps the resulting spec.
+/// The Interact action uses what [`interact_target`] picks. No name is assumed
+/// for an NPC's conversation: the area load follows the spawner -> NPC ->
+/// conversation fields and keeps the resulting spec.
+///
+/// The target is picked again here and not read from `Game::interact_target`.
+/// That one is from the end of the last frame, and since then the crosshair
+/// has moved and a click may have picked another NPC. Both come from the same
+/// rule, so the marker and the key agree.
+///
+/// A right click on an NPC comes through here too. It still works with one of
+/// the HUD's windows open, because the player pointed at the NPC. The key also
+/// works then in the classic camera, as in SWTOR. In the action camera it does
+/// nothing, because a window has the mouse and no marker shows.
+///
+/// With nothing in reach to use, the key asks the holocom to answer a call.
+#[allow(clippy::too_many_arguments)]
 pub fn interact(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
@@ -2413,146 +2709,109 @@ pub fn interact(
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
     phased_placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
+    flash_input: Option<Res<openhero_state::FlashInputState>>,
 ) {
-    if !std::mem::take(&mut game.interact) {
+    // The holocom takes this in the frame it is set. Without a HUD nobody
+    // does, and an old press must not answer a later call.
+    if game.answer_call {
+        game.answer_call = false;
+    }
+    if !game.interact {
         return;
     }
-    if game.menu.open || game.flash_prefs_open || game.talk.is_some() {
-        return;
-    }
-    // Action Mode reticle-first interact execution: prioritize the entity
-    // currently highlighted by the center-screen reticle before falling back
-    // to nearest-in-reach proximity interaction.
-    if game.rig.mode == Mode::Action
-        && !game.rig.cursor_free
-        && let Some(pick) = hovered()
+    game.interact = false;
+    let by_key = game.frame.pressed.contains(&Action::Interact);
+    if interact_held_back(&game)
+        || (by_key && game.flash_window_open && game.rig.mode == Mode::Action)
+        || flash_input.is_some_and(|f| f.charselect_active)
     {
-        let player_pos = walk.feet(&game.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
-        match pick {
-            Pick::Corpse(id) => {
-                let reach = play::interact::DEFAULT_INTERACT_REACH_M;
-                if game.hover.is_some_and(|h| h.distance_m <= reach) {
-                    game.loot_request = Some(id);
-                    return;
-                }
-            }
-            Pick::Npc(i) => {
-                let reach = viewer::tune::Talk::current().interact_reach;
-                if game.hover.is_some_and(|h| h.distance_m <= reach) {
-                    game.picked_npc = Some(i);
-                }
-            }
-            Pick::Interactable(i) => {
-                if let Some(item) = game.interactables.get(i) {
-                    let hover = play::interact::resolve_hover(player_pos, item);
-                    if hover.state == play::interact::CursorState::Valid {
-                        let (id, name, record, pos, channel_ms, kind) = (
-                            item.id,
-                            item.name.clone(),
-                            item.record.clone(),
-                            item.position,
-                            item.channel_ms,
-                            item.kind,
-                        );
-                        if let Some(why) =
-                            object_use::refusal(&game, phased_placeables.as_deref(), id)
-                        {
-                            game.log.push(why);
-                            return;
-                        }
-                        if let (Some(install), Some(catalog)) =
-                            (shared_install.as_deref(), shared_catalog.as_deref())
-                        {
-                            let area_id = current_area_id();
-                            (openhero_state::hooks().run_on_interact)(
-                                &record,
-                                &area_id,
-                                &install.0,
-                                &catalog.0,
-                                Some(pos),
-                            );
-                        }
-                        if channel_ms > 0 {
-                            game.interact_channel = Some(play::interact::InteractChannel::start(
-                                id,
-                                game.world.now,
-                                channel_ms,
-                                player_pos,
-                            ));
-                            game.log.push(format!("activating {name}..."));
-                            info!("interact: using {name} for {channel_ms} ms");
-                        } else if kind == play::interact::InteractableKind::Door {
-                            toggle_door_at(&mut game, &mut walk, i, door_colliders.as_deref());
-                            game.used_object = Some(id);
-                        } else if kind == play::interact::InteractableKind::Taxi {
-                            (openhero_state::hooks().use_taxi_pad)(pos);
-                            game.log.push(format!("used {name}"));
-                        } else {
-                            game.used_object = Some(id);
-                        }
-                        return;
-                    }
-                }
-            }
-            Pick::Unit(_) => {}
-        }
+        return;
     }
-    // A taxi's droid opens the taxi window, as using its pad does: the
-    // clicked one first, else one in reach when nobody there talks.
-    if openhero_state::hooks().flash_hud_compiled {
-        let picked = game.picked_npc.and_then(|i| game.npcs.get(i));
-        let droid = near_taxi_droid(&game)
-            .filter(|d| picked.is_some_and(|p| p.record == d.record) || near_npc(&game).is_none())
-            .map(|d| {
-                (
-                    to_bevy(d.position).to_array(),
-                    d.name.clone(),
-                    d.record.clone(),
-                )
-            });
-        if let Some((at, name, record)) = droid {
-            if let (Some(install), Some(catalog)) =
-                (shared_install.as_deref(), shared_catalog.as_deref())
-            {
-                let area_id = current_area_id();
-                let ctx = viewer_area::hydra_runner::ActorContext {
-                    self_actor: Some(record.clone()),
-                    object_self: Some(record.clone()),
-                    instigator: Some("player".to_string()),
-                    phase_owner: Some("player".to_string()),
-                    self_pos: Some(at),
-                    ..Default::default()
-                };
-                for script in npc_hydra_scripts(&install.0, &catalog.0, &record) {
-                    viewer_area::hydra_runner::enqueue_event(
-                        &script,
-                        "On Interact",
-                        &area_id,
-                        false,
-                        ctx.clone(),
-                    );
-                }
-            }
-            (openhero_state::hooks().use_taxi_pad)(at);
-            game.log.push(format!("used {name}"));
+    let placeables = phased_placeables.as_deref();
+    let over = hovered();
+    let taxis = openhero_state::hooks().flash_hud_compiled;
+    // The NPC under the crosshair becomes the picked one, even one who has
+    // nothing to say: a trainer is greeted below.
+    if crosshair_aims(&game)
+        && let Some(Pick::Npc(i)) = over
+        && game
+            .hover
+            .is_some_and(|h| h.distance_m <= viewer::tune::Talk::current().interact_reach)
+    {
+        game.picked_npc = Some(i);
+    }
+    let aimed = crosshair_target(&game, placeables, over, taxis);
+    let target = target_in_reach(&game, placeables, over, taxis);
+    // With nobody to talk to, the picked NPC is greeted, unless the player
+    // points at something else to use.
+    if !matches!(target, Some(InteractTarget::Npc(_)))
+        && aimed.is_none()
+        && near_npc_index(&game).is_none()
+    {
+        crate::armory::greet_picked_npc(&game);
+    }
+    let npc = match target {
+        Some(InteractTarget::Corpse(id)) => {
+            game.loot_request = Some(id);
             return;
         }
-    }
-    let Some(npc) = near_npc(&game).cloned() else {
-        crate::armory::greet_picked_npc(&game);
-        // Nobody to talk to: the mission object, chest, terminal, or door in
-        // reach is used, as the interact key uses one in SWTOR.
-        use_near_object(
-            &mut game,
-            index.loaded(),
-            &mut walk,
-            door_colliders.as_deref(),
-            shared_install.as_deref(),
-            shared_catalog.as_deref(),
-            phased_placeables.as_deref(),
-        );
-        return;
+        Some(InteractTarget::Npc(i)) => game.npcs[i].clone(),
+        // An object that turns the player away is not a target, but it still
+        // says why: the one under the crosshair, or else the nearest.
+        Some(InteractTarget::Object(_)) | None => {
+            let object = match (target, aimed) {
+                (Some(InteractTarget::Object(n)), _)
+                | (None, Some((InteractTarget::Object(n), _))) => Some(n),
+                _ => near_object(&game, placeables).map(|o| o.index),
+            };
+            if let Some(n) = object {
+                use_object(
+                    &mut game,
+                    n,
+                    &mut walk,
+                    door_colliders.as_deref(),
+                    shared_install.as_deref(),
+                    shared_catalog.as_deref(),
+                    placeables,
+                );
+            }
+            if target.is_none() && by_key {
+                game.answer_call = true;
+            }
+            return;
+        }
     };
+    // A taxi's droid opens the taxi window, as using its pad does.
+    if opens_taxi(&game, &npc, taxis) {
+        let at = to_bevy(npc.position).to_array();
+        if let (Some(install), Some(catalog)) =
+            (shared_install.as_deref(), shared_catalog.as_deref())
+        {
+            let area_id = current_area_id();
+            let ctx = viewer_area::hydra_runner::ActorContext {
+                self_actor: Some(npc.record.clone()),
+                object_self: Some(npc.record.clone()),
+                instigator: Some("player".to_string()),
+                phase_owner: Some("player".to_string()),
+                self_pos: Some(at),
+                ..Default::default()
+            };
+            for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
+                viewer_area::hydra_runner::enqueue_event(
+                    &script,
+                    "On Interact",
+                    &area_id,
+                    false,
+                    ctx.clone(),
+                );
+            }
+        }
+        (openhero_state::hooks().use_taxi_pad)(at);
+        game.log.push(format!("used {}", npc.name));
+        return;
+    }
+    // Leaving the conversation undoes its greeting too.
+    game.begin_scene();
     // Fire `On Interact` on the NPC's Hydra script when interacted with.
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         let area_id = current_area_id();
@@ -2705,9 +2964,10 @@ fn raise_guard(g: &mut Game, f: &Frame) {
     }
 }
 
-/// A movement key goes down at `now_ms` of real time. The second quick press
-/// of the same key rolls that way, as the camera sees it, whichever other
-/// keys are held. The movement keys are always W, A, S and D.
+/// A movement key goes down at `now_ms` of real time, after the mapper took
+/// it. The second quick press of the same key rolls that way, as the camera
+/// sees it, whichever other keys are held. W and S always move forward and
+/// back, and the turn and strafe keys are the player's own bindings.
 fn double_tap(g: &mut Game, key: KeyCode, now_ms: u64) {
     if !action_camera(g) || !g.world.rules.dodge || !g.menu.gameplay.action_double_tap_dodge {
         return;
@@ -2715,9 +2975,11 @@ fn double_tap(g: &mut Game, key: KeyCode, now_ms: u64) {
     let dir = match key {
         KeyCode::KeyW => (0, 1),
         KeyCode::KeyS => (0, -1),
-        KeyCode::KeyA => (-1, 0),
-        KeyCode::KeyD => (1, 0),
-        _ => return,
+        _ => match g.mapper.action_of(&Source::Key(key_name(key))) {
+            Some(Action::TurnLeft | Action::StrafeLeft) => (-1, 0),
+            Some(Action::TurnRight | Action::StrafeRight) => (1, 0),
+            _ => return,
+        },
     };
     if let Some((dx, dy)) = g.action_double_tap.tap(dir, now_ms) {
         drop_charge(g);
@@ -3999,7 +4261,7 @@ pub fn fire(g: &mut Game, p: Press) {
     // Automatic soft-aim assist in Action Mode: smoothly orient the character
     // toward the target without jerking camera yaw.
     if g.rig.mode == Mode::Action
-        && let Aim::Target(tid) = aim
+        && let Some(tid) = faced_by(g, ability, aim)
         && let (Some(me), Some(tu)) = (g.world.unit(PLAYER), g.world.unit(tid))
     {
         let to = |p: [i32; 3]| p.map(|v| v as f32);
@@ -4012,6 +4274,22 @@ pub fn fire(g: &mut Game, p: Press) {
         g.action_weapon_drawn = true;
     }
     g.queued.push(Intent::Use { ability, aim });
+}
+
+/// The unit the player turns to when they use `ability` with `aim`. A heal
+/// that goes to its caster turns them to nobody, also with an enemy targeted.
+fn faced_by(g: &Game, ability: AbilityId, aim: Aim) -> Option<EntityId> {
+    let asked = match aim {
+        Aim::Target(t) => Some(t),
+        _ => None,
+    };
+    let heals = g.world.ability(ability).is_some_and(|d| d.heal.is_some());
+    let target = if heals {
+        Some(g.world.heal_recipient(PLAYER, ability, asked))
+    } else {
+        asked
+    };
+    target.filter(|t| *t != PLAYER)
 }
 
 /// Follows the mouse or center-screen reticle with the ground reticle while a
@@ -4389,6 +4667,62 @@ fn follow_free_shot(g: &mut Game, walk: &Walk) {
             reach as f32 / 100.0,
         ));
     }
+}
+
+/// Who the heal of the `Event::Used` at `at` in the world's events goes to, or
+/// the ground it was put on, in the simulation's centimetres. The effects of
+/// its use play there. The unit's own target is often an enemy, whom a heal
+/// never goes to. `aim` is how the player aimed it in this step. `None` when
+/// the ability heals nobody.
+fn heal_used_on(
+    w: &World,
+    at: usize,
+    aim: Option<Aim>,
+) -> Option<(Option<EntityId>, Option<[i32; 3]>)> {
+    let Event::Used { by, ability, .. } = *w.events.get(at)? else {
+        return None;
+    };
+    let def = w.ability(ability).filter(|d| d.heal.is_some())?;
+    // A cast or a channel keeps its own target, whatever the player targets
+    // next.
+    if let Some(u) = w.unit(by)
+        && let Some(act) = u.caster.activating
+        && w.abilities
+            .get(act.ability as usize)
+            .is_some_and(|d| d.id == ability)
+    {
+        if let Some(t) = act.target {
+            return Some((Some(EntityId(t)), None));
+        }
+        if u.cast_ground.is_some() {
+            return Some((None, u.cast_ground));
+        }
+    }
+    if let Some(Aim::Ground(place)) = aim {
+        let cm = place.map(|v| (v * 100.0).round() as i32);
+        return Some((None, Some(cm)));
+    }
+    // An instant heal has landed already. An area of healing lands on the unit
+    // in its middle first. One that still flies has healed nobody, so what
+    // this finds would be a tick of an older heal.
+    let healed = w.events[at + 1..]
+        .iter()
+        .filter(|_| def.travel.is_none())
+        .find_map(|e| match *e {
+            Event::Healed {
+                by: b,
+                on,
+                ability: a,
+                ..
+            } if b == by && a == ability => Some(on),
+            _ => None,
+        });
+    let asked = match aim {
+        Some(Aim::Target(t)) => Some(t),
+        _ => None,
+    };
+    let on = healed.unwrap_or_else(|| w.heal_recipient(by, ability, asked));
+    Some((Some(on), None))
 }
 
 /// Who an attack along the crosshair was drawn at: nobody when it has no
@@ -5528,12 +5862,18 @@ pub fn step(
     // Using an ability on a target turns you to face it (when auto_face_target is enabled).
     let tuned_combat = viewer::tune::Movement::current();
     if g.menu.gameplay.auto_face_target && tuned_combat.auto_face_target > 0.5 {
-        let aimed_at = intents.iter().find_map(|(_, i)| match i {
+        let aimed_at = intents.iter().find_map(|(_, i)| match *i {
             Intent::Use {
-                aim: Aim::Target(t),
-                ..
-            } => Some(*t),
-            Intent::Use { aim: Aim::None, .. } => g.world.unit(PLAYER).and_then(|u| u.target),
+                ability,
+                aim: aim @ Aim::Target(_),
+            } => faced_by(g, ability, aim),
+            Intent::Use {
+                ability,
+                aim: Aim::None,
+            } => {
+                let target = g.world.unit(PLAYER).and_then(|u| u.target);
+                faced_by(g, ability, target.map_or(Aim::None, Aim::Target))
+            }
             _ => None,
         });
         if let (Some(me), Some(t)) = (g.world.unit(PLAYER), aimed_at.and_then(|t| g.world.unit(t)))
@@ -5564,11 +5904,15 @@ pub fn step(
         if me.god_mode && me.hp < me.max_hp {
             me.hp = me.max_hp;
         }
-        me.speed = if g.walking {
+        // The walk toggle and a small tilt of the stick both walk.
+        me.speed = if g.walking || g.frame.stick_walk {
             sim::WALK_SPEED
         } else {
             sim::BASE_RUN_SPEED
         };
+    }
+    if g.frame.stick_walk {
+        walk_by_stick(&g.world, &mut intents);
     }
     if *post_step_events > 0 {
         let keep = g.world.events.len().saturating_sub(*post_step_events);
@@ -5686,7 +6030,9 @@ pub fn step(
     if let Some(ch) = g.interact_channel {
         let pos = walk.feet(&g.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
         let hurt = channel_broken_by_damage(&g.interactables, ch.target_id, &g.world.events);
-        if ch.broken_by_move(pos) || jumping || hurt {
+        // Nothing can be gained while a scene holds saving back, so the object
+        // stays as it is for later.
+        if ch.broken_by_move(pos) || jumping || hurt || g.saves_held() {
             g.interact_channel = None;
             g.log.push("interaction cancelled".into());
         } else if ch.finished(g.world.now) {
@@ -5993,7 +6339,14 @@ pub fn step(
     if g.world.events.iter().any(attacked) {
         g.struck_along = along.and_then(|(ability, struck)| Some((ability, struck?)));
     }
-    for e in &g.world.events {
+    // How the player aimed an ability in this step.
+    let aimed = |ability: AbilityId| {
+        intents.iter().rev().find_map(|(who, i)| match *i {
+            Intent::Use { ability: a, aim } if *who == PLAYER && a == ability => Some(aim),
+            _ => None,
+        })
+    };
+    for (at, e) in g.world.events.iter().enumerate() {
         match *e {
             Event::CastBroken { by, ability } => {
                 fx_stops.0.push((by, Some(ability)));
@@ -6186,6 +6539,8 @@ pub fn step(
             }
             _ => {}
         }
+        // Where a heal that was aimed at the ground was put.
+        let mut healed_ground = None;
         // The combat result each hit shows, by the client's numbers: 1 hit,
         // 32 critical hit, 63 glancing hit (a shielded hit), 3 resisted,
         // and 30, 31, 53 and 62 for a miss, a parry, a deflection and a
@@ -6200,8 +6555,12 @@ pub fn step(
                             sim::TargetRule::SelfOrNone | sim::TargetRule::Friendly
                         )
                 });
+                let aim = if by == PLAYER { aimed(ability) } else { None };
                 let target = if self_only {
                     Some(by)
+                } else if let Some((on, ground)) = heal_used_on(&g.world, at, aim) {
+                    healed_ground = ground.map(to_bevy);
+                    on
                 } else if let Some((_, struck)) =
                     along.filter(|(a, _)| by == PLAYER && *a == ability)
                 {
@@ -6300,7 +6659,9 @@ pub fn step(
                 }
                 pt
             };
-            let ground_pos = if is_ground_aoe {
+            let ground_pos = if let Some(place) = healed_ground {
+                Some(snap_to_floor(place))
+            } else if is_ground_aoe {
                 if let Some(tid) = target
                     && let Some(tu) = g.world.unit(tid)
                 {
@@ -7764,6 +8125,12 @@ mod respawn_tests {
 
     const FOE: EntityId = EntityId(7);
 
+    /// Uses the nearest object, as Interact does with nobody to talk to.
+    fn use_near(g: &mut Game, walk: &mut Walk) {
+        let n = near_object(g, None).expect("an object in reach").index;
+        use_object(g, n, walk, None, None, None, None);
+    }
+
     fn downed_foe() -> World {
         let mut w = World::default();
         let mut foe = sim::Unit::new(FOE, 60_000, [500, 0, 0], true);
@@ -8268,7 +8635,7 @@ mod respawn_tests {
         ];
 
         // Keyboard interact opens unlocked door without softlocking.
-        use_near_object(&mut g, None, &mut walk, None, None, None, None);
+        use_near(&mut g, &mut walk);
         assert!(!g.interactables[0].closed);
         assert_eq!(g.used_object, Some(1_000_010));
         g.used_object = None;
@@ -8345,7 +8712,7 @@ mod respawn_tests {
         );
         g.interactables[0].position = [50.0, 0.0, 0.0];
         g.interactables[1].position = [1.5, 0.0, 0.0];
-        use_near_object(&mut g, None, &mut walk, None, None, None, None);
+        use_near(&mut g, &mut walk);
         assert!(
             !g.interactables[1].closed,
             "player must still toggle door open"
@@ -8440,7 +8807,7 @@ mod respawn_tests {
     }
 
     #[test]
-    fn use_near_object_triggers_loot_chest_and_credits_skip_hidden_quests() {
+    fn using_the_near_object_triggers_loot_chest_and_credits_skip_hidden_quests() {
         let mut g = crate::new_game(false);
         let mut walk = Walk::default();
         g.interactables.push(play::interact::Interactable {
@@ -8460,7 +8827,7 @@ mod respawn_tests {
             use_ability: None,
         });
 
-        use_near_object(&mut g, None, &mut walk, None, None, None, None);
+        use_near(&mut g, &mut walk);
         assert_eq!(g.used_object, Some(1_000_020));
     }
 
@@ -9365,6 +9732,13 @@ mod action_control_tests {
         assert!(!wheel_allowed(&g));
     }
 
+    /// `g` with the keys of `keys` instead of the ones saved on this machine.
+    fn with_keys(mut g: Game, keys: input::Profile) -> Game {
+        let pad = input::Profile::gamepad_action();
+        g.mapper = input::Mapper::new(vec![keys, pad]);
+        g
+    }
+
     /// The program's input system on `g`, without a window.
     fn input_app(g: Game) -> App {
         let mut app = App::new();
@@ -9465,7 +9839,7 @@ mod action_control_tests {
     #[test]
     fn two_quick_taps_roll_the_way_the_camera_sees_the_key() {
         use KeyCode::{KeyA, KeyD, KeyW};
-        let mut app = input_app(game(BLADE));
+        let mut app = input_app(with_keys(game(BLADE), input::Profile::keyboard_action()));
         input_frame(&mut app, 1_000, &[KeyW]);
         input_frame(&mut app, 100, &[]);
         input_frame(&mut app, 100, &[KeyW]);
@@ -9485,6 +9859,154 @@ mod action_control_tests {
         let rolled = rolls(&mut app);
         assert_eq!(rolled.len(), 1);
         assert!(rolled[0].0.abs() < 1e-4 && (rolled[0].1 + 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rebound_keys_turn_and_strafe_the_character() {
+        use KeyCode::{KeyA, KeyJ, KeyK, KeyQ};
+        let none = Modifiers::default();
+        let mut keys = input::Profile::keyboard_mouse();
+        keys.rebind(Action::TurnLeft, Source::Key("KeyJ".into()), none);
+        keys.rebind(Action::StrafeRight, Source::Key("KeyK".into()), none);
+        let mut g = with_keys(game(BLADE), keys);
+        g.style = CombatStyle::Classic;
+        g.rig.mode = Mode::Classic;
+        g.facing = 0.0;
+        let mut app = input_app(g);
+        let steers = |app: &mut App, keys: &[KeyCode]| {
+            input_frame(app, 100, keys);
+            let g = app.world().resource::<Game>();
+            (g.steer_keys.turn, g.steer_keys.strafe)
+        };
+        assert_eq!(steers(&mut app, &[KeyJ]), (-1.0, 0.0));
+        let g = app.world().resource::<Game>();
+        assert!(g.facing != 0.0 && g.movement == (0.0, 0.0));
+        assert_eq!(steers(&mut app, &[KeyK]), (0.0, 1.0));
+        assert!(app.world().resource::<Game>().movement != (0.0, 0.0));
+        assert_eq!(steers(&mut app, &[KeyQ, KeyJ]), (-1.0, -1.0));
+        // The old key does nothing any more.
+        assert_eq!(steers(&mut app, &[KeyA]), (0.0, 0.0));
+        assert_eq!(app.world().resource::<Game>().movement, (0.0, 0.0));
+
+        // The action camera moves sideways with the turn keys as well.
+        let mut g = app.world_mut().resource_mut::<Game>();
+        g.style = CombatStyle::Action;
+        g.rig.mode = Mode::Action;
+        g.rig.yaw = 0.0;
+        input_frame(&mut app, 100, &[KeyJ]);
+        let left = app.world().resource::<Game>().movement;
+        input_frame(&mut app, 100, &[KeyK]);
+        let right = app.world().resource::<Game>().movement;
+        assert!((left.0 + 1.0).abs() < 1e-4 && (right.0 - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_small_tilt_of_the_stick_walks_without_the_walk_toggle() {
+        let mut g = with_keys(game(BLADE), input::Profile::keyboard_action());
+        g.menu.gameplay.autoplay = false;
+        g.walking = false;
+        // One frame with the stick forward: whether it walks, and how far the
+        // player asks to go.
+        let push = |g: &mut Game, raw: f32| {
+            g.mapper.axis(PadAxis::LeftY, raw);
+            let f = g.mapper.finish(0.016);
+            steer(g, &f, 0.016);
+            let walks = stick_walks(g, &f);
+            assert!(!g.walking, "the toggle stays off");
+            (walks, g.movement.0.hypot(g.movement.1))
+        };
+        for mode in [Mode::Action, Mode::Classic] {
+            g.rig.mode = mode;
+            for (raw, walks) in [(0.35, true), (1.0, false)] {
+                let (walked, length) = push(&mut g, raw);
+                assert_eq!(walked, walks, "{raw}");
+                assert!((length - 1.0).abs() < 1e-4, "{length}");
+            }
+        }
+        // A held combat sprint goes before the small tilt.
+        push(&mut g, 0.0);
+        me(&mut g).action_sprinting = true;
+        assert!(!push(&mut g, 0.35).0);
+        me(&mut g).action_sprinting = false;
+
+        // A walk covers 8 cm a tick, also with a speed buff.
+        let step = |g: &Game| {
+            let mut intents = [
+                (PLAYER, Intent::Move { x: 0.0, y: 1.0 }),
+                (FOE, Intent::Move { x: 0.0, y: 1.0 }),
+            ];
+            walk_by_stick(&g.world, &mut intents);
+            intents.map(|(_, i)| match i {
+                Intent::Move { y, .. } => y,
+                _ => unreachable!(),
+            })
+        };
+        me(&mut g).speed = sim::WALK_SPEED;
+        assert_eq!(step(&g), [1.0, 1.0]);
+        me(&mut g).speed = sim::SPRINT_SPEED;
+        let [mine, theirs] = step(&g);
+        let covered = mine * g.world.speed_of(PLAYER) as f32;
+        assert!((covered - sim::WALK_SPEED as f32).abs() < 1e-3);
+        assert_eq!(theirs, 1.0);
+    }
+
+    #[test]
+    fn a_heals_effects_go_to_who_it_heals() {
+        const ALLY: EntityId = EntityId(901);
+        const HEAL: AbilityId = AbilityId(9_010);
+        const CHANNEL: AbilityId = AbilityId(9_011);
+        const GROUND: AbilityId = AbilityId(9_012);
+        let amount = sim::Heal {
+            coefficient: 1.0,
+            standard_health: 100.0,
+            share: (0.05, 0.05),
+        };
+        let mut g = game(BLADE);
+        let at = me(&mut g).position;
+        let ally = sim::Unit::new(ALLY, 1_000_000, [at[0] + 300, at[1], at[2]], false);
+        g.world.units.push(ally);
+        let instant = sim::AbilityDef::healing(HEAL, amount, 3_000);
+        let mut channel = sim::AbilityDef::healing(CHANNEL, amount, 3_000);
+        channel.activation = Some(swtor_prep::combat::Activation::channel(3_000, 1_000, false));
+        let mut ground = sim::AbilityDef::healing(GROUND, amount, 3_000);
+        ground.target_rule = sim::TargetRule::GroundAoE;
+        ground.aoe = sim::AoE::GroundCircle {
+            radius_cm: 500,
+            max_targets: 8,
+        };
+        g.world.abilities.extend([instant, channel, ground]);
+        let used = |g: &mut Game, ability: AbilityId, aim: Aim| {
+            let u = me(g);
+            u.caster.activating = None;
+            u.gcd_until = 0;
+            g.world.step(&[(PLAYER, Intent::Use { ability, aim })]);
+            let events = &g.world.events;
+            let at = events
+                .iter()
+                .position(|e| matches!(e, Event::Used { by: PLAYER, .. }))
+                .unwrap_or_else(|| panic!("{ability:?} was not used: {events:?}"));
+            heal_used_on(&g.world, at, Some(aim))
+        };
+        for (target, to) in [(Some(FOE), PLAYER), (None, PLAYER), (Some(ALLY), ALLY)] {
+            me(&mut g).target = target;
+            for ability in [HEAL, CHANNEL] {
+                for aim in [Aim::None, target.map_or(Aim::None, Aim::Target)] {
+                    let on = used(&mut g, ability, aim);
+                    assert_eq!(on, Some((Some(to), None)), "{ability:?} at {target:?}");
+                    // The character turns to a friend, never to an enemy.
+                    let faced = faced_by(&g, ability, target.map_or(Aim::None, Aim::Target));
+                    assert_eq!(faced, Some(to).filter(|t| *t != PLAYER));
+                }
+            }
+        }
+        // A heal put on the ground keeps its place.
+        let place = at.map(|v| v as f32 / 100.0);
+        let on = used(&mut g, GROUND, Aim::Ground(place));
+        assert_eq!(on, Some((None, Some(at))));
+        // An attack is no heal.
+        me(&mut g).target = Some(FOE);
+        me(&mut g).facing_deg = 0;
+        assert_eq!(used(&mut g, GUN, Aim::Target(FOE)), None);
     }
 
     #[test]
@@ -9700,5 +10222,374 @@ mod action_control_tests {
         g.world.step(&[(PLAYER, Intent::Use { ability: GUN, aim })]);
         follow_free_shot(&mut g, &walk);
         assert!(g.free_shot.is_none());
+    }
+}
+
+/// What the Interact key uses, without a window.
+#[cfg(test)]
+mod interact_target_tests {
+    use super::*;
+    use play::interact::{
+        CursorAction, CursorState, DEFAULT_INTERACT_REACH_M, HoverResult, Interactable,
+        InteractableKind,
+    };
+
+    const BODY: EntityId = EntityId(900);
+
+    /// A game with nobody and nothing near the player, who stands at the
+    /// origin.
+    fn game(mode: Mode) -> Game {
+        let mut g = crate::new_game(false);
+        g.world.units.retain(|u| u.id == PLAYER);
+        g.world.units[0].position = [0; 3];
+        g.npcs.clear();
+        g.interactables.clear();
+        g.picked_npc = None;
+        g.hover = None;
+        g.rig.mode = mode;
+        g.rig.cursor_free = false;
+        g
+    }
+
+    /// An NPC `x` centimetres away who talks.
+    fn talker(g: &mut Game, record: &str, x: i32) -> usize {
+        g.npcs.push(Npc {
+            name: record.into(),
+            record: record.into(),
+            position: [x, 0, 0],
+            conversation: Some("cnv.a".into()),
+            screen_name: None,
+            phased_out: false,
+            vendor_packages: vec![],
+            vendor_repair: false,
+        });
+        g.npcs.len() - 1
+    }
+
+    /// A terminal `x` metres away.
+    fn terminal(g: &mut Game, id: u64, x: f32) -> usize {
+        g.interactables.push(Interactable {
+            id,
+            name: format!("Terminal {id}"),
+            record: format!("plc.test.terminal_{id}"),
+            kind: InteractableKind::Terminal,
+            position: [x, 0.0, 0.0],
+            bounds: None,
+            reach_m: DEFAULT_INTERACT_REACH_M,
+            channel_ms: 0,
+            restricted: false,
+            phased_out: false,
+            closed: false,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        });
+        g.interactables.len() - 1
+    }
+
+    /// A dead enemy `x` centimetres away, with loot.
+    fn corpse(g: &mut Game, x: i32) {
+        let mut u = sim::Unit::new(BODY, 100, [x, 0, 0], true);
+        u.hp = 0;
+        g.world.units.push(u);
+        g.corpse_loot.insert(BODY, None);
+    }
+
+    /// The pointer's answer for something `distance_m` away.
+    fn over(g: &mut Game, id: u64, distance_m: f32) {
+        g.hover = Some(HoverResult {
+            id,
+            action: CursorAction::Interact,
+            state: CursorState::Valid,
+            distance_m,
+        });
+    }
+
+    /// Rules that turn the player away from the object `id`.
+    fn refusing(id: u64) -> openhero_state::phases::PhasedPlaceables {
+        let mut meta = swtor_story::placeables::PlaceableMeta::default();
+        meta.rules.required_level = Some(1_000);
+        let mut placeables = openhero_state::phases::PhasedPlaceables::default();
+        placeables.push(openhero_state::phases::PhasedPlaceableEntry {
+            record: format!("plc.test.terminal_{id}"),
+            interactable_id: Some(id),
+            root_entity: Entity::PLACEHOLDER,
+            child_pieces: Default::default(),
+            marker_entity: None,
+            meta,
+            collision_instances: vec![],
+            blocks_walking: false,
+            door_lock: Default::default(),
+        });
+        placeables
+    }
+
+    /// One run of the Interact action. `key` is whether the key was pressed,
+    /// and not the mouse.
+    fn interact_once(
+        g: Game,
+        placeables: Option<openhero_state::phases::PhasedPlaceables>,
+        key: bool,
+    ) -> App {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.insert_resource(g)
+            .init_resource::<QuestIndex>()
+            .insert_resource(Walk::default());
+        if let Some(placeables) = placeables {
+            app.insert_resource(placeables);
+        }
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.interact = true;
+        game.frame = Frame::default();
+        if key {
+            game.frame.pressed.push(Action::Interact);
+        }
+        app.world_mut().run_system_once(interact).unwrap();
+        app
+    }
+
+    #[test]
+    fn a_scene_that_fades_in_holds_the_key_back() {
+        let mut g = game(Mode::Action);
+        terminal(&mut g, 1, 1.0);
+        assert!(interact_target(&g, None).is_some());
+        g.begin_scene();
+        assert_eq!(interact_target(&g, None), None);
+    }
+
+    #[test]
+    fn mailboxes_and_taxi_pads_need_no_aim_in_the_action_camera() {
+        for kind in [InteractableKind::Mailbox, InteractableKind::Taxi] {
+            let mut g = game(Mode::Action);
+            let n = terminal(&mut g, 1, 1.0);
+            g.interactables[n].kind = kind;
+            assert_eq!(
+                interact_target(&g, None),
+                Some(InteractTarget::Object(n)),
+                "{kind:?}"
+            );
+            // In the classic camera a click uses them, as in SWTOR.
+            g.rig.mode = Mode::Classic;
+            assert_eq!(interact_target(&g, None), None, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_crosshair_wins_in_reach_and_loses_out_of_reach() {
+        let mut g = game(Mode::Action);
+        let near = talker(&mut g, "spn.near", 100);
+        let far = talker(&mut g, "spn.far", 300);
+        let on = Some(Pick::Npc(far));
+        over(&mut g, far as u64, 3.0);
+        assert_eq!(
+            target_in_reach(&g, None, on, false),
+            Some(InteractTarget::Npc(far))
+        );
+        over(&mut g, far as u64, 30.0);
+        assert_eq!(
+            target_in_reach(&g, None, on, false),
+            Some(InteractTarget::Npc(near))
+        );
+        // A free cursor has no crosshair.
+        over(&mut g, far as u64, 3.0);
+        g.rig.cursor_free = true;
+        assert_eq!(
+            target_in_reach(&g, None, on, false),
+            Some(InteractTarget::Npc(near))
+        );
+    }
+
+    #[test]
+    fn someone_with_nothing_to_say_under_the_crosshair_is_no_target() {
+        let mut g = game(Mode::Action);
+        let idle = talker(&mut g, "spn.idle", 100);
+        g.npcs[idle].conversation = None;
+        let object = terminal(&mut g, 1, 2.0);
+        over(&mut g, idle as u64, 1.0);
+        assert_eq!(
+            target_in_reach(&g, None, Some(Pick::Npc(idle)), true),
+            Some(InteractTarget::Object(object))
+        );
+    }
+
+    #[test]
+    fn the_action_camera_takes_the_closest_of_every_kind() {
+        let mut g = game(Mode::Action);
+        let object = terminal(&mut g, 1, 3.5);
+        let closest = |g: &Game| target_in_reach(g, None, None, true);
+        assert_eq!(closest(&g), Some(InteractTarget::Object(object)));
+        let npc = talker(&mut g, "spn.guard", 300);
+        assert_eq!(closest(&g), Some(InteractTarget::Npc(npc)));
+        let droid = talker(&mut g, "spn.test.taxi.droid", 200);
+        g.npcs[droid].conversation = None;
+        assert_eq!(closest(&g), Some(InteractTarget::Npc(droid)));
+        // Without a taxi window the droid is of no use.
+        assert_eq!(
+            target_in_reach(&g, None, None, false),
+            Some(InteractTarget::Npc(npc))
+        );
+        corpse(&mut g, 100);
+        assert_eq!(closest(&g), Some(InteractTarget::Corpse(BODY)));
+        // Once it is empty it is passed over.
+        g.corpse_loot.insert(BODY, Some(0));
+        assert_eq!(closest(&g), Some(InteractTarget::Npc(droid)));
+        // The one the player clicked before does not go first here.
+        g.picked_npc = Some(npc);
+        assert_eq!(closest(&g), Some(InteractTarget::Npc(droid)));
+    }
+
+    #[test]
+    fn the_classic_camera_keeps_its_order() {
+        let mut g = game(Mode::Classic);
+        let target = |g: &Game| target_in_reach(g, None, None, true);
+        corpse(&mut g, 50);
+        assert_eq!(target(&g), None, "corpses are clicked");
+        let object = terminal(&mut g, 1, 0.5);
+        assert_eq!(target(&g), Some(InteractTarget::Object(object)));
+        let droid = talker(&mut g, "spn.test.taxi.droid", 100);
+        g.npcs[droid].conversation = None;
+        assert_eq!(target(&g), Some(InteractTarget::Npc(droid)));
+        let near = talker(&mut g, "spn.near", 200);
+        assert_eq!(target(&g), Some(InteractTarget::Npc(near)));
+        let far = talker(&mut g, "spn.far", 300);
+        assert_eq!(target(&g), Some(InteractTarget::Npc(near)));
+        g.picked_npc = Some(far);
+        assert_eq!(target(&g), Some(InteractTarget::Npc(far)));
+        g.picked_npc = Some(droid);
+        assert_eq!(target(&g), Some(InteractTarget::Npc(droid)));
+        assert!(opens_taxi(&g, &g.npcs[droid], true));
+        // The clicked one is out of reach.
+        g.npcs[far].position = [5_000, 0, 0];
+        g.picked_npc = Some(far);
+        assert_eq!(target(&g), Some(InteractTarget::Npc(near)));
+    }
+
+    #[test]
+    fn a_refusing_object_loses_to_a_usable_one() {
+        let refusing = refusing(1);
+        for mode in [Mode::Action, Mode::Classic] {
+            let mut g = game(mode);
+            let refuses = terminal(&mut g, 1, 1.0);
+            assert_eq!(target_in_reach(&g, Some(&refusing), None, false), None);
+            let usable = terminal(&mut g, 2, 3.0);
+            over(&mut g, 1, 1.0);
+            assert_eq!(
+                target_in_reach(
+                    &g,
+                    Some(&refusing),
+                    Some(Pick::Interactable(refuses)),
+                    false
+                ),
+                Some(InteractTarget::Object(usable))
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusing_object_says_why_and_leaves_the_key_to_a_call() {
+        let mut g = game(Mode::Classic);
+        terminal(&mut g, 1, 1.0);
+        g.log.clear();
+        let app = interact_once(g, Some(refusing(1)), true);
+        let g = app.world().resource::<Game>();
+        assert_eq!(g.used_object, None);
+        assert_eq!(g.log.len(), 1);
+        assert!(g.answer_call);
+    }
+
+    #[test]
+    fn nothing_is_the_target_while_something_covers_the_game() {
+        let covers: [fn(&mut Game); 7] = [
+            |g| g.menu.open = true,
+            |g| g.flash_prefs_open = true,
+            |g| g.flash_window_open = true,
+            |g| g.creating = true,
+            |g| g.ability_wheel.open = true,
+            |g| g.world.units[0].hp = 0,
+            |g| g.world.units.clear(),
+        ];
+        let mut g = game(Mode::Classic);
+        let npc = talker(&mut g, "spn.near", 100);
+        assert_eq!(interact_target(&g, None), Some(InteractTarget::Npc(npc)));
+        for cover in covers {
+            let mut g = game(Mode::Classic);
+            talker(&mut g, "spn.near", 100);
+            cover(&mut g);
+            assert_eq!(interact_target(&g, None), None);
+        }
+    }
+
+    #[test]
+    fn the_target_is_written_for_the_marker() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut g = game(Mode::Classic);
+        let npc = talker(&mut g, "spn.near", 100);
+        let mut app = App::new();
+        app.insert_resource(g);
+        app.world_mut()
+            .run_system_once(update_interact_target)
+            .unwrap();
+        assert_eq!(
+            app.world().resource::<Game>().interact_target,
+            Some(InteractTarget::Npc(npc))
+        );
+        app.insert_resource(openhero_state::FlashInputState {
+            typing: false,
+            charselect_active: true,
+        });
+        app.world_mut()
+            .run_system_once(update_interact_target)
+            .unwrap();
+        assert_eq!(app.world().resource::<Game>().interact_target, None);
+    }
+
+    #[test]
+    fn the_key_with_nothing_in_reach_asks_for_the_call() {
+        for (style, mode) in [
+            (CombatStyle::Classic, Mode::Classic),
+            (CombatStyle::Tactical, Mode::Classic),
+            (CombatStyle::Action, Mode::Classic),
+            (CombatStyle::Action, Mode::Action),
+        ] {
+            let mut g = game(mode);
+            g.style = style;
+            let app = interact_once(g, None, true);
+            assert!(app.world().resource::<Game>().answer_call);
+        }
+        // A click on somebody with nothing to say does not answer it.
+        let app = interact_once(game(Mode::Classic), None, false);
+        assert!(!app.world().resource::<Game>().answer_call);
+        // The key has something to use.
+        let mut g = game(Mode::Classic);
+        terminal(&mut g, 1, 1.0);
+        let app = interact_once(g, None, true);
+        let g = app.world().resource::<Game>();
+        assert_eq!((g.used_object, g.answer_call), (Some(1), false));
+        // A window stops the key only in the action camera.
+        for (mode, answers) in [(Mode::Action, false), (Mode::Classic, true)] {
+            let mut g = game(mode);
+            g.flash_window_open = true;
+            let app = interact_once(g, None, true);
+            assert_eq!(app.world().resource::<Game>().answer_call, answers);
+        }
+    }
+
+    #[test]
+    fn a_press_nobody_took_is_gone_a_frame_later() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = interact_once(game(Mode::Classic), None, true);
+        assert!(app.world().resource::<Game>().answer_call);
+        app.world_mut().run_system_once(interact).unwrap();
+        assert!(!app.world().resource::<Game>().answer_call);
+    }
+
+    #[test]
+    fn the_key_loots_the_closest_corpse_in_the_action_camera() {
+        let mut g = game(Mode::Action);
+        corpse(&mut g, 100);
+        let app = interact_once(g, None, true);
+        let g = app.world().resource::<Game>();
+        assert_eq!((g.loot_request, g.answer_call), (Some(BODY), false));
     }
 }

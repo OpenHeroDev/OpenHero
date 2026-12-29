@@ -741,6 +741,11 @@ fn save_current_to_slot(
     walk: Option<&viewer::Walk>,
     area: Option<&viewer::AreaPlay>,
 ) -> std::io::Result<SaveSlotMeta> {
+    if game.saves_held() {
+        return Err(std::io::Error::other(
+            "the game cannot be saved during a conversation or cutscene",
+        ));
+    }
     let dir = ::input::settings_dir()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no settings dir"))?;
     let cid = active_char_id();
@@ -814,6 +819,9 @@ fn load_slot_into_session(
     let dir = ::input::settings_dir()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no settings dir"))?;
     let meta = restore_save_slot(&dir, cid, slot_id)?;
+    // The slot takes the place of everything a scene changed.
+    game.forget_scene();
+    crate::story::forget_intro();
     crate::flash::built_saber::mark_changed();
     crate::flash::codex::reload();
     crate::flash::currencies::reload();

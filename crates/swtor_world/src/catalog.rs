@@ -401,6 +401,8 @@ impl PrototypeCatalog {
                         | "hyd"
                         | "cnv"
                         | "stg"
+                        // The camera templates that stages name.
+                        | "cam"
                         | "dyn"
                         | "qst"
                         | "class"

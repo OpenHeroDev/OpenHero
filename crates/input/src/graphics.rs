@@ -1,13 +1,13 @@
 //! The Graphics page's settings that are not window settings: the quality
 //! preset and the options it sets, bloom, gamma, anti-aliasing, texture
-//! filtering, shadow maps, view distance, grass, the colour-blind filter
-//! and the upscaler.
+//! filtering, shadow maps, view distance, grass, the colour-blind filter,
+//! the upscaler and dynamic resolution.
 //!
 //! The names on screen and the option list follow SWTOR's own Preferences
 //! window (its `Graphics_*` options and the labels in the preferences string
 //! table). The values each choice stands for are OpenHero's: the game's own
 //! numbers for most of these choices are not known. The game has no
-//! upscaler options; those three are OpenHero's own.
+//! upscaler or dynamic resolution options; those five are OpenHero's own.
 //!
 //! Window mode, resolution, vertical sync and the frame rate limit live in
 //! the viewer's `display.txt` instead, because they must be read before the
@@ -60,6 +60,27 @@ pub const UPSCALE_QUALITY: [(&str, f32); 5] = [
 pub const DEFAULT_UPSCALE_QUALITY: usize = 1;
 /// The upscaler's default sharpening strength, from 0 (none) to 1.
 pub const DEFAULT_UPSCALE_SHARPNESS: f32 = 0.5;
+
+/// The lowest and highest frame rate the player can choose as dynamic
+/// resolution's target, in frames per second. The setting is 0 for Auto.
+pub const DYNAMIC_RESOLUTION_FPS_MIN: u32 = 20;
+pub const DYNAMIC_RESOLUTION_FPS_MAX: u32 = 240;
+/// How far one step of the Target Frame Rate slider moves.
+pub const DYNAMIC_RESOLUTION_FPS_STEP: u32 = 5;
+
+/// Turns any number into a valid Target Frame Rate setting. A value that
+/// rounds to less than 10 becomes 0, which is Auto. Every other value is
+/// clamped to [`DYNAMIC_RESOLUTION_FPS_MIN`] and
+/// [`DYNAMIC_RESOLUTION_FPS_MAX`].
+pub fn snap_dynamic_resolution_fps(value: f32) -> u32 {
+    // The cast turns negative numbers and NaN into 0.
+    let fps = value.round() as u32;
+    if fps < DYNAMIC_RESOLUTION_FPS_MIN / 2 {
+        0
+    } else {
+        fps.clamp(DYNAMIC_RESOLUTION_FPS_MIN, DYNAMIC_RESOLUTION_FPS_MAX)
+    }
+}
 
 /// Texture anisotropy levels: the name on screen and the sampler's largest
 /// anisotropy (1 is plain trilinear filtering).
@@ -145,6 +166,11 @@ pub struct Graphics {
     pub upscale_quality: usize,
     /// Sharpening after upscaling, 0 to 1.
     pub upscale_sharpness: f32,
+    /// When true and the upscaler is FSR 1.0, the renderer chooses the 3D
+    /// world's resolution by itself to hold the target frame rate.
+    pub dynamic_resolution: bool,
+    /// Dynamic resolution's target in frames per second. 0 is Auto.
+    pub dynamic_resolution_fps: u32,
     /// When true, draws the on-screen FPS, CPU, RAM, and GPU overlay.
     pub show_perf_overlay: bool,
     /// When true, a lightsaber blade burns glowing marks into the walls and
@@ -195,6 +221,8 @@ impl Default for Graphics {
             upscaler: 0,
             upscale_quality: DEFAULT_UPSCALE_QUALITY,
             upscale_sharpness: DEFAULT_UPSCALE_SHARPNESS,
+            dynamic_resolution: false,
+            dynamic_resolution_fps: 0,
             show_perf_overlay: false,
             saber_marks: true,
             saber_smear: false,
@@ -439,10 +467,24 @@ impl Graphics {
         }
     }
 
+    /// True when dynamic resolution is on and the upscaler is FSR 1.0, the
+    /// only upscaler it works with. The upscaling quality is not used then.
+    pub fn dynamic_resolution_active(self) -> bool {
+        self.dynamic_resolution && self.upscaler() == UPSCALER_FSR
+    }
+
+    /// The target frame rate the player chose, or `None` for Auto.
+    pub fn dynamic_resolution_fps(self) -> Option<u32> {
+        (self.dynamic_resolution_fps > 0).then(|| {
+            self.dynamic_resolution_fps
+                .clamp(DYNAMIC_RESOLUTION_FPS_MIN, DYNAMIC_RESOLUTION_FPS_MAX)
+        })
+    }
+
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\nround_sabers {}\nhide_open_phase_walls {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\ndynamic_resolution {}\ndynamic_resolution_fps {}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\nround_sabers {}\nhide_open_phase_walls {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -460,6 +502,8 @@ impl Graphics {
             key(self.upscaler_name()),
             key(self.upscale_quality_name()),
             self.upscale_sharpness(),
+            u8::from(self.dynamic_resolution),
+            self.dynamic_resolution_fps().unwrap_or(0),
             u8::from(self.show_perf_overlay),
             u8::from(self.saber_marks),
             u8::from(self.saber_smear),
@@ -563,6 +607,14 @@ impl Graphics {
                     self.upscale_sharpness = v.clamp(0.0, 1.0);
                 }
             }
+            "dynamic_resolution" => self.dynamic_resolution = on,
+            "dynamic_resolution_fps" => {
+                if let Ok(v) = value.parse::<f32>()
+                    && v.is_finite()
+                {
+                    self.dynamic_resolution_fps = snap_dynamic_resolution_fps(v);
+                }
+            }
             "show_perf_overlay" => self.show_perf_overlay = on,
             "saber_marks" => self.saber_marks = on,
             "saber_smear" => self.saber_smear = on,
@@ -624,6 +676,8 @@ mod tests {
             upscaler: UPSCALER_DLSS,
             upscale_quality: 4,
             upscale_sharpness: 0.25,
+            dynamic_resolution: true,
+            dynamic_resolution_fps: 75,
             show_perf_overlay: true,
             saber_marks: false,
             saber_smear: true,
@@ -668,6 +722,64 @@ mod tests {
         assert_eq!(g.upscale_sharpness, DEFAULT_UPSCALE_SHARPNESS);
         assert!(g.read_line("upscaler", "fsr_1.0"));
         assert_eq!(g.upscaler, UPSCALER_FSR);
+        // A target that is not a number keeps the current one.
+        g.dynamic_resolution_fps = 60;
+        for bad in ["fast", "NaN", "inf"] {
+            assert!(g.read_line("dynamic_resolution_fps", bad));
+            assert_eq!(g.dynamic_resolution_fps, 60, "{bad}");
+        }
+        assert!(g.read_line("dynamic_resolution", "maybe"));
+        assert!(!g.dynamic_resolution);
+    }
+
+    #[test]
+    fn dynamic_resolution_target_is_auto_or_20_to_240() {
+        let mut g = Graphics::default();
+        assert!(!g.dynamic_resolution);
+        assert_eq!(g.dynamic_resolution_fps(), None);
+        for (text, stored) in [
+            ("-30", 0),
+            ("0", 0),
+            ("1", 0),
+            ("9", 0),
+            ("10", 20),
+            ("19", 20),
+            ("20", 20),
+            ("59.6", 60),
+            ("240", 240),
+            ("9000", 240),
+        ] {
+            assert!(g.read_line("dynamic_resolution_fps", text));
+            assert_eq!(g.dynamic_resolution_fps, stored, "{text}");
+            assert_eq!(
+                g.dynamic_resolution_fps(),
+                (stored > 0).then_some(stored),
+                "{text}"
+            );
+        }
+        // The helper clamps a field that some code set directly.
+        g.dynamic_resolution_fps = 5;
+        assert_eq!(g.dynamic_resolution_fps(), Some(20));
+        g.dynamic_resolution_fps = 999;
+        assert_eq!(g.dynamic_resolution_fps(), Some(240));
+    }
+
+    #[test]
+    fn dynamic_resolution_runs_only_with_fsr() {
+        for upscaler in 0..UPSCALERS.len() {
+            for on in [false, true] {
+                let g = Graphics {
+                    upscaler,
+                    dynamic_resolution: on,
+                    ..Graphics::default()
+                };
+                assert_eq!(
+                    g.dynamic_resolution_active(),
+                    on && upscaler == UPSCALER_FSR,
+                    "upscaler {upscaler}, switch {on}"
+                );
+            }
+        }
     }
 
     #[test]

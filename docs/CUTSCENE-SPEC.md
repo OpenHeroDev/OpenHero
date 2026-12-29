@@ -40,6 +40,11 @@ Conversation depth of field is gated by `Graphics_ConversationDepthOfField` and 
 - **Range parameters.** Accepts `(near_range, far_range, blur_max, transition_time)`. The renderer clamps `near_range`, `far_range`, and `transition_time` to a minimum of `0.0`, and clamps `blur_max` to the range `0.1` through `0.935`. When `transition_time` is `0.0` or less, the current range values snap immediately to the new targets.
 - **Focus depth.** Accepts `(focus_depth, transition_time)`. The renderer clamps `transition_time` to a minimum of `0.0`, and snaps the current focus depth immediately when `transition_time` is `0.0` or less.
 - **Falloff.** A pixel nearer than the focus depth reaches full blur at `near_range` in front of it, and a pixel farther away reaches full blur at `far_range` behind it. Both ramps are linear, and `blur_max` scales the result. The sky is always blurred by `blur_max`.
+- **Stage cameras.** Each camera on a stage stores its own near range, far range, focus depth, strongest blur and transition time. Distances are in units of ten metres. A camera that stores none of them counts as five zeros. The renderer raises the blur to `0.1`, so the whole picture gets the weakest blur. The camera does not keep the focus of the camera before it.
+- **Automatic cameras.** The game holds 44 `cam.auto.*` templates with the same fields. Their names give the kind of shot and, for three of the five kinds, the metres between the two actors. How the game picks a template is not known. OpenHero takes the one the stage names for that kind of shot and for the marks the two actors stand on. Without one, it takes the template made for the nearest distance.
+- **Focus of an automatic shot.** OpenHero uses the near range, far range and blur of the template, and works out the focus depth itself. It focuses 10 centimetres in front of the head bone of the actor the shot is of. This is an inference. OpenHero places automatic cameras by the conversation camera table, and those cameras stand at other distances than the templates do. A template with a near range of `0.0` gets a range that reaches to the camera, so that the front of the face stays sharp.
+- **First shot.** A line that is spoken before any camera is set gets an automatic over-the-shoulder shot, with the focus described above.
+- **Drawing.** OpenHero blurs more finely than the game does. The game mixes the sharp picture with two small blurred ones. OpenHero first makes a picture of half the size and builds the two small ones from it. A pixel shows the sharp and the half-size picture up to a blur of `0.25`, the half-size and the first small picture up to `0.5`, and both small pictures above that. The two small pictures spread a point as far as the game's do. A blur below `0.5` is weaker than the game's, because the half-size picture is less soft than the game's first small one.
 - **Player option.** OpenHero offers the Conversation Depth of Field option, which is on by default. Conversations, character select and the character creator use it.
 - **Focus visualization.** An optional debug toggle visualizes the in-focus depth band.
 
@@ -123,3 +128,37 @@ Conversation posture overrides drive the character animation graph through two p
 ### Pre-Rendered Bink Videos
 
 Pre-rendered cinematic movies resolve paths under `\Movies\` and `\Movies\shared\`. Before starting video playback, the client activates the audio mix snapshot `mixsnapshot_prerendered_cinematic` and passes the current movie volume to the video player.
+
+## Leaving and Saving
+
+A conversation and a cutscene are both a "scene" here. A scene begins just before the first thing it changes, which is often the greeting of the character the player talks to. It ends when its last line has played and everything it leads to has been done.
+
+### Saving During a Scene
+
+- No character progress is written to disk while a scene is open. `Game::saves_held` is the one place that decides this.
+- Saving is also held while a class story's opening scene waits for its cast. A character file that names an area would keep that scene from ever playing again.
+- A save that is asked for during a scene is only noted. It is written once the scene has ended.
+- Closing the program during a scene therefore leaves the files as they were before the scene.
+- The save menu refuses to save during a scene.
+
+### Leaving a Scene
+
+Escape and the gamepad's leave button leave a scene part way. The player drops out, and what the scene changed is undone.
+
+- The quest log goes back to how it was before the scene. It holds the missions, their variables, the alignment, the companions and their influence.
+- Mission rewards, items, currencies, credits, codex entries, titles, unlocks and letters from the scene are not given. They are only given when a scene ends.
+- The scene's scripts and timers stop. Scripts and timers from before the scene keep running.
+- Characters, objects and doors that the scene's scripts showed, hid, opened or locked go back to how they were.
+- A player whom the scene's scripts moved within the area stands where they stood before.
+
+Chat lines, sounds, experience from fighting and the paths of walking characters are not undone.
+
+### Starting a Scene Again
+
+- A conversation with a character starts again when the player talks to them again.
+- A scene that a place starts begins again when the player has left the place and comes back. It does not start again while they still stand there.
+- A class story's opening scene starts again when the player talks to its character, or when a character without a saved area is played.
+
+### Phase Scripts
+
+A phase script's "On Spinup" event runs when a phase opens for the player. The mission variables it sets are set once the player is inside the phase. Loading a character outside the phase does not set them.

@@ -260,6 +260,10 @@ pub struct GraphicsOptions {
     pub upscale_quality: String,
     /// Sharpening after upscaling, 0 to 1.
     pub upscale_sharpness: f64,
+    /// The 3D world's resolution changes by itself to hold a frame rate.
+    pub dynamic_resolution: bool,
+    /// Dynamic resolution's target in frames per second. 0 is Auto.
+    pub dynamic_resolution_fps: f64,
     /// True when this graphics card can run DLSS.
     pub dlss_available: bool,
 }
@@ -300,6 +304,8 @@ impl Default for GraphicsOptions {
             upscaler: "Off".to_string(),
             upscale_quality: "Quality".to_string(),
             upscale_sharpness: f64::from(input::options::DEFAULT_UPSCALE_SHARPNESS),
+            dynamic_resolution: false,
+            dynamic_resolution_fps: 0.0,
             dlss_available: false,
         }
     }
@@ -383,6 +389,19 @@ fn record_enum(
     r
 }
 
+/// Makes the window grey out a record's control unless every other option
+/// named here has the value given. The window checks this again whenever an
+/// option changes. It reads the ids from the record's eighth value and the
+/// wanted values from its ninth, each joined with "@".
+fn requires(mut record: Vec<Value>, needed: &[(&str, &str)]) -> Vec<Value> {
+    if !needed.is_empty() {
+        let (ids, values): (Vec<&str>, Vec<&str>) = needed.iter().copied().unzip();
+        record[7] = Value::String(ids.join("@"));
+        record[8] = Value::String(values.join("@"));
+    }
+    record
+}
+
 /// The Graphics page's option records, in the order the page lists them.
 /// The names on screen and the first sentence of most tooltips are the
 /// game's own text from its preferences string table.
@@ -393,6 +412,14 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
         resolutions.push("1920x1080");
     }
     let default_resolution = resolutions[0];
+    let fsr = input::options::UPSCALERS[input::options::UPSCALER_FSR];
+    // Dynamic resolution replaces the upscaling quality only with FSR 1.0,
+    // so the quality has no requirement with another upscaler.
+    let quality_needs: &[(&str, &str)] = if g.upscaler == fsr {
+        &[("openhero_dynamic_resolution", "false")]
+    } else {
+        &[]
+    };
     vec![
         record_enum(
             "openhero_graphics_preset",
@@ -465,13 +492,16 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             &g.upscaler,
             &input::options::UPSCALERS,
         ),
-        record_enum(
-            "openhero_upscale_quality",
-            "Upscaling Quality",
-            "Sets the resolution the upscaler draws the 3D world at. Native draws at 100% of the window's width and height, Quality at 67%, Balanced at 59%, Performance at 50% and Ultra Performance at 33%. A lower resolution runs faster but looks softer. At Native, DLSS only anti-aliases and FSR 1.0 only sharpens.",
-            "Quality",
-            &g.upscale_quality,
-            &input::options::UPSCALE_QUALITY.map(|(n, _)| n),
+        requires(
+            record_enum(
+                "openhero_upscale_quality",
+                "Upscaling Quality",
+                "Sets the resolution the upscaler draws the 3D world at. Native draws at 100% of the window's width and height, Quality at 67%, Balanced at 59%, Performance at 50% and Ultra Performance at 33%. A lower resolution runs faster but looks softer. At Native, DLSS only anti-aliases and FSR 1.0 only sharpens. This option is not used while Dynamic Resolution is on with FSR 1.0.",
+                "Quality",
+                &g.upscale_quality,
+                &input::options::UPSCALE_QUALITY.map(|(n, _)| n),
+            ),
+            quality_needs,
         ),
         record_float(
             "openhero_upscale_sharpness",
@@ -482,6 +512,32 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             0.0,
             1.0,
             0.05,
+        ),
+        requires(
+            record_bool(
+                "openhero_dynamic_resolution",
+                "Dynamic Resolution",
+                "Changes the resolution of the 3D world by itself to hold the target frame rate. The 3D world is drawn at 50% to 100% of the window's width and height, and FSR 1.0 stretches it to the window. This option needs FSR 1.0 as the upscaler. Upscaling Quality is not used while it is on. The interface is always drawn at full resolution.",
+                false,
+                g.dynamic_resolution,
+            ),
+            &[("openhero_upscaler", fsr)],
+        ),
+        requires(
+            record_float(
+                "openhero_dynamic_resolution_fps",
+                "Target Frame Rate",
+                "Sets the frame rate that Dynamic Resolution tries to hold, from 20 to 240 frames per second. At 0 the target is Auto. Auto uses the frame rate limit. It uses the display's refresh rate instead when there is no limit or the limit is higher than the refresh rate. A target above the frame rate limit counts as the limit. While Vertical Sync is set to On, a target above the display's refresh rate counts as the refresh rate. The Mailbox setting of Vertical Sync has no such cap for a target you choose. A value from 1 to 9 counts as 0, and a value from 10 to 19 counts as 20. This option works only while Dynamic Resolution is on with FSR 1.0.",
+                0.0,
+                g.dynamic_resolution_fps,
+                0.0,
+                f64::from(input::options::DYNAMIC_RESOLUTION_FPS_MAX),
+                f64::from(input::options::DYNAMIC_RESOLUTION_FPS_STEP),
+            ),
+            &[
+                ("openhero_upscaler", fsr),
+                ("openhero_dynamic_resolution", "true"),
+            ],
         ),
         record_enum(
             "openhero_anisotropy",
@@ -1531,6 +1587,59 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn dynamic_resolution_follows_the_upscaler_and_names_what_it_needs() {
+        let text = |s: &str| Value::String(s.to_string());
+        let mut opts = OpenHeroOptions::default();
+        opts.graphics.upscaler = "FSR 1.0".to_string();
+        opts.graphics.dynamic_resolution = true;
+        opts.graphics.dynamic_resolution_fps = 60.0;
+        let records = graphics_records(&opts);
+        let at = |id: &str| {
+            records
+                .iter()
+                .position(|r| r[1] == text(id))
+                .unwrap_or_else(|| panic!("{id} must be on the Graphics page"))
+        };
+        let sharpness = at("openhero_upscale_sharpness");
+        assert_eq!(at("openhero_dynamic_resolution"), sharpness + 1);
+        assert_eq!(at("openhero_dynamic_resolution_fps"), sharpness + 2);
+
+        let switch = &records[sharpness + 1];
+        assert_eq!(switch[2], text("Dynamic Resolution"));
+        assert_eq!(switch[7..9], [text("openhero_upscaler"), text("FSR 1.0")]);
+        assert_eq!(
+            switch[12..],
+            [Value::Bool(false), Value::Bool(true), Value::Bool(true)]
+        );
+
+        let target = &records[sharpness + 2];
+        assert_eq!(target[2], text("Target Frame Rate"));
+        assert_eq!(
+            target[7..9],
+            [
+                text("openhero_upscaler@openhero_dynamic_resolution"),
+                text("FSR 1.0@true")
+            ]
+        );
+        assert_eq!(
+            target[12..],
+            [0.0, 60.0, 60.0, 0.0, 240.0, 5.0].map(Value::Number)
+        );
+
+        // Dynamic resolution greys out the quality with FSR 1.0 only.
+        let quality = at("openhero_upscale_quality");
+        assert_eq!(
+            records[quality][7..9],
+            [text("openhero_dynamic_resolution"), text("false")]
+        );
+        opts.graphics.upscaler = "DLSS".to_string();
+        assert_eq!(
+            graphics_records(&opts)[quality][7..9],
+            [Value::Null, Value::Null]
+        );
     }
 
     #[test]
