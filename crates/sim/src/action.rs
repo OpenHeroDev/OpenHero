@@ -4,9 +4,9 @@
 //! while that switch is off. Everything uses whole numbers and fixed ticks,
 //! so co-op peers and replays stay in step.
 //!
-//! Dodging, bashing, breaking free and sprinting spend endurance
-//! (`Unit::endurance`), a bar of 100 points that every class shares. Blocked
-//! hits spend the class's own resource instead ([`block_cost`]), and a full
+//! A dodge takes one of the unit's dodge charges (`Unit::dodge_charges`).
+//! Bashing, breaking free and sprinting each have a cooldown of their own.
+//! Blocked hits spend the class's own resource ([`block_cost`]), and a full
 //! heavy attack gives some of that resource back.
 
 use play::{AbilityId, Aim, EntityId};
@@ -19,21 +19,11 @@ use crate::{
 
 // --- Constants (whole numbers, deterministic) ----------------------------
 
-/// A full endurance bar, in hundredths of a point.
-pub const ENDURANCE_MAX: Centi = 10_000;
-/// Endurance that comes back each second, in hundredths.
-pub const ENDURANCE_REGEN_PER_SEC: i64 = 500;
-/// How long after spending endurance it starts to come back (ms).
-pub const ENDURANCE_REGEN_DELAY_MS: Ms = 500;
-
-/// What a dodge spends without Dodge Fatigue, in hundredths of a point.
-pub const DODGE_COST: Centi = 2_800;
-/// What a bash spends.
-pub const BASH_COST: Centi = 1_600;
-/// What breaking free spends.
-pub const BREAK_FREE_COST: Centi = 4_000;
-/// What sprinting in combat spends each second.
-pub const SPRINT_COST_PER_SEC: i64 = 1_100;
+/// The most dodge charges a unit can hold. A dodge takes one.
+pub const DODGE_CHARGES: u8 = 2;
+/// How long one dodge charge takes to come back (ms). The charges come back
+/// one after the other.
+pub const DODGE_RECHARGE_MS: Ms = 6_000;
 
 /// Accuracy that aiming adds to a Ranged or Tech attack, per mille.
 pub const AIM_ACCURACY_BONUS: i32 = 50;
@@ -82,13 +72,8 @@ pub const DODGE_DISTANCE_CM: i32 = 450;
 pub const DODGE_IFRAMES_MS: Ms = 400;
 /// Slow immunity duration granted by Roll Dodge (ms).
 pub const DODGE_SLOW_IMMUNITY_MS: Ms = 1_000;
-/// Dodge Fatigue stack expiry window after the last roll (ms).
-pub const DODGE_FATIGUE_WINDOW_MS: Ms = 4_000;
-/// Extra endurance a dodge costs per Dodge Fatigue stack (percent).
-pub const DODGE_FATIGUE_STEP_PCT: i64 = 33;
-
 /// Bash cooldown (ms).
-pub const BASH_COOLDOWN_MS: Ms = 600;
+pub const BASH_COOLDOWN_MS: Ms = 3_000;
 /// Bash frontal cone reach (cm).
 pub const BASH_RANGE_CM: i32 = 350;
 /// Bash light physical damage (hundredths).
@@ -98,9 +83,16 @@ pub const BASH_INTERRUPT_LOCK_MS: Ms = 4_000;
 
 /// Break Free hard CC immunity duration (ms).
 pub const BREAK_FREE_IMMUNITY_MS: Ms = 4_000;
+/// Break Free cooldown (ms).
+pub const BREAK_FREE_COOLDOWN_MS: Ms = 15_000;
 
 /// Combat sprint speed bonus (percent).
 pub const ACTION_SPRINT_BONUS_PCT: i32 = 35;
+/// The longest that one combat sprint lasts (ms).
+pub const SPRINT_MAX_MS: Ms = 8_000;
+/// How many times as long as it sprinted a unit has to rest before it can
+/// sprint again.
+pub const SPRINT_REST_FACTOR: Ms = 2;
 
 /// Light Attack independent cooldown (ms).
 pub const LIGHT_ATTACK_COOLDOWN_MS: Ms = 900;
@@ -150,6 +142,15 @@ const BODY_RADIUS_CM: i64 = 50;
 
 /// Synthetic ability id used for Bash events and combat log entries.
 pub const BASH_ABILITY_ID: AbilityId = AbilityId(0xBA5B_0001);
+
+/// A move of the extra rules that a unit has to wait for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Maneuver {
+    Dodge,
+    Bash,
+    BreakFree,
+    Sprint,
+}
 
 /// Kind of enemy telegraph cue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -298,12 +299,6 @@ pub fn block_cost(pool: &Pool) -> Centi {
     }
 }
 
-/// Endurance a dodge costs with `stacks` of Dodge Fatigue (+33% for each).
-pub fn dodge_cost(stacks: u8) -> Centi {
-    let pct = 100 + i64::from(stacks) * DODGE_FATIGUE_STEP_PCT;
-    (DODGE_COST * pct + 50) / 100
-}
-
 impl Unit {
     /// Gives the unit `amount` of its class resource. Focus and Rage pay back
     /// what the unit borrowed for blocks first. Everything that adds to a
@@ -338,37 +333,43 @@ impl Unit {
         true
     }
 
-    /// Holds endurance back for a moment, as spending it does.
-    pub(crate) fn delay_endurance(&mut self, now: Ms) {
-        self.endurance_delay_until = self
-            .endurance_delay_until
-            .max(now + ENDURANCE_REGEN_DELAY_MS);
-        self.endurance_carry = 0;
-    }
-
-    /// Spends `cost` endurance, if there is that much. `false` changes
-    /// nothing.
-    pub(crate) fn spend_endurance(&mut self, cost: Centi, now: Ms) -> bool {
-        if self.endurance < cost {
-            return false;
-        }
-        self.endurance -= cost;
-        self.delay_endurance(now);
-        true
-    }
-
-    fn fill_endurance(&mut self) {
-        self.endurance = ENDURANCE_MAX;
-        self.endurance_delay_until = 0;
-        self.endurance_carry = 0;
-    }
-
     fn clear_dodge(&mut self) {
         self.dodge = None;
         self.dodge_iframes_until = 0;
         self.slow_immune_until = 0;
-        self.dodge_fatigue_stacks = 0;
-        self.dodge_fatigue_until = 0;
+        self.dodge_charges = DODGE_CHARGES;
+        self.dodge_charge_at = 0;
+    }
+
+    /// Gives back a dodge charge whose time has come.
+    fn recharge_dodge(&mut self, now: Ms) {
+        if self.dodge_charges < DODGE_CHARGES && now >= self.dodge_charge_at {
+            self.dodge_charges += 1;
+            self.dodge_charge_at = if self.dodge_charges < DODGE_CHARGES {
+                now + DODGE_RECHARGE_MS
+            } else {
+                0
+            };
+        }
+    }
+
+    /// Takes a dodge charge. `false` changes nothing.
+    fn take_dodge_charge(&mut self, now: Ms) -> bool {
+        if self.dodge_charges == 0 {
+            return false;
+        }
+        // A charge that is already coming back keeps its time.
+        if self.dodge_charges == DODGE_CHARGES {
+            self.dodge_charge_at = now + DODGE_RECHARGE_MS;
+        }
+        self.dodge_charges -= 1;
+        true
+    }
+
+    fn clear_sprint(&mut self) {
+        self.action_sprinting = false;
+        self.sprint_started_at = 0;
+        self.sprint_ready_at = 0;
     }
 
     fn clear_block(&mut self) {
@@ -390,16 +391,16 @@ impl Unit {
     }
 
     /// Puts everything the extra rules keep on the unit back to rest, with
-    /// full endurance: for a respawn or a revival. `head_aim` stays, because
-    /// the client reports it only when it changes.
+    /// all dodge charges and no cooldowns: for a respawn or a revival.
+    /// `head_aim` stays, because the client reports it only when it changes.
     pub(crate) fn clear_extra_state(&mut self) {
-        self.fill_endurance();
         self.clear_dodge();
         self.clear_block();
         self.clear_light_heavy();
         self.clear_off_balance();
+        self.clear_sprint();
         self.bash_cd_until = 0;
-        self.action_sprinting = false;
+        self.break_free_cd_until = 0;
         self.aiming = false;
         self.cover_ready_at = 0;
         self.free_shot = None;
@@ -462,8 +463,7 @@ pub fn in_frontal_arc(
 impl World {
     /// Changes the rules the world plays by, and clears what each rule that
     /// goes off left on the units: a roll, a held block, a charge, a sprint,
-    /// aiming and off balance. Endurance fills up when nothing spends it any
-    /// more.
+    /// aiming, off balance, spent dodge charges and cooldowns.
     pub fn set_rules(&mut self, rules: Rules) {
         let old = std::mem::replace(&mut self.rules, rules);
         if old == rules {
@@ -484,12 +484,14 @@ impl World {
             if old.bash && !rules.bash {
                 u.bash_cd_until = 0;
             }
+            if old.break_free && !rules.break_free {
+                u.break_free_cd_until = 0;
+            }
             if old.off_balance && !rules.off_balance {
                 u.clear_off_balance();
             }
             if old.sprint && !rules.sprint {
-                u.action_sprinting = false;
-                u.endurance_carry = 0;
+                u.clear_sprint();
             }
             if all_off || (old.aim_bonus && !rules.aim_bonus) {
                 u.aiming = false;
@@ -499,9 +501,6 @@ impl World {
             }
             if old.free_aim && !rules.free_aim {
                 u.free_shot = None;
-            }
-            if old.spends_endurance() && !rules.spends_endurance() {
-                u.fill_endurance();
             }
         }
     }
@@ -603,8 +602,8 @@ impl World {
         gain
     }
 
-    /// Steps what the extra rules keep on the units: rolls, Dodge Fatigue,
-    /// and the endurance that sprinting drains and time gives back.
+    /// Steps what the extra rules keep on the units: rolls, dodge charges and
+    /// sprints.
     pub(crate) fn step_action_mode(&mut self, now: Ms) {
         // A change of weapon in the middle of a hold ends it.
         for u in &mut self.units {
@@ -617,51 +616,29 @@ impl World {
         if self.rules.dodge {
             self.step_dodges(now);
         }
-        if !self.rules.spends_endurance() {
+        if !self.rules.sprint {
             return;
         }
-        let sprint = self.rules.sprint;
         for u in &mut self.units {
-            if !u.alive() {
+            if !u.alive() || !u.action_sprinting {
                 continue;
             }
-            if sprint && u.action_sprinting {
-                if u.blocking || u.dodge.is_some() || u.staggered(now) {
-                    u.action_sprinting = false;
-                    u.endurance_carry = 0;
-                    continue;
-                }
-                let total = SPRINT_COST_PER_SEC * TICK as i64 + u.endurance_carry;
-                u.endurance = (u.endurance - total / 1_000).max(0);
-                u.delay_endurance(now);
-                u.endurance_carry = total % 1_000;
-                if u.endurance == 0 {
-                    u.action_sprinting = false;
-                    u.endurance_carry = 0;
-                }
-            } else if u.endurance < ENDURANCE_MAX && !u.blocking && now >= u.endurance_delay_until {
-                // Holding a block keeps endurance from coming back, though
-                // blocked hits do not spend it. Nobody recovers behind a
-                // raised guard.
-                let total = ENDURANCE_REGEN_PER_SEC * TICK as i64 + u.endurance_carry;
-                u.endurance = (u.endurance + total / 1_000).min(ENDURANCE_MAX);
-                u.endurance_carry = if u.endurance == ENDURANCE_MAX {
-                    0
-                } else {
-                    total % 1_000
-                };
+            // The rest grows with the sprint, so it is right however the
+            // sprint ends.
+            let ran = now.saturating_sub(u.sprint_started_at);
+            u.sprint_ready_at = now + ran * SPRINT_REST_FACTOR;
+            if u.blocking || u.dodge.is_some() || u.staggered(now) || ran >= SPRINT_MAX_MS {
+                u.action_sprinting = false;
             }
         }
     }
 
-    /// Moves every roll on along its ease-out curve, and lets old Dodge
-    /// Fatigue go.
+    /// Moves every roll on along its ease-out curve, and gives dodge charges
+    /// back.
     fn step_dodges(&mut self, now: Ms) {
         for i in 0..self.units.len() {
             let u = &mut self.units[i];
-            if u.dodge_fatigue_stacks > 0 && now >= u.dodge_fatigue_until {
-                u.dodge_fatigue_stacks = 0;
-            }
+            u.recharge_dodge(now);
             let Some(mut dodge) = u.dodge else {
                 continue;
             };
@@ -714,7 +691,7 @@ impl World {
         }
     }
 
-    /// Starts a timed Roll Dodge, which spends endurance.
+    /// Starts a timed Roll Dodge, which takes a dodge charge.
     pub(crate) fn start_action_dodge(&mut self, who: EntityId, x: f32, y: f32) {
         let now = self.now;
         let Some(u) = self.unit(who) else { return };
@@ -726,14 +703,8 @@ impl World {
         {
             return;
         }
-        let stacks = if now >= u.dodge_fatigue_until {
-            0
-        } else {
-            u.dodge_fatigue_stacks
-        };
-        let cost = dodge_cost(stacks);
-        if u.endurance < cost {
-            self.events.push(Event::ActionStaminaLow { who });
+        if u.dodge_charges == 0 {
+            self.not_ready(who, Maneuver::Dodge);
             return;
         }
         let facing_deg = u.facing_deg;
@@ -765,7 +736,7 @@ impl World {
         }
 
         let Some(u) = self.unit_mut(who) else { return };
-        u.spend_endurance(cost, now);
+        u.take_dodge_charge(now);
         u.aiming = false;
         u.dodge = Some(DodgeState {
             dir,
@@ -776,8 +747,6 @@ impl World {
         });
         u.dodge_iframes_until = now + DODGE_IFRAMES_MS;
         u.slow_immune_until = u.slow_immune_until.max(now + DODGE_SLOW_IMMUNITY_MS);
-        u.dodge_fatigue_stacks = stacks.saturating_add(1);
-        u.dodge_fatigue_until = now + DODGE_FATIGUE_WINDOW_MS;
         self.events.push(Event::Dodged {
             who,
             dir,
@@ -785,7 +754,28 @@ impl World {
         });
     }
 
-    /// Executes `Intent::Bash`: spends 16 endurance, 600ms cooldown, 350cm frontal cone,
+    /// Reports that `who` asked for a move that is still on its cooldown.
+    fn not_ready(&mut self, who: EntityId, what: Maneuver) {
+        self.events.push(Event::ManeuverNotReady { who, what });
+    }
+
+    /// Starts a combat sprint, if the unit has rested long enough.
+    pub(crate) fn start_action_sprint(&mut self, who: EntityId) {
+        let now = self.now;
+        let Some(u) = self.unit_mut(who) else { return };
+        if !u.alive() || u.staggered(now) || u.blocking || u.dodge.is_some() || u.action_sprinting {
+            return;
+        }
+        if now < u.sprint_ready_at {
+            self.not_ready(who, Maneuver::Sprint);
+            return;
+        }
+        u.action_sprinting = true;
+        u.sprint_started_at = now;
+        u.aiming = false;
+    }
+
+    /// Executes `Intent::Bash`: 3000ms cooldown, 350cm frontal cone,
     /// light physical damage, interrupts interruptible casts/channels and applies
     /// Off-Balance (5000ms) to interrupted staggerable foes.
     pub(crate) fn perform_bash(&mut self, who: EntityId) {
@@ -794,11 +784,11 @@ impl World {
         }
         let now = self.now;
         let Some(me) = self.unit(who) else { return };
-        if !me.alive() || me.staggered(now) || now < me.bash_cd_until {
+        if !me.alive() || me.staggered(now) {
             return;
         }
-        if me.endurance < BASH_COST {
-            self.events.push(Event::ActionStaminaLow { who });
+        if now < me.bash_cd_until {
+            self.not_ready(who, Maneuver::Bash);
             return;
         }
         let me_pos = me.position;
@@ -808,7 +798,6 @@ impl World {
         // Defensive cancel priority (keep block raised if already blocking).
         self.defensive_cancel(who, false);
         if let Some(u) = self.unit_mut(who) {
-            u.spend_endurance(BASH_COST, now);
             u.bash_cd_until = now + BASH_COOLDOWN_MS;
         }
         self.set_stealth(who, false);
@@ -912,7 +901,7 @@ impl World {
         }
     }
 
-    /// Executes `Intent::BreakFree`: spends 40 endurance, clears the stun, knockdown
+    /// Executes `Intent::BreakFree`: 15000ms cooldown, clears the stun, knockdown
     /// and stagger timers, and grants 4000ms hard CC immunity integrated
     /// with Resolve.
     pub(crate) fn perform_break_free(&mut self, who: EntityId) {
@@ -928,8 +917,8 @@ impl World {
         if !u.staggered(now) && !has_stun_aura {
             return;
         }
-        if u.endurance < BREAK_FREE_COST {
-            self.events.push(Event::ActionStaminaLow { who });
+        if now < u.break_free_cd_until {
+            self.not_ready(who, Maneuver::BreakFree);
             return;
         }
         // Expire any active stun/mezz auras.
@@ -946,7 +935,7 @@ impl World {
         }
         let immune_until = {
             let Some(u) = self.unit_mut(who) else { return };
-            u.spend_endurance(BREAK_FREE_COST, now);
+            u.break_free_cd_until = now + BREAK_FREE_COOLDOWN_MS;
             u.stunned_until = 0;
             u.knocked_down_until = 0;
             u.staggered_until = 0;

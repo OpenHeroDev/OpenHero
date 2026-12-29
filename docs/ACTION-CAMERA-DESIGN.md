@@ -46,13 +46,13 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 
 | Switch | Setting name | Numbers |
 |---|---|---|
-| Dodge rolls | `action_dodge` | A roll covers 4.5 m in 0.5 s and costs 28 endurance. Direct attacks miss for the first 0.4 s. |
+| Dodge rolls | `action_dodge` | A roll covers 4.5 m in 0.5 s. Direct attacks miss for the first 0.4 s. The character has two rolls, and each comes back after 6 s. |
 | Blocking | `action_block` | A block lets 50% of weapon damage through. A blocked hit costs the class's own resource. |
 | Light and heavy attacks | `action_light_heavy` | A tap makes a light attack at 100% damage. A full heavy attack deals 160% damage. |
-| Bash | `action_bash` | A bash reaches 3.5 m, costs 16 endurance and interrupts a cast. |
-| Break free | `action_break_free` | Breaking free costs 40 endurance and gives 4 s of immunity to crowd control. |
+| Bash | `action_bash` | A bash reaches 3.5 m and interrupts a cast. Its cooldown is 3 s. |
+| Break free | `action_break_free` | Breaking free gives 4 s of immunity to crowd control. Its cooldown is 15 s. |
 | Off balance | `action_off_balance` | An enemy stays off balance for 5 s. A full heavy attack then deals 40% more damage. |
-| Combat sprint | `action_sprint` | The character moves 35% faster for 11 endurance a second. |
+| Combat sprint | `action_sprint` | The character moves 35% faster for up to 8 s, and then has to rest for twice as long as it sprinted. |
 | Free aim | `action_free_aim` | Attacks go along the crosshair's direction, up and down too. They need no target and can hit nothing. |
 | Aiming bonus | `action_aim_bonus` | Aimed attacks get 5% accuracy and 10% critical chance. The character moves at 50% speed while aiming. |
 | Headshots | `action_headshots` | A headshot adds 40% critical chance. |
@@ -61,7 +61,8 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 
 - The dodge key starts a roll. Pressing W, A, S or D twice within 0.25 seconds also rolls the character that way, as the camera sees it. The "Double-Tap Roll Dodge" setting turns this off, and it is on by default.
 - With the dodge key, the character rolls the way they are moving. A character who stands still rolls backward.
-- Each roll adds one stack of Dodge Fatigue, which lasts 4 seconds. Each stack makes the next roll cost 33% more than the first one. The first roll costs 28 endurance, the second about 37 and the third about 46.
+- The character has two dodge charges, and each roll takes one. A charge comes back after 6 seconds. If both are gone, the second one starts to come back after the first one is there. Blocking does not hold them back.
+- Two marks to the left of the crosshair show the charges while one is missing. The mark of the charge that is coming back fills from the bottom. Their frames turn red for 0.5 seconds when the player asks for a roll and has no charge.
 - A roll ends slows and stops new slows for 1 second.
 - A roll breaks the character's own cast and ends blocking, aiming and sprinting.
 - A rooted, stunned or knocked down character cannot roll.
@@ -104,11 +105,11 @@ Only the first three rows matter today, because every class with energy, energy 
 
 - The player bashes with the attack button while blocking. Bash therefore needs Blocking and a melee character, unless the player gives it a key of its own.
 - A bash hits one enemy within 45 degrees of the front. It prefers an enemy whose cast can be interrupted.
-- A bash can be used once every 0.6 seconds and locks the interrupted ability for 4 seconds.
+- A bash can be used once every 3 seconds and locks the interrupted ability for 4 seconds.
 
 ### Break free
 
-- Breaking free ends a stun, a knockdown or a stagger.
+- Breaking free ends a stun, a knockdown or a stagger. It can be used once every 15 seconds.
 - A block button and the attack button pressed together also break free, if Blocking is on and the character is melee.
 
 ### Off balance
@@ -120,8 +121,9 @@ Only the first three rows matter today, because every class with energy, energy 
 
 ### Combat sprint
 
-- The character sprints while the key is held. Sprinting also costs endurance outside a fight.
-- A sprint ends when endurance runs out, and when the character blocks, aims, rolls, takes cover, or is stunned.
+- The character sprints while the key is held, for at most 8 seconds.
+- After a sprint the character has to rest for twice as long as the sprint lasted. This is also so outside a fight.
+- A sprint also ends when the character blocks, aims, rolls, takes cover, or is stunned.
 - With the switch off, the same key turns SWTOR's own Sprint on and off.
 
 ### Free aim
@@ -135,17 +137,13 @@ Only the first three rows matter today, because every class with energy, energy 
 - An area that needs a target, such as a grenade thrown at an enemy, hurts nobody when no enemy is in its path. This is also so when it lands on the floor beside an enemy.
 - A melee attack aimed this way hits up to three enemies within 45 degrees of its direction. The second and third take 50% of the damage and must be within 4 m.
 
-## Endurance
+## Waiting times and marks
 
-Endurance is a bar of 100 points that every class shares.
-It pays for dodging, bashing, breaking free and sprinting.
-Blocked hits are the exception. They cost the class's own resource, as described under Blocking.
+Rolls, bashes, breaking free and sprints cost no resource. Each has its own waiting time, which the sections above give. OpenHero had a shared endurance bar for them before, and it is gone.
 
-- Endurance starts full and comes back at 5 points a second.
-- It starts to come back 0.5 seconds after it was last spent.
-- It does not come back while the character blocks or sprints.
-- It fills up when the character is revived, and when no switched-on rule spends it.
-- The bar appears whenever a switched-on rule spends endurance. It fades to 18% opacity when it is full and the character is out of combat. It flashes for 0.5 seconds when the player has too little endurance.
+- The charges and cooldowns are set back when the character is revived, and when their rule is switched off.
+- A move that is not ready yet plays a low thud. Only the rolls have marks on the screen.
+- The numbers are OpenHero's own, because SWTOR has none of these moves.
 
 Two more marks belong to blocking. Up to three violet diamonds to the right of the crosshair show the Focus or Rage points that the player has borrowed. The words "Block broken" show above the crosshair for 0.9 seconds when a block breaks.
 
@@ -390,7 +388,7 @@ An older OpenHero build cannot read the updated control files of the action styl
 
 | Part | Where |
 |---|---|
-| Rules, endurance and costs | `crates/sim/src/action.rs` |
+| Rules, dodge charges, cooldowns and costs | `crates/sim/src/action.rs` |
 | Cover in the simulation | `crates/sim/src/lib.rs` |
 | Cover spots from the area files | `crates/swtor_world/src/cover.rs` |
 | Settings and presets | `crates/input/src/options.rs` |
@@ -398,7 +396,7 @@ An older OpenHero build cannot read the updated control files of the action styl
 | Targeting, cover marking, weapon feel, aim zoom and wheel logic | `targeting.rs`, `cover.rs`, `weapon_feel.rs`, `camera.rs` and `wheel.rs` in `crates/play/src` |
 | Switches turned into rules | `action_rules` in `crates/openhero_state/src/lib.rs` |
 | Input, aiming, headshot test and recoil | `crates/viewer_combat/src/combat_input.rs` |
-| Crosshair, endurance bar, block marks and cover marker | `crates/openhero/src/action_hud.rs` |
+| Crosshair, dodge marks, block marks and cover marker | `crates/openhero/src/action_hud.rs` |
 | Wheel drawing and use | `crates/openhero/src/flash/ability_wheel.rs` |
 | Cover poses | `crates/viewer_bodies/src/cover_anim.rs` |
 | Cover sound and dust | `crates/viewer_fx/src/fx/cover_fx.rs` |
@@ -436,7 +434,7 @@ The test `crates/viewer_area/tests/cover_live.rs` sends a character to a sample 
 About half of the exposed spots therefore give the extra defense without hiding the character.
 At one spot the enemy could see the standing character, but the character could not see the enemy. The area's collision can answer differently for the two directions of one line. Cover did not cause this, because the character's own view is the same with and without it.
 
-**Look at these first in the game:** the roll to cover, the cover poses, the head test on real skeletons, the strength of the recoil, and the place of the endurance bar.
+**Look at these first in the game:** the roll to cover, the cover poses, the head test on real skeletons, the strength of the recoil, and the place of the dodge marks.
 
 ## Not done
 

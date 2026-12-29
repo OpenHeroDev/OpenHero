@@ -743,7 +743,7 @@ mod tests {
             ActionSoundCue::BashInterruptChime,
             ActionSoundCue::BashHit,
             ActionSoundCue::RollDodgeWhoosh,
-            ActionSoundCue::StaminaLowThud,
+            ActionSoundCue::NotReadyThud,
             ActionSoundCue::BreakFreeShatter,
             ActionSoundCue::BarSwapShift,
         ];

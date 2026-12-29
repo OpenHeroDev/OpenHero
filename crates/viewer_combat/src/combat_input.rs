@@ -2815,7 +2815,7 @@ fn click_is_taken(g: &Game, button: MouseButton) -> bool {
 
 /// What the block button still held asks for this tick. A stun or a roll
 /// ends a block or an aim, and it starts again when they are over. A block
-/// that broke for want of endurance stays down until the next press. `busy`
+/// that broke stays down until the next press. `busy`
 /// is whether the player was stunned or rolling on the last tick.
 fn hold_guard(g: &Game, busy: &mut bool) -> Option<Intent> {
     let me = g.world.unit(PLAYER)?;
@@ -6075,15 +6075,13 @@ pub fn step(
                     &mut combat_sounds,
                 );
             }
-            Event::ActionStaminaLow { who }
-                if g.world.rules.spends_endurance() && who == PLAYER =>
-            {
+            Event::ManeuverNotReady { who, .. } if who == PLAYER => {
                 let pos = g
                     .world
                     .unit(who)
                     .map_or(Vec3::ZERO, |u| to_bevy(u.position));
                 crate::play_action_cue(
-                    openhero_state::ActionSoundCue::StaminaLowThud,
+                    openhero_state::ActionSoundCue::NotReadyThud,
                     pos,
                     &mut combat_sounds,
                 );
@@ -6601,7 +6599,7 @@ pub fn step(
                 who.0,
                 until.saturating_sub(now) as f32 / 1000.0
             ),
-            Event::ActionStaminaLow { who } => format!("#{} not enough endurance", who.0),
+            Event::ManeuverNotReady { who, what } => format!("#{} {what:?} not ready", who.0),
             Event::Headshot { by, on } => format!("#{} headshot on #{}", by.0, on.0),
             Event::HeavyImpact {
                 by,

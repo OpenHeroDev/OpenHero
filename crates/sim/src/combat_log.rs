@@ -156,7 +156,7 @@ pub fn format_event(
             unit_name(who)
         ),
         Event::Dodged { .. }
-        | Event::ActionStaminaLow { .. }
+        | Event::ManeuverNotReady { .. }
         | Event::HeavyImpact { .. }
         | Event::BlockBuilt { .. }
         | Event::Headshot { .. } => {
@@ -562,7 +562,7 @@ pub fn format_ui_event(
             format!("{} sets {} Off-Balance!", unit_name(by), unit_name(who)),
         ),
         Event::Dodged { .. }
-        | Event::ActionStaminaLow { .. }
+        | Event::ManeuverNotReady { .. }
         | Event::HeavyImpact { .. }
         | Event::BlockBuilt { .. }
         | Event::Headshot { .. } => {

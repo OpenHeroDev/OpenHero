@@ -43,7 +43,8 @@ pub mod tactical;
 pub mod tuning;
 
 pub use action::{
-    BLOCK_DEBT_MAX, DodgeState, ENDURANCE_MAX, HEADSHOT_CRIT_BONUS, ShotAim, TelegraphKind,
+    BLOCK_DEBT_MAX, DODGE_CHARGES, DODGE_RECHARGE_MS, DodgeState, HEADSHOT_CRIT_BONUS, Maneuver,
+    ShotAim, TelegraphKind,
 };
 pub use factions::{FactionEntry, FactionMatrix};
 pub use play::{CoverOrder, CoverPoint};
@@ -357,11 +358,6 @@ impl Rules {
     /// Whether any extra rule is on.
     pub fn any(self) -> bool {
         self != Rules::default()
-    }
-
-    /// Whether a rule that spends endurance is on.
-    pub fn spends_endurance(self) -> bool {
-        self.dodge || self.bash || self.break_free || self.sprint
     }
 }
 
@@ -1120,13 +1116,6 @@ pub struct Unit {
     /// When the unit can take cover again ([`COVER_COOLDOWN_MS`]).
     pub cover_ready_at: Ms,
     // --- State of the extra combat rules (`Rules`) -------------------------
-    /// What dodging, bashing, breaking free and sprinting spend, from 0 to
-    /// [`ENDURANCE_MAX`].
-    pub endurance: Centi,
-    /// Endurance does not come back before this time.
-    pub(crate) endurance_delay_until: Ms,
-    /// Thousandths of endurance carried from one tick to the next.
-    pub(crate) endurance_carry: i64,
     /// Focus or Rage borrowed for blocked hits, in hundredths, at most
     /// [`BLOCK_DEBT_MAX`]. The next points the unit gains pay it back. A unit
     /// that owes any has none of the resource.
@@ -1149,14 +1138,20 @@ pub struct Unit {
     pub dodge_iframes_until: Ms,
     /// Roll Dodge slow immunity end timestamp.
     pub slow_immune_until: Ms,
-    /// Current Dodge Fatigue stack count (+33% endurance cost per stack).
-    pub dodge_fatigue_stacks: u8,
-    /// Timestamp when Dodge Fatigue stacks expire.
-    pub dodge_fatigue_until: Ms,
+    /// How many times the unit can dodge now, at most [`DODGE_CHARGES`].
+    pub dodge_charges: u8,
+    /// When the next dodge charge comes back. 0 while the unit has them all.
+    pub dodge_charge_at: Ms,
     /// Bash cooldown expiry timestamp.
     pub bash_cd_until: Ms,
+    /// Break Free cooldown expiry timestamp.
+    pub break_free_cd_until: Ms,
     /// True while Combat Action Sprint is active.
     pub action_sprinting: bool,
+    /// When the latest combat sprint began.
+    pub(crate) sprint_started_at: Ms,
+    /// When the unit has rested enough to sprint again.
+    pub sprint_ready_at: Ms,
     /// Independent Light Attack cooldown expiry timestamp (off GCD).
     pub light_attack_cd_until: Ms,
     /// Light Attack follow-through recovery window (cancellable by GCD abilities).
@@ -1256,9 +1251,6 @@ impl Unit {
             ranged_style: false,
             can_take_cover: false,
             cover_ready_at: 0,
-            endurance: ENDURANCE_MAX,
-            endurance_delay_until: 0,
-            endurance_carry: 0,
             resource_debt: 0,
             free_shot: None,
             aiming: false,
@@ -1268,10 +1260,13 @@ impl Unit {
             dodge: None,
             dodge_iframes_until: 0,
             slow_immune_until: 0,
-            dodge_fatigue_stacks: 0,
-            dodge_fatigue_until: 0,
+            dodge_charges: DODGE_CHARGES,
+            dodge_charge_at: 0,
             bash_cd_until: 0,
+            break_free_cd_until: 0,
             action_sprinting: false,
+            sprint_started_at: 0,
+            sprint_ready_at: 0,
             light_attack_cd_until: 0,
             light_recovery_until: 0,
             heavy_charge_started_at: None,
@@ -1513,9 +1508,10 @@ pub enum Event {
         by: EntityId,
         until: Ms,
     },
-    /// A unit lacked the endurance for a dodge, a bash or a break free.
-    ActionStaminaLow {
+    /// A unit asked for a move that it has to wait for.
+    ManeuverNotReady {
         who: EntityId,
+        what: Maneuver,
     },
     /// A Medium or Fully Charged Heavy Attack impacted a target.
     HeavyImpact {
@@ -3569,24 +3565,10 @@ impl World {
                     }
                     return;
                 }
-                let now = self.now;
-                if let Some(u) = self.unit_mut(who) {
-                    if *on {
-                        if u.alive()
-                            && !u.staggered(now)
-                            && !u.blocking
-                            && u.dodge.is_none()
-                            && u.endurance > 0
-                            && !u.action_sprinting
-                        {
-                            u.action_sprinting = true;
-                            u.endurance_carry = 0;
-                            u.aiming = false;
-                        }
-                    } else if u.action_sprinting {
-                        u.action_sprinting = false;
-                        u.endurance_carry = 0;
-                    }
+                if *on {
+                    self.start_action_sprint(who);
+                } else if let Some(u) = self.unit_mut(who) {
+                    u.action_sprinting = false;
                 }
             }
             Intent::Bash => {
@@ -6203,9 +6185,6 @@ impl World {
             }
             // The extra rules' state counts whichever rules are on. It stays
             // at rest while they are off.
-            eat(u.endurance);
-            eat(u.endurance_delay_until as i64);
-            eat(u.endurance_carry);
             eat(u.resource_debt);
             eat(action::dir_bits(u.free_shot));
             eat(u.aiming as i64);
@@ -6223,10 +6202,13 @@ impl World {
                 .map_or(-1, |d| (d.end as i64) ^ (i64::from(d.moved_cm) << 20)));
             eat(u.dodge_iframes_until as i64);
             eat(u.slow_immune_until as i64);
-            eat(i64::from(u.dodge_fatigue_stacks));
-            eat(u.dodge_fatigue_until as i64);
+            eat(i64::from(u.dodge_charges));
+            eat(u.dodge_charge_at as i64);
             eat(u.bash_cd_until as i64);
+            eat(u.break_free_cd_until as i64);
             eat(u.action_sprinting as i64);
+            eat(u.sprint_started_at as i64);
+            eat(u.sprint_ready_at as i64);
             eat(u.light_attack_cd_until as i64);
             eat(u.light_recovery_until as i64);
             eat(u.heavy_charge_started_at.map_or(-1, |t| t as i64));

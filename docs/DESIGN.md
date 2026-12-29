@@ -230,7 +230,7 @@ button. A block covers the front half circle.
 
 - A block raised less than 0.25 seconds before the hit lets 25% through.
 - Blocked hits cost the class's own resource. Focus and Rage users can borrow up
-  to 3 points. The other rules spend endurance, which is a bar of its own.
+  to 3 points. The other rules cost nothing and have waiting times of their own.
 - A stagger stops the attacker for 1.5 s and breaks its cast. The attacker
   can't be staggered again until 10 s after the stagger began.
 - Blocking halves movement speed, breaks off a cast and allows no abilities

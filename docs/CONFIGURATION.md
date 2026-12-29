@@ -199,7 +199,7 @@ be changed while the viewer runs. There are six files:
   zoom/follow tuning, and the ability queue and auto-target settings.
 - `action.txt` holds the action style's camera, field of view, interact reach,
   targeting cone, attack timing and hit pause settings. The numbers of its extra
-  rules, such as endurance costs, are in `crates/sim/src/action.rs` and need a
+  rules, such as cooldowns, are in `crates/sim/src/action.rs` and need a
   rebuild. `ACTION-CAMERA-DESIGN.md` lists them, and the names under which
   `gameplay.txt` saves their switches.
 - `animation.txt` holds the timings of cutscene gestures and how far the

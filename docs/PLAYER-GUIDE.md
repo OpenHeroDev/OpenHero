@@ -86,13 +86,13 @@ page of the Addons tab in Preferences. The page also has two presets. **Action
 camera** turns on Blocking, Dodge Rolls and Free Aim, and is the default. **Action camera
 with all extras** turns on every rule except Headshots.
 
-Some rules spend endurance. Endurance is a separate bar of 100 points, and it
-comes back at 5 points a second. Only Blocking
-uses your class's own resource instead.
+Blocking uses your class's own resource. Rolling, bashing, breaking free and
+sprinting cost nothing, but you have to wait before you can do them again.
 
-- **Dodge Rolls:** a roll covers 4.5 metres and costs 28 endurance. Direct
-  attacks miss you for the first 0.4 seconds. Rolling again within 4 seconds
-  costs more. Press the dodge key, or press W, A, S or D twice quickly.
+- **Dodge Rolls:** a roll covers 4.5 metres. Direct attacks miss you for the first
+  0.4 seconds. You can roll twice, and each roll comes back after 6 seconds. Two
+  marks to the left of the crosshair show your rolls while one is missing. Press
+  the dodge key, or press W, A, S or D twice quickly.
 - **Blocking:** a melee character who blocks takes 50% of the damage of weapon
   attacks from the front. They take 65% of the damage of instant Force and tech
   attacks aimed at them alone. Blocking within 0.25 seconds before the hit
@@ -107,16 +107,16 @@ uses your class's own resource instead.
 - **Light and Heavy Attacks:** a tap makes a light attack. Holding the button
   charges a heavy attack that deals up to 160% damage and restores some of your
   class resource.
-- **Bash:** attacking while you block bashes an enemy within 3.5 metres for 16
-  endurance. A bash interrupts the enemy's cast.
-- **Break Free:** this ends a stun or a knockdown for 40 endurance. You cannot be
-  stunned again for 4 seconds.
+- **Bash:** attacking while you block bashes an enemy within 3.5 metres. A
+  bash interrupts the enemy's cast. You can bash once every 3 seconds.
+- **Break Free:** this ends a stun or a knockdown. You cannot be stunned again
+  for 4 seconds. You can break free once every 15 seconds.
 - **Off Balance:** an enemy is off balance for 5 seconds after you block its heavy
   blow or bash it out of a cast. A full heavy attack then deals 40% more damage
   and knocks it down. This rule needs Light and Heavy Attacks, and it needs
   Blocking or Bash.
-- **Combat Sprint:** you run 35% faster while you hold the key, for 11 endurance a
-  second.
+- **Combat Sprint:** you run 35% faster while you hold the key, for up to 8
+  seconds. You then have to rest for twice as long as you sprinted.
 - **Free Aim:** you can attack along your crosshair without a target, or when your
   target is too far away. You can shoot at the sky or the ground. Such an attack
   can hit another enemy or nobody. It still costs its resource and starts its

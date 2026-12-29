@@ -349,8 +349,8 @@ pub enum ActionSoundCue {
     BashHit,
     /// Roll Dodge cloth/air whoosh.
     RollDodgeWhoosh,
-    /// Low thud when attempting a dodge, bash, or break-free without enough stamina.
-    StaminaLowThud,
+    /// Low thud when a dodge, a bash, a break free or a sprint is not ready yet.
+    NotReadyThud,
     /// Distinct shatter cue when breaking free of crowd control.
     BreakFreeShatter,
     /// Crisp weapon-shift cue on Dual 5+1 Bar Swap.
@@ -375,7 +375,7 @@ pub fn action_cue_events(
         ),
         ActionSoundCue::BashHit => (None, Some((ca::CHOKE_CRUNCH, 0.55))),
         ActionSoundCue::RollDodgeWhoosh => (None, Some((ca::ARMOR_FOLEY, 0.50))),
-        ActionSoundCue::StaminaLowThud => (
+        ActionSoundCue::NotReadyThud => (
             Some("play_gui_interface_error"),
             Some((ca::BODY_LAND, 0.45)),
         ),

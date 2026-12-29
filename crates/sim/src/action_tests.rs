@@ -5,9 +5,10 @@ use play::{AbilityId, Aim, EntityId, Intent};
 use swtor_prep::combat::{Activation, Ms, Pool};
 
 use crate::action::{
-    BASH_COST, BLOCK_COST_SMALL_POOL, BREAK_FREE_COST, DODGE_COST, DODGE_DISTANCE_CM,
-    DODGE_DURATION_MS, DODGE_IFRAMES_MS, ENDURANCE_MAX, HEAVY_HEAT_VENT, HEAVY_RAGE_FOCUS_RESTORE,
-    LIGHT_ATTACK_COOLDOWN_MS, OFF_BALANCE_DURATION_MS, SPRINT_COST_PER_SEC,
+    BASH_COOLDOWN_MS, BLOCK_COST_SMALL_POOL, BREAK_FREE_COOLDOWN_MS, DODGE_CHARGES,
+    DODGE_DISTANCE_CM, DODGE_DURATION_MS, DODGE_IFRAMES_MS, DODGE_RECHARGE_MS, HEAVY_HEAT_VENT,
+    HEAVY_RAGE_FOCUS_RESTORE, LIGHT_ATTACK_COOLDOWN_MS, Maneuver, OFF_BALANCE_DURATION_MS,
+    SPRINT_MAX_MS,
 };
 use crate::aura::AuraDef;
 use crate::resolve::{Attack, DamageType, Stats};
@@ -212,10 +213,16 @@ fn action_mode_melee_cleave_hits_up_to_3_with_50_percent_splash() {
     );
 }
 
-// --- Phase 3: endurance and the defensive maneuvers ----------------------
+// --- Phase 3: dodge charges and the defensive maneuvers ------------------
+
+fn not_ready(w: &World, wanted: Maneuver) -> bool {
+    w.events
+        .iter()
+        .any(|e| matches!(e, Event::ManeuverNotReady { who: ME, what } if *what == wanted))
+}
 
 #[test]
-fn endurance_pays_for_maneuvers_and_class_resources_stay_alone() {
+fn maneuvers_leave_class_resources_alone() {
     // Force, Heat and Focus: a pool that fills, one that vents and one that
     // only builders fill.
     let pools = [
@@ -240,7 +247,7 @@ fn endurance_pays_for_maneuvers_and_class_resources_stay_alone() {
             advance(&mut w, 600);
             advance(&mut idle, 600);
         }
-        assert!(w.unit(ME).unwrap().endurance < ENDURANCE_MAX);
+        assert_eq!(w.unit(ME).unwrap().dodge_charges, DODGE_CHARGES - 1);
         assert_eq!(
             w.unit(ME).unwrap().resource,
             idle.unit(ME).unwrap().resource,
@@ -250,65 +257,102 @@ fn endurance_pays_for_maneuvers_and_class_resources_stay_alone() {
 }
 
 #[test]
-fn endurance_waits_then_comes_back_and_stops_when_full() {
+fn two_dodges_in_a_row_and_each_charge_comes_back_after_the_other() {
     let mut w = action_world();
-    w.step(&[(ME, Intent::Bash)]);
-    let spent = ENDURANCE_MAX - BASH_COST;
-    assert_eq!(w.unit(ME).unwrap().endurance, spent);
-    advance(&mut w, 475);
-    assert_eq!(w.unit(ME).unwrap().endurance, spent, "held back for 500 ms");
-    advance(&mut w, 1_000);
+    let charges = |w: &World| w.unit(ME).unwrap().dodge_charges;
+    let roll = Intent::Dodge { x: 1.0, y: 0.0 };
+    w.step(&[(ME, roll.clone())]);
+    let first_back = w.unit(ME).unwrap().dodge_charge_at;
+    advance(&mut w, 600);
+    w.step(&[(ME, roll.clone())]);
+    assert_eq!(charges(&w), 0);
     assert_eq!(
-        w.unit(ME).unwrap().endurance,
-        spent + 500,
-        "5 points a second"
+        w.unit(ME).unwrap().dodge_charge_at,
+        first_back,
+        "the second dodge does not hold back the first charge"
     );
-    advance(&mut w, 10_000);
-    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX);
+    advance(&mut w, 600);
+    w.step(&[(ME, roll.clone())]);
+    assert!(not_ready(&w, Maneuver::Dodge));
+    assert!(w.unit(ME).unwrap().dodge.is_none());
+
+    // Holding a block does not stop the charges.
+    w.step(&[(ME, Intent::Block(true))]);
+    advance(&mut w, DODGE_RECHARGE_MS - 1_500);
+    assert_eq!(charges(&w), 0);
+    advance(&mut w, 500);
+    assert_eq!(charges(&w), 1);
+    advance(&mut w, DODGE_RECHARGE_MS - 1_000);
+    assert_eq!(charges(&w), 1);
+    advance(&mut w, 1_200);
+    assert_eq!(charges(&w), DODGE_CHARGES);
+    assert_eq!(w.unit(ME).unwrap().dodge_charge_at, 0);
 }
 
 #[test]
-fn too_little_endurance_refuses_a_maneuver() {
-    let low = |w: &World| {
-        w.events
-            .iter()
-            .any(|e| matches!(e, Event::ActionStaminaLow { who: ME }))
-    };
+fn a_maneuver_on_its_cooldown_is_refused() {
     let mut w = action_world();
-    w.unit_mut(ME).unwrap().endurance = BASH_COST - 1;
     w.step(&[(ME, Intent::Bash)]);
-    assert!(low(&w));
-    assert_eq!(w.unit(ME).unwrap().bash_cd_until, 0);
-    w.unit_mut(ME).unwrap().endurance = DODGE_COST - 100;
-    w.step(&[(ME, Intent::Dodge { x: 0.0, y: 1.0 })]);
-    assert!(low(&w));
-    assert!(w.unit(ME).unwrap().dodge.is_none());
+    advance(&mut w, BASH_COOLDOWN_MS - 200);
+    w.step(&[(ME, Intent::Bash)]);
+    assert!(not_ready(&w, Maneuver::Bash));
+    advance(&mut w, 300);
+    w.step(&[(ME, Intent::Bash)]);
+    assert!(!not_ready(&w, Maneuver::Bash));
+
     w.stun(FOE, ME, ab(13), 2_000);
-    w.unit_mut(ME).unwrap().endurance = BREAK_FREE_COST - 100;
     w.step(&[(ME, Intent::BreakFree)]);
-    assert!(low(&w));
+    assert!(!w.unit(ME).unwrap().staggered(w.now));
+    let ready = w.unit(ME).unwrap().break_free_cd_until;
+    assert!(ready > w.now + BREAK_FREE_COOLDOWN_MS - 100);
+    w.unit_mut(ME).unwrap().stunned_until = w.now + 2_000;
+    w.step(&[(ME, Intent::BreakFree)]);
+    assert!(not_ready(&w, Maneuver::BreakFree));
     assert!(w.unit(ME).unwrap().staggered(w.now));
 }
 
 #[test]
-fn respawn_and_revival_fill_endurance() {
+fn respawn_and_revival_bring_back_charges_and_cooldowns() {
+    let tire = |w: &mut World| {
+        let me = w.unit_mut(ME).unwrap();
+        me.dodge_charges = 0;
+        me.dodge_charge_at = 90_000;
+        me.bash_cd_until = 90_000;
+        me.break_free_cd_until = 90_000;
+        me.sprint_ready_at = 90_000;
+    };
+    let rested = |w: &World| {
+        let me = w.unit(ME).unwrap();
+        me.dodge_charges == DODGE_CHARGES
+            && me.dodge_charge_at == 0
+            && me.bash_cd_until == 0
+            && me.break_free_cd_until == 0
+            && me.sprint_ready_at == 0
+    };
     let mut w = action_world();
-    w.unit_mut(ME).unwrap().endurance = 100;
+    tire(&mut w);
     w.reset_unit_for_respawn(ME);
-    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX);
-    let me = w.unit_mut(ME).unwrap();
-    me.endurance = 100;
-    me.hp = 0;
+    assert!(rested(&w));
+    tire(&mut w);
+    w.unit_mut(ME).unwrap().hp = 0;
     assert!(crate::defeat::revive(&mut w, ME, [0, 0, 0]));
-    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX);
+    assert!(rested(&w));
 }
 
 #[test]
-fn endurance_is_in_the_hash() {
+fn charges_and_cooldowns_are_in_the_hash() {
     let a = action_world();
-    let mut b = a.clone();
-    b.unit_mut(ME).unwrap().endurance -= 1;
-    assert_ne!(a.hash(), b.hash());
+    let changes: [fn(&mut Unit); 4] = [
+        |u| u.dodge_charges -= 1,
+        |u| u.dodge_charge_at = 1,
+        |u| u.break_free_cd_until = 1,
+        |u| u.sprint_ready_at = 1,
+    ];
+    for change in changes {
+        let mut b = a.clone();
+        change(b.unit_mut(ME).unwrap());
+        assert_ne!(a.hash(), b.hash());
+    }
 }
 
 #[test]
@@ -434,14 +478,14 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
         }
     )));
     assert_eq!(
-        w.unit(ME).unwrap().endurance,
-        ENDURANCE_MAX,
-        "blocks never touch endurance"
+        w.unit(ME).unwrap().dodge_charges,
+        DODGE_CHARGES,
+        "blocks never touch the dodge charges"
     );
 }
 
 #[test]
-fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
+fn timed_roll_dodge_curve_iframes_and_slow_break() {
     let mut w = action_world();
 
     // Put a 50% slow aura on ME.
@@ -450,7 +494,7 @@ fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
     w.apply_aura(FOE, ME, &slow);
     assert_eq!(w.aura_slow(ME), Some(50));
 
-    // Dodge forward (+y) with base cost 28 points.
+    // Dodge forward (+y).
     w.step(&[(ME, Intent::Dodge { x: 0.0, y: 1.0 })]);
     assert!(w.events.iter().any(|e| matches!(
         e,
@@ -460,13 +504,12 @@ fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
             ..
         }
     )));
-    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX - DODGE_COST);
+    assert_eq!(w.unit(ME).unwrap().dodge_charges, DODGE_CHARGES - 1);
     assert_eq!(
         w.aura_slow(ME),
         None,
         "dodge breaks slow and grants immunity"
     );
-    assert_eq!(w.unit(ME).unwrap().dodge_fatigue_stacks, 1);
 
     // During 400ms i-frames, enemy attack is avoided with Avoided::Dodge.
     w.step(&[(
@@ -497,11 +540,7 @@ fn timed_roll_dodge_curve_iframes_slow_break_and_fatigue() {
     assert!(w.now >= w.unit(ME).unwrap().dodge_iframes_until);
     const { assert!(DODGE_IFRAMES_MS < DODGE_DURATION_MS) };
 
-    // Second roll within 4000ms costs +33% (2800 * 133 / 100 = 3724).
-    let res_before = w.unit(ME).unwrap().endurance;
     w.step(&[(ME, Intent::Dodge { x: 0.0, y: 0.0 })]); // zero input rolls backward (-y)
-    assert_eq!(w.unit(ME).unwrap().dodge_fatigue_stacks, 2);
-    assert_eq!(w.unit(ME).unwrap().endurance, res_before - 3_724);
     advance(&mut w, DODGE_DURATION_MS);
     assert!(
         w.unit(ME).unwrap().position[1] < moved_y - 400,
@@ -530,9 +569,9 @@ fn bash_interrupts_and_applies_off_balance_and_break_free_clears_cc() {
         }
     )));
 
-    // Player bashes foe: 16 points, interrupts, applies Off-Balance (5000ms).
+    // Player bashes foe: interrupts, applies Off-Balance (5000ms).
     w.step(&[(ME, Intent::Bash)]);
-    assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX - BASH_COST);
+    assert_eq!(w.unit(ME).unwrap().bash_cd_until, w.now + BASH_COOLDOWN_MS);
     assert!(w.events.iter().any(|e| matches!(
         e,
         Event::Bashed {
@@ -554,13 +593,11 @@ fn bash_interrupts_and_applies_off_balance_and_break_free_clears_cc() {
         w.now + OFF_BALANCE_DURATION_MS
     );
 
-    // Stun player and use Break Free: 40 points, clears stun, grants 4000ms Resolve immunity.
+    // Stun player and use Break Free: clears stun, grants 4000ms Resolve immunity.
     w.stun(FOE, ME, ab(13), 3_000);
     assert!(w.unit(ME).unwrap().staggered(w.now));
-    let res_before = w.unit(ME).unwrap().endurance;
     w.step(&[(ME, Intent::BreakFree)]);
     assert!(!w.unit(ME).unwrap().staggered(w.now));
-    assert_eq!(w.unit(ME).unwrap().endurance, res_before - BREAK_FREE_COST);
     assert!(w.resolve_immune(ME));
     assert!(
         w.events
@@ -570,24 +607,28 @@ fn bash_interrupts_and_applies_off_balance_and_break_free_clears_cc() {
 }
 
 #[test]
-fn combat_action_sprint_boosts_speed_and_drains_endurance() {
+fn combat_action_sprint_boosts_speed_and_needs_a_rest() {
     let mut w = action_world();
     let base_speed = w.speed_of(ME);
     w.step(&[(ME, Intent::Sprint(true))]);
     assert!(w.unit(ME).unwrap().action_sprinting);
     assert_eq!(w.speed_of(ME), base_speed * 135 / 100);
 
-    // Drains 11 points a second.
-    let start_res = w.unit(ME).unwrap().endurance;
+    // A short sprint needs a rest twice as long.
     advance(&mut w, 1_000);
-    assert_eq!(
-        w.unit(ME).unwrap().endurance,
-        start_res - SPRINT_COST_PER_SEC
-    );
+    w.step(&[(ME, Intent::Sprint(false))]);
+    let ready = w.unit(ME).unwrap().sprint_ready_at;
+    assert!((1_900..=2_100).contains(&(ready - w.now)), "{ready}");
+    w.step(&[(ME, Intent::Sprint(true))]);
+    assert!(not_ready(&w, Maneuver::Sprint));
+    assert!(!w.unit(ME).unwrap().action_sprinting);
+    advance(&mut w, 2_100);
 
-    // Stops automatically when endurance hits 0.
-    w.unit_mut(ME).unwrap().endurance = 50;
-    advance(&mut w, 200);
+    // A long one stops by itself.
+    w.step(&[(ME, Intent::Sprint(true))]);
+    advance(&mut w, SPRINT_MAX_MS - 200);
+    assert!(w.unit(ME).unwrap().action_sprinting);
+    advance(&mut w, 300);
     assert!(!w.unit(ME).unwrap().action_sprinting);
     assert_eq!(w.speed_of(ME), base_speed);
 }
@@ -889,11 +930,10 @@ fn action_edge_cases_dodge_busy_followup_scaling_cc_cleanup_and_respawn() {
     assert!(me.heavy_charge_started_at.is_none());
     assert!(!me.action_sprinting);
 
-    // 4. Respawn resets endurance, timers, fatigue, and Off-Balance state.
+    // 4. Respawn resets charges, timers and Off-Balance state.
     w.reset_unit_for_respawn(ME);
     let me = w.unit(ME).unwrap();
-    assert_eq!(me.endurance, ENDURANCE_MAX);
+    assert_eq!(me.dodge_charges, DODGE_CHARGES);
     assert_eq!(me.block_cost_cd_until, 0);
-    assert_eq!(me.dodge_fatigue_stacks, 0);
     assert_eq!(me.off_balance_until, 0);
 }

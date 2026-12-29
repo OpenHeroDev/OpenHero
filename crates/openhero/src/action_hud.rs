@@ -6,8 +6,8 @@
 //! All of those stay `Visibility::Hidden` whenever Classic Mode is active, so
 //! toggling back to Classic leaves zero lingering Action Mode UI elements.
 //!
-//! Three parts do not need the action camera. The endurance bar shows whenever
-//! a rule spends endurance. The cover marker shows whenever the client names a
+//! Three parts do not need the action camera. The dodge marks show while a dodge
+//! charge is missing. The cover marker shows whenever the client names a
 //! cover spot (`Game::cover_mark`). The block marks show whenever the player
 //! owes Focus or Rage for blocked hits, or an enemy broke the player's block.
 
@@ -122,43 +122,42 @@ fn block_broken_color(opacity: f32) -> Color {
     Color::srgba(1.0, 0.30, 0.22, opacity)
 }
 
-/// The endurance bar this frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct EnduranceState {
-    /// How full it is, from 0 to 1.
-    pub filled: f32,
-    /// The opacity it fades to.
-    pub opacity: f32,
-}
+/// How many dodge marks there are, one for each charge.
+const DODGE_MARKS: usize = sim::DODGE_CHARGES as usize;
 
-/// The endurance bar, or `None` while no rule spends endurance or something
-/// covers the game. It does not need the action camera or the minimal HUD.
-pub(crate) fn compute_endurance(g: &Game) -> Option<EnduranceState> {
-    if !g.world.rules.spends_endurance() || !in_play(g) || g.defeat.is_some() {
+/// How full each dodge mark is, from 0 to 1. `None` while the player has every
+/// charge, so that the marks are gone when there is nothing to wait for.
+pub(crate) fn compute_dodge_marks(g: &Game) -> Option<[f32; DODGE_MARKS]> {
+    if !g.world.rules.dodge || !marks_fit(g) {
         return None;
     }
-    let me = g.world.unit(PLAYER).filter(|u| u.alive())?;
-    let filled = (me.endurance as f32 / sim::ENDURANCE_MAX as f32).clamp(0.0, 1.0);
-    let rested = !me.in_combat && me.endurance >= sim::ENDURANCE_MAX;
-    Some(EnduranceState {
-        filled,
-        opacity: if rested { 0.18 } else { 1.0 },
-    })
+    let me = g
+        .world
+        .unit(PLAYER)
+        .filter(|u| u.alive() && u.dodge_charges < sim::DODGE_CHARGES)?;
+    let ready = usize::from(me.dodge_charges);
+    let left = me.dodge_charge_at.saturating_sub(g.world.now) as f32;
+    let coming = (1.0 - left / sim::DODGE_RECHARGE_MS as f32).clamp(0.0, 0.99);
+    Some(std::array::from_fn(|i| match i.cmp(&ready) {
+        std::cmp::Ordering::Less => 1.0,
+        std::cmp::Ordering::Equal => coming,
+        std::cmp::Ordering::Greater => 0.0,
+    }))
 }
 
 /// The most marks for borrowed Focus or Rage, one for each point.
 const DEBT_MARKS: usize = (sim::BLOCK_DEBT_MAX / 100) as usize;
 
-/// Whether the block marks beside the crosshair can show. The ability wheel
+/// Whether the marks beside the crosshair can show. The ability wheel
 /// opens in the same place.
-fn block_marks_fit(g: &Game) -> bool {
+fn marks_fit(g: &Game) -> bool {
     in_play(g) && g.defeat.is_none() && !g.ability_wheel.open
 }
 
 /// How many marks for borrowed Focus or Rage show. A part of a point counts as
 /// a whole one.
 pub(crate) fn compute_debt_marks(g: &Game) -> usize {
-    if !block_marks_fit(g) {
+    if !marks_fit(g) {
         return 0;
     }
     g.world
@@ -601,11 +600,13 @@ struct ReticleLockDiamond;
 #[derive(Component)]
 struct ReticleHeadshotMark;
 
+/// The frame of one dodge charge.
 #[derive(Component)]
-struct EnduranceRoot;
+struct DodgeMark;
 
+/// What fills the frame of a dodge charge. The lowest is number 0.
 #[derive(Component)]
-struct EnduranceFill;
+struct DodgeFill(usize);
 
 /// One borrowed point of Focus or Rage. The lowest mark is number 0.
 #[derive(Component)]
@@ -701,9 +702,8 @@ const COMPASS_MARKER_SLOTS: usize = 8;
 #[derive(Resource, Default)]
 pub(crate) struct ActionHudAnim {
     ooc_alpha: f32,
-    endurance_alpha: f32,
-    /// From 1 to 0 after the player had too little endurance for something.
-    endurance_flash: f32,
+    /// From 1 to 0 after the player asked for a dodge that was not ready.
+    dodge_flash: f32,
     /// From 1 to 0 after the player's headshot.
     headshot: f32,
     /// From 1 to 0 after an enemy broke the player's block.
@@ -725,9 +725,10 @@ impl ActionHudAnim {
         for event in &world.events {
             match event {
                 sim::Event::Headshot { by, .. } if *by == PLAYER => self.headshot = 1.0,
-                sim::Event::ActionStaminaLow { who } if *who == PLAYER => {
-                    self.endurance_flash = 1.0;
-                }
+                sim::Event::ManeuverNotReady {
+                    who,
+                    what: sim::Maneuver::Dodge,
+                } if *who == PLAYER => self.dodge_flash = 1.0,
                 sim::Event::GuardBroken { who, .. } if *who == PLAYER => {
                     self.block_broken = 1.0;
                 }
@@ -747,12 +748,15 @@ const DEBT_MARK_LEFT: f32 = 48.0;
 const DEBT_MARK_STEP: f32 = 14.0;
 /// The side of one of those marks, in UI pixels.
 const DEBT_MARK_SIDE: f32 = 8.0;
-/// How long the endurance bar flashes, in seconds.
-const ENDURANCE_FLASH_SECS: f32 = 0.5;
-/// How far the endurance bar is from the bottom of the screen over the
-/// minimal HUD's bars, and over SWTOR's own quickbars.
-const ENDURANCE_BOTTOM_MINIMAL: f32 = 80.0;
-const ENDURANCE_BOTTOM: f32 = 193.0;
+/// How long the dodge marks stay red, in seconds.
+const DODGE_FLASH_SECS: f32 = 0.5;
+/// How far the dodge marks are to the left of the crosshair's middle, and how
+/// far they are from each other, in UI pixels.
+const DODGE_MARK_LEFT: f32 = 56.0;
+const DODGE_MARK_STEP: f32 = 18.0;
+/// The size of one of those marks, in UI pixels.
+const DODGE_MARK_WIDTH: f32 = 8.0;
+const DODGE_MARK_HEIGHT: f32 = 14.0;
 
 /// The cover marker's two looks.
 #[derive(Resource)]
@@ -782,8 +786,9 @@ impl Plugin for ActionHudPlugin {
                     update_reticle_art,
                     update_minimal_hud,
                     update_compass,
-                    update_endurance_and_marks,
-                    update_block_marks.after(update_endurance_and_marks),
+                    update_event_marks,
+                    update_block_marks.after(update_event_marks),
+                    update_dodge_marks.after(update_event_marks),
                     update_cover_marker,
                 )
                     .in_set(viewer::Stage::Hud)
@@ -1002,6 +1007,37 @@ fn setup_action_hud(mut commands: Commands) {
                     BorderColor::all(Color::srgba(0.93, 0.86, 1.0, 0.95)),
                     Visibility::Hidden,
                 ));
+            }
+            for i in 0..DODGE_MARKS {
+                let up = (i as f32 - (DODGE_MARKS as f32 - 1.0) * 0.5) * DODGE_MARK_STEP;
+                root.spawn((
+                    DodgeMark,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(-DODGE_MARK_LEFT),
+                        top: Val::Px(-up - DODGE_MARK_HEIGHT * 0.5),
+                        width: Val::Px(DODGE_MARK_WIDTH),
+                        height: Val::Px(DODGE_MARK_HEIGHT),
+                        border: UiRect::all(Val::Px(1.0)),
+                        // The fill rises from the bottom.
+                        align_items: AlignItems::End,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.03, 0.05, 0.08, 0.55)),
+                    BorderColor::all(Color::NONE),
+                    Visibility::Hidden,
+                ))
+                .with_children(|mark| {
+                    mark.spawn((
+                        DodgeFill(i),
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(0.0),
+                            ..default()
+                        },
+                        BackgroundColor(Color::NONE),
+                    ));
+                });
             }
             root.spawn(Node {
                 position_type: PositionType::Absolute,
@@ -1356,42 +1392,7 @@ fn setup_action_hud(mut commands: Commands) {
             });
         });
 
-    // 6. Endurance bar, over the player's other bars.
-    commands
-        .spawn((
-            EnduranceRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                bottom: Val::Px(ENDURANCE_BOTTOM),
-                margin: UiRect {
-                    left: Val::Px(-100.0),
-                    ..default()
-                },
-                width: Val::Px(200.0),
-                height: Val::Px(8.0),
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            },
-            BackgroundColor(Color::NONE),
-            BorderColor::all(Color::NONE),
-            GlobalZIndex(18),
-            bevy::ui::FocusPolicy::Pass,
-            Visibility::Hidden,
-        ))
-        .with_children(|bar| {
-            bar.spawn((
-                EnduranceFill,
-                Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    ..default()
-                },
-                BackgroundColor(Color::NONE),
-            ));
-        });
-
-    // 7. The cover marker's label, in the interact prompt's look.
+    // 6. The cover marker's label, in the interact prompt's look.
     commands
         .spawn((
             CoverLabelRoot,
@@ -1495,38 +1496,18 @@ fn setup_cover_marker(
     commands.insert_resource(assets);
 }
 
-/// The endurance bar and the headshot mark.
-#[allow(clippy::type_complexity)]
-fn update_endurance_and_marks(
+/// The headshot mark, and the time that every short mark has left.
+fn update_event_marks(
     game: Res<Game>,
     time: Res<Time>,
-    loading: Query<(), With<crate::LoadingScreen>>,
     mut anim: ResMut<ActionHudAnim>,
     mut marks: Query<(&mut BackgroundColor, &mut Visibility), With<ReticleHeadshotMark>>,
-    mut bar: Query<
-        (
-            &mut Node,
-            &mut BackgroundColor,
-            &mut BorderColor,
-            &mut Visibility,
-        ),
-        (With<EnduranceRoot>, Without<ReticleHeadshotMark>),
-    >,
-    mut fill: Query<
-        (&mut Node, &mut BackgroundColor),
-        (
-            With<EnduranceFill>,
-            Without<EnduranceRoot>,
-            Without<ReticleHeadshotMark>,
-        ),
-    >,
 ) {
-    let g = &*game;
     let dt = time.delta_secs();
     anim.headshot = (anim.headshot - dt / HEADSHOT_MARK_SECS).max(0.0);
-    anim.endurance_flash = (anim.endurance_flash - dt / ENDURANCE_FLASH_SECS).max(0.0);
+    anim.dodge_flash = (anim.dodge_flash - dt / DODGE_FLASH_SECS).max(0.0);
     anim.block_broken = (anim.block_broken - dt / BLOCK_BROKEN_SECS).max(0.0);
-    anim.read_events(&g.world);
+    anim.read_events(&game.world);
 
     // The marks are inside the crosshair and hide with it.
     for (mut color, mut vis) in &mut marks {
@@ -1537,42 +1518,39 @@ fn update_endurance_and_marks(
             Visibility::Hidden
         };
     }
+}
 
-    let Ok((mut node, mut back, mut border, mut vis)) = bar.single_mut() else {
-        return;
-    };
-    let Some(state) = compute_endurance(g).filter(|_| loading.is_empty()) else {
-        *vis = Visibility::Hidden;
-        return;
-    };
-    *vis = Visibility::Visible;
-    let minimal = action_view(g) && g.menu.gameplay.action_minimal_hud;
-    node.bottom = Val::Px(if minimal {
-        ENDURANCE_BOTTOM_MINIMAL
-    } else {
-        ENDURANCE_BOTTOM
-    });
-    // It comes up at once and fades slowly.
-    if state.opacity >= anim.endurance_alpha {
-        anim.endurance_alpha = state.opacity;
-    } else {
-        let k = (dt * 3.0).clamp(0.0, 1.0);
-        anim.endurance_alpha += (state.opacity - anim.endurance_alpha) * k;
+/// The marks for the dodge charges.
+fn update_dodge_marks(
+    game: Res<Game>,
+    anim: Res<ActionHudAnim>,
+    loading: Query<(), With<crate::LoadingScreen>>,
+    mut marks: Query<(&mut BorderColor, &mut Visibility), With<DodgeMark>>,
+    mut fills: Query<(&DodgeFill, &mut Node, &mut BackgroundColor)>,
+) {
+    let filled = compute_dodge_marks(&game).filter(|_| loading.is_empty());
+    let mix = |calm: f32, red: f32| calm + (red - calm) * anim.dodge_flash;
+    for (mut border, mut vis) in &mut marks {
+        vis.set_if_neq(if filled.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        // The frames turn red after a dodge that was not ready.
+        *border = BorderColor::all(Color::srgba(
+            mix(0.80, 1.0),
+            mix(0.92, 0.22),
+            mix(1.0, 0.16),
+            0.95,
+        ));
     }
-    let flash = anim.endurance_flash;
-    let a = anim.endurance_alpha.max(flash);
-    // The flash turns the bar and its frame red.
-    let mix = |calm: f32, red: f32| calm + (red - calm) * flash;
-    back.0 = Color::srgba(mix(0.05, 0.45), mix(0.08, 0.04), 0.04, 0.85 * a);
-    *border = BorderColor::all(Color::srgba(
-        mix(0.55, 1.0),
-        mix(0.80, 0.20),
-        mix(0.35, 0.15),
-        mix(0.65, 1.0) * a,
-    ));
-    if let Ok((mut node, mut color)) = fill.single_mut() {
-        node.width = Val::Percent(state.filled * 100.0);
-        color.0 = Color::srgba(mix(0.50, 1.0), mix(0.82, 0.25), mix(0.32, 0.18), 0.95 * a);
+    let Some(filled) = filled else { return };
+    for (fill, mut node, mut color) in &mut fills {
+        let share = filled[fill.0];
+        node.height = Val::Percent(share * 100.0);
+        // A charge that is still coming back is dimmer than a ready one.
+        let alpha = if share < 1.0 { 0.45 } else { 0.95 };
+        color.0 = Color::srgba(0.62, 0.86, 1.0, alpha);
     }
 }
 
@@ -1599,7 +1577,7 @@ fn update_block_marks(
     for (mark, mut vis) in &mut debts {
         vis.set_if_neq(shown(mark.0 < owed));
     }
-    let on = ready && anim.block_broken > 0.0 && block_marks_fit(&game);
+    let on = ready && anim.block_broken > 0.0 && marks_fit(&game);
     for (mut color, mut vis) in &mut broken {
         vis.set_if_neq(shown(on));
         if on {
@@ -2296,28 +2274,26 @@ mod tests {
     }
 
     #[test]
-    fn the_endurance_bar_shows_only_while_a_rule_spends_endurance() {
+    fn the_dodge_marks_show_only_while_a_charge_is_missing() {
         let mut g = fight();
-        assert_eq!(compute_endurance(&g), None);
-        // Blocked hits cost the class's own resource.
-        g.world.rules.block = true;
-        assert_eq!(compute_endurance(&g), None);
         g.world.rules.dodge = true;
-        let full = compute_endurance(&g).expect("dodging spends endurance");
-        assert!((full.filled - 1.0).abs() < 1e-6 && full.opacity < 0.5);
-        // It needs neither the minimal HUD nor the action camera.
-        g.menu.gameplay.action_minimal_hud = false;
-        g.rig.mode = Mode::Classic;
-        assert!(compute_endurance(&g).is_some());
-        // It stands out in combat and while it refills.
-        g.world.units[0].in_combat = true;
-        assert!(compute_endurance(&g).unwrap().opacity > 0.99);
-        g.world.units[0].in_combat = false;
-        g.world.units[0].endurance = sim::ENDURANCE_MAX / 2;
-        let half = compute_endurance(&g).unwrap();
-        assert!((half.filled - 0.5).abs() < 1e-6 && half.opacity > 0.99);
+        assert_eq!(compute_dodge_marks(&g), None);
+        g.world.units[0].dodge_charges = 1;
+        g.world.units[0].dodge_charge_at = g.world.now + sim::DODGE_RECHARGE_MS / 2;
+        assert_eq!(compute_dodge_marks(&g), Some([1.0, 0.5]));
+        g.world.units[0].dodge_charges = 0;
+        assert_eq!(compute_dodge_marks(&g), Some([0.5, 0.0]));
+        // A mark is full only when the charge is ready.
+        g.world.units[0].dodge_charge_at = g.world.now;
+        assert!(compute_dodge_marks(&g).unwrap()[0] < 1.0);
+        g.ability_wheel.open = true;
+        assert_eq!(compute_dodge_marks(&g), None);
+        g.ability_wheel.open = false;
         g.menu.open = true;
-        assert_eq!(compute_endurance(&g), None);
+        assert_eq!(compute_dodge_marks(&g), None);
+        g.menu.open = false;
+        g.world.rules.dodge = false;
+        assert_eq!(compute_dodge_marks(&g), None);
     }
 
     #[test]
@@ -2329,14 +2305,17 @@ mod tests {
                 by: PLAYER,
                 on: play::EntityId(2),
             },
-            sim::Event::ActionStaminaLow { who: PLAYER },
+            sim::Event::ManeuverNotReady {
+                who: PLAYER,
+                what: sim::Maneuver::Dodge,
+            },
             sim::Event::GuardBroken {
                 who: PLAYER,
                 by: play::EntityId(2),
             },
         ];
         anim.read_events(&g.world);
-        assert!(anim.headshot > 0.99 && anim.endurance_flash > 0.99);
+        assert!(anim.headshot > 0.99 && anim.dodge_flash > 0.99);
         assert!(anim.block_broken > 0.99);
         // The same step is still there in the next frame.
         anim.headshot = 0.0;
@@ -2492,8 +2471,9 @@ mod tests {
                 update_reticle_art,
                 update_minimal_hud,
                 update_compass,
-                update_endurance_and_marks,
+                update_event_marks,
                 update_block_marks,
+                update_dodge_marks,
                 update_cover_marker,
             ),
         );
@@ -2510,17 +2490,31 @@ mod tests {
             g.menu.gameplay.action_top_compass = true;
         }
         app.update();
+        let marks = |app: &mut App| {
+            let world = app.world_mut();
+            let mut marks = world.query_filtered::<&Visibility, With<DodgeMark>>();
+            marks
+                .iter(world)
+                .filter(|v| **v != Visibility::Hidden)
+                .count()
+        };
+        assert_eq!(marks(&mut app), 0, "every charge is there");
+        app.world_mut().resource_mut::<Game>().world.units[0].dodge_charges = 1;
+        app.update();
+        assert_eq!(marks(&mut app), DODGE_MARKS);
         let world = app.world_mut();
-        let mut bar = world.query_filtered::<&Visibility, With<EnduranceRoot>>();
-        assert_eq!(bar.single(world).unwrap(), Visibility::Visible);
+        let mut fills = world.query::<(&DodgeFill, &Node)>();
+        assert!(
+            fills
+                .iter(world)
+                .any(|(f, n)| f.0 == 0 && n.height == Val::Percent(100.0))
+        );
         world
             .resource_mut::<Game>()
             .world
             .set_rules(sim::Rules::default());
         app.update();
-        let world = app.world_mut();
-        let mut bar = world.query_filtered::<&Visibility, With<EnduranceRoot>>();
-        assert_eq!(bar.single(world).unwrap(), Visibility::Hidden);
+        assert_eq!(marks(&mut app), 0);
     }
 
     #[test]

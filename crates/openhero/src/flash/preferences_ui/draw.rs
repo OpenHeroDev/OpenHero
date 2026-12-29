@@ -629,7 +629,7 @@ pub(super) fn off_balance_works(gp: &input::options::Gameplay) -> bool {
 pub(super) fn rule_text(rule: ActionRule) -> &'static str {
     match rule {
         ActionRule::Dodge => {
-            "The dodge key rolls the character 4.5 metres for 28 endurance. Attacks miss the character for the first 0.4 seconds of the roll. Each further roll within 4 seconds costs 33% more."
+            "The dodge key rolls the character 4.5 metres. Attacks miss the character for the first 0.4 seconds of the roll. The character can roll twice, and each roll comes back after 6 seconds. Two marks beside the crosshair show the rolls while one is missing."
         }
         ActionRule::Block => {
             "Melee characters take 50% of the damage of weapon attacks from the front while they hold block. Each blocked hit costs 10 Force, energy or energy cells, or 1 Focus or Rage, or adds 10 heat. A character with 600 Force pays 30. A character without enough Focus or Rage borrows up to 3 points, and the next points they gain pay those back. A hit in the first 0.25 seconds of a block does 25% of its damage, costs nothing, and builds 1 Focus or Rage. Ranged characters aim with the same button instead."
@@ -638,16 +638,16 @@ pub(super) fn rule_text(rule: ActionRule) -> &'static str {
             "A tap of the attack button makes a light attack. Holding it for 1.2 seconds with a melee weapon, or 1.4 seconds with a ranged weapon, makes a full heavy attack that restores class resources."
         }
         ActionRule::Bash => {
-            "Pressing attack while blocking hits an enemy within 3.5 metres and interrupts its cast. It costs 16 endurance. It needs Blocking and a melee character, unless you give Bash its own key."
+            "Pressing attack while blocking hits an enemy within 3.5 metres and interrupts its cast. It has a cooldown of 3 seconds. It needs Blocking and a melee character, unless you give Bash its own key."
         }
         ActionRule::BreakFree => {
-            "The break free key ends a stun or a knockdown for 40 endurance. The character cannot be stunned or knocked down again for 4 seconds."
+            "The break free key ends a stun or a knockdown. The character cannot be stunned or knocked down again for 4 seconds. It has a cooldown of 15 seconds."
         }
         ActionRule::OffBalance => {
             "Blocking an enemy's heavy blow or interrupting its cast with a bash puts it off balance for 5 seconds. A full heavy attack then deals 40% more damage and knocks it down. This rule needs light and heavy attacks, and blocking or bash."
         }
         ActionRule::Sprint => {
-            "The sprint key makes the character 35% faster and uses 11 endurance each second."
+            "The sprint key makes the character 35% faster for up to 8 seconds. The character then has to rest for twice as long as they sprinted."
         }
         ActionRule::FreeAim => {
             "Attacks go where the crosshair points and need no target. They can hit another enemy, a wall, the ground or nothing. They still cost their resource and start their cooldown. Leaps and pulls need a target."
@@ -1545,7 +1545,7 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
         note(
             card,
             ctx,
-            "The settings on this page apply while Combat Style is set to Action. SWTOR has none of the rules below. Dodging, bashing, breaking free and sprinting use a separate endurance bar of 100 points, which refills by 5 points each second. Blocking uses the class's own resource.",
+            "The settings on this page apply while Combat Style is set to Action. SWTOR has none of the rules below. Blocking uses the class's own resource. Rolling, bashing, breaking free and sprinting cost nothing, but the character has to wait before they can do them again.",
         );
         control_row(card, ctx, |r| {
             draw_dropdown(r, ctx, snap, "Preset", DropdownId::ActionPreset, true);

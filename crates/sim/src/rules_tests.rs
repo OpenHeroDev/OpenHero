@@ -7,7 +7,7 @@ use crate::aura::{AuraDef, AuraUse, Deed, On, PERMANENT, Reaction, Whom};
 use crate::resolve::{Attack, Rng, Stats};
 use crate::{
     AbilityDef, AoE, BLOCK_DEBT_MAX, COVER_COOLDOWN_MS, COVER_ROLL_RANGE_CM, CoverOrder,
-    CoverPoint, DamageFormula, ENDURANCE_MAX, Event, GCD, Heal, PeriodicEffect, Refusal, Rules,
+    CoverPoint, DODGE_CHARGES, DamageFormula, Event, GCD, Heal, PeriodicEffect, Refusal, Rules,
     SightHook, StackKind, TICK, Travel, Unit, World,
 };
 
@@ -336,7 +336,7 @@ fn switching_a_rule_off_midway_leaves_nothing_behind() {
         w.set_rules(off);
         let u = w.unit(ME).unwrap();
         assert!(u.dodge.is_none());
-        assert_eq!((u.dodge_iframes_until, u.dodge_fatigue_stacks), (0, 0));
+        assert_eq!((u.dodge_iframes_until, u.dodge_charges), (0, DODGE_CHARGES));
         let at = u.position;
         run(&mut w, 500);
         assert_eq!(w.unit(ME).unwrap().position, at);
@@ -385,14 +385,16 @@ fn switching_a_rule_off_midway_leaves_nothing_behind() {
         assert_eq!(w.unit(ME).unwrap().head_aim, None);
         assert!(!headshot(&run(&mut w, 600)), "not from the bolt either");
     }
-    // Endurance fills once nothing spends it, and not before.
+    // Spent charges and cooldowns go with their own rule, and not before.
     let mut w = field(all);
+    go(&mut w, Intent::Dodge { x: 1.0, y: 0.0 });
+    run(&mut w, 600);
     go(&mut w, Intent::Bash);
-    let spent = w.unit(ME).unwrap().endurance;
     w.set_rules(without(|r| r.bash = false));
-    assert_eq!(w.unit(ME).unwrap().endurance, spent);
+    assert_eq!(w.unit(ME).unwrap().bash_cd_until, 0);
+    assert_eq!(w.unit(ME).unwrap().dodge_charges, DODGE_CHARGES - 1);
     w.set_rules(only(|r| r.free_aim = true));
-    assert_eq!(w.unit(ME).unwrap().endurance, crate::ENDURANCE_MAX);
+    assert_eq!(w.unit(ME).unwrap().dodge_charges, DODGE_CHARGES);
 }
 
 #[test]
@@ -506,7 +508,6 @@ fn each_class_resource_pays_for_a_blocked_hit() {
         // Another hit within 250 ms is blocked for nothing.
         assert!(blocked(&struck(&mut w)));
         assert_eq!(owed(&w), (after, 0));
-        assert_eq!(w.unit(ME).unwrap().endurance, ENDURANCE_MAX);
     }
 }
 
