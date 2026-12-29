@@ -315,13 +315,6 @@ impl Default for FoliageShadowsEnabled {
 #[derive(Component, Clone, Copy, Default)]
 pub struct FoliageShadowSuppressed;
 
-/// Marker on static area props whose `NotShadowCaster` was added because they
-/// lie beyond the shadow distance. A tree can carry this and
-/// [`FoliageShadowSuppressed`] at once, and it casts shadows again only when
-/// both are gone.
-#[derive(Component, Clone, Copy, Default)]
-pub struct ShadowDistanceSuppressed;
-
 /// Registers the embedded vegetation fragment shader, `VegetationMaterial`
 /// plugin, and the automatic upgrade system for tagged foliage meshes.
 pub struct VegetationPlugin;
@@ -350,16 +343,10 @@ pub fn sync_foliage_shadows(
         (
             With<VegetationMesh>,
             Without<FoliageShadowSuppressed>,
-            Or<(
-                Without<bevy::light::NotShadowCaster>,
-                With<ShadowDistanceSuppressed>,
-            )>,
+            Without<bevy::light::NotShadowCaster>,
         ),
     >,
-    to_restore: Query<
-        (Entity, Has<ShadowDistanceSuppressed>),
-        (With<VegetationMesh>, With<FoliageShadowSuppressed>),
-    >,
+    to_restore: Query<Entity, (With<VegetationMesh>, With<FoliageShadowSuppressed>)>,
 ) {
     if !enabled.is_changed() && added.is_empty() {
         return;
@@ -371,12 +358,10 @@ pub fn sync_foliage_shadows(
                 .insert((bevy::light::NotShadowCaster, FoliageShadowSuppressed));
         }
     } else if enabled.is_changed() {
-        for (entity, too_far) in &to_restore {
-            let mut tree = commands.entity(entity);
-            tree.remove::<FoliageShadowSuppressed>();
-            if !too_far {
-                tree.remove::<bevy::light::NotShadowCaster>();
-            }
+        for entity in &to_restore {
+            commands
+                .entity(entity)
+                .remove::<(FoliageShadowSuppressed, bevy::light::NotShadowCaster)>();
         }
     }
 }
@@ -503,33 +488,6 @@ mod tests {
         assert_eq!(shadow, path(VegetationMaterialExt::vertex_shader()));
         assert!(shadow.ends_with("vegetation_vertex.wgsl"));
         assert!(VegetationMaterialExt::enable_shadows());
-    }
-
-    #[test]
-    fn a_distant_tree_keeps_both_reasons_not_to_cast() {
-        let mut app = App::new();
-        app.insert_resource(FoliageShadowsEnabled(false))
-            .add_systems(Update, sync_foliage_shadows);
-        let tree = app
-            .world_mut()
-            .spawn((
-                VegetationMesh,
-                bevy::light::NotShadowCaster,
-                ShadowDistanceSuppressed,
-            ))
-            .id();
-        app.update();
-        assert!(app.world().get::<FoliageShadowSuppressed>(tree).is_some());
-
-        // Foliage shadows come back on, but the tree is still too far away.
-        app.world_mut().resource_mut::<FoliageShadowsEnabled>().0 = true;
-        app.update();
-        assert!(app.world().get::<FoliageShadowSuppressed>(tree).is_none());
-        assert!(
-            app.world()
-                .get::<bevy::light::NotShadowCaster>(tree)
-                .is_some()
-        );
     }
 
     fn plant(colours: bool, sway: bool) -> MeshVertexBufferLayoutRef {

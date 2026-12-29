@@ -14,7 +14,6 @@
     shadow_sampling,
     shadows,
 }
-#import bevy_render::maths::orthonormalize
 #ifdef DEPTH_PREPASS
 #ifndef PREPASS_PIPELINE
 #import bevy_pbr::{
