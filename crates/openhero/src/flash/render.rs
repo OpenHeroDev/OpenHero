@@ -1059,6 +1059,11 @@ pub(crate) fn change_root(world: &mut World, root: &'static str) {
         size,
         scale_factor,
     ));
+    // The loading screen stays for the in-game HUD, as at start-up, so the
+    // area and its opening scene are not shown without it.
+    if root == flash_hud::HUD_ROOT {
+        viewer_area::loading_screen::set_hud_waiting(true);
+    }
     eprintln!("flash hud: now {root}");
 }
 

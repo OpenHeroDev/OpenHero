@@ -7,7 +7,7 @@
 //! draws. A frame the host never took is simply replaced by the next one.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -72,7 +72,8 @@ enum Command {
         Option<String>,
         std::sync::mpsc::SyncSender<Vec<crate::UiElement>>,
     ),
-    ChangeRoot(&'static str),
+    /// The root movie, and the count of root changes it makes.
+    ChangeRoot(&'static str, u64),
     Call(String, String, Vec<Value>),
     /// Set a member of the object at a path (`as.VariablesPlayer`).
     Set(String, String, Value),
@@ -107,6 +108,10 @@ pub struct HudThread {
     clipboard: ClipboardBridge,
     latest: Arc<Mutex<Option<Frame>>>,
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
+    /// How many times the host has asked for another root movie. The HUD
+    /// thread hands over no frame until the movie it runs is that one, so a
+    /// picture of the old movie is never taken for the new one's.
+    root_wanted: Arc<AtomicU64>,
     latest_nameplates: Arc<Mutex<Option<Frame>>>,
     latest_nameplates_gpu: Arc<Mutex<Option<GpuFrame>>>,
     recycle: Arc<Mutex<Option<Vec<u8>>>>,
@@ -286,6 +291,7 @@ impl HudThread {
         let clipboard = ClipboardBridge::with_wayland_worker();
         let latest = Arc::new(Mutex::new(None));
         let latest_gpu = Arc::new(Mutex::new(None));
+        let root_wanted = Arc::new(AtomicU64::new(0));
         let latest_nameplates = Arc::new(Mutex::new(None));
         let latest_nameplates_gpu = Arc::new(Mutex::new(None));
         let recycle = Arc::new(Mutex::new(None));
@@ -398,6 +404,7 @@ impl HudThread {
         );
         let hud_paused = paused.clone();
         let hud_shutdown = shutdown.clone();
+        let hud_root_wanted = root_wanted.clone();
         let handle = std::thread::Builder::new()
             .name("flash hud".into())
             .spawn(move || {
@@ -453,6 +460,7 @@ impl HudThread {
                             alliance_slot,
                             hud_paused,
                             hud_shutdown,
+                            hud_root_wanted,
                         )
                     }
                     Err(error) => {
@@ -470,6 +478,7 @@ impl HudThread {
             clipboard,
             latest,
             latest_gpu,
+            root_wanted,
             latest_nameplates,
             latest_nameplates_gpu,
             recycle,
@@ -997,7 +1006,25 @@ impl HudThread {
     /// HUD, character select, the creator), at the same size and scale.
     /// What the host sent the old movie is not carried over.
     pub fn change_root(&self, root: &'static str) {
-        self.try_send_command(Command::ChangeRoot(root));
+        let count = self.root_wanted.fetch_add(1, Ordering::AcqRel) + 1;
+        // The HUD thread checks the count under these locks, so once each
+        // slot is emptied no frame of the old movie can land in it.
+        if let Ok(mut slot) = self.latest_gpu.lock() {
+            *slot = None;
+        }
+        if let Ok(mut slot) = self.latest.lock() {
+            *slot = None;
+        }
+        let sent = self
+            .commands
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(Command::ChangeRoot(root, count)).is_ok());
+        if !sent {
+            eprintln!("flash hud: could not ask for {root}, the HUD thread is not answering");
+            if let Ok(mut s) = self.status.lock() {
+                s.failed = Some(format!("{root} could not be asked for"));
+            }
+        }
     }
 
     pub fn resize(&self, width: u32, height: u32) {
@@ -1357,7 +1384,10 @@ fn run(
     alliance_slot: Arc<Mutex<crate::ext::alliance::AllianceHudState>>,
     paused: Arc<(Mutex<bool>, Condvar)>,
     shutdown: Arc<AtomicBool>,
+    root_wanted: Arc<AtomicU64>,
 ) {
+    // The root change the running movie came from (see `HudThread::root_wanted`).
+    let mut root_count = 0u64;
     let mut last_tick = Instant::now();
     let mut last_frame = Instant::now() - FRAME_INTERVAL;
     // The last command, or the last frame whose picture had changed.
@@ -1665,7 +1695,7 @@ fn run(
                 Ok(Command::UnregisterCustomAsset(path)) => {
                     hud.unregister_custom_asset(&path);
                 }
-                Ok(Command::ChangeRoot(root)) => {
+                Ok(Command::ChangeRoot(root, count)) => {
                     crate::use_root(root);
                     if root == crate::HUD_ROOT {
                         crate::front_end::clear_front_end_overrides();
@@ -1685,6 +1715,13 @@ fn run(
                             let overrides = std::mem::take(&mut hud.layout_overrides);
                             hud = next;
                             hud.set_layout_overrides(overrides);
+                            root_count = count;
+                            // Neither the old movie's readiness nor an
+                            // earlier failure says anything of this one.
+                            if let Ok(mut s) = status.lock() {
+                                s.ready = false;
+                                s.failed = None;
+                            }
                             if let Some(scale) = global_scale {
                                 hud.set_global_scale(scale);
                             }
@@ -1899,7 +1936,8 @@ fn run(
             last_frame.elapsed() >= IDLE_FRAME_INTERVAL
                 || (draw_requested && last_frame.elapsed() >= FRAME_INTERVAL)
         };
-        if hud.stage() == Stage::Ready && render_due {
+        let root_current = root_count == root_wanted.load(Ordering::Acquire);
+        if hud.stage() == Stage::Ready && render_due && root_current {
             let started = Instant::now();
             if hud.uses_shared_gpu() {
                 let live = live_slot
@@ -1956,7 +1994,9 @@ fn run(
                         }
                     }
                     let rects = Arc::new(hud.visible_window_rects());
-                    if let Ok(mut slot) = latest_gpu.lock() {
+                    if let Ok(mut slot) = latest_gpu.lock()
+                        && root_count == root_wanted.load(Ordering::Acquire)
+                    {
                         *slot = Some(GpuFrame {
                             width,
                             height,
@@ -1991,6 +2031,7 @@ fn run(
                     last_activity = drawn_at;
                     let rects = Arc::new(hud.visible_window_rects());
                     if let Ok(mut slot) = latest.lock()
+                        && root_count == root_wanted.load(Ordering::Acquire)
                         && let Some(prev) = slot.replace(Frame {
                             width,
                             height,
@@ -2016,6 +2057,9 @@ fn run(
                     *pool = Some(rgba);
                 }
             }
+            last_frame = Instant::now();
+        } else if !root_current {
+            // Nothing is drawn, so the wait below keeps its length.
             last_frame = Instant::now();
         }
 
@@ -2086,5 +2130,55 @@ mod vendor_tests {
             outbox.last().unwrap().widget_id,
             format!("w_{}", MAX_CUSTOM_EVENTS_OUTBOX + 11)
         );
+    }
+}
+
+#[cfg(test)]
+mod root_change_tests {
+    use super::*;
+
+    fn wait_for_frame(hud: &HudThread, seconds: u64) -> Option<Frame> {
+        let until = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < until {
+            if let Some(frame) = hud.take_frame() {
+                return Some(frame);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    /// Character select's last picture waits in the slot while the creator
+    /// has the HUD paused. It must not be handed over as the in-game HUD's.
+    #[test]
+    #[ignore = "needs the SWTOR install"]
+    fn live_a_new_root_never_shows_the_old_ones_picture() {
+        crate::use_root(crate::CHARACTER_SELECT_ROOT);
+        let hud = HudThread::start(
+            || {
+                let root = tor_vfs::Install::find().ok_or("no SWTOR install found")?;
+                tor_vfs::Install::open(&root).map_err(|e| e.to_string())
+            },
+            1280,
+            800,
+        );
+        let old = wait_for_frame(&hud, 40).expect("character select draws");
+        // Leave a picture in the slot, as a click on Create does.
+        hud.resize(1280, 798);
+        let until = Instant::now() + Duration::from_secs(10);
+        while hud.latest.lock().unwrap().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        hud.set_paused(true);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(hud.latest.lock().unwrap().is_some(), "a picture is waiting");
+
+        hud.change_root(crate::HUD_ROOT);
+        assert!(hud.take_frame().is_none(), "the old picture was handed over");
+        hud.set_paused(false);
+        let new = wait_for_frame(&hud, 40).expect("the in-game HUD draws");
+        assert_eq!(crate::front_end::chosen_root(), crate::HUD_ROOT);
+        assert!(new.number > old.number);
+        assert!(hud.status().failed.is_none());
     }
 }

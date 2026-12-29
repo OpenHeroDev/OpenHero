@@ -73,7 +73,7 @@ impl Win {
 /// The frame of one of the windows, sized for a 1080p stage until it opens.
 pub(crate) fn frame_spec(id: &str) -> Option<RustFrameSpec> {
     let win = Win::ALL.into_iter().find(|w| w.id() == id)?;
-    let size = layout::frame_size(win, Vec2::new(1920.0, 1080.0));
+    let size = layout::frame_size(win, Vec2::new(1920.0, 1080.0), 1.0);
     let mut spec = rust_frame_spec_at(
         id,
         win.title(),
@@ -88,8 +88,8 @@ pub(crate) fn frame_spec(id: &str) -> Option<RustFrameSpec> {
 }
 
 /// Sizes a window's frame for the stage and gives it its title.
-fn fit(rust_frames: &mut RustWindowFrames, win: Win, title: &str, stage: Vec2) {
-    let size = layout::frame_size(win, stage);
+fn fit(rust_frames: &mut RustWindowFrames, win: Win, title: &str, stage: Vec2, hud_scale: f32) {
+    let size = layout::frame_size(win, stage, hud_scale);
     rust_frames.set_size(win.id(), size.x, size.y, stage);
     rust_frames.set_title(win.id(), title);
 }
@@ -509,7 +509,13 @@ pub(super) fn update(
         } else {
             win.title()
         };
-        fit(&mut rust_frames, win, title, stage);
+        fit(
+            &mut rust_frames,
+            win,
+            title,
+            stage,
+            game.menu.hud_scale_value(),
+        );
         let root = state
             .roots
             .entry(win)

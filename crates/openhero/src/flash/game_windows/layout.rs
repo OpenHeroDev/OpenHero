@@ -42,12 +42,13 @@ pub(super) fn design(win: Win) -> Vec2 {
 
 /// The size of the frame around a window on a stage of `stage` pixels: SWTOR
 /// draws its windows 1 to 1 on a stage 1200 high and larger on a higher one.
-/// The frame never leaves the stage.
-pub(super) fn frame_size(win: Win, stage: Vec2) -> Vec2 {
+/// The HUD scale the player chose sizes it too. The frame never leaves the
+/// stage.
+pub(super) fn frame_size(win: Win, stage: Vec2, hud_scale: f32) -> Vec2 {
     let [left, top, right, bottom] = super::super::docks::insets(win.id());
     let border = Vec2::new(left + right, top + bottom);
     let design = design(win);
     let room = (stage - border - Vec2::splat(8.0)).max(Vec2::splat(64.0)) / design;
-    let scale = (stage.y / 1200.0).max(1.0).min(room.min_element());
+    let scale = ((stage.y / 1200.0).max(1.0) * hud_scale.clamp(0.5, 1.5)).min(room.min_element());
     (design * scale + border).round()
 }

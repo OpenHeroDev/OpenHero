@@ -88,14 +88,15 @@ pub(super) fn toggle(o: &mut Overlay) {
     super::custom_menus::toggle_builtin_menu(o, ID);
 }
 
-/// The window's size on a screen of this size.
-fn window_size(stage: Vec2) -> Vec2 {
-    SIZE * (stage * MOST / SIZE).min_element().min(1.0)
+/// The window's size on a screen of this size, at the player's HUD scale.
+fn window_size(stage: Vec2, hud_scale: f32) -> Vec2 {
+    let wanted = hud_scale.clamp(0.6, 1.5);
+    SIZE * (stage * MOST / SIZE).min_element().min(wanted)
 }
 
 /// Sizes the window for the screen.
-fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2) {
-    let size = window_size(stage);
+fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, hud_scale: f32) {
+    let size = window_size(stage, hud_scale);
     rust_frames.set_size(ID, size.x, size.y, stage);
 }
 
@@ -403,7 +404,7 @@ pub(super) fn update(
         return;
     };
     let stage = Vec2::new(window.width().max(1.0), window.height().max(1.0));
-    fit(&mut rust_frames, stage);
+    fit(&mut rust_frames, stage, game.menu.hud_scale_value());
     let (carried, colour) = carried(&world.blades, &world.parents, &world.bodies);
     // A blade drawn in a picked colour does not tell the saber's own.
     let picked = state

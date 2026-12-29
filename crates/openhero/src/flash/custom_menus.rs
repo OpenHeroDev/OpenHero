@@ -26,6 +26,17 @@ pub(crate) const SAVE_MENU_SIZE: [f32; 2] = [768.0, 728.0];
 pub(crate) const TRAVEL_MENU_SIZE: [f32; 2] = [860.0, 620.0];
 pub(crate) const SPAWNER_MENU_SIZE: [f32; 2] = [920.0, 680.0];
 
+/// The design size of the windows [`super::docks::panel_frame_size`] sizes.
+fn panel_design(id: &str) -> Option<[f32; 2]> {
+    match id {
+        SAVE_GAME_ID | LOAD_GAME_ID => Some(SAVE_MENU_SIZE),
+        TRAVEL_ID => Some(TRAVEL_MENU_SIZE),
+        SPAWNER_ID => Some(SPAWNER_MENU_SIZE),
+        WARDROBE_ID => Some(super::wardrobe_ui::SHELL_SIZE),
+        _ => None,
+    }
+}
+
 pub(crate) fn rust_frame_spec(id: &str, saved_position: Option<[f32; 2]>) -> Option<RustFrameSpec> {
     match id {
         PREFERENCES_ID => Some(preferences_frame_spec(saved_position)),
@@ -219,6 +230,7 @@ pub(super) fn sync_and_drain(
     mut state: ResMut<CustomMenusState>,
     mut rust_frames: ResMut<RustWindowFrames>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    game: Res<crate::Game>,
 ) {
     let o = &mut *overlay;
     if !state.initialized {
@@ -257,6 +269,13 @@ pub(super) fn sync_and_drain(
     for id in BUILTIN_DOCKED_IDS {
         let want = o.windows.is_open(id);
         let have = rust_frames.is_open(id);
+        // The other windows size their frames themselves. This one's is set
+        // before it opens too, so it opens centred.
+        if want && let Some(design) = panel_design(id) {
+            let size =
+                super::docks::panel_frame_size(id, design, stage, game.menu.hud_scale_value());
+            rust_frames.set_size(id, size.x, size.y, stage);
+        }
         if want && !have {
             if rust_frames.outer_rect(id).is_none()
                 && let Some(spec) = rust_frame_spec(id, state.docked_positions.get(id).copied())

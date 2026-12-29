@@ -8,11 +8,19 @@ fn plain(name: &str) -> Hilt {
 
 #[test]
 fn the_window_fits_every_screen() {
-    for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+    for (w, h) in [
+        (1280, 720),
+        (1280, 800),
+        (1920, 1080),
+        (2560, 1440),
+        (3840, 2160),
+    ] {
         let stage = Vec2::new(w as f32, h as f32);
-        let size = window_size(stage);
-        assert!(size.x <= stage.x && size.y <= stage.y, "{size} on {stage}");
-        assert!((size.x / size.y - SIZE.x / SIZE.y).abs() < 1e-3);
+        for hud in [0.5, 1.0, 1.5] {
+            let size = window_size(stage, hud);
+            assert!(size.x <= stage.x && size.y <= stage.y, "{size} on {stage}");
+            assert!((size.x / size.y - SIZE.x / SIZE.y).abs() < 1e-3);
+        }
     }
     assert_eq!(frame_spec(None).id, ID);
 }

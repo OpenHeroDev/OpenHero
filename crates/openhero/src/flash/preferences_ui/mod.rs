@@ -73,7 +73,7 @@ pub(crate) fn frame_size(stage: Vec2, hud_scale: f32) -> Vec2 {
     let max_fit = (stage - Vec2::new(24.0, 24.0)).max(Vec2::new(320.0, 240.0));
     let max_body = (max_fit - border).max(Vec2::new(240.0, 160.0));
     let hud = hud_scale.clamp(0.5, 1.5);
-    let stage_scale = (stage.y / 1080.0).clamp(0.75, 2.5);
+    let stage_scale = (stage.y / 1080.0).clamp(1.0, 2.5);
     let desired_body = DESIGN_BODY * (stage_scale * hud);
     let body = desired_body.min(max_body).max(MIN_BODY.min(max_body));
     (body + border).round().min(max_fit)
@@ -1918,6 +1918,15 @@ mod tests {
                 s_mid.x < s_large.x && s_mid.y < s_large.y,
                 "expected 1.0x ({s_mid}) < 1.5x ({s_large}) on {stage}"
             );
+        }
+    }
+
+    #[test]
+    fn the_hud_scale_moves_the_window_on_a_steam_deck() {
+        let stage = Vec2::new(1280.0, 800.0);
+        let sizes = [0.7, 0.8, 0.9, 1.0, 1.1].map(|hud| frame_size(stage, hud));
+        for pair in sizes.windows(2) {
+            assert!(pair[0].x < pair[1].x && pair[0].y < pair[1].y, "{pair:?}");
         }
     }
 
