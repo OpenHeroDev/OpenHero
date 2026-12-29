@@ -9,11 +9,12 @@ so the game can be preserved and played in the years to come.
   controls follow SWTOR's own. Where the game's files hold the answer
   (ability data, stat curves, effects), use them rather than invent.
 - **Extras are opt-in and never change the original.** The action style
-  (action camera, aiming, block and stagger, held attack, dodge), the
+  (action camera, aiming, blocking and a set of extra rules), the
   KOTOR-style tactical mode and enhanced character models are always kept
   possible, but each is switched on by the player and lives beside the
-  faithful game, not in place of it (`sim::Rules`, the viewer's combat
-  style option).
+  faithful game, not in place of it. The combat style option picks the
+  style, and each extra rule of the action style has its own switch in
+  `sim::Rules`.
 - **Where SWTOR's own behaviour is unknown**, say so in the code (a
   `[verify]` note) and pick the closest documented behaviour, never an
   improvement.
@@ -86,13 +87,13 @@ so the game can be preserved and played in the years to come.
   pick slots (16 abilities, no mouse). D-pad and bumpers for dodge,
   interact, rotation and targeting. Every screen must be usable by focus
   navigation (kjk's `ui` crate works this way already).
-- Two gamepad schemes to start: `gamepad()` (both triggers select bars,
-  16 slots) for classic play, and `gamepad_action()` after Dragon Age:
-  Inquisition for the action camera: the right trigger held keeps
-  attacking (`play::repeat`), four face-button abilities plus four more
-  with the left trigger held, the left bumper locks the target, the d-pad
-  cycles targets. 8 slots instead of 16; the rotation button (d-pad up)
-  covers the rest of a long SWTOR rotation.
+- `gamepad()` is the classic scheme. Both triggers select bars, which gives
+  16 slots.
+- `gamepad_action()` is the scheme for the action camera. The left trigger
+  blocks or aims and the right trigger attacks. The face buttons use
+  abilities 1 to 3 and jump. The bumpers are modifiers for abilities 4 to
+  12 and for the one-button rotation. `ACTION-CAMERA-DESIGN.md` lists every
+  button.
 - Control schemes are `Profile`s (data), saved and loaded as text files in
   OpenHero's settings folder (`input::settings_dir`). The viewer's options
   screen (`viewer::options`) adjusts mouse sensitivity, stick speed, dead
@@ -104,15 +105,13 @@ so the game can be preserved and played in the years to come.
 - `play` turns actions into `Intent`s, the only thing the sim applies.
 - **Classic camera:** free cursor, tab targeting (`targeting::cycle`),
   orbit while a mouse button is held.
-- **Action camera** (ESO/WildStar style): cursor locked, the character
-  faces the camera, the reticle's soft target (`targeting::soft_target`)
-  is the target, ground and cone abilities aim where the camera looks.
-  As in Dragon Age: Inquisition, the soft target is sticky
-  (`targeting::Soft`: another enemy has to be clearly nearer the reticle
-  to take over), can be locked, and using an ability turns the character
-  to face its target first (`targeting::face_yaw`).
-  `ShowCursor` frees the cursor for the UI while held. Telegraphs (ground
-  shapes for enemy attacks) belong in the renderer and will matter most here.
+- **Action camera** (modelled on Guild Wars 2): the cursor is locked and the
+  character faces the camera. The enemy at the crosshair becomes the target.
+  That target is sticky (`targeting::Soft`), so another enemy has to be
+  clearly nearer the crosshair to take over. The player can lock it. Using
+  an ability turns the character to face its target first
+  (`targeting::face_yaw`). `ShowCursor` frees the cursor for the UI while
+  held. Telegraphs (ground shapes for enemy attacks) belong in the renderer.
 - **One-button rotation:** `play::rotation` reads a priority list and
   suggests the next ability from what the player's own UI shows. The
   rotation button uses it through the same `Intent::Use`; the bars can also
@@ -191,48 +190,59 @@ still design. The whole format is in [`docs/MODS.md`](MODS.md):
   feature and a worked example of the format, and its numbers are editable
   without a rebuild. Packages carry no game content, only our own text.
 
-## 7. The opt-in action style: free aim, block and stagger
+## 7. The opt-in action style
 
-None of this is in SWTOR, so none of it is on by default (§0): the player
-switches it on with the combat style option, which sets `Rules::action`,
-the action camera and the action control schemes (each style keeps its
-own saved controls). In SWTOR's style a block does nothing, and an ability
-aimed in a direction goes to the target, as the original would.
+[`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) has every rule, number,
+control and setting of this style. The version from 29 December 2026 has not
+been tested in the game yet.
 
-**Free aim.** In the action camera an ability goes to a locked target, or
-to the reticle's target if it is within the ability's reach; otherwise it
-is aimed straight ahead (`Aim::Facing`). The sim strikes the first enemy
-in reach along that line (`World::along`: a wide arc for melee, a narrow
-line for ranged), or nothing (`Event::Whiffed`). A swing at nothing still
-costs its resource and starts the GCD and its cooldown, as in ESO and DAI.
+The style is off by default (§0). The player switches it on with the combat
+style option, which turns on the action camera and the action control schemes.
+Each style keeps its own saved controls.
 
-**Block** (held; `Intent::Block`). It follows a rule SWTOR already has:
-weapon attacks can be defended against, Force and tech attacks cannot.
+**The design rule** is that the player's aim picks the target and SWTOR's own
+math decides the result. The model is the action camera of Guild Wars 2.
 
-| Enemy attack | What block does | The answer |
+**The extra rules** each have their own switch in `sim::Rules`. They are dodge
+rolls, blocking, light and heavy attacks, bash, break free, off balance,
+combat sprint, free aim, an aiming bonus and headshots. The default preset
+turns on blocking and nothing else. In the Classic and Tactical styles all ten
+are off, whatever the player has saved.
+
+**Free aim** is one of those switches. With it on, an ability with no target in
+reach goes straight ahead (`Aim::Facing`). The sim strikes the first enemy in
+reach along that line (`World::along`), or nothing (`Event::Whiffed`). An
+attack at nothing still costs its resource and starts its cooldown. With the
+switch off, an ability aimed in a direction goes to the target, as in SWTOR.
+
+**Blocking** is for melee characters. Ranged characters aim with the same
+button. A block covers the front half circle.
+
+| Enemy attack | What a block does | The answer |
 |---|---|---|
-| Ordinary weapon attacks (slashes, blaster fire) | lets 25% through | block, or ignore |
-| Heavy wound-up blows, charges (`Defence::Staggers`) | lets 25% through and **staggers the attacker** | block during the wind-up |
-| Force and tech casts, area attacks (`Defence::Unblockable`) | nothing | interrupt (if interruptible), or move |
-| Anything from a boss (`staggerable: false`) | cuts damage, never staggers | |
+| Ordinary weapon attacks | lets 50% through | block, or ignore |
+| Heavy wound-up blows and charges (`Defence::Staggers`) | lets 50% through and **staggers the attacker** | block during the wind-up |
+| Instant single-target Force and tech attacks | lets 65% through | block, or ignore |
+| Force and tech attacks with a cast time, and their area attacks | nothing | interrupt, or move |
+| Attacks on a patch of ground | nothing | move |
+| Any attack from a boss or champion (`staggerable: false`) | works as above, but never staggers | |
 
-- A stagger stops the attacker for 1.5 s and breaks its cast; then it can't
-  be staggered again for 10 s (in the spirit of SWTOR's Resolve), so
-  blocking never locks an enemy down.
-- Blocking halves movement speed, lets go of a cast, and allows no
-  abilities while held. Direction isn't checked yet (a block covers all
-  round); a facing arc is a likely next step.
-- Interrupts (`AbilityDef::interrupts`) break an interruptible cast and
-  lock that ability for a while.
-- The viewer shows the state: enemies winding up a heavy blow glow orange,
-  casting something interruptible purple, staggered grey; the HUD names the
-  answer to each incoming attack.
+- A block raised less than 0.25 seconds before the hit lets 25% through.
+- Blocked hits cost endurance. Endurance is a bar of its own, and class
+  resources are never spent on these rules.
+- A stagger stops the attacker for 1.5 s and breaks its cast. The attacker
+  can't be staggered again until 10 s after the stagger began.
+- Blocking halves movement speed, breaks off a cast and allows no abilities
+  while held.
+- Interrupts (`AbilityDef::interrupts`) are SWTOR's own and work in every
+  style. They break an interruptible cast and lock that ability for a while.
 
-All numbers are placeholders to tune in play.
+**Cover spots** are part of SWTOR and work in every style. Snipers and
+Gunslingers roll to the spots that the area files place.
 
-**Telegraphs** (ground shapes for incoming attacks) are on hold. SWTOR
-does draw some, red circles and cones for many enemy area attacks and boss
-mechanics, so they match the original when we come back to them.
+**The ability wheel** is an option for every style and is off by default.
+
+Most numbers of this style are placeholders to tune in play.
 
 ## 8. The opt-in tactical style: pause and line up actions
 
@@ -832,8 +842,8 @@ Agreed next work, in order (what the first vertical slices need first):
    driver's tests and `tor clips`. Where a part needs an eye, it is checked
    with headless screenshots and short clip captures. A fight that can be
    lost is slice 6, and it is not part of this item. The block pose, the
-   stagger clip and the dodge roll of the action style (§7) come after
-   slice 6.
+   stagger clip and the dodge roll of the action style (§7) were planned for
+   after slice 6.
 
 Done: the `.gr2` reader (checked on real skeletons and weapon models and
 drawn in the viewer); the GOM reader (every object and field decoded).

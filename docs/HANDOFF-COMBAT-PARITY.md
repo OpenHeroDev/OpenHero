@@ -1,7 +1,7 @@
 # Handoff: combat parity, Phase 2
 
 This note records where the combat parity work stood on 18 December 2026,
-with later sections for the work done on 20 and 21 December 2026.
+with later sections for the work done on 20, 21, 22 and 29 December 2026.
 WP-2.8 was finished on `main` on 18 December, more of WP-2.7 and WP-2.9 was
 done on 20 December, and WP-2.9 was closed out on 21 December.
 The plan itself is `docs/combat-parity-plan/plan.json`, and its progress
@@ -21,6 +21,43 @@ up.
   has been compared with combat in the live game.
 - Of the 229 in-scope findings, 191 are resolved, 1 is in progress
   (`AE-U02`) and 37 are blocked on the retail install (`requires_ssd2`).
+
+## 29 December 2026: cover spots and the action style's rules
+
+**Nothing in this section has been tested in the game yet.**
+`ACTION-CAMERA-DESIGN.md` describes the whole change.
+
+- **`AE-M06`, cover spots.** The sprint of 22 December added natural cover to
+  the sim, but no area gave it any cover points. Now
+  `crates/swtor_world/src/cover.rs` reads them from the area's room files, and
+  the game loads them when the player enters an area.
+- **The roll.** A Sniper or a Gunslinger rolls to the nearest reachable spot
+  within 15 m. In the action camera they roll to the spot at the crosshair, and
+  can go from one spot to another.
+- **Animations, sound and dust.** Characters with a pistol, two pistols or a
+  rifle use SWTOR's own cover poses, dive rolls and cover shots. The roll plays
+  SWTOR's own slide sound and dust.
+- **The action style.** The single rule switch is gone. `sim::Rules` has ten
+  separate switches, and blocking now lets 50% of weapon damage through instead
+  of 25%.
+
+These values are inferred, because the game files do not hold them:
+
+- the 15 m range, the roll speed of 20 m a second, and the limits of 0.25 and
+  0.75 s
+- the protected angle of 90 degrees to each side of the spot's front, and the
+  20% defense of a natural spot
+- the clear way at 50 cm above the ground
+- the size of an exclusion box, which is 1 m to each side times its scale
+- the rule that an exclusion scaled by more than 100 removes all cover from its
+  area
+- keeping manual points and points with a width of zero
+
+The first things to check in the game are the roll against real walls, the
+direction a spot protects, and the poses.
+
+The older sections below say in several places that `AE-M06` is open. They
+describe the state on their own dates.
 
 ## 22 December 2026 completion sprint (`feat/combat-parity-finish`)
 
@@ -460,17 +497,19 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
   removes Unshakable by its tag, so the game puts it on while the unit is
   in cover, from the server. OpenHero honours Unshakable's immunity once
   something applies it, but nothing applies it yet.
-- Directional cover is not in the data and is not modelled.
+- Directional cover is not in the data. The sim has modelled it by inference
+  since 22 December.
 - Force Barrier's state lasts only while its channel runs, and it heals
   on each tick. The aura builder does not make an aura from such a
   record, so Force Barrier does not make its user uninterruptible in
   OpenHero.
-- `AE-M06` is open. Each area places cover points as room instances of
+- `AE-M06` was open when this was written, and the 29 December section above
+  has its present state. Each area places cover points as room instances of
   the cover point asset. Each holds a position, a scale, a facing and
   other properties whose names are hashed with an unknown function. The
   search for a nearby point, the roll range and the cover rules run on
   the server. World cover points, rolling to cover and the cover
-  animations are not started.
+  animations were not started then.
 - The plan's test `cover_blocks_interrupt_unless_ignores_cover` is not
   written, because the data shows no interrupt immunity in cover itself.
   Unshakable is a separate effect.
@@ -572,7 +611,7 @@ WP-2.5 is on the branch `combat-p2/cc`, which sits on top of
 - Additive speed changes add to the strongest speed buff. The other speed
   buffs still compete, and the strongest slow applies after them.
 - The action style's block and stagger stay as an option that is off by
-  default. In SWTOR's own combat the sim refuses to raise a block, so
+  default. Since 29 December blocking has its own switch, `Rules::block`. In SWTOR's own combat the sim refuses to raise a block, so
   nothing can stagger. A block held when the player switches back to
   SWTOR's combat now comes down; before, it stayed up and refused every
   ability.
@@ -749,8 +788,8 @@ holds the new WP-2.9 work and the first part of WP-3.1. The old
 - Give a suspicious enemy its mark over the head.
 - `AE-D11`: decide how to put Unshakable and the pushback resistance on
   a unit in cover, since no player record does it.
-- `AE-M06`: world cover points and rolling to cover. Work out the cover
-  point properties' names, then the search radius and the roll.
+- `AE-M06`: done in code on 29 December. Test cover spots and the roll in the
+  game.
 
 ### WP-2.8: Resolve and knockdowns
 
@@ -923,8 +962,8 @@ the movie or tried in game.
   the player leaves cover. The test
   `cover_aura_grants_unshakable_and_pushback_resistance` checks the
   resulting aura. This was not checked in game.
-- `AE-M06` stays open: natural cover points, roll-to-cover and the
-  cover-point properties are not modelled.
+- `AE-M06` stayed open on this date. Natural cover points and the roll came
+  later, as the 29 December section above describes.
 
 ### WP-2.9: Force Barrier tick heal
 

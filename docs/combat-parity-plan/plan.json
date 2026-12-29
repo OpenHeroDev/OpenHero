@@ -2499,7 +2499,7 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 151,
       "swtor_rule": "The game's cover effect (`abl.state.take_cover`) gives +20% ranged defense only to players with Hold Position (Agent or Smuggler), 5% less damage taken with Deployed Shields or Riot Screen, energy regeneration with Sniper's Nest or Foxhole, and full pushback resistance and an immunity (Unshakable) through talent effects. Enemies get a 20% cover defense stat instead. `effIgnoresCover` is set on 4 records, all environment hazards. Directional cover arcs are not in the data",
-      "openhero_behavior": "Resolved in WP-2.7 (2026-12-20). A player kit builds the cover aura from the cover record with its own abilities, and taking cover puts it on. `effIgnoresCover` removes the cover bonus and the leap and pull block. Interrupts honour immunity from the game data: an aura immune to the interrupt lockout's tag (Unshakable, Polarity Shift) or carrying the uninterruptible tag that the interrupter's root record refuses stops the interrupt. The cover aura now also carries the full pushback resistance and Unshakable (tag `6782094336916327973`, immunity to the interrupt lockout tag `1958973194241254685` and its own tag `6180055464194443893`): the data shows the server applies these in cover through the cover tag `986331398374585558`, and leaving cover removes Unshakable by tag. An inference, not checked in game. Directional cover is not in the data and is not modelled.",
+      "openhero_behavior": "Resolved in WP-2.7 (2026-12-20). A player kit builds the cover aura from the cover record with its own abilities, and taking cover puts it on. `effIgnoresCover` removes the cover bonus and the leap and pull block. Interrupts honour immunity from the game data: an aura immune to the interrupt lockout's tag (Unshakable, Polarity Shift) or carrying the uninterruptible tag that the interrupter's root record refuses stops the interrupt. The cover aura now also carries the full pushback resistance and Unshakable (tag `6782094336916327973`, immunity to the interrupt lockout tag `1958973194241254685` and its own tag `6180055464194443893`): the data shows the server applies these in cover through the cover tag `986331398374585558`, and leaving cover removes Unshakable by tag. An inference, not checked in game. Directional cover is not in the data. Natural cover protects only its front, 90 degrees to each side, and that angle is inferred.",
       "impact": "Covered units get interrupted and `effIgnoresCover` has no effect",
       "verified_swtor_rule": false,
       "requires_ssd2": false,
@@ -2751,18 +2751,28 @@
       "title": "Natural environment cover points and cover conditions",
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-ABILITY-EXECUTION.md",
       "source_line": 164,
-      "swtor_rule": "`crates/sim/src/lib.rs` implements stationary crouch toggle (`Action::TakeCover` calling `World::toggle_cover`) only, omitting world cover-node snapping, roll-to-cover movement, directional cover defense arcs, `effIgnoresCover` bypasses, and `COND_IS_NOT_IN_COVER` ability gating (`crates/fmt_swtor/src/gom/effect.rs`).",
-      "openhero_behavior": "Open. The `cover_points` probe lists the cover points an area places. Each is a room instance of the cover point asset with a position, a scale, a facing and more properties whose names are hashed. The client binary stores an edge point, an edge direction, an edge length and a type (automatic, manual or exclusion) for each point, but the search for a nearby point, the roll range and the cover rules run on the server. World cover points, rolling to cover and the cover animations are not started.",
+      "swtor_rule": "Each area places cover points as room instances. A point has a position, a facing, an edge point, an edge length and a type (automatic, manual or exclusion). A Sniper or Gunslinger rolls to a nearby point. The search for the point, the roll range and the cover rules run on the server.",
+      "openhero_behavior": "Done in code on 2026-12-29 and not yet tested in the game. `swtor_world::cover` turns the area's cover points into spots, and entering an area loads them into the sim. `Intent::Cover` rolls a Sniper or Gunslinger to the nearest reachable spot, or in the action camera to the spot at the crosshair. A spot gives +20% ranged defense against attacks from its front. The cover poses, dive rolls, slide sound and dust play. Inferred: the 15 m range, the roll speed of 20 m a second within 0.25 to 0.75 s, the protected angle of 90 degrees to each side, the 20% on natural spots, the 50 cm path height, the size of exclusion boxes, and the use of manual and zero-length points.",
       "impact": "Missing feature in ability execution.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [
         "fmt_swtor",
-        "sim"
+        "play",
+        "sim",
+        "swtor_world",
+        "viewer_bodies",
+        "viewer_combat",
+        "viewer_fx"
       ],
       "files": [
         "crates/fmt_swtor/src/gom/effect.rs",
-        "crates/sim/src/lib.rs"
+        "crates/play/src/cover.rs",
+        "crates/sim/src/lib.rs",
+        "crates/swtor_world/src/cover.rs",
+        "crates/viewer_bodies/src/cover_anim.rs",
+        "crates/viewer_combat/src/combat_input.rs",
+        "crates/viewer_fx/src/fx/cover_fx.rs"
       ],
       "work_package_ids": [
         "WP-2.7"
@@ -4326,8 +4336,8 @@
       "source_doc": "OpenHero/docs/COMBAT-AUDIT-AURAS-AND-CC.md",
       "source_line": 137,
       "swtor_rule": "SWTOR has no active player block key, no directional weapon-block cut, and no parry-stagger mechanic (`M1`).",
-      "openhero_behavior": "Reviewed in WP-2.8 and kept as an intentional option that is not part of SWTOR. The action style is off by default and switched on only from the menu or a saved setting. In SWTOR's own combat the sim refuses to raise a block, so nothing can stagger. A block held when the player switches back to SWTOR's combat now comes down.",
-      "impact": "Opt-in `Rules::action` adds `Intent::Block` (`BLOCKED_PERCENT = 25` on `Defence::Blockable`/`Staggers` attacks), staggers attackers on blocked `Defence::Staggers` blows for `STAGGER = 1_500` ms with `STAGGER_IMMUNITY = 10_000` ms (`World::stagger`), and `harness::block_heavy_blows` automates blocking in demos.",
+      "openhero_behavior": "Reviewed in WP-2.8 and kept as an intentional option that is not part of SWTOR. The action style is off by default and switched on only from the menu or a saved setting. In SWTOR's own combat the sim refuses to raise a block, so nothing can stagger. A block held when the player switches back to SWTOR's combat now comes down. Since 2026-12-29 blocking has its own switch, which the action style turns on by default.",
+      "impact": "The opt-in `Rules::block` adds `Intent::Block` for melee characters. A block covers the front and lets 50% of weapon damage through, or 25% on a Perfect Block. It staggers attackers on blocked `Defence::Staggers` blows for `STAGGER = 1_500` ms with `STAGGER_IMMUNITY = 10_000` ms (`World::stagger`), and `harness::block_heavy_blows` automates blocking in demos.",
       "verified_swtor_rule": true,
       "requires_ssd2": false,
       "crates": [

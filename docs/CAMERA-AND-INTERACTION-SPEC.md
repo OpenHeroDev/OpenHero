@@ -33,6 +33,10 @@ To prevent abrupt vertical camera jumps on stairs, ramps, and small terrain step
 - **Left + Right mouse held together** moves the character forward while steering with the mouse.
 - **Smart Camera (auto-pivot)** smoothly aligns the camera behind the character when moving forward or strafing without holding a mouse button. Backpedaling never auto-pivots the camera. Smart Camera can be disabled in settings.
 
+### Action Camera
+
+The steering rules above are for the Classic and Tactical styles. The optional action style locks the cursor, and the mouse always turns the camera. In that style the left mouse button attacks and the right mouse button blocks or aims. [`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) describes its controls, targeting and aim mode, which are OpenHero's own and not SWTOR's.
+
 ## Targeting
 
 - **Left-click targeting.** A short left click (cursor travel at most `6` pixels) selects the unit, conversational NPC, or interactive placeable under the cursor. Left-clicking empty ground clears the current target.

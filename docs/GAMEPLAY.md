@@ -196,11 +196,24 @@ player starts at the Republic team's respawn point and the practice foes wait
 in the middle of the map.
 
 The enemies fight back. Ranged ones cast a Force attack (purple): interrupt
-it with Kick or get out of reach. In the action style, melee ones' heavy
-wind-ups (orange) can be blocked to stagger them. Their damage comes from the
+it with Kick or get out of reach. In the action style, a melee character
+can block a melee enemy's heavy wind-up (orange) to stagger that enemy. This
+needs the Blocking rule, which is on by default there. Their damage comes from the
 install's own tables. The practice settings set the level, the health of each
 rank and a scale on every enemy hit, and the level and the health numbers are
 placeholders until records are read for them.
+
+**Cover.** The cover key works in every combat style. A Sniper or a Gunslinger
+rolls to the nearest cover spot within 15 m. The spots come from the area files
+of the install. A spot gives 20% more defense against Ranged attacks from its
+front. The character crouches in place when there is no spot in reach, and every
+other class always does. The roll's range and speed, and the angle a spot
+protects, are inferred, because SWTOR's server decides them. The
+[action camera design](ACTION-CAMERA-DESIGN.md#cover) has the details. Cover
+spots have not been tested in the game yet.
+
+**The action style's extra rules** are in the same document. None of them is
+active in the Classic and Tactical styles.
 
 ## Targeting and movement
 
@@ -223,7 +236,7 @@ way the camera looks. A and D turn the character at 180 degrees a second,
 and the camera turns with it. A standing turn plays the turn-in-place clip.
 While the right mouse button is held, the character turns to face where the
 camera looks, and A and D strafe instead. Q and E always strafe, except in
-the action style, where Q is the block key. A gamepad stick still moves
+the action style, where Q blocks or aims. A gamepad stick still moves
 relative to the camera, and the character turns to the way it goes.
 
 Moving backward, straight or at a slant, goes at 60% of the run speed. The
@@ -245,7 +258,8 @@ where it is, so the player can watch what they back away from. Setting
 
 The chest turns on top of the movement. It aims at the action camera's soft
 target, or at the classic camera's tab target, and otherwise follows the
-camera's yaw. The turn is shared down the spine and stops at 60 degrees, so
+camera's yaw. While a ranged character aims in the action camera, the chest
+follows the camera. The turn is shared down the spine and stops at 60 degrees, so
 the legs can keep strafing while the shoulders face the target. The mannequin
 and the placeholder player use the same idle and walk blend, and the area
 NPCs share the skinned blend path.

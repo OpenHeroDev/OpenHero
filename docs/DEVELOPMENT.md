@@ -4,7 +4,7 @@ Building, the `tor` command, the crate layout and the design documents.
 
 ## Design documents
 
-[How combat and movement work](GAMEPLAY.md) explains the rules behind the game.
+[How combat and movement work](GAMEPLAY.md) explains the rules behind the game. The action style, cover spots and the ability wheel are described in [`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md).
 
 The design rules are in [`DESIGN.md`](DESIGN.md). Sources and checks against real game files are in [`REFERENCES.md`](REFERENCES.md). Ability data sources are in [`ABILITIES.md`](ABILITIES.md). The lighting and shader findings are in [`LIGHTING-AUDIT.md`](LIGHTING-AUDIT.md) and [`SHADERS-COMPLETE-SPEC.md`](SHADERS-COMPLETE-SPEC.md). The combat visual effects reference and parity audit are in [`COMBAT-VFX-REFERENCE.md`](COMBAT-VFX-REFERENCE.md) and [`FX-PARITY-AUDIT.md`](FX-PARITY-AUDIT.md). The Scaleform and ActionScript host interface specification is in [`SCALEFORM-INTERFACE-SPEC.md`](SCALEFORM-INTERFACE-SPEC.md). Elevator panel behavior is specified in [`ELEVATOR-PANELS-SPEC.md`](ELEVATOR-PANELS-SPEC.md), and companion data is documented in [`COMPANIONS.md`](COMPANIONS.md). The galaxy map is described in [`GALAXY-MAP-SPEC.md`](GALAXY-MAP-SPEC.md), and custom menus in the game's interface are described in [`FLASH-MENU-INJECTION-REFERENCE.md`](FLASH-MENU-INJECTION-REFERENCE.md). The 22-crate performance audit is in [`OPTIMIZATION-AUDIT.md`](OPTIMIZATION-AUDIT.md), and all ten major runtime rewrites (`RW-01` through `RW-10`) are now complete.
 
@@ -183,8 +183,8 @@ full name and lists the candidates when it names more than one.
 | `tor_vfs` | finds the install, reads archives in place, the override folder, patch fingerprints |
 | `fmt_swtor`, `swtor_prep` | file formats parsed from bytes (materials, animations, lip sync, audio, scene marks, compiled scripts, FX curves) |
 | `input` | keyboard, mouse and gamepad to actions; gamepad bars by trigger chords; saved control schemes |
-| `play` | intents, classic and action cameras, tab and reticle targeting, hold-to-attack, one-button rotation |
-| `sim` | the deterministic world: abilities, global cooldown, casts, cooldowns, resources, buffs, loot, missions |
+| `play` | intents, classic and action cameras, tab and reticle targeting, cover marking, weapon feel, ability wheel logic, hold-to-attack, one-button rotation |
+| `sim` | the deterministic world: abilities, global cooldown, casts, cooldowns, resources, buffs, cover, the action style's switchable rules, loot, missions |
 | `physics` | two-level collision acceleration, heightfield colliders, and material PolyType queries |
 | `saber_parts` | player-built lightsaber hilts: the parts, saved designs, joining and materials ([SABERS.md](SABERS.md)) |
 | `store` | persistent per-character saves, settings, control schemes, and character select data |

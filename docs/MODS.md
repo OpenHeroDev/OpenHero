@@ -388,7 +388,7 @@ A rotation is already text, and an ability's numbers are the install's own and
 are patched at the record (with an overlay), never copied into `data/`; once
 `data/` patches exist, such a feature ships as a package and is an example of
 the format at the same time. The behaviour around those
-numbers — the one-button rotation, the action style's block and stagger
+numbers — the one-button rotation, the action style's extra rules
 (§7), umbrella abilities (§16) — stays engine Rust behind a `sim::Rules`
 option, because a folder of data cannot invent a rule.
 

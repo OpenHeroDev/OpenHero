@@ -92,8 +92,8 @@ that file.
 ```
 
 `--demo` plays a captioned tour on its own, looping: SWTOR's own combat
-with the one-button rotation, the opt-in action style with block and
-stagger, and the options screen. With an install (`OPENHERO_GAME_DIR`) it
+with the one-button rotation, the opt-in action style with blocking and
+staggering, and the options screen. With an install (`OPENHERO_GAME_DIR`) it
 also animates the player, area NPCs and an original mannequin from real
 clips in your files: `OPENHERO_IDLE_CLIP=<path or hash>` and
 `OPENHERO_WALK_CLIP=<path or hash>`, or `OPENHERO_CLIP` for one clip used
@@ -196,8 +196,11 @@ be changed while the viewer runs. There are six files:
 - `movement.txt` holds classic/action movement rates, sprint/backpedal ratios,
   how the body turns while strafing, jump speed and gravity, camera
   zoom/follow tuning, and the ability queue and auto-target settings.
-- `action.txt` holds the action style's camera offsets, field of view,
-  targeting and melee settings.
+- `action.txt` holds the action style's camera, field of view, interact reach,
+  targeting cone, attack timing and hit pause settings. The numbers of its extra
+  rules, such as endurance costs, are in `crates/sim/src/action.rs` and need a
+  rebuild. `ACTION-CAMERA-DESIGN.md` lists them, and the names under which
+  `gameplay.txt` saves their switches.
 - `animation.txt` holds the timings of cutscene gestures and how far the
   player's chest turns to aim.
 - `talk.txt` holds how long a line without voice-over stays up and how near

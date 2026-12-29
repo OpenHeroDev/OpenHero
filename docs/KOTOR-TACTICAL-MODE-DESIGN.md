@@ -15,7 +15,7 @@ Step 1 of [issue 84](https://github.com/OpenHeroDev/OpenHero/issues/84), the pau
 | The banner and the strip | `crates/openhero/src/flash/tactical_ui.rs` |
 | The ability selector | `crates/openhero/src/flash/tactical_picker.rs` |
 
-**The pause** stops Bevy's virtual clock, so the sim, animations, effects and walking people stop together. The camera uses the real clock. Changing the target counts at once, and a jump or dodge pressed while paused is forgotten. SWTOR's interface counts its cooldowns, cast bars and buffs by the real clock, so the time left of each is sent to it again ten times a second during a pause (`crates/openhero/src/flash/tactical_timers.rs`). Not yet checked in the running game: whether those timers look still.
+**The pause** stops Bevy's virtual clock, so the sim, animations, effects and walking people stop together. The camera uses the real clock. Changing the target counts at once, and a jump, a dodge or a cover order pressed while paused is forgotten. SWTOR's interface counts its cooldowns, cast bars and buffs by the real clock, so the time left of each is sent to it again ten times a second during a pause (`crates/openhero/src/flash/tactical_timers.rs`). Not yet checked in the running game: whether those timers look still.
 
 **Blocked orders.** Each order keeps the target it was given. The first order is checked on every sim tick:
 

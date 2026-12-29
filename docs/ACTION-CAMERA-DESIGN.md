@@ -1,0 +1,377 @@
+# Action camera design
+
+This document describes the action style, which is one of OpenHero's three combat styles.
+The other two are the Classic style, which plays as SWTOR does, and the Tactical style.
+The action style is off by default.
+
+**Nothing in this document has been tested in the game yet.** The code was finished on 29 December 2026.
+Every number below was read from the code.
+Numbers marked as inferred or as chosen by feel are not from SWTOR's data.
+
+The action style replaces the plan in [`archive/ACTION-MODE-ESO-PLAN.md`](archive/ACTION-MODE-ESO-PLAN.md).
+
+## Design rule
+
+The player's aim picks the target, and SWTOR's own math decides the result.
+The model is the action camera of Guild Wars 2.
+
+- The crosshair chooses who an attack is for. The attack then uses the same range, accuracy, defense, critical and damage rules as an attack in the Classic style.
+- Aiming never adds a second chance to miss. The Free aim switch is the only exception.
+- Every rule that SWTOR does not have has its own switch.
+- With every switch off, the action style is only a camera and a set of controls.
+- The simulation reads the switches only while the action style is on. In the Classic and Tactical styles every one of these rules is off.
+
+Three parts are not tied to the action style.
+
+- **Cover spots** work in all three styles, because SWTOR has them.
+- **The ability wheel** works in all three styles and has its own option.
+- **The rules and the camera** are separate. The player can turn the action camera off with V and keep the action style and its rules. Aiming, the crosshair and the cover marker need the camera.
+
+## Presets
+
+The Action Style page on the Addons tab in Preferences has a preset list and one checkbox for each rule.
+
+| Preset | Rules that are on |
+|---|---|
+| Action camera (default) | Blocking |
+| Action camera with all extras | Every rule except Headshots |
+| Custom | Any other combination |
+
+Choosing a preset sets all ten rules.
+Changing a single rule shows Custom, unless the new combination matches one of the other two presets.
+"Ground Abilities on the Target" is a control setting and does not belong to any preset.
+
+## Rule switches
+
+| Switch | Setting name | Numbers |
+|---|---|---|
+| Dodge rolls | `action_dodge` | A roll covers 4.5 m in 0.5 s and costs 28 endurance. Direct attacks miss for the first 0.4 s. |
+| Blocking | `action_block` | A block lets 50% of weapon damage through. A hit costs 18 endurance. |
+| Light and heavy attacks | `action_light_heavy` | A tap makes a light attack at 100% damage. A full heavy attack deals 160% damage. |
+| Bash | `action_bash` | A bash reaches 3.5 m, costs 16 endurance and interrupts a cast. |
+| Break free | `action_break_free` | Breaking free costs 40 endurance and gives 4 s of immunity to crowd control. |
+| Off balance | `action_off_balance` | An enemy stays off balance for 5 s. A full heavy attack then deals 40% more damage. |
+| Combat sprint | `action_sprint` | The character moves 35% faster for 11 endurance a second. |
+| Free aim | `action_free_aim` | Attacks go along the crosshair's direction and can hit nothing. |
+| Aiming bonus | `action_aim_bonus` | Aimed attacks get 5% accuracy and 10% critical chance. The character moves at 50% speed while aiming. |
+| Headshots | `action_headshots` | A headshot adds 40% critical chance. |
+
+### Dodge rolls
+
+- The character rolls the way they are moving. A character who stands still rolls backward.
+- Each roll adds one stack of Dodge Fatigue, which lasts 4 seconds. Each stack makes the next roll cost 33% more than the first one. The first roll costs 28 endurance, the second about 37 and the third about 46.
+- A roll ends slows and stops new slows for 1 second.
+- A roll breaks the character's own cast and ends blocking, aiming and sprinting.
+- A rooted, stunned or knocked down character cannot roll.
+
+### Blocking
+
+- Only a character with a melee basic attack can block. The block button aims for everybody else.
+- A block covers the front half circle, which is 90 degrees to each side.
+- A block lets 50% of the damage of a weapon attack through.
+- A block lets 65% of the damage of an instant single-target Force or tech attack through. It does nothing against Force and tech attacks with a cast time, against Force and tech area attacks, or against attacks on a patch of ground.
+- A hit in the first 0.25 seconds of a block is a Perfect Block. It lets 25% through and costs 9 endurance.
+- The character pays for at most one hit every 0.25 seconds, so a flurry does not empty the bar at once.
+- A block breaks when the character cannot pay for a hit. The full damage then lands, and the block stays down until the player presses the button again.
+- Blocking halves movement speed and stops the player from using abilities.
+- Blocking an enemy's heavy blow staggers that enemy for 1.5 seconds. The enemy cannot be staggered again until 10 seconds after the stagger began. Bosses and champions cannot be staggered.
+
+### Light and heavy attacks
+
+- Without this switch, holding the attack button repeats the basic attack.
+- With it, a tap makes a light attack. Light attacks can be made once every 0.9 seconds and do not use the global cooldown.
+- Holding the button charges a heavy attack. It is full after 1.2 seconds with a melee attack and after 1.4 seconds with a ranged one, and then goes off by itself.
+- Letting go earlier makes a weaker attack that deals 110% to 145% damage.
+- A full heavy attack restores class resources. It gives 18% of Force, energy or energy cells, or 3 Focus or Rage, or removes 18 heat.
+- Without Free aim, these attacks go to the current target. The game refuses them when there is no target or the target cannot be reached.
+
+### Bash
+
+- The player bashes with the attack button while blocking. Bash therefore needs Blocking and a melee character, unless the player gives it a key of its own.
+- A bash hits one enemy within 45 degrees of the front. It prefers an enemy whose cast can be interrupted.
+- A bash can be used once every 0.6 seconds and locks the interrupted ability for 4 seconds.
+
+### Break free
+
+- Breaking free ends a stun, a knockdown or a stagger.
+- A block button and the attack button pressed together also break free, if Blocking is on and the character is melee.
+
+### Off balance
+
+- An enemy goes off balance when the player blocks its heavy blow or interrupts it with a bash.
+- A full heavy attack on that enemy deals 40% more damage, knocks it down for 2 seconds and restores twice the usual class resources.
+- The enemy cannot go off balance again for 15 seconds after it ends.
+- The switch needs Light and heavy attacks, and it needs Blocking or Bash. The checkbox is grey without them.
+
+### Combat sprint
+
+- The character sprints while the key is held. Sprinting also costs endurance outside a fight.
+- A sprint ends when endurance runs out, and when the character blocks, aims, rolls, takes cover, or is stunned.
+- With the switch off, the same key turns SWTOR's own Sprint on and off.
+
+### Free aim
+
+- An attack goes to the crosshair's target if that enemy is in reach, or to the locked target. Otherwise it goes straight ahead.
+- An attack that goes straight ahead strikes an enemy in its path, or nothing. An attack that strikes nothing still costs its resource and starts its cooldown.
+- A melee attack aimed this way hits up to three enemies within 45 degrees of its direction. The second and third take 50% of the damage and must be within 4 m.
+
+## Endurance
+
+Endurance is a bar of 100 points that every class shares.
+It pays for dodging, blocking, bashing, breaking free and sprinting.
+These rules never spend or hold back a class's own resource.
+
+- Endurance starts full and comes back at 5 points a second.
+- It starts to come back 0.5 seconds after it was last spent.
+- It does not come back while the character blocks or sprints.
+- It fills up when the character is revived, and when no switched-on rule spends it.
+- The bar appears whenever a switched-on rule spends endurance. It fades to 18% opacity when it is full and the character is out of combat. It flashes for 0.5 seconds when the player has too little endurance.
+
+## Controls
+
+The options screen can rebind every key and button below.
+
+| Action | Keyboard and mouse | Gamepad |
+|---|---|---|
+| Attack (hold) | left mouse button | RT |
+| Block, or aim with a ranged character (hold) | right mouse button or Q | LT |
+| Bash | left mouse button while blocking | LT + RT |
+| Abilities 1 to 3 | 1 to 3 | X, Y, B |
+| Abilities 4 to 7 | 4 to 7 | RB + X, Y, B, A |
+| Abilities 8 to 11 | 8, 9, 0, minus | LB + X, Y, B, A |
+| Ability 12 | equals | RB + D-pad down |
+| Abilities 7 to 12 with the left hand | E held with 1 to 6 | |
+| One-button rotation | R | LB + D-pad up |
+| Lock or unlock the target | middle mouse button | right stick click |
+| Lock the next target | Tab | |
+| Take or leave cover | C | D-pad up |
+| Jump | Space | A |
+| Dodge | left Shift | LT + A |
+| Combat sprint (hold) | right Shift | left stick click |
+| Break free | G | LT + RT while stunned |
+| Interact | F | D-pad down |
+| Other shoulder | H | D-pad right |
+| Swap bars (Dual 5+1 layout) | ` | D-pad left |
+| Action camera on or off | V | View |
+| Free the cursor | B, or left Alt while held | |
+| Ability wheel (hold, if the option is on) | T | LB + RB |
+
+Dodge, bash, break free and combat sprint do nothing of their own while their switch is off.
+LT + A jumps while Dodge rolls is off.
+Bash has no key of its own.
+A ranged character has no default control for Bash, and no default gamepad button for Break free, because both use the block button.
+
+Ground abilities have two settings.
+
+- **Ground-Target Quick Cast** is Off, Automatic or On. Off places the ability with a click. Automatic uses it when the key is let go. On uses it at the crosshair at once.
+- **Ground Abilities on the Target** puts a harmful ground ability on the current target with no placement step. The player places it by hand when there is no target or the target is out of range. Healing abilities are always placed by hand.
+
+A window, a menu, a conversation, a defeat or a loading screen ends the block, the aim, the sprint, the charge and the held attack.
+The block or the aim starts again after a stun or a roll if the button is still held.
+
+## Targeting and lock
+
+The crosshair picks the target in two steps.
+
+1. An enemy directly under the crosshair becomes the target. Each enemy counts as a capsule 0.8 m wide and 1.9 m tall.
+2. If there is none, the visible enemy nearest to the crosshair becomes the target, if it is inside the weapon's cone.
+
+The cone's size depends on the weapon ([Weapon feel](#weapon-feel)).
+The camera finds enemies up to 30 m away.
+
+- Another enemy has to be clearly nearer to the crosshair to take over.
+- A target that slips out of the cone stays for 0.4 seconds.
+- A target that the player clearly looks away from drops at once. The limit is twice the cone, with extra room for the body of a close enemy.
+
+A lock keeps the target wherever the player looks.
+
+- The lock button locks the enemy under the crosshair. It moves the lock if another enemy is locked. It ends the lock when the crosshair is on the locked enemy or on nobody.
+- Tab picks the next enemy within 40 m and locks it. It takes enemies within 60 degrees of the view first.
+- A lock ends when the enemy dies, goes out of sight or is more than 30 m from the camera.
+- The locked enemy has an outline and a diamond at the crosshair.
+
+SWTOR's option that picks the closest enemy by itself does nothing in the action camera.
+
+## Aim mode
+
+A character is ranged when their basic attack reaches past melee range.
+The block button makes a ranged character aim.
+
+- Aiming zooms the camera in. The zoom depends on the weapon.
+- The character raises the weapon and follows the camera up and down.
+- Aiming works with every switch off. It then changes no result and no speed.
+- The Aiming bonus switch adds 5% accuracy and 10% critical chance to the damage of Ranged and Tech attacks made while aiming. It also halves movement speed. Force attacks, heals, damage over time and ground areas after their first hit get nothing.
+- An attack keeps the aim it was made with. A cast, every tick of a channel and a shot in flight use the aim from their start.
+- Aiming ends when the player lets go of the button. It also ends on a roll, a sprint, a stun, a stagger, a knockdown and a defeat.
+
+## Headshots
+
+This switch is off in both presets.
+
+- The crosshair has to pass within 0.14 m of the head of the current target. The distance grows with the size of the body, and is 1.6 times as large on a gamepad.
+- Nothing may stand between the camera and the head.
+- The attack must be a single-target Ranged, Tech or Melee attack that can be a critical hit.
+- A headshot adds 40% critical chance, up to 100% in total. This is a starting value and needs to be tuned in play.
+- Only the player's own attacks can be headshots. Enemies and companions never make them.
+- An enemy whose skeleton has no head cannot be hit this way.
+- The crosshair turns orange over the head. Crossed bars show for 0.35 seconds when a headshot lands.
+
+## Weapon feel
+
+Each kind of weapon has its own crosshair, zoom and recoil.
+All of these numbers were chosen by feel and need a playtest.
+Recoil and crosshair spread are only for show and never change what an attack hits.
+
+| Weapon | Cone (radians) | Crosshair size | Zoom (degrees) | Camera distance while aiming | Recoil (degrees) | Spread per shot | Spread lost per second |
+|---|---|---|---|---|---|---|---|
+| Melee | 0.22 | 1.0 | 0 | 100% | 0 | 0 | 1.0 |
+| Pistol, one or two | 0.20 | 1.0 | 8 | 75% | 0.3 | 0.12 | 1.2 |
+| Rifle | 0.18 | 1.0 | 12 | 65% | 0.25 | 0.10 | 1.0 |
+| Sniper rifle | 0.07 | 0.55 | 24 | 45% | 1.4 | 0.60 | 0.8 |
+| Assault cannon | 0.25 | 1.5 | 6 | 80% | 0.4 | 0.08 | 0.6 |
+| Shotgun | 0.24 | 1.4 | 6 | 80% | 1.0 | 0.40 | 1.0 |
+| Force or tech at range | 0.18 | 1.0 | 12 | 65% | 0 | 0.10 | 1.0 |
+
+- Aiming makes the crosshair up to 35% smaller.
+- Shots can open the crosshair to at most 2.5 times its size.
+- `magnetism_cone_rad` in `data/tuning/action.txt` widens or narrows every cone together. Its default is 0.18.
+- Recoil moves only the drawn camera. The direction that attacks use does not move.
+- The shotgun row is never used. OpenHero has no shotgun weapon type, and a Scoundrel's basic attack uses the pistol.
+
+## Cover
+
+Cover has two forms.
+
+- **Crouching in place** works for every class, as it did before.
+- **A cover spot** is a place that SWTOR's area files mark, such as the back of a crate. Only Snipers and Gunslingers can use one.
+
+### Cover spots from SWTOR's data
+
+Each room file of an area places cover points.
+A cover point has a type, a position, a turn, the width of the edge and a point on the edge.
+A survey of 17 areas found about 258,000 of them. The largest area has about 106,000.
+
+| Type | What OpenHero does with it |
+|---|---|
+| Automatic | It becomes a cover spot. |
+| Manual | It becomes a cover spot. |
+| Exclusion | It is a box. Spots inside the box are left out. |
+
+- One unit in the area files is 10 m. The simulation counts in centimetres.
+- The protected front of a spot is the point's own negative z direction. Three checks on the data agree on this.
+- The width is centred on the spot. The character goes to the nearest place along it.
+- The height of the edge is kept for the marker's label and for picking a spot with the crosshair. The simulation does not use it.
+- Exact duplicates are dropped and the list is sorted, so each spot has the same number every time the area loads.
+- The spots are loaded with the area and cleared when the player leaves it.
+- A grid of 10 m squares keeps the search fast.
+
+The `cover_points` example in `crates/cli` prints an area's points and the spots they become.
+
+### Taking cover
+
+- In the action camera, a gold marker on the ground shows the spot under the crosshair, with the cover key beside it. The key sends the character to that spot, also from another spot.
+- Without a marked spot, the key leaves cover, or crouches in place.
+- In the other styles, the key takes the nearest spot that can be reached, crouches when there is none, and leaves cover when the character is in it.
+- The marker picks spots within about 12 degrees of the crosshair. A marked spot stays marked up to about 15 degrees. Another spot has to be about 3 degrees better to take over.
+- Taking cover has a cooldown of 1 second, which is the cooldown of SWTOR's own cover ability. Leaving cover has none.
+- Taking cover ends stealth. A roll of more than 50 cm breaks a cast that moving would break.
+- Moving, jumping, rolling, leaping, being pulled and dying end cover.
+
+### Protection
+
+- A spot gives 20% more defense against Ranged attacks that come from its front.
+- That bonus adds to the one from Hold Position, which SWTOR's own cover effect gives from every side.
+- Crouching in place gives the player only what SWTOR's own cover effect gives, so the 20% needs Hold Position.
+- Attacks marked in SWTOR's data as ignoring cover ignore all of this.
+- A character in cover cannot be leapt to or pulled, and damage does not push their casts back.
+
+### Inferred values
+
+SWTOR's server decides these values, and the game files do not hold them.
+
+| Value | OpenHero's number |
+|---|---|
+| Longest roll to a spot | 15 m |
+| Roll speed | 20 m a second, and never shorter than 0.25 s or longer than 0.75 s |
+| Protected angle | 90 degrees to each side of the spot's front |
+| Height at which the way must be clear | 50 cm above the ground |
+| Size of an exclusion box | 1 m from the middle to each side at a scale of 1 |
+| An exclusion scaled by more than 100 | The whole area has no cover spots. One of the areas in the survey has such a box, with a scale near 1,000. |
+| Direction of the edge | Across the spot's front |
+| Points with a width of zero | They count as spots |
+| Manual points | They count as spots |
+
+The marker's angles are not from SWTOR either. They were chosen by feel.
+
+### Cover animation, sound and dust
+
+- A character with a pistol, two pistols or a rifle crouches in cover, rises to shoot and ducks again 0.6 seconds after the last shot.
+- Going to a spot plays SWTOR's own dive roll for the held weapon, in one of four directions.
+- A rifle uses the sniper's cover shots.
+- Taking cover as a Sniper or Gunslinger plays SWTOR's own slide sound and dust.
+- Characters with other weapons keep their usual pose.
+
+## Ability wheel
+
+The ability wheel is an option for every combat style. It is off by default and is modelled on KJK's power wheel.
+It is on the Combat page of the Addons tab in Preferences.
+
+- Holding the key opens a ring in the middle of the screen. The mouse or the right stick points at an entry. Letting go uses the lit entry, and letting go in the middle uses nothing.
+- The ring holds the hotbar's abilities first, in the bar's order. The character's other active abilities follow, and then the kinds of item in the bag. The groups have a small gap between them. Passive abilities are left out.
+- The kinds of item are medpacs, stims and adrenals. Other usable items, such as grenades, are not on the wheel.
+- Items of one kind share one entry. An outer rim lists each of them, best first. Pushing further out or turning the mouse wheel picks one.
+- At most 28 entries and 7 rim items show at once. The mouse wheel turns a longer ring.
+- The game runs at 25% speed while the wheel is open. The player can turn this off.
+- An entry that cannot be used is dim, and the middle of the wheel says why or how long is left.
+- The camera, attacks and target clicks wait while the wheel is open.
+- A window, a menu, a conversation, a defeat or a stun closes the wheel, and it then uses nothing.
+- In the Tactical style, the choice is lined up like any other.
+
+## Saved settings and existing players
+
+The switches are saved in `gameplay.txt` under the names in the table above. The value 1 means on and 0 means off.
+The other new names are `action_ground_on_target`, `ability_wheel` and `ability_wheel_slow`.
+
+- **A player who already used the action style** had all of its rules before the switches existed. When the saved style is Action and the file names none of the ten rules, OpenHero turns on "Action camera with all extras".
+- **Every other player** gets the "Action camera" preset. Switching style saves the play settings before the style, so a player who tries the action style for the first time is not mistaken for an older one.
+
+Saved controls of the action style are updated once. The line `action_controls 1` in the file marks that this was done.
+Only keys and buttons that still have their old default change.
+
+- The middle mouse button changes from Bash to the target lock, if no other key locks the target.
+- E becomes the key for abilities 7 to 12, if it is free.
+- LB and RB become modifiers if both still have their old slots or none. Abilities 4 and 5, which they used to hold, are then on RB + X and RB + Y.
+- D-pad up changes from the one-button rotation to cover.
+
+Turning the ability wheel on gives it T, and LB + RB on a gamepad that uses both as modifiers. A key that is in use is not taken. A player who removes the wheel's key does not get it back.
+
+An older OpenHero build cannot read the updated control files of the action style and uses its default controls instead.
+
+## Code layout
+
+| Part | Where |
+|---|---|
+| Rules, endurance and costs | `crates/sim/src/action.rs` |
+| Cover in the simulation | `crates/sim/src/lib.rs` |
+| Cover spots from the area files | `crates/swtor_world/src/cover.rs` |
+| Settings and presets | `crates/input/src/options.rs` |
+| Controls and their update | `crates/input/src/lib.rs` |
+| Targeting, cover marking, weapon feel, aim zoom and wheel logic | `targeting.rs`, `cover.rs`, `weapon_feel.rs`, `camera.rs` and `wheel.rs` in `crates/play/src` |
+| Switches turned into rules | `action_rules` in `crates/openhero_state/src/lib.rs` |
+| Input, aiming, headshot test and recoil | `crates/viewer_combat/src/combat_input.rs` |
+| Crosshair, endurance bar and cover marker | `crates/openhero/src/action_hud.rs` |
+| Wheel drawing and use | `crates/openhero/src/flash/ability_wheel.rs` |
+| Cover poses | `crates/viewer_bodies/src/cover_anim.rs` |
+| Cover sound and dust | `crates/viewer_fx/src/fx/cover_fx.rs` |
+
+A change to the rules has to go through `World::set_rules`, which also clears what a switched-off rule left on each character.
+
+## Not done
+
+- **Testing.** Nothing has been tried in the game. The roll to cover against real walls, the head test on real skeletons, the strength of the recoil and the place of the endurance bar need a look first.
+- **Companion orders.** The action camera has no way to order a companion to attack or move.
+- **Weak points on droids and beasts.** Only a head joint counts. An enemy without one has no weak point.
+- **Shotgun feel.** The numbers exist, but nothing chooses them.
+- **Low cover and line of sight.** A low cover edge does not block an enemy's sight or shots. It only adds defense.
+- **Standing beside a corner.** SWTOR has poses for cover on the left and right side. OpenHero uses only the crouch, except for a body type that has no crouch.
+- **Targets beyond 30 m.** Tab can pick an enemy up to 40 m away, but the lock drops when the enemy is more than 30 m from the camera. An ability with a longer range cannot use its full range in the action camera.

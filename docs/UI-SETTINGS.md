@@ -78,6 +78,14 @@ left here is what the parts are *for*.
 `input/options.rs` is a row the window grows, because both are driven from the
 same array.
 
+The counts and tables in this section and the next describe an older list.
+`ROWS` has grown since. On 29 December 2026 it gained the action style's preset,
+its ten rule switches, "Ground Abilities on the Target", and two rows for the
+ability wheel. It also gained the bindings for the new controls. The Block
+binding is now called "Block or aim (hold)". The player finds these settings on
+the Action Style and Combat pages of the Addons tab, and
+[`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) describes them.
+
 | widget | how many | rows |
 |---|---|---|
 | toggle | 7 | Cloth physics, God mode, Autoplay, Invert Y, Subtitles above, Sharpen, 2x upscale |

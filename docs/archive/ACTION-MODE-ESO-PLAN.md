@@ -1,3 +1,5 @@
+> [`ACTION-CAMERA-DESIGN.md`](../ACTION-CAMERA-DESIGN.md) replaced this plan on 29 December 2026.
+
 # Action Mode Expansion Plan
 
 This document outlines an extensive plan to expand, enhance, and refine Action Mode in OpenHero using Elder Scrolls Online as the primary reference. Every change in this plan is opt-in and stays behind the Action Mode toggle so that faithful Classic SWTOR gameplay remains unchanged.

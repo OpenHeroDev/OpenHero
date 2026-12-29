@@ -15,7 +15,7 @@ Keyboard and mouse and a gamepad work at the same time.
 | Walk (toggle) | / | |
 | Draw or put away the weapon | Z | |
 | Sit | X | |
-| Take cover | C | |
+| Take or leave cover | C | |
 | Target yourself | F1 | |
 | Swap the focus target and the target | Alt+F | |
 | Abilities | 1 to 0, minus and equals (the last one is the interrupt) | A, B, X, Y; hold LT, RT or both for more bars |
@@ -24,20 +24,112 @@ Keyboard and mouse and a gamepad work at the same time.
 | Interact | F | |
 | Escape menu | Esc | Menu |
 
-**Action style** adds an action camera, aimed attacks, blocking and dodging,
-which SWTOR does not have. Turn it on under Combat Style on the Combat page of
-the Addons tab in Preferences.
+**Cover.** Snipers and Gunslingers roll to the nearest cover spot within
+15 metres when they take cover. Cover spots are places that the game marks, such
+as the back of a crate. A spot gives 20% more defense against ranged attacks
+from its front. Your character crouches in place when no spot is near. Other
+classes always crouch in place. Moving or jumping ends cover. Cover spots work in
+all three combat styles. They are new and have not been tested in the game yet.
+
+**Action style** adds an action camera, which SWTOR does not have. The enemy at
+your crosshair is your target, and SWTOR's own rules decide whether your attack
+hits. Turn it on under Combat Style on the Combat page of the Addons tab in
+Preferences. This version of the action style is new and has not been tested in
+the game yet.
 
 | Action style | Keyboard and mouse | Gamepad |
 |---|---|---|
-| Attack (hold to repeat) | left mouse | right trigger |
-| Abilities | 1-6 | A, B, X, Y (hold left trigger: blast, kick) |
-| Block (hold) | Q or right mouse | left bumper |
-| Lock target | | right stick click |
-| Action camera on/off | V | View / Select |
-| Free the mouse cursor | B (toggle) or Alt | |
-| Dodge | Shift | right bumper |
-| Run (toggle) | right Shift | left stick click |
+| Attack (hold) | left mouse | RT |
+| Block, or aim with a ranged character (hold) | right mouse or Q | LT |
+| Abilities 1 to 3 | 1 to 3 | X, Y, B |
+| Abilities 4 to 7 | 4 to 7 | RB + X, Y, B or A |
+| Abilities 8 to 11 | 8, 9, 0 and minus | LB + X, Y, B or A |
+| Ability 12 | equals | RB + D-pad down |
+| Abilities 7 to 12 with the left hand | hold E and press 1 to 6 | |
+| One-button rotation | R | LB + D-pad up |
+| Lock or unlock the target | middle mouse | right stick click |
+| Lock the next target | Tab | |
+| Take or leave cover | C | D-pad up |
+| Jump | Space | A |
+| Interact | F | D-pad down |
+| Look over the other shoulder | H | D-pad right |
+| Swap bars (Dual 5+1 bar style) | ` | D-pad left |
+| Action camera on or off | V | View |
+| Free the mouse cursor | B (toggle) or hold left Alt | |
+
+These controls need an extra rule to be on. The next section explains the rules.
+
+| Extra rule | Keyboard and mouse | Gamepad |
+|---|---|---|
+| Dodge | left Shift | LT + A |
+| Bash | left mouse while blocking | LT + RT |
+| Break free | G | LT + RT while stunned |
+| Combat sprint (hold) | right Shift | left stick click |
+
+Without the Combat Sprint rule, the sprint key turns SWTOR's own Sprint on and
+off. Ranged characters cannot block, so they have no button for Bash. They also
+have no gamepad button for Break Free. You can give both a key or button of
+their own in the controls.
+
+A gold marker on the ground shows the cover spot at your crosshair. Snipers and
+Gunslingers take that spot with the cover key.
+
+### Extra rules of the Action style
+
+SWTOR has none of these rules. Each has its own checkbox on the Action Style
+page of the Addons tab in Preferences. The page also has two presets. **Action
+camera** turns on Blocking and nothing else, and is the default. **Action camera
+with all extras** turns on every rule except Headshots.
+
+Some rules spend endurance. Endurance is a separate bar of 100 points, and it
+comes back at 5 points a second. Your class's own resource is never spent on it.
+
+- **Dodge Rolls:** a roll covers 4.5 metres and costs 28 endurance. Direct
+  attacks miss you for the first 0.4 seconds. Rolling again within 4 seconds
+  costs more.
+- **Blocking:** a melee character who blocks takes 50% of the damage of weapon
+  attacks from the front. They take 65% of the damage of instant Force and tech
+  attacks aimed at them alone. Blocking within 0.25 seconds before the hit
+  lowers either to 25%. A blocked hit costs 18 endurance, or 9 if you blocked
+  that quickly. Force and tech attacks with a cast time, their area attacks, and
+  attacks on the ground cannot be blocked. Blocking an enemy's heavy blow
+  staggers that enemy for 1.5 seconds, unless it is a boss or a champion.
+- **Light and Heavy Attacks:** a tap makes a light attack. Holding the button
+  charges a heavy attack that deals up to 160% damage and restores some of your
+  class resource.
+- **Bash:** attacking while you block bashes an enemy within 3.5 metres for 16
+  endurance. A bash interrupts the enemy's cast.
+- **Break Free:** this ends a stun or a knockdown for 40 endurance. You cannot be
+  stunned again for 4 seconds.
+- **Off Balance:** an enemy is off balance for 5 seconds after you block its heavy
+  blow or bash it out of a cast. A full heavy attack then deals 40% more damage
+  and knocks it down. This rule needs Light and Heavy Attacks, and it needs
+  Blocking or Bash.
+- **Combat Sprint:** you run 35% faster while you hold the key, for 11 endurance a
+  second.
+- **Free Aim:** you can attack along your crosshair without a target. Such an
+  attack can hit another enemy or nobody.
+- **Aiming Bonus:** ranged and tech attacks get 5% accuracy and 10% critical chance
+  while you aim. You move at half speed while aiming.
+- **Headshots:** a single-target attack made with the crosshair on the enemy's head
+  gets 40% critical chance. Enemies without a head cannot be hit this way.
+
+If you already used the Action style before these checkboxes existed, all the
+extras except Headshots stay on for you.
+
+### Ability wheel
+
+The ability wheel is an option for all three combat styles. Turn it on under
+Ability Wheel on the Combat page of the Addons tab in Preferences. It is off by
+default and has not been tested in the game yet.
+
+Hold T to open the wheel, or LB and RB together with a gamepad in the Action
+style. Point at an entry with the mouse or the right stick, and let go to use it.
+Letting go in the middle uses nothing. The wheel holds the abilities on your
+hotbar first, then your other abilities, and then the medpacs, stims and
+adrenals in your bag. The mouse wheel turns a long ring, and it also picks
+between several items of one kind. The game runs at 25% speed while the wheel is
+open, and you can turn that off.
 
 **Tactical style** adds a pause and a line of up to six actions, like *Knights
 of the Old Republic*. The rules are still SWTOR's own. Turn it on in the same
@@ -132,14 +224,15 @@ or the Black Talon as if never played.
 The other settings for features that SWTOR does not have are on the Addons tab. Your
 installed addons are at the top of its list, and these pages are under them:
 
-- **Combat:** the combat style, turning to face your target, and the class
-  trainer.
+- **Combat:** the combat style, turning to face your target, the ability wheel,
+  and the class trainer.
 - **Camera:** how far to the side and how high the camera stands. The Classic
   and Tactical styles share one pair of settings, and the Action style has its
   own.
 - **Tactical Style:** autoattack, quickbars 1 and 2, and which lower corner your
   frame is in.
-- **Action Style:** the controls and display of the Action style.
+- **Action Style:** the presets and extra rules of the Action style, and its
+  controls and display.
 - **Lightsaber Effects:** lightsaber marks, the smear behind a fast swing, rounded
   blades and dismemberment.
 - **Interface:** the size of the floating combat text, where subtitles stand and
