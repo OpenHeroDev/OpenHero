@@ -518,16 +518,21 @@ pub fn consume_hydra_commands(
                     let Game {
                         world,
                         foe_spawners,
+                        foe_records,
                         ..
                     } = &mut *game;
                     for u in &mut world.units {
+                        // The command names an encounter or one NPC of it.
+                        let post = foe_spawners.get(&u.id);
+                        let names = [
+                            post.and_then(|(_, e)| e.as_deref()),
+                            post.map(|(s, _)| s.as_str()),
+                            foe_records.get(&u.id).map(String::as_str),
+                        ];
                         let matches = encounter.is_empty()
-                            || foe_spawners
-                                .get(&u.id)
-                                .and_then(|(_, e)| e.as_deref())
-                                .is_some_and(|e| {
-                                    viewer_area::hydra_runner::actors::target_matches(e, &encounter)
-                                });
+                            || names.into_iter().flatten().any(|name| {
+                                viewer_area::hydra_runner::actors::target_matches(name, &encounter)
+                            });
                         if matches && let Some(b) = &mut u.brain {
                             b.active_wave = Some(wave_num);
                             updated += 1;
