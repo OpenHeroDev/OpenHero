@@ -12029,6 +12029,7 @@ mod m1_tests {
             hud_clicks: vec![],
             hud_cancel_effects: vec![],
             basic: play::AbilityId(0),
+            known: vec![],
             ground_aim: None,
             ground_point: None,
             ground_last_press: None,

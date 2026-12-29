@@ -881,6 +881,7 @@ pub fn new_game(scripted: bool) -> Game {
         hud_clicks: Vec::new(),
         hud_cancel_effects: Vec::new(),
         basic: play::rotation::ability(viewer::BASIC_ATTACK),
+        known: vec![],
         ground_aim: None,
         ground_point: None,
         ground_last_press: None,

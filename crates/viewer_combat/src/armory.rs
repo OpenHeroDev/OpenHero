@@ -5258,6 +5258,7 @@ pub fn arm_player(
     add_kit(&mut g.world, &kit);
     g.bar = play::bar::arrange(&g.bar_layout, &kit.bar);
     g.basic = kit.basic.unwrap_or(kit.bar[0]);
+    g.known = kit.abilities.iter().map(|(def, _)| def.id).collect();
     (openhero_state::hooks().set_player_interrupt)(kit.interrupt);
     // The passives the character has at this level, for good: the last
     // kit's come off first.

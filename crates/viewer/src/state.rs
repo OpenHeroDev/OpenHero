@@ -287,6 +287,8 @@ pub struct Game {
     pub hud_cancel_effects: Vec<u32>,
     /// The ability the attack button uses.
     pub basic: play::AbilityId,
+    /// Every ability the player's kit holds, on the bar or not.
+    pub known: Vec<play::AbilityId>,
     /// The ground-targeted ability waiting for a click, if any.
     pub ground_aim: Option<play::AbilityId>,
     /// Where its reticle sits, in Bevy world metres.
