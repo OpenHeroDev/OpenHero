@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
+use ruffle_render::quality::StageQuality;
 use ruffle_render_wgpu::{backend::WgpuRenderBackend, target::TextureTarget, wgpu};
 
 /// How much GPU time one HUD frame may take before the HUD gives up
@@ -17,6 +18,8 @@ const BUDGET: Duration = Duration::from_millis(3);
 /// game can get its own work in between, so the middle one counts.
 const SAMPLES: usize = 5;
 const EVERY: Duration = Duration::from_millis(60);
+/// The time between two measurements that are only for the log.
+const EVERY_FOR_LOG: Duration = Duration::from_millis(250);
 
 const IDLE: u8 = 0;
 const WAITING: u8 = 1;
@@ -32,8 +35,14 @@ pub(crate) struct GpuClock {
     /// Where the one measurement at a time stands.
     state: Arc<AtomicU8>,
     started: bool,
+    /// The quality of the draw being measured, and whether it counts for the
+    /// verdict.
+    quality: StageQuality,
+    for_verdict: bool,
     last: Option<Instant>,
     took: VecDeque<Duration>,
+    /// Every measurement not yet handed to the log.
+    measured: Vec<(StageQuality, Duration)>,
 }
 
 impl GpuClock {
@@ -64,17 +73,29 @@ impl GpuClock {
             queue: queue.clone(),
             state: Arc::new(AtomicU8::new(IDLE)),
             started: false,
+            quality: StageQuality::High,
+            for_verdict: false,
             last: None,
             took: VecDeque::new(),
+            measured: Vec::new(),
         })
     }
 
-    /// Before each draw by `renderer`. Measures it if `wanted`, now and then.
-    pub fn start(&mut self, renderer: &mut WgpuRenderBackend<TextureTarget>, wanted: bool) {
+    /// Before each draw by `renderer`, at `quality`. Measures one now and then:
+    /// often if a verdict is `wanted`, and otherwise only for the log.
+    pub fn start(
+        &mut self,
+        renderer: &mut WgpuRenderBackend<TextureTarget>,
+        quality: StageQuality,
+        wanted: bool,
+    ) {
         self.collect();
-        self.started = wanted
-            && self.state.load(Ordering::Acquire) == IDLE
-            && self.last.is_none_or(|last| last.elapsed() >= EVERY);
+        let every = if wanted { EVERY } else { EVERY_FOR_LOG };
+        self.started = self.state.load(Ordering::Acquire) == IDLE
+            && self.last.is_none_or(|last| last.elapsed() >= every);
+        if self.started {
+            (self.quality, self.for_verdict) = (quality, wanted);
+        }
         renderer.time_next_frame(self.started.then(|| self.queries.clone()));
     }
 
@@ -113,10 +134,21 @@ impl GpuClock {
         self.read.unmap();
         self.state.store(IDLE, Ordering::Release);
         let nanos = ticks as f64 * f64::from(self.queue.get_timestamp_period());
-        self.took.push_back(Duration::from_nanos(nanos as u64));
+        let took = Duration::from_nanos(nanos as u64);
+        self.measured.push((self.quality, took));
+        if !self.for_verdict {
+            return;
+        }
+        self.took.push_back(took);
         if self.took.len() > SAMPLES {
             self.took.pop_front();
         }
+    }
+
+    /// The measurements that came back since this was asked last.
+    pub fn take_measured(&mut self) -> Vec<(StageQuality, Duration)> {
+        self.collect();
+        std::mem::take(&mut self.measured)
     }
 
     /// How long a draw takes, once enough of them were measured.
@@ -130,8 +162,10 @@ impl GpuClock {
         self.typical().is_some_and(|took| took > BUDGET)
     }
 
-    /// Forgets what was measured: the quality is another now.
+    /// Forgets the verdict: the quality is another now. A measurement still on
+    /// its way belongs to the old quality and goes only to the log.
     pub fn reset(&mut self) {
         self.took.clear();
+        self.for_verdict = false;
     }
 }

@@ -327,12 +327,16 @@ pub(super) fn step_aside(
             *v = want;
         }
     }
-    let np_want =
-        if want == Visibility::Hidden || !overlay.nameplates_shown || overlay.last_dialog_active {
-            Visibility::Hidden
-        } else {
-            Visibility::Visible
-        };
+    // An empty nameplate layer would still be blended over the whole window.
+    let np_want = if want == Visibility::Hidden
+        || !overlay.nameplates_shown
+        || !overlay.thread.nameplates_visible()
+        || overlay.last_dialog_active
+    {
+        Visibility::Hidden
+    } else {
+        Visibility::Visible
+    };
     for mut v in &mut np_node {
         if *v != np_want {
             *v = np_want;

@@ -69,6 +69,15 @@ pub fn create_wgpu_instance(
     })
 }
 
+/// OpenHero patch: how much of the picture a frame drew. See
+/// `WgpuRenderBackend::take_drawn_frame`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawnFrame {
+    Full,
+    /// Only this rectangle, `[x, y, w, h]` in physical pixels.
+    Part([u32; 4]),
+}
+
 /// OpenHero patch: the texture memory cached and filtered pictures may take up
 /// within one frame, in bytes.
 const OFFSCREEN_POOL_BUDGET: u64 = 256 * 1024 * 1024;
@@ -106,6 +115,8 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     drawn_frame: Option<(Color, CommandList)>,
     /// OpenHero patch: whether the last `submit_frame` drew.
     frame_was_drawn: bool,
+    /// OpenHero patch: what the last drawn frame covered, until it is taken.
+    drawn_part: Option<DrawnFrame>,
     /// OpenHero patch: where the next drawn frame notes when the GPU began and
     /// finished it. See `time_next_frame`.
     frame_timer: Option<wgpu::QuerySet>,
@@ -271,6 +282,35 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         self.frame_timer.is_some()
     }
 
+    /// OpenHero patch: how much of the picture was drawn since this was asked
+    /// last, or `None` when no frame was drawn.
+    pub fn take_drawn_frame(&mut self) -> Option<DrawnFrame> {
+        self.drawn_part.take()
+    }
+
+    /// OpenHero patch: whether the frame and everything it is made of can be
+    /// drawn with `count` samples a pixel. Every device has 1 and 4. Any other
+    /// count needs a feature the device was made with, besides an adapter that
+    /// knows it.
+    pub fn supports_sample_count(&self, count: u32) -> bool {
+        matches!(count, 1 | 4)
+            || (self
+                .descriptors
+                .device
+                .features()
+                .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+                && [
+                    self.target.format(),
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    wgpu::TextureFormat::Stencil8,
+                ]
+                .into_iter()
+                .all(|format| {
+                    crate::utils::supported_sample_count(&self.descriptors.adapter, count, format)
+                        == count
+                }))
+    }
+
     pub fn new(descriptors: Arc<Descriptors>, target: T) -> Result<Self, Error> {
         if target.width() > descriptors.limits.max_texture_dimension_2d
             || target.height() > descriptors.limits.max_texture_dimension_2d
@@ -340,6 +380,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             damage_rect: None,
             drawn_frame: None,
             frame_was_drawn: false,
+            drawn_part: None,
             frame_timer: None,
         })
     }
@@ -743,6 +784,8 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             self.frame_was_drawn = false;
             return;
         };
+
+        self.drawn_part = Some(effective_damage.map_or(DrawnFrame::Full, DrawnFrame::Part));
 
         let frame_timer = self.frame_timer.take();
         if let Some(timer) = &frame_timer {

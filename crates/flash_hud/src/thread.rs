@@ -121,6 +121,8 @@ pub struct HudThread {
     fs_outbox: Arc<Mutex<Vec<(String, String)>>>,
     /// Custom menu events (`cmdOpenHeroCustomEvent`), oldest first (`BR-01`).
     custom_events_outbox: Arc<Mutex<Vec<crate::CustomMenuEvent>>>,
+    /// Whether the nameplates' picture shows any plate.
+    nameplates_visible: Arc<AtomicBool>,
     /// Cached `NameplateMaximumDistance` read from SWTOR's configuration.
     nameplate_max_distance: Arc<Mutex<f32>>,
     companion_state: Arc<Mutex<crate::ext::companion::CompanionHudState>>,
@@ -294,6 +296,7 @@ impl HudThread {
         let outbox = Arc::new(Mutex::new(Vec::new()));
         let fs_outbox = Arc::new(Mutex::new(Vec::new()));
         let custom_events_outbox = Arc::new(Mutex::new(Vec::new()));
+        let nameplates_visible = Arc::new(AtomicBool::new(false));
         let nameplate_max_distance = Arc::new(Mutex::new(
             crate::nameplates::NameplateConfig::default().maximum_distance,
         ));
@@ -314,10 +317,11 @@ impl HudThread {
         let shutdown = Arc::new(AtomicBool::new(false));
         let paused = Arc::new((Mutex::new(false), Condvar::new()));
         let np_handle = {
-            let (np_slot, np_gpu_slot, np_target, np_paused, np_shutdown) = (
+            let (np_slot, np_gpu_slot, np_target, np_visible, np_paused, np_shutdown) = (
                 latest_nameplates.clone(),
                 latest_nameplates_gpu.clone(),
                 nameplates_draw_target.clone(),
+                nameplates_visible.clone(),
                 paused.clone(),
                 shutdown.clone(),
             );
@@ -336,6 +340,7 @@ impl HudThread {
                         np_slot,
                         np_gpu_slot,
                         np_target,
+                        np_visible,
                         np_paused,
                         np_shutdown,
                     )
@@ -476,6 +481,7 @@ impl HudThread {
             outbox,
             fs_outbox,
             custom_events_outbox,
+            nameplates_visible,
             nameplate_max_distance,
             companion_state,
             alliance_state,
@@ -637,6 +643,12 @@ impl HudThread {
         if let Some(tx) = &self.np_commands {
             let _ = tx.try_send(NpCommand::Entries(entries));
         }
+    }
+
+    /// Whether the nameplates' picture shows any plate. Without one the host
+    /// need not lay it over the window.
+    pub fn nameplates_visible(&self) -> bool {
+        self.nameplates_visible.load(Ordering::Relaxed)
     }
 
     /// Take the newest GPU-resident nameplate frame, if any.
@@ -1112,6 +1124,7 @@ fn run_nameplates(
     latest: Arc<Mutex<Option<Frame>>>,
     latest_gpu: Arc<Mutex<Option<GpuFrame>>>,
     draw_target: Arc<Mutex<Option<crate::gpu_blit::DrawTarget>>>,
+    visible: Arc<AtomicBool>,
     paused: Arc<(Mutex<bool>, Condvar)>,
     shutdown: Arc<AtomicBool>,
 ) {
@@ -1158,6 +1171,7 @@ fn run_nameplates(
                     game = Some(g);
                     movie = None;
                     failed = false;
+                    visible.store(false, Ordering::Relaxed);
                     if let Ok(mut slot) = latest_gpu.lock() {
                         *slot = None;
                     }
@@ -1280,6 +1294,9 @@ fn run_nameplates(
                     }
                 }
             }
+            // Told after the draw, so the host never lays an old picture over
+            // the window.
+            visible.store(np.has_visible(), Ordering::Relaxed);
         }
     }
 }

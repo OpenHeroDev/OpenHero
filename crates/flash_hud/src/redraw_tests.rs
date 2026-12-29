@@ -10,8 +10,9 @@ use ruffle_core::{FloatDuration, Player, PlayerBuilder, swf};
 use ruffle_render::quality::StageQuality;
 use ruffle_render_wgpu::{backend::WgpuRenderBackend, target::TextureTarget, wgpu};
 
+use crate::draw_quality::MotionQuality;
 use crate::gpu_blit::{DrawTarget, GpuBlitter};
-use crate::{MotionQuality, SharedGpu, build_renderer, draw_into_target};
+use crate::{SharedGpu, build_renderer, draw_into_target};
 
 const SIDE: u32 = 64;
 const FRAME: Duration = Duration::from_millis(100);
@@ -290,11 +291,11 @@ fn quality_drops_only_in_sustained_motion() {
         .collect();
     assert_eq!(lowered, [1528]);
     let last = 1000 + 59 * 33;
-    assert!(!motion.settled(at(last + 100)));
-    assert!(motion.settled(at(last + 150)));
+    assert!(!motion.settled(at(last + 900)));
+    assert!(motion.settled(at(last + 1000)));
     // The one frame drawn at full quality does not start it again.
-    assert!(!motion.drawn(at(last + 160), true));
-    assert!(!motion.settled(at(last + 400)));
+    assert!(!motion.drawn(at(last + 1010), true));
+    assert!(!motion.settled(at(last + 3000)));
 }
 
 #[test]
@@ -325,7 +326,8 @@ fn the_gpu_says_how_long_a_draw_takes() {
     let mut player = player.lock().unwrap();
     let image = target(&gpu, 1);
     let mut draw = |clock: &mut crate::gpu_clock::GpuClock, wanted| {
-        clock.start(crate::hud_renderer(&mut player).unwrap(), wanted);
+        let renderer = crate::hud_renderer(&mut player).unwrap();
+        clock.start(renderer, StageQuality::High, wanted);
         // The CPU being busy meanwhile must not count.
         std::thread::sleep(Duration::from_millis(100));
         player.request_render();
@@ -334,13 +336,15 @@ fn the_gpu_says_how_long_a_draw_takes() {
         gpu.device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
-        // The next one is measured only after a pause.
-        std::thread::sleep(Duration::from_millis(61));
+        // The next one is measured only after a pause, a longer one when it
+        // is just for the log.
+        std::thread::sleep(Duration::from_millis(if wanted { 61 } else { 251 }));
     };
     for _ in 0..6 {
         draw(&mut clock, false);
     }
     assert_eq!(clock.typical(), None, "nothing was asked for");
+    assert_eq!(clock.take_measured().len(), 6, "the log gets them all");
     for _ in 0..6 {
         draw(&mut clock, true);
     }
@@ -351,7 +355,8 @@ fn the_gpu_says_how_long_a_draw_takes() {
     assert!(!clock.is_slow());
 
     // A frame left out has no time, and does not upset the next one.
-    clock.start(crate::hud_renderer(&mut player).unwrap(), true);
+    let renderer = crate::hud_renderer(&mut player).unwrap();
+    clock.start(renderer, StageQuality::High, true);
     assert!(!player.render());
     clock.stop(crate::hud_renderer(&mut player).unwrap());
     assert_eq!(clock.typical(), None);

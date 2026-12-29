@@ -12,6 +12,7 @@ use ruffle_core::external::{ExternalInterfaceProvider, FsCommandProvider, Value}
 use ruffle_core::{StageAlign, StageScaleMode};
 use ruffle_render_wgpu::wgpu;
 
+use crate::draw_quality::DrawQuality;
 use crate::game::GameData;
 use crate::{MovieHost, MovieHostBuilder, PhysicalPx, SharedGpu, SwfFontCache, gpu_blit};
 
@@ -204,6 +205,9 @@ pub struct NameplateMovie {
     loaded_signaled: bool,
     dirty: bool,
     force_full_redraw: bool,
+    draw_quality: DrawQuality,
+    /// Whether any plate of the last [`Self::sync`] shows.
+    any_visible: bool,
 }
 
 impl NameplateMovie {
@@ -280,11 +284,16 @@ impl NameplateMovie {
             )?;
 
         let mut loaded_signaled = false;
-        if let Ok(mut guard) = host.player.lock() {
+        let draw_quality = {
+            let mut guard = host
+                .player
+                .lock()
+                .map_err(|_| "the nameplates' player is poisoned")?;
             guard.mutate_with_update_context(|ctx| {
                 loaded_signaled = ruffle_core::external::bind_nameplate_host_functions(ctx);
             });
-        }
+            DrawQuality::new("SWTOR nameplates", &mut guard, host.gpu_blitter.as_ref())
+        };
 
         Ok(Self {
             host,
@@ -300,6 +309,8 @@ impl NameplateMovie {
             loaded_signaled,
             dirty: true,
             force_full_redraw: true,
+            draw_quality,
+            any_visible: false,
         })
     }
 
@@ -339,6 +350,11 @@ impl NameplateMovie {
         !self.active_ids.is_empty()
     }
 
+    /// Whether any plate shows: one in range that the host does not hide.
+    pub fn has_visible(&self) -> bool {
+        self.any_visible
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -346,6 +362,11 @@ impl NameplateMovie {
     pub fn tick(&mut self, dt: Duration) {
         self.host.tick(dt);
         if let Ok(mut player) = self.host.player.lock() {
+            if self.draw_quality.settle(&mut player) {
+                self.dirty = true;
+                self.force_full_redraw = true;
+            }
+            self.draw_quality.log();
             if !self.loaded_signaled {
                 let mut ready_now = false;
                 player.mutate_with_update_context(|ctx| {
@@ -428,6 +449,7 @@ impl NameplateMovie {
         let scale_factor = self.host.scale_factor;
 
         self.scratch_changed.clear();
+        self.any_visible = false;
         for (rank, &idx) in self.scratch_order.iter().enumerate() {
             let entry = &entries[idx];
             let scale_pct = if entry.scale_with_distance {
@@ -437,6 +459,7 @@ impl NameplateMovie {
             };
             let in_range =
                 entry.visible && entry.distance >= 0.0 && entry.distance <= config.maximum_distance;
+            self.any_visible |= in_range;
             let depth_order = base_depth.saturating_add(rank as i32);
             let hostility = match (entry.hostile, entry.neutral) {
                 (true, false) => 2,
@@ -564,6 +587,7 @@ impl NameplateMovie {
             });
         }
         self.active_ids.clear();
+        self.any_visible = false;
         self.icons_hidden.clear();
         self.cached.clear();
         self.dirty = true;
@@ -599,6 +623,28 @@ impl NameplateMovie {
             .is_some_and(|b| !b.holds_picture(target))
     }
 
+    /// Before a draw: a dirty movie is drawn whole, and the draw is timed now
+    /// and then.
+    fn start_draw(&mut self, dirty: bool) {
+        let full = std::mem::take(&mut self.force_full_redraw) || dirty;
+        if let Ok(mut player) = self.host.player.lock() {
+            if full {
+                player.set_damage_rect(None);
+            }
+            self.draw_quality.start(&mut player);
+        }
+    }
+
+    /// After a draw. A lower quality needs the whole picture again.
+    fn note_drawn(&mut self) {
+        if let Ok(mut player) = self.host.player.lock()
+            && self.draw_quality.drawn(&mut player, true)
+        {
+            self.dirty = true;
+            self.force_full_redraw = true;
+        }
+    }
+
     // Each of these answers `None`, and leaves nothing dirty, when the movie
     // stepped but its picture stayed the same.
     pub fn render_to_gpu(
@@ -611,13 +657,10 @@ impl NameplateMovie {
         std::sync::Arc<()>,
     )> {
         let dirty = std::mem::take(&mut self.dirty);
-        if self.force_full_redraw || dirty {
-            self.force_full_redraw = false;
-            if let Ok(mut player) = self.host.player.lock() {
-                player.set_damage_rect(None);
-            }
-        }
-        self.host.render_to_gpu_with_force(dirty)
+        self.start_draw(dirty);
+        let drawn = self.host.render_to_gpu_with_force(dirty);
+        self.note_drawn();
+        drawn
     }
 
     pub fn render_to_gpu_into_target(
@@ -625,14 +668,12 @@ impl NameplateMovie {
         target: &gpu_blit::DrawTarget,
     ) -> Option<(u32, u32)> {
         let dirty = std::mem::take(&mut self.dirty);
-        if self.force_full_redraw || dirty {
-            self.force_full_redraw = false;
-            if let Ok(mut player) = self.host.player.lock() {
-                player.set_damage_rect(None);
-            }
-        }
-        self.host
-            .render_to_gpu_into_target_with_force(target, dirty)
+        self.start_draw(dirty);
+        let drawn = self
+            .host
+            .render_to_gpu_into_target_with_force(target, dirty);
+        self.note_drawn();
+        drawn
     }
 
     pub fn render_to_gpu_into(&mut self, target_view: &wgpu::TextureView) -> Option<(u32, u32)> {
@@ -659,13 +700,10 @@ impl NameplateMovie {
 
     pub fn render_into(&mut self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
         let dirty = std::mem::take(&mut self.dirty);
-        if self.force_full_redraw || dirty {
-            self.force_full_redraw = false;
-            if let Ok(mut player) = self.host.player.lock() {
-                player.set_damage_rect(None);
-            }
-        }
-        self.host.render_into_with_force(out, dirty)
+        self.start_draw(dirty);
+        let drawn = self.host.render_into_with_force(out, dirty);
+        self.note_drawn();
+        drawn
     }
 }
 
