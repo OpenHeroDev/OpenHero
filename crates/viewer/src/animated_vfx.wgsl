@@ -22,18 +22,51 @@
 #else
 #import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
 #endif
-#ifdef DEPTH_PREPASS
-#ifndef PREPASS_PIPELINE
-#import bevy_pbr::{
-    prepass_utils::prepass_depth,
-    view_transformations::depth_ndc_to_view_z,
-}
-#endif
-#endif
 
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.28318530;
-const BLOOM_SHARE: f32 = 10.0;
+
+// The game draws a see-through effect into two targets. The picture gets the
+// colour times the first bloom number of the material. A bloom target gets the
+// colour times the second number, and its blurred copy is added to the picture
+// later. There is no second target here, so the bloom part is drawn in place,
+// sharp instead of blurred.
+//
+// This is how much of the bloom part comes back to the pixels it came from. The
+// three blurred tiers weigh 1.5 together. A strip 40 pixels wide on a screen
+// 1080 pixels high keeps 1.2 of that, a strip 10 pixels wide keeps 0.5, and a
+// surface wider than 150 pixels keeps all of it. The numbers are for a room
+// whose bloom intensity is 1.
+const BLOOM_RETURN: f32 = 1.2;
+
+// The game adds light to the picture's display values, and the blending here
+// adds linear light. The same step in display values is more linear light over
+// a lit wall than over black. An additive effect therefore adds the light that
+// gives the game's step over a wall of this display value.
+const ADD_OVER: f32 = 0.1;
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    let v = max(c, vec3<f32>(0.0));
+    return select(pow((v + 0.055) / 1.055, vec3<f32>(2.4)), v / 12.92, v <= vec3<f32>(0.04045));
+}
+
+fn to_display(c: vec3<f32>) -> vec3<f32> {
+    let v = max(c, vec3<f32>(0.0));
+    return select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3<f32>(0.0031308));
+}
+
+// A see-through effect's colour in display values, with its bloom part. Neither
+// of the game's targets holds more than 1.
+fn see_through_colour(colour: vec3<f32>, bloom: vec2<f32>) -> vec3<f32> {
+    let c = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
+    return min(c * bloom.x, vec3<f32>(1.0)) + min(c * bloom.y, vec3<f32>(1.0)) * BLOOM_RETURN;
+}
+
+// The linear light an additive effect adds to the picture.
+fn added_light(colour: vec3<f32>, alpha: f32) -> vec3<f32> {
+    let wall = vec3<f32>(ADD_OVER);
+    return to_linear(wall + colour * alpha) - to_linear(wall);
+}
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -303,7 +336,8 @@ fn fragment(in: Varyings) -> FragmentOutput {
     let dist = dist_normal.xy;
 #endif
 
-    // Layer 1 (DiffuseMap: sRGB texture converted back to gamma; Layers 2/3 are linear Rgba8Unorm in gamma space)
+    // The layers blend in display values. Layer 1's texture is decoded to linear
+    // light as it is sampled, so it is turned back. Layers 2 and 3 are read as stored.
     let base_uv1 = project_uv(vfx.projection_modes.x, in.uv0, in.world_position.xyz, in.object_origin, n, view_vec);
     var uv1 = animate_uv(base_uv1, vfx.layer1_pan, vfx.layer1_rot, vfx.layer1_tile.xy, t);
 #ifdef AVFX_DISTORTION
@@ -314,7 +348,7 @@ fn fragment(in: Varyings) -> FragmentOutput {
 #else
     let s1 = textureSample(base_color_texture, base_color_sampler, uv1);
 #endif
-    let s1_gamma = vec4<f32>(pow(max(s1.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), s1.a);
+    let s1_gamma = vec4<f32>(to_display(s1.rgb), s1.a);
     let rgb1_raw = mix(s1_gamma.rgb * vfx.layer1_tint_dist.rgb, vfx.layer1_tint_dist.rgb, vfx.flags1.x);
     let a1_raw = mix(s1_gamma.a, 1.0, vfx.flags1.z);
     var acc = apply_hsla(rgb1_raw, a1_raw, vfx.layer1_hsla, vfx.flags1.y);
@@ -356,7 +390,10 @@ fn fragment(in: Varyings) -> FragmentOutput {
     base_rgb = eval_particle_hue(base_rgb, vfx.hue0, vfx.hue1, vfx.hue2, vfx.hue3);
 #endif
 
-    var colour = base_rgb * vfx.flat_colour.rgb * material.base_color.rgb;
+    // The game uses only the red, green and blue of the flat colour. A placed
+    // light cone can carry an alpha of 6, which does nothing. The base colour is
+    // the effect's own tint and fade, stored as linear light.
+    var colour = base_rgb * vfx.flat_colour.rgb * to_display(material.base_color.rgb);
 #ifdef VERTEX_COLORS
     colour = colour * in.color.rgb;
 #endif
@@ -379,22 +416,12 @@ fn fragment(in: Varyings) -> FragmentOutput {
     alpha = blended.a;
 #endif
 
-    alpha = clamp(min(alpha, vfx.bloom.z) * vfx.flat_colour.a * material.base_color.a, 0.0, 1.0);
+    alpha = clamp(min(alpha, vfx.bloom.z) * material.base_color.a, 0.0, 1.0);
 #ifdef VERTEX_COLORS
     alpha = clamp(alpha * in.color.a, 0.0, 1.0);
 #endif
-#ifdef DEPTH_PREPASS
-#ifndef PREPASS_PIPELINE
-#ifndef AVFX_OPAQUE
-    let scene_ndc = prepass_depth(in.position, 0u);
-    if scene_ndc > 0.00001 {
-        let scene_z = depth_ndc_to_view_z(scene_ndc);
-        let frag_z = depth_ndc_to_view_z(in.position.z);
-        alpha = alpha * clamp((frag_z - scene_z) / 0.35, 0.0, 1.0);
-    }
-#endif
-#endif
-#endif
+    // The game's shader for these effects reads no scene depth, so an effect does
+    // not fade where it meets a wall.
 #ifdef AVFX_OPAQUE
     let fogs = vfx.has_room_ramp * vfx.fog_opaque > 0.5;
 #else
@@ -404,23 +431,27 @@ fn fragment(in: Varyings) -> FragmentOutput {
         // The effect's fog has no sky part.
         colour = swtor_apply_fog_no_sky(max(colour, vec3<f32>(0.0)), in.world_position.xyz, room_ramp).rgb;
     }
-    let weight = vfx.bloom.x + vfx.bloom.y * BLOOM_SHARE;
-    let linear_col = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(2.2)) * weight;
 
     var out: FragmentOutput;
 #ifdef AVFX_ADDITIVE
-    out.color = vec4<f32>(linear_col * alpha, 0.0);
+    out.color = vec4<f32>(added_light(see_through_colour(colour, vfx.bloom.xy), alpha), 0.0);
 #else
 #ifdef AVFX_ALPHA_BLEND
-    out.color = vec4<f32>(linear_col, alpha);
+    out.color = vec4<f32>(to_linear(see_through_colour(colour, vfx.bloom.xy)), alpha);
 #else
 #ifdef AVFX_OPAQUE
-    out.color = vec4<f32>(linear_col, alpha);
+    // A solid effect draws its plain colour. Its alpha says how much it blooms.
+#ifdef AVFX_COVERAGE_ALPHA
+    out.color = vec4<f32>(to_linear(colour), alpha);
 #else
+    out.color = vec4<f32>(to_linear(colour), alpha * clamp(vfx.bloom.y, 0.0, 1.0));
+#endif
+#else
+    let seen = see_through_colour(colour, vfx.bloom.xy);
     if vfx.flags1.w > 0.5 {
-        out.color = vec4<f32>(linear_col, alpha);
+        out.color = vec4<f32>(to_linear(seen), alpha);
     } else {
-        out.color = vec4<f32>(linear_col * alpha, 0.0);
+        out.color = vec4<f32>(added_light(seen, alpha), 0.0);
     }
 #endif
 #endif

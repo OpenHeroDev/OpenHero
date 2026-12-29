@@ -433,6 +433,32 @@ fn animated_vfx_fresnel_signed_span_and_unnormalized_distortion_match_client() {
     );
 }
 
+/// The game's `AnimatedVFX` and `AnimatedFlipbook` shaders multiply by the red,
+/// green and blue of the flat colour and never read its alpha. They split the
+/// colour between the picture and the bloom by the two bloom numbers.
+#[test]
+fn layered_effects_ignore_flat_alpha_and_share_the_bloom_formula() {
+    let vfx = include_str!("../../viewer/src/animated_vfx.wgsl");
+    let flipbook = include_str!("../../viewer/src/animated_flipbook.wgsl");
+    for (name, wgsl) in [("animated_vfx", vfx), ("animated_flipbook", flipbook)] {
+        assert!(wgsl.contains("flat_colour.rgb"), "{name}");
+        assert!(!wgsl.contains("flat_colour.a"), "{name}");
+        // The effect's own fade is the alpha of the base colour.
+        assert!(wgsl.contains("* material.base_color.a"), "{name}");
+        assert!(!wgsl.contains("BLOOM_SHARE"), "{name}");
+    }
+    let formula = |wgsl: &'static str| {
+        let start = wgsl.find("const BLOOM_RETURN").expect("bloom formula");
+        let end = wgsl.find("struct Vertex {").expect("vertex input");
+        wgsl[start..end].trim()
+    };
+    assert_eq!(formula(vfx), formula(flipbook));
+    assert!(
+        !vfx.contains("prepass_depth"),
+        "the game's AnimatedVFX reads no scene depth"
+    );
+}
+
 #[test]
 fn viewer_fx_wgsl_shaders_compile_and_validate() {
     let mut cache = ShaderCache::new((), Default::default(), DownlevelFlags::empty(), load_stub);

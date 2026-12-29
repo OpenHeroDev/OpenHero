@@ -295,9 +295,39 @@ pub fn sync_double_sided_cull_mode(mat: &mut StandardMaterial) {
     }
 }
 
+/// A copy of a layered effect's material, drawn in the colour its placement
+/// gives it. `None` when `base` is not an `AnimatedUV`, `AnimatedVFX` or
+/// `AnimatedFlipbook` effect, which are the effects that take such a colour.
+fn tinted_effect(
+    base: &Handle<StandardMaterial>,
+    tint: [f32; 4],
+    materials: &mut Assets<StandardMaterial>,
+) -> Option<Handle<StandardMaterial>> {
+    let tint = Vec4::from_array(tint);
+    let own = materials.get(base.id())?.clone();
+    if let Some(mut layered) = crate::animated_uv::layered(base.id()) {
+        let handle = materials.add(own);
+        layered.ext.uniform.flat = tint;
+        crate::animated_uv::register(handle.id(), layered);
+        return Some(handle);
+    }
+    if let Some(mut layered) = crate::animated_vfx::layered(base.id()) {
+        let handle = materials.add(own);
+        layered.ext.uniform.flat_colour = tint;
+        crate::animated_vfx::register(handle.id(), layered);
+        return Some(handle);
+    }
+    let mut layered = crate::animated_flipbook::layered(base.id())?;
+    let handle = materials.add(own);
+    layered.ext.uniform.flat_colour = tint;
+    crate::animated_flipbook::register(handle.id(), layered);
+    Some(handle)
+}
+
 /// Returns the `StandardMaterial::emissive` multiplier for a material.
-/// Character shaders add emissive in gamma space at 1.0 scale, while world
-/// shaders retain HDR glow scaling.
+/// Character shaders read the glow as display values at a scale of 1. World
+/// materials carry a scale of 3.2, which `swtor_lighting.wgsl` divides out again
+/// before it adds the glow (`SWTOR_WORLD_EMISSIVE_SCALE`).
 pub fn material_emissive_color(is_character: bool) -> LinearRgba {
     if is_character {
         LinearRgba::WHITE
@@ -636,13 +666,9 @@ impl Library {
         if let Some(Some(made)) = self.materials.get(&key) {
             return Some(made.clone());
         }
-        let Some(mut layered) = crate::animated_uv::layered(base.id()) else {
+        let Some(handle) = tinted_effect(&base, tint, materials) else {
             return Some(base);
         };
-        let own = materials.get(base.id())?.clone();
-        let handle = materials.add(own);
-        layered.ext.uniform.flat = Vec4::from_array(tint);
-        crate::animated_uv::register(handle.id(), layered);
         self.materials.insert(key, Some(handle.clone()));
         Some(handle)
     }
@@ -3434,6 +3460,66 @@ mod tests {
         };
         sync_double_sided_cull_mode(&mut additive);
         assert_eq!(additive.cull_mode, None);
+    }
+
+    #[test]
+    fn a_placed_colour_tints_layered_effects_and_leaves_their_base_white() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let tint = [0.5, 0.41, 0.2, 6.0];
+
+        let mat = fmt_swtor::mat::Material::read(
+            "<Material><Derived>AnimatedVFX</Derived><AlphaMode>Add</AlphaMode></Material>",
+        )
+        .expect("parse AnimatedVFX material");
+        let vfx = mat.anim_vfx().expect("anim_vfx parsed");
+        let base = materials.add(StandardMaterial::default());
+        let ext = crate::animated_vfx::AnimatedVfxExt {
+            uniform: crate::animated_vfx::AnimatedVfxUniform::from_anim_vfx(
+                &vfx, [1.0; 4], None, false,
+            ),
+            rotation_map1: None,
+            layer2: None,
+            layer3: None,
+            room_ramp: None,
+        };
+        crate::animated_vfx::register(base.id(), crate::animated_vfx::LayeredVfx { ext });
+        let tinted = tinted_effect(&base, tint, &mut materials).expect("a tinted copy");
+        let other = tinted_effect(&base, [0.12, 0.47, 0.6, 1.0], &mut materials)
+            .expect("a second tinted copy");
+        assert_ne!(tinted.id(), base.id());
+        assert_ne!(tinted.id(), other.id());
+        let flat = |h: &Handle<StandardMaterial>| {
+            crate::animated_vfx::layered(h.id())
+                .expect("registered")
+                .ext
+                .uniform
+                .flat_colour
+        };
+        assert_eq!(flat(&tinted), Vec4::from_array(tint));
+        assert_eq!(flat(&other), Vec4::new(0.12, 0.47, 0.6, 1.0));
+        assert_eq!(flat(&base), Vec4::ONE);
+
+        let mat = fmt_swtor::mat::Material::read(
+            "<Material><Derived>AnimatedFlipbook</Derived><AlphaMode>Add</AlphaMode></Material>",
+        )
+        .expect("parse AnimatedFlipbook material");
+        let fb = mat.anim_flipbook().expect("anim_flipbook parsed");
+        let base = materials.add(StandardMaterial::default());
+        let ext = crate::animated_flipbook::AnimatedFlipbookExt {
+            uniform: crate::animated_flipbook::AnimatedFlipbookUniform::from_anim_flipbook(
+                &fb, [1.0; 4], None, 0.0,
+            ),
+        };
+        crate::animated_flipbook::register(
+            base.id(),
+            crate::animated_flipbook::LayeredFlipbook { ext },
+        );
+        let tinted = tinted_effect(&base, tint, &mut materials).expect("a tinted copy");
+        let made = crate::animated_flipbook::layered(tinted.id()).expect("registered");
+        assert_eq!(made.ext.uniform.flat_colour, Vec4::from_array(tint));
+
+        let plain = materials.add(StandardMaterial::default());
+        assert!(tinted_effect(&plain, tint, &mut materials).is_none());
     }
 
     #[test]

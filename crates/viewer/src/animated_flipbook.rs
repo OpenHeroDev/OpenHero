@@ -207,6 +207,12 @@ impl AnimatedFlipbookExt {
             crate::uber::keep_bloom_amount(descriptor);
         }
 
+        // A picture drawn with several samples to a pixel has no bloom pass, and
+        // its alpha is its coverage. See `crate::uber::keep_bloom_amount`.
+        if descriptor.multisample.count > 1 {
+            defs.push("AFB_COVERAGE_ALPHA");
+        }
+
         for def in defs {
             descriptor.vertex.shader_defs.push(def.into());
             if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -459,6 +465,16 @@ mod tests {
                 ShaderDefVal::Bool("AFB_ADDITIVE".into(), true),
                 ShaderDefVal::Bool("DEPTH_PREPASS".into(), true),
             ][..],
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("AFB_OPAQUE".into(), true),
+            ][..],
+            &[
+                ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2),
+                ShaderDefVal::Bool("AFB_OPAQUE".into(), true),
+                ShaderDefVal::Bool("AFB_COVERAGE_ALPHA".into(), true),
+            ][..],
+            &[ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)][..],
         ] {
             for bindless in [false, true] {
                 let mut vdefs = defs.to_vec();

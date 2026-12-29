@@ -28,7 +28,47 @@
 #endif
 #endif
 
-const BLOOM_SHARE: f32 = 10.0;
+// The game draws a see-through effect into two targets. The picture gets the
+// colour times the first bloom number of the material. A bloom target gets the
+// colour times the second number, and its blurred copy is added to the picture
+// later. There is no second target here, so the bloom part is drawn in place,
+// sharp instead of blurred.
+//
+// This is how much of the bloom part comes back to the pixels it came from. The
+// three blurred tiers weigh 1.5 together. A strip 40 pixels wide on a screen
+// 1080 pixels high keeps 1.2 of that, a strip 10 pixels wide keeps 0.5, and a
+// surface wider than 150 pixels keeps all of it. The numbers are for a room
+// whose bloom intensity is 1.
+const BLOOM_RETURN: f32 = 1.2;
+
+// The game adds light to the picture's display values, and the blending here
+// adds linear light. The same step in display values is more linear light over
+// a lit wall than over black. An additive effect therefore adds the light that
+// gives the game's step over a wall of this display value.
+const ADD_OVER: f32 = 0.1;
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    let v = max(c, vec3<f32>(0.0));
+    return select(pow((v + 0.055) / 1.055, vec3<f32>(2.4)), v / 12.92, v <= vec3<f32>(0.04045));
+}
+
+fn to_display(c: vec3<f32>) -> vec3<f32> {
+    let v = max(c, vec3<f32>(0.0));
+    return select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3<f32>(0.0031308));
+}
+
+// A see-through effect's colour in display values, with its bloom part. Neither
+// of the game's targets holds more than 1.
+fn see_through_colour(colour: vec3<f32>, bloom: vec2<f32>) -> vec3<f32> {
+    let c = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
+    return min(c * bloom.x, vec3<f32>(1.0)) + min(c * bloom.y, vec3<f32>(1.0)) * BLOOM_RETURN;
+}
+
+// The linear light an additive effect adds to the picture.
+fn added_light(colour: vec3<f32>, alpha: f32) -> vec3<f32> {
+    let wall = vec3<f32>(ADD_OVER);
+    return to_linear(wall + colour * alpha) - to_linear(wall);
+}
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -218,15 +258,18 @@ fn fragment(in: Varyings) -> FragmentOutput {
         discard;
     }
 
-    // DiffuseMap is sRGB; convert back to gamma before ParticleHue and tinting.
-    var rgb = pow(max(sampled.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    // The texture is decoded to linear light as it is sampled. The hues and tints
+    // work on display values, so it is turned back.
+    var rgb = to_display(sampled.rgb);
     if fb.hue_flags.x > 0.5 {
         rgb = eval_particle_hue(rgb, fb.hue0, fb.hue1, fb.hue2, fb.hue3);
     }
 
-    rgb = rgb * fb.flat_colour.rgb * fb.tint_color.rgb * material.base_color.rgb;
+    // The game uses only the red, green and blue of the flat colour. The base
+    // colour is the effect's own tint and fade, stored as linear light.
+    rgb = rgb * fb.flat_colour.rgb * fb.tint_color.rgb * to_display(material.base_color.rgb);
     var alpha = clamp(
-        min(sampled.a * fb.tint_color.a, fb.bloom.z) * fb.flat_colour.a * material.base_color.a,
+        min(sampled.a * fb.tint_color.a, fb.bloom.z) * material.base_color.a,
         0.0,
         1.0,
     );
@@ -243,23 +286,26 @@ fn fragment(in: Varyings) -> FragmentOutput {
 #endif
 #endif
 
-    let weight = fb.bloom.x + fb.bloom.y * BLOOM_SHARE;
-    let linear_col = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(2.2)) * weight;
-
     var out: FragmentOutput;
 #ifdef AFB_ADDITIVE
-    out.color = vec4<f32>(linear_col * alpha, 0.0);
+    out.color = vec4<f32>(added_light(see_through_colour(rgb, fb.bloom.xy), alpha), 0.0);
 #else
 #ifdef AFB_ALPHA_BLEND
-    out.color = vec4<f32>(linear_col, alpha);
+    out.color = vec4<f32>(to_linear(see_through_colour(rgb, fb.bloom.xy)), alpha);
 #else
 #ifdef AFB_OPAQUE
-    out.color = vec4<f32>(linear_col, alpha);
+    // A solid effect draws its plain colour. Its alpha says how much it blooms.
+#ifdef AFB_COVERAGE_ALPHA
+    out.color = vec4<f32>(to_linear(rgb), alpha);
 #else
+    out.color = vec4<f32>(to_linear(rgb), alpha * clamp(fb.bloom.y, 0.0, 1.0));
+#endif
+#else
+    let seen = see_through_colour(rgb, fb.bloom.xy);
     if fb.flags.w > 0.5 {
-        out.color = vec4<f32>(linear_col, alpha);
+        out.color = vec4<f32>(to_linear(seen), alpha);
     } else {
-        out.color = vec4<f32>(linear_col * alpha, 0.0);
+        out.color = vec4<f32>(added_light(seen, alpha), 0.0);
     }
 #endif
 #endif

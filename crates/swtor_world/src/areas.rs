@@ -39,10 +39,10 @@ pub struct Placed {
 
 /// The colour a placement gives its model (`0x1aa15a81`), as four numbers.
 /// Only effect models (`art/fx/...`) are
-/// coloured this way; their `AnimatedUV` materials take it as the diffuse
-/// layer's tint (`animTexTint0`, which their `.mat` marks as set per
-/// placement). The front end's light fogs are blue on the Republic side
-/// and red on the Empire's this way.
+/// coloured this way. Their `AnimatedUV`, `AnimatedVFX` and `AnimatedFlipbook`
+/// materials multiply their colour by the first three numbers. The fourth can
+/// be above 1, and the game's shaders do not use it. The front end's light fogs
+/// are blue on the Republic side and red on the Empire's this way.
 pub const PLACED_COLOUR: u32 = 0x1aa1_5a81;
 
 pub fn placed_tint(path: &str, inst: &area::Instance) -> Option<[f32; 4]> {
