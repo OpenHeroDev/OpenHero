@@ -161,6 +161,8 @@ fog_colour = IsTwoColorFog ? FogColor0.rgb + FogColorRange.rgb * saturate(dist *
 
 When two-colour fog is on, the elevation blend uses `sky_t = saturate(((world.y - camera.y) * 1.75) / view_dist)`, blends toward `FogColorSky`, and scales the fog amount by `1 + sky_t * (FogColorSky.w - 1)`, so a value of 1 changes nothing.
 
+While the game draws an additive surface or effect, it sets every fog colour to black and leaves the fog amount alone. The fog then dims the added light by `1 - fog_amount`. It never adds light of its own, so the black parts of a mask stay invisible.
+
 ### 5.7 Bloom mask
 
 The forward target stores the bloom mask in alpha.

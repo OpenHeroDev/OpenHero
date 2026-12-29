@@ -428,8 +428,24 @@ fn fragment(in: Varyings) -> FragmentOutput {
     let fogs = vfx.has_room_ramp > 0.5;
 #endif
     if fogs {
-        // The effect's fog has no sky part.
-        colour = swtor_apply_fog_no_sky(max(colour, vec3<f32>(0.0)), in.world_position.xyz, room_ramp).rgb;
+        // The effect's fog has no sky part. The game sets the fog's colour to black
+        // while it draws an additive effect, so fog dims the effect and never adds
+        // light to its dark parts.
+        colour = max(colour, vec3<f32>(0.0));
+        let fogged = swtor_apply_fog_no_sky(colour, in.world_position.xyz, room_ramp);
+#ifdef AVFX_ADDITIVE
+        colour = colour * (1.0 - fogged.w);
+#else
+#ifdef AVFX_ALPHA_BLEND
+        colour = fogged.rgb;
+#else
+#ifdef AVFX_OPAQUE
+        colour = fogged.rgb;
+#else
+        colour = select(colour * (1.0 - fogged.w), fogged.rgb, vfx.flags1.w > 0.5);
+#endif
+#endif
+#endif
     }
 
     var out: FragmentOutput;

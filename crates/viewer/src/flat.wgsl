@@ -247,7 +247,11 @@ fn fragment(vertex_output: VertexOutput) -> FragmentOutput {
 #ifndef FLAT_PLAIN
 #ifndef FLAT_PARALLAX
     // These shaders' fog has no sky part.
-    let fogged = swtor_apply_fog_no_sky(srgb, world, ramp_texture);
+    var fogged = swtor_apply_fog_no_sky(srgb, world, ramp_texture);
+#ifdef FLAT_ADDITIVE
+    // The game's fog is black while it draws an additive surface.
+    fogged = vec4<f32>(srgb * (1.0 - fogged.w), fogged.w);
+#endif
 #ifdef FLAT_EMISSIVE
     // The fog dims a sign and never colours it.
     srgb = srgb * clamp(1.4 - fogged.w, 0.0, 1.0) * clamp(glow + 0.5 * bloom_share, 0.0, 1.0);

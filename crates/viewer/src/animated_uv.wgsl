@@ -259,8 +259,23 @@ fn fragment(
 
     var colour = max(rgb * hue.rgb, vec3<f32>(0.0));
     if layers.flags.w > 0.5 {
-        // The effect's fog has no sky part.
-        colour = swtor_apply_fog_no_sky(colour, in.world_position.xyz, room_ramp).rgb;
+        // The effect's fog has no sky part. The game sets the fog's colour to black
+        // while it draws an additive effect, so fog dims the effect and never adds
+        // light to its dark parts.
+        let fogged = swtor_apply_fog_no_sky(colour, in.world_position.xyz, room_ramp);
+#ifdef AUV_ADDITIVE
+        colour = colour * (1.0 - fogged.w);
+#else
+#ifdef AUV_ALPHA_BLEND
+        colour = fogged.rgb;
+#else
+#ifdef AUV_OPAQUE
+        colour = fogged.rgb;
+#else
+        colour = select(colour * (1.0 - fogged.w), fogged.rgb, layers.flags.x > 0.5);
+#endif
+#endif
+#endif
     }
     var alpha = min(c.a * hue.a * layer2_a, layers.pivot2.w);
     alpha = clamp(alpha * layers.flat_colour.a * material.base_color.a, 0.0, 1.0);

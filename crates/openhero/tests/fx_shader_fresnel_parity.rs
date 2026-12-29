@@ -472,6 +472,39 @@ fn world_glow_is_added_in_display_values() {
     assert!(wgsl.contains("swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten)"));
 }
 
+/// The game's fog is black while it draws an additive effect. A light cone's mask
+/// is black around the cone, and fog must not light that part up again.
+#[test]
+fn fog_only_dims_additive_effects() {
+    for (name, wgsl, define) in [
+        (
+            "animated_vfx",
+            include_str!("../../viewer/src/animated_vfx.wgsl"),
+            "#ifdef AVFX_ADDITIVE",
+        ),
+        (
+            "animated_uv",
+            include_str!("../../viewer/src/animated_uv.wgsl"),
+            "#ifdef AUV_ADDITIVE",
+        ),
+        (
+            "flat",
+            include_str!("../../viewer/src/flat.wgsl"),
+            "#ifdef FLAT_ADDITIVE",
+        ),
+    ] {
+        let fog = wgsl
+            .rfind("swtor_apply_fog_no_sky(")
+            .expect("the shader reads the fog");
+        let after = &wgsl[fog..];
+        let additive = after.find(define).expect("an additive branch follows");
+        let branch = &after[additive..];
+        let end = branch.find("#e").expect("the branch ends");
+        assert!(branch[..end].contains("* (1.0 - fogged.w)"), "{name}");
+        assert!(!branch[..end].contains("fogged.rgb"), "{name}");
+    }
+}
+
 #[test]
 fn viewer_fx_wgsl_shaders_compile_and_validate() {
     let mut cache = ShaderCache::new((), Default::default(), DownlevelFlags::empty(), load_stub);
