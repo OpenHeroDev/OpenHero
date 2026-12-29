@@ -1662,7 +1662,8 @@ pub enum Event {
         who: EntityId,
         until: Ms,
     },
-    /// An enemy started a telegraphed cast, channel, heavy wind-up, or AoE.
+    /// An enemy of the player started a telegraphed cast, channel, heavy
+    /// wind-up, or AoE. The casts of the player and of allies never send it.
     Telegraph {
         by: EntityId,
         ability: AbilityId,
@@ -4040,6 +4041,38 @@ impl World {
             .is_some_and(|s| s.blocked(from.position, seen))
     }
 
+    /// Who `who`'s heal with `ability` goes to. `asked` is the unit it was
+    /// aimed at, and without one it is `who`'s own target. As in SWTOR, a
+    /// heal with no friendly target heals its caster, so with an enemy, a
+    /// dead unit or nothing targeted it goes to `who`. A heal with no reach
+    /// always does.
+    pub fn heal_recipient(
+        &self,
+        who: EntityId,
+        ability: AbilityId,
+        asked: Option<EntityId>,
+    ) -> EntityId {
+        let Some(me) = self.unit(who) else {
+            return who;
+        };
+        if self.ability(ability).is_some_and(|d| d.range == 0) {
+            return who;
+        }
+        asked
+            .or(me.target)
+            .filter(|t| self.unit(*t).is_some_and(|u| u.alive() && !me.opposes(u)))
+            .unwrap_or(who)
+    }
+
+    /// Whether `who` is an enemy of a player or a player's companion.
+    fn threatens_players(&self, who: EntityId) -> bool {
+        self.unit(who).is_some_and(|u| {
+            self.units
+                .iter()
+                .any(|o| self.is_player_unit(o) && self.opposes(u, o))
+        })
+    }
+
     /// Where an aimed ability goes: the target it would strike (`None` for
     /// a self-only ability, or a swing that will strike nothing), or why it
     /// can't be used. A direction never refuses for range: it goes off.
@@ -4074,24 +4107,15 @@ impl World {
         // A heal is never aimed: with no reach it goes to the caster, and
         // otherwise to the target asked for (a friendly one: `check` says).
         if self.ability(ability).is_some_and(|d| d.heal.is_some()) {
-            let def = self.ability(ability).unwrap();
-            if def.range == 0 {
+            if self.ability(ability).unwrap().range == 0 {
                 self.check_ready(who, ability)?;
                 return Ok(Some(who));
             }
-            let t = match aim {
+            let asked = match aim {
                 Aim::Target(t) => Some(t),
-                _ => self.unit(who).and_then(|u| u.target),
+                _ => None,
             };
-            // As in SWTOR, a heal with no friendly target heals its caster:
-            // with an enemy or nothing targeted, it goes to the caster.
-            let me = self.unit(who);
-            let t = t
-                .filter(|t| {
-                    self.unit(*t)
-                        .is_some_and(|u| u.alive() && me.is_some_and(|me| !me.opposes(u)))
-                })
-                .unwrap_or(who);
+            let t = self.heal_recipient(who, ability, asked);
             return self.check(who, ability, Some(t)).map(|_| Some(t));
         }
         // Aiming along a direction is the free aim rule's; SWTOR always
@@ -4552,8 +4576,11 @@ impl World {
         }
         // An area that needs a target and has none lands nowhere.
         let nowhere = shot.dir.is_some() && target.is_none() && def.lands_on_its_target();
+        // A telegraph warns the player, so the player's own casts and those
+        // of allies give none.
         if let Some(until) = cast_until
             && !nowhere
+            && self.threatens_players(who)
         {
             if let Some(center) = self.ground_center_of(who, &def, target, ground_cm) {
                 let radius_cm = match def.aoe {

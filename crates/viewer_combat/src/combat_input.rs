@@ -3999,7 +3999,7 @@ pub fn fire(g: &mut Game, p: Press) {
     // Automatic soft-aim assist in Action Mode: smoothly orient the character
     // toward the target without jerking camera yaw.
     if g.rig.mode == Mode::Action
-        && let Aim::Target(tid) = aim
+        && let Some(tid) = faced_by(g, ability, aim)
         && let (Some(me), Some(tu)) = (g.world.unit(PLAYER), g.world.unit(tid))
     {
         let to = |p: [i32; 3]| p.map(|v| v as f32);
@@ -4012,6 +4012,22 @@ pub fn fire(g: &mut Game, p: Press) {
         g.action_weapon_drawn = true;
     }
     g.queued.push(Intent::Use { ability, aim });
+}
+
+/// The unit the player turns to when they use `ability` with `aim`. A heal
+/// that goes to its caster turns them to nobody, also with an enemy targeted.
+fn faced_by(g: &Game, ability: AbilityId, aim: Aim) -> Option<EntityId> {
+    let asked = match aim {
+        Aim::Target(t) => Some(t),
+        _ => None,
+    };
+    let heals = g.world.ability(ability).is_some_and(|d| d.heal.is_some());
+    let target = if heals {
+        Some(g.world.heal_recipient(PLAYER, ability, asked))
+    } else {
+        asked
+    };
+    target.filter(|t| *t != PLAYER)
 }
 
 /// Follows the mouse or center-screen reticle with the ground reticle while a
@@ -4389,6 +4405,62 @@ fn follow_free_shot(g: &mut Game, walk: &Walk) {
             reach as f32 / 100.0,
         ));
     }
+}
+
+/// Who the heal of the `Event::Used` at `at` in the world's events goes to, or
+/// the ground it was put on, in the simulation's centimetres. The effects of
+/// its use play there. The unit's own target is often an enemy, whom a heal
+/// never goes to. `aim` is how the player aimed it in this step. `None` when
+/// the ability heals nobody.
+fn heal_used_on(
+    w: &World,
+    at: usize,
+    aim: Option<Aim>,
+) -> Option<(Option<EntityId>, Option<[i32; 3]>)> {
+    let Event::Used { by, ability, .. } = *w.events.get(at)? else {
+        return None;
+    };
+    let def = w.ability(ability).filter(|d| d.heal.is_some())?;
+    // A cast or a channel keeps its own target, whatever the player targets
+    // next.
+    if let Some(u) = w.unit(by)
+        && let Some(act) = u.caster.activating
+        && w.abilities
+            .get(act.ability as usize)
+            .is_some_and(|d| d.id == ability)
+    {
+        if let Some(t) = act.target {
+            return Some((Some(EntityId(t)), None));
+        }
+        if u.cast_ground.is_some() {
+            return Some((None, u.cast_ground));
+        }
+    }
+    if let Some(Aim::Ground(place)) = aim {
+        let cm = place.map(|v| (v * 100.0).round() as i32);
+        return Some((None, Some(cm)));
+    }
+    // An instant heal has landed already. An area of healing lands on the unit
+    // in its middle first. One that still flies has healed nobody, so what
+    // this finds would be a tick of an older heal.
+    let healed = w.events[at + 1..]
+        .iter()
+        .filter(|_| def.travel.is_none())
+        .find_map(|e| match *e {
+            Event::Healed {
+                by: b,
+                on,
+                ability: a,
+                ..
+            } if b == by && a == ability => Some(on),
+            _ => None,
+        });
+    let asked = match aim {
+        Some(Aim::Target(t)) => Some(t),
+        _ => None,
+    };
+    let on = healed.unwrap_or_else(|| w.heal_recipient(by, ability, asked));
+    Some((Some(on), None))
 }
 
 /// Who an attack along the crosshair was drawn at: nobody when it has no
@@ -5528,12 +5600,18 @@ pub fn step(
     // Using an ability on a target turns you to face it (when auto_face_target is enabled).
     let tuned_combat = viewer::tune::Movement::current();
     if g.menu.gameplay.auto_face_target && tuned_combat.auto_face_target > 0.5 {
-        let aimed_at = intents.iter().find_map(|(_, i)| match i {
+        let aimed_at = intents.iter().find_map(|(_, i)| match *i {
             Intent::Use {
-                aim: Aim::Target(t),
-                ..
-            } => Some(*t),
-            Intent::Use { aim: Aim::None, .. } => g.world.unit(PLAYER).and_then(|u| u.target),
+                ability,
+                aim: aim @ Aim::Target(_),
+            } => faced_by(g, ability, aim),
+            Intent::Use {
+                ability,
+                aim: Aim::None,
+            } => {
+                let target = g.world.unit(PLAYER).and_then(|u| u.target);
+                faced_by(g, ability, target.map_or(Aim::None, Aim::Target))
+            }
             _ => None,
         });
         if let (Some(me), Some(t)) = (g.world.unit(PLAYER), aimed_at.and_then(|t| g.world.unit(t)))
@@ -5987,7 +6065,14 @@ pub fn step(
     if g.world.events.iter().any(attacked) {
         g.struck_along = along.and_then(|(ability, struck)| Some((ability, struck?)));
     }
-    for e in &g.world.events {
+    // How the player aimed an ability in this step.
+    let aimed = |ability: AbilityId| {
+        intents.iter().rev().find_map(|(who, i)| match *i {
+            Intent::Use { ability: a, aim } if *who == PLAYER && a == ability => Some(aim),
+            _ => None,
+        })
+    };
+    for (at, e) in g.world.events.iter().enumerate() {
         match *e {
             Event::CastBroken { by, ability } => {
                 fx_stops.0.push((by, Some(ability)));
@@ -6182,6 +6267,8 @@ pub fn step(
             }
             _ => {}
         }
+        // Where a heal that was aimed at the ground was put.
+        let mut healed_ground = None;
         // The combat result each hit shows, by the client's numbers: 1 hit,
         // 32 critical hit, 63 glancing hit (a shielded hit), 3 resisted,
         // and 30, 31, 53 and 62 for a miss, a parry, a deflection and a
@@ -6196,8 +6283,12 @@ pub fn step(
                             sim::TargetRule::SelfOrNone | sim::TargetRule::Friendly
                         )
                 });
+                let aim = if by == PLAYER { aimed(ability) } else { None };
                 let target = if self_only {
                     Some(by)
+                } else if let Some((on, ground)) = heal_used_on(&g.world, at, aim) {
+                    healed_ground = ground.map(to_bevy);
+                    on
                 } else if let Some((_, struck)) =
                     along.filter(|(a, _)| by == PLAYER && *a == ability)
                 {
@@ -6296,7 +6387,9 @@ pub fn step(
                 }
                 pt
             };
-            let ground_pos = if is_ground_aoe {
+            let ground_pos = if let Some(place) = healed_ground {
+                Some(snap_to_floor(place))
+            } else if is_ground_aoe {
                 if let Some(tid) = target
                     && let Some(tu) = g.world.unit(tid)
                 {
@@ -9481,6 +9574,65 @@ mod action_control_tests {
         let rolled = rolls(&mut app);
         assert_eq!(rolled.len(), 1);
         assert!(rolled[0].0.abs() < 1e-4 && (rolled[0].1 + 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_heals_effects_go_to_who_it_heals() {
+        const ALLY: EntityId = EntityId(901);
+        const HEAL: AbilityId = AbilityId(9_010);
+        const CHANNEL: AbilityId = AbilityId(9_011);
+        const GROUND: AbilityId = AbilityId(9_012);
+        let amount = sim::Heal {
+            coefficient: 1.0,
+            standard_health: 100.0,
+            share: (0.05, 0.05),
+        };
+        let mut g = game(BLADE);
+        let at = me(&mut g).position;
+        let ally = sim::Unit::new(ALLY, 1_000_000, [at[0] + 300, at[1], at[2]], false);
+        g.world.units.push(ally);
+        let instant = sim::AbilityDef::healing(HEAL, amount, 3_000);
+        let mut channel = sim::AbilityDef::healing(CHANNEL, amount, 3_000);
+        channel.activation = Some(swtor_prep::combat::Activation::channel(3_000, 1_000, false));
+        let mut ground = sim::AbilityDef::healing(GROUND, amount, 3_000);
+        ground.target_rule = sim::TargetRule::GroundAoE;
+        ground.aoe = sim::AoE::GroundCircle {
+            radius_cm: 500,
+            max_targets: 8,
+        };
+        g.world.abilities.extend([instant, channel, ground]);
+        let used = |g: &mut Game, ability: AbilityId, aim: Aim| {
+            let u = me(g);
+            u.caster.activating = None;
+            u.gcd_until = 0;
+            g.world.step(&[(PLAYER, Intent::Use { ability, aim })]);
+            let events = &g.world.events;
+            let at = events
+                .iter()
+                .position(|e| matches!(e, Event::Used { by: PLAYER, .. }))
+                .unwrap_or_else(|| panic!("{ability:?} was not used: {events:?}"));
+            heal_used_on(&g.world, at, Some(aim))
+        };
+        for (target, to) in [(Some(FOE), PLAYER), (None, PLAYER), (Some(ALLY), ALLY)] {
+            me(&mut g).target = target;
+            for ability in [HEAL, CHANNEL] {
+                for aim in [Aim::None, target.map_or(Aim::None, Aim::Target)] {
+                    let on = used(&mut g, ability, aim);
+                    assert_eq!(on, Some((Some(to), None)), "{ability:?} at {target:?}");
+                    // The character turns to a friend, never to an enemy.
+                    let faced = faced_by(&g, ability, target.map_or(Aim::None, Aim::Target));
+                    assert_eq!(faced, Some(to).filter(|t| *t != PLAYER));
+                }
+            }
+        }
+        // A heal put on the ground keeps its place.
+        let place = at.map(|v| v as f32 / 100.0);
+        let on = used(&mut g, GROUND, Aim::Ground(place));
+        assert_eq!(on, Some((None, Some(at))));
+        // An attack is no heal.
+        me(&mut g).target = Some(FOE);
+        me(&mut g).facing_deg = 0;
+        assert_eq!(used(&mut g, GUN, Aim::Target(FOE)), None);
     }
 
     #[test]

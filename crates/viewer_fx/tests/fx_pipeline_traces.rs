@@ -3553,3 +3553,81 @@ fn trace_15_blaster_shots_without_a_target() {
     }
     assert!(impacts_seen > 0);
 }
+
+// ---------------------------------------------------------------------------
+// Trace 16: Innervate (its look depends on whether the caster is the target)
+// ---------------------------------------------------------------------------
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_16_innervate_on_its_caster_and_on_an_ally() {
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let name = "abl.sith_inquisitor.skill.corruption.innervate";
+    let id = ability_id(name);
+    let plans = load_ability_plans(env, &env.humanoid_table, name, "Saber");
+    assert!(!plans.is_empty(), "expected scripts for {name}");
+    set_ability_scripts(id, plans);
+
+    let (caster, ally) = (EntityId(4101), EntityId(4102));
+    let ally_at = Vec3::new(0.0, 1.0, 8.0);
+    for target in [caster, ally] {
+        let mut app = build_fx_app(env.install.clone());
+        spawn_camera(&mut app, Vec3::new(4.0, 3.0, -4.0));
+        spawn_actor(&mut app, caster, Vec3::new(0.0, 1.0, 0.0));
+        spawn_actor(&mut app, ally, ally_at);
+        caster_action_started(caster, id);
+        app.world_mut().resource_mut::<FxCues>().0.push(FxCue {
+            caster,
+            target: Some(target),
+            ability: id,
+            on_hit: false,
+            ground_pos: None,
+            result: None,
+            part: HitPart::Whole,
+        });
+        // Note 12 starts the bolts, and note 1 starts the look of a caster
+        // who heals themselves.
+        push_body_notes(caster, &[1, 12]);
+        let mut seen: HashSet<String> = HashSet::new();
+        for _ in 0..16 {
+            step_app(&mut app, 1.0 / 60.0);
+            let world = app.world_mut();
+            for fx in world.query::<&FxInstance>().iter(world) {
+                assert_eq!(fx.caster_id(), caster);
+                let spec = fx.spec_name().replace('\\', "/").to_ascii_lowercase();
+                let spec = spec.rsplit('/').next().unwrap_or_default();
+                seen.insert(spec.trim_end_matches(".fxspec").to_string());
+            }
+        }
+        let on_self = target == caster;
+        assert_eq!(
+            seen.contains("si_innervate_caster_is_target"),
+            on_self,
+            "target {target:?}: {seen:?}"
+        );
+        assert_eq!(
+            seen.contains("si_innervate_caster"),
+            !on_self,
+            "target {target:?}: {seen:?}"
+        );
+        let bolts = drawn_bolts(app.world_mut());
+        assert_eq!(bolts.len(), if on_self { 0 } else { 4 }, "{target:?}");
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        for (mesh, _) in &bolts {
+            let points = meshes
+                .get(mesh)
+                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+                .and_then(VertexAttributeValues::as_float3)
+                .expect("the bolt has a mesh");
+            let nearest = points
+                .iter()
+                .map(|p| Vec3::from_array(*p).distance(ally_at))
+                .fold(f32::MAX, f32::min);
+            assert!(nearest < 1.5, "a bolt ends {nearest} m from the ally");
+        }
+        eprintln!("[trace 16] target {target:?}: {seen:?}, {} bolts", bolts.len());
+        caster_action_finished(caster, true);
+        app.update();
+    }
+    set_ability_scripts(id, Vec::new());
+}

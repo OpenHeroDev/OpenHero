@@ -102,6 +102,10 @@ slow.
 standard-health share and amount modifier a damage action has. Damage is
 type 91, and type 8 is weapon damage. `ActionKinds` holds those three
 defaults, and an experiment can replace them.
+- **A heal's recipient** is the friendly unit it was aimed at, or else the
+friendly unit its caster targets. With an enemy, a dead unit or nothing
+targeted, the heal goes to its caster. `World::heal_recipient` decides this for
+the simulation, and the effects of the heal's use play on the same unit.
 - **Energy** is `energy_cost` (`ablEnergyCost`, `0x4000_0000_3d2e_421d`), out
 of 100. It is the Trooper's and the Smuggler's resource. An ability that
 carries a Force cost and an energy cost both is reported with its Force cost.
