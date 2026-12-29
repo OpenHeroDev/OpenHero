@@ -85,6 +85,11 @@ const MENU_BAR: f64 = 44.0;
 /// under that. An estimate.
 const OVER_BUTTONS: f64 = 64.0;
 
+/// How far from the side the utility buttons' window goes over the cards. It
+/// has 15 empty units at its right, which puts the last button over the cards'
+/// own side.
+const BUTTONS_SIDE: f64 = 9.0;
+
 fn changes(w: Wanted, bars_away: bool) -> Vec<ProfileOption> {
     let mut out = Vec::new();
     let mut set = |bucket: &str, option: &str, value| {
@@ -146,7 +151,15 @@ fn changes(w: Wanted, bars_away: bool) -> Vec<ProfileOption> {
         ("MenuBar_v2", Corner::TopRight, GAP, 0.0),
         ("MissionTracker", Corner::TopRight, 1.0, MENU_BAR + GAP),
     ];
-    for (bucket, corner, x, y) in places {
+    // The selector's cards stand where the utility buttons are, so those go
+    // over the cards. With the corners swapped they stay in their place.
+    let buttons = (!w.swapped).then_some((
+        "utilityBar",
+        Corner::BottomRight,
+        BUTTONS_SIDE,
+        f64::from(super::tactical_picker::CORNER_REACH) + GAP,
+    ));
+    for (bucket, corner, x, y) in places.into_iter().chain(buttons) {
         // Counted rightwards and downwards.
         let x = match corner {
             Corner::TopLeft | Corner::BottomLeft => x,
@@ -217,6 +230,19 @@ mod tests {
         });
         l.tick(false, false);
         assert!(!l.bars_away());
+    }
+
+    #[test]
+    fn the_utility_buttons_make_room_for_the_cards() {
+        let up = |swapped| {
+            let told = changes(Wanted { swapped, ..PLAIN }, true);
+            value(&told, "utilityBar", "anchorYOffset")
+        };
+        let Some(OptionValue::Number(y)) = up(false) else {
+            panic!("not moved")
+        };
+        assert!(y < -f64::from(super::super::tactical_picker::CORNER_REACH));
+        assert_eq!(up(true), None, "the cards are in the other corner");
     }
 
     #[test]

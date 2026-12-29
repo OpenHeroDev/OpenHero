@@ -68,10 +68,14 @@ mod layout {
     pub const CORNER: (f32, f32) = (row(CARDS - TARGET_CARDS), CAPTION + 3.0 + CARD.1);
     /// The corner's cards are drawn this much larger than the target's.
     pub const CORNER_SIZE: f32 = 1.25;
-    /// How far they are from the side of the screen and from its lower edge,
-    /// where SWTOR's utility buttons are.
-    pub const CORNER_FROM: (f32, f32) = (24.0, 64.0);
+    /// How far they are from the side of the screen, and as far from its
+    /// lower edge. The name of the chosen one is over them.
+    pub const CORNER_FROM: f32 = 24.0;
+    pub const CORNER_CARDS_TOP: f32 = CAPTION + 3.0;
 }
+
+/// How far up the screen the cards in the corner reach.
+pub(super) const CORNER_REACH: f32 = layout::CORNER_FROM + layout::CORNER.1 * layout::CORNER_SIZE;
 
 /// How high over its feet the selector stands for a target with no body to
 /// measure, in metres, as SWTOR's name plates do (`sync::sync_nameplates`).
@@ -512,7 +516,7 @@ pub(super) fn update(
         .and_then(|m| card_under(m / scale, 0..TARGET_CARDS, layout::CARDS_TOP))
         .or_else(|| {
             let m = over_corner? / corner_scale;
-            card_under(m, TARGET_CARDS..CARDS, 0.0)
+            card_under(m, TARGET_CARDS..CARDS, layout::CORNER_CARDS_TOP)
         });
     if wheel.delta.y != 0.0
         && let Some(card) = under.filter(|c| !lists[*c].is_empty())
@@ -684,13 +688,9 @@ fn card_under(at: Vec2, mut cards: std::ops::Range<usize>, top: f32) -> Option<u
 fn corner_place(screen: Vec2, left: bool) -> Vec2 {
     let s = strip::scale(screen.x, screen.y);
     let size = Vec2::from(layout::CORNER) * layout::CORNER_SIZE * s;
-    let (side, bottom) = layout::CORNER_FROM;
-    let x = if left {
-        side * s
-    } else {
-        screen.x - size.x - side * s
-    };
-    Vec2::new(x, screen.y - size.y - bottom * s).round()
+    let from = layout::CORNER_FROM * s;
+    let x = if left { from } else { screen.x - size.x - from };
+    Vec2::new(x, screen.y - size.y - from).round()
 }
 
 /// Whether a target whose head is at `spot` is in view. A head a little over
@@ -832,11 +832,17 @@ fn draw_corner(commands: &mut Commands, paint: &Paint, v: &Corner) -> Entity {
         .with_children(|b| {
             for (n, shown) in v.cards.iter().enumerate() {
                 let n = TARGET_CARDS + n;
-                card(b, paint, (n, 0.0), shown.as_ref(), v.chosen);
+                card(
+                    b,
+                    paint,
+                    (n, layout::CORNER_CARDS_TOP),
+                    shown.as_ref(),
+                    v.chosen,
+                );
             }
             let chosen = v.chosen.and_then(|n| v.cards[n - TARGET_CARDS].as_ref());
             if let Some(shown) = chosen {
-                caption(b, paint, &shown.name, h - layout::CAPTION * 0.5);
+                caption(b, paint, &shown.name, layout::CAPTION * 0.5);
             }
         })
         .id()
@@ -1261,6 +1267,10 @@ mod tests {
             assert!(right.x > r * w && right.x + size.x < w && right.y + size.y < h);
             let left = corner_place(screen, true);
             assert!(left.x > 0.0 && left.x + size.x < l * w);
+            // As far from the bottom as from the side.
+            for (side, y) in [(w - right.x - size.x, right.y), (left.x, left.y)] {
+                assert!((side - (h - y - size.y)).abs() <= 1.0, "{w}x{h}");
+            }
         }
     }
 
