@@ -505,6 +505,31 @@ mod tests {
     }
 
     #[test]
+    fn a_line_without_a_camera_of_its_own_still_has_depth_of_field() {
+        use fmt_swtor::cnv::{Conversation, Node};
+        let at = |z: f32, facing: f32| ActorPose {
+            position: [0.0, 0.0, z],
+            facing: [0.0, 0.0, facing],
+        };
+        let mut director = Director::new(
+            Default::default(),
+            vec![],
+            at(0.0, 1.0),
+            at(2.0, -1.0),
+            None,
+        );
+        let node = Node {
+            id: 1,
+            speaker: Some(9),
+            line: Some(("str.cnv.test".into(), 1)),
+            ..Default::default()
+        };
+        director.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        let focus = conversation_focus(&director).expect("the first shot has a focus");
+        assert!(focus.blur > Focus::BLUR_MIN);
+    }
+
+    #[test]
     fn turning_the_option_off_takes_depth_of_field_off_the_camera() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);

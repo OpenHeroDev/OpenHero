@@ -375,9 +375,12 @@ impl WorldStage {
     }
 
     /// What a camera mark has in focus, and the seconds it takes to get there.
+    /// A mark that stores no depth of field stands for five zeros, as in the
+    /// game. The weakest blur then covers the whole picture, and the camera
+    /// does not keep the focus of the one before it.
     pub fn camera_focus(&self, mark_name: &str) -> Option<(Focus, f32)> {
         let mark = self.stage.camera(mark_name)?;
-        mark.depth_of_field.as_ref().map(Focus::of_mark)
+        Some(Focus::of_mark(&mark.depth_of_field.unwrap_or_default()))
     }
 }
 
@@ -491,6 +494,92 @@ pub fn auto_camera_shot(
         rotation: look_rotation(eye, target),
         fov_degrees: fov,
     }
+}
+
+/// The ranges and the strongest blur (`near`, `far`, `blur`) of the game's
+/// `cam.auto.` templates, by the metres between the two actors in the
+/// template's name. Each row holds the medium wide, over-the-shoulder and
+/// two-shot templates. These are the game's own values. They serve where a
+/// stage names no template for the shot. [`auto_focus`] works the focus
+/// distance out, so the templates' own distances are left out here.
+const AUTO_RANGES: [(f32, [[f32; 3]; 3]); 14] = [
+    (1.0, [[0.05, 7.5, 0.35], [0.1, 0.5, 0.35], [0.0, 0.3, 0.0]]),
+    (1.5, [[0.3, 7.5, 0.35], [0.3, 7.5, 0.35], [0.5, 15.0, 0.0]]),
+    (2.0, [[0.3, 7.5, 0.35], [0.2, 7.5, 0.35], [0.1, 10.0, 0.25]]),
+    (2.5, [[0.2, 7.5, 0.35], [0.2, 7.5, 0.35], [0.0, 15.0, 0.0]]),
+    (3.0, [[0.25, 7.5, 0.35], [0.25, 7.5, 0.35], [0.2, 0.55, 0.0]]),
+    (3.5, [[0.3, 10.0, 0.5], [0.3, 10.0, 0.5], [0.3, 10.0, 0.5]]),
+    (4.0, [[0.0, 0.918, 0.0], [0.3, 10.0, 0.5], [0.0, 0.918, 0.0]]),
+    (4.5, [[0.7, 15.0, 0.35], [0.7, 15.0, 0.35], [0.2, 0.65, 0.0]]),
+    (5.0, [[0.2, 10.0, 0.5], [0.4, 10.0, 0.5], [0.2, 10.0, 0.0]]),
+    (6.0, [[0.3, 10.0, 0.5], [0.4, 10.0, 0.5], [0.3, 10.0, 0.0]]),
+    (7.0, [[0.3, 10.0, 0.5], [0.55, 10.0, 0.5], [0.3, 10.0, 0.0]]),
+    (8.0, [[0.4, 10.0, 0.51], [0.6, 10.0, 0.51], [0.4, 10.0, 0.0]]),
+    (10.0, [[0.4, 10.0, 0.5], [0.7, 10.0, 0.5], [0.4, 10.0, 0.0]]),
+    (12.0, [[0.5, 10.0, 0.5], [0.75, 10.1, 0.5], [0.5, 10.0, 0.0]]),
+];
+/// The same for the two templates that hold for every distance.
+const AUTO_CLOSE_UP: [f32; 3] = [0.2, 0.5, 0.8];
+const AUTO_MEDIUM: [f32; 3] = [0.1, 1.0, 0.4];
+
+/// How far a face lies in front of its head bone, in metres. An automatic
+/// shot focuses there, because the templates' ranges in front of the focus
+/// can be short and those beyond it are long.
+const FACE_DEPTH: f32 = 0.1;
+
+/// The kind of `cam.auto.` template an `auto.<TYPE>` preset stands for: the
+/// last part of the template's name.
+fn auto_template_kind(preset: &str) -> &'static str {
+    let preset = preset.trim();
+    let preset = preset.strip_prefix("auto.").unwrap_or(preset);
+    match preset.to_ascii_uppercase().as_str() {
+        "CLOSE_UP" | "EXTREME_CLOSE_UP" => "close_up",
+        "OVER_THE_SHOULDER" => "over_the_shoulder",
+        "MEDIUM_WIDE" => "medium_wide",
+        "TWO_SHOT" | "WIDE" => "two_shot",
+        // `auto_camera_shot` films every other preset as a medium shot.
+        _ => "medium",
+    }
+}
+
+/// The template values for a kind of shot of two actors `apart` metres from
+/// each other, from the template made for the nearest distance.
+fn auto_template_ranges(kind: &str, apart: f32) -> [f32; 3] {
+    let column = match kind {
+        "close_up" => return AUTO_CLOSE_UP,
+        "medium_wide" => 0,
+        "over_the_shoulder" => 1,
+        "two_shot" => 2,
+        _ => return AUTO_MEDIUM,
+    };
+    let mut nearest = &AUTO_RANGES[0];
+    for row in &AUTO_RANGES[1..] {
+        if (row.0 - apart).abs() < (nearest.0 - apart).abs() {
+            nearest = row;
+        }
+    }
+    nearest.1[column]
+}
+
+/// What an automatic shot has in focus: `head`, the head bone of the actor it
+/// is of, with a template's ranges and blur.
+///
+/// The focus distance is an inference. The templates name the distance their
+/// own cameras stand at, but the shots here come from the camera table, which
+/// stands up to 5 metres away where a template stands 3.5. A template's
+/// distance would leave the speaker blurred, so the focus goes to where the
+/// face is in this shot.
+///
+/// A template without a range in front of its focus also has its focus at the
+/// camera, so nothing lies in front of it. With the focus on the face, that
+/// range of 0 would blur the tip of the nose, so it reaches to the camera
+/// instead.
+fn auto_focus([near, far, blur]: [f32; 3], shot: &CameraShot, head: V3) -> Focus {
+    let forward = shot.rotation.rotate(-V3::Z);
+    let away = (head - V3::from_array(shot.eye)).dot(forward) - FACE_DEPTH;
+    let depth = (away / GR2_TO_METRES).max(0.01);
+    let near = if near > 0.0 { near } else { depth };
+    Focus::new(near, far, depth, blur)
 }
 
 /// The height of a humanoid's head bone above its feet, in metres, for an
@@ -1503,6 +1592,9 @@ const FADE_TIMEOUT_LIFT_SECONDS: f32 = 0.5;
 /// Mark` to count as re-seating it on its projector (facing kept).
 const HOLOGRAM_RESEAT_METRES: f32 = 0.25;
 
+/// How near a stage mark an actor stands to count as standing on it.
+const ON_MARK_METRES: f32 = 0.25;
+
 impl FadeState {
     pub fn start(&mut self, to_black: bool, seconds: f32) {
         self.target = if to_black { 1.0 } else { 0.0 };
@@ -1640,11 +1732,13 @@ pub struct Director {
     pub npc_pose: ActorPose,
     pub shot: Option<CameraShot>,
     camera_pan: Option<CameraPan>,
-    /// The depth of field. The first stage camera turns it on, and every
-    /// later one changes it. An `auto.` shot has none of its own and leaves
-    /// it as it is, because the game's scripts change it for a stage's camera
-    /// alone. It ends with the conversation.
+    /// The depth of field. The first camera turns it on, and every later one
+    /// changes it, whether it is a stage's camera or an `auto.` shot. It ends
+    /// with the conversation.
     pub focus: Option<FocusPull>,
+    /// The depth of field of each `cam.auto.` template the stages name, by
+    /// the template's name.
+    auto_templates: HashMap<String, stg::DepthOfField>,
     pub fade: FadeState,
     /// `Enable Continuous Cameras`: a camera move carries on across a node
     /// change instead of snapping to its end.
@@ -1733,10 +1827,25 @@ impl Director {
             }
         }
         let mut stages = HashMap::new();
+        let mut auto_templates = HashMap::new();
         for name in wanted {
             let Some((full_name, decoded)) = catalog.stage(install, &name) else {
                 continue;
             };
+            // Only the templates the stages name are read, a handful in one
+            // conversation. `AUTO_RANGES` serves for the others.
+            for auto in &decoded.auto_cameras {
+                if !auto_templates.contains_key(&auto.template)
+                    && let Ok(fields) = catalog.find_fields_by_name(
+                        install,
+                        &auto.template,
+                        &stg::CAM_FOCUS_FIELDS,
+                    )
+                {
+                    let values = stg::depth_of_field(&fields).unwrap_or_default();
+                    auto_templates.insert(auto.template.clone(), values);
+                }
+            }
             let world = match nearest_placed(placed, &full_name, npc_pose.position) {
                 Some(p) => WorldStage::from_placed(p, decoded),
                 None => WorldStage::anchored_at(full_name.clone(), decoded, npc_pose),
@@ -1755,6 +1864,7 @@ impl Director {
             primary_npc_fqn,
         );
         director.camera_table = camera_table;
+        director.auto_templates = auto_templates;
         director.overlays = crate::overlays::OverlayTable::load(catalog, install);
         for sg in &conversation.stage_groups {
             for (npc, _) in &sg.npcs {
@@ -1876,9 +1986,9 @@ impl Director {
         })
     }
 
-    /// Frames an `auto.<TYPE>` shot on `subject`, from the camera table when
-    /// it has a rule for the shot, else with `auto_camera_shot`.
-    fn auto_shot(&self, preset: &str, subject_is_player: bool) -> CameraShot {
+    /// Who an automatic shot is of and who they talk to, each with the height
+    /// of their head bone above their feet.
+    fn auto_actors(&self, subject_is_player: bool) -> [(ActorPose, f32); 2] {
         // The NPC side of the shot is the one saying the line (or hearing
         // the player's), which in a scene with several NPCs need not be the
         // conversation's own.
@@ -1887,11 +1997,72 @@ impl Director {
         } else {
             self.npc_pose_of(self.speaker_target.as_ref())
         };
-        let (subject, partner, rev) = if subject_is_player {
-            (self.player_pose, npc, true)
+        let player = (
+            self.player_pose,
+            self.player_head_height.unwrap_or(DEFAULT_HEAD_HEIGHT),
+        );
+        let npc = (npc, self.npc_head_height.unwrap_or(DEFAULT_HEAD_HEIGHT));
+        if subject_is_player {
+            [player, npc]
         } else {
-            (npc, self.player_pose, false)
+            [npc, player]
+        }
+    }
+
+    /// The depth of field values the game holds for an automatic shot of
+    /// `subject` talking to `partner`.
+    ///
+    /// How the game picks a template for an `auto.<TYPE>` shot is not known.
+    /// This takes the one the active stage names for this kind of shot and for
+    /// the two marks the actors stand on. Without one it takes the template
+    /// made for the distance between the actors.
+    fn auto_ranges(&self, preset: &str, subject: ActorPose, partner: ActorPose) -> [f32; 3] {
+        let kind = auto_template_kind(preset);
+        let apart = |a: ActorPose, b: ActorPose| {
+            (a.position[0] - b.position[0]).hypot(a.position[2] - b.position[2])
         };
+        let named = self
+            .active_stage
+            .as_deref()
+            .and_then(|name| self.stage(name))
+            .and_then(|stage| {
+                let on = |mark: &str, pose: ActorPose| {
+                    stage
+                        .actor_pose(mark)
+                        .is_some_and(|m| apart(m, pose) < ON_MARK_METRES)
+                };
+                stage
+                    .stage
+                    .auto_cameras
+                    .iter()
+                    .filter(|a| {
+                        a.template
+                            .rsplit('.')
+                            .next()
+                            .is_some_and(|k| k.eq_ignore_ascii_case(kind))
+                    })
+                    .find(|a| on(&a.subject, subject) && on(&a.other, partner))
+            })
+            .and_then(|auto| self.auto_templates.get(&auto.template));
+        match named {
+            Some(t) => [t.near, t.far, t.blur],
+            None => auto_template_ranges(kind, apart(subject, partner)),
+        }
+    }
+
+    /// What `shot`, an automatic shot, has in focus: the face of its subject.
+    fn auto_shot_focus(&self, preset: &str, subject_is_player: bool, shot: &CameraShot) -> Focus {
+        let [(subject, head), (partner, _)] = self.auto_actors(subject_is_player);
+        let head = V3::from_array(subject.position) + V3::Y * head;
+        auto_focus(self.auto_ranges(preset, subject, partner), shot, head)
+    }
+
+    /// Frames an `auto.<TYPE>` shot on its subject, from the camera table when
+    /// it has a rule for the shot, else with `auto_camera_shot`.
+    fn auto_shot(&self, preset: &str, subject_is_player: bool) -> CameraShot {
+        let [(subject, subject_head), (partner, partner_head)] =
+            self.auto_actors(subject_is_player);
+        let rev = subject_is_player;
         // Only an over-the-shoulder shot is measured from below the heads.
         // The close-up and medium shots, placed from the speaker's own head,
         // already framed the face the way the recording does.
@@ -1900,13 +2071,6 @@ impl Director {
         } else {
             0.0
         };
-        let player_head = self.player_head_height.unwrap_or(DEFAULT_HEAD_HEIGHT) - drop;
-        let npc_head = self.npc_head_height.unwrap_or(DEFAULT_HEAD_HEIGHT) - drop;
-        let (subject_head, partner_head) = if subject_is_player {
-            (player_head, npc_head)
-        } else {
-            (npc_head, player_head)
-        };
         self.camera_table
             .as_ref()
             .and_then(|t| {
@@ -1914,9 +2078,9 @@ impl Director {
                     t,
                     preset,
                     subject,
-                    subject_head,
+                    subject_head - drop,
                     partner,
-                    partner_head,
+                    partner_head - drop,
                     rev,
                     self.ots_side_scale,
                 )
@@ -1957,6 +2121,7 @@ impl Director {
             shot: None,
             camera_pan: None,
             focus: None,
+            auto_templates: HashMap::new(),
             fade: FadeState::default(),
             continuous_cameras: false,
             node_time: 0.0,
@@ -2107,8 +2272,8 @@ impl Director {
         })
     }
 
-    /// Takes over a stage camera's depth of field. The first one of the
-    /// conversation is there at once.
+    /// Takes over a camera's depth of field. The first one of the conversation
+    /// is there at once.
     fn focus_on(&mut self, wanted: Option<(Focus, f32)>) {
         let Some((to, seconds)) = wanted else {
             return;
@@ -2383,8 +2548,11 @@ impl Director {
 
         // If a spoken line has no camera cut yet, frame the speaker automatically.
         if self.shot.is_none() && node.line.is_some() {
-            let shot = self.auto_shot("OVER_THE_SHOULDER", self.speaker_is_player);
+            let preset = "OVER_THE_SHOULDER";
+            let shot = self.auto_shot(preset, self.speaker_is_player);
+            let focus = self.auto_shot_focus(preset, self.speaker_is_player, &shot);
             self.shot = Some(shot);
+            self.focus_on(Some((focus, 0.0)));
             events.push(CutsceneEvent::Camera {
                 shot,
                 label: "auto.OVER_THE_SHOULDER (default)".into(),
@@ -2459,17 +2627,28 @@ impl Director {
     /// to the dialogue wheel.
     pub fn skip_to_end(&mut self) -> Vec<CutsceneEvent> {
         if self.node_duration > self.node_time {
+            if let Some(focus) = self.focus.as_mut() {
+                focus.step(self.node_duration - self.node_time);
+            }
             self.node_time = self.node_duration;
         }
-        if let Some(pan) = self.camera_pan.take() {
-            self.shot = Some(pan.to);
-        }
+        self.end_camera_move();
         let events = self.fire_due_keyframes();
-        if let Some(pan) = self.camera_pan.take() {
-            self.shot = Some(pan.to);
-        }
+        self.end_camera_move();
         self.fade.alpha = self.fade.target;
         events
+    }
+
+    /// Puts a camera that is still moving where it is going, and its focus
+    /// with it.
+    fn end_camera_move(&mut self) {
+        let Some(pan) = self.camera_pan.take() else {
+            return;
+        };
+        self.shot = Some(pan.to);
+        if let Some(focus) = self.focus.as_mut() {
+            focus.finish();
+        }
     }
 
     /// Applies state-changing actions (`Fade to Black`, `Fade from Black`,
@@ -2479,10 +2658,8 @@ impl Director {
     fn flush_remaining_state(&mut self) -> Vec<CutsceneEvent> {
         // With continuous cameras a move still under way keeps going into
         // the next node; otherwise it ends where it was headed.
-        if !self.continuous_cameras
-            && let Some(pan) = self.camera_pan.take()
-        {
-            self.shot = Some(pan.to);
+        if !self.continuous_cameras {
+            self.end_camera_move();
         }
         let mut events = Vec::new();
         while self.next_keyframe < self.active_keyframes.len() {
@@ -2889,6 +3066,14 @@ impl Director {
                     let shot = apply_overrides(self.auto_shot(&action.arg, is_player));
                     let from = self.shot.unwrap_or(shot);
                     self.apply_camera_pan(shot, make_pan(from, shot));
+                    // The templates change the focus at once, as a cut does.
+                    // When the camera travels to the shot instead, the focus
+                    // travels with it.
+                    let focus = self.auto_shot_focus(&action.arg, is_player, &shot);
+                    let seconds = self
+                        .camera_pan
+                        .map_or(0.0, |p| p.move_duration.max(p.rotate_duration));
+                    self.focus_on(Some((focus, seconds)));
                     let who = if matches!(target, ActorTarget::Player) {
                         "player"
                     } else {
@@ -4281,7 +4466,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stage_camera_brings_its_depth_of_field_and_an_auto_shot_keeps_it() {
+    fn a_stage_camera_brings_its_depth_of_field_over_its_own_time() {
         let camera = |name: &str, focus: f32, seconds: f32| {
             let mut m = mark(name, Kind::Camera, [0.0; 3], Some([0.0; 3]), Some(25.0));
             m.depth_of_field = Some(stg::DepthOfField {
@@ -4305,21 +4490,253 @@ mod tests {
             1,
             &[
                 (0.0, "stg.focus:CAM1"),
-                (1.0, "auto.CLOSE_UP"),
                 (2.0, "stg.focus:CAM2"),
             ],
         );
         dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
         let depth = |dir: &Director| dir.focus.expect("a focus").now().depth;
         assert_eq!(depth(&dir), 0.2);
-        dir.advance(1.0);
-        assert_eq!(depth(&dir), 0.2, "the auto shot leaves it alone");
-        dir.advance(1.0);
+        dir.advance(2.0);
         assert_eq!(depth(&dir), 0.2, "the change starts here");
         dir.advance(1.0);
         assert!((depth(&dir) - 0.4).abs() < 1e-5);
         dir.advance(1.0);
         assert_eq!(depth(&dir), 0.6);
+    }
+
+    /// How blurred the face of the NPC `director_on` stands at (0, 0, 2) is.
+    /// Its height only matters through the camera's pitch.
+    fn npc_face_blur(dir: &Director) -> f32 {
+        let shot = dir.shot.expect("a shot");
+        let face = V3::new(0.0, DEFAULT_HEAD_HEIGHT, 2.0) - V3::from_array(shot.eye);
+        let away = face.dot(shot.rotation.rotate(-V3::Z)) - FACE_DEPTH;
+        dir.focus.expect("a focus").now().amount(away / 10.0)
+    }
+
+    /// A stage with one camera focused far away and one with no depth of
+    /// field fields, and the actors on their marks.
+    fn far_stage(template: &str) -> Stage {
+        let camera = |name: &str| mark(name, Kind::Camera, [0.0; 3], Some([0.0; 3]), Some(25.0));
+        let mut far = camera("CAM1");
+        far.depth_of_field = Some(stg::DepthOfField {
+            near: 0.1,
+            far: 1.0,
+            focus: 5.0,
+            blur: 0.9,
+            seconds: 0.0,
+        });
+        Stage {
+            marks: vec![
+                far,
+                camera("CAM2"),
+                mark("PC1", Kind::Actor, [0.0; 3], None, None),
+                mark("NPC1", Kind::Actor, [0.0, 0.0, 0.2], None, None),
+            ],
+            auto_cameras: vec![stg::AutoCamera {
+                name: "AUTO1".into(),
+                subject: "NPC1".into(),
+                other: "PC1".into(),
+                mirrored: false,
+                template: template.into(),
+            }],
+            numbers: vec![],
+        }
+    }
+
+    #[test]
+    fn every_automatic_shot_has_its_subjects_face_in_focus() {
+        // With the camera table's numbers for a close-up and an
+        // over-the-shoulder shot, and with the shots that serve without it.
+        let table = crate::camera_table::CameraTable {
+            shots: HashMap::from([
+                (
+                    "CU".to_string(),
+                    crate::camera_table::ShotRule {
+                        fov: Some(23.5),
+                        position: Some([0.025, -0.001, 0.1]),
+                        target: Some([-0.006, 0.001, 0.0]),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "OTS".to_string(),
+                    crate::camera_table::ShotRule {
+                        fov: Some(21.2),
+                        position: Some([-0.058, -0.001, -0.15]),
+                        target: Some([-0.032, 0.001, 0.0]),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+        };
+        for table in [None, Some(table)] {
+            for preset in [
+                "auto.CLOSE_UP",
+                "auto.EXTREME_CLOSE_UP",
+                "auto.MEDIUM",
+                "auto.MEDIUM_WIDE",
+                "auto.OVER_THE_SHOULDER",
+                "auto.TWO_SHOT",
+                "auto.WIDE",
+                "auto.SOMETHING_NEW",
+            ] {
+                for apart in [1.0, 2.0, 4.0, 7.0, 20.0] {
+                    let mut dir = director_on("stg.none", Stage::default());
+                    dir.camera_table = table.clone();
+                    dir.player_pose.position[2] = 2.0 - apart;
+                    let cut = act("Set Camera", preset, ACTOR_SPEAKER, "");
+                    let node = one_node(1, Some(9), vec![cut]);
+                    dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+                    let blur = npc_face_blur(&dir);
+                    assert!(blur < 0.01, "{preset} at {apart} m: {blur}");
+                    // The front and the back of the head stay clear as well.
+                    let focus = dir.focus.expect("a focus").now();
+                    for by in [-0.003, 0.02] {
+                        let blur = focus.amount(focus.depth + by);
+                        assert!(blur < 0.05, "{preset} at {apart} m, {by}: {blur}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_from_a_far_stage_camera_to_a_close_shot_drops_the_far_focus() {
+        let mut dir = director_on("stg.far", far_stage("cam.auto.close_up.close_up"));
+        let node = one_node(
+            1,
+            Some(9),
+            vec![act("Set Camera", "stg.far:CAM1", ACTOR_SPEAKER, "")],
+        );
+        dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        assert_eq!(dir.focus.expect("a focus").now().depth, 5.0);
+        let node = one_node(
+            2,
+            Some(9),
+            vec![act("Set Camera", "auto.CLOSE_UP", ACTOR_SPEAKER, "")],
+        );
+        dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        let focus = dir.focus.expect("a focus").now();
+        assert!(focus.depth < 0.2, "got {}", focus.depth);
+        assert_eq!((focus.near, focus.far, focus.blur), (0.2, 0.5, 0.8));
+        assert!(npc_face_blur(&dir) < 0.01);
+    }
+
+    #[test]
+    fn the_default_first_shot_has_a_focus() {
+        let mut dir = director_on("stg.none", Stage::default());
+        dir.enter_node(
+            &Conversation::default(),
+            &one_node(1, Some(9), vec![]),
+            "jedi_knight",
+            false,
+        );
+        assert!(dir.shot.is_some());
+        let focus = dir.focus.expect("a focus").now();
+        // The actors stand 2 metres apart.
+        assert_eq!((focus.near, focus.far, focus.blur), (0.2, 7.5, 0.35));
+        assert!(npc_face_blur(&dir) < 0.01);
+    }
+
+    #[test]
+    fn a_stage_camera_without_depth_of_field_takes_the_flat_minimum() {
+        let mut dir = director_on("stg.far", far_stage("cam.auto.close_up.close_up"));
+        let node = filmed(1, &[(0.0, "stg.far:CAM1"), (1.0, "stg.far:CAM2")]);
+        dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        dir.advance(1.0);
+        let focus = dir.focus.expect("a focus").now();
+        assert_eq!(focus, Focus::new(0.0, 0.0, 0.0, Focus::BLUR_MIN));
+        for distance in [0.1, 1.0, 50.0] {
+            assert_eq!(focus.amount(distance), Focus::BLUR_MIN);
+        }
+    }
+
+    #[test]
+    fn an_automatic_shot_uses_the_template_its_stage_names_for_the_marks() {
+        let template = "cam.auto.9-9.over_the_shoulder";
+        let mut dir = director_on("stg.far", far_stage(template));
+        dir.active_stage = Some("stg.far".into());
+        let ranges = |dir: &Director| {
+            dir.auto_ranges("auto.OVER_THE_SHOULDER", dir.npc_pose, dir.player_pose)
+        };
+        // The template was not read, so the distance decides.
+        assert_eq!(ranges(&dir), [0.2, 7.5, 0.35]);
+        dir.auto_templates.insert(
+            template.into(),
+            stg::DepthOfField {
+                near: 0.4,
+                far: 3.0,
+                focus: 9.0,
+                blur: 0.6,
+                seconds: 0.0,
+            },
+        );
+        assert_eq!(ranges(&dir), [0.4, 3.0, 0.6]);
+        // Off the marks, the entry is not about these two actors.
+        dir.npc_pose.position = [0.0, 0.0, 4.0];
+        assert_eq!(ranges(&dir), [0.3, 10.0, 0.5]);
+    }
+
+    /// The values built in are the ones the install's templates hold.
+    #[test]
+    fn the_built_in_template_values_match_the_install() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = PrototypeCatalog::new(&install);
+        let same = |name: String, built_in: [f32; 3]| {
+            let fields = catalog
+                .find_fields_by_name(&install, &name, &stg::CAM_FOCUS_FIELDS)
+                .expect(&name);
+            let t = stg::depth_of_field(&fields).unwrap_or_default();
+            for (held, ours) in [t.near, t.far, t.blur].into_iter().zip(built_in) {
+                assert!((held - ours).abs() < 1e-3, "{name}: {held} and {ours}");
+            }
+        };
+        same("cam.auto.close_up.close_up".into(), AUTO_CLOSE_UP);
+        same("cam.auto.medium.medium".into(), AUTO_MEDIUM);
+        for (metres, row) in AUTO_RANGES {
+            let half = if metres.fract() > 0.0 { 5 } else { 0 };
+            for (kind, built_in) in ["medium_wide", "over_the_shoulder", "two_shot"]
+                .into_iter()
+                .zip(row)
+            {
+                same(
+                    format!("cam.auto.{}-{half}.{kind}", metres.trunc()),
+                    built_in,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_camera_that_travels_to_an_automatic_shot_takes_the_focus_along() {
+        let mut dir = director_on("stg.far", far_stage("cam.auto.close_up.close_up"));
+        let node = one_node(
+            1,
+            Some(9),
+            vec![act("Set Camera", "stg.far:CAM1", ACTOR_SPEAKER, "")],
+        );
+        dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        let node = one_node(
+            2,
+            Some(9),
+            vec![act(
+                "Set Camera",
+                "auto.CLOSE_UP",
+                ACTOR_SPEAKER,
+                "move=True;cameramoveduration=2.0;",
+            )],
+        );
+        dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        assert_eq!(dir.focus.expect("a focus").now().depth, 5.0);
+        dir.advance(1.0);
+        assert!(dir.focus.expect("a focus").now().depth < 3.0);
+        // Skipping the line ends the move, and the face is in focus.
+        dir.skip_to_end();
+        assert!(npc_face_blur(&dir) < 0.01);
     }
 
     /// Two real stages: a conversation's cameras reach the director, and the

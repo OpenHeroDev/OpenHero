@@ -71,6 +71,14 @@ pub const CAM_FOCUS_FAR: u64 = 0x4000_0001_be54_e5a4;
 pub const CAM_FOCUS_DEPTH: u64 = 0x4000_0001_be54_e5a5;
 pub const CAM_FOCUS_BLUR: u64 = 0x4000_0005_1d46_49be;
 pub const CAM_FOCUS_SECONDS: u64 = 0x4000_0005_1d46_49bf;
+/// The five depth of field fields. The `cam.auto.` templates hold them too.
+pub const CAM_FOCUS_FIELDS: [u64; 5] = [
+    CAM_FOCUS_NEAR,
+    CAM_FOCUS_FAR,
+    CAM_FOCUS_DEPTH,
+    CAM_FOCUS_BLUR,
+    CAM_FOCUS_SECONDS,
+];
 pub const CAM_FOV: u64 = 0x4000_0001_be54_e5a6;
 pub const CAM_SHOT_TYPE: u64 = 0x4000_0001_c44a_c696;
 pub const AUTO_SUBJECT: u64 = 0x4000_0001_bc16_dc6e;
@@ -466,8 +474,9 @@ fn mark_from(fields: &[Field], hint: Option<String>) -> Option<Mark> {
     })
 }
 
-/// A camera mark's depth of field, when one of its fields is stored.
-fn depth_of_field(fields: &[Field]) -> Option<DepthOfField> {
+/// A camera's depth of field, when one of its fields is stored. The fields are
+/// a stage camera's or a `cam.auto.` template's.
+pub fn depth_of_field(fields: &[Field]) -> Option<DepthOfField> {
     let mut out = DepthOfField::default();
     let mut found = false;
     for field in fields {
@@ -1016,6 +1025,19 @@ mod tests {
                 seconds: 0.8,
             })
         );
+    }
+
+    #[test]
+    fn a_camera_without_depth_of_field_fields_reads_as_none() {
+        let fields = vec![
+            f(MARK_NAME, Value::Str("CAM1".into())),
+            f(CAM_FOV, Value::Float(25.0)),
+        ];
+        assert_eq!(depth_of_field(&fields), None);
+        // Each of the five fields is enough by itself.
+        for id in CAM_FOCUS_FIELDS {
+            assert!(depth_of_field(&[f(id, Value::Float(0.5))]).is_some());
+        }
     }
 
     #[test]
