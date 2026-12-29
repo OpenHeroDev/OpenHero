@@ -8875,8 +8875,10 @@ pub fn animate_skinned_bodies(
                 d.action.heavy_charging = u.heavy_charge_started_at.is_some();
                 let seen = cover_anim::CoverSeen::of(u, game.world.now);
                 d.follow_cover(seen, &mut bank, install, &body.set);
-                if u.blocking
-                    && game.world.rules.block
+                // A raised guard and a heavy attack's wind-up both need the
+                // weapon out.
+                if (u.blocking && game.world.rules.block
+                    || d.action.heavy_charging && game.world.rules.light_heavy)
                     && !matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_))
                 {
                     d.ask(driven::Ask::Fight, &mut bank, install, &body.set);

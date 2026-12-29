@@ -5970,6 +5970,12 @@ pub fn step(
         asks.0
             .push((PLAYER, driven::Ask::Holster, driven::Wait::Seconds(0.0)));
     }
+    // The attack button's press draws the weapon. A light attack only starts
+    // when the button is let go, which would show the blade late.
+    if g.rig.mode == Mode::Action && g.attack_charge.is_pressed() {
+        asks.0
+            .push((PLAYER, driven::Ask::Fight, driven::Wait::Seconds(0.0)));
+    }
     // Prune expired or cancelled enemy telegraphs each tick.
     g.action_telegraphs
         .retain(|t| t.until_ms > now && g.world.unit(t.by).is_some_and(|u| u.alive()));

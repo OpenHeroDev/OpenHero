@@ -73,6 +73,12 @@ impl AttackCharge {
         now_ms >= self.light_ready_at_ms
     }
 
+    /// Returns true from the press of the attack button until its attack
+    /// starts or is dropped.
+    pub fn is_pressed(&self) -> bool {
+        self.phase != Phase::Idle
+    }
+
     /// Returns true while a Heavy Attack is actively charging.
     pub fn is_charging(&self) -> bool {
         matches!(self.phase, Phase::Charging { .. })
@@ -197,9 +203,12 @@ mod tests {
     #[test]
     fn tap_fires_light_attack_and_enforces_independent_cooldown() {
         let mut ac = AttackCharge::default();
+        assert!(!ac.is_pressed());
         ac.press(1_000, false);
         assert_eq!(ac.tick(1_100), None);
+        assert!(ac.is_pressed() && !ac.is_charging());
         assert_eq!(ac.release(1_200), Some(AttackEvent::LightAttack));
+        assert!(!ac.is_pressed());
         assert!(!ac.light_ready(1_500));
 
         // Second tap within 900 ms cooldown is suppressed.

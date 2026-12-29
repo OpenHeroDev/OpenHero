@@ -2659,7 +2659,14 @@ impl Driven {
                                     self.id, id.0, self.driver.weapon
                                 );
                             }
-                            return;
+                            // An attack without a clip still draws the
+                            // weapon now, and not when its first hit lands.
+                            if !matches!(ask, Ask::Ability(_))
+                                || self.offensive_abilities.get(&id) != Some(&true)
+                            {
+                                return;
+                            }
+                            Request::EnterCombat
                         }
                     }
                 }
