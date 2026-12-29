@@ -97,6 +97,7 @@ fn kind_define(kind: FlatKind) -> &'static str {
         FlatKind::Fogged => "FLAT_FOGGED",
         FlatKind::Emissive => "FLAT_EMISSIVE",
         FlatKind::Plain => "FLAT_PLAIN",
+        FlatKind::Unshaded => "FLAT_UNSHADED",
         FlatKind::Parallax => "FLAT_PARALLAX",
         FlatKind::Transition => "FLAT_TRANSITION",
         FlatKind::Cloud => "FLAT_CLOUD",

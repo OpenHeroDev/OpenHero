@@ -213,6 +213,12 @@ fn fragment(vertex_output: VertexOutput) -> FragmentOutput {
     colour = mix(colour, vec4<f32>(swtor_linear_to_srgb(other.rgb), other.a), weight);
 #endif
 
+#ifdef FLAT_UNSHADED
+    srgb = colour.rgb;
+    if colour.a < cut {
+        discard;
+    }
+#else
 #ifdef FLAT_FOGGED
     srgb = colour.rgb;
 #ifndef FLAT_ADDITIVE
@@ -248,6 +254,7 @@ fn fragment(vertex_output: VertexOutput) -> FragmentOutput {
     bloom = clamp(bloom_share, 0.0, 1.0);
 #else
     srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
+#endif
 #endif
 #endif
 #endif

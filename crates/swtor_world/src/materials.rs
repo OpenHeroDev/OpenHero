@@ -768,9 +768,11 @@ pub enum FlatKind {
     Fogged,
     /// `EmissiveOnly`: glowing signs, which the fog dims.
     Emissive,
-    /// A solid `DiffuseFlat`: the picture times a colour. A see-through one
-    /// needs no shader of its own.
+    /// A solid `DiffuseFlat` or `DiffuseFlatHueable`: the picture times a
+    /// colour. A see-through one needs no shader of its own.
     Plain,
+    /// A solid `NoShadeTex`: the picture alone. It does not bloom.
+    Unshaded,
     /// `SimpleParallax`: a flat card that looks like a deep room.
     Parallax,
     /// `SDFTransition`: one picture wipes over another.
@@ -789,8 +791,10 @@ fn flat_kind(material: &Material) -> Option<FlatKind> {
         Some(FlatKind::Fogged)
     } else if material.is(&["EmissiveOnly"]) {
         Some(FlatKind::Emissive)
-    } else if material.is(&["DiffuseFlat"]) && solid {
+    } else if material.is(&["DiffuseFlat", "DiffuseFlatHueable"]) && solid {
         Some(FlatKind::Plain)
+    } else if material.is(&["NoShadeTex"]) && solid {
+        Some(FlatKind::Unshaded)
     } else if material.is(&["SimpleParallax"]) {
         Some(FlatKind::Parallax)
     } else if material.is(&["SDFTransition"]) {
@@ -2407,7 +2411,10 @@ impl Library {
                     .unwrap_or([1.0; 4]);
                 out.numbers[1] = [cut, glow, bloom, most];
                 match kind {
-                    FlatKind::Fogged | FlatKind::Emissive | FlatKind::Plain => {}
+                    FlatKind::Fogged
+                    | FlatKind::Emissive
+                    | FlatKind::Plain
+                    | FlatKind::Unshaded => {}
                     FlatKind::Parallax => {
                         out.mask2 = map("DiffuseMap2");
                         out.numbers[2][0] = material
