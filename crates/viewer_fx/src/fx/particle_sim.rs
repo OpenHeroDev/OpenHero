@@ -2723,6 +2723,72 @@ fn by_weapon_color(list: &[(String, String)], color: Option<&str>) -> Option<Str
         .map(|(_, p)| p.clone())
 }
 
+/// A mesh without a size and the material for each different look among the
+/// billboards of a weapon's effect, made the way [`spawn_particle_system`]
+/// makes them. Two looks are the same when one program draws both.
+pub(super) fn ready_layers(
+    fx: &swtor_combat_data::fx::ResolvedFx,
+    weapon_color: &str,
+    install: &viewer::state::SharedInstall,
+    cache: &mut super::FxTextureCache,
+    images: &mut Assets<Image>,
+    soft_materials: &mut Assets<super::SoftParticleMaterial>,
+) -> Vec<(Mesh, Handle<super::SoftParticleMaterial>)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for e in &fx.emitters {
+        let Some(tree) = &e.tree else { continue };
+        if simulated_kind(tree) != Some(ParticleKind::Billboard) {
+            continue;
+        }
+        let Some(child) = tree.child.as_ref() else {
+            continue;
+        };
+        let p = &child.spec;
+        let path = by_weapon_color(&e.weapon_color_textures, Some(weapon_color)).or_else(|| {
+            p.texture
+                .as_deref()
+                .and_then(|t| fmt_swtor::fxspec::normalize_fx_path(t, "/resources/art/fx/texture"))
+        });
+        let Some(texture) = cache.texture_addressed(path.as_deref(), false, Some(install), images)
+        else {
+            continue;
+        };
+        let (shared, _) = billboard_material_for(
+            p,
+            None,
+            e.emitter_use_hue,
+            e.hue_ramp.as_ref(),
+            e.particle_hues,
+            e.draw_order,
+            false,
+            texture,
+            Some(install),
+            cache,
+            images,
+            soft_materials,
+        );
+        let Some(mut own) = soft_materials.get(&shared).cloned() else {
+            continue;
+        };
+        let ext = &own.extension;
+        if !seen.insert((
+            ext.source_blend,
+            ext.dest_blend,
+            ext.use_hue_ramp,
+            ext.has_mask,
+            ext.lit_intensity > 0.0,
+            own.base.cull_mode,
+            e.draw_order,
+        )) {
+            continue;
+        }
+        own.extension.instance_count = 0;
+        out.push((static_billboard_mesh(1), soft_materials.add(own)));
+    }
+    out
+}
+
 /// `emitter_use_hue` turns on effect-level `fxhuecolors.tbl` hueing when `_fxUseHue` is set.
 /// The particle file's own `UseParticleHueing` turns on particle-level hueing independently.
 #[allow(clippy::too_many_arguments)]

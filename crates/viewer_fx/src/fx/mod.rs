@@ -8,6 +8,7 @@ mod action_fx;
 mod appearance;
 mod attach;
 mod blade;
+mod blade_ready;
 mod cover_fx;
 mod free_shot;
 mod graph;
@@ -34,6 +35,7 @@ pub use appearance::{
 };
 pub use attach::{ABOVE_NAMEPLATE, NAMEPLATE_HEIGHT};
 pub use blade::{RoundBlades, SaberBladeMaterial, round_blades};
+pub use blade_ready::{ReadyBlades, ReadyShape, ready_blades};
 pub use cover_fx::cue_cover_effects;
 pub use graph::{
     FxId, FxInstance, FxStopNow, actor_fx_id, materialize_pending_fx_spawns, mirror_body_ids,

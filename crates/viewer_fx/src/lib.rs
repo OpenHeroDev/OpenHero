@@ -35,6 +35,7 @@ impl Plugin for FxPlugin {
             .add_plugins(MaterialPlugin::<fx::ProjectorDecalMaterial>::default())
             .add_plugins(MaterialPlugin::<fx::SaberBladeMaterial>::default())
             .init_resource::<fx::RoundBlades>()
+            .init_resource::<fx::ReadyBlades>()
             .add_plugins(MaterialPlugin::<blaster::BlasterBoltMaterial>::default())
             .add_plugins(MaterialPlugin::<accum_trails::PostAccumBlendMaterial>::default())
             .add_plugins(MaterialPlugin::<distortion::DistortionMaterial>::default())
@@ -97,6 +98,7 @@ impl Plugin for FxPlugin {
                     fx::follow_room_ramp.before(fx::step_fx_instances),
                     fx::sort_sky_projectors.before(fx::step_fx_instances),
                     fx::materialize_pending_fx_spawns.before(fx::step_fx_instances),
+                    fx::ready_blades.before(fx::step_fx_instances),
                     (
                         fx::step_fx_instances,
                         fx::step_fx,

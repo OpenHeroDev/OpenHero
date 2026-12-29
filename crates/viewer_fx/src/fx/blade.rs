@@ -94,7 +94,7 @@ pub struct SaberBladeMaterial {
 impl SaberBladeMaterial {
     /// The round version of a layer's own material, when the layer uses
     /// nothing the blade's shader lacks.
-    fn of(flat: &SoftParticleMaterial) -> Option<Self> {
+    pub(super) fn of(flat: &SoftParticleMaterial) -> Option<Self> {
         let ext = &flat.extension;
         let blends = !matches!(
             (ext.source_blend, ext.dest_blend),
@@ -289,6 +289,20 @@ fn write(mesh: &mut Mesh, quad: &BladeQuad, planes: usize) {
         (quad.base + quad.tip) * 0.5,
         Vec3::splat(quad.base.distance(quad.tip)),
     ));
+}
+
+/// A round blade without a size.
+pub(super) fn blank_blade() -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 8])
+    .with_inserted_attribute(BASE, vec![[0.0f32; 4]; 8])
+    .with_inserted_attribute(TIP, vec![[0.0f32; 4]; 8])
+    .with_inserted_attribute(FRAME, vec![[0.0f32; 4]; 8])
+    .with_inserted_attribute(TINT, vec![[0.0f32; 4]; 8])
+    .with_inserted_indices(Indices::U32(FACES.to_vec()))
 }
 
 /// Draws the crossed planes of every lightsaber as round blades. Runs after

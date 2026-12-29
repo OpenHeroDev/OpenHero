@@ -2527,7 +2527,10 @@ fn trace_12_special_sabers_draw_each_blade_once() {
             swing(&mut app, frame);
         }
         let (alive, shown) = trails(&mut app);
-        assert!(alive > 0 && shown > 0, "{row}: {alive} trails, {shown} drawn");
+        assert!(
+            alive > 0 && shown > 0,
+            "{row}: {alive} trails, {shown} drawn"
+        );
     }
 }
 

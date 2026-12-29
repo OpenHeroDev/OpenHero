@@ -722,16 +722,7 @@ fn draw(
     let order = fan.shape.unwrap_or(Shape::STANDARD).order;
     let material = made
         .entry(order)
-        .or_insert_with(|| {
-            materials.add(StandardMaterial {
-                unlit: true,
-                fog_enabled: false,
-                alpha_mode: AlphaMode::Blend,
-                cull_mode: None,
-                depth_bias: Shape::bias(order),
-                ..default()
-            })
-        })
+        .or_insert_with(|| materials.add(look(order)))
         .clone();
     if let Some(old) = drawn.get_mut(number) {
         if let Some(mut mesh) = meshes.get_mut(&old.mesh) {
@@ -765,6 +756,29 @@ fn draw(
         order,
         shown: true,
     });
+}
+
+/// The material of the fans of one draw order.
+fn look(order: i32) -> StandardMaterial {
+    StandardMaterial {
+        unlit: true,
+        fog_enabled: false,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        depth_bias: Shape::bias(order),
+        ..default()
+    }
+}
+
+/// A fan without a size, with the look of one.
+pub(crate) fn blank() -> (Mesh, StandardMaterial) {
+    let fan = Fans {
+        at: vec![[0.0; 3]; 3],
+        colours: vec![[0.0; 4]; 3],
+        indices: vec![0, 1, 2],
+        ..default()
+    };
+    (fan.to_mesh(), look(0))
 }
 
 #[cfg(test)]
