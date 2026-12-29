@@ -186,6 +186,8 @@ mod cursor_art;
 mod experience;
 #[cfg(feature = "flash_hud")]
 mod flashpoint_test;
+#[cfg(test)]
+mod lamp_shadow_render_tests;
 mod mission_markers;
 mod perf_overlay;
 mod portrait;
