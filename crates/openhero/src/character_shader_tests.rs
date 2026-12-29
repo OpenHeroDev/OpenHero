@@ -1299,9 +1299,8 @@ fn the_reduced_character_shaders_drop_only_what_the_game_drops() {
 #[test]
 fn world_surfaces_take_the_ambient_occlusion() {
     let uber = include_str!("../../viewer/src/uber.wgsl");
-    assert!(uber.contains(
-        "swtor_set_occlusion(swtor_uber_ao(swtor_sample_ssao(pbr_input.frag_coord.xy)))"
-    ));
+    assert!(uber.contains("let ssao = swtor_sample_ssao(pbr_input.frag_coord.xy);"));
+    assert!(uber.contains("swtor_set_occlusion(swtor_uber_ao(ssao));"));
     let light = include_str!("../../viewer/src/swtor_lighting.wgsl");
     let body = light
         .split("fn swtor_uber_directional(")
@@ -1316,6 +1315,85 @@ fn world_surfaces_take_the_ambient_occlusion() {
     ] {
         assert!(body.contains(term), "the world light needs {term}");
     }
+}
+
+/// One function's text in a shader.
+fn shader_function<'a>(src: &'a str, name: &str) -> &'a str {
+    src.split(&format!("fn {name}("))
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn ").next())
+        .unwrap_or_else(|| panic!("the shader needs {name}"))
+}
+
+/// The lamps take the occlusion that the surface has already read. Glass, ice
+/// and terrain read none and pass 1, which leaves a lamp's light as it is.
+#[test]
+fn lamps_take_the_ambient_occlusion_the_surface_read() {
+    for (name, src, argument) in [
+        ("uber", include_str!("../../viewer/src/uber.wgsl"), "ssao,"),
+        (
+            "uber_hueable",
+            include_str!("../../viewer/src/uber_hueable.wgsl"),
+            "ssao,",
+        ),
+        (
+            "creature",
+            include_str!("../../viewer/src/creature.wgsl"),
+            "lamp_ao,",
+        ),
+        ("glass", include_str!("../../viewer/src/glass.wgsl"), "1.0,"),
+        ("ice", include_str!("../../viewer/src/ice.wgsl"), "1.0,"),
+        (
+            "terrain_splat",
+            include_str!("../../viewer/src/terrain_splat.wgsl"),
+            "1.0,",
+        ),
+        (
+            "terrain_hms",
+            include_str!("../../viewer/src/terrain_hms.wgsl"),
+            "1.0,",
+        ),
+    ] {
+        assert!(
+            [
+                "SWTOR_SURFACE_GRANNY",
+                "SWTOR_SURFACE_CHARACTER",
+                "SWTOR_SURFACE_HEIGHTMAP"
+            ]
+            .iter()
+            .any(|surface| src.contains(&format!("{surface}, {argument}"))),
+            "{name} must give its lamps {argument}"
+        );
+        assert!(
+            src.matches("swtor_sample_ssao(").count() <= 1,
+            "{name} must read the occlusion once"
+        );
+    }
+    let light = include_str!("../../viewer/src/swtor_char_lighting.wgsl");
+    for function in [
+        "swtor_skin_local_light",
+        "swtor_eval_hair_local_light_one",
+        "swtor_eval_garment_local_light_one",
+    ] {
+        assert!(
+            shader_function(light, function).contains("swtor_character_lamp_ao()"),
+            "{function} needs the occlusion"
+        );
+    }
+    assert!(
+        light.contains("(clamp(shadow - 0.15, 0.0, 1.0) * (1.0 - ao) + ao) * (1.0 + 0.05 * ao)")
+    );
+}
+
+/// Every lamp reads one flat shadow map, and only inside the rectangle that
+/// the game draws for it.
+#[test]
+fn lamp_shadows_come_from_one_flat_map() {
+    let light = include_str!("../../viewer/src/swtor_char_lighting.wgsl");
+    assert!(!light.contains("fetch_point_shadow"));
+    let fetch = shader_function(light, "swtor_fetch_local_shadow");
+    assert!(fetch.contains("swtor_lamp_shadow_weight("));
+    assert!(fetch.contains("swtor_fetch_spot_shadow_pcf4("));
 }
 
 /// The game's shaders for terrain, ice, plants and grass never read the

@@ -1,4 +1,4 @@
-//! Which casters each cascade of the sun's shadow map draws.
+//! Which casters each shadow map draws.
 //!
 //! Bevy keeps a caster in a cascade when it touches the square the cascade's
 //! map covers. The square is as wide as the longest diagonal of the slice of
@@ -6,12 +6,19 @@
 //! caster there can only shade ground nobody sees. [`cull_cascade_casters`]
 //! runs after Bevy's test. It drops the casters whose shadow cannot reach the
 //! slice, and the small casters the game leaves out of its far cascades.
+//!
+//! A lamp's map is a square as well, and Bevy keeps every caster in it out to
+//! the lamp's reach. [`cull_lamp_casters`] drops the casters outside the box
+//! and the narrower rectangle that the lamp's shadow is read from.
 
 use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::{CascadesVisibleEntities, NoFrustumCulling};
+use bevy::camera::visibility::{CascadesVisibleEntities, NoFrustumCulling, VisibleMeshEntities};
 use bevy::light::{CascadeShadowConfig, Cascades, SimulationLightSystems};
 use bevy::math::Vec3A;
 use bevy::prelude::*;
+use viewer::swtor_lights::{
+    SWTOR_LIGHT_TYPE_DIRECTIONAL, SWTOR_LIGHT_TYPE_OMNI, SwtorLocalLightSource,
+};
 
 /// The most cascades a light draws, as in Bevy's `MAX_CASCADES_PER_LIGHT`.
 const MAX_CASCADES: usize = 4;
@@ -21,6 +28,9 @@ const MARGIN_TEXELS: f32 = 6.0;
 /// How far, in metres, the slice is widened as well, for leaves that sway out
 /// of their box and for the depth bias.
 const MARGIN_M: f32 = 0.5;
+/// How far, in metres, a lamp's volume is widened, for the same leaves and for
+/// the bias and the filter of its map.
+const LAMP_MARGIN_M: f32 = 0.5;
 
 /// A cascade that starts at least this far away, in metres, leaves out small
 /// casters. The game does so in its cascades that start at 80 m, 91 m and
@@ -47,21 +57,35 @@ pub struct CascadeCasterCounts {
     pub drawn: [usize; MAX_CASCADES],
 }
 
-/// Adds [`cull_cascade_casters`]. `OPENHERO_SHADOW_CASTER_CULL=0` leaves
-/// Bevy's lists as they are and only counts them.
+/// How many casters the lamps' shadow maps had last frame, over every lamp.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LampCasterCounts {
+    /// The lamps with a shadow map.
+    pub lamps: usize,
+    /// What Bevy's test kept.
+    pub found: usize,
+    /// What is drawn.
+    pub drawn: usize,
+}
+
+/// Adds [`cull_cascade_casters`] and [`cull_lamp_casters`].
+/// `OPENHERO_SHADOW_CASTER_CULL=0` leaves Bevy's lists as they are and only
+/// counts them.
 pub(crate) fn plugin(app: &mut App) {
     let off = std::env::var("OPENHERO_SHADOW_CASTER_CULL").is_ok_and(|v| v.trim() == "0");
     app.init_resource::<CascadeCasterCounts>()
-        .insert_resource(CullCascadeCasters(!off))
+        .init_resource::<LampCasterCounts>()
+        .insert_resource(CullShadowCasters(!off))
         .add_systems(
             PostUpdate,
-            cull_cascade_casters.after(SimulationLightSystems::CheckLightVisibility),
+            (cull_cascade_casters, cull_lamp_casters)
+                .after(SimulationLightSystems::CheckLightVisibility),
         );
 }
 
-/// Whether [`cull_cascade_casters`] drops casters.
+/// Whether the systems here drop casters.
 #[derive(Resource)]
-struct CullCascadeCasters(bool);
+struct CullShadowCasters(bool);
 
 /// The part of the world whose casters can shade one slice of the view: the
 /// slice's outline as the light sees it, stretched along the light. Each
@@ -101,12 +125,67 @@ impl ShadowColumn {
     /// Whether a box can shade the slice. `axes` are the box's half edges in
     /// the world.
     fn reaches(&self, centre: Vec3A, axes: &[Vec3A; 3]) -> bool {
-        self.planes[..self.len].iter().all(|&(normal, offset)| {
-            let radius =
-                normal.dot(axes[0]).abs() + normal.dot(axes[1]).abs() + normal.dot(axes[2]).abs();
-            normal.dot(centre) + offset + radius >= 0.0
-        })
+        box_touches(&self.planes[..self.len], centre, axes)
     }
+}
+
+/// Whether a box has a part on the inner side of every plane. `axes` are the
+/// box's half edges in the world.
+fn box_touches(planes: &[(Vec3A, f32)], centre: Vec3A, axes: &[Vec3A; 3]) -> bool {
+    planes.iter().all(|&(normal, offset)| {
+        let radius =
+            normal.dot(axes[0]).abs() + normal.dot(axes[1]).abs() + normal.dot(axes[2]).abs();
+        normal.dot(centre) + offset + radius >= 0.0
+    })
+}
+
+/// A caster's box in the world, as its centre and its three half edges.
+fn world_box(aabb: &Aabb, transform: &GlobalTransform) -> (Vec3A, [Vec3A; 3]) {
+    let to_world = transform.affine();
+    (
+        to_world.transform_point3a(aabb.center),
+        [
+            to_world.matrix3.x_axis * aabb.half_extents.x,
+            to_world.matrix3.y_axis * aabb.half_extents.y,
+            to_world.matrix3.z_axis * aabb.half_extents.z,
+        ],
+    )
+}
+
+/// The part of the world where a caster can shade something `lamp` lights.
+///
+/// The lamp lights points inside its box, and it reads its shadow map only
+/// inside the map's rectangle. Both shapes are convex and hold the lamp, so
+/// everything between the lamp and such a point is inside both of them.
+fn lamp_volume(lamp: &SwtorLocalLightSource, at: Vec3A) -> Vec<(Vec3A, f32)> {
+    let ahead = Vec3A::from(lamp.dir);
+    let right = Vec3A::from(lamp.proj_right);
+    let up = Vec3A::from(lamp.proj_up);
+    let half = lamp.half_extents.max(Vec3::splat(0.1));
+    let mut planes = Vec::with_capacity(10);
+    let mut add = |normal: Vec3A, reach: f32| {
+        planes.push((normal, reach + LAMP_MARGIN_M - normal.dot(at)));
+    };
+    add(ahead, 0.0);
+    add(-ahead, half.z);
+    // A spot's light is not held to the sides of its box.
+    if matches!(
+        lamp.light_type,
+        SWTOR_LIGHT_TYPE_OMNI | SWTOR_LIGHT_TYPE_DIRECTIONAL
+    ) {
+        for (side, reach) in [(right, half.x), (up, half.y)] {
+            add(side, reach);
+            add(-side, reach);
+        }
+    }
+    if let Some(tan) = lamp.shadow_half_tangents() {
+        for (side, tan) in [(right, tan.x), (up, tan.y)] {
+            for side in [side, -side] {
+                add((ahead * tan + side).normalize(), 0.0);
+            }
+        }
+    }
+    planes
 }
 
 /// The convex outline of eight points, counterclockwise. The first point is
@@ -152,7 +231,7 @@ fn too_small_for_far_cascade(radius: f32, distance: f32) -> bool {
 /// Drops the casters that cannot shade what a cascade is sampled for. The
 /// lists stay sorted, which Bevy's extraction needs.
 fn cull_cascade_casters(
-    on: Res<CullCascadeCasters>,
+    on: Res<CullShadowCasters>,
     views: Query<(&GlobalTransform, &Projection)>,
     mut lights: Query<(
         &DirectionalLight,
@@ -203,13 +282,7 @@ fn cull_cascade_casters(
                         let Ok((aabb, transform, largest)) = casters.get(caster) else {
                             return true;
                         };
-                        let to_world = transform.affine();
-                        let centre = to_world.transform_point3a(aabb.center);
-                        let axes = [
-                            to_world.matrix3.x_axis * aabb.half_extents.x,
-                            to_world.matrix3.y_axis * aabb.half_extents.y,
-                            to_world.matrix3.z_axis * aabb.half_extents.z,
-                        ];
+                        let (centre, axes) = world_box(aabb, transform);
                         if far_cascade {
                             let own = (axes[0].length_squared()
                                 + axes[1].length_squared()
@@ -233,10 +306,49 @@ fn cull_cascade_casters(
     counts.set_if_neq(now);
 }
 
+/// Drops the casters that cannot shade what a lamp's shadow map is read for.
+/// The lists stay sorted, which Bevy's extraction needs.
+fn cull_lamp_casters(
+    on: Res<CullShadowCasters>,
+    mut lamps: Query<(
+        &SpotLight,
+        &GlobalTransform,
+        &ViewVisibility,
+        &SwtorLocalLightSource,
+        &mut VisibleMeshEntities,
+    )>,
+    casters: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
+    mut counts: ResMut<LampCasterCounts>,
+) {
+    let mut now = LampCasterCounts::default();
+    for (light, placed, seen, source, mut list) in &mut lamps {
+        // Bevy draws no map for a lamp whose reach the camera cannot see, and
+        // leaves its old list as it was.
+        if !light.shadow_maps_enabled || !seen.get() {
+            continue;
+        }
+        now.lamps += 1;
+        now.found += list.entities.len();
+        if on.0 {
+            let volume = lamp_volume(source, placed.translation_vec3a());
+            list.entities.retain(|&caster| {
+                // A caster without a box, or one never culled, stays.
+                let Ok((aabb, transform)) = casters.get(caster) else {
+                    return true;
+                };
+                let (centre, axes) = world_box(aabb, transform);
+                box_touches(&volume, centre, &axes)
+            });
+        }
+        now.drawn += list.entities.len();
+    }
+    counts.set_if_neq(now);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::camera::visibility::VisibleMeshEntities;
+    use bevy::camera::visibility::SetViewVisibility;
     use bevy::light::cascade::Cascade;
 
     const BOUNDS: [f32; 4] = [8.0, 32.0, 126.0, 500.0];
@@ -246,7 +358,7 @@ mod tests {
     fn scene(on: bool, spawn: impl FnOnce(&mut World) -> Vec<Entity>) -> (App, Entity, Entity) {
         let mut app = App::new();
         app.init_resource::<CascadeCasterCounts>()
-            .insert_resource(CullCascadeCasters(on))
+            .insert_resource(CullShadowCasters(on))
             .add_systems(Update, cull_cascade_casters);
         let world = app.world_mut();
         let view = world
@@ -319,6 +431,144 @@ mod tests {
             .filter(|(_, list)| list.entities.contains(&caster))
             .map(|(index, _)| index)
             .collect()
+    }
+
+    /// An omni lamp at the origin that looks straight down. Its box is 4 m
+    /// wide, 12 m long and 8 m deep, and its map is as narrow as the box's
+    /// proportions times `tan`.
+    fn test_lamp(tan: f32) -> SwtorLocalLightSource {
+        let (dir, proj_right, proj_up) = SwtorLocalLightSource::projection_basis(
+            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        );
+        SwtorLocalLightSource {
+            light_type: SWTOR_LIGHT_TYPE_OMNI,
+            color: [1.0; 3],
+            intensity: 1.0,
+            range: 8.0,
+            half_extents: Vec3::new(2.0, 6.0, 8.0),
+            inv_rear_falloff: 1.0,
+            dir,
+            proj_right,
+            proj_up,
+            inner_angle: 0.5,
+            outer_angle: 1.0,
+            shadow_angle: tan.atan(),
+            shadow_dead_zone: 0.1,
+            shadow_depth_bias: 0.015,
+            flags: viewer::swtor_lights::SWTOR_LIGHT_FLAG_CASTS_SHADOWS,
+            gobo_uv_rect: [0.0; 4],
+            falloff_v: -1.0,
+            ramp_v: -1.0,
+            room: "room_a".into(),
+            restrict_to_room: false,
+            fade: 1.0,
+            target_fade: 1.0,
+        }
+    }
+
+    fn touches(lamp: &SwtorLocalLightSource, at: Vec3, half: f32) -> bool {
+        let volume = lamp_volume(lamp, Vec3A::ZERO);
+        let axes = [Vec3A::X * half, Vec3A::Y * half, Vec3A::Z * half];
+        box_touches(&volume, Vec3A::from(at), &axes)
+    }
+
+    #[test]
+    fn a_lamp_draws_only_casters_in_its_box_and_its_picture() {
+        let lamp = test_lamp(1.0);
+        // A person under the lamp, and a pillar's edge at the side of the box.
+        assert!(touches(&lamp, Vec3::new(0.0, -6.0, 0.0), 0.3));
+        assert!(touches(&lamp, Vec3::new(2.6, -8.0, 0.0), 0.3));
+        // Beside the box, below it and above the lamp.
+        assert!(!touches(&lamp, Vec3::new(3.5, -8.0, 0.0), 0.3));
+        assert!(!touches(&lamp, Vec3::new(0.0, -9.5, 0.0), 0.3));
+        assert!(!touches(&lamp, Vec3::new(0.0, 1.5, 0.0), 0.3));
+        // The box is 6 m long to this side, but close below the lamp the
+        // picture is much narrower.
+        assert!(!touches(&lamp, Vec3::new(0.0, -1.0, 5.0), 0.3));
+        assert!(touches(&lamp, Vec3::new(0.0, -7.0, 5.0), 0.3));
+        // A spot's light has no sides of a box, only those of its picture.
+        let mut spot = test_lamp(4.0);
+        assert!(!touches(&spot, Vec3::new(5.0, -7.0, 0.0), 0.3));
+        spot.light_type = viewer::swtor_lights::SWTOR_LIGHT_TYPE_SPOT;
+        assert!(touches(&spot, Vec3::new(5.0, -7.0, 0.0), 0.3));
+    }
+
+    #[test]
+    fn a_lamps_list_is_trimmed_and_stays_sorted() {
+        let mut app = App::new();
+        app.init_resource::<LampCasterCounts>()
+            .insert_resource(CullShadowCasters(true))
+            .add_systems(Update, cull_lamp_casters);
+        let world = app.world_mut();
+        let mut casters: Vec<Entity> = (0..20)
+            .map(|i| {
+                let x = if i % 2 == 0 { 0.0 } else { 9.0 };
+                world.spawn(cube(Vec3::new(x, -5.0, 0.0), 0.5)).id()
+            })
+            .collect();
+        // One without a box and one never culled, both far away.
+        let far = Vec3::new(90.0, 0.0, 0.0);
+        casters.push(world.spawn(GlobalTransform::from_translation(far)).id());
+        casters.push(world.spawn((cube(far, 0.5), NoFrustumCulling)).id());
+        casters.sort_unstable();
+        let light = SpotLight {
+            shadow_maps_enabled: true,
+            ..default()
+        };
+        let list = VisibleMeshEntities { entities: casters };
+        let lamp = world
+            .spawn((light, GlobalTransform::IDENTITY, test_lamp(1.0), list))
+            .id();
+        world.get_mut::<ViewVisibility>(lamp).unwrap().set_visible();
+        app.update();
+        let kept = &app
+            .world()
+            .get::<VisibleMeshEntities>(lamp)
+            .unwrap()
+            .entities;
+        assert_eq!(kept.len(), 12);
+        assert!(kept.is_sorted());
+        let counts = LampCasterCounts {
+            lamps: 1,
+            found: 22,
+            drawn: 12,
+        };
+        assert_eq!(*app.world().resource::<LampCasterCounts>(), counts);
+    }
+
+    /// Whatever the lamp's turn, a caster is kept when it stands between the
+    /// lamp and a point its shadow map is read for.
+    #[test]
+    fn no_caster_that_shades_a_lit_point_is_dropped() {
+        let mut seed = 11u32;
+        let mut random = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for _ in 0..500 {
+            let mut lamp = test_lamp(0.3 + random() * 3.0);
+            let turn = Quat::from_euler(
+                EulerRot::YXZ,
+                random() * std::f32::consts::TAU,
+                random() * std::f32::consts::TAU,
+                random() * std::f32::consts::TAU,
+            );
+            (lamp.dir, lamp.proj_right, lamp.proj_up) =
+                SwtorLocalLightSource::projection_basis(turn);
+            lamp.half_extents = Vec3::new(
+                1.0 + random() * 9.0,
+                1.0 + random() * 9.0,
+                1.0 + random() * 9.0,
+            );
+            let tan = lamp.shadow_half_tangents().unwrap();
+            let ahead = random() * lamp.half_extents.z;
+            let x = (tan.x * ahead).min(lamp.half_extents.x) * (random() * 2.0 - 1.0);
+            let y = (tan.y * ahead).min(lamp.half_extents.y) * (random() * 2.0 - 1.0);
+            let lit = lamp.dir * ahead + lamp.proj_right * x + lamp.proj_up * y;
+            let half = 0.1 + random();
+            let offset = Vec3::new(random() - 0.5, random() - 0.5, random() - 0.5) * half;
+            assert!(touches(&lamp, lit * random() + offset, half));
+        }
     }
 
     #[test]

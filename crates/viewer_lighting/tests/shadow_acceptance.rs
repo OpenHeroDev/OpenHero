@@ -3,6 +3,9 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use swtor_world::lighting::{Lighting as SwtorLighting, Profile, RoomZone};
 use viewer::MainCamera;
+use viewer::swtor_lights::{
+    SWTOR_LIGHT_FLAG_DO_GRANNY, SWTOR_LIGHT_TYPE_OMNI, SWTOR_LIGHT_TYPE_SPOT, SwtorLocalLightSource,
+};
 use viewer::tune::{Lighting, Tunable, TuningPlugin};
 use viewer_lighting::{
     AreaLighting, LampShadowLimit, LightFocus, LoadedZone, RoomLamp, RoomLightSlot, RoomTransition,
@@ -50,9 +53,6 @@ fn test_lamp(room: &str, casts_shadows: bool) -> RoomLamp {
     RoomLamp {
         room: room.to_string(),
         strength: 1.0,
-        falloff_inner_scale: 1.0,
-        authored_inner_angle: None,
-        authored_outer_angle: None,
         restrict_to_room: true,
         casts_shadows,
         fade: 0.0,
@@ -60,20 +60,50 @@ fn test_lamp(room: &str, casts_shadows: bool) -> RoomLamp {
     }
 }
 
+/// A lamp of `light_type` with a reach of 10 m that looks straight down.
+fn test_source(light_type: u32) -> SwtorLocalLightSource {
+    let down = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let (dir, proj_right, proj_up) = SwtorLocalLightSource::projection_basis(down);
+    SwtorLocalLightSource {
+        light_type,
+        color: [1.0; 3],
+        intensity: 1.0,
+        range: 10.0,
+        half_extents: Vec3::splat(10.0),
+        inv_rear_falloff: 1.0,
+        dir,
+        proj_right,
+        proj_up,
+        inner_angle: 0.5,
+        outer_angle: 1.0,
+        shadow_angle: 1.0,
+        shadow_dead_zone: 0.1,
+        shadow_depth_bias: 0.015,
+        flags: SWTOR_LIGHT_FLAG_DO_GRANNY,
+        gobo_uv_rect: [0.0; 4],
+        falloff_v: -1.0,
+        ramp_v: -1.0,
+        room: "atrium".into(),
+        restrict_to_room: true,
+        fade: 0.0,
+        target_fade: 0.0,
+    }
+}
+
 #[test]
-fn spot_shadow_slot_allocation_across_presets_skips_non_shadow_lamps() {
+fn lamp_shadow_slots_go_to_casting_lamps_of_every_kind_across_presets() {
     if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
         return;
     }
     let defaults = Lighting::default();
-    assert_eq!(defaults.lamp_shadows_near, 2);
+    assert_eq!(defaults.lamp_shadows_near, 6);
     assert_eq!(defaults.lamp_shadow_reach, 30.0);
     Lighting::publish(defaults);
 
-    assert_eq!(lamp_shadow_count_with_limit(None), 2);
+    assert_eq!(lamp_shadow_count_with_limit(None), 6);
     assert_eq!(
         lamp_shadow_count_with_limit(Some(&LampShadowLimit(None))),
-        2
+        6
     );
 
     let mut app = App::new();
@@ -85,109 +115,53 @@ fn spot_shadow_slot_allocation_across_presets_skips_non_shadow_lamps() {
     app.world_mut()
         .spawn((MainCamera, GlobalTransform::from(Transform::IDENTITY)));
 
-    // Two nearer non-shadow-casting spot lamps and a nearer point lamp must never
-    // consume spot shadow slots ahead of shadow-casting spots inside reach.
-    let no_shadow_a = app
-        .world_mut()
-        .spawn((
-            GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -2.0)),
-            SpotLight::default(),
-            Visibility::Inherited,
-            test_lamp("atrium", false),
-        ))
-        .id();
-    let no_shadow_b = app
-        .world_mut()
-        .spawn((
-            GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -3.0)),
-            SpotLight::default(),
-            Visibility::Inherited,
-            test_lamp("atrium", false),
-        ))
-        .id();
-    let point_lamp = app
-        .world_mut()
-        .spawn((
-            GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -4.0)),
-            PointLight::default(),
-            Visibility::Inherited,
-            test_lamp("atrium", true),
-        ))
-        .id();
-
-    let shadow_spots: Vec<Entity> = [6.0_f32, 8.0, 10.0, 12.0]
-        .into_iter()
-        .map(|dist| {
-            app.world_mut()
-                .spawn((
-                    GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -dist)),
-                    SpotLight::default(),
-                    Visibility::Inherited,
-                    test_lamp("atrium", true),
-                ))
-                .id()
+    let mut spawn = |distance: f32, light_type: u32, casts: bool| {
+        app.world_mut()
+            .spawn((
+                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -distance)),
+                Visibility::Inherited,
+                test_lamp("atrium", casts),
+                test_source(light_type),
+            ))
+            .id()
+    };
+    // Two lamps near the camera that never cast must not use up a slot.
+    let silent = [
+        spawn(2.0, SWTOR_LIGHT_TYPE_OMNI, false),
+        spawn(3.0, SWTOR_LIGHT_TYPE_SPOT, false),
+    ];
+    let casting: Vec<Entity> = (0..20)
+        .map(|i| {
+            let kind = if i % 2 == 0 {
+                SWTOR_LIGHT_TYPE_OMNI
+            } else {
+                SWTOR_LIGHT_TYPE_SPOT
+            };
+            spawn(4.0 + i as f32, kind, true)
         })
         .collect();
+    // The camera is more than 30 m outside this lamp's reach.
+    let beyond_reach = spawn(50.0, SWTOR_LIGHT_TYPE_OMNI, true);
 
-    let beyond_reach = app
-        .world_mut()
-        .spawn((
-            GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -35.0)),
-            SpotLight::default(),
-            Visibility::Inherited,
-            test_lamp("atrium", true),
-        ))
-        .id();
-
-    let assert_state = |app: &App, expected_enabled: usize| {
-        assert!(
-            !app.world()
-                .get::<SpotLight>(no_shadow_a)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        assert!(
-            !app.world()
-                .get::<SpotLight>(no_shadow_b)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        assert!(
-            !app.world()
-                .get::<PointLight>(point_lamp)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        assert!(
-            !app.world()
-                .get::<SpotLight>(beyond_reach)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        for (idx, &entity) in shadow_spots.iter().enumerate() {
-            let enabled = app
-                .world()
-                .get::<SpotLight>(entity)
-                .unwrap()
-                .shadow_maps_enabled;
-            assert_eq!(
-                enabled,
-                idx < expected_enabled,
-                "spot index {idx} expected shadow_maps_enabled={} when limit={expected_enabled}",
-                idx < expected_enabled
-            );
-        }
-    };
-
-    // Unset LampShadowLimit falls back to tuned default (2).
-    app.update();
-    assert_state(&app, 2);
-
-    // Low preset (1), High preset (4), Medium preset (2).
-    for limit in [1usize, 4, 2] {
-        app.world_mut().resource_mut::<LampShadowLimit>().0 = Some(limit);
+    // The tuned default, then some limits. Without a limit, all 20 lamps cast.
+    for (limit, slots) in [
+        (None, 6),
+        (Some(2), 2),
+        (Some(EVERY_LAMP), 20),
+        (Some(6), 6),
+    ] {
+        app.world_mut().resource_mut::<LampShadowLimit>().0 = limit;
         app.update();
-        assert_state(&app, limit);
+        let casts = |lamp: Entity| {
+            app.world()
+                .get::<SpotLight>(lamp)
+                .is_some_and(|light| light.shadow_maps_enabled)
+        };
+        for (index, &lamp) in casting.iter().enumerate() {
+            assert_eq!(casts(lamp), index < slots, "lamp {index} of {slots}");
+        }
+        assert!(!silent.iter().any(|&lamp| casts(lamp)));
+        assert!(!casts(beyond_reach));
     }
 }
 

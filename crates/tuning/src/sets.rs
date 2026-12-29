@@ -51,13 +51,16 @@ crate::tunables! {
         /// radians.
         lamp_inner_angle: f32 = 1.16,
         /// The angle from a lamp's axis where its cone ends, in radians.
-        /// The viewer holds it to at most 1.4, because a wider cone breaks
-        /// the lamp's shadow map and makes rooms flicker.
+        /// The viewer holds it to at most 1.4, because a directional lamp's
+        /// shadow map is this wide.
         lamp_outer_angle: f32 = 1.4,
-        /// How many lamps near the camera cast shadows. Each one is a shadow
-        /// map redrawn every frame. `OPENHERO_LAMP_SHADOWS` overrides it.
-        lamp_shadows_near: usize = 2,
-        /// How near a lamp must be to the camera to cast a shadow, in metres.
+        /// How many lamps cast shadows at once, when the Shadow Quality option
+        /// does not say. Each one is a shadow map redrawn every frame.
+        /// `OPENHERO_LAMP_SHADOWS` overrides it.
+        lamp_shadows_near: usize = 6,
+        /// How far the camera may be outside a lamp's reach for the lamp to
+        /// cast a shadow, in metres. The game's lamp shadows have faded out
+        /// at 30.
         lamp_shadow_reach: f32 = 30.0,
         /// How far the camera's light clusters reach, in metres.
         cluster_far: f32 = 250.0,
@@ -321,10 +324,10 @@ mod tests {
     #[test]
     fn lighting_defaults_match_checked_in_lamp_shadow_limits() {
         let defaults = Lighting::default();
-        assert_eq!(defaults.lamp_shadows_near, 2);
+        assert_eq!(defaults.lamp_shadows_near, 6);
         assert_eq!(defaults.lamp_shadow_reach, 30.0);
         let (checked_in_values, _) = checked_in::<Lighting>();
-        assert_eq!(checked_in_values.lamp_shadows_near, 2);
+        assert_eq!(checked_in_values.lamp_shadows_near, 6);
         assert_eq!(checked_in_values.lamp_shadow_reach, 30.0);
     }
 }

@@ -468,7 +468,9 @@ fn fragment(
             if sun_mask < 1.0 && !swtor_preview_view() {
                 swtor_set_sun_mask(sun_mask);
             }
-            swtor_set_occlusion(swtor_uber_ao(swtor_sample_ssao(pbr_input.frag_coord.xy)));
+            // The lamps take the raw occlusion, and the sun takes the curved one.
+            let ssao = swtor_sample_ssao(pbr_input.frag_coord.xy);
+            swtor_set_occlusion(swtor_uber_ao(ssao));
             swtor_set_surface_room(ramp_texture);
             let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
             for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
@@ -481,7 +483,7 @@ fn fragment(
                 }
                 lamps = lamps + swtor_eval_uber_local_light_one(
                     pbr_input, N, geom_N, V, diffuse_srgb, gloss, view_z,
-                    uber_ext.spec_power_scale, uber_ext.apply_contrast_gamma != 0u, SWTOR_SURFACE_GRANNY,
+                    uber_ext.spec_power_scale, uber_ext.apply_contrast_gamma != 0u, SWTOR_SURFACE_GRANNY, ssao,
                     swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
                     swtor_falloff_ramp_texture, ramp_sampler,
                 );

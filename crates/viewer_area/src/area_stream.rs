@@ -14,9 +14,9 @@ pub const BOUNTY_HUNTER_SHIP: &str = "4611686051849071023";
 pub struct TargetMarker;
 
 /// Render layer for main-camera-occluded props that must continue casting
-/// directional shadows. `MainCamera` renders `[0, 2]` (excluding `14`), while
-/// shadow-casting `DirectionalLight`s render `[0, 14]`.
-pub const SHADOW_ONLY_RENDER_LAYER: usize = 14;
+/// shadows. `MainCamera` renders `[0, 2]` (excluding `14`), while the sun and
+/// the lamps that cast shadows render `[0, 14]`.
+pub use viewer_lighting::SHADOW_ONLY_RENDER_LAYER;
 
 /// Owning lowercase room name for a static area prop.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
@@ -7673,6 +7673,9 @@ pub struct PropOcclusionCache {
     pub last_draw_setting: Option<f32>,
     pub cached_outdoor_rooms: std::collections::HashSet<String>,
     pub cached_outdoor_built: bool,
+    /// The lamps that cast shadows now: where each one is and how far in
+    /// metres it reaches.
+    pub casting_lamps: Vec<(Entity, Vec3, f32)>,
 }
 
 #[cfg(test)]
@@ -7694,6 +7697,15 @@ const SHADOW_DIST_OUT_MARGIN_M: f32 = 15.0;
 const SHADOW_DIST_IN_MARGIN_M: f32 = 5.0;
 const MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME: usize = 32;
 
+/// Whether a prop with these bounds can be in the shadow map of a lamp.
+fn near_casting_lamp(lamps: &[(Entity, Vec3, f32)], bounds: &Box3) -> bool {
+    lamps
+        .iter()
+        .any(|&(_, at, reach)| bounds.distance_sq(at.to_array()) <= reach * reach)
+}
+
+/// Takes a prop far from the camera out of the shadow maps, or puts it back.
+/// A prop near a lamp that casts shadows (`near_lamp`) always stays in.
 #[allow(clippy::too_many_arguments)]
 fn apply_prop_shadow_distance_transition(
     commands: &mut Commands,
@@ -7704,10 +7716,12 @@ fn apply_prop_shadow_distance_transition(
     prop_dist_sq: f32,
     shadow_out_sq: f32,
     shadow_in_sq: f32,
+    near_lamp: bool,
     shadow_transitions_left: &mut usize,
 ) {
-    let needs_suppress = !shadow_dist_suppressed[idx] && prop_dist_sq > shadow_out_sq;
-    let needs_restore = shadow_dist_suppressed[idx] && prop_dist_sq < shadow_in_sq;
+    let suppressed = shadow_dist_suppressed[idx];
+    let needs_suppress = !suppressed && !near_lamp && prop_dist_sq > shadow_out_sq;
+    let needs_restore = suppressed && (near_lamp || prop_dist_sq < shadow_in_sq);
     if !needs_suppress && !needs_restore {
         return;
     }
@@ -7789,6 +7803,10 @@ pub fn occlude(
         (&PropDetail, &mut bevy::camera::visibility::RenderLayers),
         (Without<AreaProp>, Without<DirectionalLight>),
     >,
+    lamps: Query<
+        (Entity, &GlobalTransform, &SpotLight),
+        With<viewer::swtor_lights::SwtorLocalLightSource>,
+    >,
     mut mip_stream: Option<ResMut<crate::uploads::MipStreamState>>,
     mut cache: Local<PropOcclusionCache>,
 ) {
@@ -7846,6 +7864,18 @@ pub fn occlude(
         }
     }
     let max_shadow_dist_sq = max_shadow_dist * max_shadow_dist;
+    // The props are chosen again when other lamps cast, also while the camera
+    // is still.
+    let mut casting_lamps: Vec<(Entity, Vec3, f32)> = lamps
+        .iter()
+        .filter(|(_, _, light)| light.shadow_maps_enabled)
+        .map(|(lamp, at, light)| (lamp, at.translation(), light.range))
+        .collect();
+    casting_lamps.sort_unstable_by_key(|&(lamp, _, _)| lamp);
+    if cache.casting_lamps != casting_lamps {
+        cache.casting_lamps = casting_lamps;
+        cache.last_view = None;
+    }
 
     if area_lighting.as_ref().is_some_and(|al| al.is_changed()) || !cache.cached_outdoor_built {
         let known = cache.cached_outdoor_rooms.len();
@@ -7974,13 +8004,18 @@ pub fn occlude(
         occluder_count = cache.last_occluder_count;
         if cache.has_pending_shadow_transitions {
             cache.has_pending_shadow_transitions = false;
-            if has_dir_shadows {
+            if has_dir_shadows || !cache.casting_lamps.is_empty() {
                 let shadow_out_sq = (max_shadow_dist + SHADOW_DIST_OUT_MARGIN_M).powi(2);
                 let shadow_in_sq = (max_shadow_dist + SHADOW_DIST_IN_MARGIN_M).powi(2);
                 let mut shadow_transitions_left = MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME;
                 for idx in 0..cache.entities.len() {
                     if cache.is_shadow_caster[idx] {
                         let prop_dist_sq = cache.bounds[idx].distance_sq(eye);
+                        let near_lamp = prop_dist_sq > shadow_in_sq
+                            && near_casting_lamp(&cache.casting_lamps, &cache.bounds[idx]);
+                        if !has_dir_shadows && !near_lamp {
+                            continue;
+                        }
                         apply_prop_shadow_distance_transition(
                             &mut commands,
                             &cache.entities,
@@ -7990,6 +8025,7 @@ pub fn occlude(
                             prop_dist_sq,
                             shadow_out_sq,
                             shadow_in_sq,
+                            near_lamp,
                             &mut shadow_transitions_left,
                         );
                     }
@@ -8317,7 +8353,11 @@ pub fn occlude(
 
         for idx in 0..cache.entities.len() {
             let prop_dist_sq = cache.bounds[idx].distance_sq(eye);
-            if has_dir_shadows && cache.is_shadow_caster[idx] {
+            // Only a far prop's place in the shadow maps depends on the lamps.
+            let far_lamp_caster = cache.is_shadow_caster[idx]
+                && prop_dist_sq > shadow_in_sq
+                && near_casting_lamp(&cache.casting_lamps, &cache.bounds[idx]);
+            if (has_dir_shadows || far_lamp_caster) && cache.is_shadow_caster[idx] {
                 apply_prop_shadow_distance_transition(
                     &mut commands,
                     &cache.entities,
@@ -8327,6 +8367,7 @@ pub fn occlude(
                     prop_dist_sq,
                     shadow_out_sq,
                     shadow_in_sq,
+                    far_lamp_caster,
                     &mut shadow_transitions_left,
                 );
             }
@@ -8364,10 +8405,11 @@ pub fn occlude(
                 PropVisState::Visible
             } else {
                 hidden += 1;
-                let keep_shadow = has_dir_shadows
-                    && cache.is_shadow_caster[idx]
+                let keep_shadow = cache.is_shadow_caster[idx]
                     && !cache.detail_out[idx]
-                    && prop_dist_sq <= max_shadow_dist_sq;
+                    && ((has_dir_shadows && prop_dist_sq <= max_shadow_dist_sq)
+                        || far_lamp_caster
+                        || near_casting_lamp(&cache.casting_lamps, &cache.bounds[idx]));
                 if keep_shadow {
                     PropVisState::ShadowOnly
                 } else {
@@ -12369,6 +12411,21 @@ mod m4_tests {
                 bevy::camera::visibility::RenderLayers::layer(0),
             ))
             .id();
+        // This one also lost its shadow by its distance from the camera.
+        let far_prop = app
+            .world_mut()
+            .spawn((
+                AreaProp {
+                    bounds: Box3::new([22.0, 0.0, -2.0], [26.0, 4.0, 2.0]),
+                    occluder: None,
+                },
+                PropRoom("room_b".to_string()),
+                Visibility::Inherited,
+                bevy::camera::visibility::RenderLayers::layer(0),
+                bevy::light::NotShadowCaster,
+                ShadowDistanceSuppressed,
+            ))
+            .id();
 
         app.update();
 
@@ -12389,7 +12446,77 @@ mod m4_tests {
             "sealed interior with no outdoor rooms visible must set hide_outdoor"
         );
 
+        // A lamp that casts shadows and reaches the props keeps both in its
+        // map, although the camera does not move. One that ends short of them
+        // does not.
+        let spawn_lamp = |app: &mut App, reach: f32| {
+            let at = Vec3::new(20.0, 3.0, 0.0);
+            app.world_mut()
+                .spawn((
+                    SpotLight {
+                        shadow_maps_enabled: true,
+                        range: reach,
+                        ..default()
+                    },
+                    GlobalTransform::from(Transform::from_translation(at)),
+                    test_lamp_source(reach),
+                ))
+                .id()
+        };
+        let in_shadow_maps = |app: &App, prop: Entity| {
+            *app.world().get::<Visibility>(prop).unwrap() == Visibility::Inherited
+                && *app
+                    .world()
+                    .get::<bevy::camera::visibility::RenderLayers>(prop)
+                    .unwrap()
+                    == bevy::camera::visibility::RenderLayers::layer(SHADOW_ONLY_RENDER_LAYER)
+                && !app
+                    .world()
+                    .entity(prop)
+                    .contains::<bevy::light::NotShadowCaster>()
+        };
+        let short = spawn_lamp(&mut app, 1.0);
+        app.update();
+        assert!(!in_shadow_maps(&app, culled_prop));
+        assert!(!in_shadow_maps(&app, far_prop));
+        app.world_mut().despawn(short);
+        let lamp = spawn_lamp(&mut app, 10.0);
+        app.update();
+        assert!(in_shadow_maps(&app, culled_prop));
+        assert!(in_shadow_maps(&app, far_prop));
+        app.world_mut().despawn(lamp);
+        app.update();
+        assert!(!in_shadow_maps(&app, culled_prop));
+
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// A lamp that lights `reach` metres all around it.
+    fn test_lamp_source(reach: f32) -> viewer::swtor_lights::SwtorLocalLightSource {
+        viewer::swtor_lights::SwtorLocalLightSource {
+            light_type: viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI,
+            color: [1.0; 3],
+            intensity: 1.0,
+            range: reach,
+            half_extents: Vec3::splat(reach),
+            inv_rear_falloff: 1.0,
+            dir: Vec3::NEG_Y,
+            proj_right: Vec3::X,
+            proj_up: Vec3::Z,
+            inner_angle: 0.5,
+            outer_angle: 1.0,
+            shadow_angle: 1.0,
+            shadow_dead_zone: 0.1,
+            shadow_depth_bias: 0.015,
+            flags: viewer::swtor_lights::SWTOR_LIGHT_FLAG_CASTS_SHADOWS,
+            gobo_uv_rect: [0.0; 4],
+            falloff_v: -1.0,
+            ramp_v: -1.0,
+            room: "room_b".into(),
+            restrict_to_room: false,
+            fade: 1.0,
+            target_fade: 1.0,
+        }
     }
 
     /// Levels of a prop 1.5 m around (0, 1, -100) that change 30 m and 80 m

@@ -263,7 +263,9 @@ fn fragment(
     let sky_refl_scale = select(0.35, room_params.y, room_params.w > 0.5);
     // The game's world ambient-occlusion curve. The cutscene key and
     // ambient are scaled by `0.25 + 0.75 * ao`.
-    let ao = swtor_uber_ao(swtor_sample_ssao(pbr_input.frag_coord.xy));
+    // The lamps take the raw occlusion.
+    let ssao = swtor_sample_ssao(pbr_input.frag_coord.xy);
+    let ao = swtor_uber_ao(ssao);
     let css_ao = 0.25 + 0.75 * ao;
     let ao_sq = ao * ao;
 
@@ -367,7 +369,7 @@ fn fragment(
         }
         lit_srgb = lit_srgb + swtor_eval_uber_local_light_one(
             pbr_input, N, geom_N, V, diffuse_srgb, gloss, view_z,
-            63.0, false, SWTOR_SURFACE_CHARACTER,
+            63.0, false, SWTOR_SURFACE_CHARACTER, ssao,
             swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
         );
     }

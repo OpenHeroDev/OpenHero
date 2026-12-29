@@ -653,7 +653,7 @@ fn main() {
     let point_shadow_size = scene_setup::point_shadow_size(shadow_tier);
     // Bevy packs shadow-casting SpotLight textures into layers of the shadow map array.
     // The active Shadow Quality preset controls both the directional shadow map resolution
-    // and the nearby spot-light shadow budget (`LampShadowLimit`).
+    // and whether the lamps cast shadows (`LampShadowLimit`).
     app.insert_resource(bevy::light::DirectionalLightShadowMap {
         size: game.menu.gameplay.graphics.shadow_map_size(),
     })
@@ -663,6 +663,9 @@ fn main() {
     .insert_resource(viewer_lighting::LampShadowLimit(Some(
         shadow_spec.lamp_shadows_near,
     )))
+    .insert_resource(viewer_lighting::LitLampLimit(
+        game.menu.gameplay.graphics.lit_lamps(),
+    ))
     .insert_resource(viewer_lighting::ShadowQualityTier(shadow_tier))
     .insert_resource(Time::<Fixed>::from_hz(1000.0 / sim::TICK as f64))
     .insert_resource(ClearColor(Color::srgba(0.03, 0.05, 0.09, 0.0)))

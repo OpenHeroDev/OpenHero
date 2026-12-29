@@ -247,7 +247,7 @@ fn fragment(
         }
         lit_srgb = lit_srgb + swtor_eval_uber_local_light_one(
             pbr_input, N, geom_N, V, vec3<f32>(0.0), gloss, view_z,
-            63.0, false, SWTOR_SURFACE_GRANNY,
+            63.0, false, SWTOR_SURFACE_GRANNY, 1.0,
             swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
             swtor_falloff_ramp_texture, ramp_sampler,
         );

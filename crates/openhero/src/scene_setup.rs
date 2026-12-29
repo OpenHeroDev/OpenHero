@@ -162,6 +162,7 @@ pub(crate) fn sync_shadow_settings(
     mut shadow_map: Option<ResMut<bevy::light::DirectionalLightShadowMap>>,
     mut point_shadow_map: Option<ResMut<bevy::light::PointLightShadowMap>>,
     mut lamp_limit: Option<ResMut<viewer_lighting::LampShadowLimit>>,
+    mut lit_lamps: Option<ResMut<viewer_lighting::LitLampLimit>>,
     mut quality_tier: Option<ResMut<viewer_lighting::ShadowQualityTier>>,
     mut foliage_shadows: Option<ResMut<viewer::vegetation::FoliageShadowsEnabled>>,
     mut last_cascades: Local<Option<(u32, usize, usize)>>,
@@ -196,6 +197,9 @@ pub(crate) fn sync_shadow_settings(
         && limit.0 != Some(spec.lamp_shadows_near)
     {
         limit.0 = Some(spec.lamp_shadows_near);
+    }
+    if let Some(lit) = lit_lamps.as_mut() {
+        lit.set_if_neq(viewer_lighting::LitLampLimit(graphics.lit_lamps()));
     }
     if let Some(qt) = quality_tier.as_deref_mut()
         && qt.0 != tier
@@ -531,22 +535,15 @@ pub(crate) fn setup(
             let room_lamp = RoomLamp {
                 room: lamp.room.to_ascii_lowercase(),
                 strength: lamp.intensity,
-                falloff_inner_scale: falloff_scale,
-                authored_inner_angle: lamp.inner_angle,
-                authored_outer_angle: lamp.outer_angle,
                 restrict_to_room: lamp.restrict_to_room,
                 casts_shadows: lamp.casts_shadows,
                 fade: 0.0,
                 target_fade: 0.0,
             };
-            // Bevy `SpotLight` components are attached dynamically by
-            // `viewer_lighting::shadow_near_lamps` only to active shadow-casting
-            // lamps, avoiding unnecessary Bevy light clustering for non-shadow lamps.
-            let transform = if lamp.light_type == swtor_world::lighting::LightType::Omni {
-                Transform::from_translation(pos)
-            } else {
-                Transform::from_translation(pos).with_rotation(turn)
-            };
+            // `viewer_lighting::shadow_near_lamps` adds a Bevy `SpotLight` to the
+            // lamps that get a shadow map, and only to those. The map of every
+            // kind of lamp looks along the lamp's own direction.
+            let transform = Transform::from_translation(pos).with_rotation(turn);
             commands.spawn((transform, Visibility::Hidden, room_lamp, swtor_source));
         }
         // Spawn dynamic `_fxLightList` point lights declared by area
@@ -1434,7 +1431,7 @@ mod tests {
         );
         assert_eq!(
             app.world().resource::<viewer_lighting::LampShadowLimit>().0,
-            Some(1)
+            Some(0)
         );
         assert_eq!(
             app.world()
@@ -1459,7 +1456,7 @@ mod tests {
         );
         assert_eq!(
             app.world().resource::<viewer_lighting::LampShadowLimit>().0,
-            Some(2)
+            Some(viewer_lighting::EVERY_LAMP)
         );
         assert_eq!(
             app.world()
@@ -1484,7 +1481,7 @@ mod tests {
         );
         assert_eq!(
             app.world().resource::<viewer_lighting::LampShadowLimit>().0,
-            Some(4)
+            Some(viewer_lighting::EVERY_LAMP)
         );
         assert_eq!(
             app.world()

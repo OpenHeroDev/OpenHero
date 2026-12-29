@@ -733,9 +733,12 @@ pub struct Lamp {
     pub inner_angle: Option<f32>,
     /// Authored outer cone half-angle in radians (`0x8fbc0a98`), when present.
     pub outer_angle: Option<f32>,
-    /// Shadow frustum angle in radians (`0xea6e4f13`), clamped `[0.7853982, 1.5707964]`.
+    /// The half angle in radians that a lamp's shadow map has along an axis on
+    /// which its box is as wide as it is deep. It is the authored angle
+    /// (`0xea6e4f13`) with the lamp's `Range` worked in ([`lamp_shadow_angle`]).
     pub shadow_angle: Option<f32>,
-    /// Shadow dead-zone distance (`0x1be9d670`), clamped to at least `0.01`.
+    /// How far in metres from the lamp its shadow map starts (`0x1be9d670`).
+    /// It is at least 0.1 m.
     pub shadow_dead_zone: f32,
     /// Shadow depth-bias modifier (`0x00e272d3`).
     pub shadow_depth_bias_modifier: f32,
@@ -825,11 +828,12 @@ impl Lamp {
                 .filter(|v| v.is_finite() && *v > 0.0 && *v <= std::f32::consts::FRAC_PI_2),
             shadow_angle: f32_prop(instance, LAMP_SHADOW_ANGLE)
                 .filter(|v| v.is_finite())
-                .map(|v| v.clamp(std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_2)),
+                .map(|v| lamp_shadow_angle(v, range_he)),
             shadow_dead_zone: f32_prop(instance, LAMP_SHADOW_DEAD_ZONE)
                 .filter(|v| v.is_finite())
-                .map(|v| v.max(0.01))
-                .unwrap_or(0.01),
+                .unwrap_or(0.0)
+                .max(0.01)
+                * GR2_TO_METRES,
             shadow_depth_bias_modifier: f32_prop(instance, LAMP_SHADOW_DEPTH_BIAS_MODIFIER)
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0),
@@ -874,6 +878,22 @@ fn lamp_reach(scale: Option<[f32; 3]>, range: Option<f32>) -> ([f32; 3], f32) {
         .max(half_extents[2])
         .clamp(0.1, 200.0);
     (half_extents, range)
+}
+
+/// The half angle of a lamp's shadow map, from its authored angle and its
+/// `Range`, both as stored. An angle of 0 or less acts as 45 degrees, and one
+/// over 90 degrees acts as 90 degrees. The game multiplies the angle's tangent
+/// by the range, and a missing range acts as 1.
+pub fn lamp_shadow_angle(authored: f32, range: Option<f32>) -> f32 {
+    let half = if authored <= 0.0 {
+        std::f32::consts::FRAC_PI_4
+    } else {
+        authored
+    };
+    if half >= std::f32::consts::FRAC_PI_2 {
+        return std::f32::consts::FRAC_PI_2;
+    }
+    (half.tan() * range.unwrap_or(1.0)).atan()
 }
 
 /// One light property's value as a placeable record stores it. A record
@@ -950,6 +970,7 @@ impl Lamp {
         let range = float("Range").filter(|r| r.is_finite() && *r > 0.01);
         let scale =
             scale.filter(|s| s.iter().all(|v| v.is_finite()) && s.iter().any(|v| v.abs() > 0.001));
+        let shadow_range = range;
         let (half_extents, range) = lamp_reach(scale, range);
         let light_type = match named("LightType") {
             Some(LampValue::Text(t)) => LightType::from_str_name(t),
@@ -975,8 +996,8 @@ impl Lamp {
             outer_angle: None,
             shadow_angle: float("ShadowAngle")
                 .filter(|v| v.is_finite())
-                .map(|v| v.clamp(std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_2)),
-            shadow_dead_zone: 0.01,
+                .map(|v| lamp_shadow_angle(v, shadow_range)),
+            shadow_dead_zone: 0.01 * GR2_TO_METRES,
             shadow_depth_bias_modifier: 0.0,
             source_offset: float("SourceOffset")
                 .filter(|v| v.is_finite())
@@ -2968,6 +2989,20 @@ mod tests {
         let lamp = Lamp::of("commons", LIGHT_ASSET, &bare).unwrap();
         assert_eq!(lamp.colour, [1.0; 3]);
         assert_eq!(lamp.intensity, 1.0);
+    }
+
+    #[test]
+    fn a_lamps_shadow_angle_takes_in_its_range() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        // The tangent of the angle is multiplied by the range.
+        let angle = lamp_shadow_angle(FRAC_PI_4, Some(1.5));
+        assert!((angle.tan() - 1.5).abs() < 1e-5);
+        assert!(near(lamp_shadow_angle(0.6, None), 0.6));
+        // An angle of 0 or less counts as 45 degrees, and 90 is the most.
+        assert!(near(lamp_shadow_angle(0.0, Some(2.0)), 2f32.atan()));
+        assert!(near(lamp_shadow_angle(-1.0, None), FRAC_PI_4));
+        assert_eq!(lamp_shadow_angle(3.0, Some(0.5)), FRAC_PI_2);
     }
 
     #[test]

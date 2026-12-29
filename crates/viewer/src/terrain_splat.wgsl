@@ -374,7 +374,7 @@ fn fragment(
                 }
                 lamps = lamps + swtor_eval_uber_local_light_one(
                     pbr_input, N, WN, V, albedo_srgb, gloss, view_z,
-                    63.0, true, SWTOR_SURFACE_HEIGHTMAP,
+                    63.0, true, SWTOR_SURFACE_HEIGHTMAP, 1.0,
                     swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
                     swtor_falloff_ramp_texture, ramp_sampler,
                 );

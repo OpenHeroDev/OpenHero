@@ -559,6 +559,12 @@ pub struct SwtorLocalLightsResource {
     pub falloff_ramp_height: u32,
 }
 
+/// A lamp whose shadow map would have a half angle with this tangent or more
+/// gets no map. Such a map is almost 180 degrees wide, so everything in it
+/// shrinks to nothing and it shows no shadow. The game's default angle is one
+/// of these.
+pub const LAMP_SHADOW_TAN_MAX: f32 = 100.0;
+
 /// Component placed on every spawned `.lit` lamp and `_fxLightList` light so
 /// `viewer_lighting` can pack all active lights directly into the GPU storage
 /// buffer without Bevy candela conversion or a 96-lamp cap.
@@ -575,7 +581,10 @@ pub struct SwtorLocalLightSource {
     pub proj_up: Vec3,
     pub inner_angle: f32,
     pub outer_angle: f32,
+    /// The half angle in radians of the lamp's shadow map along an axis on
+    /// which its box is as wide as it is deep, with the lamp's range worked in.
     pub shadow_angle: f32,
+    /// How far in metres from the lamp its shadow map starts.
     pub shadow_dead_zone: f32,
     pub shadow_depth_bias: f32,
     pub flags: u32,
@@ -661,6 +670,71 @@ impl SwtorLocalLightSource {
         (dir, right, up)
     }
 
+    /// The tangent of [`Self::shadow_angle`], from 0 to
+    /// [`LAMP_SHADOW_TAN_MAX`].
+    fn shadow_tan(&self) -> f32 {
+        // The tangent of the nearest `f32` to a right angle is negative.
+        if self.shadow_angle >= std::f32::consts::FRAC_PI_2 - 1e-3 {
+            return LAMP_SHADOW_TAN_MAX;
+        }
+        self.shadow_angle.max(0.0).tan().min(LAMP_SHADOW_TAN_MAX)
+    }
+
+    /// Whether the lamp can have a shadow map at all.
+    pub fn can_have_shadow_map(&self) -> bool {
+        self.light_type == SWTOR_LIGHT_TYPE_DIRECTIONAL || self.shadow_tan() < LAMP_SHADOW_TAN_MAX
+    }
+
+    /// The tangents of the half angles of the lamp's shadow map along
+    /// `proj_right` and `proj_up`. The map looks along `dir`. A directional
+    /// lamp has no such angles.
+    pub fn shadow_half_tangents(&self) -> Option<Vec2> {
+        if self.light_type == SWTOR_LIGHT_TYPE_DIRECTIONAL {
+            return None;
+        }
+        let half = self.half_extents.max(Vec3::splat(0.1));
+        Some(Vec2::new(half.x, half.y) * (self.shadow_tan() / half.z))
+    }
+
+    /// The outer angle of the Bevy spot light that draws the lamp's shadow
+    /// map, at most `max` radians.
+    ///
+    /// Bevy's map is a square, and only the light's direction sets how the
+    /// square is turned around that direction. The angle is wide enough for
+    /// the square to hold the whole rectangle of
+    /// [`Self::shadow_half_tangents`].
+    pub fn shadow_cone_angle(&self, max: f32) -> f32 {
+        let Some(tan) = self.shadow_half_tangents() else {
+            return self.outer_angle.min(max);
+        };
+        let back = -self.dir;
+        let reach = |back: Vec3| {
+            let map = bevy::light::orthonormalize(Dir3::new(back).unwrap_or(Dir3::Y));
+            let along = |axis: Vec3| {
+                self.proj_right.dot(axis).abs() * tan.x + self.proj_up.dot(axis).abs() * tan.y
+            };
+            along(map.x_axis).max(along(map.y_axis))
+        };
+        // The square turns when the direction's z changes its sign. Rounding
+        // can do that to a z of almost 0, so such a lamp takes the wider one.
+        let mut widest = reach(back);
+        if back.z.abs() < 1e-4 {
+            widest = widest.max(reach(Vec3::new(back.x, back.y, -back.z)));
+        }
+        widest.atan().clamp(0.01, max)
+    }
+
+    /// How far in metres the lamp lights anything. An omni or a directional
+    /// lamp lights its whole box, out to the corners.
+    pub fn lit_reach(&self) -> f32 {
+        match self.light_type {
+            SWTOR_LIGHT_TYPE_OMNI | SWTOR_LIGHT_TYPE_DIRECTIONAL => {
+                self.half_extents.length().max(self.range)
+            }
+            _ => self.range,
+        }
+    }
+
     /// Converts this source light into its GPU record at world position `pos`,
     /// optionally packing the matched Bevy shadow-light index hint into `meta.w`.
     pub fn to_gpu_with_shadow_index(
@@ -722,8 +796,7 @@ impl SwtorLocalLightSource {
             map_and_shadow: Vec4::new(
                 self.falloff_v,
                 self.ramp_v,
-                self.shadow_angle
-                    .clamp(std::f32::consts::FRAC_PI_4, std::f32::consts::FRAC_PI_2),
+                self.shadow_tan(),
                 self.shadow_dead_zone.max(0.01),
             ),
             extents_rear: Vec4::new(half_extents.x, half_extents.y, half_extents.z, inv_rear),
@@ -969,7 +1042,7 @@ mod tests {
         assert!((gpu.color_intensity.x - 1.35).abs() < 1e-4);
         assert!((gpu.color_intensity.y - 0.75).abs() < 1e-4);
         assert!((gpu.color_intensity.z - 0.30).abs() < 1e-4);
-        assert!((gpu.map_and_shadow.z - 1.2).abs() < 1e-4);
+        assert!((gpu.map_and_shadow.z - 1.2_f32.tan()).abs() < 1e-4);
         assert!((gpu.map_and_shadow.w - 0.25).abs() < 1e-4);
         assert!((gpu.extents_rear.x - 9.0).abs() < 1e-4);
         assert!((gpu.extents_rear.y - 12.0).abs() < 1e-4);
@@ -980,6 +1053,172 @@ mod tests {
         omni.light_type = SWTOR_LIGHT_TYPE_OMNI;
         let omni_gpu = omni.to_gpu(Vec3::ZERO, 1.0, false, 8);
         assert!((omni_gpu.extents_rear.w - 5.0).abs() < 1e-4);
+    }
+
+    /// A casting omni lamp of the Jedi Temple on Tython. The scale and the
+    /// turn in degrees are as the room stores them.
+    fn temple_lamp(
+        scale: [f32; 3],
+        turn: [f32; 3],
+        range: f32,
+        angle: f32,
+    ) -> SwtorLocalLightSource {
+        let rotation = crate::model::placement_rotation(turn);
+        let (dir, proj_right, proj_up) = SwtorLocalLightSource::projection_basis(rotation);
+        let half_extents = Vec3::from(scale) * range * 10.0;
+        SwtorLocalLightSource {
+            light_type: SWTOR_LIGHT_TYPE_OMNI,
+            color: [1.0; 3],
+            intensity: 0.75,
+            range: half_extents.max_element(),
+            half_extents,
+            inv_rear_falloff: 1.0,
+            dir,
+            proj_right,
+            proj_up,
+            inner_angle: 0.5,
+            outer_angle: 1.4,
+            shadow_angle: swtor_world::lighting::lamp_shadow_angle(angle, Some(range)),
+            shadow_dead_zone: 0.1,
+            shadow_depth_bias: 0.015,
+            flags: SWTOR_LIGHT_FLAG_CASTS_SHADOWS | SWTOR_LIGHT_FLAG_DO_GRANNY,
+            gobo_uv_rect: [0.0; 4],
+            falloff_v: -1.0,
+            ramp_v: -1.0,
+            room: "academy_interior".into(),
+            restrict_to_room: false,
+            fade: 1.0,
+            target_fade: 1.0,
+        }
+    }
+
+    fn temple_lamps() -> [SwtorLocalLightSource; 4] {
+        [
+            temple_lamp([3.25, 3.76, 1.64], [90.0, -90.0, -90.0], 0.6, 1.0),
+            temple_lamp([2.63, 5.8, 1.83], [90.0, -99.06, 0.0], 0.6, 1.0),
+            temple_lamp([1.69, 5.38, 1.7], [90.0, 0.0, 0.0], 0.6, 0.82),
+            temple_lamp([1.2, 1.3, 1.15], [90.0, -55.23, 0.0], 1.0, 1.0),
+        ]
+    }
+
+    /// The shader's `swtor_lamp_shadow_weight`, line for line.
+    fn shader_shadow_weight(light: &GpuSwtorLocalLight, p: Vec3) -> f32 {
+        let from = p - light.pos_range.truncate();
+        let ahead = from.dot(light.dir_cos_outer.truncate());
+        if ahead <= light.map_and_shadow.w.max(0.01) {
+            return 0.0;
+        }
+        let half = light.extents_rear.truncate().max(Vec3::splat(0.1));
+        let size = (light.map_and_shadow.z * Vec2::new(half.x, half.y) / half.z)
+            .max(Vec2::splat(1e-4))
+            * ahead;
+        let side = Vec2::new(
+            from.dot(light.proj_right_cos_inner.truncate()),
+            from.dot(light.proj_up_tan_outer.truncate()),
+        );
+        let uv = side / (2.0 * size) + Vec2::splat(0.5);
+        let low = (uv * 32.0).clamp(Vec2::ZERO, Vec2::ONE);
+        let high = ((Vec2::ONE - uv) * 32.0).clamp(Vec2::ZERO, Vec2::ONE);
+        low.x * low.y * high.x * high.y
+    }
+
+    #[test]
+    fn the_temple_lamps_aim_their_shadow_maps_at_the_floor() {
+        let lamps = temple_lamps();
+        for lamp in &lamps {
+            assert!(
+                lamp.dir.distance(Vec3::NEG_Y) < 1e-5,
+                "a pitch of 90 degrees aims a lamp down, not {}",
+                lamp.dir
+            );
+        }
+        // A turn of -90 aims it up.
+        let up = temple_lamp([1.0; 3], [-90.0, 0.0, 0.0], 1.0, 1.0);
+        assert!(up.dir.distance(Vec3::Y) < 1e-5);
+        // The half angles of the game's map, across and along.
+        let degrees = |lamp: &SwtorLocalLightSource| {
+            let tan = lamp.shadow_half_tangents().unwrap();
+            [tan.x.atan().to_degrees(), tan.y.atan().to_degrees()]
+        };
+        for (lamp, wanted) in
+            lamps
+                .iter()
+                .zip([[61.6, 65.0], [53.3, 71.3], [32.6, 63.8], [58.4, 60.4]])
+        {
+            let got = degrees(lamp);
+            assert!(
+                (got[0] - wanted[0]).abs() < 0.1 && (got[1] - wanted[1]).abs() < 0.1,
+                "{got:?} is not {wanted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lamp_shadow_counts_only_inside_the_games_rectangle() {
+        let lamp = &temple_lamps()[2];
+        let at = Vec3::new(-350.6, -58.6, -443.3);
+        let gpu = lamp.to_gpu(at, 1.0, true, 8);
+        // This lamp is not turned around the vertical, so its map is narrow
+        // along x and wide along z. The floor is 5 m below it.
+        let below = |x: f32, z: f32| shader_shadow_weight(&gpu, at + Vec3::new(x, -5.0, z));
+        let tan = lamp.shadow_half_tangents().unwrap();
+        let (x, z) = (5.0 * tan.x, 5.0 * tan.y);
+        assert_eq!(below(0.0, 0.0), 1.0);
+        assert_eq!(below(0.9 * x, 0.9 * z), 1.0);
+        assert_eq!(below(-0.9 * x, 0.9 * z), 1.0);
+        assert_eq!(below(1.01 * x, 0.0), 0.0);
+        assert_eq!(below(0.0, -1.01 * z), 0.0);
+        // The fade is over the outer 1/32 of the whole width.
+        assert!((below((1.0 - 1.0 / 32.0) * x, 0.0) - 0.5).abs() < 1e-3);
+        // Above the lamp and nearer than its near plane everything is lit.
+        assert_eq!(shader_shadow_weight(&gpu, at + Vec3::Y), 0.0);
+        assert_eq!(shader_shadow_weight(&gpu, at + Vec3::NEG_Y * 0.09), 0.0);
+        assert_eq!(shader_shadow_weight(&gpu, at + Vec3::NEG_Y * 0.11), 1.0);
+    }
+
+    #[test]
+    fn the_spot_lights_square_map_holds_the_games_rectangle() {
+        let mut lamps = temple_lamps().to_vec();
+        lamps.push(temple_lamp([3.0, 1.0, 2.0], [35.0, 70.0, 20.0], 1.0, 1.0));
+        lamps.push(temple_lamp([1.0, 2.0, 2.0], [-90.0, 15.0, 40.0], 1.0, 0.71));
+        for lamp in &lamps {
+            let angle = lamp.shadow_cone_angle(1.4);
+            assert!(angle < 1.4, "the angle {angle} is cut off");
+            let turn = Quat::from_rotation_arc(Vec3::NEG_Z, lamp.dir);
+            let placed =
+                GlobalTransform::from(Transform::from_xyz(-41.0, 6.0, 12.0).with_rotation(turn));
+            let clip_from_world = bevy::light::spot_light_clip_from_view(angle, 0.1)
+                * Mat4::from(bevy::light::spot_light_world_from_view(&placed).inverse());
+            let tan = lamp.shadow_half_tangents().unwrap();
+            let mut widest = 0.0_f32;
+            for (x, y) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                let corner = placed.translation()
+                    + (lamp.dir + lamp.proj_right * tan.x * x + lamp.proj_up * tan.y * y) * 4.0;
+                let clip = clip_from_world * corner.extend(1.0);
+                assert!(clip.w > 0.0, "the map must look at the corner");
+                widest = widest
+                    .max((clip.x / clip.w).abs())
+                    .max((clip.y / clip.w).abs());
+            }
+            assert!(
+                (widest - 1.0).abs() < 1e-3,
+                "the widest corner is at {widest} of the map"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lamp_with_a_flat_shadow_angle_has_no_map() {
+        let mut lamp = temple_lamp([1.0; 3], [90.0, 0.0, 0.0], 0.6, 2.094);
+        assert_eq!(lamp.shadow_angle, std::f32::consts::FRAC_PI_2);
+        assert!(!lamp.can_have_shadow_map());
+        let gpu = lamp.to_gpu(Vec3::ZERO, 1.0, true, 8);
+        assert_eq!(gpu.map_and_shadow.z, LAMP_SHADOW_TAN_MAX);
+        // A directional lamp does not use the angle.
+        lamp.light_type = SWTOR_LIGHT_TYPE_DIRECTIONAL;
+        assert!(lamp.can_have_shadow_map());
+        assert_eq!(lamp.shadow_cone_angle(1.2), 1.2);
+        assert!(temple_lamps().iter().all(|l| l.can_have_shadow_map()));
     }
 
     #[test]

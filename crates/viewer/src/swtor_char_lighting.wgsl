@@ -403,21 +403,28 @@ fn swtor_sample_cloud_shadow(
 #endif
 }
 
+/// The raw ambient occlusion of this pixel, which [`swtor_sample_ssao`] keeps
+/// for the character shaders' lamp loops. It stays 1 in a shader that reads no
+/// ambient occlusion.
+var<private> swtor_kept_ssao: f32 = 1.0;
+
 /// The screen-space ambient occlusion at `frag_coord_xy`, or `1.0` when it is
 /// off. The view binding holds the picture `swtor_ssao.rs` makes. It was
 /// already stretched to this pass's size with bilinear filtering, so one
 /// texel load gives the filtered value. The `MINSPEC` tier has no
-/// ambient-occlusion variant, so it returns `1.0` as well.
+/// ambient-occlusion variant, so it returns `1.0` as well. The value is also
+/// kept in [`swtor_kept_ssao`].
 fn swtor_sample_ssao(frag_coord_xy: vec2<f32>) -> f32 {
 #ifdef MINSPEC
     return 1.0;
 #else
 #ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
-    return clamp(
+    swtor_kept_ssao = clamp(
         textureLoad(view_bindings::screen_space_ambient_occlusion_texture, vec2<i32>(frag_coord_xy), 0i).r,
         0.0,
         1.0,
     );
+    return swtor_kept_ssao;
 #else
     return 1.0;
 #endif
@@ -1231,7 +1238,7 @@ fn swtor_uber_directional(
 
 // ---------------------------------------------------------------------------
 // SWTOR-native GPU local-light sampling (Omni, Spot, Projected, gobo, falloff,
-// per-light ramp, ShadowAngle, ShadowDeadZone, and per-light flags).
+// per-light ramp, shadow map, and per-light flags).
 // ---------------------------------------------------------------------------
 
 struct SwtorLocalSample {
@@ -1260,17 +1267,53 @@ fn swtor_sample_local_ramp(
     return vec3<f32>(mix(0.10, 1.0, clamp(ndotl * 0.5 + 0.5, 0.0, 1.0)));
 }
 
-/// 4-tap IGN-rotated hardware PCF for indoor spot light shadows, transforming
-/// `world_position` into spot shadow UV/depth once and applying rotated
-/// `VOGEL_4` offsets directly in shadow-map UV space.
+/// How much of a shadow picture's value counts at `uv`. It is 1 inside the
+/// picture and 0 outside. It falls off over the outer 1/32 of the picture on
+/// each side, as in the game.
+fn swtor_shadow_edge_fade(uv: vec2<f32>) -> f32 {
+    let low = clamp(uv * 32.0, vec2<f32>(0.0), vec2<f32>(1.0));
+    let high = clamp((vec2<f32>(1.0) - uv) * 32.0, vec2<f32>(0.0), vec2<f32>(1.0));
+    return low.x * low.y * high.x * high.y;
+}
+
+/// How much of a lamp's shadow map counts at `world_position`.
+///
+/// The game's map is a rectangle that looks along the lamp's local +Z. The
+/// tangents of its half angles are `map_and_shadow.z` times the width or the
+/// height of the lamp's box over its depth. A point behind the lamp, nearer
+/// than the near plane or beside the rectangle is lit, so this is 0 there.
+/// Bevy's map is a square that holds this rectangle. A directional lamp has
+/// no such rectangle, and [`swtor_fetch_spot_shadow_pcf4`] fades it at the
+/// edge of the square.
+fn swtor_lamp_shadow_weight(light: GpuSwtorLocalLight, world_position: vec3<f32>) -> f32 {
+    if light.flags_meta.x == SWTOR_LIGHT_TYPE_DIRECTIONAL {
+        return 1.0;
+    }
+    let from_light = world_position - light.pos_range.xyz;
+    let ahead = dot(from_light, light.dir_cos_outer.xyz);
+    if ahead <= max(light.map_and_shadow.w, 0.01) {
+        return 0.0;
+    }
+    let half_ext = max(light.extents_rear.xyz, vec3<f32>(0.1));
+    let half_size = max(light.map_and_shadow.z * half_ext.xy / half_ext.z, vec2<f32>(1e-4)) * ahead;
+    let side = vec2<f32>(
+        dot(from_light, light.proj_right_cos_inner.xyz),
+        dot(from_light, light.proj_up_tan_outer.xyz),
+    );
+    return swtor_shadow_edge_fade(side / (2.0 * half_size) + vec2<f32>(0.5));
+}
+
+/// 4-tap IGN-rotated hardware PCF for a lamp's shadow map. It transforms
+/// `world_position` into the map once and moves the rotated `VOGEL_4` taps in
+/// the map's own space. A point outside the map is lit. `fade_edges` also
+/// fades the shadow at the edges of the map.
 fn swtor_fetch_spot_shadow_pcf4(
     light_id: u32,
     world_position: vec4<f32>,
     world_normal: vec3<f32>,
-    shadow_map_near_z: f32,
     frag_coord_xy: vec2<f32>,
-    _to_light_dir: vec3<f32>,
     dist: f32,
+    fade_edges: bool,
 ) -> f32 {
     let light = &view_bindings::clustered_lights.data[light_id];
     let surface_to_light = (*light).position_radius.xyz - world_position.xyz;
@@ -1297,8 +1340,11 @@ fn swtor_fetch_spot_shadow_pcf4(
     }
     let f_div_minus_z = 1.0 / max((*light).spot_light_tan_angle * neg_z, 1e-4);
     let shadow_xy_ndc = projected_position.xy * f_div_minus_z;
+    if max(abs(shadow_xy_ndc.x), abs(shadow_xy_ndc.y)) >= 1.0 {
+        return 1.0;
+    }
     let base_uv = shadow_xy_ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
-    let depth = shadow_map_near_z / neg_z;
+    let depth = (*light).shadow_map_near_z / neg_z;
     let array_index = i32(light_id) + view_bindings::lights.spot_light_shadowmap_offset;
 
     let angle = swtor_ign(frag_coord_xy) * 6.2831853;
@@ -1314,13 +1360,24 @@ fn swtor_fetch_spot_shadow_pcf4(
         let rd = vec2<f32>(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x) * uv_radius;
         sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd, depth, array_index);
     }
-    return sum * 0.25;
+    let weight = select(1.0, swtor_shadow_edge_fade(base_uv), fade_edges);
+    return mix(1.0, sum * 0.25, weight);
 }
 
-/// Fetches a hardware local shadow map from Bevy's clustered shadow casters
-/// matching `light` when `CASTS_SHADOWS` is enabled, honoring `ShadowAngle`
-/// and `ShadowDeadZone`. Uses the packed Bevy light-index hint in
-/// `light.flags_meta.w` for O(1) lookup before falling back to cluster scan.
+/// Whether Bevy's light `light_id` holds the shadow map of the lamp at
+/// `lamp_position`.
+fn swtor_is_lamp_shadow(light_id: u32, lamp_position: vec3<f32>) -> bool {
+    let light = &view_bindings::clustered_lights.data[light_id];
+    let apart = (*light).position_radius.xyz - lamp_position;
+    return ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u
+        && dot(apart, apart) < 0.04;
+}
+
+/// How much of a lamp's light its shadow map lets through: 1 is lit and 0 is
+/// in shadow. Every kind of lamp has one aimed map, which a Bevy spot light at
+/// the lamp's position draws. The light list names that spot light in
+/// `flags_meta.w`. When it names none yet, the pixel's own light cluster is
+/// searched.
 fn swtor_fetch_local_shadow(
     in: PbrInput,
     view_z: f32,
@@ -1333,86 +1390,50 @@ fn swtor_fetch_local_shadow(
     {
         return 1.0;
     }
-    // Enforce `ShadowDeadZone` (`>= 0.01`) and `ShadowAngle` cone around aim axis.
-    let dead_zone = max(light.map_and_shadow.w, 0.01);
-    if dist < dead_zone {
+    // A surface that faces well away from the lamp is in its own shadow.
+    if dot(in.world_normal, L) + 0.4 <= 0.0 {
+        return 0.0;
+    }
+    let weight = swtor_lamp_shadow_weight(light, in.world_position.xyz);
+    if weight <= 0.0 {
         return 1.0;
     }
-    let shadow_angle = clamp(light.map_and_shadow.z, 0.7853982, 1.5707964);
-    let light_type = light.flags_meta.x;
-    if light_type != SWTOR_LIGHT_TYPE_OMNI {
-        let cos_limit = cos(shadow_angle);
-        if dot(light.dir_cos_outer.xyz, -L) < cos_limit {
-            return 1.0;
-        }
-    }
 
-    // O(1) direct lookup via packed Bevy clustered_lights index hint.
     let hint_id = light.flags_meta.w;
-    let total_clustered = arrayLength(&view_bindings::clustered_lights.data);
-    if hint_id < total_clustered {
-        let cl = &view_bindings::clustered_lights.data[hint_id];
-        if ((*cl).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-            let d = (*cl).position_radius.xyz - light.pos_range.xyz;
-            if dot(d, d) < 0.04 {
-                if light_type == SWTOR_LIGHT_TYPE_OMNI {
-                    return shadows::fetch_point_shadow(hint_id, in.world_position, in.world_normal, in.frag_coord.xy);
-                }
-                return swtor_fetch_spot_shadow_pcf4(
-                    hint_id,
-                    in.world_position,
-                    in.world_normal,
-                    (*cl).shadow_map_near_z,
-                    in.frag_coord.xy,
-                    L,
-                    dist,
-                );
-            }
-        }
-    }
-
-    let cluster_index = clustering::view_fragment_cluster_index(
-        in.frag_coord.xy,
-        view_z,
-        in.is_orthographic,
-    );
-    let ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
-    if light_type == SWTOR_LIGHT_TYPE_OMNI {
-        for (var i: u32 = ranges.first_point_light_index_offset;
-                i < ranges.first_spot_light_index_offset;
-                i = i + 1u) {
-            let cid = clustering::get_clusterable_object_id(i);
-            let cl = &view_bindings::clustered_lights.data[cid];
-            if ((*cl).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-                let d = (*cl).position_radius.xyz - light.pos_range.xyz;
-                if dot(d, d) < 0.04 {
-                    return shadows::fetch_point_shadow(cid, in.world_position, in.world_normal, in.frag_coord.xy);
-                }
-            }
-        }
+    var shadow_id = 0xFFFFFFFFu;
+    if hint_id < arrayLength(&view_bindings::clustered_lights.data)
+        && swtor_is_lamp_shadow(hint_id, light.pos_range.xyz)
+    {
+        shadow_id = hint_id;
     } else {
+        let cluster_index = clustering::view_fragment_cluster_index(
+            in.frag_coord.xy,
+            view_z,
+            in.is_orthographic,
+        );
+        let ranges = clustering::unpack_clusterable_object_index_ranges(cluster_index);
         for (var i: u32 = ranges.first_spot_light_index_offset;
                 i < ranges.first_reflection_probe_index_offset;
                 i = i + 1u) {
             let cid = clustering::get_clusterable_object_id(i);
-            let cl = &view_bindings::clustered_lights.data[cid];
-            if ((*cl).flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
-                let d = (*cl).position_radius.xyz - light.pos_range.xyz;
-                if dot(d, d) < 0.04 {
-                    return swtor_fetch_spot_shadow_pcf4(
-                        cid,
-                        in.world_position,
-                        in.world_normal,
-                        (*cl).shadow_map_near_z,
-                        in.frag_coord.xy,
-                        L,
-                        dist,
-                    );
-                }
+            if swtor_is_lamp_shadow(cid, light.pos_range.xyz) {
+                shadow_id = cid;
+                break;
             }
         }
     }
-    return 1.0;
+    if shadow_id == 0xFFFFFFFFu {
+        return 1.0;
+    }
+    let visible = swtor_fetch_spot_shadow_pcf4(
+        shadow_id,
+        in.world_position,
+        in.world_normal,
+        in.frag_coord.xy,
+        dist,
+        light.flags_meta.x == SWTOR_LIGHT_TYPE_DIRECTIONAL,
+    );
+    return mix(1.0, visible, weight);
 }
 
 /// Evaluates geometry, `lightIlluminationMap` (gobo), `lightFalloffMap`, and
@@ -1574,7 +1595,7 @@ fn swtor_sample_local_light(
 
     let min_shadow = swtor_local_min_shadow(light);
     var raw_shadow: f32 = 1.0;
-    if min_shadow < 0.999 && dot(normalize(in.N), L) > -0.1 {
+    if min_shadow < 0.999 {
         raw_shadow = swtor_fetch_local_shadow(in, view_z, light, dist, L);
     }
     let shadow = mix(min_shadow, 1.0, raw_shadow);
@@ -1593,7 +1614,21 @@ fn swtor_local_min_shadow(light: GpuSwtorLocalLight) -> f32 {
     return clamp((d_units - 2.5) * 2.0, 0.0, 1.0);
 }
 
-/// Evaluates one SWTOR additive `Uber` local light pass (`Uber.hlsl`).
+/// The ambient occlusion the character shaders use for lamps. It takes the
+/// world's curve, not the squared one of their sun light.
+fn swtor_character_lamp_ao() -> f32 {
+    return swtor_uber_ao(swtor_kept_ssao);
+}
+
+/// The brightness factor of a lamp's ramp colour. Ambient occlusion darkens it
+/// less where the lamp's light arrives. With `ao` at 1 it is 1.05.
+fn swtor_lamp_ao_brightness(shadow: f32, ao: f32) -> f32 {
+    return (clamp(shadow - 0.15, 0.0, 1.0) * (1.0 - ao) + ao) * (1.0 + 0.05 * ao);
+}
+
+/// Evaluates one SWTOR additive `Uber` local light pass (`Uber.hlsl`). `ao` is
+/// the ambient occlusion, already on the curve the surface's shader uses. With
+/// `ao` at 1 this is the variant without ambient occlusion.
 fn swtor_uber_local_light(
     N: vec3<f32>,
     V: vec3<f32>,
@@ -1605,6 +1640,7 @@ fn swtor_uber_local_light(
     light: GpuSwtorLocalLight,
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
+    ao: f32,
     falloff_ramp_tex: SwtorTexture,
     ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
@@ -1612,10 +1648,10 @@ fn swtor_uber_local_light(
     let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
     let shadow_term = shadow_vis * term;
 
-    let lamp_ramp = swtor_sample_local_ramp(light, ndotl, shadow_term, falloff_ramp_tex, ramp_samp);
+    let lamp_ramp = swtor_sample_local_ramp(light, ndotl, shadow_term * ao, falloff_ramp_tex, ramp_samp);
     let wrap_back = clamp(clamp(0.25 - ndotl, 0.0, 1.0) + shadow_term, 0.0, 1.0) * 0.45;
     let light_boost = 0.5 + shadow_term * 0.15 * clamp(ndotl, 0.0, 1.0) + wrap_back;
-    let eff_light = lamp_ramp * (1.05 * light_boost) * light.color_intensity.rgb * atten_rgb;
+    let eff_light = lamp_ramp * (swtor_lamp_ao_brightness(shadow_term, ao) * light_boost) * light.color_intensity.rgb * atten_rgb;
 
     if dot(vec3<f32>(1.0), eff_light) < 0.0078125 {
         return vec3<f32>(0.0);
@@ -1623,7 +1659,7 @@ fn swtor_uber_local_light(
 
     var spec = vec3<f32>(0.0);
     if (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_SPECULAR) != 0u {
-        let spec_shadow = clamp(shadow_term * 2.0 + 0.3333, 0.0, 1.0);
+        let spec_shadow = clamp(shadow_term * 2.0 + 0.3333, 0.0, 1.0) * ao;
         let R = reflect(-L, N);
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
         let spec_power = min(gloss.a * spec_power_scale + 1.0, swtor_local_max_spec_power);
@@ -1638,7 +1674,7 @@ fn swtor_uber_local_light(
         let rim_gloss = clamp(dot(gloss.rgb, vec3<f32>(0.5)), 0.0, 1.0) * 0.6 + 0.15;
         let rim_up = clamp(1.1 - N.y * N.y, 0.0, 1.0);
         let rim_fresnel = clamp((0.5 - abs(ndotv)) * 2.5, 0.0, 1.0);
-        let rim_factor = select(0.0, rim_fresnel * rim_gloss * rim_up, abs(ndotv) <= 1.0);
+        let rim_factor = select(0.0, ao * ao * rim_fresnel * rim_gloss * rim_up, abs(ndotv) <= 1.0);
         lit = mix(lit, eff_light * 1.5, rim_factor);
     }
 
@@ -1658,6 +1694,9 @@ fn swtor_local_light_reaches(light: GpuSwtorLocalLight, world_position: vec3<f32
 }
 
 /// Evaluates one active SWTOR-native local light for `Uber` / world surfaces.
+/// `ao` is the raw ambient occlusion for the `Uber` shaders and the curved one
+/// for `Creature`. It is 1 for the shaders that read none in their lamp pass,
+/// which are glass, ice and terrain.
 fn swtor_eval_uber_local_light_one(
     in: PbrInput,
     N: vec3<f32>,
@@ -1669,6 +1708,7 @@ fn swtor_eval_uber_local_light_one(
     spec_power_scale: f32,
     apply_contrast_gamma: bool,
     surface_bit: u32,
+    ao: f32,
     light: GpuSwtorLocalLight,
     gobo_tex: SwtorTexture,
     falloff_ramp_tex: SwtorTexture,
@@ -1681,7 +1721,7 @@ fn swtor_eval_uber_local_light_one(
     let eff_N = select(geom_N, N, (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_BUMP) != 0u);
     return swtor_uber_local_light(
         eff_N, V, s.L, s.atten_rgb, s.shadow, diffuse_srgb, gloss, light,
-        spec_power_scale, apply_contrast_gamma, falloff_ramp_tex, ramp_samp,
+        spec_power_scale, apply_contrast_gamma, ao, falloff_ramp_tex, ramp_samp,
     );
 }
 
@@ -1745,6 +1785,7 @@ fn swtor_skin_local_light(
     falloff_ramp_tex: SwtorTexture,
     ramp_samp: SwtorSampler,
 ) -> vec3<f32> {
+    let ao = swtor_character_lamp_ao();
     let ndotl_raw = dot(N, L);
     let geom_raw = dot(geom_N, L);
     let ndotl = mix(ndotl_raw, ndotl_raw * 0.5 + 0.5, 0.25);
@@ -1760,28 +1801,30 @@ fn swtor_skin_local_light(
     let scatter_t = clamp(ndotl_raw + 0.85, 0.0, 1.0);
     let u_r = mix(ndotl, scatter_r, scatter_t);
     let u_gb = mix(ndotl, scatter_gb, scatter_t);
-    let ramp_r = swtor_sample_local_ramp(light, u_r, shadow_term, falloff_ramp_tex, ramp_samp).r;
-    let ramp_gb = swtor_sample_local_ramp(light, u_gb, shadow_term, falloff_ramp_tex, ramp_samp).gb;
+    let ramp_r = swtor_sample_local_ramp(light, u_r, shadow_term * ao, falloff_ramp_tex, ramp_samp).r;
+    let ramp_gb = swtor_sample_local_ramp(light, u_gb, shadow_term * ao, falloff_ramp_tex, ramp_samp).gb;
     let wrap_back_r = clamp(clamp(0.25 - u_r, 0.0, 1.0) + shadow_term, 0.0, 1.0) * 0.2;
     let wrap_back_gb = clamp(clamp(0.25 - u_gb, 0.0, 1.0) + shadow_term, 0.0, 1.0) * 0.2;
     let boost_r = 0.75 + shadow_term * 0.10 * clamp(u_r, 0.0, 1.0) + wrap_back_r;
     let boost_gb = 0.75 + shadow_term * 0.10 * clamp(u_gb, 0.0, 1.0) + wrap_back_gb;
-    var ramp_rgb = vec3<f32>(ramp_r * boost_r, ramp_gb.x * boost_gb, ramp_gb.y * boost_gb);
+    var ramp_rgb = vec3<f32>(ramp_r * boost_r, ramp_gb.x * boost_gb, ramp_gb.y * boost_gb)
+        * swtor_lamp_ao_brightness(shadow_term, ao);
 
     let wrap_u = mix(ndotl, ndotl_raw * 0.5 - 0.5, 0.35);
     let wrap_ramp = swtor_sample_local_ramp(light, wrap_u, 0.0, falloff_ramp_tex, ramp_samp)
-        * (0.75 + clamp(0.25 - wrap_u, 0.0, 1.0) * 0.2);
+        * (0.75 + clamp(0.25 - wrap_u, 0.0, 1.0) * 0.2)
+        * (ao * (1.0 + 0.05 * ao));
     let wrap_weight = clamp(-0.75 * ndotl_raw, 0.0, 1.0);
     ramp_rgb = mix(ramp_rgb, wrap_ramp, wrap_weight);
 
-    let eff_light = ramp_rgb * 1.05 * light.color_intensity.rgb * atten_rgb;
+    let eff_light = ramp_rgb * light.color_intensity.rgb * atten_rgb;
     if dot(vec3<f32>(1.0), eff_light) < 0.0078125 {
         return vec3<f32>(0.0);
     }
 
     var spec = vec3<f32>(0.0);
     if (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_SPECULAR) != 0u {
-        let spec_shadow = clamp(shadow_raw * 2.0 + 0.333, 0.0, 1.0);
+        let spec_shadow = clamp(shadow_raw * 2.0 + 0.333, 0.0, 1.0) * ao;
         let R = reflect(-L, N);
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
         let spec_power = min(gloss.a * 64.0 + 1.0, swtor_local_max_spec_power);
@@ -1798,7 +1841,7 @@ fn swtor_skin_local_light(
         let gloss_sum = clamp(dot(gloss.rgb, vec3<f32>(1.0)), 0.0, 0.35);
         let rim_up = clamp(N.y + 1.0, 0.0, 1.0);
         let rim_fresnel = clamp((clamp(1.0 - ndotv, 0.0, 1.0) - 0.35) * 1.90476, 0.0, 1.0) * diffuse_alpha;
-        let rim_factor = clamp((0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel, 0.0, 1.0);
+        let rim_factor = clamp(ao * ao * (0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel, 0.0, 1.0);
         lit = mix(lit, eff_light * 1.5, rim_factor);
     }
     return lit;
@@ -1863,6 +1906,7 @@ fn swtor_eval_hair_local_light_one(
         return vec3<f32>(0.0);
     }
     let eff_N = select(geom_N, N, (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_BUMP) != 0u);
+    let ao = swtor_character_lamp_ao();
     let ndotl_raw = dot(eff_N, s.L);
     let ndotv = dot(eff_N, V);
     let back_t = clamp(-ndotl_raw, 0.0, 1.0) * 0.5;
@@ -1870,7 +1914,8 @@ fn swtor_eval_hair_local_light_one(
     let term = clamp((ndotl + 0.5) * 6.0, 0.0, 1.0);
     let shadow_term = s.shadow * term;
 
-    let ramp_col = swtor_sample_local_ramp(light, ndotl, shadow_term, falloff_ramp_tex, ramp_samp) * 1.05;
+    let ramp_col = swtor_sample_local_ramp(light, ndotl, shadow_term * ao, falloff_ramp_tex, ramp_samp)
+        * swtor_lamp_ao_brightness(shadow_term, ao);
     let wrap_back = clamp(clamp(0.25 - ndotl, 0.0, 1.0) + shadow_term, 0.0, 1.0) * 0.45;
     let light_boost = 0.5 + shadow_term * 0.15 * clamp(ndotl, 0.0, 1.0) + wrap_back;
     let eff_light = ramp_col * light_boost * light.color_intensity.rgb * s.atten_rgb;
@@ -1896,7 +1941,8 @@ fn swtor_eval_hair_local_light_one(
             let dir_soft = clamp((hair_tint + gloss.rgb) * dir_lut * 0.3333, vec3<f32>(0.0), vec3<f32>(1.0));
             aniso_spec = dir_hi * gloss.rgb + dir_soft;
         }
-        let spec_shadow = clamp(shadow_term * 2.0 + 0.333, 0.0, 1.0);
+        // Ambient occlusion dims this highlight and not the anisotropic one.
+        let spec_shadow = clamp(shadow_term * 2.0 + 0.333, 0.0, 1.0) * ao;
         let R = reflect(-s.L, eff_N);
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
         let spec_power = min(gloss.a * 64.0 + 1.0, swtor_local_max_spec_power);
@@ -1912,7 +1958,7 @@ fn swtor_eval_hair_local_light_one(
         let gloss_sum = clamp(dot(gloss.rgb * gloss.a, vec3<f32>(1.0)), 0.0, 0.35);
         let rim_up = clamp(eff_N.y + 1.0, 0.0, 1.0);
         let rim_fresnel = clamp((clamp(1.0 - ndotv, 0.0, 1.0) - 0.1) * 1.2903226, 0.0, 1.0);
-        let rim_factor = clamp((0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel, 0.0, 1.0);
+        let rim_factor = clamp(ao * ao * (0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel, 0.0, 1.0);
         base_col = mix(base_col, rim_color, rim_factor);
     }
     return base_col + spec_total * eff_light;
@@ -1942,6 +1988,7 @@ fn swtor_eval_garment_local_light_one(
     }
     let gloss_diff_att = 1.0 - clamp(dot(gloss.rgb, vec3<f32>(1.0)) * 0.5, 0.0, 1.0) * 0.25;
     let eff_N = select(geom_N, N, (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_BUMP) != 0u);
+    let ao = swtor_character_lamp_ao();
     let ndotl = dot(eff_N, s.L);
     let ndotv = dot(eff_N, V);
     let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
@@ -1959,7 +2006,7 @@ fn swtor_eval_garment_local_light_one(
     let gloss_sum = clamp(dot(gloss.rgb, vec3<f32>(1.0)), 0.0, 0.35);
     let rim_up = clamp(eff_N.y + 1.0, 0.0, 1.0);
     let rim_fresnel = clamp((clamp(1.0 - ndotv, 0.0, 1.0) - 0.25) * 1.6, 0.0, 1.0);
-    let rim_base = clamp((0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel, 0.0, 1.0);
+    let rim_base = clamp(ao * ao * (0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel, 0.0, 1.0);
 
     let rim_inv = max(1.0 - 1.5 * rim_base, 0.0);
     let diff_dark = mix(1.0, rim_inv * rim_inv, clamp((metallic - 0.333) * 2.0, 0.0, 1.0));
@@ -1973,7 +2020,8 @@ fn swtor_eval_garment_local_light_one(
     let dark_mod = mix(mix(1.0, 0.85, band1), 0.5, band2);
     let sheen_mod = mix(dark_mod, lit_mod, clamp(ndotl * 2.0, 0.0, 1.0));
 
-    let ramp_col = swtor_sample_local_ramp(light, ramp_u, shadow_term, falloff_ramp_tex, ramp_samp) * 1.05;
+    let ramp_col = swtor_sample_local_ramp(light, ramp_u, shadow_term * ao, falloff_ramp_tex, ramp_samp)
+        * swtor_lamp_ao_brightness(shadow_term, ao);
     let wrap_back = clamp(clamp(0.25 - ndotl, 0.0, 1.0) + shadow_term, 0.0, 1.0) * 0.45;
     let light_boost = 0.5 + shadow_term * 0.15 * clamp(ndotl, 0.0, 1.0) + wrap_back;
     let eff_light = ramp_col * (light_boost * sheen_mod) * light.color_intensity.rgb * s.atten_rgb;
@@ -1983,7 +2031,7 @@ fn swtor_eval_garment_local_light_one(
 
     var spec = vec3<f32>(0.0);
     if (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_SPECULAR) != 0u {
-        let spec_shadow = clamp(shadow_term * 2.0 + 0.333, 0.0, 1.0);
+        let spec_shadow = clamp(shadow_term * 2.0 + 0.333, 0.0, 1.0) * ao;
         let R = reflect(-s.L, eff_N);
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
         let spec_power = min(gloss.a * 64.0 + 1.0, swtor_local_max_spec_power);

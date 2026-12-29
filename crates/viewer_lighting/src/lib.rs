@@ -6,8 +6,8 @@
 //! [`room_light`]. While the program runs, [`update_room_lighting`] finds the
 //! room the camera is in and eases the ambient fill, the directional lights,
 //! bloom, fog, the cubemap and the colour grading toward that room's values.
-//! The placed lamps nearest the camera get shadows, and the sky scene follows
-//! the camera.
+//! The placed lamps whose shadows show the most get shadow maps, and the sky
+//! scene follows the camera.
 //!
 //! The program tells this crate where to judge the room from by writing
 //! [`LightFocus`] each frame, so this crate does not need the program's game
@@ -35,8 +35,17 @@ pub struct LightFocus(pub Option<(Vec3, bool)>);
 #[derive(Resource, Default)]
 pub struct LightRoom(pub Option<String>);
 
-/// Overrides the maximum number of nearby spot lamps that cast shadows at
-/// runtime.
+/// The render layer of things that only cast shadows. The area moves a prop
+/// there when the camera cannot see it. The main camera does not draw this
+/// layer, and every light that casts shadows does.
+pub const SHADOW_ONLY_RENDER_LAYER: usize = 14;
+
+/// The number of lamp shadows that means no limit. Every casting lamp within
+/// reach then has a shadow, as in the game.
+pub const EVERY_LAMP: usize = usize::MAX;
+
+/// Overrides the maximum number of lamps that cast shadows at once.
+/// [`EVERY_LAMP`] is no limit, and 0 turns lamp shadows off.
 ///
 /// The graphics preset system updates this resource when the player changes
 /// the shadow quality option.
@@ -394,6 +403,7 @@ impl Plugin for LightingPlugin {
             .init_resource::<LightRoom>()
             .init_resource::<FloorRooms>()
             .init_resource::<LampShadowLimit>()
+            .init_resource::<LitLampLimit>()
             .init_resource::<ShadowQualityTier>()
             .init_resource::<StudioLighting>()
             .init_resource::<CinematicLighting>()
@@ -1629,12 +1639,6 @@ pub struct RoomLamp {
     /// prevent lamps behind bulkheads in other rooms from bleeding through walls.
     pub room: String,
     pub strength: f32,
-    /// Per-lamp inner-cone multiplier derived from the `.lit` `falloff` curve.
-    pub falloff_inner_scale: f32,
-    /// Optional authored inner cone half-angle in radians from `.lit` `0xcf95209d`.
-    pub authored_inner_angle: Option<f32>,
-    /// Optional authored outer cone half-angle in radians from `.lit` `0x8fbc0a98`.
-    pub authored_outer_angle: Option<f32>,
     /// Whether this lamp is restricted to its owning room (`0x279a7732`).
     pub restrict_to_room: bool,
     /// Whether this lamp is allowed to cast shadows (`0xdbcfd77f`).
@@ -1660,13 +1664,12 @@ pub struct FxAreaLamp {
 pub struct ArenaSun;
 
 /// Applies new values from `data/tuning/lighting.txt` to the lights that are
-/// already placed: every lamp's strength and cone, the camera's cluster
-/// reach, and the practice arena's sun and fill. Room lights and the cubemap
-/// are handled by `update_room_lighting`, which eases them to the new levels.
+/// already placed: the camera's cluster reach, and the practice arena's sun and
+/// fill. Room lights and the cubemap are handled by `update_room_lighting`,
+/// which eases them to the new levels.
 pub fn retune_lights(
     tune: Res<Tuned<Lighting>>,
     area_lighting: Option<Res<AreaLighting>>,
-    mut lamps: Query<(&RoomLamp, Option<&mut SpotLight>, Option<&mut PointLight>)>,
     mut camera: Query<(&mut ClusterConfig, &mut AmbientLight), With<MainCamera>>,
     mut gradings: Query<&mut bevy::render::view::ColorGrading>,
     mut suns: Query<&mut DirectionalLight, With<ArenaSun>>,
@@ -1676,22 +1679,6 @@ pub fn retune_lights(
     }
     for mut grading in &mut gradings {
         grading.global.post_saturation = 1.0;
-    }
-    for (lamp, spot, point) in &mut lamps {
-        let intensity = tune.lamp_lumens * lamp.strength * lamp_light() * lamp.fade;
-        if let Some(mut light) = spot {
-            light.intensity = intensity;
-            let outer_raw = lamp.authored_outer_angle.unwrap_or(tune.lamp_outer_angle);
-            let inner_raw = lamp
-                .authored_inner_angle
-                .unwrap_or(tune.lamp_inner_angle * lamp.falloff_inner_scale);
-            let (inner, outer) = lamp_cone(inner_raw.min(outer_raw), outer_raw);
-            light.inner_angle = inner;
-            light.outer_angle = outer;
-        }
-        if let Some(mut light) = point {
-            light.intensity = intensity;
-        }
     }
     for mut sun in &mut suns {
         sun.illuminance = tune.arena_sun * light_scale();
@@ -1878,13 +1865,9 @@ pub fn environment_share(lighting: &swtor_world::lighting::Lighting) -> f32 {
     }
 }
 
-/// The widest outer angle a lamp's cone may have, in radians (about 80
-/// degrees). A spot light's shadow map covers twice its outer angle, so a
-/// cone of 90 degrees needs a shadow map of 180 degrees, which cannot be
-/// drawn. A lamp with such a cone goes dark whenever it is one of the
-/// lamps given a shadow map, and the set of those lamps changes as the
-/// camera moves, so the room flickers. At 1.4 radians a walk through the
-/// Jedi Knight's ship shows no such change.
+/// The widest outer angle a lamp's cone and its shadow map may have, in
+/// radians (about 80 degrees). A shadow map covers twice its outer angle, and
+/// a map of 180 degrees cannot be drawn.
 pub const LAMP_OUTER_ANGLE_MAX: f32 = 1.4;
 
 /// Inner-cone multiplier derived from a `.lit` lamp's falloff texture name.
@@ -1911,19 +1894,10 @@ pub fn lamp_cone(inner: f32, outer: f32) -> (f32, f32) {
     (inner.clamp(0.0, outer), outer)
 }
 
-pub fn lamps_to_shadow(mut lamps: Vec<(f32, Entity)>, count: usize, reach: f32) -> Vec<Entity> {
-    lamps.retain(|(distance, _)| *distance <= reach);
-    lamps.sort_by(|a, b| a.0.total_cmp(&b.0));
-    lamps
-        .into_iter()
-        .take(count)
-        .map(|(_, lamp)| lamp)
-        .collect()
-}
-
-/// Returns how many nearby spot lamps may cast shadows this frame.
+/// Returns how many lamps may cast shadows this frame.
 ///
-/// An integer value in `OPENHERO_LAMP_SHADOWS` takes highest precedence.
+/// `OPENHERO_LAMP_SHADOWS` takes highest precedence. It holds a number, or
+/// `all` for [`EVERY_LAMP`].
 /// Otherwise a configured `LampShadowLimit` overrides the tuned
 /// `lamp_shadows_near` setting.
 pub fn lamp_shadow_count_with_limit(limit: Option<&LampShadowLimit>) -> usize {
@@ -1931,63 +1905,145 @@ pub fn lamp_shadow_count_with_limit(limit: Option<&LampShadowLimit>) -> usize {
     let over = *OVERRIDE.get_or_init(|| {
         std::env::var("OPENHERO_LAMP_SHADOWS")
             .ok()
-            .and_then(|value| value.trim().parse().ok())
+            .and_then(|value| match value.trim() {
+                all if all.eq_ignore_ascii_case("all") => Some(EVERY_LAMP),
+                number => number.parse().ok(),
+            })
     });
     over.or_else(|| limit.and_then(|l| l.0))
         .unwrap_or_else(|| Lighting::current().lamp_shadows_near)
 }
 
-/// Returns how many nearby spot lamps may cast shadows using the environment
-/// override or the tuned `lamp_shadows_near` setting.
-pub fn lamp_shadow_count() -> usize {
-    lamp_shadow_count_with_limit(None)
-}
+/// How far in metres the focus moves before the lamps are chosen again.
+const RESELECT_STEP_M: f32 = 0.5;
 
-const VIEW_FORWARD_BONUS_M: f32 = 10.0;
-
-/// Holds the candidate fields needed to rank nearby spot lamps for shadows.
+/// What the choice of the lamps with shadow maps knows about one lamp.
 #[derive(Clone, Copy, Debug)]
-pub struct SpotShadowCandidate {
+pub struct LampShadowCandidate {
     pub entity: Entity,
+    /// Metres from the camera to the lamp.
     pub distance: f32,
-    pub active_score: f32,
+    /// The lamp's reach in metres.
+    pub range: f32,
+    /// The lamp's strongest colour channel times its strength.
+    pub brightness: f32,
+    /// Whether everything the lamp lights lies behind the camera.
+    pub behind: bool,
+    /// Whether the lamp has a shadow map now.
     pub was_caster: bool,
-    pub is_spot: bool,
-    pub casts_shadows: bool,
 }
 
-/// Selects up to `count` shadow-casting spot lamps within `reach` metres.
+impl LampShadowCandidate {
+    /// How far in metres the camera is outside the lamp's reach, by the game's
+    /// rule. The game's lamp shadows fade out over the last 5 m before 30 m.
+    fn outside(&self) -> f32 {
+        self.distance - self.range * std::f32::consts::SQRT_2
+    }
+
+    /// How much the lamp's shadows show. It grows with the lamp's brightness
+    /// and with its size on screen, and it falls to 0 where the shadows have
+    /// faded out.
+    fn effect(&self, reach: f32) -> f32 {
+        const FADE_M: f32 = 5.0;
+        const BEHIND: f32 = 0.25;
+        const KEEP: f32 = 1.3;
+        let range_sq = self.range * self.range;
+        let size = range_sq / (range_sq + self.distance * self.distance).max(1e-4);
+        let shown = ((reach - self.outside()) / FADE_M).clamp(0.0, 1.0);
+        let mut effect = self.brightness.max(0.0) * size * shown;
+        if self.behind {
+            effect *= BEHIND;
+        }
+        // A new lamp has to be clearly better than one that has a map, so two
+        // lamps of about the same effect do not take turns.
+        if self.was_caster {
+            effect *= KEEP;
+        }
+        effect
+    }
+}
+
+/// Chooses the lamps that get a shadow map. The caller leaves out the lamps
+/// that never cast.
 ///
-/// Non-spot lamps and lamps with `casts_shadows` set to `false` are excluded
-/// before ranking so they never consume shadow slots.
-pub fn select_spot_shadow_casters(
-    candidates: &[SpotShadowCandidate],
+/// With [`EVERY_LAMP`] these are all lamps within `reach` metres, which is the
+/// game's own rule. Any other `count` keeps that many of them, those whose
+/// shadows show the most.
+pub fn select_lamp_shadow_casters(
+    candidates: &[LampShadowCandidate],
     count: usize,
     reach: f32,
 ) -> Vec<Entity> {
     if count == 0 || reach <= 0.0 {
         return Vec::new();
     }
-    const SHADOW_HYSTERESIS_M: f32 = 3.0;
-    const SHADOW_VIEW_BONUS_M: f32 = 6.0;
+    if count == EVERY_LAMP {
+        return candidates
+            .iter()
+            .filter(|c| c.outside() <= reach)
+            .map(|c| c.entity)
+            .collect();
+    }
+    // The camera may come this much nearer before the next choice.
+    let limit = reach + RESELECT_STEP_M;
     let mut ranked: Vec<(f32, Entity)> = candidates
         .iter()
-        .filter(|c| c.is_spot && c.casts_shadows && c.distance <= reach)
-        .map(|c| {
-            let view_bonus = (c.distance - c.active_score).clamp(0.0, VIEW_FORWARD_BONUS_M)
-                * (SHADOW_VIEW_BONUS_M / VIEW_FORWARD_BONUS_M);
-            let score = c.distance
-                - view_bonus
-                - if c.was_caster {
-                    SHADOW_HYSTERESIS_M
-                } else {
-                    0.0
-                };
-            (score, c.entity)
-        })
+        .filter(|c| c.outside() <= limit)
+        .map(|c| (c.effect(reach), c.entity))
         .collect();
-    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     ranked.into_iter().take(count).map(|(_, e)| e).collect()
+}
+
+/// How many lamp shadow maps the graphics device can hold. Every map is a layer
+/// of one texture, and each directional light with shadows takes four layers
+/// of the same texture.
+fn lamp_shadow_layers(device_layers: usize, directional: usize, other_spots: usize) -> usize {
+    device_layers
+        .saturating_sub(directional * bevy::pbr::MAX_CASCADES_PER_LIGHT)
+        .saturating_sub(other_spots)
+}
+
+/// Chooses the casting lamps within the `count` of the settings and the
+/// `layers` of the graphics device. The second value is true when the device
+/// has too few layers for the lamps that qualify.
+fn lamp_shadows_that_fit(
+    candidates: &[LampShadowCandidate],
+    count: usize,
+    reach: f32,
+    layers: usize,
+) -> (Vec<Entity>, bool) {
+    let chosen = select_lamp_shadow_casters(candidates, count, reach);
+    if chosen.len() <= layers {
+        return (chosen, false);
+    }
+    (select_lamp_shadow_casters(candidates, layers, reach), true)
+}
+
+/// The Bevy light that draws one lamp's shadow map. The map looks along the
+/// lamp's own direction, from the lamp's position. The shaders light the game's
+/// surfaces from the light list, so this light gives none itself.
+fn lamp_shadow_light(src: &viewer::swtor_lights::SwtorLocalLightSource) -> SpotLight {
+    let directional = src.light_type == viewer::swtor_lights::SWTOR_LIGHT_TYPE_DIRECTIONAL;
+    SpotLight {
+        color: Color::BLACK,
+        intensity: 0.0,
+        range: src.lit_reach(),
+        radius: 0.0,
+        inner_angle: 0.0,
+        outer_angle: src.shadow_cone_angle(LAMP_OUTER_ANGLE_MAX),
+        shadow_maps_enabled: true,
+        shadow_depth_bias: src.shadow_depth_bias,
+        shadow_normal_bias: 0.8,
+        // The game starts a directional lamp's map far behind the lamp. This
+        // map starts at the lamp, so it leaves the dead zone out.
+        shadow_map_near_z: if directional {
+            0.1
+        } else {
+            src.shadow_dead_zone.max(0.01)
+        },
+        ..default()
+    }
 }
 
 /// Default maximum distance in metres from the camera at which placed room
@@ -2018,25 +2074,42 @@ pub fn lamp_active_reach() -> f32 {
     })
 }
 
-/// How many placed room lamps stay lit at once. This is the game's own limit
-/// at its highest lighting quality.
+/// How many placed room lamps stay lit at once at the game's highest graphics
+/// quality, and with custom settings.
 pub const DEFAULT_MAX_ACTIVE_LAMPS: usize = 45;
 
+/// How many placed room lamps stay lit at once. The graphics quality sets it. A
+/// lamp past the limit loses its light and its shadow.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LitLampLimit(pub usize);
+
+impl Default for LitLampLimit {
+    fn default() -> Self {
+        Self(DEFAULT_MAX_ACTIVE_LAMPS)
+    }
+}
+
+/// A lamp whose fade is not above this gives no light.
+const LAMP_DARK: f32 = 0.004;
+
+/// How long in seconds a lamp takes to fade out when [`LitLampLimit`] turns it
+/// off, and to fade in again.
+const LIMIT_FADE_S: f32 = 3.0;
+
 /// How much a lamp matters to the view, by the game's own rule. The lamps with
-/// the highest ranks stay lit when a place has more than
-/// [`DEFAULT_MAX_ACTIVE_LAMPS`].
+/// the highest ranks stay lit when a place has more than [`LitLampLimit`].
 ///
-/// The rank is the lamp's range times its brightness, divided by its distance
-/// from the camera. It counts double within 80 metres and falls back to its
-/// plain value at 120 metres. A lamp that the limit already turned off
+/// The rank is the lamp's size divided by its distance from the camera. The
+/// size is the largest of the lamp box's half width, its half height and half
+/// of its half depth. The rank counts double within 80 metres and falls back to
+/// its plain value at 120 metres. The lamp's colour and strength do not count. A lamp that the limit already turned off
 /// (`left_out`) ranks lower, so two lamps of about the same rank do not take
 /// turns.
-pub fn lamp_rank(range: f32, color: [f32; 3], distance: f32, left_out: bool) -> f32 {
+pub fn lamp_rank(half_extents: Vec3, distance: f32, left_out: bool) -> f32 {
     const NEAR_M: f32 = 80.0;
     const FAR_M: f32 = 120.0;
-    let brightness = color[0].max(color[1]).max(color[2] * 0.5);
     let near = 1.0 + ((FAR_M - distance) / (FAR_M - NEAR_M)).clamp(0.0, 1.0);
-    let reach = range * brightness;
+    let reach = half_extents.x.max(half_extents.y).max(half_extents.z * 0.5);
     let held_back = if left_out { reach * 4.0 } else { 0.0 };
     near * reach / (distance + held_back).max(0.01)
 }
@@ -2045,10 +2118,7 @@ pub fn lamp_rank(range: f32, color: [f32; 3], distance: f32, left_out: bool) -> 
 struct LampCandidate {
     entity: Entity,
     rank: f32,
-    active_score: f32,
-    distance: f32,
     dist_fade: f32,
-    was_shadow: bool,
 }
 
 /// What [`shadow_near_lamps`] keeps from frame to frame.
@@ -2057,9 +2127,12 @@ pub struct LampShadowState {
     candidates: Vec<LampCandidate>,
     /// The lamps that the limit turned off on the last selection pass.
     left_out: std::collections::HashSet<Entity>,
+    /// The lamps that fade out or in because of the limit.
+    limit_fading: std::collections::HashSet<Entity>,
     active_fades: std::collections::HashMap<Entity, f32>,
     casters: std::collections::HashSet<Entity>,
     last_state: Option<(Vec3, Vec3, Option<usize>, usize, usize, u32)>,
+    last_lit_limit: usize,
     cached_room_lower: (Option<String>, Option<String>),
     cached_outdoor_rooms: std::collections::HashSet<String>,
     cached_outdoor_rooms_built: bool,
@@ -2067,9 +2140,13 @@ pub struct LampShadowState {
     cached_reachable_rooms: std::collections::HashSet<String>,
     cached_direct_portals: Vec<usize>,
     cached_direct_portals_zone: Option<Option<usize>>,
-    spot_lamps_scratch: std::collections::HashSet<Entity>,
-    spot_candidates_scratch: Vec<SpotShadowCandidate>,
-    last_lumens_scale: f32,
+    /// The lamps that cast shadows in the game and give light now, at any
+    /// distance. A lamp that fades out keeps its shadow until it is dark.
+    shadow_candidates: Vec<LampShadowCandidate>,
+    /// Where the camera was when the casting lamps were last chosen.
+    chosen_from: Vec3,
+    /// Whether the log already says that the device has too few layers.
+    layers_reported: bool,
 }
 
 fn sync_cached_outdoor_rooms(
@@ -2120,15 +2197,17 @@ fn sync_cached_portal_rooms(
     }
 }
 
-/// Turns shadows on for the lamps nearest the camera, keeps the
-/// `DEFAULT_MAX_ACTIVE_LAMPS` lamps with the highest [`lamp_rank`] lit, and
-/// smoothly fades lamp intensity in and out instead of popping visibility.
+/// Gives shadow maps to the casting lamps near the camera
+/// ([`select_lamp_shadow_casters`]), keeps the [`LitLampLimit`] lamps
+/// with the highest [`lamp_rank`] lit, and smoothly fades lamps in and out
+/// instead of popping their visibility.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn shadow_near_lamps(
     mut commands: Commands,
     time: Res<Time>,
     focus: Res<LightFocus>,
     limit: Option<Res<LampShadowLimit>>,
+    lit_limit: Option<Res<LitLampLimit>>,
     area_lighting: Option<Res<AreaLighting>>,
     transition: Option<Res<RoomTransition>>,
     camera: Query<(&GlobalTransform, Option<&Camera>), With<MainCamera>>,
@@ -2136,8 +2215,7 @@ pub fn shadow_near_lamps(
         (
             Entity,
             &GlobalTransform,
-            Option<&mut SpotLight>,
-            Option<&mut PointLight>,
+            Option<&SpotLight>,
             &mut Visibility,
             &mut RoomLamp,
             Option<&viewer::swtor_lights::SwtorLocalLightSource>,
@@ -2154,14 +2232,19 @@ pub fn shadow_near_lamps(
         ),
         (With<FxAreaLamp>, Without<RoomLamp>),
     >,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
+    directional: Query<&DirectionalLight>,
+    other_spots: Query<&SpotLight, Without<RoomLamp>>,
     mut state: Local<LampShadowState>,
 ) {
     let LampShadowState {
         candidates,
         left_out,
+        limit_fading,
         active_fades,
         casters,
         last_state,
+        last_lit_limit,
         cached_room_lower,
         cached_outdoor_rooms,
         cached_outdoor_rooms_built,
@@ -2169,9 +2252,9 @@ pub fn shadow_near_lamps(
         cached_reachable_rooms,
         cached_direct_portals,
         cached_direct_portals_zone,
-        spot_lamps_scratch,
-        spot_candidates_scratch,
-        last_lumens_scale,
+        shadow_candidates,
+        chosen_from,
+        layers_reported,
     } = &mut *state;
     let cam_entry = camera.single().ok();
     let cam_tf = cam_entry.map(|(tf, _)| tf);
@@ -2193,6 +2276,7 @@ pub fn shadow_near_lamps(
         .map(|z| z.zone.room.as_str());
     let lamp_count = lights.iter().len();
     let count = lamp_shadow_count_with_limit(limit.as_deref());
+    let lit_limit = lit_limit.as_deref().copied().unwrap_or_default().0;
     let reach = Lighting::current().lamp_shadow_reach;
     let reach_bits = reach.to_bits();
     let area_changed = area_lighting.as_ref().is_some_and(|al| al.is_changed());
@@ -2216,10 +2300,11 @@ pub fn shadow_near_lamps(
     }
     let initial_pass = area_changed || last_state.is_none_or(|(_, _, _, n, _, _)| n != lamp_count);
     let needs_reselect = initial_pass
+        || *last_lit_limit != lit_limit
         || last_state.is_none_or(
             |(prev_pos, prev_fwd, prev_zone, _, prev_count, prev_reach)| {
                 prev_zone != active_zone
-                    || prev_pos.distance_squared(eye) >= 0.25
+                    || prev_pos.distance_squared(eye) >= RESELECT_STEP_M * RESELECT_STEP_M
                     || prev_fwd.dot(forward) < 0.985
                     || prev_count != count
                     || prev_reach != reach_bits
@@ -2258,6 +2343,7 @@ pub fn shadow_near_lamps(
 
     if needs_reselect {
         *last_state = Some((eye, forward, active_zone, lamp_count, count, reach_bits));
+        *last_lit_limit = lit_limit;
 
         let proj = cam_proj
             .filter(|m| m.to_cols_array().iter().any(|&v| v != 0.0))
@@ -2271,11 +2357,9 @@ pub fn shadow_near_lamps(
 
         let active_reach = lamp_active_reach();
         active_fades.clear();
-        casters.clear();
         candidates.clear();
         cached_reachable_rooms.clear();
 
-        const ACTIVE_HYSTERESIS_M: f32 = 4.0;
         const UNLINKED_ROOM_FADE_START_M: f32 = 3.5;
         const UNLINKED_ROOM_MAX_REACH_M: f32 = 7.5;
 
@@ -2304,13 +2388,8 @@ pub fn shadow_near_lamps(
             }
         }
 
-        for (entity, transform, spot, point, _, lamp, src) in &lights {
-            let light_range = src
-                .map(|s| s.range)
-                .or_else(|| spot.as_ref().map(|s| s.range))
-                .or_else(|| point.as_ref().map(|p| p.range))
-                .unwrap_or(12.0);
-            let was_shadow = spot.as_ref().is_some_and(|s| s.shadow_maps_enabled);
+        for (entity, transform, _, _, lamp, src) in &lights {
+            let light_range = src.map_or(12.0, |s| s.range);
             let lamp_pos = transform.translation();
             let delta = lamp_pos - eye;
             let d = delta.length();
@@ -2376,145 +2455,136 @@ pub fn shadow_near_lamps(
             if dist_fade <= 0.005 {
                 continue;
             }
-            let dir_dot = if d > 0.01 {
-                (delta / d).dot(forward).max(0.0)
-            } else {
-                1.0
-            };
-            let room_penalty = if same_room { 0.0 } else { 10.0 };
-            let active_score = d + room_penalty
-                - dir_dot * VIEW_FORWARD_BONUS_M
-                - if lamp.target_fade > 0.01 {
-                    ACTIVE_HYSTERESIS_M
-                } else {
-                    0.0
-                };
-            let color = src.map_or([lamp.strength; 3], |s| s.color.map(|c| c * s.intensity));
             let rank = lamp_rank(
-                light_range,
-                color,
+                src.map_or(Vec3::splat(light_range), |s| s.half_extents),
                 lamp_pos.distance(cam_pos),
                 left_out.contains(&entity),
             );
             candidates.push(LampCandidate {
                 entity,
                 rank,
-                active_score,
-                distance: d,
                 dist_fade,
-                was_shadow,
             });
         }
         candidates.sort_by(|a, b| b.rank.total_cmp(&a.rank));
         left_out.clear();
-        if active_reach > 0.0 && candidates.len() > DEFAULT_MAX_ACTIVE_LAMPS {
-            left_out.extend(
-                candidates[DEFAULT_MAX_ACTIVE_LAMPS..]
-                    .iter()
-                    .map(|c| c.entity),
-            );
-            candidates.truncate(DEFAULT_MAX_ACTIVE_LAMPS);
+        if active_reach > 0.0 && candidates.len() > lit_limit {
+            left_out.extend(candidates[lit_limit..].iter().map(|c| c.entity));
+            candidates.truncate(lit_limit);
         }
+        limit_fading.extend(left_out.iter().copied());
         for c in candidates.iter() {
             active_fades.insert(c.entity, c.dist_fade);
         }
-        if count > 0 && reach > 0.0 {
-            spot_lamps_scratch.clear();
-            for (entity, _, spot, _, _, lamp, src) in &lights {
-                let is_spot = spot.is_some()
-                    || src.is_some_and(|s| {
-                        s.light_type != viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
-                    });
-                if is_spot && lamp.casts_shadows {
-                    spot_lamps_scratch.insert(entity);
-                }
-            }
-            spot_candidates_scratch.clear();
-            for c in candidates.iter() {
-                if c.distance <= reach && spot_lamps_scratch.contains(&c.entity) {
-                    spot_candidates_scratch.push(SpotShadowCandidate {
-                        entity: c.entity,
-                        distance: c.distance,
-                        active_score: c.active_score,
-                        was_caster: c.was_shadow,
-                        is_spot: true,
-                        casts_shadows: true,
-                    });
-                }
-            }
-            casters.extend(select_spot_shadow_casters(
-                spot_candidates_scratch,
-                count,
-                reach,
-            ));
-        }
 
-        let lumens_scale = Lighting::current().lamp_lumens * lamp_light();
-        for (entity, _, spot, point, _, mut lamp, src) in &mut lights {
+        shadow_candidates.clear();
+        for (entity, _, _, _, mut lamp, src) in &mut lights {
             let target = active_fades.get(&entity).copied().unwrap_or(0.0);
             lamp.target_fade = target;
             if initial_pass {
                 lamp.fade = target;
             }
-            let wanted_shadow = target > 0.01 && lamp.casts_shadows && casters.contains(&entity);
-            if wanted_shadow {
-                if let Some(mut light) = spot {
-                    if !light.shadow_maps_enabled {
-                        light.shadow_maps_enabled = true;
-                    }
-                } else if let Some(src) = src
-                    && src.light_type != viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI
-                {
-                    commands.entity(entity).insert(SpotLight {
-                        color: Color::srgb(src.color[0], src.color[1], src.color[2]),
-                        intensity: lumens_scale * lamp.strength * lamp.fade,
-                        range: src.range,
-                        inner_angle: src.inner_angle,
-                        outer_angle: src.outer_angle,
-                        radius: 0.15,
-                        shadow_maps_enabled: true,
-                        shadow_depth_bias: src.shadow_depth_bias,
-                        shadow_normal_bias: 0.8,
-                        ..default()
-                    });
-                }
-            } else if let Some(mut light) = spot {
-                if src.is_some() {
-                    commands.entity(entity).remove::<SpotLight>();
-                } else if light.shadow_maps_enabled {
-                    light.shadow_maps_enabled = false;
-                }
-            }
-            // Retail SWTOR disables omnidirectional cube shadows (`CubeShadows=false`),
-            // and 6-face PointLight shadow passes cause severe slowdowns in dense interiors.
-            if let Some(mut light) = point
-                && light.shadow_maps_enabled
+            if let Some(src) = src
+                && lamp.casts_shadows
+                && src.can_have_shadow_map()
+                && (target > 0.0 || lamp.fade > LAMP_DARK)
             {
-                light.shadow_maps_enabled = false;
+                let color = src.color.map(|c| c * src.intensity);
+                // The choice below fills in what depends on the camera.
+                shadow_candidates.push(LampShadowCandidate {
+                    entity,
+                    distance: 0.0,
+                    range: src.range,
+                    brightness: color[0].max(color[1]).max(color[2]),
+                    behind: false,
+                    was_caster: false,
+                });
             }
         }
     }
 
-    // Smoothly fade every lamp's intensity toward its target every frame so
-    // room and doorway transitions ease organically instead of popping.
+    // Without a limit the game's rule is checked every frame. With one, the
+    // lamps are ranked again only after the camera has moved a little.
+    if needs_reselect
+        || count == EVERY_LAMP
+        || chosen_from.distance_squared(cam_pos) >= RESELECT_STEP_M * RESELECT_STEP_M
+    {
+        *chosen_from = cam_pos;
+        for candidate in shadow_candidates.iter_mut() {
+            let Ok((_, transform, _, _, lamp, src)) = lights.get(candidate.entity) else {
+                candidate.distance = f32::INFINITY;
+                continue;
+            };
+            let from_camera = transform.translation() - cam_pos;
+            // A lamp that went dark is out of every reach.
+            candidate.distance = if lamp.target_fade > 0.0 || lamp.fade > LAMP_DARK {
+                from_camera.length()
+            } else {
+                f32::INFINITY
+            };
+            candidate.behind = src.is_some_and(|s| from_camera.dot(forward) < -s.lit_reach());
+            candidate.was_caster = casters.contains(&candidate.entity);
+        }
+        let layers = device.as_ref().map_or(usize::MAX, |device| {
+            lamp_shadow_layers(
+                device.limits().max_texture_array_layers as usize,
+                directional.iter().filter(|l| l.shadow_maps_enabled).count(),
+                other_spots.iter().filter(|l| l.shadow_maps_enabled).count(),
+            )
+        });
+        let (chosen, too_few_layers) =
+            lamp_shadows_that_fit(shadow_candidates, count, reach, layers);
+        if too_few_layers && !*layers_reported {
+            *layers_reported = true;
+            warn!(
+                "This graphics device can hold {layers} lamp shadow maps, which is fewer than \
+                 this place needs. The lamps whose shadows show least cast none."
+            );
+        }
+        casters.clear();
+        casters.extend(chosen);
+        // A light whose shadows the player turned off stays as it is here.
+        for (entity, _, spot, _, _, src) in &lights {
+            match (spot, src) {
+                (None, Some(src)) if casters.contains(&entity) => {
+                    commands.entity(entity).insert((
+                        lamp_shadow_light(src),
+                        bevy::camera::visibility::RenderLayers::from_layers(&[
+                            0,
+                            SHADOW_ONLY_RENDER_LAYER,
+                        ]),
+                    ));
+                }
+                (Some(_), _) if !casters.contains(&entity) => {
+                    commands.entity(entity).remove::<SpotLight>();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Smoothly fade every lamp toward its target every frame so room and
+    // doorway transitions ease organically instead of popping.
     const LAMP_FADE_RATE: f32 = 3.0;
     let dt = time.delta_secs().min(0.1);
     let step = 1.0 - (-dt * LAMP_FADE_RATE).exp();
-    let lumens_scale = Lighting::current().lamp_lumens * lamp_light();
-    let lumens_changed = (*last_lumens_scale - lumens_scale).abs() > 1e-3;
-    *last_lumens_scale = lumens_scale;
-
-    for (_, _, spot, point, mut visibility, mut lamp, _) in &mut lights {
+    for (entity, _, _, mut visibility, mut lamp, _) in &mut lights {
         let fading = (lamp.fade - lamp.target_fade).abs() > 0.002;
-        if !initial_pass && !fading && lamp.fade == lamp.target_fade && !lumens_changed {
+        if !initial_pass && !fading && lamp.fade == lamp.target_fade {
             continue;
         }
-        if fading {
+        if fading && limit_fading.contains(&entity) {
+            let most = dt / LIMIT_FADE_S;
+            lamp.fade += (lamp.target_fade - lamp.fade).clamp(-most, most);
+        } else if fading {
             lamp.fade += (lamp.target_fade - lamp.fade) * step;
         } else {
             lamp.fade = lamp.target_fade;
+            if !left_out.contains(&entity) {
+                limit_fading.remove(&entity);
+            }
         }
-        let visible = lamp.fade > 0.004;
+        let visible = lamp.fade > LAMP_DARK;
         let wanted_vis = if visible {
             Visibility::Inherited
         } else {
@@ -2522,21 +2592,6 @@ pub fn shadow_near_lamps(
         };
         if *visibility != wanted_vis {
             *visibility = wanted_vis;
-        }
-        let wanted_intensity = if visible {
-            lumens_scale * lamp.strength * lamp.fade
-        } else {
-            0.0
-        };
-        if let Some(mut light) = spot
-            && (light.intensity - wanted_intensity).abs() > 1.0
-        {
-            light.intensity = wanted_intensity;
-        }
-        if let Some(mut light) = point
-            && (light.intensity - wanted_intensity).abs() > 1.0
-        {
-            light.intensity = wanted_intensity;
         }
     }
 
@@ -3827,27 +3882,128 @@ mod tests {
         assert_eq!(lamp_cone(0.72, 1.15), (0.72, 1.15));
     }
 
+    /// A lamp of brightness 1 with a reach of 10 m, `distance` metres from the
+    /// camera and in front of it.
+    fn shadow_candidate(bits: u64, distance: f32) -> LampShadowCandidate {
+        LampShadowCandidate {
+            entity: Entity::from_bits(bits),
+            distance,
+            range: 10.0,
+            brightness: 1.0,
+            behind: false,
+            was_caster: false,
+        }
+    }
+
     #[test]
-    fn only_the_nearest_lamps_inside_reach_cast_shadows() {
-        let lamp = Entity::from_bits;
-        // A lamp every metre along a corridor, so more of them sit inside the
-        // 30 m reach than the cap allows and the cap is what decides.
-        let mut asked: Vec<(f32, Entity)> =
-            (0..40).map(|i| (i as f32, lamp(100 + i as u64))).collect();
-        // One lamp far beyond any room the player could be in.
-        let tune = Lighting::default();
-        asked.push((tune.lamp_shadow_reach + 1.0, lamp(999)));
-        let chosen = lamps_to_shadow(asked, tune.lamp_shadows_near, tune.lamp_shadow_reach);
-        assert_eq!(chosen.len(), tune.lamp_shadows_near);
-        assert_eq!(chosen[0], lamp(100), "the nearest lamp comes first");
-        assert!(
-            !chosen.contains(&lamp(999)),
-            "a lamp out of reach is left dark"
+    fn a_lamp_casts_by_the_distance_from_its_box() {
+        // The camera is 30 m outside a lamp's reach when the lamp is 30 m plus
+        // 1.414 times that reach away.
+        let edge = 30.0 + 10.0 * std::f32::consts::SQRT_2;
+        let lamps = [
+            shadow_candidate(1, edge - 0.1),
+            shadow_candidate(2, edge + 1.0),
+            shadow_candidate(3, 35.0),
+        ];
+        let chosen = select_lamp_shadow_casters(&lamps, 16, 30.0);
+        assert_eq!(chosen, [Entity::from_bits(3), Entity::from_bits(1)]);
+        // Without a limit the edge is exact.
+        let past = [
+            shadow_candidate(4, edge + 0.1),
+            shadow_candidate(5, edge - 0.1),
+        ];
+        let chosen = select_lamp_shadow_casters(&past, EVERY_LAMP, 30.0);
+        assert_eq!(chosen, [Entity::from_bits(5)]);
+        assert!(select_lamp_shadow_casters(&lamps, 0, 30.0).is_empty());
+        assert!(select_lamp_shadow_casters(&lamps, 16, 0.0).is_empty());
+    }
+
+    #[test]
+    fn only_the_devices_layers_hold_back_an_unlimited_choice() {
+        let lamps: Vec<_> = (1..=300)
+            .map(|i| shadow_candidate(i, i as f32 * 0.1))
+            .collect();
+        let (all, short) = lamp_shadows_that_fit(&lamps, EVERY_LAMP, 30.0, usize::MAX);
+        assert_eq!((all.len(), short), (300, false));
+        // A device with 256 layers, a sun with shadows and one other spot.
+        let layers = lamp_shadow_layers(256, 1, 1);
+        assert_eq!(layers, 251);
+        let (fit, short) = lamp_shadows_that_fit(&lamps, EVERY_LAMP, 30.0, layers);
+        assert_eq!((fit.len(), short), (251, true));
+        assert_eq!(fit[0], Entity::from_bits(1), "the nearest lamp stays");
+        assert!(!fit.contains(&Entity::from_bits(300)));
+        // A smaller limit in the settings is not a shortage of layers.
+        let (few, short) = lamp_shadows_that_fit(&lamps, 6, 30.0, layers);
+        assert_eq!((few.len(), short), (6, false));
+        assert_eq!(lamp_shadow_layers(4, 2, 0), 0);
+    }
+
+    #[test]
+    fn the_lamps_whose_shadows_show_most_are_chosen() {
+        let first = |lamps: &[LampShadowCandidate]| select_lamp_shadow_casters(lamps, 1, 30.0)[0];
+        let plain = shadow_candidate(1, 12.0);
+        let one = Entity::from_bits(1);
+        let two = Entity::from_bits(2);
+        // The nearer, the brighter and the larger lamp each win.
+        let other = |change: fn(&mut LampShadowCandidate)| {
+            let mut lamp = shadow_candidate(2, 12.0);
+            change(&mut lamp);
+            first(&[plain, lamp])
+        };
+        assert_eq!(other(|l| l.distance = 6.0), two);
+        assert_eq!(other(|l| l.distance = 20.0), one);
+        assert_eq!(other(|l| l.brightness = 2.0), two);
+        assert_eq!(other(|l| l.brightness = 0.5), one);
+        assert_eq!(other(|l| l.range = 20.0), two);
+        // A bright lamp far away can matter more than a dim one close by.
+        assert_eq!(
+            other(|l| {
+                l.distance = 20.0;
+                l.brightness = 5.0;
+            }),
+            two
         );
-        assert!(
-            !chosen.contains(&lamp(100 + tune.lamp_shadows_near as u64)),
-            "one lamp past the cap is left without a shadow"
+        // A lamp that lights nothing in front of the camera comes last.
+        assert_eq!(
+            other(|l| {
+                l.distance = 11.0;
+                l.behind = true;
+            }),
+            one
         );
+        // Shadows that have almost faded out are worth little.
+        assert_eq!(
+            other(|l| {
+                l.distance = 44.0;
+                l.brightness = 5.0;
+            }),
+            one
+        );
+    }
+
+    #[test]
+    fn a_lamp_keeps_its_shadow_until_another_is_clearly_better() {
+        let mut first = shadow_candidate(1, 10.0);
+        let mut second = shadow_candidate(2, 10.0);
+        let pick = |a: LampShadowCandidate, b: LampShadowCandidate| {
+            select_lamp_shadow_casters(&[a, b], 1, 30.0)[0]
+        };
+        first.was_caster = true;
+        // The camera walks back and forth between the two lamps.
+        for step in [0.0, 0.5, 1.0, 0.5, 0.0, -0.5, -1.0] {
+            first.distance = 10.0 + step;
+            second.distance = 10.0 - step;
+            assert_eq!(pick(first, second), first.entity, "at {step} m");
+        }
+        first.distance = 14.0;
+        second.distance = 6.0;
+        assert_eq!(pick(first, second), second.entity);
+        // The new lamp then keeps the map on the way back.
+        first.was_caster = false;
+        second.was_caster = true;
+        first.distance = 9.5;
+        second.distance = 10.5;
+        assert_eq!(pick(first, second), second.entity);
     }
 
     #[test]
@@ -4219,9 +4375,6 @@ mod tests {
         RoomLamp {
             room: room.to_string(),
             strength: 1.0,
-            falloff_inner_scale: 1.0,
-            authored_inner_angle: None,
-            authored_outer_angle: None,
             restrict_to_room: true,
             casts_shadows,
             fade: 0.0,
@@ -4253,376 +4406,229 @@ mod tests {
     }
 
     #[test]
-    fn lamps_rank_by_reach_and_distance() {
-        let white = [1.0; 3];
-        // A larger, a brighter and a closer lamp each rank higher.
-        assert!(lamp_rank(20.0, white, 10.0, false) > lamp_rank(10.0, white, 10.0, false));
-        assert!(lamp_rank(10.0, [2.0; 3], 10.0, false) > lamp_rank(10.0, white, 10.0, false));
-        assert!(lamp_rank(10.0, white, 10.0, false) > lamp_rank(10.0, white, 20.0, false));
-        // Blue counts half.
+    fn lamps_rank_by_size_and_distance() {
+        let box10 = Vec3::splat(10.0);
+        // A larger and a closer lamp each rank higher.
+        assert!(lamp_rank(box10 * 2.0, 10.0, false) > lamp_rank(box10, 10.0, false));
+        assert!(lamp_rank(box10, 10.0, false) > lamp_rank(box10, 20.0, false));
+        // The depth counts half.
         assert_eq!(
-            lamp_rank(10.0, [0.0, 0.0, 2.0], 10.0, false),
-            lamp_rank(10.0, [1.0, 0.0, 0.0], 10.0, false)
+            lamp_rank(Vec3::new(1.0, 1.0, 20.0), 10.0, false),
+            lamp_rank(Vec3::new(10.0, 1.0, 1.0), 10.0, false)
         );
         // The weight is 2 up to 80 metres and 1 from 120 metres.
-        assert!((lamp_rank(10.0, white, 80.0, false) - 0.25).abs() < 1e-5);
-        assert!((lamp_rank(10.0, white, 100.0, false) - 0.15).abs() < 1e-5);
-        assert!((lamp_rank(10.0, white, 200.0, false) - 0.05).abs() < 1e-5);
+        assert!((lamp_rank(box10, 80.0, false) - 0.25).abs() < 1e-5);
+        assert!((lamp_rank(box10, 100.0, false) - 0.15).abs() < 1e-5);
+        assert!((lamp_rank(box10, 200.0, false) - 0.05).abs() < 1e-5);
         // A lamp that the limit turned off has to be clearly better to return.
-        assert!(lamp_rank(10.0, white, 9.0, true) < lamp_rank(10.0, white, 10.0, false));
-        assert!(lamp_rank(10.0, white, 0.0, false).is_finite());
+        assert!(lamp_rank(box10, 9.0, true) < lamp_rank(box10, 10.0, false));
+        assert!(lamp_rank(box10, 0.0, false).is_finite());
     }
 
     #[test]
-    fn select_spot_shadow_casters_excludes_non_shadow_casting_and_point_lamps() {
-        let e = Entity::from_bits;
-        let candidates = vec![
-            SpotShadowCandidate {
-                entity: e(1),
-                distance: 2.0,
-                active_score: 2.0,
-                was_caster: false,
-                is_spot: true,
-                casts_shadows: false,
-            },
-            SpotShadowCandidate {
-                entity: e(2),
-                distance: 3.0,
-                active_score: 3.0,
-                was_caster: false,
-                is_spot: false,
-                casts_shadows: true,
-            },
-            SpotShadowCandidate {
-                entity: e(3),
-                distance: 5.0,
-                active_score: 5.0,
-                was_caster: false,
-                is_spot: true,
-                casts_shadows: true,
-            },
-            SpotShadowCandidate {
-                entity: e(4),
-                distance: 7.0,
-                active_score: 7.0,
-                was_caster: false,
-                is_spot: true,
-                casts_shadows: true,
-            },
-            SpotShadowCandidate {
-                entity: e(5),
-                distance: 9.0,
-                active_score: 9.0,
-                was_caster: false,
-                is_spot: true,
-                casts_shadows: true,
-            },
-            SpotShadowCandidate {
-                entity: e(6),
-                distance: 35.0,
-                active_score: 35.0,
-                was_caster: false,
-                is_spot: true,
-                casts_shadows: true,
-            },
-        ];
-
-        let selected = select_spot_shadow_casters(&candidates, 2, 30.0);
-        assert_eq!(selected, vec![e(3), e(4)]);
-    }
-
-    #[test]
-    fn shadow_near_lamps_excludes_non_shadow_spots_and_updates_on_limit_change() {
-        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
+    fn a_lamp_past_the_lit_limit_keeps_its_shadow_until_it_is_dark() {
+        use viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI;
+        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some()
+            || std::env::var_os("OPENHERO_LAMP_REACH").is_some()
+        {
             return;
         }
-        Lighting::publish(Lighting::default());
-
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, viewer::tune::TuningPlugin));
-        app.insert_resource(LightFocus(Some((Vec3::ZERO, false))));
-        app.insert_resource(LampShadowLimit(Some(2)));
-        app.add_systems(Update, shadow_near_lamps);
-
-        app.world_mut()
-            .spawn((MainCamera, GlobalTransform::from(Transform::IDENTITY)));
-
-        let no_shadow_spot = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -2.0)),
-                SpotLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", false),
-            ))
-            .id();
-        let point_lamp = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -3.0)),
-                PointLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
-        let spot_near = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -4.0)),
-                SpotLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
-        let spot_mid = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -6.0)),
-                SpotLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
-        let spot_third = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -8.0)),
-                SpotLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
-        let spot_beyond_reach = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -35.0)),
-                SpotLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
-
+        let mut app = lamp_shadow_app(EVERY_LAMP);
+        app.insert_resource(LitLampLimit(2)).insert_resource(
+            bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(100)),
+        );
+        let down = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let near = spawn_test_lamp(
+            &mut app,
+            SWTOR_LIGHT_TYPE_OMNI,
+            Vec3::new(0.0, 0.0, -2.0),
+            down,
+            true,
+        );
+        let far = spawn_test_lamp(
+            &mut app,
+            SWTOR_LIGHT_TYPE_OMNI,
+            Vec3::new(0.0, 0.0, -8.0),
+            down,
+            true,
+        );
         app.update();
+        assert!(casts_now(&app, near) && casts_now(&app, far));
 
-        assert!(
-            !app.world()
-                .get::<SpotLight>(no_shadow_spot)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        assert!(
-            !app.world()
-                .get::<PointLight>(point_lamp)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        assert!(
-            app.world()
-                .get::<SpotLight>(spot_near)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        assert!(
-            app.world()
-                .get::<SpotLight>(spot_mid)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        assert!(
-            !app.world()
-                .get::<SpotLight>(spot_third)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        assert!(
-            !app.world()
-                .get::<SpotLight>(spot_beyond_reach)
-                .unwrap()
-                .shadow_maps_enabled
-        );
+        app.world_mut().resource_mut::<LitLampLimit>().0 = 1;
+        let fade = |app: &App| app.world().get::<RoomLamp>(far).unwrap().fade;
+        for _ in 0..15 {
+            app.update();
+        }
+        assert!((fade(&app) - 0.5).abs() < 0.06, "{}", fade(&app));
+        assert!(casts_now(&app, far), "it still gives light");
+        for _ in 0..18 {
+            app.update();
+        }
+        assert_eq!(fade(&app), 0.0);
+        assert!(!casts_now(&app, far));
+        assert!(casts_now(&app, near));
 
-        app.world_mut().resource_mut::<LampShadowLimit>().0 = Some(3);
-        app.update();
-
-        assert!(
-            app.world()
-                .get::<SpotLight>(spot_third)
-                .unwrap()
-                .shadow_maps_enabled,
-            "increasing LampShadowLimit must immediately enable the third shadow-casting spot"
-        );
-        assert!(
-            !app.world()
-                .get::<SpotLight>(no_shadow_spot)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-
-        app.world_mut().resource_mut::<LampShadowLimit>().0 = Some(1);
-        app.update();
-
-        let enabled_count = [spot_near, spot_mid, spot_third]
-            .into_iter()
-            .filter(|&e| app.world().get::<SpotLight>(e).unwrap().shadow_maps_enabled)
-            .count();
-        assert_eq!(
-            enabled_count, 1,
-            "decreasing LampShadowLimit must immediately drop extra shadow maps"
-        );
+        app.world_mut().resource_mut::<LitLampLimit>().0 = 2;
+        for _ in 0..15 {
+            app.update();
+        }
+        assert!((fade(&app) - 0.5).abs() < 0.06, "{}", fade(&app));
+        assert!(casts_now(&app, far));
     }
 
-    #[test]
-    fn shadow_near_lamps_uses_the_whole_limit_with_and_without_sun_shadows() {
-        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
-            return;
-        }
-        Lighting::publish(Lighting::default());
-
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, viewer::tune::TuningPlugin))
-            .insert_resource(LightFocus(Some((Vec3::ZERO, false))))
-            .insert_resource(LampShadowLimit(Some(4)))
-            .add_systems(Update, shadow_near_lamps);
-
-        let sun = app
-            .world_mut()
-            .spawn(DirectionalLight {
-                shadow_maps_enabled: true,
-                ..default()
-            })
-            .id();
-
-        let spots: Vec<Entity> = [-2.0, -4.0, -6.0, -8.0]
-            .into_iter()
-            .map(|z| {
-                app.world_mut()
-                    .spawn((
-                        GlobalTransform::from(Transform::from_xyz(0.0, 0.0, z)),
-                        SpotLight::default(),
-                        Visibility::Inherited,
-                        make_test_lamp("room_a", true),
-                    ))
-                    .id()
-            })
-            .collect();
-
-        app.update();
-        let active_with_sun = spots
-            .iter()
-            .filter(|&&e| app.world().get::<SpotLight>(e).unwrap().shadow_maps_enabled)
-            .count();
-        assert_eq!(
-            active_with_sun, 4,
-            "a limit of 4 must light 4 shadow-casting spots while the sun casts shadows"
-        );
-
-        app.world_mut()
-            .get_mut::<DirectionalLight>(sun)
-            .unwrap()
-            .shadow_maps_enabled = false;
-        app.update();
-        let active_without_sun = spots
-            .iter()
-            .filter(|&&e| app.world().get::<SpotLight>(e).unwrap().shadow_maps_enabled)
-            .count();
-        assert_eq!(
-            active_without_sun, 4,
-            "a limit of 4 must light 4 shadow-casting spots while the sun casts no shadows"
-        );
-    }
-
-    #[test]
-    fn omni_lamps_do_not_spawn_shadow_proxy_or_enable_shadows() {
-        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
-            return;
-        }
-        Lighting::publish(Lighting::default());
-
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, viewer::tune::TuningPlugin))
-            .insert_resource(LightFocus(Some((Vec3::ZERO, false))))
-            .insert_resource(LampShadowLimit(Some(2)))
-            .add_systems(Update, shadow_near_lamps);
-
-        let omni_near = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -2.0)),
-                PointLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
-        let omni_far = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -8.0)),
-                PointLight::default(),
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
-
-        app.update();
-        assert!(
-            !app.world()
-                .get::<PointLight>(omni_near)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-        assert!(
-            !app.world()
-                .get::<PointLight>(omni_far)
-                .unwrap()
-                .shadow_maps_enabled
-        );
-
-        let spot_proxy_count = {
-            let world = app.world_mut();
-            let mut q = world.query::<&SpotLight>();
-            q.iter(world).count()
+    /// A lamp of the area at `at` that looks along `turn`'s +Z.
+    fn spawn_test_lamp(
+        app: &mut App,
+        light_type: u32,
+        at: Vec3,
+        turn: Quat,
+        casts: bool,
+    ) -> Entity {
+        use viewer::swtor_lights::SwtorLocalLightSource;
+        let (dir, proj_right, proj_up) = SwtorLocalLightSource::projection_basis(turn);
+        let source = SwtorLocalLightSource {
+            light_type,
+            dir,
+            proj_right,
+            proj_up,
+            ..make_test_local_light_source("room_a", 0.0)
         };
-        assert_eq!(
-            spot_proxy_count, 0,
-            "retail SWTOR disables CubeShadows; OMNI lamps must not spawn a SpotLight shadow proxy"
-        );
+        let placed = Transform::from_translation(at)
+            .with_rotation(Quat::from_rotation_arc(Vec3::NEG_Z, dir));
+        app.world_mut()
+            .spawn((
+                placed,
+                GlobalTransform::from(placed),
+                Visibility::Hidden,
+                make_test_lamp("room_a", casts),
+                source,
+            ))
+            .id()
     }
 
-    #[test]
-    fn omni_lamps_keep_expensive_cube_shadows_disabled() {
-        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
-            return;
-        }
+    /// The lamps are chosen for a camera at the origin that looks along -Z.
+    fn lamp_shadow_app(limit: usize) -> App {
         Lighting::publish(Lighting::default());
-
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, viewer::tune::TuningPlugin))
             .insert_resource(LightFocus(Some((Vec3::ZERO, false))))
-            .insert_resource(LampShadowLimit(Some(4)))
+            .insert_resource(LampShadowLimit(Some(limit)))
             .add_systems(Update, shadow_near_lamps);
-
         app.world_mut()
             .spawn((MainCamera, GlobalTransform::from(Transform::IDENTITY)));
-        let omni_a = app
-            .world_mut()
-            .spawn((
-                GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -3.0)),
-                PointLight {
-                    shadow_maps_enabled: true,
-                    ..default()
-                },
-                Visibility::Inherited,
-                make_test_lamp("room_a", true),
-            ))
-            .id();
+        app
+    }
 
+    fn casts_now(app: &App, lamp: Entity) -> bool {
+        app.world()
+            .get::<SpotLight>(lamp)
+            .is_some_and(|light| light.shadow_maps_enabled)
+    }
+
+    #[test]
+    fn every_kind_of_casting_lamp_gets_a_map_up_to_the_limit() {
+        use viewer::swtor_lights::*;
+        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
+            return;
+        }
+        let mut app = lamp_shadow_app(2);
+        let down = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let mut lamp = |light_type, distance: f32, casts| {
+            let at = Vec3::new(0.0, 0.0, -distance);
+            spawn_test_lamp(&mut app, light_type, at, down, casts)
+        };
+        let silent = lamp(SWTOR_LIGHT_TYPE_OMNI, 2.0, false);
+        let omni = lamp(SWTOR_LIGHT_TYPE_OMNI, 4.0, true);
+        let spot = lamp(SWTOR_LIGHT_TYPE_SPOT, 6.0, true);
+        let directional = lamp(SWTOR_LIGHT_TYPE_DIRECTIONAL, 8.0, true);
+        let projected = lamp(SWTOR_LIGHT_TYPE_PROJECTED, 10.0, true);
+        let far = lamp(SWTOR_LIGHT_TYPE_OMNI, 50.0, true);
+        let casting = [omni, spot, directional, projected];
+
+        for limit in [2, 3, EVERY_LAMP, 1, 0] {
+            app.world_mut().resource_mut::<LampShadowLimit>().0 = Some(limit);
+            app.update();
+            for (index, &lamp) in casting.iter().enumerate() {
+                assert_eq!(casts_now(&app, lamp), index < limit, "{index} of {limit}");
+            }
+            assert!(!casts_now(&app, silent), "it does not cast in the game");
+            assert!(!casts_now(&app, far), "the camera is over 30 m outside it");
+        }
+    }
+
+    #[test]
+    fn the_sun_takes_no_lamp_shadow_away() {
+        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
+            return;
+        }
+        let mut app = lamp_shadow_app(4);
+        app.world_mut().spawn(DirectionalLight {
+            shadow_maps_enabled: true,
+            ..default()
+        });
+        let lamps = [2.0, 4.0, 6.0, 8.0].map(|distance: f32| {
+            let at = Vec3::new(0.0, 0.0, -distance);
+            let omni = viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI;
+            spawn_test_lamp(&mut app, omni, at, Quat::IDENTITY, true)
+        });
         app.update();
-        assert!(
-            !app.world()
-                .get::<PointLight>(omni_a)
-                .unwrap()
-                .shadow_maps_enabled
+        assert!(lamps.iter().all(|&lamp| casts_now(&app, lamp)));
+    }
+
+    #[test]
+    fn a_lamps_shadow_light_looks_along_the_lamp_and_gives_no_light() {
+        use viewer::swtor_lights::*;
+        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
+            return;
+        }
+        let mut app = lamp_shadow_app(4);
+        let down = viewer::model::placement_rotation([90.0, -99.06, 0.0]);
+        let at = Vec3::new(0.0, 5.0, -4.0);
+        let lamp = spawn_test_lamp(&mut app, SWTOR_LIGHT_TYPE_OMNI, at, down, true);
+        app.update();
+        let world = app.world();
+        let light = world.get::<SpotLight>(lamp).unwrap();
+        let source = world.get::<SwtorLocalLightSource>(lamp).unwrap();
+        let placed = world.get::<GlobalTransform>(lamp).unwrap();
+        assert!(placed.forward().distance(source.dir) < 1e-5);
+        assert!(placed.forward().distance(Vec3::NEG_Y) < 1e-5);
+        assert_eq!(light.intensity, 0.0);
+        assert_eq!(light.shadow_map_near_z, source.shadow_dead_zone);
+        // The camera sees the light wherever it sees a corner of the box.
+        assert_eq!(light.range, source.half_extents.length());
+        assert_eq!(
+            light.outer_angle,
+            source.shadow_cone_angle(LAMP_OUTER_ANGLE_MAX)
         );
+        // Things the camera cannot see still cast.
+        let layers = world
+            .get::<bevy::camera::visibility::RenderLayers>(lamp)
+            .unwrap();
+        for layer in [0, SHADOW_ONLY_RENDER_LAYER] {
+            assert!(layers.intersects(&bevy::camera::visibility::RenderLayers::layer(layer)));
+        }
+    }
+
+    #[test]
+    fn a_lamp_without_a_usable_angle_takes_no_map() {
+        if std::env::var_os("OPENHERO_LAMP_SHADOWS").is_some() {
+            return;
+        }
+        let mut app = lamp_shadow_app(1);
+        let omni = viewer::swtor_lights::SWTOR_LIGHT_TYPE_OMNI;
+        let mut lamp = |z: f32| {
+            let at = Vec3::new(0.0, 0.0, z);
+            spawn_test_lamp(&mut app, omni, at, Quat::IDENTITY, true)
+        };
+        let (flat, other) = (lamp(-2.0), lamp(-8.0));
+        app.world_mut()
+            .get_mut::<viewer::swtor_lights::SwtorLocalLightSource>(flat)
+            .unwrap()
+            .shadow_angle = std::f32::consts::FRAC_PI_2;
+        app.update();
+        assert!(!casts_now(&app, flat));
+        assert!(casts_now(&app, other), "the map goes to the next lamp");
     }
 
     #[test]
@@ -5109,17 +5115,10 @@ mod tests {
                 RoomLamp {
                     strength: 100.0,
                     room: "r4".to_string(),
-                    falloff_inner_scale: 1.0,
-                    authored_inner_angle: None,
-                    authored_outer_angle: None,
                     restrict_to_room: true,
                     casts_shadows: false,
                     fade: 0.0,
                     target_fade: 0.0,
-                },
-                PointLight {
-                    range: 15.0,
-                    ..default()
                 },
                 Visibility::Hidden,
                 GlobalTransform::from(Transform::from_xyz(0.0, 2.0, -45.0)),

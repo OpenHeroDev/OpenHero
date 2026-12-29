@@ -19,6 +19,10 @@ pub const GRAPHICS_PRESETS: [&str; 6] = ["Low", "Medium", "High", "Very High", "
 /// The index of "Custom" in [`GRAPHICS_PRESETS`].
 pub const PRESET_CUSTOM: usize = 5;
 
+/// How many lamps of a place are lit at once, in [`GRAPHICS_PRESETS`] order.
+/// These are the game's own numbers for the same presets.
+pub const LIT_LAMPS: [usize; 6] = [20, 28, 35, 40, 45, 45];
+
 /// Anti-aliasing levels. "Off" removes SMAA from the main camera; the others
 /// are SMAA's own Low, Medium, High and Ultra presets.
 pub const ANTI_ALIASING: [&str; 5] = ["Off", "Low", "Medium", "High", "Ultra"];
@@ -346,6 +350,11 @@ impl Graphics {
             .copied()
             .find(|&s| s >= self.shadow_map_size)
             .unwrap_or(SHADOW_MAP_SIZES[SHADOW_MAP_SIZES.len() - 1])
+    }
+
+    /// How many lamps of a place are lit at once ([`LIT_LAMPS`]).
+    pub fn lit_lamps(self) -> usize {
+        LIT_LAMPS[self.preset.min(PRESET_CUSTOM)]
     }
 
     pub fn shadow_cascades(self) -> usize {

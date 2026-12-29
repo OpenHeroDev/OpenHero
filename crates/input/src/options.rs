@@ -714,15 +714,26 @@ pub const SIM_POP: [(&str, &str); 4] = [
     ("high", "High"),
 ];
 
+/// The [`ShadowQualityPreset::lamp_shadows_near`] that means no limit. Every
+/// casting lamp then has a shadow while the camera is at most 30 m outside
+/// its reach, as in the game.
+pub const EVERY_LAMP: usize = usize::MAX;
+
 /// One shadow quality preset tier: its settings key, display name, directional
-/// shadow map size in pixels, directional cascade count, and nearby
-/// shadow-casting spot-light budget.
+/// shadow map size in pixels, directional cascade count, and how many lamps
+/// cast shadows at once.
+///
+/// Each casting lamp redraws one layer of the shadow texture every frame. A
+/// layer takes 4 MB at 1024 pixels and 16 MB at 2048 pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShadowQualityPreset {
     pub key: &'static str,
     pub name: &'static str,
     pub shadow_map_size: usize,
     pub cascades: usize,
+    /// How many lamps cast shadows at once, or [`EVERY_LAMP`]. The game has no
+    /// limit while its shadows are on, and its two lowest graphics qualities
+    /// have no lamp shadows.
     pub lamp_shadows_near: usize,
 }
 
@@ -733,21 +744,21 @@ pub const SHADOW_QUALITY: [ShadowQualityPreset; 3] = [
         name: "Low",
         shadow_map_size: 1024,
         cascades: 3,
-        lamp_shadows_near: 1,
+        lamp_shadows_near: 0,
     },
     ShadowQualityPreset {
         key: "medium",
         name: "Medium",
         shadow_map_size: 1024,
         cascades: 4,
-        lamp_shadows_near: 2,
+        lamp_shadows_near: EVERY_LAMP,
     },
     ShadowQualityPreset {
         key: "high",
         name: "High",
         shadow_map_size: 2048,
         cascades: 4,
-        lamp_shadows_near: 4,
+        lamp_shadows_near: EVERY_LAMP,
     },
 ];
 
@@ -3412,7 +3423,7 @@ mod tests {
                 name: "Low",
                 shadow_map_size: 1024,
                 cascades: 3,
-                lamp_shadows_near: 1,
+                lamp_shadows_near: 0,
             }
         );
         assert_eq!(
@@ -3422,7 +3433,7 @@ mod tests {
                 name: "Medium",
                 shadow_map_size: 1024,
                 cascades: 4,
-                lamp_shadows_near: 2,
+                lamp_shadows_near: EVERY_LAMP,
             }
         );
         assert_eq!(
@@ -3432,7 +3443,7 @@ mod tests {
                 name: "High",
                 shadow_map_size: 2048,
                 cascades: 4,
-                lamp_shadows_near: 4,
+                lamp_shadows_near: EVERY_LAMP,
             }
         );
         let d = Gameplay::default();
