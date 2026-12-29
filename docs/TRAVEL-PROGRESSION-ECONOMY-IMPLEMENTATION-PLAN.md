@@ -451,7 +451,7 @@ verification:
   - cargo test -p swtor_world mail
 ```
 
-1. Deliver a letter to the inbox in `crates/swtor_story/src/mail.rs` when a mission script runs its `Send Mail` command. The client files name each letter but do not hold its sender, text or attachments, so the letter says that its text is missing.
+1. Deliver a letter to the inbox in `crates/swtor_story/src/mail.rs` when a mission script runs its `Send Mail` command. The client files hold the letters' senders, titles and text, but not which of them belong to a letter name. Attachments are not in the client files. The letter says that its text is missing.
 2. Persist inbox messages and claimed flags in `mail.txt`.
 3. Trace the Mailbox Scaleform movie in `/run/media/system/HD2/working files/OpenHero_Reference/hud_dump/`, then wire mailbox placeables (`plc.*mailbox*`) and the Flash HUD mail indicator so players can read story follow-up letters and claim attached credits or items.
 

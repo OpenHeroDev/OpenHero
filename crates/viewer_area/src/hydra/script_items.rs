@@ -315,8 +315,9 @@ pub fn deliver_letter(
     }
 }
 
-/// Carries out `Send Mail`. The client files name the letter and hold none of
-/// its words or attachments, so it arrives without them and says so.
+/// Carries out `Send Mail`. The client files hold the words of the letters, but
+/// not which words belong to the letter a script names. It arrives without
+/// them and says so.
 pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
     let letter = letter.trim();
     let Some(dir) = ::input::settings_dir().filter(|_| !letter.is_empty()) else {

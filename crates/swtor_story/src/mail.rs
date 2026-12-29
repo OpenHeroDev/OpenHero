@@ -2,8 +2,8 @@
 //!
 //! Two things put a letter there. A mission script's `Send Mail` command names
 //! a mail record, and a script's item that found the bag full waits in a
-//! letter. The install holds no mail records, so the words of a script's
-//! letter are not known, and [`LetterTexts::script`] says so.
+//! letter. The install holds the letters' words, but nothing in it tells
+//! which of them a script's letter name means, so [`LetterTexts::script`] says so.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -76,7 +76,7 @@ impl LetterTexts {
                 .or(mail)
                 .unwrap_or_else(|| "Letter".into()),
             body: format!(
-                "The game files do not contain the text of this letter. Its name there is {record}."
+                "OpenHero does not know which text in the game files belongs to this letter. Its name there is {record}."
             ),
         }
     }
