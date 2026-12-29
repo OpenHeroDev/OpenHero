@@ -196,11 +196,18 @@ pub fn change_quest_item(world: &mut World, script: Option<&Script>, action: &Ac
         return;
     }
     world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
-        let Some(missions) = index.loaded() else {
-            warn!(
-                "hydra_runner: {}: the missions are not read yet",
-                action.name
+        if index.loaded().is_none() {
+            super::commands::wait_for_missions(
+                &index,
+                super::commands::MissionCommand::Item {
+                    script: script.cloned(),
+                    action: action.clone(),
+                    give,
+                },
             );
+            return;
+        }
+        let Some(missions) = index.loaded() else {
             return;
         };
         let Some(mut game) = world.get_resource_mut::<Game>() else {
@@ -235,8 +242,9 @@ pub fn change_quest_item(world: &mut World, script: Option<&Script>, action: &Ac
     });
 }
 
-/// The records of the mission items the player holds, for `Has Item`.
-pub fn held_mission_items(world: &World) -> Vec<String> {
+/// The records of the mission items the player holds, and how many of each, for
+/// `Has Item`.
+pub fn held_mission_items(world: &World) -> Vec<(String, i64)> {
     let (Some(missions), Some(game), Some(install), Some(catalog)) = (
         world
             .get_resource::<crate::QuestIndex>()
@@ -250,17 +258,18 @@ pub fn held_mission_items(world: &World) -> Vec<String> {
     missions
         .held_items(&game.world.quests)
         .iter()
-        .filter_map(|held| catalog.0.name_by_id(&install.0, held.item))
+        .filter_map(|held| Some((catalog.0.name_by_id(&install.0, held.item)?, held.count)))
         .collect()
 }
 
-/// The mission a mail record belongs to. `mail.<mission>.<outcome>` goes with
-/// `qst.<mission>`. Failing that, it is the only mission the script names.
+/// The mission a mail record belongs to, by its id, and that mission's title.
+/// `mail.<mission>.<outcome>` goes with `qst.<mission>`. Failing that, it is
+/// the only mission the script names.
 fn mission_of_letter<'a>(
     missions: &'a Missions,
     script: Option<&Script>,
     letter: &str,
-) -> Option<&'a str> {
+) -> Option<(u64, Option<&'a str>)> {
     let rest = letter.strip_prefix("mail.").unwrap_or(letter);
     let mut name = rest;
     // The records end in at most two words that the mission lacks.
@@ -270,7 +279,7 @@ fn mission_of_letter<'a>(
             .find(&full)
             .filter(|m| m.name.eq_ignore_ascii_case(&full))
         {
-            return m.title.as_deref();
+            return Some((m.id, m.title.as_deref()));
         }
         let Some((shorter, _)) = name.rsplit_once('.') else {
             break;
@@ -291,25 +300,30 @@ fn mission_of_letter<'a>(
         })
         .collect();
     match named.len() {
-        1 => missions.get(*named.first()?)?.title.as_deref(),
+        1 => {
+            let m = missions.get(*named.first()?)?;
+            Some((m.id, m.title.as_deref()))
+        }
         _ => None,
     }
 }
 
-/// Delivers the letter `record` to a character once. True when it came now.
+/// Delivers the letter `record` to a character, once for each time through its
+/// mission. `repeat` counts those from 0. True when it came now.
 pub fn deliver_letter(
     settings_dir: &Path,
     char_id: &str,
     record: &str,
     install: Option<&tor_vfs::Install>,
     mission: Option<&str>,
+    repeat: u64,
 ) -> bool {
     let sent = mail::edit(settings_dir, char_id, |inbox| {
-        if inbox.was_delivered(record) {
+        if inbox.was_delivered_in(record, repeat) {
             return None;
         }
         let texts = LetterTexts::script(install, record, mission);
-        inbox.deliver_script_letter(record, texts, mail::now_secs())
+        inbox.deliver_repeat_letter(record, repeat, texts, mail::now_secs())
     });
     match sent {
         Ok(id) => id.is_some(),
@@ -322,7 +336,8 @@ pub fn deliver_letter(
 
 /// Carries out `Send Mail`. The letter arrives with its own title and words,
 /// which `LetterTexts::script` looks up in `data/quests/letters.txt`. A letter
-/// that is not in that list arrives with a note that gives its name.
+/// that is not in that list arrives with a note that gives its name. A mission
+/// that repeats sends its letters again each time.
 pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
     let letter = letter.trim();
     let Some(dir) = ::input::settings_dir().filter(|_| !letter.is_empty()) else {
@@ -332,11 +347,34 @@ pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
         || swtor_story::save::DEFAULT_CHAR_ID.to_string(),
         |id| id.to_string(),
     );
-    let mission = world
-        .get_resource_mut::<crate::QuestIndex>()
-        .and_then(|mut index| {
-            mission_of_letter(index.loaded()?, script, letter).map(str::to_string)
+    let mut mission: Option<(u64, Option<String>)> = None;
+    if world.contains_resource::<crate::QuestIndex>() && world.contains_resource::<Game>() {
+        let waits = world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
+            if index.loaded().is_none() {
+                return super::commands::wait_for_missions(
+                    &index,
+                    super::commands::MissionCommand::Mail {
+                        script: script.cloned(),
+                        letter: letter.to_string(),
+                    },
+                );
+            }
+            if let Some(missions) = index.loaded() {
+                let log = &world.resource::<Game>().world.quests;
+                mission = mission_of_letter(missions, script, letter).map(|(quest, title)| {
+                    (
+                        missions.repeat_number(log, quest),
+                        title.map(str::to_string),
+                    )
+                });
+            }
+            false
         });
+        if waits {
+            return;
+        }
+    }
+    let (repeat, title) = mission.unwrap_or_default();
     let install = world
         .get_resource::<viewer::SharedInstall>()
         .map(|i| i.0.clone());
@@ -345,7 +383,8 @@ pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
         &char_id,
         letter,
         install.as_deref(),
-        mission.as_deref(),
+        title.as_deref(),
+        repeat,
     );
     info!("hydra_runner: Send Mail {letter}: new letter {came}");
 }
@@ -480,26 +519,33 @@ mod tests {
     fn a_letter_is_titled_after_its_mission() {
         let missions = missions();
         let title = |s: Option<&Script>, name| mission_of_letter(&missions, s, name);
-        assert_eq!(title(None, "mail.a.completed"), Some("The Key"));
-        assert_eq!(title(None, "mail.a"), Some("The Key"));
+        let the_key = Some((QUEST, Some("The Key")));
+        assert_eq!(title(None, "mail.a.completed"), the_key);
+        assert_eq!(title(None, "mail.a"), the_key);
         assert_eq!(title(None, "mail.other.thing"), None);
         let mut s = Script::default();
         s.toolbox
             .push(term("qst.a.itm_key", ActorType::VariableItem, Some(KEY)));
-        assert_eq!(title(Some(&s), "mail.other.thing"), Some("The Key"));
+        assert_eq!(title(Some(&s), "mail.other.thing"), the_key);
     }
 
     #[test]
-    fn a_letter_comes_once() {
+    fn a_letter_comes_once_for_each_repeat() {
         let dir = std::env::temp_dir().join(format!("openhero_send_mail_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let send = || deliver_letter(&dir, "hero_1", "mail.a.completed", None, Some("The Key"));
-        assert!(send());
-        assert!(!send());
+        let send = |repeat| {
+            let title = Some("The Key");
+            deliver_letter(&dir, "hero_1", "mail.a.completed", None, title, repeat)
+        };
+        assert!(send(0));
+        assert!(!send(0));
+        assert!(send(1));
+        assert!(!send(1));
+        assert!(!send(0));
         let inbox = mail::MailInbox::load(&dir, "hero_1").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(inbox.messages.len(), 1);
+        assert_eq!(inbox.messages.len(), 2);
         assert_eq!(inbox.messages[0].subject, "The Key");
     }
 }

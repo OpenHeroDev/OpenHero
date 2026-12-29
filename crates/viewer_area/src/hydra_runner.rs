@@ -119,6 +119,9 @@ enum QueuedPayload {
 #[derive(Debug, Clone)]
 struct QueuedRun {
     title: String,
+    /// The script a list of actions comes from. Its toolbox names the items,
+    /// and its events are the ones a callback timer calls.
+    script: Option<String>,
     payload: QueuedPayload,
     area: String,
     hold_player: bool,
@@ -269,12 +272,28 @@ pub fn enqueue_actions_with_ctx(
     talk_object: Option<String>,
     ctx: ActorContext,
 ) {
+    let script = title.starts_with("hyd.").then_some(title);
+    enqueue_script_actions(title, script, actions, area, hold_player, talk_object, ctx);
+}
+
+/// [`enqueue_actions_with_ctx`] for actions whose `script` is not their title.
+/// An elevator's floor shows the panel's name as its title.
+pub fn enqueue_script_actions(
+    title: &str,
+    script: Option<&str>,
+    actions: Vec<Action>,
+    area: &str,
+    hold_player: bool,
+    talk_object: Option<String>,
+    ctx: ActorContext,
+) {
     if actions.is_empty() {
         return;
     }
     if let Ok(mut q) = pending().lock() {
         q.push(QueuedRun {
             title: title.to_string(),
+            script: script.map(str::to_string),
             payload: QueuedPayload::Actions(actions),
             area: area.to_string(),
             hold_player,
@@ -314,6 +333,7 @@ pub fn enqueue_event(
     if let Ok(mut q) = pending().lock() {
         q.push(QueuedRun {
             title: format!("{script}:{event}"),
+            script: None,
             payload: QueuedPayload::ScriptEvent {
                 script: script.to_string(),
                 event: event.to_string(),
@@ -628,6 +648,11 @@ pub fn set_quest_state(world: &mut World, arg: &str) {
         return;
     }
     world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
+        if index.loaded().is_none() {
+            let command = commands::MissionCommand::State(arg.to_string());
+            commands::wait_for_missions(&index, command);
+            return;
+        }
         let Some(missions) = index.loaded() else {
             return;
         };
@@ -700,9 +725,7 @@ fn apply_placeable_state(
             if !meant {
                 continue;
             }
-            let new_lock = if swtor_story::placeables::state_is_closed_for(&entry.record, &lower)
-                == Some(false)
-            {
+            let new_lock = if entry.meta.closed_in(&entry.record, &lower) == Some(false) {
                 Some(openhero_state::phases::DoorLock::Unlocked)
             } else {
                 match lower.as_str() {
@@ -813,6 +836,9 @@ pub fn run(world: &mut World) {
         .unwrap_or_default();
     let dt = world.get_resource::<Time>().map_or(0.0, |t| t.delta_secs());
 
+    conditions::remember_surroundings(world);
+    commands::run_waiting_mission_commands(world);
+
     // Always tick callback timers and phase timed runs, even if no HydraRun is active.
     for fire in timers::advance_timers(dt, &here) {
         enqueue_event(&fire.script, &fire.event, &fire.area, false, fire.ctx);
@@ -850,9 +876,7 @@ pub fn run(world: &mut World) {
                 if kept.is_empty() {
                     Vec::new()
                 } else {
-                    // The script's name lets its item labels be looked up.
-                    let script = title.starts_with("hyd.").then(|| title.clone());
-                    vec![(0.0, kept, script)]
+                    vec![(0.0, kept, q.script.clone())]
                 }
             }
             QueuedPayload::ScriptEvent {
@@ -1376,8 +1400,8 @@ pub fn hold_still(run: Option<Res<HydraRun>>, mut game: ResMut<Game>) {
     }
 }
 
-/// Empties the queue. Gives each run's title and what it runs: its event, or
-/// its first action's argument.
+/// Empties the queue. Gives each run's script, or its title when it has none,
+/// and what it runs: its event, or its first action's argument.
 #[cfg(test)]
 pub fn take_queued() -> Vec<(String, String)> {
     let queued = std::mem::take(&mut *pending().lock().unwrap());
@@ -1385,7 +1409,9 @@ pub fn take_queued() -> Vec<(String, String)> {
         .into_iter()
         .map(|run| match run.payload {
             QueuedPayload::ScriptEvent { script, event } => (script, event),
-            QueuedPayload::Actions(actions) => (run.title, actions[0].arg.clone()),
+            QueuedPayload::Actions(actions) => {
+                (run.script.unwrap_or(run.title), actions[0].arg.clone())
+            }
         })
         .collect()
 }

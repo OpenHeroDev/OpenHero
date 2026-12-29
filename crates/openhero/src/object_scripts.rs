@@ -148,15 +148,15 @@ fn run_script_on_use(
         return false;
     };
     missions.mend_done_variables(&mut g.world.quests);
-    let eval_ctx = viewer_area::hydra_runner::conditions::EvalContext::from_game(
-        Some(g),
-        area_id,
-        area_id,
-        None,
-        None,
-        None,
-        Default::default(),
-    );
+    let ctx = crate::hydra_runner::ActorContext {
+        self_actor: Some(record.to_string()),
+        object_self: Some(record.to_string()),
+        instigator: Some("player".to_string()),
+        phase_owner: Some("player".to_string()),
+        ..Default::default()
+    };
+    let eval_ctx =
+        viewer_area::hydra_runner::conditions::EvalContext::in_play(g, area_id, ctx.clone());
     let Some(group) =
         crate::hydra_runner::select_group_with_ctx(script, on_use, &eval_ctx).cloned()
     else {
@@ -178,6 +178,7 @@ fn run_script_on_use(
         let log = &g.world.quests;
         group.assignments(|id| {
             log.variable(swtor_world::talk::quest_of_variable(id), id)
+                .or_else(|| eval_ctx.starting_value(id))
                 .unwrap_or(0)
         })
     };
@@ -249,13 +250,6 @@ fn run_script_on_use(
 
     let (remaining, enqueued_cnv, hold_player) =
         filter_enqueued_actions(&group.actions, talk_was_open);
-    let ctx = crate::hydra_runner::ActorContext {
-        self_actor: Some(record.to_string()),
-        object_self: Some(record.to_string()),
-        instigator: Some("player".to_string()),
-        phase_owner: Some("player".to_string()),
-        ..Default::default()
-    };
     if !remaining.is_empty() {
         let talk_obj = enqueued_cnv.then(|| record.to_string());
         crate::hydra_runner::enqueue_actions_with_ctx(
@@ -332,6 +326,55 @@ mod tests {
         assert!(!enqueued_busy);
         assert!(hold_busy);
         assert_eq!(remaining_busy.len(), 3);
+    }
+
+    /// An object's script asks about more than the quest log. The script runner
+    /// remembers the rest for it.
+    #[test]
+    fn an_objects_script_sees_what_the_script_runner_last_saw() {
+        const CHOICE: u64 = 0xa1_0070;
+        let set = |value: &str| Group {
+            actions: vec![act("=", value, Some(("qst.a.choice", Some(CHOICE))))],
+            ..Default::default()
+        };
+        let script = Script {
+            name: "hyd.test.event_console".into(),
+            events: vec![Event {
+                name: "On Use".into(),
+                groups: vec![
+                    Group {
+                        conditions: vec![Condition {
+                            op: "Is Event Active".into(),
+                            value: "Test_Event".into(),
+                            ..Default::default()
+                        }],
+                        ..set("1")
+                    },
+                    set("2"),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut game = crate::new_game(false);
+        let missions = swtor_world::quests::Missions::from_list(vec![]);
+        let mut world = World::new();
+        let mut phases = openhero_state::phases::PhaseState::default();
+        phases.0.active_world_events.insert("Test_Event".into());
+        world.insert_resource(phases);
+        viewer_area::hydra_runner::conditions::remember_surroundings(&world);
+
+        run_script_on_use(
+            &mut game,
+            "plc.test.console",
+            "1",
+            &script,
+            &missions,
+            None,
+            None,
+        );
+        let quest = swtor_world::talk::quest_of_variable(CHOICE);
+        assert_eq!(game.world.quests.variable(quest, CHOICE), Some(1));
     }
 
     #[test]

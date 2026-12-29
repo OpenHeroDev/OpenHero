@@ -155,6 +155,10 @@ pub struct EvalContext {
     pub grouped: bool,
     pub active_companion: Option<String>,
     pub abilities: Vec<String>,
+    /// The abilities of the player's kit, as the simulation names them: the
+    /// name of each one's record, hashed by [`play::rotation::ability`]. The
+    /// kit's list leaves out talents, mounts and what a script lent the player.
+    pub ability_ids: Vec<u64>,
     pub active_effects: Vec<String>,
     /// The effects on the player, as the simulation names them: the name of
     /// each one's record and of its ability, hashed by
@@ -171,6 +175,9 @@ pub struct EvalContext {
     pub resting: Option<bool>,
     pub inventory_items: Vec<String>,
     pub equipped_items: Vec<String>,
+    /// How many the player has of an item, by its record name, where OpenHero
+    /// knows it. Those are mission items and currencies.
+    pub item_counts: HashMap<String, i64>,
     pub actor_ctx: ActorContext,
     /// `(record, name, is_active)` for area NPCs and interactables.
     pub active_entities: Vec<(String, String, bool)>,
@@ -191,6 +198,60 @@ pub struct EvalContext {
     /// Which of the effects, items and events above were looked up. A `cnd.*`
     /// record that asks about one that was not is unknown.
     pub looked_up: Vec<Fact>,
+}
+
+/// What scripts ask about that [`Game`] does not hold: the area, the game's
+/// records, the world events that run and the items the player has.
+#[derive(Clone, Default)]
+struct Surroundings {
+    area_id: String,
+    area_name: String,
+    install: Option<Arc<tor_vfs::Install>>,
+    catalog: Option<Arc<swtor_world::catalog::PrototypeCatalog>>,
+    /// `None` when the phases are not set up.
+    world_events: Option<HashSet<String>>,
+    equipped: Vec<String>,
+    carried: Vec<String>,
+    /// The mission items the player holds, and how many of each.
+    mission_items: Vec<(String, i64)>,
+}
+
+/// The surroundings [`remember_surroundings`] read last.
+static SURROUNDINGS: Mutex<Option<Surroundings>> = Mutex::new(None);
+
+impl Surroundings {
+    fn read(world: &World) -> Self {
+        let (area_id, area_name) = world
+            .get_resource::<viewer::AreaPlay>()
+            .map(|a| (a.id.clone(), a.area.name.to_string()))
+            .unwrap_or_default();
+        let (equipped, carried) = (openhero_state::hooks().inventory_items)(world);
+        Self {
+            area_id,
+            area_name,
+            install: world
+                .get_resource::<viewer::SharedInstall>()
+                .map(|i| i.0.clone()),
+            catalog: world
+                .get_resource::<viewer::SharedCatalog>()
+                .map(|c| c.0.clone()),
+            world_events: world
+                .get_resource::<openhero_state::phases::PhaseState>()
+                .map(|ps| ps.0.active_world_events.clone()),
+            equipped,
+            carried,
+            mission_items: super::script_items::held_mission_items(world),
+        }
+    }
+}
+
+/// Keeps what [`EvalContext::in_play`] needs from the `World`.
+/// [`crate::hydra_runner::run`] calls it every frame.
+pub fn remember_surroundings(world: &World) {
+    let read = Surroundings::read(world);
+    if let Ok(mut kept) = SURROUNDINGS.lock() {
+        *kept = Some(read);
+    }
 }
 
 impl EvalContext {
@@ -239,6 +300,8 @@ impl EvalContext {
                     .filter(|c| c.amount > 0)
                     .map(|c| c.record.clone()),
             );
+            ctx.item_counts
+                .extend(held.iter().map(|c| (c.record.clone(), c.amount)));
             ctx.currencies = Some(
                 held.into_iter()
                     .map(|c| (i64::from(c.id), c.amount))
@@ -261,14 +324,9 @@ impl EvalContext {
             if let Some(player) = game.world.unit(sim::demo::PLAYER) {
                 ctx.in_combat = player.in_combat;
             }
-            for aura in &game.world.auras {
-                if aura.target == sim::demo::PLAYER {
-                    ctx.active_effect_ids.push(aura.def.id.0);
-                    ctx.active_effect_ids.push(aura.def.from.0);
-                    ctx.active_effect_tags.extend(&aura.def.tags);
-                }
-            }
+            (ctx.active_effect_ids, ctx.active_effect_tags) = player_effects(game);
             ctx.looked_up.push(Fact::Effects);
+            ctx.ability_ids = game.known.iter().map(|id| id.0).collect();
             ctx.advanced = Some(game.menu.gameplay.advanced_key().to_string());
             ctx.discipline = Some(game.menu.gameplay.discipline_key().to_string());
             // The combat level is 0 until the kit is first set.
@@ -329,35 +387,132 @@ impl EvalContext {
 
     /// Builds a full [`EvalContext`] from the live Bevy `World`.
     pub fn from_world(world: &World, actor_ctx: ActorContext) -> Self {
-        let (area_id, area_name) = world
-            .get_resource::<viewer::AreaPlay>()
-            .map(|a| (a.id.as_str(), a.area.name.as_str()))
-            .unwrap_or(("", ""));
-        let install = world
-            .get_resource::<viewer::SharedInstall>()
-            .map(|i| i.0.clone());
-        let catalog = world
-            .get_resource::<viewer::SharedCatalog>()
-            .map(|c| c.0.clone());
-        let phase_state = world.get_resource::<openhero_state::phases::PhaseState>();
-        let game = world.get_resource::<Game>();
+        let around = Surroundings::read(world);
+        let (area_id, area_name) = (around.area_id.clone(), around.area_name.clone());
+        Self::with_surroundings(
+            world.get_resource::<Game>(),
+            &area_id,
+            &area_name,
+            around,
+            actor_ctx,
+        )
+    }
+
+    /// Builds a full [`EvalContext`] for a caller that has the [`Game`] and no
+    /// `World`, such as a system or an object's script. The items, the world
+    /// events and the game's records are the ones the script runner last saw,
+    /// which is at most one frame ago.
+    pub fn in_play(game: &Game, area_id: &str, actor_ctx: ActorContext) -> Self {
+        let around = SURROUNDINGS
+            .lock()
+            .ok()
+            .and_then(|kept| kept.clone())
+            .unwrap_or_default();
+        // Just after a trip the area seen last can be the one before.
+        let area_name = if around.area_id == area_id {
+            around.area_name.clone()
+        } else {
+            area_id.to_string()
+        };
+        Self::with_surroundings(Some(game), area_id, &area_name, around, actor_ctx)
+    }
+
+    /// The value a quest variable has before anything sets it, where its
+    /// quest's record gives one.
+    pub fn starting_value(&self, variable: u64) -> Option<i64> {
+        let (install, catalog) = (self.install.as_ref()?, self.catalog.as_ref()?);
+        records::starting_value(install, catalog, variable)
+    }
+
+    fn with_surroundings(
+        game: Option<&Game>,
+        area_id: &str,
+        area_name: &str,
+        around: Surroundings,
+        actor_ctx: ActorContext,
+    ) -> Self {
         let mut ctx = Self::from_game(
             game,
             area_id,
             area_name,
-            install,
-            catalog,
-            phase_state,
+            around.install,
+            around.catalog,
+            None,
             actor_ctx,
         );
-        let (equipped, inv_items) = (openhero_state::hooks().inventory_items)(world);
-        ctx.equipped_items.extend(equipped);
-        ctx.inventory_items.extend(inv_items);
-        ctx.inventory_items
-            .extend(super::script_items::held_mission_items(world));
+        if let Some(events) = around.world_events {
+            ctx.active_world_events = events;
+            ctx.looked_up.push(Fact::Events);
+        }
+        ctx.equipped_items.extend(around.equipped);
+        ctx.inventory_items.extend(around.carried);
+        for (item, count) in around.mission_items {
+            // The bag does not say how many it holds of an item.
+            if !ctx.inventory_items.contains(&item) {
+                ctx.item_counts.insert(item.clone(), count);
+            }
+            ctx.inventory_items.push(item);
+        }
         ctx.looked_up.push(Fact::Items);
         ctx
     }
+}
+
+/// The statuses scripts gave contacts, by the companion each contact stands
+/// for, and the character they were given for. They last until the game is
+/// closed, because the character's save only holds whether a companion can be
+/// called.
+static CONTACT_STATUSES: Mutex<Option<(String, HashMap<u64, i64>)>> = Mutex::new(None);
+
+fn current_toon() -> String {
+    (openhero_state::hooks().current_toon)()
+        .map(|toon| toon.to_string())
+        .unwrap_or_default()
+}
+
+/// Remembers the status a script gave the contact of `companion`, or forgets it
+/// when `status` is not one whose number is known.
+pub fn set_contact_status(companion: u64, status: &str) {
+    let toon = current_toon();
+    let Ok(mut kept) = CONTACT_STATUSES.lock() else {
+        return;
+    };
+    let (of, statuses) = kept.get_or_insert_default();
+    if *of != toon {
+        statuses.clear();
+        *of = toon;
+    }
+    match records::contact_status_number(status) {
+        Some(number) => statuses.insert(companion, number),
+        None => statuses.remove(&companion),
+    };
+}
+
+fn contact_statuses() -> HashMap<u64, i64> {
+    let toon = current_toon();
+    CONTACT_STATUSES
+        .lock()
+        .ok()
+        .and_then(|kept| {
+            let (of, statuses) = kept.as_ref()?;
+            (*of == toon).then(|| statuses.clone())
+        })
+        .unwrap_or_default()
+}
+
+/// The effects on the player, by the names of their records and of their
+/// abilities as [`play::rotation::ability`] hashes them, and the tags those
+/// effects carry.
+pub fn player_effects(game: &Game) -> (Vec<u64>, Vec<i64>) {
+    let (mut ids, mut tags) = (Vec::new(), Vec::new());
+    for aura in &game.world.auras {
+        if aura.target == sim::demo::PLAYER {
+            ids.push(aura.def.id.0);
+            ids.push(aura.def.from.0);
+            tags.extend(&aura.def.tags);
+        }
+    }
+    (ids, tags)
 }
 
 fn infer_player_gender() -> Option<String> {
@@ -562,7 +717,10 @@ pub fn log_context(log: &sim::quests::Log) -> PlayerContext {
                 Progress::Done => None,
             })
             .collect(),
-        quest_variables: log.variables().collect(),
+        quest_variables: log
+            .variables()
+            .chain(hydra::companion_variables(log))
+            .collect(),
         unlocked_contacts: companions
             .iter()
             .map(|c| c.spec_id)
@@ -572,6 +730,7 @@ pub fn log_context(log: &sim::quests::Log) -> PlayerContext {
             .iter()
             .map(|c| (c.spec_id, log.influence(c.spec_id)))
             .collect(),
+        contact_statuses: contact_statuses(),
         alignment: Some(light - dark),
         ..Default::default()
     }
@@ -619,6 +778,8 @@ pub fn player_context(
         // they are.
         equipped_item_names: ctx.equipped_items.clone(),
         inventory_item_names: ctx.inventory_items.clone(),
+        item_counts: ctx.item_counts.clone(),
+        abilities: ctx.ability_ids.clone(),
         effects: ctx.active_effect_ids.clone(),
         effect_tags: ctx.active_effect_tags.clone(),
         can_add_style: saved.as_ref().map(|(_, may_add)| *may_add),
@@ -640,10 +801,21 @@ pub fn player_context(
 /// Whether the player is under the effect a script names, by its record's name
 /// or by its id.
 fn has_effect(needle: &str, ctx: &EvalContext) -> bool {
-    if ctx.active_effects.iter().any(|e| target_matches(e, needle)) {
-        return true;
-    }
-    if ctx.active_effect_ids.is_empty() {
+    ctx.active_effects.iter().any(|e| target_matches(e, needle))
+        || names_one_of(needle, &ctx.active_effect_ids, ctx)
+}
+
+/// Whether the player's kit holds the ability a script names, by its record's
+/// name or by its id.
+fn has_ability(needle: &str, ctx: &EvalContext) -> bool {
+    ctx.abilities.iter().any(|a| target_matches(a, needle))
+        || names_one_of(needle, &ctx.ability_ids, ctx)
+}
+
+/// Whether the record `needle` names, or gives the id of, is among `hashed`.
+/// Those are record names hashed by [`play::rotation::ability`].
+fn names_one_of(needle: &str, hashed: &[u64], ctx: &EvalContext) -> bool {
+    if hashed.is_empty() {
         return false;
     }
     let id = needle
@@ -657,10 +829,7 @@ fn has_effect(needle: &str, ctx: &EvalContext) -> bool {
             .and_then(|(install, catalog)| catalog.name_by_id(install, id)),
         Err(_) => Some(needle.to_string()),
     };
-    name.is_some_and(|name| {
-        ctx.active_effect_ids
-            .contains(&play::rotation::ability(&name).0)
-    })
+    name.is_some_and(|name| hashed.contains(&play::rotation::ability(&name).0))
 }
 
 /// Notes a script test that OpenHero has no state for, once per test and value.
@@ -722,7 +891,7 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
             if needle.is_empty() {
                 None
             } else {
-                Some(ctx.abilities.iter().any(|a| target_matches(a, needle)))
+                Some(has_ability(needle, ctx))
             }
         }
         "has active companion character" => {
@@ -1025,8 +1194,9 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
         return Some(holds != c.negated);
     }
 
+    let start = |variable: u64| ctx.starting_value(variable);
     let value = |t: &hydra::Term| {
-        hydra::quest_value(t, &ctx.log)
+        hydra::quest_value_from(t, &ctx.log, &start)
             .or_else(|| {
                 script_vars()
                     .lock()
@@ -1060,13 +1230,18 @@ pub fn eval_group(group: &Group, mut test: impl FnMut(&Condition) -> Option<bool
 
 /// Evaluates `group` against `script` and `ctx`. The compiled program
 /// (`hydCompiledConditionList`) says how the group's tests join, so it is used
-/// when there is one, and a malformed program is unknown.
+/// when there is one, and a malformed program is unknown. A group without a
+/// test of its own always holds, whatever its program says. The program of such
+/// a group is a lone "not", which has nothing to turn round.
 pub fn eval_group_in_script(script: &Script, group: &Group, ctx: &EvalContext) -> Option<bool> {
     let test = |c: &Condition| test_condition_with_ctx(script, c, ctx);
     if group.compiled_condition.is_empty() {
         return group.eval_three_valued(&mut |c| test(c));
     }
     let written: Vec<&Condition> = group.conditions.iter().filter(|c| !c.ignored).collect();
+    if written.is_empty() {
+        return Some(true);
+    }
     match eval_program(&group.compiled_condition, &written, &test) {
         Program::Value(v) => v,
         Program::Mismatch => group.eval_three_valued(&mut |c| test(c)),
@@ -1300,6 +1475,89 @@ mod tests {
         assert_eq!(at("4611686301174784000", "aptAccessBronze"), Some(false));
         assert_eq!(at("4611686027681070173", "aptAccessGold"), Some(false));
         assert_eq!(at("", "aptAccessGold"), None);
+    }
+
+    /// The Whispering Dust: the first group's only test is switched off, and
+    /// what is left of its program is a lone "not".
+    #[test]
+    fn a_group_without_a_test_holds_whatever_its_program_says() {
+        let group = |arg: &str, compiled: &[u64], conditions: Vec<Condition>| Group {
+            conditions,
+            compiled_condition: compiled.to_vec(),
+            actions: vec![hydra::Action {
+                name: "Set Quest State".into(),
+                arg: arg.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let switched_off = Condition {
+            ignored: true,
+            ..asks("Has Item", "itm.test")
+        };
+        let ctx = EvalContext::default();
+        for conditions in [vec![], vec![switched_off]] {
+            let event = hydra::Event {
+                name: "On Use".into(),
+                groups: vec![
+                    group("qst.a.first", &[10], conditions),
+                    group("qst.a.second", &[], vec![]),
+                ],
+                ..Default::default()
+            };
+            let script = Script::default();
+            assert_eq!(
+                eval_group_in_script(&script, &event.groups[0], &ctx),
+                Some(true)
+            );
+            let picked = crate::hydra_runner::select_group_with_ctx(&script, &event, &ctx);
+            assert_eq!(picked.unwrap().actions[0].arg, "qst.a.first");
+        }
+    }
+
+    #[test]
+    fn finds_an_ability_of_the_kit_by_its_records_name() {
+        let ctx = EvalContext {
+            ability_ids: vec![play::rotation::ability("abl.test.leap").0],
+            ..Default::default()
+        };
+        let ask = |ability: &str| {
+            test_condition_with_ctx(&Script::default(), &asks("Has Ability", ability), &ctx)
+        };
+        assert_eq!(ask("abl.test.leap"), Some(true));
+        assert_eq!(ask("abl.test.other"), Some(false));
+    }
+
+    #[test]
+    fn a_caller_without_a_world_sees_the_area_and_the_events() {
+        let _guard = crate::hydra_runner::test_guard();
+        let mut world = World::new();
+        let mut phases = openhero_state::phases::PhaseState::default();
+        phases.0.active_world_events.insert("Gree_Ilum".into());
+        world.insert_resource(phases);
+        remember_surroundings(&world);
+        let game = crate::config::new_game(false);
+        let ctx = EvalContext::in_play(&game, "4611686027681070173", Default::default());
+        assert_eq!(ctx.area_id, "4611686027681070173");
+        assert!(ctx.active_world_events.contains("Gree_Ilum"));
+        for fact in [Fact::Effects, Fact::Events, Fact::Items] {
+            assert!(ctx.looked_up.contains(&fact), "{fact:?}");
+        }
+        *SURROUNDINGS.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn the_records_see_the_summoned_companion_as_a_variable() {
+        let mut ctx = make_ctx();
+        let of = |ctx: &EvalContext| {
+            log_context(&ctx.log)
+                .quest_variables
+                .get(&hydra::COMPANION_SUMMONED)
+                .copied()
+        };
+        assert_eq!(of(&ctx), Some(KIRA as i64));
+        ctx.log.companions_mut().dismiss();
+        assert_eq!(of(&ctx), Some(0));
     }
 
     #[test]

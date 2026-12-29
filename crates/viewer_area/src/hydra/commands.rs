@@ -1,6 +1,7 @@
 //! Execution helpers for Hydra state and presentation commands.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use swtor_story::hydra::{Action, Script};
@@ -147,6 +148,81 @@ fn running_script(world: &World, name: Option<&str>) -> Option<Arc<Script>> {
     super::script_named(&install.0, &catalog.0, name?)
 }
 
+/// A script command that needs the game's list of missions.
+#[derive(Debug, Clone)]
+pub enum MissionCommand {
+    /// `Set Quest Granted`, `Set Quest Failed` or `Set Quest Removed`.
+    Lifecycle { op: String, quest: String },
+    /// `Set Quest State`.
+    State(String),
+    /// `Give Quest Item` or `Take Quest Item`.
+    Item {
+        script: Option<Script>,
+        action: Action,
+        give: bool,
+    },
+    /// `Send Mail`, which needs the letter's mission.
+    Mail {
+        script: Option<Script>,
+        letter: String,
+    },
+}
+
+/// The changes that came while the list was still being read, oldest first, and
+/// the character each one is for.
+static WAITING_FOR_MISSIONS: Mutex<Vec<(Option<u32>, MissionCommand)>> = Mutex::new(Vec::new());
+
+/// Keeps `command` until the list of missions is read. Without a read under way
+/// the list never comes, so nothing is kept and this answers false.
+pub fn wait_for_missions(index: &crate::QuestIndex, command: MissionCommand) -> bool {
+    if index.pending.is_none() {
+        return false;
+    }
+    info!("hydra_runner: a mission command waits for the list of missions");
+    if let Ok(mut waiting) = WAITING_FOR_MISSIONS.lock() {
+        waiting.push(((openhero_state::hooks().current_toon)(), command));
+    }
+    true
+}
+
+/// Carries out the changes that waited for the list of missions, once it is
+/// read. A change for a character who is no longer played is dropped.
+pub fn run_waiting_mission_commands(world: &mut World) {
+    if WAITING_FOR_MISSIONS.lock().map_or(true, |w| w.is_empty()) {
+        return;
+    }
+    let read = world
+        .get_resource_mut::<crate::QuestIndex>()
+        .is_some_and(|mut index| index.loaded().is_some());
+    if !read || !world.contains_resource::<Game>() {
+        return;
+    }
+    let waiting = WAITING_FOR_MISSIONS
+        .lock()
+        .map(|mut w| std::mem::take(&mut *w))
+        .unwrap_or_default();
+    let toon = (openhero_state::hooks().current_toon)();
+    for (of, command) in waiting {
+        if of != toon {
+            continue;
+        }
+        match command {
+            MissionCommand::Lifecycle { op, quest } => apply_quest_lifecycle(world, &op, &quest),
+            MissionCommand::State(variable) => {
+                crate::hydra_runner::set_quest_state(world, &variable);
+            }
+            MissionCommand::Item {
+                script,
+                action,
+                give,
+            } => script_items::change_quest_item(world, script.as_ref(), &action, give),
+            MissionCommand::Mail { script, letter } => {
+                script_items::send_mail(world, script.as_ref(), &letter);
+            }
+        }
+    }
+}
+
 /// Applies `Set Quest Granted`, `Set Quest Failed`, or `Set Quest Removed`.
 pub fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
     let quest_fqn = arg.trim();
@@ -154,6 +230,14 @@ pub fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
         return;
     }
     world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
+        if index.loaded().is_none() {
+            let command = MissionCommand::Lifecycle {
+                op: op.to_string(),
+                quest: quest_fqn.to_string(),
+            };
+            wait_for_missions(&index, command);
+            return;
+        }
         let Some(missions) = index.loaded() else {
             return;
         };
@@ -187,6 +271,12 @@ pub fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
     });
 }
 
+fn starting_value(world: &World, variable: u64) -> Option<i64> {
+    let install = &world.get_resource::<viewer::SharedInstall>()?.0;
+    let catalog = &world.get_resource::<viewer::SharedCatalog>()?.0;
+    swtor_combat_data::conditions::starting_value(install, catalog, variable)
+}
+
 /// Applies `=`, `+=`, `-=`, `+`, `-` on quest variables, local integer vars, or
 /// local string variables.
 pub fn apply_assignment(world: &mut World, action: &Action) {
@@ -204,12 +294,18 @@ pub fn apply_assignment(world: &mut World, action: &Action) {
     };
 
     if let Some(n) = parsed_int {
+        // A variable nothing has set counts from its starting value.
+        let start = subject
+            .id
+            .filter(|_| op != "=" && subject.name.starts_with("qst."))
+            .and_then(|id| starting_value(world, id))
+            .unwrap_or(0);
         if let Some(id) = subject.id
             && subject.name.starts_with("qst.")
             && let Some(mut game) = world.get_resource_mut::<Game>()
         {
             let quest = swtor_story::talk::quest_of_variable(id);
-            let cur = game.world.quests.variable(quest, id).unwrap_or(0);
+            let cur = game.world.quests.variable(quest, id).unwrap_or(start);
             let next = match op {
                 "=" => n,
                 "+=" | "+" => cur + n,
@@ -581,9 +677,16 @@ pub fn dispatch_command(
             } else {
                 arg.to_string()
             };
-            if !bp.is_empty() {
-                travel_requests::push_bind(BindRequest::Discover(bp.clone()));
-                queues::push_gui(GuiCommand::DiscoverBindpoint { bindpoint: bp });
+            if bp.is_empty() {
+                return true;
+            }
+            match bind_point_record(world, &bp) {
+                Some(record) => {
+                    let bindpoint = bind_point_name(world, area, &record);
+                    travel_requests::push_bind(BindRequest::Discover(record));
+                    queues::push_gui(GuiCommand::DiscoverBindpoint { bindpoint });
+                }
+                None => info!("hydra_runner: no quick travel point has the number {bp}"),
             }
             true
         }
@@ -1221,6 +1324,73 @@ fn record_name(world: &World, arg: &str) -> String {
     .unwrap_or_else(|| arg.to_string())
 }
 
+/// The record that gives each quick travel point's map note by its number, and
+/// the map in it that does.
+const BIND_POINTS_RECORD: &str = "mpnBindpointsPrototype";
+const BIND_POINT_NOTES: u64 = 0x4000_0035_1618_5cf0;
+
+/// The map note record of the quick travel point `number`.
+fn note_of_bind_point(record: &fmt_swtor::gom::fields::Fields, number: u64) -> Option<u64> {
+    use fmt_swtor::gom::fields::Value;
+    let id = |value: &Value| match value {
+        Value::Ref(id) | Value::Ref2(id) => Some(*id),
+        Value::Int(id) => Some(*id as u64),
+        _ => None,
+    };
+    let field = record.fields.iter().find(|f| f.id == BIND_POINT_NOTES)?;
+    let Value::Map(points) = &field.value else {
+        return None;
+    };
+    let (_, note) = points.iter().find(|(key, _)| id(key) == Some(number))?;
+    id(note)
+}
+
+/// The `mpn.*` record of the quick travel point a script names. Scripts give its
+/// number, and a record's name stands for itself.
+fn bind_point_record(world: &World, point: &str) -> Option<String> {
+    let point = point.trim();
+    if point.starts_with("mpn.") {
+        return Some(point.to_string());
+    }
+    let number = point
+        .parse::<u64>()
+        .or_else(|_| point.parse::<i64>().map(|n| n as u64))
+        .ok()?;
+    let note = note_of_bind_point(&read_record(world, BIND_POINTS_RECORD)?, number)?;
+    let install = &world.get_resource::<viewer::SharedInstall>()?.0;
+    let catalog = &world.get_resource::<viewer::SharedCatalog>()?.0;
+    catalog.name_by_id(install, note)
+}
+
+/// The name the map shows for the quick travel point `record`: its note's own
+/// text in `area`, else its record's last word. The notes of an area are many,
+/// so an answer is remembered.
+fn bind_point_name(world: &World, area: &str, record: &str) -> String {
+    static KNOWN: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+    if let Ok(known) = KNOWN.lock()
+        && let Some(name) = known.as_ref().and_then(|k| k.get(record))
+    {
+        return name.clone();
+    }
+    let text = || {
+        let install = &world.get_resource::<viewer::SharedInstall>()?.0;
+        let catalog = &world.get_resource::<viewer::SharedCatalog>()?.0;
+        swtor_world::map_notes::load(install, catalog, area)
+            .into_iter()
+            .find(|note| note.record.eq_ignore_ascii_case(record))?
+            .text
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+    let name = text().unwrap_or_else(|| swtor_story::travel::format_bind_name(record));
+    if let Ok(mut known) = KNOWN.lock() {
+        known
+            .get_or_insert_default()
+            .insert(record.to_string(), name.clone());
+    }
+    name
+}
+
 fn read_record(world: &World, name: &str) -> Option<fmt_swtor::gom::fields::Fields> {
     let install = &world.get_resource::<viewer::SharedInstall>()?.0;
     let catalog = &world.get_resource::<viewer::SharedCatalog>()?.0;
@@ -1447,6 +1617,18 @@ fn apply_companion_command(
     arg: &str,
 ) {
     let spec_id = resolve_companion_spec_id(world, action, contact, arg);
+    if let Some(id) = spec_id {
+        match op_lower {
+            "contact add at status" | "contact set status" => {
+                conditions::set_contact_status(id, arg);
+            }
+            // These make a status that was set before untrue.
+            "grant companion" | "contact add" | "contact revive" | "delete companion" => {
+                conditions::set_contact_status(id, "");
+            }
+            _ => {}
+        }
+    }
     info!("hydra_runner: {op_lower} {contact} {arg}: companion {spec_id:x?}");
     let Some(mut game) = world.get_resource_mut::<Game>() else {
         return;
@@ -1639,6 +1821,93 @@ mod tests {
             ),
             "{name} has no handler"
         );
+    }
+
+    #[test]
+    fn a_mission_command_waits_until_the_missions_are_read() {
+        const QUEST: u64 = 0xe000_0000_0000_00a1;
+        let _guard = crate::hydra_runner::test_guard();
+        let (send, waiting) = std::sync::mpsc::channel();
+        let mut world = World::new();
+        world.insert_resource(crate::config::new_game(false));
+        world.insert_resource(crate::QuestIndex {
+            pending: Some(Mutex::new(waiting)),
+            ..Default::default()
+        });
+        world.resource_mut::<Game>().world.quests.take(QUEST);
+        let held = |world: &World| {
+            let log = &world.resource::<Game>().world.quests;
+            log.progress(QUEST).is_some()
+        };
+        apply_quest_lifecycle(&mut world, "set quest removed", "qst.a");
+        run_waiting_mission_commands(&mut world);
+        assert!(held(&world), "the list is not read yet");
+        let mission = swtor_story::quests::Mission {
+            id: QUEST,
+            name: "qst.a".into(),
+            ..Default::default()
+        };
+        assert!(
+            send.send(swtor_story::quests::Missions::from_list(vec![mission]))
+                .is_ok()
+        );
+        run_waiting_mission_commands(&mut world);
+        assert!(!held(&world));
+        assert!(WAITING_FOR_MISSIONS.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_quick_travel_point_is_found_by_its_number() {
+        use fmt_swtor::gom::fields::{Field, Fields, Value};
+        const POINT: u64 = 12_653_505_796_708_696_167;
+        let record = Fields {
+            header_ids: Vec::new(),
+            class: 0,
+            fields: vec![Field {
+                id: BIND_POINT_NOTES,
+                kind: 0,
+                value: Value::Map(vec![(Value::Ref(POINT), Value::Ref(0xe000_0000_0000_00b2))]),
+            }],
+        };
+        assert_eq!(
+            note_of_bind_point(&record, POINT),
+            Some(0xe000_0000_0000_00b2)
+        );
+        assert_eq!(note_of_bind_point(&record, 7), None);
+
+        // A number nothing resolves is left out.
+        let _guard = crate::hydra_runner::test_guard();
+        let _ = travel_requests::take_binds();
+        run_on(&mut World::new(), "Discover Bindpoint", None, "7");
+        assert!(travel_requests::take_binds().is_empty());
+    }
+
+    #[test]
+    fn the_install_names_the_quick_travel_points() {
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let _guard = crate::hydra_runner::test_guard();
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let mut world = World::new();
+        world.insert_resource(viewer::SharedInstall(Arc::new(install)));
+        world.insert_resource(viewer::SharedCatalog(Arc::new(catalog)));
+        let _ = travel_requests::take_binds();
+        run_on(
+            &mut world,
+            "Discover Bindpoint",
+            None,
+            "12653505796708696167",
+        );
+        assert_eq!(
+            travel_requests::take_binds(),
+            [BindRequest::Discover(
+                "mpn.location.alderaan.hearth_stone.hearth_stone_emp_hub1_poi02".into()
+            )]
+        );
+        let _ = queues::take_gui_commands();
     }
 
     #[test]
