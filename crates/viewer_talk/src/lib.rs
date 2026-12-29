@@ -2637,7 +2637,8 @@ pub fn film(
         let target = match event {
             CutsceneEvent::PlaceActor { target, .. }
             | CutsceneEvent::PlayGesture { target, .. }
-            | CutsceneEvent::SetPosture { target, .. } => target,
+            | CutsceneEvent::SetPosture { target, .. }
+            | CutsceneEvent::EquipWeapon { target, .. } => target,
             _ => return true,
         };
         // Only the cast a conversation dresses for itself is waited for; a
