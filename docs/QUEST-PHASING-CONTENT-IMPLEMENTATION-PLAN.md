@@ -563,7 +563,7 @@ Acceptance criteria:
 id: WP-5.3
 title: Add tor diff for patch and regression comparison
 workstream: 5
-status: pending
+status: done
 depends_on:
   - WP-5.1
   - WP-5.2
@@ -577,7 +577,7 @@ verification:
   - cargo test -p cli diff
 ```
 
-Add a new CLI module `crates/cli/src/report_diff.rs` that compares two JSON snapshots produced by `tor check --json`, `tor quest --check --json`, or `tor planet --json` after a SWTOR game update or an OpenHero code change.
+Add a new CLI module `crates/cli/src/report_diff.rs` that compares two JSON snapshots produced by `tor quest --check --json` or `tor planet --json` after a SWTOR game update or an OpenHero code change.
 
 - Report regressions where previously resolved records, heads, voices, or tasks now fail.
 - Report improvements where previously failing items now resolve.

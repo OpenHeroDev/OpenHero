@@ -5,7 +5,7 @@ audit counted, whether a reader takes it and whether the engine then uses
 what the reader returns. It also gives a percentage for each item and an
 overall figure.
 
-The figures are from surveys run on 2026-12-29 against commit `90186cd`.
+The figures are from surveys run on 2026-12-29 against commit `d5301e7`.
 Earlier surveys were run on 2026-12-03 and 2026-12-21. Between those two, the
 install grew from 812,754 files to 828,304. The surveys are `docs/census/fields-report.txt`
 and `docs/census/xml-report.txt`, with the per-kind field lists in
@@ -263,8 +263,8 @@ Items, conditions, environment materials, particles and terrain were on the
 2. **Crafting** (`schem`, 17,764 objects). Seven fields are read and nothing
    uses them.
 3. **Area phases** (`phs`, 2,181 objects). 9 of the 33 fields are read.
-4. **Conditions** (`cnd`, 21,497 objects). They are evaluated, but only 20 of
-   the 115 fields are read.
+4. **Conditions** (`cnd`, 21,497 objects). They are evaluated, and 53 of the
+   115 fields are read.
 5. **Numeric tables** (`table`, 848 objects). They hold more than half of all
    distinct fields, and 6% of those are read.
 6. **Emotes, costumes, decorations and item morphs** (`emt`, `cos`, `dec` and

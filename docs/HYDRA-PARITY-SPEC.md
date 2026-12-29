@@ -67,7 +67,7 @@ Scripts and events can also carry `hydFireAllPassingBlocks` (bool, true on 412 l
 
 When an event fires, the runtime evaluates each group's condition in authored order.
 
-1. If a group's condition evaluates to `unknown`, group selection stops immediately so that an unjudged branch never falls through by accident.
+1. If a group's condition evaluates to `unknown`, the selection goes on to the next group. The first unknown group runs only if no later group holds.
 2. If `hydFireAllPassingBlocks` is true, every group whose condition evaluates to `true` runs in authored order.
 3. Otherwise, the runtime finds the first group whose condition evaluates to `true`.
 4. If that first true group has no `hydConditionWeight`, it runs alone.
@@ -209,7 +209,7 @@ All 26 named conditions plus comparison operators (`==`, `!=`, `<`, `>`, `<=`, `
 | `Is Object` | Object | Asset basename (case-insensitive, without extension) | True if the placed object's asset basename matches the value. |
 | `Is On Planet` | Player / area | Planet alias | True if the current area belongs to the named planet. |
 | `Is Phase Owner` | Player or object | `true` / `false` | True if whether the actor is the owner of the current phase matches the boolean. |
-| `Passes Conditional` | Player | `cnd.*` FQN | Evaluates the referenced `cnd.*` conditional record tree (supporting `And`, `Or`, `Xor`, `Negate`, and nested conditionals up to depth 64). |
+| `Passes Conditional` | Player | `cnd.*` FQN | Evaluates the referenced `cnd.*` conditional record tree (supporting `And`, `Or`, `Xor`, `Negate`, and nested conditionals up to depth 16). |
 | `Is Achievement Complete` | Player | `ach.*` FQN | True if the player has completed the named achievement. |
 | `Is Body Type` | Player | `Agile`, `Fat`, `Athletic`, or `Strong` | True if the player's body type matches. |
 | `Is Dark`, `Is Light` | Player | `true` / `false` | True if the player's Force alignment matches dark or light side. |
@@ -312,7 +312,7 @@ In the retail game, these commands run on the server and mutate world, quest, NP
 | `Set Quest Removed` | `qst.*` FQN | Removes the named mission from the player's active journal. |
 | `Give Quest Item` | Short name matching a type-36 variable | Grants one unit of the mission item named by the script's type-36 variable. |
 | `Take Quest Item` | Short name matching a type-36 variable | Removes one unit of the mission item from mission inventory or bag. |
-| `Send Mail` | Letter record name (`mail.*`) | Delivers the letter to the player's mailbox once. The client files hold the text, but not which text belongs to the letter name. |
+| `Send Mail` | Letter record name (`mail.*`) | Delivers the letter to the player's mailbox once. The client files hold the text, but not which text belongs to the letter name. OpenHero's own list in `data/quests/letters.txt` makes that link. |
 | `Give Items` | Item label (count in `hydOptionIntValues`, fallback `hydOptions`, else 1) | Adds the resolved item (from a type-8 variable matching the label) and count to the player's bag. |
 | `Take Items` | Item label (count in `hydOptionIntValues`, fallback `hydOptions`, else 1) | Removes the resolved item and count from the player's bag. |
 | `Grant Codex` | `cdx.*` FQN | Grants the codex entry (or claims the datacron) once per character. |

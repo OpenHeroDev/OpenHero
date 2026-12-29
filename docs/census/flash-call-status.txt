@@ -1,5 +1,5 @@
 # SWTOR interface calls and how OpenHero answers them
-# Text search of commit 90186cd on 2026-12-29. No program counts these calls.
+# Text search of commit d5301e7 on 2026-12-29. No program counts these calls.
 # named: the code holds the call's name as a quoted string. The answer may still be wrong.
 # default: the call returns a typed empty answer.
 # absent: the code does not name the call.

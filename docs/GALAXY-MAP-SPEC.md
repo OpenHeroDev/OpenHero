@@ -137,5 +137,3 @@ The kind bits are 16 for a class mission, 32 for a repeatable mission and 64 for
 - The planet outside the ship's windows is not checked. The ship's scripts draw it with placeables that change state.
 - Whether a character is eligible for a mission (variable 4) is not worked out. It reads as no.
 - Variables that are linked to another mission's variable are not followed.
-- The name index leaves out `cnd.*` records, so the Hydra test `Passes Conditional` cannot find a condition by name. No travel script uses that test.
-- NPC visibility checks use the same conditions, but they are not given the character's stored mission variables or faction.
