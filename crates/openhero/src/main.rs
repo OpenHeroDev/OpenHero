@@ -569,6 +569,7 @@ fn main() {
     .add_plugins(viewer::touch::TouchClickPlugin)
     .add_plugins(viewer::swtor_bloom::SwtorBloomPlugin)
     .add_plugins(viewer::fsr::Fsr1Plugin)
+    .add_plugins(viewer::gpu_time::GpuTimePlugin)
     .add_plugins(viewer::swtor_ssao::SwtorSsaoPlugin)
     .add_plugins(viewer::swtor_dof::SwtorDofPlugin)
     .add_plugins(viewer::colorcube::ColorCubePlugin)

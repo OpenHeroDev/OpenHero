@@ -23,6 +23,7 @@ pub mod fsr;
 pub mod garment;
 pub mod garment_scrolling;
 pub mod glass;
+pub mod gpu_time;
 pub mod grass;
 pub mod hair;
 pub mod hologram;
