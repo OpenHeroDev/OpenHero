@@ -101,8 +101,8 @@ pub(crate) fn directional_shadow_cascades_for(
         input::options::SHADOW_DISTANCE_MIN as f32,
         input::options::SHADOW_DISTANCE_MAX as f32,
     );
-    // Past 260 m the first cascade shrinks again, so that at 500 m four
-    // cascades end near 8, 32, 126 and 500 m, as the game's four do.
+    // Past 260 m the first cascade shrinks again, towards the game's 8 m at
+    // 500 m.
     let long = ((max_dist - 260.0) / 240.0).clamp(0.0, 1.0);
     let first_far = (max_dist * 0.075)
         .clamp(8.0, 16.0 - 8.0 * long)
@@ -118,15 +118,22 @@ pub(crate) fn directional_shadow_cascades_for(
         })
         .unwrap_or(default_cascades)
         .clamp(1, 4);
-    bevy::light::CascadeShadowConfigBuilder {
+    let mut config = bevy::light::CascadeShadowConfigBuilder {
         num_cascades: cascades,
         minimum_distance: 0.1,
         first_cascade_far_bound: first_far,
         maximum_distance: max_dist,
         overlap_proportion: 0.1,
     }
-    .build()
+    .build();
+    if cascades == GAME_CASCADE_ENDS.len() && max_dist == GAME_CASCADE_ENDS[3] {
+        config.bounds = GAME_CASCADE_ENDS.to_vec();
+    }
+    config
 }
+
+/// Where the four cascades of the game's 4-cascade setting end, in metres.
+const GAME_CASCADE_ENDS: [f32; 4] = [8.0, 32.0, 130.0, 500.0];
 
 /// Builds the default 4-cascade directional shadow configuration scaled out to
 /// `maximum_distance`.
@@ -1355,9 +1362,8 @@ mod tests {
         }
         // The longest distance splits where the game's four cascades do.
         let long = directional_shadow_cascades(500.0);
-        for (bound, game) in long.bounds.iter().zip([8.0f32, 32.0, 130.0, 500.0]) {
-            assert!((bound / game - 1.0).abs() < 0.04, "{bound} against {game}");
-        }
+        assert_eq!(long.bounds, [8.0, 32.0, 130.0, 500.0]);
+
         let low = directional_shadow_cascades_for(140.0, 3);
         assert_eq!(low.bounds.len(), 3);
         assert!((low.overlap_proportion - 0.1).abs() < 1e-6);
