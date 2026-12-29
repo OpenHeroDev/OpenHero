@@ -101,6 +101,7 @@ struct View {
 
 struct Globals {
     time: f32,
+    frame_count: u32,
 }
 
 struct LightProbes {
@@ -196,6 +197,31 @@ fn world_to_directional_light_local(light_id: u32, cascade_index: u32, offset_po
             r#"
 #define_import_path bevy_pbr::shadow_sampling
 fn sample_shadow_map_hardware(light_local: vec2<f32>, depth: f32, array_index: i32) -> f32 { return 1.0; }
+"#,
+        ),
+        (
+            "bevy_pbr::spot_shadow",
+            r#"
+#define_import_path bevy_pbr::spot_shadow
+struct SpotShadowView {
+    clip_from_world: mat4x4<f32>,
+    atlas: vec4<f32>,
+    params: vec4<f32>,
+}
+struct SpotShadowPoint {
+    uv: vec2<f32>,
+    depth: f32,
+    valid: bool,
+}
+fn spot_shadow_view(light_id: u32) -> SpotShadowView {
+    var shadow: SpotShadowView;
+    shadow.params = vec4<f32>(1.0 / 2048.0, 0.0, f32(light_id), 1.0);
+    return shadow;
+}
+fn spot_shadow_project(shadow: SpotShadowView, world_position: vec3<f32>) -> SpotShadowPoint {
+    return SpotShadowPoint(world_position.xy, world_position.z, true);
+}
+fn spot_shadow_compare(shadow: SpotShadowView, uv: vec2<f32>, depth: f32) -> f32 { return 1.0; }
 "#,
         ),
         (
@@ -1387,15 +1413,30 @@ fn lamps_take_the_ambient_occlusion_the_surface_read() {
     );
 }
 
-/// Every lamp reads one flat shadow map, and only inside the rectangle that
-/// the game draws for it.
+/// Every lamp reads one flat shadow map with the game's seven comparisons, and
+/// every surface but plants joins it with its light the same way.
 #[test]
 fn lamp_shadows_come_from_one_flat_map() {
     let light = include_str!("../../viewer/src/swtor_char_lighting.wgsl");
     assert!(!light.contains("fetch_point_shadow"));
     let fetch = shader_function(light, "swtor_fetch_local_shadow");
-    assert!(fetch.contains("swtor_lamp_shadow_weight("));
-    assert!(fetch.contains("swtor_fetch_spot_shadow_pcf4("));
+    assert!(fetch.contains("swtor_fetch_lamp_shadow("));
+    let map = shader_function(light, "swtor_fetch_lamp_shadow");
+    assert_eq!(map.matches("spot_shadow::spot_shadow_compare(").count(), 2);
+    assert!(map.contains("i < 4u") && map.contains("i < 3u") && map.contains("sum / 7.0"));
+    assert!(map.contains("swtor_shadow_edge_fade(projected.uv)"));
+    for function in [
+        "swtor_uber_local_light",
+        "swtor_skin_local_light",
+        "swtor_eval_hair_local_light_one",
+        "swtor_eval_garment_local_light_one",
+        "swtor_eval_eye_local_light_one",
+    ] {
+        assert!(
+            shader_function(light, function).contains("swtor_lamp_shadow_term("),
+            "{function} must take the lamp's shadow"
+        );
+    }
 }
 
 /// The game's shaders for terrain, ice, plants and grass never read the

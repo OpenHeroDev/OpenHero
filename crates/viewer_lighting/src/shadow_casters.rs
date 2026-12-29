@@ -223,6 +223,9 @@ fn world_box(aabb: &Aabb, transform: &GlobalTransform) -> (Vec3A, [Vec3A; 3]) {
 /// The lamp lights points inside its box, and it reads its shadow map only
 /// inside the map's rectangle. Both shapes are convex and hold the lamp, so
 /// everything between the lamp and such a point is inside both of them.
+///
+/// The light of a directional lamp does not start at the lamp. It crosses the
+/// whole box, so the part of the box behind the lamp counts as well.
 fn lamp_volume(lamp: &SwtorLocalLightSource, at: Vec3A) -> Vec<(Vec3A, f32)> {
     let ahead = Vec3A::from(lamp.dir);
     let right = Vec3A::from(lamp.proj_right);
@@ -232,7 +235,12 @@ fn lamp_volume(lamp: &SwtorLocalLightSource, at: Vec3A) -> Vec<(Vec3A, f32)> {
     let mut add = |normal: Vec3A, reach: f32| {
         planes.push((normal, reach + LAMP_MARGIN_M - normal.dot(at)));
     };
-    add(ahead, 0.0);
+    let behind = if lamp.light_type == SWTOR_LIGHT_TYPE_DIRECTIONAL {
+        half.z
+    } else {
+        0.0
+    };
+    add(ahead, behind);
     add(-ahead, half.z);
     // A spot's light is not held to the sides of its box.
     if matches!(
@@ -553,7 +561,7 @@ mod tests {
             outer_angle: 1.0,
             shadow_angle: tan.atan(),
             shadow_dead_zone: 0.1,
-            shadow_depth_bias: 0.015,
+            shadow_depth_bias: 0.0,
             flags: viewer::swtor_lights::SWTOR_LIGHT_FLAG_CASTS_SHADOWS,
             gobo_uv_rect: [0.0; 4],
             falloff_v: -1.0,
@@ -590,6 +598,14 @@ mod tests {
         assert!(!touches(&spot, Vec3::new(5.0, -7.0, 0.0), 0.3));
         spot.light_type = viewer::swtor_lights::SWTOR_LIGHT_TYPE_SPOT;
         assert!(touches(&spot, Vec3::new(5.0, -7.0, 0.0), 0.3));
+        // The light of a directional lamp crosses its whole box, 8 m to each
+        // side of the lamp, and its picture is as wide everywhere.
+        let mut directional = test_lamp(1.0);
+        directional.light_type = SWTOR_LIGHT_TYPE_DIRECTIONAL;
+        assert!(touches(&directional, Vec3::new(0.0, 7.0, 5.0), 0.3));
+        assert!(touches(&directional, Vec3::new(0.0, -1.0, 5.0), 0.3));
+        assert!(!touches(&directional, Vec3::new(0.0, 9.5, 0.0), 0.3));
+        assert!(!touches(&directional, Vec3::new(3.5, 7.0, 0.0), 0.3));
     }
 
     #[test]

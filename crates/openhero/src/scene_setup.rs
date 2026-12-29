@@ -144,7 +144,8 @@ pub(crate) fn directional_shadow_cascades(
     directional_shadow_cascades_for(maximum_distance, 4)
 }
 
-/// Keeps `DirectionalLightShadowMap`, `PointLightShadowMap`, `LampShadowLimit`,
+/// Keeps `DirectionalLightShadowMap`, `SpotLightShadowMap`,
+/// `PointLightShadowMap`, `LampShadowLimit`,
 /// `ShadowQualityTier`, `DepthPrepass`, and every `DirectionalLight` entity's
 /// `CascadeShadowConfig` in sync with the player's Graphics Shadow Distance,
 /// Shadow Quality, Shadow Map Resolution and Shadow Map Cascades preferences.
@@ -160,6 +161,7 @@ pub(crate) fn sync_shadow_settings(
     mut commands: Commands,
     game: Res<Game>,
     mut shadow_map: Option<ResMut<bevy::light::DirectionalLightShadowMap>>,
+    mut spot_shadow_map: Option<ResMut<bevy::pbr::SpotLightShadowMap>>,
     mut point_shadow_map: Option<ResMut<bevy::light::PointLightShadowMap>>,
     mut lamp_limit: Option<ResMut<viewer_lighting::LampShadowLimit>>,
     mut lit_lamps: Option<ResMut<viewer_lighting::LitLampLimit>>,
@@ -187,6 +189,11 @@ pub(crate) fn sync_shadow_settings(
         && map.size != map_size
     {
         map.size = map_size;
+    }
+    if let Some(map) = spot_shadow_map.as_mut() {
+        map.set_if_neq(bevy::pbr::SpotLightShadowMap {
+            size: viewer_lighting::spot_shadow_size(map_size, cascade_count),
+        });
     }
     if let Some(map) = point_shadow_map.as_deref_mut()
         && map.size != point_size
@@ -253,6 +260,10 @@ pub(crate) fn sync_shadow_settings(
     }
     *last_cascades = Some(key);
 }
+
+/// The half angle in radians of the shadow map of a lamp that names none. That
+/// the game takes 60 degrees here is inferred.
+const LAMP_SHADOW_ANGLE_DEFAULT: f32 = std::f32::consts::FRAC_PI_3;
 
 /// What one lamp of a room is spawned with: its place, its fade state and what
 /// the shaders read of it.
@@ -336,7 +347,6 @@ pub(crate) fn room_lamp_parts(
         falloff_v >= 0.0,
         ramp_v >= 0.0,
     );
-    let depth_bias = (0.015 + lamp.shadow_depth_bias_modifier).clamp(0.001, 0.25);
     let swtor_source = viewer::swtor_lights::SwtorLocalLightSource {
         light_type: light_type_u32,
         color: lamp.colour,
@@ -349,9 +359,9 @@ pub(crate) fn room_lamp_parts(
         proj_up,
         inner_angle,
         outer_angle,
-        shadow_angle: lamp.shadow_angle.unwrap_or(1.570_796_4),
+        shadow_angle: lamp.shadow_angle.unwrap_or(LAMP_SHADOW_ANGLE_DEFAULT),
         shadow_dead_zone: lamp.shadow_dead_zone,
-        shadow_depth_bias: depth_bias,
+        shadow_depth_bias: lamp.shadow_depth_bias_modifier,
         flags,
         gobo_uv_rect,
         falloff_v,
@@ -582,7 +592,7 @@ pub(crate) fn setup(
                 outer_angle: 1.5,
                 shadow_angle: 1.570_796_4,
                 shadow_dead_zone: 0.01,
-                shadow_depth_bias: 0.015,
+                shadow_depth_bias: 0.0,
                 flags: fx_flags,
                 gobo_uv_rect: [0.0; 4],
                 falloff_v: -1.0,
@@ -1045,9 +1055,9 @@ mod tests {
                     proj_up: up,
                     inner_angle: l.inner_angle.unwrap_or(0.35),
                     outer_angle: l.outer_angle.unwrap_or(0.9),
-                    shadow_angle: l.shadow_angle.unwrap_or(1.570_796_4),
+                    shadow_angle: l.shadow_angle.unwrap_or(LAMP_SHADOW_ANGLE_DEFAULT),
                     shadow_dead_zone: l.shadow_dead_zone,
-                    shadow_depth_bias: (0.015 + l.shadow_depth_bias_modifier).clamp(0.001, 0.25),
+                    shadow_depth_bias: l.shadow_depth_bias_modifier,
                     flags,
                     gobo_uv_rect: gobo_rect,
                     falloff_v,
@@ -1115,7 +1125,7 @@ mod tests {
             outer_angle: 0.8,
             shadow_angle: 1.2,
             shadow_dead_zone: 0.25,
-            shadow_depth_bias: 0.015,
+            shadow_depth_bias: 0.0,
             flags: viewer::swtor_lights::SwtorLocalLightSource::build_flags(
                 false, false, true, true, true, true, true, true, true, true, true, true,
             ),
@@ -1251,12 +1261,12 @@ mod tests {
         assert!((lamp3.half_extents[1] - 15.0).abs() < 1e-4);
         assert!((lamp3.half_extents[2] - 15.0).abs() < 1e-4);
 
-        // 4. Basis orthonormality and top-down UV handedness.
+        // 4. The basis is the lamp's own +Z, +X and +Y.
         let (dir, right, up) =
             viewer::swtor_lights::SwtorLocalLightSource::projection_basis(Quat::IDENTITY);
         assert!((dir - Vec3::Z).length() < 1e-5);
         assert!((right - Vec3::X).length() < 1e-5);
-        assert!((up - Vec3::NEG_Y).length() < 1e-5);
+        assert!((up - Vec3::Y).length() < 1e-5);
         assert!(dir.dot(right).abs() < 1e-5);
         assert!(dir.dot(up).abs() < 1e-5);
         assert!(right.dot(up).abs() < 1e-5);
@@ -1422,6 +1432,7 @@ mod tests {
         game.menu.gameplay.set_shadow_quality(0); // Low
         app.insert_resource(game);
         app.insert_resource(bevy::light::DirectionalLightShadowMap { size: 2048 });
+        app.insert_resource(bevy::pbr::SpotLightShadowMap { size: 512 });
         app.insert_resource(viewer_lighting::LampShadowLimit(None));
         app.add_systems(Update, sync_shadow_settings);
 
@@ -1439,6 +1450,10 @@ mod tests {
                 .resource::<bevy::light::DirectionalLightShadowMap>()
                 .size,
             1024
+        );
+        assert_eq!(
+            app.world().resource::<bevy::pbr::SpotLightShadowMap>().size,
+            2048
         );
         assert_eq!(
             app.world().resource::<viewer_lighting::LampShadowLimit>().0,
@@ -1466,6 +1481,10 @@ mod tests {
             1024
         );
         assert_eq!(
+            app.world().resource::<bevy::pbr::SpotLightShadowMap>().size,
+            2048
+        );
+        assert_eq!(
             app.world().resource::<viewer_lighting::LampShadowLimit>().0,
             Some(viewer_lighting::EVERY_LAMP)
         );
@@ -1489,6 +1508,10 @@ mod tests {
                 .resource::<bevy::light::DirectionalLightShadowMap>()
                 .size,
             2048
+        );
+        assert_eq!(
+            app.world().resource::<bevy::pbr::SpotLightShadowMap>().size,
+            4096
         );
         assert_eq!(
             app.world().resource::<viewer_lighting::LampShadowLimit>().0,

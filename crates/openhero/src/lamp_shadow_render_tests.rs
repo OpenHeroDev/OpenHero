@@ -50,7 +50,7 @@ fn temple_lamp(casts: bool) -> (SwtorLocalLightSource, RoomLamp) {
         outer_angle: 1.0,
         shadow_angle: 1.0,
         shadow_dead_zone: 0.01,
-        shadow_depth_bias: 0.015,
+        shadow_depth_bias: 0.0,
         flags,
         gobo_uv_rect: [0.0; 4],
         falloff_v: -1.0,

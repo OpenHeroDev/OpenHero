@@ -15,8 +15,8 @@
     pbr_types::PbrInput,
     shadow_sampling,
     shadows,
+    spot_shadow,
 }
-#import bevy_render::maths::orthonormalize
 #ifdef DEPTH_PREPASS
 #ifndef PREPASS_PIPELINE
 #import bevy_pbr::{
@@ -55,11 +55,26 @@ const VOGEL_3: array<vec2<f32>, 3> = array<vec2<f32>, 3>(
     vec2<f32>(0.0798084, -0.9093756),
 );
 
-const VOGEL_4: array<vec2<f32>, 4> = array<vec2<f32>, 4>(
-    vec2<f32>(0.3535534, 0.0000000),
-    vec2<f32>(-0.4515444, 0.4136516),
-    vec2<f32>(0.0691161, -0.7875424),
-    vec2<f32>(0.5691424, 0.7423455),
+/// The steps in pixels by which a pixel moves its samples of a lamp's shadow
+/// map, across and down. [`swtor_lamp_shadow_jitter`] picks one of each.
+const LAMP_SHADOW_STEPS_X: array<f32, 5> = array<f32, 5>(-1.0, 0.6, -0.45, 0.85, 0.1);
+const LAMP_SHADOW_STEPS_Y: array<f32, 7> = array<f32, 7>(
+    1.0, 0.35, -0.65, -0.25, 0.5, 0.1, -0.85,
+);
+
+/// The four outer samples of a lamp's shadow map around the moved centre.
+const LAMP_SHADOW_OUTER: array<vec2<f32>, 4> = array<vec2<f32>, 4>(
+    vec2<f32>(0.91, -1.03),
+    vec2<f32>(-1.01, -0.95),
+    vec2<f32>(0.94, 0.98),
+    vec2<f32>(-0.97, 0.92),
+);
+
+/// The three inner samples, around a centre that is moved two thirds as far.
+const LAMP_SHADOW_INNER: array<vec2<f32>, 3> = array<vec2<f32>, 3>(
+    vec2<f32>(0.0, 0.0),
+    vec2<f32>(0.95, -0.25),
+    vec2<f32>(-0.97, 0.2),
 );
 
 /// Whether this view is a character preview (the character sheet's 3D view, the
@@ -1241,11 +1256,51 @@ fn swtor_uber_directional(
 // per-light ramp, shadow map, and per-light flags).
 // ---------------------------------------------------------------------------
 
+/// What a lamp's shadow map says about one pixel.
+struct SwtorLampShadow {
+    /// False when the lamp has no map for this pixel. The other fields then
+    /// mean nothing.
+    sampled: bool,
+    /// How much of the lamp the pixel sees: 1 is lit and 0 is in shadow.
+    visible: f32,
+    /// How far the shadow is lifted toward fully lit
+    /// ([`swtor_local_min_shadow`]).
+    lifted: f32,
+    /// The cosine between the unbumped surface normal and the way to the lamp.
+    facing: f32,
+}
+
 struct SwtorLocalSample {
     valid: bool,
     L: vec3<f32>,
     atten_rgb: vec3<f32>,
-    shadow: f32,
+    shadow: SwtorLampShadow,
+}
+
+fn swtor_no_lamp_shadow() -> SwtorLampShadow {
+    return SwtorLampShadow(false, 1.0, 1.0, 1.0);
+}
+
+/// A pixel that a lamp does not light.
+fn swtor_unlit_sample() -> SwtorLocalSample {
+    return SwtorLocalSample(false, vec3<f32>(0.0), vec3<f32>(0.0), swtor_no_lamp_shadow());
+}
+
+/// Joins a lamp's shadow with `term`, the step from the lit to the turned away
+/// side of a surface.
+///
+/// A lamp with a shadow map counts `term` a second time where it lights the
+/// surface, so the edge of the lit side is darker than under a lamp without a
+/// map. A surface whose unbumped normal is turned farther from the lamp than
+/// `turned_limit` is dark. The limit is 0.4 for most surfaces.
+fn swtor_lamp_shadow_term(shadow: SwtorLampShadow, term: f32, turned_limit: f32) -> f32 {
+    if !shadow.sampled {
+        return term;
+    }
+    if shadow.facing + turned_limit <= 0.0 {
+        return 0.0;
+    }
+    return term * mix(shadow.lifted, term, shadow.visible);
 }
 
 /// Samples a local light's per-light `rampLightMap` row pair from
@@ -1276,92 +1331,82 @@ fn swtor_shadow_edge_fade(uv: vec2<f32>) -> f32 {
     return low.x * low.y * high.x * high.y;
 }
 
-/// How much of a lamp's shadow map counts at `world_position`.
-///
-/// The game's map is a rectangle that looks along the lamp's local +Z. The
-/// tangents of its half angles are `map_and_shadow.z` times the width or the
-/// height of the lamp's box over its depth. A point behind the lamp, nearer
-/// than the near plane or beside the rectangle is lit, so this is 0 there.
-/// Bevy's map is a square that holds this rectangle. A directional lamp has
-/// no such rectangle, and [`swtor_fetch_spot_shadow_pcf4`] fades it at the
-/// edge of the square.
-fn swtor_lamp_shadow_weight(light: GpuSwtorLocalLight, world_position: vec3<f32>) -> f32 {
-    if light.flags_meta.x == SWTOR_LIGHT_TYPE_DIRECTIONAL {
-        return 1.0;
-    }
-    let from_light = world_position - light.pos_range.xyz;
-    let ahead = dot(from_light, light.dir_cos_outer.xyz);
-    if ahead <= max(light.map_and_shadow.w, 0.01) {
-        return 0.0;
-    }
-    let half_ext = max(light.extents_rear.xyz, vec3<f32>(0.1));
-    let half_size = max(light.map_and_shadow.z * half_ext.xy / half_ext.z, vec2<f32>(1e-4)) * ahead;
-    let side = vec2<f32>(
-        dot(from_light, light.proj_right_cos_inner.xyz),
-        dot(from_light, light.proj_up_tan_outer.xyz),
-    );
-    return swtor_shadow_edge_fade(side / (2.0 * half_size) + vec2<f32>(0.5));
+/// The start of the jitter pattern in one frame, from 0 to 4 and from 0 to 6.
+fn swtor_lamp_shadow_roll(frame: u32) -> vec2<u32> {
+    var h = frame * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return vec2<u32>(h % 5u, (h / 5u) % 7u);
 }
 
-/// 4-tap IGN-rotated hardware PCF for a lamp's shadow map. It transforms
-/// `world_position` into the map once and moves the rotated `VOGEL_4` taps in
-/// the map's own space. A point outside the map is lit. `fade_edges` also
-/// fades the shadow at the edges of the map.
-fn swtor_fetch_spot_shadow_pcf4(
+/// How far this pixel moves its samples of a lamp's shadow map, in steps of
+/// `LAMP_SHADOW_STEPS_X` and `LAMP_SHADOW_STEPS_Y`. Neighbouring pixels take
+/// different steps, and the pattern starts at another place in each frame.
+fn swtor_lamp_shadow_jitter(frag_coord_xy: vec2<f32>) -> vec2<f32> {
+    let frame = view_bindings::globals.frame_count;
+    var start = swtor_lamp_shadow_roll(frame);
+    let last = swtor_lamp_shadow_roll(frame - 1u);
+    // The same start twice in a row would leave the pattern standing still.
+    if start.x == last.x {
+        start.x = start.x + 1u;
+    }
+    if start.y == last.y {
+        start.y = start.y + 1u;
+    }
+    // The game counts rows from the bottom of the picture.
+    let viewport = view_bindings::view.main_pass_viewport;
+    let column = u32(max(frag_coord_xy.x - viewport.x, 0.0));
+    let row = u32(max(viewport.y + viewport.w - frag_coord_xy.y, 0.0));
+    let x = (column + 3u * (row % 3u) + 1u + start.x) % 5u;
+    let y = (row + 3u * (column % 3u) + 1u + start.y) % 7u;
+    return vec2<f32>(LAMP_SHADOW_STEPS_X[x], LAMP_SHADOW_STEPS_Y[y]);
+}
+
+/// How much of a lamp the point `world_position` sees through the shadow map of
+/// Bevy's light `light_id`: 1 is lit and 0 is in shadow.
+///
+/// The map is the lamp's own rectangle. A point behind the lamp, nearer than
+/// the near plane or beside the rectangle is lit, and the shadow fades out over
+/// the outer 1/32 of the map on each side. The seven comparisons count the
+/// same. `kernel` scales their distances, which are in pixels of the map
+/// (`lamp_shadow_kernel` in `swtor_lights.rs`).
+fn swtor_fetch_lamp_shadow(
     light_id: u32,
-    world_position: vec4<f32>,
-    world_normal: vec3<f32>,
+    world_position: vec3<f32>,
     frag_coord_xy: vec2<f32>,
-    dist: f32,
-    fade_edges: bool,
+    kernel: f32,
 ) -> f32 {
-    let light = &view_bindings::clustered_lights.data[light_id];
-    let surface_to_light = (*light).position_radius.xyz - world_position.xyz;
-
-    var spot_dir = vec3<f32>((*light).light_custom_data.x, 0.0, (*light).light_custom_data.y);
-    spot_dir.y = sqrt(max(0.0, 1.0 - spot_dir.x * spot_dir.x - spot_dir.z * spot_dir.z));
-    if ((*light).flags & mesh_view_types::POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE) != 0u {
-        spot_dir.y = -spot_dir.y;
-    }
-
-    let fwd = -spot_dir;
-    let distance_to_light = dot(fwd, surface_to_light);
-    let to_light_len_sq = dot(surface_to_light, surface_to_light);
-    let to_light_norm = surface_to_light * inverseSqrt(max(to_light_len_sq, 1e-6));
-    let offset_position = -surface_to_light
-        + ((*light).shadow_depth_bias * to_light_norm)
-        + (world_normal * (*light).shadow_normal_bias) * distance_to_light;
-
-    let light_inv_rot = orthonormalize(fwd);
-    let projected_position = offset_position * light_inv_rot;
-    let neg_z = -projected_position.z;
-    if neg_z <= 1e-4 {
+    let shadow = spot_shadow::spot_shadow_view(light_id);
+    let projected = spot_shadow::spot_shadow_project(shadow, world_position);
+    if !projected.valid {
         return 1.0;
     }
-    let f_div_minus_z = 1.0 / max((*light).spot_light_tan_angle * neg_z, 1e-4);
-    let shadow_xy_ndc = projected_position.xy * f_div_minus_z;
-    if max(abs(shadow_xy_ndc.x), abs(shadow_xy_ndc.y)) >= 1.0 {
+    let weight = swtor_shadow_edge_fade(projected.uv);
+    if weight <= 0.0 {
         return 1.0;
     }
-    let base_uv = shadow_xy_ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
-    let depth = (*light).shadow_map_near_z / neg_z;
-    let array_index = i32(light_id) + view_bindings::lights.spot_light_shadowmap_offset;
+    let texel = shadow.params.x;
+    let centre = clamp(projected.uv, vec2<f32>(texel), vec2<f32>(1.0 - texel));
+    let jitter = swtor_lamp_shadow_jitter(frag_coord_xy) * (1.25 * kernel * texel);
+    // A pixel that moves its samples farther also moves its surface farther
+    // toward the lamp.
+    let lift = 0.0375 * (abs(jitter.x) + abs(jitter.y));
+    // The empty map holds a depth of 0, so nothing past its far plane may
+    // compare below that.
+    let depth = max(projected.depth + shadow.params.y + lift, 0.0);
 
-    let angle = swtor_ign(frag_coord_xy) * 6.2831853;
-    let rot = vec2<f32>(cos(angle), sin(angle));
-    let world_radius = clamp(dist * 0.0025, 0.004, 0.022);
-    let dims = vec2<f32>(textureDimensions(view_bindings::directional_shadow_textures));
-    let uv_texel = 1.0 / max(dims.x, 1.0);
-    let uv_radius = clamp(world_radius * 0.5 * abs(f_div_minus_z), uv_texel * 1.25, uv_texel * 4.5);
-
+    let spread = 1.875 * kernel * texel;
     var sum: f32 = 0.0;
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-        let d = VOGEL_4[i];
-        let rd = vec2<f32>(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x) * uv_radius;
-        sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd, depth, array_index);
+        let offset = LAMP_SHADOW_OUTER[i] * vec2<f32>(0.5, 1.0) * spread;
+        sum = sum + spot_shadow::spot_shadow_compare(shadow, centre + jitter + offset, depth);
     }
-    let weight = select(1.0, swtor_shadow_edge_fade(base_uv), fade_edges);
-    return mix(1.0, sum * 0.25, weight);
+    for (var i: u32 = 0u; i < 3u; i = i + 1u) {
+        let offset = LAMP_SHADOW_INNER[i] * spread;
+        sum = sum
+            + spot_shadow::spot_shadow_compare(shadow, centre + jitter * 0.666 + offset, depth);
+    }
+    return mix(1.0, sum / 7.0, weight);
 }
 
 /// Whether Bevy's light `light_id` holds the shadow map of the lamp at
@@ -1373,30 +1418,30 @@ fn swtor_is_lamp_shadow(light_id: u32, lamp_position: vec3<f32>) -> bool {
         && dot(apart, apart) < 0.04;
 }
 
-/// How much of a lamp's light its shadow map lets through: 1 is lit and 0 is
-/// in shadow. Every kind of lamp has one aimed map, which a Bevy spot light at
-/// the lamp's position draws. The light list names that spot light in
-/// `flags_meta.w`. When it names none yet, the pixel's own light cluster is
-/// searched.
+/// Reads a lamp's shadow map for one pixel. Every kind of lamp has one aimed
+/// map, which a Bevy spot light at the lamp's position draws. The light list
+/// names that spot light in `flags_meta.w`. When it names none yet, the pixel's
+/// own light cluster is searched.
 fn swtor_fetch_local_shadow(
     in: PbrInput,
     view_z: f32,
     light: GpuSwtorLocalLight,
-    dist: f32,
     L: vec3<f32>,
-) -> f32 {
+) -> SwtorLampShadow {
     if (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) == 0u
         || (light.flags_meta.y & SWTOR_LIGHT_FLAG_CASTS_SHADOWS) == 0u
     {
-        return 1.0;
+        return swtor_no_lamp_shadow();
     }
-    // A surface that faces well away from the lamp is in its own shadow.
-    if dot(in.world_normal, L) + 0.4 <= 0.0 {
-        return 0.0;
+    let lifted = swtor_local_min_shadow(light);
+    if lifted >= 0.999 {
+        return swtor_no_lamp_shadow();
     }
-    let weight = swtor_lamp_shadow_weight(light, in.world_position.xyz);
-    if weight <= 0.0 {
-        return 1.0;
+    // Hair has the widest limit in [`swtor_lamp_shadow_term`]. A surface turned
+    // farther away than that is dark whatever the map holds.
+    let facing = dot(in.world_normal, L);
+    if facing + 0.8 <= 0.0 {
+        return SwtorLampShadow(true, 0.0, lifted, facing);
     }
 
     let hint_id = light.flags_meta.w;
@@ -1423,17 +1468,15 @@ fn swtor_fetch_local_shadow(
         }
     }
     if shadow_id == 0xFFFFFFFFu {
-        return 1.0;
+        return swtor_no_lamp_shadow();
     }
-    let visible = swtor_fetch_spot_shadow_pcf4(
+    let visible = swtor_fetch_lamp_shadow(
         shadow_id,
-        in.world_position,
-        in.world_normal,
+        in.world_position.xyz,
         in.frag_coord.xy,
-        dist,
-        light.flags_meta.x == SWTOR_LIGHT_TYPE_DIRECTIONAL,
+        light.map_and_shadow.z,
     );
-    return mix(1.0, visible, weight);
+    return SwtorLampShadow(true, visible, lifted, facing);
 }
 
 /// Evaluates geometry, `lightIlluminationMap` (gobo), `lightFalloffMap`, and
@@ -1448,7 +1491,7 @@ fn swtor_sample_local_light(
     ramp_samp: SwtorSampler,
 ) -> SwtorLocalSample {
     if (light.flags_meta.y & surface_bit) == 0u || light.color_intensity.w <= 0.0001 {
-        return SwtorLocalSample(false, vec3<f32>(0.0), vec3<f32>(0.0), 1.0);
+        return swtor_unlit_sample();
     }
     let to_light = light.pos_range.xyz - in.world_position.xyz;
     let dist_sq = dot(to_light, to_light);
@@ -1456,7 +1499,7 @@ fn swtor_sample_local_light(
     if light_type != SWTOR_LIGHT_TYPE_OMNI && light_type != SWTOR_LIGHT_TYPE_DIRECTIONAL {
         let range_m = light.pos_range.w;
         if dist_sq > range_m * range_m {
-            return SwtorLocalSample(false, vec3<f32>(0.0), vec3<f32>(0.0), 1.0);
+            return swtor_unlit_sample();
         }
     }
     let dist = sqrt(max(dist_sq, 1e-6));
@@ -1491,7 +1534,7 @@ fn swtor_sample_local_light(
             || v_illum < 0.0 || v_illum > 1.0
             || u_falloff < 0.0 || u_falloff > 1.0
         {
-            return SwtorLocalSample(false, L, vec3<f32>(0.0), 1.0);
+            return swtor_unlit_sample();
         }
 
         let nx = (u_illum - 0.5) * 2.0;
@@ -1529,7 +1572,7 @@ fn swtor_sample_local_light(
         let range = half_box.z;
         let z_proj = dot(from_light, light.dir_cos_outer.xyz);
         if z_proj <= 0.01 || z_proj >= range {
-            return SwtorLocalSample(false, L, vec3<f32>(0.0), 1.0);
+            return swtor_unlit_sample();
         }
 
         let z_norm = z_proj / range;
@@ -1559,7 +1602,7 @@ fn swtor_sample_local_light(
 
         if light_type == SWTOR_LIGHT_TYPE_PROJECTED {
             if u_local < 0.0 || u_local > 1.0 || v_local < 0.0 || v_local > 1.0 {
-                return SwtorLocalSample(false, L, vec3<f32>(0.0), 1.0);
+                return swtor_unlit_sample();
             }
             if has_gobo {
                 let atlas_uv = light.gobo_uv_rect.xy
@@ -1571,7 +1614,7 @@ fn swtor_sample_local_light(
             }
         } else if has_gobo {
             if u_local < 0.0 || u_local > 1.0 || v_local < 0.0 || v_local > 1.0 {
-                return SwtorLocalSample(false, L, vec3<f32>(0.0), 1.0);
+                return swtor_unlit_sample();
             }
             let atlas_uv = light.gobo_uv_rect.xy
                 + vec2<f32>(u_local, v_local) * light.gobo_uv_rect.zw;
@@ -1582,27 +1625,30 @@ fn swtor_sample_local_light(
             let cos_inner = max(light.proj_right_cos_inner.w, cos_outer + 0.001);
             let cone = clamp((cd - cos_outer) / (cos_inner - cos_outer), 0.0, 1.0);
             if cone <= 0.001 {
-                return SwtorLocalSample(false, L, vec3<f32>(0.0), 1.0);
+                return swtor_unlit_sample();
             }
             illum_rgb = vec3<f32>(cone * cone);
         }
     }
 
+    // The game leaves out a pixel where the picture has almost no green, even
+    // when it has red or blue.
+    if illum_rgb.g < 0.0078125 {
+        return swtor_unlit_sample();
+    }
     let atten_rgb = illum_rgb * falloff_rgb;
     if dot(vec3<f32>(1.0), atten_rgb) < 0.0078125 {
-        return SwtorLocalSample(false, L, vec3<f32>(0.0), 1.0);
+        return swtor_unlit_sample();
     }
 
-    let min_shadow = swtor_local_min_shadow(light);
-    var raw_shadow: f32 = 1.0;
+    var shadow = swtor_no_lamp_shadow();
     // A world surface turned this far away takes nothing from the lamp's shadow.
     // Skin and hair still do.
     let faces = surface_bit == SWTOR_SURFACE_CHARACTER
         || max(dot(normalize(in.N), L), dot(normalize(in.world_normal), L)) > -0.1;
-    if min_shadow < 0.999 && faces {
-        raw_shadow = swtor_fetch_local_shadow(in, view_z, light, dist, L);
+    if faces {
+        shadow = swtor_fetch_local_shadow(in, view_z, light, L);
     }
-    let shadow = mix(min_shadow, 1.0, raw_shadow);
     return SwtorLocalSample(true, L, atten_rgb, shadow);
 }
 
@@ -1638,7 +1684,7 @@ fn swtor_uber_local_light(
     V: vec3<f32>,
     L: vec3<f32>,
     atten_rgb: vec3<f32>,
-    shadow_vis: f32,
+    shadow: SwtorLampShadow,
     diffuse_srgb: vec3<f32>,
     gloss: vec4<f32>,
     light: GpuSwtorLocalLight,
@@ -1650,7 +1696,7 @@ fn swtor_uber_local_light(
 ) -> vec3<f32> {
     let ndotl = dot(N, L);
     let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
-    let shadow_term = shadow_vis * term;
+    let shadow_term = swtor_lamp_shadow_term(shadow, term, 0.4);
 
     let lamp_ramp = swtor_sample_local_ramp(light, ndotl, shadow_term * ao, falloff_ramp_tex, ramp_samp);
     let wrap_back = clamp(clamp(0.25 - ndotl, 0.0, 1.0) + shadow_term, 0.0, 1.0) * 0.45;
@@ -1751,7 +1797,11 @@ fn swtor_eval_diffuse_local_light_one(
     let eff_N = select(geom_N, N, (light.flags_meta.y & SWTOR_LIGHT_FLAG_DO_BUMP) != 0u);
     let ndotl = dot(eff_N, s.L);
     let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
-    let shadow_term = s.shadow * term;
+    // Plants do not count `term` twice, unlike the other surfaces.
+    var shadow_term = term;
+    if s.shadow.sampled {
+        shadow_term = term * mix(s.shadow.lifted, 1.0, s.shadow.visible);
+    }
 
     let lamp_ramp = swtor_sample_local_ramp(light, ndotl, shadow_term, falloff_ramp_tex, ramp_samp);
     let wrap_back = clamp(clamp(0.25 - ndotl, 0.0, 1.0) + shadow_term, 0.0, 1.0) * 0.45;
@@ -1777,7 +1827,7 @@ fn swtor_skin_local_light(
     V: vec3<f32>,
     L: vec3<f32>,
     atten_rgb: vec3<f32>,
-    shadow_vis: f32,
+    shadow: SwtorLampShadow,
     skin_diffuse: vec3<f32>,
     base_diffuse: vec3<f32>,
     diffuse_alpha: f32,
@@ -1795,7 +1845,7 @@ fn swtor_skin_local_light(
     let ndotl = mix(ndotl_raw, ndotl_raw * 0.5 + 0.5, 0.25);
     let geom_ndotl = mix(geom_raw, geom_raw * 0.5 + 0.5, 0.25);
     let term = clamp((ndotl + 0.25) * 6.0, 0.0, 1.0);
-    let shadow_raw = shadow_vis * term;
+    let shadow_raw = swtor_lamp_shadow_term(shadow, term, 0.55);
     let shadow_term = clamp(shadow_raw + 0.15, 0.0, 1.0);
 
     let ndotl_s = clamp(ndotl * 0.9477 + 0.0523, 0.0, 1.0);
@@ -1916,7 +1966,7 @@ fn swtor_eval_hair_local_light_one(
     let back_t = clamp(-ndotl_raw, 0.0, 1.0) * 0.5;
     let ndotl = mix((0.5 - 0.5 * ndotl_raw) * 0.65 + ndotl_raw, ndotl_raw, back_t);
     let term = clamp((ndotl + 0.5) * 6.0, 0.0, 1.0);
-    let shadow_term = s.shadow * term;
+    let shadow_term = swtor_lamp_shadow_term(s.shadow, term, 0.8);
 
     let ramp_col = swtor_sample_local_ramp(light, ndotl, shadow_term * ao, falloff_ramp_tex, ramp_samp)
         * swtor_lamp_ao_brightness(shadow_term, ao);
@@ -1996,7 +2046,7 @@ fn swtor_eval_garment_local_light_one(
     let ndotl = dot(eff_N, s.L);
     let ndotv = dot(eff_N, V);
     let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
-    let shadow_term = s.shadow * term;
+    let shadow_term = swtor_lamp_shadow_term(s.shadow, term, 0.4);
 
     let h_fwd_raw = s.L + V;
     let h_fwd = h_fwd_raw * inverseSqrt(max(dot(h_fwd_raw, h_fwd_raw), 1e-6));
@@ -2083,7 +2133,7 @@ fn swtor_eval_eye_local_light_one(
     let ndotl_fwd = mix(ndotl_fwd_raw, ndotl_fwd_half, 0.35);
     let ndotl_inv = mix(ndotl_inv_raw, ndotl_inv_raw * 0.5 + 0.5, 0.35);
     let term = clamp((ndotl_inv + 0.1) * 6.0, 0.0, 1.0);
-    let shadow_term = clamp(s.shadow * term, 0.0, 1.0);
+    let shadow_term = swtor_lamp_shadow_term(s.shadow, term, 0.4);
 
     let ramp_col = swtor_sample_local_ramp(light, ndotl_inv, shadow_term, falloff_ramp_tex, ramp_samp);
     let eff_light = ramp_col * light.color_intensity.rgb * s.atten_rgb;

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibleMeshEntities;
+use bevy::pbr::{SpotLightShadowMap, SpotLightShadowProjection};
 use bevy::prelude::*;
 use serde_json::{Value, json};
 use viewer::MainCamera;
@@ -37,6 +38,7 @@ type Lamps<'w, 's> = Query<
         &'static SwtorLocalLightSource,
         &'static ViewVisibility,
         Option<&'static SpotLight>,
+        Option<&'static SpotLightShadowProjection>,
         Option<&'static VisibleMeshEntities>,
     ),
 >;
@@ -49,6 +51,7 @@ fn write_lamp_snapshot(
     boxes: Query<(&Aabb, &GlobalTransform)>,
     suns: Query<&DirectionalLight>,
     map: Option<Res<bevy::light::DirectionalLightShadowMap>>,
+    lamp_map: Option<Res<SpotLightShadowMap>>,
     (area, transition): (Option<Res<AreaLighting>>, Option<Res<RoomTransition>>),
 ) {
     let folder = request.0.clone();
@@ -69,14 +72,20 @@ fn write_lamp_snapshot(
     let lit: Vec<Value> = lamps
         .iter()
         .filter(|(_, _, lamp, ..)| lamp.fade > 0.0)
-        .map(|(entity, place, lamp, source, seen, spot, casters)| {
+        .map(|(entity, place, lamp, source, seen, spot, view, casters)| {
             let shadow_map = spot.map(|spot| {
                 json!({
                     "in_view": seen.get(),
                     "half_angle": spot.outer_angle,
                     "near": spot.shadow_map_near_z,
-                    "depth_bias": spot.shadow_depth_bias,
-                    "normal_bias": spot.shadow_normal_bias,
+                    // The matrices are lists of 16 numbers, column by column.
+                    "projection": view.map(|view| json!({
+                        "world_from_view": view.world_from_view.to_cols_array(),
+                        "clip_from_view": view.clip_from_view.to_cols_array(),
+                        "orthographic": view.orthographic,
+                        "constant_bias": view.constant_bias,
+                        "large": view.large,
+                    })),
                     "casters": casters.map(|list| caster_boxes(&list.entities, &boxes)),
                 })
             });
@@ -107,6 +116,7 @@ fn write_lamp_snapshot(
         "room": room,
         "camera": camera,
         "shadow_map_pixels": map.map(|map| map.size),
+        "lamp_shadow_map_pixels": lamp_map.map(|map| map.size),
         "suns_with_shadows": suns.iter().filter(|sun| sun.shadow_maps_enabled).count(),
         "lamps": lit,
     });

@@ -16,7 +16,11 @@
 
 pub mod shadow_casters;
 
+use bevy::camera::primitives::Frustum;
 use bevy::light::cluster::{ClusterConfig, ClusterFarZMode};
+use bevy::light::{DirectionalLightShadowMap, SimulationLightSystems};
+use bevy::math::primitives::{HalfSpace, ViewFrustum};
+use bevy::pbr::{SpotLightShadowMap, SpotLightShadowProjection};
 use bevy::prelude::*;
 use swtor_world::regions::{EnviroRegions, SceneAir};
 use viewer::MainCamera;
@@ -431,6 +435,12 @@ impl Plugin for LightingPlugin {
                 (report_environment, settle_environment_map)
                     .in_set(viewer::Stage::Lighting)
                     .after(LightingSet),
+            )
+            .add_systems(
+                PostUpdate,
+                fit_lamp_frusta
+                    .after(SimulationLightSystems::UpdateLightFrusta)
+                    .before(SimulationLightSystems::CheckLightVisibility),
             );
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render_app
@@ -1995,36 +2005,124 @@ pub fn select_lamp_shadow_casters(
     ranked.into_iter().take(count).map(|(_, e)| e).collect()
 }
 
-/// How many lamp shadow maps the graphics device can hold. Every map is a layer
-/// of one texture, and each directional light with shadows takes four layers
-/// of the same texture.
-fn lamp_shadow_layers(device_layers: usize, directional: usize, other_spots: usize) -> usize {
-    device_layers
-        .saturating_sub(directional * bevy::pbr::MAX_CASCADES_PER_LIGHT)
-        .saturating_sub(other_spots)
+/// The largest width in pixels of a lamp's shadow map.
+const LAMP_SHADOW_SIZE_MAX: usize = 4096;
+
+/// The widest map that every lamp can have. With wider ones only
+/// [`LARGE_LAMP_SHADOWS`] lamps have a whole layer, and four of the others
+/// share a layer.
+const LAMP_SHADOW_SIZE_FOR_ALL: usize = 2048;
+
+/// How many lamps have a whole layer when the layers are wider than
+/// [`LAMP_SHADOW_SIZE_FOR_ALL`].
+const LARGE_LAMP_SHADOWS: usize = 4;
+
+/// The width in pixels of a lamp's shadow map. With three cascades or more, the
+/// sun's cascades share a picture that is twice as wide as one of them, and a
+/// lamp's map is as wide as that whole picture.
+pub fn spot_shadow_size(resolution: usize, cascades: usize) -> usize {
+    let size = if cascades >= 3 {
+        resolution * 2
+    } else {
+        resolution
+    };
+    size.min(LAMP_SHADOW_SIZE_MAX)
 }
 
-/// Chooses the casting lamps within the `count` of the settings and the
-/// `layers` of the graphics device. The second value is true when the device
-/// has too few layers for the lamps that qualify.
+/// How many lamp shadow maps the graphics device can hold. The spot lights have
+/// a texture of their own, and `other_spots` of its layers belong to spot
+/// lights that are not lamps. `size` is the width of a layer.
+fn lamp_shadow_layers(device_layers: usize, other_spots: usize, size: usize) -> usize {
+    let layers = device_layers.saturating_sub(other_spots);
+    if size <= LAMP_SHADOW_SIZE_FOR_ALL {
+        return layers;
+    }
+    let shared = layers.saturating_sub(LARGE_LAMP_SHADOWS);
+    layers.min(LARGE_LAMP_SHADOWS) + shared * 4
+}
+
+/// Chooses the casting lamps whose maps take a whole layer, and keeps them in
+/// `large`.
+///
+/// The camera's direction does not count, so a turn of the camera changes no
+/// map's size. A lamp takes the place of a large one only when its shadows show
+/// clearly more.
+fn choose_large_lamp_shadows(
+    candidates: &[LampShadowCandidate],
+    casters: &std::collections::HashSet<Entity>,
+    reach: f32,
+    size: usize,
+    large: &mut std::collections::HashSet<Entity>,
+) {
+    if size <= LAMP_SHADOW_SIZE_FOR_ALL {
+        large.clone_from(casters);
+        return;
+    }
+    let mut ranked: Vec<(f32, Entity)> = candidates
+        .iter()
+        .filter(|c| casters.contains(&c.entity))
+        .map(|c| {
+            let seen = LampShadowCandidate {
+                behind: false,
+                was_caster: large.contains(&c.entity),
+                ..*c
+            };
+            (seen.effect(reach), c.entity)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    large.clear();
+    large.extend(ranked.into_iter().take(LARGE_LAMP_SHADOWS).map(|(_, e)| e));
+}
+
+/// Gives the lamps' shadow lights the view volumes of their own maps.
+///
+/// Bevy makes these volumes from a spot light's cone, and it draws only the
+/// casters inside them. A directional lamp's map starts behind the lamp, which
+/// no cone holds. Bevy also leaves out casters beyond the light's range around
+/// the lamp. That range reaches the corners of a directional lamp's box on both
+/// sides of the lamp, so it needs no change.
+pub fn fit_lamp_frusta(
+    mut lamps: Query<
+        (&SpotLightShadowProjection, &mut Frustum),
+        (
+            With<SpotLight>,
+            Or<(Changed<Frustum>, Changed<SpotLightShadowProjection>)>,
+        ),
+    >,
+) {
+    for (map, mut frustum) in &mut lamps {
+        let clip_from_world = map.clip_from_view * map.world_from_view.inverse();
+        let mut volume = ViewFrustum::from_clip_from_world(&clip_from_world);
+        // Bevy's near plane is made for depths that start at -1. In front of a
+        // box-shaped view it would leave room for as much again.
+        volume.half_spaces[ViewFrustum::NEAR_PLANE_IDX] =
+            HalfSpace::new(clip_from_world.row(3) - clip_from_world.row(2));
+        *frustum = Frustum(volume);
+    }
+}
+
+/// Chooses the casting lamps within the `count` of the settings and the `room`
+/// for maps on the graphics device. The second value is true when the device
+/// has too little room for the lamps that qualify.
 fn lamp_shadows_that_fit(
     candidates: &[LampShadowCandidate],
     count: usize,
     reach: f32,
-    layers: usize,
+    room: usize,
 ) -> (Vec<Entity>, bool) {
     let chosen = select_lamp_shadow_casters(candidates, count, reach);
-    if chosen.len() <= layers {
+    if chosen.len() <= room {
         return (chosen, false);
     }
-    (select_lamp_shadow_casters(candidates, layers, reach), true)
+    (select_lamp_shadow_casters(candidates, room, reach), true)
 }
 
-/// The Bevy light that draws one lamp's shadow map. The map looks along the
-/// lamp's own direction, from the lamp's position. The shaders light the game's
-/// surfaces from the light list, so this light gives none itself.
+/// The Bevy light that stands for one lamp with a shadow map. The map itself
+/// comes from the lamp's `shadow_projection`, which also holds its bias, so this
+/// light has none. The shaders light the game's surfaces from the light list,
+/// so this light gives none itself.
 fn lamp_shadow_light(src: &viewer::swtor_lights::SwtorLocalLightSource) -> SpotLight {
-    let directional = src.light_type == viewer::swtor_lights::SWTOR_LIGHT_TYPE_DIRECTIONAL;
     SpotLight {
         color: Color::BLACK,
         intensity: 0.0,
@@ -2033,15 +2131,9 @@ fn lamp_shadow_light(src: &viewer::swtor_lights::SwtorLocalLightSource) -> SpotL
         inner_angle: 0.0,
         outer_angle: src.shadow_cone_angle(LAMP_OUTER_ANGLE_MAX),
         shadow_maps_enabled: true,
-        shadow_depth_bias: src.shadow_depth_bias,
-        shadow_normal_bias: 0.8,
-        // The game starts a directional lamp's map far behind the lamp. This
-        // map starts at the lamp, so it leaves the dead zone out.
-        shadow_map_near_z: if directional {
-            0.1
-        } else {
-            src.shadow_dead_zone.max(0.01)
-        },
+        shadow_depth_bias: 0.0,
+        shadow_normal_bias: 0.0,
+        shadow_map_near_z: src.shadow_near(),
         ..default()
     }
 }
@@ -2131,6 +2223,10 @@ pub struct LampShadowState {
     limit_fading: std::collections::HashSet<Entity>,
     active_fades: std::collections::HashMap<Entity, f32>,
     casters: std::collections::HashSet<Entity>,
+    /// The casters whose maps take a whole layer.
+    large_maps: std::collections::HashSet<Entity>,
+    /// The width of a layer when the casting lamps were last chosen.
+    chosen_size: usize,
     last_state: Option<(Vec3, Vec3, Option<usize>, usize, usize, u32)>,
     last_lit_limit: usize,
     cached_room_lower: (Option<String>, Option<String>),
@@ -2233,7 +2329,8 @@ pub fn shadow_near_lamps(
         (With<FxAreaLamp>, Without<RoomLamp>),
     >,
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
-    directional: Query<&DirectionalLight>,
+    spot_map: Option<Res<SpotLightShadowMap>>,
+    projections: Query<&SpotLightShadowProjection>,
     other_spots: Query<&SpotLight, Without<RoomLamp>>,
     mut state: Local<LampShadowState>,
 ) {
@@ -2243,6 +2340,8 @@ pub fn shadow_near_lamps(
         limit_fading,
         active_fades,
         casters,
+        large_maps,
+        chosen_size,
         last_state,
         last_lit_limit,
         cached_room_lower,
@@ -2505,11 +2604,14 @@ pub fn shadow_near_lamps(
 
     // Without a limit the game's rule is checked every frame. With one, the
     // lamps are ranked again only after the camera has moved a little.
+    let map_size = spot_map.as_deref().copied().unwrap_or_default().size;
     if needs_reselect
         || count == EVERY_LAMP
+        || *chosen_size != map_size
         || chosen_from.distance_squared(cam_pos) >= RESELECT_STEP_M * RESELECT_STEP_M
     {
         *chosen_from = cam_pos;
+        *chosen_size = map_size;
         for candidate in shadow_candidates.iter_mut() {
             let Ok((_, transform, _, _, lamp, src)) = lights.get(candidate.entity) else {
                 candidate.distance = f32::INFINITY;
@@ -2525,38 +2627,51 @@ pub fn shadow_near_lamps(
             candidate.behind = src.is_some_and(|s| from_camera.dot(forward) < -s.lit_reach());
             candidate.was_caster = casters.contains(&candidate.entity);
         }
-        let layers = device.as_ref().map_or(usize::MAX, |device| {
+        let room = device.as_ref().map_or(usize::MAX, |device| {
             lamp_shadow_layers(
                 device.limits().max_texture_array_layers as usize,
-                directional.iter().filter(|l| l.shadow_maps_enabled).count(),
                 other_spots.iter().filter(|l| l.shadow_maps_enabled).count(),
+                map_size,
             )
         });
-        let (chosen, too_few_layers) =
-            lamp_shadows_that_fit(shadow_candidates, count, reach, layers);
+        let (chosen, too_few_layers) = lamp_shadows_that_fit(shadow_candidates, count, reach, room);
         if too_few_layers && !*layers_reported {
             *layers_reported = true;
             warn!(
-                "This graphics device can hold {layers} lamp shadow maps, which is fewer than \
+                "This graphics device can hold {room} lamp shadow maps, which is fewer than \
                  this place needs. The lamps whose shadows show least cast none."
             );
         }
         casters.clear();
         casters.extend(chosen);
+        choose_large_lamp_shadows(shadow_candidates, casters, reach, map_size, large_maps);
         // A light whose shadows the player turned off stays as it is here.
-        for (entity, _, spot, _, _, src) in &lights {
+        for (entity, transform, spot, _, _, src) in &lights {
             match (spot, src) {
                 (None, Some(src)) if casters.contains(&entity) => {
-                    commands.entity(entity).insert((
+                    commands.entity(entity).try_insert((
                         lamp_shadow_light(src),
+                        src.shadow_projection(
+                            transform.translation(),
+                            large_maps.contains(&entity),
+                        ),
                         bevy::camera::visibility::RenderLayers::from_layers(&[
                             0,
                             SHADOW_ONLY_RENDER_LAYER,
                         ]),
                     ));
                 }
+                (Some(_), Some(src)) if casters.contains(&entity) => {
+                    let wanted = src
+                        .shadow_projection(transform.translation(), large_maps.contains(&entity));
+                    if projections.get(entity).ok() != Some(&wanted) {
+                        commands.entity(entity).try_insert(wanted);
+                    }
+                }
                 (Some(_), _) if !casters.contains(&entity) => {
-                    commands.entity(entity).remove::<SpotLight>();
+                    commands
+                        .entity(entity)
+                        .try_remove::<(SpotLight, SpotLightShadowProjection)>();
                 }
                 _ => {}
             }
@@ -2708,6 +2823,8 @@ pub struct SwtorLocalLightsUploadState {
     pending_upload: bool,
     warned_overflow: bool,
     prev_studio_active: bool,
+    /// The shadow resolution setting that the list was built with.
+    prev_resolution: usize,
     prev_cam_pos: Option<Vec3>,
     prev_intensity_scale: f32,
     prev_image_id: Option<AssetId<Image>>,
@@ -2856,6 +2973,7 @@ pub fn sync_swtor_local_lights(
             Option<&RoomLamp>,
             Option<&FxAreaLamp>,
             Option<&SpotLight>,
+            Option<&SpotLightShadowProjection>,
             &mut viewer::swtor_lights::SwtorLocalLightSource,
         )>,
         Query<
@@ -2867,6 +2985,7 @@ pub fn sync_swtor_local_lights(
                     Changed<FxAreaLamp>,
                     Changed<GlobalTransform>,
                     Changed<SpotLight>,
+                    Changed<SpotLightShadowProjection>,
                     Changed<viewer::swtor_lights::SwtorLocalLightSource>,
                 )>,
             ),
@@ -2877,6 +2996,7 @@ pub fn sync_swtor_local_lights(
     mut removed_spots: RemovedComponents<SpotLight>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
     room_ramps: Option<Res<viewer::uber::SwtorRoomRamps>>,
+    shadow_map: Option<Res<DirectionalLightShadowMap>>,
     mut state: ResMut<SwtorLocalLightsUploadState>,
 ) {
     // Drain all removal cursors every frame so batch despawns do not trigger
@@ -2916,7 +3036,14 @@ pub fn sync_swtor_local_lights(
         state.prev_count = 0;
     }
     let rooms_changed = room_ramps.as_ref().is_some_and(|ramps| ramps.is_changed());
-    let res_reset = local_res.is_changed() || image_changed || studio_changed || rooms_changed;
+    let resolution = shadow_map.map_or(2048, |map| map.size);
+    let resolution_changed = state.prev_resolution != resolution;
+    state.prev_resolution = resolution;
+    let res_reset = local_res.is_changed()
+        || image_changed
+        || studio_changed
+        || rooms_changed
+        || resolution_changed;
 
     let intensity_scale = lamp_light();
     let intensity_changed = (intensity_scale - state.prev_intensity_scale).abs() > 1e-6;
@@ -2953,7 +3080,7 @@ pub fn sync_swtor_local_lights(
 
     gpu_lights.clear();
     gpu_entities.clear();
-    for (entity, tf, room_lamp, fx_lamp, spot, mut src) in &mut source_queries.p0() {
+    for (entity, tf, room_lamp, fx_lamp, spot, shadow, mut src) in &mut source_queries.p0() {
         let raw_fade = if let Some(rl) = room_lamp {
             rl.fade
         } else if let Some(fx) = fx_lamp {
@@ -2976,6 +3103,10 @@ pub fn sync_swtor_local_lights(
         gpu_entities.push(entity);
         let mut gpu =
             src.to_gpu_with_shadow_index(pos, intensity_scale, active_shadow, height, None);
+        if active_shadow {
+            let large = shadow.is_none_or(|map| map.large);
+            gpu.map_and_shadow.z = viewer::swtor_lights::lamp_shadow_kernel(resolution, large);
+        }
         if src.restrict_to_room {
             gpu.restrict_to_room(lamp_room_number(&src.room, room_ramps.as_deref()));
         }
@@ -3841,6 +3972,8 @@ mod tests {
             }),
             tint: None,
             env_blend: None,
+            casts_sun_shadow: true,
+            casts_lamp_shadow: true,
         }
     }
 
@@ -3930,17 +4063,100 @@ mod tests {
             .collect();
         let (all, short) = lamp_shadows_that_fit(&lamps, EVERY_LAMP, 30.0, usize::MAX);
         assert_eq!((all.len(), short), (300, false));
-        // A device with 256 layers, a sun with shadows and one other spot.
-        let layers = lamp_shadow_layers(256, 1, 1);
-        assert_eq!(layers, 251);
+        // A device with 256 layers and one other spot.
+        let layers = lamp_shadow_layers(256, 1, 2048);
+        assert_eq!(layers, 255);
         let (fit, short) = lamp_shadows_that_fit(&lamps, EVERY_LAMP, 30.0, layers);
-        assert_eq!((fit.len(), short), (251, true));
+        assert_eq!((fit.len(), short), (255, true));
         assert_eq!(fit[0], Entity::from_bits(1), "the nearest lamp stays");
         assert!(!fit.contains(&Entity::from_bits(300)));
         // A smaller limit in the settings is not a shortage of layers.
         let (few, short) = lamp_shadows_that_fit(&lamps, 6, 30.0, layers);
         assert_eq!((few.len(), short), (6, false));
-        assert_eq!(lamp_shadow_layers(4, 2, 0), 0);
+        assert_eq!(lamp_shadow_layers(4, 5, 2048), 0);
+        // Past 2048 pixels four lamps have a layer each. The others share.
+        assert_eq!(lamp_shadow_layers(256, 1, 4096), 4 + 251 * 4);
+        assert_eq!(lamp_shadow_layers(3, 0, 4096), 3);
+    }
+
+    #[test]
+    fn a_lamps_map_is_as_wide_as_the_picture_of_the_suns_cascades() {
+        for (resolution, cascades, wanted) in [
+            (512, 4, 1024),
+            (1024, 3, 2048),
+            (2048, 4, 4096),
+            (4096, 4, 4096),
+            (2048, 2, 2048),
+            (4096, 1, 4096),
+        ] {
+            assert_eq!(spot_shadow_size(resolution, cascades), wanted);
+        }
+    }
+
+    #[test]
+    fn the_large_maps_stay_with_their_lamps() {
+        let mut lamps: Vec<_> = (1..=6)
+            .map(|i| shadow_candidate(i, 10.0 + i as f32))
+            .collect();
+        let casters: std::collections::HashSet<Entity> = lamps.iter().map(|l| l.entity).collect();
+        let first_four: std::collections::HashSet<Entity> =
+            lamps[..4].iter().map(|l| l.entity).collect();
+        let mut large = std::collections::HashSet::new();
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, 4096, &mut large);
+        assert_eq!(large, first_four);
+        // The camera turns away from one of them and comes a little nearer to
+        // another lamp. Nothing changes.
+        lamps[0].behind = true;
+        lamps[4].distance = 13.5;
+        for _ in 0..3 {
+            choose_large_lamp_shadows(&lamps, &casters, 30.0, 4096, &mut large);
+            assert_eq!(large, first_four);
+        }
+        // A lamp that shows clearly more takes the place of the weakest one.
+        lamps[4].distance = 4.0;
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, 4096, &mut large);
+        assert_eq!(large.len(), 4);
+        assert!(large.contains(&lamps[4].entity) && !large.contains(&lamps[3].entity));
+        // Up to 2048 pixels every caster has a whole layer.
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, 2048, &mut large);
+        assert_eq!(large, casters);
+    }
+
+    #[test]
+    fn a_directional_lamps_view_volume_reaches_behind_the_lamp() {
+        use viewer::swtor_lights::*;
+        let mut lamp = make_test_local_light_source("room_a", 0.0);
+        lamp.light_type = SWTOR_LIGHT_TYPE_DIRECTIONAL;
+        lamp.half_extents = Vec3::new(2.0, 3.0, 5.0);
+        (lamp.dir, lamp.proj_right, lamp.proj_up) = SwtorLocalLightSource::projection_basis(
+            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        );
+        let at = Vec3::new(7.0, 4.0, -3.0);
+        let mut app = App::new();
+        app.add_systems(Update, fit_lamp_frusta);
+        let entity = app
+            .world_mut()
+            .spawn((
+                lamp_shadow_light(&lamp),
+                lamp.shadow_projection(at, true),
+                Frustum::default(),
+            ))
+            .id();
+        app.update();
+        let frustum = app.world().get::<Frustum>(entity).unwrap();
+        let holds = |offset: Vec3| {
+            let ball = bevy::camera::primitives::Sphere {
+                center: (at + offset).into(),
+                radius: 0.1,
+            };
+            frustum.intersects_sphere(&ball, true)
+        };
+        assert!(holds(Vec3::Y * 4.5) && holds(Vec3::NEG_Y * 4.5));
+        assert!(!holds(Vec3::Y * 5.5) && !holds(Vec3::NEG_Y * 5.5));
+        assert!(holds(Vec3::X * 1.9) && !holds(Vec3::X * 2.5));
+        assert!(holds(Vec3::Z * 2.9) && !holds(Vec3::Z * 3.5));
+        // The light's range holds the whole box.
+        assert!(lamp_shadow_light(&lamp).range >= lamp.half_extents.length());
     }
 
     #[test]
@@ -4600,7 +4816,13 @@ mod tests {
         assert!(placed.forward().distance(source.dir) < 1e-5);
         assert!(placed.forward().distance(Vec3::NEG_Y) < 1e-5);
         assert_eq!(light.intensity, 0.0);
-        assert_eq!(light.shadow_map_near_z, source.shadow_dead_zone);
+        assert_eq!(light.shadow_map_near_z, source.shadow_near());
+        assert_eq!(
+            (light.shadow_depth_bias, light.shadow_normal_bias),
+            (0.0, 0.0)
+        );
+        let map = world.get::<SpotLightShadowProjection>(lamp).unwrap();
+        assert_eq!(*map, source.shadow_projection(placed.translation(), true));
         // The camera sees the light wherever it sees a corner of the box.
         assert_eq!(light.range, source.half_extents.length());
         assert_eq!(
@@ -5235,7 +5457,7 @@ mod tests {
             outer_angle: 0.8,
             shadow_angle: 1.0,
             shadow_dead_zone: 0.05,
-            shadow_depth_bias: 0.002,
+            shadow_depth_bias: 0.0,
             flags: viewer::swtor_lights::SWTOR_LIGHT_FLAG_DO_CHARACTERS
                 | viewer::swtor_lights::SWTOR_LIGHT_FLAG_DO_GRANNY,
             gobo_uv_rect: [0.0; 4],

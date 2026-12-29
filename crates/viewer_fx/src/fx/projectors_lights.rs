@@ -1397,7 +1397,7 @@ pub(super) fn spawn_light_node(
         outer_angle: light_eval.outer_angle_rad,
         shadow_angle: std::f32::consts::FRAC_PI_2,
         shadow_dead_zone: 0.01,
-        shadow_depth_bias: 0.015,
+        shadow_depth_bias: 0.0,
         flags,
         gobo_uv_rect: [0.0; 4],
         falloff_v: -1.0,
