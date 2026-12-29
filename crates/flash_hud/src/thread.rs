@@ -60,7 +60,7 @@ enum Command {
     Key(crate::KeyInput),
     Profile(Option<String>),
     Scale(f64),
-    HideQuickbars(bool),
+    LayoutOverrides(Vec<crate::game::ProfileOption>),
     Options(crate::OpenHeroOptions),
     Menubar(crate::menubar::MenubarConfig),
     Dialog(crate::dialog::DialogState),
@@ -881,9 +881,10 @@ impl HudThread {
         self.try_send_command(Command::Profile(xml));
     }
 
-    /// Hide the quickbars, or bring back those the player's layout has on.
-    pub fn set_quickbars_hidden(&self, hidden: bool) {
-        self.try_send_command(Command::HideQuickbars(hidden));
+    /// Hold some of the layout's options at other values for now (none: the
+    /// player's own layout).
+    pub fn set_layout_overrides(&self, overrides: Vec<crate::game::ProfileOption>) {
+        self.try_send_command(Command::LayoutOverrides(overrides));
     }
 
     /// Change the HUD's `GlobalScale` (`1.0` = 100%).
@@ -1263,9 +1264,9 @@ fn run_nameplates(
                                 None,
                             )
                         }),
-                        None => np
-                            .render_to_gpu()
-                            .map(|(w, h, texture, view, lease)| (w, h, texture, view, false, 0, Some(lease))),
+                        None => np.render_to_gpu().map(|(w, h, texture, view, lease)| {
+                            (w, h, texture, view, false, 0, Some(lease))
+                        }),
                     };
                     if let Some((w, h, texture, view, in_image, target_generation, lease)) = drawn
                         && let Ok(mut slot) = latest_gpu.lock()
@@ -1574,8 +1575,8 @@ fn run(
                     hud.set_global_scale(scale);
                     discrete_event = true;
                 }
-                Ok(Command::HideQuickbars(hidden)) => {
-                    hud.set_quickbars_hidden(hidden);
+                Ok(Command::LayoutOverrides(overrides)) => {
+                    hud.set_layout_overrides(overrides);
                     discrete_event = true;
                 }
                 Ok(Command::Options(opts)) => {
@@ -1681,9 +1682,9 @@ fn run(
                         clipboard.clone(),
                     ) {
                         Ok(next) => {
-                            let hidden = hud.quickbars_hidden;
+                            let overrides = std::mem::take(&mut hud.layout_overrides);
                             hud = next;
-                            hud.set_quickbars_hidden(hidden);
+                            hud.set_layout_overrides(overrides);
                             if let Some(scale) = global_scale {
                                 hud.set_global_scale(scale);
                             }

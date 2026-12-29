@@ -25,8 +25,10 @@ pub(super) mod layout {
     use super::CAPACITY;
 
     pub const SCREEN: (f32, f32) = (1920.0, 1080.0);
-    /// How far the strip's lower edge is from the screen's.
-    pub const FROM_BOTTOM: f32 = 290.0;
+    /// How far the strip's lower edge is from the screen's: just over the
+    /// experience bar, or over the first quickbar when that is up.
+    pub const FROM_BOTTOM: f32 = 34.0;
+    pub const OVER_BARS: f32 = 290.0;
     pub const BANNER_TOP: f32 = 130.0;
     pub const BANNER: (f32, f32) = (640.0, 78.0);
 
@@ -87,6 +89,8 @@ struct Cell {
 #[derive(Debug, Clone, PartialEq)]
 struct View {
     screen: Vec2,
+    /// The quickbars are away, so it stands in their place.
+    low: bool,
     paused: bool,
     /// The key that goes on with the fight.
     resume: String,
@@ -165,6 +169,7 @@ pub(super) fn update(
         && may_show(g, overlay.as_deref(), &loading);
     let view = windows.single().ok().filter(|_| shows).map(|w| View {
         screen: Vec2::new(w.width(), w.height()) / ui_scale.0.max(0.01),
+        low: is_low(overlay.as_deref()),
         paused: g.tactical.paused,
         resume: resume_key(g),
         cells: g
@@ -210,7 +215,7 @@ pub(super) fn update(
         commands.entity(root).despawn();
     }
     if let Some(o) = overlay.as_deref_mut() {
-        o.tactical_strip = view.as_ref().map(|v| strip_rect(v.screen));
+        o.tactical_strip = view.as_ref().map(|v| strip_rect(v.screen, v.low));
     }
     if let Some(v) = &view {
         draw(&mut commands, v, fonts.0.0.clone(), fonts.1.0.clone());
@@ -237,12 +242,22 @@ pub(super) fn may_show(
         && g.talk.is_none()
 }
 
+/// Whether the first quickbar is away, which leaves its place to the strip.
+pub(super) fn is_low(overlay: Option<&Overlay>) -> bool {
+    overlay.is_none_or(|o| o.tactical_layout.bars_away())
+}
+
 /// The strip's place as shares of the screen: left, top, right, bottom.
-pub(super) fn strip_rect(screen: Vec2) -> [f32; 4] {
+pub(super) fn strip_rect(screen: Vec2, low: bool) -> [f32; 4] {
     let s = layout::scale(screen.x, screen.y);
     let (w, h) = (layout::WIDTH * s, layout::HEIGHT * s);
     let left = (screen.x - w) * 0.5;
-    let top = screen.y - layout::FROM_BOTTOM * s - h;
+    let under = if low {
+        layout::FROM_BOTTOM
+    } else {
+        layout::OVER_BARS
+    };
+    let top = screen.y - under * s - h;
     [
         left / screen.x,
         top / screen.y,
@@ -251,10 +266,10 @@ pub(super) fn strip_rect(screen: Vec2) -> [f32; 4] {
     ]
 }
 
-/// Whether the mouse, in shares of the screen, is over the strip or the
-/// ability selector.
+/// Whether the mouse, in shares of the screen, is over the strip, the
+/// ability selector or the cards in the corner.
 pub(super) fn covers(o: &Overlay, x: f32, y: f32) -> bool {
-    [o.tactical_strip, o.tactical_picker]
+    [o.tactical_strip, o.tactical_picker, o.tactical_corner]
         .into_iter()
         .flatten()
         .any(|[l, t, r, b]| (l..=r).contains(&x) && (t..=b).contains(&y))
@@ -321,7 +336,7 @@ fn draw(commands: &mut Commands, v: &View, font: Option<Handle<Font>>, bold: Opt
             ))
             .with_children(|b| banner(b, &paint, v));
     }
-    let top = strip_rect(v.screen)[1] * v.screen.y;
+    let top = strip_rect(v.screen, v.low)[1] * v.screen.y;
     commands
         .spawn(root(layout::WIDTH, layout::HEIGHT, top))
         .with_children(|b| strip(b, &paint, v));
@@ -655,14 +670,16 @@ mod tests {
             (1280, 800),
         ] {
             let screen = Vec2::new(w as f32, h as f32);
-            let r = strip_rect(screen);
-            assert!(r.iter().all(|v| (0.0..=1.0).contains(v)), "{w}x{h}: {r:?}");
             let banner =
                 (layout::BANNER_TOP + layout::BANNER.1) * layout::scale(screen.x, screen.y);
-            assert!(
-                banner < r[1] * screen.y,
-                "{w}x{h}: the banner is over the strip"
-            );
+            for low in [false, true] {
+                let r = strip_rect(screen, low);
+                assert!(r.iter().all(|v| (0.0..=1.0).contains(v)), "{w}x{h}: {r:?}");
+                assert!(
+                    banner < r[1] * screen.y,
+                    "{w}x{h}: the banner is over the strip"
+                );
+            }
         }
         for n in 0..CAPACITY {
             let (x, y, size) = layout::cell(n);
@@ -694,6 +711,7 @@ mod tests {
             let mut world = World::new();
             let view = View {
                 screen: Vec2::new(1920.0, 1080.0),
+                low: true,
                 paused: true,
                 resume: "Space".into(),
                 cells: cells(n),

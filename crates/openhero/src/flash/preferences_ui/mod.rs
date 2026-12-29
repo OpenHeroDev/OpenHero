@@ -224,6 +224,8 @@ pub(super) enum BoolId {
     AutoTargetClosest,
     RandomFlurry,
     TacticalAutoAttack,
+    TacticalQuickbars,
+    TacticalSwapCorners,
     RequireClassTrainer,
     InvertY,
     ActionShoulderLeft,
@@ -1174,6 +1176,8 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::AutoTargetClosest => gp.auto_target_closest,
         BoolId::RandomFlurry => gp.random_flurry,
         BoolId::TacticalAutoAttack => gp.tactical_auto_attack,
+        BoolId::TacticalQuickbars => gp.tactical_quickbars,
+        BoolId::TacticalSwapCorners => gp.tactical_swap_corners,
         BoolId::RequireClassTrainer => s.require_class_trainer,
         BoolId::InvertY => s.kb_profile.invert_y,
         BoolId::ActionShoulderLeft => gp.action_shoulder_left,
@@ -1255,6 +1259,8 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::AutoTargetClosest => s.gameplay.auto_target_closest = next,
         BoolId::RandomFlurry => s.gameplay.random_flurry = next,
         BoolId::TacticalAutoAttack => s.gameplay.tactical_auto_attack = next,
+        BoolId::TacticalQuickbars => s.gameplay.tactical_quickbars = next,
+        BoolId::TacticalSwapCorners => s.gameplay.tactical_swap_corners = next,
         BoolId::RequireClassTrainer => s.require_class_trainer = next,
         BoolId::InvertY => {
             s.kb_profile.invert_y = next;

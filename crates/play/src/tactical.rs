@@ -120,8 +120,12 @@ impl Orders {
     }
 }
 
-/// How many cards the ability selector shows: attacks, powers and items.
-pub const CARDS: usize = 3;
+/// How many cards there are to choose from: attacks and powers over the
+/// target, then healing, items and toggles in the corner of the screen.
+pub const CARDS: usize = 5;
+
+/// How many of them, the first ones, stand over the target.
+pub const TARGET_CARDS: usize = 2;
 
 /// What a key or button asks of the selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,11 +338,11 @@ mod tests {
     #[test]
     fn choosing_a_card_passes_over_empty_ones() {
         let mut p = Picker::default();
-        p.step(1, [true, false, true]);
+        p.step(1, [true, false, true, false, false]);
         assert_eq!(p.card, 2);
-        p.step(1, [true, false, true]);
+        p.step(1, [true, false, true, false, false]);
         assert_eq!(p.card, 0);
-        p.step(-1, [true, true, false]);
+        p.step(-1, [true, true, false, false, false]);
         assert_eq!(p.card, 1);
         p.step(1, [false; CARDS]);
         assert_eq!(p.card, 1);

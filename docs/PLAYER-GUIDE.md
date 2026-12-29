@@ -57,9 +57,13 @@ place. It is new: the automatic pauses and the party are still to come.
 | Jump | V | |
 
 The selector stands over your target, with its name and health, while your
-target is in view. Its three cards
-hold your weapon attacks, your Force or tech powers, and the medpacs, stims and
-adrenals in your bag. Click an arrow or use the mouse wheel to turn a card, and
+target is in view. Its two cards hold your weapon attacks and your Force or
+tech powers. A bar over the name shows what the target is casting. It is gold
+when an interrupt can stop it, and grey when nothing can.
+
+Three more cards stand in the lower right corner of the screen. They hold your
+heals and defences, the medpacs, stims and adrenals in your bag, and your
+toggles. Click an arrow or use the mouse wheel to turn a card, and
 click its icon to line that up.
 
 Once you use an attack on an enemy, your character goes on using their basic
@@ -73,9 +77,14 @@ an effect that damage would break, such as a sleep. It stops when the enemy
 dies, when the fight ends, or when you press Cancel Combat. You can turn it off
 with Autoattack (Tactical) on the Controls & Camera page of Preferences.
 
-The regular quickbars are hidden while the selector is up, and their keys still
-work. They come back when you have no target, and while the Abilities window or
-the Interface Editor is open.
+The Tactical style also rearranges the interface. Your own frame is in the lower
+left corner, the round minimap is at the top left, and the menu bar is at the
+top right. The target's frame and quickbars 1 and 2 are hidden, and the keys of
+those quickbars still work. The quickbars come back while the Abilities window
+is open. Your own layout comes back with the other styles and in the Interface
+Editor. On the Controls & Camera page of Preferences, Quickbars 1 & 2 (Tactical)
+keeps those bars up, and Swap Lower Corners (Tactical) puts your frame on the
+right and the cards on the left.
 
 You can turn the camera and change targets while paused. Each action is used on
 the target you had when you lined it up. If the enemy is out of reach but within

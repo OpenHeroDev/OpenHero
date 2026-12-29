@@ -1593,7 +1593,7 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdToggleLayoutWindow", _) => {
                 o.layout_editor_open = !o.layout_editor_open;
-                super::tactical_bars::sync(o);
+                super::tactical_layout::sync(o);
                 o.thread.invoke(
                     "asInvokeOnToggleEditMode",
                     vec![Value::Bool(o.layout_editor_open)],
@@ -1963,7 +1963,7 @@ pub(super) fn drain_hud_commands(
                     "galaxy_map" => super::galaxy_map_ui::toggle(),
                     "interface_editor" => {
                         o.layout_editor_open = !o.layout_editor_open;
-                        super::tactical_bars::sync(o);
+                        super::tactical_layout::sync(o);
                         o.thread.invoke(
                             "asInvokeOnToggleEditMode",
                             vec![Value::Bool(o.layout_editor_open)],

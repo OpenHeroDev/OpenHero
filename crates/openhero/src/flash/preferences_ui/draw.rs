@@ -1181,6 +1181,16 @@ fn build_controls_page(
                 ("Auto-Target Closest Enemy", BoolId::AutoTargetClosest, true),
                 ("Random Flurry Order", BoolId::RandomFlurry, true),
                 ("Autoattack (Tactical)", BoolId::TacticalAutoAttack, true),
+                (
+                    "Quickbars 1 & 2 (Tactical)",
+                    BoolId::TacticalQuickbars,
+                    true,
+                ),
+                (
+                    "Swap Lower Corners (Tactical)",
+                    BoolId::TacticalSwapCorners,
+                    true,
+                ),
                 ("Require Class Trainer", BoolId::RequireClassTrainer, true),
             ],
         );

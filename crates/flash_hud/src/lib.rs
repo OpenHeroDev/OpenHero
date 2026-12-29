@@ -716,52 +716,95 @@ pub fn load_game_ttf(
 /// `handleGUIOptionChange` the game calls once per saved option.
 const PROFILE_MANAGER: &str = "as.UI.Managers.GUIProfileManager.GUIProfileManager";
 
-/// The layout's names for the player's quickbars.
-const QUICKBARS: [&str; 6] = [
-    "QuickBar1",
-    "QuickBar2",
-    "QuickBar3",
-    "QuickBar4",
-    "QuickBar5",
-    "QuickBar6",
-];
+type SavedLayout = std::collections::BTreeMap<(String, String), String>;
 
-fn is_quickbar(bucket: &str) -> bool {
-    QUICKBARS.contains(&bucket)
+/// What the player's layout has for an option that is overridden for now, in
+/// the kind of value `like` is. `None` when the layout does not say.
+fn saved_value(layout: &SavedLayout, like: &game::ProfileOption) -> Option<OptionValue> {
+    let saved = layout.get(&(like.bucket.clone(), like.option.clone()))?;
+    Some(match like.value {
+        OptionValue::Bool(_) => OptionValue::Bool(!matches!(saved.as_str(), "" | "0" | "false")),
+        OptionValue::Number(_) => OptionValue::Number(saved.parse().ok()?),
+        OptionValue::Text(_) => OptionValue::Text(saved.clone()),
+    })
 }
 
-/// The quickbars a layout has on. One that says nothing has the first.
-fn quickbars_on(layout: &std::collections::BTreeMap<(String, String), String>) -> Vec<String> {
-    let on = |bar: &&str| match layout.get(&(bar.to_string(), "enabled".to_string())) {
-        Some(v) => v != "false" && v != "0" && !v.is_empty(),
-        None => *bar == QUICKBARS[0],
+/// What to tell the interface as the overrides go from `old` to `new`: the
+/// player's own values for those that end, then the new ones that differ from
+/// what it shows.
+fn override_changes(
+    layout: &SavedLayout,
+    old: &[game::ProfileOption],
+    new: &[game::ProfileOption],
+) -> Vec<game::ProfileOption> {
+    let same = |a: &game::ProfileOption, b: &game::ProfileOption| {
+        a.bucket == b.bucket && a.option == b.option
     };
-    QUICKBARS
+    let ended = old
         .iter()
-        .filter(|b| on(b))
-        .map(|b| b.to_string())
-        .collect()
+        .filter(|o| !new.iter().any(|n| same(n, o)))
+        .filter_map(|o| {
+            // A window the layout does not mention is on.
+            let shown = || (o.option == "enabled").then_some(OptionValue::Bool(true));
+            let value = saved_value(layout, o).or_else(shown)?;
+            (value != o.value).then(|| game::ProfileOption { value, ..o.clone() })
+        });
+    let begun = new.iter().filter(|n| {
+        let shown = match old.iter().find(|o| same(n, o)) {
+            Some(o) => Some(o.value.clone()),
+            None => saved_value(layout, n),
+        };
+        shown.as_ref() != Some(&n.value)
+    });
+    ended.chain(begun.cloned()).collect()
 }
 
 #[cfg(test)]
-mod quickbar_tests {
+mod override_tests {
     use super::*;
 
+    fn option(bucket: &str, option: &str, value: OptionValue) -> game::ProfileOption {
+        game::ProfileOption {
+            bucket: bucket.into(),
+            option: option.into(),
+            value,
+        }
+    }
+
     #[test]
-    fn only_the_bars_the_layout_has_on_are_switched() {
-        let xml = r#"<GUIProfile Version="5">
-	<QuickBar1><enabled Type="2" Value="0" /></QuickBar1>
-	<QuickBar2><enabled Type="2" Value="1" /></QuickBar2>
-</GUIProfile>"#;
-        let layout = game::parse_profile(xml)
-            .into_iter()
-            .map(|o| {
-                let on = o.value == OptionValue::Bool(true);
-                ((o.bucket, o.option), on.to_string())
-            })
-            .collect();
-        assert_eq!(quickbars_on(&layout), ["QuickBar2"]);
-        assert_eq!(quickbars_on(&Default::default()), ["QuickBar1"]);
+    fn overrides_come_and_go_and_leave_the_players_values() {
+        let layout: SavedLayout = [
+            ("QuickBar1", "enabled", "true"),
+            ("QuickBar2", "enabled", "false"),
+            ("PlayerPortrait", "anchorXOffset", "-245"),
+        ]
+        .into_iter()
+        .map(|(b, o, v)| ((b.to_string(), o.to_string()), v.to_string()))
+        .collect();
+        let off = OptionValue::Bool(false);
+        let one = option("QuickBar1", "enabled", off.clone());
+        let two = option("QuickBar2", "enabled", off);
+        let x = |x| option("PlayerPortrait", "anchorXOffset", OptionValue::Number(x));
+        let new = [one.clone(), two, x(16.0)];
+        assert_eq!(
+            override_changes(&layout, &[], &new),
+            [one, x(16.0)],
+            "the second bar is off already"
+        );
+        assert_eq!(override_changes(&layout, &new, &new), []);
+        assert_eq!(
+            override_changes(&layout, &new, &[x(-16.0)]),
+            [
+                option("QuickBar1", "enabled", OptionValue::Bool(true)),
+                x(-16.0)
+            ]
+        );
+        assert_eq!(override_changes(&layout, &[x(16.0)], &[]), [x(-245.0)]);
+        let unsaid = |on| option("CombatState", "enabled", OptionValue::Bool(on));
+        assert_eq!(
+            override_changes(&layout, &[unsaid(false)], &[]),
+            [unsaid(true)]
+        );
     }
 }
 /// The HUD's event hub: `dispatchInvokeEvent(name, [args])`.
@@ -910,8 +953,8 @@ pub struct FlashHud {
     /// Game calls, direct calls, and variable sets made before the HUD was
     /// ready. They run in order once `Stage::Ready` is reached.
     queued: VecDeque<QueuedCommand>,
-    /// The quickbars are off for now, whatever the layout says.
-    quickbars_hidden: bool,
+    /// Options that hold for now, whatever the player's layout says.
+    layout_overrides: Vec<game::ProfileOption>,
     pending_dialog: Option<(dialog::DialogState, u8)>,
     gpu_blitter: Option<gpu_blit::GpuBlitter>,
     /// Writes the host's live pictures into the movie's bitmaps on the GPU.
@@ -1295,7 +1338,7 @@ impl FlashHud {
             game,
             stage: Stage::Loading,
             queued: VecDeque::new(),
-            quickbars_hidden: false,
+            layout_overrides: Vec::new(),
             pending_dialog: None,
             gpu_blitter,
             live_blitter,
@@ -1757,8 +1800,9 @@ impl FlashHud {
             let pending_opts: Vec<_> =
                 std::mem::take(&mut self.bridge.borrow_mut().pending_gui_options);
             for (bucket, opt, val) in pending_opts {
-                // Kept with the layout, and used once the bars are back.
-                if self.quickbars_hidden && opt == "enabled" && is_quickbar(&bucket) {
+                // Kept with the layout, and used once the override ends.
+                let held = |o: &game::ProfileOption| o.bucket == bucket && o.option == opt;
+                if self.layout_overrides.iter().any(held) {
                     continue;
                 }
                 self.call(
@@ -2204,31 +2248,36 @@ impl FlashHud {
             );
         }
         self.enable_movable_windows();
-        if self.quickbars_hidden {
-            self.switch_quickbars();
-        }
+        let overrides = std::mem::take(&mut self.layout_overrides);
+        self.set_layout_overrides(overrides);
     }
 
-    /// Hide the quickbars, or bring back those the player's layout has on.
-    /// The layout itself, and so what is saved of it, does not change.
-    pub fn set_quickbars_hidden(&mut self, hidden: bool) {
-        if std::mem::replace(&mut self.quickbars_hidden, hidden) != hidden
-            && self.stage == Stage::Ready
-        {
-            self.switch_quickbars();
+    /// Hold these options at these values, whatever the player's layout says,
+    /// and give back those held before. The layout itself, and so what is
+    /// saved of it, does not change.
+    pub fn set_layout_overrides(&mut self, overrides: Vec<game::ProfileOption>) {
+        let old = std::mem::replace(&mut self.layout_overrides, overrides);
+        if self.stage != Stage::Ready {
+            return;
         }
-    }
-
-    fn switch_quickbars(&mut self) {
-        let on = quickbars_on(&self.bridge.borrow().profile_edits);
-        for bar in on {
+        let changes = override_changes(
+            &self.bridge.borrow().profile_edits,
+            &old,
+            &self.layout_overrides,
+        );
+        for option in changes {
+            let value = match option.value {
+                OptionValue::Bool(b) => Value::Bool(b),
+                OptionValue::Number(n) => Value::Number(n),
+                OptionValue::Text(t) => Value::String(t),
+            };
             self.call_now(
                 PROFILE_MANAGER,
                 "handleGUIOptionChange",
                 vec![
-                    Value::String(bar),
-                    Value::String("enabled".into()),
-                    Value::Bool(!self.quickbars_hidden),
+                    Value::String(option.bucket),
+                    Value::String(option.option),
+                    value,
                     Value::Bool(false),
                 ],
             );

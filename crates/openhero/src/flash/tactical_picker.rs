@@ -1,5 +1,7 @@
-//! The tactical style's ability selector: the target's name and health over
-//! three cards, for attacks, Force or tech powers, and items.
+//! The tactical style's ability selector. The target's name, their health and
+//! what they are casting stand over two cards, for attacks and for Force or
+//! tech powers. Three more cards stand in a lower corner of the screen, for
+//! healing and defences, items, and toggles.
 //!
 //! The arrangement is KOTOR's: each card shows one entry, arrows over and
 //! under it turn the card, and the chosen one is bright. The name and health
@@ -12,7 +14,7 @@ use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use play::queue::Press;
-use play::tactical::{CARDS, Pick, Picker};
+use play::tactical::{CARDS, Pick, Picker, TARGET_CARDS};
 use play::{Aim, EntityId};
 use sim::consumables::ConsumableKind;
 use sim::demo::PLAYER;
@@ -24,18 +26,21 @@ use super::{Feed, GameUiFont, Overlay, ui_theme};
 
 /// Every position, in the strip's design units.
 mod layout {
-    use super::CARDS;
+    use super::{CARDS, TARGET_CARDS};
 
     pub const CARD: (f32, f32) = (52.0, 84.0);
     pub const GAP: f32 = 6.0;
     pub const ARROW: f32 = 19.0;
     pub const ICON: f32 = 44.0;
+    /// The cast bar's height, and the room it has over the name.
+    pub const CAST: f32 = 15.0;
+    pub const NAME_TOP: f32 = CAST + 2.0;
     pub const NAME: f32 = 21.0;
     pub const BAR: (f32, f32) = (120.0, 7.0);
-    pub const CARDS_TOP: f32 = NAME + BAR.1 + 4.0;
+    pub const CARDS_TOP: f32 = NAME_TOP + NAME + BAR.1 + 4.0;
     pub const CAPTION: f32 = 19.0;
 
-    pub const WIDTH: f32 = CARDS as f32 * CARD.0 + (CARDS - 1) as f32 * GAP;
+    pub const WIDTH: f32 = 168.0;
     pub const HEIGHT: f32 = CARDS_TOP + CARD.1 + 3.0 + CAPTION;
 
     /// How far over the target's head the selector ends.
@@ -45,9 +50,27 @@ mod layout {
     pub const BESIDE_HEAD: f32 = 60.0;
     pub const MARGIN: f32 = 8.0;
 
-    pub fn card_left(n: usize) -> f32 {
-        n as f32 * (CARD.0 + GAP)
+    /// How far some cards in a row reach.
+    const fn row(cards: usize) -> f32 {
+        cards as f32 * CARD.0 + (cards - 1) as f32 * GAP
     }
+
+    /// The left side of card `n`, in the selector over the target or in the
+    /// corner, whichever it stands in.
+    pub fn card_left(n: usize) -> f32 {
+        let step = CARD.0 + GAP;
+        match n.checked_sub(TARGET_CARDS) {
+            Some(n) => n as f32 * step,
+            None => (WIDTH - row(TARGET_CARDS)) * 0.5 + n as f32 * step,
+        }
+    }
+
+    pub const CORNER: (f32, f32) = (row(CARDS - TARGET_CARDS), CAPTION + 3.0 + CARD.1);
+    /// The corner's cards are drawn this much larger than the target's.
+    pub const CORNER_SIZE: f32 = 1.25;
+    /// How far they are from the side of the screen and from its lower edge,
+    /// where SWTOR's utility buttons are.
+    pub const CORNER_FROM: (f32, f32) = (24.0, 64.0);
 }
 
 /// How high over its feet the selector stands for a target with no body to
@@ -64,8 +87,15 @@ const OVER_TOP_JOINT: f32 = 0.25;
 #[derive(Component)]
 pub(super) struct Root;
 
+/// The cards in the corner of the screen.
+#[derive(Component)]
+pub(super) struct CornerRoot;
+
 #[derive(Component)]
 pub(super) struct HealthFill;
+
+#[derive(Component)]
+pub(super) struct CastFill;
 
 /// What a click does.
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
@@ -97,48 +127,78 @@ struct Card {
     dim: bool,
     /// There is something to turn to.
     turns: bool,
+    /// A toggle that is on.
+    on: bool,
 }
 
-/// What one drawing shows, but for the health, which changes in place.
+/// What the target is casting.
+#[derive(Debug, Clone, PartialEq)]
+struct Casting {
+    name: String,
+    /// An interrupt would stop it.
+    stops: bool,
+}
+
+/// What one drawing shows, but for the health and how far the cast is, which
+/// change in place.
 #[derive(Debug, Clone, PartialEq)]
 struct View {
     screen: Vec2,
     name: String,
     /// The colour of its name and bar.
     tone: Color,
-    chosen: usize,
-    cards: [Option<Card>; CARDS],
+    cast: Option<Casting>,
+    chosen: Option<usize>,
+    cards: [Option<Card>; TARGET_CARDS],
+}
+
+/// The same for the cards in the corner.
+#[derive(Debug, Clone, PartialEq)]
+struct Corner {
+    screen: Vec2,
+    at: Vec2,
+    chosen: Option<usize>,
+    cards: [Option<Card>; CARDS - TARGET_CARDS],
 }
 
 #[derive(Default)]
 pub(super) struct Drawn {
     view: Option<View>,
     root: Option<Entity>,
+    corner: Option<(Corner, Entity)>,
     at: Vec2,
     /// The target measured last, and how high over its feet its head ends.
     tall: Option<(EntityId, f32)>,
     /// In thousandths.
     health: u32,
+    /// How full the cast bar is, in thousandths.
+    cast: u32,
     items: Vec<Item>,
     icons: Icons,
 }
 
 type Lists = [Vec<Press>; CARDS];
 
+/// The card that holds healing and defences.
+const HEALING: usize = 2;
 /// The card that holds the bag's items.
-const ITEMS: usize = 2;
+const ITEMS: usize = 3;
+/// The card that holds what is switched on and off.
+const TOGGLES: usize = 4;
 
-/// What each card can show: weapon attacks, everything else the player can
-/// use, and the items a character uses on themselves.
+/// What each card can show: weapon attacks, other abilities used on enemies,
+/// healing and defences, the items a character uses on themselves, and toggles.
 fn lists(g: &crate::Game, passive: impl Fn(usize) -> bool, items: &[Item]) -> Lists {
     let mut out: Lists = default();
-    let known = std::iter::once((usize::MAX, g.basic)).chain(g.bar.iter().copied().enumerate());
+    // The player's bar first, in its order, then what is not on it.
+    let known = std::iter::once((usize::MAX, g.basic))
+        .chain(g.bar.iter().copied().enumerate())
+        .chain(g.known.iter().map(|id| (usize::MAX, *id)));
     for (n, id) in known {
         let Some(def) = g.world.ability(id) else {
             continue;
         };
-        let strikes = def.damage > 0 || def.formula.is_some();
-        let card = usize::from(!(def.attack.is_weapon() && strikes));
+        let card = card_of(def);
         let press = Press::Ability(id);
         if (n == usize::MAX || !passive(n)) && !out[card].contains(&press) {
             out[card].push(press);
@@ -146,6 +206,27 @@ fn lists(g: &crate::Game, passive: impl Fn(usize) -> bool, items: &[Item]) -> Li
     }
     out[ITEMS] = items.iter().map(|i| Press::Item(i.id)).collect();
     out
+}
+
+/// The longest cooldown, in milliseconds, of a stealth that is a toggle. The
+/// ones with a long cooldown, such as Force Cloak, are escapes.
+const TOGGLE_COOLDOWN: u64 = 30_000;
+
+/// The card an ability belongs on.
+fn card_of(def: &sim::AbilityDef) -> usize {
+    let strikes = def.damage > 0 || def.formula.is_some();
+    let wears_down = def.periodic.is_some_and(|p| !p.is_heal);
+    let on_enemies = strikes || wears_down || def.stun > 0 || def.taunt;
+    let on_self = def.range <= 0 && def.aoe == sim::AoE::default();
+    let hides = def.stealth && def.cooldown <= TOGGLE_COOLDOWN;
+    let mends = def.heal.is_some() || def.stealth || on_self;
+    if def.flags.modal_group.is_some() || hides {
+        TOGGLES
+    } else if def.target_rule == sim::TargetRule::Friendly || (mends && !on_enemies) {
+        HEALING
+    } else {
+        usize::from(!(def.attack.is_weapon() && strikes))
+    }
 }
 
 /// The bag's medpacs, stims and adrenals, each kind of item once. Stacks count
@@ -191,15 +272,24 @@ fn follow_item(picker: &mut Picker, old: &[Item], new: &[Item]) {
     }
 }
 
-/// Acts on a key, a button or a click, whichever asked.
-fn apply(g: &mut crate::Game, lists: &Lists, pick: Pick) {
-    let filled = std::array::from_fn(|n| !lists[n].is_empty());
+/// Acts on a key, a button or a click, whichever asked. The target's cards
+/// take part only while they are up (`over_target`): a key meant for one that
+/// has just gone does nothing, instead of using what the next card shows.
+fn apply(g: &mut crate::Game, lists: &Lists, pick: Pick, over_target: bool) {
+    let up = |n: usize| n >= TARGET_CARDS || over_target;
+    let filled = std::array::from_fn(|n| up(n) && !lists[n].is_empty());
     let picker = &mut g.tactical.picker;
-    if !filled[picker.card] {
+    if lists[picker.card].is_empty() {
         picker.step(1, filled);
     }
+    if let Pick::Card(by) = pick {
+        picker.step(by, filled);
+    }
+    if !filled[picker.card] {
+        return;
+    }
     match pick {
-        Pick::Card(by) => picker.step(by, filled),
+        Pick::Card(_) => {}
         Pick::Cycle(by) => picker.cycle(picker.card, &lists[picker.card], by),
         Pick::Use => {
             let list = &lists[picker.card];
@@ -220,7 +310,7 @@ fn target(g: &crate::Game) -> Option<EntityId> {
 
 /// Whether an entry is cooling down, and whether it can't be used from here.
 /// `None` while the global cooldown or a cast hides the answer.
-fn state(g: &crate::Game, press: Press, target: EntityId) -> (Option<u64>, Option<bool>) {
+fn state(g: &crate::Game, press: Press, target: Option<EntityId>) -> (Option<u64>, Option<bool>) {
     let Press::Ability(id) = press else {
         return (None, Some(false));
     };
@@ -230,7 +320,7 @@ fn state(g: &crate::Game, press: Press, target: EntityId) -> (Option<u64>, Optio
     {
         return (Some((ready - now).div_ceil(1_000)), Some(true));
     }
-    let order = sim::tactical::order(&g.world, PLAYER, press, Aim::None, Some(target));
+    let order = sim::tactical::order(&g.world, PLAYER, press, Aim::None, target);
     let dim = match g.world.check_aim(PLAYER, id, order.aim) {
         // The player turns to the target as the action is used.
         Ok(_) | Err(sim::Refusal::OutOfArc) => Some(false),
@@ -306,7 +396,10 @@ pub(super) fn update(
     fonts: (Res<GameUiFont>, Res<super::render::GameUiFontBold>),
     mut buttons: Query<(&Interaction, &Click, &mut BackgroundColor), Clicked>,
     mut nodes: Query<&mut Node>,
-    fills: Query<Entity, With<HealthFill>>,
+    (fills, cast_fills): (
+        Query<Entity, With<HealthFill>>,
+        Query<Entity, With<CastFill>>,
+    ),
     loading: Query<(), With<crate::LoadingScreen>>,
     mut drawn: Local<Drawn>,
 ) {
@@ -352,7 +445,8 @@ pub(super) fn update(
         let spot = camera.world_to_viewport(at, head).ok()? / ui;
         in_view(screen, spot).then_some(spot)
     });
-    let (Some(target), Some(window), Some(spot)) = (target, window, spot) else {
+    let stands = target.zip(spot);
+    if stands.is_none() {
         if let Some(root) = drawn.root.take() {
             commands.entity(root).despawn();
         }
@@ -362,6 +456,17 @@ pub(super) fn update(
             .filter(|o| o.tactical_picker.is_some())
         {
             (o.tactical_picker, o.tactical_plate) = (None, false);
+        }
+    }
+    let Some(window) = window.filter(|_| up) else {
+        if let Some((_, root)) = drawn.corner.take() {
+            commands.entity(root).despawn();
+        }
+        if let Some(o) = overlay
+            .as_deref_mut()
+            .filter(|o| o.tactical_corner.is_some())
+        {
+            o.tactical_corner = None;
         }
         return;
     };
@@ -375,7 +480,7 @@ pub(super) fn update(
         &drawn.items,
     );
     for pick in picks {
-        apply(g, &lists, pick);
+        apply(g, &lists, pick, stands.is_some());
     }
     for (interaction, click, mut fill) in &mut buttons {
         let hovered = *interaction != Interaction::None;
@@ -387,51 +492,64 @@ pub(super) fn update(
             };
             if !lists[card].is_empty() {
                 g.tactical.picker.card = card;
-                apply(g, &lists, pick);
+                apply(g, &lists, pick, stands.is_some());
             }
         }
     }
     let size = Vec2::new(layout::WIDTH, layout::HEIGHT) * scale;
+    let corner_scale = scale * layout::CORNER_SIZE;
+    let corner_size = Vec2::from(layout::CORNER) * corner_scale;
+    let corner_at = corner_place(screen, g.menu.gameplay.tactical_swap_corners);
     let mouse = window.cursor_position().map(|p| p / ui);
-    let over = mouse
-        .filter(|_| drawn.root.is_some())
-        .map(|m| m - drawn.at)
-        .filter(|m| Rect::from_corners(Vec2::ZERO, size).contains(*m));
-    if let Some(m) = over
-        && wheel.delta.y != 0.0
-        && let Some(card) = card_under(m / scale).filter(|c| !lists[*c].is_empty())
+    let inside = |at: Vec2, size: Vec2| {
+        mouse
+            .map(|m| m - at)
+            .filter(|m| Rect::from_corners(Vec2::ZERO, size).contains(*m))
+    };
+    let over = inside(drawn.at, size).filter(|_| drawn.root.is_some());
+    let over_corner = inside(corner_at, corner_size).filter(|_| drawn.corner.is_some());
+    let under = over
+        .and_then(|m| card_under(m / scale, 0..TARGET_CARDS, layout::CARDS_TOP))
+        .or_else(|| {
+            let m = over_corner? / corner_scale;
+            card_under(m, TARGET_CARDS..CARDS, 0.0)
+        });
+    if wheel.delta.y != 0.0
+        && let Some(card) = under.filter(|c| !lists[*c].is_empty())
     {
         g.tactical.picker.card = card;
-        apply(
-            g,
-            &lists,
-            Pick::Cycle(if wheel.delta.y > 0.0 { -1 } else { 1 }),
-        );
+        let by = if wheel.delta.y > 0.0 { -1 } else { 1 };
+        apply(g, &lists, Pick::Cycle(by), stands.is_some());
     }
 
-    // What it shows.
-    let Some(unit) = g.world.unit(target) else {
-        return;
-    };
-    let share = (unit.hp.max(0) as f64 / unit.max_hp.max(1) as f64).clamp(0.0, 1.0);
+    // What the cards show.
     let picker = shown_picker(&g.tactical.picker, &lists);
     let before = drawn.view.take();
-    let cards = std::array::from_fn(|n| {
+    let was = drawn.corner.take();
+    let mut cards: [Option<Card>; CARDS] = std::array::from_fn(|n| {
+        if n < TARGET_CARDS && stands.is_none() {
+            return None;
+        }
         let list = &lists[n];
         let press = *list.get(picker.at(n, list))?;
+        let mut on = false;
         let (name, icon, count) = match press {
             Press::Item(id) => {
                 let item = drawn.items.iter().find(|i| i.id == id)?;
                 (item.name.clone(), item.icon.clone(), Some(item.count))
             }
             Press::Ability(id) => {
+                on = n == TOGGLES && is_on(g, id);
                 let text = crate::armory::effect_text(id);
                 (text.name.to_string(), text.icon.to_string(), None)
             }
             Press::Rotation => return None,
         };
         let (cooldown, dim) = state(g, press, target);
-        let same = before.as_ref().and_then(|v| v.cards[n].as_ref());
+        let same = match n.checked_sub(TARGET_CARDS) {
+            Some(n) => was.as_ref().and_then(|(c, _)| c.cards[n].as_ref()),
+            None => before.as_ref().and_then(|v| v.cards[n].as_ref()),
+        };
         Some(Card {
             dim: dim.unwrap_or_else(|| same.is_some_and(|c| c.name == name && c.dim)),
             icon: drawn.icons.get(&icon, install.as_deref(), &mut images),
@@ -439,35 +557,80 @@ pub(super) fn update(
             count,
             cooldown,
             turns: list.len() > 1,
+            on,
         })
     });
+    let paint = |scale| Paint {
+        scale,
+        font: fonts.0.0.clone(),
+        bold: fonts.1.0.clone(),
+        ..default()
+    };
+
+    let corner = Corner {
+        screen,
+        at: corner_at,
+        chosen: Some(picker.card).filter(|n| *n >= TARGET_CARDS),
+        cards: std::array::from_fn(|n| cards[TARGET_CARDS + n].take()),
+    };
+    drawn.corner = Some(match was {
+        Some((shown, root)) if shown == corner => (shown, root),
+        was => {
+            if let Some((_, root)) = was {
+                commands.entity(root).despawn();
+            }
+            let root = draw_corner(&mut commands, &paint(corner_scale), &corner);
+            (corner, root)
+        }
+    });
+    if let Some(o) = overlay.as_deref_mut() {
+        let (a, b) = (corner_at / screen, (corner_at + corner_size) / screen);
+        o.tactical_corner = Some([a.x, a.y, b.x, b.y]);
+    }
+
+    // What stands over the target.
+    let Some((target, spot)) = stands else {
+        return;
+    };
+    let Some(unit) = g.world.unit(target) else {
+        return;
+    };
+    let share = (unit.hp.max(0) as f64 / unit.max_hp.max(1) as f64).clamp(0.0, 1.0);
+    let casting = cast_of(g, unit);
     let view = View {
         screen,
         name: crate::hud_bridge::unit_name(unit, &g.foe_names),
         tone: tone_of(g, unit),
-        chosen: picker.card,
-        cards,
+        cast: casting.as_ref().map(|(c, _)| c.clone()),
+        chosen: Some(picker.card).filter(|n| *n < TARGET_CARDS),
+        cards: std::array::from_fn(|n| cards[n].take()),
     };
 
     // Where it stands: over the target, and still while the mouse is on it.
-    let at = place(screen, spot, g.tactical.paused);
+    let at = place(
+        screen,
+        spot,
+        g.tactical.paused,
+        tactical_ui::is_low(overlay.as_deref()),
+    );
     let moved = drawn.root.is_none() || (over.is_none() && at != drawn.at);
     if moved {
         drawn.at = at;
     }
 
     let health = (share * 1_000.0).ceil() as u32;
+    let cast = casting.map_or(0, |(_, full)| full);
     if before.as_ref() != Some(&view) || drawn.root.is_none() {
         if let Some(root) = drawn.root.take() {
             commands.entity(root).despawn();
         }
-        let paint = Paint {
-            scale,
-            font: fonts.0.0.clone(),
-            bold: fonts.1.0.clone(),
-            ..default()
-        };
-        drawn.root = Some(draw(&mut commands, &paint, &view, drawn.at, health));
+        drawn.root = Some(draw(
+            &mut commands,
+            &paint(scale),
+            &view,
+            drawn.at,
+            (health, cast),
+        ));
     } else {
         if moved && let Some(mut node) = drawn.root.and_then(|r| nodes.get_mut(r).ok()) {
             (node.left, node.top) = (Val::Px(at.x), Val::Px(at.y));
@@ -479,8 +642,16 @@ pub(super) fn update(
                 }
             }
         }
+        if drawn.cast != cast {
+            for fill in &cast_fills {
+                if let Ok(mut node) = nodes.get_mut(fill) {
+                    node.width = Val::Percent(cast as f32 * 0.1);
+                }
+            }
+        }
     }
     drawn.health = health;
+    drawn.cast = cast;
     drawn.view = Some(view);
     if let Some(o) = overlay.as_deref_mut() {
         let (a, b) = (drawn.at / screen, (drawn.at + size) / screen);
@@ -499,12 +670,27 @@ fn shown_picker(picker: &Picker, lists: &Lists) -> Picker {
     p
 }
 
-fn card_under(at: Vec2) -> Option<usize> {
+/// Which of `cards` is at `at`, in a selector whose cards start at `top`.
+fn card_under(at: Vec2, mut cards: std::ops::Range<usize>, top: f32) -> Option<usize> {
     let (w, h) = layout::CARD;
-    (0..CARDS).find(|n| {
+    cards.find(|n| {
         let x = at.x - layout::card_left(*n);
-        (0.0..=w).contains(&x) && (0.0..=h).contains(&(at.y - layout::CARDS_TOP))
+        (0.0..=w).contains(&x) && (0.0..=h).contains(&(at.y - top))
     })
+}
+
+/// The left top corner of the cards in the corner of the screen: the right
+/// one, or the left one when the player has swapped them with their own frame.
+fn corner_place(screen: Vec2, left: bool) -> Vec2 {
+    let s = strip::scale(screen.x, screen.y);
+    let size = Vec2::from(layout::CORNER) * layout::CORNER_SIZE * s;
+    let (side, bottom) = layout::CORNER_FROM;
+    let x = if left {
+        side * s
+    } else {
+        screen.x - size.x - side * s
+    };
+    Vec2::new(x, screen.y - size.y - bottom * s).round()
 }
 
 /// Whether a target whose head is at `spot` is in view. A head a little over
@@ -516,7 +702,7 @@ fn in_view(screen: Vec2, spot: Vec2) -> bool {
 /// The selector's left top corner: over the target's head at `spot`. Where
 /// the screen's edge or the pause notice leaves no room, it moves to the side
 /// of the head instead of down onto it. It also keeps off the strip.
-fn place(screen: Vec2, spot: Vec2, paused: bool) -> Vec2 {
+fn place(screen: Vec2, spot: Vec2, paused: bool, low: bool) -> Vec2 {
     let s = strip::scale(screen.x, screen.y);
     let size = Vec2::new(layout::WIDTH, layout::HEIGHT) * s;
     let margin = layout::MARGIN * s;
@@ -543,7 +729,7 @@ fn place(screen: Vec2, spot: Vec2, paused: bool) -> Vec2 {
         at.x = within(at.x + if right { aside } else { -aside });
     }
     let bottom = if meets(at.x, strip::WIDTH * s) {
-        tactical_ui::strip_rect(screen)[1] * screen.y
+        tactical_ui::strip_rect(screen, low)[1] * screen.y
     } else {
         screen.y
     };
@@ -565,6 +751,29 @@ fn tone_of(g: &crate::Game, u: &sim::Unit) -> Color {
     }
 }
 
+/// Whether a toggle of the player's is on.
+fn is_on(g: &crate::Game, id: play::AbilityId) -> bool {
+    let hides = g.world.ability(id).is_some_and(|d| d.stealth);
+    let hidden = g.world.unit(PLAYER).is_some_and(|me| me.stealthed);
+    (hides && hidden) || g.world.auras_on(PLAYER).any(|a| a.def.id == id)
+}
+
+/// What a unit is casting or channelling, and how full its bar is, in
+/// thousandths. As in SWTOR, a cast fills the bar and a channel empties it.
+fn cast_of(g: &crate::Game, u: &sim::Unit) -> Option<(Casting, u32)> {
+    let a = u.caster.activating.as_ref()?;
+    let def = g.world.abilities.get(a.ability as usize)?;
+    let length = a.ends.saturating_sub(a.started).max(1);
+    let done = g.world.now.saturating_sub(a.started).min(length);
+    let channel = matches!(a.activation, swtor_prep::combat::Activation::Channel { .. });
+    let full = if channel { length - done } else { done };
+    let casting = Casting {
+        name: crate::armory::effect_text(def.id).name.to_string(),
+        stops: a.interruptible,
+    };
+    Some((casting, (full * 1_000 / length) as u32))
+}
+
 fn fill_of(click: Click, hovered: bool) -> BackgroundColor {
     BackgroundColor(match (click, hovered) {
         (Click::Cycle(..), true) => ui_theme::ROW_HOVER_BG.with_alpha(0.45),
@@ -574,7 +783,14 @@ fn fill_of(click: Click, hovered: bool) -> BackgroundColor {
     })
 }
 
-fn draw(commands: &mut Commands, paint: &Paint, v: &View, at: Vec2, health: u32) -> Entity {
+/// `health` and `cast` are how full those bars are, in thousandths.
+fn draw(
+    commands: &mut Commands,
+    paint: &Paint,
+    v: &View,
+    at: Vec2,
+    (health, cast): (u32, u32),
+) -> Entity {
     let node = Node {
         position_type: PositionType::Absolute,
         left: Val::Px(at.x),
@@ -587,11 +803,41 @@ fn draw(commands: &mut Commands, paint: &Paint, v: &View, at: Vec2, health: u32)
         // Over SWTOR's interface, under the strip and the windows.
         .spawn((Root, node, GlobalZIndex(3)))
         .with_children(|b| {
-            frame(b, paint, v, health);
-            for n in 0..CARDS {
-                card(b, paint, v, n);
+            if let Some(casting) = &v.cast {
+                cast_bar(b, paint, casting, cast);
             }
-            caption(b, paint, v);
+            frame(b, paint, v, health);
+            for (n, shown) in v.cards.iter().enumerate() {
+                card(b, paint, (n, layout::CARDS_TOP), shown.as_ref(), v.chosen);
+            }
+            if let Some(shown) = v.chosen.and_then(|n| v.cards[n].as_ref()) {
+                caption(b, paint, &shown.name, layout::HEIGHT - layout::CAPTION * 0.5);
+            }
+        })
+        .id()
+}
+
+fn draw_corner(commands: &mut Commands, paint: &Paint, v: &Corner) -> Entity {
+    let (w, h) = layout::CORNER;
+    let node = Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(v.at.x),
+        top: Val::Px(v.at.y),
+        width: paint.px(w),
+        height: paint.px(h),
+        ..default()
+    };
+    commands
+        .spawn((CornerRoot, node, GlobalZIndex(3)))
+        .with_children(|b| {
+            for (n, shown) in v.cards.iter().enumerate() {
+                let n = TARGET_CARDS + n;
+                card(b, paint, (n, 0.0), shown.as_ref(), v.chosen);
+            }
+            let chosen = v.chosen.and_then(|n| v.cards[n - TARGET_CARDS].as_ref());
+            if let Some(shown) = chosen {
+                caption(b, paint, &shown.name, h - layout::CAPTION * 0.5);
+            }
         })
         .id()
 }
@@ -615,17 +861,53 @@ fn outlined(
     paint.write(to, (x, y, w), Middle, text, size, tone, true);
 }
 
+/// What the target is casting: gold while an interrupt would stop it, and the
+/// grey of SWTOR's own bars when nothing does.
+fn cast_bar(to: &mut Parent, paint: &Paint, casting: &Casting, full: u32) {
+    use layout::*;
+    let tone = if casting.stops {
+        ui_theme::TEXT_HEADER_GOLD
+    } else {
+        let [_, r, g, b] = flash_hud::cast_bar_color(false).to_be_bytes();
+        Color::srgb_u8(r, g, b)
+    };
+    to.spawn((
+        Node {
+            border: UiRect::all(Val::Px(paint.scale.max(1.0))),
+            ..paint.place(0.0, 0.0, WIDTH, CAST)
+        },
+        BackgroundColor(Color::BLACK.with_alpha(0.8)),
+        BorderColor::all(Color::BLACK),
+    ))
+    .with_children(|b| {
+        b.spawn((
+            CastFill,
+            Node {
+                width: Val::Percent(full as f32 * 0.1),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                ColorStop::percent(tone.mix(&Color::BLACK, 0.3), 0.0),
+                ColorStop::percent(tone.mix(&Color::BLACK, 0.6), 100.0),
+            ])),
+        ));
+    });
+    let at = (WIDTH * 0.5, CAST * 0.5, WIDTH);
+    outlined(to, paint, at, &casting.name, 11.0, ui_theme::TEXT_PRIMARY);
+}
+
 /// The target's name and health, as SWTOR's name plates have them: the name
 /// with nothing behind it over a thin bar in the same colour.
 fn frame(to: &mut Parent, paint: &Paint, v: &View, health: u32) {
     use layout::*;
-    let at = (WIDTH * 0.5, NAME * 0.5, WIDTH);
+    let at = (WIDTH * 0.5, NAME_TOP + NAME * 0.5, WIDTH);
     outlined(to, paint, at, &v.name, 15.0, v.tone);
     let (w, h) = BAR;
     to.spawn((
         Node {
             border: UiRect::all(Val::Px(paint.scale.max(1.0))),
-            ..paint.place((WIDTH - w) * 0.5, NAME, w, h)
+            ..paint.place((WIDTH - w) * 0.5, NAME_TOP + NAME, w, h)
         },
         BackgroundColor(Color::BLACK.with_alpha(0.8)),
         BorderColor::all(Color::BLACK),
@@ -650,15 +932,21 @@ fn frame(to: &mut Parent, paint: &Paint, v: &View, health: u32) {
     });
 }
 
-/// One card: an arrow, the entry's icon and another arrow, with nothing
-/// behind them. The chosen one's icon has a gold rim that glows.
-fn card(to: &mut Parent, paint: &Paint, v: &View, n: usize) {
+/// Card `n`, `y` down: an arrow, the entry's icon and another arrow, with
+/// nothing behind them. The chosen one's icon has a gold rim that glows.
+fn card(
+    to: &mut Parent,
+    paint: &Paint,
+    (n, y): (usize, f32),
+    shown: Option<&Card>,
+    chosen: Option<usize>,
+) {
     use layout::*;
-    let (x, y) = (card_left(n), CARDS_TOP);
+    let x = card_left(n);
     let (w, h) = CARD;
     let node = tactical_ui::slot_node(paint, x + (w - ICON) * 0.5, y + (h - ICON) * 0.5, ICON);
     let click = Click::Use(n);
-    let Some(shown) = &v.cards[n] else {
+    let Some(shown) = shown else {
         to.spawn((
             node,
             BackgroundColor(ui_theme::INPUT_BG.with_alpha(0.5)),
@@ -691,7 +979,7 @@ fn card(to: &mut Parent, paint: &Paint, v: &View, n: usize) {
         }
     }
 
-    let (rim, glow) = if v.chosen == n {
+    let (rim, glow) = if chosen == Some(n) {
         (ui_theme::BORDER_GOLD, ui_theme::gold_glow())
     } else {
         (ui_theme::BORDER_PANEL, ui_theme::card_shadow())
@@ -710,6 +998,9 @@ fn card(to: &mut Parent, paint: &Paint, v: &View, n: usize) {
         if let Some(count) = shown.count {
             tactical_ui::corner(b, paint, count.to_string(), 12.0);
         }
+        if shown.on {
+            tactical_ui::corner(b, paint, "ON".into(), 12.0);
+        }
         if let Some(left) = shown.cooldown {
             b.spawn((
                 Text::new(left.to_string()),
@@ -722,13 +1013,9 @@ fn card(to: &mut Parent, paint: &Paint, v: &View, n: usize) {
 }
 
 /// The name of what the chosen card shows.
-fn caption(to: &mut Parent, paint: &Paint, v: &View) {
-    use layout::*;
-    if let Some(shown) = &v.cards[v.chosen] {
-        let at = (WIDTH * 0.5, HEIGHT - CAPTION * 0.5, WIDTH);
-        let gold = ui_theme::TEXT_HEADER_GOLD;
-        outlined(to, paint, at, &shown.name, 13.0, gold);
-    }
+fn caption(to: &mut Parent, paint: &Paint, name: &str, middle: f32) {
+    let at = (layout::WIDTH * 0.5, middle, layout::WIDTH);
+    outlined(to, paint, at, name, 13.0, ui_theme::TEXT_HEADER_GOLD);
 }
 
 #[cfg(test)]
@@ -776,7 +1063,88 @@ mod tests {
         assert!(l[1].contains(&Press::Ability(PUSH)));
         assert!(!l[0].contains(&Press::Ability(PUSH)));
         assert!(!l.concat().contains(&Press::Ability(PASSIVE)));
-        assert_eq!(l[2], [Press::Item(41)]);
+        assert_eq!(l[ITEMS], [Press::Item(41)]);
+        assert!(l[HEALING].is_empty() && l[TOGGLES].is_empty());
+    }
+
+    #[test]
+    fn healing_defences_and_toggles_have_cards_of_their_own() {
+        let hit = sim::AbilityDef::instant(HIT, 100, 1_000);
+        assert_eq!(card_of(&hit), 0);
+        let mut shield = sim::AbilityDef::instant(HIT, 0, 0);
+        shield.target_rule = sim::TargetRule::SelfOrNone;
+        assert_eq!(card_of(&shield), HEALING);
+        let mut mend = shield.clone();
+        mend.target_rule = sim::TargetRule::Friendly;
+        mend.range = 3_000;
+        assert_eq!(card_of(&mend), HEALING);
+        let mut stun = sim::AbilityDef::instant(HIT, 0, 1_000);
+        stun.target_rule = sim::TargetRule::Enemy;
+        stun.stun = 4_000;
+        assert_eq!(card_of(&stun), 1);
+        // A blow all round the player is no defence.
+        let mut sweep = shield.clone();
+        sweep.damage = 500;
+        assert!(card_of(&sweep) < TARGET_CARDS);
+        // Stealth is a toggle, and an escape with a long cooldown is not.
+        let mut hide = shield.clone();
+        hide.stealth = true;
+        assert_eq!(card_of(&hide), TOGGLES);
+        hide.cooldown = 120_000;
+        assert_eq!(card_of(&hide), HEALING);
+        shield.flags.modal_group = Some(1);
+        assert_eq!(card_of(&shield), TOGGLES);
+    }
+
+    /// What the cards hold for each class at level 80, on the live install.
+    #[test]
+    #[ignore = "reads the game install"]
+    fn live_abilities_on_their_cards() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&root).expect("install"));
+        let catalog = std::sync::Arc::new(swtor_world::catalog::PrototypeCatalog::with_abilities(
+            &install,
+        ));
+        for (loadout, (class, _)) in input::options::LOADOUTS.iter().enumerate() {
+            for discipline in input::options::disciplines_of(class) {
+                let prep = viewer_combat::armory::prepare_arm(
+                    install.clone(),
+                    catalog.clone(),
+                    loadout,
+                    discipline.key.into(),
+                    Some(80),
+                    None,
+                    [255; 8],
+                );
+                let mut g = openhero_state::new_game(false);
+                viewer_combat::armory::arm_player(
+                    &mut g,
+                    &prep.armory,
+                    &install,
+                    loadout,
+                    discipline.key,
+                    Some(80),
+                );
+                let l = lists(&g, |_| false, &[]);
+                assert!(!l[0].is_empty(), "attacks");
+                for (n, card) in ["attacks", "powers", "healing", "items", "toggles"]
+                    .iter()
+                    .enumerate()
+                    .filter(|(n, _)| *n != ITEMS)
+                {
+                    let names: Vec<_> = l[n]
+                        .iter()
+                        .map(|p| match p {
+                            Press::Ability(a) => crate::armory::effect_text(*a).name.to_string(),
+                            _ => String::new(),
+                        })
+                        .collect();
+                    eprintln!("{} {card}: {}", discipline.key, names.join(", "));
+                }
+            }
+        }
     }
 
     #[test]
@@ -824,15 +1192,24 @@ mod tests {
             vec![Press::Ability(HIT), Press::Ability(PASSIVE)],
             vec![],
             vec![Press::Item(41)],
+            vec![],
+            vec![],
         ];
-        apply(&mut g, &l, Pick::Cycle(1));
-        apply(&mut g, &l, Pick::Card(1));
+        apply(&mut g, &l, Pick::Cycle(1), true);
+        apply(&mut g, &l, Pick::Card(1), true);
         assert_eq!(g.tactical.picker.card, 2, "past the empty card");
-        apply(&mut g, &l, Pick::Use);
-        apply(&mut g, &l, Pick::Card(1));
-        apply(&mut g, &l, Pick::Use);
+        apply(&mut g, &l, Pick::Use, true);
+        apply(&mut g, &l, Pick::Card(1), true);
+        apply(&mut g, &l, Pick::Use, true);
         let lined: Vec<_> = g.tactical.orders.iter().map(|o| o.press).collect();
         assert_eq!(lined, [Press::Item(41), Press::Ability(PASSIVE)]);
+
+        // The target's cards have just gone: a key meant for one does nothing.
+        apply(&mut g, &l, Pick::Use, false);
+        assert_eq!(g.tactical.orders.len(), 2);
+        apply(&mut g, &l, Pick::Card(1), false);
+        apply(&mut g, &l, Pick::Use, false);
+        assert_eq!(g.tactical.orders.len(), 3);
     }
 
     #[test]
@@ -847,14 +1224,14 @@ mod tests {
             let screen = Vec2::new(w as f32, h as f32);
             let s = strip::scale(screen.x, screen.y);
             let size = Vec2::new(layout::WIDTH, layout::HEIGHT) * s;
-            let above = place(screen, screen * 0.5, false);
+            let above = place(screen, screen * 0.5, false, true);
             assert!((above.y + size.y) < screen.y * 0.5, "{w}x{h}");
             assert!((above.x + size.x * 0.5 - screen.x * 0.5).abs() < 1.5);
-            for paused in [false, true] {
+            for (paused, low) in [(false, false), (false, true), (true, false), (true, true)] {
                 for x in 0..=20 {
                     for y in -6..=20 {
                         let spot = screen * Vec2::new(x as f32, y as f32) / 20.0;
-                        let at = place(screen, spot, paused);
+                        let at = place(screen, spot, paused, low);
                         let what = format!("{w}x{h} {spot} {paused}: {at}");
                         let end = at + size;
                         assert!(at.x >= 0.0 && at.y >= 0.0, "{what}");
@@ -865,11 +1242,25 @@ mod tests {
                         assert!(!on || head.y < 0.0, "{what}");
                         let middle = end.x > (screen.x - strip::WIDTH * s) * 0.5
                             && at.x < (screen.x + strip::WIDTH * s) * 0.5;
-                        let floor = tactical_ui::strip_rect(screen)[1] * screen.y;
+                        let floor = tactical_ui::strip_rect(screen, low)[1] * screen.y;
                         assert!(!middle || end.y <= floor + 1.0, "{what}");
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_corner_cards_stay_clear_of_the_strip_on_either_side() {
+        for (w, h) in [(1280.0, 720.0), (1280.0, 800.0), (3840.0, 2160.0)] {
+            let screen = Vec2::new(w, h);
+            let size =
+                Vec2::from(layout::CORNER) * layout::CORNER_SIZE * strip::scale(screen.x, screen.y);
+            let [l, _, r, _] = tactical_ui::strip_rect(screen, true);
+            let right = corner_place(screen, false);
+            assert!(right.x > r * w && right.x + size.x < w && right.y + size.y < h);
+            let left = corner_place(screen, true);
+            assert!(left.x > 0.0 && left.x + size.x < l * w);
         }
     }
 
@@ -927,14 +1318,16 @@ mod tests {
                 cooldown: None,
                 dim: false,
                 turns,
+                on: false,
             })
         };
         View {
             screen: Vec2::new(1920.0, 1080.0),
             name: "Sith Warrior".into(),
             tone: Color::srgb(1.0, 0.15, 0.15),
-            chosen: 0,
-            cards: [card("Slash", true), card("Force Push", false), None],
+            cast: None,
+            chosen: Some(0),
+            cards: [card("Slash", true), card("Force Push", false)],
         }
     }
 
@@ -945,7 +1338,7 @@ mod tests {
             scale: 1.0,
             ..default()
         };
-        draw(&mut world.commands(), &paint, &view(), Vec2::ZERO, 500);
+        draw(&mut world.commands(), &paint, &view(), Vec2::ZERO, (500, 0));
         world.flush();
         let mut q = world.query::<&Click>();
         let clicks: Vec<_> = q.iter(&world).copied().collect();
@@ -958,11 +1351,14 @@ mod tests {
         assert_eq!(clicks.len(), want.len());
         assert!(want.iter().all(|c| clicks.contains(c)), "{clicks:?}");
         let middle = |n| Vec2::new(layout::card_left(n) + 5.0, layout::CARDS_TOP + 5.0);
+        let top = layout::CARDS_TOP;
         assert_eq!(
-            [0, 1, 2].map(|n| card_under(middle(n))),
-            [0, 1, 2].map(Some)
+            [0, 1].map(|n| card_under(middle(n), 0..TARGET_CARDS, top)),
+            [0, 1].map(Some)
         );
-        assert_eq!(card_under(Vec2::ZERO), None);
+        assert_eq!(card_under(Vec2::ZERO, 0..TARGET_CARDS, top), None);
+        let first = card_under(Vec2::splat(5.0), TARGET_CARDS..CARDS, 0.0);
+        assert_eq!(first, Some(HEALING));
     }
 
     /// Both of the style's systems as the game runs them, in a fight.
@@ -1026,13 +1422,50 @@ mod tests {
         let mut app = app();
         app.update();
         app.world_mut().resource_mut::<crate::Game>().world.units[1].hp = 0;
+        let corners = |app: &mut App| {
+            let mut q = app.world_mut().query::<&CornerRoot>();
+            q.iter(app.world()).count()
+        };
         app.update();
-        assert_eq!(roots(&mut app), 0);
+        assert_eq!((roots(&mut app), corners(&mut app)), (0, 1));
         let mut g = app.world_mut().resource_mut::<crate::Game>();
         g.world.units[1].hp = 1_000;
         g.style = input::options::CombatStyle::Classic;
         app.update();
-        assert_eq!(roots(&mut app), 0);
+        assert_eq!((roots(&mut app), corners(&mut app)), (0, 0));
+    }
+
+    #[test]
+    fn a_cast_fills_its_bar_and_a_channel_empties_it() {
+        use swtor_prep::combat::Activation;
+        let mut app = app();
+        let bar = |app: &mut App| {
+            app.update();
+            let mut q = app.world_mut().query_filtered::<&Node, With<CastFill>>();
+            q.iter(app.world()).next().map(|n| n.width)
+        };
+        assert_eq!(bar(&mut app), None, "nothing is cast");
+        for (activation, stops, widths) in [
+            (Activation::Cast { ms: 2_000 }, true, [25.0, 75.0]),
+            (Activation::channel(2_000, 500, false), false, [75.0, 25.0]),
+        ] {
+            let mut g = app.world_mut().resource_mut::<crate::Game>();
+            let now = g.world.now;
+            let slot = g.world.abilities.iter().position(|d| d.id == HIT).unwrap() as u32;
+            g.world.units[1]
+                .caster
+                .start(now, slot, None, activation, stops, 100)
+                .unwrap();
+            for (after, width) in [500, 1_500].into_iter().zip(widths) {
+                app.world_mut().resource_mut::<crate::Game>().world.now = now + after;
+                assert_eq!(bar(&mut app), Some(Val::Percent(width)));
+            }
+            let mut g = app.world_mut().resource_mut::<crate::Game>();
+            let unit = &g.world.units[1];
+            assert_eq!(cast_of(&g, unit).unwrap().0.stops, stops);
+            g.world.units[1].caster.activating = None;
+            assert_eq!(bar(&mut app), None);
+        }
     }
 
     #[test]
