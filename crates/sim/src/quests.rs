@@ -55,7 +55,11 @@ struct Finishes {
 }
 
 /// A quest's running step timer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Two timers are equal when they are for the same step and both still run or
+/// have both run out. The time left changes every frame, and what compares
+/// two logs to see whether a quest changed must not see that as a change.
+#[derive(Debug, Clone, Copy)]
 pub struct Timer {
     /// The step it was last seen on.
     pub step: i64,
@@ -63,6 +67,20 @@ pub struct Timer {
     /// does not start it again.
     pub left_ms: i64,
 }
+
+impl Timer {
+    pub fn has_run_out(&self) -> bool {
+        self.left_ms <= 0
+    }
+}
+
+impl PartialEq for Timer {
+    fn eq(&self, other: &Self) -> bool {
+        self.step == other.step && self.has_run_out() == other.has_run_out()
+    }
+}
+
+impl Eq for Timer {}
 
 /// A quest that has just failed, as it stood at that moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,7 +104,8 @@ struct Session {
     removed: BTreeSet<u64>,
     /// Quests finished since the watcher last looked.
     finished: BTreeSet<u64>,
-    /// Finished quests that can't be taken again before their next reset.
+    /// Quests that can't be taken now: finished ones before their next reset,
+    /// and those whose weekday it is not.
     held_back: BTreeSet<u64>,
 }
 
@@ -334,15 +353,34 @@ impl Log {
             .count()
     }
 
-    /// Sets which finished quests can't be taken again before their reset.
+    /// Drops the finish times of `quest` that lie ahead of the clock once they
+    /// no longer count ([`Log::finishes_in`]), which is when `length` seconds
+    /// have passed since the clock fell behind them. They would count a second
+    /// time when the clock reaches them. Answers whether any were dropped.
+    pub fn drop_finishes_ahead(&mut self, quest: u64, now: i64, length: i64) -> bool {
+        let Some(f) = self.finishes.get_mut(&quest) else {
+            return false;
+        };
+        if f.behind.is_none_or(|behind| now - behind < length) {
+            return false;
+        }
+        let before = f.times.len();
+        f.times.retain(|t| *t <= now);
+        f.behind = None;
+        f.times.len() != before
+    }
+
+    /// Sets which quests can't be taken now, because they wait for their reset
+    /// or because it is not their weekday.
     pub fn set_held_back(&mut self, quests: BTreeSet<u64>) {
         self.session.held_back = quests;
     }
 
-    /// Whether `quest` is finished and waits for its next reset, as far as the
-    /// mission watcher last worked out.
+    /// Whether `quest` is not held and can't be taken now, because it waits for
+    /// its next reset or because it is not its weekday, as far as the mission
+    /// watcher last worked out.
     pub fn is_held_back(&self, quest: u64) -> bool {
-        self.session.held_back.contains(&quest) && self.progress(quest) == Some(Progress::Done)
+        self.session.held_back.contains(&quest) && self.step(quest).is_none()
     }
 
     pub fn timer(&self, quest: u64) -> Option<Timer> {
@@ -739,6 +777,20 @@ mod tests {
         assert_eq!(back.timer(Q).map(|t| t.left_ms), Some(2_500));
         assert_eq!(back.bonuses_of(Q), [9]);
         assert_eq!(Log::from_text("times 7 x - -\ntimer 7\nbonus 7").1.len(), 3);
+    }
+
+    #[test]
+    fn the_time_left_is_no_change_until_it_runs_out() {
+        let log_with = |step, left_ms| {
+            let mut log = Log::default();
+            log.take(Q);
+            log.set_timer(Q, Some(Timer { step, left_ms }));
+            log
+        };
+        assert_eq!(log_with(1, 2_500), log_with(1, 2_484));
+        assert_ne!(log_with(1, 16), log_with(1, 0), "it ran out");
+        assert_ne!(log_with(1, 16), log_with(2, 16), "it is another step's");
+        assert!(log_with(1, 2_484).to_text().contains(" 1 2484\n"));
     }
 
     #[test]

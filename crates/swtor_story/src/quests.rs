@@ -1100,14 +1100,27 @@ impl Missions {
         }
     }
 
-    /// Fails every held mission whose current step is among `steps`.
-    fn fail_steps(&self, log: &mut Log, steps: &[(usize, i64)]) {
+    /// Fails every held mission whose current step is among `steps`. Answers
+    /// whether there was one.
+    fn fail_steps(&self, log: &mut Log, steps: &[(usize, i64)]) -> bool {
+        let mut failed = false;
         for (mission, step) in steps {
             let quest = self.missions[*mission].id;
             if log.step(quest) == Some(*step) {
-                self.fail(log, quest);
+                failed |= self.fail(log, quest);
             }
         }
+        failed
+    }
+
+    /// Fails the held missions whose current step says that `npc` must not
+    /// die, and answers whether there was one. `npc` is the record's name, as
+    /// for [`Self::record_kill`]. This is for a death the player did not
+    /// cause, such as an ally's: it counts no kill and gives nothing.
+    /// [`Self::record_kill`] fails these missions itself, so a death needs
+    /// only one of the two.
+    pub fn fail_for_death(&self, log: &mut Log, npc: &str) -> bool {
+        self.fail_steps(log, self.failed_by(npc))
     }
 
     /// The mission steps `record`'s death fails, a spawner's variant counting
@@ -1159,6 +1172,40 @@ impl Missions {
         let interval = extras.repeat_interval.and_then(|i| self.intervals.get(i));
         let amount = usize::try_from(extras.repeat_amount).unwrap_or(1);
         interval.is_none_or(|i| i.allows(log, quest, amount, now))
+    }
+
+    /// The length in seconds of the reset period of a daily or weekly mission
+    /// at `now`. `None` for a mission without one.
+    pub fn reset_length(&self, quest: u64, now: i64) -> Option<i64> {
+        let interval = self.extras.get(&quest)?.repeat_interval?;
+        Some(self.intervals.get(interval)?.period(now)?.length)
+    }
+
+    /// The daily and weekly missions that can't be played on the weekday `now`
+    /// falls on.
+    pub fn not_playable(&self, now: i64) -> impl Iterator<Item = u64> + '_ {
+        self.extras
+            .iter()
+            .filter(move |(_, extras)| {
+                extras
+                    .repeat_interval
+                    .and_then(|i| self.intervals.get(i))
+                    .is_some_and(|i| !i.is_playable(now))
+            })
+            .map(|(quest, _)| *quest)
+            .filter(move |quest| self.get(*quest).is_some_and(|m| m.repeatable))
+    }
+
+    /// Which time through `quest` its scripts run in, counted from 0. It is
+    /// the number of times a repeatable mission was finished. A mission that
+    /// does not repeat always answers 0. A letter comes once for each number
+    /// ([`crate::mail::MailInbox::deliver_repeat_letter`]).
+    pub fn repeat_number(&self, log: &Log, quest: u64) -> u64 {
+        if self.get(quest).is_some_and(|m| m.repeatable) {
+            log.times_finished(quest)
+        } else {
+            0
+        }
     }
 
     /// Indexes what each task asks to kill and use by record id, from the
@@ -3866,6 +3913,45 @@ mod tests {
         );
         assert!(missions.held_items(&log).is_empty());
         assert_eq!(log.variable(Q, 0x941a_e7d5_c4d8_00b9), Some(0));
+    }
+
+    #[test]
+    fn a_death_the_player_did_not_cause_fails_the_step_and_counts_nothing() {
+        const ALLY: u64 = 9_001;
+        const FOE: u64 = 9_002;
+        let mut all = catalog_with(vec![
+            mission(
+                1,
+                "qst.test.guard",
+                &[(1, &[(1, 1, &[FOE])]), (2, &[(1, 1, &[FOE])])],
+            ),
+            mission(2, "qst.test.hunt", &[(1, &[(1, 2, &[ALLY])])]),
+        ]);
+        let step = StepExtras {
+            fail_objects: vec![ALLY],
+            ..Default::default()
+        };
+        let extras = QuestExtras {
+            steps: HashMap::from([(1, step)]),
+            ..Default::default()
+        };
+        all.set_extras(1, extras);
+        all.index_failures(&HashMap::from([(ALLY, "npc.test.ally".to_string())]));
+        let mut log = Log::default();
+        log.take(1);
+        log.take(2);
+        let before = log.clone();
+        assert!(!all.fail_for_death(&mut log, "npc.test.other"));
+        assert_eq!(log, before);
+        // A spawner's variant counts as its record.
+        assert!(all.fail_for_death(&mut log, "npc.test.ally_2"));
+        assert_eq!(log.progress(1), None);
+        assert_eq!(log.tasks_of(2).count(), 0, "it is no kill");
+        // Another step of the mission does not name the ally.
+        log.take(1);
+        log.set_step(1, 2);
+        assert!(!all.fail_for_death(&mut log, "npc.test.ally"));
+        assert_eq!(log.step(1), Some(2));
     }
 
     #[test]

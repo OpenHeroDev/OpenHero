@@ -37,7 +37,8 @@ pub fn quests_named(c: &Conversation) -> Vec<u64> {
 }
 
 /// Whether the finished mission `quest` can be taken again now. A daily or
-/// weekly mission can't until it has reset.
+/// weekly mission can't until it has reset, nor on a weekday it is not
+/// played on.
 fn is_repeatable(quest: u64, quests: &HashMap<u64, Quest>, log: &sim::quests::Log) -> bool {
     quests.get(&quest).is_some_and(|q| q.repeatable) && !log.is_held_back(quest)
 }
@@ -87,7 +88,8 @@ pub fn start(
 /// it opens on ([`start`]), every node reachable through branches this
 /// player could take (condition not false, quest steps holding, class and
 /// gender allowed) that grants a quest they don't hold, and have not finished
-/// unless `quests` says it is repeatable. A quest granted and
+/// unless `quests` says it is repeatable. A mission that is not played on
+/// this weekday is no offer. A quest granted and
 /// ended on the same node is a reward or a flag, not an offer. How the
 /// game's map knows a mission giver (`QuestNpcGrant`).
 pub fn offers(
@@ -143,7 +145,7 @@ pub fn offers(
         };
         for q in &node.grants {
             let open = match log.progress(*q) {
-                None => true,
+                None => !log.is_held_back(*q),
                 Some(sim::quests::Progress::At(_)) => false,
                 Some(sim::quests::Progress::Done) => is_repeatable(*q, quests, log),
             };
@@ -200,7 +202,8 @@ pub fn quest_term(
             let again = progress == Some(sim::quests::Progress::Done)
                 && record.is_some_and(|q| q.repeatable)
                 && !log.is_held_back(quest);
-            if progress.is_some() && !again {
+            let not_today = progress.is_none() && log.is_held_back(quest);
+            if (progress.is_some() && !again) || not_today {
                 0
             } else {
                 let q = record?;
@@ -1850,6 +1853,15 @@ mod tests {
             [offered],
             "a repeatable one is offered again"
         );
+        // One that is not played on this weekday is no offer, taken before or
+        // not.
+        for mut log in [log, sim::quests::Log::default()] {
+            log.set_variable(quest, VAR, 0);
+            log.set_held_back([offered].into());
+            assert!(offers(&conv, &quests, &log, "jedi_knight", false).is_empty());
+            let eligible = (offered << 16) | fmt_swtor::qst::QUEST_TERM_ELIGIBLE;
+            assert_eq!(quest_term(eligible, &quests, &log, 0), Some(0));
+        }
     }
 
     #[test]

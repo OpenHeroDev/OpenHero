@@ -54,6 +54,9 @@ impl Watched {
     }
 }
 
+/// How often the log is saved while a timer runs that can fail a mission.
+const SAVE_TIMER_EVERY_MS: i64 = 5_000;
+
 /// A held mission as the watcher last saw it.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Seen {
@@ -67,6 +70,8 @@ pub struct MissionWatch {
     seen: HashMap<u64, Seen>,
     /// The time the daily and weekly limits were last worked out for.
     limits_at: Option<i64>,
+    /// How long a timer that can fail a mission has run since the last save.
+    unsaved_ms: i64,
 }
 
 impl MissionWatch {
@@ -88,6 +93,7 @@ impl MissionWatch {
         if !log.mark_watched() {
             // Another character's log, or one just loaded: nothing in it has
             // happened just now.
+            self.unsaved_ms = 0;
             log.take_failed();
             log.take_removed();
             log.take_finished();
@@ -96,27 +102,58 @@ impl MissionWatch {
                 .map(|(q, step)| (q, look(missions, log, q, step)))
                 .collect();
             self.limits_at = None;
+            self.missed_bonuses(missions, log, &mut out);
         }
         for q in started_over {
             self.seen.remove(q);
             close_bonuses(missions, log, *q);
+            out.save = true;
         }
-        run_timers(missions, log, dt_ms, &mut out);
+        if run_timers(missions, log, dt_ms, &mut out) {
+            self.unsaved_ms += dt_ms.max(0);
+            out.save |= self.unsaved_ms >= SAVE_TIMER_EVERY_MS;
+        }
         self.failures(missions, log, &mut out);
         self.finishes(missions, log, &mut out);
         self.departures(missions, log, &mut out);
         self.progress(missions, log, &mut out);
         if self.limits_at != Some(now) {
             self.limits_at = Some(now);
-            let held_back = log
-                .stamped()
+            let stamped: Vec<u64> = log.stamped().collect();
+            for q in &stamped {
+                if let Some(length) = missions.reset_length(*q, now) {
+                    out.save |= log.drop_finishes_ahead(*q, now, length);
+                }
+            }
+            let held_back = stamped
+                .into_iter()
                 .filter(|q| log.progress(*q) == Some(Progress::Done))
                 .filter(|q| !missions.is_reset(log, *q))
+                .chain(missions.not_playable(now))
                 .collect();
             log.set_held_back(held_back);
         }
         out.save |= !out.notes.is_empty() || !out.changes.is_empty();
+        if out.save {
+            self.unsaved_ms = 0;
+        }
         out
+    }
+
+    /// Starts the bonus missions of the steps a log just loaded is at. A save
+    /// from before bonus missions were followed never had them. One the player
+    /// finished before does not come back, and neither does one whose parent
+    /// the log already names, because that one was started and given up.
+    fn missed_bonuses(&self, missions: &Missions, log: &mut Log, out: &mut Watched) {
+        let mut held: Vec<(&u64, &Seen)> = self.seen.iter().collect();
+        held.sort_unstable_by_key(|(quest, _)| **quest);
+        for (quest, seen) in held {
+            for b in current_bonuses(missions, *quest, seen) {
+                if !log.has_finished(b) {
+                    start_bonus(missions, log, b, Some(*quest), out);
+                }
+            }
+        }
     }
 
     fn failures(&mut self, missions: &Missions, log: &mut Log, out: &mut Watched) {
@@ -150,10 +187,19 @@ impl MissionWatch {
     fn finishes(&mut self, missions: &Missions, log: &mut Log, out: &mut Watched) {
         for quest in log.take_finished() {
             let seen = self.seen.remove(&quest);
+            let extras = missions.extras(quest);
+            // The mission's last task can be what ends a bonus mission. Every
+            // other task that ends one is over now too.
+            if let Some(extras) = extras {
+                let effects = extras.steps.values().flat_map(|s| {
+                    std::iter::once(&s.effects).chain(s.tasks.values().map(|t| &t.effects))
+                });
+                end_bonuses(log, quest, effects, out);
+            }
             close_bonuses(missions, log, quest);
             self.limits_at = None;
             out.save = true;
-            let Some(extras) = missions.extras(quest) else {
+            let Some(extras) = extras else {
                 continue;
             };
             if let Some(seen) = seen {
@@ -188,6 +234,7 @@ impl MissionWatch {
         for quest in gone {
             let step = self.seen.remove(&quest).map_or(1, |s| s.step);
             close_bonuses(missions, log, quest);
+            out.save = true;
             if removed.contains(&quest) {
                 continue;
             }
@@ -240,22 +287,12 @@ impl MissionWatch {
                 .map(|t| &t.effects)
                 .collect();
             done.extend(left.and_then(|s| extras.steps.get(&s)).map(|s| &s.effects));
-            for b in bonuses(done.iter().copied(), BonusTrigger::EndWhenDone) {
-                if log.bonus_parent(b) == Some(quest) && log.step(b).is_some() {
-                    log.remove(b);
-                    out.notes.push(Note::Ended { quest: b });
-                }
-            }
+            end_bonuses(log, quest, done.iter().copied(), out);
             for b in bonuses(done.iter().copied(), BonusTrigger::StartWhenDone) {
                 start_bonus(missions, log, b, Some(quest), out);
             }
-            if let Some(here) = extras.steps.get(&step).filter(|_| entered) {
-                let tasks = here
-                    .tasks
-                    .iter()
-                    .filter(|(key, _)| !new.done.contains(*key))
-                    .map(|(_, t)| &t.effects);
-                for b in bonuses(tasks.chain([&here.effects]), BonusTrigger::StartWhenCurrent) {
+            if entered {
+                for b in current_bonuses(missions, quest, &new) {
                     start_bonus(missions, log, b, Some(quest), out);
                 }
             }
@@ -300,6 +337,36 @@ fn bonuses<'a>(effects: impl Iterator<Item = &'a Effects>, trigger: BonusTrigger
         .collect()
 }
 
+/// The bonus missions that start because the step a mission is at, or a task
+/// of it that is still open, became current.
+fn current_bonuses(missions: &Missions, quest: u64, at: &Seen) -> BTreeSet<u64> {
+    let Some(here) = missions.step_extras(quest, at.step) else {
+        return BTreeSet::new();
+    };
+    let tasks = here
+        .tasks
+        .iter()
+        .filter(|(key, _)| !at.done.contains(*key))
+        .map(|(_, t)| &t.effects);
+    bonuses(tasks.chain([&here.effects]), BonusTrigger::StartWhenCurrent)
+}
+
+/// Takes the held bonus missions that `effects` end out of the log, as far as
+/// `parent` started them.
+fn end_bonuses<'a>(
+    log: &mut Log,
+    parent: u64,
+    effects: impl Iterator<Item = &'a Effects>,
+    out: &mut Watched,
+) {
+    for b in bonuses(effects, BonusTrigger::EndWhenDone) {
+        if log.bonus_parent(b) == Some(parent) && log.step(b).is_some() {
+            log.remove(b);
+            out.notes.push(Note::Ended { quest: b });
+        }
+    }
+}
+
 /// Gives the player a bonus mission, once for each time through its parent.
 fn start_bonus(
     missions: &Missions,
@@ -331,8 +398,10 @@ fn close_bonuses(missions: &Missions, log: &mut Log, parent: u64) {
     log.clear_bonuses_of(parent);
 }
 
-/// Starts, runs and ends the step timers of every held mission.
-fn run_timers(missions: &Missions, log: &mut Log, dt_ms: i64, out: &mut Watched) {
+/// Starts, runs and ends the step timers of every held mission. Answers
+/// whether one that can fail its mission still runs.
+fn run_timers(missions: &Missions, log: &mut Log, dt_ms: i64, out: &mut Watched) -> bool {
+    let mut can_fail = false;
     for (quest, step) in held(log) {
         let old = log.timer(quest);
         let extras = missions.step_extras(quest, step);
@@ -361,6 +430,7 @@ fn run_timers(missions: &Missions, log: &mut Log, dt_ms: i64, out: &mut Watched)
         timer.left_ms = (timer.left_ms - dt_ms.max(0)).max(0);
         log.set_timer(quest, Some(timer));
         if !was_running || timer.left_ms > 0 {
+            can_fail |= was_running && extras.fails_on_timer();
             continue;
         }
         out.save = true;
@@ -370,6 +440,7 @@ fn run_timers(missions: &Missions, log: &mut Log, dt_ms: i64, out: &mut Watched)
             out.changes.extend(missions.record_timer(log, quest));
         }
     }
+    can_fail
 }
 
 #[cfg(test)]
@@ -506,6 +577,156 @@ mod tests {
                 .scripts
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn the_last_step_of_a_mission_ends_its_bonus_mission() {
+        let extras = QuestExtras {
+            steps: HashMap::from([
+                (1, bonus_task(1, BonusTrigger::StartWhenCurrent)),
+                (2, bonus_task(2, BonusTrigger::EndWhenDone)),
+            ]),
+            ..Default::default()
+        };
+        let list = vec![mission(PARENT, 2), mission(BONUS, 9)];
+        let (missions, mut log, mut watch) = setup(list, vec![(PARENT, extras)]);
+        missions.grant(&mut log, PARENT);
+        watch.update(&missions, &mut log, &[], NOW, 16);
+        log.set_step(PARENT, 2);
+        watch.update(&missions, &mut log, &[], NOW, 16);
+        assert!(log.step(BONUS).is_some());
+        missions.record_kill_by_id(&mut log, 102);
+        assert_eq!(log.progress(PARENT), Some(Progress::Done));
+        let w = watch.update(&missions, &mut log, &[], NOW, 16);
+        assert_eq!(w.notes, [Note::Ended { quest: BONUS }]);
+        assert_eq!(log.progress(BONUS), None);
+        assert!(log.bonuses_of(PARENT).is_empty());
+    }
+
+    #[test]
+    fn a_save_from_before_bonus_missions_gets_those_of_its_steps() {
+        let extras = || QuestExtras {
+            steps: HashMap::from([(1, bonus_task(1, BonusTrigger::StartWhenCurrent))]),
+            ..Default::default()
+        };
+        let list = || {
+            let mut bonus = mission(BONUS, 9);
+            bonus.repeatable = true;
+            vec![mission(PARENT, 3), bonus]
+        };
+        let (missions, _, mut watch) = setup(list(), vec![(PARENT, extras())]);
+        let mut log = Log::from_text(&format!("{PARENT:016x} 1\n")).0;
+        let w = watch.update(&missions, &mut log, &[], NOW, 16);
+        assert_eq!(
+            w.notes,
+            [Note::Started {
+                quest: BONUS,
+                step: 1
+            }]
+        );
+        assert_eq!(log.bonus_parent(BONUS), Some(PARENT));
+        // One finished before stays finished, even if it repeats.
+        for before in ["done", "finished"] {
+            let line = match before {
+                "done" => format!("{BONUS:016x} done\n"),
+                _ => format!("finished {BONUS:016x}\n"),
+            };
+            let mut log = Log::from_text(&format!("{PARENT:016x} 1\n{line}")).0;
+            let w = watch.update(&missions, &mut log, &[], NOW, 16);
+            assert!(w.notes.is_empty(), "{before}");
+            assert_eq!(log.step(BONUS), None);
+        }
+    }
+
+    #[test]
+    fn a_mission_that_leaves_the_log_is_saved() {
+        let (missions, mut log, mut watch) = setup(vec![mission(PARENT, 2)], vec![]);
+        missions.grant(&mut log, PARENT);
+        watch.update(&missions, &mut log, &[], NOW, 16);
+        assert!(!watch.update(&missions, &mut log, &[], NOW, 16).save);
+        log.abandon(PARENT);
+        assert!(watch.update(&missions, &mut log, &[], NOW, 16).save);
+        assert!(!watch.update(&missions, &mut log, &[], NOW, 16).save);
+    }
+
+    #[test]
+    fn the_log_is_saved_every_few_seconds_while_a_timer_can_fail_it() {
+        let timed = |fail_objects| QuestExtras {
+            steps: HashMap::from([(
+                1,
+                StepExtras {
+                    fail_time: Some(60),
+                    fail_objects,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        for (fails, saves) in [(vec![TIMER_OBJECT], 2), (vec![], 0)] {
+            let list = vec![(PARENT, timed(fails))];
+            let (missions, mut log, mut watch) = setup(vec![mission(PARENT, 2)], list);
+            missions.grant(&mut log, PARENT);
+            assert!(watch.update(&missions, &mut log, &[], NOW, 16).save);
+            let saved = (0..11)
+                .filter(|_| watch.update(&missions, &mut log, &[], NOW, 1_000).save)
+                .count();
+            assert_eq!(saved, saves);
+        }
+    }
+
+    #[test]
+    fn a_finish_time_ahead_of_the_clock_does_not_count_twice() {
+        const DAY: i64 = 86_400;
+        let extras = QuestExtras {
+            repeat_interval: Some(8),
+            repeat_amount: 1,
+            ..Default::default()
+        };
+        let mut daily = mission(PARENT, 1);
+        daily.repeatable = true;
+        let (mut missions, mut log, mut watch) = setup(vec![daily], vec![(PARENT, extras)]);
+        let every_day = Interval {
+            resets: 127,
+            playable: 127,
+        };
+        missions.set_intervals(Intervals::from_list(&[(8, every_day)]));
+        // It is finished while the clock is five days ahead.
+        missions.grant(&mut log, PARENT);
+        watch.update(&missions, &mut log, &[], NOW + 5 * DAY, 0);
+        log.finish(PARENT);
+        watch.update(&missions, &mut log, &[], NOW + 5 * DAY, 0);
+        // The clock is put right, and the wait is one day.
+        watch.update(&missions, &mut log, &[], NOW, 0);
+        assert!(log.is_held_back(PARENT));
+        let w = watch.update(&missions, &mut log, &[], NOW + DAY, 0);
+        assert!(w.save);
+        assert!(!log.is_held_back(PARENT));
+        // The clock reaches the finish time.
+        watch.update(&missions, &mut log, &[], NOW + 5 * DAY + 1, 0);
+        assert!(!log.is_held_back(PARENT));
+        assert_eq!(log.times_finished(PARENT), 1);
+    }
+
+    #[test]
+    fn a_mission_of_another_weekday_is_held_back() {
+        let extras = QuestExtras {
+            repeat_interval: Some(6),
+            repeat_amount: 1,
+            ..Default::default()
+        };
+        let mut friday = mission(PARENT, 1);
+        friday.repeatable = true;
+        let (mut missions, mut log, mut watch) = setup(vec![friday], vec![(PARENT, extras)]);
+        let fridays = Interval {
+            resets: 32,
+            playable: 32,
+        };
+        missions.set_intervals(Intervals::from_list(&[(6, fridays)]));
+        // `NOW` is a Tuesday.
+        watch.update(&missions, &mut log, &[], NOW + 1, 0);
+        assert!(log.is_held_back(PARENT));
+        watch.update(&missions, &mut log, &[], NOW + 3 * 86_400, 0);
+        assert!(!log.is_held_back(PARENT));
     }
 
     #[test]
@@ -718,7 +939,7 @@ mod tests {
         assert_eq!(missions.grant(&mut log, PARENT), Some(1));
     }
 
-    /// The three missions named in the task, read from the game's own files.
+    /// Missions read from the game's own files.
     #[test]
     fn real_missions_with_a_bonus_a_failure_and_an_abandon_script() {
         let Some(install) =
@@ -743,6 +964,22 @@ mod tests {
         log.set_step(blizz, 8);
         watch.update(&missions, &mut log, &[], NOW, 16);
         assert!(log.step(winter).is_some(), "the bonus mission started");
+
+        // The bonus mission starts at step 3, and the last step ends it.
+        let ground = find("qst.location.ord_mantell.class.trooper.hit_the_ground_running");
+        let village = find("qst.location.ord_mantell.bonus.solo.taking_back_dreliad_village");
+        let (mut log, mut watch) = start();
+        log.take(ground);
+        log.set_step(ground, 3);
+        watch.update(&missions, &mut log, &[], NOW, 16);
+        assert!(log.step(village).is_some());
+        log.set_step(ground, 8);
+        watch.update(&missions, &mut log, &[], NOW, 16);
+        assert!(log.step(village).is_some());
+        log.finish(ground);
+        let w = watch.update(&missions, &mut log, &[], NOW, 16);
+        assert!(w.notes.contains(&Note::Ended { quest: village }));
+        assert_eq!(log.step(village), None);
 
         let pulse = find("qst.daily_area.ziost.world.dead_pulse");
         let (mut log, mut watch) = start();
