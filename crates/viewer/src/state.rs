@@ -772,7 +772,9 @@ pub struct AreaStages(pub Vec<swtor_story::cutscene::PlacedStage>);
 /// The area's placeable spawners, by spawner name (in `fqn`), where they
 /// stand and how they turn: the anchors a cutscene's own placeables play
 /// their clips from (the Knight's arrival dropship from Tython's
-/// `rep_dropship` spawner below the landing pad).
+/// `rep_dropship` spawner below the landing pad). The spawners that mark a
+/// medical center or a respawn place are here too, whatever their kind, so
+/// that a script can open and close them.
 #[derive(Resource, Default)]
 pub struct AreaPropSpawners(pub Vec<swtor_story::cutscene::PlacedStage>);
 

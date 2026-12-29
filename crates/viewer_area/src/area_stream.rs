@@ -4021,7 +4021,12 @@ pub fn show_area(
                 commands.insert_resource(viewer::AreaPropSpawners(
                     spawners
                         .iter()
-                        .filter(|s| s.kind == viewer::model::SpawnerKind::Placeable)
+                        // `Set MedCenter Enable` finds the medical centers
+                        // here too, and some are of another kind.
+                        .filter(|s| {
+                            s.kind == viewer::model::SpawnerKind::Placeable
+                                || is_med_center(s)
+                        })
                         .map(|s| swtor_story::cutscene::PlacedStage {
                             // The spawner's whole record path: two classes'
                             // intros on Hutta each place an `intro_transport`.
@@ -13552,6 +13557,25 @@ mod m4_tests {
     }
 }
 
+/// Whether a defeated player can return to where this spawner stands: a
+/// planet's medical center or a flashpoint's respawn place. The medical droids
+/// that stand beside them do not count.
+fn is_med_center(spawner: &viewer::model::Spawner) -> bool {
+    let fqn = spawner.fqn.to_ascii_lowercase();
+    let name = spawner.name.to_ascii_lowercase();
+    if fqn.contains("medic_droid")
+        || fqn.contains("medcenter_droid")
+        || name.ends_with("_medic_droid")
+    {
+        return false;
+    }
+    fqn.contains(".medcenter.")
+        || (spawner.encounter.is_none()
+            && [&fqn, &name]
+                .iter()
+                .any(|n| n.contains("medcenter") || n.contains("respawn")))
+}
+
 /// Extracts medical center and flashpoint respawn markers (in sim centimetres)
 /// from area spawners and `area.dat` paths.
 ///
@@ -13569,25 +13593,8 @@ pub fn collect_med_centers(
         }
     };
     if let Some(spawners) = spawners {
-        for s in spawners {
-            let fqn = s.fqn.to_ascii_lowercase();
-            let name = s.name.to_ascii_lowercase();
-            if fqn.ends_with("_medic_droid")
-                || fqn.contains("medic_droid")
-                || fqn.contains("medcenter_droid")
-                || name.ends_with("_medic_droid")
-            {
-                continue;
-            }
-            let is_medcenter = fqn.contains(".medcenter.");
-            let is_respawn_spawner = s.encounter.is_none()
-                && (fqn.contains("medcenter")
-                    || fqn.contains("respawn")
-                    || name.contains("medcenter")
-                    || name.contains("respawn"));
-            if is_medcenter || is_respawn_spawner {
-                push_unique(viewer::from_bevy(Vec3::from(s.position)).map(|x| x.round() as i32));
-            }
+        for s in spawners.iter().filter(|s| is_med_center(s)) {
+            push_unique(viewer::from_bevy(Vec3::from(s.position)).map(|x| x.round() as i32));
         }
     }
     for path in paths {
@@ -13632,8 +13639,64 @@ mod sky_order_tests {
 }
 
 #[cfg(test)]
+mod phase_context_tests {
+    use super::{build_player_phase_context, level_and_effects_fingerprint};
+    use swtor_combat_data::conditions::Fact;
+
+    fn effect(name: &str, stacks: u32) -> sim::aura::Aura {
+        let mut def = sim::aura::AuraDef::new(play::rotation::ability(name), 1_000);
+        def.tags = vec![-77];
+        sim::aura::Aura {
+            def,
+            source: sim::demo::PLAYER,
+            target: sim::demo::PLAYER,
+            stacks,
+            started: 0,
+            ends: 1_000,
+            next_tick: 0,
+            absorb_left: Default::default(),
+            health_added: Default::default(),
+            charges: 0,
+            ticks: 0,
+            cut: false,
+        }
+    }
+
+    #[test]
+    fn the_players_place_and_effects_are_known() {
+        let mut game = crate::config::new_game(false);
+        game.world.auras.push(effect("abl.test.carrying", 1));
+        let at = |area: &str| build_player_phase_context(&game, area, None, None, None, None);
+        let known = at("4611686027681070173").cond_ctx;
+        assert_eq!(known.area_id, Some(4_611_686_027_681_070_173));
+        let carrying = play::rotation::ability("abl.test.carrying").0;
+        assert!(known.effects.contains(&carrying));
+        assert!(known.effect_tags.contains(&-77));
+        assert!(known.filled.contains(&Fact::Effects));
+        assert_eq!(at("").cond_ctx.area_id, None);
+    }
+
+    #[test]
+    fn the_fingerprint_follows_the_level_and_the_effects() {
+        let mut game = crate::config::new_game(false);
+        game.world.auras.clear();
+        let bare = level_and_effects_fingerprint(&game);
+        game.world.auras.push(effect("abl.test.a", 1));
+        let one = level_and_effects_fingerprint(&game);
+        assert_ne!(bare, one);
+        // More stacks are the same effect.
+        game.world.auras[0].stacks = 3;
+        assert_eq!(level_and_effects_fingerprint(&game), one);
+        game.world.auras.clear();
+        assert_eq!(level_and_effects_fingerprint(&game), bare);
+        game.player_level = game.player_level.wrapping_add(1);
+        assert_ne!(level_and_effects_fingerprint(&game), bare);
+    }
+}
+
+#[cfg(test)]
 mod med_center_tests {
-    use super::collect_med_centers;
+    use super::{collect_med_centers, is_med_center};
 
     fn spawner(name: &str, fqn: &str, pos: [f32; 3]) -> viewer::model::Spawner {
         viewer::model::Spawner {
@@ -13646,6 +13709,16 @@ mod med_center_tests {
             position: pos,
             rotation: fmt_swtor::math::Quat::IDENTITY,
         }
+    }
+
+    #[test]
+    fn a_medical_center_of_any_kind_of_spawner_counts() {
+        let mut center = spawner("med", "spn.location.hoth.medcenter.aurek", [0.0; 3]);
+        assert!(is_med_center(&center));
+        center.kind = viewer::model::SpawnerKind::Creature;
+        assert!(is_med_center(&center));
+        let crate_ = spawner("crate", "spn.location.hoth.crate", [0.0; 3]);
+        assert!(!is_med_center(&crate_));
     }
 
     #[test]
