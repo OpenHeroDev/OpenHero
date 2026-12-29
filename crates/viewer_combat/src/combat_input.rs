@@ -1193,9 +1193,7 @@ pub fn sync_hydra_placeable_states(
                     .or_else(|| {
                         ps.0.placeable_states.iter().find_map(|(k, v)| {
                             (viewer_area::hydra_runner::actors::target_matches(&item.record, k)
-                                || viewer_area::hydra_runner::actors::target_matches(
-                                    &item.name, k,
-                                ))
+                                || viewer_area::hydra_runner::actors::target_matches(&item.name, k))
                             .then_some(v)
                         })
                     })
@@ -2717,6 +2715,10 @@ pub fn act(g: &mut Game, f: &Frame) {
                 g.menu.gameplay.action_shoulder_left = !g.menu.gameplay.action_shoulder_left;
                 g.rig.swap_shoulder();
             }
+            Action::SwapShoulder => {
+                let side = &mut g.menu.gameplay.camera_side_offset;
+                *side = -*side;
+            }
             Action::BarSwap if action_mode => {
                 ensure_action_bars_populated(g);
                 g.action_bars.swap_cooldown_ms =
@@ -3129,6 +3131,8 @@ pub fn steer(g: &mut Game, f: &Frame, dt: f32) {
     };
     g.rig.set_shoulder_offset(signed_off);
     g.rig.vertical_offset = g.menu.gameplay.action_vertical_offset;
+    g.rig.plain_shoulder = g.menu.gameplay.camera_side_offset;
+    g.rig.plain_vertical = g.menu.gameplay.camera_vertical_offset;
     g.rig.shoulder_swap_rate = action_tuned.shoulder_swap_rate;
     g.rig.update_shoulder(dt);
     // The camera eases to the distance the wheel asked for.

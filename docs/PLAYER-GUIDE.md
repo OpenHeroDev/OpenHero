@@ -116,9 +116,12 @@ installed addons are at the top of its list, and these pages are under them:
 
 - **Combat:** the combat style, turning to face your target, and the class
   trainer.
+- **Camera:** how far to the side and how high the camera stands. The Classic
+  and Tactical styles share one pair of settings, and the Action style has its
+  own.
 - **Tactical Style:** autoattack, quickbars 1 and 2, and which lower corner your
   frame is in.
-- **Action Style:** the camera, controls and display of the Action style.
+- **Action Style:** the controls and display of the Action style.
 - **Lightsaber Effects:** lightsaber marks, the smear behind a fast swing, rounded
   blades and dismemberment.
 - **Interface:** the size of the floating combat text, where subtitles stand and

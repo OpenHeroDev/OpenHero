@@ -92,6 +92,12 @@ pub enum Row {
     ActionShoulderOffset,
     /// Action camera vertical offset above eye height in metres (`-0.5` to `0.5`).
     ActionVerticalOffset,
+    /// How far to the side the other styles' camera stands, in metres (`-1.0`
+    /// to `1.0`, rightwards).
+    CameraSideOffset,
+    /// How far over eye height the other styles' camera stands, in metres
+    /// (`-0.5` to `0.5`).
+    CameraVerticalOffset,
     /// Which shoulder the Action camera sits over (`Right` or `Left`).
     ActionShoulderSide,
     /// Whether Action Sprint and Roll Dodge widen vertical FOV dynamically.
@@ -160,6 +166,8 @@ pub const ROWS: &[Row] = &[
     Row::SkinNormalStrength,
     Row::ActionShoulderOffset,
     Row::ActionVerticalOffset,
+    Row::CameraSideOffset,
+    Row::CameraVerticalOffset,
     Row::ActionShoulderSide,
     Row::ActionDynamicFov,
     Row::ActionFreeOrbitOoc,
@@ -865,6 +873,11 @@ pub struct Gameplay {
     pub action_shoulder_offset: f32,
     /// Action camera vertical offset above eye height in metres (`-0.5` to `0.5`).
     pub action_vertical_offset: f32,
+    /// How far to the right the Classic and Tactical styles' camera stands, in
+    /// metres (`-1.0` to `1.0`).
+    pub camera_side_offset: f32,
+    /// How far over eye height it stands, in metres (`-0.5` to `0.5`).
+    pub camera_vertical_offset: f32,
     /// When true, the Action camera sits over the left shoulder instead of the right.
     pub action_shoulder_left: bool,
     /// When true, Action Sprint and Roll Dodge widen vertical FOV dynamically.
@@ -935,6 +948,8 @@ impl Default for Gameplay {
             unlock_all_appearances: false,
             action_shoulder_offset: 0.55,
             action_vertical_offset: 0.15,
+            camera_side_offset: 0.0,
+            camera_vertical_offset: 0.0,
             action_shoulder_left: false,
             action_dynamic_fov: true,
             action_free_orbit_ooc: false,
@@ -1132,7 +1147,7 @@ impl Gameplay {
     /// One line per setting, for the `gameplay.txt` file.
     pub fn to_text(self) -> String {
         format!(
-            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
+            "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
             self.loadout_key(),
             self.discipline_key(),
             self.utilities_text(),
@@ -1157,6 +1172,8 @@ impl Gameplay {
             u8::from(self.unlock_all_appearances),
             self.action_shoulder_offset.clamp(0.0, 1.0),
             self.action_vertical_offset.clamp(-0.5, 0.5),
+            self.camera_side_offset.clamp(-1.0, 1.0),
+            self.camera_vertical_offset.clamp(-0.5, 0.5),
             u8::from(self.action_shoulder_left),
             u8::from(self.action_dynamic_fov),
             u8::from(self.action_free_orbit_ooc),
@@ -1293,6 +1310,20 @@ impl Gameplay {
                         && v.is_finite()
                     {
                         out.action_vertical_offset = (v.clamp(-0.5, 0.5) * 100.0).round() / 100.0;
+                    }
+                }
+                "camera_side_offset" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.camera_side_offset = (v.clamp(-1.0, 1.0) * 100.0).round() / 100.0;
+                    }
+                }
+                "camera_vertical_offset" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.camera_vertical_offset = (v.clamp(-0.5, 0.5) * 100.0).round() / 100.0;
                     }
                 }
                 "action_shoulder_left" => {
@@ -2017,6 +2048,30 @@ impl Menu {
                             self.gameplay.action_vertical_offset
                         );
                     }
+                    Row::CameraSideOffset => {
+                        step(
+                            &mut self.gameplay.camera_side_offset,
+                            0.05 * sign,
+                            -1.0,
+                            1.0,
+                        );
+                        self.note = format!(
+                            "Camera side offset: {:.2} m.",
+                            self.gameplay.camera_side_offset
+                        );
+                    }
+                    Row::CameraVerticalOffset => {
+                        step(
+                            &mut self.gameplay.camera_vertical_offset,
+                            0.05 * sign,
+                            -0.5,
+                            0.5,
+                        );
+                        self.note = format!(
+                            "Camera vertical offset: {:.2} m.",
+                            self.gameplay.camera_vertical_offset
+                        );
+                    }
                     Row::ActionShoulderSide => {
                         self.gameplay.action_shoulder_left = !self.gameplay.action_shoulder_left;
                         self.note = format!(
@@ -2386,6 +2441,14 @@ impl Menu {
             Row::ActionShoulderOffset => (
                 "Action shoulder offset".into(),
                 format!("{:.2} m", self.gameplay.action_shoulder_offset),
+            ),
+            Row::CameraSideOffset => (
+                "Camera side offset".into(),
+                format!("{:.2} m", self.gameplay.camera_side_offset),
+            ),
+            Row::CameraVerticalOffset => (
+                "Camera vertical offset".into(),
+                format!("{:.2} m", self.gameplay.camera_vertical_offset),
             ),
             Row::ActionVerticalOffset => (
                 "Action vertical offset".into(),
@@ -3078,6 +3141,8 @@ mod tests {
         let g = Gameplay {
             action_shoulder_offset: 0.75,
             action_vertical_offset: -0.1,
+            camera_side_offset: -0.35,
+            camera_vertical_offset: 0.2,
             action_shoulder_left: true,
             action_dynamic_fov: false,
             action_free_orbit_ooc: true,

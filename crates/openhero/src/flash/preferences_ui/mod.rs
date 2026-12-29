@@ -269,6 +269,8 @@ pub(crate) enum SliderId {
     DeadZone,
     ActionShoulderOffset,
     ActionVerticalOffset,
+    CameraSideOffset,
+    CameraVerticalOffset,
     ActionReticleOpacity,
     HudScale,
     FlytextScale,
@@ -1329,7 +1331,8 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
         SliderId::StickSpeed => (0.5, 8.0, 0.1),
         SliderId::DeadZone => (0.0, 0.5, 0.02),
         SliderId::ActionShoulderOffset => (0.0, 1.0, 0.05),
-        SliderId::ActionVerticalOffset => (-0.5, 0.5, 0.05),
+        SliderId::ActionVerticalOffset | SliderId::CameraVerticalOffset => (-0.5, 0.5, 0.05),
+        SliderId::CameraSideOffset => (-1.0, 1.0, 0.05),
         SliderId::ActionReticleOpacity => (0.1, 1.0, 0.05),
         SliderId::HudScale => (0.5, 1.5, 0.05),
         SliderId::FlytextScale => (0.5, 2.0, 0.05),
@@ -1369,6 +1372,8 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::DeadZone => s.pad_profile.dead_zone,
         SliderId::ActionShoulderOffset => gp.action_shoulder_offset,
         SliderId::ActionVerticalOffset => gp.action_vertical_offset,
+        SliderId::CameraSideOffset => gp.camera_side_offset,
+        SliderId::CameraVerticalOffset => gp.camera_vertical_offset,
         SliderId::ActionReticleOpacity => gp.action_reticle_opacity,
         SliderId::HudScale => s.hud_scale,
         SliderId::FlytextScale => s.flytext_scale,
@@ -1396,7 +1401,10 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         SliderId::ShadowDistance | SliderId::GrassDistance => format!("{} m", val.round() as u32),
         SliderId::DismembermentRate => format!("{}%", val.round() as u32),
         SliderId::AbilityQueueMs => format!("{} ms", val.round() as u32),
-        SliderId::ActionShoulderOffset | SliderId::ActionVerticalOffset => format!("{val:.2} m"),
+        SliderId::ActionShoulderOffset
+        | SliderId::ActionVerticalOffset
+        | SliderId::CameraSideOffset
+        | SliderId::CameraVerticalOffset => format!("{val:.2} m"),
         SliderId::ActionReticleOpacity
         | SliderId::HudScale
         | SliderId::FlytextScale
@@ -1450,6 +1458,12 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         }
         SliderId::ActionVerticalOffset => {
             s.gameplay.action_vertical_offset = (v * 100.0).round() / 100.0;
+        }
+        SliderId::CameraSideOffset => {
+            s.gameplay.camera_side_offset = (v * 100.0).round() / 100.0;
+        }
+        SliderId::CameraVerticalOffset => {
+            s.gameplay.camera_vertical_offset = (v * 100.0).round() / 100.0;
         }
         SliderId::ActionReticleOpacity => {
             s.gameplay.action_reticle_opacity = (v * 100.0).round() / 100.0;

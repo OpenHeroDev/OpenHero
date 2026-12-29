@@ -1322,6 +1322,7 @@ fn build_feature_page(
 ) {
     match cat {
         FeatureCategory::Combat => build_combat_page(parent, ctx, snap),
+        FeatureCategory::Camera => build_camera_page(parent, ctx, snap),
         FeatureCategory::TacticalStyle => build_tactical_page(parent, ctx, snap),
         FeatureCategory::ActionStyle => build_action_page(parent, ctx, snap),
         FeatureCategory::LightsaberEffects => build_lightsaber_page(parent, ctx, snap),
@@ -1381,13 +1382,33 @@ fn build_tactical_page(
     });
 }
 
-fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
-    section_card(parent, ctx, "CAMERA", |card| {
+fn build_camera_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
+    section_card(parent, ctx, "CLASSIC & TACTICAL STYLES", |card| {
         note(
             card,
             ctx,
-            "The settings on this page apply while Combat Style is set to Action.",
+            "A side offset over 0 moves the camera to the right, and one under 0 to the left. SWTOR's own camera has both at 0.",
         );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Camera Side Offset",
+                SliderId::CameraSideOffset,
+                true,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Camera Vertical Offset",
+                SliderId::CameraVerticalOffset,
+                true,
+            );
+        });
+    });
+    section_card(parent, ctx, "ACTION STYLE", |card| {
         control_row(card, ctx, |r| {
             draw_slider(
                 r,
@@ -1417,7 +1438,15 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             ],
         );
     });
+}
+
+fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
     section_card(parent, ctx, "CONTROLS", |card| {
+        note(
+            card,
+            ctx,
+            "The settings on this page apply while Combat Style is set to Action.",
+        );
         control_row(card, ctx, |r| {
             draw_dropdown(
                 r,

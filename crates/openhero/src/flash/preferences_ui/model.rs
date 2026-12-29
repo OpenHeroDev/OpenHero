@@ -94,6 +94,7 @@ impl GameCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FeatureCategory {
     Combat,
+    Camera,
     TacticalStyle,
     ActionStyle,
     LightsaberEffects,
@@ -103,8 +104,9 @@ pub(crate) enum FeatureCategory {
 }
 
 impl FeatureCategory {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Combat,
+        Self::Camera,
         Self::TacticalStyle,
         Self::ActionStyle,
         Self::LightsaberEffects,
@@ -116,6 +118,7 @@ impl FeatureCategory {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Combat => "COMBAT",
+            Self::Camera => "CAMERA",
             Self::TacticalStyle => "TACTICAL STYLE",
             Self::ActionStyle => "ACTION STYLE",
             Self::LightsaberEffects => "LIGHTSABER EFFECTS",
@@ -612,17 +615,21 @@ impl PreferencesDraft {
                 gp.auto_face_target = def.auto_face_target;
                 gp.random_flurry = def.random_flurry;
             }
+            FeatureCategory::Camera => {
+                gp.camera_side_offset = def.camera_side_offset;
+                gp.camera_vertical_offset = def.camera_vertical_offset;
+                gp.action_shoulder_offset = def.action_shoulder_offset;
+                gp.action_vertical_offset = def.action_vertical_offset;
+                gp.action_shoulder_left = def.action_shoulder_left;
+                gp.action_dynamic_fov = def.action_dynamic_fov;
+                gp.action_free_orbit_ooc = def.action_free_orbit_ooc;
+            }
             FeatureCategory::TacticalStyle => {
                 gp.tactical_auto_attack = def.tactical_auto_attack;
                 gp.tactical_quickbars = def.tactical_quickbars;
                 gp.tactical_swap_corners = def.tactical_swap_corners;
             }
             FeatureCategory::ActionStyle => {
-                gp.action_shoulder_offset = def.action_shoulder_offset;
-                gp.action_vertical_offset = def.action_vertical_offset;
-                gp.action_shoulder_left = def.action_shoulder_left;
-                gp.action_dynamic_fov = def.action_dynamic_fov;
-                gp.action_free_orbit_ooc = def.action_free_orbit_ooc;
                 gp.quick_cast_ground = def.quick_cast_ground;
                 gp.action_double_tap_dodge = def.action_double_tap_dodge;
                 gp.action_hold_repeat_light = def.action_hold_repeat_light;

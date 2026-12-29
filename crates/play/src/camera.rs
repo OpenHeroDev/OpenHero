@@ -45,6 +45,10 @@ pub struct Rig {
     pub shoulder_offset: f32,
     /// Configured vertical offset above `EYE_HEIGHT` in Action Mode (metres).
     pub vertical_offset: f32,
+    /// The same two offsets for the plain orbit camera, which the other
+    /// styles use. SWTOR's own camera has none.
+    pub plain_shoulder: f32,
+    pub plain_vertical: f32,
     /// Easing rate (per second) for `shoulder` transitions.
     pub shoulder_swap_rate: f32,
     /// The cursor is free (classic, or `ShowCursor` held in action mode).
@@ -64,6 +68,8 @@ impl Default for Rig {
             shoulder: 0.0,
             shoulder_offset: DEFAULT_SHOULDER_OFFSET,
             vertical_offset: DEFAULT_VERTICAL_OFFSET,
+            plain_shoulder: 0.0,
+            plain_vertical: 0.0,
             shoulder_swap_rate: DEFAULT_SHOULDER_SWAP_RATE,
             cursor_free: true,
             cursor_released: false,
@@ -246,12 +252,11 @@ impl Rig {
 
     /// Target horizontal shoulder offset for the current mode.
     pub fn target_shoulder(&self) -> f32 {
-        if self.mode == Mode::Action {
-            self.shoulder_offset
-                .clamp(MIN_SHOULDER_OFFSET, MAX_SHOULDER_OFFSET)
-        } else {
-            0.0
+        match self.mode {
+            Mode::Action => self.shoulder_offset,
+            Mode::Classic => self.plain_shoulder,
         }
+        .clamp(MIN_SHOULDER_OFFSET, MAX_SHOULDER_OFFSET)
     }
 
     /// Smoothly eases `shoulder` toward `target_shoulder()` at `shoulder_swap_rate` per second.
@@ -365,14 +370,13 @@ pub const WINDOW_HEIGHT: u32 = (WINDOW_WIDTH as f32 / ASPECT) as u32;
 
 /// Where the orbit camera stands and what it looks at, in `play`'s space
 /// (metres, x right, y forward, z up): the character's feet, raised to eye
-/// height (plus `vertical_offset` in Action Mode), are the focus; the camera
+/// height (plus the mode's vertical offset), are the focus; the camera
 /// sits `distance` behind it and `shoulder` to its right.
 pub fn orbit(rig: &Rig, feet: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let forward = rig.forward();
-    let extra_z = if rig.mode == Mode::Action {
-        rig.vertical_offset
-    } else {
-        0.0
+    let extra_z = match rig.mode {
+        Mode::Action => rig.vertical_offset,
+        Mode::Classic => rig.plain_vertical,
     };
     let focus = [feet[0], feet[1], feet[2] + EYE_HEIGHT + extra_z];
     // right = forward × up, with up straight up, flattened: a camera looking
@@ -443,6 +447,22 @@ mod tests {
         assert!((r.target_shoulder() + 0.55).abs() < 1e-6);
         let s2 = r.update_shoulder(0.05);
         assert!(s2 < 0.55 && s2 > -0.55, "easing toward left shoulder: {s2}");
+    }
+
+    #[test]
+    fn the_plain_camera_has_offsets_of_its_own() {
+        let mut r = Rig {
+            plain_shoulder: -0.4,
+            plain_vertical: 0.3,
+            shoulder_swap_rate: 0.0,
+            ..Rig::default()
+        };
+        assert_eq!(r.update_shoulder(0.02), -0.4);
+        let (raised, _) = orbit(&r, [0.0; 3]);
+        r.plain_vertical = 0.0;
+        assert!((raised[2] - orbit(&r, [0.0; 3]).0[2] - 0.3).abs() < 1e-5);
+        r.toggle();
+        assert_eq!(r.update_shoulder(0.02), DEFAULT_SHOULDER_OFFSET);
     }
 
     #[test]
