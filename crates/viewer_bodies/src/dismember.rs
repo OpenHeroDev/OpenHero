@@ -1,7 +1,7 @@
 //! A lightsaber's killing blow that cuts a part off.
 //!
 //! Adapted from KJK's joint cuts (MIT, see `THIRD_PARTY_NOTICES.md`). SWTOR
-//! has no such effect. The Dismemberment option on the Graphics page turns it
+//! has no such effect. The Dismemberment option on the Lightsaber Effects page turns it
 //! on, and it is off by default.
 //!
 //! - About one killing blow in three cuts: the head, the waist, an arm, a

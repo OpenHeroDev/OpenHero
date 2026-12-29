@@ -50,14 +50,14 @@ impl PrefsTab {
     }
 }
 
-/// Built-in sidebar categories under the `GAME` tab.
+/// Built-in sidebar categories under the `GAME` tab: the settings SWTOR has
+/// as well, OpenHero's other graphics settings, and the testing tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum GameCategory {
     #[default]
     Graphics,
     ControlsCamera,
     UserInterface,
-    Menubar,
     Nameplates,
     Sound,
     SocialChat,
@@ -65,11 +65,10 @@ pub(crate) enum GameCategory {
 }
 
 impl GameCategory {
-    pub(crate) const BUILTIN: [Self; 8] = [
+    pub(crate) const BUILTIN: [Self; 7] = [
         Self::Graphics,
         Self::ControlsCamera,
         Self::UserInterface,
-        Self::Menubar,
         Self::Nameplates,
         Self::Sound,
         Self::SocialChat,
@@ -81,11 +80,48 @@ impl GameCategory {
             Self::Graphics => "GRAPHICS",
             Self::ControlsCamera => "CONTROLS & CAMERA",
             Self::UserInterface => "USER INTERFACE",
-            Self::Menubar => "MENUBAR",
             Self::Nameplates => "NAMEPLATES",
             Self::Sound => "SOUND",
             Self::SocialChat => "SOCIAL & CHAT",
             Self::Testing => "TESTING",
+        }
+    }
+}
+
+/// Sidebar categories under the `ADDONS` tab for OpenHero's own features,
+/// which SWTOR does not have. Its other graphics settings are on the
+/// Graphics page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FeatureCategory {
+    Combat,
+    TacticalStyle,
+    ActionStyle,
+    LightsaberEffects,
+    Interface,
+    Menubar,
+    Gamepad,
+}
+
+impl FeatureCategory {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Combat,
+        Self::TacticalStyle,
+        Self::ActionStyle,
+        Self::LightsaberEffects,
+        Self::Interface,
+        Self::Menubar,
+        Self::Gamepad,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Combat => "COMBAT",
+            Self::TacticalStyle => "TACTICAL STYLE",
+            Self::ActionStyle => "ACTION STYLE",
+            Self::LightsaberEffects => "LIGHTSABER EFFECTS",
+            Self::Interface => "INTERFACE",
+            Self::Menubar => "MENUBAR",
+            Self::Gamepad => "GAMEPAD",
         }
     }
 }
@@ -141,6 +177,7 @@ pub(crate) enum SidebarItem {
     Game(GameCategory),
     KeyBind(KeyBindCategory),
     AddonsInstalled,
+    Feature(FeatureCategory),
     CustomPage { tab: String, page: String },
 }
 
@@ -150,7 +187,21 @@ impl SidebarItem {
             Self::Game(cat) => cat.label().to_string(),
             Self::KeyBind(cat) => cat.label().to_string(),
             Self::AddonsInstalled => "INSTALLED ADDONS".to_string(),
+            Self::Feature(cat) => cat.label().to_string(),
             Self::CustomPage { page, .. } => page.to_ascii_uppercase(),
+        }
+    }
+
+    /// The heading the sidebar puts over a run of these items, on a tab that
+    /// has more than one kind.
+    pub(crate) fn heading(&self) -> Option<&'static str> {
+        match self {
+            Self::AddonsInstalled => Some("ADDONS"),
+            Self::Feature(_) => Some("OPENHERO FEATURES"),
+            Self::CustomPage { tab, .. } if tab.eq_ignore_ascii_case("Addons") => {
+                Some("ADDON SETTINGS")
+            }
+            _ => None,
         }
     }
 
@@ -159,7 +210,7 @@ impl SidebarItem {
     pub(crate) fn is_immediate(&self) -> bool {
         matches!(
             self,
-            Self::AddonsInstalled | Self::Game(GameCategory::Menubar)
+            Self::AddonsInstalled | Self::Feature(FeatureCategory::Menubar)
         )
     }
 }
@@ -191,6 +242,7 @@ pub(crate) fn sidebar_items(tab: PrefsTab, custom_pages: &[CustomOptionPage]) ->
         }
         PrefsTab::Addons => {
             items.push(SidebarItem::AddonsInstalled);
+            items.extend(FeatureCategory::ALL.map(SidebarItem::Feature));
             for cp in custom_pages {
                 if cp.tab.eq_ignore_ascii_case("Addons") {
                     items.push(SidebarItem::CustomPage {
@@ -428,7 +480,18 @@ impl PreferencesDraft {
             SidebarItem::Game(GameCategory::Graphics) => {
                 let def_gp = Gameplay::default();
                 self.draft.display = Display::default();
-                self.draft.gameplay.graphics = def_gp.graphics;
+                // The lightsaber effects have a page of their own.
+                let now = self.draft.gameplay.graphics;
+                self.draft.gameplay.graphics = opts::Graphics {
+                    saber_marks: now.saber_marks,
+                    saber_smear: now.saber_smear,
+                    round_sabers: now.round_sabers,
+                    dismemberment: now.dismemberment,
+                    decapitation: now.decapitation,
+                    animated_deaths: now.animated_deaths,
+                    dismemberment_rate: now.dismemberment_rate,
+                    ..def_gp.graphics
+                };
                 self.draft.gameplay.prop_detail = def_gp.prop_detail;
                 self.draft.gameplay.shadow_quality = def_gp.shadow_quality;
                 self.draft.gameplay.shadow_distance = def_gp.shadow_distance;
@@ -440,46 +503,19 @@ impl PreferencesDraft {
             }
             SidebarItem::Game(GameCategory::ControlsCamera) => {
                 let def_gp = Gameplay::default();
-                self.draft.style = CombatStyle::default();
-                self.draft.require_class_trainer = false;
                 self.draft.gameplay.smart_camera = def_gp.smart_camera;
                 self.draft.gameplay.ability_queue_ms = def_gp.ability_queue_ms;
-                self.draft.gameplay.auto_face_target = def_gp.auto_face_target;
                 self.draft.gameplay.auto_target_closest = def_gp.auto_target_closest;
-                self.draft.gameplay.random_flurry = def_gp.random_flurry;
-                self.draft.gameplay.tactical_auto_attack = def_gp.tactical_auto_attack;
-                self.draft.gameplay.tactical_quickbars = def_gp.tactical_quickbars;
-                self.draft.gameplay.tactical_swap_corners = def_gp.tactical_swap_corners;
-                self.draft.gameplay.action_shoulder_offset = def_gp.action_shoulder_offset;
-                self.draft.gameplay.action_vertical_offset = def_gp.action_vertical_offset;
-                self.draft.gameplay.action_shoulder_left = def_gp.action_shoulder_left;
-                self.draft.gameplay.action_dynamic_fov = def_gp.action_dynamic_fov;
-                self.draft.gameplay.action_free_orbit_ooc = def_gp.action_free_orbit_ooc;
-                self.draft.gameplay.quick_cast_ground = def_gp.quick_cast_ground;
-                self.draft.gameplay.action_double_tap_dodge = def_gp.action_double_tap_dodge;
-                self.draft.gameplay.action_hold_repeat_light = def_gp.action_hold_repeat_light;
-                self.draft.gameplay.action_bar_style = def_gp.action_bar_style;
-                self.draft.gameplay.action_reticle_opacity = def_gp.action_reticle_opacity;
-                self.draft.gameplay.action_interact_prompt = def_gp.action_interact_prompt;
-                self.draft.gameplay.action_minimal_hud = def_gp.action_minimal_hud;
-                self.draft.gameplay.action_top_compass = def_gp.action_top_compass;
                 let (def_kb, def_pad) = opts::defaults(self.draft.style);
                 self.draft.kb_profile.mouse_speed = def_kb.mouse_speed;
                 self.draft.kb_profile.invert_y = def_kb.invert_y;
-                self.draft.pad_profile.look_speed = def_pad.look_speed;
-                self.draft.pad_profile.dead_zone = def_pad.dead_zone;
                 self.draft.pad_profile.invert_y = def_pad.invert_y;
             }
             SidebarItem::Game(GameCategory::UserInterface) => {
                 self.draft.hud_profile = 0;
                 self.draft.hud_scale = 1.0;
                 self.draft.flytext_enabled = true;
-                self.draft.flytext_scale = 1.0;
-                let def_sub = SubtitleStyle::default();
-                self.draft.subtitle.above = def_sub.above;
-                self.draft.subtitle.scale = def_sub.scale;
-                self.draft.subtitle.background = def_sub.background;
-                self.draft.subtitle.speaker = def_sub.speaker;
+                self.draft.subtitle.background = SubtitleStyle::default().background;
             }
             SidebarItem::Game(GameCategory::Nameplates) => {
                 let def_gp = Gameplay::default();
@@ -488,12 +524,8 @@ impl PreferencesDraft {
                     def_gp.nameplate_show_friendly_npcs;
                 self.draft.gameplay.nameplate_show_enemy_npcs = def_gp.nameplate_show_enemy_npcs;
                 self.draft.gameplay.nameplate_show_companion = def_gp.nameplate_show_companion;
-                self.draft.gameplay.nameplate_always_show = def_gp.nameplate_always_show;
                 self.draft.gameplay.nameplate_scale_with_distance =
                     def_gp.nameplate_scale_with_distance;
-                self.draft.gameplay.nameplate_friendly_health_bar =
-                    def_gp.nameplate_friendly_health_bar;
-                self.draft.gameplay.nameplate_enemy_health_bar = def_gp.nameplate_enemy_health_bar;
                 self.draft.gameplay.nameplate_health_only_damaged =
                     def_gp.nameplate_health_only_damaged;
             }
@@ -509,6 +541,7 @@ impl PreferencesDraft {
                 self.draft.gameplay.fx_quality = def_gp.fx_quality;
                 self.draft.gameplay.fx_limit = def_gp.fx_limit;
             }
+            SidebarItem::Feature(cat) => self.reset_feature(*cat),
             SidebarItem::KeyBind(cat) => {
                 let (def_kb, def_pad) = opts::defaults(self.draft.style);
                 let (target, def_prof) = match kb_kind {
@@ -560,12 +593,72 @@ impl PreferencesDraft {
                     }
                 }
             }
-            SidebarItem::Game(
-                GameCategory::Menubar | GameCategory::Sound | GameCategory::SocialChat,
-            )
+            SidebarItem::Game(GameCategory::Sound | GameCategory::SocialChat)
             | SidebarItem::AddonsInstalled => {}
         }
         self.recompute_dirty();
+    }
+
+    /// Resets one page of OpenHero's own features.
+    fn reset_feature(&mut self, cat: FeatureCategory) {
+        let def = Gameplay::default();
+        let def_sub = SubtitleStyle::default();
+        let gp = &mut self.draft.gameplay;
+        let sub = &mut self.draft.subtitle;
+        match cat {
+            FeatureCategory::Combat => {
+                self.draft.style = CombatStyle::default();
+                self.draft.require_class_trainer = false;
+                gp.auto_face_target = def.auto_face_target;
+                gp.random_flurry = def.random_flurry;
+            }
+            FeatureCategory::TacticalStyle => {
+                gp.tactical_auto_attack = def.tactical_auto_attack;
+                gp.tactical_quickbars = def.tactical_quickbars;
+                gp.tactical_swap_corners = def.tactical_swap_corners;
+            }
+            FeatureCategory::ActionStyle => {
+                gp.action_shoulder_offset = def.action_shoulder_offset;
+                gp.action_vertical_offset = def.action_vertical_offset;
+                gp.action_shoulder_left = def.action_shoulder_left;
+                gp.action_dynamic_fov = def.action_dynamic_fov;
+                gp.action_free_orbit_ooc = def.action_free_orbit_ooc;
+                gp.quick_cast_ground = def.quick_cast_ground;
+                gp.action_double_tap_dodge = def.action_double_tap_dodge;
+                gp.action_hold_repeat_light = def.action_hold_repeat_light;
+                gp.action_bar_style = def.action_bar_style;
+                gp.action_reticle_opacity = def.action_reticle_opacity;
+                gp.action_interact_prompt = def.action_interact_prompt;
+                gp.action_minimal_hud = def.action_minimal_hud;
+                gp.action_top_compass = def.action_top_compass;
+            }
+            FeatureCategory::LightsaberEffects => {
+                let (gr, def) = (&mut gp.graphics, def.graphics);
+                gr.saber_marks = def.saber_marks;
+                gr.saber_smear = def.saber_smear;
+                gr.round_sabers = def.round_sabers;
+                gr.dismemberment = def.dismemberment;
+                gr.decapitation = def.decapitation;
+                gr.animated_deaths = def.animated_deaths;
+                gr.dismemberment_rate = def.dismemberment_rate;
+            }
+            FeatureCategory::Interface => {
+                self.draft.flytext_scale = 1.0;
+                sub.above = def_sub.above;
+                sub.scale = def_sub.scale;
+                sub.speaker = def_sub.speaker;
+                gp.nameplate_always_show = def.nameplate_always_show;
+                gp.nameplate_friendly_health_bar = def.nameplate_friendly_health_bar;
+                gp.nameplate_enemy_health_bar = def.nameplate_enemy_health_bar;
+            }
+            // Its own page puts the icons back.
+            FeatureCategory::Menubar => {}
+            FeatureCategory::Gamepad => {
+                let (_, def_pad) = opts::defaults(self.draft.style);
+                self.draft.pad_profile.look_speed = def_pad.look_speed;
+                self.draft.pad_profile.dead_zone = def_pad.dead_zone;
+            }
+        }
     }
 
     /// Commits `draft` to live engine state and persists all settings files.
@@ -1155,6 +1248,33 @@ mod tests {
         );
         assert!(draft.dirty);
 
+        // The Graphics page leaves the lightsaber effects alone, which have a
+        // page of their own.
+        let was = Gameplay::default();
+        draft.draft.gameplay.graphics.saber_marks = !was.graphics.saber_marks;
+        for (page, reset) in [
+            (SidebarItem::Game(GameCategory::Graphics), false),
+            (
+                SidebarItem::Feature(FeatureCategory::LightsaberEffects),
+                true,
+            ),
+        ] {
+            draft.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
+            let now = draft.draft.gameplay.graphics.saber_marks;
+            assert_eq!(now == was.graphics.saber_marks, reset);
+        }
+
+        // A page of OpenHero's own features resets only itself.
+        draft.draft.gameplay.tactical_swap_corners = !was.tactical_swap_corners;
+        draft.draft.gameplay.random_flurry = !was.random_flurry;
+        draft.reset_page(
+            &SidebarItem::Feature(FeatureCategory::TacticalStyle),
+            KeyBindProfileKind::KeyboardMouse,
+        );
+        let now = draft.draft.gameplay;
+        assert_eq!(now.tactical_swap_corners, was.tactical_swap_corners);
+        assert_ne!(now.random_flurry, was.random_flurry);
+
         // Cancel reverts everything back to original.
         draft.cancel();
         assert!(!draft.dirty);
@@ -1283,6 +1403,16 @@ mod tests {
         let pages = load_custom_pages();
         let addons_items = sidebar_items(PrefsTab::Addons, &pages);
         assert!(addons_items.contains(&SidebarItem::AddonsInstalled));
+        let mut headings: Vec<_> = addons_items.iter().map(|i| i.heading()).collect();
+        headings.dedup();
+        assert_eq!(
+            headings,
+            [
+                Some("ADDONS"),
+                Some("OPENHERO FEATURES"),
+                Some("ADDON SETTINGS")
+            ]
+        );
         assert!(addons_items.contains(&SidebarItem::CustomPage {
             tab: "Addons".to_string(),
             page: "Addon Settings".to_string(),

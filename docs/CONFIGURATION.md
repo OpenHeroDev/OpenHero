@@ -22,7 +22,9 @@ option applies at once except Texture Anisotropy, which applies to textures
 loaded after the change. The distances and amounts behind each choice are
 OpenHero's own, because the game's numbers are not known.
 
-The same page has ten options that SWTOR does not have:
+OpenHero also has the options below, which SWTOR does not have. The lightsaber
+and dismemberment ones are on the Lightsaber Effects page of the Addons tab, and
+the others are on the Graphics page:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
   DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot

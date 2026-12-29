@@ -16,8 +16,8 @@ use super::super::ui_theme::{self, ButtonKind};
 use super::addons_page;
 use super::menubar_ui;
 use super::model::{
-    GameCategory, KeyBindCategory, KeyBindProfileKind, PreferencesSnapshot, PrefsTab, SidebarItem,
-    action_slots, format_binding, keybind_rows, sidebar_items,
+    FeatureCategory, GameCategory, KeyBindCategory, KeyBindProfileKind, PreferencesSnapshot,
+    PrefsTab, SidebarItem, action_slots, format_binding, keybind_rows, sidebar_items,
 };
 use super::{
     BoolId, DropdownId, PrefAction, PreferencesState, PrefsContentScroll, PrefsRoot,
@@ -147,8 +147,30 @@ fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[Side
         ))
         .with_children(|side| {
             for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
+                let before = idx.checked_sub(1).map(|i| &items[i]);
+                let heading = item
+                    .heading()
+                    .filter(|h| before.and_then(|b| b.heading()) != Some(h));
+                if before.is_some() && heading.is_none() {
                     side.spawn(ui_theme::divider_node());
+                }
+                if let Some(heading) = heading {
+                    side.spawn((
+                        Text::new(heading),
+                        ctx.tf_bold(10.0),
+                        TextColor(ui_theme::TEXT_HEADER_CYAN),
+                        Node {
+                            margin: UiRect::new(
+                                ctx.px(4.0),
+                                Val::Px(0.0),
+                                ctx.px(if before.is_some() { 10.0 } else { 2.0 }),
+                                ctx.px(2.0),
+                            ),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                    ));
+                    side.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_ACCENT));
                 }
                 let active = ctx.state.sidebar == *item;
                 let mut row = side.spawn((
@@ -248,9 +270,6 @@ fn build_content_pane(
                 SidebarItem::Game(GameCategory::UserInterface) => {
                     build_ui_page(scroll, ctx, snap);
                 }
-                SidebarItem::Game(GameCategory::Menubar) => {
-                    menubar_ui::build_embedded_page(scroll, menubar, ctx.font, ctx.scale);
-                }
                 SidebarItem::Game(GameCategory::Nameplates) => {
                     build_nameplates_page(scroll, ctx, snap);
                 }
@@ -267,6 +286,10 @@ fn build_content_pane(
                         ctx.scale,
                     );
                 }
+                SidebarItem::Feature(FeatureCategory::Menubar) => {
+                    menubar_ui::build_embedded_page(scroll, menubar, ctx.font, ctx.scale);
+                }
+                SidebarItem::Feature(cat) => build_feature_page(scroll, ctx, snap, *cat),
                 SidebarItem::CustomPage { tab, page } => {
                     build_custom_page(scroll, ctx, snap, tab, page);
                 }
@@ -938,10 +961,9 @@ fn build_graphics_page(
     snap: &PreferencesSnapshot,
 ) {
     let gr = &snap.gameplay.graphics;
-    let upscaler_on = gr.upscaler != 0;
     let shadows_on = gr.shadows;
     let clutter_on = gr.ground_clutter;
-    let dismember_on = gr.dismemberment;
+    let upscaler_on = gr.upscaler != 0;
     let cloth_on = snap.gameplay.cloth_physics;
 
     section_card(parent, ctx, "DISPLAY", |card| {
@@ -953,8 +975,7 @@ fn build_graphics_page(
             draw_slider(r, ctx, snap, "Full Screen Gamma", SliderId::Gamma, true);
         });
     });
-
-    section_card(parent, ctx, "QUALITY & UPSCALING", |card| {
+    section_card(parent, ctx, "QUALITY", |card| {
         control_row(card, ctx, |r| {
             draw_dropdown(
                 r,
@@ -971,23 +992,6 @@ fn build_graphics_page(
                 "Anti Aliasing",
                 DropdownId::AntiAliasing,
                 true,
-            );
-            draw_dropdown(r, ctx, snap, "Upscaler", DropdownId::Upscaler, true);
-            draw_dropdown(
-                r,
-                ctx,
-                snap,
-                "Upscaling Quality",
-                DropdownId::UpscaleQuality,
-                upscaler_on,
-            );
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Upscaling Sharpness",
-                SliderId::UpscaleSharpness,
-                upscaler_on,
             );
             draw_dropdown(
                 r,
@@ -1023,8 +1027,31 @@ fn build_graphics_page(
                     true,
                 ),
                 ("Simplified Shaders", BoolId::MinspecShaders, true),
+                ("Hair & Cloth Physics", BoolId::ClothPhysics, true),
+                ("Performance Overlay", BoolId::ShowPerfOverlay, true),
             ],
         );
+    });
+    section_card(parent, ctx, "UPSCALING", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "Upscaler", DropdownId::Upscaler, true);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Upscaling Quality",
+                DropdownId::UpscaleQuality,
+                upscaler_on,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Upscaling Sharpness",
+                SliderId::UpscaleSharpness,
+                upscaler_on,
+            );
+        });
     });
 
     section_card(parent, ctx, "SHADOWS & WORLD", |card| {
@@ -1094,40 +1121,28 @@ fn build_graphics_page(
             &[("Ground Clutter", BoolId::GroundClutter, true)],
         );
     });
-
-    section_card(parent, ctx, "OPENHERO EFFECTS & VISUALS", |card| {
+    section_card(parent, ctx, "CHARACTERS & CONVERSATIONS", |card| {
         checkbox_grid(
             card,
             ctx,
             snap,
             &[
-                ("Lightsaber Marks", BoolId::SaberMarks, true),
-                ("Lightsaber Smear", BoolId::SaberSmear, true),
-                ("Rounded Lightsaber Blades", BoolId::RoundSabers, true),
-                ("Dismemberment", BoolId::Dismemberment, true),
-                ("Decapitations", BoolId::Decapitation, dismember_on),
-                ("Animated Deaths", BoolId::AnimatedDeaths, dismember_on),
-                ("Hair & Cloth Physics", BoolId::ClothPhysics, true),
                 ("NPC Cloth Physics", BoolId::NpcCloth, cloth_on),
                 (
                     "Conversation Cloth Physics",
                     BoolId::ConversationCloth,
                     cloth_on,
                 ),
-                ("Performance Overlay", BoolId::ShowPerfOverlay, true),
                 ("Conversation Sharpen", BoolId::CnvSharpen, true),
                 ("Character 2x Upscale", BoolId::CharUpscale2x, true),
             ],
         );
+        note(
+            card,
+            ctx,
+            "The two cloth settings need Hair & Cloth Physics.",
+        );
         control_row(card, ctx, |r| {
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Dismemberment Rate",
-                SliderId::DismembermentRate,
-                dismember_on,
-            );
             draw_dropdown(
                 r,
                 ctx,
@@ -1161,7 +1176,6 @@ fn build_controls_page(
 ) {
     section_card(parent, ctx, "COMBAT & GAMEPLAY", |card| {
         control_row(card, ctx, |r| {
-            draw_dropdown(r, ctx, snap, "Combat Style", DropdownId::CombatStyle, true);
             draw_slider(
                 r,
                 ctx,
@@ -1177,37 +1191,13 @@ fn build_controls_page(
             snap,
             &[
                 ("Smart Camera", BoolId::SmartCamera, true),
-                ("Auto-Face Target", BoolId::AutoFaceTarget, true),
                 ("Auto-Target Closest Enemy", BoolId::AutoTargetClosest, true),
-                ("Random Flurry Order", BoolId::RandomFlurry, true),
-                ("Autoattack (Tactical)", BoolId::TacticalAutoAttack, true),
-                (
-                    "Quickbars 1 & 2 (Tactical)",
-                    BoolId::TacticalQuickbars,
-                    true,
-                ),
-                (
-                    "Swap Lower Corners (Tactical)",
-                    BoolId::TacticalSwapCorners,
-                    true,
-                ),
-                ("Require Class Trainer", BoolId::RequireClassTrainer, true),
             ],
         );
     });
-
-    section_card(parent, ctx, "MOUSE & GAMEPAD", |card| {
+    section_card(parent, ctx, "MOUSE", |card| {
         control_row(card, ctx, |r| {
             draw_slider(r, ctx, snap, "Mouse Look Speed", SliderId::MouseSpeed, true);
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Gamepad Look Speed",
-                SliderId::StickSpeed,
-                true,
-            );
-            draw_slider(r, ctx, snap, "Gamepad Dead Zone", SliderId::DeadZone, true);
         });
         checkbox_grid(
             card,
@@ -1219,74 +1209,6 @@ fn build_controls_page(
             draw_dimmed_stub(r, ctx, "Enable Camera Pivot", "Not Implemented");
             draw_dimmed_stub(r, ctx, "Invert Mouse Horizontal", "Not Implemented");
         });
-    });
-
-    section_card(parent, ctx, "ACTION MODE CAMERA & CONTROLS", |card| {
-        control_row(card, ctx, |r| {
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Shoulder Horizontal Offset",
-                SliderId::ActionShoulderOffset,
-                true,
-            );
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Shoulder Vertical Offset",
-                SliderId::ActionVerticalOffset,
-                true,
-            );
-            draw_dropdown(
-                r,
-                ctx,
-                snap,
-                "Ground-Target Quick Cast",
-                DropdownId::QuickCastGround,
-                true,
-            );
-            draw_dropdown(
-                r,
-                ctx,
-                snap,
-                "Action Bar Layout",
-                DropdownId::ActionBarStyle,
-                true,
-            );
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Reticle Opacity",
-                SliderId::ActionReticleOpacity,
-                true,
-            );
-        });
-        checkbox_grid(
-            card,
-            ctx,
-            snap,
-            &[
-                ("Left Shoulder Camera", BoolId::ActionShoulderLeft, true),
-                ("Dynamic Sprint/Dodge FOV", BoolId::ActionDynamicFov, true),
-                ("Free Orbit Out of Combat", BoolId::ActionFreeOrbitOoc, true),
-                ("Double-Tap Roll Dodge", BoolId::ActionDoubleTapDodge, true),
-                (
-                    "Hold Attack Repeats Light",
-                    BoolId::ActionHoldRepeatLight,
-                    true,
-                ),
-                (
-                    "Contextual Interact Prompt",
-                    BoolId::ActionInteractPrompt,
-                    true,
-                ),
-                ("Minimal Action HUD", BoolId::ActionMinimalHud, true),
-                ("Top Compass Bar", BoolId::ActionTopCompass, true),
-            ],
-        );
     });
 }
 
@@ -1302,14 +1224,6 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
                 true,
             );
             draw_slider(r, ctx, snap, "Global HUD Scale", SliderId::HudScale, true);
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Flytext Scale",
-                SliderId::FlytextScale,
-                snap.flytext_enabled,
-            );
         });
         checkbox_grid(
             card,
@@ -1318,23 +1232,8 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             &[("Enable Floating Combat Text", BoolId::FlytextEnabled, true)],
         );
     });
-
     section_card(parent, ctx, "CONVERSATION SUBTITLES", |card| {
-        checkbox_grid(
-            card,
-            ctx,
-            snap,
-            &[("Show Subtitles Above Wheel", BoolId::SubtitlesAbove, true)],
-        );
         control_row(card, ctx, |r| {
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Subtitle Text Scale",
-                SliderId::SubtitleScale,
-                true,
-            );
             draw_slider(
                 r,
                 ctx,
@@ -1343,17 +1242,8 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
                 SliderId::SubtitleBackground,
                 true,
             );
-            draw_dropdown(
-                r,
-                ctx,
-                snap,
-                "Speaker Name Colour",
-                DropdownId::SpeakerColour,
-                true,
-            );
         });
     });
-
     section_card(
         parent,
         ctx,
@@ -1392,7 +1282,6 @@ fn build_nameplates_page(
                 ),
                 ("Show Enemy NPCs", BoolId::NameplateShowEnemyNpcs, true),
                 ("Show Companion", BoolId::NameplateShowCompanion, true),
-                ("Always Show Nameplates", BoolId::NameplateAlwaysShow, true),
                 (
                     "Scale With Distance",
                     BoolId::NameplateScaleWithDistance,
@@ -1401,26 +1290,315 @@ fn build_nameplates_page(
             ],
         );
     });
-
     section_card(parent, ctx, "HEALTH BARS", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Show Health Bar Only When Damaged",
+                BoolId::NameplateHealthOnlyDamaged,
+                true,
+            )],
+        );
+    });
+}
+
+/// A line of plain text under a card's heading.
+fn note(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, text: &str) {
+    parent.spawn((
+        Text::new(text),
+        ctx.tf(11.0),
+        TextColor(ui_theme::TEXT_MUTED),
+    ));
+}
+
+/// One page of OpenHero's own features, under the `ADDONS` tab.
+fn build_feature_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+    cat: FeatureCategory,
+) {
+    match cat {
+        FeatureCategory::Combat => build_combat_page(parent, ctx, snap),
+        FeatureCategory::TacticalStyle => build_tactical_page(parent, ctx, snap),
+        FeatureCategory::ActionStyle => build_action_page(parent, ctx, snap),
+        FeatureCategory::LightsaberEffects => build_lightsaber_page(parent, ctx, snap),
+        FeatureCategory::Interface => build_interface_page(parent, ctx, snap),
+        FeatureCategory::Gamepad => build_gamepad_page(parent, ctx, snap),
+        // The content pane draws the menu bar's own page.
+        FeatureCategory::Menubar => {}
+    }
+}
+
+fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
+    section_card(parent, ctx, "COMBAT STYLE", |card| {
+        note(
+            card,
+            ctx,
+            "Classic plays as SWTOR does. Action has an aimed camera, blocking and dodging. Tactical has a pause and a line of actions, as KOTOR does.",
+        );
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "Combat Style", DropdownId::CombatStyle, true);
+        });
+    });
+    section_card(parent, ctx, "COMBAT OPTIONS", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Auto-Face Target", BoolId::AutoFaceTarget, true),
+                ("Random Flurry Order", BoolId::RandomFlurry, true),
+                ("Require Class Trainer", BoolId::RequireClassTrainer, true),
+            ],
+        );
+    });
+}
+
+fn build_tactical_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    section_card(parent, ctx, "TACTICAL STYLE", |card| {
+        note(
+            card,
+            ctx,
+            "These settings apply while Combat Style is set to Tactical.",
+        );
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Autoattack", BoolId::TacticalAutoAttack, true),
+                ("Show Quickbars 1 & 2", BoolId::TacticalQuickbars, true),
+                ("Swap Lower Corners", BoolId::TacticalSwapCorners, true),
+            ],
+        );
+    });
+}
+
+fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
+    section_card(parent, ctx, "CAMERA", |card| {
+        note(
+            card,
+            ctx,
+            "The settings on this page apply while Combat Style is set to Action.",
+        );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Shoulder Horizontal Offset",
+                SliderId::ActionShoulderOffset,
+                true,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Shoulder Vertical Offset",
+                SliderId::ActionVerticalOffset,
+                true,
+            );
+        });
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Left Shoulder Camera", BoolId::ActionShoulderLeft, true),
+                ("Dynamic Sprint/Dodge FOV", BoolId::ActionDynamicFov, true),
+                ("Free Orbit Out of Combat", BoolId::ActionFreeOrbitOoc, true),
+            ],
+        );
+    });
+    section_card(parent, ctx, "CONTROLS", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Ground-Target Quick Cast",
+                DropdownId::QuickCastGround,
+                true,
+            );
+        });
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Double-Tap Roll Dodge", BoolId::ActionDoubleTapDodge, true),
+                (
+                    "Hold Attack Repeats Light",
+                    BoolId::ActionHoldRepeatLight,
+                    true,
+                ),
+            ],
+        );
+    });
+    section_card(parent, ctx, "DISPLAY", |card| {
+        control_row(card, ctx, |r| {
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Action Bar Layout",
+                DropdownId::ActionBarStyle,
+                true,
+            );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Reticle Opacity",
+                SliderId::ActionReticleOpacity,
+                true,
+            );
+        });
         checkbox_grid(
             card,
             ctx,
             snap,
             &[
                 (
+                    "Contextual Interact Prompt",
+                    BoolId::ActionInteractPrompt,
+                    true,
+                ),
+                ("Minimal Action HUD", BoolId::ActionMinimalHud, true),
+                ("Top Compass Bar", BoolId::ActionTopCompass, true),
+            ],
+        );
+    });
+}
+
+fn build_lightsaber_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    let dismember_on = snap.gameplay.graphics.dismemberment;
+
+    section_card(parent, ctx, "LIGHTSABERS", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Lightsaber Marks", BoolId::SaberMarks, true),
+                ("Lightsaber Smear", BoolId::SaberSmear, true),
+                ("Rounded Lightsaber Blades", BoolId::RoundSabers, true),
+            ],
+        );
+    });
+    section_card(parent, ctx, "DISMEMBERMENT", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Dismemberment", BoolId::Dismemberment, true),
+                ("Decapitations", BoolId::Decapitation, dismember_on),
+                ("Animated Deaths", BoolId::AnimatedDeaths, dismember_on),
+            ],
+        );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Dismemberment Rate",
+                SliderId::DismembermentRate,
+                dismember_on,
+            );
+        });
+    });
+}
+
+fn build_interface_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    section_card(parent, ctx, "FLYTEXT", |card| {
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Flytext Scale",
+                SliderId::FlytextScale,
+                snap.flytext_enabled,
+            );
+        });
+    });
+    section_card(parent, ctx, "CONVERSATION SUBTITLES", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[("Show Subtitles Above Wheel", BoolId::SubtitlesAbove, true)],
+        );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Subtitle Text Scale",
+                SliderId::SubtitleScale,
+                true,
+            );
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Speaker Name Colour",
+                DropdownId::SpeakerColour,
+                true,
+            );
+        });
+    });
+    section_card(parent, ctx, "NAMEPLATES", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("Always Show Nameplates", BoolId::NameplateAlwaysShow, true),
+                (
                     "Friendly Health Bars",
                     BoolId::NameplateFriendlyHealthBar,
                     true,
                 ),
                 ("Enemy Health Bars", BoolId::NameplateEnemyHealthBar, true),
-                (
-                    "Show Health Bar Only When Damaged",
-                    BoolId::NameplateHealthOnlyDamaged,
-                    true,
-                ),
             ],
         );
+    });
+}
+
+fn build_gamepad_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    section_card(parent, ctx, "GAMEPAD", |card| {
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Gamepad Look Speed",
+                SliderId::StickSpeed,
+                true,
+            );
+            draw_slider(r, ctx, snap, "Gamepad Dead Zone", SliderId::DeadZone, true);
+        });
     });
 }
 

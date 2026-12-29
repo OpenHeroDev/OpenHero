@@ -25,8 +25,8 @@ Keyboard and mouse and a gamepad work at the same time.
 | Escape menu | Esc | Menu |
 
 **Action style** adds an action camera, aimed attacks, blocking and dodging,
-which SWTOR does not have. Turn it on under Combat Style on the Controls &
-Camera page of Preferences.
+which SWTOR does not have. Turn it on under Combat Style on the Combat page of
+the Addons tab in Preferences.
 
 | Action style | Keyboard and mouse | Gamepad |
 |---|---|---|
@@ -75,16 +75,16 @@ yourself, your character stays where you stop. Autoattack waits
 while you walk, while the enemy is out of range, and while the enemy is under
 an effect that damage would break, such as a sleep. It stops when the enemy
 dies, when the fight ends, or when you press Cancel Combat. You can turn it off
-with Autoattack (Tactical) on the Controls & Camera page of Preferences.
+with Autoattack on the Tactical Style page of the Addons tab in Preferences.
 
 The Tactical style also rearranges the interface. Your own frame is in the lower
 left corner, the round minimap is at the top left, and the menu bar is at the
 top right. The target's frame and quickbars 1 and 2 are hidden, and the keys of
 those quickbars still work. The quickbars come back while the Abilities window
 is open. Your own layout comes back with the other styles and in the Interface
-Editor. On the Controls & Camera page of Preferences, Quickbars 1 & 2 (Tactical)
-keeps those bars up, and Swap Lower Corners (Tactical) puts your frame on the
-right and the cards on the left.
+Editor. On the Tactical Style page of the Addons tab in Preferences, Show
+Quickbars 1 & 2 keeps those bars up, and Swap Lower Corners puts your frame on
+the right and the cards on the left.
 
 You can turn the camera and change targets while paused. Each action is used on
 the target you had when you lined it up. If the enemy is out of reach but within
@@ -105,22 +105,33 @@ on a Steam Deck yet.
 
 ## Settings
 
-Press Esc (Menu on a gamepad) and open Preferences. As well as the game's own
-pages, OpenHero adds:
+Press Esc (Menu on a gamepad) and open Preferences. The Game tab has the
+settings that SWTOR has as well, and the graphics settings. It also has a
+**Testing** page, with the class loadout, god mode, the enemy spawner and the
+map picker, which loads any area. The Testing page can also restart the Esseles
+or the Black Talon as if never played.
 
-- **Testing:** class loadout, god mode, the enemy spawner and the map picker,
-  which loads any area. It can also restart the Esseles or the Black Talon as
-  if never played.
-- **Controls & Camera:** combat style, mouse and stick sensitivity, and inverted look.
-- **Subtitles & Visuals:** subtitle position, size and colours.
-- **Nameplates:** who has a nameplate and a health bar.
+The other settings for features that SWTOR does not have are on the Addons tab. Your
+installed addons are at the top of its list, and these pages are under them:
+
+- **Combat:** the combat style, turning to face your target, and the class
+  trainer.
+- **Tactical Style:** autoattack, quickbars 1 and 2, and which lower corner your
+  frame is in.
+- **Action Style:** the camera, controls and display of the Action style.
+- **Lightsaber Effects:** lightsaber marks, the smear behind a fast swing, rounded
+  blades and dismemberment.
+- **Interface:** the size of the floating combat text, where subtitles stand and
+  how large they are, and more choices for nameplates.
 - **Menubar:** which icons the menu bar shows, and in what order.
+- **Gamepad:** how fast the stick turns the camera, and its dead zone.
 
 ### Graphics
 
 The Graphics page has the usual quality options, plus FSR 1.0 and DLSS
 upscaling. DLSS needs an NVIDIA RTX card and the Linux build. Other computers
-use FSR 1.0 instead. Each option is explained in
+use FSR 1.0 instead. Lightsaber effects and dismemberment are on the Lightsaber
+Effects page of the Addons tab. Each option is explained in
 [Configuration](CONFIGURATION.md#graphics-settings).
 
 ### Settings folder

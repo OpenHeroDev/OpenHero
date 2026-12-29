@@ -39,10 +39,11 @@ use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{Overlay, SavedProfiles, inventory_ui, sheet_ui};
 use addons_page::{AddonAction, AddonsPageState};
 use model::{
-    GameCategory, KeyBindCapture, KeyBindProfileKind, PreferencesDraft, PreferencesSnapshot,
-    PrefsTab, SidebarItem, assign_keybind, build_resolution_choices, capture_key_binding,
-    capture_mouse_binding, capture_pad_binding, clear_keybind_slot, dispatch_custom_option_change,
-    reset_action_to_default, sidebar_items, window_mode_from_name, window_mode_name,
+    FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PreferencesDraft,
+    PreferencesSnapshot, PrefsTab, SidebarItem, assign_keybind, build_resolution_choices,
+    capture_key_binding, capture_mouse_binding, capture_pad_binding, clear_keybind_slot,
+    dispatch_custom_option_change, reset_action_to_default, sidebar_items, window_mode_from_name,
+    window_mode_name,
 };
 
 /// Custom Flash menu ID for the Preferences window.
@@ -671,7 +672,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     }
 
     // 2. Embedded Menubar Customizer interactions.
-    if env.state.sidebar == SidebarItem::Game(GameCategory::Menubar) {
+    if env.state.sidebar == SidebarItem::Feature(FeatureCategory::Menubar) {
         if menubar_ui::update_embedded(
             &mut commands,
             &mut env.menubar,
@@ -812,7 +813,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                 if env.state.sidebar != item {
                     env.state.sidebar = item;
                     env.state.scroll_y = 0.0;
-                    env.state.sidebar_scroll_y = 0.0;
                     env.state.open_dropdown = None;
                     env.state.confirm_default = false;
                     env.state.capture = None;
