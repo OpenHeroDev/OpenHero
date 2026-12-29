@@ -34,6 +34,40 @@ fn folder(name: &str) -> Option<&str> {
     parts.get(at).copied().filter(|_| parts.len() > at + 1)
 }
 
+/// The folders beside the planets' that hold missions of a kind and not of a
+/// place.
+const NOT_PLANETS: [&str; 23] = [
+    "achievement",
+    "breadcrumbs",
+    "conquest",
+    "data_holocron",
+    "empire",
+    "epilogue",
+    "flashpoint",
+    "forged_alliances",
+    "galactic_events",
+    "heroic_daily",
+    "intro",
+    "masters_of_the_force",
+    "open_world",
+    "open_worlds",
+    "operations",
+    "priority",
+    "pvp",
+    "republic",
+    "support",
+    "systems",
+    "taxi",
+    "universal",
+    "uprising",
+];
+
+/// Whether a folder is a planet's, or that of another place such as the fleet.
+/// The seasons' folders start with their number (`01_dailies`).
+fn is_place(folder: &str) -> bool {
+    !folder.starts_with(|c: char| c.is_ascii_digit()) && !NOT_PLANETS.contains(&folder)
+}
+
 /// `Ord Mantell` as the data writes it.
 fn planet_name(name: &str) -> String {
     name.trim().to_ascii_lowercase().replace([' ', '-'], "_")
@@ -142,6 +176,7 @@ fn spawner_items(area: u64, content: &Content) -> Vec<Item> {
 }
 
 /// One row for each different script or phase the area's volumes name.
+/// `has_record` tells whether there is a phase record of a full name.
 fn volume_items(
     area: u64,
     volumes: &Volumes,
@@ -173,15 +208,18 @@ fn volume_items(
     });
     let phases = volumes.phases.iter().map(|(name, count)| {
         let mut item = new("phase", name, *count);
-        if !name.starts_with("phs.") {
-            // Most gateways carry a plain word that a map note pairs with its
-            // door, and the viewer works the pair out when the area loads.
-            item.state = State::Unchecked;
-            item.unknown
-                .insert("the gateway names no phase record".into());
-        } else if !has_record(name) {
+        // A volume carries its phase's name without `phs.`.
+        let full = name.starts_with("phs.");
+        if has_record(name) || (!full && has_record(&format!("phs.{name}"))) {
+            item.state = State::Ok;
+        } else if full {
             item.state = State::Missing;
             item.problems.insert("phase has no record".into());
+        } else {
+            // Deadly falls, campfires and the like have volumes as well.
+            item.state = State::Unchecked;
+            item.unknown
+                .insert("the volume names no phase record".into());
         }
         item
     });
@@ -260,7 +298,11 @@ fn collect(install: &Install, planet: &str, extra: &[u64], lang: &str) -> Result
     if !known.contains(planet) {
         return Err(format!(
             "no mission is on a planet named {planet}; the missions name {}",
-            known.into_iter().collect::<Vec<_>>().join(", ")
+            known
+                .into_iter()
+                .filter(|folder| is_place(folder))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     let own: BTreeSet<u64> = areas_of(&missions, planet)
@@ -319,12 +361,17 @@ fn collect(install: &Install, planet: &str, extra: &[u64], lang: &str) -> Result
         .filter(|m| on_planet(m))
         .map(|m| m.id)
         .collect();
+    let phases: HashSet<String> = catalog
+        .names_starting_with("phs.")
+        .into_iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
     let mut conversations = ev.talk.about(&quests);
     for (area, (content, volumes)) in &contents {
         conversations.extend(content.rows.iter().filter_map(|r| r.conversation.clone()));
         items.extend(spawner_items(*area, content));
         items.extend(volume_items(*area, volumes, ev, &|name| {
-            catalog.id_by_name(install, name).is_some()
+            phases.contains(&name.to_ascii_lowercase())
         }));
     }
     items.extend(conversations.iter().map(|name| ev.talk.item(name)));
@@ -410,6 +457,16 @@ mod tests {
     }
 
     #[test]
+    fn folders_of_other_kinds_are_no_places() {
+        for name in ["tython", "ord_mantell", "fleet", "station_256"] {
+            assert!(is_place(name), "{name}");
+        }
+        for name in ["01", "02_uprisings", "support", "universal"] {
+            assert!(!is_place(name), "{name}");
+        }
+    }
+
+    #[test]
     fn an_area_goes_to_the_planet_with_the_most_tasks_in_it() {
         let missions = Missions::from_list(vec![
             mission(1, "qst.location.tython.a", &[10, 10, 20]),
@@ -465,15 +522,24 @@ mod tests {
             scripts: BTreeMap::from([("hyd.gone".to_string(), 2)]),
             phases: BTreeMap::from([
                 ("a_door".to_string(), 1),
+                ("campfire".to_string(), 1),
                 ("phs.gone".to_string(), 1),
                 ("phs.here".to_string(), 1),
             ]),
         };
-        let items = volume_items(7, &volumes, &Evidence::default(), &|n| n == "phs.here");
+        let items = volume_items(7, &volumes, &Evidence::default(), &|n| {
+            n == "phs.here" || n == "phs.a_door"
+        });
         let states: Vec<State> = items.iter().map(|i| i.state).collect();
         assert_eq!(
             states,
-            [State::Missing, State::Unchecked, State::Missing, State::Ok]
+            [
+                State::Missing,
+                State::Ok,
+                State::Unchecked,
+                State::Missing,
+                State::Ok
+            ]
         );
     }
 
