@@ -4,7 +4,8 @@
 Runs OpenHero's active release build targets with --message-format=json to
 collect every live output path and metadata hash, aborts immediately if Cargo
 attempts to compile any outside crate, and removes only unreferenced deps/,
-older incremental/ sessions per crate, and stale examples/. Never runs cargo clean.
+older incremental/ sessions per crate, and stale examples/. The libraries of
+outside crates stay. Never runs cargo clean.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -258,8 +260,13 @@ def path_size(path: Path) -> int:
     return total
 
 
+# The program's build and the test build of a crate each have their own
+# incremental folder.
+KEPT_INCREMENTAL = 2
+
+
 def sweep_incremental(release_dir: Path, dry_run: bool) -> tuple[int, int]:
-    """Keep only the newest incremental session directory per crate."""
+    """Keep only the newest incremental session directories of each crate."""
     inc_dir = release_dir / "incremental"
     if not inc_dir.is_dir():
         return 0, 0
@@ -273,10 +280,8 @@ def sweep_incremental(release_dir: Path, dry_run: bool) -> tuple[int, int]:
     removed = 0
     freed = 0
     for entries in by_crate.values():
-        if len(entries) <= 1:
-            continue
         entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for stale in entries[1:]:
+        for stale in entries[KEPT_INCREMENTAL:]:
             size = path_size(stale)
             freed += size
             if dry_run:
@@ -287,8 +292,25 @@ def sweep_incremental(release_dir: Path, dry_run: bool) -> tuple[int, int]:
     return removed, freed
 
 
+def is_outside_library(name: str, own_crates: set[str]) -> bool:
+    """True for a compiled library, or its .d file, that is not OpenHero's.
+
+    Other builds, such as looktool's, use outside crates that the commands
+    above do not. Compiling those again takes far longer than OpenHero's own.
+    """
+    match = re.fullmatch(r"(.+)-[0-9a-f]{16}\.(rlib|rmeta|so|d)", name)
+    if match is None:
+        return False
+    crate, kind = match.groups()
+    if kind != "d":
+        crate = crate.removeprefix("lib")
+    own = {own_crate.replace("-", "_") for own_crate in own_crates}
+    return crate not in own
+
+
 def sweep_deps_and_examples(
     release_dir: Path,
+    own_crates: set[str],
     live_paths: set[Path],
     live_hashes: set[str],
     dry_run: bool,
@@ -318,6 +340,10 @@ def sweep_deps_and_examples(
                 except FileNotFoundError:
                     continue
             if any(h in entry.name for h in live_hashes):
+                continue
+            # Test programs have no library ending, but their .d files match.
+            # Those few small files stay.
+            if is_outside_library(entry.name, own_crates):
                 continue
             size = path_size(entry)
             freed += size
@@ -384,7 +410,11 @@ def main() -> None:
     if not args.incremental_only:
         live_paths, live_hashes = collect_active_outputs(repo_root)
         deps_removed, deps_freed = sweep_deps_and_examples(
-            release_dir, live_paths, live_hashes, args.dry_run
+            release_dir,
+            load_workspace_crates(repo_root),
+            live_paths,
+            live_hashes,
+            args.dry_run,
         )
 
     total_freed_gib = (inc_freed + deps_freed) / (1024**3)
