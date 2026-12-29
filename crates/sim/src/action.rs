@@ -1099,11 +1099,7 @@ impl World {
         if min_range > 0 && d2 < i64::from(min_range).pow(2) {
             return Err(Refusal::TooClose);
         }
-        if self
-            .sight
-            .as_ref()
-            .is_some_and(|s| s.blocked(me.position, tu.position))
-        {
+        if self.sight_to(me, tu) {
             return Err(Refusal::NoLineOfSight);
         }
         Ok(())
@@ -1186,11 +1182,7 @@ impl World {
                 }
                 dot / dist
             };
-            if self
-                .sight
-                .as_ref()
-                .is_some_and(|s| s.blocked(me.position, u.position))
-            {
+            if self.sight_to(me, u) {
                 continue;
             }
             let key = (-cos_1000, d2, u.id);

@@ -367,6 +367,11 @@ impl Rules {
 /// takes positions on the ground and tests the line this far above them.
 pub const SIGHT_EYE_HEIGHT_CM: i32 = 150;
 
+/// How far above its feet an enemy has to see a unit that crouches in cover,
+/// in cm. A crate or a low wall between them hides the unit. The height is
+/// inferred, because SWTOR's files do not name one.
+pub const CROUCHED_SIGHT_HEIGHT_CM: i32 = 80;
+
 /// A line-of-sight test between two sim positions, in centimetres. Both are
 /// where the units stand, and the test itself raises the line by
 /// [`SIGHT_EYE_HEIGHT_CM`]. The viewer supplies one backed by the area's
@@ -2693,6 +2698,11 @@ impl World {
             && u.in_cover
         {
             u.in_cover = false;
+            // A roll to the spot ends where the character is now. Its end
+            // may even lie in an area that is no longer loaded.
+            if u.cover_point.is_some() {
+                u.leaping = None;
+            }
             self.cover_changed(who, false);
         }
     }
@@ -3974,9 +3984,21 @@ impl World {
         let (Some(a), Some(b)) = (self.unit(who), self.unit(target)) else {
             return false;
         };
+        self.sight_to(a, b)
+    }
+
+    /// Whether something blocks `from`'s sight of `to`. An enemy has to see a
+    /// unit in cover at its crouched height ([`CROUCHED_SIGHT_HEIGHT_CM`]).
+    /// The unit in cover rises to shoot, so its own sight runs at full height,
+    /// and its allies see it as if it stood.
+    pub(crate) fn sight_to(&self, from: &Unit, to: &Unit) -> bool {
+        let mut seen = to.position;
+        if to.in_cover && from.opposes(to) {
+            seen[2] -= SIGHT_EYE_HEIGHT_CM - CROUCHED_SIGHT_HEIGHT_CM;
+        }
         self.sight
             .as_ref()
-            .is_some_and(|s| s.blocked(a.position, b.position))
+            .is_some_and(|s| s.blocked(from.position, seen))
     }
 
     /// Where an aimed ability goes: the target it would strike (`None` for
@@ -4119,11 +4141,7 @@ impl World {
                 if dist > 0 && dot < cos_min * dist {
                     continue;
                 }
-                if self
-                    .sight
-                    .as_ref()
-                    .is_some_and(|s| s.blocked(me.position, u.position))
-                {
+                if self.sight_to(me, u) {
                     continue;
                 }
                 if best.is_none_or(|(b, _)| d2 < b) {
@@ -4161,11 +4179,7 @@ impl World {
                 if dist > 0 && dot < cos_min * dist {
                     continue;
                 }
-                if self
-                    .sight
-                    .as_ref()
-                    .is_some_and(|s| s.blocked(me.position, u.position))
-                {
+                if self.sight_to(me, u) {
                     continue;
                 }
                 if best.is_none_or(|(b, _)| d2 < b) {

@@ -807,6 +807,34 @@ fn a_spot_out_of_reach_is_refused() {
 }
 
 #[test]
+fn low_cover_hides_a_crouched_unit_from_its_enemies() {
+    let mut w = sniper();
+    // A crate one metre high: a line that ends lower than that is blocked.
+    // The sight test adds eye height, 150 cm, to what it is given.
+    w.sight = Some(SightHook::new(|_: [i32; 3], b: [i32; 3]| b[2] + 150 < 100));
+    let blocked = |w: &World, a, b| w.sight_to(w.unit(a).unwrap(), w.unit(b).unwrap());
+    assert!(!blocked(&w, FOE, ME));
+    cover(&mut w, CoverOrder::Crouch);
+    assert!(at(&w).0);
+    assert!(blocked(&w, FOE, ME), "the crate hides the crouched unit");
+    assert!(!blocked(&w, ME, FOE), "it rises to shoot");
+    // Open ground hides nobody.
+    w.sight = Some(SightHook::new(|_: [i32; 3], _: [i32; 3]| false));
+    assert!(!blocked(&w, FOE, ME));
+}
+
+#[test]
+fn leaving_the_spot_ends_the_roll_to_it() {
+    let mut w = sniper();
+    cover(&mut w, CoverOrder::Take(0));
+    assert!(w.unit(ME).unwrap().leaping.is_some());
+    // Another area's spots take the place of this one's.
+    w.set_cover_points(Vec::new());
+    assert!(w.unit(ME).unwrap().leaping.is_none());
+    assert!(!at(&w).0);
+}
+
+#[test]
 fn the_plain_key_takes_the_nearest_spot_in_reach_or_crouches() {
     let mut w = sniper();
     cover(&mut w, CoverOrder::Toggle);
