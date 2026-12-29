@@ -203,6 +203,12 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
     g.menu.hud_layout_name().hash(&mut h);
     g.menu.hud_scale_value().to_bits().hash(&mut h);
     g.style.hash(&mut h);
+    for rule in input::options::ActionRule::ALL {
+        g.menu.gameplay.action_rule(rule).hash(&mut h);
+    }
+    g.menu.gameplay.action_ground_on_target.hash(&mut h);
+    g.menu.gameplay.ability_wheel.hash(&mut h);
+    g.menu.gameplay.ability_wheel_slow.hash(&mut h);
     g.menu
         .gameplay
         .action_shoulder_offset

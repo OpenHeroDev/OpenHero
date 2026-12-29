@@ -256,6 +256,14 @@ fn parse_action(name: &str, slot: Option<u8>) -> Option<Action> {
         "clear_target" => Some(Action::ClearTarget),
         "lock_target" => Some(Action::LockTarget),
         "toggle_action_camera" => Some(Action::ToggleActionCamera),
+        "swap_shoulder" => Some(Action::SwapShoulder),
+        "free_cursor" => Some(Action::FreeCursor),
+        "bash" => Some(Action::Bash),
+        "break_free" => Some(Action::BreakFree),
+        "take_cover" => Some(Action::TakeCover),
+        "bar_swap" => Some(Action::BarSwap),
+        "ability_group" => Some(Action::AbilityGroup),
+        "ability_wheel" => Some(Action::AbilityWheel),
         "tactical_pause" => Some(Action::TacticalPause),
         "order_cancel" => Some(Action::OrderCancel),
         "order_clear" => Some(Action::OrderClear),
@@ -1617,6 +1625,18 @@ mod tests {
             parse_action("", Some(1)),
             Some(Action::Slot { bar: 0, slot: 0 })
         );
+        for (name, action) in [
+            ("swap_shoulder", Action::SwapShoulder),
+            ("free_cursor", Action::FreeCursor),
+            ("bash", Action::Bash),
+            ("break_free", Action::BreakFree),
+            ("take_cover", Action::TakeCover),
+            ("bar_swap", Action::BarSwap),
+            ("ability_group", Action::AbilityGroup),
+            ("ability_wheel", Action::AbilityWheel),
+        ] {
+            assert_eq!(parse_action(name, None), Some(action), "{name}");
+        }
         assert_eq!(parse_action("", Some(13)), None);
         assert_eq!(parse_action("nonsense", None), None);
     }

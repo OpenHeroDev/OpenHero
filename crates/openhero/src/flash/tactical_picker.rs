@@ -1036,7 +1036,7 @@ mod tests {
     fn game() -> crate::Game {
         let mut g = openhero_state::new_game(false);
         g.style = input::options::CombatStyle::Tactical;
-        g.world.rules.action = false;
+        g.world.set_rules(sim::Rules::default());
         let mut push = sim::AbilityDef::instant(PUSH, 100, 1_000);
         push.attack = sim::resolve::Attack::Force;
         g.world.abilities.extend([

@@ -140,6 +140,12 @@ fn companion_of(game: &crate::Game) -> Option<(play::EntityId, &sim::ai::Compani
     Some((id, game.world.unit(id)?.companion_brain.as_ref()?))
 }
 
+/// The extra combat rule an option id such as `openhero_action_dodge` names.
+fn action_rule_of(id: &str) -> Option<input::options::ActionRule> {
+    id.strip_prefix("openhero_")
+        .and_then(input::options::ActionRule::from_key)
+}
+
 /// Why the combat style, discipline, choices or loadout cannot change now.
 pub(super) fn kit_locked(game: &crate::Game) -> Option<&'static str> {
     let me = game.world.unit(crate::PLAYER)?;
@@ -1390,6 +1396,38 @@ pub(super) fn drain_hud_commands(
                         let style = input::options::CombatStyle::from_name(val);
                         crate::set_style(game, style, true);
                     }
+                    "openhero_action_preset" => {
+                        let preset = super::preferences_ui::ACTION_PRESETS
+                            .into_iter()
+                            .find(|p| p.name().eq_ignore_ascii_case(val.trim()));
+                        if let Some(preset) = preset {
+                            game.menu.gameplay.set_action_preset(preset);
+                            crate::config::apply_action_rules(game);
+                            crate::config::save_gameplay(game);
+                        }
+                    }
+                    // One extra combat rule, such as `openhero_action_dodge`.
+                    id if action_rule_of(id).is_some() => {
+                        if let Some(rule) = action_rule_of(id) {
+                            let on = val == "true" || val == "1";
+                            game.menu.gameplay.set_action_rule(rule, on);
+                            crate::config::apply_action_rules(game);
+                            crate::config::save_gameplay(game);
+                        }
+                    }
+                    "openhero_action_ground_on_target" => {
+                        game.menu.gameplay.action_ground_on_target = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_ability_wheel" => {
+                        game.menu.gameplay.ability_wheel = val == "true" || val == "1";
+                        crate::config::add_wheel_keys(game);
+                        crate::config::save_gameplay(game);
+                    }
+                    "openhero_ability_wheel_slow" => {
+                        game.menu.gameplay.ability_wheel_slow = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
                     "openhero_action_shoulder_offset" => {
                         if let Ok(v) = val.parse::<f32>() {
                             game.menu.gameplay.action_shoulder_offset = v.clamp(-1.0, 1.0);
@@ -2258,6 +2296,20 @@ mod tests {
     use super::*;
     use crate::flash::vendor::{BuybackEntry, VENDOR_BUYBACK_ID_BASE, VendorSession};
     use flash_hud::panels::ItemEntry;
+
+    #[test]
+    fn a_rule_option_names_its_rule_and_no_other_option() {
+        use input::options::ActionRule;
+        for rule in ActionRule::ALL {
+            assert_eq!(
+                action_rule_of(&format!("openhero_{}", rule.key())),
+                Some(rule)
+            );
+        }
+        for other in ["openhero_action_double_tap_dodge", "action_dodge"] {
+            assert_eq!(action_rule_of(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn select_discipline_index_maps_record_and_positional_ids() {

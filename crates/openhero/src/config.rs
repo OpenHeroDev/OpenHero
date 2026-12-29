@@ -106,9 +106,15 @@ pub(crate) fn load_profiles(style: CombatStyle, log: &mut Vec<String>) -> Vec<Pr
         .iter()
         .zip(defaults)
         .map(|(path, d)| {
-            let (p, warning) = Profile::load_or(path, d);
+            let (mut p, warning) = Profile::load_or(path, d);
             if let Some(w) = warning {
                 log.push(format!("controls: {w}"));
+            }
+            if style == CombatStyle::Action
+                && p.migrate_action()
+                && let Err(e) = p.save(path)
+            {
+                log.push(format!("controls not saved: {}: {e}", path.display()));
             }
             p
         })
@@ -203,11 +209,11 @@ pub(crate) fn gameplay_path() -> Option<std::path::PathBuf> {
 /// `OPENHERO_CLOTH_PHYSICS=0` turns cloth physics off for one run, and
 /// `OPENHERO_LOADOUT=trooper` picks the loadout for one run.
 pub(crate) fn load_gameplay() -> input::options::Gameplay {
-    let mut gameplay = gameplay_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map_or_else(input::options::Gameplay::default, |s| {
-            input::options::Gameplay::from_text(&s)
-        });
+    let saved = gameplay_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let mut gameplay = input::options::Gameplay::load(
+        saved.as_deref(),
+        CombatStyle::saved() == CombatStyle::Action,
+    );
     if let Ok(v) = std::env::var("OPENHERO_CLOTH_PHYSICS") {
         gameplay.cloth_physics = v != "0" && !v.eq_ignore_ascii_case("false");
     }
@@ -334,24 +340,56 @@ pub(crate) fn set_xp_rate_multiplier(rate: sim::progression::XpRateMultiplier) {
     let _ = std::fs::write(dir.join("xp_rate.txt"), format!("{}\n", rate.as_str()));
 }
 
+/// Gives the live controls the ability wheel's default key when the wheel is
+/// on and they never had it, and saves them if that changed anything. It runs
+/// when the wheel goes on and when another style's controls are loaded.
+pub(crate) fn add_wheel_keys(g: &mut Game) {
+    if !g.menu.gameplay.ability_wheel {
+        return;
+    }
+    let mut added = false;
+    for profile in &mut g.mapper.profiles {
+        added |= profile.add_wheel_key();
+    }
+    if added {
+        save_profiles(g);
+    }
+}
+
+/// Gives the sim the extra combat rules that the combat style and the play
+/// settings ask for. It has to run after either of them changes.
+pub(crate) fn apply_action_rules(g: &mut Game) {
+    let rules = openhero_state::action_rules(g.style, &g.menu.gameplay);
+    g.world.set_rules(rules);
+}
+
 /// Switches between SWTOR's own combat and the opt-in styles: the sim's
 /// rules, the camera and the controls together. The tactical style plays by
-/// SWTOR's own rules.
+/// SWTOR's own rules. Blocking, aiming, sprinting and a heavy attack's charge
+/// all end with the switch.
 pub(crate) fn set_style(g: &mut Game, style: CombatStyle, persist: bool) {
     let action = style == CombatStyle::Action;
     if std::mem::take(&mut g.menu.dirty) {
         save_profiles(g);
     }
-    g.world.rules.action = action;
+    // The play settings are saved before the style is. A saved action style
+    // whose play settings name no extra rule belongs to a player from before
+    // the rules had switches, and that player gets every extra.
+    if persist {
+        save_gameplay(g);
+    }
     g.style = style;
     g.menu.style = style;
+    apply_action_rules(g);
     g.tactical.reset();
     g.queue.clear();
     let mut log = vec![];
     g.mapper.release_all();
     g.mapper.profiles = load_profiles(style, &mut log);
     g.log.extend(log);
+    add_wheel_keys(g);
     g.queued.push(Intent::Block(false));
+    g.queued.push(Intent::Aim(false));
     g.queued.push(Intent::Sprint(false));
     g.queued.push(Intent::HeavyChargeCancel);
     g.repeat.release();
@@ -361,8 +399,12 @@ pub(crate) fn set_style(g: &mut Game, style: CombatStyle, persist: bool) {
     g.action_fov_kick.offset_deg = 0.0;
     g.action_soft_aim_yaw = None;
     g.action_reticle_pulse = 0.0;
+    g.aim_zoom = play::camera::AimZoom::default();
+    g.reticle_bloom = 0.0;
+    g.cover_mark = None;
+    // Its key is no longer held for the new controls.
+    g.ability_wheel.cancel();
     if !action {
-        g.soft.focus = None;
         g.soft.locked = false;
         g.action_telegraphs.clear();
     }

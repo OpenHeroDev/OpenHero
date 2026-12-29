@@ -41,7 +41,7 @@ use addons_page::{AddonAction, AddonsPageState};
 use model::{
     FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PreferencesDraft,
     PreferencesSnapshot, PrefsTab, SidebarItem, assign_keybind, build_resolution_choices,
-    capture_key_binding, capture_mouse_binding, capture_pad_binding, clear_keybind_slot,
+    capture_key_binding, capture_mouse_binding, capture_pad_chord, clear_keybind_slot,
     dispatch_custom_option_change, reset_action_to_default, sidebar_items, window_mode_from_name,
     window_mode_name,
 };
@@ -200,7 +200,14 @@ pub(super) struct SliderTrack {
     pub step: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The entries of the Action Style page's preset list.
+pub(crate) const ACTION_PRESETS: [opts::ActionPreset; 3] = [
+    opts::ActionPreset::Camera,
+    opts::ActionPreset::AllExtras,
+    opts::ActionPreset::Custom,
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum BoolId {
     Vsync,
     Bloom,
@@ -229,7 +236,12 @@ pub(super) enum BoolId {
     TacticalQuickbars,
     TacticalSwapCorners,
     RequireClassTrainer,
+    AbilityWheel,
+    AbilityWheelSlow,
     InvertY,
+    /// One of the action style's extra combat rules.
+    ActionRule(opts::ActionRule),
+    ActionGroundOnTarget,
     ActionShoulderLeft,
     ActionDynamicFov,
     ActionFreeOrbitOoc,
@@ -299,6 +311,7 @@ pub(crate) enum DropdownId {
     GrassQuality,
     SkinNormalStrength,
     CombatStyle,
+    ActionPreset,
     QuickCastGround,
     ActionBarStyle,
     HudProfile,
@@ -630,12 +643,17 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             && capture.profile == KeyBindProfileKind::Gamepad
         {
             for pad in &env.gamepads {
-                let when = Modifiers {
+                let held = Modifiers {
                     lt: pad.pressed(GamepadButton::LeftTrigger2),
                     rt: pad.pressed(GamepadButton::RightTrigger2),
+                    lb: pad.pressed(GamepadButton::LeftTrigger),
+                    rb: pad.pressed(GamepadButton::RightTrigger),
+                };
+                let Some(draft) = env.state.draft.as_ref() else {
+                    break;
                 };
                 for btn in pad.get_just_pressed() {
-                    if let Some(b) = capture_pad_binding(*btn, when) {
+                    if let Some(b) = capture_pad_chord(&draft.draft.pad_profile, *btn, held) {
                         captured_binding = Some(b);
                         break;
                     }
@@ -1183,7 +1201,11 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::TacticalQuickbars => gp.tactical_quickbars,
         BoolId::TacticalSwapCorners => gp.tactical_swap_corners,
         BoolId::RequireClassTrainer => s.require_class_trainer,
+        BoolId::AbilityWheel => gp.ability_wheel,
+        BoolId::AbilityWheelSlow => gp.ability_wheel_slow,
         BoolId::InvertY => s.kb_profile.invert_y,
+        BoolId::ActionRule(rule) => gp.action_rule(*rule),
+        BoolId::ActionGroundOnTarget => gp.action_ground_on_target,
         BoolId::ActionShoulderLeft => gp.action_shoulder_left,
         BoolId::ActionDynamicFov => gp.action_dynamic_fov,
         BoolId::ActionFreeOrbitOoc => gp.action_free_orbit_ooc,
@@ -1269,10 +1291,20 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::TacticalQuickbars => s.gameplay.tactical_quickbars = next,
         BoolId::TacticalSwapCorners => s.gameplay.tactical_swap_corners = next,
         BoolId::RequireClassTrainer => s.require_class_trainer = next,
+        BoolId::AbilityWheel => {
+            s.gameplay.ability_wheel = next;
+            if next {
+                s.kb_profile.add_wheel_key();
+                s.pad_profile.add_wheel_key();
+            }
+        }
+        BoolId::AbilityWheelSlow => s.gameplay.ability_wheel_slow = next,
         BoolId::InvertY => {
             s.kb_profile.invert_y = next;
             s.pad_profile.invert_y = next;
         }
+        BoolId::ActionRule(rule) => s.gameplay.set_action_rule(*rule, next),
+        BoolId::ActionGroundOnTarget => s.gameplay.action_ground_on_target = next,
         BoolId::ActionShoulderLeft => s.gameplay.action_shoulder_left = next,
         BoolId::ActionDynamicFov => s.gameplay.action_dynamic_fov = next,
         BoolId::ActionFreeOrbitOoc => s.gameplay.action_free_orbit_ooc = next,
@@ -1654,6 +1686,16 @@ pub(super) fn dropdown_options(
                 .map(|c| c.name().to_string())
                 .collect(),
         ),
+        DropdownId::ActionPreset => {
+            let now = gp.action_preset();
+            (
+                ACTION_PRESETS.iter().position(|p| *p == now).unwrap_or(0),
+                ACTION_PRESETS
+                    .iter()
+                    .map(|p| p.name().to_string())
+                    .collect(),
+            )
+        }
         DropdownId::QuickCastGround => {
             let items = vec!["Off".to_string(), "Automatic".to_string(), "On".to_string()];
             let idx = match gp.quick_cast_ground {
@@ -1837,6 +1879,13 @@ fn select_dropdown(
         }
         DropdownId::CombatStyle => {
             s.style = opts::CombatStyle::ALL.get(idx).copied().unwrap_or_default();
+        }
+        // Custom is what the list shows for any other choice of rules. Picking
+        // it changes none of them.
+        DropdownId::ActionPreset => {
+            if let Some(preset) = ACTION_PRESETS.get(idx) {
+                s.gameplay.set_action_preset(*preset);
+            }
         }
         DropdownId::QuickCastGround => {
             s.gameplay.quick_cast_ground = match idx {

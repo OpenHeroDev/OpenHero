@@ -552,7 +552,7 @@ impl PreferencesDraft {
                     KeyBindProfileKind::Gamepad => (&mut self.draft.pad_profile, &def_pad),
                 };
                 for row in keybind_rows(*cat) {
-                    let action = row.action_for(kb_kind);
+                    let action = row.action_for(kb_kind, self.draft.style);
                     reset_action_to_default(target, def_prof, action);
                 }
             }
@@ -614,6 +614,8 @@ impl PreferencesDraft {
                 self.draft.require_class_trainer = false;
                 gp.auto_face_target = def.auto_face_target;
                 gp.random_flurry = def.random_flurry;
+                gp.ability_wheel = def.ability_wheel;
+                gp.ability_wheel_slow = def.ability_wheel_slow;
             }
             FeatureCategory::Camera => {
                 gp.camera_side_offset = def.camera_side_offset;
@@ -630,6 +632,10 @@ impl PreferencesDraft {
                 gp.tactical_swap_corners = def.tactical_swap_corners;
             }
             FeatureCategory::ActionStyle => {
+                for rule in opts::ActionRule::ALL {
+                    gp.set_action_rule(rule, def.action_rule(rule));
+                }
+                gp.action_ground_on_target = def.action_ground_on_target;
                 gp.quick_cast_ground = def.quick_cast_ground;
                 gp.action_double_tap_dodge = def.action_double_tap_dodge;
                 gp.action_hold_repeat_light = def.action_hold_repeat_light;
@@ -715,6 +721,9 @@ impl PreferencesDraft {
             self.draft.gameplay.utilities = game.menu.gameplay.utilities;
         }
 
+        // The action style's switches reach the simulation here.
+        crate::config::apply_action_rules(game);
+
         if let Some(me) = game.world.units.iter_mut().find(|u| u.id == viewer::PLAYER) {
             me.god_mode = game.menu.gameplay.god_mode;
             if me.god_mode {
@@ -797,6 +806,14 @@ impl PreferencesDraft {
             }
             crate::save_profiles(game);
         }
+        // Another style's controls may lack the ability wheel's key.
+        crate::config::add_wheel_keys(game);
+        if let Some(live) = game.mapper.profiles.get(KEYBOARD) {
+            self.draft.kb_profile = live.clone();
+        }
+        if let Some(live) = game.mapper.profiles.get(PAD) {
+            self.draft.pad_profile = live.clone();
+        }
 
         for (id, kind) in &self.draft.custom_values {
             if self.original.custom_values.get(id) != Some(kind) {
@@ -821,10 +838,13 @@ pub(crate) struct KeyBindRowDef {
 }
 
 impl KeyBindRowDef {
-    pub(crate) fn action_for(self, kind: KeyBindProfileKind) -> Action {
+    /// What the row binds on `kind`. The Classic and Tactical styles' gamepad
+    /// reaches slots 5 to 12 through its second and third bars. The action
+    /// style's gamepad has every slot on the main bar, as the keyboard does.
+    pub(crate) fn action_for(self, kind: KeyBindProfileKind, style: CombatStyle) -> Action {
         match kind {
-            KeyBindProfileKind::KeyboardMouse => self.kb_action,
-            KeyBindProfileKind::Gamepad => self.pad_action,
+            KeyBindProfileKind::Gamepad if style != CombatStyle::Action => self.pad_action,
+            _ => self.kb_action,
         }
     }
 }
@@ -843,12 +863,14 @@ const fn slot_act(bar: u8, slot: u8) -> Action {
 
 const COMBAT_QUICKBAR_ROWS: &[KeyBindRowDef] = &[
     kb_row("Attack (hold)", Action::Attack),
-    kb_row("Block (hold)", Action::Block),
+    kb_row("Block or Aim (hold)", Action::Block),
     kb_row("Dodge", Action::Dodge),
     kb_row("Bash / Interrupt", Action::Bash),
     kb_row("Break Free", Action::BreakFree),
     kb_row("One-Button Rotation", Action::Rotation),
     kb_row("Bar Swap", Action::BarSwap),
+    kb_row("Abilities 7 to 12 (hold)", Action::AbilityGroup),
+    kb_row("Ability Wheel (hold)", Action::AbilityWheel),
     kb_row("Pause (Tactical)", Action::TacticalPause),
     kb_row("Cancel Last Action (Tactical)", Action::OrderCancel),
     kb_row("Cancel All Actions (Tactical)", Action::OrderClear),
@@ -1022,11 +1044,15 @@ fn format_key_name(raw: &str) -> String {
 /// Formats a [`Binding`] for display inside a Key 1 / Key 2 pill.
 pub(crate) fn format_binding(b: &Binding) -> String {
     let mut out = String::new();
-    if b.when.lt {
-        out.push_str("LT + ");
-    }
-    if b.when.rt {
-        out.push_str("RT + ");
+    for (held, name) in [
+        (b.when.lt, "LT + "),
+        (b.when.rt, "RT + "),
+        (b.when.lb, "LB + "),
+        (b.when.rb, "RB + "),
+    ] {
+        if held {
+            out.push_str(name);
+        }
     }
     let src = match &b.source {
         Source::Key(k) => format_key_name(k),
@@ -1139,6 +1165,34 @@ pub(crate) fn capture_pad_binding(button: GamepadButton, when: Modifiers) -> Opt
         source: Source::Pad(pad),
         when,
     })
+}
+
+/// Converts a gamepad press into a binding of `profile`. `held` is every
+/// trigger and bumper that is down, and only the ones the profile uses as
+/// modifiers stay in the binding. Pressing such a modifier alone gives `None`,
+/// so the player can hold it and then press the button they want.
+pub(crate) fn capture_pad_chord(
+    profile: &Profile,
+    button: GamepadButton,
+    held: Modifiers,
+) -> Option<Binding> {
+    let used = profile.chord_triggers;
+    let modifier = match button {
+        GamepadButton::LeftTrigger2 => used.lt,
+        GamepadButton::RightTrigger2 => used.rt,
+        GamepadButton::LeftTrigger => used.lb,
+        GamepadButton::RightTrigger => used.rb,
+        _ => false,
+    };
+    let mut binding = capture_pad_binding(button, held)?;
+    binding.when = profile.chord_for(&binding.source, held);
+    // A trigger that is a modifier is never its own.
+    match button {
+        GamepadButton::LeftTrigger2 => binding.when.lt = false,
+        GamepadButton::RightTrigger2 => binding.when.rt = false,
+        _ => {}
+    }
+    (!modifier || binding.when != Modifiers::NONE).then_some(binding)
 }
 
 /// Assigns `new_binding` to `slot` (0 or 1) of `action` in `profile`.
@@ -1485,6 +1539,224 @@ mod tests {
             assert!(action_slots(&keys, action)[0].is_some(), "{action:?}");
         }
         assert!(action_slots(&pad, Action::TacticalPause)[0].is_some());
+    }
+
+    /// Runs `test` with an empty settings folder of its own.
+    fn with_settings(tag: &str, test: impl FnOnce(&std::path::Path)) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_settings_dir(tag);
+        let prev = std::env::var_os("OPENHERO_SETTINGS");
+        unsafe { std::env::set_var("OPENHERO_SETTINGS", &dir) };
+        test(&dir);
+        match prev {
+            Some(v) => unsafe { std::env::set_var("OPENHERO_SETTINGS", v) },
+            None => unsafe { std::env::remove_var("OPENHERO_SETTINGS") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn draft_of(game: &crate::Game) -> PreferencesDraft {
+        PreferencesDraft::capture(game, &Display::default(), &FlytextState::default(), None)
+    }
+
+    #[test]
+    fn the_preset_list_sets_the_rules_and_shows_custom_for_others() {
+        use super::super::{BoolId, DropdownId, dropdown_options, select_dropdown, toggle_bool};
+        use opts::ActionRule;
+        with_settings("presets", |_| {
+            let mut s = draft_of(&crate::config::new_game(false)).draft;
+            let list = DropdownId::ActionPreset;
+            let (shown, names) = dropdown_options(&s, &list, None);
+            assert_eq!(shown, 0);
+            assert_eq!(
+                names,
+                ["Action camera", "Action camera with all extras", "Custom"]
+            );
+            select_dropdown(&mut s, &list, 1, None);
+            assert_eq!(dropdown_options(&s, &list, None).0, 1);
+            for rule in ActionRule::ALL {
+                let on = rule != ActionRule::Headshots;
+                assert_eq!(s.gameplay.action_rule(rule), on, "{rule:?}");
+            }
+            toggle_bool(&mut s, &BoolId::ActionRule(ActionRule::Headshots));
+            assert_eq!(dropdown_options(&s, &list, None).0, 2);
+            // Picking Custom keeps the player's own choice.
+            let before = s.gameplay;
+            select_dropdown(&mut s, &list, 2, None);
+            assert_eq!(s.gameplay, before);
+            select_dropdown(&mut s, &list, 0, None);
+            assert_eq!(dropdown_options(&s, &list, None).0, 0);
+        });
+    }
+
+    #[test]
+    fn every_rule_checkbox_reaches_the_simulation() {
+        use super::super::{BoolId, get_bool, toggle_bool};
+        use opts::ActionRule;
+        let in_sim = |r: sim::Rules, rule: ActionRule| match rule {
+            ActionRule::Dodge => r.dodge,
+            ActionRule::Block => r.block,
+            ActionRule::LightHeavy => r.light_heavy,
+            ActionRule::Bash => r.bash,
+            ActionRule::BreakFree => r.break_free,
+            ActionRule::OffBalance => r.off_balance,
+            ActionRule::Sprint => r.sprint,
+            ActionRule::FreeAim => r.free_aim,
+            ActionRule::AimBonus => r.aim_bonus,
+            ActionRule::Headshots => r.headshots,
+        };
+        with_settings("rules", |_| {
+            let mut game = crate::config::new_game(false);
+            crate::set_style(&mut game, CombatStyle::Action, false);
+            let mut s = draft_of(&game).draft;
+            for rule in ActionRule::ALL {
+                let id = BoolId::ActionRule(rule);
+                let before = get_bool(&s, &id);
+                toggle_bool(&mut s, &id);
+                assert_eq!(get_bool(&s, &id), !before, "{rule:?}");
+                assert_eq!(s.gameplay.action_rule(rule), !before, "{rule:?}");
+                // `apply` does the same two steps.
+                game.menu.gameplay = s.gameplay;
+                crate::config::apply_action_rules(&mut game);
+                assert_eq!(in_sim(game.world.rules, rule), !before, "{rule:?}");
+            }
+            // The other styles use none of them.
+            crate::set_style(&mut game, CombatStyle::Classic, false);
+            assert_eq!(game.world.rules, sim::Rules::default());
+        });
+    }
+
+    #[test]
+    fn the_new_switches_toggle_and_reset_with_their_pages() {
+        use super::super::{BoolId, get_bool, toggle_bool};
+        with_settings("switches", |_| {
+            let mut draft = draft_of(&crate::config::new_game(false));
+            let was = draft.draft.gameplay;
+            let action = SidebarItem::Feature(FeatureCategory::ActionStyle);
+            let combat = SidebarItem::Feature(FeatureCategory::Combat);
+            let kind = KeyBindProfileKind::KeyboardMouse;
+            for id in [
+                BoolId::ActionGroundOnTarget,
+                BoolId::AbilityWheel,
+                BoolId::AbilityWheelSlow,
+            ] {
+                let before = get_bool(&draft.draft, &id);
+                toggle_bool(&mut draft.draft, &id);
+                assert_eq!(get_bool(&draft.draft, &id), !before, "{id:?}");
+            }
+            assert!(draft.draft.kb_profile.has_action(Action::AbilityWheel));
+            draft
+                .draft
+                .gameplay
+                .set_action_preset(opts::ActionPreset::AllExtras);
+            // The Action Style page leaves the ability wheel alone.
+            draft.reset_page(&action, kind);
+            let now = draft.draft.gameplay;
+            assert_eq!(now.action_preset(), opts::ActionPreset::Camera);
+            assert!(!now.action_ground_on_target);
+            assert_ne!(now.ability_wheel, was.ability_wheel);
+            draft.reset_page(&combat, kind);
+            assert_eq!(draft.draft.gameplay, was);
+        });
+    }
+
+    #[test]
+    fn off_balance_needs_a_heavy_attack_and_a_way_to_cause_it() {
+        use super::super::draw::off_balance_works;
+        let mut g = Gameplay::default();
+        assert!(!off_balance_works(&g), "blocking alone");
+        g.action_light_heavy = true;
+        assert!(off_balance_works(&g));
+        g.action_block = false;
+        assert!(!off_balance_works(&g));
+        g.action_bash = true;
+        assert!(off_balance_works(&g));
+    }
+
+    #[test]
+    fn a_first_switch_to_the_action_style_saves_the_plain_preset() {
+        with_settings("style", |dir| {
+            let mut game = crate::config::new_game(false);
+            assert_eq!(game.style, CombatStyle::Classic);
+            game.aim_zoom.amount = 1.0;
+            game.reticle_bloom = 0.5;
+            game.cover_mark = Some(3);
+            crate::set_style(&mut game, CombatStyle::Action, true);
+            assert_eq!(
+                game.world.rules,
+                sim::Rules {
+                    block: true,
+                    ..Default::default()
+                }
+            );
+            assert_eq!(game.aim_zoom.amount, 0.0);
+            assert_eq!(game.reticle_bloom, 0.0);
+            assert_eq!(game.cover_mark, None);
+            for ended in [
+                play::Intent::Block(false),
+                play::Intent::Aim(false),
+                play::Intent::Sprint(false),
+                play::Intent::HeavyChargeCancel,
+            ] {
+                assert!(game.queued.contains(&ended), "{ended:?}");
+            }
+            // The next start reads both files, and does not take the player
+            // for one from before the rules had switches.
+            assert_eq!(CombatStyle::saved(), CombatStyle::Action);
+            let saved = std::fs::read_to_string(dir.join("gameplay.txt")).unwrap();
+            assert!(saved.contains("action_block 1") && saved.contains("action_dodge 0"));
+            assert_eq!(
+                crate::config::load_gameplay().action_preset(),
+                opts::ActionPreset::Camera
+            );
+            // A player from before the switches has no rule in the file.
+            std::fs::remove_file(dir.join("gameplay.txt")).unwrap();
+            assert_eq!(
+                crate::config::load_gameplay().action_preset(),
+                opts::ActionPreset::AllExtras
+            );
+        });
+    }
+
+    #[test]
+    fn the_action_gamepad_shows_every_slot_and_its_bumpers() {
+        let (_, pad) = opts::defaults(CombatStyle::Action);
+        let rows = keybind_rows(KeyBindCategory::CombatQuickbar);
+        let slots: Vec<_> = rows
+            .iter()
+            .filter(|r| r.label.starts_with("Quickbar Slot"))
+            .collect();
+        assert_eq!(slots.len(), 12);
+        for row in slots {
+            let action = row.action_for(KeyBindProfileKind::Gamepad, CombatStyle::Action);
+            assert!(action_slots(&pad, action)[0].is_some(), "{}", row.label);
+        }
+        let (_, classic) = opts::defaults(CombatStyle::Classic);
+        let fifth = rows.iter().find(|r| r.label == "Quickbar Slot 5").unwrap();
+        let action = fifth.action_for(KeyBindProfileKind::Gamepad, CombatStyle::Classic);
+        assert_eq!(action, slot_act(1, 0));
+        assert!(action_slots(&classic, action)[0].is_some());
+
+        let held = Modifiers {
+            lt: true,
+            ..Modifiers::RB
+        };
+        let caught = capture_pad_chord(&pad, GamepadButton::West, held).unwrap();
+        // The left trigger blocks here, so it is no modifier.
+        assert_eq!(caught.when, Modifiers::RB);
+        assert_eq!(format_binding(&caught), "RB + X / SQUARE");
+        // A bumper alone waits for the button that goes with it.
+        let alone = capture_pad_chord(&pad, GamepadButton::RightTrigger, Modifiers::RB);
+        assert_eq!(alone, None);
+        // The second bumper makes a chord with the first.
+        let both = Modifiers {
+            lb: true,
+            ..Modifiers::RB
+        };
+        let caught = capture_pad_chord(&pad, GamepadButton::RightTrigger, both).unwrap();
+        assert_eq!(format_binding(&caught), "LB + RB");
+        let caught = capture_pad_chord(&classic, GamepadButton::RightTrigger, Modifiers::RB);
+        assert_eq!(format_binding(&caught.unwrap()), "RB");
     }
 
     #[test]

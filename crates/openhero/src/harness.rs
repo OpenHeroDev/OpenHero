@@ -273,12 +273,12 @@ pub(crate) fn update_crash_breadcrumbs(g: Res<Game>, area: Option<Res<AreaPlay>>
     });
 }
 
-/// In the action style, raise a block when a heavy blow is coming and
-/// lower it once none is. Whether it did either.
+/// Where the rules allow blocking, raise a block when a heavy blow is coming
+/// and lower it once none is. Whether it did either.
 pub(crate) fn block_heavy_blows(g: &mut Game) -> bool {
     let blocking = g.world.unit(PLAYER).is_some_and(|u| u.blocking);
     let threats = threats(&g.world);
-    if g.world.rules.action && !blocking && threats.iter().any(|t| t.contains("BLOCK")) {
+    if g.world.rules.block && !blocking && threats.iter().any(|t| t.contains("BLOCK")) {
         g.queued.push(Intent::Block(true));
         true
     } else if blocking && threats.is_empty() {
@@ -302,7 +302,7 @@ pub(crate) struct Demo {
 pub(crate) const DEMO_PART_SECONDS: f32 = 20.0;
 pub(crate) const DEMO_PARTS: [&str; 4] = [
     "Demo 1/4: SWTOR's own combat. Classic camera, Tab targeting, and the one-button rotation (R) choosing each ability.",
-    "Demo 2/4: the opt-in action style. Free aim, hold to attack, and blocking a heavy blow to stagger the attacker.",
+    "Demo 2/4: the opt-in action style. The crosshair picks the target, the attack button repeats while it is held, and a melee character blocks a heavy blow to stagger the attacker.",
     "Demo 3/4: the options screen. Every binding for keyboard, mouse and gamepad, and the combat style switch.",
     "Demo 4/4: the player and the original mannequin on the game's skeleton, playing real animation clips from your install (OPENHERO_IDLE_CLIP and OPENHERO_WALK_CLIP, or OPENHERO_CLIP for both), if given.",
 ];
@@ -396,7 +396,7 @@ pub(crate) fn scripted(
     let g = &mut *game;
     match shot.frame {
         2 => {
-            if g.world.rules.action {
+            if g.style == CombatStyle::Action {
                 g.rig.pitch = -0.12;
             } else {
                 g.rig.yaw = 0.0;
@@ -410,7 +410,7 @@ pub(crate) fn scripted(
                     },
                 );
             }
-            if g.world.rules.action && std::env::var("OPENHERO_SHOT_SLOT").is_err() {
+            if g.style == CombatStyle::Action && std::env::var("OPENHERO_SHOT_SLOT").is_err() {
                 g.repeat.press();
             }
         }

@@ -9,6 +9,7 @@
 use bevy::prelude::*;
 use flash_hud::menubar::MenubarConfig;
 use flash_hud::options::OptionControlKind;
+use input::options::ActionRule;
 
 use crate::addon_runtime::AddonCatalog;
 
@@ -614,6 +615,74 @@ fn draw_checkbox(
                 ui_theme::TEXT_MUTED
             }),
         ));
+    });
+}
+
+/// Whether the off balance rule could do anything beside the other rules.
+/// Blocking or bash puts an enemy off balance, and only a heavy attack uses it.
+pub(super) fn off_balance_works(gp: &input::options::Gameplay) -> bool {
+    gp.action_light_heavy && (gp.action_block || gp.action_bash)
+}
+
+/// What an extra combat rule of the action style does, for its checkbox. The
+/// numbers are the simulation's (`sim::action`).
+pub(super) fn rule_text(rule: ActionRule) -> &'static str {
+    match rule {
+        ActionRule::Dodge => {
+            "The dodge key rolls the character 4.5 metres for 28 endurance. Attacks miss the character for the first 0.4 seconds of the roll. Each further roll within 4 seconds costs 33% more."
+        }
+        ActionRule::Block => {
+            "This is for melee characters, who take 50% of the damage of weapon attacks from the front while they hold block. Ranged characters aim with the same button instead."
+        }
+        ActionRule::LightHeavy => {
+            "A tap of the attack button makes a light attack. Holding it for 1.2 seconds with a melee weapon, or 1.4 seconds with a ranged weapon, makes a full heavy attack that restores class resources."
+        }
+        ActionRule::Bash => {
+            "Pressing attack while blocking hits an enemy within 3.5 metres and interrupts its cast. It costs 16 endurance."
+        }
+        ActionRule::BreakFree => {
+            "The break free key ends a stun or a knockdown for 40 endurance. The character cannot be stunned or knocked down again for 4 seconds."
+        }
+        ActionRule::OffBalance => {
+            "Blocking an enemy's heavy blow or interrupting its cast with a bash puts it off balance for 5 seconds. A full heavy attack then deals 40% more damage and knocks it down. This rule needs light and heavy attacks, and blocking or bash."
+        }
+        ActionRule::Sprint => {
+            "The sprint key makes the character 35% faster and uses 11 endurance each second."
+        }
+        ActionRule::FreeAim => {
+            "Attacks go where the crosshair points, so they can hit an enemy that is not the target, or hit nothing."
+        }
+        ActionRule::AimBonus => {
+            "Ranged and tech attacks made while aiming have 5% more accuracy and 10% more critical chance. The character moves at 50% speed while aiming."
+        }
+        ActionRule::Headshots => {
+            "An attack made with the crosshair on the target's head has 40% more critical chance."
+        }
+    }
+}
+
+/// Checkboxes with a line of text under each.
+fn described_checkboxes(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+    items: &[(&str, BoolId, bool, &str)],
+) {
+    control_row(parent, ctx, |grid| {
+        for (label, id, enabled, text) in items {
+            grid.spawn(Node {
+                width: Val::Percent(100.0),
+                min_width: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: ctx.px(1.5),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|cell| {
+                draw_checkbox(cell, ctx, label, get_bool(snap, id), id.clone(), *enabled);
+                note(cell, ctx, text);
+            });
+        }
     });
 }
 
@@ -1339,7 +1408,7 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
         note(
             card,
             ctx,
-            "Classic plays as SWTOR does. Action has an aimed camera, blocking and dodging. Tactical has a pause and a line of actions, as KOTOR does.",
+            "Classic plays as SWTOR does. Action aims with a crosshair and can add extra combat rules. Tactical has a pause and a line of actions, as KOTOR does.",
         );
         control_row(card, ctx, |r| {
             draw_dropdown(r, ctx, snap, "Combat Style", DropdownId::CombatStyle, true);
@@ -1356,6 +1425,35 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 ("Require Class Trainer", BoolId::RequireClassTrainer, true),
             ],
         );
+    });
+    section_card(parent, ctx, "ABILITY WHEEL", |card| {
+        note(card, ctx, "The ability wheel works in every combat style.");
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "Ability Wheel",
+                    BoolId::AbilityWheel,
+                    true,
+                    "Holding the ability wheel key shows a ring of the quickbar abilities and the usable items. Letting go of the key uses the one that is lit.",
+                ),
+                (
+                    "Slow Time While Open",
+                    BoolId::AbilityWheelSlow,
+                    snap.gameplay.ability_wheel,
+                    "The game runs at 25% speed while the ability wheel is open.",
+                ),
+            ],
+        );
+        if snap.gameplay.ability_wheel && !snap.kb_profile.has_action(input::Action::AbilityWheel) {
+            note(
+                card,
+                ctx,
+                "The ability wheel has no key yet. Choose one on the Combat & Quickbar page of the key bindings.",
+            );
+        }
     });
 }
 
@@ -1442,11 +1540,38 @@ fn build_camera_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
 }
 
 fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
-    section_card(parent, ctx, "CONTROLS", |card| {
+    let gp = &snap.gameplay;
+    section_card(parent, ctx, "EXTRA COMBAT RULES", |card| {
         note(
             card,
             ctx,
-            "The settings on this page apply while Combat Style is set to Action.",
+            "The settings on this page apply while Combat Style is set to Action. SWTOR has none of the rules below. Dodging, blocking, bashing, breaking free and sprinting use a separate endurance bar of 100 points, which refills by 5 points each second.",
+        );
+        control_row(card, ctx, |r| {
+            draw_dropdown(r, ctx, snap, "Preset", DropdownId::ActionPreset, true);
+        });
+        let rows = ActionRule::ALL.map(|rule| {
+            let enabled = rule != ActionRule::OffBalance || off_balance_works(gp);
+            (
+                rule.name(),
+                BoolId::ActionRule(rule),
+                enabled,
+                rule_text(rule),
+            )
+        });
+        described_checkboxes(card, ctx, snap, &rows);
+    });
+    section_card(parent, ctx, "CONTROLS", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Ground Abilities on the Target",
+                BoolId::ActionGroundOnTarget,
+                true,
+                "An ability that is placed on the ground lands on the current target at once, with no placement step.",
+            )],
         );
         control_row(card, ctx, |r| {
             draw_dropdown(
@@ -1463,11 +1588,15 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             ctx,
             snap,
             &[
-                ("Double-Tap Roll Dodge", BoolId::ActionDoubleTapDodge, true),
+                (
+                    "Double-Tap Roll Dodge",
+                    BoolId::ActionDoubleTapDodge,
+                    gp.action_dodge,
+                ),
                 (
                     "Hold Attack Repeats Light",
                     BoolId::ActionHoldRepeatLight,
-                    true,
+                    gp.action_light_heavy,
                 ),
             ],
         );
@@ -1926,7 +2055,7 @@ fn build_keybinds_page(
         if idx > 0 {
             parent.spawn(ui_theme::divider_node());
         }
-        let action = row_def.action_for(ctx.state.kb_profile);
+        let action = row_def.action_for(ctx.state.kb_profile, snap.style);
         let slots = action_slots(profile, action);
         parent
             .spawn(Node {
