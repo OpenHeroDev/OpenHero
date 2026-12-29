@@ -23,6 +23,7 @@ pub mod quest_rewards;
 pub mod quests;
 pub mod save;
 pub mod scene_cast;
+pub mod script_support;
 pub mod story;
 pub mod talk;
 pub mod taxi;
