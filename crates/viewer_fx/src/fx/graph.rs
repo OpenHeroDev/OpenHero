@@ -2206,6 +2206,8 @@ pub fn step_fx_instances(
             let exempt = inst.owner_caster == viewer::PLAYER
                 || inst.caster == viewer::PLAYER
                 || spec.master_critical
+                // A refused blade would stay out until the weapon is drawn again.
+                || inst.target_entity.is_some()
                 || scratch.sky_casters.contains(&inst.caster);
             for action in scratch.due.drain(..) {
                 if !settled
