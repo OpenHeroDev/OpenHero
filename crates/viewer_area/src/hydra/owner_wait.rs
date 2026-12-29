@@ -27,6 +27,10 @@ pub struct OwnerWait {
     near_m: f32,
     /// Seconds left. `None` waits as long as it takes.
     left: Option<f32>,
+    /// The script already heard at this point that the player came. The walk
+    /// itself tells it when it stops there, which can be a frame before this
+    /// wait begins.
+    told_arrival: bool,
 }
 
 /// The player did not come in time to this character's last waiting point.
@@ -89,8 +93,10 @@ pub fn start(
     };
     let near_m = near_at(world, &path, script);
     let left = seconds.trim().parse::<f32>().ok();
+    let mut told_arrival = false;
     if let Some(mut patrol) = world.get_mut::<NpcPatrol>(entity) {
         patrol.paused = true;
+        told_arrival = patrol.owner_arrived;
     }
     world
         .entity_mut(entity)
@@ -101,6 +107,7 @@ pub fn start(
             ctx: ctx.clone(),
             near_m,
             left: left.filter(|s| s.is_finite() && *s > 0.0),
+            told_arrival,
         });
     true
 }
@@ -134,19 +141,29 @@ pub fn step(world: &mut World, dt: f32) {
         let here = viewer::area_to_bevy(patrol.motion.feet);
         let near_m = wait.near_m;
         let outcome = tick(&mut wait.left, near_m, player.map(|p| p.distance(here)), dt);
+        // The walk goes on with its own pause at this point. The flags keep it
+        // from telling the script the same thing again.
         let event = match outcome {
             Outcome::Waiting => continue,
-            Outcome::Arrived => "On Owner Arrive",
-            Outcome::Overdue => "On Owner Overdue",
+            Outcome::Arrived => {
+                patrol.owner_arrived = true;
+                (!wait.told_arrival).then_some("On Owner Arrive")
+            }
+            Outcome::Overdue => {
+                patrol.owner_overdue_fired = true;
+                Some("On Owner Overdue")
+            }
         };
         patrol.paused = false;
-        crate::hydra_runner::enqueue_event(
-            &wait.script,
-            event,
-            &wait.area,
-            false,
-            wait.ctx.clone(),
-        );
+        if let Some(event) = event {
+            crate::hydra_runner::enqueue_event(
+                &wait.script,
+                event,
+                &wait.area,
+                false,
+                wait.ctx.clone(),
+            );
+        }
         done.push((entity, outcome));
     }
     for (entity, outcome) in done {
@@ -195,8 +212,35 @@ mod tests {
         assert!(!owner_missed(&world, &ctx));
         step(&mut world, 0.6);
         assert!(owner_missed(&world, &ctx));
-        assert!(!world.get::<NpcPatrol>(entity).unwrap().paused);
+        let patrol = world.get::<NpcPatrol>(entity).unwrap();
+        assert!(!patrol.paused);
+        // The walk's own pause must not call the player overdue again.
+        assert!(patrol.owner_overdue_fired);
         assert!(world.get::<OwnerWait>(entity).is_none());
         crate::hydra_runner::clear_area_state();
+    }
+
+    #[test]
+    fn the_script_hears_once_that_the_player_came() {
+        let _guard = crate::hydra_runner::test_guard();
+        crate::hydra_runner::clear_area_state();
+        for told in [false, true] {
+            let mut world = World::new();
+            world.insert_resource(viewer::Walk::default());
+            let mut patrol =
+                NpcPatrol::single_destination("spn.a".into(), [0.0; 3], [9.0, 0.0, 0.0], true);
+            // The walk told the script itself, before the wait began.
+            patrol.owner_arrived = told;
+            let entity = world.spawn(patrol).id();
+            let ctx = ActorContext {
+                source_entity: Some(entity),
+                ..Default::default()
+            };
+            assert!(start(&mut world, &ctx, Some("hyd.a"), "", "1"));
+            step(&mut world, 0.1);
+            assert!(world.get::<NpcPatrol>(entity).unwrap().owner_arrived);
+            let heard = crate::hydra_runner::take_queued();
+            assert_eq!(heard.len(), usize::from(!told), "{heard:?}");
+        }
     }
 }
