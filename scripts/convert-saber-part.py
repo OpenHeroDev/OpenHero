@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+import zlib
 from pathlib import Path
 
 # S.A.B.E.R. parts lock together with a tab this long (mm), hidden once built.
@@ -63,6 +64,12 @@ DETAIL = {
     "low": {"segments": 32, "texture_size": 512, "groove": 5.0, "tolerance": 0.12,
             "triangles": 1800},
 }
+
+# Scratches are drawn on a sheet that wraps once around the hilt and repeats
+# along it: how many there are, and the sheet's height (mm) and pixels per mm.
+SCRATCHES = 43
+SCRATCH_SHEET = 120.0
+SCRATCH_PIXELS = 16
 
 
 def parse_args() -> argparse.Namespace:
@@ -413,7 +420,61 @@ class Nodes:
         return node.outputs[0]
 
 
-def surface_maps(outer_radius, length, accent_depth, accent_raised, weathering, weave):
+def scratch_sheet(seed):
+    """Draws thin, slightly curved scratches at any angle, 0 to 1."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    around = math.tau * JOINT_RADIUS
+    width, height = round(around * SCRATCH_PIXELS), round(SCRATCH_SHEET * SCRATCH_PIXELS)
+    sheet = np.zeros((height, width), dtype=np.float32)
+    reach = np.arange(-8, 9)
+    for _ in range(SCRATCHES):
+        # Most are short, a few are long.
+        length = min(4.0 + rng.exponential(5.0), 24.0)
+        steps = int(length * SCRATCH_PIXELS)
+        t = np.linspace(0, 1, steps)
+        heading = rng.uniform(0, math.pi) + rng.uniform(-0.35, 0.35) * (t - 0.5)
+        x = rng.uniform(0, width) + np.cumsum(np.cos(heading))
+        y = rng.uniform(0, height) + np.cumsum(np.sin(heading))
+        # Thin and faint at both ends.
+        taper = np.sin(math.pi * t) ** 0.5
+        half = rng.uniform(0.16, 0.26) * SCRATCH_PIXELS * (0.5 + 0.5 * taper)
+        strength = rng.uniform(0.5, 1.0) * taper
+        for px, py, h, v in zip(x, y, half, strength):
+            columns, rows = int(px) + reach, int(py) + reach
+            far = np.hypot(columns[None, :] - px, rows[:, None] - py)
+            spot = np.ix_(rows % height, columns % width)
+            sheet[spot] = np.maximum(sheet[spot], v * np.clip(h + 0.5 - far, 0, 1))
+    return sheet
+
+
+def scratch_marks(n, xyz, radius, normal, seed):
+    """The scratches, wrapped around the part, 0 to 1."""
+    import numpy as np
+
+    sheet = scratch_sheet(seed)
+    height, width = sheet.shape
+    image = bpy.data.images.new("scratches", width, height, float_buffer=True)
+    image.colorspace_settings.name = "Non-Color"
+    image.pixels.foreach_set(np.repeat(sheet.ravel(), 4))
+    image.update()
+    turn = n.math("ARCTAN2", xyz.outputs[1], xyz.outputs[0])
+    place = n.new("ShaderNodeCombineXYZ")
+    n.put(n.math("MULTIPLY", turn, 1 / math.tau), place.inputs[0])
+    n.put(n.math("MULTIPLY", xyz.outputs[2], 1 / SCRATCH_SHEET), place.inputs[1])
+    texture = n.new("ShaderNodeTexImage", image=image)
+    n.put(place.outputs[0], texture.inputs["Vector"])
+    # Only on faces that look outward: the wrapped sheet smears on the rest.
+    split = n.new("ShaderNodeSeparateXYZ")
+    n.put(normal, split.inputs[0])
+    outward = n.math("DIVIDE", n.math("ADD", n.math("MULTIPLY", split.outputs[0], xyz.outputs[0]),
+                                      n.math("MULTIPLY", split.outputs[1], xyz.outputs[1])),
+                     n.math("MAXIMUM", radius, 0.01))
+    return n.math("MULTIPLY", texture.outputs[0], n.ramp(outward, 0.45, 0.7))
+
+
+def surface_maps(outer_radius, length, accent_depth, accent_raised, weathering, weave, seed=0):
     """A material on the original part that works out each map to bake."""
     n = Nodes("source")
     position = n.new("ShaderNodeTexCoord").outputs["Object"]
@@ -460,8 +521,7 @@ def surface_maps(outer_radius, length, accent_depth, accent_raised, weathering, 
     # edges, fine lathe lines, scratches and grime.
     patches = noise(0.12)
     brushed = noise(1.0, (0.12, 0.12, 3.0), 3)
-    lines = noise(0.9, (1.0, 1.0, 0.07), 2)
-    scratches = scaled(n.ramp(lines, 0.66, 0.71), n.ramp(patches, 0.4, 0.55))
+    scratches = scratch_marks(n, xyz, radius, geometry.outputs["Normal"], seed)
     narrow, wide = openness(1.5), openness(7)
     shade = scaled(n.ramp(narrow, 0.4, 0.85, 0.08, 1.0), n.ramp(wide, 0.2, 0.8, 0.5, 1.0))
     grime = scaled(n.ramp(wide, 0.95, 0.55), n.ramp(patches, 0.35, 0.6))
@@ -638,7 +698,8 @@ def main(args: argparse.Namespace) -> None:
         item.data.set_sharp_from_angle(angle=math.radians(angle))
 
     material, maps, relief = surface_maps(
-        outer, length + args.overlap_top, args.accent_depth, args.accent_raised, args.weathering, args.weave)
+        outer, length + args.overlap_top, args.accent_depth, args.accent_raised, args.weathering, args.weave,
+        zlib.crc32(args.name.encode()))
     mask = bake(original, built, material, maps, relief, args.texture_size, shape)
     mask.filepath_raw = str(out / f"{args.name}_mask.png")
     mask.file_format = "PNG"
