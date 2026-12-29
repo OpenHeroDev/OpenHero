@@ -288,8 +288,9 @@ fn dyn_piece_visible(
 
 /// Unified phasing and visibility sync across NPCs, foes, and tracked
 /// placeables (`PhasedPlaceables`) using [`swtor_story::phases::resolve_visibility`].
-/// Re-evaluates when quest log, companions, NPC/foe/alias counts, or
-/// `PhaseState::dirty_epoch` change.
+/// Re-evaluates when the quest log, the companions, the player's level or the
+/// effects on them, the NPC/foe/alias counts, or `PhaseState::dirty_epoch`
+/// change.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_phase_visibility(
     mut game: ResMut<Game>,
@@ -330,9 +331,11 @@ pub(crate) fn sync_phase_visibility(
         Option<(Option<String>, usize, HashSet<String>)>,
         bool,
         HashSet<String>,
+        Option<(u64, u64)>,
     )>,
 ) {
-    let (hidden, parked_set, ours, cnd_id_cache, last_cast, was_talking, twins) = &mut *scratch;
+    let (hidden, parked_set, ours, cnd_id_cache, last_cast, was_talking, twins, level_and_effects) =
+        &mut *scratch;
     let Some(missions) = index.loaded() else {
         return;
     };
@@ -349,6 +352,19 @@ pub(crate) fn sync_phase_visibility(
     // The area's placeables are tracked once it has loaded them.
     let tracked = phased_placeables.as_deref().map_or(0, |p| p.entries.len());
     comp_fp = (comp_fp ^ tracked as u64).wrapping_mul(0x0000_0100_0000_01b3);
+    // Effects come and go all the time in a fight, so they are looked at twice
+    // a second. A change asks every condition again.
+    const LOOK_AT_EFFECTS_MS: u64 = 500;
+    let sim_now = g.world.now;
+    let looked = match *level_and_effects {
+        Some((at, seen)) if sim_now >= at && sim_now - at < LOOK_AT_EFFECTS_MS => seen,
+        _ => {
+            let seen = viewer_area::area_stream::level_and_effects_fingerprint(g);
+            *level_and_effects = Some((sim_now, seen));
+            seen
+        }
+    };
+    comp_fp = (comp_fp ^ looked).wrapping_mul(0x0000_0100_0000_01b3);
     let same = last.as_ref().is_some_and(|(log, n, f, a, epoch, cfp)| {
         *log == g.world.quests
             && *n == g.npcs.len()
@@ -388,17 +404,18 @@ pub(crate) fn sync_phase_visibility(
         let rules = viewer_area::area_stream::cached_phase_rules();
         let install_ref = shared_install.as_deref().map(|i| &*i.0);
         let catalog_ref = shared_catalog.as_deref().map(|c| &*c.0);
+        let default_overlay = swtor_world::phases::PhaseOverlay::default();
+        let overlay = phase_state.as_deref().map_or(&default_overlay, |ps| &ps.0);
+        let area_id = overlay.area_id.as_str();
         let pctx = viewer_area::area_stream::build_player_phase_context(
             g,
+            area_id,
             Some(missions),
             install_ref,
             catalog_ref,
             phase_state.as_deref(),
         );
         let quest_step_refs = pctx.quest_step_refs();
-        let default_overlay = swtor_world::phases::PhaseOverlay::default();
-        let overlay = phase_state.as_deref().map_or(&default_overlay, |ps| &ps.0);
-        let area_id = overlay.area_id.as_str();
         let now_ms = g.world.now;
 
         for npc in &mut g.npcs {
@@ -645,9 +662,10 @@ pub(crate) fn sync_phase_visibility(
                     let explicit_state = own_state.is_some() || input.mission_dyn_state.is_some();
                     if explicit_state
                         && item.kind == play::interact::InteractableKind::Door
-                        && let Some(closed) = decision.dyn_state.as_deref().and_then(|st| {
-                            swtor_world::placeables::state_is_closed_for(&item.record, st)
-                        })
+                        && let Some(closed) = decision
+                            .dyn_state
+                            .as_deref()
+                            .and_then(|st| entry.meta.closed_in(&item.record, st))
                     {
                         item.closed = closed;
                     }

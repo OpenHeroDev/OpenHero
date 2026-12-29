@@ -3751,8 +3751,36 @@ impl PlayerPhaseContext {
     }
 }
 
+/// A number that changes when the player's level or the effects on them do.
+/// Whoever keeps answers from [`build_player_phase_context`] asks again when it
+/// changes. The order of the effects, their stacks and the time they have left
+/// make no difference.
+pub fn level_and_effects_fingerprint(game: &Game) -> u64 {
+    let (mut effects, mut tags) = crate::hydra_runner::conditions::player_effects(game);
+    effects.sort_unstable();
+    effects.dedup();
+    tags.sort_unstable();
+    tags.dedup();
+    let levels = [
+        u64::from(game.player_level),
+        u64::from(game.stats_level > 0),
+        u64::from(game.stats_level < game.player_level),
+        effects.len() as u64,
+    ];
+    levels
+        .into_iter()
+        .chain(effects)
+        .chain(tags.into_iter().map(|tag| tag as u64))
+        .fold(0xcbf2_9ce4_8422_2325, |hash, n| {
+            (hash ^ n).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
+/// What decides which of area `area_id`'s characters and objects the player
+/// sees.
 pub fn build_player_phase_context(
     game: &Game,
+    area_id: &str,
     missions: Option<&swtor_story::quests::Missions>,
     install: Option<&tor_vfs::Install>,
     catalog: Option<&viewer::talk::PrototypeCatalog>,
@@ -3787,7 +3815,11 @@ pub fn build_player_phase_context(
     let active_world_events = phase_state
         .map(|ps| ps.0.active_world_events.iter().cloned().collect())
         .unwrap_or_default();
+    let (effects, effect_tags) = crate::hydra_runner::conditions::player_effects(game);
     let mut cond_ctx = PlayerContext {
+        area_id: area_id.parse::<u64>().ok(),
+        effects,
+        effect_tags,
         class_id: player_class.as_deref().zip(install.zip(catalog)).and_then(
             |(class, (install, catalog))| catalog.id_by_name(install, &class_record(class)),
         ),
@@ -3798,6 +3830,7 @@ pub fn build_player_phase_context(
         active_world_events,
         ..crate::hydra_runner::conditions::log_context(&game.world.quests)
     };
+    cond_ctx.filled.push(Fact::Effects);
     if phase_state.is_some() {
         cond_ctx.filled.push(Fact::Events);
     }
@@ -6488,6 +6521,7 @@ pub fn show_area_people(
             let missions_ref = quest_index.as_deref_mut().and_then(|q| q.loaded());
             let pctx = build_player_phase_context(
                 &game,
+                area_play.as_deref().map_or("", |a| a.id.as_str()),
                 missions_ref,
                 Some(&install),
                 Some(&catalog),
@@ -9110,6 +9144,7 @@ pub fn stream_area_npcs(
             let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
             let pctx = build_player_phase_context(
                 &game,
+                area_id,
                 missions_ref,
                 Some(install),
                 Some(catalog),
