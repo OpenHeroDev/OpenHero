@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use flash_hud::Value;
 
+use super::exit_prompt::{self, Question};
 use super::{Overlay, PLAYER_ID, SLOT_ABILITY, SavedProfiles, flytext_ui, inventory_ui};
 
 /// The host toggle a HUD window's close reports to. The HUD names its windows
@@ -1812,28 +1813,35 @@ pub(super) fn drain_hud_commands(
             // and the window closed.
             ("cmdElevatorGoToFloor", Some(n)) if n >= 1.0 => crate::elevators::pick(n as u32),
             ("cmdElevatorBoardWindowClosed", _) => crate::elevators::close(),
-            // A window of the movie's own opened (1) or closed (2): the
-            // preferences (2), so Escape knows it.
+            // A window of the movie's own opened (1) or closed (2). The first
+            // number says which window.
             ("cmdWindowStatusCallback", _) => {
                 let number = |i: usize| match args.get(i) {
                     Some(Value::Number(n)) => *n as i64,
                     _ => 0,
                 };
                 let open = number(1) == 1;
-                if number(0) == 2 {
-                    super::preferences_ui::set_open(o, game, open);
+                match number(0) {
+                    2 => super::preferences_ui::set_open(o, game, open),
+                    // The warzone invitation. `HudThread::movie_windows`
+                    // follows the movie's other windows and its dialogs.
+                    9 => o.windows.warzone_invite = open,
+                    _ => {}
                 }
             }
-            // The game options' Quit Game.
-            ("cmdQuitGame", _) => {
-                commands.write_message(AppExit::Success);
+            // The Escape menu's Quit Game and Exit to Main Menu, and the same
+            // buttons of the movie's own game options. Both ask first.
+            ("cmdQuitGame", _) => exit_prompt::ask(o, commands, Question::ToDesktop),
+            ("cmdLogout", _) => exit_prompt::ask(o, commands, Question::ToMenu),
+            (exit_prompt::CONFIRM_DESKTOP, _) => {
+                exit_prompt::answer(o, commands, Some(Question::ToDesktop));
             }
-            // The Escape menu's Exit to Main Menu asks first.
-            ("cmdLogout", _) => super::exit_prompt::ask(o),
-            (super::exit_prompt::CONFIRM, _) => {
-                commands.insert_resource(crate::charselect::BackToSelect);
+            (exit_prompt::CONFIRM_MENU, _) => {
+                exit_prompt::answer(o, commands, Some(Question::ToMenu));
             }
-            (super::exit_prompt::CANCEL, _) => {}
+            (exit_prompt::CANCEL_DESKTOP | exit_prompt::CANCEL_MENU, _) => {
+                exit_prompt::answer(o, commands, None);
+            }
             ("cmdOpenHeroSaveMenu", _) => {
                 let mode = match args.first() {
                     Some(Value::String(s)) if s == "save" => {
@@ -1871,7 +1879,7 @@ pub(super) fn drain_hud_commands(
                 };
                 match id {
                     // SWTOR's Log Out: back to character select.
-                    "logout" => super::exit_prompt::ask(o),
+                    "logout" => exit_prompt::ask(o, commands, Question::ToMenu),
                     "openhero_creator" => {
                         commands.insert_resource(crate::creator::CreatorRequest);
                     }

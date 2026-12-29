@@ -417,6 +417,13 @@ pub(crate) struct WindowRegistry {
     /// and topmost at the end. Covers both shipped game windows (`__shipped:*`)
     /// and registered custom menus.
     escape_stack: Vec<String>,
+    /// What the movie itself had open when `input::window_open` last looked.
+    movie: flash_hud::MovieWindows,
+    /// The question before leaving the game (`exit_prompt`).
+    leaving: exit_prompt::Asked,
+    /// Whether the movie's warzone invitation is up. The movie does not list
+    /// it with its other windows, so its own message says so.
+    warzone_invite: bool,
 }
 
 impl WindowRegistry {
@@ -769,6 +776,31 @@ impl WindowRegistry {
 
     pub(crate) fn any_frees_cursor(&self) -> bool {
         self.entries.iter().any(|w| w.open && w.frees_cursor)
+    }
+
+    /// Whether a window, a dialog or a menu that needs the mouse is open. A
+    /// window that Escape closes, a registered window and a window of the
+    /// movie's own all count without being named here.
+    pub(crate) fn needs_mouse(&self) -> bool {
+        self.any_frees_cursor()
+            || self
+                .escape_stack
+                .iter()
+                .any(|id| id.starts_with("__shipped:"))
+            || self.dialog_open()
+            || self.movie.any()
+            || self.warzone_invite
+    }
+
+    /// Whether a dialog of the movie is up or about to be.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.movie.dialog || self.leaving.open()
+    }
+
+    /// Takes over what the movie has open now.
+    pub(crate) fn follow_movie(&mut self, movie: flash_hud::MovieWindows, now: std::time::Instant) {
+        self.movie = movie;
+        self.leaving.follow(movie.dialog, now);
     }
 
     pub(crate) fn has_blocking_modal(&self) -> bool {

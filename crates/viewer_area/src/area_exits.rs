@@ -737,7 +737,7 @@ fn resolve_exit(world: &World, exit: &Exit, here: &str) -> Result<ResolvedExit, 
 }
 
 #[derive(Resource)]
-struct ShuttlePicker {
+pub struct ShuttlePicker {
     area: String,
     exit_record: String,
     stops: Vec<ShuttleStop>,

@@ -119,6 +119,8 @@ pub struct HudThread {
     cursor_over: Arc<AtomicBool>,
     hit_rects: Arc<Mutex<Arc<Vec<WindowHitRect>>>>,
     text_focus: Arc<AtomicBool>,
+    /// What the movie has open (`MovieWindows::to_bits`).
+    movie_windows: Arc<AtomicU64>,
     text_release: Mutex<Option<Instant>>,
     prefs_dock: Arc<Mutex<crate::PrefsDockState>>,
     /// Commands the HUD sent for the host, oldest first.
@@ -299,6 +301,8 @@ impl HudThread {
         let cursor_over = Arc::new(AtomicBool::new(false));
         let hit_rects = Arc::new(Mutex::new(Arc::new(Vec::new())));
         let text_focus = Arc::new(AtomicBool::new(false));
+        let movie_windows = Arc::new(AtomicU64::new(0));
+        let hud_movie_windows = movie_windows.clone();
         let prefs_dock = Arc::new(Mutex::new(crate::PrefsDockState::default()));
         let outbox = Arc::new(Mutex::new(Vec::new()));
         let fs_outbox = Arc::new(Mutex::new(Vec::new()));
@@ -447,6 +451,7 @@ impl HudThread {
                             over_flag,
                             rects_slot,
                             focus_flag,
+                            hud_movie_windows,
                             dock_slot,
                             mail,
                             fs_mail,
@@ -486,6 +491,7 @@ impl HudThread {
             cursor_over,
             hit_rects,
             text_focus,
+            movie_windows,
             text_release: Mutex::new(None),
             prefs_dock,
             outbox,
@@ -631,6 +637,12 @@ impl HudThread {
             .lock()
             .map(|r| r.is_some_and(|t| t > Instant::now()))
             .unwrap_or(false)
+    }
+
+    /// What the movie itself has open, as of the last time the HUD thread
+    /// asked it. Nothing is open while a movie loads.
+    pub fn movie_windows(&self) -> crate::MovieWindows {
+        crate::MovieWindows::from_bits(self.movie_windows.load(Ordering::Acquire))
     }
 
     /// Whether the last mouse position hit a visible Flash HUD element.
@@ -1371,6 +1383,7 @@ fn run(
     cursor_over: Arc<AtomicBool>,
     hit_rects: Arc<Mutex<Arc<Vec<WindowHitRect>>>>,
     text_focus: Arc<AtomicBool>,
+    movie_windows: Arc<AtomicU64>,
     prefs_dock: Arc<Mutex<crate::PrefsDockState>>,
     outbox: Outbox,
     fs_outbox: Arc<Mutex<Vec<(String, String)>>>,
@@ -1398,6 +1411,7 @@ fn run(
         (Duration::ZERO, Duration::ZERO, 0u32, 0u32);
     let mut window_start = Instant::now();
     let mut last_dock_poll = Instant::now() - Duration::from_secs(1);
+    let mut last_windows_poll = last_dock_poll;
     let mut pending_menubar: Option<crate::menubar::MenubarConfig> = None;
     // The last menubar layout the game sent. A new root movie starts with
     // the default menubar, so this is applied again after a root change.
@@ -1738,6 +1752,7 @@ fn run(
                                 *f = None;
                             }
                             cursor_present = false;
+                            movie_windows.store(0, Ordering::Release);
                             if let Ok(mut o) = outbox.lock() {
                                 o.clear();
                             }
@@ -1880,6 +1895,12 @@ fn run(
                         *d = dock_state;
                     }
                 }
+            }
+            // This runs before the movie's commands are handed over, so the
+            // host never sees a dialog's answer while it still counts as open.
+            if discrete_event || last_windows_poll.elapsed() >= Duration::from_millis(100) {
+                last_windows_poll = now;
+                movie_windows.store(hud.movie_windows().to_bits(), Ordering::Release);
             }
             if let Some(err) = hud.take_poison_error()
                 && let Ok(mut s) = status.lock()

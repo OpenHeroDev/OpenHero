@@ -2244,3 +2244,53 @@ fn the_tutorials_event_opens_the_window() {
     let after = open(&mut hud);
     assert!(after > before, "no tutorial window opened");
 }
+
+/// The movie says when a dialog and one of its windows open and close.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn live_the_movie_reports_its_open_dialog_and_window() {
+    let root = tor_vfs::Install::find().expect("no SWTOR install found");
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let mut hud = FlashHud::new(install, 1920, 1200).expect("start FlashHud");
+    let dt = Duration::from_millis(33);
+    for _ in 0..160 {
+        hud.tick(dt);
+        if hud.stage() == Stage::Ready {
+            break;
+        }
+    }
+    assert_eq!(hud.stage(), Stage::Ready);
+    let settle = |hud: &mut FlashHud| {
+        for _ in 0..60 {
+            hud.tick(dt);
+        }
+        hud.movie_windows()
+    };
+    assert_eq!(settle(&mut hud), crate::MovieWindows::default());
+
+    let text = |t: &str| Value::String(t.into());
+    let args = vec![
+        text("Title"),
+        text("Question?"),
+        text("Yes"),
+        text("cmdOpenHeroTestYes"),
+        Value::Number(0.0),
+        text("No"),
+        text("cmdOpenHeroTestNo"),
+        Value::Number(0.0),
+        Value::Bool(true),
+    ];
+    hud.invoke_function("displayDialog", args);
+    assert!(settle(&mut hud).dialog);
+    hud.call(
+        "_global.as.UI.Window.Dialog.DialogManager.m_dialogManagerInstance",
+        "escapeDialog",
+        vec![],
+    );
+    assert_eq!(settle(&mut hud), crate::MovieWindows::default());
+
+    hud.invoke("setShowMailWindow", vec![Value::Bool(true)]);
+    assert!(settle(&mut hud).window);
+    hud.invoke("setShowMailWindow", vec![Value::Bool(false)]);
+    assert_eq!(settle(&mut hud), crate::MovieWindows::default());
+}

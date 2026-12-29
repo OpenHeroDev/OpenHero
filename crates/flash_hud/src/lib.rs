@@ -48,6 +48,7 @@ mod draw_quality;
 mod gpu_clock;
 #[cfg(test)]
 mod import_tests;
+mod open_windows;
 pub mod options;
 #[cfg(test)]
 mod redraw_tests;
@@ -94,6 +95,7 @@ pub use front_end::{
     multiply_tint, set_answer, set_answerer, set_answers_batch, set_front_end, use_root,
 };
 pub use game::{FONT_LIBRARY, GameData, OptionValue, ProfileOption};
+pub use open_windows::MovieWindows;
 pub use options::{
     CustomOptionDef, CustomOptionPage, GraphicsOptions, OpenHeroOptions, OptionControlKind,
     OptionPageProvider, OptionPageRegistry, register_option_page_provider,
