@@ -5,6 +5,7 @@ pub mod object_use;
 use super::*;
 use fmt_swtor::lod_schema::{LEVELS, distance_scale};
 use swtor_world::models::ModelLevels;
+use viewer_lighting::shadow_casters::{NoLampShadow, NoSunShadow, ShadowCasterKind};
 
 /// The bounty hunter's ship interior, which the options screen uses as its
 /// test spawn.
@@ -35,11 +36,14 @@ pub struct PropDetail {
     pub start: f32,
     /// Drawn up to and including this distance.
     pub end: f32,
+    /// The model draws no coarser level past `end`, so the whole model is too
+    /// small on screen there.
+    pub last_level: bool,
 }
 
 impl PropDetail {
     /// A part drawn between two thresholds of its model's schema, for a model
-    /// that fills `bounds` in the world.
+    /// that fills `bounds` in the world. It counts as the model's last level.
     pub fn new(bounds: &Box3, (start, end): (f32, f32)) -> PropDetail {
         let radius = Vec3::from(bounds.half()).length();
         PropDetail {
@@ -47,6 +51,7 @@ impl PropDetail {
             radius,
             start: start * radius,
             end: end * radius,
+            last_level: true,
         }
     }
 
@@ -58,6 +63,7 @@ impl PropDetail {
             radius: 0.0,
             start: 0.0,
             end: 0.0,
+            last_level: true,
         };
         for prop in props {
             let reach = prop.centre.distance(centre) + prop.radius;
@@ -76,6 +82,13 @@ impl PropDetail {
     pub fn drawn(&self, eye: Vec3, scale: f32) -> bool {
         let distance = self.distance(eye);
         distance > self.start * scale && distance <= self.end * scale
+    }
+
+    /// Whether the part is left out for a camera at `eye` only because its
+    /// model is too small on screen. A part that gives way to another level
+    /// of its model is not, because the other level stands in for it.
+    fn too_small(&self, eye: Vec3, scale: f32) -> bool {
+        self.last_level && self.distance(eye) > self.end * scale
     }
 }
 
@@ -1036,7 +1049,8 @@ pub struct PropBlueprint {
     pub bounds: Box3,
     pub occluder: Option<Occluder>,
     pub material_name: Option<String>,
-    pub no_shadow_caster: bool,
+    /// The shadow maps it is drawn into.
+    pub caster: ShadowCasterKind,
     /// The radius of the largest prop in a merged mesh.
     pub caster_radius: Option<f32>,
     /// At which distances it is drawn.
@@ -1049,6 +1063,27 @@ pub struct PropBlueprint {
     pub room: String,
     /// The environment blend its placement names (`Placed::env_blend`).
     pub env_blend: Option<u32>,
+}
+
+/// The shadow maps a placed part is drawn into. The material and the casting
+/// styles of the placement decide, as in the game. The sun's maps also leave
+/// out small parts, which saves time and which the game does not do. Those are
+/// parts whose box in the world has a diagonal under 2.5 m (`diagonal_sq` is
+/// its square), and parts whose mesh is smaller than 0.3 m from its centre to
+/// a corner. A lamp is near what it lights, so its maps have no such limit.
+fn caster_kind(
+    material_casts: bool,
+    sun_style: bool,
+    lamp_style: bool,
+    diagonal_sq: f32,
+    mesh_box: Option<&bevy::camera::primitives::Aabb>,
+) -> ShadowCasterKind {
+    let small =
+        diagonal_sq < 2.5 * 2.5 || mesh_box.is_some_and(|mesh| mesh.half_extents.length() < 0.30);
+    ShadowCasterKind::new(
+        material_casts && sun_style && !small,
+        material_casts && lamp_style,
+    )
 }
 
 /// Whether a surface is blended with what stands behind it, so that the
@@ -5128,13 +5163,17 @@ pub fn show_area(
                 span: Option<(usize, (f32, f32))>,
                 /// Whether its model draws more than one level.
                 several: bool,
+                /// Whether no coarser level of its model is drawn.
+                last_level: bool,
                 attr_mask: u8,
             }
             let handles_by_model: Vec<Vec<BuiltPartMesh>> = built_submeshes
                 .into_iter()
                 .zip(&model_levels)
                 .map(|(sub, levels)| {
-                    let several = levels.reached().iter().filter(|r| **r).count() > 1;
+                    let reached = levels.reached();
+                    let several = reached.iter().filter(|r| **r).count() > 1;
+                    let last = reached.iter().rposition(|r| *r);
                     sub.into_iter()
                         .map(|mut drawn| {
                             let aabb =
@@ -5149,12 +5188,14 @@ pub fn show_area(
                                 drawn.mesh.asset_usage =
                                     bevy::asset::RenderAssetUsages::RENDER_WORLD;
                             }
+                            let span = levels.span(drawn.source);
                             BuiltPartMesh {
                                 handle: meshes.add(drawn.mesh),
                                 cpu,
                                 aabb,
-                                span: levels.span(drawn.source),
+                                span,
                                 several,
+                                last_level: span.is_none_or(|(level, _)| last == Some(level)),
                                 attr_mask,
                             }
                         })
@@ -5176,7 +5217,8 @@ pub fn show_area(
                 room: String,
                 material: Option<String>,
                 env_blend: Option<u32>,
-                no_shadow_caster: bool,
+                // A merged mesh is one caster, so it holds one kind only.
+                caster: ShadowCasterKind,
                 // The far shadow cascades leave these out, so they are not
                 // merged with larger props.
                 small_caster: bool,
@@ -5305,7 +5347,8 @@ pub fn show_area(
                     viewer_bodies::fx::spawn_room_fx(&mut commands, resolved, fx_id);
                 }
             }
-            let mut decals: std::collections::HashMap<&str, bool> = Default::default();
+            // Whether each material casts shadows, read once a name.
+            let mut casting_materials: std::collections::HashMap<&str, bool> = Default::default();
             for (part_idx, part) in parts.iter().enumerate() {
                 if consumed_lod_parts[part_idx] {
                     continue;
@@ -5420,11 +5463,12 @@ pub fn show_area(
                     }
                 };
                 // A model whose file gives it no box goes by its part's.
-                let detail = if Vec3::from(world_box.half()).length() > 1e-3 {
+                let mut detail = if Vec3::from(world_box.half()).length() > 1e-3 {
                     PropDetail::new(&world_box, span)
                 } else {
                     PropDetail::new(&part.bounds, span)
                 };
+                detail.last_level = built_part.last_level;
                 let transform = Transform::from_translation(Vec3::from(placement.position))
                     .with_rotation(viewer::model::placement_rotation(placement.rotation))
                     .with_scale(Vec3::from(placement.scale));
@@ -5433,15 +5477,21 @@ pub fn show_area(
                 let dy = (b.max[1] - b.min[1]).max(0.0);
                 let dz = (b.max[2] - b.min[2]).max(0.0);
                 let diag_sq = dx * dx + dy * dy + dz * dz;
-                // A stain or a stripe lies on a surface that casts already.
-                let no_shadow_caster = diag_sq < 2.5 * 2.5
-                    || mesh_aabb.is_some_and(|aabb| aabb.half_extents.length() < 0.30)
-                    || part.material.as_deref().is_some_and(|name| {
-                        *decals.entry(name).or_insert_with(|| {
-                            let (name, _) = swtor_world::areas::split_tint(name);
-                            swtor_world::materials::flags(&*install, name).is_some_and(|f| f.decal)
-                        })
-                    });
+                // A material whose file cannot be read casts.
+                let material_casts = part.material.as_deref().is_none_or(|name| {
+                    *casting_materials.entry(name).or_insert_with(|| {
+                        let (name, _) = swtor_world::areas::split_tint(name);
+                        swtor_world::materials::flags(&*install, name)
+                            .is_none_or(|f| f.casts_shadows)
+                    })
+                });
+                let caster = caster_kind(
+                    material_casts,
+                    placement.casts_sun_shadow,
+                    placement.casts_lamp_shadow,
+                    diag_sq,
+                    mesh_aabb.as_ref(),
+                );
                 let platform_mover: Option<PlatformMover> = part
                     .placement
                     .checked_sub(first_placeable)
@@ -5490,9 +5540,7 @@ pub fn show_area(
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
-                    if no_shadow_caster {
-                        ent.insert(bevy::light::NotShadowCaster);
-                    }
+                    caster.mark(&mut ent);
                     if let Some((entry_idx, piece_name, _)) =
                         tracked_placeable_visuals.get(&part.placement)
                         && let Some(pp) = phased_placeables.as_deref_mut()
@@ -5547,9 +5595,7 @@ pub fn show_area(
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
-                    if no_shadow_caster {
-                        ent.insert(bevy::light::NotShadowCaster);
-                    }
+                    caster.mark(&mut ent);
                     if let Some((entry_idx, piece_name, _)) =
                         tracked_placeable_visuals.get(&part.placement)
                         && let Some(pp) = phased_placeables.as_deref_mut()
@@ -5592,9 +5638,7 @@ pub fn show_area(
                     // Not one of the managed props: `occlude` moves it off
                     // the camera's layer while it is not drawn.
                     ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
-                    if no_shadow_caster {
-                        ent.insert(bevy::light::NotShadowCaster);
-                    }
+                    caster.mark(&mut ent);
                     if let Some((entry_idx, piece_name, _)) =
                         tracked_placeable_visuals.get(&part.placement)
                         && let Some(pp) = phased_placeables.as_deref_mut()
@@ -5638,9 +5682,7 @@ pub fn show_area(
                     // Not one of the managed props: `occlude` moves it off
                     // the camera's layer while it is not drawn.
                     ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
-                    if no_shadow_caster {
-                        ent.insert(bevy::light::NotShadowCaster);
-                    }
+                    caster.mark(&mut ent);
                     if let Some((entry_idx, piece_name, _)) =
                         tracked_placeable_visuals.get(&part.placement)
                         && let Some(pp) = phased_placeables.as_deref_mut()
@@ -5659,7 +5701,6 @@ pub fn show_area(
                 // when each has one mesh, with a box around all of them.
                 let mut collapsed: Option<PropLod> = None;
                 let mut effective_mesh_aabb = *mesh_aabb;
-                let mut detail = detail;
                 let mut shown = part_idx;
                 if built_part.several
                     && let Some(sibling_indices) = parts_by_placement.get(&part.placement)
@@ -5689,6 +5730,7 @@ pub fn show_area(
                         }
                     }
                     detail.start = 0.0;
+                    detail.last_level = true;
                     detail.end = ends.iter().copied().fold(0.0, f32::max);
                     collapsed = Some(PropLod {
                         levels,
@@ -5712,7 +5754,7 @@ pub fn show_area(
                         room: room_lower.clone(),
                         material: part.material.clone(),
                         env_blend: placement.env_blend,
-                        no_shadow_caster,
+                        caster,
                         small_caster: diag_sq < SMALL_CASTER_DIAG * SMALL_CASTER_DIAG,
                         detail_bucket: detail_bucket(detail.end),
                         attr_mask: built_part.attr_mask,
@@ -5737,7 +5779,7 @@ pub fn show_area(
                         bounds: part.bounds,
                         occluder: part.occluder,
                         material_name: part.material.clone(),
-                        no_shadow_caster,
+                        caster,
                         caster_radius: None,
                         detail,
                         lod: collapsed,
@@ -5786,9 +5828,7 @@ pub fn show_area(
                 if let Some(layer) = placement.env_blend {
                     spawned.insert(viewer::uber::EnvBlendLayer(layer));
                 }
-                if no_shadow_caster {
-                    spawned.insert(bevy::light::NotShadowCaster);
-                }
+                caster.mark(&mut spawned);
                 if defer_materials && let Some(name) = &part.material {
                     spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
                 }
@@ -5847,7 +5887,7 @@ pub fn show_area(
                                     bounds,
                                     occluder: None,
                                     material_name: key.material.clone(),
-                                    no_shadow_caster: key.no_shadow_caster,
+                                    caster: key.caster,
                                     caster_radius: Some(caster_radius),
                                     detail,
                                     lod: None,
@@ -5888,9 +5928,7 @@ pub fn show_area(
                             if let Some(layer) = key.env_blend {
                                 spawned.insert(viewer::uber::EnvBlendLayer(layer));
                             }
-                            if key.no_shadow_caster {
-                                spawned.insert(bevy::light::NotShadowCaster);
-                            }
+                            key.caster.mark(&mut spawned);
                             if defer_materials && let Some(name) = &key.material {
                                 spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
                             }
@@ -5911,7 +5949,7 @@ pub fn show_area(
                                 bounds: c.bounds,
                                 occluder: None,
                                 material_name: key.material.clone(),
-                                no_shadow_caster: key.no_shadow_caster,
+                                caster: key.caster,
                                 caster_radius: None,
                                 detail: c.detail,
                                 lod: None,
@@ -5951,9 +5989,7 @@ pub fn show_area(
                         if let Some(layer) = key.env_blend {
                             spawned.insert(viewer::uber::EnvBlendLayer(layer));
                         }
-                        if key.no_shadow_caster {
-                            spawned.insert(bevy::light::NotShadowCaster);
-                        }
+                        key.caster.mark(&mut spawned);
                         if defer_materials && let Some(name) = &key.material {
                             spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
                         }
@@ -7345,12 +7381,7 @@ pub fn stream_prop_tier(
             if let Some(radius) = bp.caster_radius {
                 spawned.insert(viewer_lighting::shadow_casters::ShadowCasterRadius(radius));
             }
-            let tiny_clutter = bp
-                .aabb
-                .is_some_and(|aabb| aabb.half_extents.length() < 0.30);
-            if bp.no_shadow_caster || tiny_clutter {
-                spawned.insert(bevy::light::NotShadowCaster);
-            }
+            bp.caster.mark(&mut spawned);
             if let Some(name) = &bp.material_name {
                 if defer_materials {
                     spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
@@ -7623,7 +7654,11 @@ impl ClampSubF32 for f32 {
     }
 }
 
-pub use viewer::vegetation::ShadowDistanceSuppressed;
+/// On a prop whose [`NoSunShadow`] was added because the prop is beyond the
+/// shadow distance. Only such a prop gets the sun's shadow back when the
+/// camera comes near.
+#[derive(Component, Clone, Copy, Default)]
+pub struct SunDistanceSuppressed;
 
 /// Effective visibility state of a prop tracked by [`PropOcclusionCache`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -7643,12 +7678,15 @@ pub struct PropOcclusionCache {
     /// At which distances each prop is drawn.
     pub details: Vec<Option<PropDetail>>,
     /// Props the last pass left out by their size on screen. They cast no
-    /// shadow either: another level does, or the game draws none.
+    /// shadow from the sun either. Lamps near them still draw the last level
+    /// of a model that is too small.
     pub detail_out: Vec<bool>,
     /// The [`distance_scale`] of the last pass.
     pub last_detail_scale: Option<f32>,
     pub has_reveal: Vec<bool>,
-    pub is_shadow_caster: Vec<bool>,
+    /// The shadow maps each prop is drawn into while it is near the camera.
+    pub casters: Vec<ShadowCasterKind>,
+    /// Props the sun's maps leave out by their distance from the camera.
     pub shadow_dist_suppressed: Vec<bool>,
     pub room_ids: Vec<u32>,
     pub room_names: Vec<String>,
@@ -7697,6 +7735,14 @@ const SHADOW_DIST_OUT_MARGIN_M: f32 = 15.0;
 const SHADOW_DIST_IN_MARGIN_M: f32 = 5.0;
 const MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME: usize = 32;
 
+/// Whether the ball around a part drawn on its own can be in the shadow map of
+/// a lamp.
+fn ball_near_casting_lamp(lamps: &[(Entity, Vec3, f32)], centre: Vec3, radius: f32) -> bool {
+    lamps
+        .iter()
+        .any(|&(_, at, reach)| centre.distance_squared(at) <= (reach + radius).powi(2))
+}
+
 /// Whether a prop with these bounds can be in the shadow map of a lamp.
 fn near_casting_lamp(lamps: &[(Entity, Vec3, f32)], bounds: &Box3) -> bool {
     lamps
@@ -7704,8 +7750,10 @@ fn near_casting_lamp(lamps: &[(Entity, Vec3, f32)], bounds: &Box3) -> bool {
         .any(|&(_, at, reach)| bounds.distance_sq(at.to_array()) <= reach * reach)
 }
 
-/// Takes a prop far from the camera out of the shadow maps, or puts it back.
-/// A prop near a lamp that casts shadows (`near_lamp`) always stays in.
+/// Takes a prop far from the camera out of the sun's shadow maps, or puts it
+/// back. Only a prop that the sun's maps draw may be given. The maps of lamps
+/// are not touched. `NotShadowCaster` is not used here, because other systems
+/// add it for reasons of their own and it must then stay.
 #[allow(clippy::too_many_arguments)]
 fn apply_prop_shadow_distance_transition(
     commands: &mut Commands,
@@ -7716,12 +7764,11 @@ fn apply_prop_shadow_distance_transition(
     prop_dist_sq: f32,
     shadow_out_sq: f32,
     shadow_in_sq: f32,
-    near_lamp: bool,
     shadow_transitions_left: &mut usize,
 ) {
     let suppressed = shadow_dist_suppressed[idx];
-    let needs_suppress = !suppressed && !near_lamp && prop_dist_sq > shadow_out_sq;
-    let needs_restore = suppressed && (near_lamp || prop_dist_sq < shadow_in_sq);
+    let needs_suppress = !suppressed && prop_dist_sq > shadow_out_sq;
+    let needs_restore = suppressed && prop_dist_sq < shadow_in_sq;
     if !needs_suppress && !needs_restore {
         return;
     }
@@ -7730,24 +7777,12 @@ fn apply_prop_shadow_distance_transition(
         return;
     }
     *shadow_transitions_left -= 1;
-    let entity = entities[idx];
+    shadow_dist_suppressed[idx] = needs_suppress;
+    let mut prop = commands.entity(entities[idx]);
     if needs_suppress {
-        shadow_dist_suppressed[idx] = true;
-        commands
-            .entity(entity)
-            .insert((bevy::light::NotShadowCaster, ShadowDistanceSuppressed));
+        prop.try_insert((NoSunShadow, SunDistanceSuppressed));
     } else {
-        shadow_dist_suppressed[idx] = false;
-        commands
-            .entity(entity)
-            .queue_silenced(|mut prop: EntityWorldMut| {
-                prop.remove::<ShadowDistanceSuppressed>();
-                // Foliage shadows may be off as well, and then the prop still
-                // casts none.
-                if !prop.contains::<viewer::vegetation::FoliageShadowSuppressed>() {
-                    prop.remove::<bevy::light::NotShadowCaster>();
-                }
-            });
+        prop.try_remove::<(NoSunShadow, SunDistanceSuppressed)>();
     }
 }
 
@@ -7791,8 +7826,12 @@ pub fn occlude(
         &mut Visibility,
         Option<&mut bevy::camera::visibility::RenderLayers>,
         Option<&Reveal>,
-        Has<bevy::light::NotShadowCaster>,
-        Has<ShadowDistanceSuppressed>,
+        (
+            Has<bevy::light::NotShadowCaster>,
+            Has<NoSunShadow>,
+            Has<NoLampShadow>,
+            Has<SunDistanceSuppressed>,
+        ),
         Option<&PropDetail>,
     )>,
     added_props: Query<(), Added<AreaProp>>,
@@ -7800,7 +7839,12 @@ pub fn occlude(
     mut prop_lods: Query<(&PropDetail, &mut PropLod, &mut Mesh3d)>,
     // Doors and other parts drawn on their own, which nothing else here hides.
     mut lone_parts: Query<
-        (&PropDetail, &mut bevy::camera::visibility::RenderLayers),
+        (
+            &PropDetail,
+            &mut bevy::camera::visibility::RenderLayers,
+            Has<bevy::light::NotShadowCaster>,
+            Has<NoLampShadow>,
+        ),
         (Without<AreaProp>, Without<DirectionalLight>),
     >,
     lamps: Query<
@@ -7832,16 +7876,6 @@ pub fn occlude(
         Projection::Perspective(p) => distance_scale(view_height, p.fov),
         _ => f32::MAX,
     };
-    for (detail, mut layers) in &mut lone_parts {
-        let wanted = if detail.drawn(transform.translation, detail_scale) {
-            bevy::camera::visibility::RenderLayers::layer(0)
-        } else {
-            bevy::camera::visibility::RenderLayers::none()
-        };
-        if *layers != wanted {
-            *layers = wanted;
-        }
-    }
     // Ensure shadow-casting directional lights see SHADOW_ONLY_RENDER_LAYER so
     // main-camera-occluded structures continue casting directional shadows.
     let mut has_dir_shadows = false;
@@ -7882,6 +7916,23 @@ pub fn occlude(
     if !same_lamps {
         cache.casting_lamps = casting_lamps;
         cache.last_view = None;
+    }
+    let eye_at = transform.translation;
+    for (detail, mut layers, no_shadow, no_lamp_shadow) in &mut lone_parts {
+        let wanted = if detail.drawn(eye_at, detail_scale) {
+            bevy::camera::visibility::RenderLayers::layer(0)
+        } else if !no_shadow
+            && !no_lamp_shadow
+            && detail.too_small(eye_at, detail_scale)
+            && ball_near_casting_lamp(&cache.casting_lamps, detail.centre, detail.radius)
+        {
+            shadow_layer.clone()
+        } else {
+            bevy::camera::visibility::RenderLayers::none()
+        };
+        if *layers != wanted {
+            *layers = wanted;
+        }
     }
 
     if area_lighting.as_ref().is_some_and(|al| al.is_changed()) || !cache.cached_outdoor_built {
@@ -8011,18 +8062,13 @@ pub fn occlude(
         occluder_count = cache.last_occluder_count;
         if cache.has_pending_shadow_transitions {
             cache.has_pending_shadow_transitions = false;
-            if has_dir_shadows || !cache.casting_lamps.is_empty() {
+            if has_dir_shadows {
                 let shadow_out_sq = (max_shadow_dist + SHADOW_DIST_OUT_MARGIN_M).powi(2);
                 let shadow_in_sq = (max_shadow_dist + SHADOW_DIST_IN_MARGIN_M).powi(2);
                 let mut shadow_transitions_left = MAX_PROP_SHADOW_TRANSITIONS_PER_FRAME;
                 for idx in 0..cache.entities.len() {
-                    if cache.is_shadow_caster[idx] {
+                    if cache.casters[idx].sun() {
                         let prop_dist_sq = cache.bounds[idx].distance_sq(eye);
-                        let near_lamp = prop_dist_sq > shadow_in_sq
-                            && near_casting_lamp(&cache.casting_lamps, &cache.bounds[idx]);
-                        if !has_dir_shadows && !near_lamp {
-                            continue;
-                        }
                         apply_prop_shadow_distance_transition(
                             &mut commands,
                             &cache.entities,
@@ -8032,7 +8078,6 @@ pub fn occlude(
                             prop_dist_sq,
                             shadow_out_sq,
                             shadow_in_sq,
-                            near_lamp,
                             &mut shadow_transitions_left,
                         );
                     }
@@ -8073,7 +8118,7 @@ pub fn occlude(
             cache.occluders.clear();
             cache.details.clear();
             cache.has_reveal.clear();
-            cache.is_shadow_caster.clear();
+            cache.casters.clear();
             cache.shadow_dist_suppressed.clear();
             cache.room_ids.clear();
             cache.room_names.clear();
@@ -8084,7 +8129,7 @@ pub fn occlude(
             cache.occluders.reserve(prop_count);
             cache.details.reserve(prop_count);
             cache.has_reveal.reserve(prop_count);
-            cache.is_shadow_caster.reserve(prop_count);
+            cache.casters.reserve(prop_count);
             cache.shadow_dist_suppressed.reserve(prop_count);
             cache.room_ids.reserve(prop_count);
             cache.vis_states.reserve(prop_count);
@@ -8095,8 +8140,7 @@ pub fn occlude(
                 visibility,
                 layers,
                 reveal,
-                no_shadow,
-                dist_suppressed,
+                (no_shadow, no_sun_shadow, no_lamp_shadow, dist_suppressed),
                 detail,
             ) in &props
             {
@@ -8105,7 +8149,10 @@ pub fn occlude(
                 cache.occluders.push(prop.occluder);
                 cache.details.push(detail.copied());
                 cache.has_reveal.push(reveal.is_some());
-                cache.is_shadow_caster.push(!no_shadow || dist_suppressed);
+                cache.casters.push(ShadowCasterKind::new(
+                    !no_shadow && (!no_sun_shadow || dist_suppressed),
+                    !no_shadow && !no_lamp_shadow,
+                ));
                 cache.shadow_dist_suppressed.push(dist_suppressed);
                 let rid = match prop_room {
                     Some(PropRoom(r)) if !swtor_world::lighting::is_global_room(r) => {
@@ -8360,11 +8407,8 @@ pub fn occlude(
 
         for idx in 0..cache.entities.len() {
             let prop_dist_sq = cache.bounds[idx].distance_sq(eye);
-            // Only a far prop's place in the shadow maps depends on the lamps.
-            let far_lamp_caster = cache.is_shadow_caster[idx]
-                && prop_dist_sq > shadow_in_sq
-                && near_casting_lamp(&cache.casting_lamps, &cache.bounds[idx]);
-            if (has_dir_shadows || far_lamp_caster) && cache.is_shadow_caster[idx] {
+            let caster = cache.casters[idx];
+            if has_dir_shadows && caster.sun() {
                 apply_prop_shadow_distance_transition(
                     &mut commands,
                     &cache.entities,
@@ -8374,7 +8418,6 @@ pub fn occlude(
                     prop_dist_sq,
                     shadow_out_sq,
                     shadow_in_sq,
-                    far_lamp_caster,
                     &mut shadow_transitions_left,
                 );
             }
@@ -8412,12 +8455,20 @@ pub fn occlude(
                 PropVisState::Visible
             } else {
                 hidden += 1;
-                let keep_shadow = cache.is_shadow_caster[idx]
-                    && !cache.detail_out[idx]
-                    && ((has_dir_shadows && prop_dist_sq <= max_shadow_dist_sq)
-                        || far_lamp_caster
-                        || near_casting_lamp(&cache.casting_lamps, &cache.bounds[idx]));
-                if keep_shadow {
+                let detail_out = cache.detail_out[idx];
+                let for_sun = !detail_out
+                    && caster.sun()
+                    && has_dir_shadows
+                    && prop_dist_sq <= max_shadow_dist_sq;
+                // The game has no limit by size for the maps of lamps.
+                let for_lamps = || {
+                    caster.lamps()
+                        && (!detail_out
+                            || cache.details[idx]
+                                .is_some_and(|d| d.too_small(transform.translation, detail_scale)))
+                        && near_casting_lamp(&cache.casting_lamps, &cache.bounds[idx])
+                };
+                if for_sun || for_lamps() {
                     PropVisState::ShadowOnly
                 } else {
                     PropVisState::Hidden
@@ -8425,7 +8476,7 @@ pub fn occlude(
             };
             if cache.vis_states[idx] != wanted_state {
                 cache.vis_states[idx] = wanted_state;
-                if let Ok((_, _, _, mut visibility, layers, _, _, _, _)) = props.get_mut(entity) {
+                if let Ok((_, _, _, mut visibility, layers, _, _, _)) = props.get_mut(entity) {
                     match wanted_state {
                         PropVisState::Visible => {
                             if *visibility != Visibility::Inherited {
@@ -8483,7 +8534,7 @@ pub fn occlude(
     let sync = sync_materials();
     for idx in 0..cache.to_reveal.len() {
         let (entity, cache_idx, _) = cache.to_reveal[idx];
-        let Ok((_, _, _, _, _, Some(Reveal(name)), _, _, _)) = props.get(entity) else {
+        let Ok((_, _, _, _, _, Some(Reveal(name)), _, _)) = props.get(entity) else {
             cache.has_reveal[cache_idx] = false;
             continue;
         };
@@ -12418,7 +12469,7 @@ mod m4_tests {
                 bevy::camera::visibility::RenderLayers::layer(0),
             ))
             .id();
-        // This one also lost its shadow by its distance from the camera.
+        // This one also lost the sun's shadow by its distance from the camera.
         let far_prop = app
             .world_mut()
             .spawn((
@@ -12429,8 +12480,8 @@ mod m4_tests {
                 PropRoom("room_b".to_string()),
                 Visibility::Inherited,
                 bevy::camera::visibility::RenderLayers::layer(0),
-                bevy::light::NotShadowCaster,
-                ShadowDistanceSuppressed,
+                NoSunShadow,
+                SunDistanceSuppressed,
             ))
             .id();
 
@@ -12538,6 +12589,7 @@ mod m4_tests {
                 radius: 1.5,
                 start: 0.0,
                 end: 1.0,
+                last_level: true,
             },
             PropLod {
                 levels: [a, b, c, None],
@@ -12746,7 +12798,7 @@ mod m4_tests {
     }
 
     #[test]
-    fn a_prop_too_small_on_screen_is_not_drawn_and_casts_no_shadow() {
+    fn a_prop_too_small_on_screen_casts_only_into_the_maps_of_lamps() {
         let (tmp, install) = make_temp_install("occlude-detail-cull");
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
@@ -12815,7 +12867,45 @@ mod m4_tests {
         };
         app.update();
         let nowhere = bevy::camera::visibility::RenderLayers::none();
-        assert_eq!(state(&app), (Visibility::Hidden, layer(0), nowhere));
+        assert_eq!(state(&app), (Visibility::Hidden, layer(0), nowhere.clone()));
+
+        // Beside a lamp that casts shadows both stay in its map. A level that
+        // gives way to a coarser one does not, and neither does a part that
+        // casts nothing into lamps.
+        let finer = PropDetail {
+            last_level: false,
+            ..detail
+        };
+        let finer = app.world_mut().spawn((finer, layer(0))).id();
+        let unlit = app.world_mut().spawn((detail, layer(0), NoLampShadow)).id();
+        let lamp = app
+            .world_mut()
+            .spawn((
+                SpotLight {
+                    shadow_maps_enabled: true,
+                    range: 5.0,
+                    ..default()
+                },
+                GlobalTransform::from_xyz(0.0, 3.0, -60.0),
+                test_lamp_source(5.0),
+            ))
+            .id();
+        app.update();
+        let shadow_only = layer(SHADOW_ONLY_RENDER_LAYER);
+        assert_eq!(
+            state(&app),
+            (Visibility::Inherited, shadow_only.clone(), shadow_only)
+        );
+        for part in [finer, unlit] {
+            let layers = app
+                .world()
+                .get::<bevy::camera::visibility::RenderLayers>(part);
+            assert_eq!(layers, Some(&nowhere));
+        }
+        app.world_mut().despawn(lamp);
+        app.update();
+        let (visibility, _, door_layers) = state(&app);
+        assert_eq!((visibility, door_layers), (Visibility::Hidden, nowhere));
 
         app.world_mut()
             .get_mut::<Transform>(cam)
@@ -12824,6 +12914,30 @@ mod m4_tests {
         app.update();
         assert_eq!(state(&app), (Visibility::Inherited, layer(0), layer(0)));
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn material_style_and_size_decide_the_shadow_maps_of_a_part() {
+        let mesh = |half: f32| {
+            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-half), Vec3::splat(half))
+        };
+        let (large, tiny) = (mesh(1.0), mesh(0.1));
+        let kind = |material, sun, lamps, diagonal: f32, mesh| {
+            caster_kind(material, sun, lamps, diagonal * diagonal, mesh)
+        };
+        use ShadowCasterKind::{LampsOnly, Nothing, SunAndLamps, SunOnly};
+        assert_eq!(kind(true, true, true, 3.0, Some(&large)), SunAndLamps);
+        assert_eq!(kind(true, true, true, 3.0, None), SunAndLamps);
+        // Small parts still cast into the maps of lamps.
+        assert_eq!(kind(true, true, true, 2.0, Some(&large)), LampsOnly);
+        assert_eq!(kind(true, true, true, 3.0, Some(&tiny)), LampsOnly);
+        // The placement can turn off either kind of light.
+        assert_eq!(kind(true, false, true, 3.0, Some(&large)), LampsOnly);
+        assert_eq!(kind(true, true, false, 3.0, Some(&large)), SunOnly);
+        assert_eq!(kind(true, true, false, 2.0, Some(&large)), Nothing);
+        assert_eq!(kind(true, false, false, 3.0, Some(&large)), Nothing);
+        // A blended material or a decal casts nothing at any size.
+        assert_eq!(kind(false, true, true, 90.0, Some(&large)), Nothing);
     }
 
     #[test]
@@ -12888,14 +13002,39 @@ mod m4_tests {
             ))
             .id();
 
-        // At 120 m (> 100 + 15 m): suppressed with NotShadowCaster.
+        // The same place again, for a pane of glass and for a small part that
+        // the sun's maps leave out at any distance.
+        let mut another = || {
+            app.world_mut()
+                .spawn((
+                    AreaProp {
+                        bounds: Box3::new([-1.0, 0.0, -122.0], [1.0, 4.0, -120.0]),
+                        occluder: None,
+                    },
+                    Visibility::Inherited,
+                    bevy::camera::visibility::RenderLayers::layer(0),
+                ))
+                .id()
+        };
+        let (glass, small) = (another(), another());
+        app.world_mut().entity_mut(small).insert(NoSunShadow);
+        let marks = |app: &App, prop: Entity| {
+            let prop = app.world().entity(prop);
+            (
+                prop.contains::<NoSunShadow>(),
+                prop.contains::<SunDistanceSuppressed>(),
+                prop.contains::<bevy::light::NotShadowCaster>(),
+            )
+        };
+
+        // At 120 m (> 100 + 15 m): out of the sun's maps, and of no others.
         app.update();
-        assert!(
-            app.world()
-                .get::<bevy::light::NotShadowCaster>(prop)
-                .is_some()
-        );
-        assert!(app.world().get::<ShadowDistanceSuppressed>(prop).is_some());
+        assert_eq!(marks(&app, prop), (true, true, false));
+        assert_eq!(marks(&app, small), (true, false, false));
+        // The glass gets its own material after that, which casts nothing.
+        app.world_mut()
+            .entity_mut(glass)
+            .insert(bevy::light::NotShadowCaster);
 
         // Move camera to z = -10 -> 110 m (inside 105..115 m hysteresis band): stays suppressed.
         app.world_mut()
@@ -12904,7 +13043,7 @@ mod m4_tests {
             .translation = Vec3::new(0.0, 1.5, -10.0);
         app.update();
         assert!(
-            app.world().get::<ShadowDistanceSuppressed>(prop).is_some(),
+            app.world().get::<SunDistanceSuppressed>(prop).is_some(),
             "prop inside hysteresis band must stay suppressed without churn"
         );
 
@@ -12914,12 +13053,9 @@ mod m4_tests {
             .unwrap()
             .translation = Vec3::new(0.0, 1.5, -20.0);
         app.update();
-        assert!(
-            app.world()
-                .get::<bevy::light::NotShadowCaster>(prop)
-                .is_none()
-        );
-        assert!(app.world().get::<ShadowDistanceSuppressed>(prop).is_none());
+        assert_eq!(marks(&app, prop), (false, false, false));
+        assert_eq!(marks(&app, small), (true, false, false));
+        assert_eq!(marks(&app, glass), (false, false, true));
 
         let _ = std::fs::remove_dir_all(tmp);
     }
@@ -13392,7 +13528,7 @@ mod m4_tests {
         app.update();
         let suppressed_after_1 = props
             .iter()
-            .filter(|&&e| app.world().get::<ShadowDistanceSuppressed>(e).is_some())
+            .filter(|&&e| app.world().get::<SunDistanceSuppressed>(e).is_some())
             .count();
         assert_eq!(suppressed_after_1, 32);
 
@@ -13400,7 +13536,7 @@ mod m4_tests {
         app.update();
         let suppressed_after_2 = props
             .iter()
-            .filter(|&&e| app.world().get::<ShadowDistanceSuppressed>(e).is_some())
+            .filter(|&&e| app.world().get::<SunDistanceSuppressed>(e).is_some())
             .count();
         assert_eq!(suppressed_after_2, 40);
 
@@ -13675,7 +13811,7 @@ mod m4_tests {
             bounds: Box3::new([0.0; 3], [1.0; 3]),
             occluder: None,
             material_name: None,
-            no_shadow_caster: false,
+            caster: ShadowCasterKind::default(),
             caster_radius: None,
             detail: PropDetail::new(&Box3::new([0.0; 3], [1.0; 3]), (0.0, 1.0)),
             lod: None,
@@ -14314,6 +14450,8 @@ mod med_center_tests {
                 model: wall_model.clone(),
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             },
             // 1: empty room mesh (in walkable filter, but skipped by ModelBvh::build because 0 tris)
             viewer::model::Placed {
@@ -14325,6 +14463,8 @@ mod med_center_tests {
                 model: empty_model,
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             },
             // 2: non-toggleable dyn prop (excluded by blocks_walking)
             viewer::model::Placed {
@@ -14336,6 +14476,8 @@ mod med_center_tests {
                 model: wall_model.clone(),
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             },
             // 3: toggleable door leaf (even with path containing "phase"/"door") -> walkable collider 0
             viewer::model::Placed {
@@ -14347,6 +14489,8 @@ mod med_center_tests {
                 model: door_model,
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             },
             // 4: translucent toggleable barrier (has PlacedPart with occluder: None, path contains "barrier") -> walkable collider 1
             viewer::model::Placed {
@@ -14358,6 +14502,8 @@ mod med_center_tests {
                 model: barrier_model,
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             },
         ];
 
@@ -14496,6 +14642,8 @@ mod med_center_tests {
                 model: wall_model("all_vfx_forcefield_suv_blue_01"),
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             },
             // 1: static containment forcefield gate (PolyType Collide, AlphaMode None) -> blocks
             viewer::model::Placed {
@@ -14507,6 +14655,8 @@ mod med_center_tests {
                 model: wall_model("all_arch_rep_wallset_containment_mod"),
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             },
             // 2: static passable energy curtain (PolyType Ignore, AlphaMode Add) -> passable
             viewer::model::Placed {
@@ -14518,6 +14668,8 @@ mod med_center_tests {
                 model: wall_model("passable_curtain"),
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             },
             // 3: toggleable force field placeable -> blocks while active, passable once deactivated
             viewer::model::Placed {
@@ -14529,6 +14681,8 @@ mod med_center_tests {
                 model: wall_model("all_vfx_forcefield_suv_blue_01"),
                 tint: None,
                 env_blend: None,
+                casts_sun_shadow: true,
+                casts_lamp_shadow: true,
             },
         ];
 

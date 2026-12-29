@@ -10,10 +10,14 @@
 //! A lamp's map is a square as well, and Bevy keeps every caster in it out to
 //! the lamp's reach. [`cull_lamp_casters`] drops the casters outside the box
 //! and the narrower rectangle that the lamp's shadow is read from.
+//!
+//! Bevy's `NotShadowCaster` takes an object out of every shadow map.
+//! [`NoSunShadow`] and [`NoLampShadow`] take it out of one kind only, and the
+//! same two systems drop the objects that carry them.
 
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{CascadesVisibleEntities, NoFrustumCulling, VisibleMeshEntities};
-use bevy::light::{CascadeShadowConfig, Cascades, SimulationLightSystems};
+use bevy::light::{CascadeShadowConfig, Cascades, NotShadowCaster, SimulationLightSystems};
 use bevy::math::Vec3A;
 use bevy::prelude::*;
 use viewer::swtor_lights::{
@@ -48,6 +52,68 @@ const FAR_CASTER_MAX_DISTANCE_M: f32 = 300.0;
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct ShadowCasterRadius(pub f32);
 
+/// Leaves an object out of the sun's shadow maps. Lamps still draw it.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoSunShadow;
+
+/// Leaves an object out of the shadow maps of lamps. The sun still draws it.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoLampShadow;
+
+/// The kinds of shadow map an object is drawn into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShadowCasterKind {
+    /// The maps of the sun and of lamps.
+    #[default]
+    SunAndLamps,
+    SunOnly,
+    LampsOnly,
+    /// No shadow map at all.
+    Nothing,
+}
+
+impl ShadowCasterKind {
+    pub fn new(sun: bool, lamps: bool) -> ShadowCasterKind {
+        match (sun, lamps) {
+            (true, true) => ShadowCasterKind::SunAndLamps,
+            (true, false) => ShadowCasterKind::SunOnly,
+            (false, true) => ShadowCasterKind::LampsOnly,
+            (false, false) => ShadowCasterKind::Nothing,
+        }
+    }
+
+    pub fn sun(self) -> bool {
+        matches!(
+            self,
+            ShadowCasterKind::SunAndLamps | ShadowCasterKind::SunOnly
+        )
+    }
+
+    pub fn lamps(self) -> bool {
+        matches!(
+            self,
+            ShadowCasterKind::SunAndLamps | ShadowCasterKind::LampsOnly
+        )
+    }
+
+    /// Gives a new object the marker of its kind. An object in no map gets
+    /// Bevy's own marker, so Bevy never puts it in a list.
+    pub fn mark(self, object: &mut EntityCommands) {
+        match self {
+            ShadowCasterKind::SunAndLamps => {}
+            ShadowCasterKind::SunOnly => {
+                object.insert(NoLampShadow);
+            }
+            ShadowCasterKind::LampsOnly => {
+                object.insert(NoSunShadow);
+            }
+            ShadowCasterKind::Nothing => {
+                object.insert(NotShadowCaster);
+            }
+        }
+    }
+}
+
 /// How many casters each cascade had last frame, over every light and view.
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CascadeCasterCounts {
@@ -69,8 +135,8 @@ pub struct LampCasterCounts {
 }
 
 /// Adds [`cull_cascade_casters`] and [`cull_lamp_casters`].
-/// `OPENHERO_SHADOW_CASTER_CULL=0` leaves Bevy's lists as they are and only
-/// counts them.
+/// With `OPENHERO_SHADOW_CASTER_CULL=0` they drop only the casters marked
+/// [`NoSunShadow`] or [`NoLampShadow`].
 pub(crate) fn plugin(app: &mut App) {
     let off = std::env::var("OPENHERO_SHADOW_CASTER_CULL").is_ok_and(|v| v.trim() == "0");
     app.init_resource::<CascadeCasterCounts>()
@@ -83,7 +149,7 @@ pub(crate) fn plugin(app: &mut App) {
         );
 }
 
-/// Whether the systems here drop casters.
+/// Whether the systems here drop the casters whose shadow nobody can see.
 #[derive(Resource)]
 struct CullShadowCasters(bool);
 
@@ -228,8 +294,9 @@ fn too_small_for_far_cascade(radius: f32, distance: f32) -> bool {
     distance * distance >= reach_sq
 }
 
-/// Drops the casters that cannot shade what a cascade is sampled for. The
-/// lists stay sorted, which Bevy's extraction needs.
+/// Drops the casters marked [`NoSunShadow`] and those that cannot shade what a
+/// cascade is sampled for. The lists stay sorted, which Bevy's extraction
+/// needs.
 fn cull_cascade_casters(
     on: Res<CullShadowCasters>,
     views: Query<(&GlobalTransform, &Projection)>,
@@ -240,10 +307,13 @@ fn cull_cascade_casters(
         &Cascades,
         &mut CascadesVisibleEntities,
     )>,
-    casters: Query<
-        (&Aabb, &GlobalTransform, Option<&ShadowCasterRadius>),
-        Without<NoFrustumCulling>,
-    >,
+    casters: Query<(
+        Has<NoSunShadow>,
+        Has<NoFrustumCulling>,
+        Option<&Aabb>,
+        &GlobalTransform,
+        Option<&ShadowCasterRadius>,
+    )>,
     mut counts: ResMut<CascadeCasterCounts>,
 ) {
     let mut now = CascadeCasterCounts::default();
@@ -259,6 +329,9 @@ fn cull_cascade_casters(
             for (index, list) in lists.iter_mut().enumerate() {
                 let slot = index.min(MAX_CASCADES - 1);
                 now.found[slot] += list.entities.len();
+                // What the cascade is sampled for, or `None` to keep every
+                // caster that is not marked.
+                let mut sampled = None;
                 if on.0
                     && let Some(((view_transform, projection), view_cascades)) = view_parts
                     && let Some(cascade) = view_cascades.get(index)
@@ -277,28 +350,38 @@ fn cull_cascade_casters(
                     let column = ShadowColumn::new(&corners, right, up, margin);
                     let eye = view_transform.translation_vec3a();
                     let far_cascade = near >= FAR_CASCADE_START_M;
-                    list.entities.retain(|&caster| {
-                        // A caster without a box, or one never culled, stays.
-                        let Ok((aabb, transform, largest)) = casters.get(caster) else {
-                            return true;
-                        };
-                        let (centre, axes) = world_box(aabb, transform);
-                        if far_cascade {
-                            let own = (axes[0].length_squared()
-                                + axes[1].length_squared()
-                                + axes[2].length_squared())
-                            .sqrt();
-                            // A merged mesh is as near as its nearest prop
-                            // could be.
-                            let radius = largest.map_or(own, |r| r.0.min(own));
-                            let distance = (centre.distance(eye) - (own - radius)).max(0.0);
-                            if too_small_for_far_cascade(radius, distance) {
-                                return false;
-                            }
-                        }
-                        column.reaches(centre, &axes)
-                    });
+                    sampled = Some((column, eye, far_cascade));
                 }
+                list.entities.retain(|&caster| {
+                    let Ok((marked, never_culled, aabb, transform, largest)) = casters.get(caster)
+                    else {
+                        return true;
+                    };
+                    if marked {
+                        return false;
+                    }
+                    // A caster without a box, or one never culled, stays.
+                    let (Some((column, eye, far_cascade)), Some(aabb), false) =
+                        (&sampled, aabb, never_culled)
+                    else {
+                        return true;
+                    };
+                    let (centre, axes) = world_box(aabb, transform);
+                    if *far_cascade {
+                        let own = (axes[0].length_squared()
+                            + axes[1].length_squared()
+                            + axes[2].length_squared())
+                        .sqrt();
+                        // A merged mesh is as near as its nearest prop could
+                        // be.
+                        let radius = largest.map_or(own, |r| r.0.min(own));
+                        let distance = (centre.distance(*eye) - (own - radius)).max(0.0);
+                        if too_small_for_far_cascade(radius, distance) {
+                            return false;
+                        }
+                    }
+                    column.reaches(centre, &axes)
+                });
                 now.drawn[slot] += list.entities.len();
             }
         }
@@ -306,18 +389,25 @@ fn cull_cascade_casters(
     counts.set_if_neq(now);
 }
 
-/// Drops the casters that cannot shade what a lamp's shadow map is read for.
-/// The lists stay sorted, which Bevy's extraction needs.
+/// Drops the casters marked [`NoLampShadow`] and those that cannot shade what a
+/// lamp's shadow map is read for. The lists stay sorted, which Bevy's
+/// extraction needs. A spot light that is not one of the game's lamps loses
+/// only the marked casters, and it is not counted.
 fn cull_lamp_casters(
     on: Res<CullShadowCasters>,
     mut lamps: Query<(
         &SpotLight,
         &GlobalTransform,
         &ViewVisibility,
-        &SwtorLocalLightSource,
+        Option<&SwtorLocalLightSource>,
         &mut VisibleMeshEntities,
     )>,
-    casters: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
+    casters: Query<(
+        Has<NoLampShadow>,
+        Has<NoFrustumCulling>,
+        Option<&Aabb>,
+        &GlobalTransform,
+    )>,
     mut counts: ResMut<LampCasterCounts>,
 ) {
     let mut now = LampCasterCounts::default();
@@ -327,20 +417,29 @@ fn cull_lamp_casters(
         if !light.shadow_maps_enabled || !seen.get() {
             continue;
         }
-        now.lamps += 1;
-        now.found += list.entities.len();
-        if on.0 {
-            let volume = lamp_volume(source, placed.translation_vec3a());
-            list.entities.retain(|&caster| {
-                // A caster without a box, or one never culled, stays.
-                let Ok((aabb, transform)) = casters.get(caster) else {
-                    return true;
-                };
-                let (centre, axes) = world_box(aabb, transform);
-                box_touches(&volume, centre, &axes)
-            });
+        let found = list.entities.len();
+        let volume = source
+            .filter(|_| on.0)
+            .map(|source| lamp_volume(source, placed.translation_vec3a()));
+        list.entities.retain(|&caster| {
+            let Ok((marked, never_culled, aabb, transform)) = casters.get(caster) else {
+                return true;
+            };
+            if marked {
+                return false;
+            }
+            // A caster without a box, or one never culled, stays.
+            let (Some(volume), Some(aabb), false) = (&volume, aabb, never_culled) else {
+                return true;
+            };
+            let (centre, axes) = world_box(aabb, transform);
+            box_touches(volume, centre, &axes)
+        });
+        if source.is_some() {
+            now.lamps += 1;
+            now.found += found;
+            now.drawn += list.entities.len();
         }
-        now.drawn += list.entities.len();
     }
     counts.set_if_neq(now);
 }
@@ -534,6 +633,110 @@ mod tests {
             drawn: 12,
         };
         assert_eq!(*app.world().resource::<LampCasterCounts>(), counts);
+    }
+
+    /// Twelve objects at one place. Three have no marker, three carry
+    /// [`NoLampShadow`], three carry [`NoSunShadow`] and three carry both. The
+    /// first of each three has a box, the second has none and the third is
+    /// never culled.
+    fn marked_casters(world: &mut World, at: Vec3) -> Vec<Entity> {
+        let mut made = Vec::new();
+        for (sun, lamps) in [(true, true), (true, false), (false, true), (false, false)] {
+            for shape in 0..3 {
+                let mut object = world.spawn(GlobalTransform::from_translation(at));
+                if shape != 1 {
+                    object.insert(cube(at, 0.5));
+                }
+                if shape == 2 {
+                    object.insert(NoFrustumCulling);
+                }
+                if !sun {
+                    object.insert(NoSunShadow);
+                }
+                if !lamps {
+                    object.insert(NoLampShadow);
+                }
+                made.push(object.id());
+            }
+        }
+        made
+    }
+
+    #[test]
+    fn the_suns_maps_leave_out_only_what_is_marked_for_them() {
+        for on in [true, false] {
+            let mut made = Vec::new();
+            let (app, light, view) = scene(on, |world| {
+                made = marked_casters(world, Vec3::new(0.0, 0.0, -20.0));
+                made.clone()
+            });
+            for (index, &caster) in made.iter().enumerate() {
+                let drawn = cascades_of(&app, light, view, caster).contains(&1);
+                assert_eq!(drawn, index < 6, "object {index}, culling {on}");
+            }
+            let lists = &app
+                .world()
+                .get::<CascadesVisibleEntities>(light)
+                .unwrap()
+                .entities;
+            assert!(lists.get(&view).unwrap()[1].entities.is_sorted());
+        }
+    }
+
+    #[test]
+    fn a_lamps_map_leaves_out_only_what_is_marked_for_it() {
+        // The last light is a spot light of the menus, not one of the game's.
+        for (on, game_lamp) in [(true, true), (false, true), (true, false)] {
+            let mut app = App::new();
+            app.init_resource::<LampCasterCounts>()
+                .insert_resource(CullShadowCasters(on))
+                .add_systems(Update, cull_lamp_casters);
+            let world = app.world_mut();
+            let made = marked_casters(world, Vec3::new(0.0, -5.0, 0.0));
+            let mut list = made.clone();
+            list.sort_unstable();
+            let light = SpotLight {
+                shadow_maps_enabled: true,
+                ..default()
+            };
+            let list = VisibleMeshEntities { entities: list };
+            let mut lamp = world.spawn((light, GlobalTransform::IDENTITY, list));
+            if game_lamp {
+                lamp.insert(test_lamp(1.0));
+            }
+            let lamp = lamp.id();
+            world.get_mut::<ViewVisibility>(lamp).unwrap().set_visible();
+            app.update();
+            let kept = &app
+                .world()
+                .get::<VisibleMeshEntities>(lamp)
+                .unwrap()
+                .entities;
+            for (index, caster) in made.iter().enumerate() {
+                let wanted = index / 3 == 0 || index / 3 == 2;
+                assert_eq!(kept.contains(caster), wanted, "object {index}");
+            }
+            assert!(kept.is_sorted());
+            let counts = app.world().resource::<LampCasterCounts>();
+            assert_eq!(counts.lamps, usize::from(game_lamp));
+        }
+    }
+
+    #[test]
+    fn a_kind_gives_its_own_marker() {
+        for (sun, lamps) in [(true, true), (true, false), (false, true), (false, false)] {
+            let kind = ShadowCasterKind::new(sun, lamps);
+            assert_eq!((kind.sun(), kind.lamps()), (sun, lamps));
+            let mut world = World::new();
+            let object = world.spawn_empty().id();
+            kind.mark(&mut world.commands().entity(object));
+            world.flush();
+            let object = world.entity(object);
+            let nowhere = !sun && !lamps;
+            assert_eq!(object.contains::<NotShadowCaster>(), nowhere);
+            assert_eq!(object.contains::<NoSunShadow>(), !sun && !nowhere);
+            assert_eq!(object.contains::<NoLampShadow>(), !lamps && !nowhere);
+        }
     }
 
     /// Whatever the lamp's turn, a caster is kept when it stands between the
