@@ -3,6 +3,9 @@
 //! the menu bar at the top right. The target's frame and the first two
 //! quickbars go away, since the ability selector covers them. The player's
 //! own layout is not changed, and comes back with the other styles.
+//!
+//! The ability wheel holds what is on the first two quickbars, so those go
+//! away in every style while the wheel is on.
 
 use flash_hud::game::{OptionValue, ProfileOption};
 
@@ -20,8 +23,11 @@ pub(super) struct Wanted {
 /// What was asked for, and what the interface was last told.
 #[derive(Debug, Default)]
 pub(super) struct Layout {
+    /// The tactical style's choices, while that style is on.
     pub wanted: Option<Wanted>,
-    told: Option<(Wanted, bool)>,
+    /// The ability wheel stands in for the first two quickbars.
+    pub wheel: bool,
+    told: Option<(Option<Wanted>, bool)>,
 }
 
 impl Layout {
@@ -34,10 +40,9 @@ impl Layout {
     /// player's own layout, and abilities are dragged from the Abilities
     /// window to a quickbar.
     fn tick(&mut self, editing: bool, dragging: bool) -> Option<Vec<ProfileOption>> {
-        let told = self
-            .wanted
-            .filter(|_| !editing)
-            .map(|w| (w, !w.quickbars && !dragging));
+        let covered = self.wheel || self.wanted.is_some_and(|w| !w.quickbars);
+        let away = covered && !dragging;
+        let told = (!editing && (away || self.wanted.is_some())).then_some((self.wanted, away));
         if told == self.told {
             return None;
         }
@@ -90,7 +95,7 @@ const OVER_BUTTONS: f64 = 64.0;
 /// own side.
 const BUTTONS_SIDE: f64 = 9.0;
 
-fn changes(w: Wanted, bars_away: bool) -> Vec<ProfileOption> {
+fn changes(w: Option<Wanted>, bars_away: bool) -> Vec<ProfileOption> {
     let mut out = Vec::new();
     let mut set = |bucket: &str, option: &str, value| {
         out.push(ProfileOption {
@@ -100,6 +105,12 @@ fn changes(w: Wanted, bars_away: bool) -> Vec<ProfileOption> {
         });
     };
     let on = OptionValue::Bool;
+    if bars_away {
+        set("QuickBar1", "enabled", on(false));
+        set("QuickBar2", "enabled", on(false));
+    }
+    // The rest belongs to the tactical style.
+    let Some(w) = w else { return out };
 
     for bucket in [
         "TargetPortrait",
@@ -110,10 +121,6 @@ fn changes(w: Wanted, bars_away: bool) -> Vec<ProfileOption> {
         "CombatState",
     ] {
         set(bucket, "enabled", on(false));
-    }
-    if bars_away {
-        set("QuickBar1", "enabled", on(false));
-        set("QuickBar2", "enabled", on(false));
     }
     set("MiniMap", "enabled", on(true));
 
@@ -233,9 +240,38 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_takes_the_quickbars_away_in_every_style() {
+        let off = Some(OptionValue::Bool(false));
+        let mut l = Layout {
+            wheel: true,
+            ..Default::default()
+        };
+        let told = l.tick(false, false).unwrap();
+        assert_eq!(value(&told, "QuickBar1", "enabled"), off);
+        assert_eq!(value(&told, "QuickBar2", "enabled"), off);
+        assert_eq!(told.len(), 2, "nothing else moves");
+        assert!(l.bars_away());
+        // They are back for the Abilities window and the Interface Editor.
+        assert_eq!(l.tick(false, true), Some(vec![]));
+        assert!(!l.bars_away());
+        assert!(l.tick(false, false).is_some());
+        assert_eq!(l.tick(true, false), Some(vec![]));
+        // The tactical style's own option does not keep them up.
+        l.wanted = Some(Wanted {
+            quickbars: true,
+            ..PLAIN
+        });
+        assert!(l.tick(false, false).is_some());
+        assert!(l.bars_away());
+        l.wheel = false;
+        assert!(l.tick(false, false).is_some());
+        assert!(!l.bars_away());
+    }
+
+    #[test]
     fn the_utility_buttons_make_room_for_the_cards() {
         let up = |swapped| {
-            let told = changes(Wanted { swapped, ..PLAIN }, true);
+            let told = changes(Some(Wanted { swapped, ..PLAIN }), true);
             value(&told, "utilityBar", "anchorYOffset")
         };
         let Some(OptionValue::Number(y)) = up(false) else {
@@ -248,7 +284,7 @@ mod tests {
     #[test]
     fn the_players_frame_changes_corners() {
         let at = |swapped, option| {
-            let told = changes(Wanted { swapped, ..PLAIN }, true);
+            let told = changes(Some(Wanted { swapped, ..PLAIN }), true);
             match value(&told, "PlayerPortrait", option) {
                 Some(OptionValue::Number(n)) => n,
                 other => panic!("{other:?}"),

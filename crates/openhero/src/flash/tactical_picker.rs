@@ -216,6 +216,11 @@ fn lists(g: &crate::Game, passive: impl Fn(usize) -> bool, items: &[Item]) -> Li
 /// ones with a long cooldown, such as Force Cloak, are escapes.
 const TOGGLE_COOLDOWN: u64 = 30_000;
 
+/// Whether an ability is switched on and off.
+pub(super) fn is_toggle(def: &sim::AbilityDef) -> bool {
+    card_of(def) == TOGGLES
+}
+
 /// The card an ability belongs on.
 fn card_of(def: &sim::AbilityDef) -> usize {
     let strikes = def.damage > 0 || def.formula.is_some();
@@ -752,7 +757,7 @@ fn tone_of(g: &crate::Game, u: &sim::Unit) -> Color {
 }
 
 /// Whether a toggle of the player's is on.
-fn is_on(g: &crate::Game, id: play::AbilityId) -> bool {
+pub(super) fn is_on(g: &crate::Game, id: play::AbilityId) -> bool {
     let hides = g.world.ability(id).is_some_and(|d| d.stealth);
     let hidden = g.world.unit(PLAYER).is_some_and(|me| me.stealthed);
     (hides && hidden) || g.world.auras_on(PLAYER).any(|a| a.def.id == id)

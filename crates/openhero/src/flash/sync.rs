@@ -100,6 +100,15 @@ pub(super) fn send(
                 quickbars: g.menu.gameplay.tactical_quickbars,
                 swapped: g.menu.gameplay.tactical_swap_corners,
             });
+    // Without a key for the wheel, the quickbars are the only place that
+    // shows the abilities.
+    overlay.tactical_layout.wheel = game.as_deref().is_some_and(|g| {
+        g.menu.gameplay.ability_wheel
+            && g.mapper
+                .profiles
+                .iter()
+                .any(|p| p.has_action(input::Action::AbilityWheel))
+    });
     super::tactical_layout::sync(&mut overlay);
     // SWTOR's interface counts its timers down by itself, so a pause has to
     // hold them where they are.

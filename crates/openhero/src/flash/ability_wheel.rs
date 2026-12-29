@@ -25,7 +25,7 @@ use viewer_combat::combat_input;
 
 use super::inventory_ui::{PlayerInventory, UseItemOutcome};
 use super::kit::{Paint, Parent};
-use super::tactical_picker::{Item, usable_items};
+use super::tactical_picker::{Item, is_on, is_toggle, usable_items};
 use super::tactical_ui::{self, Icons, Point};
 use super::{GameUiFont, Overlay, ui_theme};
 
@@ -102,6 +102,8 @@ struct Face {
     icon: Option<Handle<Image>>,
     /// Of items, how many there are.
     count: Option<u32>,
+    /// Whether it is a toggle that is on.
+    on: bool,
     state: State,
     /// How many frames stand behind it.
     behind: usize,
@@ -158,6 +160,11 @@ fn dual_bars(g: &crate::Game) -> Vec<AbilityId> {
         .collect()
 }
 
+/// Whether the ability is a toggle that is on.
+fn is_toggle_on(g: &crate::Game, id: AbilityId) -> bool {
+    g.world.ability(id).is_some_and(is_toggle) && is_on(g, id)
+}
+
 /// How good an item is, to be compared with others of its kind. The strength
 /// it would have for this character counts first, then its rating and quality.
 /// Of two equal medpacs, the one that is not used up is better.
@@ -182,21 +189,33 @@ fn worth(g: &crate::Game, inventory: &PlayerInventory, id: u32) -> (i64, u32, u3
 
 impl List {
     /// The hotbar's abilities in the bar's order, the other abilities the
-    /// character can use, and the kinds of item in the bag.
+    /// character can use, the kinds of item in the bag, and the toggles that
+    /// are not on the hotbar. The items and toggles are the ones on the
+    /// tactical style's cards. An empty place on the hotbar leaves no gap.
     fn new(g: &crate::Game, inventory: Option<&PlayerInventory>) -> Self {
         let mut abilities: Vec<AbilityId> = Vec::new();
-        let mut add = |ids: Vec<AbilityId>| {
-            let before = abilities.len();
-            for id in ids {
-                let active = g.world.ability(id).is_some_and(|d| !is_passive(d));
-                if active && !abilities.contains(&id) {
-                    abilities.push(id);
-                }
+        let mut toggles: Vec<AbilityId> = Vec::new();
+        for id in [dual_bars(g), g.bar.clone()].concat() {
+            // A toggle can look like a passive, but the player does use it.
+            let used = |d| is_toggle(d) || !is_passive(d);
+            if g.world.ability(id).is_some_and(used) && !abilities.contains(&id) {
+                abilities.push(id);
             }
-            abilities.len() - before
-        };
-        let on_bar = add([dual_bars(g), g.bar.clone()].concat());
-        let others = add([vec![g.basic], g.known.clone()].concat());
+        }
+        let on_bar = abilities.len();
+        for id in [vec![g.basic], g.known.clone()].concat() {
+            let Some(def) = g.world.ability(id).filter(|_| !abilities.contains(&id)) else {
+                continue;
+            };
+            if is_toggle(def) {
+                if !toggles.contains(&id) {
+                    toggles.push(id);
+                }
+            } else if !is_passive(def) {
+                abilities.push(id);
+            }
+        }
+        let others = abilities.len() - on_bar;
 
         let mut entries: Vec<Entry> = abilities.into_iter().map(Entry::Ability).collect();
         let mut kinds = 0;
@@ -216,8 +235,10 @@ impl List {
                 kinds += 1;
             }
         }
+        let switches = toggles.len();
+        entries.extend(toggles.into_iter().map(Entry::Ability));
         List {
-            groups: vec![on_bar, others, kinds],
+            groups: vec![on_bar, others, kinds, switches],
             entries,
         }
     }
@@ -506,6 +527,7 @@ pub(super) fn update(
                     name: text.name.to_string(),
                     icon: icon(&text.icon),
                     count: None,
+                    on: is_toggle_on(g, *id),
                     state: *state,
                     behind: 0,
                 }
@@ -518,6 +540,7 @@ pub(super) fn update(
                     name: best.name.clone(),
                     icon: icon(&best.icon),
                     count: Some(total(items)),
+                    on: false,
                     state: *state,
                     behind: if open {
                         0
@@ -539,6 +562,7 @@ pub(super) fn update(
                     name: item.name.clone(),
                     icon: icon(&item.icon),
                     count: Some(item.count),
+                    on: false,
                     state: item_state(g, *kind, item.count),
                     behind: 0,
                 }
@@ -677,6 +701,9 @@ fn square(to: &mut Parent, paint: &Paint, c: f32, place: &Place, face: &Face, ma
         if let Some(count) = face.count {
             tactical_ui::corner(b, paint, count.to_string(), 14.0);
         }
+        if face.on {
+            tactical_ui::corner(b, paint, "ON".into(), 14.0);
+        }
         if let Some(left) = face.state.cooldown {
             b.spawn((
                 Text::new(left.to_string()),
@@ -707,6 +734,7 @@ fn label(v: &View) -> Option<(String, Option<(String, bool)>)> {
         (Some(why), _) => Some((why.to_string(), true)),
         (None, Some(1)) => Some(("Ready in 1 second".into(), false)),
         (None, Some(left)) => Some((format!("Ready in {left} seconds"), false)),
+        (None, None) if face.on => Some(("Switched on".into(), false)),
         (None, None) => None,
     };
     Some((name, note))
@@ -880,10 +908,33 @@ mod tests {
                 (ConsumableKind::Adrenal, vec![(1, 1)]),
             ]
         );
-        assert_eq!(list.groups, [2, 1, 2]);
+        assert_eq!(list.groups, [2, 1, 2, 0]);
         assert_eq!(list.rims(), [0, 0, 0, 2, 1]);
         // With no bag there are only abilities.
-        assert_eq!(List::new(&game(), None).groups, [2, 1, 0]);
+        assert_eq!(List::new(&game(), None).groups, [2, 1, 0, 0]);
+    }
+
+    #[test]
+    fn toggles_have_a_group_and_keep_their_place_on_the_bar() {
+        const STANCE: AbilityId = AbilityId(90);
+        let mut g = game();
+        // It costs nothing and does nothing at once, as a passive does.
+        let mut stance = sim::AbilityDef::instant(STANCE, 0, 0);
+        stance.on_gcd = false;
+        assert!(is_passive(&stance));
+        stance.flags.modal_group = Some(1);
+        g.world.abilities.push(stance);
+        g.known.insert(0, STANCE);
+        let list = List::new(&g, Some(&supplies()));
+        assert_eq!(list.groups, [2, 1, 2, 1]);
+        assert_eq!(list.entries.last(), Some(&Entry::Ability(STANCE)));
+        assert_eq!(abilities(&list), [PUSH, HIT, SHIELD, STANCE]);
+        assert!(!is_toggle_on(&g, STANCE));
+
+        g.bar = vec![PUSH, PASSIVE, STANCE, HIT];
+        let list = List::new(&g, None);
+        assert_eq!(abilities(&list), [PUSH, STANCE, HIT, SHIELD]);
+        assert_eq!(list.groups, [3, 1, 0, 0]);
     }
 
     #[test]
@@ -1061,7 +1112,7 @@ mod tests {
         app.update();
         assert!(root(&mut app).is_some());
         with_game(&mut app, |g| {
-            assert_eq!(g.ability_wheel.groups, [2, 1, 2]);
+            assert_eq!(g.ability_wheel.groups, [2, 1, 2, 0]);
             g.ability_wheel.point(0.0, -0.12);
             assert_eq!(g.ability_wheel.lit, Some(0));
             // The bar changes while the wheel is open.
