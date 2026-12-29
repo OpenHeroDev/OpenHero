@@ -88,13 +88,12 @@ fn bevy_submesh(
     };
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usages);
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    // The green colour byte, where the model has one: how far a tree's or
-    // bush's vertex sways in the wind (`vegetation`).
-    if used_vertices.iter().any(|&i| m.vertices[i].colour[1] != 0) {
-        let sway: Vec<f32> = used_vertices
-            .iter()
-            .map(|&i| f32::from(m.vertices[i].colour[1]) / 255.0)
-            .collect();
+    // The green and red colour bytes, where the model has them: how far a
+    // tree's or bush's vertex sways in the wind, and how much light shines
+    // through it (`vegetation`).
+    if let Some(sway) =
+        crate::vegetation::sway_attribute(used_vertices.iter().map(|&i| m.vertices[i].colour))
+    {
         mesh.insert_attribute(crate::vegetation::ATTRIBUTE_SWAY, sway);
     }
     if m.vertex_size >= 24 {
@@ -304,7 +303,7 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
     let mut uv2s: Vec<[f32; 2]> = Vec::new();
     let mut tangents: Vec<[f32; 4]> = Vec::new();
     let mut colors: Vec<[f32; 4]> = Vec::new();
-    let mut sways: Vec<f32> = Vec::new();
+    let mut sways: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u16> = Vec::new();
 
     let flush = |positions: &mut Vec<[f32; 3]>,
@@ -314,7 +313,7 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
                  uv2s: &mut Vec<[f32; 2]>,
                  tangents: &mut Vec<[f32; 4]>,
                  colors: &mut Vec<[f32; 4]>,
-                 sways: &mut Vec<f32>,
+                 sways: &mut Vec<[f32; 2]>,
                  indices: &mut Vec<u16>,
                  out: &mut Vec<Mesh>| {
         if positions.is_empty() || indices.is_empty() {
@@ -434,7 +433,7 @@ pub fn merge_static_meshes(parts: &[(&Mesh, Mat4)]) -> Vec<Mesh> {
             colors.extend_from_slice(src_c);
         }
         if has_sway
-            && let Some(VertexAttributeValues::Float32(src_s)) =
+            && let Some(VertexAttributeValues::Float32x2(src_s)) =
                 src.attribute(crate::vegetation::ATTRIBUTE_SWAY)
         {
             sways.extend_from_slice(src_s);
@@ -518,11 +517,9 @@ fn bevy_submesh_static(
         RenderAssetUsages::RENDER_WORLD,
     );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    if used_vertices.iter().any(|&i| m.vertices[i].colour[1] != 0) {
-        let sway: Vec<f32> = used_vertices
-            .iter()
-            .map(|&i| f32::from(m.vertices[i].colour[1]) / 255.0)
-            .collect();
+    if let Some(sway) =
+        crate::vegetation::sway_attribute(used_vertices.iter().map(|&i| m.vertices[i].colour))
+    {
         mesh.insert_attribute(crate::vegetation::ATTRIBUTE_SWAY, sway);
     }
     if m.vertex_size >= 24 {
@@ -3135,7 +3132,7 @@ mod tests {
                         uv: [[0.0, 0.0], [0.25, 0.5], [0.75, 0.25]],
                         normal: [0.0, 0.0, 1.0],
                         tangent: [1.0, 0.0, 0.0, 1.0],
-                        colour: [0, 128, 0, 255],
+                        colour: [9, 128, 0, 255],
                         ..Default::default()
                     },
                     gr2::Vertex {
@@ -3143,7 +3140,7 @@ mod tests {
                         uv: [[1.0, 0.0], [0.5, 0.5], [0.75, 0.5]],
                         normal: [0.0, 0.0, 1.0],
                         tangent: [1.0, 0.0, 0.0, 1.0],
-                        colour: [0, 64, 0, 255],
+                        colour: [0, 64, 255, 255],
                         ..Default::default()
                     },
                     gr2::Vertex {
@@ -3151,7 +3148,7 @@ mod tests {
                         uv: [[0.0, 1.0], [0.25, 0.75], [0.5, 0.25]],
                         normal: [0.0, 0.0, 1.0],
                         tangent: [1.0, 0.0, 0.0, 1.0],
-                        colour: [0, 255, 0, 255],
+                        colour: [0, 255, 51, 255],
                         ..Default::default()
                     },
                 ],
@@ -3191,6 +3188,24 @@ mod tests {
                 "attribute {attr:?} mismatch"
             );
         }
+        // Green is the sway and red the light through the leaf. The file has
+        // red as its third byte.
+        let Some(VertexAttributeValues::Float32x2(sway)) = static_parts[0]
+            .mesh
+            .attribute(crate::vegetation::ATTRIBUTE_SWAY)
+        else {
+            panic!("the sway numbers");
+        };
+        let mut sway = sway.clone();
+        sway.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(
+            sway,
+            [
+                [64.0 / 255.0, 1.0],
+                [128.0 / 255.0, 0.0],
+                [1.0, 51.0 / 255.0]
+            ]
+        );
         assert_eq!(static_parts[0].mesh.indices(), full_parts[0].mesh.indices());
         // Verify single-UV static props also match when UV1/UV2 are absent.
         for v in &mut model.meshes[0].vertices {
@@ -3449,6 +3464,30 @@ mod tests {
         assert_eq!(pos[0], [10.0, 0.0, 0.0]);
         assert_eq!(pos[3], [-5.0, 2.0, 3.0]);
         assert_eq!(merged[0].indices().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn merge_static_meshes_keeps_both_sway_numbers() {
+        let mut tri = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        tri.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        );
+        tri.insert_indices(Indices::U16(vec![0, 1, 2]));
+        let sway = vec![[0.0, 1.0], [0.5, 0.25], [1.0, 0.0]];
+        tri.insert_attribute(crate::vegetation::ATTRIBUTE_SWAY, sway.clone());
+        let merged = merge_static_meshes(&[(&tri, Mat4::IDENTITY), (&tri, Mat4::IDENTITY)]);
+        let Some(VertexAttributeValues::Float32x2(got)) =
+            merged[0].attribute(crate::vegetation::ATTRIBUTE_SWAY)
+        else {
+            panic!("the merged mesh lost its sway numbers");
+        };
+        assert_eq!(got.len(), 6);
+        assert_eq!(got[..3], sway[..]);
+        assert_eq!(got[3..], sway[..]);
     }
 
     #[test]

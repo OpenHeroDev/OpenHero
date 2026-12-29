@@ -1704,10 +1704,26 @@ impl Library {
                 );
             } else if resolved.shader == swtor_world::materials::ShaderKind::Vegetation {
                 self.vegetation_materials.insert(handle.id());
+                let high_quality = resolved.vegetation_high_quality;
+                // Only the high quality shader has a highlight.
+                let gloss = if !high_quality {
+                    None
+                } else if let Some(map) = resolved.gloss_gpu.as_ref() {
+                    Some(self.gpu_image(map, images, true, resolved.sampler))
+                } else {
+                    resolved
+                        .gloss
+                        .as_ref()
+                        .map(|map| self.image(map, images, true, resolved.sampler))
+                };
                 crate::vegetation::register_wind(
                     handle.id(),
-                    resolved.vegetation_params1,
-                    resolved.vegetation_params2,
+                    crate::vegetation::PlantLook {
+                        high_quality,
+                        params1: resolved.vegetation_params1,
+                        params2: resolved.vegetation_params2,
+                        gloss,
+                    },
                 );
             } else if resolved.shader == swtor_world::materials::ShaderKind::Glass {
                 self.glass_materials.insert(handle.id());
@@ -2219,6 +2235,13 @@ impl<'w> RebindMaterials<'w> {
                 out.entry(mat.extension.0.gloss_map.id())
                     .or_default()
                     .push(MaterialAssetRef::Glass(id));
+            }
+        }
+        if let Some(assets) = self.world.vegetation.as_deref() {
+            for (id, mat) in assets.iter() {
+                out.entry(mat.extension.0.gloss_map.id())
+                    .or_default()
+                    .push(MaterialAssetRef::Vegetation(id));
             }
         }
         if let Some(assets) = self.world.ice.as_deref() {

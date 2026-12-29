@@ -1,5 +1,5 @@
 //! Custom Bevy PBR material extension for trees, bushes and other plants
-//! (`Vegetation` `.mat` shaders).
+//! (`Vegetation` and `VegetationHighQuality` `.mat` shaders).
 //!
 //! Leaves overlap each other many times over. The depth prepass draws them
 //! first with the alpha test alone, and the main pass then lights only the
@@ -21,20 +21,51 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 
-/// How far each vertex of a tree or bush sways in the wind, from 0 to 1:
-/// the model's green vertex colour byte.
+/// Two numbers of each vertex of a tree or bush, from 0 to 1, out of the
+/// model's vertex colour. The first is the green byte: how far the vertex
+/// sways in the wind. The second is the red byte: how much light shines
+/// through the leaf. A mesh without the attribute has 0 for both.
 pub const ATTRIBUTE_SWAY: MeshVertexAttribute =
-    MeshVertexAttribute::new("Vertex_Sway", 0x5357_7203, VertexFormat::Float32);
+    MeshVertexAttribute::new("Vertex_Sway_Light", 0x5357_7204, VertexFormat::Float32x2);
 
-/// Each vegetation material's `vegetationParams1` and `vegetationParams2`.
-static WIND: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, ([f32; 4], [f32; 4])>>> =
+/// The [`ATTRIBUTE_SWAY`] numbers of a vertex from its colour as the file has
+/// it. The file stores blue, green, red and alpha in that order.
+pub fn sway_of(colour: [u8; 4]) -> [f32; 2] {
+    [f32::from(colour[1]) / 255.0, f32::from(colour[2]) / 255.0]
+}
+
+/// The [`ATTRIBUTE_SWAY`] numbers of a mesh's vertices, or `None` where both
+/// are 0 for every vertex.
+pub fn sway_attribute(colours: impl Iterator<Item = [u8; 4]> + Clone) -> Option<Vec<[f32; 2]>> {
+    colours
+        .clone()
+        .any(|colour| colour[1] != 0 || colour[2] != 0)
+        .then(|| colours.map(sway_of).collect())
+}
+
+/// What a plant's `.mat` says past its `StandardMaterial`.
+#[derive(Debug, Clone, Default)]
+pub struct PlantLook {
+    /// Whether the shader is `VegetationHighQuality`, which has a normal map
+    /// and a highlight and reads shadows in another way.
+    pub high_quality: bool,
+    /// `vegetationParams1`.
+    pub params1: [f32; 4],
+    /// `vegetationParams2`.
+    pub params2: [f32; 4],
+    /// The raw gloss map. Only `VegetationHighQuality` reads one.
+    pub gloss: Option<Handle<Image>>,
+}
+
+/// Each vegetation material's [`PlantLook`].
+static WIND: LazyLock<Mutex<HashMap<AssetId<StandardMaterial>, PlantLook>>> =
     LazyLock::new(Default::default);
 
-/// Records a vegetation material's wind numbers, so its trees sway as the
-/// game sways them.
-pub fn register_wind(material: AssetId<StandardMaterial>, params1: [f32; 4], params2: [f32; 4]) {
+/// Records what a vegetation material's `.mat` says, so its trees sway and are
+/// lit as in the game.
+pub fn register_wind(material: AssetId<StandardMaterial>, look: PlantLook) {
     if let Ok(mut map) = WIND.lock() {
-        map.insert(material, (params1, params2));
+        map.insert(material, look);
     }
 }
 
@@ -47,8 +78,10 @@ pub type VegetationMaterial = ExtendedMaterial<StandardMaterial, Bindless<Vegeta
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
 pub struct VegetationMaterialUniform {
-    pub translucency: f32,
-    pub wrap_strength: f32,
+    /// 1 for a `VegetationHighQuality` material, and 0 for `Vegetation`.
+    pub high_quality: u32,
+    /// 1 where the gloss map is bound.
+    pub has_gloss: u32,
     /// `vegetationParams1`; zero for no sway.
     pub wind1: Vec4,
     /// `vegetationParams2`.
@@ -57,10 +90,10 @@ pub struct VegetationMaterialUniform {
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(100, VegetationMaterialUniform, binding_array(131))]
-#[bindless(index_table(range(100..110), binding(130)))]
+#[bindless(index_table(range(100..112), binding(130)))]
 pub struct VegetationMaterialExt {
-    pub translucency: f32,
-    pub wrap_strength: f32,
+    pub high_quality: bool,
+    pub has_gloss: bool,
     #[texture(101)]
     #[sampler(102)]
     pub ramp_texture: Handle<Image>,
@@ -78,6 +111,11 @@ pub struct VegetationMaterialExt {
     pub cloud_texture: Handle<Image>,
     #[texture(109)]
     pub cloud_mask_texture: Handle<Image>,
+    /// The raw gloss map of a `VegetationHighQuality` material, and the
+    /// default image otherwise.
+    #[texture(110)]
+    #[sampler(111)]
+    pub gloss_map: Handle<Image>,
     pub wind1: Vec4,
     pub wind2: Vec4,
 }
@@ -85,8 +123,8 @@ pub struct VegetationMaterialExt {
 impl Default for VegetationMaterialExt {
     fn default() -> Self {
         Self {
-            translucency: 0.28,
-            wrap_strength: 0.08,
+            high_quality: false,
+            has_gloss: false,
             ramp_texture: Handle::default(),
             local_lights: Handle::default(),
             gobo_atlas_texture: Handle::default(),
@@ -94,6 +132,7 @@ impl Default for VegetationMaterialExt {
             lighting: Handle::default(),
             cloud_texture: Handle::default(),
             cloud_mask_texture: Handle::default(),
+            gloss_map: Handle::default(),
             wind1: Vec4::ZERO,
             wind2: Vec4::ZERO,
         }
@@ -103,8 +142,8 @@ impl Default for VegetationMaterialExt {
 impl From<&VegetationMaterialExt> for VegetationMaterialUniform {
     fn from(ext: &VegetationMaterialExt) -> Self {
         Self {
-            translucency: ext.translucency,
-            wrap_strength: ext.wrap_strength,
+            high_quality: u32::from(ext.high_quality),
+            has_gloss: u32::from(ext.has_gloss),
             wind1: ext.wind1,
             wind2: ext.wind2,
         }
@@ -168,6 +207,15 @@ impl MaterialExtension for VegetationMaterialExt {
 }
 
 impl VegetationMaterialExt {
+    /// Takes what the material library recorded for the material.
+    fn take_look(&mut self, look: PlantLook) {
+        self.high_quality = look.high_quality;
+        self.has_gloss = look.gloss.is_some();
+        self.gloss_map = look.gloss.unwrap_or_default();
+        self.wind1 = Vec4::from_array(look.params1);
+        self.wind2 = Vec4::from_array(look.params2);
+    }
+
     /// Feeds the sway weights to the vertex shader of the main pass, the
     /// prepass and the shadow maps, and lays out the attributes at the
     /// locations `vegetation_vertex.wgsl` expects. Where `in_prepass` is set and
@@ -218,6 +266,10 @@ impl VegetationMaterialExt {
         if has_sway {
             attributes.push(ATTRIBUTE_SWAY.at_shader_location(8));
             descriptor.vertex.shader_defs.push("VEGETATION_SWAY".into());
+            // The main pass hands the red byte on to the fragment shader.
+            if !prepass && let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("VEGETATION_SWAY".into());
+            }
         }
         descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
         Ok(())
@@ -349,26 +401,25 @@ fn upgrade_vegetation_materials(
         let veg_handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
-            let (wind1, wind2) = WIND
+            let look = WIND
                 .lock()
                 .ok()
-                .and_then(|map| map.get(&id).copied())
-                .map(|(a, b)| (Vec4::from_array(a), Vec4::from_array(b)))
-                .unwrap_or((Vec4::ZERO, Vec4::ZERO));
+                .and_then(|map| map.get(&id).cloned())
+                .unwrap_or_default();
+            let mut extension = VegetationMaterialExt {
+                ramp_texture: room.ramp,
+                local_lights: local_lights.lights.clone(),
+                gobo_atlas_texture: local_lights.gobo_atlas.clone(),
+                falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
+                lighting: room.lighting,
+                cloud_texture: room.cloud_texture,
+                cloud_mask_texture: room.cloud_mask_texture,
+                ..default()
+            };
+            extension.take_look(look);
             let handle = vegs.add(VegetationMaterial {
                 base: base.clone(),
-                extension: Bindless(VegetationMaterialExt {
-                    ramp_texture: room.ramp,
-                    local_lights: local_lights.lights.clone(),
-                    gobo_atlas_texture: local_lights.gobo_atlas.clone(),
-                    falloff_ramp_texture: local_lights.falloff_ramp_atlas.clone(),
-                    lighting: room.lighting,
-                    cloud_texture: room.cloud_texture,
-                    cloud_mask_texture: room.cloud_mask_texture,
-                    wind1,
-                    wind2,
-                    ..default()
-                }),
+                extension: Bindless(extension),
             });
             cache.0.insert(key, handle.clone());
             handle
@@ -490,7 +541,7 @@ mod tests {
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0, 1.0, 1.0, 1.0]; 3]);
         }
         if sway {
-            mesh.insert_attribute(ATTRIBUTE_SWAY, vec![1.0f32; 3]);
+            mesh.insert_attribute(ATTRIBUTE_SWAY, vec![[1.0f32, 1.0]; 3]);
         }
         mesh.get_mesh_vertex_buffer_layout(&mut bevy::mesh::MeshVertexBufferLayouts::default())
     }
@@ -527,11 +578,15 @@ mod tests {
         VegetationMaterialExt::specialize_pipeline(&mut descriptor, layout, key, on)
             .expect("plant pipeline");
         let depth = descriptor.depth_stencil.expect("depth state");
-        let told = descriptor
-            .fragment
-            .expect("fragment state")
-            .shader_defs
-            .contains(&"VEGETATION_DEPTH_DRAWN".into());
+        let told = |defs: &[bevy::shader::ShaderDefVal], name: &str| defs.contains(&name.into());
+        let fragment = descriptor.fragment.expect("fragment state").shader_defs;
+        // Both stages of the main pass agree on the red byte between them.
+        // In the other passes the fragment shader does not know of it.
+        assert_eq!(
+            told(&fragment, "VEGETATION_SWAY"),
+            !prepass && told(&descriptor.vertex.shader_defs, "VEGETATION_SWAY")
+        );
+        let told = told(&fragment, "VEGETATION_DEPTH_DRAWN");
         // The shader may skip its alpha test only together with both changes.
         assert_eq!(told, depth.depth_compare == Some(CompareFunction::Equal));
         assert_eq!(told, depth.depth_write_enabled == Some(false));
@@ -564,6 +619,64 @@ mod tests {
             !leans_on_prepass(&plant(true, true), leaf, false, true),
             "a plant with vertex colours"
         );
+    }
+
+    #[test]
+    fn the_sway_attribute_is_the_green_byte_and_then_the_red_one() {
+        // Blue, green, red and alpha, as the file stores them.
+        assert_eq!(sway_of([10, 51, 255, 20]), [0.2, 1.0]);
+        let mesh = |colours: &[[u8; 4]]| sway_attribute(colours.iter().copied());
+        // Either byte alone is enough, and blue and alpha do not count.
+        assert_eq!(
+            mesh(&[[0; 4], [0, 255, 0, 0]]),
+            Some(vec![[0.0, 0.0], [1.0, 0.0]])
+        );
+        assert_eq!(
+            mesh(&[[0; 4], [0, 0, 255, 0]]),
+            Some(vec![[0.0, 0.0], [0.0, 1.0]])
+        );
+        assert_eq!(mesh(&[[255, 0, 0, 255]; 2]), None);
+    }
+
+    #[test]
+    fn the_shader_learns_the_quality_and_the_gloss_map() {
+        let mut ext = VegetationMaterialExt::default();
+        let plain = VegetationMaterialUniform::from(&ext);
+        assert_eq!((plain.high_quality, plain.has_gloss), (0, 0));
+
+        let gloss = Assets::<Image>::default().add(Image::default());
+        ext.take_look(PlantLook {
+            high_quality: true,
+            params1: [0.0, 10.0, 1.0, 1.0],
+            params2: [0.5, 0.7, 1.0, 0.0],
+            gloss: Some(gloss.clone()),
+        });
+        let high = VegetationMaterialUniform::from(&ext);
+        assert_eq!((high.high_quality, high.has_gloss), (1, 1));
+        assert_eq!(high.wind1, Vec4::new(0.0, 10.0, 1.0, 1.0));
+        assert_eq!(high.wind2, Vec4::new(0.5, 0.7, 1.0, 0.0));
+        assert_eq!(ext.gloss_map, gloss);
+    }
+
+    /// The two shader files each declare the material's numbers and texture
+    /// indices, and they must stay the same.
+    #[test]
+    fn both_shader_files_declare_the_same_material() {
+        let fragment = include_str!("vegetation.wgsl");
+        let vertex = include_str!("vegetation_vertex.wgsl");
+        for name in [
+            "struct VegetationMaterialUniform {",
+            "struct MaterialIndices {",
+        ] {
+            let body = |source: &'static str| {
+                source
+                    .split(name)
+                    .nth(1)
+                    .and_then(|rest| rest.split("\n}").next())
+                    .expect(name)
+            };
+            assert_eq!(body(fragment), body(vertex), "{name}");
+        }
     }
 
     #[test]

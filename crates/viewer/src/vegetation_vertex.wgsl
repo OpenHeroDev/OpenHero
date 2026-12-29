@@ -15,6 +15,9 @@
 //   p += w * 0.001
 //   normal = normalize(normal + (w.x, w.y, w.y) * 0.0065)
 //
+// The red colour byte says how much light shines through the leaf. The main
+// pass hands it on to the fragment shader, and the other passes do not need it.
+//
 // Also runs on prepass and shadow passes (`PREPASS_PIPELINE`), so a swaying
 // tree casts a matching shadow. The main pass draws only the pixels whose depth
 // equals the depth the prepass wrote. Both passes therefore have to work out
@@ -102,12 +105,19 @@ struct FoliageOutput {
 #ifdef VISIBILITY_RANGE_DITHER
     @location(7) @interpolate(flat) visibility_range_dither: i32,
 #endif
+#ifdef VEGETATION_SWAY
+    // The red colour byte. `vegetation.wgsl` takes it beside Bevy's struct.
+    @location(8) red: f32,
+#endif
 }
 #endif
 
 struct VegetationMaterialUniform {
-    translucency: f32,
-    wrap_strength: f32,
+    // 1 for a `VegetationHighQuality` material, and 0 for `Vegetation`.
+    high_quality: u32,
+    // 1 where the gloss map is bound.
+    has_gloss: u32,
+    // `vegetationParams1` and `vegetationParams2`.
     wind1: vec4<f32>,
     wind2: vec4<f32>,
 }
@@ -125,6 +135,8 @@ struct MaterialIndices {
     cloud: u32,
     cloud_sampler: u32,
     cloud_mask: u32,
+    gloss_map: u32,
+    gloss_sampler: u32,
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(130)
 var<storage> bound_indices: array<MaterialIndices>;
@@ -160,7 +172,9 @@ struct Vertex {
     @location(7) joint_weights: vec4<f32>,
 #endif
 #ifdef VEGETATION_SWAY
-    @location(8) sway: f32,
+    // The green colour byte (the sway) and the red one (the light that shines
+    // through), each from 0 to 1.
+    @location(8) sway: vec2<f32>,
 #endif
 };
 
@@ -190,7 +204,7 @@ fn vertex(vertex_in: Vertex) -> FoliageOutput {
 
 #ifdef VEGETATION_SWAY
 #ifdef VERTEX_POSITIONS
-    let w = wind_offset(vertex.position, vertex.sway, vertex_in.instance_index, globals.time);
+    let w = wind_offset(vertex.position, vertex.sway.x, vertex_in.instance_index, globals.time);
     // 0.001 game units, in metres.
     vertex.position = vertex.position + w * 0.01;
 #ifdef VERTEX_NORMALS
@@ -263,7 +277,7 @@ fn vertex(vertex_in: Vertex) -> FoliageOutput {
     var previous_position = vertex_in.position;
 #ifdef VEGETATION_SWAY
     previous_position = previous_position + 0.01 * wind_offset(
-        vertex_in.position, vertex.sway, vertex_in.instance_index,
+        vertex_in.position, vertex.sway.x, vertex_in.instance_index,
         globals.time - globals.delta_time,
     );
 #endif
@@ -282,6 +296,12 @@ fn vertex(vertex_in: Vertex) -> FoliageOutput {
 
 #ifdef VERTEX_COLORS
     out.color = vertex.color;
+#endif
+
+#ifndef PREPASS_PIPELINE
+#ifdef VEGETATION_SWAY
+    out.red = vertex.sway.y;
+#endif
 #endif
 
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX

@@ -1321,6 +1321,10 @@ const SWTOR_LIGHTING_SHADER_HANDLE: Handle<Shader> =
 const SWTOR_CHAR_LIGHTING_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("3f9c1b77-52a4-4a86-b5d9-6e0c7a1f2d84");
 
+/// The lighting of trees, bushes and terrain grass (`swtor_foliage_lighting.wgsl`).
+const SWTOR_FOLIAGE_LIGHTING_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("a4d27c19-0e5b-4b7d-93f6-58c1e2b0d7a5");
+
 /// The lighting of painted terrain (`swtor_terrain_lighting.wgsl`).
 const SWTOR_TERRAIN_LIGHTING_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("d1f85e36-7a2c-4c90-b04e-9e63f7a8c2b1");
@@ -1341,6 +1345,12 @@ impl Plugin for UberPlugin {
             app,
             SWTOR_CHAR_LIGHTING_SHADER_HANDLE,
             "swtor_char_lighting.wgsl",
+            Shader::from_wgsl
+        );
+        load_internal_asset!(
+            app,
+            SWTOR_FOLIAGE_LIGHTING_SHADER_HANDLE,
+            "swtor_foliage_lighting.wgsl",
             Shader::from_wgsl
         );
         load_internal_asset!(

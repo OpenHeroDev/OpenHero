@@ -40,10 +40,9 @@ pub const ATTRIBUTE_TINT: MeshVertexAttribute =
 
 /// How many batches the blades are split into.
 pub const BATCHES: usize = 5;
-/// The least alpha a texel needs to be drawn.
-const ALPHA_CUTOFF: f32 = 0.4;
-/// How strongly a blade glows when the camera looks through it at the sun.
-const TRANSLUCENCY: f32 = 0.28;
+/// The least alpha a texel needs to be drawn, as the game's grass materials
+/// have it.
+const ALPHA_CUTOFF: f32 = 0.5;
 
 /// How far each batch reaches at the game's four grass draw distances, in
 /// metres. The last number of a row is the draw distance.
@@ -91,21 +90,23 @@ pub struct GrassUniform {
     /// Where the blades of the first four batches are gone.
     sink_end: Vec4,
     /// Where the fifth batch starts to sink and is gone, the least alpha that
-    /// is drawn, and the glow against the light.
+    /// is drawn, and how much light shines through a blade.
     last_batch: Vec4,
-    /// `vegetationParams1`.
+    /// The numbers of the sway, in the places a plant's `vegetationParams1`
+    /// and `vegetationParams2` have them. They are the same for every kind,
+    /// because the game's grass sways by a formula of its own and does not
+    /// read its material's numbers for it.
     wind1: Vec4,
-    /// `vegetationParams2`.
     wind2: Vec4,
 }
 
 impl GrassUniform {
-    fn new(reach: f32) -> Self {
+    fn new(reach: f32, backlight: f32) -> Self {
         let sinks = batch_reaches(reach).map(sinks_between);
         Self {
             sink_start: Vec4::from_array(std::array::from_fn(|k| sinks[k].0)),
             sink_end: Vec4::from_array(std::array::from_fn(|k| sinks[k].1)),
-            last_batch: Vec4::new(sinks[4].0, sinks[4].1, ALPHA_CUTOFF, TRANSLUCENCY),
+            last_batch: Vec4::new(sinks[4].0, sinks[4].1, ALPHA_CUTOFF, backlight),
             wind1: Vec4::new(1.0, 1.0, 1.6, 4.0),
             wind2: Vec4::new(5.0, 1.0, 0.0, 0.0),
         }
@@ -135,10 +136,11 @@ pub struct GrassMaterial {
 
 impl GrassMaterial {
     /// Grass with the sprite sheet `diffuse`, lit as `room` is, that is drawn
-    /// up to `reach` metres away.
-    pub fn new(diffuse: Handle<Image>, room: &SwtorRoomHandle, reach: f32) -> Self {
+    /// up to `reach` metres away. `backlight` is how much light shines through
+    /// a blade, the third number of the material's `vegetationParams2`.
+    pub fn new(diffuse: Handle<Image>, room: &SwtorRoomHandle, reach: f32, backlight: f32) -> Self {
         Self {
-            blades: GrassUniform::new(reach),
+            blades: GrassUniform::new(reach, backlight),
             diffuse,
             ramp: room.ramp.clone(),
             lighting: room.lighting.clone(),
@@ -147,9 +149,10 @@ impl GrassMaterial {
         }
     }
 
-    /// Changes how far away the grass is drawn, in metres.
+    /// Changes how far away the grass is drawn, in metres. What the kind's
+    /// material says stays.
     pub fn set_reach(&mut self, reach: f32) {
-        self.blades = GrassUniform::new(reach);
+        self.blades = GrassUniform::new(reach, self.blades.last_batch.w);
     }
 
     /// Lays out the vertex attributes for `grass.wgsl`. Where `in_prepass` is
@@ -294,11 +297,12 @@ mod tests {
 
     #[test]
     fn the_shader_gets_the_five_sinking_distances() {
-        let blades = GrassUniform::new(150.0);
+        let blades = GrassUniform::new(150.0, 0.75);
         assert_eq!(blades.sink_start, Vec4::new(19.0, 28.0, 49.0, 83.0));
         assert_eq!(blades.sink_end, Vec4::new(29.0, 38.0, 59.0, 93.0));
-        assert_eq!(blades.last_batch.xy(), Vec2::new(134.0, 144.0));
-        let mut material = GrassMaterial::new(default(), &default(), 60.0);
+        assert_eq!(blades.last_batch, Vec4::new(134.0, 144.0, 0.5, 0.75));
+        // A new reach keeps the light that shines through this kind.
+        let mut material = GrassMaterial::new(default(), &default(), 60.0, 0.75);
         material.set_reach(150.0);
         assert_eq!(material.blades, blades);
     }
@@ -393,8 +397,8 @@ mod tests {
         assert!(grass_prepass_from(Some("1")));
         assert!(!grass_prepass_from(Some("0")));
         assert!(!GrassMaterial::enable_shadows());
-        let material = GrassMaterial::new(default(), &default(), 60.0);
-        assert_eq!(material.alpha_mode(), AlphaMode::Mask(ALPHA_CUTOFF));
+        let material = GrassMaterial::new(default(), &default(), 60.0, 1.0);
+        assert_eq!(material.alpha_mode(), AlphaMode::Mask(0.5));
     }
 
     fn load_stub(
@@ -456,7 +460,7 @@ fn main_pass_post_lighting_processing(in: PbrInput, c: vec4<f32>) -> vec4<f32> {
                 "viewer::swtor_lighting",
                 r#"
 const SWTOR_MIN_RETURN_COLOR: vec3<f32> = vec3<f32>(0.005882, 0.005882, 0.005882);
-fn swtor_eval_fog(
+fn swtor_eval_fog_no_sky(
     p: vec3<f32>, t2: vec4<f32>, t3: vec4<f32>, t4: vec4<f32>, t5: vec4<f32>, t6: vec4<f32>,
 ) -> vec4<f32> { return t6; }
 fn swtor_linear_to_srgb(c: vec3<f32>) -> vec3<f32> { return c; }
@@ -465,10 +469,15 @@ fn swtor_world_sun_mask(
     lighting: texture_2d<f32>, p: vec3<f32>, cloud: texture_2d<f32>, samp: sampler,
     mask: texture_2d<f32>,
 ) -> f32 { return 1.0; }
+"#,
+            ),
+            (
+                "viewer::swtor_foliage_lighting",
+                r#"
 fn swtor_grass_lighting(
-    p: vec3<f32>, n: vec3<f32>, view_z: f32, diffuse: vec3<f32>, translucency: f32, sun: f32,
-    ramp: texture_2d<f32>, samp: sampler,
-) -> vec3<f32> { return diffuse; }
+    p: vec3<f32>, ground: vec3<f32>, view_z: f32, texel: vec3<f32>, tint: vec3<f32>,
+    sheet_v: f32, strength: f32, sun: f32, ramp: texture_2d<f32>, samp: sampler,
+) -> vec3<f32> { return texel * tint; }
 "#,
             ),
         ];
@@ -509,16 +518,20 @@ fn swtor_grass_lighting(
         assert_eq!(shader.matches("@invariant").count(), 2);
         assert_eq!(shader.matches("fn blade_position(").count(), 1);
         assert_eq!(shader.matches("position_world_to_clip(").count(), 1);
-        let lighting = include_str!("swtor_lighting.wgsl");
-        for name in [
-            "fn swtor_grass_lighting(",
-            "fn swtor_fetch_directional_shadow_single(",
+        let shared = include_str!("swtor_lighting.wgsl");
+        let foliage = include_str!("swtor_foliage_lighting.wgsl");
+        for (source, name) in [
+            (foliage, "fn swtor_grass_lighting("),
+            (shared, "fn swtor_fetch_directional_shadow_single("),
         ] {
-            let body = lighting
+            let body = source
                 .split(name)
                 .nth(1)
                 .and_then(|rest| rest.split("\n}\n").next())
                 .expect(name);
+            let taps = body.matches("swtor_fetch_directional_shadow").count()
+                + body.matches("swtor_sample_cascade_pcf1(").count();
+            assert_eq!(taps, 1, "{name}");
             for costly in ["swtor_contact_shadow(", "pcf7(", "pcf3(", "_tiered("] {
                 assert!(!body.contains(costly), "{name} calls {costly}");
             }

@@ -23,6 +23,7 @@ use fmt_swtor::area;
 use fmt_swtor::hms::{Field, SAMPLE_SPACING};
 use fmt_swtor::math::{Quat, V3};
 
+use crate::materials::{VEGETATION_PARAMS1, VEGETATION_PARAMS2, vegetation_params};
 use crate::spawners::GR2_TO_METRES;
 use crate::terrain::PlacedTile;
 
@@ -151,6 +152,10 @@ pub struct BillboardKind {
     pub narrow: bool,
     pub placement: Placement,
     pub tint: Tint,
+    /// Its material's `vegetationParams1` and `vegetationParams2`. Of these
+    /// the game's grass reads only the third number of the second, which is
+    /// how much light shines through a blade.
+    pub vegetation_params: ([f32; 4], [f32; 4]),
 }
 
 /// One detail kind of an area that scatters a model.
@@ -199,11 +204,13 @@ pub fn area_billboards(install: &tor_vfs::Install, area_bytes: &[u8]) -> Vec<Bil
         .into_iter()
         .filter(|(id, ..)| *id < FIRST_MODEL_ID)
         .filter_map(|(id, name, v)| {
-            let diffuse = install
+            let material = install
                 .read(&format!("/resources/art/shaders/materials/{name}.mat"))
                 .and_then(Result::ok)
                 .and_then(|bytes| fmt_swtor::mat::decode_text(&bytes).ok())
-                .and_then(|text| fmt_swtor::mat::Material::read(&text).ok())
+                .and_then(|text| fmt_swtor::mat::Material::read(&text).ok());
+            let diffuse = material
+                .as_ref()
                 .and_then(|m| m.texture("DiffuseMap").map(crate::terrain::texture_path));
             let pair = |at: usize| [v[at] as i32 as f32, v[at + 1] as i32 as f32];
             Some(BillboardKind {
@@ -222,6 +229,9 @@ pub fn area_billboards(install: &tor_vfs::Install, area_bytes: &[u8]) -> Vec<Bil
                     saturation: pair(5),
                     lightness: pair(7),
                 },
+                vegetation_params: material
+                    .as_ref()
+                    .map_or((VEGETATION_PARAMS1, VEGETATION_PARAMS2), vegetation_params),
             })
         })
         .collect()
@@ -733,6 +743,7 @@ mod tests {
                 saturation: [19.0, 12.0],
                 lightness: [66.0, 10.0],
             },
+            vegetation_params: (VEGETATION_PARAMS1, VEGETATION_PARAMS2),
         };
         let full = placed(17, 1, 255, None);
         let blades = scatter(&full, &kind, 0..16, 0..16, 1.0);

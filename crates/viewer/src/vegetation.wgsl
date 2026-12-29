@@ -1,8 +1,11 @@
-// Foliage material extension shader (`Vegetation`), for trees and bushes.
+// The fragment stage of trees and bushes, for the game's `Vegetation` and
+// `VegetationHighQuality` shaders. The light itself is worked out in
+// `swtor_foliage_lighting.wgsl`.
 //
-// Adds backlit leaf subsurface translucency and soft overhead-sun wrap so
-// outdoor canopies glow naturally against sunlight instead of going
-// pitch-black on their shaded side.
+// The game works the backlight out for each vertex. Here the vertex stage
+// only hands over the red colour byte that weighs it, and the rest is worked
+// out for each pixel. A model without colour bytes (no `VEGETATION_SWAY`) has
+// no such value and lets no light through.
 //
 // `VEGETATION_DEPTH_DRAWN` says that the depth prepass has already drawn this
 // mesh with the same alpha test, and that the depth test lets only the nearest
@@ -23,15 +26,17 @@
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings as view_bindings,
     pbr_functions::main_pass_post_lighting_processing,
-    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
 }
 #import viewer::swtor_lighting::{
-    apply_swtor_vegetation_lighting_with_lamps_and_fog,
     swtor_linear_to_srgb,
     swtor_prepare_fog,
     swtor_set_sun_mask,
+    swtor_world_alpha,
     swtor_world_sun_mask,
 }
+#import viewer::swtor_foliage_lighting::{SwtorLeaf, swtor_vegetation_lighting}
+#import viewer::swtor_tex::tex_sample
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_SPEED_TREE,
     swtor_eval_diffuse_local_light_one,
@@ -44,8 +49,11 @@
 #endif
 
 struct VegetationMaterialUniform {
-    translucency: f32,
-    wrap_strength: f32,
+    // 1 for a `VegetationHighQuality` material, and 0 for `Vegetation`.
+    high_quality: u32,
+    // 1 where the gloss map is bound.
+    has_gloss: u32,
+    // `vegetationParams1` and `vegetationParams2`.
     wind1: vec4<f32>,
     wind2: vec4<f32>,
 }
@@ -65,6 +73,8 @@ struct MaterialIndices {
     cloud: u32,
     cloud_sampler: u32,
     cloud_mask: u32,
+    gloss_map: u32,
+    gloss_sampler: u32,
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(130)
 var<storage> bound_indices: array<MaterialIndices>;
@@ -80,6 +90,8 @@ var<private> room_lighting: u32;
 var<private> cloud_texture: u32;
 var<private> cloud_sampler: u32;
 var<private> cloud_mask_texture: u32;
+var<private> gloss_map: u32;
+var<private> gloss_sampler: u32;
 
 /// Picks the material of the mesh being drawn.
 fn bind_material(instance_index: u32) {
@@ -95,6 +107,8 @@ fn bind_material(instance_index: u32) {
     cloud_texture = bound.cloud;
     cloud_sampler = bound.cloud_sampler;
     cloud_mask_texture = bound.cloud_mask;
+    gloss_map = bound.gloss_map;
+    gloss_sampler = bound.gloss_sampler;
 }
 #else
 @group(#{MATERIAL_BIND_GROUP}) @binding(100)
@@ -118,16 +132,68 @@ var cloud_texture: texture_2d<f32>;
 var cloud_sampler: sampler;
 @group(#{MATERIAL_BIND_GROUP}) @binding(109)
 var cloud_mask_texture: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(110)
+var gloss_map: texture_2d<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var gloss_sampler: sampler;
 #endif
 
 /// A material with a bind group of its own has nothing to pick.
 fn bind_material(instance_index: u32) {}
 #endif
 
+#ifndef PREPASS_PIPELINE
+/// What the lighting reads of the leaf at this pixel.
+fn leaf_surface(vertex_output: VertexOutput, pbr_input: PbrInput, red: f32) -> SwtorLeaf {
+    var leaf: SwtorLeaf;
+    leaf.high_quality = veg_ext.high_quality != 0u;
+    leaf.vertex_normal = vertex_output.world_normal;
+    leaf.normal = normalize(vertex_output.world_normal);
+    leaf.highlight_view = normalize(pbr_input.V);
+    leaf.gloss = vec4<f32>(0.0);
+    leaf.red = red;
+    leaf.params1 = veg_ext.wind1;
+    leaf.params2 = veg_ext.wind2;
+    if leaf.high_quality {
+        // Bevy turns the normal around on the back of a two-sided leaf, and
+        // the game does not. A normal map never points away from the model's
+        // own normal, so a normal that does has been turned around.
+        let mapped = normalize(pbr_input.N);
+        leaf.normal = select(mapped, -mapped, dot(mapped, vertex_output.world_normal) < 0.0);
+#ifdef VERTEX_TANGENTS
+        // The game means to turn the way to the camera into the space of the
+        // normal map here, but it multiplies by the matrix the other way
+        // around. It then compares the result with a reflection in world
+        // space. The highlight therefore lies elsewhere than a correct one
+        // would, and this repeats what the game shows. The game's bitangent
+        // points down the texture and Bevy's points up, hence the minus sign.
+        let eye = view_bindings::view.world_position - pbr_input.world_position.xyz;
+        let tangent = vertex_output.world_tangent;
+        let bitangent = -tangent.w * cross(vertex_output.world_normal, tangent.xyz);
+        let turned = eye.x * tangent.xyz + eye.y * bitangent + eye.z * vertex_output.world_normal;
+        leaf.highlight_view = turned * inverseSqrt(max(dot(turned, turned), 1e-8));
+#endif
+    }
+#ifdef VERTEX_UVS_A
+    if veg_ext.has_gloss != 0u {
+        let uv = (pbr_input.material.uv_transform * vec3<f32>(vertex_output.uv, 1.0)).xy;
+        leaf.gloss = tex_sample(gloss_map, gloss_sampler, uv);
+    }
+#endif
+    return leaf;
+}
+#endif
+
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
+#ifndef PREPASS_PIPELINE
+#ifdef VEGETATION_SWAY
+    // The red colour byte, which `vegetation_vertex.wgsl` adds to its output.
+    @location(8) vertex_red: f32,
+#endif
+#endif
 ) -> FragmentOutput {
     bind_material(vertex_output.instance_index);
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
@@ -142,7 +208,11 @@ fn fragment(
 #else
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
-        out.color = pbr_input.material.base_color;
+        // An unlit solid surface does not bloom.
+        out.color = vec4<f32>(
+            pbr_input.material.base_color.rgb,
+            swtor_world_alpha(pbr_input.material.flags, pbr_input.material.base_color.a, 0.0),
+        );
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
         return out;
     }
@@ -154,7 +224,12 @@ fn fragment(
         view_bindings::view.view_from_world[2].z,
         view_bindings::view.view_from_world[3].z,
     ), pbr_input.world_position);
-    let N_lit = normalize(pbr_input.N);
+#ifdef VEGETATION_SWAY
+    let red = vertex_red;
+#else
+    let red = 0.0;
+#endif
+    let leaf = leaf_surface(vertex_output, pbr_input, red);
     let fog = swtor_prepare_fog(pbr_input.world_position.xyz, ramp_texture);
     if !fog.fully_fogged {
         swtor_set_sun_mask(swtor_world_sun_mask(
@@ -163,7 +238,7 @@ fn fragment(
         ));
     }
     var lamps = vec3<f32>(0.0);
-    let geom_N = normalize(pbr_input.world_normal);
+    let geom_N = normalize(vertex_output.world_normal);
     if !fog.fully_fogged {
         swtor_set_surface_room(ramp_texture);
         let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
@@ -176,23 +251,15 @@ fn fragment(
                 continue;
             }
             lamps = lamps + swtor_eval_diffuse_local_light_one(
-                pbr_input, N_lit, geom_N, diffuse_srgb, view_z,
+                pbr_input, leaf.normal, geom_N, diffuse_srgb, view_z,
                 true, SWTOR_SURFACE_SPEED_TREE,
                 swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
                 swtor_falloff_ramp_texture, ramp_sampler,
             );
         }
     }
-    out.color = apply_swtor_vegetation_lighting_with_lamps_and_fog(
-        pbr_input,
-        ramp_texture,
-        ramp_sampler,
-        veg_ext.translucency,
-        lamps,
-        fog,
-        N_lit,
-        diffuse_srgb,
-        view_z,
+    out.color = swtor_vegetation_lighting(
+        pbr_input, ramp_texture, ramp_sampler, leaf, lamps, fog, diffuse_srgb, view_z,
     );
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

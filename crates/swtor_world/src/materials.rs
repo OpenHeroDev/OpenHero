@@ -802,6 +802,29 @@ fn flat_kind(material: &Material) -> Option<FlatKind> {
     }
 }
 
+/// `vegetationParams1` of a plant or grass whose `.mat` does not set it: the
+/// value the game's own shaders start with.
+pub const VEGETATION_PARAMS1: [f32; 4] = [0.5, 100.0, 1.0, 0.3];
+/// `vegetationParams2` of a plant or grass whose `.mat` does not set it.
+pub const VEGETATION_PARAMS2: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+
+/// The `vegetationParams1` and `vegetationParams2` of a `Vegetation`,
+/// `VegetationHighQuality` or `Grass` material. A number the `.mat` leaves out
+/// is the one the game's shaders start with.
+pub fn vegetation_params(material: &mat::Material) -> ([f32; 4], [f32; 4]) {
+    let read = |name: &str, mut params: [f32; 4]| {
+        let set = material.input(name).and_then(|input| input.value.numbers());
+        for (param, value) in params.iter_mut().zip(set.into_iter().flatten()) {
+            *param = value;
+        }
+        params
+    };
+    (
+        read("vegetationParams1", VEGETATION_PARAMS1),
+        read("vegetationParams2", VEGETATION_PARAMS2),
+    )
+}
+
 /// Character shader family read from a `.mat` file's `<Derived>` element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShaderKind {
@@ -1105,12 +1128,16 @@ pub struct Resolved {
     pub uv_scroll: Option<[f32; 2]>,
     /// `vegetationParams1` from the `.mat`. `y` is how far the leaves sway
     /// in the wind, `z` how fast, and `w` how quickly the sway changes
-    /// across the model. The game's default is `(1, 1, 1, 1)`.
+    /// across the model. `x` is how much a dark red vertex colour shades a
+    /// `Vegetation` leaf. A `.mat` without it gets [`VEGETATION_PARAMS1`].
     pub vegetation_params1: [f32; 4],
     /// `vegetationParams2` from the `.mat`: `x` scales the sideways sway,
     /// `y` the up-and-down sway, and `z` the backlight of leaves seen
-    /// against the light. The game's default is `(1, 1, 1, 1)`.
+    /// against the light. A `.mat` without it gets [`VEGETATION_PARAMS2`].
     pub vegetation_params2: [f32; 4],
+    /// Whether a [`ShaderKind::Vegetation`] material's shader is
+    /// `VegetationHighQuality`, which reads the normal and gloss maps.
+    pub vegetation_high_quality: bool,
     /// UV rotation speed (radians/sec) and pivot for `AnimatedUV` materials.
     pub uv_rotation: Option<(f32, [f32; 2])>,
     /// Authored UV tiling scale (`UvScaling` / `UVScaling`), when non-unit.
@@ -1642,6 +1669,7 @@ impl Library {
                 shader,
                 ShaderKind::Glass | ShaderKind::Ice | ShaderKind::UberScrolling | ShaderKind::Rock
             );
+        let vegetation_high_quality = material.is(&["VegetationHighQuality"]);
         // A waterfall reads its packed rotation map in the shader.
         let normal = normal.filter(|_| shader != ShaderKind::Waterfall);
         let use_gpu_rotation = self.prefer_gpu_textures && shader == ShaderKind::Eye;
@@ -1723,15 +1751,12 @@ impl Library {
         let reflection_blur = material.reflection_blur_intensity();
         let reflection_contrast = material.reflection_contrast();
         let reflection_spec = material.reflection_spec_influence();
-        let vegetation_params1 = material
-            .vector::<4>("vegetationParams1", 1.0)
-            .unwrap_or([1.0; 4]);
-        let vegetation_params2 = material
-            .vector::<4>("vegetationParams2", 1.0)
-            .unwrap_or([1.0; 4]);
+        let (vegetation_params1, vegetation_params2) = vegetation_params(&material);
         let effective_reflection =
             reflection_intensity * (1.0 - reflection_contrast.clamp(0.0, 1.0) * 0.5);
-        let world_gloss_gpu = self.prefer_gpu_textures && world_gloss && recolour.is_none();
+        let world_gloss_gpu = self.prefer_gpu_textures
+            && (world_gloss || vegetation_high_quality)
+            && recolour.is_none();
         let mut gloss_gpu = if all && (gpu_char_passthrough || world_gloss_gpu) {
             material
                 .texture("GlossMap")
@@ -2209,6 +2234,7 @@ impl Library {
             uv_scroll,
             vegetation_params1,
             vegetation_params2,
+            vegetation_high_quality,
             uv_rotation,
             uv_scale,
             hdr_gain,
@@ -4687,9 +4713,28 @@ mod tests {
             );
             assert!(made.world.reads_gloss, "{derived}");
         }
-        // Foliage has no gloss map in the game's shader.
+        // Plain foliage has no gloss map in the game's shader. High quality
+        // foliage has one, and hands it to the foliage shader by itself.
         let leaves = for_the_gpu(&world_files(world_mat("Vegetation", "None", "")));
         assert!(leaves.gloss_gpu.is_none() && !leaves.world.reads_gloss);
+        assert!(!leaves.vegetation_high_quality);
+        let leaves = for_the_gpu(&world_files(world_mat("VegetationHighQuality", "None", "")));
+        assert!(leaves.gloss_gpu.is_some() && !leaves.world.reads_gloss);
+        assert!(leaves.roughness.is_none() && leaves.gloss.is_none());
+        assert!(leaves.vegetation_high_quality);
+        assert_eq!(leaves.shader, ShaderKind::Vegetation);
+    }
+
+    #[test]
+    fn a_plant_without_its_numbers_gets_the_shaders_own() {
+        let params = |extra: &str| {
+            let made = for_the_gpu(&world_files(world_mat("Vegetation", "None", extra)));
+            (made.vegetation_params1, made.vegetation_params2)
+        };
+        assert_eq!(params(""), ([0.5, 100.0, 1.0, 0.3], [1.0, 1.0, 1.0, 0.0]));
+        let set = "<input><semantic>vegetationParams1</semantic><type>vector4</type>\
+                   <value>0,10,1,0.5</value></input>";
+        assert_eq!(params(set), ([0.0, 10.0, 1.0, 0.5], [1.0, 1.0, 1.0, 0.0]));
     }
 
     #[test]
@@ -5010,8 +5055,9 @@ mod tests {
             anim_flipbook: None,
             tint: [1.0; 4],
             uv_scroll: None,
-            vegetation_params1: [1.0; 4],
-            vegetation_params2: [1.0; 4],
+            vegetation_params1: VEGETATION_PARAMS1,
+            vegetation_params2: VEGETATION_PARAMS2,
+            vegetation_high_quality: false,
             uv_rotation: None,
             uv_scale: None,
             hdr_gain: 1.0,

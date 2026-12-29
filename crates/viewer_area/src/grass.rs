@@ -360,7 +360,15 @@ pub fn stream(
         field.materials = field
             .kinds
             .iter()
-            .map(|kind| materials.add(GrassMaterial::new(kind.texture.clone(), &field.ramp, reach)))
+            .map(|kind| {
+                let (_, params2) = kind.detail.vegetation_params;
+                materials.add(GrassMaterial::new(
+                    kind.texture.clone(),
+                    &field.ramp,
+                    reach,
+                    params2[2],
+                ))
+            })
             .collect();
     } else if reach_changed {
         for handle in &field.materials {
@@ -954,6 +962,7 @@ mod tests {
                     saturation: [40.0, 0.0],
                     lightness: [60.0, 0.0],
                 },
+                vegetation_params: ([0.5, 100.0, 1.0, 0.3], [1.0, 1.0, 1.0, 0.0]),
             },
             texture: Handle::default(),
         };

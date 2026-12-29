@@ -36,12 +36,12 @@ struct PrepassGlobals {
 }
 #import viewer::swtor_lighting::{
     SWTOR_MIN_RETURN_COLOR,
-    swtor_eval_fog,
-    swtor_grass_lighting,
+    swtor_eval_fog_no_sky,
     swtor_linear_to_srgb,
     swtor_srgb_to_linear,
     swtor_world_sun_mask,
 }
+#import viewer::swtor_foliage_lighting::swtor_grass_lighting
 #endif
 
 struct GrassUniform {
@@ -50,11 +50,11 @@ struct GrassUniform {
     // Where the blades of the first four batches are gone.
     sink_end: vec4<f32>,
     // Where the fifth batch starts to sink and is gone, the least alpha that
-    // is drawn, and the glow against the light.
+    // is drawn, and how much light shines through (`vegetationParams2.z`).
     last_batch: vec4<f32>,
-    // `vegetationParams1`.
+    // The numbers of the sway, in the places a plant's `vegetationParams1` and
+    // `vegetationParams2` have them. They are not the material's own.
     wind1: vec4<f32>,
-    // `vegetationParams2`.
     wind2: vec4<f32>,
 }
 
@@ -95,8 +95,6 @@ struct Vertex {
 struct BladePosition {
     world: vec3<f32>,
     clip: vec4<f32>,
-    // The wind on this corner, before it is scaled to metres.
-    wind: vec3<f32>,
 }
 
 fn blade_position(vertex: Vertex) -> BladePosition {
@@ -126,13 +124,13 @@ fn blade_position(vertex: Vertex) -> BladePosition {
     let s = (game.x + game.y + game.z) * p1.w;
     let t = globals.time * p1.z;
     let weight = select(0.0, stands, vertex.corner.y > 0.0) * p1.y;
-    out.wind = vec3<f32>(
+    let wind = vec3<f32>(
         sin(s + t),
         sin(t - s - 0.5) + sin(s + 0.5 + 1.73 * t),
         sin(1.73 * t - s),
     ) * weight * vec3<f32>(p2.x, p2.y, p2.x);
     // The wind counts in thousandths of a game unit, which is 10 m.
-    out.world = corner + out.wind * 0.01;
+    out.world = corner + wind * 0.01;
 
     if stands <= 0.0 {
         // A blade that is gone puts all its corners on one point outside the
@@ -219,6 +217,7 @@ fn fragment(in: VertexOutput) {
 struct VertexOutput {
     @builtin(position) @invariant position: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    // The ground's normal. The wind does not change it.
     @location(1) normal: vec3<f32>,
     // The world position, and the depth in view space.
     @location(2) world_position: vec4<f32>,
@@ -236,7 +235,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
     out.position = blade.clip;
     out.uv = vertex.uv;
-    out.normal = normalize(vertex.ground.xyz + blade.wind.xyy * 0.0065);
+    out.normal = vertex.ground.xyz;
     let view_z = dot(vec4<f32>(
         view.view_from_world[0].z,
         view.view_from_world[1].z,
@@ -250,9 +249,10 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     out.tint = vec4<f32>(vertex.tint.rgb, sun);
     out.fog = vec4<f32>(0.0);
     let t6 = textureLoad(ramp_texture, vec2<i32>(6, 3), 0);
-    // Below one half the room has no fog.
+    // Below one half the room has no fog. Grass takes the fog without the
+    // colour of the sky, as in the game.
     if t6.y >= 0.5 {
-        out.fog = swtor_eval_fog(
+        out.fog = swtor_eval_fog_no_sky(
             blade.world,
             textureLoad(ramp_texture, vec2<i32>(2, 3), 0),
             textureLoad(ramp_texture, vec2<i32>(3, 3), 0),
@@ -276,9 +276,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     if in.fog.a < 0.999 {
         lit = swtor_grass_lighting(
             in.world_position.xyz,
-            normalize(in.normal),
+            in.normal,
             in.world_position.w,
-            swtor_linear_to_srgb(texel.rgb) * in.tint.rgb,
+            swtor_linear_to_srgb(texel.rgb),
+            in.tint.rgb,
+            in.uv.y,
             grass.last_batch.w,
             in.tint.a,
             ramp_texture,
@@ -291,8 +293,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var pbr_input: PbrInput;
     pbr_input.world_position = vec4<f32>(in.world_position.xyz, 1.0);
     pbr_input.frag_coord = in.position;
+    // Grass does not bloom, so its bloom amount is 0.
     return main_pass_post_lighting_processing(
-        pbr_input, vec4<f32>(swtor_srgb_to_linear(shown), 1.0),
+        pbr_input, vec4<f32>(swtor_srgb_to_linear(shown), 0.0),
     );
 }
 

@@ -488,6 +488,21 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             "viewer/swtor_tex.wgsl",
         ),
     );
+    // Plants and painted terrain each have their light in a module of its own.
+    cache.set_shader(
+        test_asset_id(97),
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/swtor_foliage_lighting.wgsl"),
+            "viewer/swtor_foliage_lighting.wgsl",
+        ),
+    );
+    cache.set_shader(
+        test_asset_id(96),
+        Shader::from_wgsl(
+            include_str!("../../viewer/src/swtor_terrain_lighting.wgsl"),
+            "viewer/swtor_terrain_lighting.wgsl",
+        ),
+    );
 
     // The materials that share a bind group where the graphics card can
     // (`viewer::bindless`): their shaders must build both ways.
@@ -873,13 +888,16 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         }
     }
 
-    // The foliage shader once the depth prepass has drawn the leaves.
-    for bindless in [false, true] {
+    // The foliage shader once the depth prepass has drawn the leaves, with and
+    // without the red vertex byte its vertex shader hands over.
+    for flags in 0..4u32 {
+        let (bindless, sway) = (flags & 1 != 0, flags & 2 != 0);
         let mut defs = def_sets[0].to_vec();
         for (name, on) in [
             ("DEPTH_PREPASS", true),
             ("MAY_DISCARD", true),
             ("VEGETATION_DEPTH_DRAWN", true),
+            ("VEGETATION_SWAY", sway),
             ("BINDLESS", bindless),
         ] {
             if on {
@@ -887,7 +905,9 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
             }
         }
         if let Err(err) = cache.get(0, test_asset_id(1002), &defs) {
-            panic!("WGSL validation failed for drawn foliage (shared {bindless}): {err:?}");
+            panic!(
+                "WGSL validation failed for drawn foliage (shared {bindless}, sway {sway}): {err:?}"
+            );
         }
     }
 
@@ -1015,7 +1035,7 @@ fn foliage_has_the_same_position_in_both_passes() {
 /// one tree darken each other.
 #[test]
 fn foliage_takes_no_contact_shadow() {
-    let body = include_str!("../../viewer/src/swtor_lighting.wgsl")
+    let body = include_str!("../../viewer/src/swtor_foliage_lighting.wgsl")
         .split("\nfn swtor_vegetation_lighting(")
         .nth(1)
         .and_then(|rest| rest.split("\nfn ").next())
@@ -1067,9 +1087,28 @@ fn world_shaders_take_the_scrolling_light_mask() {
         lighting
             .matches("shadow = shadow * swtor_sun_mask;")
             .count(),
-        2,
-        "the surfaces' and the foliage's lighting both take the mask"
+        1,
+        "the surfaces' lighting takes the mask"
     );
+    for (name, src) in [
+        (
+            "foliage",
+            include_str!("../../viewer/src/swtor_foliage_lighting.wgsl"),
+        ),
+        (
+            "terrain",
+            include_str!("../../viewer/src/swtor_terrain_lighting.wgsl"),
+        ),
+    ] {
+        assert!(
+            src.contains("= swtor_get_sun_mask();"),
+            "the {name} lighting takes the mask"
+        );
+        assert!(
+            !src.contains("swtor_occlusion"),
+            "the {name} lighting takes no ambient occlusion"
+        );
+    }
 }
 
 #[test]
