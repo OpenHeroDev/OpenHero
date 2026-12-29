@@ -1263,7 +1263,8 @@ impl GameData {
     }
 
     pub fn set_currencies(&self, list: Vec<crate::panels::CurrencyEntry>) {
-        // The tab leaves out the currencies the player has none of.
+        // The tab adds a currency once the player has some, so only those need
+        // their pictures now.
         let held = list.iter().filter(|c| c.amount > 0);
         self.prefetch_images(held.map(|c| c.icon.clone()));
         if let Ok(mut guard) = self.currencies.lock() {
