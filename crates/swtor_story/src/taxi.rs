@@ -201,7 +201,7 @@ fn text_of(fields: &[fmt_swtor::gom::fields::Field], id: u64) -> Option<String> 
 
 /// A vehicle by its `spnVehicleProtoData` key, through its appearance to
 /// its model and rider clips.
-fn vehicle(
+pub fn vehicle(
     install: &tor_vfs::Install,
     vehicles: &Fields,
     looks: &Fields,

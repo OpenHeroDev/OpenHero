@@ -59,6 +59,56 @@ static PICKED: Mutex<Option<u32>> = Mutex::new(None);
 /// The window was closed.
 static CLOSED: Mutex<bool> = Mutex::new(false);
 
+/// The floors "Disable Wnkavator" turned off while a script ran, by the
+/// panel's script or record name in lower case. It lasts until the area
+/// changes.
+static TURNED_OFF: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+
+/// A script turned floor `floor` (from 1) off on the panel that `owner`, a
+/// script or a placeable record, belongs to.
+pub fn turn_off_floor(owner: &str, floor: usize) {
+    let key = (owner.trim().to_ascii_lowercase(), floor);
+    if let Ok(mut off) = TURNED_OFF.lock()
+        && !off.contains(&key)
+    {
+        off.push(key);
+    }
+}
+
+/// The floors a script turned off on this panel. A floor that the panel's
+/// "On Use" event can turn off is left out, because [`disabled_floors`]
+/// judges that event again each time the window opens.
+fn turned_off(script: &Script, record: &str) -> HashSet<usize> {
+    let judged_on_use: HashSet<usize> = script
+        .event_named("On Use")
+        .into_iter()
+        .flat_map(|e| e.groups.iter())
+        .flat_map(floors_disabled_by)
+        .collect();
+    TURNED_OFF
+        .lock()
+        .map(|off| {
+            off.iter()
+                .filter(|(owner, _)| {
+                    owner.eq_ignore_ascii_case(&script.name) || owner.eq_ignore_ascii_case(record)
+                })
+                .map(|(_, floor)| *floor)
+                .filter(|floor| !judged_on_use.contains(floor))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The floors a group's "Disable Wnkavator" actions name.
+fn floors_disabled_by(group: &hydra::Group) -> Vec<usize> {
+    group
+        .actions
+        .iter()
+        .filter(|a| a.name.trim().eq_ignore_ascii_case("Disable Wnkavator"))
+        .filter_map(|a| a.arg.trim().parse().ok())
+        .collect()
+}
+
 fn markers() -> &'static Mutex<HashMap<String, Marker>> {
     hydra_runner::markers()
 }
@@ -413,6 +463,9 @@ pub fn install_panels(
     panels: Vec<(usize, Panel)>,
     use_ms: &[Option<u64>],
 ) {
+    if let Ok(mut off) = TURNED_OFF.lock() {
+        off.clear();
+    }
     let mut kept = Vec::new();
     for (index, mut panel) in panels {
         let Some(item) = interactables
@@ -455,13 +508,7 @@ fn group_for(script: &Script, event: &str, log: &sim::quests::Log) -> Option<hyd
 /// "Disable Wnkavator".
 fn disabled_floors(script: &Script, log: &sim::quests::Log) -> HashSet<usize> {
     group_for(script, "On Use", log)
-        .map(|g| {
-            g.actions
-                .iter()
-                .filter(|a| a.name.trim().eq_ignore_ascii_case("Disable Wnkavator"))
-                .filter_map(|a| a.arg.trim().parse::<usize>().ok())
-                .collect()
-        })
+        .map(|g| floors_disabled_by(&g).into_iter().collect())
         .unwrap_or_default()
 }
 
@@ -521,7 +568,8 @@ fn rows_for(
         .filter(|(_, d)| *d < SAME_PANEL_M)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(0, |(n, _)| n);
-    let disabled = disabled_floors(&panel.script, log);
+    let mut disabled = disabled_floors(&panel.script, log);
+    disabled.extend(turned_off(&panel.script, &panel.record));
     let rows = panel
         .floors
         .iter()
@@ -786,6 +834,39 @@ mod tests {
             "Raid Entrance"
         );
         assert_eq!(title_from_record("plc.x.wnk"), "Elevator");
+    }
+
+    #[test]
+    fn a_script_turns_a_floor_off_outside_on_use() {
+        let _guard = hydra_runner::test_guard();
+        let off = |event: &str, floor: &str| hydra::Event {
+            name: event.into(),
+            groups: vec![hydra::Group {
+                actions: vec![Action {
+                    name: "Disable Wnkavator".into(),
+                    arg: floor.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let script = Script {
+            name: "hyd.test.inst_elevator_panel".into(),
+            events: vec![off("On Use", "1"), off("On Custom:Close", "2")],
+            ..Default::default()
+        };
+        assert!(turned_off(&script, "plc.test.panel").is_empty());
+        // The runner sends both. Floor 1 is judged again at each use.
+        turn_off_floor("hyd.test.inst_elevator_panel", 1);
+        turn_off_floor("HYD.test.inst_elevator_panel", 2);
+        turn_off_floor("plc.test.other_panel", 3);
+        assert_eq!(
+            turned_off(&script, "plc.test.panel"),
+            HashSet::from([2usize])
+        );
+        install_panels(&mut [], 0, vec![], &[]);
+        assert!(turned_off(&script, "plc.test.panel").is_empty());
     }
 
     #[test]

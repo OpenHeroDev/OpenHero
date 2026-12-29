@@ -9,7 +9,7 @@
 //!
 //! The network is read from the game's data ([`swtor_world::taxi`]).
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
 use bevy::prelude::*;
@@ -18,6 +18,7 @@ use swtor_world::taxi::{Terminal, fare, route};
 
 use crate::Game;
 use crate::flash::Overlay;
+use crate::hydra_runner::travel_requests::{self, TaxiRequest};
 
 /// `TaxiWindow.TERMINAL_*`: where the player stands, one they can fly to,
 /// and one they cannot (yet).
@@ -125,6 +126,32 @@ pub(crate) struct Taxis {
     money_shown: bool,
     /// Bumped whenever `terminals`, `discovered`, or `toon` reloads or mutates.
     generation: u64,
+    /// The terminals a script locked, by record name. They are kept with the
+    /// character. A locked terminal can be found but not flown to.
+    locked: HashSet<String>,
+    /// The rides scripts asked for that have not left yet.
+    waiting: VecDeque<Waiting>,
+    /// The player is on board for the next waiting ride: they used a taxi
+    /// pad, or a scripted ride just ended.
+    boarded: bool,
+}
+
+/// A ride a script asked for.
+struct Waiting {
+    from: String,
+    to: String,
+    /// It waits until the player boards.
+    held: bool,
+    /// Its flight, once read.
+    flight: Option<Flight>,
+}
+
+/// A scripted flight between two terminals that need not be on any map.
+#[derive(Debug, Clone, PartialEq)]
+struct Flight {
+    /// The way it flies, in metres. It ends where the player steps off.
+    line: Vec<Vec3>,
+    vehicle: swtor_world::taxi::Vehicle,
 }
 
 impl Default for Taxis {
@@ -139,6 +166,9 @@ impl Default for Taxis {
             credits: START_CREDITS,
             money_shown: false,
             generation: 0,
+            locked: HashSet::new(),
+            waiting: VecDeque::new(),
+            boarded: false,
         }
     }
 }
@@ -188,11 +218,61 @@ impl Taxis {
     /// says to take a taxi somewhere opens the way there too (the Sith
     /// Warrior's to Korriban's Lower Wilds).
     fn open_to(&self, from: u64, t: &Terminal) -> bool {
+        if self.locked.contains(&t.record) {
+            return false;
+        }
         self.known(t)
             || self.sent.contains(&t.record)
             || self
                 .by_id(from)
                 .is_some_and(|f| f.routes.iter().any(|r| r.to == t.id && r.cost == 0))
+    }
+
+    /// Applies the unlocks and locks scripts asked for. Answers whether any
+    /// changed what the character can fly to.
+    fn change_terminals(&mut self, requests: Vec<TaxiRequest>) -> bool {
+        let mut changed = false;
+        for request in requests {
+            changed |= match request {
+                TaxiRequest::Unlock(record) => {
+                    let record = record.trim().to_ascii_lowercase();
+                    let was_locked = self.locked.remove(&record);
+                    self.discovered.insert(record) || was_locked
+                }
+                TaxiRequest::Lock(record) => self.locked.insert(record.trim().to_ascii_lowercase()),
+                TaxiRequest::Take { .. } | TaxiRequest::Queue { .. } => false,
+            };
+        }
+        if changed {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// Puts the rides scripts asked for in line. A ride that starts at once
+    /// goes before those that wait for the player to board.
+    fn line_up(&mut self, requests: Vec<TaxiRequest>) {
+        for request in requests {
+            let (from, to, held) = match request {
+                TaxiRequest::Take { from, to } => (from, to, false),
+                TaxiRequest::Queue { from, to } => (from, to, true),
+                TaxiRequest::Unlock(_) | TaxiRequest::Lock(_) => continue,
+            };
+            let place = if held {
+                self.waiting.len()
+            } else {
+                self.waiting.iter().take_while(|w| !w.held).count()
+            };
+            self.waiting.insert(
+                place,
+                Waiting {
+                    from,
+                    to,
+                    held,
+                    flight: None,
+                },
+            );
+        }
     }
 }
 
@@ -229,6 +309,9 @@ impl Taxis {
     /// Replaces the discovered taxi set after loading a save slot.
     pub(crate) fn reload_discovered(&mut self, names: Vec<String>) {
         self.discovered = names.into_iter().collect();
+        self.locked = input::settings_dir()
+            .map(|dir| load_locked(&dir, &char_id(self.toon)))
+            .unwrap_or_default();
         self.generation = self.generation.wrapping_add(1);
     }
 }
@@ -246,6 +329,44 @@ fn save_discovered(taxis: &Taxis) {
     };
     let names: Vec<String> = taxis.discovered.iter().cloned().collect();
     let _ = swtor_world::save::save_discovered_taxis(&dir, &char_id(taxis.toon), &names);
+}
+
+/// The key of a locked terminal's line in the character's `travel.txt`.
+const LOCK_KEY: &str = "taxi_lock";
+
+/// The terminals a script locked for the character.
+fn load_locked(dir: &std::path::Path, char_id: &str) -> HashSet<String> {
+    std::fs::read_to_string(swtor_world::save::travel_path(dir, char_id))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(LOCK_KEY)?.strip_prefix(' '))
+        .map(|record| record.trim().to_string())
+        .filter(|record| !record.is_empty())
+        .collect()
+}
+
+/// Writes the character's locked terminals. The other lines of `travel.txt`
+/// stay as they are, and the other writers of the file keep these.
+fn write_locked(
+    dir: &std::path::Path,
+    char_id: &str,
+    locked: &HashSet<String>,
+) -> std::io::Result<()> {
+    let path = swtor_world::save::travel_path(dir, char_id);
+    let mut out = match std::fs::read_to_string(&path) {
+        Ok(text) => text
+            .lines()
+            .filter(|line| line.split_whitespace().next() != Some(LOCK_KEY))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
+        Err(_) => format!("schema_version = {}\n", swtor_world::save::SCHEMA_VERSION),
+    };
+    let mut records: Vec<&String> = locked.iter().collect();
+    records.sort();
+    for record in records {
+        out.push_str(&format!("{LOCK_KEY} {record}\n"));
+    }
+    swtor_world::save::atomic_write_str(&path, &out)
 }
 
 /// Reads the area's network when the area changes, and the character's
@@ -276,16 +397,29 @@ pub(crate) fn track(
             .and_then(|dir| swtor_world::save::load_discovered_taxis(&dir, &id));
         taxis.fresh = toon.is_some() && saved.is_none();
         taxis.discovered = saved.map(|v| v.into_iter().collect()).unwrap_or_default();
+        taxis.locked = input::settings_dir()
+            .map(|dir| load_locked(&dir, &id))
+            .unwrap_or_default();
         if toon_changed || !taxis.discovered.is_empty() {
             taxis.generation = taxis.generation.wrapping_add(1);
         }
     }
     drain_pending_credits(&mut taxis);
+    if taxis.change_terminals(travel_requests::take_terminal_changes()) {
+        save_discovered(&taxis);
+        if let Some(dir) = input::settings_dir()
+            && let Err(e) = write_locked(&dir, &char_id(taxis.toon), &taxis.locked)
+        {
+            warn!("taxis: the locked terminals were not saved: {e}");
+        }
+    }
     let (Some(area), Some(install), Some(catalog)) = (area, install, catalog) else {
         return;
     };
     if taxis.area != area.id {
         taxis.area = area.id.clone();
+        taxis.waiting.clear();
+        taxis.boarded = false;
         taxis.terminals = swtor_world::taxi::terminals(&install.0, &catalog.0, &area.id);
         taxis.generation = taxis.generation.wrapping_add(1);
         if !taxis.terminals.is_empty() {
@@ -362,6 +496,11 @@ pub(crate) fn open(
     let Some(at) = USED.lock().ok().and_then(|mut u| u.take()) else {
         return;
     };
+    // A ride a script holds leaves when the player boards at any pad.
+    if taxis.waiting.iter().any(|w| w.held) {
+        taxis.boarded = true;
+        return;
+    }
     let Some(mut overlay) = overlay else { return };
     let at = if at[0].is_nan() {
         match walk.as_deref().and_then(|w| w.feet(&game.world)) {
@@ -543,6 +682,150 @@ fn fallback_vehicle() -> swtor_world::taxi::Vehicle {
         idle: Some("/resources/anim/placeable/taxi/idle.jba".into()),
         network: Some("/resources/anim/placeable/taxi/spacevehicle_idleonly.mph".into()),
     }
+}
+
+/// A scripted ride with nothing to see under its rider, such as a rope.
+fn no_vehicle() -> swtor_world::taxi::Vehicle {
+    swtor_world::taxi::Vehicle {
+        name: String::new(),
+        model: String::new(),
+        enter: None,
+        ride: None,
+        exit: None,
+        scale: 1.0,
+        skeleton: None,
+        idle: None,
+        network: None,
+    }
+}
+
+/// A route's own vehicle, a key of `spnVehicleProtoData`.
+const TAX_VEHICLE: u64 = 0x4000_001c_c29b_7480;
+/// The folder of the designers' marker models. The rappel ropes' vehicle is
+/// one, and it is not meant to be seen.
+const MARKER_MODELS: &str = "/designblockout/";
+
+/// The vehicle a scripted route names.
+fn scripted_vehicle(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    key: i64,
+) -> Option<swtor_world::taxi::Vehicle> {
+    let vehicles = catalog
+        .fields_by_name(install, "spnVehicleProtoData")
+        .ok()?;
+    let looks = catalog
+        .fields_by_name(install, "vehAppearanceProtoData")
+        .ok()?;
+    let mut vehicle = swtor_world::taxi::vehicle(install, &vehicles, &looks, key)?;
+    if vehicle.model.contains(MARKER_MODELS) {
+        vehicle.model.clear();
+    }
+    Some(vehicle)
+}
+
+/// The flight a script's two `tax.*` records name: the source's route to the
+/// destination, along its area path and then its landing path. These records
+/// have no map note, so the area's terminals do not hold them.
+fn scripted_flight(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    paths: &[fmt_swtor::area::Path],
+    from: &str,
+    to: &str,
+) -> Option<Flight> {
+    use fmt_swtor::gom::fields::Value as Gom;
+    use fmt_swtor::gom::known;
+    let source = catalog.fields_by_name(install, from).ok()?;
+    let to = catalog.id_by_name(install, to)?;
+    let routes = known::TaxiRecord::from_fields(&source).routes;
+    let index = routes.iter().position(|r| r.destination_id == Some(to))?;
+    let route = &routes[index];
+    // The landing path and the vehicle are on the route itself, or else on
+    // the source terminal.
+    let own = match swtor_world::catalog::field(&source, known::TAX_ROUTES) {
+        Some(Gom::List(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Gom::Object(fields) => Some(fields.as_slice()),
+                _ => None,
+            })
+            .nth(index)
+            .unwrap_or_default(),
+        _ => &[],
+    };
+    let value = |id: u64| {
+        own.iter()
+            .chain(&source.fields)
+            .find(|f| f.id == id)
+            .map(|f| &f.value)
+    };
+    let mut line = path_points(paths, route.path_fqn.as_deref()?, route.reversed)?;
+    if let Some(Gom::Str(landing)) = value(known::TAX_ARRIVAL_POINT) {
+        line.extend(every_point(paths, landing));
+    }
+    let vehicle = match value(TAX_VEHICLE) {
+        Some(Gom::Int(key)) => scripted_vehicle(install, catalog, *key),
+        _ => None,
+    };
+    Some(Flight {
+        line,
+        vehicle: vehicle.unwrap_or_else(no_vehicle),
+    })
+}
+
+/// Starts the next ride a script asked for, when none is under way and the
+/// player is there for it.
+///
+/// The game's data does not say what counts as boarding. Here the player
+/// boards a held ride by standing near its start or by using a taxi pad, and
+/// they stay on board when one held ride follows another.
+fn start_scripted(
+    commands: &mut Commands,
+    taxis: &mut Taxis,
+    game: &Game,
+    paths: &[fmt_swtor::area::Path],
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    feet: Vec3,
+) -> bool {
+    let boarded = taxis.boarded;
+    let Some(next) = taxis.waiting.front_mut() else {
+        taxis.boarded = false;
+        return false;
+    };
+    if next.flight.is_none() {
+        next.flight = scripted_flight(install, catalog, paths, &next.from, &next.to);
+    }
+    let Some(flight) = next.flight.clone() else {
+        warn!("taxis: no flight from {} to {}", next.from, next.to);
+        taxis.waiting.pop_front();
+        taxis.boarded &= taxis.waiting.iter().any(|w| w.held);
+        return false;
+    };
+    let there = flight
+        .line
+        .first()
+        .is_some_and(|start| start.distance(feet) < PAD_REACH * 2.0);
+    if next.held && !boarded && !there {
+        return false;
+    }
+    let to_record = next.to.clone();
+    info!("taxis: scripted ride from {} to {to_record}", next.from);
+    taxis.waiting.pop_front();
+    taxis.boarded = taxis.waiting.front().is_some_and(|w| w.held);
+    let mut line = vec![feet];
+    line.extend(flight.line);
+    start_ride(
+        commands,
+        taxis.held(),
+        game.zoom_target,
+        &line,
+        String::new(),
+        to_record,
+        flight.vehicle,
+    );
+    true
 }
 
 /// How a taxi stands on its own origin, metres.
@@ -750,6 +1033,18 @@ fn path_points(paths: &[fmt_swtor::area::Path], name: &str, reversed: bool) -> O
     (pts.len() >= 2).then_some(pts)
 }
 
+/// Every point of an area path by name, in metres. A landing path can be a
+/// single point.
+fn every_point(paths: &[fmt_swtor::area::Path], name: &str) -> Vec<Vec3> {
+    paths
+        .iter()
+        .find(|p| p.fqn.eq_ignore_ascii_case(name))
+        .into_iter()
+        .flat_map(|p| p.points.iter())
+        .map(|pt| Vec3::from(pt.position) * swtor_world::spawners::GR2_TO_METRES)
+        .collect()
+}
+
 /// How long a refusal stays on screen, in seconds.
 const NOTICE_SECONDS: f32 = 3.0;
 
@@ -785,7 +1080,8 @@ fn refuse(commands: &mut Commands, game: &mut Game, overlay: Option<&Overlay>, l
 }
 
 /// Acts on the window: a clicked terminal is paid for and flown to; a
-/// closed window goes.
+/// closed window goes. A ride a script asked for starts here too.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn choose(
     mut commands: Commands,
     mut taxis: ResMut<Taxis>,
@@ -794,7 +1090,29 @@ pub(crate) fn choose(
     window: Option<Res<TaxiWindow>>,
     area: Option<Res<viewer::AreaPlay>>,
     walk: Option<Res<viewer::Walk>>,
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+    ride: Option<Res<TaxiRide>>,
 ) {
+    travel_requests::set_on_taxi(ride.is_some());
+    taxis.line_up(travel_requests::take_rides());
+    let feet = walk.as_deref().and_then(|w| w.feet(&game.world));
+    if ride.is_none()
+        && !taxis.waiting.is_empty()
+        && let (Some(area), Some(install), Some(catalog), Some(feet)) =
+            (area.as_deref(), install, catalog, feet)
+        && start_scripted(
+            &mut commands,
+            &mut taxis,
+            &game,
+            &area.area.paths,
+            &install.0,
+            &catalog.0,
+            feet,
+        )
+    {
+        return;
+    }
     let picked = PICKED.lock().ok().and_then(|mut p| p.take());
     let closed = CLOSED
         .lock()
@@ -842,7 +1160,9 @@ pub(crate) fn choose(
     let Some(legs) =
         route(&taxis.terminals, window.origin, to.id).filter(|_| taxis.open_to(window.origin, &to))
     else {
-        let line = if taxis.open_to(window.origin, &to) {
+        let line = if taxis.locked.contains(&to.record) {
+            "That taxi terminal is closed to you."
+        } else if taxis.open_to(window.origin, &to) {
             "This taxi does not connect to this destination."
         } else {
             "You have not discovered that taxi terminal yet."
@@ -878,7 +1198,7 @@ pub(crate) fn choose(
         .as_deref()
         .map(|a| a.area.paths.as_slice())
         .unwrap_or_default();
-    let mut line: Vec<Vec3> = walk.and_then(|w| w.feet(&game.world)).into_iter().collect();
+    let mut line: Vec<Vec3> = feet.into_iter().collect();
     for pair in legs.windows(2) {
         let (Some(a), Some(b)) = (taxis.by_id(pair[0]), taxis.by_id(pair[1])) else {
             continue;
@@ -913,9 +1233,35 @@ pub(crate) fn choose(
         line.len(),
         to.name
     );
-    // The game's paths are marked smooth: the speeder flies a curve through
-    // their points, not the corners between them. (Their points' own turns
-    // are not used: they hold no bank, and many are left at zero.)
+    // The taxi is the one that leaves from here.
+    let vehicle = taxis
+        .by_id(window.origin)
+        .and_then(|t| t.vehicle.clone())
+        .unwrap_or_else(fallback_vehicle);
+    info!("taxis: the taxi is {} ({})", vehicle.name, vehicle.model);
+    start_ride(
+        &mut commands,
+        taxis.held(),
+        game.zoom_target,
+        &line,
+        to.name.clone(),
+        to.record.clone(),
+        vehicle,
+    );
+}
+
+/// Starts a ride along `line`, from the player's feet to where they step
+/// off. `to` is the destination's name, empty when it has none.
+fn start_ride(
+    commands: &mut Commands,
+    held: (String, Option<u32>),
+    zoom_before: f32,
+    line: &[Vec3],
+    to: String,
+    to_record: String,
+    vehicle: swtor_world::taxi::Vehicle,
+) {
+    let landing = line.last().copied().unwrap_or(Vec3::ZERO);
     // The taxi points where it flies first.
     let mut yaw = 0.0;
     if let Some(&feet) = line.first() {
@@ -930,23 +1276,20 @@ pub(crate) fn choose(
             yaw = first.x.atan2(first.z);
         }
     }
-    // The taxi is the one that leaves from here.
-    let vehicle = taxis
-        .by_id(window.origin)
-        .and_then(|t| t.vehicle.clone())
-        .unwrap_or_else(fallback_vehicle);
-    info!("taxis: the taxi is {} ({})", vehicle.name, vehicle.model);
-    let line = smooth(&line);
+    // The game's paths are marked smooth: the speeder flies a curve through
+    // their points, not the corners between them. (Their points' own turns
+    // are not used: they hold no bank, and many are left at zero.)
+    let line = smooth(line);
     let along = distances(&line);
     let start = line.first().copied().unwrap_or(landing);
     commands.insert_resource(TaxiRide {
-        held: taxis.held(),
+        held,
         line,
         along,
         travelled: 0.0,
         landing,
-        to: to.name.clone(),
-        to_record: to.record.clone(),
+        to,
+        to_record,
         at: start,
         yaw,
         pitch: 0.0,
@@ -954,7 +1297,7 @@ pub(crate) fn choose(
         turn: Quat::IDENTITY,
         started: false,
         chase: 0.0,
-        zoom_before: game.zoom_target,
+        zoom_before,
         board: f32::INFINITY,
         alight: None,
         vehicle,
@@ -1083,9 +1426,13 @@ pub(crate) fn fly(
         me.position[2] = (feet.y * 100.0).round() as i32;
     }
     if done {
-        let line = format!("Arrived at {}", ride.to);
-        info!("taxis: {line}");
-        game.log.push(line);
+        if ride.to.is_empty() {
+            info!("taxis: arrived at {}", ride.to_record);
+        } else {
+            let line = format!("Arrived at {}", ride.to);
+            info!("taxis: {line}");
+            game.log.push(line);
+        }
         if let Ok(mut a) = ARRIVED.lock() {
             *a = Some(ride.to_record.clone());
         }
@@ -1204,7 +1551,7 @@ pub(crate) fn speeder(
         .and_then(|bytes| fmt_swtor::gr2::read(&bytes).ok());
     let stance = stance(&install, &ride.vehicle);
     ride.rider = stance.rider;
-    if model.is_none() {
+    if model.is_none() && !ride.vehicle.model.is_empty() {
         warn!("taxis: {} did not read", ride.vehicle.model);
     }
     if let Some(model) = model {
@@ -1263,6 +1610,7 @@ pub(crate) fn speeder(
                 body.cutscene_anim
                     .set_posture(clip, map, true, &Default::default());
             }
+            None if ride.vehicle.ride.is_none() => {}
             None => warn!("taxis: no riding clip for {folder}"),
         }
         let enter = ride.vehicle.enter.clone();
@@ -1592,5 +1940,132 @@ mod credit_tests {
     fn credits_text_formats_thousands() {
         assert_eq!(credits_text(10_000), "10,000");
         assert_eq!(credits_text(12_345), "12,345");
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+
+    fn terminal(id: u64, record: &str) -> Terminal {
+        Terminal {
+            id,
+            record: record.into(),
+            name: record.into(),
+            at: [0.0; 3],
+            routes: vec![],
+            arrival: None,
+            vehicle: None,
+        }
+    }
+
+    #[test]
+    fn a_script_unlocks_and_locks_a_terminal() {
+        let mut taxis = Taxis::default();
+        let away = terminal(2, "tax.test.away");
+        taxis.terminals = vec![terminal(1, "tax.test.here"), away.clone()];
+        assert!(!taxis.open_to(1, &away));
+        let unlock = || vec![TaxiRequest::Unlock("tax.Test.away".into())];
+        assert!(taxis.change_terminals(unlock()));
+        assert!(taxis.open_to(1, &away));
+        assert!(!taxis.change_terminals(unlock()), "nothing new to save");
+        assert!(taxis.change_terminals(vec![TaxiRequest::Lock("tax.test.away".into())]));
+        assert!(!taxis.open_to(1, &away));
+        assert!(taxis.known(&away), "a lock does not undo the discovery");
+        assert!(taxis.change_terminals(unlock()));
+        assert!(taxis.open_to(1, &away));
+    }
+
+    #[test]
+    fn unlocks_and_locks_are_kept_with_the_character() {
+        let dir = std::env::temp_dir().join(format!("openhero_taxi_lock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let locked = HashSet::from(["tax.test.shut".to_string()]);
+        write_locked(&dir, "7", &locked).unwrap();
+        // The other writers of the file keep the lock, and it keeps theirs.
+        let found = ["tax.test.open".to_string()];
+        swtor_world::save::save_discovered_taxis(&dir, "7", &found).unwrap();
+        let mut state = swtor_world::travel::TravelState::default();
+        state.mark_discovered("mpn.test.bind");
+        swtor_world::travel::save_travel_state(&dir, "7", &state).unwrap();
+        assert_eq!(load_locked(&dir, "7"), locked);
+        write_locked(&dir, "7", &HashSet::new()).unwrap();
+        assert!(load_locked(&dir, "7").is_empty());
+        assert_eq!(
+            swtor_world::save::load_discovered_taxis(&dir, "7"),
+            Some(found.to_vec())
+        );
+        assert!(swtor_world::travel::load_travel_state(&dir, "7").is_discovered("mpn.test.bind"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_ride_that_starts_at_once_goes_before_the_held_ones() {
+        let mut taxis = Taxis::default();
+        let pair = |n: u32| (format!("tax.from_{n}"), format!("tax.to_{n}"));
+        let take = |n: u32| {
+            let (from, to) = pair(n);
+            TaxiRequest::Take { from, to }
+        };
+        let queue = |n: u32| {
+            let (from, to) = pair(n);
+            TaxiRequest::Queue { from, to }
+        };
+        taxis.line_up(vec![queue(1), queue(2), take(3), take(4)]);
+        let order: Vec<&str> = taxis.waiting.iter().map(|w| w.to.as_str()).collect();
+        assert_eq!(order, ["tax.to_3", "tax.to_4", "tax.to_1", "tax.to_2"]);
+        assert!(taxis.waiting[2].held && !taxis.waiting[0].held);
+    }
+
+    /// The installed game's rappel in the Elom library, which a script starts.
+    /// Skipped when the game is not installed.
+    #[test]
+    fn the_elom_rappel_flies_its_own_path() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let Ok(install) = tor_vfs::Install::open(&root) else {
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let path = |fqn: &str, points: &[[f32; 3]]| fmt_swtor::area::Path {
+            id: 0,
+            name: String::new(),
+            fqn: fqn.into(),
+            color: [0.0; 4],
+            circular: false,
+            smooth: false,
+            points: points
+                .iter()
+                .map(|position| fmt_swtor::area::PathPoint {
+                    id: 0,
+                    position: *position,
+                    rotation: [0.0; 3],
+                    properties: String::new(),
+                })
+                .collect(),
+        };
+        // The area's own points are not needed to check which paths it takes.
+        let paths = [
+            path(
+                "pth.alliance.galactic_threads.elom.rappel",
+                &[[0.0, 3.0, 0.0], [0.0, 1.0, 0.0]],
+            ),
+            path(
+                "pth.alliance.galactic_threads.elom.rappel_destination",
+                &[[0.5, 0.0, 0.0]],
+            ),
+        ];
+        let flight = scripted_flight(
+            &install,
+            &catalog,
+            &paths,
+            "tax.elom_library.rappel_source",
+            "tax.elom_library.rappel_destination",
+        )
+        .expect("the rappel's flight");
+        assert_eq!(flight.line.first(), Some(&Vec3::new(0.0, 30.0, 0.0)));
+        assert_eq!(flight.line.last(), Some(&Vec3::new(5.0, 0.0, 0.0)));
+        assert!(flight.vehicle.model.is_empty(), "a rope shows no vehicle");
     }
 }

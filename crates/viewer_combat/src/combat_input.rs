@@ -2462,6 +2462,7 @@ pub fn interact(
         }
     }
     let Some(npc) = near_npc(&game).cloned() else {
+        crate::armory::greet_picked_npc(&game);
         // Nobody to talk to: the mission object, chest, terminal, or door in
         // reach is used, as the interact key uses one in SWTOR.
         use_near_object(
@@ -4621,6 +4622,7 @@ pub fn step(
             results: ROUTES.get_or_init(Default::default).clone(),
         })
     });
+    crate::exhaustion::step(g, area_id);
     g.world.step(&intents);
     let casting_or_channeling = g
         .world
@@ -5740,7 +5742,10 @@ pub fn step(
         let flash_window = g.flash_hud;
         let pressed =
             |key: KeyCode| (!flash_window && keys.just_pressed(key)) || scripted_press(key);
-        let choice = g.revive_choice.take().or(if pressed(KeyCode::KeyH) {
+        let returns =
+            crate::script_requests::take_return().then_some(sim::defeat::Choice::MedicalCenter);
+        let chosen = returns.or_else(|| g.revive_choice.take());
+        let choice = chosen.or(if pressed(KeyCode::KeyH) {
             Some(sim::defeat::Choice::Here)
         } else if pressed(KeyCode::Space) || pressed(KeyCode::Enter) {
             Some(sim::defeat::Choice::MedicalCenter)

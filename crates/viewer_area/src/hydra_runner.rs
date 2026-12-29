@@ -20,6 +20,8 @@ pub mod queues;
 pub mod script_items;
 #[path = "hydra/timers.rs"]
 pub mod timers;
+#[path = "hydra/travel_requests.rs"]
+pub mod travel_requests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -1213,7 +1215,8 @@ pub fn run(world: &mut World) {
                         (false, Some(table))
                             if !table.is_empty() && raw.chars().all(|c| c.is_ascii_digit()) =>
                         {
-                            format!("{table}:{raw}")
+                            commands::broadcast_text(world, table, raw)
+                                .unwrap_or_else(|| format!("{table}:{raw}"))
                         }
                         (false, _) => raw.to_string(),
                         (true, Some(s)) if !s.is_empty() => s.to_string(),

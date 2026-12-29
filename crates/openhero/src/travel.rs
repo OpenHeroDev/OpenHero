@@ -12,10 +12,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bevy::prelude::*;
 use swtor_world::travel::{
     BIND_DISCOVERY_RADIUS_M, BindPoint, QUICK_TRAVEL_COOLDOWN_SECS, QuickTravelBlockReason,
-    TravelState, bind_points_from_notes, load_travel_state, save_travel_state,
+    TravelState, bind_points_from_notes, format_bind_name, load_travel_state, save_travel_state,
 };
 
 use crate::Game;
+use crate::hydra_runner::travel_requests::{self, BindRequest};
 
 /// Quick Travel channel duration in seconds.
 pub(crate) const QUICK_TRAVEL_CAST_S: f32 = 3.0;
@@ -74,6 +75,62 @@ fn compute_sync_hash(points: &[BindPoint], state: &TravelState, forbidden: bool)
     h.finish()
 }
 
+/// Whether the player may not Quick Travel from where they stand: a script
+/// forbids it, or they are in an exhaustion zone.
+fn travel_forbidden() -> bool {
+    crate::hydra_runner::actors::is_quick_travel_forbidden() || travel_requests::in_exhaustion()
+}
+
+/// The area's bind points. A script can also bind the character to a map
+/// note that is not a bind terminal, and that note is then one of them.
+fn area_bind_points(
+    notes: &[swtor_world::map_notes::AreaNote],
+    state: &TravelState,
+) -> Vec<BindPoint> {
+    let mut points = bind_points_from_notes(notes);
+    for note in notes {
+        if state.is_discovered(&note.record)
+            && !points
+                .iter()
+                .any(|p| p.record.eq_ignore_ascii_case(&note.record))
+        {
+            points.push(BindPoint {
+                id: note.id,
+                record: note.record.clone(),
+                name: note
+                    .text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map_or_else(|| format_bind_name(&note.record), str::to_string),
+                position: note.at,
+                pages: note.pages.clone(),
+            });
+        }
+    }
+    points
+}
+
+/// Gives the character the bind points scripts asked for. Answers whether
+/// any was new to them.
+fn apply_binds(qt: &mut QuickTravel, log: &mut Vec<String>, requests: Vec<BindRequest>) -> bool {
+    let mut changed = false;
+    for request in requests {
+        match request {
+            // The HUD already tells the player about a discovery.
+            BindRequest::Discover(record) => changed |= qt.state.mark_discovered(&record),
+            BindRequest::Bind(record) => {
+                changed |= qt.state.mark_discovered(&record);
+                log.push(format!(
+                    "You can now Quick Travel to {}.",
+                    format_bind_name(&record)
+                ));
+            }
+        }
+    }
+    changed
+}
+
 /// Reloads bind points on area change, discovers nearby bind terminals, and
 /// pushes Quick Travel map note data to `flash_hud`.
 pub(crate) fn track(
@@ -94,6 +151,14 @@ pub(crate) fn track(
         qt.last_sync_hash = 0;
     }
 
+    if apply_binds(&mut qt, &mut game.log, travel_requests::take_binds()) {
+        // The area's points are read again, because one may be new.
+        qt.area.clear();
+        if let Some(dir) = ::input::settings_dir() {
+            let _ = save_travel_state(&dir, &char_id(qt.toon), &qt.state);
+        }
+    }
+
     let Some(area) = area else {
         return;
     };
@@ -104,7 +169,7 @@ pub(crate) fn track(
         qt.points = match (install.as_ref(), catalog.as_ref()) {
             (Some(inst), Some(cat)) => {
                 let notes = swtor_world::map_notes::load(&inst.0, &cat.0, &area.id);
-                bind_points_from_notes(&notes)
+                area_bind_points(&notes, &qt.state)
             }
             _ => Vec::new(),
         };
@@ -127,7 +192,7 @@ pub(crate) fn track(
         }
     }
 
-    let forbidden = crate::hydra_runner::actors::is_quick_travel_forbidden();
+    let forbidden = travel_forbidden();
     let sync_hash = compute_sync_hash(&qt.points, &qt.state, forbidden);
     if sync_hash != qt.last_sync_hash {
         qt.last_sync_hash = sync_hash;
@@ -179,6 +244,13 @@ pub(crate) fn start_quick_travel(
         log.push("Unknown Quick Travel bind point.".to_string());
         return false;
     };
+    // Bind points stand at medical centers. The data does not link the two,
+    // so a closed medical center closes the bind points within the distance
+    // at which a bind point is discovered.
+    if travel_requests::closed_center_near(target.position, BIND_DISCOVERY_RADIUS_M) {
+        log.push(format!("{} is closed.", target.name));
+        return false;
+    }
     match qt
         .state
         .can_quick_travel(&target.record, now_secs, forbidden)
@@ -223,7 +295,7 @@ pub(crate) fn run_channel(
     let Some(walk) = walk.as_deref_mut() else {
         return;
     };
-    let forbidden = crate::hydra_runner::actors::is_quick_travel_forbidden();
+    let forbidden = travel_forbidden();
     let now_secs = now_unix_secs();
 
     if let Some(bind_id) = SELECTED_BIND.lock().ok().and_then(|mut s| s.take())
@@ -362,6 +434,65 @@ mod tests {
         ));
         assert!(start_quick_travel(
             &mut qt, &mut log, &walk, 42, 1360, false
+        ));
+    }
+
+    #[test]
+    fn a_script_binds_to_any_map_note() {
+        let note = swtor_world::map_notes::AreaNote {
+            id: 5,
+            at: [1.0, 2.0, 3.0],
+            pages: vec![],
+            record: "mpn.location.korriban.hearthstone.sith_academy".into(),
+            icon: String::new(),
+            hidden: false,
+            hidden_on_minimap: false,
+            offmap_arrow: false,
+            breadcrumb_only: false,
+            do_not_breadcrumb: false,
+            show_ghosted: false,
+            rotation_y: 0.0,
+            text: None,
+            taxi: None,
+            link_area: None,
+            link_map: None,
+            metadata_int: None,
+            metadata_id: None,
+        };
+        let mut qt = QuickTravel::default();
+        let mut log = Vec::new();
+        assert!(area_bind_points(std::slice::from_ref(&note), &qt.state).is_empty());
+        let bind = || vec![BindRequest::Bind(note.record.clone())];
+        assert!(apply_binds(&mut qt, &mut log, bind()));
+        assert_eq!(log, ["You can now Quick Travel to Sith Academy."]);
+        assert!(!apply_binds(&mut qt, &mut log, bind()), "already saved");
+        qt.points = area_bind_points(std::slice::from_ref(&note), &qt.state);
+        assert_eq!(qt.points.len(), 1);
+        let walk = viewer::Walk::default();
+        assert!(start_quick_travel(
+            &mut qt, &mut log, &walk, 5, 1_000, false
+        ));
+    }
+
+    #[test]
+    fn a_closed_medical_center_closes_its_bind_point() {
+        let _guard = crate::hydra_runner::test_guard();
+        let at = [900.0, 5.0, 900.0];
+        let record = "mpn.test.bindpoint.clinic";
+        let mut qt = QuickTravel {
+            points: vec![test_bind(7, record, "Clinic", at)],
+            ..Default::default()
+        };
+        qt.state.mark_discovered(record);
+        let mut log = Vec::new();
+        let walk = viewer::Walk::default();
+        travel_requests::set_center_closed([905.0, 5.0, 900.0], true);
+        assert!(!start_quick_travel(
+            &mut qt, &mut log, &walk, 7, 1_000, false
+        ));
+        travel_requests::set_center_closed([905.0, 5.0, 900.0], false);
+        assert!(start_quick_travel(
+            &mut qt, &mut log, &walk, 7, 1_000, false
         ));
     }
 }

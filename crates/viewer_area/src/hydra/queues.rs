@@ -280,6 +280,23 @@ pub enum WorldCommand {
         contact: String,
         arg: String,
     },
+    /// An enemy gives up its fight and walks home.
+    ForceLeash {
+        target: String,
+    },
+    /// A medical center, by its spawner, opens or closes.
+    SetMedCenterEnable {
+        spawner: String,
+        enabled: bool,
+    },
+    /// The player goes to the nearest medical center.
+    JumpToMedcenter,
+    /// An exhaustion zone, by the ids its script gives for the placed volume,
+    /// turns on or off.
+    ToggleExhaustionVolume {
+        volumes: Vec<u64>,
+        on: bool,
+    },
 }
 
 /// Space-combat presentation commands (explicitly typed for future space mode).
@@ -488,4 +505,5 @@ pub fn clear_all_queues() {
     let _ = take_gui_commands();
     let _ = take_world_commands();
     let _ = take_space_commands();
+    super::travel_requests::leave_area();
 }

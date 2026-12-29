@@ -4,7 +4,92 @@
 //! and world commands. This module drains those queues every frame and applies
 //! them to the game.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use viewer_area::hydra_runner::{actors::target_matches, travel_requests};
+
 use super::*;
+
+/// Something asked for the defeated player to return to the medical center.
+static RETURN: AtomicBool = AtomicBool::new(false);
+
+/// Asks for the defeated player to return to the medical center without
+/// choosing it in the revive window.
+pub fn ask_return() {
+    RETURN.store(true, Ordering::Relaxed);
+}
+
+/// Takes the request [`ask_return`] left.
+pub fn take_return() -> bool {
+    RETURN.swap(false, Ordering::Relaxed)
+}
+
+/// The living enemies a script means by `target`: a spawner, an encounter or
+/// an NPC record.
+fn enemies_named(g: &Game, target: &str) -> Vec<EntityId> {
+    g.world
+        .units
+        .iter()
+        .filter(|u| u.id != PLAYER && u.alive())
+        .filter(|u| {
+            let post = g.foe_spawners.get(&u.id);
+            [
+                post.map(|(spawner, _)| spawner.as_str()),
+                post.and_then(|(_, encounter)| encounter.as_deref()),
+                g.foe_records.get(&u.id).map(String::as_str),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|name| target_matches(name, target))
+        })
+        .map(|u| u.id)
+        .collect()
+}
+
+/// Opens or closes the medical centers that `spawner` places. Returns how
+/// many there are.
+fn switch_medical_centers(
+    centers: &mut Vec<[i32; 3]>,
+    placed: &[swtor_story::cutscene::PlacedStage],
+    spawner: &str,
+    enabled: bool,
+) -> usize {
+    let found: Vec<[f32; 3]> = placed
+        .iter()
+        .filter(|s| target_matches(&s.fqn, spawner))
+        .map(|s| s.position)
+        .collect();
+    for at in &found {
+        let sim_at = viewer::from_bevy(Vec3::from(*at)).map(|x| x.round() as i32);
+        sim::defeat::switch_medical_center(centers, sim_at, enabled);
+        travel_requests::set_center_closed(*at, !enabled);
+    }
+    found.len()
+}
+
+/// Puts the player at the nearest open medical center, or at the area's way
+/// in when it has none. A defeated player comes back to life there.
+fn jump_to_medical_center(g: &mut Game, walk: Option<&mut Walk>) {
+    if g.defeat.is_some() {
+        ask_return();
+        return;
+    }
+    let (Some(walk), Some(at)) = (walk, g.world.unit(PLAYER).map(|u| u.position)) else {
+        return;
+    };
+    let center = sim::defeat::nearest_medical_center(&g.med_centers, at).unwrap_or(g.return_to);
+    let feet = walk
+        .collision
+        .spawn_feet(&walk.body, bevy_to_area(to_bevy(center)));
+    walk.motion = viewer::collision::Motion {
+        feet,
+        ..Default::default()
+    };
+    let sim_at = viewer::from_bevy(area_to_bevy(feet)).map(|x| x.round() as i32);
+    if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.position = sim_at;
+    }
+}
 
 fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityId>, Option<Vec3>) {
     let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -62,7 +147,12 @@ pub fn consume_hydra_commands(
     mut music: Option<ResMut<viewer_music::MusicPlayer>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
-    area_play: Option<Res<AreaPlay>>,
+    (area_play, parsed_area, placed, mut walk): (
+        Option<Res<AreaPlay>>,
+        Option<Res<openhero_state::ParsedAreaCache>>,
+        Option<Res<viewer::AreaPropSpawners>>,
+        Option<ResMut<Walk>>,
+    ),
     armory: Option<Res<crate::armory::Armory>>,
     mut pending_enemies: Option<ResMut<PendingAreaEnemies>>,
     area_npcs: Query<(Entity, &Transform, &Visibility), With<viewer_bodies::AreaNpc>>,
@@ -75,6 +165,13 @@ pub fn consume_hydra_commands(
     };
 
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
+    if let (Some(parsed), Some(install), Some(catalog)) = (
+        parsed_area.as_deref(),
+        shared_install.as_deref(),
+        shared_catalog.as_deref(),
+    ) {
+        crate::exhaustion::load(&install.0, &catalog.0, &parsed.0);
+    }
 
     // 1. VFX commands (`Play VFX`, `Play Targeted VFX`, `Stop Character VFX`).
     for cmd in viewer_area::hydra_runner::take_vfx_commands() {
@@ -664,6 +761,28 @@ pub fn consume_hydra_commands(
             WorldCommand::ContactUpdate { op, contact, arg } => {
                 info!("hydra_world: Contact {op} on '{contact}' ({arg})");
             }
+            WorldCommand::ForceLeash { target } => {
+                let mut sent = 0usize;
+                for id in enemies_named(&game, &target) {
+                    sent += usize::from(sim::defeat::send_home(&mut game.world, id));
+                }
+                info!("hydra_world: Force Leash '{target}' ({sent} unit(s) sent home)");
+            }
+            WorldCommand::SetMedCenterEnable { spawner, enabled } => {
+                let placed = placed.as_deref().map_or(&[][..], |p| p.0.as_slice());
+                let found =
+                    switch_medical_centers(&mut game.med_centers, placed, &spawner, enabled);
+                info!("hydra_world: Set MedCenter Enable '{spawner}' {enabled} ({found} found)");
+            }
+            WorldCommand::JumpToMedcenter => {
+                jump_to_medical_center(&mut game, walk.as_deref_mut());
+            }
+            WorldCommand::ToggleExhaustionVolume { volumes, on } => {
+                let found = parsed_area.as_deref().map_or(0, |parsed| {
+                    crate::exhaustion::toggle(&parsed.0, &volumes, on)
+                });
+                info!("hydra_world: Toggle Exhaustion Volume {volumes:?} {on} ({found} found)");
+            }
         }
     }
 
@@ -688,5 +807,71 @@ pub fn consume_hydra_commands(
         for cmd in viewer_area::hydra_runner::take_gui_commands() {
             game.log.push(format!("Hydra UI: {cmd:?}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_medical_center_is_out_until_it_opens() {
+        let _guard = viewer_area::hydra_runner::test_guard();
+        let placed = [swtor_story::cutscene::PlacedStage {
+            fqn: "spn.test.medcenter.near".into(),
+            room: String::new(),
+            position: [10.0, 0.0, -20.0],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        }];
+        let mut centers = vec![[1_000, 2_000, 0], [9_000, 0, 0]];
+        let near = "spn.test.medcenter.near";
+        assert_eq!(
+            switch_medical_centers(&mut centers, &placed, near, false),
+            1
+        );
+        assert_eq!(centers, [[9_000, 0, 0]]);
+        assert!(travel_requests::closed_center_near(
+            [10.0, 0.0, -18.0],
+            15.0
+        ));
+        assert_eq!(switch_medical_centers(&mut centers, &placed, near, true), 1);
+        assert_eq!(centers.len(), 2);
+        assert!(!travel_requests::closed_center_near(
+            [10.0, 0.0, -18.0],
+            15.0
+        ));
+        assert_eq!(
+            switch_medical_centers(&mut centers, &placed, "spn.test.other", false),
+            0
+        );
+    }
+
+    #[test]
+    fn force_leash_finds_an_enemy_by_its_npc_record() {
+        let mut g = openhero_state::new_game(false);
+        let id = EntityId(900);
+        g.world
+            .units
+            .push(sim::Unit::new(id, 1_000, [0, 0, 0], true));
+        let record = "npc.alliance.galactic_threads.tatooine.mercenary_leader";
+        g.foe_records.insert(id, record.into());
+        assert_eq!(enemies_named(&g, record), [id]);
+        assert!(enemies_named(&g, "npc.test.other").is_empty());
+    }
+
+    #[test]
+    fn a_jump_moves_the_player_or_returns_the_defeated() {
+        let _guard = viewer_area::hydra_runner::test_guard();
+        let mut g = openhero_state::new_game(false);
+        g.med_centers = vec![[5_000, 0, 0]];
+        let mut walk = Walk::default();
+        let _ = take_return();
+        jump_to_medical_center(&mut g, Some(&mut walk));
+        let at = g.world.unit(PLAYER).expect("the player").position;
+        assert_eq!((at[0], at[1]), (5_000, 0));
+        assert!(!take_return());
+        g.defeat = Some(sim::defeat::Defeat::start(PLAYER, 0, [0; 3]));
+        jump_to_medical_center(&mut g, Some(&mut walk));
+        assert!(take_return());
     }
 }

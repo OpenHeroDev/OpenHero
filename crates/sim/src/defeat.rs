@@ -102,6 +102,77 @@ pub fn nearest_medical_center(centers: &[[i32; 3]], at: [i32; 3]) -> Option<[i32
         .copied()
 }
 
+/// Opens or closes the medical center at `at`. A closed one is out of the
+/// list, so nobody returns to it.
+pub fn switch_medical_center(centers: &mut Vec<[i32; 3]>, at: [i32; 3], open: bool) {
+    centers.retain(|c| *c != at);
+    if open {
+        centers.push(at);
+    }
+}
+
+/// An area hazard takes `amount` of health from `who`. Nobody attacked, so
+/// the hit is reported as their own, armor and shields do not lessen it, and
+/// no enemy gains threat. Answers whether it defeated them.
+///
+/// The game's data gives a hazard's share of health and its damage type. It
+/// does not say whether armor counts, so leaving armor out is our choice.
+pub fn hurt_by_area(
+    world: &mut World,
+    who: EntityId,
+    ability: play::AbilityId,
+    amount: i64,
+) -> bool {
+    let Some(me) = world.unit_mut(who) else {
+        return false;
+    };
+    if !me.alive() || me.god_mode || amount <= 0 {
+        return false;
+    }
+    me.hp = (me.hp - amount).max(0);
+    let died = !me.alive();
+    if died {
+        me.blocking = false;
+        me.in_cover = false;
+    }
+    world.events.push(crate::Event::Hit {
+        by: who,
+        on: who,
+        ability,
+        amount,
+        critical: false,
+        shielded: false,
+        absorbed: 0,
+    });
+    if died {
+        world.falls(who, who);
+    }
+    died
+}
+
+/// Sends an enemy home by the same steps as a broken leash: it drops its
+/// fight, evades, walks to its post and heals there. Answers whether it had
+/// a fight to drop.
+pub fn send_home(world: &mut World, who: EntityId) -> bool {
+    let Some(foe) = world.unit(who) else {
+        return false;
+    };
+    let fighting = foe.target.is_some()
+        || foe.in_combat
+        || foe.brain.as_ref().is_some_and(|b| !b.threat.is_empty());
+    if !foe.alive() || foe.brain.is_none() || foe.evading || !fighting {
+        return false;
+    }
+    let (hp, max_hp) = (foe.hp, foe.max_hp);
+    world.scrub_unit_combat_state(who, true);
+    if let Some(foe) = world.unit_mut(who) {
+        foe.engaged_by_player = false;
+        foe.evading = true;
+    }
+    world.events.push(crate::Event::Leashed { who, hp, max_hp });
+    true
+}
+
 /// Brings `who` back at `at` with full health, and clears what the fight
 /// left on them: a stun, a slow, a block, a guard, a leap, a target.
 ///
@@ -380,6 +451,75 @@ mod tests {
         assert_eq!(me.resolve_grace_until, 0);
         assert_eq!(me.knocked_down_until, 0);
         assert!(!w.resolve_immune(ME));
+    }
+
+    #[test]
+    fn a_closed_medical_center_takes_nobody_back() {
+        let mut centers = vec![[0, 0, 0], [1_000, 0, 0]];
+        switch_medical_center(&mut centers, [1_000, 0, 0], false);
+        assert_eq!(
+            nearest_medical_center(&centers, [900, 0, 0]),
+            Some([0, 0, 0])
+        );
+        switch_medical_center(&mut centers, [1_000, 0, 0], true);
+        switch_medical_center(&mut centers, [1_000, 0, 0], true);
+        assert_eq!(centers.len(), 2, "it opens once");
+        assert_eq!(
+            nearest_medical_center(&centers, [900, 0, 0]),
+            Some([1_000, 0, 0])
+        );
+    }
+
+    #[test]
+    fn an_area_hazard_hurts_and_defeats() {
+        let mut w = arena();
+        let hazard = play::AbilityId(9);
+        assert!(!hurt_by_area(&mut w, ME, hazard, 750));
+        assert_eq!(w.unit(ME).unwrap().hp, 29_250);
+        assert!(hurt_by_area(&mut w, ME, hazard, 30_000));
+        assert!(
+            w.events
+                .iter()
+                .any(|e| matches!(e, crate::Event::Died { who } if *who == ME))
+        );
+        assert!(!hurt_by_area(&mut w, ME, hazard, 1), "already defeated");
+        w.units.iter_mut().find(|u| u.id == ME).unwrap().hp = 500;
+        w.units.iter_mut().find(|u| u.id == ME).unwrap().god_mode = true;
+        assert!(!hurt_by_area(&mut w, ME, hazard, 500));
+        assert_eq!(w.unit(ME).unwrap().hp, 500);
+    }
+
+    #[test]
+    fn an_enemy_sent_home_evades_and_lets_go() {
+        let mut w = arena();
+        assert!(!send_home(&mut w, FOE), "it has no post to go to");
+        {
+            let foe = w.units.iter_mut().find(|u| u.id == FOE).unwrap();
+            foe.brain = Some(crate::ai::Brain::swtor(
+                [2_000, 0, 0],
+                vec![],
+                400,
+                1_200,
+                None,
+            ));
+        }
+        assert!(!send_home(&mut w, FOE), "it has no fight to drop");
+        {
+            let foe = w.units.iter_mut().find(|u| u.id == FOE).unwrap();
+            foe.target = Some(ME);
+            foe.engaged_by_player = true;
+            foe.brain.as_mut().unwrap().add_threat(ME, 100);
+        }
+        assert!(send_home(&mut w, FOE));
+        let foe = w.unit(FOE).unwrap();
+        assert!(foe.evading && !foe.engaged_by_player);
+        assert_eq!(foe.target, None);
+        assert!(foe.brain.as_ref().unwrap().threat.is_empty());
+        assert!(
+            w.events
+                .iter()
+                .any(|e| matches!(e, crate::Event::Leashed { who, .. } if *who == FOE))
+        );
     }
 
     #[test]

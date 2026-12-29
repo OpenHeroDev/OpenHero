@@ -12,6 +12,7 @@ use super::queues::{
     SpaceCommand, VfxCommand, WorldCommand,
 };
 use super::script_items;
+use super::travel_requests::{self, BindRequest, TaxiRequest};
 use crate::Game;
 
 /// Parses a `Fade to Color` / `Fade from Color` argument string for RGB and duration.
@@ -168,15 +169,14 @@ pub fn apply_quest_lifecycle(world: &mut World, op: &str, arg: &str) {
                     (openhero_state::hooks().save_quests)(&mut game);
                 }
             }
-            "set quest failed" | "set quest removed" => {
-                game.world.quests.abandon(mission.id);
-                let verb = if op == "set quest failed" {
-                    "failed"
-                } else {
-                    "removed"
-                };
+            "set quest failed" => {
+                missions.fail(&mut game.world.quests, mission.id);
+                (openhero_state::hooks().save_quests)(&mut game);
+            }
+            "set quest removed" => {
+                game.world.quests.remove(mission.id);
                 game.log
-                    .push(format!("mission {}: {verb}", mission.label()));
+                    .push(format!("mission {}: removed", mission.label()));
                 (openhero_state::hooks().save_quests)(&mut game);
             }
             _ => {}
@@ -542,7 +542,7 @@ pub fn dispatch_command(
 
         // --- Travel, map, codex, titles ---
         "forbid quick travel" => {
-            let forbid = !arg.eq_ignore_ascii_case("false") && arg != "0";
+            let forbid = means_on(arg);
             actors::set_quick_travel_forbidden(forbid);
             queues::push_gui(GuiCommand::ForbidQuickTravel { forbid });
             true
@@ -555,6 +555,7 @@ pub fn dispatch_command(
             };
             if !bp.is_empty() {
                 actors::record_bindpoint(&bp);
+                travel_requests::push_bind(BindRequest::Discover(bp.clone()));
                 queues::push_gui(GuiCommand::DiscoverBindpoint { bindpoint: bp });
             }
             true
@@ -567,7 +568,73 @@ pub fn dispatch_command(
             };
             if !term.is_empty() {
                 actors::record_unlocked_taxi(&term);
+                travel_requests::push_taxi(TaxiRequest::Unlock(term.clone()));
                 queues::push_gui(GuiCommand::UnlockTaxiDestination { terminal: term });
+            }
+            true
+        }
+        "lock taxi destination" => {
+            if !arg.is_empty() {
+                travel_requests::push_taxi(TaxiRequest::Lock(arg.to_string()));
+            }
+            true
+        }
+        "take taxi route" | "queue taxi route" => {
+            match travel_requests::route_of(arg) {
+                Some((from, to)) if name_lower == "take taxi route" => {
+                    travel_requests::push_taxi(TaxiRequest::Take { from, to });
+                }
+                Some((from, to)) => {
+                    travel_requests::push_taxi(TaxiRequest::Queue { from, to });
+                }
+                None => info!("hydra_runner: {} names no route: {arg}", action.name),
+            }
+            true
+        }
+        // The game's data does not say how a forced bind differs. A bind here
+        // needs no consent, so both do the same.
+        "bind to mapnote" | "force bind to mapnote" => {
+            if !arg.is_empty() {
+                actors::record_bindpoint(arg);
+                travel_requests::push_bind(BindRequest::Bind(arg.to_string()));
+            }
+            true
+        }
+        "jump to medcenter" => {
+            queues::push_world(WorldCommand::JumpToMedcenter);
+            true
+        }
+        "set medcenter enable" => {
+            if let Some(spawner) = resolved_subj {
+                queues::push_world(WorldCommand::SetMedCenterEnable {
+                    spawner,
+                    enabled: means_on(arg),
+                });
+            }
+            true
+        }
+        "toggle exhaustion volume" => {
+            let volumes = action.subject.as_ref().map(volume_ids).unwrap_or_default();
+            queues::push_world(WorldCommand::ToggleExhaustionVolume {
+                volumes,
+                on: means_on(arg),
+            });
+            true
+        }
+        "force leash" => {
+            if let Some(target) = resolved_subj {
+                queues::push_world(WorldCommand::ForceLeash { target });
+            }
+            true
+        }
+        "disable wnkavator" => {
+            if let Ok(floor) = arg.parse::<usize>() {
+                for owner in [script_name, ctx.object_self.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    crate::elevators::turn_off_floor(owner, floor);
+                }
             }
             true
         }
@@ -1048,15 +1115,9 @@ pub fn dispatch_command(
         }
 
         // --- Auxiliary commands ---
-        "disable wnkavator"
-        | "achievement event"
-        | "take taxi route"
-        | "queue taxi route"
+        "achievement event"
         | "unlock additional advanced class"
         | "space combat encounter"
-        | "force leash"
-        | "set medcenter enable"
-        | "toggle exhaustion volume"
         | "wait for owner"
         | "roll loot package"
         | "set owner" => {
@@ -1066,6 +1127,87 @@ pub fn dispatch_command(
 
         _ => false,
     }
+}
+
+/// A command's on or off argument. Anything but `false` and `0` is on.
+fn means_on(arg: &str) -> bool {
+    !arg.eq_ignore_ascii_case("false") && arg != "0"
+}
+
+/// Every id a script gives for a placed volume. A volume's name is its id
+/// after a prefix (`wb.4611686018427650020`).
+fn volume_ids(term: &swtor_story::hydra::Term) -> Vec<u64> {
+    let named = term.name.rsplit('.').next().and_then(parse_gom_id);
+    let mut ids: Vec<u64> = term
+        .id
+        .into_iter()
+        .chain(term.compiled_ids.iter().copied())
+        .chain(named)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// A string table record's list entry: its number as text, and its string's
+/// id in the `.stb` file.
+const TABLE_ENTRY_NUMBER: u64 = 0x4000_0000_2d87_e84c;
+const TABLE_ENTRY_STRING: u64 = 0x4000_0000_2c1f_e390;
+
+fn table_string_id(value: &fmt_swtor::gom::fields::Value, number: &str) -> Option<u64> {
+    use fmt_swtor::gom::fields::Value;
+    match value {
+        Value::Object(fields) => {
+            let at = |id: u64| fields.iter().find(|f| f.id == id).map(|f| &f.value);
+            if let (Some(Value::Str(n)), Some(Value::Int(id))) =
+                (at(TABLE_ENTRY_NUMBER), at(TABLE_ENTRY_STRING))
+                && n.trim() == number
+            {
+                return Some(*id as u64);
+            }
+            fields
+                .iter()
+                .find_map(|f| table_string_id(&f.value, number))
+        }
+        Value::List(items) => items.iter().find_map(|v| table_string_id(v, number)),
+        _ => None,
+    }
+}
+
+/// The text of a numbered broadcast. `table` is the id of the record that
+/// lists the strings (`qst.utility.strings`), and the text is in the file
+/// named by the first word of the record's name.
+pub fn broadcast_text(world: &World, table: &str, number: &str) -> Option<String> {
+    type Known = std::collections::HashMap<(String, String), Option<String>>;
+    static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
+    let install = &world.get_resource::<viewer::SharedInstall>()?.0;
+    let catalog = &world.get_resource::<viewer::SharedCatalog>()?.0;
+    let key = (table.trim().to_string(), number.trim().to_string());
+    if let Ok(known) = KNOWN.lock()
+        && let Some(text) = known.as_ref().and_then(|k| k.get(&key))
+    {
+        return text.clone();
+    }
+    let read = || {
+        let record = key.0.parse::<u64>().ok()?;
+        let (name, fields) = catalog.fields_and_name_by_id(install, record).ok()?;
+        let id = fields
+            .fields
+            .iter()
+            .find_map(|f| table_string_id(&f.value, &key.1))?;
+        let path = fmt_swtor::stb::path("en-us", name.split('.').next()?);
+        let bytes = install.read(&path)?.ok()?;
+        let entries = fmt_swtor::stb::read_where(&bytes, |e| e >> 32 == id >> 32).ok()?;
+        fmt_swtor::stb::exact(&entries, id)
+            .first()
+            .map(|e| e.text.trim().to_string())
+            .filter(|t| !t.is_empty())
+    };
+    let text = read();
+    if let Ok(mut known) = KNOWN.lock() {
+        known.get_or_insert_default().insert(key, text.clone());
+    }
+    text
 }
 
 fn parse_gom_id(raw: &str) -> Option<u64> {
@@ -1297,5 +1439,128 @@ mod tests {
             world.resource::<Game>().world.companions().summoned_id(),
             None
         );
+    }
+
+    /// Runs one command whose subject is the placed or named actor `subject`.
+    fn run_on(world: &mut World, name: &str, subject: Option<&str>, arg: &str) {
+        let action = Action {
+            name: name.into(),
+            subject: subject.map(|s| Term {
+                name: s.into(),
+                ..Default::default()
+            }),
+            arg: arg.into(),
+            ..Default::default()
+        };
+        assert!(
+            dispatch_command(
+                world,
+                &action,
+                &name.to_ascii_lowercase(),
+                &ActorContext::default(),
+                None,
+                Some("hyd.test.travel"),
+                ""
+            ),
+            "{name} has no handler"
+        );
+    }
+
+    #[test]
+    fn taxi_and_bind_commands_reach_their_queues() {
+        let _guard = crate::hydra_runner::test_guard();
+        let mut world = World::new();
+        let _ = travel_requests::take_rides();
+        let _ = travel_requests::take_terminal_changes();
+        let _ = travel_requests::take_binds();
+        run_on(&mut world, "Take Taxi Route", None, "tax.a;tax.b");
+        run_on(&mut world, "Queue Taxi Route", None, "tax.b;tax.c");
+        run_on(&mut world, "Lock Taxi Destination", None, "tax.d");
+        run_on(&mut world, "Unlock Taxi Destination", None, "tax.d");
+        run_on(&mut world, "Discover Bindpoint", None, "mpn.a");
+        run_on(&mut world, "Bind to Mapnote", None, "mpn.b");
+        run_on(&mut world, "Force Bind to Mapnote", None, "mpn.c");
+        assert_eq!(
+            travel_requests::take_rides(),
+            [
+                TaxiRequest::Take {
+                    from: "tax.a".into(),
+                    to: "tax.b".into()
+                },
+                TaxiRequest::Queue {
+                    from: "tax.b".into(),
+                    to: "tax.c".into()
+                },
+            ]
+        );
+        assert_eq!(
+            travel_requests::take_terminal_changes(),
+            [
+                TaxiRequest::Lock("tax.d".into()),
+                TaxiRequest::Unlock("tax.d".into())
+            ]
+        );
+        assert_eq!(
+            travel_requests::take_binds(),
+            [
+                BindRequest::Discover("mpn.a".into()),
+                BindRequest::Bind("mpn.b".into()),
+                BindRequest::Bind("mpn.c".into())
+            ]
+        );
+        let _ = queues::take_gui_commands();
+    }
+
+    #[test]
+    fn leash_medical_center_and_volume_commands_reach_the_world_queue() {
+        let _guard = crate::hydra_runner::test_guard();
+        let mut world = World::new();
+        let _ = queues::take_world_commands();
+        run_on(&mut world, "Force Leash", Some("npc.a.leader"), "");
+        run_on(
+            &mut world,
+            "Set MedCenter Enable",
+            Some("spn.a.med"),
+            "false",
+        );
+        run_on(&mut world, "Jump to Medcenter", None, "");
+        run_on(
+            &mut world,
+            "Toggle Exhaustion Volume",
+            Some("wb.4611686018427650020"),
+            "true",
+        );
+        assert_eq!(
+            queues::take_world_commands(),
+            [
+                WorldCommand::ForceLeash {
+                    target: "npc.a.leader".into()
+                },
+                WorldCommand::SetMedCenterEnable {
+                    spawner: "spn.a.med".into(),
+                    enabled: false
+                },
+                WorldCommand::JumpToMedcenter,
+                WorldCommand::ToggleExhaustionVolume {
+                    volumes: vec![4611686018427650020],
+                    on: true
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_numbered_string_is_found_in_its_table() {
+        use fmt_swtor::gom::fields::{Field, Value};
+        let field = |id: u64, value: Value| Field { id, kind: 0, value };
+        let entry = |number: &str, id: i64| {
+            Value::Object(vec![
+                field(TABLE_ENTRY_STRING, Value::Int(id)),
+                field(TABLE_ENTRY_NUMBER, Value::Str(number.into())),
+            ])
+        };
+        let list = Value::List(vec![entry("217", 70), entry("218", 71)]);
+        assert_eq!(table_string_id(&list, "218"), Some(71));
+        assert_eq!(table_string_id(&list, "1"), None);
     }
 }

@@ -61,6 +61,7 @@ pub(crate) fn state(w: &World, u: &sim::Unit) -> State {
 pub mod armory;
 pub mod cast;
 pub mod combat_input;
+pub mod exhaustion;
 pub mod loot;
 pub mod loot_tables;
 pub mod script_requests;

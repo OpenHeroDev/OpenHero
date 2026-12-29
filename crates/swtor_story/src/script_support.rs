@@ -95,7 +95,7 @@ pub const COMMANDS: &[(&str, Support)] = &[
     ("set attack wave", Working),
     ("set faction", Working),
     ("set owner", LogOnly),
-    ("force leash", LogOnly),
+    ("force leash", Working),
     ("start dynamic world event", Working),
     ("stop dynamic world event", Working),
     // Fighting and moving.
@@ -110,23 +110,26 @@ pub const COMMANDS: &[(&str, Support)] = &[
     ("walk to", Working),
     ("run to", Working),
     ("set facing", Working),
-    // Travel. The bind point, taxi and explored notes are kept, and nothing
-    // reads them back.
+    // Travel. The explored notes are kept, and nothing reads them back.
     ("teleport to", Working),
     ("move to checkpoint", Working),
     ("travel to", Working),
     ("travel to via path", Working),
     ("forbid quick travel", Working),
     ("show taxi ui", Working),
-    ("discover bindpoint", LogOnly),
-    ("unlock taxi destination", LogOnly),
+    ("discover bindpoint", Working),
+    ("bind to mapnote", Working),
+    ("force bind to mapnote", Working),
+    ("jump to medcenter", Working),
+    ("unlock taxi destination", Working),
+    ("lock taxi destination", Working),
     ("set area explored", LogOnly),
     ("set area unexplored", LogOnly),
-    ("take taxi route", LogOnly),
-    ("queue taxi route", LogOnly),
-    ("set medcenter enable", LogOnly),
-    ("toggle exhaustion volume", LogOnly),
-    ("disable wnkavator", LogOnly),
+    ("take taxi route", Working),
+    ("queue taxi route", Working),
+    ("set medcenter enable", Working),
+    ("toggle exhaustion volume", Working),
+    ("disable wnkavator", Working),
     // Codex and titles.
     ("grant codex", Working),
     ("grant title", LogOnly),
@@ -208,7 +211,7 @@ mod tests {
     #[test]
     fn a_command_is_found_whatever_its_case_and_an_unknown_one_has_no_handler() {
         assert_eq!(support("Set Quest State"), Support::Working);
-        assert_eq!(support(" Take Taxi Route "), Support::LogOnly);
+        assert_eq!(support(" Set Area Explored "), Support::LogOnly);
         assert_eq!(support("End Warzone"), Support::NoHandler);
     }
 
