@@ -629,7 +629,7 @@ pub(super) fn off_balance_works(gp: &input::options::Gameplay) -> bool {
 pub(super) fn rule_text(rule: ActionRule) -> &'static str {
     match rule {
         ActionRule::Dodge => {
-            "The dodge key rolls the character 4.5 metres. Attacks miss the character for the first 0.4 seconds of the roll. The character can roll twice, and each roll comes back after 6 seconds. Two marks beside the crosshair show the rolls while one is missing."
+            "The dodge key rolls the character 4.5 metres. Attacks miss the character for the first 0.4 seconds of the roll. The character can roll every 2 seconds."
         }
         ActionRule::Block => {
             "Melee characters take 50% of the damage of weapon attacks from the front while they hold block. Each blocked hit costs 10 Force, energy or energy cells, or 1 Focus or Rage, or adds 10 heat. A character with 600 Force pays 30. A character without enough Focus or Rage borrows up to 3 points, and the next points they gain pay those back. A hit in the first 0.25 seconds of a block does 25% of its damage, costs nothing, and builds 1 Focus or Rage. Ranged characters aim with the same button instead."

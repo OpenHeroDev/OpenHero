@@ -90,9 +90,8 @@ Blocking uses your class's own resource. Rolling, bashing, breaking free and
 sprinting cost nothing, but you have to wait before you can do them again.
 
 - **Dodge Rolls:** a roll covers 4.5 metres. Direct attacks miss you for the first
-  0.4 seconds. You can roll twice, and each roll comes back after 6 seconds. Two
-  marks to the left of the crosshair show your rolls while one is missing. Press
-  the dodge key, or press W, A, S or D twice quickly.
+  0.4 seconds. You can roll every 2 seconds. Press the dodge key, or press W, A, S
+  or D twice quickly.
 - **Blocking:** a melee character who blocks takes 50% of the damage of weapon
   attacks from the front. They take 65% of the damage of instant Force and tech
   attacks aimed at them alone. Blocking within 0.25 seconds before the hit

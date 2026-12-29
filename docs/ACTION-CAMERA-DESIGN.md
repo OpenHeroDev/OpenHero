@@ -46,7 +46,7 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 
 | Switch | Setting name | Numbers |
 |---|---|---|
-| Dodge rolls | `action_dodge` | A roll covers 4.5 m in 0.5 s. Direct attacks miss for the first 0.4 s. The character has two rolls, and each comes back after 6 s. |
+| Dodge rolls | `action_dodge` | A roll covers 4.5 m in 0.5 s. Direct attacks miss for the first 0.4 s. Its cooldown is 2 s. |
 | Blocking | `action_block` | A block lets 50% of weapon damage through. A blocked hit costs the class's own resource. |
 | Light and heavy attacks | `action_light_heavy` | A tap makes a light attack at 100% damage. A full heavy attack deals 160% damage. |
 | Bash | `action_bash` | A bash reaches 3.5 m and interrupts a cast. Its cooldown is 3 s. |
@@ -61,8 +61,7 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 
 - The dodge key starts a roll. Pressing W, A, S or D twice within 0.25 seconds also rolls the character that way, as the camera sees it. The "Double-Tap Roll Dodge" setting turns this off, and it is on by default.
 - With the dodge key, the character rolls the way they are moving. A character who stands still rolls backward.
-- The character has two dodge charges, and each roll takes one. A charge comes back after 6 seconds. If both are gone, the second one starts to come back after the first one is there. Blocking does not hold them back.
-- Two marks to the left of the crosshair show the charges while one is missing. The mark of the charge that is coming back fills from the bottom. Their frames turn red for 0.5 seconds when the player asks for a roll and has no charge.
+- A roll costs nothing. The character can roll again 2 seconds after the last roll began. Blocking does not hold this back.
 - A roll ends slows and stops new slows for 1 second.
 - A roll breaks the character's own cast and ends blocking, aiming and sprinting.
 - A rooted, stunned or knocked down character cannot roll.
@@ -141,11 +140,11 @@ Only the first three rows matter today, because every class with energy, energy 
 
 Rolls, bashes, breaking free and sprints cost no resource. Each has its own waiting time, which the sections above give. OpenHero had a shared endurance bar for them before, and it is gone.
 
-- The charges and cooldowns are set back when the character is revived, and when their rule is switched off.
-- A move that is not ready yet plays a low thud. Only the rolls have marks on the screen.
+- The cooldowns are set back when the character is revived, and when their rule is switched off.
+- A move that is not ready yet plays a low thud. Nothing shows on the screen.
 - The numbers are OpenHero's own, because SWTOR has none of these moves.
 
-Two more marks belong to blocking. Up to three violet diamonds to the right of the crosshair show the Focus or Rage points that the player has borrowed. The words "Block broken" show above the crosshair for 0.9 seconds when a block breaks.
+Two marks belong to blocking. Up to three violet diamonds to the right of the crosshair show the Focus or Rage points that the player has borrowed. The words "Block broken" show above the crosshair for 0.9 seconds when a block breaks.
 
 ## Controls
 
@@ -388,7 +387,7 @@ An older OpenHero build cannot read the updated control files of the action styl
 
 | Part | Where |
 |---|---|
-| Rules, dodge charges, cooldowns and costs | `crates/sim/src/action.rs` |
+| Rules, cooldowns and costs | `crates/sim/src/action.rs` |
 | Cover in the simulation | `crates/sim/src/lib.rs` |
 | Cover spots from the area files | `crates/swtor_world/src/cover.rs` |
 | Settings and presets | `crates/input/src/options.rs` |
@@ -396,7 +395,7 @@ An older OpenHero build cannot read the updated control files of the action styl
 | Targeting, cover marking, weapon feel, aim zoom and wheel logic | `targeting.rs`, `cover.rs`, `weapon_feel.rs`, `camera.rs` and `wheel.rs` in `crates/play/src` |
 | Switches turned into rules | `action_rules` in `crates/openhero_state/src/lib.rs` |
 | Input, aiming, headshot test and recoil | `crates/viewer_combat/src/combat_input.rs` |
-| Crosshair, dodge marks, block marks and cover marker | `crates/openhero/src/action_hud.rs` |
+| Crosshair, block marks and cover marker | `crates/openhero/src/action_hud.rs` |
 | Wheel drawing and use | `crates/openhero/src/flash/ability_wheel.rs` |
 | Cover poses | `crates/viewer_bodies/src/cover_anim.rs` |
 | Cover sound and dust | `crates/viewer_fx/src/fx/cover_fx.rs` |
@@ -434,7 +433,7 @@ The test `crates/viewer_area/tests/cover_live.rs` sends a character to a sample 
 About half of the exposed spots therefore give the extra defense without hiding the character.
 At one spot the enemy could see the standing character, but the character could not see the enemy. The area's collision can answer differently for the two directions of one line. Cover did not cause this, because the character's own view is the same with and without it.
 
-**Look at these first in the game:** the roll to cover, the cover poses, the head test on real skeletons, the strength of the recoil, and the place of the dodge marks.
+**Look at these first in the game:** the roll to cover, the cover poses, the head test on real skeletons, and the strength of the recoil.
 
 ## Not done
 

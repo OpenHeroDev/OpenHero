@@ -5,8 +5,8 @@ use play::{AbilityId, Aim, EntityId, Intent};
 use swtor_prep::combat::{Activation, Ms, Pool};
 
 use crate::action::{
-    BASH_COOLDOWN_MS, BLOCK_COST_SMALL_POOL, BREAK_FREE_COOLDOWN_MS, DODGE_CHARGES,
-    DODGE_DISTANCE_CM, DODGE_DURATION_MS, DODGE_IFRAMES_MS, DODGE_RECHARGE_MS, HEAVY_HEAT_VENT,
+    BASH_COOLDOWN_MS, BLOCK_COST_SMALL_POOL, BREAK_FREE_COOLDOWN_MS, DODGE_COOLDOWN_MS,
+    DODGE_DISTANCE_CM, DODGE_DURATION_MS, DODGE_IFRAMES_MS, HEAVY_HEAT_VENT,
     HEAVY_RAGE_FOCUS_RESTORE, LIGHT_ATTACK_COOLDOWN_MS, Maneuver, OFF_BALANCE_DURATION_MS,
     SPRINT_MAX_MS,
 };
@@ -213,7 +213,7 @@ fn action_mode_melee_cleave_hits_up_to_3_with_50_percent_splash() {
     );
 }
 
-// --- Phase 3: dodge charges and the defensive maneuvers ------------------
+// --- Phase 3: the defensive maneuvers ------------------
 
 fn not_ready(w: &World, wanted: Maneuver) -> bool {
     w.events
@@ -247,7 +247,6 @@ fn maneuvers_leave_class_resources_alone() {
             advance(&mut w, 600);
             advance(&mut idle, 600);
         }
-        assert_eq!(w.unit(ME).unwrap().dodge_charges, DODGE_CHARGES - 1);
         assert_eq!(
             w.unit(ME).unwrap().resource,
             idle.unit(ME).unwrap().resource,
@@ -257,36 +256,24 @@ fn maneuvers_leave_class_resources_alone() {
 }
 
 #[test]
-fn two_dodges_in_a_row_and_each_charge_comes_back_after_the_other() {
+fn a_dodge_is_free_and_ready_every_two_seconds() {
     let mut w = action_world();
-    let charges = |w: &World| w.unit(ME).unwrap().dodge_charges;
     let roll = Intent::Dodge { x: 1.0, y: 0.0 };
     w.step(&[(ME, roll.clone())]);
-    let first_back = w.unit(ME).unwrap().dodge_charge_at;
-    advance(&mut w, 600);
-    w.step(&[(ME, roll.clone())]);
-    assert_eq!(charges(&w), 0);
     assert_eq!(
-        w.unit(ME).unwrap().dodge_charge_at,
-        first_back,
-        "the second dodge does not hold back the first charge"
+        w.unit(ME).unwrap().dodge_cd_until,
+        w.now + DODGE_COOLDOWN_MS
     );
+    // A held block does not hold it back.
     advance(&mut w, 600);
+    w.step(&[(ME, Intent::Block(true))]);
+    advance(&mut w, DODGE_COOLDOWN_MS - 800);
     w.step(&[(ME, roll.clone())]);
     assert!(not_ready(&w, Maneuver::Dodge));
     assert!(w.unit(ME).unwrap().dodge.is_none());
-
-    // Holding a block does not stop the charges.
-    w.step(&[(ME, Intent::Block(true))]);
-    advance(&mut w, DODGE_RECHARGE_MS - 1_500);
-    assert_eq!(charges(&w), 0);
-    advance(&mut w, 500);
-    assert_eq!(charges(&w), 1);
-    advance(&mut w, DODGE_RECHARGE_MS - 1_000);
-    assert_eq!(charges(&w), 1);
-    advance(&mut w, 1_200);
-    assert_eq!(charges(&w), DODGE_CHARGES);
-    assert_eq!(w.unit(ME).unwrap().dodge_charge_at, 0);
+    advance(&mut w, 200);
+    w.step(&[(ME, roll)]);
+    assert!(w.unit(ME).unwrap().dodge.is_some());
 }
 
 #[test]
@@ -312,19 +299,17 @@ fn a_maneuver_on_its_cooldown_is_refused() {
 }
 
 #[test]
-fn respawn_and_revival_bring_back_charges_and_cooldowns() {
+fn respawn_and_revival_end_the_cooldowns() {
     let tire = |w: &mut World| {
         let me = w.unit_mut(ME).unwrap();
-        me.dodge_charges = 0;
-        me.dodge_charge_at = 90_000;
+        me.dodge_cd_until = 90_000;
         me.bash_cd_until = 90_000;
         me.break_free_cd_until = 90_000;
         me.sprint_ready_at = 90_000;
     };
     let rested = |w: &World| {
         let me = w.unit(ME).unwrap();
-        me.dodge_charges == DODGE_CHARGES
-            && me.dodge_charge_at == 0
+        me.dodge_cd_until == 0
             && me.bash_cd_until == 0
             && me.break_free_cd_until == 0
             && me.sprint_ready_at == 0
@@ -340,11 +325,10 @@ fn respawn_and_revival_bring_back_charges_and_cooldowns() {
 }
 
 #[test]
-fn charges_and_cooldowns_are_in_the_hash() {
+fn cooldowns_are_in_the_hash() {
     let a = action_world();
-    let changes: [fn(&mut Unit); 4] = [
-        |u| u.dodge_charges -= 1,
-        |u| u.dodge_charge_at = 1,
+    let changes: [fn(&mut Unit); 3] = [
+        |u| u.dodge_cd_until = 1,
         |u| u.break_free_cd_until = 1,
         |u| u.sprint_ready_at = 1,
     ];
@@ -477,11 +461,6 @@ fn directional_block_mitigation_perfect_block_icds_and_guard_break() {
             ..
         }
     )));
-    assert_eq!(
-        w.unit(ME).unwrap().dodge_charges,
-        DODGE_CHARGES,
-        "blocks never touch the dodge charges"
-    );
 }
 
 #[test]
@@ -504,7 +483,10 @@ fn timed_roll_dodge_curve_iframes_and_slow_break() {
             ..
         }
     )));
-    assert_eq!(w.unit(ME).unwrap().dodge_charges, DODGE_CHARGES - 1);
+    assert_eq!(
+        w.unit(ME).unwrap().dodge_cd_until,
+        w.now + DODGE_COOLDOWN_MS
+    );
     assert_eq!(
         w.aura_slow(ME),
         None,
@@ -540,6 +522,7 @@ fn timed_roll_dodge_curve_iframes_and_slow_break() {
     assert!(w.now >= w.unit(ME).unwrap().dodge_iframes_until);
     const { assert!(DODGE_IFRAMES_MS < DODGE_DURATION_MS) };
 
+    advance(&mut w, DODGE_COOLDOWN_MS - DODGE_DURATION_MS);
     w.step(&[(ME, Intent::Dodge { x: 0.0, y: 0.0 })]); // zero input rolls backward (-y)
     advance(&mut w, DODGE_DURATION_MS);
     assert!(
@@ -930,10 +913,10 @@ fn action_edge_cases_dodge_busy_followup_scaling_cc_cleanup_and_respawn() {
     assert!(me.heavy_charge_started_at.is_none());
     assert!(!me.action_sprinting);
 
-    // 4. Respawn resets charges, timers and Off-Balance state.
+    // 4. Respawn resets timers and Off-Balance state.
     w.reset_unit_for_respawn(ME);
     let me = w.unit(ME).unwrap();
-    assert_eq!(me.dodge_charges, DODGE_CHARGES);
+    assert_eq!(me.dodge_cd_until, 0);
     assert_eq!(me.block_cost_cd_until, 0);
     assert_eq!(me.off_balance_until, 0);
 }

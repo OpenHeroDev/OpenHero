@@ -43,8 +43,7 @@ pub mod tactical;
 pub mod tuning;
 
 pub use action::{
-    BLOCK_DEBT_MAX, DODGE_CHARGES, DODGE_RECHARGE_MS, DodgeState, HEADSHOT_CRIT_BONUS, Maneuver,
-    ShotAim, TelegraphKind,
+    BLOCK_DEBT_MAX, DodgeState, HEADSHOT_CRIT_BONUS, Maneuver, ShotAim, TelegraphKind,
 };
 pub use factions::{FactionEntry, FactionMatrix};
 pub use play::{CoverOrder, CoverPoint};
@@ -1138,10 +1137,8 @@ pub struct Unit {
     pub dodge_iframes_until: Ms,
     /// Roll Dodge slow immunity end timestamp.
     pub slow_immune_until: Ms,
-    /// How many times the unit can dodge now, at most [`DODGE_CHARGES`].
-    pub dodge_charges: u8,
-    /// When the next dodge charge comes back. 0 while the unit has them all.
-    pub dodge_charge_at: Ms,
+    /// Roll Dodge cooldown expiry timestamp.
+    pub dodge_cd_until: Ms,
     /// Bash cooldown expiry timestamp.
     pub bash_cd_until: Ms,
     /// Break Free cooldown expiry timestamp.
@@ -1260,8 +1257,7 @@ impl Unit {
             dodge: None,
             dodge_iframes_until: 0,
             slow_immune_until: 0,
-            dodge_charges: DODGE_CHARGES,
-            dodge_charge_at: 0,
+            dodge_cd_until: 0,
             bash_cd_until: 0,
             break_free_cd_until: 0,
             action_sprinting: false,
@@ -6202,8 +6198,7 @@ impl World {
                 .map_or(-1, |d| (d.end as i64) ^ (i64::from(d.moved_cm) << 20)));
             eat(u.dodge_iframes_until as i64);
             eat(u.slow_immune_until as i64);
-            eat(i64::from(u.dodge_charges));
-            eat(u.dodge_charge_at as i64);
+            eat(u.dodge_cd_until as i64);
             eat(u.bash_cd_until as i64);
             eat(u.break_free_cd_until as i64);
             eat(u.action_sprinting as i64);

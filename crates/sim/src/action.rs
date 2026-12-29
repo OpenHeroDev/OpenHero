@@ -4,8 +4,8 @@
 //! while that switch is off. Everything uses whole numbers and fixed ticks,
 //! so co-op peers and replays stay in step.
 //!
-//! A dodge takes one of the unit's dodge charges (`Unit::dodge_charges`).
-//! Bashing, breaking free and sprinting each have a cooldown of their own.
+//! Dodging, bashing, breaking free and sprinting cost nothing. Each has a
+//! cooldown of its own.
 //! Blocked hits spend the class's own resource ([`block_cost`]), and a full
 //! heavy attack gives some of that resource back.
 
@@ -18,12 +18,6 @@ use crate::{
 };
 
 // --- Constants (whole numbers, deterministic) ----------------------------
-
-/// The most dodge charges a unit can hold. A dodge takes one.
-pub const DODGE_CHARGES: u8 = 2;
-/// How long one dodge charge takes to come back (ms). The charges come back
-/// one after the other.
-pub const DODGE_RECHARGE_MS: Ms = 6_000;
 
 /// Accuracy that aiming adds to a Ranged or Tech attack, per mille.
 pub const AIM_ACCURACY_BONUS: i32 = 50;
@@ -64,6 +58,8 @@ pub const BLOCK_FORCE_TECH_THROUGH_PCT: i64 = 65;
 /// Share of damage that gets through a Perfect Block (75% mitigation).
 pub const PERFECT_BLOCK_THROUGH_PCT: i64 = 25;
 
+/// Roll Dodge cooldown, from the start of the roll (ms).
+pub const DODGE_COOLDOWN_MS: Ms = 2_000;
 /// Timed Roll Dodge duration (ms).
 pub const DODGE_DURATION_MS: Ms = 500;
 /// Timed Roll Dodge total travel distance (cm).
@@ -337,33 +333,7 @@ impl Unit {
         self.dodge = None;
         self.dodge_iframes_until = 0;
         self.slow_immune_until = 0;
-        self.dodge_charges = DODGE_CHARGES;
-        self.dodge_charge_at = 0;
-    }
-
-    /// Gives back a dodge charge whose time has come.
-    fn recharge_dodge(&mut self, now: Ms) {
-        if self.dodge_charges < DODGE_CHARGES && now >= self.dodge_charge_at {
-            self.dodge_charges += 1;
-            self.dodge_charge_at = if self.dodge_charges < DODGE_CHARGES {
-                now + DODGE_RECHARGE_MS
-            } else {
-                0
-            };
-        }
-    }
-
-    /// Takes a dodge charge. `false` changes nothing.
-    fn take_dodge_charge(&mut self, now: Ms) -> bool {
-        if self.dodge_charges == 0 {
-            return false;
-        }
-        // A charge that is already coming back keeps its time.
-        if self.dodge_charges == DODGE_CHARGES {
-            self.dodge_charge_at = now + DODGE_RECHARGE_MS;
-        }
-        self.dodge_charges -= 1;
-        true
+        self.dodge_cd_until = 0;
     }
 
     fn clear_sprint(&mut self) {
@@ -391,7 +361,7 @@ impl Unit {
     }
 
     /// Puts everything the extra rules keep on the unit back to rest, with
-    /// all dodge charges and no cooldowns: for a respawn or a revival.
+    /// no cooldowns: for a respawn or a revival.
     /// `head_aim` stays, because the client reports it only when it changes.
     pub(crate) fn clear_extra_state(&mut self) {
         self.clear_dodge();
@@ -463,7 +433,7 @@ pub fn in_frontal_arc(
 impl World {
     /// Changes the rules the world plays by, and clears what each rule that
     /// goes off left on the units: a roll, a held block, a charge, a sprint,
-    /// aiming, off balance, spent dodge charges and cooldowns.
+    /// aiming, off balance and cooldowns.
     pub fn set_rules(&mut self, rules: Rules) {
         let old = std::mem::replace(&mut self.rules, rules);
         if old == rules {
@@ -602,8 +572,7 @@ impl World {
         gain
     }
 
-    /// Steps what the extra rules keep on the units: rolls, dodge charges and
-    /// sprints.
+    /// Steps what the extra rules keep on the units: rolls and sprints.
     pub(crate) fn step_action_mode(&mut self, now: Ms) {
         // A change of weapon in the middle of a hold ends it.
         for u in &mut self.units {
@@ -633,12 +602,10 @@ impl World {
         }
     }
 
-    /// Moves every roll on along its ease-out curve, and gives dodge charges
-    /// back.
+    /// Moves every roll on along its ease-out curve.
     fn step_dodges(&mut self, now: Ms) {
         for i in 0..self.units.len() {
             let u = &mut self.units[i];
-            u.recharge_dodge(now);
             let Some(mut dodge) = u.dodge else {
                 continue;
             };
@@ -691,7 +658,7 @@ impl World {
         }
     }
 
-    /// Starts a timed Roll Dodge, which takes a dodge charge.
+    /// Starts a timed Roll Dodge, if its cooldown is over.
     pub(crate) fn start_action_dodge(&mut self, who: EntityId, x: f32, y: f32) {
         let now = self.now;
         let Some(u) = self.unit(who) else { return };
@@ -703,7 +670,7 @@ impl World {
         {
             return;
         }
-        if u.dodge_charges == 0 {
+        if now < u.dodge_cd_until {
             self.not_ready(who, Maneuver::Dodge);
             return;
         }
@@ -736,7 +703,7 @@ impl World {
         }
 
         let Some(u) = self.unit_mut(who) else { return };
-        u.take_dodge_charge(now);
+        u.dodge_cd_until = now + DODGE_COOLDOWN_MS;
         u.aiming = false;
         u.dodge = Some(DodgeState {
             dir,
