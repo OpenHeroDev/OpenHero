@@ -88,6 +88,10 @@ pub enum Row {
     CharacterUpscale2x,
     /// Skin normal map strength multiplier (`Off`, `2x`, `4x`).
     SkinNormalStrength,
+    /// Whether the ability wheel's key opens the wheel.
+    AbilityWheel,
+    /// Whether the game slows down while the ability wheel is open.
+    AbilityWheelSlow,
     /// Which set of extra combat rules the action style uses.
     ActionPreset,
     /// One extra combat rule of the action style.
@@ -170,6 +174,8 @@ pub const ROWS: &[Row] = &[
     Row::ConversationSharpen,
     Row::CharacterUpscale2x,
     Row::SkinNormalStrength,
+    Row::AbilityWheel,
+    Row::AbilityWheelSlow,
     Row::ActionPreset,
     Row::ActionRule(ActionRule::Dodge),
     Row::ActionRule(ActionRule::Block),
@@ -261,6 +267,11 @@ pub const ROWS: &[Row] = &[
         Action::AbilityGroup,
         Action::AbilityGroup,
         "Abilities 7 to 12 (hold)",
+    ),
+    Row::Bind(
+        Action::AbilityWheel,
+        Action::AbilityWheel,
+        "Ability wheel (hold)",
     ),
     Row::Bind(Action::TakeCover, Action::TakeCover, "Take cover"),
     Row::Bind(Action::LockTarget, Action::LockTarget, "Lock target"),
@@ -990,6 +1001,12 @@ pub struct Gameplay {
     /// Every wardrobe appearance can be used, collected or not (a testing
     /// option).
     pub unlock_all_appearances: bool,
+    /// When true, holding the ability wheel's key opens a ring of the
+    /// hotbar's abilities and the player's usable items.
+    pub ability_wheel: bool,
+    /// When true, the game runs at a quarter of its speed while the ability
+    /// wheel is open.
+    pub ability_wheel_slow: bool,
     /// The action style's extra combat rules, one switch each
     /// ([`ActionRule`]). They count only while that style is on.
     pub action_dodge: bool,
@@ -1082,6 +1099,8 @@ impl Default for Gameplay {
             god_mode: false,
             autoplay: false,
             unlock_all_appearances: false,
+            ability_wheel: false,
+            ability_wheel_slow: true,
             action_dodge: false,
             action_block: true,
             action_light_heavy: false,
@@ -1368,8 +1387,10 @@ impl Gameplay {
             .map(|r| format!("{} {}\n", r.key(), u8::from(self.action_rule(r))))
             .collect();
         rules.push_str(&format!(
-            "action_ground_on_target {}\n",
-            u8::from(self.action_ground_on_target)
+            "action_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\n",
+            u8::from(self.action_ground_on_target),
+            u8::from(self.ability_wheel),
+            u8::from(self.ability_wheel_slow),
         ));
         format!(
             "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
@@ -1447,6 +1468,10 @@ impl Gameplay {
                 continue;
             }
             match key {
+                "ability_wheel" => out.ability_wheel = value == "1" || value == "true",
+                "ability_wheel_slow" => {
+                    out.ability_wheel_slow = value == "1" || value == "true";
+                }
                 "action_ground_on_target" => {
                     out.action_ground_on_target = value == "1" || value == "true";
                 }
@@ -2374,6 +2399,36 @@ impl Menu {
                             self.gameplay.quick_cast_ground.name()
                         );
                     }
+                    Row::AbilityWheel => {
+                        self.gameplay.ability_wheel = !self.gameplay.ability_wheel;
+                        self.note = if !self.gameplay.ability_wheel {
+                            "Ability wheel: Off.".into()
+                        } else {
+                            for p in profiles.iter_mut() {
+                                p.add_wheel_key();
+                            }
+                            if profiles[KEYBOARD].has_action(Action::AbilityWheel) {
+                                format!(
+                                    "Ability wheel: On. Hold {} to open it.",
+                                    bound(&profiles[KEYBOARD], Action::AbilityWheel)
+                                )
+                            } else {
+                                "Ability wheel: On. T is in use, so choose a key for the wheel."
+                                    .into()
+                            }
+                        };
+                    }
+                    Row::AbilityWheelSlow => {
+                        self.gameplay.ability_wheel_slow = !self.gameplay.ability_wheel_slow;
+                        self.note = format!(
+                            "The ability wheel slows the game: {}.",
+                            if self.gameplay.ability_wheel_slow {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
                     Row::ActionGroundOnTarget => {
                         self.gameplay.action_ground_on_target =
                             !self.gameplay.action_ground_on_target;
@@ -2496,6 +2551,8 @@ impl Menu {
                 | Row::ConversationSharpen
                 | Row::CharacterUpscale2x
                 | Row::SkinNormalStrength
+                | Row::AbilityWheel
+                | Row::AbilityWheelSlow
                 | Row::ActionPreset
                 | Row::ActionRule(_)
                 | Row::ActionGroundOnTarget
@@ -2728,6 +2785,14 @@ impl Menu {
             Row::SkinNormalStrength => (
                 "Skin normal strength".into(),
                 self.subtitle.skin_normal_strength_name().into(),
+            ),
+            Row::AbilityWheel => (
+                "Ability wheel".into(),
+                on_off(self.gameplay.ability_wheel).into(),
+            ),
+            Row::AbilityWheelSlow => (
+                "Slow time in the ability wheel".into(),
+                on_off(self.gameplay.ability_wheel_slow).into(),
             ),
             Row::ActionPreset => (
                 "Action rules".into(),
@@ -3633,6 +3698,55 @@ mod tests {
             "D-pad left",
             "the plain button is untouched"
         );
+    }
+
+    #[test]
+    fn the_ability_wheel_settings_round_trip_and_have_rows() {
+        let default = Gameplay::default();
+        assert!(!default.ability_wheel && default.ability_wheel_slow);
+        assert!(!Gameplay::from_text("loadout trooper\n").ability_wheel);
+        assert!(Gameplay::from_text("ability_wheel 1\n").ability_wheel_slow);
+        for (ability_wheel, ability_wheel_slow) in [(true, false), (true, true), (false, false)] {
+            let g = Gameplay {
+                ability_wheel,
+                ability_wheel_slow,
+                ..Gameplay::default()
+            };
+            assert_eq!(Gameplay::from_text(&g.to_text()), g);
+        }
+
+        // A keyboard saved before the wheel gets T when the option goes on.
+        let mut p = profiles();
+        let unbind = |p: &mut Profile| {
+            p.binds.retain(|_, a| *a != Action::AbilityWheel);
+            p.wheel_key = false;
+        };
+        unbind(&mut p[KEYBOARD]);
+        let mut m = Menu {
+            cursor: ROWS.iter().position(|r| *r == Row::AbilityWheel).unwrap(),
+            ..Menu::default()
+        };
+        assert_eq!(m.nav(Nav::Right, &mut p), Outcome::Stay);
+        assert!(m.gameplay.ability_wheel && m.dirty);
+        assert_eq!(bound(&p[KEYBOARD], Action::AbilityWheel), "T");
+        assert_eq!(bound(&p[PAD], Action::AbilityWheel), "LB+RB");
+        assert!(m.note.contains("Hold T"));
+        m.nav(Nav::Select, &mut p);
+        assert!(!m.gameplay.ability_wheel);
+        // With T in use, the note asks for a key.
+        unbind(&mut p[KEYBOARD]);
+        p[KEYBOARD].bind(
+            Source::Key("KeyT".into()),
+            Modifiers::default(),
+            Action::Holster,
+        );
+        m.nav(Nav::Right, &mut p);
+        assert_eq!(bound(&p[KEYBOARD], Action::AbilityWheel), "-");
+        assert!(m.note.contains("choose a key"));
+
+        m.nav(Nav::Down, &mut p);
+        m.nav(Nav::Select, &mut p);
+        assert!(!m.gameplay.ability_wheel_slow);
     }
 
     #[test]

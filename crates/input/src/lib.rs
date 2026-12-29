@@ -135,6 +135,8 @@ pub enum Action {
     /// Held: the keys for slots 1 to 6 of the main bar use slots 7 to 12
     /// (`Mapper::press`).
     AbilityGroup,
+    /// Held: the ability wheel is open, if its option is on (`play::wheel`).
+    AbilityWheel,
 }
 
 /// Held buttons that change what other buttons do (gamepad bars).
@@ -203,6 +205,10 @@ pub struct Profile {
     /// to ([`Profile::migrate_action`]). It is 0 in the other styles, and in
     /// a file saved before the marker existed.
     pub action_version: u32,
+    /// This profile had the ability wheel's key once
+    /// ([`Profile::add_wheel_key`]). A player who removed the key does not
+    /// get it back.
+    pub wheel_key: bool,
 }
 
 /// The current set of default action controls.
@@ -235,7 +241,17 @@ impl Default for Profile {
             invert_y: false,
             chord_triggers: Modifiers::default(),
             action_version: 0,
+            wheel_key: false,
         }
+    }
+}
+
+/// The other bumper, for a bumper.
+fn other_bumper(s: &Source) -> Option<Source> {
+    match s {
+        Source::Pad(PadButton::LeftBumper) => Some(Source::Pad(PadButton::RightBumper)),
+        Source::Pad(PadButton::RightBumper) => Some(Source::Pad(PadButton::LeftBumper)),
+        _ => None,
     }
 }
 
@@ -339,7 +355,9 @@ impl Profile {
             .bind(Source::Key("F1".into()), none, Action::TargetSelf)
             .bind(Source::Key("Alt+KeyF".into()), none, Action::FocusTarget)
             .bind(Source::Key("KeyC".into()), none, Action::TakeCover)
-            .bind(Source::Key("Home".into()), none, Action::CameraReset);
+            .bind(Source::Key("Home".into()), none, Action::CameraReset)
+            .bind(Source::Key("KeyT".into()), none, Action::AbilityWheel);
+        p.wheel_key = true;
         p
     }
 
@@ -464,6 +482,7 @@ impl Profile {
     /// trigger is held. The right stick's click locks the target, the left
     /// stick's click sprints, D-pad up takes cover, D-pad down interacts,
     /// D-pad left swaps bars and D-pad right swaps the camera's shoulder.
+    /// Both bumpers held together open the ability wheel.
     pub fn gamepad_action() -> Self {
         use PadButton::*;
         let mut p = Profile {
@@ -475,6 +494,7 @@ impl Profile {
                 ..Modifiers::NONE
             },
             action_version: ACTION_VERSION,
+            wheel_key: true,
             ..Default::default()
         };
         let none = Modifiers::default();
@@ -491,7 +511,9 @@ impl Profile {
             .bind(Source::Pad(LeftStick), none, Action::Sprint)
             .bind(Source::Pad(RightStick), none, Action::LockTarget)
             .bind(Source::Pad(Start), none, Action::Menu)
-            .bind(Source::Pad(Select), none, Action::ToggleActionCamera);
+            .bind(Source::Pad(Select), none, Action::ToggleActionCamera)
+            // The bumpers can go down in either order (`Mapper::lookup`).
+            .bind(Source::Pad(RightBumper), Modifiers::LB, Action::AbilityWheel);
         for (when, chords) in [(Modifiers::RB, RB_CHORDS), (Modifiers::LB, LB_CHORDS)] {
             for (button, action) in chords {
                 p.bind(Source::Pad(button), when, action);
@@ -500,7 +522,8 @@ impl Profile {
         p
     }
 
-    fn has(&self, action: Action) -> bool {
+    /// Whether any key or button does `action`.
+    pub fn has_action(&self, action: Action) -> bool {
         self.binds.values().any(|a| *a == action)
     }
 
@@ -540,10 +563,10 @@ impl Profile {
             source: Source::Mouse(2),
             when: none,
         };
-        if !self.has(Action::LockTarget) && self.binds.get(&middle) == Some(&Action::Bash) {
+        if !self.has_action(Action::LockTarget) && self.binds.get(&middle) == Some(&Action::Bash) {
             self.binds.insert(middle, Action::LockTarget);
         }
-        if !self.has(Action::AbilityGroup) {
+        if !self.has_action(Action::AbilityGroup) {
             self.bind_unused(Source::Key("KeyE".into()), none, Action::AbilityGroup);
         }
     }
@@ -577,13 +600,51 @@ impl Profile {
                 }
             }
             let up = plain(PadButton::DPadUp);
-            if !self.has(Action::TakeCover) && self.binds.get(&up) == Some(&Action::Rotation) {
+            if !self.has_action(Action::TakeCover) && self.binds.get(&up) == Some(&Action::Rotation)
+            {
                 self.binds.insert(up, Action::TakeCover);
             }
         }
-        if !self.has(Action::TakeCover) {
+        if !self.has_action(Action::TakeCover) {
             self.bind_unused(Source::Pad(PadButton::DPadUp), none, Action::TakeCover);
         }
+    }
+
+    /// Gives a profile saved before the ability wheel its default key, once:
+    /// T on the keyboard, and both bumpers on a pad that uses them as
+    /// modifiers. A key that already does something stays as it is. Returns
+    /// true when the profile has to be saved.
+    ///
+    /// Call it when the player switches the wheel on, and when a profile is
+    /// loaded with the wheel on. `has_action` then says whether the wheel has
+    /// a key at all.
+    pub fn add_wheel_key(&mut self) -> bool {
+        if self.wheel_key {
+            return false;
+        }
+        if !self.has_action(Action::AbilityWheel) {
+            if self
+                .binds
+                .keys()
+                .any(|b| !matches!(b.source, Source::Pad(_)))
+            {
+                self.bind_unused(
+                    Source::Key("KeyT".into()),
+                    Modifiers::default(),
+                    Action::AbilityWheel,
+                );
+            }
+            let (left, right) = (PadButton::LeftBumper, PadButton::RightBumper);
+            let taken = self.binds.contains_key(&Binding {
+                source: Source::Pad(left),
+                when: Modifiers::RB,
+            });
+            if self.chord_triggers.lb && self.chord_triggers.rb && !taken {
+                self.bind_unused(Source::Pad(right), Modifiers::LB, Action::AbilityWheel);
+            }
+        }
+        self.wheel_key = self.has_action(Action::AbilityWheel);
+        self.wheel_key
     }
 
     /// The modifiers to save with a button pressed while `held` were down.
@@ -610,6 +671,7 @@ impl Profile {
 // chord lt            # what picks bars: none, both (lt and rt), or any of
 //                     # lt, rt, lb and rb joined with +
 // action_controls 1   # the action style's default controls, already updated
+// wheel_key true      # the ability wheel's default key was added already
 // bind pad:south lt = slot 1 0
 // bind key:KeyR = rotation
 // bind mouse:0 = attack
@@ -642,7 +704,7 @@ impl PadButton {
     }
 }
 
-const SIMPLE_ACTIONS: [(Action, &str); 40] = [
+const SIMPLE_ACTIONS: [(Action, &str); 41] = [
     (Action::Rotation, "rotation"),
     (Action::Attack, "attack"),
     (Action::LockTarget, "lock_target"),
@@ -683,6 +745,7 @@ const SIMPLE_ACTIONS: [(Action, &str); 40] = [
     (Action::PickRight, "pick_right"),
     (Action::PickUse, "pick_use"),
     (Action::AbilityGroup, "ability_group"),
+    (Action::AbilityWheel, "ability_wheel"),
 ];
 
 impl Action {
@@ -787,6 +850,9 @@ impl Profile {
         if self.action_version > 0 {
             out.push_str(&format!("action_controls {}\n", self.action_version));
         }
+        if self.wheel_key {
+            out.push_str("wheel_key true\n");
+        }
         let mut binds: Vec<_> = self
             .binds
             .iter()
@@ -849,6 +915,12 @@ impl Profile {
                     p.chord_triggers = parse_modifiers(rest.trim()).ok_or_else(|| {
                         err("chord is none, both, or lt, rt, lb and rb joined with +")
                     })?
+                }
+                "wheel_key" => {
+                    p.wheel_key = rest
+                        .trim()
+                        .parse()
+                        .map_err(|_| err("wheel_key is true or false"))?
                 }
                 "action_controls" => {
                     p.action_version = rest
@@ -937,6 +1009,7 @@ impl HeldActions {
             Action::PickRight => 85,
             Action::PickUse => 86,
             Action::AbilityGroup => 87,
+            Action::AbilityWheel => 88,
         };
         Some(1u128 << idx)
     }
@@ -983,6 +1056,9 @@ pub struct Frame {
     pub movement: (f32, f32),
     /// Camera look, radians this frame (mouse delta or right stick).
     pub look: (f32, f32),
+    /// The right stick itself after its dead zone, x right / y down, length
+    /// at most 1. The ability wheel points with it.
+    pub right_stick: (f32, f32),
     /// Which bar a gamepad's triggers or bumpers are selecting, for the UI
     /// to show.
     pub modifiers: Modifiers,
@@ -1046,6 +1122,23 @@ impl Mapper {
         }
     }
 
+    /// What a bumper does while the other one is held. The two make one
+    /// chord, so it does not matter which of them the binding names.
+    fn bumper_pair(&self, source: &Source) -> Option<Action> {
+        let other = other_bumper(source)?;
+        [source.clone(), other].into_iter().find_map(|source| {
+            let when = if source == Source::Pad(PadButton::LeftBumper) {
+                Modifiers::RB
+            } else {
+                Modifiers::LB
+            };
+            let chord = Binding { source, when };
+            self.profiles
+                .iter()
+                .find_map(|p| p.binds.get(&chord).copied())
+        })
+    }
+
     fn lookup(&self, source: &Source) -> Option<Action> {
         // Keyboard and mouse ignore pad chords.
         let when = if matches!(source, Source::Pad(_)) {
@@ -1063,6 +1156,12 @@ impl Mapper {
                     .copied()
             })
         };
+        if when.lb
+            && when.rb
+            && let Some(a) = self.bumper_pair(source)
+        {
+            return Some(a);
+        }
         // A button with no meaning under the held bumpers keeps its plain
         // one, so the player can attack and block with a bumper held.
         find(when)
@@ -1141,10 +1240,25 @@ impl Mapper {
 
     /// Lets go of `s`. Its action counts as released only when no other key
     /// or button still holds it, so a block held with Q and the right mouse
-    /// button goes on until both are up.
+    /// button goes on until both are up. What both bumpers together started
+    /// ends with the first bumper that goes up.
     pub fn release(&mut self, s: Source) {
+        let m = self.modifiers();
+        let pair = other_bumper(&s).filter(|other| {
+            m.lb && m.rb
+                && self.active.contains_key(other)
+                && self.active.get(other).copied() == self.bumper_pair(other)
+        });
         self.down.remove(&s);
-        if let Some(a) = self.active.remove(&s)
+        self.end(&s);
+        if let Some(other) = pair {
+            self.end(&other);
+        }
+    }
+
+    /// Ends what `s` started, unless something else still holds it.
+    fn end(&mut self, s: &Source) {
+        if let Some(a) = self.active.remove(s)
             && !self.active.values().any(|x| *x == a)
         {
             self.frame.released.push(a);
@@ -1216,6 +1330,7 @@ impl Mapper {
         } else {
             1.0
         };
+        self.frame.right_stick = (rx, ry);
         self.frame.look = (
             self.mouse.0 * 0.0025 * mouse_speed + rx * look_speed * dt,
             (self.mouse.1 * 0.0025 * mouse_speed + ry * look_speed * dt) * invert,
@@ -1485,9 +1600,11 @@ mod tests {
     /// The action keyboard's defaults before the target lock had a button.
     fn old_action_keys() -> Profile {
         let mut p = Profile::keyboard_action();
-        p.binds.retain(|_, a| *a != Action::AbilityGroup);
+        p.binds
+            .retain(|_, a| ![Action::AbilityGroup, Action::AbilityWheel].contains(a));
         p.bind(Source::Mouse(2), Modifiers::default(), Action::Bash);
         p.action_version = 0;
+        p.wheel_key = false;
         p
     }
 
@@ -1509,6 +1626,7 @@ mod tests {
                 Action::Slot { bar: 0, slot: 4 },
             );
         p.action_version = 0;
+        p.wheel_key = false;
         p
     }
 
@@ -1522,6 +1640,8 @@ mod tests {
             assert!(!text.contains("action_controls"));
             let mut p = Profile::parse(&text).unwrap();
             assert!(p.migrate_action());
+            assert!(!p.has_action(Action::AbilityWheel));
+            assert!(p.add_wheel_key());
             assert_eq!(p.binds, new.binds);
             assert_eq!(p.chord_triggers, new.chord_triggers);
             assert!(!p.migrate_action(), "it runs once");
@@ -1584,6 +1704,137 @@ mod tests {
     }
 
     #[test]
+    fn both_bumpers_open_the_wheel_in_any_order_and_fire_nothing() {
+        let (left, right) = (Source::Pad(LeftBumper), Source::Pad(RightBumper));
+        for (first, second) in [(&left, &right), (&right, &left)] {
+            for up in [&left, &right] {
+                let mut m =
+                    Mapper::new(vec![Profile::keyboard_action(), Profile::gamepad_action()]);
+                m.press(first.clone());
+                assert!(m.finish(0.016).pressed.is_empty());
+                m.press(second.clone());
+                let f = m.finish(0.016);
+                assert_eq!(f.pressed, vec![Action::AbilityWheel]);
+                assert!(f.held.contains(&Action::AbilityWheel));
+                // Either bumper going up ends it, once.
+                m.release(up.clone());
+                let f = m.finish(0.016);
+                assert_eq!(f.released, vec![Action::AbilityWheel]);
+                assert!(f.held.is_empty());
+                // The same bumper down again opens it again.
+                m.press(up.clone());
+                assert_eq!(m.finish(0.016).pressed, vec![Action::AbilityWheel]);
+                m.release_all();
+                let f = m.finish(0.016);
+                assert_eq!(f.released, vec![Action::AbilityWheel]);
+                assert!(f.held.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_slot_held_before_the_wheel_opens_is_released_as_itself() {
+        let slot = Action::Slot { bar: 0, slot: 3 };
+        let mut m = Mapper::new(vec![Profile::gamepad_action()]);
+        m.press(Source::Pad(RightBumper));
+        m.press(Source::Pad(West));
+        m.press(Source::Pad(LeftBumper));
+        assert_eq!(m.finish(0.016).pressed, vec![slot, Action::AbilityWheel]);
+        m.release(Source::Pad(RightBumper));
+        let f = m.finish(0.016);
+        assert_eq!(f.released, vec![Action::AbilityWheel]);
+        assert!(f.held.contains(&slot));
+        m.release(Source::Pad(West));
+        assert_eq!(m.finish(0.016).released, vec![slot]);
+    }
+
+    #[test]
+    fn plain_bumpers_are_let_go_one_at_a_time() {
+        let mut m = Mapper::new(vec![Profile::gamepad()]);
+        m.press(Source::Pad(LeftBumper));
+        m.press(Source::Pad(RightBumper));
+        m.finish(0.016);
+        m.release(Source::Pad(LeftBumper));
+        let f = m.finish(0.016);
+        assert_eq!(f.released, vec![Action::TargetPrevious]);
+        assert!(f.held.contains(&Action::TargetNext));
+    }
+
+    #[test]
+    fn every_keyboard_opens_the_wheel_with_t() {
+        for p in [
+            Profile::keyboard_mouse(),
+            Profile::keyboard_action(),
+            Profile::keyboard_tactical(),
+        ] {
+            let mut m = Mapper::new(vec![p]);
+            m.press(Source::Key("KeyT".into()));
+            assert_eq!(m.finish(0.016).pressed, vec![Action::AbilityWheel]);
+            m.release(Source::Key("KeyT".into()));
+            assert_eq!(m.finish(0.016).released, vec![Action::AbilityWheel]);
+        }
+    }
+
+    #[test]
+    fn a_saved_profile_gets_the_wheels_key_once_and_only_a_free_one() {
+        let none = Modifiers::default();
+        let t = Source::Key("KeyT".into());
+        let old = || {
+            let mut p = Profile::keyboard_mouse();
+            p.binds.retain(|_, a| *a != Action::AbilityWheel);
+            p.wheel_key = false;
+            Profile::parse(&p.to_text()).unwrap()
+        };
+        let mut p = old();
+        let before = p.binds.clone();
+        assert!(p.add_wheel_key());
+        assert_eq!(p.binds.len(), before.len() + 1);
+        assert!(before.iter().all(|(b, a)| p.binds.get(b) == Some(a)));
+        assert!(p.has_action(Action::AbilityWheel));
+        assert!(!p.add_wheel_key());
+        // The player removes the key, and it stays removed after a save.
+        p.binds.retain(|_, a| *a != Action::AbilityWheel);
+        let mut p = Profile::parse(&p.to_text()).unwrap();
+        assert!(!p.add_wheel_key());
+        assert!(!p.has_action(Action::AbilityWheel));
+
+        // T does something else, so nothing changes until it is free.
+        let mut p = old();
+        p.bind(t.clone(), none, Action::Holster);
+        let before = p.binds.clone();
+        assert!(!p.add_wheel_key());
+        assert_eq!(p.binds, before);
+        p.binds.retain(|b, _| b.source != t);
+        assert!(p.add_wheel_key());
+
+        // The player already chose a key.
+        let mut p = old();
+        p.bind(Source::Key("KeyY".into()), none, Action::AbilityWheel);
+        assert!(p.add_wheel_key());
+        assert!(!p.binds.contains_key(&Binding {
+            source: t,
+            when: none
+        }));
+
+        // Pads whose bumpers are buttons get nothing.
+        for mut p in [Profile::gamepad(), Profile::gamepad_tactical()] {
+            let before = p.to_text();
+            assert!(!p.add_wheel_key());
+            assert_eq!(p.to_text(), before);
+        }
+    }
+
+    #[test]
+    fn the_frame_has_the_right_stick() {
+        let mut m = Mapper::new(vec![Profile::gamepad_action()]);
+        m.axis(PadAxis::RightX, 1.0);
+        let f = m.finish(0.016);
+        assert!((f.right_stick.0 - 1.0).abs() < 1e-6 && f.right_stick.1 == 0.0);
+        m.axis(PadAxis::RightX, 0.1);
+        assert_eq!(m.finish(0.016).right_stick, (0.0, 0.0));
+    }
+
+    #[test]
     fn a_new_binding_keeps_only_the_modifiers_its_profile_uses() {
         let all = Modifiers {
             lt: true,
@@ -1631,6 +1882,7 @@ mod tests {
             let back = Profile::parse(&text).unwrap();
             assert_eq!(back.binds, p.binds);
             assert_eq!(back.action_version, p.action_version);
+            assert_eq!(back.wheel_key, p.wheel_key);
             assert_eq!(back.chord_triggers, p.chord_triggers);
             assert_eq!(back.to_text(), text);
         }

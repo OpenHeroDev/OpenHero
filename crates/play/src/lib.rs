@@ -24,6 +24,7 @@ pub mod steer;
 pub mod tactical;
 pub mod targeting;
 pub mod weapon_feel;
+pub mod wheel;
 
 /// An ability's id, as the GOM names it (`abl.*`); kept as a hash so a
 /// renamed display string never breaks a binding or a rotation.
