@@ -902,15 +902,11 @@ fn main() {
             .add_systems(Update, stage_mark_pre.before(Stage::Window))
             .add_systems(
                 Update,
-                stage_mark_world
-                    .after(Stage::World)
-                    .before(Stage::Lighting),
+                stage_mark_world.after(Stage::World).before(Stage::Lighting),
             )
             .add_systems(
                 Update,
-                stage_mark_light
-                    .after(Stage::Lighting)
-                    .before(Stage::Hud),
+                stage_mark_light.after(Stage::Lighting).before(Stage::Hud),
             )
             .add_systems(
                 Update,
@@ -918,9 +914,7 @@ fn main() {
             )
             .add_systems(
                 Update,
-                stage_mark_anim
-                    .after(Stage::Animation)
-                    .before(Stage::Audio),
+                stage_mark_anim.after(Stage::Animation).before(Stage::Audio),
             )
             .add_systems(Update, stage_mark_audio.after(Stage::Audio))
             .add_systems(
@@ -1033,6 +1027,7 @@ fn main() {
         (
             viewer_fx::body_marks::note_strikes,
             viewer_bodies::dismember::note_kills,
+            action_hud::note_events,
         )
             .after(step),
     );

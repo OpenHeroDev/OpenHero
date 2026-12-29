@@ -44,6 +44,7 @@ pub(crate) enum StealthEyeState {
 /// Per-frame snapshot driving the layered Action Mode reticle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ReticleState {
+    /// The crosshair, or the stealth eye in its place, is on the screen.
     pub visible: bool,
     pub allegiance: ReticleAllegiance,
     pub opacity: f32,
@@ -199,13 +200,28 @@ pub(crate) fn reticle_color(allegiance: ReticleAllegiance, opacity: f32) -> Colo
     }
 }
 
+impl ReticleState {
+    /// The crosshair's colour this frame.
+    fn color(&self) -> Color {
+        if self.head_aim {
+            headshot_color(self.opacity)
+        } else {
+            reticle_color(self.allegiance, self.opacity)
+        }
+    }
+}
+
 /// Evaluates the current frame's [`ReticleState`] from [`Game`].
 pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
     // The ability wheel opens where the crosshair is.
-    let visible = action_view(g) && !g.rig.cursor_free && !g.ability_wheel.open;
+    let in_view = action_view(g) && !g.rig.cursor_free && !g.ability_wheel.open;
 
     let opacity = g.menu.gameplay.action_reticle_opacity.clamp(0.1, 1.0);
     let me = g.world.unit(PLAYER);
+    // Out of combat there is no crosshair. The stealth eye still shows there,
+    // because it tells whether an enemy notices the player.
+    let fighting = me.is_some_and(|m| m.in_combat);
+    let visible = in_view && (fighting || me.is_some_and(|m| m.stealthed));
     let reach_cm = g.world.ability(g.basic).map_or(400, |d| d.range.max(400)) as f32;
 
     let mut allegiance = ReticleAllegiance::Empty;
@@ -271,7 +287,10 @@ pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
         g.aim_zoom.amount,
         g.reticle_bloom,
     );
-    let heavy_charge = g.attack_charge.charge_progress(g.world.now);
+    let heavy_charge = g
+        .attack_charge
+        .charge_progress(g.world.now)
+        .filter(|_| fighting);
 
     let stealth_eye = me.filter(|m| m.stealthed).map(|m| {
         let in_combat = m.in_combat
@@ -421,6 +440,126 @@ struct ActionReticleRoot;
 #[derive(Component)]
 struct ReticleDot;
 
+/// A piece of the crosshair that SWTOR's own art draws.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+enum ReticleArt {
+    /// The ring of four arcs.
+    Ring,
+    /// The rounded square around the ring while a target is locked.
+    Lock,
+}
+
+/// The game's pictures for the crosshair, from its macrobinoculars view. Each
+/// line is a name, a movie and the size of the piece there.
+const RETICLE_SPRITES: &str = "\
+reticle.ring bwaui_overlay_macrobinoculars 82x80@0
+reticle.lock bwaui_overlay_macrobinoculars 52x52@0
+";
+
+/// Whether the crosshair's pictures were read. Without them, plain bars and
+/// corners draw the crosshair.
+#[derive(Resource, Default)]
+struct ReticlePictures {
+    tried: bool,
+    ready: bool,
+}
+
+/// Takes the colour out of a picture and keeps its shading and its dark edge,
+/// so the crosshair can be tinted in any colour.
+fn whiten(rgba: &mut [u8]) {
+    let level = |p: &[u8]| p[0].max(p[1]).max(p[2]);
+    let peak = rgba
+        .chunks_exact(4)
+        .filter(|p| p[3] > 0)
+        .map(level)
+        .max()
+        .unwrap_or(0);
+    if peak == 0 {
+        return;
+    }
+    for p in rgba.chunks_exact_mut(4) {
+        let v = (u32::from(level(p)) * 255 / u32::from(peak)).min(255) as u8;
+        p[..3].fill(v);
+    }
+}
+
+/// The sides of the ring and of the lock's square, in UI pixels.
+fn reticle_sides(scale: f32, pulse: f32) -> (f32, f32) {
+    let ring = (34.0 * scale + 14.0 * pulse).max(14.0);
+    (ring, ring * 1.3)
+}
+
+/// Reads the crosshair's pictures once, as soon as the game's files are open.
+fn load_reticle_art(
+    install: Option<Res<viewer::SharedInstall>>,
+    mut pictures: ResMut<ReticlePictures>,
+    mut images: ResMut<Assets<Image>>,
+    mut parts: Query<(&ReticleArt, &mut ImageNode)>,
+) {
+    let Some(install) = install.filter(|_| !pictures.tried) else {
+        return;
+    };
+    pictures.tried = true;
+    let mut cuts = viewer_hud::uiart::cut_sprites(&install.0, RETICLE_SPRITES);
+    if cuts.len() != 2 {
+        warn!("crosshair: the game's pictures could not be read");
+        return;
+    }
+    for (name, cut) in &mut cuts {
+        whiten(&mut cut.rgba);
+        let picture = viewer_hud::uiart::texture(&mut images, cut);
+        let wanted = match *name {
+            "reticle.ring" => ReticleArt::Ring,
+            _ => ReticleArt::Lock,
+        };
+        for (part, mut node) in &mut parts {
+            if *part == wanted {
+                node.image = picture.clone();
+            }
+        }
+    }
+    pictures.ready = true;
+}
+
+/// Places and tints the crosshair's pictures.
+fn update_reticle_art(
+    game: Res<Game>,
+    pictures: Res<ReticlePictures>,
+    mut parts: Query<(&ReticleArt, &mut Node, &mut ImageNode, &mut Visibility)>,
+) {
+    let rs = compute_reticle_state(&game);
+    let on = pictures.ready && rs.visible && rs.stealth_eye.is_none();
+    let (ring, lock) = reticle_sides(rs.scale, rs.light_pulse);
+    for (part, mut node, mut image, mut vis) in &mut parts {
+        let (side, shown, color) = match part {
+            ReticleArt::Ring => (ring, on, rs.color()),
+            ReticleArt::Lock => (
+                lock,
+                on && rs.locked,
+                Color::srgba(1.0, 1.0, 1.0, rs.opacity),
+            ),
+        };
+        let want = if shown {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        vis.set_if_neq(want);
+        if !shown {
+            continue;
+        }
+        if node.width != Val::Px(side) {
+            node.width = Val::Px(side);
+            node.height = Val::Px(side);
+            node.left = Val::Px(-side * 0.5);
+            node.top = Val::Px(-side * 0.5);
+        }
+        if image.color != color {
+            image.color = color;
+        }
+    }
+}
+
 #[derive(Component)]
 struct ReticleTick(u8); // 0=Top, 1=Bottom, 2=Left, 3=Right
 
@@ -524,7 +663,7 @@ const CARDINALS: [(&str, f32); 8] = [
 const COMPASS_MARKER_SLOTS: usize = 8;
 
 #[derive(Resource, Default)]
-struct ActionHudAnim {
+pub(crate) struct ActionHudAnim {
     ooc_alpha: f32,
     endurance_alpha: f32,
     /// From 1 to 0 after the player had too little endurance for something.
@@ -573,16 +712,25 @@ struct CoverMarkAssets {
     cooling: Handle<StandardMaterial>,
 }
 
+/// Reads each simulation step's events, because a slow frame can hold two
+/// steps and the world keeps only the last one's events.
+pub(crate) fn note_events(game: Res<Game>, mut anim: ResMut<ActionHudAnim>) {
+    anim.read_events(&game.world);
+}
+
 pub struct ActionHudPlugin;
 
 impl Plugin for ActionHudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ActionHudAnim>()
+            .init_resource::<ReticlePictures>()
             .add_systems(Startup, (setup_action_hud, setup_cover_marker))
             .add_systems(
                 Update,
                 (
+                    load_reticle_art,
                     update_reticle_and_prompt,
+                    update_reticle_art,
                     update_minimal_hud,
                     update_compass,
                     update_endurance_and_marks,
@@ -612,6 +760,18 @@ fn setup_action_hud(mut commands: Commands) {
             Visibility::Hidden,
         ))
         .with_children(|root| {
+            // The game's own ring and lock square
+            for part in [ReticleArt::Ring, ReticleArt::Lock] {
+                root.spawn((
+                    part,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        ..default()
+                    },
+                    ImageNode::default(),
+                    Visibility::Hidden,
+                ));
+            }
             // Center dot
             root.spawn((
                 ReticleDot,
@@ -1387,7 +1547,7 @@ fn update_cover_marker(
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_reticle_and_prompt(
-    game: Res<Game>,
+    (game, pictures): (Res<Game>, Res<ReticlePictures>),
     loading: Query<(), With<crate::LoadingScreen>>,
     mut vis_set: ParamSet<(
         Query<&mut Visibility, With<ActionReticleRoot>>,
@@ -1434,11 +1594,9 @@ fn update_reticle_and_prompt(
         }
     }
     if rs.visible {
-        let col = if rs.head_aim {
-            headshot_color(rs.opacity)
-        } else {
-            reticle_color(rs.allegiance, rs.opacity)
-        };
+        let col = rs.color();
+        // The game's pictures take the place of the bars and the corners.
+        let art = pictures.ready;
         let stealthed = rs.stealth_eye.is_some();
         if let Ok((mut node, mut bg, mut vis)) = vis_set.p2().single_mut() {
             // The dot grows while the crosshair is on the target's head.
@@ -1458,7 +1616,7 @@ fn update_reticle_and_prompt(
         let tick_len = (7.0 * rs.scale).clamp(4.0, 10.0);
         for (tick, mut node, mut bg, mut vis) in &mut vis_set.p3() {
             bg.0 = col;
-            *vis = if stealthed {
+            *vis = if stealthed || art {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited
@@ -1496,7 +1654,7 @@ fn update_reticle_and_prompt(
         };
         for (br, mut node, mut border, mut vis) in &mut vis_set.p4() {
             *border = BorderColor::all(b_col);
-            *vis = if rs.soft_targeted && !stealthed {
+            *vis = if rs.soft_targeted && !stealthed && !art {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -1522,7 +1680,7 @@ fn update_reticle_and_prompt(
         }
         if let Ok((mut node, mut vis)) = vis_set.p5().single_mut() {
             node.top = Val::Px(-b_off - 15.0);
-            *vis = if rs.locked && !stealthed {
+            *vis = if rs.locked && !stealthed && !art {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -1902,6 +2060,12 @@ mod tests {
         g.world.set_rules(sim::Rules::default());
         g.rig.mode = Mode::Action;
         g.rig.cursor_free = false;
+        g.world
+            .units
+            .iter_mut()
+            .find(|u| u.id == PLAYER)
+            .unwrap()
+            .in_combat = true;
         assert!(compute_reticle_state(&g).visible);
 
         // Freeing the cursor (AltLeft / FreeCursor) must immediately hide the reticle.
@@ -1911,6 +2075,45 @@ mod tests {
         g.rig.cursor_free = false;
         g.ability_wheel.open();
         assert!(!compute_reticle_state(&g).visible);
+    }
+
+    #[test]
+    fn the_crosshair_shows_only_in_combat() {
+        let mut g = fight();
+        g.rig.cursor_free = false;
+        assert!(!compute_reticle_state(&g).visible);
+        g.world.units[0].in_combat = true;
+        assert!(compute_reticle_state(&g).visible);
+        // The stealth eye shows out of combat too.
+        g.world.units[0].in_combat = false;
+        g.world.units[0].stealthed = true;
+        let rs = compute_reticle_state(&g);
+        assert!(rs.visible && rs.stealth_eye.is_some());
+    }
+
+    #[test]
+    fn the_crosshair_picture_turns_white_and_keeps_its_dark_edge() {
+        let mut p = [60, 160, 120, 255, 0, 0, 0, 90, 30, 80, 60, 200];
+        whiten(&mut p);
+        assert_eq!(p, [255, 255, 255, 255, 0, 0, 0, 90, 127, 127, 127, 200]);
+        assert_eq!(
+            viewer_hud::uiart::read_sprites(RETICLE_SPRITES)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    /// Needs the game's files, and does nothing without them.
+    #[test]
+    fn the_games_crosshair_pictures_read_from_the_install() {
+        let Some(install) = tor_vfs::Install::find().and_then(|r| tor_vfs::Install::open(&r).ok())
+        else {
+            return;
+        };
+        let cuts = viewer_hud::uiart::cut_sprites(&install, RETICLE_SPRITES);
+        let sizes: Vec<_> = cuts.iter().map(|(n, c)| (*n, c.width, c.height)).collect();
+        assert_eq!(sizes, [("reticle.ring", 82, 80), ("reticle.lock", 52, 52)]);
     }
 
     #[test]
@@ -2062,6 +2265,8 @@ mod tests {
         app.insert_resource(crate::config::new_game(false));
         app.insert_resource(Time::<()>::default());
         app.init_resource::<ActionHudAnim>();
+        app.init_resource::<ReticlePictures>();
+        app.init_resource::<Assets<Image>>();
         app.init_resource::<UiScale>();
         app.init_resource::<Assets<Mesh>>();
         app.init_resource::<Assets<StandardMaterial>>();
@@ -2069,7 +2274,9 @@ mod tests {
         app.add_systems(
             Update,
             (
+                load_reticle_art,
                 update_reticle_and_prompt,
+                update_reticle_art,
                 update_minimal_hud,
                 update_compass,
                 update_endurance_and_marks,
