@@ -12,6 +12,7 @@ pub mod galaxy_map;
 pub mod gifts;
 pub mod hydra;
 pub mod item_catalog;
+pub mod letter_links;
 pub mod loadout_slots;
 pub mod mail;
 pub mod mission_watch;

@@ -2,8 +2,8 @@
 //!
 //! Two things put a letter there. A mission script's `Send Mail` command names
 //! a mail record, and a script's item that found the bag full waits in a
-//! letter. The install holds the letters' words, but nothing in it tells
-//! which of them a script's letter name means, so [`LetterTexts::script`] says so.
+//! letter. The install holds the letters' words, and [`crate::letter_links`]
+//! knows which of them belong to a script's letter name.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -63,11 +63,14 @@ pub struct LetterTexts {
 }
 
 impl LetterTexts {
-    /// The texts of the letter `record` that a mission script sends. The
-    /// install names the sender of the game's own mail. The letter's title and
-    /// text are not in the files, so the title is `mission`'s and the text
-    /// says what is missing.
+    /// The texts of the letter `record` that a mission script sends. Where it
+    /// is not known which texts are the letter's own, the sender is the one of
+    /// the game's own mail, the title is `mission`'s and the text says what is
+    /// missing.
     pub fn script(install: Option<&Install>, record: &str, mission: Option<&str>) -> Self {
+        if let Some(texts) = install.and_then(|i| crate::letter_links::texts(i, record)) {
+            return texts;
+        }
         let [sender, mail] = shipped(install, [TEXT_SYSTEM_SENDER, TEXT_MAIL]);
         Self {
             sender: sender.unwrap_or_else(|| "System".into()),
