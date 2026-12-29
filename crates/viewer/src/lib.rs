@@ -23,6 +23,7 @@ pub mod fsr;
 pub mod garment;
 pub mod garment_scrolling;
 pub mod glass;
+pub mod grass;
 pub mod hair;
 pub mod hologram;
 pub mod ice;
@@ -711,6 +712,7 @@ mod tests {
         // Leaves and blades lie many layers deep, so the prepass keeps the
         // hidden ones from being lit.
         assert_draws_depth::<vegetation::VegetationMaterial>("VegetationMaterial");
+        assert_draws_depth::<grass::GrassMaterial>("GrassMaterial");
 
         assert_flags::<terrain_hms::HmsTerrainMaterial>("HmsTerrainMaterial", true, false);
         assert_flags::<terrain_splat::TerrainSplatMaterial>("TerrainSplatMaterial", true, false);

@@ -2,14 +2,19 @@
 //! (`swtor_world::detail`), built in chunks around the camera on worker
 //! threads and dropped again behind it.
 //!
-//! Each blade is drawn as a single 2-triangle billboard quad cut from its
-//! kind's sprite sheet, with an upward normal so it shades like the ground it
-//! stands on, and oriented around its foot toward the camera in XZ by
-//! `vegetation_vertex.wgsl`.
+//! Each blade is one card of two triangles cut from its kind's sprite sheet.
+//! It is lit like the ground it stands on, and `grass.wgsl` turns it to face
+//! the camera. A chunk's blades are dealt out to five batches that reach
+//! different distances (`viewer::grass::batch_reaches`), so a field thins out
+//! with distance. The batches of one kind share three meshes, and each mesh is
+//! hidden once the camera is past the reach of its last batch.
 //!
 //! Pebbles, twigs and other painted models are entities that share their
 //! model's meshes and materials, so the renderer draws all of one model
 //! together. A model is read when the first chunk that uses it is built.
+//!
+//! Neither blades nor scattered models cast shadows, as in the game.
+//! `OPENHERO_GRASS_SHADOWS=1` lets the scattered models cast them, to compare.
 //!
 //! The Graphics page sets the blade count (Ground Clutter and Grass Quality)
 //! and the reach (Grass Render Distance), live. `OPENHERO_GRASS_DENSITY`
@@ -19,6 +24,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 
@@ -26,15 +32,16 @@ use swtor_world::detail::{
     BillboardKind, Blade, ModelKind, ScatteredModel, scatter, scatter_models,
 };
 use swtor_world::terrain::PlacedTile;
+use viewer::grass::{BATCHES, GrassMaterial, GrassMesh, batch_reaches, sinks_between};
 
 /// Grid cells a chunk spans on a side (a tile has 63): 32 m.
 const CHUNK_CELLS: usize = 16;
 /// Chunks started a frame, and at most in flight at once.
 const STARTS_PER_FRAME: usize = 3;
 const IN_FLIGHT: usize = 6;
-/// Maximum distance in metres at which near grass casts shadows when
-/// `DYDShadowCastEnabled` is active.
-const GRASS_SHADOW_DISTANCE: f32 = 30.0;
+/// The last batch of each mesh that a kind's blades are split into. The first
+/// mesh holds batches 0 and 1, the second 2 and 3, and the third 4.
+const LAST_BATCHES: [usize; 3] = [1, 3, BATCHES - 1];
 /// The most scattered models a chunk draws. At the game's own density 16 of
 /// the 11,281 chunks of the four areas with the most of them hold more. Such
 /// a chunk leaves some out evenly.
@@ -66,24 +73,22 @@ fn reach_override() -> Option<f32> {
     })
 }
 
-/// `OPENHERO_GRASS_SHADOWS`, when set (`0`/`false` or `1`/`true`).
-fn shadow_cast_override() -> Option<bool> {
-    static VAL: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+/// Whether scattered models cast shadows. The game's do not, so only
+/// `OPENHERO_GRASS_SHADOWS=1` turns them on.
+fn models_cast_shadows() -> bool {
+    static VAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *VAL.get_or_init(|| {
-        std::env::var("OPENHERO_GRASS_SHADOWS")
-            .ok()
-            .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "yes" | "on" => Some(true),
-                "0" | "false" | "no" | "off" => Some(false),
-                _ => None,
-            })
+        models_cast_shadows_from(std::env::var("OPENHERO_GRASS_SHADOWS").ok().as_deref())
     })
 }
 
-/// Whether near grass chunks cast shadows (`DYDShadowCastEnabled`): the
-/// override, or enabled when shadows are on and grass quality is High.
-fn grass_shadows_enabled(graphics: &input::options::Graphics) -> bool {
-    shadow_cast_override().unwrap_or(graphics.shadows && graphics.grass_quality >= 2)
+fn models_cast_shadows_from(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 /// The share of painted blades drawn: the override, or the Graphics page's.
@@ -100,18 +105,27 @@ fn reach(graphics: &input::options::Graphics) -> f32 {
 #[derive(Clone)]
 struct Kind {
     detail: BillboardKind,
-    material: Handle<StandardMaterial>,
+    /// Its sprite sheet.
+    texture: Handle<Image>,
 }
 
 /// A chunk: tile index and chunk column and row.
 type ChunkKey = (usize, usize, usize);
 
-/// The built geometry of one chunk: one mesh + precomputed AABB per kind,
-/// and where each scattered model stands, by its place in
-/// [`GrassField::models`].
+/// The built geometry of one chunk: its meshes of blades, and where each
+/// scattered model stands, by its place in [`GrassField::models`].
 struct ChunkMeshes {
-    meshes: Vec<(usize, Mesh, Option<bevy::camera::primitives::Aabb>)>,
+    meshes: Vec<BladeMesh>,
     models: Vec<(usize, Vec<ScatteredModel>)>,
+}
+
+/// Some batches of one kind's blades in one chunk.
+struct BladeMesh {
+    /// Its kind, by its place in [`GrassField::kinds`].
+    kind: usize,
+    batches: GrassMesh,
+    mesh: Mesh,
+    aabb: bevy::camera::primitives::Aabb,
 }
 
 /// One kind of scattered model.
@@ -154,7 +168,6 @@ pub struct ScatterChunk {
     /// The box around where its models stand, in metres.
     min: Vec3,
     max: Vec3,
-    casts_shadows: bool,
 }
 
 impl ScatterChunk {
@@ -181,6 +194,8 @@ pub struct StreamScratch {
 pub struct GrassField {
     tiles: Arc<Vec<PlacedTile>>,
     kinds: Arc<Vec<Kind>>,
+    /// The material of each of `kinds`, once [`stream`] has made them.
+    materials: Vec<Handle<GrassMaterial>>,
     install: Option<Arc<tor_vfs::Install>>,
     models: Arc<Vec<Model>>,
     /// The parts of each of `models`, once the main thread has them.
@@ -212,7 +227,6 @@ pub fn setup(
     area_bytes: &[u8],
     tiles: &[PlacedTile],
     outdoor_ramp: viewer::uber::SwtorRoomHandle,
-    materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     mut load_texture: impl FnMut(&str, &mut Assets<Image>) -> Option<Handle<Image>>,
     graphics: &input::options::Graphics,
@@ -231,25 +245,7 @@ pub fn setup(
         let Some(texture) = load_texture(path, images) else {
             continue;
         };
-        let material = materials.add(StandardMaterial {
-            base_color_texture: Some(texture),
-            alpha_mode: AlphaMode::Mask(0.4),
-            // Not double-sided: that would turn the back face's normal
-            // down and darken half of every blade. Both faces are drawn.
-            double_sided: false,
-            cull_mode: None,
-            perceptual_roughness: 0.95,
-            reflectance: 0.05,
-            ..default()
-        });
-        // Register gentle wind sway parameters so grass meshes carrying
-        // `ATTRIBUTE_SWAY` animate in `vegetation_vertex.wgsl`.
-        viewer::vegetation::register_wind(
-            material.id(),
-            [1.0, 1.0, 1.6, 4.0],
-            [5.0, 1.0, 0.0, 0.0],
-        );
-        kinds.push(Kind { detail, material });
+        kinds.push(Kind { detail, texture });
     }
     let models: Vec<Model> = swtor_world::detail::area_models(area_bytes)
         .into_iter()
@@ -292,6 +288,7 @@ pub fn setup(
     commands.insert_resource(GrassField {
         tiles: Arc::new(tiles.to_vec()),
         kinds: Arc::new(kinds),
+        materials: Vec::new(),
         install: Some(install.clone()),
         drawn: vec![None; models.len()],
         models: Arc::new(models),
@@ -314,11 +311,8 @@ pub fn stream(
     field: Option<ResMut<GrassField>>,
     camera: Query<&Transform, With<viewer::MainCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<GrassMaterial>>,
     game: Res<crate::Game>,
-    mut fades: Query<
-        &mut viewer::vegetation::VegetationDistanceFade,
-        With<viewer::vegetation::VegetationMesh>,
-    >,
     mut scratch: Local<StreamScratch>,
 ) {
     let _slow = crate::SlowSystem::new("grass::stream");
@@ -359,6 +353,21 @@ pub fn stream(
     let has_pending = !field.pending.is_empty() || !field.waiting.is_empty();
     if !field_added && !moved && !reach_changed && !density_changed && !has_pending {
         return;
+    }
+
+    if field.materials.len() != field.kinds.len() {
+        let field = &mut *field;
+        field.materials = field
+            .kinds
+            .iter()
+            .map(|kind| materials.add(GrassMaterial::new(kind.texture.clone(), &field.ramp, reach)))
+            .collect();
+    } else if reach_changed {
+        for handle in &field.materials {
+            if let Some(mut material) = materials.get_mut(handle) {
+                material.set_reach(reach);
+            }
+        }
     }
 
     // A chunk is 32 m across: count its half-diagonal into the reach.
@@ -408,20 +417,7 @@ pub fn stream(
             commands.run_system_cached(take_read_models);
         }
     }
-    let fade_end = reach;
-    let fade_start = (fade_end - 10.0).max(5.0);
-    let grass_fade = viewer::vegetation::VegetationDistanceFade {
-        start: fade_start,
-        end: fade_end,
-    };
     let mut finished_any = false;
-    let shadow_dist_sq = (GRASS_SHADOW_DISTANCE + 23.0) * (GRASS_SHADOW_DISTANCE + 23.0);
-    let cast_shadows = grass_shadows_enabled(&graphics);
-    if reach_changed {
-        for mut f in &mut fades {
-            *f = grass_fade;
-        }
-    }
     for (key, built) in scratch.done.drain(..) {
         finished_any = true;
         field.pending.remove(&key);
@@ -433,27 +429,25 @@ pub fn stream(
             continue;
         }
         let mut entities = Vec::new();
-        for (kind, mesh, aabb) in built.meshes {
-            let material = field.kinds[kind].material.clone();
-            let mut ent = commands.spawn((
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(material),
+        for blades in built.meshes {
+            let entity = commands.spawn((
+                Mesh3d(meshes.add(blades.mesh)),
+                MeshMaterial3d(field.materials[blades.kind].clone()),
                 Transform::IDENTITY,
                 Visibility::Inherited,
-                viewer::vegetation::VegetationMesh,
-                grass_fade,
-                viewer::uber::RoomLighting(field.ramp.clone()),
+                blades.batches,
+                blades.aabb,
+                bevy::camera::visibility::NoAutoAabb,
+                bevy::light::NotShadowCaster,
             ));
-            if !cast_shadows || dist_sq > shadow_dist_sq {
-                ent.insert(bevy::light::NotShadowCaster);
-            }
-            if let Some(aabb) = aabb {
-                ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
-            }
-            entities.push(ent.id());
+            entities.push(entity.id());
         }
-        let casts = cast_shadows && dist_sq <= shadow_dist_sq;
-        entities.extend(spawn_models(&mut commands, &field, &built.models, casts));
+        entities.extend(spawn_models(
+            &mut commands,
+            &field,
+            &built.models,
+            models_cast_shadows(),
+        ));
         if entities.is_empty() {
             field.empty.insert(key);
             if let Some(old_entities) = field.loaded.remove(&key) {
@@ -536,89 +530,38 @@ pub fn stream(
     }
 }
 
-/// Hides each grass chunk that is all past its fade distance: every blade of it
-/// is invisible there, and chunks stay loaded a while behind the camera. Runs
-/// after the camera has moved and before Bevy works out what is visible.
-/// Also toggles `NotShadowCaster` on near grass chunks according to
-/// `DYDShadowCastEnabled` (`grass_shadows_enabled`).
+/// Hides each mesh of blades once all its batches have sunk into the ground,
+/// and each chunk's scattered models past the reach, because chunks stay loaded
+/// a while behind the camera. Runs after the camera has moved and before Bevy
+/// works out what is visible.
 pub fn hide_faded(
-    mut commands: Commands,
     camera: Query<&Transform, With<viewer::MainCamera>>,
     game: Option<Res<crate::Game>>,
     pending: Option<Res<crate::area_stream::PendingPropMaterials>>,
-    dir_lights: Query<&DirectionalLight, Without<viewer::vegetation::VegetationMesh>>,
-    mut chunks: Query<
-        (
-            Entity,
-            &bevy::camera::primitives::Aabb,
-            &viewer::vegetation::VegetationDistanceFade,
-            &mut Visibility,
-            Has<bevy::light::NotShadowCaster>,
-        ),
-        With<viewer::vegetation::VegetationMesh>,
-    >,
-    mut scattered: Query<
-        (&mut ScatterChunk, &mut Visibility, &Children),
-        Without<viewer::vegetation::VegetationMesh>,
-    >,
-    suppressed: Query<(), With<viewer::vegetation::FoliageShadowSuppressed>>,
+    mut blades: Query<(&bevy::camera::primitives::Aabb, &GrassMesh, &mut Visibility)>,
+    mut scattered: Query<(&ScatterChunk, &mut Visibility), Without<GrassMesh>>,
 ) {
-    let Ok(cam) = camera.single() else { return };
+    let (Ok(cam), Some(game)) = (camera.single(), game) else {
+        return;
+    };
     let hide_outdoor = pending.as_deref().is_some_and(|p| p.hide_outdoor);
-    let dir_shadows_active =
-        dir_lights.is_empty() || dir_lights.iter().any(|l| l.shadow_maps_enabled);
-    let cast_shadows = dir_shadows_active
-        && game
-            .as_ref()
-            .is_some_and(|g| grass_shadows_enabled(&g.menu.gameplay.graphics));
-    let model_reach = game
-        .as_ref()
-        .map_or(f32::INFINITY, |g| reach(&g.menu.gameplay.graphics));
-    for (mut chunk, mut visibility, models) in &mut scattered {
-        let dist = chunk.distance(cam.translation);
-        visibility.set_if_neq(if hide_outdoor || dist > model_reach {
-            Visibility::Hidden
-        } else {
+    let shown = |near: bool| {
+        if near && !hide_outdoor {
             Visibility::Inherited
-        });
-        let slack = if chunk.casts_shadows { 2.0 } else { 0.0 };
-        let casts = cast_shadows && dist <= GRASS_SHADOW_DISTANCE + slack;
-        if casts == chunk.casts_shadows {
-            continue;
+        } else {
+            Visibility::Hidden
         }
-        chunk.casts_shadows = casts;
-        for model in models.iter() {
-            if !casts {
-                commands.entity(model).insert(bevy::light::NotShadowCaster);
-            } else if !suppressed.contains(model) {
-                commands
-                    .entity(model)
-                    .remove::<bevy::light::NotShadowCaster>();
-            }
-        }
+    };
+    let reach = reach(&game.menu.gameplay.graphics);
+    for (chunk, mut visibility) in &mut scattered {
+        visibility.set_if_neq(shown(chunk.distance(cam.translation) <= reach));
     }
-    for (entity, aabb, fade, mut visibility, has_no_shadow) in &mut chunks {
+    let gone = batch_reaches(reach).map(|batch| sinks_between(batch).1);
+    for (aabb, mesh, mut visibility) in &mut blades {
+        // The shader measures along the ground too.
         let gap = (Vec3::from(aabb.center) - cam.translation).abs() - Vec3::from(aabb.half_extents);
-        let dist = gap.max(Vec3::ZERO).length();
-        visibility.set_if_neq(if hide_outdoor || dist > fade.end + 1.0 {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        });
-        if game.is_some() {
-            let should_not_cast = if has_no_shadow {
-                !cast_shadows || dist > GRASS_SHADOW_DISTANCE
-            } else {
-                !cast_shadows || dist > GRASS_SHADOW_DISTANCE + 2.0
-            };
-            if should_not_cast && !has_no_shadow {
-                commands.entity(entity).insert(bevy::light::NotShadowCaster);
-            } else if !should_not_cast && has_no_shadow {
-                commands
-                    .entity(entity)
-                    .remove::<bevy::light::NotShadowCaster>();
-            }
-        }
+        let distance = Vec2::new(gap.x, gap.z).max(Vec2::ZERO).length();
+        visibility.set_if_neq(shown(distance <= gone[mesh.last_batch]));
     }
 }
 
@@ -638,8 +581,24 @@ fn build_chunk(
         if blades.is_empty() {
             continue;
         }
-        let (mesh, aabb) = blade_mesh(&blades, kind);
-        out.push((k, mesh, aabb));
+        let mut first = 0;
+        for last_batch in LAST_BATCHES {
+            let batches = first..=last_batch;
+            first = last_batch + 1;
+            let dealt = blades
+                .iter()
+                .enumerate()
+                .map(|(n, blade)| (n % BATCHES, blade))
+                .filter(|(batch, _)| batches.contains(batch));
+            if let Some((mesh, aabb)) = blade_mesh(dealt, kind) {
+                out.push(BladeMesh {
+                    kind: k,
+                    batches: GrassMesh { last_batch },
+                    mesh,
+                    aabb,
+                });
+            }
+        }
     }
     ChunkMeshes {
         meshes: out,
@@ -821,11 +780,7 @@ fn spawn_models(
     }
     let (min, max) = bounds?;
     let mut parent = commands.spawn((
-        ScatterChunk {
-            min,
-            max,
-            casts_shadows,
-        },
+        ScatterChunk { min, max },
         Transform::IDENTITY,
         Visibility::Inherited,
     ));
@@ -871,86 +826,74 @@ fn spawn_models(
     Some(parent.id())
 }
 
-/// Converts a display-space (sRGB) colour channel to linear so Bevy's linear
-/// `ATTRIBUTE_COLOR` multiply gives what the game's multiply in display space
-/// gives.
-fn srgb_to_linear(v: f32) -> f32 {
-    let c = v.clamp(0.0, 1.0);
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// Single 2-triangle billboard quad per blade, standing on its foot, with
-/// `ATTRIBUTE_SWAY` (0.0 at roots, 1.0 at tips) for wind sway and
-/// `ATTRIBUTE_FOOT` for camera-facing XZ rotation and distance culling in
-/// `vegetation_vertex.wgsl`.
-fn blade_mesh(blades: &[Blade], kind: &Kind) -> (Mesh, Option<bevy::camera::primitives::Aabb>) {
-    let n = blades.len() * 4;
-    let mut positions = Vec::with_capacity(n);
-    let mut normals = Vec::with_capacity(n);
-    let mut uvs = Vec::with_capacity(n);
-    let mut colours = Vec::with_capacity(n);
-    let mut sways = Vec::with_capacity(n);
-    let mut feet = Vec::with_capacity(n);
-    let mut indices = Vec::with_capacity(blades.len() * 6);
+/// One mesh of blades, each with the number of its batch, laid out for
+/// `grass.wgsl`. `None` when there are no blades.
+fn blade_mesh<'a>(
+    blades: impl Iterator<Item = (usize, &'a Blade)>,
+    kind: &Kind,
+) -> Option<(Mesh, bevy::camera::primitives::Aabb)> {
+    let mut feet = Vec::new();
+    let mut corners = Vec::new();
+    let mut sheet = Vec::new();
+    let mut ground = Vec::new();
+    let mut tints = Vec::new();
+    let mut indices = Vec::new();
     let mut min_pt = Vec3::splat(f32::INFINITY);
     let mut max_pt = Vec3::splat(f32::NEG_INFINITY);
     let (cols, rows) = (kind.detail.cells.0.max(1), kind.detail.cells.1.max(1));
-    for b in blades {
+    let share = |n: u32, of: u32| (n as f32 / of as f32 * 65535.0).round() as u16;
+    for (batch, b) in blades {
         let half = b.width * 0.5;
+        let (bottom, top) = (-b.sunk, b.height - b.sunk);
         let (col, row) = (b.cell % cols, (b.cell / cols) % rows);
-        let (mut u0, mut u1) = (col as f32 / cols as f32, (col + 1) as f32 / cols as f32);
+        let (mut u0, mut u1) = (share(col, cols), share(col + 1, cols));
         if b.flip {
             std::mem::swap(&mut u0, &mut u1);
         }
-        let (v_top, v_bottom) = (row as f32 / rows as f32, (row + 1) as f32 / rows as f32);
-        let foot = Vec3::new(b.foot.x, b.foot.y - b.sunk, b.foot.z);
-        let normal = b.normal.to_array();
-        // The game's shader multiplies the texture by the colour alone.
-        let [red, green, blue] = b.colour.map(|c| srgb_to_linear(f32::from(c) / 255.0));
-        let side = Vec3::X * half;
-        let up = Vec3::Y * b.height;
-        let base = positions.len() as u32;
-        let corners = [foot - side, foot + side, foot + side + up, foot - side + up];
-        for p in corners {
-            positions.push(p.to_array());
-        }
-        // Pad AABB in both X and Z so rotating the billboard around Y never
-        // exceeds the chunk bounds.
-        min_pt = min_pt.min(foot - Vec3::new(half, 0.0, half));
-        max_pt = max_pt.max(foot + Vec3::new(half, b.height, half));
-        normals.extend([normal, normal, normal, normal]);
-        uvs.extend([[u0, v_bottom], [u1, v_bottom], [u1, v_top], [u0, v_top]]);
-        colours.extend([[red, green, blue, 1.0]; 4]);
-        sways.extend([0.0f32, 0.0, 1.0, 1.0]);
-        feet.extend([[foot.x, foot.z]; 4]);
+        let (v_top, v_bottom) = (share(row, rows), share(row + 1, rows));
+        let [x, y, z] = b.normal.to_array().map(|c| (c * 127.0).round() as i8);
+        let [red, green, blue] = b.colour;
+        let foot = Vec3::from(b.foot.to_array());
+        let base = feet.len() as u32;
+        feet.extend([foot.to_array(); 4]);
+        corners.extend([[-half, bottom], [half, bottom], [half, top], [-half, top]]);
+        sheet.extend([[u0, v_bottom], [u1, v_bottom], [u1, v_top], [u0, v_top]]);
+        ground.extend([[x, y, z, 0]; 4]);
+        tints.extend([[red, green, blue, batch as u8]; 4]);
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        // The card turns around its foot, so it needs its width every way.
+        min_pt = min_pt.min(foot + Vec3::new(-half, bottom, -half));
+        max_pt = max_pt.max(foot + Vec3::new(half, top, half));
     }
-    let aabb = if positions.is_empty() {
-        None
+    if feet.is_empty() {
+        return None;
+    }
+    let indices = if feet.len() <= usize::from(u16::MAX) {
+        bevy::mesh::Indices::U16(indices.into_iter().map(|i| i as u16).collect())
     } else {
-        Some(bevy::camera::primitives::Aabb::from_min_max(min_pt, max_pt))
+        bevy::mesh::Indices::U32(indices)
     };
     let mut mesh = Mesh::new(
         bevy::render::render_resource::PrimitiveTopology::TriangleList,
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
-    mesh.insert_attribute(viewer::vegetation::ATTRIBUTE_SWAY, sways);
-    mesh.insert_attribute(viewer::vegetation::ATTRIBUTE_FOOT, feet);
-    if n <= u16::MAX as usize {
-        let u16_indices: Vec<u16> = indices.into_iter().map(|i| i as u16).collect();
-        mesh.insert_indices(bevy::mesh::Indices::U16(u16_indices));
-    } else {
-        mesh.insert_indices(bevy::mesh::Indices::U32(indices));
-    }
-    (mesh, aabb)
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, feet);
+    mesh.insert_attribute(viewer::grass::ATTRIBUTE_CORNER, corners);
+    mesh.insert_attribute(
+        viewer::grass::ATTRIBUTE_SHEET,
+        VertexAttributeValues::Unorm16x2(sheet),
+    );
+    mesh.insert_attribute(
+        viewer::grass::ATTRIBUTE_GROUND,
+        VertexAttributeValues::Snorm8x4(ground),
+    );
+    mesh.insert_attribute(
+        viewer::grass::ATTRIBUTE_TINT,
+        VertexAttributeValues::Unorm8x4(tints),
+    );
+    mesh.insert_indices(indices);
+    let aabb = bevy::camera::primitives::Aabb::from_min_max(min_pt, max_pt);
+    Some((mesh, aabb))
 }
 
 #[cfg(test)]
@@ -1012,17 +955,16 @@ mod tests {
                     lightness: [60.0, 0.0],
                 },
             },
-            material: Handle::default(),
+            texture: Handle::default(),
         };
         let key: ChunkKey = (0, 0, 0);
         let centre = Vec2::new(8.0, 8.0);
         let mut centres_map = HashMap::new();
         centres_map.insert(key, centre);
-        let mut game_g = input::options::Graphics::default();
-        let _ = &mut game_g;
         let field = GrassField {
             tiles: Arc::new(vec![placed]),
             kinds: Arc::new(vec![kind]),
+            materials: Vec::new(),
             install: None,
             models: Arc::new(Vec::new()),
             drawn: Vec::new(),
@@ -1042,6 +984,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<Mesh>();
+        app.init_asset::<GrassMaterial>();
         let mut game = crate::config::new_game(true);
         game.menu.gameplay.graphics.grass_quality = input::options::GRASS_QUALITY.len() - 1;
         game.menu.gameplay.graphics.grass_distance = 100;
@@ -1067,78 +1010,134 @@ mod tests {
         panic!("grass build task did not finish in time");
     }
 
-    #[test]
-    fn a_chunk_hides_only_once_all_of_it_has_faded() {
-        let mut app = App::new();
-        app.add_systems(Update, hide_faded);
-        let cam = app
+    fn move_camera(app: &mut App, x: f32) {
+        let mut q = app
             .world_mut()
-            .spawn((viewer::MainCamera, Transform::default()))
-            .id();
-        // Its nearest blade stands 10 m along x.
-        let chunk = app
-            .world_mut()
-            .spawn((
-                bevy::camera::primitives::Aabb::from_min_max(
-                    Vec3::new(10.0, 0.0, -16.0),
-                    Vec3::new(42.0, 1.0, 16.0),
-                ),
-                viewer::vegetation::VegetationMesh,
-                viewer::vegetation::VegetationDistanceFade {
-                    start: 40.0,
-                    end: 50.0,
-                },
-                Visibility::default(),
-            ))
-            .id();
-        // Gaps of 0, 49.5, 50.5 (within the slack), 52 m, and back again.
-        for (x, hidden) in [
-            (20.0, false),
-            (-39.5, false),
-            (-40.5, false),
-            (-42.0, true),
-            (0.0, false),
-        ] {
-            app.world_mut()
-                .get_mut::<Transform>(cam)
-                .unwrap()
-                .translation
-                .x = x;
-            app.update();
-            let shown = app.world().get::<Visibility>(chunk).unwrap();
-            assert_eq!(*shown == Visibility::Hidden, hidden, "camera at x = {x}");
-        }
+            .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
+        q.single_mut(app.world_mut()).unwrap().translation.x = x;
+        app.update();
     }
 
-    #[test]
-    fn every_corner_of_a_card_is_as_far_from_its_foot() {
-        let (field, _) = test_field();
-        let built = build_chunk(&field.tiles[0], &field.kinds, 0, 0, 1.0);
-        let (_, mesh, _) = &built.meshes[0];
-        let floats = |a| mesh.attribute(a).unwrap();
+    /// What one blade's four corners hold: feet, corners, places in the
+    /// sheet, ground normals and tints.
+    type Card = (
+        Vec<[f32; 3]>,
+        Vec<[f32; 2]>,
+        Vec<[u16; 2]>,
+        Vec<[i8; 4]>,
+        Vec<[u8; 4]>,
+    );
+
+    fn cards(mesh: &Mesh) -> Vec<Card> {
         let (
-            bevy::mesh::VertexAttributeValues::Float32x3(positions),
-            bevy::mesh::VertexAttributeValues::Float32x2(feet),
+            Some(VertexAttributeValues::Float32x3(feet)),
+            Some(VertexAttributeValues::Float32x2(corners)),
+            Some(VertexAttributeValues::Unorm16x2(sheet)),
+            Some(VertexAttributeValues::Snorm8x4(ground)),
+            Some(VertexAttributeValues::Unorm8x4(tints)),
         ) = (
-            floats(Mesh::ATTRIBUTE_POSITION),
-            floats(viewer::vegetation::ATTRIBUTE_FOOT),
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+            mesh.attribute(viewer::grass::ATTRIBUTE_CORNER),
+            mesh.attribute(viewer::grass::ATTRIBUTE_SHEET),
+            mesh.attribute(viewer::grass::ATTRIBUTE_GROUND),
+            mesh.attribute(viewer::grass::ATTRIBUTE_TINT),
         )
         else {
             panic!("grass attributes have other formats");
         };
-        assert!(!feet.is_empty() && feet.len() == positions.len());
         assert_eq!(feet.len() % 4, 0);
-        assert_eq!(mesh.indices().unwrap().len(), (feet.len() / 4) * 6);
-        let reach =
-            |i: usize| Vec2::new(positions[i][0], positions[i][2]).distance(Vec2::from(feet[i]));
-        for i in (0..feet.len()).step_by(4) {
-            assert!(reach(i) > 0.0);
-            for k in 1..4 {
-                assert_eq!(feet[i], feet[i + k]);
-                // Well inside the vertex shader's 0.25 m slack.
-                assert!((reach(i) - reach(i + k)).abs() < 0.001);
+        assert_eq!(mesh.indices().unwrap().len(), feet.len() / 4 * 6);
+        (0..feet.len())
+            .step_by(4)
+            .map(|i| {
+                let of = i..i + 4;
+                (
+                    feet[of.clone()].to_vec(),
+                    corners[of.clone()].to_vec(),
+                    sheet[of.clone()].to_vec(),
+                    ground[of.clone()].to_vec(),
+                    tints[of].to_vec(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_mesh_hides_once_its_last_batch_is_gone() {
+        let mut app = App::new();
+        // The reach is 100 m, so the batches are gone at 29, 38, 54, 75 and 94 m.
+        let mut game = crate::config::new_game(true);
+        game.menu.gameplay.graphics.grass_distance = 100;
+        app.insert_resource(game);
+        app.add_systems(Update, hide_faded);
+        app.world_mut()
+            .spawn((viewer::MainCamera, Transform::default()));
+        // The nearest blade stands 10 m along x.
+        let meshes = LAST_BATCHES.map(|last_batch| {
+            app.world_mut()
+                .spawn((
+                    bevy::camera::primitives::Aabb::from_min_max(
+                        Vec3::new(10.0, 0.0, -16.0),
+                        Vec3::new(42.0, 1.0, 16.0),
+                    ),
+                    GrassMesh { last_batch },
+                    Visibility::default(),
+                ))
+                .id()
+        });
+        for (x, shown) in [
+            (20.0, 3),
+            (-27.0, 3),
+            (-29.0, 2),
+            (-64.0, 2),
+            (-66.0, 1),
+            (-83.0, 1),
+            (-85.0, 0),
+            (0.0, 3),
+        ] {
+            move_camera(&mut app, x);
+            for (n, mesh) in meshes.iter().enumerate() {
+                let hidden = *app.world().get::<Visibility>(*mesh).unwrap() == Visibility::Hidden;
+                // The meshes are in order of their reach.
+                assert_eq!(hidden, n < 3 - shown, "mesh {n}, camera at x = {x}");
             }
         }
+    }
+
+    #[test]
+    fn the_meshes_of_a_chunk_hold_every_blade_once() {
+        let (field, _) = test_field();
+        let kind = &field.kinds[0].detail;
+        let blades = scatter(&field.tiles[0], kind, 0..16, 0..16, 1.0);
+        let built = build_chunk(&field.tiles[0], &field.kinds, 0, 0, 1.0);
+        assert_eq!(built.meshes.len(), LAST_BATCHES.len());
+        let mut feet = Vec::new();
+        let mut counts = [0usize; BATCHES];
+        for made in &built.meshes {
+            let (min, max) = (made.aabb.min(), made.aabb.max());
+            for (at, corners, _, _, tints) in cards(&made.mesh) {
+                let batch = usize::from(tints[0][3]);
+                assert!(batch <= made.batches.last_batch);
+                assert!(batch + 2 > made.batches.last_batch);
+                counts[batch] += 1;
+                assert!(at.iter().all(|foot| *foot == at[0]));
+                // The box holds the card whichever way it faces.
+                for [side, up] in corners {
+                    for turned in [Vec3::X * side, Vec3::Z * side] {
+                        let p = Vec3A::from(Vec3::from(at[0]) + turned + Vec3::Y * up);
+                        assert!(p.cmpge(min - 1e-3).all() && p.cmple(max + 1e-3).all());
+                    }
+                }
+                feet.push(at[0]);
+            }
+        }
+        let most = counts.iter().max().unwrap();
+        assert!(most - counts.iter().min().unwrap() <= 1, "{counts:?}");
+        let mut wanted: Vec<_> = blades.iter().map(|b| b.foot.to_array()).collect();
+        wanted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        feet.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert!(!wanted.is_empty());
+        assert_eq!(feet, wanted);
     }
 
     #[test]
@@ -1146,29 +1145,50 @@ mod tests {
         let (field, _) = test_field();
         let kind = &field.kinds[0];
         let built = build_chunk(&field.tiles[0], &field.kinds, 0, 0, 1.0);
-        let (_, mesh, _) = &built.meshes[0];
-        let (
-            Some(bevy::mesh::VertexAttributeValues::Float32x4(colours)),
-            Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)),
-        ) = (
-            mesh.attribute(Mesh::ATTRIBUTE_COLOR),
-            mesh.attribute(Mesh::ATTRIBUTE_POSITION),
-        )
-        else {
-            panic!("grass attributes have other formats");
-        };
         let [r, g, b] = kind.detail.tint.colour(0.0);
-        let linear = |c: u8| srgb_to_linear(f32::from(c) / 255.0);
-        let wanted = [linear(r), linear(g), linear(b), 1.0];
-        assert!(colours.iter().all(|c| *c == wanted), "no darker roots");
         // Its size is (100 + 32) / 2400 game units. A card is two sizes tall
         // and wide, and a tenth of a size of it is under the ground.
         let size = 132.0 / 2400.0 * 10.0;
-        for card in positions.chunks_exact(4) {
-            assert!((card[0][1] + 0.1 * size).abs() < 1e-4);
-            assert!((card[2][1] - 1.9 * size).abs() < 1e-4);
-            assert!((card[1][0] - card[0][0] - 2.0 * size).abs() < 1e-4);
+        for (_, corners, sheet, ground, tints) in cards(&built.meshes[0].mesh) {
+            assert!(tints.iter().all(|t| t[..3] == [r, g, b]), "no darker roots");
+            assert!(ground.iter().all(|n| *n == [0, 127, 0, 0]), "flat ground");
+            let wanted = [[-1.0, -0.1], [1.0, -0.1], [1.0, 1.9], [-1.0, 1.9]];
+            for (corner, wanted) in corners.iter().zip(wanted) {
+                assert!((corner[0] - wanted[0] * size).abs() < 1e-4);
+                assert!((corner[1] - wanted[1] * size).abs() < 1e-4);
+            }
+            // The one sprite covers the sheet, upright and maybe mirrored.
+            assert_eq!([sheet[0][1], sheet[2][1]], [65535, 0]);
+            assert_eq!(sheet[0][0], sheet[3][0]);
+            assert_eq!(sheet[0][0].abs_diff(sheet[1][0]), 65535);
         }
+    }
+
+    #[test]
+    fn a_new_reach_changes_the_materials_in_place() {
+        let (field, _) = test_field();
+        let mut app = test_app(field, 18.0);
+        step_until_idle(&mut app);
+        let look = |app: &App| {
+            let handles = app.world().resource::<GrassField>().materials.clone();
+            assert_eq!(handles.len(), 1);
+            let materials = app.world().resource::<Assets<GrassMaterial>>();
+            (
+                handles[0].clone(),
+                format!("{:?}", materials.get(&handles[0]).unwrap()),
+            )
+        };
+        let before = look(&app);
+        app.world_mut()
+            .resource_mut::<crate::Game>()
+            .menu
+            .gameplay
+            .graphics
+            .grass_distance = 60;
+        app.update();
+        let after = look(&app);
+        assert_eq!(before.0, after.0);
+        assert_ne!(before.1, after.1);
     }
 
     #[test]
@@ -1241,24 +1261,15 @@ mod tests {
             let casts = |&&c: &&Entity| world.get::<bevy::light::NotShadowCaster>(c).is_none();
             children.iter().filter(casts).count()
         };
-        assert_eq!(casting(&app), count, "near models cast shadows on High");
         // The chunk reaches to x = 16 and the setting to 100 m past it.
-        for (x, hidden, shadows) in [(60.0, false, 0), (122.0, true, 0), (30.0, false, count)] {
-            let mut q = app
-                .world_mut()
-                .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
-            q.single_mut(app.world_mut()).unwrap().translation.x = x;
-            app.update();
+        for (x, hidden) in [(60.0, false), (122.0, true), (30.0, false)] {
+            move_camera(&mut app, x);
             let shown = app.world().get::<Visibility>(parent).unwrap();
             assert_eq!(*shown == Visibility::Hidden, hidden, "camera at x = {x}");
-            assert_eq!(casting(&app), shadows, "camera at x = {x}");
+            assert_eq!(casting(&app), 0, "camera at x = {x}");
         }
         // Leaving takes every model away with the chunk.
-        let mut q = app
-            .world_mut()
-            .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
-        q.single_mut(app.world_mut()).unwrap().translation.x = 400.0;
-        app.update();
+        move_camera(&mut app, 400.0);
         assert!(children.iter().all(|c| app.world().get_entity(*c).is_err()));
     }
 
@@ -1317,14 +1328,7 @@ mod tests {
         assert!(!old_ents.is_empty());
 
         // Move closer without leaving the reach radius: entities stay intact.
-        {
-            let mut q = app
-                .world_mut()
-                .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
-            let mut t = q.single_mut(app.world_mut()).unwrap();
-            t.translation.x = 38.0;
-        }
-        app.update();
+        move_camera(&mut app, 38.0);
         let field = app.world().resource::<GrassField>();
         let cur_ents = field
             .loaded
@@ -1335,103 +1339,24 @@ mod tests {
     }
 
     #[test]
-    fn near_grass_casts_shadows_only_when_enabled_and_within_range() {
+    fn blades_never_cast_shadows() {
         let (field, key) = test_field();
-        // Start close (10 m from chunk centre) with High grass quality + shadows on.
+        // High grass quality with shadows on, 10 m from the chunk's centre.
         let mut app = test_app(field, 18.0);
         app.add_systems(Update, hide_faded.after(stream));
         step_until_idle(&mut app);
-
-        let ents = app
-            .world()
-            .resource::<GrassField>()
-            .loaded
-            .get(&key)
-            .expect("chunk loaded at 10 m")
-            .clone();
-        for &e in &ents {
-            assert!(
-                app.world().get::<bevy::light::NotShadowCaster>(e).is_none(),
-                "near grass should cast shadows on High when shadows are enabled"
-            );
-        }
-
-        // Move beyond GRASS_SHADOW_DISTANCE (30 m from the chunk's nearest edge):
-        // NotShadowCaster is added.
-        {
-            let mut q = app
-                .world_mut()
-                .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
-            let mut t = q.single_mut(app.world_mut()).unwrap();
-            t.translation.x = 78.0;
-        }
-        app.update();
-        for &e in &ents {
-            assert!(
-                app.world().get::<bevy::light::NotShadowCaster>(e).is_some(),
-                "distant grass should not cast shadows"
-            );
-        }
-
-        // Move back close, then disable shadows in graphics: NotShadowCaster is added.
-        {
-            let mut q = app
-                .world_mut()
-                .query_filtered::<&mut Transform, With<viewer::MainCamera>>();
-            let mut t = q.single_mut(app.world_mut()).unwrap();
-            t.translation.x = 18.0;
-        }
-        app.world_mut()
-            .resource_mut::<crate::Game>()
-            .menu
-            .gameplay
-            .graphics
-            .shadows = false;
-        app.update();
-        for &e in &ents {
-            assert!(
-                app.world().get::<bevy::light::NotShadowCaster>(e).is_some(),
-                "grass should not cast shadows when shadows are disabled"
-            );
+        let entities = app.world().resource::<GrassField>().loaded[&key].clone();
+        assert_eq!(entities.len(), LAST_BATCHES.len());
+        for e in entities {
+            assert!(app.world().get::<GrassMesh>(e).is_some());
+            assert!(app.world().get::<bevy::light::NotShadowCaster>(e).is_some());
         }
     }
 
     #[test]
-    fn grass_shadows_suppressed_when_dir_lights_disabled_indoors() {
-        let (field, key) = test_field();
-        let mut app = test_app(field, 18.0);
-        app.add_systems(Update, hide_faded.after(stream));
-        let sun = app
-            .world_mut()
-            .spawn(DirectionalLight {
-                shadow_maps_enabled: true,
-                ..default()
-            })
-            .id();
-        step_until_idle(&mut app);
-
-        let ents = app
-            .world()
-            .resource::<GrassField>()
-            .loaded
-            .get(&key)
-            .expect("chunk loaded")
-            .clone();
-        for &e in &ents {
-            assert!(app.world().get::<bevy::light::NotShadowCaster>(e).is_none());
-        }
-
-        // Entering a sealed interior disables directional sun shadows.
-        app.world_mut()
-            .get_mut::<DirectionalLight>(sun)
-            .unwrap()
-            .shadow_maps_enabled = false;
-        app.update();
-        for &e in &ents {
-            assert!(
-                app.world().get::<bevy::light::NotShadowCaster>(e).is_some(),
-                "grass should not cast shadows when directional sun shadows are disabled indoors"
-            );
-        }
+    fn scattered_models_cast_shadows_only_when_asked() {
+        assert!(!models_cast_shadows_from(None));
+        assert!(!models_cast_shadows_from(Some("0")));
+        assert!(models_cast_shadows_from(Some("1")));
     }
 }

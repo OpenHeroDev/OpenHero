@@ -594,6 +594,7 @@ fn main() {
     .add_plugins(viewer::terrain_hms::HmsTerrainPlugin)
     .add_plugins(viewer::terrain_splat::TerrainSplatPlugin)
     .add_plugins(viewer::vegetation::VegetationPlugin)
+    .add_plugins(viewer::grass::GrassPlugin)
     .add_plugins(viewer::tune::TuningPlugin)
     .add_plugins(StagesPlugin)
     .add_plugins(viewer::drawn::DrawnFramesPlugin)

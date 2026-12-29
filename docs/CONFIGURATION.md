@@ -273,6 +273,8 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_DRIVER_LOG` | Set it to `1` and each body that runs the animation driver prints its stance and the clips on its layers whenever they change. |
 | `OPENHERO_PROP_BUDGET`, `OPENHERO_TERRAIN_DISTANCE` | Override the visible prop budget and terrain draw distance. |
 | `OPENHERO_GRASS_DENSITY`, `OPENHERO_GRASS_DISTANCE` | Override terrain billboard grass density and streaming radius. |
+| `OPENHERO_GRASS_SHADOWS=1` | Lets the scattered stones and other small ground models cast shadows. Grass blades never cast them. |
+| `OPENHERO_GRASS_PREPASS=0` | Leaves grass out of the depth prepass, to compare. Every layer of grass is then lit. |
 | `OPENHERO_FOLIAGE_PREPASS=0` | Leaves trees and bushes out of the depth prepass, to compare. Every layer of leaves is then lit. |
 | `OPENHERO_SPAWN_AT`, `OPENHERO_SPAWN_TURN`, `OPENHERO_TAXI` | Start at `x,y,z[,yaw]` (metres), an initial heading in degrees, or an area's taxi point. |
 | `OPENHERO_NPC_STREAM_ALL`, `OPENHERO_NPC_STREAM_RADIUS`, `OPENHERO_SYNC_MATERIALS` | Opt-in NPC look streaming controls and synchronous material decode fallback. |

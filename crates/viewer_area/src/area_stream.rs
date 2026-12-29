@@ -5707,7 +5707,6 @@ fn spawn_area_ground(
                 &parsed.0.area_bytes,
                 &terrain_tiles,
                 room_ramps.outdoor.clone(),
-                materials,
                 images,
                 |path, images| load_terrain_cutout_image(&install, path, images),
                 &grass_graphics,

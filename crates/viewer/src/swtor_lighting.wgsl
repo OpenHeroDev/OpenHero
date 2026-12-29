@@ -626,6 +626,32 @@ fn swtor_fetch_directional_shadow_tiered(
     return mix(shadow, 1.0, fade_t);
 }
 
+/// The directional shadow with one tap in one cascade, as the game's grass
+/// reads it at every quality level.
+fn swtor_fetch_directional_shadow_single(
+    light_id: u32,
+    world_position: vec4<f32>,
+    world_normal: vec3<f32>,
+    view_z: f32,
+) -> f32 {
+    let light = &view_bindings::lights.directional_lights[light_id];
+    let n_cascades = (*light).num_cascades;
+    if n_cascades == 0u {
+        return 1.0;
+    }
+    let max_dist = (*light).cascades[n_cascades - 1u].far_bound;
+    let depth = -view_z;
+    if depth >= max_dist {
+        return 1.0;
+    }
+    var cascade = 0u;
+    while cascade + 1u < n_cascades && depth >= (*light).cascades[cascade].far_bound {
+        cascade = cascade + 1u;
+    }
+    let shadow = swtor_sample_cascade_pcf1(light_id, cascade, world_position, world_normal);
+    return mix(shadow, 1.0, smoothstep(max_dist * 0.78, max_dist, depth));
+}
+
 /// Default Medium-tier directional shadow fetch preserving the 5-argument signature.
 fn swtor_fetch_directional_shadow(
     light_id: u32,
@@ -1136,4 +1162,64 @@ fn swtor_vegetation_lighting(
     let emissive_atten = clamp(1.4 - fogged.w, 0.0, 1.0);
     let final_linear = swtor_srgb_to_linear(final_srgb) + in.material.emissive.rgb * emissive_atten;
     return vec4<f32>(final_linear, in.material.base_color.a);
+}
+
+/// The light on a blade of terrain grass in display space, before the fog. It
+/// is the light of `swtor_vegetation_lighting` with a single shadow tap and
+/// without lamps, which the game's grass does not take. `sun` is how much of
+/// the primary light the scrolling clouds let through.
+fn swtor_grass_lighting(
+    world_position: vec3<f32>,
+    N: vec3<f32>,
+    view_z: f32,
+    diffuse_srgb: vec3<f32>,
+    translucency: f32,
+    sun: f32,
+    ramp_tex: SwtorTexture,
+    ramp_samp: SwtorSampler,
+) -> vec3<f32> {
+    let ambient_srgb = swtor_linear_to_srgb(view_bindings::lights.ambient_color.rgb * 0.0012);
+    let n_dir = view_bindings::lights.n_directional_lights;
+    if n_dir == 0u {
+        return diffuse_srgb * max(ambient_srgb, vec3<f32>(0.25));
+    }
+    let room_params = swtor_read_room_params(ramp_tex);
+    let key_idx = swtor_primary_dir_light_index(n_dir);
+    let key = &view_bindings::lights.directional_lights[key_idx];
+    let casts_shadows =
+        ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
+    let room_light = swtor_resolve_world_room_light(
+        ramp_tex,
+        tex_load(ramp_tex, vec2<i32>(6, 3)).w,
+        normalize((*key).direction_to_light),
+        casts_shadows,
+    );
+    let L = room_light.xyz;
+    let ndotl = dot(N, L);
+    var shadow_term = sun * clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
+    if shadow_term > 0.0 && room_light.w > 0.5 {
+        shadow_term = shadow_term * swtor_fetch_directional_shadow_single(
+            key_idx, vec4<f32>(world_position, 1.0), N, view_z,
+        );
+    }
+
+    var key_col: vec3<f32>;
+    var room_ambient = vec3<f32>(0.0);
+    if room_params.w > 0.5 {
+        key_col = swtor_read_diffuse_tint(ramp_tex) * max(room_params.z, 0.25);
+    } else {
+        key_col = clamp(
+            swtor_linear_to_srgb((*key).color.rgb * 0.00025), vec3<f32>(0.05), vec3<f32>(2.0),
+        );
+        room_ambient = ambient_srgb;
+    }
+
+    let V = normalize(view_bindings::view.world_position - world_position);
+    let ramp_col = swtor_sample_ramp(ramp_tex, ramp_samp, ndotl, shadow_term);
+    let back_dot = pow(clamp(dot(-V, L), 0.0, 1.0), 6.0);
+    let backlit = ramp_col * (shadow_term * back_dot * translucency);
+    let lit_srgb = diffuse_srgb * (ramp_col * key_col + backlit + room_ambient);
+    let backlit_luma = dot(vec3<f32>(0.299, 0.587, 0.114), backlit);
+    let gamma = 1.08 - 0.13 * (ndotl * shadow_term + backlit_luma);
+    return pow(max(lit_srgb, vec3<f32>(1e-5)), vec3<f32>(gamma));
 }

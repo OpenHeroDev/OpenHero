@@ -252,6 +252,15 @@ pub(crate) struct WorldDrawMaterials<'w, 's> {
             &'static ViewVisibility,
         ),
     >,
+    grass: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            &'static MeshMaterial3d<viewer::grass::GrassMaterial>,
+            &'static ViewVisibility,
+        ),
+    >,
     uber: Query<
         'w,
         's,
@@ -404,7 +413,7 @@ fn count_mat<M: Material>(
 }
 
 /// The material kinds [`log_draw_stats`] counts, by their tag.
-const DRAW_KINDS: [&str; 16] = [
+const DRAW_KINDS: [&str; 17] = [
     "standard",
     "vegetation",
     "uber",
@@ -421,6 +430,7 @@ const DRAW_KINDS: [&str; 16] = [
     "creature",
     "uber hueable",
     "atlas",
+    "grass",
 ];
 
 /// Every five seconds with `OPENHERO_RENDER_STATS=1`: how many meshes the
@@ -573,6 +583,14 @@ pub(crate) fn log_draw_stats(
         &mut pairs,
         &mut visible,
     );
+    count_mat(
+        16,
+        &world_mats.grass,
+        &mut meshes,
+        &mut materials,
+        &mut pairs,
+        &mut visible,
+    );
     let props_seen = props.iter().filter(|v| v.get()).count();
     let kinds: Vec<String> = DRAW_KINDS
         .iter()
@@ -720,6 +738,7 @@ impl Plugin for MaterialChangeLogPlugin {
             viewer::uber::UberMaterial,
             viewer::uber_hueable::UberHueableMaterial,
             viewer::vegetation::VegetationMaterial,
+            viewer::grass::GrassMaterial,
             viewer::terrain_hms::HmsTerrainMaterial,
             viewer::terrain_splat::TerrainSplatMaterial,
             viewer::skydome::SkydomeMaterial,
