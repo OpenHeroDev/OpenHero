@@ -286,6 +286,20 @@ use FSR 1.0 instead. Lightsaber effects and dismemberment are on the Lightsaber
 Effects page of the Addons tab. Each option is explained in
 [Configuration](CONFIGURATION.md#graphics-settings).
 
+Dynamic Resolution keeps the game smooth in busy scenes. It lowers the resolution
+of the 3D world when the frame rate drops below the target, and raises it again
+when the graphics card has time to spare. The 3D world is drawn at 50% to 100% of
+the window's width and height, and the interface always stays at full resolution.
+
+1. Set Upscaler to FSR 1.0.
+2. Turn on Dynamic Resolution. The game then ignores Upscaling Quality.
+3. Choose a Target Frame Rate from 20 to 240, or leave it on Auto. Auto uses your
+   frame rate limit. If you have no limit, or the limit is higher than your
+   display's refresh rate, Auto uses the refresh rate. A target above your Frame
+   Rate Limit counts as the limit. While Vertical Sync is set to On, a target
+   above your display's refresh rate counts as the refresh rate. The Mailbox
+   setting of Vertical Sync has no such cap for a target you choose.
+
 ### Settings folder
 
 Settings are saved as text files in:

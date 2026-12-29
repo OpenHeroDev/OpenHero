@@ -109,7 +109,21 @@ file from before these actions gets the default keys once, unless a key already
 does something else. The line `steer_keys true` records that, so that a key the
 player removes stays removed.
 
-The player finds these settings on
+The upscaler and dynamic resolution settings have no row in `ROWS`. The player
+finds them on the Graphics page of the Preferences window. Three controls there
+are greyed out when they would do nothing:
+
+- Dynamic Resolution can be changed only while the upscaler is FSR 1.0.
+- Target Frame Rate can be changed only while the upscaler is FSR 1.0 and Dynamic
+  Resolution is on. The value 0 is shown as "Auto". One step up from Auto is 20.
+- Upscaling Quality cannot be changed while Dynamic Resolution is on with
+  FSR 1.0, because the resolution is then automatic.
+
+SWTOR's own Preferences window greys out an option by itself. Each option record
+can name other options and the values they must have. That window shows an Auto
+target as the number 0.
+
+The player finds the action style and ability wheel settings on
 the Action Style and Combat pages of the Addons tab, and
 [`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) describes them.
 

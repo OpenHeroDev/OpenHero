@@ -220,6 +220,7 @@ pub(super) enum BoolId {
     Decapitation,
     AnimatedDeaths,
     AmbientOcclusion,
+    DynamicResolution,
     ConversationDepthOfField,
     MinspecShaders,
     ClothPhysics,
@@ -272,6 +273,7 @@ pub(crate) enum SliderId {
     FrameLimit,
     Gamma,
     UpscaleSharpness,
+    DynamicResolutionFps,
     ShadowCascades,
     ShadowDistance,
     GrassDistance,
@@ -1185,6 +1187,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::Decapitation => gr.decapitation,
         BoolId::AnimatedDeaths => gr.animated_deaths,
         BoolId::AmbientOcclusion => gr.ambient_occlusion,
+        BoolId::DynamicResolution => gr.dynamic_resolution,
         BoolId::ConversationDepthOfField => gr.conversation_depth_of_field,
         BoolId::MinspecShaders => gr.minspec_shaders,
         BoolId::ClothPhysics => gp.cloth_physics,
@@ -1268,6 +1271,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
             s.gameplay.graphics.ambient_occlusion = next;
             preset_owned = true;
         }
+        BoolId::DynamicResolution => s.gameplay.graphics.dynamic_resolution = next,
         BoolId::MinspecShaders => {
             s.gameplay.graphics.minspec_shaders = next;
             preset_owned = true;
@@ -1347,6 +1351,11 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
         SliderId::FrameLimit => (0.0, 240.0, 5.0),
         SliderId::Gamma => (opts::GAMMA_MIN, opts::GAMMA_MAX, 0.05),
         SliderId::UpscaleSharpness => (0.0, 1.0, 0.05),
+        SliderId::DynamicResolutionFps => (
+            0.0,
+            opts::DYNAMIC_RESOLUTION_FPS_MAX as f32,
+            opts::DYNAMIC_RESOLUTION_FPS_STEP as f32,
+        ),
         SliderId::ShadowCascades => (1.0, opts::MAX_SHADOW_CASCADES as f32, 1.0),
         SliderId::ShadowDistance => (
             opts::SHADOW_DISTANCE_MIN as f32,
@@ -1399,6 +1408,7 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::FrameLimit => s.display.frame_limit.unwrap_or(0) as f32,
         SliderId::Gamma => gr.gamma(),
         SliderId::UpscaleSharpness => gr.upscale_sharpness(),
+        SliderId::DynamicResolutionFps => gr.dynamic_resolution_fps().unwrap_or(0) as f32,
         SliderId::ShadowCascades => gr.shadow_cascades() as f32,
         SliderId::ShadowDistance => gp.shadow_distance as f32,
         SliderId::GrassDistance => gr.grass_distance() as f32,
@@ -1434,6 +1444,14 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
                 format!("{v} FPS")
             }
         }
+        SliderId::DynamicResolutionFps => {
+            let v = val.round() as u32;
+            if v == 0 {
+                "Auto".to_string()
+            } else {
+                format!("{v} FPS")
+            }
+        }
         SliderId::ShadowCascades => format!("{}", val.round() as usize),
         SliderId::ShadowDistance | SliderId::GrassDistance => format!("{} m", val.round() as u32),
         SliderId::DismembermentRate => format!("{}%", val.round() as u32),
@@ -1465,6 +1483,9 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         }
         SliderId::Gamma => s.gameplay.graphics.gamma = v,
         SliderId::UpscaleSharpness => s.gameplay.graphics.upscale_sharpness = v,
+        SliderId::DynamicResolutionFps => {
+            s.gameplay.graphics.dynamic_resolution_fps = opts::snap_dynamic_resolution_fps(v);
+        }
         SliderId::ShadowCascades => {
             s.gameplay.graphics.shadow_cascades =
                 (v.round() as usize).clamp(1, opts::MAX_SHADOW_CASCADES);
@@ -1528,7 +1549,14 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
 fn step_slider(s: &mut PreferencesSnapshot, id: &SliderId, dir: f32) {
     let (_, _, step) = slider_spec(s, id);
     let cur = get_slider(s, id);
-    set_slider(s, id, cur + step * dir);
+    let lowest = opts::DYNAMIC_RESOLUTION_FPS_MIN as f32;
+    let next = match id {
+        // One step joins Auto (0) and 20, because no value lies between them.
+        SliderId::DynamicResolutionFps if dir > 0.0 && cur < lowest => lowest,
+        SliderId::DynamicResolutionFps if dir < 0.0 && cur <= lowest => 0.0,
+        _ => cur + step * dir,
+    };
+    set_slider(s, id, next);
 }
 
 pub(super) fn dropdown_options(

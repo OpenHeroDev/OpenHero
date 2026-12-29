@@ -1696,6 +1696,48 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_resolution_toggles_steps_and_resets_with_the_graphics_page() {
+        use super::super::{
+            BoolId, SliderId, format_slider, get_bool, get_slider, set_slider, step_slider,
+            toggle_bool,
+        };
+        with_settings("dynamic_resolution", |_| {
+            let mut draft = draft_of(&crate::config::new_game(false));
+            let preset = draft.draft.gameplay.graphics.preset;
+            let (switch, target) = (BoolId::DynamicResolution, SliderId::DynamicResolutionFps);
+            assert!(!get_bool(&draft.draft, &switch));
+            toggle_bool(&mut draft.draft, &switch);
+            assert!(get_bool(&draft.draft, &switch));
+            draft.recompute_dirty();
+            assert!(draft.dirty);
+
+            // The arrows go from Auto straight to 20 and back.
+            let s = &mut draft.draft;
+            assert_eq!(format_slider(&target, get_slider(s, &target)), "Auto");
+            for (dir, stored) in [(1.0, 20), (1.0, 25), (-1.0, 20), (-1.0, 0), (-1.0, 0)] {
+                step_slider(s, &target, dir);
+                assert_eq!(s.gameplay.graphics.dynamic_resolution_fps, stored);
+            }
+            for (dragged, stored) in [(5.0, 0), (10.0, 20), (60.0, 60), (300.0, 240)] {
+                set_slider(s, &target, dragged);
+                assert_eq!(s.gameplay.graphics.dynamic_resolution_fps, stored);
+            }
+            assert_eq!(format_slider(&target, get_slider(s, &target)), "240 FPS");
+            step_slider(s, &target, 1.0);
+            assert_eq!(s.gameplay.graphics.dynamic_resolution_fps, 240);
+            assert_eq!(s.gameplay.graphics.preset, preset);
+
+            draft.reset_page(
+                &SidebarItem::Game(GameCategory::Graphics),
+                KeyBindProfileKind::KeyboardMouse,
+            );
+            let now = draft.draft.gameplay.graphics;
+            assert!(!now.dynamic_resolution);
+            assert_eq!(now.dynamic_resolution_fps, 0);
+        });
+    }
+
+    #[test]
     fn off_balance_needs_a_heavy_attack_and_a_way_to_cause_it() {
         use super::super::draw::off_balance_works;
         let mut g = Gameplay::default();

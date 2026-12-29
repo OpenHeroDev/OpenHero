@@ -34,6 +34,20 @@ the others are on the Graphics page:
   Performance is 50% and Ultra Performance is 33%. The interface is always
   drawn at full resolution.
 - **Upscaling Sharpness** sets the sharpening after upscaling, from 0 to 1.
+- **Dynamic Resolution** changes the resolution of the 3D world by itself to hold
+  a target frame rate. The 3D world is drawn at 50% to 100% of the window's
+  width and height. This option needs FSR 1.0 as the upscaler. Upscaling Quality
+  is not used while it is on. It is off by default, and the quality presets do
+  not change it. `gameplay.txt` saves it as `dynamic_resolution`, which is 0 or 1.
+- **Target Frame Rate** sets the frame rate that Dynamic Resolution tries to hold.
+  It goes from 20 to 240 frames per second in steps of 5. The default is Auto,
+  which uses the frame rate limit. Auto uses the display's refresh rate instead
+  when there is no limit or the limit is higher than the refresh rate. A target
+  above the Frame Rate Limit counts as the limit. While Vertical Sync is set to
+  On, a target above the display's refresh rate counts as the refresh rate. The
+  Mailbox setting of Vertical Sync has no such cap for a target you choose.
+  `gameplay.txt` saves the target as `dynamic_resolution_fps`, and 0 means Auto.
+  OpenHero reads a value from 1 to 9 as 0 and a value from 10 to 19 as 20.
 - **Lightsaber Marks** turns the marks on walls and floors and the cuts on
   characters on or off. It is on by default. Marks and cuts disappear after
   10 seconds. They are OpenHero's own. SWTOR's slash marks are not drawn yet

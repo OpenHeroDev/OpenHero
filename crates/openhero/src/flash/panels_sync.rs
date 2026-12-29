@@ -342,6 +342,8 @@ pub(super) fn build_graphics(
         upscaler: gr.upscaler_name().to_string(),
         upscale_quality: gr.upscale_quality_name().to_string(),
         upscale_sharpness: f64::from(gr.upscale_sharpness()),
+        dynamic_resolution: gr.dynamic_resolution,
+        dynamic_resolution_fps: f64::from(gr.dynamic_resolution_fps().unwrap_or(0)),
         dlss_available: viewer::fsr::dlss_available(),
     }
 }

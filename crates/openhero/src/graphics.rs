@@ -23,6 +23,7 @@ use viewer::swtor_dof::SwtorDepthOfField;
 use viewer::swtor_ssao::SwtorSsao;
 
 use crate::Game;
+use crate::dynamic_resolution::DynamicScale;
 
 /// The upscaler the main camera actually uses.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +44,16 @@ pub(crate) fn effective_upscaler(g: Graphics, dlss_available: bool) -> Upscaler 
         UPSCALER_DLSS if dlss_available => Upscaler::Dlss(g.render_scale()),
         UPSCALER_DLSS | UPSCALER_FSR => Upscaler::Fsr(g.render_scale()),
         _ => Upscaler::Off,
+    }
+}
+
+/// The upscaler for the main camera, with the scale dynamic resolution chose
+/// in place of the Upscale Quality one. Dynamic resolution counts only while
+/// the setting itself is FSR 1.0, so DLSS and its fallback stay as they are.
+fn scaled_upscaler(g: Graphics, dlss_available: bool, dynamic: DynamicScale) -> Upscaler {
+    match dynamic.0 {
+        Some(scale) if g.dynamic_resolution_active() => Upscaler::Fsr(scale),
+        _ => effective_upscaler(g, dlss_available),
     }
 }
 
@@ -96,13 +107,11 @@ fn mip_bias(upscaler: Upscaler) -> Option<f32> {
     }
 }
 
-/// The DLSS components, including the ones `Dlss` requires and adds by
-/// itself: high dynamic range, the motion vector prepass and the jitter.
-/// They all come off together when DLSS is turned off. The depth prepass
-/// stays, because `scene_setup::sync_shadow_settings` manages it.
+/// The components `Dlss` requires and adds by itself: high dynamic range,
+/// the motion vector prepass and the jitter. The depth prepass is not one of
+/// them here, because `scene_setup::sync_shadow_settings` manages it.
 #[cfg(target_os = "linux")]
-type DlssBundle = (
-    Dlss,
+type DlssNeeds = (
     bevy::camera::Hdr,
     bevy::core_pipeline::prepass::MotionVectorPrepass,
     bevy::render::camera::TemporalJitter,
@@ -111,11 +120,13 @@ type DlssBundle = (
 /// Puts the chosen upscaler's components on the main camera: FSR 1.0's
 /// [`Fsr1Upscale`], or DLSS, plus Bevy's contrast-adaptive sharpening and
 /// the texture mip bias for either. Each component is written only when it
-/// differs, so change detection stays quiet.
+/// differs, so change detection stays quiet. While dynamic resolution is in
+/// use, the scale and the mip bias follow [`DynamicScale`].
 #[allow(clippy::type_complexity)]
 pub(crate) fn sync_upscaler(
     mut commands: Commands,
     game: Res<Game>,
+    dynamic: Res<DynamicScale>,
     added_cameras: Query<(), Added<MainCamera>>,
     cameras: Query<
         (
@@ -127,18 +138,19 @@ pub(crate) fn sync_upscaler(
         ),
         With<MainCamera>,
     >,
-    mut last: Local<Option<(Graphics, bool)>>,
+    mut last: Local<Option<(Graphics, bool, DynamicScale)>>,
 ) {
-    if !game.is_changed() && added_cameras.is_empty() {
+    if !game.is_changed() && !dynamic.is_changed() && added_cameras.is_empty() {
         return;
     }
     let g = game.menu.gameplay.graphics;
     let dlss_ok = viewer::fsr::dlss_available();
-    if added_cameras.is_empty() && *last == Some((g, dlss_ok)) {
+    let wanted = Some((g, dlss_ok, *dynamic));
+    if added_cameras.is_empty() && *last == wanted {
         return;
     }
-    *last = Some((g, dlss_ok));
-    let upscaler = effective_upscaler(g, dlss_ok);
+    *last = wanted;
+    let upscaler = scaled_upscaler(g, dlss_ok, *dynamic);
     let sharpness = g.upscale_sharpness();
     for (camera, fsr, cas, bias, dlss) in &cameras {
         let mut entity = commands.entity(camera);
@@ -194,6 +206,33 @@ type UpscalerDlssQuery = Option<&'static Dlss>;
 #[cfg(not(target_os = "linux"))]
 type UpscalerDlssQuery = ();
 
+/// Marks a camera that lost `Dlss` a frame ago and still has
+/// [`DlssNeeds`].
+#[cfg(target_os = "linux")]
+#[derive(Component)]
+pub(crate) struct DlssEnding;
+
+/// Takes [`DlssNeeds`] off a camera one frame after `Dlss`. It runs before
+/// [`sync_upscaler`].
+///
+/// Bevy removes its own DLSS state, and the smaller size DLSS drew at, only
+/// from cameras with high dynamic range. If everything came off together,
+/// the 3D world would stay small in the top left corner of the window.
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_dlss_shutdown(
+    mut commands: Commands,
+    cameras: Query<(Entity, Has<Dlss>), With<DlssEnding>>,
+) {
+    for (camera, dlss) in &cameras {
+        let mut camera = commands.entity(camera);
+        camera.remove::<DlssEnding>();
+        // The player may have turned DLSS on again since.
+        if !dlss {
+            camera.remove::<DlssNeeds>();
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn sync_dlss(entity: &mut EntityCommands, upscaler: Upscaler, dlss: Option<&Dlss>) {
     match (upscaler, dlss) {
@@ -207,7 +246,7 @@ fn sync_dlss(entity: &mut EntityCommands, upscaler: Upscaler, dlss: Option<&Dlss
             }
         }
         (_, Some(_)) => {
-            entity.remove::<DlssBundle>();
+            entity.remove::<Dlss>().insert(DlssEnding);
         }
         (_, None) => {}
     }
@@ -236,7 +275,10 @@ pub(crate) fn settings_camera_components(world: &World) -> Vec<bevy::ecs::compon
         components.component_id::<bevy::render::camera::TemporalJitter>(),
     ];
     #[cfg(target_os = "linux")]
-    ids.push(components.component_id::<Dlss>());
+    ids.extend([
+        components.component_id::<Dlss>(),
+        components.component_id::<DlssEnding>(),
+    ]);
     ids.into_iter().flatten().collect()
 }
 
@@ -545,6 +587,98 @@ mod tests {
             .id();
         app.update();
         assert!(app.world().get::<SwtorDepthOfField>(camera).is_none());
+    }
+
+    #[test]
+    fn dynamic_resolution_replaces_the_scale_only_for_fsr() {
+        let dynamic = DynamicScale(Some(0.75));
+        let mut g = Graphics {
+            dynamic_resolution: true,
+            upscaler: UPSCALER_FSR,
+            ..Graphics::default()
+        };
+        for dlss in [false, true] {
+            assert_eq!(scaled_upscaler(g, dlss, dynamic), Upscaler::Fsr(0.75));
+            assert_eq!(
+                scaled_upscaler(g, dlss, DynamicScale(None)),
+                Upscaler::Fsr(g.render_scale())
+            );
+        }
+        g.upscaler = UPSCALER_DLSS;
+        for dlss in [false, true] {
+            assert_eq!(
+                scaled_upscaler(g, dlss, dynamic),
+                effective_upscaler(g, dlss)
+            );
+        }
+        g.upscaler = 0;
+        assert_eq!(scaled_upscaler(g, true, dynamic), Upscaler::Off);
+        g.upscaler = UPSCALER_FSR;
+        g.dynamic_resolution = false;
+        assert_eq!(
+            scaled_upscaler(g, true, dynamic),
+            Upscaler::Fsr(g.render_scale())
+        );
+    }
+
+    #[test]
+    fn the_camera_follows_the_dynamic_scale() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let mut game = crate::config::new_game(false);
+        game.menu.gameplay.graphics.dynamic_resolution = true;
+        game.menu.gameplay.graphics.upscaler = UPSCALER_FSR;
+        game.menu.gameplay.graphics.upscale_sharpness = 0.4;
+        app.insert_resource(game)
+            .insert_resource(DynamicScale(Some(1.0)))
+            .add_systems(Update, sync_upscaler);
+        let camera = app.world_mut().spawn(MainCamera).id();
+        // Only the scale changes between the frames, never the settings.
+        for scale in [1.0, 0.5, 0.75, 1.0] {
+            app.world_mut().resource_mut::<DynamicScale>().0 = Some(scale);
+            app.update();
+            let camera = app.world().entity(camera);
+            let smaller = (scale < 1.0).then_some(scale);
+            assert_eq!(camera.get::<Fsr1Upscale>().map(|f| f.scale), smaller);
+            assert_eq!(camera.get::<MipBias>().map(|b| b.0), smaller.map(f32::log2));
+            let sharpening = camera.get::<ContrastAdaptiveSharpening>();
+            assert_eq!(sharpening.map(|c| c.sharpening_strength), Some(0.4));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dlss_ends_one_frame_before_the_components_it_needs() {
+        use bevy::camera::Hdr;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_systems(Update, finish_dlss_shutdown);
+        let camera = app.world_mut().spawn((Hdr, DlssEnding)).id();
+        app.update();
+        assert!(!app.world().entity(camera).contains::<Hdr>());
+        assert!(!app.world().entity(camera).contains::<DlssEnding>());
+
+        // DLSS that was turned on again keeps what it needs.
+        app.world_mut()
+            .entity_mut(camera)
+            .insert((Dlss::default(), DlssEnding));
+        app.update();
+        assert!(app.world().entity(camera).contains::<Hdr>());
+        assert!(!app.world().entity(camera).contains::<DlssEnding>());
+
+        app.world_mut().commands().queue(move |world: &mut World| {
+            let current = world.get::<Dlss>(camera).cloned();
+            let mut commands = world.commands();
+            sync_dlss(
+                &mut commands.entity(camera),
+                Upscaler::Off,
+                current.as_ref(),
+            );
+        });
+        app.world_mut().flush();
+        let entity = app.world().entity(camera);
+        assert!(!entity.contains::<Dlss>());
+        assert!(entity.contains::<Hdr>() && entity.contains::<DlssEnding>());
     }
 
     #[test]
