@@ -33,7 +33,7 @@ Design plan for reconstructing SWTOR's server-side crafting timers, crew-skill m
 - Interacting (`F` or right-click, or dispatching the active companion) plays a short harvest channel, grants `2–6` grade-matched materials from `ItemCatalog` (based on area level band), hides the node, and respawns it after a configurable timer (`data/crafting/rules.txt`, default `180 s`).
 
 ### C. Story Mail (`crates/swtor_story/src/mail.rs`, `OPENHERO_SETTINGS/mail.txt`)
-- A mission script's `Send Mail` command delivers its letter once. The client files hold the letters' text, but not which text belongs to which letter name. OpenHero's own list in `data/quests/letters.txt` matches 1,123 letters to their text, and marks 163 of those matches as likely. A letter that is not in the list says that its text is missing.
+- A mission script's `Send Mail` command delivers its letter once. The client files hold the letters' text, but not which text belongs to which letter name. The list in `data/quests/letters.txt` links 1,124 letters to their text and gives each one's delay, credits and items. It comes from Jedipedia, with permission. 15 of the letters keep OpenHero's own text match and are marked `own`. A letter that is not in the list says that its text is missing.
 - Items that a script gives while the bag is full wait in a letter.
 - Persist inbox messages and read/claimed status in `OPENHERO_SETTINGS/mail.txt`, accessible at any mailbox placeable (`plc.*mailbox*`) and feeding the Flash HUD mail icon/window.
 

@@ -12,6 +12,8 @@ been checked against real game files. No game data is in this repository.
   It is never copied, since OpenHero is MIT.
 - Code with no licence is all rights reserved: read for understanding only.
 - Jedipedia is for manual lookups only; its terms forbid copying its content.
+  The one exception is its list of mission letters, which OpenHero uses with
+  permission since 29 December 2026.
 - Screenshots of game content are never committed; development checks use
   generic props and numbers.
 
@@ -19,6 +21,7 @@ been checked against real game files. No game data is in this repository.
 
 | Source | Licence | Used for |
 |---|---|---|
+| [Jedipedia: mail messages](https://swtor.jedipedia.net/en/mail-messages) | used with permission | `data/quests/letters.txt`: which texts belong to each mission letter, and its delay, credits and items |
 | [SWTOR-Slicers wiki](https://github.com/SWTOR-Slicers/WikiPedia/wiki) | none stated | format notes: `.gr2`, `.jba`, `.clo`, `.mat` |
 | [Slicers: Understanding In Game Head Slider Values (PCS Node Tree)](https://github.com/SWTOR-Slicers/WikiPedia/wiki/Understanding-In-Game-Head-Slider-Values-(PCS-Node-Tree)) | none stated | the appearance chain: a `pcs`/`npp` model id, `art/dynamic/<slot>/index.xml`, and the mesh and `.mat` it names |
 | [XentaxWiki: SWTOR Game Object Model](https://wiki.xentax.spektr.name/index.php/SWTOR:_Game_Object_Model) | none stated | the ids and meanings of the appearance fields (`nppBodyType`, `nppAppearanceSlotList`, `appAppearanceSlot*`) |
