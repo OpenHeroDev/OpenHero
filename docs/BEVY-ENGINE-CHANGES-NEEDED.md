@@ -32,6 +32,25 @@ the sharpest. SWTOR offers 4, 6 or 8 ranges. OpenHero offers 1 to 4.
 
 The setting with 4 ranges needs no change to Bevy.
 
+## Sharper and cheaper lamp shadow maps
+
+SWTOR gives a shadow to every casting lamp near the camera, without a limit on
+their number. It draws the lamps one after another into the same square map.
+The map is twice as wide as the shadow resolution setting, so it is 2048 pixels
+wide at a setting of 1024 and 4096 pixels wide at 2048.
+
+- Bevy draws all of the lamps' maps first and keeps each one in a layer of the
+  sun's shadow texture. Every layer has the size of a sun range, so a lamp's
+  map has half the width it has in SWTOR.
+- Bevy makes that texture again whenever the number of casting lamps changes.
+  This can cost a moment when the player walks past a lamp. The texture should
+  grow in steps and keep its size for a while.
+- The memory grows with the number of lamps. A layer takes 16 MB at 2048 pixels
+  and would take 64 MB at 4096.
+- The lamps need a texture of their own with its own size. Maps of 4096 pixels
+  for many lamps only fit in memory if several lamps share a layer, or if the
+  lamps are drawn one after another as in SWTOR.
+
 ## Reuse of lamp shadows
 
 A lamp that casts shadows draws the objects around it again in every frame.
