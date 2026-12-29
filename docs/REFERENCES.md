@@ -24,7 +24,7 @@ been checked against real game files. No game data is in this repository.
 | [XentaxWiki: SWTOR Game Object Model](https://wiki.xentax.spektr.name/index.php/SWTOR:_Game_Object_Model) | none stated | the ids and meanings of the appearance fields (`nppBodyType`, `nppAppearanceSlotList`, `appAppearanceSlot*`) |
 | [Microsoft: DDS programming guide](https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dx-graphics-dds-pguide) | n/a (documentation) | the DDS header, and the DXT1/DXT5 block layouts |
 | [SWTOR-Slicers/Granny2-Plug-In-Blender-2.8x](https://github.com/SWTOR-Slicers/Granny2-Plug-In-Blender-2.8x) | GPL-3.0 | how `.gr2` models are laid out (described, never copied) |
-| [joystick1898/SWTOR-Model-Viewer](https://github.com/joystick1898/SWTOR-Model-Viewer) | GPL-3.0 | how the 64-bit client's `JAWB` clips are laid out (`tools/native-jba.mjs`), and that bone names come from `.mph` networks (described, never copied) |
+| [joystick1898/SWTOR-Model-Viewer](https://github.com/joystick1898/SWTOR-Model-Viewer) | GPL-3.0 | how the 64-bit client's `JAWB` clips are laid out (its `tools/native-jba.mjs`), and that bone names come from `.mph` networks (described, never copied) |
 | [UltimaKaosXIII/STE2](https://github.com/UltimaKaosXIII/STE2) | none | how areas, room `.dat` files and heightmaps fit together |
 | [ValkovAzranaeth/UE4_SWTOR_SHADERS.MATERIALS.MF](https://github.com/ValkovAzranaeth/UE4_SWTOR_SHADERS.MATERIALS.MF) | none | how SWTOR's shaders combine their texture maps |
 | [lgdolman/swtor-dx12-emu](https://gitlab.com/lgdolman/swtor-dx12-emu) | none stated | ability and mission field ids, taken as hypotheses and checked on our own install before any is used |
@@ -79,11 +79,13 @@ Against `swtor_main_systemgenerated_gom_1.tor` (whole) and samples of
   prototypes): 656,518 objects decode (131,100 abilities, 123,839 items,
   51,634 NPCs, 10,407 conversations, 8,767 quests...); 845 don't (mostly
   `pth` paths). 6,956,534 fields agree with the schema's type; none differ.
-- **The ability catalog** (`swtor_world::abilities`): an ability is keyed by
+- **The ability catalog** (`swtor_combat_data::abilities`): an ability is keyed by
   its own `abl.…` name and carries only what the fields above verify —
   cooldown, Force or action-point cost, range, animation and its
-  direct-damage actions. Class, discipline, activation and tooltip text have
-  no identified field, so the catalog does not claim them. `tor ability`
+  direct-damage actions. Cast and channel times and the target rule were added
+  later. Which class owns an ability comes from the ability packages
+  ([`ABILITY-PACKAGES.md`](ABILITY-PACKAGES.md)), not from the ability's own
+  record. `tor ability`
   prints one ability from a real install, and `tor motions` groups every
   ability by the `animation` field above, which is how a motion is bound once
   per animation rather than once per ability.
@@ -106,7 +108,7 @@ Against `swtor_main_systemgenerated_gom_1.tor` (whole) and samples of
   tables sit beside them. What the keys mean (perhaps NPC rank or tier) and
   which one abilities use are not yet known, so the key is a setting
   (`data/combat/standard_keys.txt`) rather than a constant.
-- **Combat numbers** (`swtor_world::combat`, `swtor_prep::stats`,
+- **Combat numbers** (`swtor_combat_data::combat`, `swtor_prep::stats`,
   `swtor_prep::combat`): the tables above are read at the level an ability
   is trainable at — the published formula list's note that its lookup
   table's level is the ability's, not the player's — and the damage,
@@ -296,7 +298,7 @@ and a six-block idle):
   one per class and gender; all 102 sounds convert. In a Jedi Knight story
   conversation the player's 3 lines are `jedi_knight_m` and `_f`. Its two
   starts are silent entry nodes. Astromech companions (T7) use a shared bank and a sound id
-  instead, not mapped yet. The viewer voices each node as it is reached.
+  instead, which the viewer maps too (`cnv::shared_bank_path`). The viewer voices each node as it is reached.
 
 ## Field ids from a co-op server, still to check
 
@@ -308,6 +310,10 @@ shown each one on an install of our own. Its ability and effect ids are in
 `core/cache/fields/PopulationFields.kt`, which declares
 `package swtoremu.core.cache.prototype.fields`, so the directory and the
 package disagree and the file is easy to miss.
+
+The ids in the first table are in `fmt_swtor::gom::known` now, and the sim's
+abilities use them. The commands at the end of this section are still the way
+to check one.
 
 The ids the `[verify]` work is short of:
 
@@ -324,7 +330,7 @@ In the same two blocks it names `ablMinRange` (`…421f`), `ablCombatMode`
 (`0x4000_000a_1d6b_4918`), `effDuration` (`0x4000_0000_2f5d_7053`),
 `effTickInterval` (`…7055`), `effSlotType` (`0x4000_0000_395b_948e`) and
 `effConditions` (`0x4000_0040_f104_0f75`), and two that would answer the
-"which class owns this ability" gap in `swtor_world::abilities`:
+"which class owns this ability" gap in `swtor_combat_data::abilities`:
 `chrAbilityPackage` (`0x4000_000a_1d72_ea3a`) and `ablPackageAbilitiesList`
 (`0x4000_0009_f478_7f5b`). The second one answers it: on an `apc.*` package the
 map is keyed by an ability's id and each entry names the level it is granted
@@ -416,6 +422,12 @@ cheap check, `gom` the cross-check.
 
 ## Appearance and textures: read, not yet checked on an install
 
+> **Later note:** this section was written before the readers had seen a real
+> install. They now dress every character in the game, and
+> [`DATA-STATUS.md`](DATA-STATUS.md) counts what they read. An assembled look is
+> skinned to the body's skeleton, not drawn in its rest pose. The text below
+> records where the assumptions came from.
+
 `fmt_swtor::appearance` reads an `npp.` appearance spec (a body type and
 its slots) and an `art/dynamic/<slot>/index.xml` (model ids to a mesh and
 materials); `fmt_swtor::dds` decodes a texture (DXT1, DXT5, with or without
@@ -473,7 +485,7 @@ garment dye files under `resources/art/dynamic/garmenthue/*.xml`: its average
 RMS error against `Representativecolor` was 29 out of 255, compared with 39
 out of 255 for `S^(1 - sat)` and 44 to 54 out of 255 for additive, linear,
 and constant saturation models (`OpenHero_Reference/blender shaders/node dumps/fit.py`).
-Lightsaber blades (`viewer::saber`) use the three eased `ColorRamp` curves
+Lightsaber blades use the three eased `ColorRamp` curves
 from `Lightsaber Blades - Plasma Bolts.blend` (core 0 to 1, plasma peaking at
 0.1955, and halo 1 to 0 over 0.3045) evaluated over `|N · V|` with additive
 HDR emission strength 2.5. None of it has been looked at
@@ -490,10 +502,13 @@ the 64-bit client's archives, and every other format.
 
 ## A `tor qst` reader: what it would need
 
-Not in the queue; `docs/DESIGN.md` holds that, and this is only what the
-sources above would let the reader be. Nothing in OpenHero reads the mission
-graph yet: the viewer's quest log is our own `quests.txt`, and `tor cnv` plays
-a conversation without knowing which mission step a line advances.
+> **Built since.** `fmt_swtor::qst` reads a mission's branches, steps, tasks,
+> prerequisites and hooks, and `swtor_story::quests` joins them to the world. The
+> command is `tor quest`, with `--list`, `--tick`, `--walk` and `--check`, not
+> `tor qst`. Rewards are read by `swtor_story::quest_rewards`. The list below is
+> the plan as it was written.
+
+This is what the sources above would let the reader be.
 
 - **The reader itself is small.** `qst.` records are GOM prototypes like any
   other, and `tor gom qst.` already dumps them raw through the catalog, so a

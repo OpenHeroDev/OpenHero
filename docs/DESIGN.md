@@ -311,6 +311,10 @@ warbands: a
 player's characters share one galaxy. Story quests one character finished
 count as finished for the others, and choices made stay made.
 
+The save layer has a world-event log and both views of it
+(`swtor_story::save::query_personal` and `query_galaxy`), but only tests call
+them. The game does not write the log, and there is no option for it.
+
 The rule that shapes it: **nothing is credited to a character that didn't
 do it.**
 
@@ -363,11 +367,13 @@ and story choices stay with the character whose game it is; switching
 hands over control, not ownership. Open questions for then: how a
 summoned character's level and gear scale to the content, what it may
 keep from the outing (likely nothing), and how a switch shows in the
-interface. Not started.
+interface. The game has no way to do this yet. A helper that places such a
+character exists (`spawn_alt_companion` in `crates/openhero/src/spawner.rs`),
+but nothing calls it.
 
 ## 13. Later: wandering "players" to fill large areas
 
-The owner's wish, for later: an option to add NPCs that look and move
+The owner's wish: an option to add NPCs that look and move
 like other players (wandering between points of interest, mounting,
 stopping at vendors and terminals, now and then fighting nearby
 enemies), so big zones and fleets don't feel empty without a real
@@ -376,9 +382,17 @@ the original. Built from the game's own parts: bodies, gear and
 animations from the player's install, routes from the area's points of
 interest and paths. They never take part in the player's story: no
 quest credit, no loot taken, no blocking of objectives, and they never
-affect the world hash, so co-op is unaffected. Open questions for
-then: how they are named (clearly marked as simulated), how many per
-area, and whether they can be grouped with (likely not). Not started.
+affect the world hash, so co-op is unaffected.
+
+A first version is built. The option in Preferences has four settings (Off, Low,
+Medium and High) and is off by default. `OPENHERO_SIM_POP` sets it too. The
+zones and their outfit pools are in `data/pop/`. They cover only the Republic
+Fleet and the Imperial Fleet, and there only as a civilian crowd. The code for
+questing groups, squads and PvP exists (`crates/sim/src/pop.rs`,
+`crates/swtor_story/src/pop.rs`, `crates/viewer_area/src/pop.rs`) and is
+tested, but no zone in the data uses it.
+[`SIMULATED-POPULATION-DESIGN.md`](SIMULATED-POPULATION-DESIGN.md) has the
+whole plan. Open: whether they can be grouped with (likely not).
 
 ## 14. Keep in mind now: ready for a future map and quest editor
 
@@ -412,6 +426,9 @@ brightness and contrast; see the Slicers' notes on garment hues), so a
 picked colour becomes a custom palette stored with the character, not a
 change to game files. Optional and off by default.
 
+The Wardrobe window is this system, and it is built.
+[`WARDROBE-TRANSMOG-DESIGN.md`](WARDROBE-TRANSMOG-DESIGN.md) says what it does.
+
 ## 16. Later: consolidated abilities for the action and KOTOR styles
 
 **Optional, off by default** (§0). Later levels hand a character twenty-odd
@@ -422,7 +439,7 @@ thing for the player, while every ability still exists in the sim.
 
 - **One button, the best member.** Pressing an umbrella uses the
   highest-priority ready ability in its group — the umbrella group the
-  install's own ability catalog (`swtor_world::abilities`) gives it — with the
+  install's own ability catalog (`swtor_combat_data::abilities`) gives it — with the
   same information the one-button rotation uses (`play::rotation`), scoped to
   that group. Nothing is merged in the sim: what fires is a real ability with
   its own id, cost, cooldown and animation.
@@ -442,11 +459,15 @@ thing for the player, while every ability still exists in the sim.
 - **Why it stays honest.** It is an input filter like the rotation: it chooses
   which ability to use and never changes what the ability does, so co-op peers
   on faithful bars get identical results.
-- Built on the install's ability catalog (`swtor_world::abilities`) and
+- Built on the install's ability catalog (`swtor_combat_data::abilities`) and
   per-group priority lists, which can reuse the rotation text format with a
   `group` header instead of a `discipline`.
 
-Not started; recorded now so ability data keeps the grouping it will need.
+The umbrella abilities as described here are not built. The action bar has a
+smaller step towards them: `play::bar::UmbrellaRole` gives each ability one of
+a few roles (interrupt, defensive, area damage, mobility, execute, single
+target), guessed in `ensure_action_bars_populated`
+(`crates/viewer_combat/src/combat_input.rs`), partly from the ability's name.
 
 ## 17. Later: restyle any NPC and save it as a mod
 
@@ -462,9 +483,11 @@ line per slot and `remove` lines, applied over a base so it names only what
 it changes. Ties into sections 14 (the editor's
 output is the override folder) and 15 (the same appearance and dye tools).
 The record format itself, and the `look` line that names one in a package,
-are read today (`docs/MODS.md` §4.5, `swtor_world::looks::apply`); what
-waits is the editor above, and the record reader that wears a look at run
-time.
+are read today (`docs/MODS.md` §4.5, `swtor_world::looks::apply`), but the
+game does not wear such a look yet. The look tool (`crates/looktool`) is a
+separate program that edits an `npp.` record's slots in a window of its own and
+saves the result as a mod. What waits is the editor inside the game, and the
+record reader that wears a look at run time.
 
 ## 18. Later: a companion screen that is a place, not a list
 
@@ -473,7 +496,7 @@ alternative is Dragon Age: Origins' camp: the player standing in the middle of
 a backdrop, the unlocked followers spaced out around them, each one clickable.
 
 - **Who appears.** Only the companions this character has unlocked, read from
-  the install's own `npc.companion.*` records (`swtor_world::companions`). The
+  the install's own `npc.companion.*` records (`swtor_story::companions`). The
   same roster the party and role code use, so the screen adds no state of its
   own.
 - **Placement.** Angles and distances are settings (§2), with a fallback ring
@@ -499,11 +522,14 @@ a backdrop, the unlocked followers spaced out around them, each one clickable.
   players who would rather read than click faces.
 
 Presentation only: it selects through the same path the list does, so a fight
-cannot tell which screen the player used.
+cannot tell which screen the player used. Not started.
 
 ## Queue
 
-Agreed next work, in order (what the first vertical slices need first):
+The first work list, in order. All five items are built apart from what each
+one names as open. The text is kept because it explains how each part works and
+what is still to check. What comes next is under
+[where each slice stands](#where-each-slice-stands).
 
 1. **Area and room reader** (`fmt_swtor::area`): areas and rooms read and
    checked on the Jedi Knight ship (every instance of every room);
@@ -599,7 +625,7 @@ Agreed next work, in order (what the first vertical slices need first):
    so its tests read a map of synthetic `.mat` and `.dds` bytes. The rest
    of what used to be viewer code that needed no window moved out the same
    way — conversations, their camera, the walk and a shot's camera frame
-   (`swtor_world::talk`), the options model (`input::options`), model and
+   (`swtor_story::talk`), the options model (`input::options`), model and
    clip math (`swtor_world::models`), the orbit camera's pose and
    camera-relative movement (`play::camera`) and
    the practice arena (`sim::demo`) — so all of it is tested by
@@ -618,8 +644,8 @@ Agreed next work, in order (what the first vertical slices need first):
    shortens the boom. Like the rest, it is maths over triangles tested
    without a window, on synthetic ones; how it feels,
    and whether SWTOR's own collision proxies differ from the drawn meshes,
-   is [verify] against the game. Next: terrain heightmaps later (the ship
-   has none).
+   is [verify] against the game. Outdoor areas add terrain from `.hms`
+   heightmaps (`swtor_world::terrain`).
 2. **Animations**: the `.jba` reader is checked against real clips (all
    read, named, smooth), and skeletons' rest poses and inverse bind
    matrices are decoded (`gr2::Model::world_transforms`, checked on every
@@ -628,15 +654,13 @@ Agreed next work, in order (what the first vertical slices need first):
    skeleton's unit. The clips' space is settled: a quarter turn about X
    from the skeleton's (`jba::SkeletonSpace`, `Jba::skeleton_pose_at`),
    checked on real clips. The viewer already plays the install's idle and
-   walk clips on a mannequin on the game's own humanoid skeleton. Next:
-   playing any clip on any model from the install on demand, and the
-   droid's own body rather than a stand-in.
-3. **The faithful combat model** (the numbers are read; the sim's abilities
-   are next): `sim::resolve` resolves attacks as SWTOR does with seeded
+   walk clips on characters, creatures and droids, each with its own body
+   and skeleton.
+3. **The faithful combat model**: `sim::resolve` resolves attacks as SWTOR does with seeded
    rolls. The GOM reader gives each ability's cooldown, costs, range,
    animation and its damage and healing actions. The numbers an attack is
    made of are read from the install rather than written here.
-   `swtor_world::combat` reads `cbtStandardDamageInfo` and
+   `swtor_combat_data::combat` reads `cbtStandardDamageInfo` and
    `cbtStandardHealingInfo` and reads them at the level an ability is
    trainable at — the second number of its `/22/7` name suffix, which the
    published formula list says is the game's own index, the character's
@@ -666,9 +690,9 @@ Agreed next work, in order (what the first vertical slices need first):
    is found and named in `fmt_swtor::gom::known::ActionKinds` (a type
    nothing names is claimed by neither, rather than guessed). Resources
    are pools that fill or drain over time and stack counters
-   (`swtor_prep::combat::Pool`, `Stacks`),    spent from the ability's own
+   (`swtor_prep::combat::Pool`, `Stacks`), spent from the ability's own
    cost field. The sim's abilities are built from this data now:
-   `swtor_world::combat::definition` turns a record and its tables into a
+   `swtor_combat_data::combat::definition` turns a record and its tables into a
    `sim::AbilityDef` — cooldown, cost, range, and direct damage or a heal's
    share and standard health — with the cast shape, global cooldown and
    interruptibility a `Shape` because no field names them, and the delivery
@@ -676,7 +700,7 @@ Agreed next work, in order (what the first vertical slices need first):
    defaults ([verify]). `tor combat <ability> --definition` prints the built
    `sim::AbilityDef` from a real record (`--json` too), field by field, so the
    builder is checked against one tooltip before a run. The encounter's
-   arena is started: `swtor_world::encounter` places the player and the
+   arena is built: `swtor_combat_data::encounter` places the player and the
    encounter's combatants in a `sim::World` and builds every ability each one
    fights with from its own records and the install's tables (`Arena`,
    `Combatant`, `Choice`), with placement, hit points, stats and resource
@@ -701,30 +725,29 @@ Agreed next work, in order (what the first vertical slices need first):
    10 m units with y up, in the sim's centimetres with z up and +y forward,
    the arrival's rotation still unused because units have no facing) and
    posts the enemies from the area's spawners; an area with no arrival point
-   keeps the player where it was and says so. Next comes the interface
-   (item 4), then this encounter's own plan — an NPC's hit points, stats
-   and ability list from its records.
+   keeps the player where it was and says so. In the game, an enemy's level,
+   hit points and ability list come from its own records
+   (`arsenal::npc_fight`).
 
-4. **The interface** (`viewer::hud`, `input::options`): one model built
+4. **The interface** (`viewer_hud`, `input::options`): one model built
    from the game each frame and one screen that draws it, so every later
    slice has somewhere to be read and clicked. The bars, the options
    screen, the dialogue wheel, the subtitles and the area picker are
    built. The program opens on the picker, and a picked area loads in the
    same window behind a loading screen that stays up until the area has
-   been drawn. What the slice still needs is the player's and the target's
-   frames, the cast bar with its interrupt window, buffs and debuffs with
-   their time left, floating numbers and the log, the character sheet, the
-   inventory, the journal and the map. Element positions are data (anchor,
+   been drawn. The frames, the cast bar, the buffs, the character sheet, the
+   inventory, the journal and the map are now the game's own Flash HUD
+   (`flash_hud`), which reads the same state. Element positions are data (anchor,
    offset, scale), never code, so importing a SWTOR interface layout stays
    a file (§5). Formatting and the model stay out of the drawing, as
-   `hud::Model` already is, so the screen is tested without a window and
+   `viewer_hud::Model` already is, so the screen is tested without a window and
    only the widgets themselves need a display.
 
-5. **Movement, animation and combat you can see.** A fight has no body
-   behind it yet. When the player uses an ability, lands a hit or kills an
-   enemy, the viewer writes a line to its log, and no attack, hit reaction
-   or death plays. This item gives the sim's events a body. It comes in
-   four parts, and the first part is groundwork for the other three.
+5. **Movement, animation and combat you can see.** This item gave the sim's
+   events a body. Before it, an ability, a hit or a death only wrote a line to
+   the viewer's log. It came in four parts, and the first part was groundwork
+   for the other three. The parts below are the plan as it was written; what
+   is built follows them.
 
    **Part 0: a survey of the install's clips.** Every later part depends on
    which clips the game has, so no clip is chosen from memory. `tor clips`
@@ -760,18 +783,18 @@ Agreed next work, in order (what the first vertical slices need first):
      gives the action's blend times and whether it is full body, locks
      movement or loops. About 6,100 of its 6,600 actions name their clip
      outright. The rest name a state in an animation network, or send an
-     overlay request with an input (`OverlayActionType` = `Crit`), and the
-     networks are not read yet.
+     overlay request with an input (`OverlayActionType` = `Crit`). The
+     networks are read now too (`fmt_swtor::mph_graph`).
 
    Each body type has a character spec, a small text file that starts
    `! Character Specification for <skeleton>`. It names the action table,
    the animation folder and four movement speeds (fast 0.84, medium 0.6,
    slow 0.15 and back 0.36 for humanoids, in units not yet known). The
    table's event list names event 12 `right_weapon_hit`, the moment a
-   strike lands, but where a clip stores its events is not known yet.
+   strike lands. The clips' event marks are in the `.mph` libraries.
 
    **Part 1: a character animation driver.** Character animation moves out
-   of the viewer into one state machine in `swtor_world`, so it is tested
+   of the viewer into one state machine in `swtor_physics`, so it is tested
    without a window. The driver has four layers. The movement layer plays
    idle, walking, running, jumping, falling and turning. The full-body
    action layer plays an ability, a hit reaction, a knockdown or a death,
@@ -805,54 +828,50 @@ Agreed next work, in order (what the first vertical slices need first):
    game's own timing is looked for in the ability record before any number
    is chosen ([verify]). The target flinches on a hit, and it plays a parry
    or a dodge when it defends. A dying character plays the game's own death
-   clip. The ragdoll crate is not used for deaths for now. A ranged attack
+   clip. A ranged attack
    fires a visible bolt from the weapon's muzzle point.
 
-   **Where it stands (12-04).** Parts 0, 1, 2 and 3 are largely built. The
-   driver is `swtor_world::driver`, with 12 tests, and the viewer side is
-   `crates/viewer_bodies/src/driven.rs`. In the viewer, humanoid bodies as well
-   as creatures and droids run the driver (`attach_drivers`). A jump plays its
-   take-off, air, fall and landing clips. A hard landing and a full-body
-   attack hold the player still. Drawing the weapon swaps the legs to the
-   combat stance's clips, and the body puts the weapon away six seconds
-   after the fight's last event. `swtor_world::actions` is wired into the
-   viewer (`set_ability_clips`), so abilities with game records play the clips
-   their effect scripts ask for, and channelled abilities repeat their middle
-   part for the channel length (`set_ability_channel`).
+   **Where it stands.** All four parts are built, apart from the open points
+   below. The driver is `swtor_physics::driver`, and the viewer side is
+   `crates/viewer_bodies/src/driven.rs`. Humanoid bodies as well as creatures
+   and droids run the driver (`attach_drivers`). A jump plays its take-off, air,
+   fall and landing clips. A hard landing and a full-body attack hold the player
+   still. A body that turns in place plays its turning clip. Feet are fitted to
+   slopes and steps (`foot_ik_transforms_compiled` in `viewer_bodies`). Drawing
+   the weapon swaps the legs to the combat stance's clips, and the body puts the
+   weapon away six seconds after the fight's last event. Abilities play the
+   clips their effect scripts ask for (`swtor_combat_data::actions`), and
+   channelled abilities repeat their middle part for the channel length.
 
    Blows, shots and parries are timed by the clip event marks in the `.mph`
-   libraries (event 12 is the weapon hit, event 7 is the gun firing). A fighter
-   holding a blade parries ordinary blows, while critical blows and Force or
-   tech attacks play a hit reaction instead. Practice foes are dressed as
-   skinned bodies (`FOE_LOOKS_MELEE`, `FOE_LOOKS_RANGED`) and play their hit
-   reactions, parries and death clips. Blaster bolts are drawn (`fly_bolts`),
-   and lightsaber blades ignite when drawn and extinguish when stowed
-   (`SaberBlade`).
+   libraries (event 12 is the weapon hit, event 7 is the gun firing). Practice
+   foes are dressed as skinned bodies (`FOE_LOOKS_MELEE`, `FOE_LOOKS_RANGED`),
+   and the enemies an area's spawners place fight, follow patrol paths and walk
+   around obstacles. Effects from `.fxspec` and `.prt` files are drawn
+   (`viewer_fx`), and so are blaster bolts (`fly_bolts`). Lightsaber blades
+   ignite when drawn and extinguish when stowed, and the player's stays off in
+   conversations. A defeated character plays its death clip. Only an enemy that
+   the Dismemberment option cuts falls as a ragdoll.
 
    Still open:
 
-   - Area spawner NPCs do not fight yet.
-   - Start and stop clips, the ready stance (weapon out of combat), stride
-     matching, foot placement and NPC movement with the capsule are not
-     done.
-   - The player's lightsaber still shows lit during conversations.
-   - Saber locks and paired kill blows are not built yet (the
+   - The driver finds the start and stop clips for walking and running
+     (`Role::StartRun` and the like in `swtor_world::clipset`), but it does not
+     play them.
+   - The ready stance (weapon out of combat) has its clips, but no body enters
+     it.
+   - Saber locks and paired kill blows are not built (the
      `cb_saber_lock_*` clips exist).
-   - Particle and visual effects (`.fxspec` and `.prt` files, such as Force
-     lightning, Force push, clash sparks and muzzle flashes) are parsed as
-     properties for audio (`sfx.rs`), but none are drawn in the viewer yet.
 
    Each part is checked without a window where it can be, through the
    driver's tests and `tor clips`. Where a part needs an eye, it is checked
    with headless screenshots and short clip captures. A fight that can be
-   lost is slice 6, and it is not part of this item. The block pose, the
-   stagger clip and the dodge roll of the action style (§7) were planned for
-   after slice 6.
+   lost is slice 6, and it is not part of this item.
 
 Done: the `.gr2` reader (checked on real skeletons and weapon models and
 drawn in the viewer); the GOM reader (every object and field decoded).
 
-Recorded for later: telegraphs (§7), a KOTOR-style tactical mode (§8),
+Recorded for later: telegraphs (§4), the rest of the tactical style (§8),
 enhanced character models (§9), importing SWTOR's interface layouts (§5),
 a shared world state across characters (§10), consolidated abilities in the
 action and KOTOR styles (§16), a Dragon Age-style companion screen (§18),
@@ -917,12 +936,9 @@ brought SWTOR data into KJK; here each slice also builds what draws it.
    names, so a scanned model is named by its hash) — are read from wherever
    they were handed over. A body type names an actor, not a head, so `tor face
    bmaf` prints the actor's own `fc_*` bones and says what to pass for a head,
-   and so does an `.fxa` handed over on its own. Left: the head is
-   drawn as static meshes at the skeleton's head joint, so there are no
-   bone transforms to move yet — it has to be drawn on its own skinned
-   skeleton (if it has one: [verify] whether a SWTOR head carries FaceFX's
-   `fc_*` bones, and in which space, which the bake already takes as a
-   `fmt_swtor::facefx::FaceSpace`). The camera films the conversation from its own data: each line's
+   and so does an `.fxa` handed over on its own. The head
+   is drawn skinned, on the body's skeleton, and its bones follow the bake.
+   The camera films the conversation from its own data: each line's
    instruction cuts to a mark of the conversation's stage or pans to one
    over its seconds, and the stage is placed in the area by the player's
    own actor mark (`viewer::talk::stage`, `viewer::talk::Camera`).
@@ -937,7 +953,7 @@ brought SWTOR data into KJK; here each slice also builds what draws it.
    the same work.
 5. **The interface**: every frame, bar and screen the player reads, drawn
    from the game's own state and tested without a window
-   (`viewer::hud::Model`). It covers the player's and the target's health,
+   (`viewer_hud::Model`). It covers the player's and the target's health,
    the ability bars, a cast bar with its interrupt window, buffs and
    debuffs with their time left, the character sheet, the inventory, the
    journal and the map. Positions are data, so an imported SWTOR layout
@@ -953,7 +969,7 @@ brought SWTOR data into KJK; here each slice also builds what draws it.
    the encounter's plan, and the fight can be lost, with death and a way
    back. A fight you cannot lose has not been proved. An enemy's accuracy,
    defence and critical chance have no field in any record, so they stay
-the one standard set; the standard-damage key is settled against one
+   the one standard set; the standard-damage key is settled against one
    tooltip (`tor combat <ability>`).
 7. **A mission that advances**: the mission graph (`fmt_swtor::qst`, whose
    branches, steps and tasks are read, with each task's line, count and the
@@ -985,12 +1001,11 @@ the one standard set; the standard-damage key is settled against one
     that has its own level, gear and abilities.
 12. **The starting planet**: one outdoor zone from its landing point
     through the first chain of class missions. Terrain tiles are read and
-    placed (`swtor_world::terrain`, `fmt_swtor::hms`), but no outdoor area
-    has been drawn, so this slice sets the draw distance and the prop
-    budget. Carrick's 24,000 placements and 20 ms frame are the floor it
+    drawn (`swtor_world::terrain`, `fmt_swtor::hms`). This slice also sets
+    the draw distance and the prop budget. Carrick's 24,000 placements and 20 ms frame are the floor it
     has to beat.
 13. **The content pipeline**: the breadth that separates one planet from
-    the game. `tor qst --check` sweeps every mission and names what does
+    the game. `tor quest --check` sweeps every mission and names what does
     not resolve, a per-planet report says which missions, conversations,
     spawners and voice lines are complete, and the reports diff between
     game patches. After this slice a planet is data and checking, not
@@ -998,8 +1013,8 @@ the one standard set; the standard-damage key is settled against one
 14. **Companions and groups**: a companion that follows, fights and wears
     gear, and the group side of combat the sim's threat and group-buff code
     already assumes. Companions are read from the install's own records and
-    wear their dressed base look; what is missing is the follower and the
-    party.
+    wear their dressed base look. The follower is built; what is missing is
+    putting gear on it, and a party of several players.
 15. **The rest of the game**: eight class stories across the planets, with
     the mod layer's unfinished half applied (§6, `docs/MODS.md`) so the
     community can carry content after the month runs out, and the co-op the
@@ -1029,8 +1044,9 @@ crossings keep interior lighting profiles through a 4.5-metre indoor margin, and
 placed lamps plus `\engine\fxplaceable.fxp` lights are scoped by
 `\engine\portal.p` room adjacency so lamps no longer bleed through bulkheads or
 pop in and out. Lighting colours and movement capsule dimensions are verified
-against the game. Open: render the dynamic `planet_vfx` and galaxy map effects,
-and hide later ship companions by quest phase.
+against the game. The holo console opens the game's own galaxy map, and the
+ship's characters follow the mission step. Open: the dynamic `planet_vfx`
+effects and the planet outside the ship's windows.
 
 **Meet the ship's droid.** On the Jedi Knight's ship, 9 of the 40 NPCs
 resolve to a real head. The ship demo's `face` check asks about Kira Carsen
@@ -1063,7 +1079,7 @@ idle, a queued clip waits for the active one to finish, a posture can layer
 under a gesture, and the head turns smoothly to the speaker or the listener.
 A camera pan eases within one node. Letterbox framing for unvoiced lines, the
 eye shader on screen, keeping the player's lightsaber extinguished during
-conversations, and companion gear are all done and verified.
+conversations, and companions' dressed looks are all done and verified.
 
 **The player character.** The player wears either the character saved by the
 character creator (`character.look`) or a record's whole look in an area,
@@ -1091,7 +1107,7 @@ verify a live encounter inside the Esseles flashpoint area itself and verify
 ability animations and combat visual effects in a window. The
 fight's outcome belongs to slice 6 below.
 
-**The interface.** `hud::Model` is built from the game each frame and the
+**The interface.** `viewer_hud::Model` is built from the game each frame and the
 screen draws it, so the bars, the casting enemy's name and the refusal
 messages are tested without a window. The options screen reads and writes
 profiles as text, the dialogue wheel has six bearings and a compact form,
@@ -1107,21 +1123,22 @@ number formats, then replays the GUI profile, which places every window. Ruffle,
 trimmed in `third_party/ruffle`, plays it on a thread of its own. The `flash-hud`
 merge (`a6df93d`) wired live 3D portraits, ability icons, bar hotkeys,
 cooldowns, `GetsAbility` tooltips, class lines, levels, cast bars, the Character
-Sheet (with equipment slots), the Inventory (with its 80-slot bag grid), the
+Sheet (with equipment slots), the Inventory (with its 50-slot bag), the
 Mission Log, the World Map, the Interface Layout Editor, menubar dropdowns, and
 draggable, closeable secondary windows. When the HUD runs, the viewer's own
 combat panels hide; conversations, menus and the area picker stay the viewer's
 own.
 
-Open: in `flash-hud-complete`, buff and debuff trays (`as.GetsEffect`),
+Built since, and in need of a look in a window: buff and debuff trays (`as.GetsEffect`),
 cast interrupt and cancel outcomes (`CBT_OUTCOME_INTERUPPTED` and
 `CBT_OUTCOME_CANCELLED`), Target of Target, combat chat lines, ability
 description token formatting (`ablDescriptionTokens`), 72 unlocked quickbar
 slots with drag-and-drop swapping, Mission Log journal entries and
 track/abandon/reset actions, Character Sheet stats and starter equipment,
 real SWTOR area map textures, stretched tab-header text counter-scaling,
-an on-disk SWF conversion cache, and idle frame skipping are wired and need
-live visual verification in a window. SWTOR's own vector fonts load from
+an on-disk SWF conversion cache, and idle frame skipping. The loot window, the
+galaxy map, the taxi and elevator windows, mail, vendors, the mission reward
+window and the revive window are the game's own too. SWTOR's own vector fonts load from
 `/resources/gfx/fonts/swtor_fonts.gfx` into Ruffle's device-font table for the
 Flash HUD, and `SWTOREuro` is encoded to TrueType in memory for Bevy's own UI
 panels. On `main`'s native Bevy HUD (`viewer_hud`), live 3D face portraits
@@ -1131,14 +1148,15 @@ the native Bevy HUD is kept as a full fallback alongside the Flash HUD, its
 remaining windows are the target frame, cast bar, buff trays, character sheet,
 inventory, journal and map.
 
-Menus are the next piece of the interface and have their own design:
+OpenHero's own windows have their own designs.
 [`docs/UI-PARTS.md`](UI-PARTS.md) works out drawing one from the interface's
 own pictures, composed by Bevy's UI with no Scaleform player, and
-[`docs/UI-SETTINGS.md`](UI-SETTINGS.md) is the first window on it. For adding an
-element to a window the game already draws, [`docs/UI-MENUS.md`](UI-MENUS.md)
-works out the movie writer — `fmt_swtor::swf`, tested — because there the game's
-movie is the only statement of where the parts sit. Nothing loads a menu or
-answers a click yet.
+[`docs/UI-SETTINGS.md`](UI-SETTINGS.md) is the first window on it. The
+Wardrobe, the Save and Load windows, the map picker and the enemy spawner are
+drawn this way, and mods can add windows. For adding an element to a window the
+game already draws, [`docs/UI-MENUS.md`](UI-MENUS.md) works out the movie
+writer, `fmt_swtor::swf`, because there the game's movie is the only statement
+of where the parts sit.
 
 **One fight that ends.** The standard damage and healing tables, a
 character's bonus damage and healing, the alacrity tiers, damage over time,
@@ -1151,9 +1169,12 @@ times the rank's measured share (`arsenal::npc_fight`). Its abilities' damage
 is read at that level too, so a level 12 trooper hits as a level 12 trooper
 and not as the practice level. A fight can be lost: a blow that
 takes the player's last health ends the fight, the body plays its death
-clip, and a panel counts down five seconds or takes Space or Enter at once.
-The way back puts the player at the area's entrance with full health, and
-every enemy that had them targeted lets go (`sim::defeat`). The avoidance an
+clip, and the game's own revive window opens. Its buttons work after five
+seconds, and the window waits for the player's choice. Return to Medcenter
+gives full health back. Field Revive raises the player where they fell, and
+each further use within 15 minutes has a longer wait. Every enemy that had the
+player targeted lets go (`sim::defeat`,
+`crates/openhero/src/flash/death_window.rs`). The avoidance an
 enemy rolls against is read as well. `cbtShieldPerLevel` holds, under both
 shield stats and at every level, 5% for a melee attack and 5% for a ranged
 one, and a shield that absorbs 15%, 18% or 20% of a shielded hit by tier
@@ -1215,11 +1236,10 @@ feeds nowhere keeps the measured set's curve, and no rating feeds Surge in
 this build because 7.0 removed surge rating.
 
 Open: the standard-damage key, accuracy and critical chance, which an enemy
-still takes from the one standard set, the accuracy pair above, and armour
-from item records, which lives outside the stat map these ratings come from.
+still takes from the one standard set, and the accuracy pair above.
 
 **A mission that advances.** `fmt_swtor::qst` reads a mission's title,
-level, flags, branches, steps and tasks. `swtor_world::quests` resolves each
+level, flags, branches, steps and tasks. `swtor_story::quests` resolves each
 task's line from `str.qst` and indexes both the record ids and the record
 names a kill or an interaction ticks. `sim::quests` keeps the step and a
 count per task in the world's own hash, so a save carries them as text. A
@@ -1229,9 +1249,13 @@ or an NPC it names is spoken to, and the HUD log says what finished. A
 conversation's start node follows the step, which the ship droid's quest
 shows at step 11. `tor quest` prints a mission, lists missions by name or
 title, names the tasks a record ticks, and walks a mission's kills into a
-log without a window. Open: the Hydra hooks a mission runs on its own
-events, rewards and contacts, the step changes to spawners, and the
-journal's own screen.
+log without a window. The runner for the game's Hydra scripts
+(`crates/viewer_area/src/hydra`) covers their triggers, conditions and
+commands, and [`HYDRA-PARITY-SPEC.md`](HYDRA-PARITY-SPEC.md) lists each one.
+Mission steps show and hide spawners and objects (`swtor_story::phases`),
+rewards are chosen in the game's own reward window, and the Mission Log is the
+game's own. Missions can fail, start bonus missions and reset daily or weekly.
+Open: playing whole mission chains from start to end in the game.
 
 **Gear and the character sheet.** `swtor_prep::stats` turns ratings into the
 sheet the damage and healing formulas take, and the ratings now come from
@@ -1246,9 +1270,12 @@ slots, and that set reads 13,496 Endurance, 11,475 Mastery, 8,225 Power,
 640 critical rating, 2,560 accuracy rating and 1,280 alacrity rating. At
 level 80 the sheet reads 108.6% accuracy, 16.9% critical chance and 4.7%
 alacrity from it, with defence and absorption still at their bases because
-this set wears none. Open: armour, equip slots read from the records rather
-than the file, credits, vendors, and the worn look replacing the forced
-one.
+this set wears none. Only the `tor` reports use that file. The player wears items
+from the bag (`crates/openhero/src/flash/inventory_ui.rs`), which give their
+stats and armour and change the body's look, and
+`swtor_combat_data::gear_rules` decides who may wear what. Credits, vendors,
+repairs and buyback are built. Open: checking the sheet and the tooltips
+against the live game.
 
 **The class's own abilities.** All 8 classes and 16 advanced classes can be
 chosen (`DISCIPLINES` and `OPENHERO_DISCIPLINE`), and an NPC's `apn.…` package
@@ -1266,17 +1293,28 @@ into a clip, and a body plays the first clip its own animation folder holds
 that fits its weapon. An ability whose clip comes in parts, such as Saber
 Throw or Blade Barrage, repeats its middle part for the length of the channel.
 
-Open: experience and level, training, and the remaining buffs and heals.
-`.fxspec` and `.prt` combat visual effects now render in the viewer (`615e22c`).
-The tests for the stuns, slows, chances and energy pass. Ability animations
-still need an in-window verification pass.
+Experience, levels and rested experience are built
+(`crates/openhero/src/experience.rs`, `sim::progression`), and a new level
+unlocks its abilities by itself. The Require Class Trainer option holds them
+back instead, but talking to a trainer does not teach them yet. Open: the
+trainers, the parts of stealth, cover and
+resources that the combat plan lists as open
+([`combat-parity-plan/README.md`](combat-parity-plan/README.md)), and checking
+the animations of all 16 advanced classes in a window.
 
-**Two areas and the way between them.** Nothing is built. The area reader
-assembles any area by id, and the viewer leaves and starts itself again
-when a map is picked, which is not a transition a player can play through.
+**Two areas and the way between them.** The area changes while the program runs
+(`crates/viewer_area/src/area_switch.rs`), behind a loading screen. The way
+there can be an area door, a shuttle with a list of stops, an elevator panel,
+the ship's hangar, the galaxy map, a taxi or Quick Travel. The doors come from
+the game's own scripts, and
+[`AREA-TRANSITIONS-TRAVEL-DESIGN.md`](AREA-TRANSITIONS-TRAVEL-DESIGN.md#5-area-exits-as-built)
+describes them. The save keeps the area and the place in it. Open: playing the
+trip from the ship to the Esseles and back in the game.
 
-**The whole Esseles, then the Black Talon.** Nothing is built. It sits on
-the ten slices above.
+**The whole Esseles, then the Black Talon.** Neither has been played through.
+They sit on the ten slices above. Entering a flashpoint starts its mission
+(`grant_entered_area_quests` in `swtor_story::quests`), and story mode raises
+or lowers the character's level (`swtor_combat_data::level_sync`).
 
 **The starting planet.** Outdoor areas such as Tython now load in 8 to 13
 seconds and run at 52 to 60 frames per second on an RTX 3060 (`f6b5c3f` and
@@ -1285,23 +1323,35 @@ seconds and run at 52 to 60 frames per second on an RTX 3060 (`f6b5c3f` and
 coarser LOD meshes beyond 100 metres, and heightfield colliders make the ground
 walkable. Outdoor rooms receive a daylight directional sun, skybox rooms,
 dynamic distance fog, scrolling cloud lighting, backlit vegetation shaders, and
-two-tier XZ prop and lazy NPC streaming. Open: starting-planet class mission
-chains, outdoor encounter placement, and full-zone draw-distance and prop budget
-verification.
+two-tier XZ prop and lazy NPC streaming. Spawners place the outdoor enemies,
+patrols and neutral characters. Open: playing the starting planets' class
+mission chains from start to end, and checking the draw distance and the prop
+budget over a whole zone.
 
 **The content pipeline.** `tor check` sweeps an install for patches,
 unknown versions and mod problems, and `tor probe` writes a session's
-headless checks to one folder with a status each. Open: a mission sweep, a
-per-planet coverage report, and the diff between two patches.
+headless checks to one folder with a status each. `tor quest --check` says for
+every mission task whether it can be finished, `tor planet` reports on one
+planet, and `tor diff` compares two saved reports of either. Open: running the
+comparison by itself, since the repository's workflows do not use it.
 
-**Companions and groups.** `swtor_world::companions` lists the install's own
+**Companions and groups.** `swtor_story::companions` lists the install's own
 companion records with their class and name, and each wears its dressed
-base look in the viewer. `sim::ai` already gives an enemy an aggro range, a
-leash and an ability list. Open: a follower's brain, companion gear, and
-the party. The data behind every companion layer is in `docs/COMPANIONS.md`,
-and the order of work is in `docs/COMPANION-IMPLEMENTATION-PLAN.md`.
+base look in the viewer. A summoned companion follows, fights as a tank, a
+healer or a damage dealer with the kit its record names
+(`sim::companion_ai`, `crates/openhero/src/companions.rs`), takes gifts and
+gains influence. Its frame, its window and its bar are the game's own. Open:
+the player cannot put gear on a companion yet. The rules for it are read
+(`swtor_story::companion_gear`), but only `tor companion --outfit` uses them.
+A party of several players is not started. The data behind every companion
+layer is in [`COMPANIONS.md`](COMPANIONS.md), and
+[`COMPANION-IMPLEMENTATION-PLAN.md`](COMPANION-IMPLEMENTATION-PLAN.md) says
+what was built from the plan.
 
-**The rest of the game.** Nothing is built.
+**The rest of the game.** The single-player side of the mod layer works
+([`MODS.md`](MODS.md)), except for record overlays and `data/` patches. Co-op
+is not started, and the class stories beyond the starting planets have not been
+played through.
 
 Development checks use generic props and numbers; screenshots of game
 content are never committed.

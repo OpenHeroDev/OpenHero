@@ -17,13 +17,13 @@ OpenHero keeps Classic SWTOR as the default experience, as recorded in `docs/DES
 Inspecting the current implementation reveals eight structural gaps between OpenHero's existing Action Mode and Elder Scrolls Online.
 
 1. **Static camera rig.** The action camera in `crates/play/src/camera.rs` hardcodes a `0.6` metre right-shoulder offset with no left-shoulder swap, no vertical offset control, no smooth transition when toggling modes, and no sprint or dodge field-of-view response.
-2. **Rigid character facing.** The sync system in `crates/openhero/src/combat_input.rs` locks `g.facing` to `g.rig.yaw` on every frame, even while standing idle or exploring out of combat.
+2. **Rigid character facing.** The sync system in `crates/viewer_combat/src/combat_input.rs` locks `g.facing` to `g.rig.yaw` on every frame, even while standing idle or exploring out of combat.
 3. **Minimal reticle and visibility bug.** The reticle in `crates/openhero/src/scene_setup.rs` is a static `28` pixel white text glyph that gives no feedback for target allegiance, range, lock state, or stealth. The helper `update_reticle` in `crates/openhero/src/hud_bridge.rs` also does not check `g.rig.cursor_free`, so the reticle remains visible when the player frees the cursor.
-4. **No reticle-driven world interaction.** Clicking in Action Mode attacks instead of picking world objects, and pressing `Action::Interact` picks the nearest NPC or placeable by raw distance in `crates/openhero/src/combat_input.rs`. The player cannot aim the reticle at a specific door, terminal, vendor, or lootable corpse to see a contextual prompt and interact with it.
-5. **Unoccluded targeting and 2D free-aim.** The candidate builder in `crates/openhero/src/combat_input.rs` marks every living unit as `visible: true` without testing line of sight. Free-aim in `aim_for` flattens the look vector to horizontal yaw, and `World::along_with_min` in `crates/sim/src/lib.rs` hits only a single unit with no vertical check or melee cleave.
+4. **No reticle-driven world interaction.** Clicking in Action Mode attacks instead of picking world objects, and pressing `Action::Interact` picks the nearest NPC or placeable by raw distance in `crates/viewer_combat/src/combat_input.rs`. The player cannot aim the reticle at a specific door, terminal, vendor, or lootable corpse to see a contextual prompt and interact with it.
+5. **Unoccluded targeting and 2D free-aim.** The candidate builder in `crates/viewer_combat/src/combat_input.rs` marks every living unit as `visible: true` without testing line of sight. Free-aim in `aim_for` flattens the look vector to horizontal yaw, and `World::along_with_min` in `crates/sim/src/lib.rs` hits only a single unit with no vertical check or melee cleave.
 6. **Zero-cost block and instant-teleport dodge.** In `crates/sim/src/lib.rs`, `Intent::Dodge` teleports the unit `400` centimetres in a single tick with no stamina cost, no cooldown, and no invulnerability frames. `Intent::Block` covers all 360 degrees and can be held indefinitely with no resource drain.
 7. **No light-attack, heavy-attack, bash, or break-free loop.** Holding Left Mouse Button only repeats the basic attack through `crates/play/src/repeat.rs`. There is no distinction between quick light attacks and charged resource-restoring heavy attacks, no bash interrupt while blocking, and no universal Break Free escape from crowd control.
-8. **Limited telegraph readability and no bar swap.** Enemy telegraphs in `crates/openhero/src/target_ring.rs` only draw red circles under ground-targeted casts. There are no yellow heavy-attack block cues, no red bashable-cast cues, and no compact Elder Scrolls Online style dual-bar layout for mouse-look and gamepad play.
+8. **Limited telegraph readability and no bar swap.** Enemy telegraphs in `crates/viewer_combat/src/target_ring.rs` only draw red circles under ground-targeted casts. There are no yellow heavy-attack block cues, no red bashable-cast cues, and no compact Elder Scrolls Online style dual-bar layout for mouse-look and gamepad play.
 
 ---
 
@@ -38,7 +38,7 @@ Update `Rig` in `crates/play/src/camera.rs` and the camera evaluator in `crates/
 - **Configurable horizontal and vertical offsets.** Add `shoulder_offset` (default `0.55` metres, configurable from `-1.0` to `+1.0` metres) and `vertical_offset` (default `0.15` metres above `EYE_HEIGHT`) to `Rig` and `data/tuning/action.txt`.
 - **Smooth shoulder swapping.** Add `Action::SwapShoulder` to `crates/input/src/lib.rs` so the player can mirror the camera between the right and left shoulder. Ease the active `shoulder` value toward the target offset at `10.0` per second so toggling modes or swapping shoulders never snaps the view.
 - **Collision-aware shoulder compression.** When wall collision shortens the camera boom inside `2.0` metres in `crates/viewer/src/lib.rs`, scale the horizontal shoulder offset linearly down to `0.0` metres as distance approaches `0.7` metres. This keeps the camera centered cleanly when backing into tight corridors or transitioning into first-person view.
-- **Dynamic field-of-view kick.** Add a smoothed `fov_offset` to the camera state in `sync` inside `crates/openhero/src/combat_input.rs`. Widen vertical field of view by `+4.0` degrees during Action Sprint and `+5.0` degrees during Roll Dodge, easing back to the base `50.0` degrees over `0.25` seconds.
+- **Dynamic field-of-view kick.** Add a smoothed `fov_offset` to the camera state in `sync` inside `crates/viewer_combat/src/combat_input.rs`. Widen vertical field of view by `+4.0` degrees during Action Sprint and `+5.0` degrees during Roll Dodge, easing back to the base `50.0` degrees over `0.25` seconds.
 - **Out-of-combat camera freedom.** When the player is out of combat with weapons holstered, allow an optional setting (`action_free_orbit_ooc`) where moving turns the character toward the movement direction while standing still allows orbiting the camera around the character. Drawing a weapon, pressing an ability, or holding Block snaps the character back to the camera yaw.
 
 ### Multi-State Dynamic Reticle
@@ -55,7 +55,7 @@ Replace the placeholder text reticle in `crates/openhero/src/scene_setup.rs` wit
 
 Unify NPCs, corpses, chests, doors, terminals, vendors, and taxis under a center-screen reticle raycast when `g.rig.mode == Mode::Action`.
 
-- **Center-screen hover evaluation.** Run the hover raycast in `crates/openhero/src/combat_input.rs` from the viewport center whenever Action Mode has the cursor locked, using the same `Pick` priority order (`Unit`, `Corpse`, `Npc`, `Interactable`) and `play::interact::resolve_hover`.
+- **Center-screen hover evaluation.** Run the hover raycast in `crates/viewer_combat/src/combat_input.rs` from the viewport center whenever Action Mode has the cursor locked, using the same `Pick` priority order (`Unit`, `Corpse`, `Npc`, `Interactable`) and `play::interact::resolve_hover`.
 - **Diegetic interact prompt.** Render a compact prompt directly below or beside the reticle whenever the reticle highlights an interactive entity within `6.0` metres. Show the bound key and action verb, such as `[E] Talk to Overseer Harkun`, `[E] Loot Flesh Raider`, `[E] Open Hangar Door`, or `[E] Use Terminal`. Tint the prompt grey when the object is between `4.0` and `6.0` metres away or `CursorState::Restricted`.
 - **Reticle-first interact execution.** When the player presses `Action::Interact` in Action Mode, execute the action on the currently reticle-highlighted entity first (talking, opening vendor, looting corpse via `g.loot_request`, toggling door, or starting `g.interact_channel`). Fall back to nearest-in-reach proximity interaction only if the reticle is not pointing at an interactable object.
 - **Automatic cursor handoff.** When an interaction opens a Flash HUD window (vendor, loot window, taxi map, inventory, character sheet, or Escape menu), free the cursor and hide the reticle immediately. When the last blocking UI window closes, restore cursor lock and the reticle automatically on the next frame without requiring an extra click.
@@ -68,7 +68,7 @@ This phase upgrades how Action Mode selects targets and aims abilities so combat
 
 ### Two-Stage Reticle Targeting and Line-of-Sight Filtering
 
-Refine `crates/play/src/targeting.rs` and `candidates()` in `crates/openhero/src/combat_input.rs`.
+Refine `crates/play/src/targeting.rs` and `candidates()` in `crates/viewer_combat/src/combat_input.rs`.
 
 - **Line-of-sight and frustum checks.** Query `g.world.sight` when building `Candidate` entries so enemies behind walls, closed doors, or terrain ridges receive `visible: false` and can never be soft-targeted through solid geometry.
 - **Stage 1 exact capsule raycast.** Cast a ray from the camera eye along `rig.forward()` against enemy bounding capsules (width `0.8` metres, height `1.9` metres). If the ray directly intersects a living visible hostile within `range`, select that enemy immediately.
@@ -77,7 +77,7 @@ Refine `crates/play/src/targeting.rs` and `candidates()` in `crates/openhero/src
 
 ### 3D Free-Aim and Melee Cleave
 
-Upgrade `aim_for` in `crates/openhero/src/combat_input.rs` and `World::along_with_min` in `crates/sim/src/lib.rs`.
+Upgrade `aim_for` in `crates/viewer_combat/src/combat_input.rs` and `World::along_with_min` in `crates/sim/src/lib.rs`.
 
 - **Full 3D aim direction.** Pass the full 3D unit vector `g.rig.forward()` inside `Aim::Facing` instead of zeroing the vertical component. Allow `World::along_with_min` to check vertical elevation difference (`±250` centimetres for melee, full 3D cone for ranged) and reject targets blocked by `self.sight`.
 - **Melee cleave arc for basic and free-aim swings.** In Action Mode, allow untargeted melee `Aim::Facing` weapon swings to cleave up to `3` enemies inside a `90` degree frontal arc within melee reach (`400` centimetres), applying full damage to the primary target nearest the center line and `50%` splash damage to secondary targets in the arc. Keep ranged single-target abilities strictly single-target along a narrow `8` degree line.
@@ -157,7 +157,7 @@ Give Action Mode the crisp responsiveness that defines Elder Scrolls Online comb
 
 ### Enemy Telegraphs and the Off-Balance State
 
-Upgrade enemy combat cues across `crates/sim/src/lib.rs`, `crates/openhero/src/target_ring.rs`, and `viewer_bodies`.
+Upgrade enemy combat cues across `crates/sim/src/lib.rs`, `crates/viewer_combat/src/target_ring.rs`, and `viewer_bodies`.
 
 - **Three distinct telegraph types.** Extend `Event::Telegraph` in `sim` with a `TelegraphKind` enum:
   1. **Heavy Attack (`YellowSparks`).** Emitted when an enemy winds up a `Defence::Staggers` blow. Renders golden radiating charge lines around the enemy's weapon or hands to signal **Block**.

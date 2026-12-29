@@ -4,7 +4,7 @@ This document records everything the client's own data says about companion char
 
 Nothing is copied from the game. Every record name and field id below was read from a retail install with `tor gom`, and every count was measured on the 2026-12 install. Facts that come from the third-party server emulator are labelled, because the client cannot confirm them.
 
-The companion work itself is planned in `docs/COMPANION-IMPLEMENTATION-PLAN.md`.
+The plan for the companion work, and what is built from it, is in [`COMPANION-IMPLEMENTATION-PLAN.md`](COMPANION-IMPLEMENTATION-PLAN.md).
 
 ## 1. The shape of a companion
 
@@ -100,7 +100,7 @@ A row is the gameplay half of a companion. It says how the companion likes to be
 | `4000004273335772` | `HealStatPkg` | 180 | One stat package, shared by all 180. |
 | `40000042a56bf082` | `CanSellJunk` | 186 | The companion can sell junk items. |
 | `4000004e2729c998` | `CanCraft` | 149 | The companion can craft. |
-| `40000042bee871f0` | `BlockGearReclaim` | 31 | The companion's gear cannot be reclaimed. |
+| `400003d27e56c860` | `BlockGearReclaim` | 31 | The companion's gear cannot be reclaimed. |
 | `40000042d2116201` | `ConvertsLegacyAffection` | 74 | The companion's old affection converts to the new influence. |
 | `40000042a56bf083` | `ExcludeFromCinematics` | 32 | The companion stays out of cutscenes, as the ship droids do. |
 | `400000420e6fbf93` | `DecorationId` | 153 | The stronghold decoration that places this companion. |
@@ -327,7 +327,7 @@ The install holds 47 kits across 16 weapon families. Fifteen families have all t
 | `techblade_dark` | damage, healer, tank, with the healer role named `heal` |
 | `techstaff` | damage, healer, tank |
 
-The weapon family comes from the weapon the companion holds, which the row names in `_WeaponSpec`. A companion that changes to another weapon family changes its whole kit.
+The row's `_TankSpec`, `_DpsSpec` and `_HealSpec` name the kit for each role directly, and OpenHero uses those (`resolve_kit_for_install` in `crates/swtor_story/src/companions.rs`). `_WeaponSpec` does not choose the kit: a check on 2026-12-21 found only four different values in it, and none of them names a record in the install.
 
 ### Every kit's abilities
 

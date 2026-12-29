@@ -24,16 +24,26 @@ I have experience with game/software development, but not much on the coding fro
 - **Characters.** All 8 base classes and 16 advanced classes, a character
   creator, and up to 50 saved characters.
 - **Combat.** The game's own abilities, animations, sounds and visual effects,
-  with enemies, loot and levelling.
+  with enemies, loot and levelling. A character can use a second combat style
+  and save several loadouts.
 - **Action camera.** An optional combat style where the enemy at your crosshair is
   your target. Dodging, blocking and other extra rules each have their own
   switch. The current version has not been tested in the game yet.
+- **Tactical style.** An optional combat style with a pause and a line of up to
+  six actions, like *Knights of the Old Republic*. Automatic pauses and the party
+  are still to come.
 - **Cover and ability wheel.** Snipers and Gunslingers roll to the game's own
   cover spots, and an optional wheel holds abilities and items. Both work in
   every combat style, and neither has been tested in the game yet.
-- **Story.** Missions, voiced conversations and cutscenes, and companions.
+- **Story.** Missions, voiced conversations and cutscenes, and companions who
+  follow you and fight.
 - **Travel.** Area doors, elevators, taxis and the galaxy map.
-- **Interface.** The game's own HUD, inventory, maps, menus, and docked Preferences and Addons window.
+- **Interface.** The game's own HUD, inventory, maps and menus, with OpenHero's
+  settings in the Preferences window.
+- **Graphics.** Shadows from the sun and from lamps, FSR 1.0 and DLSS upscaling,
+  and an optional dynamic resolution that holds a target frame rate.
+- **Extras.** An optional workbench for building your own lightsaber, and addons
+  that replace the game's files without changing your install.
 
 OpenHero is still in development. There is no multiplayer or space combat,
 most of crafting is missing, and many features have not been checked fully in
@@ -58,8 +68,8 @@ ranks the open issues by priority and suggests good places to start.
 | 5 | **The interface** | `███████████████░░░░░` 75% | Replacing SWTOR's Flash interface with a faster built-in one ([#47](https://github.com/OpenHeroDev/OpenHero/issues/47)), and a full gamepad layout ([#90](https://github.com/OpenHeroDev/OpenHero/issues/90)) |
 | 6 | **One fight that ends** | `██████████████░░░░░░` 70% | Checking combat against the live game ([#54](https://github.com/OpenHeroDev/OpenHero/issues/54)), and checking level sync in the game ([#113](https://github.com/OpenHeroDev/OpenHero/issues/113)) |
 | 7 | **A mission that advances** | `███████████████░░░░░` 75% | Playing missions through to find what breaks ([#80](https://github.com/OpenHeroDev/OpenHero/issues/80)), and heroics and daily areas ([#94](https://github.com/OpenHeroDev/OpenHero/issues/94)) |
-| 8 | **Gear and the character sheet** | `██████████████░░░░░░` 70% | Gear limits for companions ([#189](https://github.com/OpenHeroDev/OpenHero/issues/189)), gear upgrades ([#115](https://github.com/OpenHeroDev/OpenHero/issues/115)), and vendors that take currencies ([#114](https://github.com/OpenHeroDev/OpenHero/issues/114)) |
-| 9 | **The class's own abilities** | `████████████████░░░░` 80% | Ability trainers, the rest of stealth and cover, and second combat styles ([#131](https://github.com/OpenHeroDev/OpenHero/issues/131)) |
+| 8 | **Gear and the character sheet** | `██████████████░░░░░░` 70% | Gear for companions ([#189](https://github.com/OpenHeroDev/OpenHero/issues/189)), gear upgrades ([#115](https://github.com/OpenHeroDev/OpenHero/issues/115)), and vendors that take currencies ([#114](https://github.com/OpenHeroDev/OpenHero/issues/114)) |
+| 9 | **The class's own abilities** | `████████████████░░░░` 80% | Learning from class trainers, the rest of stealth and cover, and checking second combat styles ([#131](https://github.com/OpenHeroDev/OpenHero/issues/131)) |
 | 10 | **Two areas and the way between them** | `███████████████░░░░░` 75% | Checking full round trips, and travel cutscenes ([#111](https://github.com/OpenHeroDev/OpenHero/issues/111)) |
 | 11 | **The whole Esseles, then the Black Talon** | `░░░░░░░░░░░░░░░░░░░░` 0% | Playing both flashpoints from start to finish ([#81](https://github.com/OpenHeroDev/OpenHero/issues/81)) |
 | 12 | **The starting planet** | `███████████░░░░░░░░░` 55% | All eight starting planet stories ([#80](https://github.com/OpenHeroDev/OpenHero/issues/80)), and mounts ([#53](https://github.com/OpenHeroDev/OpenHero/issues/53)) |
@@ -94,8 +104,8 @@ To run it from source instead, see [Development](docs/DEVELOPMENT.md#building).
 
 ## Contributing
 
-[Development](docs/DEVELOPMENT.md) covers building, the code layout and the
-design documents. Some pieces are adapted from
+[Development](docs/DEVELOPMENT.md) covers building, testing and the code layout,
+and the [documentation index](docs/README.md) lists every document. Some pieces are adapted from
 [kjk](https://github.com/kjk-engine/kjk) (MIT).
 
 ## Licence

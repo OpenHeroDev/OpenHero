@@ -1,5 +1,7 @@
 # Handoff: stalls, body types and non-humanoids
 
+> **This is a record, not the current state.** It describes 2 December 2026. Source paths were updated after the crates were split, and line numbers are from that date. [`STATUS.md`](STATUS.md) says what is built now.
+
 This note records where the work stood when it paused on 2 December 2026.
 It covers the first-combat stall fix, what was measured about each body
 type's animations, and the two open problems: NPCs that stretch in

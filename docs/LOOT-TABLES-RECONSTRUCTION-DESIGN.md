@@ -1,5 +1,11 @@
 # Reconstructing Server-Side Loot Tables & Vendor Inventories from Client Data
 
+> **Status on 29 December 2026: built.** The drop rates are estimates, not measured against the live game.
+>
+> - **Loot:** `crates/viewer_combat/src/loot.rs` and `loot_tables.rs` beside it, with the numbers in `data/combat/loot_tables.txt` and `data/combat/boss_loot.txt`.
+> - **Item index:** `ItemCatalog` in `crates/swtor_story/src/item_catalog.rs`.
+> - **Vendors:** specialty stock, buyback and repair in `crates/openhero/src/flash/vendor.rs`.
+
 Design plan for reconstructing SWTOR's server-side loot drops and vendor stocks from local client `itm.*`, `npc.*`, and `qst.*` GOM records plus compact editable probability tables — sharing the same one-time `ItemCatalog` index as the Wardrobe system (`docs/WARDROBE-TRANSMOG-DESIGN.md`).
 
 ---
@@ -11,7 +17,7 @@ Design plan for reconstructing SWTOR's server-side loot drops and vendor stocks 
   - `base_level`, `minimum_level`, `effective_rating`, `base_quality` (Trash/Grey → Legendary/Gold), `binding_rule` (Unbound / BoE / BoP), `value` (credit price), `slot_types`, `armor_spec`, `weapon_spec`, `appearance_spec`, `appearance_by_class`, `icon`, `name_encoded`, and FQN tags (encoding category, planet, flashpoint, and tier).
 - **NPC records (`npc.*`, `known.rs:1513-1515, 2649-2685`):**
   - `NPC_MIN_LEVEL` / `NPC_MAX_LEVEL`, `NPC_TOUGHNESS` (Weak → Champion/Boss), `NPC_FACTION`, `NPC_LOOT_PACKAGES` (present on **54,265** client `npc.*` objects in `docs/census/fields-report.txt`), `NPC_VENDOR_PACKAGES`, `NPC_VENDOR_REPAIR`, and NPC FQN (e.g., `npc.fp.esseles.boss.*`, `npc.location.tython.*`).
-- **Mission records (`qst.*`, `crates/swtor_world/src/quests.rs`):**
+- **Mission records (`qst.*`, `crates/swtor_story/src/quests.rs`):**
   - Kill and collect task links between `npc.*` records and mission steps.
 
 ### Server-Side Only (Absent from Client Files)
@@ -23,7 +29,7 @@ Design plan for reconstructing SWTOR's server-side loot drops and vendor stocks 
 ## 2. Five-Layer Loot & Vendor Reconstruction (`crates/swtor_world/src/loot.rs`, `crates/sim/src/loot.rs`)
 
 ### Layer 1 — Guaranteed Quest Drops
-- On enemy defeat, check active `Missions` tasks (`crates/swtor_world/src/quests.rs`) for any collect/kill objective bound to that `npc.*` record and emit the required quest item deterministically while the player is on that step.
+- On enemy defeat, check active `Missions` tasks (`crates/swtor_story/src/quests.rs`) for any collect/kill objective bound to that `npc.*` record and emit the required quest item deterministically while the player is on that step.
 
 ### Layer 2 — Credit Drops
 - Compute credit drops deterministically from `(effective_level, toughness, zone_kind)` using `sim::World`'s seeded PRNG (keeping co-op peers in sync), tuned via `data/combat/loot_tables.txt`.

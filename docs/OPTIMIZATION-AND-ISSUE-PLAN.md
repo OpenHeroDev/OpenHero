@@ -1,5 +1,7 @@
 # OpenHero optimization and issue plan
 
+> This is a plan of 2026-12-21, not the current state, and its `status` fields were not updated. The code now has the changes of `OH-02` and `OH-03`. `OH-10` is partly done: the viewer loads its sound banks from the open archives. `OH-16` is partly done: the check script runs every step, but its list of left-out crates lacks the newer viewer crates. The other items were not checked. Source paths were updated after crates were split. Line numbers are from the review date. See [STATUS.md](STATUS.md) for the project today.
+
 ## Context
 
 The main OpenHero checkout was reviewed at commit `a72d64c` on December 21, 2026. The earlier performance plan was already implemented by commit `6093536`. The review found that some of those optimizations do not take effect, and that some of them introduced visible faults. It also found faults in the newly merged combat animation code.
@@ -8,7 +10,7 @@ This file is the deliverable. It is written for another person or agent to carry
 
 The review only read code. No build, test or game run was made, so no speed gain has been measured. Each work item states whether its cause is confirmed by reading the code or still needs checking.
 
-The JSON block below is the plan. Paths are relative to `/run/media/system/HD2/working files/OpenHero`. Line numbers are approximate, so find code by symbol name.
+The JSON block below is the plan. Paths are relative to the repository root. Line numbers are approximate, so find code by symbol name.
 
 ## Plan data
 
@@ -17,7 +19,7 @@ The JSON block below is the plan. Paths are relative to `/run/media/system/HD2/w
   "schema_version": "1.0.0",
   "title": "OpenHero optimization and issue plan",
   "baseline": {
-    "repository": "/run/media/system/HD2/working files/OpenHero",
+    "repository": ".",
     "branch": "main",
     "commit": "a72d64c",
     "reviewed_on": "2026-12-21",
@@ -174,7 +176,7 @@ The JSON block below is the plan. Paths are relative to `/run/media/system/HD2/w
       "status": "pending", "severity": "medium", "evidence": "confirmed",
       "categories": ["bug", "gpu"],
       "depends_on": [], "gates": ["G1", "G3", "G4"],
-      "files": [{"path": "crates/openhero/src/grass.rs", "symbols": ["stream", "StreamScratch", "GrassField", "build_chunk"]}],
+      "files": [{"path": "crates/viewer_area/src/grass.rs", "symbols": ["stream", "StreamScratch", "GrassField", "build_chunk"]}],
       "root_cause": "A distant grass chunk uses 2 cards per blade, and a near chunk uses 3. When the camera approaches, the 2-card chunk is removed before its replacement is built, which leaves a bare patch. A near chunk also never returns to 2 cards when it becomes distant.",
       "change": [
         "Keep the old chunk loaded while its replacement builds. Despawn the old entities in the same frame that the new ones are spawned.",
@@ -192,7 +194,7 @@ The JSON block below is the plan. Paths are relative to `/run/media/system/HD2/w
       "status": "pending", "severity": "medium", "evidence": "confirmed",
       "categories": ["bug", "vfx"],
       "depends_on": [], "gates": ["G1", "G3", "G4"],
-      "files": [{"path": "crates/viewer_bodies/src/fx/particle_sim.rs", "symbols": ["step_particle_systems", "can_cull_draw", "draw_culled", "max_distance_from_camera"]}],
+      "files": [{"path": "crates/viewer_fx/src/fx/particle_sim.rs", "symbols": ["step_particle_systems", "can_cull_draw", "draw_culled", "max_distance_from_camera"]}],
       "root_cause": "An effect with no authored distance limit is hidden beyond 140 m, a value that does not come from the game data. The off-screen test uses a fixed 18 m sphere around the emitter. Long trails and wide effects can therefore vanish while they are still in view.",
       "change": [
         "Apply a distance limit only when the effect has an authored max_distance_from_camera.",
@@ -262,7 +264,7 @@ The JSON block below is the plan. Paths are relative to `/run/media/system/HD2/w
       "files": [
         {"path": "crates/swtor_world/src/sfx.rs", "symbols": ["SoundBanks::load", "SoundBanks::load_from_install", "merge_logic"]},
         {"path": "crates/openhero/src/ui_sound.rs", "symbols": ["SoundBanks::load"]},
-        {"path": "crates/openhero/src/armory.rs", "symbols": ["SoundBanks::load"]},
+        {"path": "crates/viewer_combat/src/armory.rs", "symbols": ["SoundBanks::load"]},
         {"path": "crates/tor_vfs/src/lib.rs", "symbols": ["Install::sweep_order"]}
       ],
       "root_cause": "load_from_install was added to reuse the open game archives, but nothing calls it. Both callers still open the archives again. The new function also reads banks in index order, so duplicate sound ids could resolve differently from the old function.",
@@ -306,7 +308,7 @@ The JSON block below is the plan. Paths are relative to `/run/media/system/HD2/w
       "files": [
         {"path": "crates/viewer_bodies/src/driven.rs", "symbols": ["has_active_layers"]},
         {"path": "crates/viewer_bodies/src/lib.rs", "symbols": ["use_body_scratch", "animate_skinned_bodies"]},
-        {"path": "crates/swtor_world/src/driver.rs", "symbols": ["Request::Die", "compute_combat_ik", "compute_combat_facial"]}
+        {"path": "crates/swtor_physics/src/driver.rs", "symbols": ["Request::Die", "compute_combat_ik", "compute_combat_facial"]}
       ],
       "root_cause": "Aim, facial expression and ragdoll code runs only when another animation layer or head turn is active. Most deaths hold a death clip, so they are unaffected. A body with no death clip gets no ragdoll. A fighter with no head turn and no active clip gets no facial expression.",
       "change": [

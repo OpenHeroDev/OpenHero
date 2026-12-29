@@ -63,7 +63,7 @@ The interface has the arrangement of KOTOR's combat interface in OpenHero's own 
 
 ## 1. Opt-In Controls & Core Gameplay Rules
 
-Selectable in Options under **Combat style** (`Classic / Action / KOTOR Tactical`) or via `OPENHERO_COMBAT_STYLE=kotor` (parsed once in `Config`, `OPT-06`):
+Selectable under **Combat Style** (Classic, Action or Tactical) on the Combat page of the Addons tab in Preferences. The `OPENHERO_COMBAT_STYLE` variable that this plan proposed was not built:
 
 - **Zero-cost pause:** Because `sim::World` is deterministic and tick-driven, pausing (`Space` by default, or Pause button) simply skips `World::step` while keeping camera orbit/pan, target selection, party switching, and action-queue editing live. *(In co-op, pause requires host policy or unanimous peer toggle so lockstep stays intact.)*
 - **Auto-Pause triggers** (individually toggleable in Options / `gameplay.txt`):
@@ -83,7 +83,7 @@ Selectable in Options under **Combat style** (`Classic / Action / KOTOR Tactical
 ### A. Multi-Step Queue & Tactical State (`crates/play`, `crates/sim`)
 - **Extend `crates/play/src/queue.rs`:**
   - The rules of the action style are all off in this style. Cover spots, low cover and the ability wheel work in it, and a choice on the wheel is lined up like any other ([`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md)).
-  - Keep `play::queue::Queue` (single 400 ms pre-GCD buffer) intact for Classic/Action styles.
+  - Keep `play::queue::Queue` (a single pre-GCD buffer, 500 ms by default) intact for Classic/Action styles.
   - Add `TacticalQueue` (a fixed-capacity ring buffer, e.g. `[Option<QueuedAction>; 6]`, zero heap allocations) storing `QueuedAction { press: Press, target: Option<EntityId> }`.
   - On each unpaused sim tick when `busy_until <= now`, `TacticalQueue::pop_ready()` emits the next `Intent` using the exact same `World::use_ability` path.
 - **Pause & Auto-Pause Observer (`crates/sim` / `crates/play/src/tactical.rs`):**
@@ -115,7 +115,7 @@ Instead of building a nested `bevy_ui` / Taffy flexbox hierarchy, render the KOT
 
 - **`OPT-03` (Bevy UI / Taffy layout thrashing — BYPASSED):** Because the KOTOR HUD uses `Camera2d` `Sprite` + `TextureSlicer` quads and direct screen-space AABB hit-testing instead of `bevy_ui::Node`, moving the target-centered carousel every frame updates only `Transform` (zero Taffy layout solver runs).
 - **`RW-03` (Flash HUD Render Transport — BIG WIN):** While KOTOR tactical mode is active, `flash_hud`'s combat bars and Ruffle rendering can be suspended/hidden — avoiding Ruffle's 15–45 ms GPU→CPU→GPU readback and ~20 ms ActionScript VM cost while still rendering 100% authentic SWTOR `main_gfx` art directly on Bevy's GPU device.
-- **`OPT-02` (Portrait Readbacks — DONE in `8bd4900`):** Party portrait rings reuse the one-shot portrait capture pipeline in `crates/openhero/src/portraits.rs` without per-frame readbacks.
+- **`OPT-02` (Portrait Readbacks — DONE in `8bd4900`):** Party portrait rings reuse the one-shot portrait capture pipeline in `crates/openhero/src/flash/portraits.rs` without per-frame readbacks.
 - **`RW-01` (GPU-Compressed DDS):** `crates/viewer_hud/src/uiart.rs` currently decodes `main_gfx` `.dds` atlases on CPU to RGBA8 (`MAX_SIDE = 1024`). Once `RW-01` lands, UI sprite atlases can upload as BC3/DXT5 (`RENDER_WORLD`), cutting UI texture memory and load time.
 - **`OPT-32` (`crates/sim` Indexing & Zero-Clone AI):** Multi-party queue checks and 40 Hz auto-pause triggers (`on_enemy_sighted`, `on_party_low_hp`) benefit directly from `OPT-32`'s `EntityId -> usize` index map and zero-clone `ai::turn`.
 - **`RW-08` (`main.rs` Split):** Keeping tactical mode in `crates/play/src/tactical.rs` and `crates/viewer_kotor/` avoids adding to `crates/openhero/src/main.rs`.

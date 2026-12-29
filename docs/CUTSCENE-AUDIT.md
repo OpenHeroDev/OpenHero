@@ -1,6 +1,8 @@
 # Every conversation in SWTOR, read against the cutscene code
 
-`crates/swtor_world/examples/cnv_audit.rs` reads every `cnv.` object in the
+> **This is a record, not the current state.** It describes an audit from early December 2026, before 6 December. Source paths were updated after the crates were split, and line numbers are from that date. The example is now in the `swtor_story` crate, so run it with `cargo run -p swtor_story --release --example cnv_audit`. [`CUTSCENE-SPEC.md`](CUTSCENE-SPEC.md) describes how conversations and cutscenes work now.
+
+`crates/swtor_story/examples/cnv_audit.rs` reads every `cnv.` object in the
 install and checks each one against what `swtor_world::cutscene::Director` and
 the viewer's conversation code assume. Run it with
 `OPENHERO_GAME_DIR=<install> cargo run -p swtor_world --release --example cnv_audit`.

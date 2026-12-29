@@ -1,5 +1,7 @@
 # Optional Enhanced Character Customization Design
 
+> **Status on 29 December 2026: a small part is built.** The character creator has a Near-Human species and beards for Zabrak and Mirialan characters (`crates/swtor_world/src/creator.rs`). They are always on. The other alien heads still share one Alien choice. There are no tiers, no `OPENHERO_CUSTOMIZATION_TIER` setting and no body morphing.
+
 Design plan for an optional, opt-in three-tier expansion of OpenHero's character creator (`crates/swtor_world/src/creator.rs`, `crates/viewer_bodies`, and `character.look`) that lifts arbitrary SWTOR species locks, promotes NPC alien heads into distinct playable species (plus a **Near-Human** aggregate), and adds cutscene-safe **STO-style body morphing**.
 
 ---
@@ -42,7 +44,7 @@ Selectable in Options / Character Creator (`OPENHERO_CUSTOMIZATION_TIER=vanilla|
   - Probe each alien species' head `.mat`/`.gr2` slot compatibility once (checking whether it supports skin-tint palettes, eye slots, or head variants) so the creator only offers working rows.
   - Add `SpeciesDef` for **Near-Human** (`head_uv_family: HumanBase`, `dialogue_alien: true`), pooling all `HumanBase`-compatible assets across playable species.
 
-### B. Dialogue & Condition Flagging (`crates/swtor_world/src/conditions.rs`, `crates/fmt_swtor/src/cnv.rs`, `character.look`)
+### B. Dialogue & Condition Flagging (`crates/swtor_combat_data/src/conditions.rs`, `crates/fmt_swtor/src/cnv.rs`, `character.look`)
 - Extend `character.look` with:
   - `species_id` / `dialogue_alien: bool` (so **Near-Human** and Tier 2 alien species evaluate as alien in `cnd.*` condition trees and conversation branches).
   - `morphs: BodyMorphs` (optional Tier 3 slider values, defaulting to `0.0` / neutral).
@@ -60,7 +62,7 @@ Selectable in Options / Character Creator (`OPENHERO_CUSTOMIZATION_TIER=vanilla|
 
 To prevent breaking SWTOR's fixed stage cameras and paired animations:
 1. **Height clamp:** Restrict overall height morph to **`±6%`** (or clamp within the existing `BodyType` min/max envelope `bfa`–`bmf`), avoiding floor sink or ceiling clipping.
-2. **Cutscene eye-line compensation (`crates/swtor_world/src/cutscene.rs`):** Offset `CAM` mark vertical targets and `Set Look At` eye positions by the character's actual head-joint delta (`head_world_y - base_body_head_y`) so close-ups stay centered on the face.
+2. **Cutscene eye-line compensation (`crates/swtor_story/src/cutscene.rs`):** Offset `CAM` mark vertical targets and `Set Look At` eye positions by the character's actual head-joint delta (`head_world_y - base_body_head_y`) so close-ups stay centered on the face.
 3. **Proportion clamps:** Cap individual limb/torso girth and length sliders to **`±12–15%`** (`0.85..=1.15` scale range) so hands still meet weapon two-handed grips, belts/holsters don't float, and paired cutscene interactions stay aligned.
 4. **Alien head sanity checks (Tier 2):** Automatically hide `Part::Head` helmet meshes or flag `hide_head = true` for large non-humanoid alien heads (e.g., Kel Dor, Gran, Mon Calamari) where standard helmets would clip.
 

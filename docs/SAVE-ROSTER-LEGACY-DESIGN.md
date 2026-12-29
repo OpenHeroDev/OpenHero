@@ -1,5 +1,11 @@
 # Unified Save-Game, Character Roster, & Legacy State Design
 
+> **Status on 29 December 2026: the save layout is built.** The code is `crates/swtor_story/src/save.rs`, and character select is `crates/openhero/src/charselect.rs`.
+>
+> - **Built:** a folder for each character, the roster, the move from the old layout, safe writes, and manual save slots.
+> - **Only a library:** the world-event log, the galaxy canon with its personal and galaxy views, and loading another character as a companion. No game code uses them.
+> - **Different from the plan:** the wardrobe collection is `wardrobe.txt` in the settings folder itself, and outfits are in the character's `gear.txt`.
+
 Design plan consolidating OpenHero's scattered settings/save files (`character.look`, `quests.txt`, `gameplay.txt`, plus the new wardrobe, travel, companion, crafting, and mail files) into a clean, versioned, human-editable save layout that natively supports **§10 Shared World State** and **§12 Alt Characters as Companions** (`docs/DESIGN.md §10, §12`) without future save migrations.
 
 ---
@@ -47,7 +53,7 @@ Follows the core rule in `docs/DESIGN.md §10`: **nothing is credited to a chara
   `event_id | actor_char_id | story_arc | step | outcome | timestamp`
 - Recorded this way **even when Shared World State is off** (default), so enabling it later requires zero save conversion.
 
-### B. Two-View Query API (`crates/swtor_world/src/save.rs` + `conditions.rs`)
+### B. Two-View Query API (`crates/swtor_story/src/save.rs` + `conditions.rs`)
 - **`query_personal(char_id, condition)`:** Reads *only* `saves/<char_id>/quests.txt` and `world_events` where `actor_char_id == char_id`. Always used for:
   - Class stories (never shared)
   - Quest log completion, titles, achievements, rewards, companion affection
@@ -75,9 +81,9 @@ Strictly optional and off by default (`OPENHERO_ALT_COMPANIONS=1` / Options):
 
 ## 4. Attachment Points in Existing Code
 
-- **New save module (`crates/save` or `crates/swtor_world/src/save.rs`):** Replaces direct `std::fs::read_to_string(d.join("quests.txt"))` / `character.look` calls in `crates/openhero/src/main.rs:8722-8755` and `crates/openhero/src/creator.rs:11`.
+- **New save module (`crates/save` or `crates/swtor_story/src/save.rs`):** Replaces direct `std::fs::read_to_string(d.join("quests.txt"))` / `character.look` calls in `crates/openhero/src/main.rs:8722-8755` and `crates/openhero/src/creator.rs:11`.
 - **Character Select flow:** Optional lightweight roster screen reading `legacy/roster.txt` before the area picker (bypassed automatically by `--demo`, `--demo-ship`, `--arena`, or `OPENHERO_AREA`).
-- **Condition evaluation (`crates/swtor_world/src/conditions.rs`):** Extend condition context with `WorldStateView { host_char_id, shared_galaxy_opt_in, personal_log, galaxy_events }`.
+- **Condition evaluation (`crates/swtor_combat_data/src/conditions.rs`):** Extend condition context with `WorldStateView { host_char_id, shared_galaxy_opt_in, personal_log, galaxy_events }`.
 
 ---
 

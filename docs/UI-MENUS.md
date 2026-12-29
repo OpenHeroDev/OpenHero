@@ -1,12 +1,16 @@
 # The movie writer: movies and elements the game does not have
 
-**Status: the tag writer and the splicer are built and tested; nothing calls
-them yet.** `crates/fmt_swtor/src/swf.rs` writes the game's own container
+**Status: the tag writer and the splicer are built and tested; nothing else in
+the workspace calls them.** `crates/fmt_swtor/src/swf.rs` writes the game's own container
 (`Movie`, `picture`, `piece`, `solid`, `text`, `sprite`, `place`, `export`,
 `show_frame`, `nine_slice`, `build`) and splices a block into one of the game's
 movies (`insert`, `highest_character`); its ten tests read every byte back
 through `swf` — the crate Ruffle itself parses with — and through `gfx`.
-`flash_hud` has no loader and nothing splices at load.
+Nothing splices at load. `flash_hud` adds windows another way: a small
+movie of its own loads the game's widget libraries
+(`crates/flash_hud/src/manifest_swf.rs`), and Rust code builds the window inside
+the running player. [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md)
+describes that.
 
 A window we write ourselves is not drawn this way. It is Bevy UI over the
 interface's pictures, which is [`docs/UI-PARTS.md`](UI-PARTS.md): no player, no
@@ -37,7 +41,7 @@ own movie is the only statement of where that window's parts sit.
 | a running Scaleform player | `third_party/ruffle` | `FlashHud` |
 
 Every movie the HUD plays is fetched through **one function**, `GameData::movie`
-(`crates/flash_hud/src/game.rs`): Ruffle asks for a file name, the hook in
+(`crates/flash_hud/src/game/mod.rs`): Ruffle asks for a file name, the hook in
 `flash_hud/src/lib.rs` hands the name to it, and it converts the install's movie
 on the way. Anything that adds to a movie has exactly that one place to do it.
 
@@ -51,27 +55,23 @@ pasted over the frame.
 
 An "element" is a rectangle of one of the sheets: the well behind a button, the
 nine parts of a frame, a scroll arrow, a tab. The movies already carry those
-rectangles. What they do not carry is a usable link from the name they ask for
-(`bwa_uitexture_41.dds`) to the archive entry: the archive files by path hash,
-and no spelling of the names hashes to an entry (`docs/UI-ART-HANDOFF.md`; a
-probe of about a hundred spellings found nothing). `tor gfx --link` joins by
-size instead, and only four of the 135 names have a picture that way.
+rectangles, and the name of the sheet each one is cut from
+(`bwa_uitexture_41.dds`). The code reads a sheet by that name, from
+`/resources/gfx/gfx_production/` (`GameData::picture`, `viewer_hud::uiart`).
 
-The route that works is **the hash and the rectangle**.
-`data/ui/sprites.txt` holds `name hash x y width height`,
-`viewer_hud::uiart` decodes the sheet by hash and crops it, and one line is in
-use today:
+The route in use is **the movie and the piece**. `data/ui/sprites.txt` holds
+`name movie part`, where the part is a symbol the movie exports or the size of a
+cut it places. `viewer_hud::uiart` reads the movie, finds the piece, and crops
+it from its sheet. One of its lines is the frame the ability slots draw:
 
 ```
-slot.frame 321332dba40eb4d8 491 194 28 28
+slot.frame bwaui_lib_textboxes 28x28
 ```
 
-It is the frame the ability slots draw, cut at 491,194 from
-`321332dba40eb4d8`, which is `bwa_uitexture_41.dds`. The hash came from the size
-join, the rectangle from `bwaui_lib_textboxes`' own tag 1008, and the crop was
-checked by eye against its neighbours in the sheet.
+The table holds no rectangle, because a game update packs the sheets anew and
+the movie always says where the art now sits.
 
-The catalogue is generated, not guessed:
+The rectangles are read, not guessed:
 
 ```
 tor gfx bwaui_pull_down --layout
@@ -83,11 +83,9 @@ tor gfx bwaui_pull_down --layout
 ```
 
 `PullDown` at 213,34 is a complete dropdown button with its arrow, and the
-rectangle is the game's own. The 104 names that match more than one sheet stay
-unresolved; nothing in this document depends on settling them, and every
-element is checked by looking at it. `docs/UI-PARTS.md` §4 turns such a region
+rectangle is the game's own. `docs/UI-PARTS.md` §4 turns such a region
 into a sprite-table line and uses it in a Bevy window; this document uses the
-same line inside a movie.
+same piece inside a movie.
 
 ## 3. What the writer expresses
 
@@ -215,7 +213,7 @@ The pieces that make it safe, each of which has a test:
   block never carries a name tag either: a name inside a spliced movie would
   rename the host.
 
-The splice belongs in the same seam as everything else, `GameData::movie`, on
+This part is a proposal. The splice belongs in the same seam as everything else, `GameData::movie`, on
 the install's movie before it is converted — so a block's cuts come out as
 bitmaps through the same path as the host's own:
 
@@ -250,7 +248,7 @@ different property:
 
 What is **not** proved here: that Ruffle draws it. This host has no GPU, no
 install and no `ruffle_core` build, so nothing in this session saw a pixel. The
-first person at a machine should run the viewer with `OPENHERO_FLASH_HUD=1`, a
+first person at a machine should run the viewer with a
 temporary block injected into `bwaui_menubar`, and look at three things in
 order: the frame's cut lands in the window's corner, the label is in `SWTOREuro`
 and reads a real `str/gui` string, and the element moves with the window when
@@ -269,7 +267,7 @@ lookup in `GameData::picture` is the reason, not the writer.
   plain-SWF level, with the block writing `DefineBitsLossless2` instead of a
   1008/1009 pair, and it is deliberately not built: the `CFX` route covers
   everything the writer is for and keeps one authoring model.
-- **Our menus.** The settings and debug screen is Bevy UI over the same
+- **Our menus.** The settings screen is Bevy UI over the same
   pictures ([`docs/UI-PARTS.md`](UI-PARTS.md),
   [`docs/UI-SETTINGS.md`](UI-SETTINGS.md)): it needs a plate per row, a tint per
   state and a click per rectangle, and Bevy has all three with no player.

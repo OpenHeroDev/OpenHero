@@ -1,10 +1,12 @@
+> This is an old handoff note, kept as a record. The current documents are [`COMBAT-VFX-REFERENCE.md`](../COMBAT-VFX-REFERENCE.md) and [`FX-PARITY-AUDIT.md`](../FX-PARITY-AUDIT.md).
+
 # Combat Visual Effects Handoff
 
 ## Worktree and Build State
 
-- **Worktree**: `/run/media/system/HD2/working files/OpenHero-combat-vfx`
+- **Worktree**: `../OpenHero-combat-vfx`
 - **Branch**: `combat-visuals-complete` (branched from `main` at `883799b`; committed, not merged)
-- **Incremental build**: Run `./scripts/viewer-quick.sh` from `/run/media/system/HD2/working files/OpenHero-combat-vfx`. That script builds inside the `kjk-dev` distrobox container in 15 to 43 seconds without recompiling Bevy.
+- **Incremental build**: Run `./scripts/viewer-quick.sh` from `../OpenHero-combat-vfx`. That script builds inside the `kjk-dev` distrobox container in 15 to 43 seconds without recompiling Bevy.
 - **Launching the viewer**: Run `./target-box/release/openhero` directly on the host so it uses the NVIDIA RTX 3060 Vulkan driver. Launching inside `distrobox enter kjk-dev` falls back to `llvmpipe` and exits.
 - **Unit tests**: Run `cargo test --release -p fmt_swtor -p swtor_world -- fx gom::epp actions sfx`. All 53 tests pass.
 - **Reference specification**: Full SWTOR archive and binary census results are documented in `docs/COMBAT-VFX-REFERENCE.md`.
@@ -14,11 +16,11 @@
 
 - `crates/fmt_swtor/src/fxspec.rs` — Fixed curve interpolation (`I`/`O`/`H`), curve loop modes and periods (`O`/`L`/`P` plus `;seconds`), `FxFollower` field names, projector target flags (`_fxProjectOnModelsInFxOnly`, `_fxProjectOnCharacters`, `_fxProjectOnCaster`, `_fxProjectOnTarget`), and missing fields on emitters, lights, lightning, models, projectors, arcs, and sounds.
 - `crates/fmt_swtor/src/gom/epp.rs` — Added all 27 `effAppAction_*` command kinds, all 123 `effAppParam_*` keys, all 43 `effAppCondition_*` step conditions, all 19 `effAppActor_*` roles, and all 13 `effAppImplicitVar_*` dynamic bindings from `client.gom`.
-- `crates/swtor_world/src/actions.rs` — Preserved `step_conditions` and `stop_effects` on `ScriptPlays`.
+- `crates/swtor_combat_data/src/actions.rs` — Preserved `step_conditions` and `stop_effects` on `ScriptPlays`.
 - `crates/swtor_world/src/sfx.rs` — Added `_fxAudioStartEvent` reading and stopped skipping numeric `.fxspec` names.
-- `crates/swtor_world/src/fx.rs` — Added all 17 `FxTrigger` variants, `apply_implicit_bindings`, multi-hop `.EmitSpec` chaining, scalar and capsule radius parsing, neutral buoyancy (`1.0`) conversion to `(raw - 1.0) * 9.81`, `_fxTintColor` multiplication into `.DiffuseColor`, `fmt_swtor::mat::install_path` material lookup, and `project_on_world` filtering against FX-model-only and character-only projectors.
+- `crates/swtor_combat_data/src/fx.rs` — Added all 17 `FxTrigger` variants, `apply_implicit_bindings`, multi-hop `.EmitSpec` chaining, scalar and capsule radius parsing, neutral buoyancy (`1.0`) conversion to `(raw - 1.0) * 9.81`, `_fxTintColor` multiplication into `.DiffuseColor`, `fmt_swtor::mat::install_path` material lookup, and `project_on_world` filtering against FX-model-only and character-only projectors.
 - `crates/viewer_bodies/src/fx.rs` — Fixed additive RGB fade scaling for `AlphaMode::Add` across billboards, models, projectors, and lightning. Fixed `FxTrail` age-based fading, `FxBillboard` follow displacement integration, `has_unfired_stop_or_timeout` key prefixes, `trigger_matches` default source matching, `FxTimerType::NeverFire` and `ONFXTICK` re-firing, `ActiveTransformer` cycle counts, `ActiveMover` forward fallback and arrival position caching, `StartAttacher` same-frame and detach support, `StopNode` cleanup, `is_ground_bone` foot-bone filtering, `build_debris_picks` grouping, and `owner_caster` channel cancellation.
-- `crates/viewer_bodies/src/soft_particle.wgsl` — Wired `SoftParticle_Sharpness` contrast exponent.
+- `crates/viewer_fx/src/soft_particle.wgsl` — Wired `SoftParticle_Sharpness` contrast exponent.
 - `crates/openhero/src/main.rs` — Added `step_passes` condition filtering, `role_default_bone` fallbacks, `apply_implicit_bindings`, effect-sourced `epp.*` routing to `fx_hit`, bone-aware FX deduplication, `Event::Interrupted` channel cancellation, and `Event::Healed` impact FX cues.
 
 ---

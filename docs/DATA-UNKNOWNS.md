@@ -15,9 +15,20 @@ holding 812,754 files. Unpacked, they come to 111.99 GB.
 > is encrypted with a simple byte cipher and holds compiled x86-64 code with
 > its strings, types, imports, symbols and relocations. The full layout is in
 > `EMULATOR-CROSS-REFERENCE.md`, section 2. `fmt_swtor::scpt` reads the
-> header, the strings and the name hashes, but not the later tables yet.
+> header, the strings and the name hashes, and has read the later tables too
+> since then.
 >
 > **Update (2026-12-06, `main`):** `data-readers` has been merged into `main`, and subsequent `main` commits (`PR #1`, `PR #4`, `PR #5`) also read `.hms` heightfields/weights/detail grass, `basewater.wtr` water meshes, `AlphaMode::Full`/`Multiply`, and `pth.` looping placeable paths. The file-count tables below reflect the `2026-12-02` census.
+
+> **Update (2026-12-29):** Most of this document describes the state of 2 and
+> 3 December. [`DATA-STATUS.md`](DATA-STATUS.md) says what is read and used now.
+> `swtor_world::extras` is gone, and the game uses most of these readers
+> directly: `charspec` (body types), `tex` (sampler state), `fxspec` and
+> `fxparticle` (effects, which are drawn), `mapnotes` and `envmat` (blends on
+> floors and walls, which are drawn). `fmt_swtor::scpt::parse` reads
+> every section of a compiled script. `fxnode`, `appearance_xml`,
+> `animsettings` and the control types in `ui_xml` are read, but nothing in the
+> game uses them.
 
 The census answers one question. Which of those 812,754 files can one of our
 readers take, and which cannot? Everything a reader cannot take is listed
@@ -138,11 +149,10 @@ format chunk. The sampled files are 2 channels at 44100 Hz, or 6 channels
 at 48000 Hz with a cue chunk. Their sound data is the `data` chunk and
 nothing before it.
 
-`swtor_prep::read_wem` reads exactly these containers, and gives the codec,
-the channel count, the sample rate and the length. `fmt_swtor::wwise`
-reads only banks, so the viewer cannot play them. A sound a bank points to
-is streamed from a loose `.wem`, and these RIFF files are that streaming
-side.
+`fmt_swtor::wwise::read_wem` reads exactly these containers, and gives the
+codec, the channel count, the sample rate and the length. A sound a bank
+points to is streamed from a loose `.wem`, and these RIFF files are that
+streaming side. The viewer plays them as Ogg Vorbis (`viewer_music`).
 
 ### SCPT (1,196 files, 18 MB)
 
@@ -474,6 +484,10 @@ string table variants, and the cloth file's flag word.
 
 ## What is worth reading next
 
+This was the list on 3 December. Points 1, 2, 3, 5, 6 and 7 are done, and so is
+`PINF` and `PBCK` in point 4. The current list is in
+[`DATA-STATUS.md`](DATA-STATUS.md#what-to-wire-next).
+
 Ordered by what each unlocks.
 
 1. The character specifications. They name the model, the animation
@@ -494,5 +508,5 @@ Ordered by what each unlocks.
    today.
 6. The RIFF streams. `swtor_prep` already reads the containers, so this is
    playback work and not format work. The viewer has no music.
-7. SCPT. The layout is now known (see `EMULATOR-CROSS-REFERENCE.md`). The
-   remaining work is to read the later tables when something needs them.
+7. SCPT. The layout is now known (see `EMULATOR-CROSS-REFERENCE.md`), and
+   `fmt_swtor::scpt::parse` reads all of it.

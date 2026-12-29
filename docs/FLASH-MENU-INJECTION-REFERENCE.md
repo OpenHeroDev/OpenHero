@@ -2,6 +2,8 @@
 
 This document is the engineering reference and pitfall guide for OpenHero's custom Flash menu injection framework. It documents the implemented runtime pipeline, the Rust and `Value::Object` wire contracts, the preloader manifest, the verified Star Wars The Old Republic and Scaleform Common Lightweight Interface Kit (CLIK, Scaleform's ActionScript 2 UI component library) widget behaviors, the host integration rules, the modding and hot-reload interfaces, and the traps discovered during implementation and live testing. For the high-level architecture and full corpus widget catalog, see [FLASH-MENU-INJECTION-FRAMEWORK.md](FLASH-MENU-INJECTION-FRAMEWORK.md).
 
+OpenHero's own windows, such as Preferences and the Wardrobe, no longer use this pipeline. Bevy draws them, frames included ([DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md)). The pipeline stays for menus made of SWTOR's own widgets. No shipped menu uses it today: its users are the tests, `ModUiBridge` and the hot reload of addons' `.menu.txt` files. Nothing runs Lua or WebAssembly yet.
+
 ## End-to-end runtime pipeline
 
 Every custom menu moves through a deterministic pipeline from its declarative definition to live rendering, event dispatch, patching, and disposal. The host never polls ActionScript inside `onEnterFrame`. Instead, commands flow down through `HudThread` and events flow back up through `ExternalInterface`.
@@ -94,13 +96,14 @@ The Rust API lives in `crates/flash_hud/src/custom_menu.rs`, while `third_party/
 | `cache_static_chrome` | `bool` | `"cache_static_chrome"` | `Bool` | `true` |
 | `children` | `Vec<WidgetSpec>` | `"children"` | `List` | `[]` |
 
-`WindowChrome` has six variants.
+`WindowChrome` has seven variants.
 
 | Variant | Wire `"chrome"` string | Attached SWF symbol | Source SWF |
 | --- | --- | --- | --- |
 | `StandardFrame` | `"StandardFrame"` | `StandardWindowFrame` | `bwaui_standard_window.swf` |
 | `ModernWindow` | `"ModernWindow"` | `window` | `bwaui_lib_containers.swf` |
 | `ModernSmallWindow` | `"ModernSmallWindow"` | `window_small` | `bwaui_lib_containers.swf` |
+| `DockedPanel` | `"DockedPanel"` | `window_small`, without its dark content box | `bwaui_lib_containers.swf` |
 | `DialogShell(DialogKind)` | `"DialogShell"` | See `DialogKind` table below | `bwaui_dialog.swf` |
 | `BlankPanel` | `"BlankPanel"` | `window` | `bwaui_lib_containers.swf` |
 | `Borderless` | `"Borderless"` | None (hit-catcher only) | None |
@@ -172,9 +175,9 @@ The three layers expose matching method sets for custom menu lifecycle and asset
 
 | Layer | Methods |
 | --- | --- |
-| `ruffle_core::Player` | `ensure_custom_menu_host(&mut self, manifest_url: &str) -> bool`, `mount_custom_menu(&mut self, spec: Value) -> Result<[f32; 4], String>`, `patch_custom_menu(&mut self, menu_id: &str, patches: Value) -> usize`, `set_custom_menu_visible(&mut self, menu_id: &str, visible: bool) -> Option<[f32; 4]>`, `unmount_custom_menu(&mut self, menu_id: &str) -> bool`, `inject_game_options_buttons(&mut self, buttons: &[(String, String)]) -> bool` |
-| `flash_hud::FlashHud` | `open_custom_menu(&mut self, spec: MenuSpec)`, `patch_custom_menu(&mut self, menu_id: &str, patches: Vec<MenuPatch>)`, `set_custom_menu_visible(&mut self, menu_id: &str, visible: bool)`, `unmount_custom_menu(&mut self, menu_id: &str)`, `register_custom_movie(&self, name: &str, bytes: Arc<Vec<u8>>)`, `unregister_custom_movie(&self, name: &str)`, `register_custom_asset(&self, path: &str, bytes: Arc<Vec<u8>>)`, `unregister_custom_asset(&self, path: &str)`, `set_escape_menu_buttons(&mut self, buttons: Vec<(String, String)>)`, `drain_custom_menu_events(&mut self) -> Vec<CustomMenuEvent>`, `visible_window_rects(&mut self) -> Vec<WindowHitRect>` |
-| `flash_hud::HudThread` | Non-blocking command wrappers for all of the above (`open_custom_menu`, `patch_custom_menu`, `set_custom_menu_visible`, `unmount_custom_menu`, `register_custom_movie`, `unregister_custom_movie`, `register_custom_asset`, `unregister_custom_asset`, `set_escape_menu_buttons`), plus `drain_custom_menu_events(&self) -> Vec<CustomMenuEvent>`, `window_hit_rects(&self) -> Arc<Vec<WindowHitRect>>`, and `hit_test_rects(&self, x: LogicalPx, y: LogicalPx) -> bool` |
+| `ruffle_core::Player` | `ensure_custom_menu_host(&mut self, manifest_url: &str) -> bool`, `mount_custom_menu(&mut self, spec: Value) -> Result<[f32; 4], String>`, `patch_custom_menu(&mut self, menu_id: &str, patches: Value) -> usize`, `set_custom_menu_visible(&mut self, menu_id: &str, visible: bool) -> Option<[f32; 4]>`, `unmount_custom_menu(&mut self, menu_id: &str) -> bool` |
+| `flash_hud::FlashHud` | `open_custom_menu(&mut self, spec: MenuSpec)`, `patch_custom_menu(&mut self, menu_id: &str, patches: Vec<MenuPatch>)`, `set_custom_menu_visible(&mut self, menu_id: &str, visible: bool)`, `unmount_custom_menu(&mut self, menu_id: &str)`, `register_custom_movie(&self, name: &str, bytes: Arc<Vec<u8>>)`, `unregister_custom_movie(&self, name: &str)`, `register_custom_asset(&self, path: &str, bytes: Arc<Vec<u8>>)`, `unregister_custom_asset(&self, path: &str)`, `drain_custom_menu_events(&mut self) -> Vec<CustomMenuEvent>`, `visible_window_rects(&mut self) -> Vec<WindowHitRect>` |
+| `flash_hud::HudThread` | Non-blocking command wrappers for all of the above (`open_custom_menu`, `patch_custom_menu`, `set_custom_menu_visible`, `unmount_custom_menu`, `register_custom_movie`, `unregister_custom_movie`, `register_custom_asset`, `unregister_custom_asset`), plus `drain_custom_menu_events(&self) -> Vec<CustomMenuEvent>`, `window_hit_rects(&self) -> Arc<Vec<WindowHitRect>>`, and `hit_test_rects(&self, x: LogicalPx, y: LogicalPx) -> bool` |
 
 ## Manifest SWF preloader
 
@@ -338,24 +341,24 @@ Custom menus integrate with six host systems in `crates/openhero/src/flash/` and
 
 ### Ordered Escape stack in `WindowRegistry`
 
-`WindowRegistry` in `crates/openhero/src/flash/mod.rs` maintains `escape_stack: Vec<String>` with the oldest open window at index 0 and the topmost window at the end. Every frame, `reconcile_shipped_windows` synchronizes the open flags of the windows that are still SWTOR's own (`__shipped:prefs`, `__shipped:mission_log`, `__shipped:map`, `__shipped:galaxy_map`, `__shipped:ship`, `__shipped:crew_skills`, `__shipped:layout`, `__shipped:taxi`, `__shipped:elevator`, and `__shipped:pending_rewards`) onto the same stack alongside custom menus whose `close_on_escape` is `true`.
+`WindowRegistry` in `crates/openhero/src/flash/mod.rs` maintains `escape_stack: Vec<String>` with the oldest open window at index 0 and the topmost window at the end. Every frame, `reconcile_shipped_windows` synchronizes the open flags of the windows that are still SWTOR's own (`__shipped:mission_log`, `__shipped:map`, `__shipped:galaxy_map`, `__shipped:ship`, `__shipped:crew_skills`, `__shipped:layout`, `__shipped:taxi`, `__shipped:elevator`, and `__shipped:pending_rewards`) onto the same stack alongside custom menus whose `close_on_escape` is `true`.
 
-- Opening or focusing a custom menu calls `push_escape(id)`, moving it to the top of the stack.
-- `WindowRegistry::set_focused` only sets `entry.focused = true` when `entry.open` is `true`, and `sync_and_drain` skips `set_focused` and `patch_custom_menu` whenever `!o.windows.is_open(&ev.menu_id)` so a queued event from a just-closed menu cannot leave `any_custom_open_or_focused()` trapped as `true`.
+- Opening or focusing a custom menu, or one of OpenHero's Bevy windows (`register_rust_frame`), calls `push_escape(id)`, moving it to the top of the stack.
+- `WindowRegistry::set_focused` only sets `entry.focused = true` when `entry.open` is `true`, and `sync_and_drain` skips `set_focused` and `patch_custom_menu` whenever the menu is not open, so a queued event from a just-closed menu cannot leave the registry thinking a menu has the focus.
 - Pressing Escape calls `pop_topmost_escape()`, closing only the topmost window (hiding a custom menu via `set_custom_menu_visible(id, false)` or invoking the shipped window's close event).
 - Only when the Escape stack is empty does Escape clear the player's target, and only when nothing is targeted does it open the Escape menu (`openhero_escape`).
 
 ### Keyboard routing and `free_keys` gating
 
-In `crates/openhero/src/flash/input.rs`, two gates coordinate keyboard input between gameplay hotkeys and Flash windows.
+In `crates/openhero/src/flash/input.rs`, two gates coordinate keyboard input between gameplay hotkeys and Flash windows. Both use `WindowRegistry::any_custom_open_besides(&GAME_KEY_IDS)`: whether a custom window is open, other than the rebuilt SWTOR windows that leave the keys to the game.
 
-1. `free_keys` disables gameplay panel hotkeys (`C`, `B`, `L`, `M`, `P`, `F9`) whenever `overlay.typing()` is `true` or `overlay.windows.any_custom_open_or_focused()` is `true`.
-2. `forward_keyboard` translates Bevy `KeyCode` events via `bevy_key_to_ruffle` into Ruffle `KeyDescriptor`s and forwards them to `HudThread::key` whenever `overlay.typing()`, `game.flash_prefs_open`, or `overlay.windows.any_custom_open_or_focused()` is `true` (and always forwards `Enter`, `NumpadEnter`, `Escape`, and `Tab`). Clipboard shortcuts (`Ctrl+V`, `Ctrl+C`, `Ctrl+X`, `Ctrl+A`) and text editing control keys (`Backspace`, `Delete`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, and printable characters) are routed into `KeyInput::Control` and `KeyInput::Text`.
+1. `free_keys` disables gameplay panel hotkeys (`C`, `B`, `L`, `M`, `P`, `F9`) whenever `overlay.typing()` or that check is `true`. A conversation, the creator, Preferences, the options screen and the pickers disable them too.
+2. `forward_keyboard` translates Bevy `KeyCode` events via `bevy_key_to_ruffle` into Ruffle `KeyDescriptor`s and forwards them to `HudThread::key` whenever `overlay.typing()`, `game.flash_prefs_open`, or that check is `true` (and always forwards `Enter`, `NumpadEnter`, `Escape`, and `Tab`). Clipboard shortcuts (`Ctrl+V`, `Ctrl+C`, `Ctrl+X`, `Ctrl+A`) and text editing control keys (`Backspace`, `Delete`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, and printable characters) are routed into `KeyInput::Control` and `KeyInput::Text`.
 3. `HudThread` delays `blur_text()` until `KeyInput::Up(Enter | Escape)` so AVM1 `onKeyUp` listeners can still read `Selection.getFocus()`, and holds a 250 ms `text_release` guard after `Enter` or `Escape` down so the same keypress never leaks to gameplay keybinds.
 
 ### Dynamic `MenubarRegistry` entries
 
-`MenubarRegistry` in `crates/flash_hud/src/menubar.rs` holds all built-in and custom categories and items behind a global `RwLock`. Subsystems register entries at startup via `flash_hud::menubar::register_custom_item(id, label, default_category)` (for example, `"openhero_mod_manager"` under `"options"`). Selecting a custom entry in `as.Menubar` calls `ExternalInterface.call("cmdOpenHeroMenubarSelect", id)`. In `crates/openhero/src/flash/commands.rs`, `drain_hud_commands` toggles built-in custom menus via `toggle_builtin_menu`, toggles any other window registered in `WindowRegistry`, or falls back to `call_external_callback("onMenubarSelect", [id])` for custom SWF controllers. For complex Bevy-rendered tools hosted inside `ModernWindow` shells (`openhero_wardrobe`, `openhero_save_game`, `openhero_load_game`, `openhero_travel`, and `openhero_spawner`), see [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md).
+`MenubarRegistry` in `crates/flash_hud/src/menubar.rs` holds all built-in and custom categories and items behind a global `RwLock`. Subsystems register entries at startup via `flash_hud::menubar::register_custom_item(id, label, default_category)` (for example, `"openhero_addons"` under `"options"`). Selecting a custom entry in `as.Menubar` calls `ExternalInterface.call("cmdOpenHeroMenubarSelect", id)`. In `crates/openhero/src/flash/commands.rs`, `drain_hud_commands` toggles built-in custom menus via `toggle_builtin_menu`, toggles any other window registered in `WindowRegistry`, or falls back to `call_external_callback("onMenubarSelect", [id])` for custom SWF controllers. For OpenHero's Bevy windows (such as `openhero_wardrobe`, `openhero_save_game`, `openhero_load_game`, `openhero_travel`, and `openhero_spawner`), see [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md).
 
 The movie fills the dropdowns with its own items each time the menubar comes back after a conversation, the galaxy map or another screen that hides it. `apply_avm1_menubar` therefore marks the item lists it makes. `HudThread` looks for the mark every 100 ms and applies the player's menubar again when the movie has replaced the lists.
 
@@ -365,7 +368,7 @@ The Escape menu is a docked Bevy window (`openhero_escape`), so nothing is injec
 
 ### `OptionPageProvider` in `PreferencesWindow`
 
-`OptionPageRegistry` in `crates/flash_hud/src/options.rs` lets any subsystem or mod append pages to SWTOR's `PreferencesWindow` by implementing `OptionPageProvider` (`id_prefix`, `pages`, `on_option_change`) and calling `register_option_page_provider(Arc::new(...))`. Each `CustomOptionDef` uses `OptionControlKind::Bool`, `Float`, or `Enum`. When the user changes a preference, `Bridge::answer_call` intercepts `cmdSetOptionValue` and `cmdOptionPreChangeCallback` and calls `route_option_command`, which matches the option ID prefix and dispatches to the owning provider.
+`OptionPageRegistry` in `crates/flash_hud/src/options.rs` lets any subsystem or mod append pages to the Preferences window by implementing `OptionPageProvider` (`id_prefix`, `pages`, `on_option_change`) and calling `register_option_page_provider(Arc::new(...))`. Each `CustomOptionDef` uses `OptionControlKind::Bool`, `Float`, or `Enum`. When the user changes a preference, `Bridge::answer_call` intercepts `cmdSetOptionValue` and `cmdOptionPreChangeCallback` and calls `route_option_command`, which matches the option ID prefix and dispatches to the owning provider.
 
 ### Audio dispatch via `cmdPlaySound`
 
@@ -377,7 +380,7 @@ When a draggable window's titlebar is released, `titlebar_drag_release` calls `s
 
 ## Modding, scripting, hot reload, and AVM2 host
 
-Mod authors can build custom menus without recompiling OpenHero using `.menu.txt` files, client-side scripting, live hot reload, or isolated AVM2 SWFs.
+These are the pieces for building custom menus without recompiling OpenHero: `.menu.txt` files, a scripting contract, live hot reload, and isolated AVM2 SWFs. They are not joined into a finished feature. A normal run reads an addon's `ui_menus` list but does not register the menus. Only a run with `OPENHERO_MOD_DEV=1` registers one, when its file changes. No code runs scripts, and only a test creates an `Avm2MenuHost`.
 
 ### `addon.txt` `ui_menus` declaration
 
@@ -394,7 +397,7 @@ Top-level keys are `id` (or `menu`), `title`, `chrome`, `dialog_kind`, `size` (`
 
 ### Scripting API and WIT envelopes
 
-`crates/flash_hud/src/mod_script_api.rs` provides the scripting contract shared by Lua and WebAssembly mods.
+`crates/flash_hud/src/mod_script_api.rs` provides the scripting contract meant for Lua and WebAssembly mods. There is no Lua or WebAssembly runtime in OpenHero yet.
 
 - `ModUiHost` defines five operations: `register_menu`, `open_menu`, `close_menu`, `patch_menu`, and `on_menu_event`.
 - `ModUiBridge` implements `ModUiHost`, enforces per-mod menu ownership (`PermissionDenied` if another mod touches a menu), validates specs on registration, checks `pending_commands.len() >= MAX_PENDING_COMMANDS` (`QueueFull`) before mutating `self.menus` in `register_menu`, caps pending outbound `UiHostCommand` items at `MAX_PENDING_COMMANDS` (1,024), caps `ModUiBridge::notices` at 1,024 entries (dropping the oldest on overflow), and dispatches inbound `CustomMenuEvent`s to registered callbacks.
@@ -407,7 +410,7 @@ Top-level keys are `id` (or `menu`), `title`, `chrome`, `dialog_kind`, `size` (`
 
 - When a `.menu.txt` file changes, OpenHero unmounts the old menu (including its previous ID if renamed), re-parses the file, calls `spec.validate()`, updates `WindowRegistry` with the new specification and state, clears `previous_menu_id` if renamed, and remounts it in place if it was open.
 - When a `.swf` or `.gfx` file changes, OpenHero unmounts any associated menu, calls `unregister_custom_movie` followed by `register_custom_movie` with the new bytes to invalidate the overlay cache, fetches `registry.custom_spec(id).cloned()`, and calls `thread.open_custom_menu(spec)` when the menu was open so the unmounted clip is recreated.
-- When a `.lua` file changes, OpenHero unmounts menus owned by that script and appends the path to `pending_lua_reloads`.
+- When a `.lua` file changes, OpenHero unmounts menus owned by that script and appends the path to `pending_lua_reloads`. Nothing reads that list yet.
 
 ### Isolated AVM2 host (`Avm2MenuHost`)
 
@@ -450,7 +453,9 @@ Follow this six-step recipe to add a new custom menu in Rust and verify both uni
 
 ### Step 1 Define the menu state and `MenuSpec`
 
-Create a state struct (following `ModManagerState` in `crates/openhero/src/flash/custom_menus.rs`) with a `spec(&self) -> MenuSpec` method and a `handle_event(&mut self, ev: &CustomMenuEvent) -> MenuEventOutcome` method. Keep top-row widget coordinates at `y >= 88.0` for `WindowChrome::ModernWindow` or `y >= 64.0` for `WindowChrome::ModernSmallWindow`, use `"OldListItemRenderer"` for any `ScrollingList`, and set `Checkbox` height to at least `30.0`.
+For most windows, a Bevy window is the better choice ([DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md)). Use this recipe for a menu made of SWTOR's own widgets.
+
+Create a state struct with a method that builds its `MenuSpec` and a method that handles a `CustomMenuEvent`. Keep top-row widget coordinates at `y >= 88.0` for `WindowChrome::ModernWindow` or `y >= 64.0` for `WindowChrome::ModernSmallWindow`, use `"OldListItemRenderer"` for any `ScrollingList`, and set `Checkbox` height to at least `30.0`.
 
 ### Step 2 Register menubar and Escape menu triggers
 
@@ -462,7 +467,7 @@ Register the `MenuSpec` with `o.windows.register_custom_menu(spec, true)` so the
 
 ### Step 4 Route events and emit `MenuPatch` updates
 
-In `custom_menus::sync_and_drain`, match `ev.menu_id` to your state's `handle_event(&ev)`. Return `MenuEventOutcome::Patches(vec![...])` to update widgets incrementally via `o.thread.patch_custom_menu`, `MenuEventOutcome::Close` to hide the window via `set_custom_menu_visible(id, false)`, and `MenuEventOutcome::Moved(pos)` to store `saved_position` and update the cached `MenuSpec` anchor.
+In `custom_menus::sync_and_drain`, match `ev.menu_id` to your state's event method. The generic code there already hides a menu on its `Close` event, stores the new anchor on `Moved`, and passes every event to `ModUiBridge`. Update widgets incrementally via `o.thread.patch_custom_menu`.
 
 ### Step 5 Add unit and live verification tests
 
@@ -470,7 +475,7 @@ Add unit tests for your state transitions, filtering, Escape-stack ordering, and
 
 ### Step 6 Run the build and test commands
 
-Run the incremental viewer build and all four verification test suites inside the `kjk-dev` container (respecting the 9-thread CPU cap).
+Run the incremental viewer build and the test suites inside the `kjk-dev` container (respecting the 9-thread CPU cap).
 
 ```bash
 # Incremental viewer build (never recompiles outside crates)

@@ -1,5 +1,7 @@
 # OpenHero Combat Parity Audit
 
+> This is a record of the audit as revised on 16 December 2026, not the current state. Source paths were updated after the crates were split. Line numbers and file counts are from the audit date. Most findings have been resolved in code since: [the parity plan](combat-parity-plan/README.md) has the status of each. Current docs: [Status](STATUS.md) and [How combat and movement work](GAMEPLAY.md).
+
 This document serves as the master index, complete file coverage matrix, stale-documentation reconciliation, and prioritized implementation roadmap for combat gameplay parity between OpenHero and Star Wars The Old Republic. It synthesizes six clean-room subsystem audits conducted against the `main` branch of OpenHero across simulation, input, world loading, Flash Scaleform HUD, fallback UI, body animation, ragdoll physics, and audio crates.
 
 ## Audit Scope and Baseline
@@ -17,7 +19,7 @@ The combat parity audit spans six gameplay subsystems across sixteen workspace c
 
 ### Zero Visual Effects Scope
 
-All visual effect rendering systems lie outside the scope of this audit. Particle emitter rules, effect particle graphs, billboard rendering, shader uniforms, `animated_vfx`, `animated_uv`, `animated_flipbook`, screen-space distortion (`distortion.rs`), accumulation trails (`accum_trails.rs`), temporary effect point lights and projectors (`projectors_lights.rs`), lightning arc ribbons (`fx/lightning.rs`), blaster bolt mesh shaders, and lightsaber blade glow shaders were excluded from every subsystem audit. Excluded pure-VFX files include `crates/swtor_world/src/fx.rs`, `crates/swtor_world/src/fx_hue.rs`, `crates/swtor_world/tests/fx_resolve_parity.rs`, `crates/openhero/tests/fx_shader_fresnel_parity.rs`, `crates/viewer_bodies/src/{accum_trails,distortion,fx_batches,fx_budget,fx_eval}.rs`, `crates/viewer_bodies/src/fx/{attach,lightning,materials,particle_sim,particle_trail,particles,projectors_lights,spawn_nodes,step}.rs`, and `crates/fmt_swtor/src/{fxlightning,fxnode,fxparam,fxparticle,fxspec}.rs` plus `crates/fmt_swtor/tests/fx_parser_parity.rs`. Only non-visual projectile timing (`ProjectileOracle` in `projectile_oracle.rs`, `blaster.rs`, `fx/script.rs`, `fx/graph.rs`, `fx/place.rs`), weapon draw or stow holds (`fx/appearance.rs`), animation body notes (`push_body_notes`), and sound queue hooks (`FxSoundQueue`, `AttenuatedSoundEvent` in `fx/mod.rs`, `fx/registry.rs`, `fx/graph.rs`, `fx/appearance.rs`) were audited.
+All visual effect rendering systems lie outside the scope of this audit. Particle emitter rules, effect particle graphs, billboard rendering, shader uniforms, `animated_vfx`, `animated_uv`, `animated_flipbook`, screen-space distortion (`distortion.rs`), accumulation trails (`accum_trails.rs`), temporary effect point lights and projectors (`projectors_lights.rs`), lightning arc ribbons (`fx/lightning.rs`), blaster bolt mesh shaders, and lightsaber blade glow shaders were excluded from every subsystem audit. Excluded pure-VFX files include `crates/swtor_combat_data/src/fx.rs`, `crates/swtor_combat_data/src/fx_hue.rs`, `crates/swtor_combat_data/tests/fx_resolve_parity.rs`, `crates/openhero/tests/fx_shader_fresnel_parity.rs`, `crates/viewer_bodies/src/{accum_trails,distortion,fx_batches,fx_budget,fx_eval}.rs`, `crates/viewer_bodies/src/fx/{attach,lightning,materials,particle_sim,particle_trail,particles,projectors_lights,spawn_nodes,step}.rs`, and `crates/fmt_swtor/src/{fxlightning,fxnode,fxparam,fxparticle,fxspec}.rs` plus `crates/fmt_swtor/tests/fx_parser_parity.rs`. Only non-visual projectile timing (`ProjectileOracle` in `projectile_oracle.rs`, `blaster.rs`, `fx/script.rs`, `fx/graph.rs`, `fx/place.rs`), weapon draw or stow holds (`fx/appearance.rs`), animation body notes (`push_body_notes`), and sound queue hooks (`FxSoundQueue`, `AttenuatedSoundEvent` in `fx/mod.rs`, `fx/registry.rs`, `fx/graph.rs`, `fx/appearance.rs`) were audited.
 
 ### Unmounted Retail Install Baseline
 
@@ -86,52 +88,52 @@ Every one of the `197` In-Scope Rust files is verified to exist on disk under `O
 | `crates/swtor_prep/src/camera.rs` | M2 | None | M2 |
 | `crates/swtor_prep/src/conventions.rs` | M2 | M4 | M2 |
 | `crates/swtor_world/src/lib.rs` | M2 | M3, M4 | M2, M3, M4 |
-| `crates/swtor_world/src/abilities.rs` | M2 | M3, M4, M5 | M2, M3, M4, M5 |
-| `crates/swtor_world/src/actions.rs` | M7 | None | M7 |
+| `crates/swtor_combat_data/src/abilities.rs` | M2 | M3, M4, M5 | M2, M3, M4, M5 |
+| `crates/swtor_combat_data/src/actions.rs` | M7 | None | M7 |
 | `crates/swtor_world/src/appearance.rs` | M7 | None | M7 |
-| `crates/swtor_world/src/appearance_script.rs` | M7 | M2 | M2, M7 |
-| `crates/swtor_world/src/arsenal.rs` | M5 | M2, M3, M4, M6 | M2, M3, M4, M5, M6 |
-| `crates/swtor_world/src/auras.rs` | M4 | M2, M3, M5, M6 | M2, M4, M5, M6 |
-| `crates/swtor_world/src/classes.rs` | M5 | M2, M3 | M2, M3, M5 |
+| `crates/swtor_combat_data/src/appearance_script.rs` | M7 | M2 | M2, M7 |
+| `crates/swtor_combat_data/src/arsenal.rs` | M5 | M2, M3, M4, M6 | M2, M3, M4, M5, M6 |
+| `crates/swtor_combat_data/src/auras.rs` | M4 | M2, M3, M5, M6 | M2, M4, M5, M6 |
+| `crates/swtor_combat_data/src/classes.rs` | M5 | M2, M3 | M2, M3, M5 |
 | `crates/swtor_world/src/clips.rs` | M7 | None | M7 |
 | `crates/swtor_world/src/clipset.rs` | M7 | None | M7 |
 | `crates/swtor_world/src/collision.rs` | M2 | M6 | M2, M6 |
-| `crates/swtor_world/src/combat.rs` | M3 | M2, M4, M5, M6 | M2, M3, M4, M5, M6 |
-| `crates/swtor_world/src/combat_audio.rs` | M7 | None | M7 |
-| `crates/swtor_world/src/companions.rs` | M6 | None | M6 |
-| `crates/swtor_world/src/conditions.rs` | M4 | M2, M5 | M2, M4, M5 |
-| `crates/swtor_world/src/driver.rs` | M7 | None | M7 |
-| `crates/swtor_world/src/effect_program.rs` | M2 | M3, M4 | M2, M3, M4 |
-| `crates/swtor_world/src/encounter.rs` | M6 | None | M6 |
-| `crates/swtor_world/src/hydra.rs` | M6 | M2 | M2, M6 |
-| `crates/swtor_world/src/loadout.rs` | M5 | M2, M3, M4, M6 | M2, M3, M5, M6 |
+| `crates/swtor_combat_data/src/combat.rs` | M3 | M2, M4, M5, M6 | M2, M3, M4, M5, M6 |
+| `crates/swtor_combat_data/src/combat_audio.rs` | M7 | None | M7 |
+| `crates/swtor_story/src/companions.rs` | M6 | None | M6 |
+| `crates/swtor_combat_data/src/conditions.rs` | M4 | M2, M5 | M2, M4, M5 |
+| `crates/swtor_physics/src/driver.rs` | M7 | None | M7 |
+| `crates/swtor_combat_data/src/effect_program.rs` | M2 | M3, M4 | M2, M3, M4 |
+| `crates/swtor_combat_data/src/encounter.rs` | M6 | None | M6 |
+| `crates/swtor_story/src/hydra.rs` | M6 | M2 | M2, M6 |
+| `crates/swtor_combat_data/src/loadout.rs` | M5 | M2, M3, M4, M6 | M2, M3, M5, M6 |
 | `crates/swtor_world/src/music.rs` | M7 | None | M7 |
 | `crates/swtor_world/src/names.rs` | M6 | None | M6 |
-| `crates/swtor_world/src/patrols.rs` | M6 | None | M6 |
-| `crates/swtor_world/src/pop.rs` | M6 | None | M6 |
+| `crates/swtor_story/src/patrols.rs` | M6 | None | M6 |
+| `crates/swtor_story/src/pop.rs` | M6 | None | M6 |
 | `crates/swtor_world/src/retarget.rs` | M7 | None | M7 |
 | `crates/swtor_world/src/sfx.rs` | M7 | None | M7 |
 | `crates/swtor_world/src/spawners.rs` | M6 | None | M6 |
 | `crates/swtor_world/src/ui.rs` | M7 | None | M7 |
 | `crates/openhero/src/main.rs` | M2 | M3, M4, M6, M7 | M2, M3, M4, M6, M7 |
-| `crates/openhero/src/combat_input.rs` | M2 | M3, M4, M6, M7 | M2, M3, M4, M6, M7 |
+| `crates/viewer_combat/src/combat_input.rs` | M2 | M3, M4, M6, M7 | M2, M3, M4, M6, M7 |
 | `crates/openhero/src/hud_bridge.rs` | M7 | M4, M5 | M4, M5, M7 |
-| `crates/openhero/src/armory.rs` | M2 | M3, M4, M5, M6, M7 | M2, M3, M4, M5, M6, M7 |
+| `crates/viewer_combat/src/armory.rs` | M2 | M3, M4, M5, M6, M7 | M2, M3, M4, M5, M6, M7 |
 | `crates/openhero/src/config.rs` | M2 | M7 | M2, M3, M4, M7 |
 | `crates/openhero/src/harness.rs` | M2 | M4 | M2, M3, M4 |
 | `crates/openhero/src/control.rs` | M2 | M4 | M2, M3, M4 |
-| `crates/openhero/src/pop.rs` | M6 | None | M6 |
+| `crates/viewer_area/src/pop.rs` | M6 | None | M6 |
 | `crates/openhero/src/spawner.rs` | M6 | None | M6 |
 | `crates/openhero/src/experience.rs` | M6 | M3 | M3, M6 |
-| `crates/openhero/src/loot.rs` | M6 | None | M6 |
-| `crates/openhero/src/loot_tables.rs` | M6 | None | M6 |
+| `crates/viewer_combat/src/loot.rs` | M6 | None | M6 |
+| `crates/viewer_combat/src/loot_tables.rs` | M6 | None | M6 |
 | `crates/openhero/src/object_scripts.rs` | M2 | M6 | M2, M3, M4, M6 |
-| `crates/openhero/src/hydra_runner.rs` | M2 | M6 | M2, M3, M4, M6 |
+| `crates/viewer_area/src/hydra_runner.rs` | M2 | M6 | M2, M3, M4, M6 |
 | `crates/openhero/src/charselect.rs` | M5 | None | M5 |
 | `crates/openhero/src/ccs.rs` | M5 | None | M5 |
 | `crates/openhero/src/story.rs` | M6 | None | M6 |
 | `crates/openhero/src/hover_glow.rs` | M7 | None | M7 |
-| `crates/openhero/src/target_ring.rs` | M7 | M2 | M2, M7 |
+| `crates/viewer_combat/src/target_ring.rs` | M7 | M2 | M2, M7 |
 | `crates/openhero/src/cursor_art.rs` | M7 | None | M7 |
 | `crates/openhero/src/flash/alignment.rs` | M7 | None | M7 |
 | `crates/openhero/src/flash/bevy_char_sheet.rs` | M3 | M7 | M3, M7 |
@@ -191,14 +193,14 @@ Every one of the `197` In-Scope Rust files is verified to exist on disk under `O
 | `crates/viewer_bodies/src/lib.rs` | M7 | None | M7 |
 | `crates/viewer_bodies/src/driven.rs` | M7 | None | M7 |
 | `crates/viewer_bodies/src/saberlock.rs` | M7 | None | M7 |
-| `crates/viewer_bodies/src/projectile_oracle.rs` | M2 | None | M2 |
-| `crates/viewer_bodies/src/blaster.rs` | M2 | None | M2 |
-| `crates/viewer_bodies/src/fx/mod.rs` | M7 | None | M7 |
-| `crates/viewer_bodies/src/fx/registry.rs` | M7 | None | M7 |
-| `crates/viewer_bodies/src/fx/script.rs` | M2 | None | M2 |
-| `crates/viewer_bodies/src/fx/graph.rs` | M2, M7 | None | M2, M7 |
-| `crates/viewer_bodies/src/fx/appearance.rs` | M7 | None | M7 |
-| `crates/viewer_bodies/src/fx/place.rs` | M2 | None | M2 |
+| `crates/viewer_fx/src/projectile_oracle.rs` | M2 | None | M2 |
+| `crates/viewer_fx/src/blaster.rs` | M2 | None | M2 |
+| `crates/viewer_fx/src/fx/mod.rs` | M7 | None | M7 |
+| `crates/viewer_fx/src/fx/registry.rs` | M7 | None | M7 |
+| `crates/viewer_fx/src/fx/script.rs` | M2 | None | M2 |
+| `crates/viewer_fx/src/fx/graph.rs` | M2, M7 | None | M2, M7 |
+| `crates/viewer_fx/src/fx/appearance.rs` | M7 | None | M7 |
+| `crates/viewer_fx/src/fx/place.rs` | M2 | None | M2 |
 | `crates/viewer_music/src/lib.rs` | M7 | None | M7 |
 | `crates/viewer_music/src/sfx.rs` | M7 | None | M7 |
 | `crates/fmt_swtor/src/lib.rs` | M2 | None | M2 |
@@ -257,8 +259,8 @@ Every one of the `197` In-Scope Rust files is verified to exist on disk under `O
 
 ### Explicit Visual Effects and Non-Combat Exclusions
 
-1. **Crate `swtor_world` (`3` VFX-Excluded and `34` Non-Combat Excluded).** The VFX-excluded files are `crates/swtor_world/src/fx.rs`, `crates/swtor_world/src/fx_hue.rs`, and `crates/swtor_world/tests/fx_resolve_parity.rs`. The non-combat excluded files are `arealist.rs`, `areas.rs`, `atlas.rs`, `camera_table.rs`, `catalog.rs`, `cloth.rs`, `creator.rs`, `cutscene.rs`, `detail.rs`, `elevators.rs`, `face.rs`, `lighting.rs`, `lights.rs`, `loading.rs`, `looks.rs`, `map_notes.rs`, `materials.rs`, `minimap.rs`, `models.rs`, `occlusion.rs`, `overlays.rs`, `palette.rs`, `pcs.rs`, `placeables.rs`, `preset.rs`, `quest_rewards.rs`, `quests.rs`, `sampler.rs`, `skin.rs`, `story.rs`, `talk.rs`, `taxi.rs`, `terrain.rs`, and `water.rs`. Although `crates/swtor_world/src/quest_rewards.rs` was cross-checked by M5 for mission reward eligibility (`RewardItem::is_for`), it remains excluded as a non-combat mission utility file.
-2. **Crate `openhero` (`1` VFX-Excluded and `28` Non-Combat Excluded).** The VFX-excluded file is `crates/openhero/tests/fx_shader_fresnel_parity.rs`. The non-combat excluded files are `alloc_probe.rs`, `area_exits.rs`, `area_stream.rs`, `area_switch.rs`, `area_triggers.rs`, `cast.rs`, `character_shader_tests.rs`, `creator.rs`, `elevators.rs`, `grass.rs`, `loading_screen.rs`, `map_givers.rs`, `mission_markers.rs`, `perf.rs`, `portrait.rs`, `scene_setup.rs`, `sit.rs`, `stall_probe.rs`, `taxi.rs`, `uploads.rs`, `window_brand.rs`, and `src/flash/{collections,holocom,map_markers,maps,menubar_ui,render,vendor}.rs`. Although `crates/openhero/src/area_stream.rs` was cross-checked by M6 for spawner queuing and ambient patrols, it remains categorized under area streaming rather than combat AI.
+1. **Crate `swtor_world` (`3` VFX-Excluded and `34` Non-Combat Excluded).** The VFX-excluded files are `crates/swtor_combat_data/src/fx.rs`, `crates/swtor_combat_data/src/fx_hue.rs`, and `crates/swtor_combat_data/tests/fx_resolve_parity.rs`. The non-combat excluded files are `arealist.rs`, `areas.rs`, `atlas.rs`, `camera_table.rs`, `catalog.rs`, `cloth.rs`, `creator.rs`, `cutscene.rs`, `detail.rs`, `elevators.rs`, `face.rs`, `lighting.rs`, `lights.rs`, `loading.rs`, `looks.rs`, `map_notes.rs`, `materials.rs`, `minimap.rs`, `models.rs`, `occlusion.rs`, `overlays.rs`, `palette.rs`, `pcs.rs`, `placeables.rs`, `preset.rs`, `quest_rewards.rs`, `quests.rs`, `sampler.rs`, `skin.rs`, `story.rs`, `talk.rs`, `taxi.rs`, `terrain.rs`, and `water.rs`. Although `crates/swtor_story/src/quest_rewards.rs` was cross-checked by M5 for mission reward eligibility (`RewardItem::is_for`), it remains excluded as a non-combat mission utility file.
+2. **Crate `openhero` (`1` VFX-Excluded and `28` Non-Combat Excluded).** The VFX-excluded file is `crates/openhero/tests/fx_shader_fresnel_parity.rs`. The non-combat excluded files are `alloc_probe.rs`, `area_exits.rs`, `area_stream.rs`, `area_switch.rs`, `area_triggers.rs`, `cast.rs`, `character_shader_tests.rs`, `creator.rs`, `elevators.rs`, `grass.rs`, `loading_screen.rs`, `map_givers.rs`, `mission_markers.rs`, `perf.rs`, `portrait.rs`, `scene_setup.rs`, `sit.rs`, `stall_probe.rs`, `taxi.rs`, `uploads.rs`, `window_brand.rs`, and `src/flash/{collections,holocom,map_markers,maps,menubar_ui,render,vendor}.rs`. Although `crates/viewer_area/src/area_stream.rs` was cross-checked by M6 for spawner queuing and ambient patrols, it remains categorized under area streaming rather than combat AI.
 3. **Crates `swtor_prep`, `flash_hud`, `viewer_hud`, `physics`, and `console` (`11` Non-Combat Excluded).** Excluded non-combat files are `crates/swtor_prep/src/wheel.rs` (dialogue wheel), `crates/flash_hud/src/{collections,dialog,front_end,menubar}.rs` and `crates/flash_hud/src/ext/gets_collections.rs` (collections, dialogue, front-end, and menubar UI, though `gets_collections.rs` was additionally checked by M7), `crates/viewer_hud/src/talk.rs` (dialogue fallback), `crates/physics/src/cloth.rs` (cloth physics), and `crates/console/src/{gpu_times,video,vitals}.rs` (profiler and video commands).
 4. **Crate `viewer_bodies` (`14` VFX-Excluded).** The excluded VFX files are `crates/viewer_bodies/src/{accum_trails,distortion,fx_batches,fx_budget,fx_eval}.rs` and `crates/viewer_bodies/src/fx/{attach,lightning,materials,particle_sim,particle_trail,particles,projectors_lights,spawn_nodes,step}.rs`.
 5. **Crate `fmt_swtor` (`6` VFX-Excluded and `20` Non-Combat Excluded).** The VFX-excluded files are `crates/fmt_swtor/src/{fxlightning,fxnode,fxparam,fxparticle,fxspec}.rs` and `crates/fmt_swtor/tests/fx_parser_parity.rs`. The non-combat excluded files are `animsettings.rs`, `area.rs`, `body_bounds.rs`, `clo.rs`, `cnv.rs`, `dds.rs`, `dds_bc7.rs`, `envmat.rs`, `facefx.rs`, `gr2/{mod,tests}.rs`, `hms.rs`, `mapnotes.rs`, `mat.rs`, `math.rs`, `palette.rs`, `qst.rs`, `stg.rs`, `tex.rs`, and `wtr.rs`.
@@ -340,30 +342,30 @@ The roadmap below orders combat parity work across six phases by gameplay impact
 
 ### Phase 1 Live Stat Pipeline, Combat Math, and GOM Schema Completeness
 
-1. **Connect Equipped Gear and Derived Curves to `sim::Unit`.** Wire `PlayerInventory` item records (`itmEquipModStats`, equipped weapon min/max, shield specs, armor weights) through `swtor_world::combat::read_loadout`, `swtor_prep::stats::Curves::from_derived`, `swtor_prep::stats::sheet`, and `sim::resolve::stats_from_sheet` inside `crates/openhero/src/armory.rs` (`arm_player`) and `crates/openhero/src/flash/panels_sync.rs`, replacing `Stats::PLAYER`, `pace: 100`, synthetic `player_weapon`, `arsenal::player_health`, and `sim::resolve::armour_reduction`'s level-50 formula (`240 * level + 800`).
-2. **Fix Dynamic Damage, Roll 2 Table, Surge, and DamageType Parsing.** Store ability formula parameters (`coeff`, `min_share`, `max_share`, `amt_mod`, `damage_type`, weapon slots) in `crates/sim/src/lib.rs` (`AbilityDef`) instead of baking midpoint damage in `crates/swtor_world/src/combat.rs`. Decode `DamageType` (`Kinetic`, `Energy`, `Internal`, `Elemental`) from effect records, gate `target.shield` on `s.damage_type.armour_applies()`, and merge Roll 2 Crit and Shield into one `[0, 100%]` roll in `crates/sim/src/resolve.rs`. Wire Critical Rating (`stat 156`) Surge scaling in `crates/swtor_prep/src/stats.rs`, and populate `char_stats::detail_fields` in `crates/openhero/src/flash/char_stats.rs`.
+1. **Connect Equipped Gear and Derived Curves to `sim::Unit`.** Wire `PlayerInventory` item records (`itmEquipModStats`, equipped weapon min/max, shield specs, armor weights) through `swtor_world::combat::read_loadout`, `swtor_prep::stats::Curves::from_derived`, `swtor_prep::stats::sheet`, and `sim::resolve::stats_from_sheet` inside `crates/viewer_combat/src/armory.rs` (`arm_player`) and `crates/openhero/src/flash/panels_sync.rs`, replacing `Stats::PLAYER`, `pace: 100`, synthetic `player_weapon`, `arsenal::player_health`, and `sim::resolve::armour_reduction`'s level-50 formula (`240 * level + 800`).
+2. **Fix Dynamic Damage, Roll 2 Table, Surge, and DamageType Parsing.** Store ability formula parameters (`coeff`, `min_share`, `max_share`, `amt_mod`, `damage_type`, weapon slots) in `crates/sim/src/lib.rs` (`AbilityDef`) instead of baking midpoint damage in `crates/swtor_combat_data/src/combat.rs`. Decode `DamageType` (`Kinetic`, `Energy`, `Internal`, `Elemental`) from effect records, gate `target.shield` on `s.damage_type.armour_applies()`, and merge Roll 2 Crit and Shield into one `[0, 100%]` roll in `crates/sim/src/resolve.rs`. Wire Critical Rating (`stat 156`) Surge scaling in `crates/swtor_prep/src/stats.rs`, and populate `char_stats::detail_fields` in `crates/openhero/src/flash/char_stats.rs`.
 3. **Decode Missing GOM Combat Flags and Stacking Fields.** Add `ablIgnoreAlacrity`, `effIgnoreAlacrity`, `ablCanCastWhileMoving`, `ablRequiresGroundedCaster`, `ablUseableWhileStunned`, `ablUseableWhileSilenced`, `ablBreaksStealth`, `ablCooldownTimerSpecs`, `ablTargetArc`, `ablTargetArcOffset`, `ablGroundTargetReticuleRadius`, `ACTION_THREAT`, `P_KNOCKDOWN`, `effStackLimitIsByCaster`, `effStackLimitIsByTag`, `effStackLimitRelevantTags`, and `effStackLimitIsMultiTarget` to `crates/fmt_swtor/src/gom/{known,effect}.rs` and `crates/swtor_world/src/{abilities,combat,auras}.rs`.
 
 ### Phase 2 Ability Execution Legality, Conditions, Crowd Control, and Resolve
 
-4. **Unify Effect RPN Condition Logic and Runtime Predicates.** Replace AND-only condition evaluation in `crates/swtor_world/src/auras.rs` with `effPostfixElements` RPN evaluation matching `crates/swtor_world/src/effect_program.rs`, and evaluate dynamic target/caster predicates (`InRange`, `IsInCombat`, `IsInCover`, `IsStealthed`, `IsDualWielding`, `IsAlive`, `IfPrimaryTarget`) at execution and tick time inside `crates/sim/src/`.
-5. **Enforce Ability Targeting, Line of Sight, Cooldowns, Channels, and Facing.** Enforce `TargetRule` hostility and friendliness, `Collision::segment_blocked` (`crates/swtor_world/src/collision.rs`), single-target `ablTargetArc`, shared cooldown groups, `Aim::Ground` terrain reticle placement with `min_range`, channel end-of-interval tick timing (`Caster::start` in `crates/swtor_prep/src/combat.rs`), AoE healing expansion, `ablBreaksStealth` and `ablIgnoreAlacrity` checks, `combat_input::step` authoritative facing sync, and `ProjectileOracle`-aligned impact timing (`crates/sim/src/lib.rs`, `crates/openhero/src/{combat_input,target_ring}.rs`, `crates/viewer_bodies/src/projectile_oracle.rs`).
-6. **Complete Resolve, Boss Immunities, CC-Breakers, Cleanses, and `player_kit` Retention.** Fix `fill_resolve` and `tick_auras` in `crates/sim/src/aura.rs` (`25/s` pre-full drain, `5 s` grace plus `100/s` white-bar drain, overflow, mezzes, knockbacks/pulls, `50%` root-to-slow conversion, NPC Resolve), wire `u.staggerable = false` for Champions and Bosses in `crates/openhero/src/armory.rs`, support `ablUseableWhileStunned` CC-breakers and 4-category cleanses (`Physical`, `Tech`, `Force`, `Mental`), and stop `crates/swtor_world/src/arsenal.rs` (`player_kit`) from stripping `Guard`, cleanses, CC-breakers, mezzes, threat drops, and class buffs.
+4. **Unify Effect RPN Condition Logic and Runtime Predicates.** Replace AND-only condition evaluation in `crates/swtor_combat_data/src/auras.rs` with `effPostfixElements` RPN evaluation matching `crates/swtor_combat_data/src/effect_program.rs`, and evaluate dynamic target/caster predicates (`InRange`, `IsInCombat`, `IsInCover`, `IsStealthed`, `IsDualWielding`, `IsAlive`, `IfPrimaryTarget`) at execution and tick time inside `crates/sim/src/`.
+5. **Enforce Ability Targeting, Line of Sight, Cooldowns, Channels, and Facing.** Enforce `TargetRule` hostility and friendliness, `Collision::segment_blocked` (`crates/swtor_world/src/collision.rs`), single-target `ablTargetArc`, shared cooldown groups, `Aim::Ground` terrain reticle placement with `min_range`, channel end-of-interval tick timing (`Caster::start` in `crates/swtor_prep/src/combat.rs`), AoE healing expansion, `ablBreaksStealth` and `ablIgnoreAlacrity` checks, `combat_input::step` authoritative facing sync, and `ProjectileOracle`-aligned impact timing (`crates/sim/src/lib.rs`, `crates/openhero/src/{combat_input,target_ring}.rs`, `crates/viewer_fx/src/projectile_oracle.rs`).
+6. **Complete Resolve, Boss Immunities, CC-Breakers, Cleanses, and `player_kit` Retention.** Fix `fill_resolve` and `tick_auras` in `crates/sim/src/aura.rs` (`25/s` pre-full drain, `5 s` grace plus `100/s` white-bar drain, overflow, mezzes, knockbacks/pulls, `50%` root-to-slow conversion, NPC Resolve), wire `u.staggerable = false` for Champions and Bosses in `crates/viewer_combat/src/armory.rs`, support `ablUseableWhileStunned` CC-breakers and 4-category cleanses (`Physical`, `Tech`, `Force`, `Mental`), and stop `crates/swtor_combat_data/src/arsenal.rs` (`player_kit`) from stripping `Guard`, cleanses, CC-breakers, mezzes, threat drops, and class buffs.
 
 ### Phase 3 Class Resources, Discipline Packages, Style Switching, and Consumables
 
-7. **Separate Class Resource Mechanics, Secondary Stacks, and Flash Energy Styles.** Replace the 3-variant `Resource` enum in `crates/swtor_world/src/arsenal.rs` to model `100` versus `600` Force, inverted `0..100` Heat, 12-Cell Trooper Ammo, 4-tier Alacrity-scaled regeneration in `crates/swtor_prep/src/combat.rs`, secondary stacks via `swtor_prep::combat::Stacks` (`Centering`, `Fury`, `Upper Hand`, `Tactical Advantage`, `Supercharge`, `Energy Lodes`), and exact `ENERGY_STYLE_*` codes (`1..9`) in `crates/openhero/src/hud_bridge.rs`.
-8. **Wire Discipline `_mods`, `.utility`, Style Switching, Loadouts, and Consumables.** Load `.utility` and `_mods` `apc.*` packages in `crates/swtor_world/src/arsenal.rs`, decode the `13` missing `ClassRecord` and `DisciplineRecord` fields in `crates/fmt_swtor/src/gom/known.rs`, set `Unit.tank_stance` on tank disciplines, key `Armory::player` by `advanced` class (`crates/openhero/src/armory.rs`), fix cross-faction style filtering and `cmdCommitAdvancedClass` in `crates/openhero/src/flash/{discipline,commands}.rs`, populate full `PlayerContext` in `mission_reward.rs`, and implement Stims, Adrenals, Relics, Tacticals, and `90 s` once-per-fight Medpac lockouts (`crates/openhero/src/flash/inventory_ui.rs`).
+7. **Separate Class Resource Mechanics, Secondary Stacks, and Flash Energy Styles.** Replace the 3-variant `Resource` enum in `crates/swtor_combat_data/src/arsenal.rs` to model `100` versus `600` Force, inverted `0..100` Heat, 12-Cell Trooper Ammo, 4-tier Alacrity-scaled regeneration in `crates/swtor_prep/src/combat.rs`, secondary stacks via `swtor_prep::combat::Stacks` (`Centering`, `Fury`, `Upper Hand`, `Tactical Advantage`, `Supercharge`, `Energy Lodes`), and exact `ENERGY_STYLE_*` codes (`1..9`) in `crates/openhero/src/hud_bridge.rs`.
+8. **Wire Discipline `_mods`, `.utility`, Style Switching, Loadouts, and Consumables.** Load `.utility` and `_mods` `apc.*` packages in `crates/swtor_combat_data/src/arsenal.rs`, decode the `13` missing `ClassRecord` and `DisciplineRecord` fields in `crates/fmt_swtor/src/gom/known.rs`, set `Unit.tank_stance` on tank disciplines, key `Armory::player` by `advanced` class (`crates/viewer_combat/src/armory.rs`), fix cross-faction style filtering and `cmdCommitAdvancedClass` in `crates/openhero/src/flash/{discipline,commands}.rs`, populate full `PlayerContext` in `mission_reward.rs`, and implement Stims, Adrenals, Relics, Tacticals, and `90 s` once-per-fight Medpac lockouts (`crates/openhero/src/flash/inventory_ui.rs`).
 
 ### Phase 4 Enemy AI, Threat Mechanics, Encounters, and Companions
 
-9. **Fix Aggro Tables, Distance Threat Thresholds, Threat Drops, and Reset Hygiene.** Load true `pkg.aggro.npc.*` radius and bring-a-friend settings, implement proximity chain pulls, enforce `110%` melee (`<= 4.0 m`) and `130%` ranged (`> 4.0 m`) aggro switch and taunt formulas in `crates/sim/src/ai.rs` and `crates/sim/src/lib.rs`, apply `Stat::Threat` and `tank_stance` to `record_heal_threat`, enforce `TAUNT_DAMAGE_CUT` on PvP players and periodic ticks, add threat-drop deeds, restore `chance_weight` (`1..=250`) ability weighting in `crates/swtor_world/src/loadout.rs`, and scrub `threat`, `forced`, auras, and periodics on evade leashing and respawn (`crates/openhero/src/combat_input.rs`).
-10. **Implement Runtime Companion Spawning, Role AI, and Presence Scaling.** Implement `CompanionState`, role kit loading from `chrCompanionInfo_Prototype` (`crates/swtor_world/src/companions.rs`), `Presence` and Influence `1..50` scaling, autonomous Tank/DPS/Heal `CompanionBrain` (`crates/sim/src/ai.rs`), Hydra `Summon Companion` and `Grant Companion` handlers (`crates/openhero/src/hydra_runner.rs`), and Flash companion unit/action-bar sync (`crates/openhero/src/{hud_bridge,flash/sync}.rs`, `crates/flash_hud/src/ext/gets_general.rs`).
+9. **Fix Aggro Tables, Distance Threat Thresholds, Threat Drops, and Reset Hygiene.** Load true `pkg.aggro.npc.*` radius and bring-a-friend settings, implement proximity chain pulls, enforce `110%` melee (`<= 4.0 m`) and `130%` ranged (`> 4.0 m`) aggro switch and taunt formulas in `crates/sim/src/ai.rs` and `crates/sim/src/lib.rs`, apply `Stat::Threat` and `tank_stance` to `record_heal_threat`, enforce `TAUNT_DAMAGE_CUT` on PvP players and periodic ticks, add threat-drop deeds, restore `chance_weight` (`1..=250`) ability weighting in `crates/swtor_combat_data/src/loadout.rs`, and scrub `threat`, `forced`, auras, and periodics on evade leashing and respawn (`crates/viewer_combat/src/combat_input.rs`).
+10. **Implement Runtime Companion Spawning, Role AI, and Presence Scaling.** Implement `CompanionState`, role kit loading from `chrCompanionInfo_Prototype` (`crates/swtor_story/src/companions.rs`), `Presence` and Influence `1..50` scaling, autonomous Tank/DPS/Heal `CompanionBrain` (`crates/sim/src/ai.rs`), Hydra `Summon Companion` and `Grant Companion` handlers (`crates/viewer_area/src/hydra_runner.rs`), and Flash companion unit/action-bar sync (`crates/openhero/src/{hud_bridge,flash/sync}.rs`, `crates/flash_hud/src/ext/gets_general.rs`).
 
 ### Phase 5 Combat HUD Parity, Ragdoll Physics, Animation Graphs, Audio, and Space Combat
 
 11. **Complete Scaleform Combat HUD Channels and Refusal Feedback.** Emit `onPlayerStaminaUpdate` and `onStaminaStatus` Resolve telemetry, center-screen refusal error banners and audio, live `cooldownCharge`/`minRange`/`isInUse`/alacrity-GCD quickslot flags, dynamic proc visuals, Focus Target / Party / Companion frames, `bwaui_deathwindow.gfx` timer and Medical Probe lockout gates, native Scaleform Flytext, in-game Chat Combat Log links, and Outfitter weapon-class checks (`crates/openhero/src/{hud_bridge,flash/sync,flash/death_window,flash/flytext_ui,flash/outfitter}.rs`, `crates/flash_hud/src/ext/gets_ability.rs`).
-12. **Wire Ragdoll Physics, Blend Graphs, Combat Audio, Encounter Music, and Space Combat.** Connect `crates/physics/src/ragdoll/` (`SWTOR_PLAN`) to defeated actors in `crates/viewer_bodies/src/driven.rs`, evaluate `.mph` animation state parameters in `crates/swtor_world/src/driver.rs`, wire `encounter_music_for_cue` (`crates/swtor_world/src/music.rs`) into `crates/viewer_music/src/lib.rs`, add Wwise `RTPC` curves, state and surface switches, priority voice-stealing, and audio occlusion in `crates/openhero/src/armory.rs` and `crates/fmt_swtor/src/wwise.rs`, resolve live `.acb` combat bark triggers, and integrate `crates/flash_hud/src/space_overlay.rs` with rail-shooter and starfighter combat controllers.
+12. **Wire Ragdoll Physics, Blend Graphs, Combat Audio, Encounter Music, and Space Combat.** Connect `crates/physics/src/ragdoll/` (`SWTOR_PLAN`) to defeated actors in `crates/viewer_bodies/src/driven.rs`, evaluate `.mph` animation state parameters in `crates/swtor_physics/src/driver.rs`, wire `encounter_music_for_cue` (`crates/swtor_world/src/music.rs`) into `crates/viewer_music/src/lib.rs`, add Wwise `RTPC` curves, state and surface switches, priority voice-stealing, and audio occlusion in `crates/viewer_combat/src/armory.rs` and `crates/fmt_swtor/src/wwise.rs`, resolve live `.acb` combat bark triggers, and integrate `crates/flash_hud/src/space_overlay.rs` with rail-shooter and starfighter combat controllers.
 
 ### Phase 6 Live Install Verification Sweep
 

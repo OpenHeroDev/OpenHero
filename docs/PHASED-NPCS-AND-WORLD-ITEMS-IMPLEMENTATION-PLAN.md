@@ -27,6 +27,12 @@ rollout_order:
 
 # Phased NPCs and world items implementation plan
 
+> **Status on 29 December 2026: the main parts are built.** The `status: pending` lines below were never updated. Section 2 describes the state before the work.
+>
+> - **Built:** the visibility rules (`crates/swtor_story/src/phases.rs`, `data/quests/phases.txt`), the shared state and door locks (`crates/openhero_state/src/phases.rs`), the pass that shows and hides everything (`sync_phase_visibility` in `crates/openhero/src/mission_markers.rs`), object states and timers (`crates/viewer_area/src/area_stream/object_use.rs`), and `tor phase-trace`.
+> - **Different from the plan:** phase entrances (PNP-8) are not a `PhaseGateway`. They are the game's own walls (`crates/viewer_area/src/area_triggers/phase_walls.rs`, `crates/swtor_story/src/phase_access.rs`).
+> - **Not checked one by one:** every item in the lists of gaps and unknowns.
+
 This document defines the unified, clean-room architecture and implementation plan for phased NPCs, encounters, companions, world items, placeables, doors, phase barriers, and world events in OpenHero. It replaces the current fragmented visibility writers with a single authoritative visibility resolver that governs every entity category from archive parsing through rendering, collision, targeting, interaction, nameplates, minimap markers, patrols, combat simulation, and audio.
 
 ---

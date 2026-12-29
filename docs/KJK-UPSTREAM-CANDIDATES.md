@@ -1,5 +1,7 @@
 # KJK Upstream Optimization & Rendering Candidates
 
+> This is a list of ideas from a review of commits up to 2026-12-06, not the current state. A search of the code found no saved pipeline cache and no alpha-to-coverage, so those ideas are still open. The others were not checked. See [OPTIMIZATION-PLAN.md](OPTIMIZATION-PLAN.md) for later plans.
+
 Review of [`kjk-engine/kjk`](https://github.com/kjk-engine/kjk) commits from **2026-11-06 to 2026-12-06** for techniques applicable to OpenHero (both share Bevy `0.19.1`, `crates/store`, `crates/physics`, and `crates/console` lineage).
 
 ---

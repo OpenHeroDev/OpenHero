@@ -9,8 +9,10 @@ Keyboard and mouse and a gamepad work at the same time.
 
 | Classic style (default) | Keyboard and mouse | Gamepad |
 |---|---|---|
-| Move | W and S move, A and D turn, Q and E strafe | left stick (a small tilt walks, a larger one runs) |
+| Move | W and S move, A and D turn, Q and E strafe; both mouse buttons held runs forward | left stick (a small tilt walks, a larger one runs) |
 | Look | right mouse (the turn keys strafe while it is held) | right stick |
+| Jump | Space | D-pad right |
+| Autorun | Num Lock | |
 | Sprint (toggle) | Shift | left stick click |
 | Walk (toggle) | / | |
 | Draw or put away the weapon | Z | |
@@ -20,8 +22,14 @@ Keyboard and mouse and a gamepad work at the same time.
 | Swap the focus target and the target | Alt+F | |
 | Abilities | 1 to 0, minus and equals (the last one is the interrupt) | A, B, X, Y; hold LT, RT or both for more bars |
 | One-button rotation | R | D-pad up |
-| Targets | Tab, or left click on an enemy, NPC or interactable | bumpers |
-| Interact, or answer a holocomm call | F | |
+| Targets | Tab, or left click on an enemy, NPC or interactable | bumpers, or right stick click for the nearest |
+| Clear the target | left click on empty ground | |
+| Basic attack on an enemy | right click on it | |
+| Talk to an NPC | right click on them, or left click a second time | |
+| Interact, or answer a holocomm call | F | D-pad down |
+| Map | M | View |
+| Inventory | I | |
+| Reset the camera | Home | |
 | Escape menu | Esc | Menu |
 
 **Movement keys.** You can choose other keys for turning and strafing under
@@ -256,17 +264,21 @@ The game does not save during a conversation or a cutscene. It saves when the sc
 Press Esc (Menu on a gamepad) and open Preferences. The Game tab has the
 settings that SWTOR has as well, and the graphics settings. It also has a
 **Testing** page, with the class loadout, god mode, the enemy spawner and the
-map picker, which loads any area. The Testing page can also restart the Esseles
-or the Black Talon as if never played.
+map picker, which loads any area. The Testing page can also restart your class
+story, or restart the Esseles, the Black Talon or Assault on Tython as if never
+played.
 
 The other settings for features that SWTOR does not have are on the Addons tab. Your
 installed addons are at the top of its list, and these pages are under them:
 
-- **Combat:** the combat style, turning to face your target, the ability wheel,
-  and the class trainer.
+- **Combat:** the combat style, turning to face your target, the order of basic
+  attack swings, the ability wheel, and the class trainer. Leave
+  Require Class Trainer off for now: it holds new abilities back, and trainers do
+  not teach them yet.
 - **Camera:** how far to the side and how high the camera stands. The Classic
   and Tactical styles share one pair of settings, and the Action style has its
-  own.
+  own. The Action style can also look over the left shoulder, widen the view
+  while you sprint or dodge, and turn freely around you out of combat.
 - **Tactical Style:** autoattack, quickbars 1 and 2, and which lower corner your
   frame is in.
 - **Action Style:** the presets and extra rules of the Action style, and its
@@ -348,8 +360,10 @@ install. Remove a file to bring the original back. The folder is:
 | Full path | `override/resources/art/.../x.dds` | Several files share the name, or you are adding a new file. |
 | Hash | `override/0123456789abcdef.dds` | The file's name is not known. |
 
-A folder with an `addon.txt` inside is an addon package. The Mod Manager in the
-Escape menu does not control these yet. Use the [launcher](#launcher), or the
+A folder with an `addon.txt` inside is an addon package. Mod Manager in the Escape
+menu opens the list of installed addons in Preferences, where you can turn each
+one on or off. Some addons change at once, and the window says which ones need a
+restart. The [launcher](#launcher) has a list too, and so does the
 `tor` program that comes with OpenHero (`tor.exe` on Windows):
 
 ```bash

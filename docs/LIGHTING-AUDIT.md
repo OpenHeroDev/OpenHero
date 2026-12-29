@@ -1,5 +1,7 @@
 # SWTOR Lighting and Shader Findings
 
+> This is a record of 2026-12-04, not the current state. Some items it calls open are done: lamp profiles and lens textures are drawn, and lamp types and shadow settings are read. The other open items were not checked again. See [SWTOR-LIGHTING-PARITY-GAPS.md](SWTOR-LIGHTING-PARITY-GAPS.md) for the current state.
+
 This document records the lighting audit and shader findings completed on 2026-12-04 and merged into `main` at commit `0767bbd`. The audit checked the `SWTOR-Slicers` repositories (`WikiPedia` and `ZG-SWTOR-Tools`) first and then inspected five live areas from the install (`spc_ps_jedi_knight`, `story_flashpoint_korriban`, `stronghold_dromund_kaas`, `story_flashpoint_tython`, and `pvp_arena_tatooine`). Those five areas cover 111 rooms, 24,207 placed instances, 549 placed `.lit` lamps, and 985 unique models.
 
 ## Area Lighting Profiles in area.dat

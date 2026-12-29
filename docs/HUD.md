@@ -4,6 +4,13 @@ The last section of `UI-PARTS.md` covers the generic window route. This file is
 about the combat HUD, which the game builds from many small movies rather than
 one.
 
+OpenHero has two HUDs. The one in use runs SWTOR's own movies in Ruffle
+(`crates/flash_hud` and `crates/openhero/src/flash/`). The other is drawn in
+Bevy by `crates/viewer_hud`, and shows only with `OPENHERO_FLASH_HUD=0`. The
+sections on the player frame, the order of work, the live layout and the party
+and operations frames are about that second HUD. The sections from the mission
+tracker on are about SWTOR's movies.
+
 The crosshair, the Interact key's marker, the block marks, the cover marker and the ability wheel are
 OpenHero's own and are not part of SWTOR's combat HUD. The crosshair's pictures
 come from the game's macrobinoculars view.
@@ -79,9 +86,8 @@ symmetric about the centre:
   `PlayerNegativeEffectTray` at -374.5, -196.1, so the buffs sit left of the
   player's frame, above its bottom edge.
 
-The codes are a nine-position compass, and the install's shipped profile, the
-seven saved layouts on this machine and the reference screenshot all agree on
-it:
+The codes are a nine-position compass, and the install's shipped profile, seven
+saved layouts and the reference screenshot all agree on it:
 
 | code | position | x counted from | y counted from |
 | --- | --- | --- | --- |
@@ -217,7 +223,9 @@ length is two thirds of its number on the layout's grid. At anchor 8 the
 frame's point is 715 across and 1039 down, which puts the 228 pixel wide frame
 362.7 pixels from the left edge and its bottom edge 27.3 above the bottom.
 
-The four parts, as `data/ui/sprites.txt` now carries them:
+The three parts. `data/ui/sprites.txt` names each one by its movie and its
+piece, and the viewer reads the cut from the movie when the HUD loads. These
+are the cuts it had when this was written:
 
 | name | picture | cut | drawn as |
 | --- | --- | --- | --- |
@@ -265,10 +273,10 @@ the ring and the two bars with their dark backing, and nothing wider.
 
 ## What the live layout uses
 
-The settings folder holds `he3000_<character>_PlayerGUIState.ini` for each
-character, and its `GUI_Current_Profile` names the layout in force. For this
-character that name is "Craigers Bancenth 3", so that file, and not the shipped
-default, is the layout to match.
+SWTOR's settings folder holds `he3000_<character>_PlayerGUIState.ini` for each
+character, and its `GUI_Current_Profile` names the layout in force. For the
+character studied here that was a saved layout, so that file, and not the
+shipped default, is the layout to match.
 
 Twelve of its elements are switched off. Among them are `PlayerPortrait`,
 `QuickBar1`, `QuickBar3` to `QuickBar6`, `TargetOfTarget` and its cast bar, and
@@ -528,7 +536,7 @@ edge, divided by the zoom) is still an estimate.
 
 Every interface movie plays its sounds through one shared class, `as.UI.Utility.GUISoundEvents`. That class maps 162 constants, such as `GUI_INTERFACE_SOUND_BUTTONCLICK`, to Wwise event names, such as `play_gui_interface_buttonclick`. A component asks for a sound with `playSound`, `dispatchSound`, `dispatchEventAndSound`, `m_openSoundId` or `m_closeSoundId`. All of these end in one call, `ExternalInterface.call("cmdPlaySound", eventName)`.
 
-The host answers that call in four steps.
+The host answers that call in five steps.
 
 1. The command goes through the HUD thread to the host, like every other `cmd*` command. The host queues the event name.
 2. Each frame, the host looks the name up in the sound banks. The first time an event plays, its sound files are decoded on a worker thread, and later plays use the decoded files. Ten common events are decoded when the banks finish loading, so the first click is not late.

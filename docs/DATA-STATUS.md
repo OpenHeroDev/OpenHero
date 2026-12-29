@@ -98,7 +98,7 @@ the UTF-16 XML group.
 | 363 | animation export settings | `animsettings` | not used | 50 |
 | 274 | map notes | `mapnotes` | used for the map, taxis and area markers | 100 |
 | 52 | interface controls | `ui_xml` | not used | 50 |
-| 1,203 | SCPT | `scpt` | the whole file layout is read, but only tests use it | 50 |
+| 1,203 | SCPT | `scpt` | the whole file layout is read, but only `tor scpt` and tests use it | 50 |
 | 461 | Scaleform interface movies (CFX) | `gfx`, `flash_hud::convert` | used by the Flash HUD, converted to plain SWF with their texture regions cut out | 100 |
 | ~50 | client indexes and one-offs | none | not used | 25 |
 
@@ -262,11 +262,11 @@ Items, conditions, environment materials, particles and terrain were on the
 1. **Achievements** (`ach`, 9,604 objects). The achievement window has no data.
 2. **Crafting** (`schem`, 17,764 objects). Seven fields are read and nothing
    uses them.
-3. **Area phases** (`phs`, 2,181 objects). 9 of the 33 fields are read.
+3. **Area phases** (`phs`, 2,181 objects). 14 of the 33 fields are read.
 4. **Conditions** (`cnd`, 21,497 objects). They are evaluated, and 53 of the
    115 fields are read.
 5. **Numeric tables** (`table`, 848 objects). They hold more than half of all
-   distinct fields, and 6% of those are read.
+   distinct fields, and 10% of those are read.
 6. **Emotes, costumes, decorations and item morphs** (`emt`, `cos`, `dec` and
    `mrp`). The engine does not use these records.
 

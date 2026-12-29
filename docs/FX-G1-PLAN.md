@@ -1,5 +1,7 @@
 # Plan for item G1: effect and node lifetimes from the client's rules
 
+> This is a plan from December 2026, not the current state. The made-up node lifetimes it replaces are gone, according to the 2026-12-21 update in [FX-PARITY-HANDOFF.md](FX-PARITY-HANDOFF.md#2026-12-21-update-on-main). Its handover checks were not checked again. The module it calls `swtor_world::fx` is now `swtor_combat_data::fx`. See [FX-SCRIPT-RUNNER-PLAN.md](FX-SCRIPT-RUNNER-PLAN.md) for what remains.
+
 Item G1 replaces OpenHero's guessed effect and node lifetimes with the rules the client follows. The rules are recorded in `FX-PARITY-AUDIT.md`, under unknown 5. This plan lists what changes, in what order, and what must be checked before the change is handed over.
 
 ## 1. The two questions, now answered

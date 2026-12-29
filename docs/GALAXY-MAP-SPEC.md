@@ -113,7 +113,7 @@ The kind bits are 16 for a class mission, 32 for a repeatable mission and 64 for
 ## 3. What OpenHero does
 
 - **Opening:** the ship's console and the menu bar both open the window.
-- **What is shown:** a landing zone is left out if its visibility condition does not hold or the install lacks its area. A place with no landing zones left is not shown.
+- **What is shown:** a landing zone is left out if its visibility condition does not hold or the install lacks its area. A place with no landing zones left is not shown. The movie has room for 11 landing zones in a close view, so OpenHero sends no more than that. Mission markers show for tracked missions only.
 - **Travel aboard the ship:** the ship docks at the planet and the player stays aboard. The airlock then leads to that planet. The planet's `On Travel` event runs.
 - **Travel from anywhere else:** the player lands at the planet's arrival point for their class. The planet's `Autocomplete` event runs on arrival.
 - **The ship button:** the player boards their class's ship, which docks at the area they left.

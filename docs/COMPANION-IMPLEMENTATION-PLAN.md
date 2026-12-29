@@ -1,5 +1,11 @@
 # Companion implementation plan
 
+> **Status on 29 December 2026: built, except for wearing gear in the game.** Section 1 describes the state before the work started.
+>
+> - **Built:** the roster and kits (`crates/swtor_story/src/companions.rs`), the saved state (`crates/sim/src/companions.rs`), the follower and its fighting (`crates/sim/src/companion_ai.rs`, `crates/openhero/src/companions.rs`), the interface (`crates/openhero/src/flash/companion_ui.rs`), scenes, influence, gifts (`crates/swtor_story/src/gifts.rs`) and the contact list.
+> - **Partly built:** phase 4. The rules for gear are in `crates/swtor_story/src/companion_gear.rs`, and `tor companion --outfit` uses them. In the game, nothing puts an item on a companion, and a companion always wears its dressed base look.
+> - **Different from the plan:** the kit comes from `_TankSpec`, `_DpsSpec` and `_HealSpec`, not from the weapon in `_WeaponSpec`.
+
 This plan builds companions for OpenHero slice 14, "Companions and groups". It turns the data described in `docs/COMPANIONS.md` into a companion that follows the player, fights, wears gear and appears in the interface.
 
 The work is ordered so each phase leaves the engine working. No phase needs the next one to be useful.
@@ -8,12 +14,12 @@ The work is ordered so each phase leaves the engine working. No phase needs the 
 
 | piece | where | state |
 | --- | --- | --- |
-| Companion roster | `crates/swtor_world/src/companions.rs` | Reads `chrCompanionInfo_Prototype` for the rows and `chrCompanionTable_Prototype` for the classes. |
+| Companion roster | `crates/swtor_story/src/companions.rs` | Reads `chrCompanionInfo_Prototype` for the rows and `chrCompanionTable_Prototype` for the classes. |
 | Display names | same file, `display_name` | Reads the string table each record points at. Resolves 188 of the 189 rows. |
 | Dressed look | `crates/swtor_world/src/appearance.rs` | Assembles and the viewer draws it. |
 | `tor companions` | `crates/cli/src/main.rs` | Prints the roster, and `--check` reports what did not resolve. |
 | Enemy AI | `crates/sim/src/ai.rs` | Aggro, leash, threat, ability priority and health thresholds. |
-| Cutscene slots | `crates/swtor_world/src/cutscene.rs` | `ActorTarget::Companion(1..4)` is parsed from `CC 1` to `CC 4`. |
+| Cutscene slots | `crates/swtor_story/src/cutscene.rs` | `ActorTarget::Companion(1..4)` is parsed from `CC 1` to `CC 4`. |
 | Cutscene drawing | `crates/viewer_talk/src/lib.rs` | A companion slot draws nothing. |
 | Party frame | `crates/flash_hud/src/bridge.rs` | Three fixed stat rows print `0`. |
 

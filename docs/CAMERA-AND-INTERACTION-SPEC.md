@@ -57,7 +57,7 @@ Hovering over any targetable world entity resolves both a cursor action and a ra
 
 - **Short right click on an enemy** selects the enemy and activates the player's basic attack (or engages in combat).
 - **Short right click on a defeated enemy** loots the corpse when within loot range (`4.0` meters).
-- **Short right click on a conversational NPC** selects the NPC and opens its conversation when within interaction range (`4.0` meters).
+- **Short right click on a conversational NPC** selects the NPC and opens its conversation when within interaction range (`4.0` meters). In OpenHero, a second left click on the same NPC does this too.
 - **Short right click or Interact key on a placeable** activates the placeable when within interaction range (`4.0` meters). Dynamic doors toggle open/closed and update their walking collision state; timed placeables run an interaction channel bar that cancels on movement or damage; mission placeables advance matching mission objectives.
 
 ## Restored Camera Settings and How to Re-Enable the Binary-Pass Settings
@@ -71,12 +71,12 @@ The field of view (`50.0` degrees) and pitch limit (`±85.5°`) do not affect th
 | Orbit focus height (`EYE_HEIGHT`) | `1.6` meters | `1.7` meters | `crates/play/src/camera.rs` |
 | Minimum wheel zoom (`camera_zoom_min`) | `1.5` meters | `0.0` meters | `crates/tuning/src/sets.rs`, `data/tuning/movement.txt` |
 | Maximum wheel zoom (`camera_zoom_max`) | `12.0` meters | `25.0` meters | `crates/tuning/src/sets.rs`, `data/tuning/movement.txt` |
-| Frame camera evaluator | `camera_view(&g.rig, feet, &walk.collision)` | `viewer::camera_view_smoothed(&g.rig, feet, &walk.collision, &mut g.camera_height, &mut g.camera_boom, time.delta_secs())` | `crates/openhero/src/combat_input.rs` |
+| Frame camera evaluator | `camera_view(&g.rig, feet, &walk.collision)` | `viewer::camera_view_smoothed(&g.rig, feet, &walk.collision, &mut g.camera_height, &mut g.camera_boom, time.delta_secs())` | `crates/viewer_combat/src/combat_input.rs` |
 
 ### How to Revert Back to the Binary-Pass Camera Settings
 
 1. In `crates/play/src/camera.rs`, set `EYE_HEIGHT = 1.7`.
 2. In `crates/tuning/src/sets.rs` and `data/tuning/movement.txt`, set `camera_zoom_min` to `0.0` and `camera_zoom_max` to `25.0`.
-3. In `crates/openhero/src/combat_input.rs` (`sync`), replace `camera_view(&g.rig, feet, &walk.collision)` with `viewer::camera_view_smoothed(&g.rig, feet, &walk.collision, &mut g.camera_height, &mut g.camera_boom, time.delta_secs())`.
+3. In `crates/viewer_combat/src/combat_input.rs` (`sync`), replace `camera_view(&g.rig, feet, &walk.collision)` with `viewer::camera_view_smoothed(&g.rig, feet, &walk.collision, &mut g.camera_height, &mut g.camera_boom, time.delta_secs())`.
 4. Rebuild the viewer with `scripts/viewer-quick.sh`.
 

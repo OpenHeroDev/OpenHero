@@ -1,6 +1,6 @@
 # Billboard particles
 
-This document describes how SWTOR's client runs a particle emitter node and draws its billboard particles. It is a functional description of observable behaviour. It is written for OpenHero's `fmt_swtor::fxparticle` and `viewer_bodies::fx::particle_sim`.
+This document describes how SWTOR's client runs a particle emitter node and draws its billboard particles. It is a functional description of observable behaviour. It is written for OpenHero's `fmt_swtor::fxparticle` and `viewer_fx::fx::particle_sim`.
 
 Distances in particle files are in effect units. One effect unit is 10 world metres.
 
@@ -94,7 +94,7 @@ Drag, Buoyancy and Motion are read over the particle's life.
 - **Colour.** `DiffuseColor` read over the particle's life. Unless `Fast` is set, alpha is multiplied by the distance fade, and the particle is skipped when the fade or the faded alpha is at most 0.001. The colour is then multiplied by the node's `_fxTintColor`. Each channel becomes a byte: 1 or more gives 255, 0 or less gives 0, and anything between is rounded.
 - **Distance fade.** It starts at 1. With `FarAlphaFalloff` above 0 and below `MaxDistanceFromCamera`, it falls linearly to 0 over the last `FarAlphaFalloff` units. With `AlphaFalloff` above 0, it rises from 0 at `MinDistanceFromCamera` to 1 at `MinDistanceFromCamera + AlphaFalloff`.
 - **Flipbook.** With `AnimationSpeed` above 0, the frame advances once every `AnimationSpeed` seconds. The next frame is the current frame plus `FrameMoveDirection`, wrapping around. A direction of 0 picks a random different frame. `RowSize` frames run across the texture and `ColumnSize` frames run down it.
-- **Material.** `DestBlend` of `D3DBLEND_ONE` adds, and other values blend by alpha. `UseParticleHueing` maps the texture through `ParticleHueColors` using the hue stops of `FX-LIGHTNING-SPEC.md` section 5. `BloomMode` sets the bloom weight.
+- **Material.** `DestBlend` of `D3DBLEND_ONE` adds, and other values blend by alpha. `UseParticleHueing` maps the texture through `ParticleHueColors` using the hue stops of `FX-LIGHTNING-SPEC.md` section 6. `BloomMode` sets the bloom weight.
 - **Alpha erosion.** When `AlphaRefUsesEmitterLifeSpan` is set, the `AlphaTestReference` curve reads over the emitter's `LifeSpan` evaluated at `(0, 0, 0)` with seed `0`. It does not use the particle's lifespan or the emitter group's timeout.
 
 ## 6. Which emitters make particles
@@ -137,7 +137,7 @@ Drag, Buoyancy and Motion are read over the particle's life.
 
 ## 9. Implementation status and known gaps
 
-Several features listed as gaps in earlier revisions are now implemented in `viewer_bodies::fx::particle_sim`:
+Several features listed as gaps in earlier revisions are now implemented in `viewer_fx::fx::particle_sim`:
 
 - `EmitFXSpec` nested effects spawn when the particle is born and stop when the particle dies.
 - `EmitAtDeathSpec` death bursts spawn one-shot child emitters at the particle's death position and surface normal.

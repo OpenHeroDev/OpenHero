@@ -1,5 +1,7 @@
 # Live appearance script runner
 
+> This is a plan from December 2026. Steps 1 to 5, 7 and 8 are done. Step 6 is partly done: five abilities still need a trace through the running program. Section 4 gives the state and the paths that remain. See [STATUS.md](STATUS.md) for the project as a whole.
+
 This plan covers audit items S1 to S8 in `FX-PARITY-AUDIT.md`. It replaces OpenHero's fixed "use" and "hit" effect lists with the client's own way of playing an ability's effects: an appearance script that runs live for each cast. Item G1 (`FX-G1-PLAN.md`) is paused at step 2. Its remaining steps fit inside this work, as noted below.
 
 ## 1. What OpenHero did before this plan

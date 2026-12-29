@@ -23,6 +23,15 @@ rollout_order:
 
 # Quest-area NPC hostility and faction combat implementation plan
 
+> **Status on 29 December 2026: all eight packages have code.** The `status: pending` lines below were never updated. Section 2.2 and section 3.3 describe the state on 22 December 2026, before the work.
+>
+> - **NFC-1:** `crates/sim/src/factions.rs`.
+> - **NFC-2 and NFC-4:** `crates/viewer_combat/src/armory.rs`.
+> - **NFC-3:** `crates/viewer_combat/src/script_requests.rs`, not `combat_input.rs`.
+> - **NFC-5:** `crates/sim/src/ai.rs`.
+> - **NFC-6 and NFC-7:** `crates/viewer_combat/src/combat_input.rs`.
+> - **NFC-8:** `tor faction-trace`.
+
 This document diagnoses why quest-area NPCs appear non-hostile in OpenHero and specifies the clean-room architecture for retail-accurate faction hostility, dynamic faction promotion, and NPC-versus-NPC combat. It pairs directly with `docs/PHASED-NPCS-AND-WORLD-ITEMS-IMPLEMENTATION-PLAN.md` so visibility phasing, Hydra faction changes, and combat unit arming operate under one coherent lifecycle.
 
 ---

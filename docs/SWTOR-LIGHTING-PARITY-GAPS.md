@@ -41,7 +41,10 @@ Temple on Tython, and approved it. That was before the branch was merged with
 - The lamp snapshot command saves the values of the lamps. It does not save their
   shadow maps as pictures.
 - The ignored tests that read the installed game have not been run for this work.
-  They are in `viewer_fx`, `viewer_area` and `viewer_lighting`.
+  They are in `viewer_fx` and `viewer_area`, and in `openhero`
+  (`lamp_shadow_render_tests.rs`), where they also need a graphics driver. The
+  tests in `viewer_lighting` that read the game are not ignored. They skip
+  themselves when the game is not installed.
 - No abilities have been traced through the whole engine to check their effects
   after the colour and brightness changes. The project's rule asks for 3 to 5.
 - The unit tests of our copy of `bevy_pbr` have not been run. They cover the
@@ -129,7 +132,7 @@ Temple on Tython, and approved it. That was before the branch was merged with
 - The skin of furry bodies reads the ambient occlusion. SWTOR's does not.
 - SWTOR limits the number of lights that effects may add. OpenHero does not apply
   that limit.
-- Lamps more than 60 m away are not ranked for a shadow.
+- A lamp whose light ends more than 60 m away is not lit, and so casts no shadow.
 - SWTOR marks each object so that it can leave out its own shadow. OpenHero has no
   such mark.
 - The extra blur of lamp shadows in cutscenes is missing.
@@ -231,8 +234,5 @@ SWTOR in this work:
 - `AnimatedUV` effects still use the older brightness formula.
 - The `StandardMaterial` surfaces named in `BEVY-ENGINE-CHANGES-NEEDED.md` still
   use Bevy's own lighting and bloom amount.
-- The table in section 6 of `SHADER-LIGHTING-MATH-SPEC.md` that compares SWTOR with
-  OpenHero is older than this work. Only its rows on terrain names and bloom were
-  updated.
 - The lighting of water, ice, hair, eyes, skin and garments was changed only where
   it shares fog, lamps, shadows or bloom with other surfaces.

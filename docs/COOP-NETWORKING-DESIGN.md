@@ -1,5 +1,7 @@
 # Co-op Networking, Multiplayer Cutscenes, & Pause Rules Design
 
+> **Status on 29 December 2026: not started.** There is no `crates/net` and no network code. What exists is the base from section 1, and the rules for group loot rolls (`crates/viewer_combat/src/loot.rs`) and shared group experience.
+
 Design plan for OpenHero's optional **2–4 player co-op** (expandable to 8 for Operations), built on OpenHero's existing deterministic `play::Intent` → `sim::World::step` pipeline, `World::hash()` desync checks, and `tor_vfs::package` mod fingerprinting (`docs/DESIGN.md §4, §6, §8, §10`).
 
 ---
@@ -40,7 +42,7 @@ OpenHero already has the core deterministic primitives required for lockstep co-
 
 ---
 
-## 3. Multiplayer Cutscene & Dialogue Roll Rules (`crates/swtor_world/src/cutscene.rs`, `crates/viewer_talk`)
+## 3. Multiplayer Cutscene & Dialogue Roll Rules (`crates/swtor_story/src/cutscene.rs`, `crates/viewer_talk`)
 
 ### A. Group Conversations & SWTOR-Style Dialogue Rolls
 - **Shared planetary / flashpoint conversations:**

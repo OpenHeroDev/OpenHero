@@ -70,7 +70,7 @@ The host binds 13 native functions onto `_root` for every standard movie (follow
 | `_root.decodeHyperlinkFormat` | All movies | `payload: String` | Decodes formatted hyperlink display text. |
 | `_root.profileExist` | All movies | `profileName: String` | Returns whether a named GUI profile exists. |
 | `_root.enumerateProfiles` | All movies | None | Returns an array of shipped and user-saved GUI profile names. |
-| `_root.setGUIOption` | All movies | `optionName`, `value` | Updates one option in the active GUI profile and triggers `onGUIOptionChanged`. |
+| `_root.setGUIOption` | All movies | `bucket`, `optionName`, `value` | Updates one option in the active GUI profile and triggers `onGUIOptionChanged`. |
 | `_root.saveGUIProfile` | All movies | `profileName: String` | Saves the active GUI profile XML to `\settings\GUIProfiles\`. |
 | `_root.loadGUIProfile` | All movies | `profileName: String` | Loads and applies a named GUI profile XML. |
 | `_root.deleteGUIProfile` | All movies | `profileName: String` | Deletes a named user GUI profile XML. |

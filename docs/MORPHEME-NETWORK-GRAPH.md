@@ -172,7 +172,7 @@ which makes 15,888 walks.
 
 ## Traced abilities
 
-The `openhero` test `live_reactions_resolve_through_the_networks` runs real
+The `viewer_combat` test `live_reactions_resolve_through_the_networks` runs real
 abilities through the same code the game uses: the ability's script plans,
 the script runner with a combat result, the target-action routing, the
 reaction inputs and the network walk. It traces Slash and the first

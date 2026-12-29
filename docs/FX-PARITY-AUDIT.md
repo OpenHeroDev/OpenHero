@@ -1,5 +1,7 @@
 # FX Parity Audit
 
+> This is a record of 2026-12-09, not the current state. The Status section says what was fixed after it, and the later rows were not checked again one by one. Source paths were updated after crates were split. Line numbers are from the review date. See [FX-SCRIPT-RUNNER-PLAN.md](FX-SCRIPT-RUNNER-PLAN.md) and [FX-PARTICLE-SPEC.md](FX-PARTICLE-SPEC.md#9-implementation-status-and-known-gaps) for what remains.
+
 This audit compares OpenHero's effect and combat-effect pipeline with the way SWTOR runs the same data. It was written on 2026-12-09, against `main` at commit `f8ea56e`. It lists every stage of the pipeline, what each stage does today, and every gap found. The gaps are ordered by how much they change what the player sees.
 
 The audit used three sources. The first is the clean-room specifications in this folder. The second is the full set of game files, copied out of the archives with `crates/cli/examples/fx_dump.rs`: 36,804 particle files (`.prt`) and 22,595 effect spec files (`.fxspec`). The third is OpenHero's own source code.
@@ -369,7 +371,7 @@ The rule now matches the one the effect graph makes. The graph builds every effe
 
 The four places that started an effect's sounds by hand follow the rule:
 
-- `crates/openhero/src/armory.rs` (`ability_sounds`) starts only a dummy's event at a cast or a hit.
+- `crates/viewer_combat/src/armory.rs` (`ability_sounds`) starts only a dummy's event at a cast or a hit.
 - `crates/viewer_talk/src/lib.rs` starts a cutscene `Play VFX` effect's sound list only when the effect does not resolve, because then nothing else will start it.
 - `crates/viewer_talk/src/lib.rs` starts an appearance script's effect sounds only when that effect was not drawn.
 - `crates/openhero/src/ccs.rs` already played only `audio_` dummies, and now uses the shared test.

@@ -245,6 +245,8 @@ All 72 `.aam` files define `<header>`, `<events>` (clip event IDs that fire `epp
 
 ## 6. High-Impact Gaps Identified for Immediate Integration
 
+> This list records gaps found in an early review. The readers it names (`fmt_swtor::gom::epp`, `fxspec`, `fxlightning` and `fxparticle`) now read these commands and fields, and the appearance script runner plays the script commands. Not every field was traced to its use. See [FX-SCRIPT-RUNNER-PLAN.md](FX-SCRIPT-RUNNER-PLAN.md) and section 9 of [FX-PARTICLE-SPEC.md](FX-PARTICLE-SPEC.md#9-implementation-status-and-known-gaps) for what remains.
+
 1. **`epp` `COMMAND_KIND = 23` (`PlaySound`)**: 6,370 combat audio commands were previously skipped because `epp.rs` only handled kind 6.
 2. **`epp` `effAppImplicitVar_*` (key 64)**: `epp.rs` previously emitted raw integer enum IDs (`"10"`, `"8"`, `"6"`) as string parameter values instead of resolving `ServerTravelTime`, `PrimaryMeleeData`, `PrimaryRangedData`, etc.
 3. **`epp` `PlayProjectile` key 49**: Previously misinterpreted as parabolic arc height; `client.gom` proves key 49 is `effAppParam_NearDistance`, while key 48 is `ProjectileTrajectory` and key 78 is `StartOffset`.
@@ -277,7 +279,7 @@ All 72 `.aam` files define `<header>`, `<events>` (clip event IDs that fire `epp
 
 - **Collision modes**: `COLLIDE_IGNORE`, `COLLIDE_BOUNCE`, `COLLIDE_STOP`, `COLLIDE_DIE`, and `COLLIDE_BOUNCEDIE` apply `0.5` restitution, `-0.15 m/s` rest threshold, and `-0.03 m` ground offset, with buoyancy folded into vertical acceleration.
 - **Emitter shapes**: `POINT` respects `WithinRadius`, `CAPSULE` supports asymmetric `PosZRadius`/`NegZRadius` and `DomeAmount`, and `SPRAY` with `ShellThickness = 0.0` emits on the hollow cone surface.
-- **Distance scaling and falloff**: `DistanceScaleAdjustment`, `DistanceRateAdjustment`, and `AlphaFalloff`/`FarAlphaFalloff` evaluate camera distance (using planar distance when `OrientationAxis = XYZ`).
+- **Distance scaling and falloff**: `DistanceScaleAdjustment`, `DistanceRateAdjustment`, and `AlphaFalloff`/`FarAlphaFalloff` evaluate camera distance (using planar distance when `OrientationAxis = NONE`).
 
 ### 7.3 Stateful Lightning, 3D Trails, and Followers
 
@@ -291,7 +293,7 @@ All 72 `.aam` files define `<header>`, `<events>` (clip event IDs that fire `epp
 - **Particles and blasters**: Soft particles support four-stop hue ramps with authored stop positions, `Texture2AnimBlend`, radial `NormalCurvature` ramp shading (`NdotL * 0.484375 + 0.5`), lit RGB discard below `0.0078125`, and `0.75` additive fog attenuation.
 - **Projectors**: Dual-layer projectors support `ADD`, `ALPHABLEND`, and `MULT` on `_layer1`, per-frame `_layer1` UV scrolling, separate view Fresnel and surface-normal falloff, `IgnoreExternalProjectors`, and surface masks.
 - **Placed `.lit` lights**: All 24 primary `.lit` properties (`LightType`, `Color`, `Range`, `Intensity`, `InnerAngle`, `OuterAngle`, `RampMap`, `IlluminationMap`, `Falloff`, `RestrictToRoom`, `Reflect`, `Do*` flags, `CastsShadows`, `ShadowAngle` clamped `[0.7853982, 1.5707964]`, `ShadowDeadZone >= 0.01`, `ShadowDepthBiasModifier`, `CubeShadows`, and `SourceOffset`) dispatch `OMNI` lights as point lights and `SPOT`/`PROJECTED` lights as spotlights.
-- **Overlays and post-process**: Live depth-tested distortion refracts the screen-space transmission back-buffer; `PostAccumBlend` renders a decaying multi-tap motion-trail overlay; `Hologram` evaluates a three-stop `projectorHue0/1/3` luminance ramp; `ForceGhost` binds the gloss map with a configurable Gaussian kernel; and `MainCamera` runs explicit `DepthPrepass`, `DepthOfField`, cinematic lighting overrides, and colorblind Daltonization.
+- **Overlays and post-process**: Live depth-tested distortion refracts the screen-space transmission back-buffer; `PostAccumBlend` renders a decaying multi-tap motion-trail overlay; `Hologram` evaluates a four-stop `projectorHue3..0` ramp driven by the brightest colour channel; `ForceGhost` binds the gloss map with a configurable Gaussian kernel; and `MainCamera` runs cinematic lighting overrides and colorblind Daltonization. It has a `DepthPrepass` only while shadows, ambient occlusion, DLSS or depth of field need one. Depth of field is OpenHero's own pass (`viewer::swtor_dof`).
 
 ### 7.5 Camera Shake, Audio Side Effects, and `SCPT` Containers
 

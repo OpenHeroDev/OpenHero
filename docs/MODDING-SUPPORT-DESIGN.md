@@ -1,5 +1,11 @@
 # Modding Support, Authoring, & Scripting Architecture Design
 
+> **Status (29 December 2026): a plan, mostly not built.** [`MODS.md`](MODS.md) describes what works today.
+>
+> - **Built:** one profile that turns addons on and off (`crates/tor_vfs/src/profile.rs`), the addon list in Preferences and in the launcher, addon packages exported from the look tool, SWTOR Mod Manager `.zip` files read as addons, and textures, models and similar files that change without a restart. The manifest is now `addon.txt`; an old `mod.txt` is still read.
+> - **Not built:** load-order classes and several profiles (§2A), overlays applied to records and new records (§2B), custom items (§3), map editing (§4), quest and dialogue editing (§5), and Lua, WASM and native plugins (§6).
+> - The crates `viewer_mods`, `viewer_editor`, `mod_lua` and `mod_wasm` do not exist. They are proposals.
+
 Design plan extending OpenHero's existing override and package foundation (`docs/MODS.md`, `crates/tor_vfs/src/{overrides,overlay,package}.rs`, `crates/looktool/src/{manager,modpkg}.rs`) into a complete, non-destructive modding platform covering **virtual profiles**, **custom items & gear**, **map editing**, **quest & dialogue editing**, **sandboxed Lua scripting**, and **custom Rust code extensibility** (`docs/DESIGN.md §6, §14, §17`).
 
 ---
@@ -72,7 +78,7 @@ This design builds six layers on top of that foundation (resolving `docs/MODS.md
 
 - **Virtual Missions (`quests/<name>.qst.txt`):**
   - Plain-text mission definitions declaring title, level, flags, ordered steps, tasks (`kill <npc>`, `talk <npc>`, `interact <plc>`, `enter_trigger <id>`), `cnd.*` prerequisites, and rewards.
-  - Merged into `Missions` (`crates/swtor_world/src/quests.rs`) and indexed into `Missions::kills` / `Missions::talks` (automatically honored by `sim_pop` quest protection and the Flash/Bevy Mission Log).
+  - Merged into `Missions` (`crates/swtor_story/src/quests.rs`) and indexed into `Missions::kills` / `Missions::talks` (automatically honored by `sim_pop` quest protection and the Flash/Bevy Mission Log).
 - **Virtual Conversations (`cnv/<name>.cnv.txt`):**
   - Plain-text dialogue graphs specifying speaker actors, stage/camera marks (`CAM*` / `AUTO`), dialogue wheel reply choices, `cnd.*` branch conditions, quest step advances, Lua hook calls, and optional loose `.ogg`/`.wav` voice-over files (plus subtitle text).
 - **Additive String Tables (`strings/<lang>.txt`):**

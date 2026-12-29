@@ -31,7 +31,7 @@ packages come from the install's names: `apc.<class>.base`,
 `apc.<class>.<advanced>.base`, and one package per discipline. The viewer
 logs any discipline the options screen offers that the install lacks, or
 the other way round. The bar holds up to 11 attacks with the interrupt after
-them. Switch loadouts in Preferences under Class Loadout; the bar, the resource and
+them. Switch loadouts under Class Loadout on the Testing page of Preferences; the bar, the resource and
 the weapon change at once.
 
 **Energy, Energy Cells and Heat.** Each ability's cost is the one its own
@@ -87,8 +87,8 @@ its start, loop and end clips, and Blade Barrage its start, middle and end.
 A basic attack lands its damage as several blows. Strike, Assault and both
 Saber Strikes land three, and Hammer Shot and Rapid Shots land seven. Each
 blow of a lightsaber attack plays the next swing in the game's order. The
-"Random basic attack swings" option plays them in a random order instead, and
-it is off by default.
+Random Flurry Order option, on the Combat page of the Addons tab, plays them in
+a random order instead. It is off by default.
 
 Defensive cooldowns work. An ability whose effects raise defence or cut
 damage taken puts a guard on its user for the effect's duration. The
@@ -185,10 +185,17 @@ Knight from the Foundry flashpoint up close, and a Foundry trooper at range.
 Each uses its own record's abilities, and its health follows its rank. The
 practice settings put a weak enemy at 40% of a standard enemy's health, a
 strong one at 310%, an elite at 600%, and a champion or a boss at 4,000%.
-The level everyone fights at, the player's health and the standard enemy's
-health are settings in `data/combat/practice.txt` too, because no record for
-them has been read yet. `OPENHERO_FOES_AT_START=1` puts the practice foes
-beside the player instead of in the middle of a warzone, for a quick test.
+Champions and bosses in solo story flashpoints have a quarter of that.
+The ratios are settings in `data/combat/practice.txt`. An enemy fights at the
+highest level its record names. A standard enemy has 75 health at level 1 and
+450 at level 10. Above that it has a share of the player's base health at that
+level, which falls from about 35% to 22% at level 50. These numbers come from
+swtor-dx12-emu, and the ones above level 10 are an estimate. The player's health
+comes from their level and their gear. The health numbers in `practice.txt` are
+used only when the install's tables have none, and its level only where
+no other level is known. `OPENHERO_FOES_AT_START=1` puts the practice foes
+beside the player instead of in the middle of a warzone, for a quick test. It
+works without `OPENHERO_PRACTICE_FOES` too.
 
 **A test ground.** The Mandalorian Battle Ring (area 4611686308451564000) is
 a good place to fight. Warzones and arenas have no arrival path, so the
@@ -199,9 +206,8 @@ The enemies fight back. Ranged ones cast a Force attack (purple): interrupt
 it with Kick or get out of reach. In the action style, a melee character
 can block a melee enemy's heavy wind-up (orange) to stagger that enemy. This
 needs the Blocking rule, which is on by default there. Their damage comes from the
-install's own tables. The practice settings set the level, the health of each
-rank and a scale on every enemy hit, and the level and the health numbers are
-placeholders until records are read for them.
+install's own tables. The practice settings set the health of each rank and a
+scale on every enemy hit.
 
 **Cover.** The cover key works in every combat style. A Sniper or a Gunslinger
 rolls to the nearest cover spot within 15 m. The spots come from the area files
@@ -219,10 +225,14 @@ active in the Classic and Tactical styles.
 
 ## Targeting and movement
 
-A left click in the classic camera picks whatever is under the cursor,
-within about 2.5 degrees of it, nearest first. An enemy or another unit
+A left click in the classic camera picks whatever is under the cursor, nearest
+first, but nothing behind a wall. The cursor may miss a body by 0.5 metres, or
+by 2.5% of its distance when that is more. An enemy or another unit
 becomes the target. An NPC or an interactable becomes the one Interact (F)
-talks to while it is within reach, ahead of the nearest one.
+talks to while it is within reach, ahead of the nearest one. A second click on
+the same NPC talks to them. A click on empty ground clears the target. A right
+click on an enemy targets it and uses the basic attack, and a right click on an
+NPC talks to them.
 
 Movement blends the game's own forward, backward and idle clips. In the
 classic camera the body turns toward the way it moves, as in SWTOR, so a

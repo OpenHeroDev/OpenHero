@@ -1,6 +1,6 @@
 # Cutscene and Conversation Runtime Specification
 
-This specification describes the observable cinematic mode, camera interpolation, depth of field, hologram rendering, facial animation blending, stage asset, and pre-rendered video behaviors that OpenHero implements for Star Wars: The Old Republic conversations and cutscenes. Its machine-readable companion lives in [cutscene-spec.json](file:///run/media/system/HD2/working%20files/OpenHero/docs/cutscene-spec.json).
+This specification describes the observable cinematic mode, camera interpolation, depth of field, hologram rendering, facial animation blending, stage asset, and pre-rendered video behaviors that OpenHero implements for Star Wars: The Old Republic conversations and cutscenes. Its machine-readable companion lives in [cutscene-spec.json](cutscene-spec.json).
 
 ## Runtime Architecture Split
 
@@ -128,6 +128,8 @@ Conversation posture overrides drive the character animation graph through two p
 ### Pre-Rendered Bink Videos
 
 Pre-rendered cinematic movies resolve paths under `\Movies\` and `\Movies\shared\`. Before starting video playback, the client activates the audio mix snapshot `mixsnapshot_prerendered_cinematic` and passes the current movie volume to the video player.
+
+OpenHero does not read Bink itself. `crates/movie` has `ffmpeg` convert the movie. OpenHero does not use the audio mix snapshot.
 
 ## Leaving and Saving
 

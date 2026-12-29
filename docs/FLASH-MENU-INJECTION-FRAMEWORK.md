@@ -1,5 +1,12 @@
 # Custom Flash menu injection framework
 
+> **Status (29 December 2026): the framework is built, but no shipped menu uses it.**
+>
+> - **Built:** phases 1 and 2 of the [roadmap](#phased-implementation-roadmap), a way to add Preferences pages (`OptionPageProvider`, which only a test uses), `.menu.txt` files, and their hot reload under `OPENHERO_MOD_DEV=1`. The menu builder is in `third_party/ruffle/core/src/custom_menu.rs`.
+> - **Changed since:** Preferences, the Escape menu, the Wardrobe and the addon list are Bevy windows, not `MenuSpec` menus. [`DOCKED-BEVY-PANELS.md`](DOCKED-BEVY-PANELS.md) describes them.
+> - **Not built:** Lua and WASM bindings, and the menus of an addon's `ui_menus` in a normal run (they appear only after a file changes under `OPENHERO_MOD_DEV=1`). The host for ActionScript 3 movies exists, but only a test makes one. The crates `mod_lua`, `mod_wasm` and `viewer_mods` do not exist; they are proposals.
+> - The worked example is an illustration, not code in the repository.
+
 This document specifies the architecture for injecting custom menus into Star Wars The Old Republic interface movies inside OpenHero. Every custom menu uses native game window chrome, buttons, lists, fonts, and sound events so custom tools and mod interfaces match the shipped game interface. The framework is implemented on `main`; for the current 18-widget and 15-patch runtime contract, verified widget mechanics, and pitfall guide, see [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md). For Bevy UI panels docked inside custom `ModernWindow` shells or shipped Scaleform windows, see [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md). This design works alongside [FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md](FLASH-RUFFLE-RELIABILITY-AND-OPTIMIZATION-AUDIT.md), which lists the runtime fixes and performance upgrades that this framework depends on.
 
 ## Architecture overview and injection mechanism

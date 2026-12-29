@@ -1,5 +1,10 @@
 # SWTOR data work 12-02: client indexes and environment blends
 
+> **Note:** these are notes from 2 December 2026, not the current state. The
+> branch below was merged long ago. The viewer draws environment blends now, and
+> `fmt_swtor::scpt` reads the compiled scripts without `SDEF`.
+> [`DATA-STATUS.md`](DATA-STATUS.md) says what is read and used today.
+
 Session by Freebuff on 2026-12-02. Everything below was measured against the
 local install at
 `/path/to/Star Wars - The Old Republic`

@@ -1,5 +1,7 @@
 # Optional Diegetic Phase Gates Design
 
+> **Status on 29 December 2026: not started.** The `OPENHERO_DIEGETIC_PHASES` setting and the option do not exist. Story area entrances use SWTOR's own green and red walls (`crates/viewer_area/src/area_triggers/phase_walls.rs`), and the Hide Open Phase Walls option hides the green ones.
+
 Design plan for an optional, opt-in immersion feature that replaces SWTOR's glowing red/green MMO phase barriers on **closed** story phases with contextually matched, in-world physical blockers (closed blast doors, cave-ins, sealed stone slabs, security barricades) drawn from each area's own `.gr2` tileset assets.
 
 ---
@@ -31,7 +33,7 @@ Every phase wall in `room.dat` already provides its exact **center, facing norma
 
 ## 3. Attachment Points in Existing Code
 
-- **Detection & Classification (`crates/swtor_world/src/phases.rs` or `placeables.rs`):**
+- **Detection & Classification (`crates/swtor_story/src/phases.rs` or `placeables.rs`):**
   - Identify phase-barrier instances during `ParsedArea` assembly (`crates/swtor_world/src/areas.rs`) alongside `PhaseRecord` (`phs.*`, `crates/fmt_swtor/src/gom/known.rs:2277`) and `ConditionRecord` (`cnd.*`, `known.rs:1984`).
   - Snap blocker bases to terrain/floor via `Collision::floor_under` (`crates/swtor_world/src/collision.rs`) so cave-ins and barricades sit flush on uneven ground.
 - **Collision Integration (`crates/swtor_world/src/collision.rs`):**

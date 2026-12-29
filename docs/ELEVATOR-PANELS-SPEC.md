@@ -161,9 +161,9 @@ The window draws one button per floor, in the order sent. The floor whose id equ
 ## 4. How OpenHero implements it
 
 - `swtor_world::elevators` reads the package table, a placeable's package id, the area's named markers, instance markers by id, and the positions of the floor panels. It also reads the three forms of a `Teleport To` target. It loads the floor name string table (`0x9256_9271_21c6_8bfb`) and the window title string table (`0xd2cc_99c2_1188_8025`) directly by archive hash, matching each id against the low 32 bits of each row id and rejecting empty or whitespace-only strings.
-- `swtor_world::hydra` reads the `not` field of a condition, and `test_condition` applies it to every test it can tell.
+- `swtor_story::hydra` reads the `not` field of a condition. `test_condition_with_ctx` in `crates/viewer_area/src/hydra/conditions.rs` applies it to every test it can tell.
 - `swtor_world::map_notes` reads `mpnMetadataInt` and `mpnMetadataID` into each area note.
-- `openhero::elevators` makes each panel into an elevator when its package has two or more floors and its floor events move the player. It opens the HUD's window when the player uses one, and runs the floor event the player picks. It resolves the window title from `wnkDisplayNameStringID` in `0xd2cc_99c2_1188_8025`, falling back to the map note text and then the panel's record name. It resolves each floor label from `wnkDestinationNameStringIDs` in `0x9256_9271_21c6_8bfb`, falling back to the map page display name, then the destination area name, and finally "Floor" with the floor number. Duplicate floor labels within one panel receive a number suffix, and floor descriptions stay empty until their string table is found.
+- `viewer_area::elevators` makes each panel into an elevator when its package has two or more floors and its floor events move the player. It opens the HUD's window when the player uses one, and runs the floor event the player picks. It resolves the window title from `wnkDisplayNameStringID` in `0xd2cc_99c2_1188_8025`, falling back to the map note text and then the panel's record name. It resolves each floor label from `wnkDestinationNameStringIDs` in `0x9256_9271_21c6_8bfb`, falling back to the map page display name, then the destination area name, and finally "Floor" with the floor number. Duplicate floor labels within one panel receive a number suffix, and floor descriptions stay empty until their string table is found.
 
 A panel that is also an area exit becomes an elevator instead, so a shuttle with a package shows its stops in the window. A floor cannot be picked in these cases:
 
@@ -172,9 +172,7 @@ A panel that is also an area exit becomes an elevator instead, so a shuttle with
 - Its travel action leads to an area the install lacks.
 - The panel's `On Use` disabled it.
 
-The runner supports these 10 actions: `Wait`, `Execute Hydra Script`, `Fade to Black`, `Fade from Black`, `Teleport To`, `Play SFX`, `Play SFX From Camera`, `Set Quest State`, `Travel To` and `Travel to via Path`. `Disable Wnkavator` is read from `On Use` when the window opens.
-
-These 23 actions from the table above are logged and skipped: `=`, `Achievement Event`, `Broadcast String`, `Broadcast String From Player`, `Discover Bindpoint`, `Execute Ability`, `Move To Checkpoint`, `Play Ambush Conversation`, `Play Animation`, `Play Appearance`, `Play Camera Shake`, `Play Conversation`, `Play Music`, `Play VFX`, `Set Active`, `Set Dynamic Placeable State`, `Set Quest Granted`, `Set Target`, `Take Items`, `Take Taxi Route`, `Transition to State`, `Unlock Taxi Destination` and `Use Ability`.
+Floor events run in the same script runner as every other placeable's script, `viewer_area::hydra_runner`. It has code for every action in the table above except `Achievement Event`, which it only logs. `Move To Checkpoint` works as `Teleport To` does. `Disable Wnkavator` is read from `On Use` when the window opens. A floor that another event turns off stays off until the area changes.
 
 ---
 
@@ -196,5 +194,5 @@ These 23 actions from the table above are logged and skipped: `=`, `Achievement 
 - The player cannot move from the moment a floor is picked until the floor event ends.
 - When `wnkDisplayNameStringID` is absent from `0xd2cc_99c2_1188_8025`, OpenHero names the window after the elevator's map note, else after the panel's record. When `wnkDestinationNameStringIDs` is absent from `0x9256_9271_21c6_8bfb`, OpenHero names each floor after the map page its panel stands on, else, for a shuttle stop in another area, after that area. Two floors with the same name are numbered. A floor with no name gets "Floor" and its number.
 - A map note named by `Teleport To` gives only a position, so the player keeps their facing.
-- A "Has Tag" test is false for the player, who carries no tags in OpenHero. An "Is Faction" test compares the player's faction. Other named tests count as holding, as everywhere else in OpenHero.
+- A "Has Tag" test holds only for a tag that a script has given the player. An "Is Faction" test compares the player's faction.
 - A floor's mission note is the title of a held mission that the floor's event would advance by setting a quest variable.

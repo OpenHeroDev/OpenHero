@@ -1,5 +1,7 @@
 # ActionScript and Scaleform HUD census
 
+> This is a record of 5 December 2026, with the galaxy map added on 22 December, not the current state. Source paths were updated after the crates were split, and line numbers are from the audit date. For the current interface, see [UI-INTERFACE-SPEC.md](UI-INTERFACE-SPEC.md) and [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md).
+
 This document records the 2026-12-05 census of SWTOR's Scaleform HUD (`ui_hud.gfx` and its loaded `bwaui_*.gfx` movies) against OpenHero's `flash_hud` and `openhero` integration on the `flash-hud-complete` branch (now merged into `main`). Subsequent `main` commits also wired map-page trigger links (`1762ea3`, `252efb4`) and Phase 0 HUD optimizations (`8bd4900`, `OPT-01`, `OPT-03`). The counts also include the galaxy map, which was wired on 2026-12-22 ([`GALAXY-MAP-SPEC.md`](GALAXY-MAP-SPEC.md)).
 
 ## Coverage totals
@@ -19,7 +21,7 @@ The exhaustive machine-generated list of every covered call lives in [`docs/cens
 ## Mismatches found and fixed
 
 1. **Conversation subtitle styling used `invoke` instead of `invoke_function`.** `onConversationSubtitleColorChange`, `onConversationSubtitleBackgroundColorChange`, and `onConversationAlphaBackgroundChange` are defined as `InvokeFunctions` rather than `registerInvokeListener` events. Switching all three calls in `crates/flash_hud/src/lib.rs` to `invoke_function` restored live subtitle color and background opacity updates.
-2. **Two host handlers had mismatched names.** `cmdToggleCrewSkillsWindow` in `crates/openhero/src/flash.rs` was corrected to `cmdToggleCrewSkillWindow` (singular `Skill`). `GetPlayerCanUseHideHelmet` in `crates/flash_hud/src/lib.rs` was replaced with the actual queries `getsVanityHiddenHelmet`, `getsCompanionVanityHiddenHelmet`, `getsColorMatchPaidPermission`, and `getsHasArmorProficiency`.
+2. **Two host handlers had mismatched names.** `cmdToggleCrewSkillsWindow` in `crates/openhero/src/flash/mod.rs` was corrected to `cmdToggleCrewSkillWindow` (singular `Skill`). `GetPlayerCanUseHideHelmet` in `crates/flash_hud/src/lib.rs` was replaced with the actual queries `getsVanityHiddenHelmet`, `getsCompanionVanityHiddenHelmet`, `getsColorMatchPaidPermission`, and `getsHasArmorProficiency`.
 3. **World Map close button and map bounds were unwired.** `WorldMap` (`as.UI.Window.WorldMap.WorldMap.m_instance`) does not live in `_newWindows`, so `reveal_loaded_panel_windows` in `third_party/ruffle/core/src/external.rs` now wires `WorldMap`'s `window.btnClose` and `closeWindow` events directly to `onCloseButtonReleased`. `crates/flash_hud/src/lib.rs` also answers `getsRequestMapBounds`, `getsQuickTravelMapNoteData`, `getsPlanetaryEventData`, `getsHasPerk`, `getsInstanceAvailability`, `getsInstanceFriends`, `getsInstanceGuildMembers`, and `getsInstanceIsPvp`.
 4. **Core panel queries returned `Undefined`.** `crates/flash_hud/src/lib.rs` now answers `getsHexColorFromInt`, `getsGuiCurrency`, `getsCreditEscrowAmount`, `getsAllCraftingStashItems`, `getsAuctionSubcategories`, `getsBaseLegacyInventoryOverflowData`, `getsAbilityRechargeTimeRemaining`, `getsGroupMode`, and `getsCanReset`.
 5. **Fallback serif font was missing.** `register_swtor_fonts` in `crates/flash_hud/src/lib.rs` now maps `DefaultFont::Serif` to `SWTOREuro`, resolving the `"Times New Roman"` missing device-font warning.

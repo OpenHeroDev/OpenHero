@@ -1,9 +1,13 @@
 # The settings and debug window
 
-**Status: design.** The window is Bevy UI over the interface's own pictures,
-which is [`docs/UI-PARTS.md`](UI-PARTS.md); this document is the screen itself —
-the rows, the pages, what a click means, the debug page and what is saved. None
-of it is built.
+**Status: mostly replaced.** The settings window a player sees is the
+Preferences window (`crates/openhero/src/flash/preferences_ui/`). It is Bevy UI
+with three tabs, Game, Key Bindings and Addons, works with the mouse, and has a
+Testing page. This document is about the older options screen in `viewer_hud`,
+which draws only when the Flash HUD is off (`OPENHERO_FLASH_HUD=0`). Of the
+design below, that screen has the window art, a plate per row and paging. It has
+no tabs, no mouse input and no debug page. The art is described in
+[`docs/UI-PARTS.md`](UI-PARTS.md).
 
 The point of drawing it from the game's parts is not decoration. SWTOR's
 windows are the right proportions for SWTOR's font at SWTOR's sizes, and every
@@ -28,23 +32,25 @@ The screen is already a model and a view, and the model is the part worth
 keeping exactly as it is.
 
 - `input::options::Menu` holds `open`, `cursor`, `awaiting`, `note`, `dirty`,
-  the action-style flag, the player models, the subtitle style and the gameplay
-  settings. It has no drawing code and is tested without a window
+  the combat style, the player models, the subtitle style, the gameplay
+  settings, the HUD layouts and the HUD scale. It has no drawing code and is tested without a window
   (`crates/input/src/options.rs`).
 - `Menu::lines(&profiles)` turns the whole screen into text: a header, a blank
-  line, one line per row in `ROWS` (thirty-nine), each with the cursor marked
+  line, one line per row in `ROWS`, each with the cursor marked
   and the value in `< >`, a blank, then the note.
 - `Menu::nav(Nav, &mut [Profile]) -> Outcome` changes a value or names what the
   viewer must do (`StyleChanged`, `LoadoutChanged`, `OpenCreator`,
   `OpenSpawner`, `RemoveEnemies`, `AreaChanged`, …). `Menu::capture` takes the
   next key or button and binds it.
-- `viewer_hud` draws it as a 660 by 620 panel: a `window.frame` picture behind,
-  `MENU_ROWS` (the row count plus four) text lines on top (`menu_frame`). The
-  viewer rebuilds `hud::Menu { rows }` every frame from `Menu::lines`.
+- `viewer_hud` draws it as a panel 660 pixels wide and at most 90% of the
+  screen's height: a nine-sliced `window.body` behind, and `MENU_ROWS` (the row
+  count plus four) rows on top (`menu_frame`). It shows `MENU_PAGE` (16) rows at
+  a time, the page with the cursor. The viewer rebuilds `hud::Menu { rows }`
+  every frame from `Menu::lines`.
 - Saving is `Menu::dirty` on close, into `input::settings_dir()`:
   `keyboard_mouse.txt` and `gamepad.txt` (or the `_action` or `_tactical`
   pair), `style.txt`,
-  `subtitles.txt`, `gameplay.txt`.
+  `subtitles.txt`, `gameplay.txt`, `hud_scale.txt`.
 
 Two properties of that list matter. Every value is already owned somewhere
 else, and every row already has a label and a value; the window needs no new
@@ -54,12 +60,13 @@ hangs off.
 
 ## 2. Where it is drawn
 
-A change inside `menu_frame`, not a new subsystem:
+A change inside `menu_frame`, not a new subsystem. The first two are built; the
+palette is not:
 
-- The backdrop becomes a nine-sliced `window.frame`. That alone makes the frame
-  the game's.
-- Each row gets a plate, so the text and its background share a rectangle and
-  the cursor's row can be tinted.
+- The backdrop is a nine-sliced `window.body`, a cut the game stretches across
+  a window.
+- Each row has a plate, so the text and its background share a rectangle, and
+  the cursor's row has the button plate.
 - The palette comes from `GameData::colour_table`, read once at start-up: the
   game's own names and hex values, no player involved. It is read in `openhero`,
   which already depends on `flash_hud` and loads the font, and handed to
@@ -78,7 +85,7 @@ left here is what the parts are *for*.
 `input/options.rs` is a row the window grows, because both are driven from the
 same array.
 
-On 29 December 2026 `ROWS` has 103 rows. 36 of them are bindings, 66 are
+On 29 December 2026 `ROWS` has 107 rows. 40 of them are bindings, 66 are
 settings and actions, and the last one is the reset. The tables in this section
 and the page counts in the next one describe the older list of 39 rows, which
 this design was planned around.
@@ -160,7 +167,9 @@ The value source for each group is already fixed:
 
 ## 4. Pages
 
-Thirty-nine rows do not fit a 620-pixel panel, so the window is **tabbed**:
+The options screen pages its rows today, sixteen at a time, and has no tabs. The
+design was for a **tabbed** window, because thirty-nine rows do not fit a
+620-pixel panel:
 
 | page | rows | count |
 |---|---|---|
@@ -256,7 +265,7 @@ would call; a row that shells out to a binary is not a debug control.
 
 ## 7. Saving, and what a menu must not save
 
-Saving does not move. `Menu::dirty` on close writes the same five files in
+Saving does not move. `Menu::dirty` on close writes the same files in
 `input::settings_dir()`, and a click changes a value the same way a key does, so
 a click is saved by the same rule.
 
@@ -301,8 +310,9 @@ The model step is in: `Menu::row_text` returns each row's two halves and
 `lines()` is built on it, with a test that both appear for every row.
 
 Steps 1 and 2 of [`docs/UI-PARTS.md`](UI-PARTS.md) §10 (the slice table, and
-one sliced image as `menu_frame`'s backdrop) come next, because this screen
-needs them. Then:
+one sliced image as `menu_frame`'s backdrop) are built, and so is step 1 below.
+Of step 2 the paging is built, without the tab strip. Steps 3 and 4 are not
+built for this screen; the Preferences window has the mouse and a Testing page.
 
 1. **A plate per row, the cursor's tinted.** Check: one screenshot, then the
    same with the cursor moved twice.

@@ -1,5 +1,7 @@
 # Handoff: combat reaction animations
 
+> This is a record from 18 December 2026, not the current state. `swtor_world::actions` is now `swtor_combat_data::actions`, and the live tests are now in `viewer_combat`. The "Random basic attack swings" option is now called Random Flurry Order. Current docs: [Morpheme network graphs](MORPHEME-NETWORK-GRAPH.md), [How combat and movement work](GAMEPLAY.md) and [Status](STATUS.md).
+
 This note records the rewrite of combat reaction animations, done on `main`
 on 18 December 2026. It covers defences, damage overlays, saber locks and
 the fight's attack results. The network graph layout and the checks run

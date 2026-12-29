@@ -1,7 +1,10 @@
 # swtor_prep
 
 Pieces of KJK's SWTOR layer written ahead of time, in a cloud session
-without the SWTOR install or the local KJK tree. Nearly all of them read no
+without the SWTOR install or the local KJK tree. OpenHero now uses them too.
+Its game crates take the camera maths, the combat pieces and the stat curves
+from here. The dialogue wheel's layout and the KJK shapes (`sheet_fields`,
+placed cameras) are still for KJK alone. Nearly all of them read no
 SWTOR data: each takes plain numbers that the layer's own decoder supplies,
 and returns numbers in the shapes KJK reads. The crate builds and tests on
 its own (`cargo test`); its one dev-dependency, `tor_vfs`, is for the probes,
@@ -10,6 +13,11 @@ which read a stage straight from an install.
 It was written against upstream `kjk-engine/kjk` at `8a7830f`. The local
 tree has moved on from that, so check each "plugs into" line below against
 it.
+
+The readers for SWTOR's own file formats have moved to
+[`fmt_swtor`](../fmt_swtor/src/lib.rs). `swtor_prep` still exports `facefx`,
+`jba`, `mat`, `math` and `wwise` from there, so the old paths work. Those
+modules are described below under their new home.
 
 ## Modules
 
@@ -78,8 +86,8 @@ the filling from a decoded stage (`fmt_swtor::stg`).
 
 ### `stg` (in `fmt_swtor`): a stage's marks
 
-The reader that feeds the two above. No stage field id is known yet, so it
-finds marks by shape. An object has a place when it holds the format's own
+The reader that feeds the two above. Some field ids are known now and are
+constants in the file. It still finds a mark by its shape. An object has a place when it holds the format's own
 three-float value, or three plain floats in a row; which shape matched is
 reported in `Mark::place` (`Shape::Vector` or `Shape::Floats`). A second such
 value is its rotation, unless it reads as a scale; a mark whose place is
@@ -115,7 +123,7 @@ against that stage's cameras, and plays each move as the clip it makes, with
 When no instruction is found it prints the conversation's fields, so the shape
 rule can be corrected.
 
-### `jba`: skeletal animations
+### `jba` (in `fmt_swtor`): skeletal animations
 
 Reads SWTOR's `.jba` clips in the layout the SWTOR Slicers documented for
 the 32-bit client: blocks of frames, each bone's keys decoded from packed
@@ -126,12 +134,12 @@ own motion, and the bone names. `pose_at` blends between frames,
 rotations), leaving the facial bones' translations and, by choice, the
 root's 180° turn out.
 
-The Slicers report that the 64-bit client's files (since game update
-7.2.1) no longer name their bones. The reader treats names as optional,
-and `name_bones` names them from the skeleton's order. Whether the rest of
-the layout changed too is the first thing to check on a real file.
+The 64-bit client's files (since game update 7.2.1) have another layout, with
+the magic `JAWB`. `read` reads both and chooses on the magic. The 64-bit files
+do not name their bones, so `name_bones` names them from the skeleton's
+order. The module's notes give both layouts.
 
-### `facefx`: lip sync and facial animation
+### `facefx` (in `fmt_swtor`): lip sync and facial animation
 
 Reads FaceFX archives: `.fxe` anim sets (one per line, curves named after
 face graph nodes) and `.fxa` actors (one per body type: the face bones and
@@ -147,7 +155,7 @@ head, and `material_values` gives the material target nodes (SWTOR's
 animated wrinkles). `FaceSpace` (axis swap and scale) is a guess to check
 on a SWTOR head.
 
-### `mat`: material files and the texture maps they give a mesh
+### `mat` (in `fmt_swtor`): material files and the texture maps they give a mesh
 
 Reads SWTOR's `.mat` material files (`resources/art/shaders/materials`).
 They are XML, and the crate reads them with its own small XML reader. A
@@ -234,17 +242,15 @@ the sim to apply through its own damage path.
 - `Caster`: cast bars and channels (shortened by alacrity), cooldowns,
   and interrupts that break an interruptible activation and lock its
   ability for a while.
-- `Threat`, `Guard`: threat tables with tank stances, the 110% switching
-  rule, taunts that force a target and raise threat to the top, and a
-  guard that moves a share of each blow to the guardian while in range.
+- `Guard`: a guard that moves a share of each blow to the guardian while in
+  range. Threat tables and taunts are in `crates/sim` now.
 - `can_execute`, `Pool` (Focus, Force, energy, heat; exact per-second
   regeneration), `Stacks` (Centering), `Buffs` (timed and group buffs,
   stacking up to a cap) and `GroundArea` (Salvation, Forcequake).
 
-All rule numbers (`ThreatRules`, guard share, lockouts) are placeholders
-marked `[verify]`.
+Some rule numbers, such as the guard's share, are still marked `[verify]`.
 
-### `wwise`: sound banks and sounds
+### `wwise` (in `fmt_swtor`): sound banks and sounds
 
 - `read_bank`: a `.bnk`'s version and id, its embedded sounds (`DIDX` and
   `DATA`, each a whole `.wem`), its object hierarchy (`HIRC`: type, id and
@@ -255,11 +261,12 @@ marked `[verify]`.
   Opus, XMA2), channels, sample rate, where the audio is, and its length
   where the file says (Wwise Vorbis's sample count, ww2ogg's reading).
 
-It reads containers only. To decode the audio, use a tool built for it,
-such as vgmstream, which turns a `.wem` or a `.bnk` into `.wav`. A sound a
+It reads containers, and `to_ogg` rewrites a Wwise Vorbis `.wem` as an Ogg
+Vorbis file that an ordinary decoder can play. A sound a
 bank only points to is streamed from a loose `.wem` named by its id.
 
 ## Not here
 
-Anything that needs the game files or the local tree: node decoding, decoding the
-audio, the 64-bit `.jba` differences, the `.amx` animation cue files, the `.fxspec` and `.prt` readers, merging armour meshes, and anything rendered.
+Anything that needs the game files or the local tree: node decoding, the `.amx`
+animation cue files, the `.fxspec` and `.prt` readers (all three are in
+`fmt_swtor`), decoding the audio, merging armour meshes, and anything rendered.

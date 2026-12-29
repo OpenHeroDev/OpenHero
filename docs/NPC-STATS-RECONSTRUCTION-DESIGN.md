@@ -1,5 +1,10 @@
 # Reconstructing Server-Side NPC Stats & Behavior from Client Data
 
+> **Status on 29 December 2026: partly built, without the proposed tables.** The files `npc_ranks.txt`, `npc_archetypes.txt`, `aggro_presets.txt` and `boss_overrides.txt` do not exist.
+>
+> - **Built:** health by level and rank (`npc_health` in `crates/swtor_combat_data/src/arsenal.rs`, with the shares in `data/combat/practice.txt`), defence and armour by toughness (`Stats::for_npc` in `crates/sim/src/resolve.rs`), pull distances from the aggro package (`aggro_radius_metres` in `crates/fmt_swtor/src/gom/known.rs`), and pulls that depend on level and facing (`crates/sim/src/ai.rs`).
+> - **Not started:** stats for each archetype, and a table of corrections for bosses. Enemy accuracy and critical chance are one fixed set.
+
 Design plan for reconstructing SWTOR's server-side NPC combat stats, hit points, aggro behavior, and encounter pacing by combining local client GOM records, per-level combat tables, and small calibrated override tables — targeting **~85–90% retail fidelity** for solo story, planetary play, and standard flashpoints without requiring live server packets.
 
 ---
@@ -12,7 +17,7 @@ Design plan for reconstructing SWTOR's server-side NPC combat stats, hit points,
   - Rank & role: `NPC_TOUGHNESS` (Weak, Standard, Strong, Elite, Champion/Boss), `NPC_CLASS_PACKAGE`, `NPC_FACTION`, `NPC_AGGRESSIVE`
   - Behavior refs: `NPC_MOVEMENT_PACKAGE`, `NPC_WANDER_PACKAGE`, `NPC_AGGRO_PACKAGE` (reference/name only; `pkg.aggro.*` bodies are server-side), `NPC_LOOT_PACKAGES`, `NPC_VENDOR_PACKAGES`
   - Abilities: `apc.*` ability packages with exact priorities (`ablAbilityDataPriority`), probabilities (`ablAbilityDataAIChanceToUse`), health thresholds (`ablAbilityDataAIHealthThreshold`), cast times, cooldowns, and damage/healing coefficients (`abl.*`)
-- **Global combat tables (`crates/swtor_world/src/combat.rs`, `known.rs:784-801`):**
+- **Global combat tables (`crates/swtor_combat_data/src/combat.rs`, `known.rs:784-801`):**
   - Per-level standard health, `cbtStandardDamageInfo`, and `cbtStandardHealingInfo`
   - Client rating-to-stat curves (17 rules over 80 levels) and base 5% melee/ranged/tech/Force avoidance & resistance
 - **Area encounter layout (`room.dat`, `area.dat`):**
@@ -28,18 +33,18 @@ Design plan for reconstructing SWTOR's server-side NPC combat stats, hit points,
 
 ## 2. Reconstruction Model & Code Attachment Points
 
-### A. Hit Points (`crates/swtor_world/src/arsenal.rs`, `crates/swtor_prep/src/stats.rs`)
+### A. Hit Points (`crates/swtor_combat_data/src/arsenal.rs`, `crates/swtor_prep/src/stats.rs`)
 - **Formula:** `hp = standard_health(effective_level) * rank_multiplier(toughness, zone_kind) * archetype_hp_mod(class_package)`
   - Replaces the current hardcoded `Practice::default()` values (`level 75`, `40,000` base HP, static `[40, 100, 310, 600, 4000, 4000]` percentages in `swtor_prep/src/stats.rs:230-239` and `swtor_world/src/arsenal.rs:51-63`).
   - `zone_kind` differentiates Open World, Heroic, Flashpoint, and Operation scaling multipliers (stored in editable `data/combat/npc_ranks.txt`).
   - Named world/operation bosses with bespoke HP pools override cleanly via `data/combat/boss_overrides.txt` (keyed by `npc.*` FQN).
 - **Toughness enum:** Read the GOM toughness enum dynamically instead of hardcoding `rank_of_toughness()` (`arsenal.rs:138-147`).
 
-### B. Damage & Healing Output (`crates/swtor_world/src/combat.rs`)
+### B. Damage & Healing Output (`crates/swtor_combat_data/src/combat.rs`)
 - **Standard-damage keys:** Keep `data/combat/standard_keys.txt` (`$OPENHERO_STANDARD_KEYS`) calibrated per toughness rank against live tooltips (`tor combat <ability>`).
 - **Weapon base damage:** Replace the hardcoded `NPC_WEAPON_SHARE = 0.1` (`combat.rs:473`) by deriving weapon damage from the NPC's resolved equipped `itm.*` weapon (`effective_rating` / `base_level`) when present, falling back to `standard_damage(level)` when unarmed or unequipped.
 
-### C. Secondary Combat Stats (`crates/swtor_world/src/arsenal.rs`, `crates/sim/src/lib.rs`)
+### C. Secondary Combat Stats (`crates/swtor_combat_data/src/arsenal.rs`, `crates/sim/src/lib.rs`)
 Retail SWTOR derives non-boss NPC secondary stats from **(rank, level, archetype)** rather than unique per-mob records:
 - Define a compact archetype table in `data/combat/npc_archetypes.txt` keyed by `(Toughness, Archetype)` inferred from `NPC_CLASS_PACKAGE` and equipped weapon/armor (`melee_dps`, `ranged_dps`, `tank`, `healer`, `creature`):
   - **Accuracy:** e.g. Weak/Standard ~90%, Strong ~95%, Elite/Champion/Boss ~100%

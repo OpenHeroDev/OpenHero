@@ -1,5 +1,11 @@
 # Optional Simulated Population System (`sim_pop`) Design
 
+> **Status on 29 December 2026: the first type, the hub crowd, is built.** It is off by default. The option has Off, Low, Medium and High.
+>
+> - **Built:** civilian crowds on the Republic Fleet and the Imperial Fleet (`crates/viewer_area/src/pop.rs`, `crates/swtor_story/src/pop.rs`, `data/pop/areas.txt`, `data/pop/pools.txt`).
+> - **Code and tests only:** combat squads, questing characters and PvP (`crates/sim/src/pop.rs`). No zone in the data uses them.
+> - **Different from the plan:** there is no crate of its own for the system.
+
 Design plan for an optional, opt-in system that populates hubs, combat zones, and PvP areas with wandering simulated "player" characters using SWTOR's own character creator options, localized outfit pools, and class ability kits.
 
 ---
@@ -9,8 +15,8 @@ Design plan for an optional, opt-in system that populates hubs, combat zones, an
 To avoid expanding `crates/openhero/src/main.rs` (currently 11,136 lines, tracked under `RW-08`), keep the system isolated:
 
 - **Simulation rules (`crates/sim/src/pop.rs`):** Multi-faction alignment matrix, non-lethal damage floor, quest-protection checks, squad formation/assist logic, and PvP stand-in state machine (deterministic and unit-testable without a window or SWTOR install).
-- **Pools & zone config (`data/pop/pools.txt`, `data/pop/areas.txt`, parsed in `crates/swtor_world/src/pop.rs`):** Localized outfit, species, class, and weapon pools keyed by area or faction tag (e.g., `republic_fleet`, `republic_military`, `korriban_academy`, `tython_gnarls`, `corellia_warzone`), plus zone types (`hub`, `combat`, `pvp`) and hub/exit anchors.
-- **Viewer orchestration (`crates/viewer_pop/` or `crates/openhero/src/pop.rs`):** Spawn/despawn budgets, off-thread look generation, path queue, and off-screen despawn checks. *(Note: if added as a new viewer plugin crate, add `--config profile.release.package.viewer_pop.incremental=true` to `scripts/viewer-quick.sh`.)*
+- **Pools & zone config (`data/pop/pools.txt`, `data/pop/areas.txt`, parsed in `crates/swtor_story/src/pop.rs`):** Localized outfit, species, class, and weapon pools keyed by area or faction tag (e.g., `republic_fleet`, `republic_military`, `korriban_academy`, `tython_gnarls`, `corellia_warzone`), plus zone types (`hub`, `combat`, `pvp`) and hub/exit anchors.
+- **Viewer orchestration (`crates/viewer_pop/` or `crates/viewer_area/src/pop.rs`):** Spawn/despawn budgets, off-thread look generation, path queue, and off-screen despawn checks. *(Note: if added as a new viewer plugin crate, add `--config profile.release.package.viewer_pop.incremental=true` to `scripts/viewer-quick.sh`.)*
 - **Toggle:** Opt-in via Options (`Off / Low / Medium / High`) and `OPENHERO_SIM_POP=0|low|med|high` parsed once in `Config` (`OPT-06`), with zero runtime cost when `Off`.
 
 ---
@@ -34,7 +40,7 @@ Currently `crates/sim/src/lib.rs:233` only stores `Unit::hostile: bool`. Extend 
    - `PvpStandin` (Type 4: hostile to `Player`, `FriendlyPop`, and `Mob`; optionally gated by a player PvP-flag setting)
 2. **`engaged_by_player: bool` on `Unit`:** Set whenever the real player damages, debuffs, or pulls a `Mob`; cleared on leash/reset.
 3. **`non_lethal_floor_pct: Option<u8>` on `Brain`:** Checked in `World` damage application — when a Type 2 unit hits a `Mob` with `!mob.engaged_by_player`, clamp `mob.hp >= max_hp * 50 / 100`. If the player engages the mob, the cap lifts immediately.
-4. **`quest_protected: bool` on `Unit`:** Set at mob spawn via `Missions::kills(&record)` / `Missions::kills_by_id(id)` in `crates/swtor_world/src/quests.rs:197-205` (plus boss/champion rank), protecting any enemy that could affect a player quest.
+4. **`quest_protected: bool` on `Unit`:** Set at mob spawn via `Missions::kills(&record)` / `Missions::kills_by_id(id)` in `crates/swtor_story/src/quests.rs:197-205` (plus boss/champion rank), protecting any enemy that could affect a player quest.
 
 ---
 

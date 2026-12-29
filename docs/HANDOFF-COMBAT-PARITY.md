@@ -1,5 +1,7 @@
 # Handoff: combat parity, Phase 2
 
+> This is a record, not the current state. Each section describes the code on its own date, so an earlier section can call something open that a later one closed. Some crates have been split since, so a file may have moved. Current docs: [the parity plan](combat-parity-plan/README.md), [Status](STATUS.md), [How combat and movement work](GAMEPLAY.md) and [Action camera design](ACTION-CAMERA-DESIGN.md).
+
 This note records where the combat parity work stood on 18 December 2026,
 with later sections for the work done on 20, 21, 22 and 29 December 2026.
 WP-2.8 was finished on `main` on 18 December, more of WP-2.7 and WP-2.9 was

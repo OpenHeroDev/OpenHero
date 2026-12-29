@@ -1,7 +1,7 @@
 ---
 schema_version: 1
 document_type: ui_latency_audit
-repository: /run/media/system/HD2/working files/OpenHero
+repository: .
 branch: main
 commit: 1fc9467
 audit_date: "2026-12-09"
@@ -9,6 +9,8 @@ scope: "SWTOR Flash HUD and the Bevy UI around it: input dispatch, HUD cadence, 
 ---
 
 # OpenHero UI responsiveness audit
+
+> This is a record of 9 December 2026, not the current state. Source paths were updated after the crates were split, and line numbers are from the audit date. For the current interface, see [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md) and [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md).
 
 This document audits how long it takes a press of a mouse button or a key to show up on screen in OpenHero's interface, and what the HUD costs per frame on both threads. It compares each stage against what `swtor.exe` does, and lists every finding with its location, its cause, and the change that removes it.
 

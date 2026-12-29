@@ -3,7 +3,7 @@
 How the class, advanced class, discipline and unlock level of every ability
 were read from the install, so a reader built later starts from the same
 facts instead of rediscovering them. The worked example is
-`crates/swtor_world/examples/ability_map.rs`. `swtor_world::loadout` reads the
+`crates/swtor_world/examples/ability_map.rs`. `swtor_combat_data::loadout` reads the
 same package map for kits and is the reader to extend rather than replace.
 
 ## 1. What the install holds
@@ -29,7 +29,7 @@ package:
 `apc.pc_default` is the set every player character carries. `apc.racials.<species>`
 holds a species' social ability only. NPC kits are `apn.*` packages, reached
 from an NPC's `npcClassPackage` and then `chrAbilityPackage`, which is what
-`swtor_world::loadout` already does.
+`swtor_combat_data::loadout` already does.
 
 The class names inside these package names are internal. `jedi_wizard` is the
 Jedi Consular, `sith_sorcerer` is the Sith Inquisitor, `spy` is the Imperial
@@ -97,7 +97,7 @@ this document by a wide margin, and `docs/REFERENCES.md` now says so.
 | `ablAbilityDataAutoAcquire` | `0x4000_0003_c502_92db` | Bool | written true or not written; never false |
 | `ablAbilityDataAutoAcquireLearnPath` | `0x4000_004e_142d_b5e8` | Bool | written true or not written; never false |
 
-`swtor_world::loadout` already reads three of these ids under its own names
+`swtor_combat_data::loadout` already reads three of these ids under its own names
 (`ENTRY_LEVEL`, `ENTRY_CHANCE`, `ENTRY_PRIORITY`), so a reader built from this
 document and that module agree on the numbers.
 
@@ -217,7 +217,7 @@ An ability record's name carries a `/level/rank` suffix, for example
 `abl.jedi_knight.force_leap/17/0`. That number is not the grant level. Force
 Leap is granted at 1 by `apc.jedi_knight.base` and its records are `/17/*`. The
 suffix is the level the standard damage and healing tables are read at
-(`swtor_world::combat::ability_level`), and the two numbers differ for most
+(`swtor_combat_data::combat::ability_level`), and the two numbers differ for most
 abilities.
 
 An ability usually has several rank records under the same name with different
@@ -312,7 +312,6 @@ name and the entry's other numbers. With `CARGO_TARGET_DIR` pointed at a built
 tree it compiles in about thirty seconds from a fresh worktree, and runs in
 about six seconds.
 
-The report built from it on 2026-12-02 is `HD2/working files/OpenHero-ability-map.md`,
-2,696 lines covering the 8 base classes, 16 advanced classes and 48
+The report built from it on 2026-12-02 has 2,696 lines covering the 8 base classes, 16 advanced classes and 48
 disciplines. It stays outside the repository because the repository ships no
 game names.

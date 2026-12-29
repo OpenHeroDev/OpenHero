@@ -2,7 +2,7 @@
 schema_version: "1.0.0"
 document_type: optimization_and_crate_split_plan
 generated_at: "2026-12-22"
-repository: "/run/media/system/HD2/working files/OpenHero"
+repository: "."
 branch: main
 repo_commit: "b95c383"
 workspace_metrics:
@@ -54,6 +54,8 @@ summary:
 ---
 
 # OpenHero Optimization and Crate Splitting Plan
+
+> This is a plan of 2026-12-22, not the current state, and its `status` fields were not updated. `SPLIT-01` and `SPLIT-03` are done. `SPLIT-02` is done except for `viewer_flash`, which does not exist: the Flash code is still in `openhero`. `SPLIT-04` is not done. The other items were not checked. Source paths were updated after crates were split. Line numbers are from the review date. See [DEVELOPMENT.md](DEVELOPMENT.md) for the crates today.
 
 This document defines the machine-readable optimization and crate-splitting plan for the OpenHero workspace at commit `b95c383` on December 22, 2026. The workspace now spans 22 Rust crates, 639 source files, and 425,274 lines of Rust code, plus 570 files and 227,079 lines inside the vendored `third_party/ruffle` workspace. That represents a 2.6-times growth in workspace source size since the December 14, 2026 audit recorded in `docs/OPTIMIZATION-AUDIT.md`.
 
@@ -122,7 +124,7 @@ crate_split_packages:
     related_audit_ids: ["RW-02"]
     crates: [viewer_bodies, viewer_fx, viewer_talk, openhero]
     targets:
-      - file: "crates/viewer_bodies/src/fx/mod.rs"
+      - file: "crates/viewer_fx/src/fx/mod.rs"
         lines: "1-102"
         symbols: ["hue_table", "FxScripts", "FxCues"]
       - file: "crates/viewer_bodies/src/lib.rs"
@@ -195,13 +197,13 @@ crate_split_packages:
       - file: "crates/openhero/src/flash/mod.rs"
         lines: "1-723"
         symbols: ["FlashHudPlugin", "FlashSet"]
-      - file: "crates/openhero/src/area_stream.rs"
+      - file: "crates/viewer_area/src/area_stream.rs"
         lines: "1-9172"
         symbols: ["LoadingScreen", "stream_prop_chunks", "occlude", "track_npc_rooms"]
-      - file: "crates/openhero/src/combat_input.rs"
+      - file: "crates/viewer_combat/src/combat_input.rs"
         lines: "1-7577"
         symbols: ["read_input", "menu_input", "QuestIndex"]
-      - file: "crates/openhero/src/armory.rs"
+      - file: "crates/viewer_combat/src/armory.rs"
         lines: "1-6598"
         symbols: ["play_fx_sounds", "load_kit_sounds", "AcbBarkCache"]
       - file: "scripts/viewer-quick.sh"
@@ -292,16 +294,16 @@ crate_split_packages:
       - file: "crates/swtor_world/src/lib.rs"
         lines: "1-77"
         symbols: ["swtor_world"]
-      - file: "crates/swtor_world/src/driver.rs"
+      - file: "crates/swtor_physics/src/driver.rs"
         lines: "1-2157"
         symbols: ["driver"]
-      - file: "crates/swtor_world/src/fx.rs"
+      - file: "crates/swtor_combat_data/src/fx.rs"
         lines: "1-4415"
         symbols: ["fx"]
-      - file: "crates/swtor_world/src/quests.rs"
+      - file: "crates/swtor_story/src/quests.rs"
         lines: "1-4335"
         symbols: ["quests"]
-      - file: "crates/swtor_world/src/cutscene.rs"
+      - file: "crates/swtor_story/src/cutscene.rs"
         lines: "1-4673"
         symbols: ["cutscene"]
     problem: "The swtor_world crate spans 103 files and 92,988 lines, is the second most-edited crate with 33 touches in 60 commits, and sits upstream of 9 downstream crates. It currently pulls both sim (22,475 lines) and physics (rapier3d) into crates such as looktool, viewer_lighting, viewer_hud, and viewer_music that only need areas, models, materials, or audio metadata."
@@ -1010,10 +1012,10 @@ ecs_packages:
     related_audit_ids: []
     crates: [viewer_bodies]
     targets:
-      - file: "crates/viewer_bodies/src/fx/particle_sim.rs"
+      - file: "crates/viewer_fx/src/fx/particle_sim.rs"
         lines: "2195-2211"
         symbols: ["step_particle_systems"]
-      - file: "crates/viewer_bodies/src/fx/particle_sim.rs"
+      - file: "crates/viewer_fx/src/fx/particle_sim.rs"
         lines: "2354-2392"
         symbols: ["upload_ribbon"]
     problem: "For every live child emitter particle, step_particle_systems calls commands.entity(*cnode).try_insert((Transform::from_translation(w_m), GlobalTransform::from_translation(w_m))) every frame instead of mutating a &mut Transform query. Similarly, upload_ribbon and cull branches queue commands.entity(...).try_insert(Visibility::...) instead of mutating &mut Visibility."
@@ -1043,10 +1045,10 @@ ecs_packages:
     related_audit_ids: []
     crates: [openhero]
     targets:
-      - file: "crates/openhero/src/area_stream.rs"
+      - file: "crates/viewer_area/src/area_stream.rs"
         lines: "5666-5735"
         symbols: ["stream_prop_chunks"]
-      - file: "crates/openhero/src/area_stream.rs"
+      - file: "crates/viewer_area/src/area_stream.rs"
         lines: "5777-5855"
         symbols: ["occlude"]
     problem: "Both stream_prop_chunks and occlude run in Stage::World and acquire ResMut<Assets<StandardMaterial>> and ResMut<Assets<Image>> unconditionally, and occlude acquires ResMut<Game> only to read game.menu.gameplay.prop_budget(). Even when camera_unchanged triggers an early return, Bevy treats these systems as exclusive writers and blocks parallel Stage::World systems."
@@ -1095,7 +1097,7 @@ ecs_packages:
     risk: low
     build_constraints:
       - "Build with scripts/viewer-quick.sh inside kjk-dev."
-      - "If executed after SPLIT-02, edit crates/viewer_flash/src/hud_bridge.rs."
+      - "If executed after SPLIT-02, edit crates/openhero/src/hud_bridge.rs."
     verification:
       - "Measure hud system frame time while the Preferences window (F10) is open."
       - "Confirm fallback Bevy HUD still updates immediately when toggled back on."
@@ -1149,10 +1151,10 @@ rendering_packages:
     related_audit_ids: ["RW-02"]
     crates: [viewer_bodies]
     targets:
-      - file: "crates/viewer_bodies/src/fx/particle_sim.rs"
+      - file: "crates/viewer_fx/src/fx/particle_sim.rs"
         lines: "2172-2192"
         symbols: ["step_particle_systems"]
-      - file: "crates/viewer_bodies/src/fx/particle_sim.rs"
+      - file: "crates/viewer_fx/src/fx/particle_sim.rs"
         lines: "2322-2392"
         symbols: ["upload_ribbon"]
     problem: "Each FxParticleSystem owns a dedicated Handle<Mesh> and entity and calls meshes.get_mut(handle) every frame, triggering Bevy AssetEvent::Modified, separate vertex uploads, and one draw call per emitter (such as 13 draw calls for Electrocute). Worse, ParticleKind::Model spawns a root and child Mesh3d entity per particle and clones a new StandardMaterial instance via materials.add(cloned) solely to animate base_color."
@@ -1185,7 +1187,7 @@ rendering_packages:
       - file: "crates/viewer/src/vegetation.rs"
         lines: "259-289"
         symbols: ["cull_distant_vegetation_shadows"]
-      - file: "crates/openhero/src/area_stream.rs"
+      - file: "crates/viewer_area/src/area_stream.rs"
         lines: "6629-6700"
         symbols: ["track_npc_rooms"]
     problem: "cull_distant_vegetation_shadows inserts and removes (NotShadowCaster, FoliageShadowCulled) across vegetation entities when the camera crosses the 140 to 150 meter boundary, causing ECS archetype migrations. Every 0.25 seconds, track_npc_rooms removes and re-inserts RebuildMaterial and MeshMaterial3d on every descendant mesh of an NPC that changed rooms, triggering material re-upgrades and bind-group churn."
@@ -1415,10 +1417,10 @@ audio_packages:
     related_audit_ids: ["OPT-05"]
     crates: [openhero, fmt_swtor]
     targets:
-      - file: "crates/openhero/src/armory.rs"
+      - file: "crates/viewer_combat/src/armory.rs"
         lines: "2415-2451"
         symbols: ["AcbBarkCache::resolve"]
-      - file: "crates/openhero/src/armory.rs"
+      - file: "crates/viewer_combat/src/armory.rs"
         lines: "3092-3120"
         symbols: ["play_fx_sounds"]
     problem: "On the first combat bark for any NPC voice_set, AcbBarkCache::resolve synchronously reads the .acb bundle from tor_vfs::Install, parses OwnedAcbBarkTable, and calls fmt_swtor::wwise::to_ogg(wem) for all 8 CombatBarkKind categories on the main thread during Update, causing a 10 to 50 ms frame hitch."
@@ -1447,10 +1449,10 @@ audio_packages:
     related_audit_ids: ["OPT-04", "OPT-05"]
     crates: [openhero, viewer_music]
     targets:
-      - file: "crates/openhero/src/armory.rs"
+      - file: "crates/viewer_combat/src/armory.rs"
         lines: "3689-3730"
         symbols: ["load_kit_sounds"]
-      - file: "crates/openhero/src/armory.rs"
+      - file: "crates/viewer_combat/src/armory.rs"
         lines: "3864, 4451, 5267"
         symbols: ["arm_area_enemies", "spawn_enemy", "swap_loadout"]
     problem: "When arming area enemies, spawning enemies or companions, or swapping loadouts, load_kit_sounds synchronously calls banks.ogg(install, s) on the main thread for every uncached SoundRef in the kit, running ww2ogg and Vorbis reconstruction inside Update."
@@ -1485,7 +1487,7 @@ audio_packages:
       - file: "crates/openhero/src/ui_sound.rs"
         lines: "384-550"
         symbols: ["UiSounds"]
-      - file: "crates/openhero/src/armory.rs"
+      - file: "crates/viewer_combat/src/armory.rs"
         lines: "2384-2451"
         symbols: ["AcbBarkCache"]
       - file: "crates/viewer_talk/src/lib.rs"
@@ -1580,7 +1582,7 @@ io_loading_packages:
     related_audit_ids: ["OPT-13", "OPT-14"]
     crates: [swtor_world]
     targets:
-      - file: "crates/swtor_world/src/cutscene.rs"
+      - file: "crates/swtor_story/src/cutscene.rs"
         lines: "69-85"
         symbols: ["area_stages"]
       - file: "crates/swtor_world/src/lighting.rs"

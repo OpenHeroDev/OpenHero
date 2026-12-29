@@ -4,8 +4,8 @@ OpenHero's mods are now called addons. A package that still has the older
 `mod.txt` loads the same as one with an `addon.txt`; with both, `addon.txt`
 is the one read.
 
-**Status: the manifest is read, addons can be turned on and off, and the rest
-is design.**
+**Status: the manifest is read, replaced files work, addons can be turned on
+and off, and the rest is design.**
 `crates/tor_vfs/src/package.rs` reads an `addon.txt`, puts the packages it finds
 in load order and reports what is wrong with them (`tor check` lists them,
 with each addon's fingerprint); `overrides::scan` reads a package's `files/`,
@@ -20,7 +20,7 @@ matched to game files by name hash, read in place, never written back into
 the install (`docs/DESIGN.md` §6, `crates/tor_vfs/src/overrides.rs`). That
 layer can only *substitute a file*. It cannot change behaviour, cannot edit a
 record inside a bucket of a thousand objects, and cannot reach `data/`, which
-is compiled in. So a **addon is a package** that lives in the folder and is
+is compiled in. So an **addon is a package** that lives in the folder and is
 allowed to say more than "replace this file".
 
 - [1. A package](#1-a-package)
@@ -70,10 +70,21 @@ override/
 A package's own folder name is not part of its identity once `addon.txt`
 exists; the manifest's `id` is (section 2), and a mismatch is a notice.
 
+### 1.1 SWTOR Mod Manager archives
+
+A `.zip` file directly in the override folder is also one addon
+(`package::scan`, `crates/tor_vfs/src/smm_zip.rs`). It is read in place and
+nothing is extracted. Its id is made from the file's name. A `settings.txt` in
+it can name what each file replaces: `replace` for a game file, `replacenode`
+for a record and `replacewem` for a sound. Files in the archive also match by
+path, by hash name and by plain name, as in section 1. Such an addon counts as
+`cosmetic` and has no `requires` or `after`.
+
 ## 2. `addon.txt`
 
 Same shape as the project's other text formats (a `Profile`, a rotation, an
-appearance `Record`): one key per line, the first word is the key, `#` to the
+appearance `Record`): one key per line, the first word is the key (`key = value`
+is also read), `#` to the
 end of the line is a comment, blank lines are ignored. UTF-8, LF. A line the
 reader cannot make sense of — an unknown key, a key twice, a missing or
 malformed `id` — skips that package with a notice (`PackageBroken`, naming
@@ -102,7 +113,7 @@ after core-hud                           # ordering only (section 3)
 | `affects` | no | `cosmetic` (default) or `sim`. Says whether this addon can make two players' simulations differ. |
 | `requires` | no | Comma- or space-separated ids that must also be present; a missing one, or one that is turned off, leaves this package out with a notice. |
 | `after` | no | Comma- or space-separated ids this package must load after. Ordering only: it does not imply `requires`. |
-| `ui_menus` | no | Paths to `.menu.txt` custom menu files relative to the package directory, written as a bracketed list or space/comma-separated list and deduplicated in declared order. |
+| `ui_menus` | no | Paths to `.menu.txt` custom menu files relative to the package directory, written as a bracketed list or space/comma-separated list and deduplicated in declared order. An absolute path, or one with `..`, breaks the manifest. The game registers these menus only when one of the files changes while `OPENHERO_MOD_DEV=1` is set, so a normal run does not show them yet. |
 
 Custom menu definitions in `ui_menus`, the `ModUiHost` scripting bridge, and live hot reload under `OPENHERO_MOD_DEV=1` are documented in [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md).
 
@@ -134,10 +145,18 @@ off sith-tuning
 ```
 
 An addon with no line is on, and with no file every addon is. `tor addon` lists
-them, `tor addon off sith-tuning` and `tor addon on sith-tuning` change one,
-and `Install::set_addon_on` is what a window would call. The running game reads
-the choice when it opens the install, so a change made with `tor` counts from
-the next start. The addon list in the game does not do this yet.
+them, and `tor addon off sith-tuning` and `tor addon on sith-tuning` change one.
+The running game reads the choice when it opens the install, so a change made
+with `tor` counts from the next start.
+
+The game's own list is in Preferences, Addons, Installed Addons. It turns addons
+on and off, searches and filters them, and looks through the folder again. The
+launcher's list turns them on and off too. In the game, an addon that holds only
+textures, models, materials, effects and similar files (`dds`, `gr2`, `mat`,
+`tex`, `fxspec`, `prt`, `clo`, `xml`, `rul`) changes at once
+(`Install::set_addon_on`). One that has a `records/`, `looks/`, `nodes/`,
+`data/` or `saber-parts/` folder, `ui_menus` or `affects sim` waits for a
+restart, and the window says so (`Install::set_addon_on_restart`).
 
 An addon that is off is left out of everything: its replaced files, records,
 looks, interface windows and fingerprint, so co-op players compare only what is
@@ -292,9 +311,8 @@ holds to that: an unreadable line is an `OverlayBroken` with its line number
 and the good lines still become a layer.
 
 **Names are the ones the code has.** A path's first step resolves through
-`fmt_swtor::gom::known`, which today names eight ability fields (`cooldown`,
-`force_cost`, `action_point_cost`, `max_range`, `animation`, `effect_visual`,
-`self`, `rank`). So an ability overlay writes `set cooldown 12.0`; the
+`fmt_swtor::gom::known`, which names ability fields such as `cooldown`,
+`force_cost` and `max_range`. So an ability overlay writes `set cooldown 12.0`; the
 `ablCooldownMs` spelling in §4.2 is the schema's, kept to show the shape a
 path takes, and the install's schema file does not carry it (§2 names). The
 same holds for `[key]`: a key is a name the reader can resolve, not text it
@@ -421,6 +439,8 @@ rather than a package, so neither is repeated here.
 | `OverlayRecordMissing { file, record }` (**planned**) | the named record is not in the base game (renamed or removed by a patch) |
 | `OverlayFieldMissing { file, path }` (**planned**) | the path names no field |
 | `OverlayStale { file, path, expected, found }` (**planned**) | a `check` failed; the file is skipped |
+| `LookMissing { file, line, look }` | a `look` line names a file the package's `looks/` does not have; the restyle is skipped |
+| `LookUnreadable { file, line, look, message }` | a `look` names a file that cannot be read; the restyle is skipped |
 | `OverlayUnguarded { file }` | an overlay with no `check` line, listed so it is known. Informational: `tor check` exits 0 |
 | `OverlayBadValue { file, path, message }` (**planned**) | wrong type, unknown enum member, unresolvable `ref`; that line is skipped |
 
@@ -482,9 +502,9 @@ a peer on the stock game that `sith-tuning` can change the sim.
   back".
 - **Change behaviour by itself.** A package supplies values and, later,
   data patches. A new rule is Rust in `play`/`sim`/`viewer`, switched on by
-  an option (§0). A scripting host (Rhai, WASM) is deferred until an extra
-  needs logic the engine genuinely cannot express; the manifest has no
-  script block on purpose, and adding one later is a new key, not a redesign.
+  an option (§0). No scripting host is built, and the manifest has no script
+  block. A design for one is in
+  [ADDON-CODE-AND-SCRIPTING-DESIGN.md](ADDON-CODE-AND-SCRIPTING-DESIGN.md).
 - **Ship game content.** No extracted meshes, textures, audio or data in a
   package, ever (README). Examples shipped as addons contain only
   OpenHero-authored text.

@@ -1,5 +1,7 @@
 # Second playtest bug list
 
+> This is a record from 23 December 2026, not the current state. The three documents named under Remaining cleanup now give the 6 minute respawn. Current docs: [Status](STATUS.md) and [How combat and movement work](GAMEPLAY.md).
+
 Status on 2026-12-23. The list has nine bugs. Seven are fixed on `main`, and two are work in progress. Nobody has checked the fixes in the running game yet.
 
 ## Fixed bugs

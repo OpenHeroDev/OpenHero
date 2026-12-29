@@ -1,5 +1,11 @@
 # Reconstructing Area Transitions, Portals, Travel, & Class Arrivals
 
+> **Status on 29 December 2026: mostly built.** Section 5 describes the exits as built.
+>
+> - **Built:** area doors and shuttles (`crates/viewer_area/src/area_exits.rs`), changing area without a restart (`crates/viewer_area/src/area_switch.rs`), taxis (`crates/swtor_story/src/taxi.rs`, `crates/openhero/src/taxi.rs`), Quick Travel (`crates/swtor_story/src/travel.rs`, `crates/openhero/src/travel.rs`), the galaxy map (`crates/openhero/src/flash/galaxy_map_ui.rs`) and arrival points for each class.
+> - **Not started:** the Emergency Fleet Pass.
+> - **Different from the plan:** there is no transition table and no `transitions.txt`, because the game's own scripts name where a door leads. `data/travel/arrivals.txt` exists for corrections, but it has no rows yet.
+
 Design plan for reconstructing SWTOR's server-side area-to-area transitions, taxi/shuttle travel, ship galaxy-map links, and class-specific arrival points from local `world.*`, `tax.*`, `mpn.*`, and `area.dat` data (Slice 10: *"Two areas and the way between them"*).
 
 ---
@@ -20,7 +26,7 @@ Design plan for reconstructing SWTOR's server-side area-to-area transitions, tax
 
 ## 2. Reconstruction Model & Code Attachment Points
 
-### A. Area Transition Graph (`crates/swtor_world/src/travel.rs` + `data/travel/transitions.txt`)
+### A. Area Transition Graph (`crates/swtor_story/src/travel.rs` + `data/travel/transitions.txt`)
 - Define a compact transition table mapping `(source_area_id, anchor_or_trigger_id)` → `(dest_area_id, dest_arrival, condition)`:
   - **Auto-inferred links:** Match ship airlock doors (`ship_door_interior`) to the ship's currently docked planet (`galaxy_location`), and match flashpoint/phase-wall placeables by area FQN stem (e.g. `esseles`, `black_talon`).
   - **Explicit overrides:** `data/travel/transitions.txt` handles planetary orbital stations, elevators between distinct `area.dat` zones, and shuttle transfers.
@@ -95,17 +101,16 @@ A placeable with an elevator package of two or more floors is an elevator instea
 
 The player uses an exit with the interact key or a right-click, the same way as any other placeable. Using it takes no time.
 
-- **A scripted exit.** "On Use" is tried first, then the shuttle stops in order. Each event runs its first group whose conditions hold, using the character's quest log. The first travel action in that group that leads to another area in the install is the trip. A stop in the player's current area, and a stop the install lacks, are passed over. For example, the Republic fleet's Tython shuttle's first stop is the Esseles lobby, which this install does not have, so the shuttle goes to Tython.
+- **A scripted exit.** "On Use" is tried first, then the shuttle stops in order. Each event runs its first group whose conditions hold. The first travel action in that group that leads to another area in the install is the trip. A stop in the player's current area, and a stop the install lacks, are passed over. The Esseles lobby is not in the install, so a flashpoint door that leads there goes to the Esseles itself, and any other shuttle passes over that stop. When more than one stop is left, the player picks one from a menu. The script's other actions, such as fades, sounds and conversations, run before the trip.
 - **Boarding the ship.** The player goes to their class's ship and arrives at its arrival path. OpenHero remembers the area and the spot the player boarded from.
-- **Leaving the ship.** The player returns to the spot they boarded from. A character who has not boarded from a planet in this session goes to their faction's fleet instead.
+- **Leaving the ship.** The player returns to the spot they boarded from. If the ship is docked at a planet through the galaxy map, they go to that planet instead. A character with neither goes to their faction's fleet.
 
 The destination area then loads behind the loading screen, the same way as changing area from the testing menu.
 
 ### Inferences and gaps
 
-- A condition that is not a quest variable, such as "Is Phase Owner", "Is Class" or "Is On Planet", is treated as holding. A script group gated only by such a test can therefore run when the real game would skip it.
-- The script's other actions do not run. These include fades, sounds, setting quest variables and playing conversations. Spaceport hangar doors play a launch conversation before the trip in the real game.
+- Conditions such as "Is Phase Owner", "Is Class" and "Is On Planet" are tested. When a test has no known answer, the first such group is used only if no other group holds.
 - Where the ship's door leads is server data. Returning to the boarding spot, and the fleet as a fallback, are OpenHero's own choices.
-- Trigger volumes whose "On Enter" travels to another area are not used yet. They are mission scenes rather than doors.
-- Shuttle menus with several stops outside the current area take the first usable stop. The game shows a menu of stops; OpenHero has no menu yet.
+- Trigger volumes whose "On Enter" travels to another area are mission scenes rather than doors. The Hydra runner (`crates/viewer_area/src/hydra_runner.rs`) handles their travel actions, not the code described here.
+- The menu of shuttle stops is OpenHero's own, not the game's.
 

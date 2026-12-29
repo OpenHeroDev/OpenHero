@@ -1,5 +1,9 @@
 # Addon Code and Scripting Design
 
+> **Status (29 December 2026): a design, not built.** None of the four phases in [§8.1](#81-four-phase-implementation-plan) has started. The crates `addon_host`, `addon_lua`, `addon_wasm`, `openhero_addon_sdk` and `openhero_module` do not exist; they are proposals. The manifest reader rejects `api_version`, `capabilities`, `scripts` and `wasm` as unknown keys, so the example addons here do not load today.
+>
+> What exists is a bridge type for scripted menus, `crates/flash_hud/src/mod_script_api.rs`, which no script runtime uses. Some features listed in §7 were built into the engine instead, such as the action and tactical styles and the lightsaber parts. [`MODS.md`](MODS.md) describes what addons can do today.
+
 This document specifies how OpenHero executes addon code across three runtime tiers. It extends the package manifest and overlay foundation in [MODS.md](MODS.md) (§1–§3) and the scripting architecture in [MODDING-SUPPORT-DESIGN.md](MODDING-SUPPORT-DESIGN.md) (§6 and §9).
 
 ---

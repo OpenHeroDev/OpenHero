@@ -23,7 +23,7 @@ The checks used `tor gom --show` record dumps, our field census in `docs/census/
 
 Each compiled script lives at `/resources/systemgenerated/compilednative/<script id in decimal>`. **Verified.**
 
-OpenHero currently builds the path `compilednative/<script id in hex>.scpt` in two places. One is the `tor scpt 0x…` form in `crates/cli/src/main.rs`. The other is the test `decodes_live_scpt_vfx_and_camera_shake_scripts` in `crates/swtor_world/src/fx.rs`. That path does not exist in the archives. The test skips any script it cannot read, so it has been passing without checking anything.
+OpenHero builds this path in the `tor scpt 0x…` form (`crates/cli/src/main.rs`) and in two tests in `crates/swtor_combat_data/src/fx.rs`. Until this review it used `<script id in hex>.scpt`, which does not exist in the archives.
 
 `scriptdef.list` names 1,196 script ids. 1,195 of them have a file in our archives. The id `0xd000ff835ab130eb` has no file.
 
@@ -599,15 +599,15 @@ The emulator takes its field names from `gom.js`, the SWTOR-Slicers name table. 
 
 ## 12. Gaps
 
-1. The id of `hydCompiledConditionList` is not confirmed. It is not in our schema, and we did not see it in a record dump.
+1. The id of `hydCompiledConditionList` was not in our schema in this review. OpenHero reads it (`crates/swtor_story/src/hydra.rs`) and uses it when a record has it.
 2. The deeper Hydra fields, which are the commands, values, actors, condition terms, delay offsets and compiled conditions, have not been seen in a record dump. `tor gom --show` stops at about the third level of nesting.
 3. The members of `hydTriggerBlock` have no known meaning.
 4. The Hydra behavior in sections 4.2, 4.4 and 4.5 is the emulator's model. Nobody has compared it with retail for OpenHero.
 5. The sprint multiplier of 1.35 has not been seen in our data.
-6. The script `0xd000ff835ab130eb` is listed in `scriptdef.list` but has no file.
+6. The script `0xd000ff835ab130eb` was listed in `scriptdef.list` without a file on 2026-12-09. The test that reads every listed script (`crates/swtor_combat_data/src/fx.rs`) now expects a file for each one, so a later install may hold it.
 7. Two other files in `systemgenerated/` are not read by the SCPT loader and are not decoded. They are `f4f18e703641cf01`, 7.9 MB, and `e4b96113c75a71e6`, 414 KB.
 8. The names of the server methods and the node reply message are unknown.
 9. Line actions other than boolean assignments are unknown.
 10. The emulator does not model group-owned phases.
-11. Warzone, heartbeat, perception and scanner events have no known trigger.
+11. Warzone, heartbeat, perception and scanner events have no known trigger. OpenHero runs the heartbeat events once a second and `On Perceive` when an enemy notices a target. Both are guesses ([`HYDRA-PARITY-SPEC.md`](HYDRA-PARITY-SPEC.md)).
 12. The measured retail tables are small.

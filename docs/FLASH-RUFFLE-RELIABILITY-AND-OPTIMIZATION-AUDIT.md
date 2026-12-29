@@ -1,6 +1,8 @@
 # Flash and Ruffle reliability and optimization audit
 
-This document catalogs every failure point, architectural hazard, and performance optimization identified in OpenHero's Flash and Ruffle integration. The audit covers `crates/flash_hud/`, `crates/viewer_hud/`, `crates/openhero/src/flash/`, `crates/openhero/src/hud_bridge.rs`, and `third_party/ruffle/`. Every finding was verified against the current source files and cross-checked against [UI-LATENCY-AUDIT.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/UI-LATENCY-AUDIT.md), [OPTIMIZATION-AUDIT.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/OPTIMIZATION-AUDIT.md), and [OPTIMIZATION-AND-ISSUE-PLAN.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/OPTIMIZATION-AND-ISSUE-PLAN.md). This catalog serves as the engineering remediation companion to [FLASH-MENU-INJECTION-FRAMEWORK.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/FLASH-MENU-INJECTION-FRAMEWORK.md).
+> This is a record, not the current state. It has no date; it was written between 9 and 22 December 2026. Source paths were updated after the crates were split, and line numbers are from the audit date. For the current interface, see [DOCKED-BEVY-PANELS.md](DOCKED-BEVY-PANELS.md) and [FLASH-MENU-INJECTION-REFERENCE.md](FLASH-MENU-INJECTION-REFERENCE.md).
+
+This document catalogs every failure point, architectural hazard, and performance optimization identified in OpenHero's Flash and Ruffle integration. The audit covers `crates/flash_hud/`, `crates/viewer_hud/`, `crates/openhero/src/flash/`, `crates/openhero/src/hud_bridge.rs`, and `third_party/ruffle/`. Every finding was verified against the current source files and cross-checked against [UI-LATENCY-AUDIT.md](UI-LATENCY-AUDIT.md), [OPTIMIZATION-AUDIT.md](OPTIMIZATION-AUDIT.md), and [OPTIMIZATION-AND-ISSUE-PLAN.md](OPTIMIZATION-AND-ISSUE-PLAN.md). This catalog serves as the engineering remediation companion to [FLASH-MENU-INJECTION-FRAMEWORK.md](FLASH-MENU-INJECTION-FRAMEWORK.md).
 
 ## Audit summary and prior audit cross-check
 
@@ -34,7 +36,7 @@ Several items from `docs/UI-LATENCY-AUDIT.md` have landed in the current codebas
 
 ### Prerequisites for the custom menu injection framework
 
-The table below identifies the subset of findings that must be resolved before or during Phase 1 of [FLASH-MENU-INJECTION-FRAMEWORK.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/FLASH-MENU-INJECTION-FRAMEWORK.md).
+The table below identifies the subset of findings that must be resolved before or during Phase 1 of [FLASH-MENU-INJECTION-FRAMEWORK.md](FLASH-MENU-INJECTION-FRAMEWORK.md).
 
 | Prerequisite group | Identifiers | Why custom menus depend on it |
 | --- | --- | --- |
@@ -53,7 +55,7 @@ The table below identifies the subset of findings that must be resolved before o
 | Field | Detail |
 | --- | --- |
 | Severity | Critical (Menu injection prerequisite) |
-| Location | [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L135) |
+| Location | [external.rs](../third_party/ruffle/core/src/external.rs#L135) |
 
 `Value::from_avm1` matches `Avm1Value::MovieClip(_)` directly to `Value::Null`. Any `ExternalInterface.call` argument or callback return value that passes a `MovieClip` reference silently arrives as `null` in Rust, which blocks custom menus that pass clip references or container targets to host handlers. Remediation converts `Avm1Value::MovieClip(mc)` to its target path string via `mc.path()` or adds a typed clip-path variant to `Value`.
 
@@ -62,7 +64,7 @@ The table below identifies the subset of findings that must be resolved before o
 | Field | Detail |
 | --- | --- |
 | Severity | Critical (Menu injection prerequisite) |
-| Location | [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L170-L189), [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L297), [external_interface.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/avm1/globals/external_interface.rs#L95-L99) |
+| Location | [external.rs](../third_party/ruffle/core/src/external.rs#L170-L189), [external.rs](../third_party/ruffle/core/src/external.rs#L297), [external_interface.rs](../third_party/ruffle/core/src/avm1/globals/external_interface.rs#L95-L99) |
 
 `Value::into_avm1` converts empty or whitespace strings into `"null"` whenever `swf_version() < 9`. `Callback::call` still calls `into_avm1` instead of `into_avm1_direct`, and `ExternalInterface::call` only uses `into_avm1_direct` when `SCALEFORM_LOAD_ORDER` is enabled. Returning `""` or `" "` from an `ExternalInterface` callback or from a movie without `SCALEFORM_LOAD_ORDER` renders `"null"` inside text fields and breaks empty label clears in custom menus. Remediation routes both `Callback::call` and Scaleform-mode `ExternalInterface::call` through `into_avm1_direct` unconditionally.
 
@@ -71,7 +73,7 @@ The table below identifies the subset of findings that must be resolved before o
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L514-L536), [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L1798-L1834) |
+| Location | [external.rs](../third_party/ruffle/core/src/external.rs#L514-L536), [external.rs](../third_party/ruffle/core/src/external.rs#L1798-L1834) |
 
 `avm1_object_at_path` starts at `_global` unless the path begins with `_root` or `_global`. By contrast, `set_avm1_variable_path` starts at `_root`, strips `_root.` or `_level0.`, and returns `false` if any intermediate object does not exist. Calling `FlashHud::set` on a `_level0.` path fails, and `fscommand("setVarAndCache", ...)` silently drops writes when a parent namespace object is not yet initialized. Remediation unifies path resolution into one helper that handles `_root`, `_level0`, and `_global` consistently and optionally creates missing intermediate `Object`s in `set_avm1_variable_path`.
 
@@ -80,7 +82,7 @@ The table below identifies the subset of findings that must be resolved before o
 | Field | Detail |
 | --- | --- |
 | Severity | High (Menu injection prerequisite) |
-| Location | [external_interface.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/avm1/globals/external_interface.rs#L51-L72), [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L288-L330), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1726-L1810) |
+| Location | [external_interface.rs](../third_party/ruffle/core/src/avm1/globals/external_interface.rs#L51-L72), [external.rs](../third_party/ruffle/core/src/external.rs#L288-L330), [lib.rs](../crates/flash_hud/src/lib.rs#L1726-L1810) |
 
 `ExternalInterface.addCallback` stores callbacks in `ExternalInterface::callbacks` and `ExternalInterface::get_callback` exists, but neither `FlashHud` nor `HudThread` exposes a method to invoke registered callbacks. A custom injected SWF that uses standard `ExternalInterface.addCallback("onCustomEvent", this, handler)` cannot receive calls from Rust. Remediation adds `FlashHud::call_external_callback(&mut self, name: &str, args: Vec<Value>) -> Option<Value>` and a matching `HudThread` command that dispatches through `ctx.external_interface.get_callback(name)`.
 
@@ -89,7 +91,7 @@ The table below identifies the subset of findings that must be resolved before o
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [bridge.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/bridge.rs#L155-L237), [gets_ability.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ext/gets_ability.rs#L9-L15), [gets_item.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ext/gets_item.rs#L18-L24) |
+| Location | [bridge.rs](../crates/flash_hud/src/bridge.rs#L155-L237), [gets_ability.rs](../crates/flash_hud/src/ext/gets_ability.rs#L9-L15), [gets_item.rs](../crates/flash_hud/src/ext/gets_item.rs#L18-L24) |
 
 `Bridge::answer_call` defines `number` to accept only `Value::Number`, rejecting numeric strings and omitting finiteness and range checks before casting `n as u32` in `getsLocalizedString` and `getsCooldownTimeRemaining`. `arg_u32` in `gets_ability.rs` and `gets_item.rs` also casts `f64 as u32` without checking `*n <= f64::from(u32::MAX)`. Passing a stringified identifier, `NaN`, or a 64-bit node identifier silently saturates to `0` or `u32::MAX` and returns wrong records. Remediation introduces a shared coercion helper that validates finite numbers in `[0.0, f64::from(u32::MAX)]` and parses numeric strings cleanly.
 
@@ -98,7 +100,7 @@ The table below identifies the subset of findings that must be resolved before o
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [companion.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ext/companion.rs#L75-L120), [alliance.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ext/alliance.rs#L120-L135) |
+| Location | [companion.rs](../crates/flash_hud/src/ext/companion.rs#L75-L120), [alliance.rs](../crates/flash_hud/src/ext/alliance.rs#L120-L135) |
 
 Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<RwLock<...>>` statics instead of on `GameData`. Multiple `FlashHud` instances or parallel tests overwrite each other's companion and alliance state, and `Bridge` state diverges from `GameData` across root movie switches. Remediation moves `CompanionHudState` and `AllianceHudState` onto `GameData` and passes `&GameData` into both query handlers.
 
@@ -107,7 +109,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [front_end.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/front_end.rs#L55-L150), [bridge.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/bridge.rs#L152-L154) |
+| Location | [front_end.rs](../crates/flash_hud/src/front_end.rs#L55-L150), [bridge.rs](../crates/flash_hud/src/bridge.rs#L152-L154) |
 
 `front_end.rs` stores `ANSWERS`, `ANSWERER`, `FRONT_END`, and `ROOT` in process-wide `Mutex` statics. `Bridge::answer_call` checks `front_end::host_answer` before any `ui_hud` handler, and `ChangeRoot` never clears `ANSWERS` or `ANSWERER`. Stale character-select or custom-menu answers can shadow `GameData` after transitioning to `ui_hud`. Remediation scopes `ANSWERS` and `ANSWERER` to `Bridge` or `GameData` and clears front-end overrides whenever `ChangeRoot` switches to `HUD_ROOT`.
 
@@ -116,7 +118,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [gets_general.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ext/gets_general.rs#L310-L311) |
+| Location | [gets_general.rs](../crates/flash_hud/src/ext/gets_general.rs#L310-L311) |
 
 `ext::gets_general::handle_default` returns `Value::Number(0.0)` for both `getsScreenWidth` and `getsScreenHeight`. Any game panel or custom injected menu that queries these functions for layout receives zero and collapses its geometry. Remediation answers `getsScreenWidth` and `getsScreenHeight` in `Bridge::answer_call` from the active HUD viewport dimensions.
 
@@ -125,7 +127,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Medium (Menu injection prerequisite) |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1726-L1801), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1021-L1035) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L1726-L1801), [lib.rs](../crates/flash_hud/src/lib.rs#L1021-L1035) |
 
 `FlashHud::invoke` and `FlashHud::invoke_function` queue calls into `self.queued` while `stage != Stage::Ready`. However, `FlashHud::call`, `FlashHud::set`, and `FlashHud::set_options` execute immediately or drop the call before `Stage::Ready`. Initializing a custom menu through `HudThread::call` or `HudThread::set_variable` during startup fails silently because the target AVM1 object does not exist yet. Remediation queues `Command::Call` and `Command::Set` inside `FlashHud::queued` until `Stage::Ready` is reached.
 
@@ -134,7 +136,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [bridge.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/bridge.rs#L107-L150), [bridge.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/bridge.rs#L622-L625) |
+| Location | [bridge.rs](../crates/flash_hud/src/bridge.rs#L107-L150), [bridge.rs](../crates/flash_hud/src/bridge.rs#L622-L625) |
 
 `Game::call_method` holds `self.0.borrow_mut()` on `Rc<RefCell<Bridge>>` across the entire `Bridge::answer` call. If a host handler triggers a nested `ExternalInterface.call` or `fscommand("setVarAndCache")` synchronously inside `UpdateContext`, `RefCell::borrow_mut` panics with `BorrowMutError`. Remediation moves mutable `Bridge` fields behind interior locks or drops the borrow before invoking any callback that can re-enter ActionScript.
 
@@ -143,7 +145,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [bridge.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/bridge.rs#L47), [ext/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ext/mod.rs#L20-L28), [nameplates.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/nameplates.rs#L89-L115), [space_overlay.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/space_overlay.rs#L60-L89) |
+| Location | [bridge.rs](../crates/flash_hud/src/bridge.rs#L47), [ext/mod.rs](../crates/flash_hud/src/ext/mod.rs#L20-L28), [nameplates.rs](../crates/flash_hud/src/nameplates.rs#L89-L115), [space_overlay.rs](../crates/flash_hud/src/space_overlay.rs#L60-L89) |
 
 `ext::should_forward_command` appends every `cmd*` call to `bridge.commands` with no capacity cap, while `NameplateExternal` and `SpaceOverlayExternal` bypass `Bridge` and silently ignore all `cmd*` calls. A paused host or misbehaving movie can grow `bridge.commands` without bound. Remediation caps `bridge.commands` at 4,096 entries (logging an overflow warning) and forwards `cmd*` calls from secondary movies when appropriate.
 
@@ -152,7 +154,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Low |
-| Location | [invoke_table.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/invoke_table.rs#L10-L114) |
+| Location | [invoke_table.rs](../crates/flash_hud/src/invoke_table.rs#L10-L114) |
 
 `mutates_variables` is a static 98-entry string match extracted from `ui_hud.swf`. A custom injected menu or future game patch that defines a new `as.InvokeFunctions` method is routed through `dispatchInvokeEvent` unless the host explicitly calls `HudThread::invoke_function`. Remediation checks whether `api.invokes.invokeFunctions[name]` exists as an AVM1 function or supports runtime registration of additional function names.
 
@@ -165,7 +167,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Critical (Menu injection prerequisite) |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L472), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L2122-L2148) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L472), [lib.rs](../crates/flash_hud/src/lib.rs#L2122-L2148) |
 
 `FlashHud::new_internal` stores the first `GameData` inside `static HOOKED: OnceLock<Arc<GameData>>` and binds process-wide `LOCAL_FILES`, `TEXT_TRANSLATOR`, and `IMAGE_PROVIDER` closures to that single instance. Creating a second `FlashHud` or running tests against different installs silently ignores the new `Install`, and custom menu providers cannot swap or layer assets per movie instance. Remediation moves all three hooks from global `OnceLock` statics onto per-`Player` `NavigatorBackend` and `ExternalInterfaceProvider` instances.
 
@@ -174,7 +176,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Critical (Menu injection prerequisite) |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L724), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L2124-L2133), [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L425-L485), [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L509-L519) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L724), [lib.rs](../crates/flash_hud/src/lib.rs#L2124-L2133), [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L425-L485), [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L509-L519) |
 
 `GameData::movie` only reads `.gfx` files from `tor_vfs::Install` under `/resources/gfx/gfx_production/`, and `clear_startup_caches()` empties `self.movies` and `self.pictures` as soon as `Stage::Ready` is reached. Custom `.swf` or `.gfx` movies from disk, embedded bytes, or mod packages cannot load through `loadMovie` or `MovieClipLoader.loadClip`, and lazy panels opened after `Stage::Ready` suffer a synchronous `.tor` read and conversion stall. Remediation adds a custom movie and asset overlay map on `GameData` checked before `.tor` archives and replaces the full cache wipe with a bounded LRU cache.
 
@@ -183,7 +185,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L213-L233), [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L456-L480), [convert.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/convert.rs#L65-L95) |
+| Location | [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L213-L233), [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L456-L480), [convert.rs](../crates/flash_hud/src/convert.rs#L65-L95) |
 
 `swf_cache_path` hashes only the raw `.gfx` bytes and ignores `.dds` texture atlases referenced by tag `1009`. Additionally, `convert::convert` strips only tags `1000`, `1008`, `1009`, and `9`, passing Scaleform tags `1002` through `1007` and `1010` straight to Ruffle. Modding a `bwa_uitexture_*.dds` atlas without modifying the `.gfx` file serves stale baked bitmaps from `~/.cache/openhero/swf-v1/`, and unhandled Scaleform tags emit parse warnings. Remediation includes the hashes or fingerprints of referenced `.dds` files in the SWF cache key and strips or translates unsupported Scaleform tags in `convert`.
 
@@ -192,7 +194,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | High (Menu injection prerequisite) |
-| Location | [movie_clip.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/display_object/movie_clip.rs#L819-L850), [library.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/library.rs#L460-L472), [movie_clip.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/avm1/globals/movie_clip.rs#L800-L820) |
+| Location | [movie_clip.rs](../third_party/ruffle/core/src/display_object/movie_clip.rs#L819-L850), [library.rs](../third_party/ruffle/core/src/library.rs#L460-L472), [movie_clip.rs](../third_party/ruffle/core/src/avm1/globals/movie_clip.rs#L800-L820) |
 
 `movie_clip.rs` runs local `file://` `ImportAssets` preloading synchronously for up to `100_000` iterations and then calls `clear_imports()`. When `attachMovie` misses in the clip's own library and `_root`, `instantiate_by_export_name_any` scans `known_movies()` in arbitrary order. If a custom SWF exports a common name such as `"Button"`, `"Window"`, or `"Icon"`, `instantiate_by_export_name_any` can spawn the wrong movie's symbol. Remediation resolves `attachMovie` through the requesting movie's explicit `ImportAssets` and `ImportAssets2` chain before falling back to `instantiate_by_export_name_any` and namespaces custom menu exports.
 
@@ -201,7 +203,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L365-L426), [bitmap_data.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/avm1/globals/bitmap_data.rs#L1338-L1406) |
+| Location | [external.rs](../third_party/ruffle/core/src/external.rs#L365-L426), [bitmap_data.rs](../third_party/ruffle/core/src/avm1/globals/bitmap_data.rs#L1338-L1406) |
 
 `ExternalInterface::rtt_bitmaps` holds strong GC-traced `BitmapData<'gc>` references and removes entries only when `b.disposed()` returns `true`. When a panel or custom menu displaying `img://rtt_*` closes without calling `bitmapData.dispose()` in ActionScript, the `BitmapData` remains rooted forever and `LiveBlitter::draw` keeps rendering into dead offscreen textures every frame. Remediation tracks owning clip liveness or weak GC references and prunes stale `rtt_bitmaps` entries on panel unload.
 
@@ -210,7 +212,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [live_image.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/live_image.rs#L156-L166), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1376-L1404) |
+| Location | [live_image.rs](../crates/flash_hud/src/live_image.rs#L156-L166), [lib.rs](../crates/flash_hud/src/lib.rs#L1376-L1404) |
 
 `FlashHud::draw_live_images` calls `blitter.draw(&image.texture, &targets)` once per `LiveImage` address. Inside `draw()`, `self.cached_targets.retain(...)` deletes all cached `TextureView`s belonging to every other `LiveImage` address. Whenever two or more `img://rtt_*` textures are active in the same frame, `LiveBlitter` destroys and recreates `TextureView`s on every draw. Remediation caches target views in a bounded map keyed by texture handle and prunes only disposed textures.
 
@@ -219,7 +221,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L487-L496), [ttf.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ttf.rs#L279-L310), [ttf.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ttf.rs#L582-L583) |
+| Location | [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L487-L496), [ttf.rs](../crates/flash_hud/src/ttf.rs#L279-L310), [ttf.rs](../crates/flash_hud/src/ttf.rs#L582-L583) |
 
 `GameData::font_library()` converts `swtor_fonts.gfx` from scratch on every call. Inside `ttf.rs`, `build_os2` hardcodes `usFirstCharIndex = 0x0020` and `usLastCharIndex = 0x00FF`, `build_cmap` drops code points at or above `0xFFFF`, and `encode_ttf` ignores `font.layout.kerning`. Secondary movies re-convert `swtor_fonts.gfx` when `font_swf` is omitted, and Bevy UI text using `SWTOREuro` has no kerning and misreports non-Latin-1 coverage. Remediation caches converted `swtor_fonts` bytes in a `OnceLock` on `GameData`, computes OS/2 character bounds from actual glyph codes, and emits a `kern` table when kerning pairs exist.
 
@@ -228,7 +230,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L1098-L1122) |
+| Location | [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L1098-L1122) |
 
 `GameData::colour_object` tries `699.bkt` and otherwise iterates `self.install.sweep_order()`, decoding buckets synchronously on the HUD thread. `Bridge::colours` and `NameplateBridge::colours` cache the result separately. If a patch moves `guiColorTablePrototype` out of bucket 699, every `ChangeRoot` and `NameplateMovie` startup stalls scanning hundreds of `.bkt` files. Remediation caches the resolved `colour_table` inside a `OnceLock<Vec<String>>` on `GameData`.
 
@@ -237,7 +239,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [game/images.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/images.rs#L172-L315), [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L123-L148) |
+| Location | [game/images.rs](../crates/flash_hud/src/game/images.rs#L172-L315), [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L123-L148) |
 
 `decode_pvr` supports only uncompressed RGBA8888, BGRA8888, RGB888, and L8 formats. `ImageCache` uses an `O(N)` linear scan for LRU eviction and stores `None` for missing `img://` paths. Compressed `.pvr` textures fail silently, and requesting a custom menu icon before the host registers it causes `ImageCache` to return `None` until 512 other images evict that slot. Remediation stops caching `None` in `ImageCache` (or invalidates on custom asset registration) and logs unsupported compressed `.pvr` pixel formats.
 
@@ -250,7 +252,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Critical |
-| Location | [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L197), [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L219), [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L809-L819) |
+| Location | [thread.rs](../crates/flash_hud/src/thread.rs#L197), [thread.rs](../crates/flash_hud/src/thread.rs#L219), [thread.rs](../crates/flash_hud/src/thread.rs#L809-L819) |
 
 `HudThread` creates unbounded `std::sync::mpsc::channel()` queues for both `commands` and `np_commands`, and `HudThread::drop` calls `handle.join()` synchronously on both worker threads. If a worker stalls on disk I/O, clipboard subprocesses, or slow ActionScript while Bevy keeps sending `Draw`, `Mouse::Move`, and `DynamicImage` commands, memory grows without bound and shutdown hangs the Bevy main thread indefinitely. Remediation coalesces high-frequency commands through atomic or slot state, bounds the command channels, and guards shutdown joins with a timeout.
 
@@ -259,7 +261,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Critical (Menu injection prerequisite) |
-| Location | [backends.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/backends.rs#L76-L133) |
+| Location | [backends.rs](../crates/flash_hud/src/backends.rs#L76-L133) |
 
 `SwtorUiBackend::clipboard_content` spawns `wl-paste` and blocks the HUD worker thread for up to 150 ms while `player.lock()` is held. `set_clipboard_content` spawns a detached thread running `wl-copy` on every copy. Both hardcode Wayland CLI utilities, so pasting stalls the HUD thread and times out `hits_stage()` on Wayland while failing silently on X11, Windows, and macOS. Remediation replaces subprocess spawning with a cross-platform clipboard bridge serviced asynchronously from the Bevy window thread.
 
@@ -268,7 +270,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | Critical (Menu injection prerequisite) |
-| Location | [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L422-L460), [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L797-L804), [input.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/input.rs#L362), [render.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/render.rs#L593) |
+| Location | [thread.rs](../crates/flash_hud/src/thread.rs#L422-L460), [thread.rs](../crates/flash_hud/src/thread.rs#L797-L804), [input.rs](../crates/openhero/src/flash/input.rs#L362), [render.rs](../crates/openhero/src/flash/render.rs#L593) |
 
 `hits_stage()` blocks the Bevy main thread for up to 2 ms waiting on `Command::HitsStage`, `inspect_ui()` blocks up to 2 seconds, and `show_nameplates()` blocks `PostUpdate` for up to 6 ms on a `Condvar`. When the HUD thread is mid-draw (6 to 12 ms), `hits_stage()` times out and falls back to the 1-frame-stale `cursor_over`, letting clicks on newly opened menus pass through to the 3D world. Remediation publishes a lock-free Z-ordered hit-test rectangle list after each frame and replaces blocking nameplate waits with non-blocking frame takes.
 
@@ -277,7 +279,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | High (Menu injection prerequisite) |
-| Location | [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L682-L699), [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L1049-L1064) |
+| Location | [thread.rs](../crates/flash_hud/src/thread.rs#L682-L699), [thread.rs](../crates/flash_hud/src/thread.rs#L1049-L1064) |
 
 `HudThread::run` calls `hud.blur_text()` immediately after `hud.key(KeyInput::Down(Enter | Escape))` whenever `was_typing` was true. Chat inputs and custom menus that read `Selection.getFocus()` inside `onKeyUp` or delayed `Key` listeners lose focus prematurely on `KeyDown`. Remediation defers `blur_text()` until `KeyInput::Up(Enter | Escape)` or allows ActionScript's `Selection.setFocus(null)` to control focus release.
 
@@ -286,7 +288,7 @@ Both `ext::companion` and `ext::alliance` store state in process-wide `OnceLock<
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L661-L678), [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L1245-L1265), [render.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/render.rs#L425-L439) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L661-L678), [thread.rs](../crates/flash_hud/src/thread.rs#L1245-L1265), [render.rs](../crates/openhero/src/flash/render.rs#L425-L439) |
 
 Every `FlashHud` method uses `if let Ok(mut player) = self.player.lock()` or `.ok()?`, silently hiding a poisoned mutex. Separately, `render::resize` clears `draw_target` (`*target = None`) while `HudThread::run` can already have cloned the old target and be rendering into it with `in_image: true`. A panic inside Ruffle freezes the HUD with `Status::failed == None`, and a resize race can display a blank frame. Remediation propagates mutex poison errors into `Status::failed` and tags `DrawTarget` with a monotonic `(width, height, generation)` checked by `swap_hud_gpu_texture`.
 
@@ -295,7 +297,7 @@ Every `FlashHud` method uses `if let Ok(mut player) = self.player.lock()` or `.o
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L1098-L1126) |
+| Location | [thread.rs](../crates/flash_hud/src/thread.rs#L1098-L1126) |
 
 `Command::ChangeRoot` replaces `hud` with `FlashHud::reopen_root_with_scale`, replaying only `global_scale` and `last_menubar`, and logs reopen errors only to `stderr`. Switching roots resets `Bridge` state (`options`, profile edits, pending commands), and a failed switch leaves the old root active without reporting an error. Remediation writes reopen failures into `Status::failed` and clears stale `latest_gpu` and `outbox` slots on root switch.
 
@@ -304,7 +306,7 @@ Every `FlashHud` method uses `if let Ok(mut player) = self.player.lock()` or `.o
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L943-L983) |
+| Location | [thread.rs](../crates/flash_hud/src/thread.rs#L943-L983) |
 
 `HudThread::run` deduplicates `Command::DynamicImage` within one `try_recv()` drain, but `queued_cmd` from `recv_timeout` holds only a single command across loop boundaries, permitting redundant texture uploads when an image arrives as `recv_timeout` wakes. Remediation stores pending dynamic images in a per-address `HashMap<String, Image>` slot on `HudThread` instead of pushing raw image buffers through the command channel.
 
@@ -317,7 +319,7 @@ Every `FlashHud` method uses `if let Ok(mut player) = self.player.lock()` or `.o
 | Field | Detail |
 | --- | --- |
 | Severity | Critical (Menu injection prerequisite) |
-| Location | [menubar.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/menubar.rs#L12-L86), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L219-L224), [input.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/input.rs#L365-L431), [commands.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/commands.rs#L1373-L1398), [commands.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/commands.rs#L1611-L1735) |
+| Location | [menubar.rs](../crates/flash_hud/src/menubar.rs#L12-L86), [lib.rs](../crates/flash_hud/src/lib.rs#L219-L224), [input.rs](../crates/openhero/src/flash/input.rs#L365-L431), [commands.rs](../crates/openhero/src/flash/commands.rs#L1373-L1398), [commands.rs](../crates/openhero/src/flash/commands.rs#L1611-L1735) |
 
 `MenubarCategory` is a fixed 7-variant enum backed by `[bool; 7]` and `[Vec<String>; 7]` arrays, `ALL_MENU_ITEMS` is a `const` slice, `PANEL_EVENTS` is a 4-element array, and `Overlay` tracks open windows with hardcoded boolean fields checked in `window_open()`, `escape()`, `cmdOpenHeroPanelClosed`, and `cmdOpenHeroMenubarSelect`. Custom menus cannot register menubar items, free the cursor in `window_open()`, or join the Escape close stack without editing Rust code in four files. Remediation replaces these fixed tables and booleans with a dynamic `WindowRegistry` and dynamic `MenubarRegistry`.
 
@@ -326,7 +328,7 @@ Every `FlashHud` method uses `if let Ok(mut player) = self.player.lock()` or `.o
 | Field | Detail |
 | --- | --- |
 | Severity | Low |
-| Location | [nameplates.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/nameplates.rs#L429-L430), [sync.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/sync.rs#L930-L937), [input.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/input.rs#L241-L270) |
+| Location | [nameplates.rs](../crates/flash_hud/src/nameplates.rs#L429-L430), [sync.rs](../crates/openhero/src/flash/sync.rs#L930-L937), [input.rs](../crates/openhero/src/flash/input.rs#L241-L270) |
 
 `sync_nameplates` multiplies logical `viewport_pos` by `overlay.size / w.width()` into physical pixels, and `NameplateMovie::sync` divides by `scale_factor` back into logical stage pixels, so there is no double-division bug today. However, all of these functions pass bare `f32` and `f64` numbers without distinct coordinate-space types, making it easy for custom menus to mix physical HUD pixels with logical stage pixels on HiDPI displays (`scale_factor != 1.0`). Remediation introduces distinct `LogicalPx` and `PhysicalPx` wrapper types across `sync_nameplates`, `NameplateMovie::sync`, `prefs_dock_state`, `pointer()`, and `MenuBuilder`.
 
@@ -335,7 +337,7 @@ Every `FlashHud` method uses `if let Ok(mut player) = self.player.lock()` or `.o
 | Field | Detail |
 | --- | --- |
 | Severity | High (Menu injection prerequisite) |
-| Location | [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L2515-L2630) |
+| Location | [external.rs](../third_party/ruffle/core/src/external.rs#L2515-L2630) |
 
 `reveal_loaded_panel_windows` iterates `MainHudLoader.m_mainHudInstance._newWindows` and unconditionally rewrites `m_useGlobalScale = false`, `setAnchorType(ANCHOR_TYPE_EDGE)`, `setAnchorAlignment(ALIGN_CENTERED)`, and `setAnchorOffset(0, 0)` on every window with `window.content.hit`. Windows created outside `_newWindows` receive no `m_dragAreaMC` or `closeWindow` wiring. Custom menus using `PanelWindow` either have their anchors overwritten during the 4-second fixup window or fail to wire dragging and closing. Remediation skips clips tagged with `__ohCustomWindow = true` and adds a dedicated `register_panel_window` helper.
 
@@ -344,7 +346,7 @@ Every `FlashHud` method uses `if let Ok(mut player) = self.player.lock()` or `.o
 | Field | Detail |
 | --- | --- |
 | Severity | High (Menu injection prerequisite) |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L758-L762), [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L3265-L3390), [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L3830-L3930) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L758-L762), [external.rs](../third_party/ruffle/core/src/external.rs#L3265-L3390), [external.rs](../third_party/ruffle/core/src/external.rs#L3830-L3930) |
 
 `FlashHud::advance` calls `inject_game_options_save_buttons` on every `Stage::Ready` tick (30 Hz), probing `GameOptions` even when the Escape menu is closed. Separately, `apply_avm1_menubar` hardcodes `m_pulldownType = 99` and `by_cat["99"]` for `m_pulldownDebug`, risking category ID collisions with custom menus or future game updates. Remediation triggers `inject_game_options_save_buttons` only when `onChangedGameOptionsEnabled(true)` is dispatched and allocates custom pulldown category IDs dynamically.
 
@@ -353,7 +355,7 @@ Every `FlashHud` method uses `if let Ok(mut player) = self.player.lock()` or `.o
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [input.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/input.rs#L274-L281) |
+| Location | [input.rs](../crates/openhero/src/flash/input.rs#L274-L281) |
 
 When `in_dock && !o.held` is true, `pointer()` sends `Mouse::Leave` and returns early, skipping `world_drop_due` and `game.hud_pointer` updates. Dragging an item from Flash over a docked Bevy panel (`BevyCharSheetRoot`, `MenubarDockRoot`) and releasing can leave `world_drop_due` unserviced or leave `o.held` stuck. Remediation processes `world_drop_due` and button-release cleanup before the `in_dock` early return.
 
@@ -362,7 +364,7 @@ When `in_dock && !o.held` is true, `pointer()` sends `Mouse::Leave` and returns 
 | Field | Detail |
 | --- | --- |
 | Severity | High (Menu injection prerequisite) |
-| Location | [input.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/input.rs#L547-L665) |
+| Location | [input.rs](../crates/openhero/src/flash/input.rs#L547-L665) |
 
 `forward_keyboard` translates only `Enter`, `Escape`, and `Tab` into `KeyInput::Down` and `KeyInput::Up`. Navigation keys (`ArrowUp`, `ArrowDown`, `PageUp`, `PageDown`, `Space`), function keys (`F1` through `F12`), modifier keys (`Shift`, `Control`, `Alt`), and letter or number keys never reach Ruffle as key events. Custom menus and game lists relying on `Key.addListener` or `onKeyDown` receive no keyboard navigation. Remediation maps all Bevy `KeyCode`s to Ruffle `KeyDescriptor`s and forwards them whenever a Flash text input or custom menu holds keyboard focus.
 
@@ -371,7 +373,7 @@ When `in_dock && !o.held` is true, `pointer()` sends `Mouse::Leave` and returns 
 | Field | Detail |
 | --- | --- |
 | Severity | High (Menu injection prerequisite) |
-| Location | [render.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/render.rs#L334-L390), [menubar_ui.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/menubar_ui.rs#L94-L132), [bevy_char_sheet.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/bevy_char_sheet.rs#L80) |
+| Location | [render.rs](../crates/openhero/src/flash/render.rs#L334-L390), [menubar_ui.rs](../crates/openhero/src/flash/menubar_ui.rs#L94-L132), `bevy_char_sheet.rs` line 80 (this file no longer exists) |
 
 The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZIndex(-1)`, while docked Bevy panels (`MenubarDockRoot`, `IssueReportBtn`, `BevyCharSheetRoot`) render at `GlobalZIndex(20)`. Any Flash tooltip, dropdown menu, Escape menu, or modal dialog opened over a docked Bevy panel is occluded behind the Bevy panel. Remediation hosts custom menus inside Ruffle's shared `DepthManager` stack (eliminating the split) and hides or scissors remaining Bevy docks when a Flash modal opens above them.
 
@@ -380,7 +382,7 @@ The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZ
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [apply.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/viewer_hud/src/apply.rs#L30-L72), [docks.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/docks.rs#L12-L23) |
+| Location | [apply.rs](../crates/viewer_hud/src/apply.rs#L30-L72), [docks.rs](../crates/openhero/src/flash/docks.rs#L12-L23) |
 
 `viewer_hud::apply` controls `Kind::Combat` and `Kind::Defeat` visibility via `model.hide_combat`, while `flash::docks::hide_own_combat_panels` independently forces `Kind::Combat` to `Visibility::Hidden`. Whenever `model.hide_combat` and `overlay.shown` disagree during startup or root changes, both systems fight over visibility in the same frame. Remediation consolidates fallback visibility gating into `model.hide_combat = overlay.shown`.
 
@@ -389,7 +391,7 @@ The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZ
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [quad.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/quad.rs#L163-L399), [space_overlay.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/space_overlay.rs#L60-L353) |
+| Location | [quad.rs](../crates/flash_hud/src/quad.rs#L163-L399), [space_overlay.rs](../crates/flash_hud/src/space_overlay.rs#L60-L353) |
 
 `ScaleformQuadMovie` registers no `ExternalInterfaceProvider` and no `FsCommandProvider`, and `SpaceOverlayMovie` exposes no `mouse()`, `key()`, or `invoke()` methods and answers only four `gets*` queries. Hosting an interactive custom menu in either wrapper cannot receive input or dispatch commands. Remediation extracts a shared `MovieHost` builder so secondary movies can opt into full `ExternalInterface`, `FsCommand`, and input forwarding.
 
@@ -398,7 +400,7 @@ The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZ
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [flytext.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/flytext.rs#L199-L277) |
+| Location | [flytext.rs](../crates/flash_hud/src/flytext.rs#L199-L277) |
 
 `FlytextQueue::spawn` has no maximum entry cap, and `FlytextQueue::evaluate()` allocates a new `Vec<EvaluatedFlytext>` and clones `e.text` on every frame. Large area-of-effect combat bursts allocate unbounded entries and per-frame strings. Remediation caps `FlytextQueue` at 64 entries and reuses a persistent evaluation buffer.
 
@@ -407,7 +409,7 @@ The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZ
 | Field | Detail |
 | --- | --- |
 | Severity | Low (Menu injection prerequisite) |
-| Location | [options.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/options.rs#L399-L895) |
+| Location | [options.rs](../crates/flash_hud/src/options.rs#L399-L895) |
 
 `option_description_data` constructs a static flat `Value::List` for the five hardcoded `"OpenHero"` preference pages (`Testing`, `Graphics`, `Camera & Controls`, `Subtitles & Visuals`, and `Menubar`). Custom menus and mods cannot append their own options or pages to `PreferencesWindow` without modifying `options.rs`. Remediation adds an `OptionPageProvider` registry that appends custom pages and routes `cmdSetOptionValue` and `cmdOptionPreChangeCallback` by option ID prefix.
 
@@ -420,7 +422,7 @@ The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZ
 | Field | Detail |
 | --- | --- |
 | Severity | Critical (Menu injection prerequisite) |
-| Location | [loader.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/loader.rs#L3063-L3128), [blend.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/render/wgpu/src/blend.rs#L82-L98), [front_end.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/front_end.rs#L276-L310) |
+| Location | [loader.rs](../third_party/ruffle/core/src/loader.rs#L3063-L3128), [blend.rs](../third_party/ruffle/render/wgpu/src/blend.rs#L82-L98), [front_end.rs](../crates/flash_hud/src/front_end.rs#L276-L310) |
 
 `SCALEFORM_LOAD_ORDER`, `SCALEFORM_VISIBLE_BOUNDS`, `SCALEFORM_VISIBLE_BOUNDS_CLIPS`, `SCALEFORM_ADDITIVE_GROUPS`, `SCALEFORM_MULTIPLY_TO_HOST`, `SCALEFORM_MULTIPLY_TINT`, `SCALEFORM_MULTIPLY_PENDING`, and `SCALEFORM_ADD_KEEPS_ALPHA` are process-wide statics mutated by `front_end::scaleform_switches`. When `bwaui_character_create` runs concurrently with `bwaui_nameplates` or a custom menu `Player`, those flags bleed across every `Player` and renderer in the process. Remediation moves all `SCALEFORM_*` switches onto per-`Player` and per-render-frame configuration structs.
 
@@ -429,7 +431,7 @@ The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZ
 | Field | Detail |
 | --- | --- |
 | Severity | High |
-| Location | [focus_tracker.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/focus_tracker.rs#L27-L30), [focus_tracker.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/focus_tracker.rs#L245-L310), [player.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/player.rs#L2063) |
+| Location | [focus_tracker.rs](../third_party/ruffle/core/src/focus_tracker.rs#L27-L30), [focus_tracker.rs](../third_party/ruffle/core/src/focus_tracker.rs#L245-L310), [player.rs](../third_party/ruffle/core/src/player.rs#L2063) |
 
 `FocusTracker::moved` queues removed `EditText` instances and `settle_moved` attempts to match them to newly placed `EditText` fields during frame changes. If a custom menu removes a focused `EditText` in the same frame that another panel opens with an `EditText`, `settle_moved` can transfer focus to the wrong input box. Remediation scopes `moved` matching to the same parent `MovieClip` instance and clears unmatched entries at the end of every tick.
 
@@ -438,7 +440,7 @@ The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZ
 | Field | Detail |
 | --- | --- |
 | Severity | High (Menu injection prerequisite) |
-| Location | [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L3705-L3791) |
+| Location | [external.rs](../third_party/ruffle/core/src/external.rs#L3705-L3791) |
 
 `fix_stretched_edit_texts` walks the entire visible stage and rewrites `dobj.scale_x`, `dobj.x`, and `et.set_width` on any `EditText` whose world matrix has `|m.a / m.d - 1.0| > 0.02`. Custom menus that tween `_xscale` or `_yscale` independently during animations have their text transforms permanently altered mid-animation. Remediation tags already-fixed `EditText` instances, skips clips under `__ohCustomWindow`, and restricts repairs to `Button` and `SWTORButtonBar` tab headers.
 
@@ -447,7 +449,7 @@ The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZ
 | Field | Detail |
 | --- | --- |
 | Severity | High (Menu injection prerequisite) |
-| Location | [player.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/player.rs#L674-L678) |
+| Location | [player.rs](../third_party/ruffle/core/src/player.rs#L674-L678) |
 
 `mouse_hits_stage()` checks `context.mouse_data.hovered.is_some() || run_mouse_pick(context, false).is_some()`, which tests only `InteractiveObject` clips that have mouse handlers or `buttonMode`. If a custom menu draws its window background using a plain `Shape` or `MovieClip` without `onPress`, `mouse_hits_stage()` returns `false` and leaks clicks to the 3D camera. Remediation extends `mouse_hits_stage` to test visible top-level window containers and ensures `MenuBuilder` attaches a background hit-catcher (`useHandCursor = false`, empty `onPress`) to every custom window.
 
@@ -456,7 +458,7 @@ The entire Flash stage renders into one Bevy UI node (`OverlayNode`) at `GlobalZ
 | Field | Detail |
 | --- | --- |
 | Severity | Medium |
-| Location | [bitmap_data.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/avm1/globals/bitmap_data.rs#L1417) |
+| Location | [bitmap_data.rs](../third_party/ruffle/core/src/avm1/globals/bitmap_data.rs#L1417) |
 
 When `BitmapData.loadBitmap` falls back to a library `Character::Bitmap`, it executes `bitmap.compressed().decode().unwrap()`. Loading a malformed or unsupported embedded bitmap character in a custom SWF panics the HUD worker thread and poisons the `Player` mutex. Remediation replaces `.unwrap()` with a `let Ok(bitmap) = ... else { return Ok(Value::Undefined); }` guard.
 
@@ -481,7 +483,7 @@ Most findings in the optimization catalogs had landed before this date and their
 | Field | Detail |
 | --- | --- |
 | Impact | High (Low complexity) |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L2125-L2135) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L2125-L2135) |
 
 `hud_quality()` defaults to `StageQuality::High`, which allocates 4x MSAA render targets and performs full-resolution 4x MSAA resolves (up to 3840x2160 at 4K) on every dirty frame. Every custom menu containing vector text or shapes multiplies MSAA fill-rate and VRAM consumption under this default. As `lib.rs` notes, blindly defaulting to `StageQuality::Low` makes 12-pixel text read poorly (for example, `"Sith"` renders like `"6ith"`). Remediation enables `cacheAsBitmap` on static vector panels so they composite as crisp textured quads without per-frame MSAA, or adds dynamic quality switching that lowers MSAA during continuous motion and restores `StageQuality::High` when idle.
 
@@ -490,7 +492,7 @@ Most findings in the optimization catalogs had landed before this date and their
 | Field | Detail |
 | --- | --- |
 | Impact | High (Medium to high complexity) |
-| Location | [player.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/player.rs#L2121), [backend.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/render/wgpu/src/backend.rs#L563-L640) |
+| Location | [player.rs](../third_party/ruffle/core/src/player.rs#L2121), [backend.rs](../third_party/ruffle/render/wgpu/src/backend.rs#L563-L640) |
 
 Whenever `player.needs_render` is true, Ruffle walks the entire display tree, builds a complete `CommandList`, clears the full-window render target, and re-renders every visible element across all 42+ loaded sub-movies. Without partial redraws or bitmap caching, one animated custom menu forces a full redraw of the entire game HUD. Remediation enables `cacheAsBitmap` on static container `MovieClip`s (window chrome, borders, static action bars) and adds bounding-box damage tracking with scissor-rect partial redraws (`RenderTargetMode::Existing`) in Ruffle's `TextureTarget` path.
 
@@ -499,7 +501,7 @@ Whenever `player.needs_render` is true, Ruffle walks the entire display tree, bu
 | Field | Detail |
 | --- | --- |
 | Impact | High (Low to medium complexity) |
-| Location | [render.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/render.rs#L593), [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L463-L485) |
+| Location | [render.rs](../crates/openhero/src/flash/render.rs#L593), [thread.rs](../crates/flash_hud/src/thread.rs#L463-L485) |
 
 `show_nameplates` runs in `PostUpdate` and calls `wait_nameplates_gpu_frame(Duration::from_millis(6))`, blocking Bevy's main thread on a `Condvar` while the nameplate thread syncs, ticks, and renders. Remediation replaces the blocking wait with non-blocking `take_nameplates_gpu_frame()` or dispatches nameplate projection earlier in `Update` so rendering overlaps with Bevy's remaining frame work. No custom menu may ever block Bevy's main thread waiting on a Flash render.
 
@@ -508,7 +510,7 @@ Whenever `player.needs_render` is true, Ruffle walks the entire display tree, bu
 | Field | Detail |
 | --- | --- |
 | Impact | High (Low complexity) |
-| Location | [render.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/render.rs#L630-L638), [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L365-L367), [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L1381-L1391) |
+| Location | [render.rs](../crates/openhero/src/flash/render.rs#L630-L638), [thread.rs](../crates/flash_hud/src/thread.rs#L365-L367), [thread.rs](../crates/flash_hud/src/thread.rs#L1381-L1391) |
 
 `show()` calls `overlay.thread.request_frame()` on every Bevy frame (60 to 120+ Hz), waking the HUD thread even when idle. While `active_render` is true (during cooldowns, casts, or 500 ms after input), `draw_requested` forces `render_due` to return `true` on every game frame, bypassing `FRAME_INTERVAL` (16 ms) and `TICK_GAP_MIN` (33 ms). Remediation sends `Command::Draw` only when a live GPU preview or unconsumed discrete input needs an immediate frame, and gates `render_due` on `last_frame.elapsed() >= FRAME_INTERVAL` unless `discrete_event` fired.
 
@@ -517,7 +519,7 @@ Whenever `player.needs_render` is true, Ruffle walks the entire display tree, bu
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [render.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/render.rs#L115-L190) |
+| Location | [render.rs](../crates/openhero/src/flash/render.rs#L115-L190) |
 
 Every frame in `RenderSystems::Prepare`, `swap_hud_gpu_texture` locks `bridge.state`, `draw_target`, and `nameplates_draw_target`, cloning `wgpu::Texture` and `TextureView` handles even when the target image has not changed, and clears and rebuilds `live_slot`. Remediation caches the last published `(AssetId<Image>, width, height)` in `SharedHudGpuState` and publishes `DrawTarget` or `LiveImage` updates only when the underlying asset, size, or preview frame changes.
 
@@ -526,7 +528,7 @@ Every frame in `RenderSystems::Prepare`, `swap_hud_gpu_texture` locks `bridge.st
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [live_image.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/live_image.rs#L152-L221), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1333-L1362) |
+| Location | [live_image.rs](../crates/flash_hud/src/live_image.rs#L152-L221), [lib.rs](../crates/flash_hud/src/lib.rs#L1333-L1362) |
 
 `draw_live_images` calls `blitter.draw()` once per `LiveImage`, allocating a separate `CommandEncoder`, clearing the target with `LoadOp::Clear`, calling `queue.submit()`, and unconditionally calling `player.request_render()`. Remediation batches all `LiveImage` blits into a single `CommandEncoder` and `queue.submit()`, switches to `LoadOp::DontCare` because the fullscreen triangle overwrites every pixel, and skips `draw_live_images` when the preview texture has not changed.
 
@@ -535,7 +537,7 @@ Every frame in `RenderSystems::Prepare`, `swap_hud_gpu_texture` locks `bridge.st
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low to medium complexity) |
-| Location | [quad.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/quad.rs#L191-L214), [quad.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/quad.rs#L334-L354), [nameplates.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/nameplates.rs#L210-L275), [space_overlay.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/space_overlay.rs#L165-L210), [space_overlay.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/space_overlay.rs#L332-L355) |
+| Location | [quad.rs](../crates/flash_hud/src/quad.rs#L191-L214), [quad.rs](../crates/flash_hud/src/quad.rs#L334-L354), [nameplates.rs](../crates/flash_hud/src/nameplates.rs#L210-L275), [space_overlay.rs](../crates/flash_hud/src/space_overlay.rs#L165-L210), [space_overlay.rs](../crates/flash_hud/src/space_overlay.rs#L332-L355) |
 
 `ScaleformQuadMovie`, `NameplateMovie`, and `SpaceOverlayMovie` each create their own `Descriptors` and `GpuBlitter` (allocating two ping-pong output textures each), and `ScaleformQuadMovie::render_to_gpu` and `SpaceOverlayMovie::render_to_gpu` call `player.render()` without checking `player.needs_render()`. Remediation shares one `Arc<Descriptors>` across all `Player` instances on the shared GPU, gates every render path on `player.needs_render()`, and renders directly into a host `DrawTarget`.
 
@@ -544,7 +546,7 @@ Every frame in `RenderSystems::Prepare`, `swap_hud_gpu_texture` locks `bridge.st
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [panels_sync.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/panels_sync.rs#L1272-L1295), [maps.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/maps.rs#L553-L602) |
+| Location | [panels_sync.rs](../crates/openhero/src/flash/panels_sync.rs#L1272-L1295), [maps.rs](../crates/openhero/src/flash/maps.rs#L553-L602) |
 
 Turning the camera in place triggers `render_minimap()`, which allocates a 262 KB `Vec<u8>`, bilinearly samples 65,536 texels on CPU, sends the buffer over `mpsc`, and re-uploads it to Ruffle even though the minimap is north-up and only `setPlayerRotationY` changed. Remediation triggers `render_minimap()` only when position, zoom, or map page changes and reuses a scratch `Vec<u8>` buffer.
 
@@ -557,7 +559,7 @@ Turning the camera in place triggers `render_minimap()`, which allocates a 262 K
 | Field | Detail |
 | --- | --- |
 | Impact | High (Low complexity) |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L738-L743), [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L3830-L3950) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L738-L743), [external.rs](../third_party/ruffle/core/src/external.rs#L3830-L3950) |
 
 Every `Stage::Ready` tick (~30 Hz), `advance()` calls `inject_game_options_save_buttons`, allocating an `Avm1Activation` and eight GC `AvmString`s even when the Escape menu is closed or already injected. Remediation runs this injection only when `onChangedGameOptionsEnabled(true)` is dispatched and stops polling it every tick.
 
@@ -566,7 +568,7 @@ Every `Stage::Ready` tick (~30 Hz), `advance()` calls `inject_game_options_save_
 | Field | Detail |
 | --- | --- |
 | Impact | High (Low complexity) |
-| Location | [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L3706-L3800), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L761), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1745), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1770), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1815) |
+| Location | [external.rs](../third_party/ruffle/core/src/external.rs#L3706-L3800), [lib.rs](../crates/flash_hud/src/lib.rs#L761), [lib.rs](../crates/flash_hud/src/lib.rs#L1745), [lib.rs](../crates/flash_hud/src/lib.rs#L1770), [lib.rs](../crates/flash_hud/src/lib.rs#L1815) |
 
 During the 4-second `panel_fixup_until` window, `fix_stretched_edit_texts` runs in both `advance()` and `render_*()` and collects `container.iter_render_list().collect::<Vec<_>>()` for every container on the stage, allocating hundreds of temporary vectors per sweep. Remediation iterates `iter_render_list()` directly without collecting, runs only in `advance()`, and scopes the walk to the newly opened legacy panel clip so custom menus pay zero traversal cost.
 
@@ -575,7 +577,7 @@ During the 4-second `panel_fixup_until` window, `fix_stretched_edit_texts` runs 
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L1344-L1355), [external.rs](file:///run/media/system/HD2/working%20files/OpenHero/third_party/ruffle/core/src/external.rs#L1034-L1200) |
+| Location | [thread.rs](../crates/flash_hud/src/thread.rs#L1344-L1355), [external.rs](../third_party/ruffle/core/src/external.rs#L1034-L1200) |
 
 `thread.rs` runs `hud.prefs_dock_state()` on every tick where `pointer_moved` is true, allocating an `Avm1Activation` and walking the stage render list even when neither `PreferencesWindow` nor `CharacterSheet` is open. Remediation polls `prefs_dock_state()` on `pointer_moved` only while `dock_state.open || dock_state.char_sheet_open` is true, relying on `discrete_event` and the 150 ms fallback otherwise.
 
@@ -584,7 +586,7 @@ During the 4-second `panel_fixup_until` window, `fix_stretched_edit_texts` runs 
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L845-L985) |
+| Location | [thread.rs](../crates/flash_hud/src/thread.rs#L845-L985) |
 
 `run_nameplates` waits on `commands.recv_timeout(FRAME_INTERVAL)` (16 ms) even when no nameplates are active or dirty, and ticks faster than `bwaui_nameplates.gfx`'s authored 24 fps rate (41.6 ms). Remediation blocks on `commands.recv()` when `!np.has_active() && !np.is_dirty()` and uses a 41 ms timeout while active.
 
@@ -593,7 +595,7 @@ During the 4-second `panel_fixup_until` window, `fix_stretched_edit_texts` runs 
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/mod.rs#L647-L663) |
+| Location | [mod.rs](../crates/openhero/src/flash/mod.rs#L647-L663) |
 
 All 15 Flash sync, portrait, render, and dock systems in `FlashSet` are chained with `.chain()`, forcing Bevy to execute them serially on one thread. Remediation unchains the independent sync systems (`sync::send`, `panels_sync::sync_panels`, `death_window::sync`, `holocom::sync`, `loot_ui::sync`, `vendor::sync`, `mission_reward::sync`, `portraits::update_portraits`) so they run in parallel before `render::show`, with `docks::*` ordered after `render::show`.
 
@@ -602,7 +604,7 @@ All 15 Flash sync, portrait, render, and dock systems in `FlashSet` are chained 
 | Field | Detail |
 | --- | --- |
 | Impact | Low (Low complexity) |
-| Location | [hud_bridge.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/hud_bridge.rs#L1265-L1315), [apply.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/viewer_hud/src/apply.rs#L14-L250) |
+| Location | [hud_bridge.rs](../crates/openhero/src/hud_bridge.rs#L1265-L1315), [apply.rs](../crates/viewer_hud/src/apply.rs#L14-L250) |
 
 `covered` in `hud_bridge.rs` evaluates to `false` whenever `g.flash_prefs_open` or `g.talk.is_some()` is true, running `build_hud` (60+ string allocations) and `hud::apply` every frame even when the Bevy fallback HUD is hidden and `Model` is unchanged. Remediation includes `g.flash_prefs_open` in `covered` when Bevy's own menu is closed and dirty-checks `Model` before calling `hud::apply`.
 
@@ -615,7 +617,7 @@ All 15 Flash sync, portrait, render, and dock systems in `FlashSet` are chained 
 | Field | Detail |
 | --- | --- |
 | Impact | High (Very low complexity) |
-| Location | [gets_item.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ext/gets_item.rs#L122-L126), [gets_ability.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/ext/gets_ability.rs#L58) |
+| Location | [gets_item.rs](../crates/flash_hud/src/ext/gets_item.rs#L122-L126), [gets_ability.rs](../crates/flash_hud/src/ext/gets_ability.rs#L58) |
 
 Both handlers call `game.item(id)` or `game.ability(id)` (locking a `Mutex<HashMap<..>>` and cloning an entire struct with multiple `String`s) before matching `name`. Every unrelated query that falls through `ext::dispatch_query` pays wasted mutex locks and deep clones. Remediation dispatches by method prefix or matches `name` before performing any `GameData` lookup.
 
@@ -624,7 +626,7 @@ Both handlers call `game.item(id)` or `game.ability(id)` (locking a `Mutex<HashM
 | Field | Detail |
 | --- | --- |
 | Impact | High (Low complexity) |
-| Location | [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L720-L780) |
+| Location | [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L720-L780) |
 
 ActionScript issues 5 to 15 separate `ExternalInterface` calls per item or ability slot to read individual fields, and each call locks `GameData` and deep-clones the full `ItemEntry`, `Ability`, or `MissionEntry` struct. Remediation stores `Arc<Ability>`, `Arc<ItemEntry>`, and `Arc<MissionEntry>` in `GameData` or exposes closure readers (`with_ability(id, f)`) that read a single field while holding the lock briefly with zero string clones.
 
@@ -633,7 +635,7 @@ ActionScript issues 5 to 15 separate `ExternalInterface` calls per item or abili
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [sync.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/sync.rs#L826-L876) |
+| Location | [sync.rs](../crates/openhero/src/flash/sync.rs#L826-L876) |
 
 Whenever `unit.effects != old.effects`, `send_effects` clears both positive and negative trays and converts every effect's `Arc<str>` fields back to `String` via `thread.set_effect(...)`. Remediation stores `Arc<str>` inside `flash_hud::game::Effect` and sends `set_effect` only for newly added effects.
 
@@ -642,7 +644,7 @@ Whenever `unit.effects != old.effects`, `send_effects` clears both positive and 
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low to medium complexity) |
-| Location | [hud_bridge.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/hud_bridge.rs#L278-L799), [sync.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/sync.rs#L878-L1070) |
+| Location | [hud_bridge.rs](../crates/openhero/src/hud_bridge.rs#L278-L799), [sync.rs](../crates/openhero/src/flash/sync.rs#L878-L1070) |
 
 `flash_feed` allocates effect vectors, name strings, `g.bar.clone()`, and proc lists every frame even when the simulation has not changed. `sync_nameplates` allocates four hash maps and sets every frame, runs collision raycasts for every visible NPC every frame, and clones `Vec<NameplateEntry>` whenever any plate moves by 1 pixel. Remediation compares `bar_key` by slice without cloning, reuses `Local<NameplateScratch>` collections, uses `Arc<str>` for `NameplateEntry::name`, and skips `flash_feed` rebuilds when simulation tick and target state are unchanged.
 
@@ -651,7 +653,7 @@ Whenever `unit.effects != old.effects`, `send_effects` clears both positive and 
 | Field | Detail |
 | --- | --- |
 | Impact | Low (Very low complexity) |
-| Location | [bridge.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/bridge.rs#L113-L147), [bridge.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/bridge.rs#L163-L166) |
+| Location | [bridge.rs](../crates/flash_hud/src/bridge.rs#L113-L147), [bridge.rs](../crates/flash_hud/src/bridge.rs#L163-L166) |
 
 `Bridge::answer` updates `self.calls` on every `ExternalInterface` call for diagnostics, and `getsGUIColorTable` clones the entire `Vec<String>` into `Vec<Value::String>` on every call. Remediation gates call counting behind `OPENHERO_FLASH_CALLS` or debug builds and caches the built `Value::List` for `getsGUIColorTable`.
 
@@ -664,7 +666,7 @@ Whenever `unit.effects != old.effects`, `send_effects` clears both positive and 
 | Field | Detail |
 | --- | --- |
 | Impact | High (Low complexity) |
-| Location | [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L304), [render.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/render.rs#L376-L380) |
+| Location | [thread.rs](../crates/flash_hud/src/thread.rs#L304), [render.rs](../crates/openhero/src/flash/render.rs#L376-L380) |
 
 `render::start` opens a second full `tor_vfs::Install` (800,000 archive entries, ~60 to 80 MB of resident RAM) on the `flash hud` thread instead of reusing `viewer::SharedInstall` (`Arc<tor_vfs::Install>`). Remediation passes `SharedInstall` directly into `GameData` and `HudThread` and shares that same `Arc` with custom menu asset loaders.
 
@@ -673,7 +675,7 @@ Whenever `unit.effects != old.effects`, `send_effects` clears both positive and 
 | Field | Detail |
 | --- | --- |
 | Impact | High (Low to medium complexity) |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L2038-L2075), [render.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/render.rs#L279-L307), [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L556-L564) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L2038-L2075), [render.rs](../crates/openhero/src/flash/render.rs#L279-L307), [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L556-L564) |
 
 `load_game_ui_font` converts `swtor_fonts.gfx` twice at startup (once for Regular and once for Bold), `font_library()` bypasses `swf_cache_path`, and `register_font_library` decompresses and parses all `DefineFont2` tags from scratch for every `Player` instance. Remediation extracts Regular and Bold TTFs in one pass, caches `swtor_fonts` in `swf_cache_path`, and stores parsed `DefineFont2` definitions in a shared `Arc<SwfFontCache>` reused by every `Player`.
 
@@ -682,7 +684,7 @@ Whenever `unit.effects != old.effects`, `send_effects` clears both positive and 
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L2084-L2114) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L2084-L2114) |
 
 `LOCAL_FILES` clones multi-megabyte converted SWF byte vectors on every movie load, and `IMAGE_PROVIDER` clones full RGBA pixel buffers on every `img://` load. Remediation updates Ruffle's `LOCAL_FILES` and `HostImage` hook signatures in `third_party/ruffle` to accept `Arc<[u8]>` or `Arc<Vec<u8>>` for zero-copy sharing.
 
@@ -691,7 +693,7 @@ Whenever `unit.effects != old.effects`, `send_effects` clears both positive and 
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L590-L599) |
+| Location | [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L590-L599) |
 
 `clear_startup_caches()` empties `self.pictures` and `self.movies` as soon as `Stage::Ready` is reached, forcing lazy panels (`bwaui_character_sheet`, `bwaui_inventory`, `bwaui_worldmap`) and custom menus to re-read and re-decode shared `bwa_uitexture_*.dds` atlases and library SWFs. Remediation keeps `pictures` and `movies` in a bounded LRU or `Weak<Picture>` cache instead of clearing them eagerly.
 
@@ -700,7 +702,7 @@ Whenever `unit.effects != old.effects`, `send_effects` clears both positive and 
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L126-L152), [game/mod.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/mod.rs#L620-L696), [images.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/game/images.rs#L102-L151) |
+| Location | [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L126-L152), [game/mod.rs](../crates/flash_hud/src/game/mod.rs#L620-L696), [images.rs](../crates/flash_hud/src/game/images.rs#L102-L151) |
 
 `ImageCache` keys entries by the raw `address` string (such as `img://gfx/icons/foo.dds:52,52` versus `:62,62`), decoding the same `.dds` file multiple times for different sizes and running float bilinear resizing synchronously on the HUD thread. Remediation caches decoded base-size `Arc<Image>` entries by normalized path separately from resized variants.
 
@@ -713,7 +715,7 @@ Whenever `unit.effects != old.effects`, `send_effects` clears both positive and 
 | Field | Detail |
 | --- | --- |
 | Impact | High (Very low complexity) |
-| Location | [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L1146) |
+| Location | [thread.rs](../crates/flash_hud/src/thread.rs#L1146) |
 
 Unlike `Command::Resize` and `Command::DynamicImage`, `Command::Mouse(Mouse::Move { .. })` is not coalesced during channel draining, so every queued move triggers full AVM1 rollover dispatch and a full `mouse_hits_stage()` tree walk. Remediation coalesces consecutive `Mouse::Move` events in the `try_recv()` loop so only the newest cursor position per batch reaches `hud.mouse` and `hud.mouse_hits_stage()`.
 
@@ -722,7 +724,7 @@ Unlike `Command::Resize` and `Command::DynamicImage`, `Command::Mouse(Mouse::Mov
 | Field | Detail |
 | --- | --- |
 | Impact | High (Low to medium complexity) |
-| Location | [input.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/flash/input.rs#L362), [thread.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/thread.rs#L422-L430) |
+| Location | [input.rs](../crates/openhero/src/flash/input.rs#L362), [thread.rs](../crates/flash_hud/src/thread.rs#L422-L430) |
 
 Every mouse press calls `o.thread.hits_stage()`, blocking Bevy's main thread for up to 2 ms on `rx.recv_timeout`. When the HUD thread is mid-render, the call stalls for 2 ms and falls back to the stale `cursor_over()` value anyway. Remediation publishes a lock-free Z-ordered list of visible window bounding rectangles alongside each frame and uses `hits_stage()` only when the cursor falls inside a newly opened panel's bounds.
 
@@ -731,7 +733,7 @@ Every mouse press calls `o.thread.hits_stage()`, blocking Bevy's main thread for
 | Field | Detail |
 | --- | --- |
 | Impact | Medium (Low complexity) |
-| Location | [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1387-L1389), [lib.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/flash_hud/src/lib.rs#L1443-L1457) |
+| Location | [lib.rs](../crates/flash_hud/src/lib.rs#L1387-L1389), [lib.rs](../crates/flash_hud/src/lib.rs#L1443-L1457) |
 
 `mouse_now` queries `as.Dragger.m_isDragging` through AVM1 on every left press, and `mouse_event` calls `finish_swtor_outfit_drop(ctx)` on every left release even when no drag is active and Outfitter is closed. Remediation tracks active drag state in `Bridge` (set on `cmdDragIconBegin`, cleared on `cmdDragIconEnd`, `cmdDragIconClear`, and `handleDroppedOntoSelf`) and gates both calls on that flag.
 
@@ -739,7 +741,7 @@ Every mouse press calls `o.thread.hits_stage()`, blocking Bevy's main thread for
 
 ## Custom menu injection scaling architecture
 
-Loading custom menus alongside the game's 42+ interface movies multiplies GPU, VRAM, font, CPU, and input costs if each menu spawns its own `Player`. The table below contrasts naive per-menu hosting against the shared-host architecture adopted in [FLASH-MENU-INJECTION-FRAMEWORK.md](file:///run/media/system/HD2/working%20files/OpenHero/docs/FLASH-MENU-INJECTION-FRAMEWORK.md).
+Loading custom menus alongside the game's 42+ interface movies multiplies GPU, VRAM, font, CPU, and input costs if each menu spawns its own `Player`. The table below contrasts naive per-menu hosting against the shared-host architecture adopted in [FLASH-MENU-INJECTION-FRAMEWORK.md](FLASH-MENU-INJECTION-FRAMEWORK.md).
 
 | Resource | Naive per-menu Player hosting (N menus) | Shared-host architecture |
 | --- | --- | --- |

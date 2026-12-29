@@ -1,5 +1,7 @@
 # FX Parity Handoff
 
+> This is a record of 2026-12-09 with an update of 2026-12-21, not the current state. The binding rewrite and the sound trigger work are finished. The other items were not checked again. The module it calls `swtor_world::fx` is now `swtor_combat_data::fx`. See [FX-SCRIPT-RUNNER-PLAN.md](FX-SCRIPT-RUNNER-PLAN.md) for what remains.
+
 Written on 2026-12-09 at the end of a session. This document records where the effort to bring OpenHero's effects in line with SWTOR's stands, what was learned, and how to resume. The full audit is in `FX-PARITY-AUDIT.md`. The raw client findings, with addresses, are kept outside this repository in `swtor-binary-notes/FX-STARTIF-AND-HUE-BINARY-REFERENCE.md`.
 
 ## Goal

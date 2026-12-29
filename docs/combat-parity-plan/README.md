@@ -1,5 +1,7 @@
 # OpenHero Ground Combat Parity Plan
 
+> The progress section is a record, not the current state. Its newest entry is at the top, and the counts for 22 December 2026 match `plan.json`. The sections from "This section was last updated on 2026-12-21" down are older. Source paths in `plan.json` were updated after the crates were split. Current docs: [Status](../STATUS.md) and [How combat and movement work](../GAMEPLAY.md).
+
 This directory holds the machine-readable engineering plan for bringing OpenHero's ground-combat gameplay into parity with Star Wars The Old Republic. It translates every non-VFX, ground-combat finding from the six subsystem audits into a dependency-ordered graph of phases and implementable work packages.
 
 ## Files in This Directory
@@ -31,6 +33,8 @@ A completion sprint on 2026-12-22 (`feat/combat-parity-finish`, 14 commits `c1fa
 - Phase 1 stats, gear, and character sheet (`c1fa121`, `0f93119`, `ade6010`, `720ba8f`, `60baa02`, `efd3e1a`): resolved `SM-D13`, `SM-M02`, `SM-M08`, `SM-M09`, `SM-M10`, `SM-D02`, `SM-D12`, `SM-D14`, `SM-M14`, and `SM-M15`, plus Soresu Form / Ion Cell / Ion Gas Cylinder armor rating scaling before diminishing returns.
 - Phase 2 auras, conditions, telegraphs, crowd control, and natural cover (`68145a7`, `6beb1b3`, `6e720bf`, `ab8df9e`, `f5ae650`): resolved `AE-D04`, `SM-M03`, `AC-M06`, `AC-D02`, `AE-M09`, `AC-M04`, and `AE-M06`.
 - Phase 3 Sprint aura and `ClassRoster` cleanup (`8b0629a`, `71837a2`, `cca91a1`): resolved `AC-D14` and `CR-D11`.
+
+`plan.json` now lists `WP-4.5` as `in_progress`, so 34 packages are `implemented`. The counts below are from 22 December.
 
 As of 2026-12-22, 35 of the 40 work packages are `implemented` and 5 (`WP-6.1` through `WP-6.5`) are `blocked_ssd2`. Of the 229 in-scope findings, 191 are `resolved`, 1 is `in_progress` (`AE-U02`), and 37 are `blocked_ssd2`. All unit test suites (`input` 34/34, `fmt_swtor` 352/352 with 1 ignored, `swtor_prep` 74/74, `sim --lib` 246/246, `swtor_combat_data --lib` 119/119 with 3 ignored, `swtor_world --lib` 328/328 with 2 ignored, `flash_hud` 59/59 with 7 ignored, and `openhero` `flash::discipline` + `flash::char_stats` 13/13) and `scripts/viewer-quick.sh` passed.
 
@@ -190,5 +194,5 @@ The Resolve rates come from community sources: 25 points a second while draining
 Run the validation script from any working directory to check all invariants before and after updating `plan.json`:
 
 ```bash
-python3 "/run/media/system/HD2/working files/OpenHero/docs/combat-parity-plan/validate.py"
+python3 docs/combat-parity-plan/validate.py
 ```

@@ -1,6 +1,6 @@
 # Lightning node specification
 
-This document describes how a SWTOR effect file's lightning node behaves, as observed from the client. It covers the node's properties, the parameter objects the properties become, the bolt simulation, the ribbon the bolt draws and the material it uses. OpenHero implements it in `fmt_swtor::fxparam`, `fmt_swtor::fxlightning` and `viewer_bodies::fx::lightning`.
+This document describes how a SWTOR effect file's lightning node behaves, as observed from the client. It covers the node's properties, the parameter objects the properties become, the bolt simulation, the ribbon the bolt draws and the material it uses. OpenHero implements it in `fmt_swtor::fxparam`, `fmt_swtor::fxlightning` and `viewer_fx::fx::lightning`.
 
 All distances below are in effect file units. One effect unit is 10 metres in OpenHero's world.
 
@@ -217,7 +217,7 @@ A slice's colour is the length colour at `(place - ramp start) * colour range fa
 
 ## 7. Known gaps
 
-Effect-level `_fxUseHue` (`hue_stops`) and master or group `multi_target_mode` (`Chained`, `Sequence`, and `Spread`) are now wired in `viewer_bodies::fx::lightning`.
+Effect-level `_fxUseHue` (`hue_stops`) and master or group `multi_target_mode` (`Chained`, `Sequence`, and `Spread`) are now wired in `viewer_fx::fx::lightning`.
 
 These parts remain inferred or open:
 

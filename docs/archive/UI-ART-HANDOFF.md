@@ -1,3 +1,5 @@
+> This is an old handoff note, kept as a record. The current documents are [`UI-PARTS.md`](../UI-PARTS.md).
+
 # Handoff: joining the interface's art to its movies
 
 Written on 2026-12-01 to hand this work to another agent. The work is paused
@@ -7,8 +9,8 @@ with nothing committed.
 
 - Project: `/path/to/OpenHero-ui`, branch `interface`.
 - Uncommitted: `crates/cli/src/main.rs`, `crates/fmt_swtor/src/lib.rs`,
-  `crates/viewer/src/hud.rs`, `crates/viewer/src/main.rs`, `data/ui/pictures.txt`
-  modified; `crates/fmt_swtor/src/gfx.rs`, `crates/viewer/src/uiart.rs`,
+  `crates/viewer/src/hud.rs`, `crates/openhero/src/main.rs`, `data/ui/pictures.txt`
+  modified; `crates/fmt_swtor/src/gfx.rs`, `crates/viewer_hud/src/uiart.rs`,
   `data/ui/sprites.txt` new.
 - The game install used for every number here:
   `OPENHERO_GAME_DIR="/path/to/Star Wars - The Old Republic"`.
@@ -183,7 +185,7 @@ ever.
   the two symbol tests.
 - `crates/cli/src/main.rs`: `tor gfx --link` (`gfx_link`), the symbol column in
   `--layout`, and the usage line.
-- `crates/viewer/src/uiart.rs`: `SPRITES`, `read_sprites`, `crop`, the sprite
+- `crates/viewer_hud/src/uiart.rs`: `SPRITES`, `read_sprites`, `crop`, the sprite
   load loop and the start-up count.
 - `crates/viewer/src/hud.rs`: the ability slot asks for `slot.frame` and falls
   back to `frame.rounded`.

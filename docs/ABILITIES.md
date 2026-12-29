@@ -6,7 +6,7 @@ are the game's own content and are read from the player's install.
 
 ## Read from your install, at run time
 
-`swtor_world::abilities` reads one ability from the `abl.*` objects in your
+`swtor_combat_data::abilities` reads one ability from the `abl.*` objects in your
 install. An ability's identity is the id the install gives it — its `abl.…`
 name, hashed once (`play::rotation::ability`) — so a binding survives a patch
 that renames or renumbers. Its numbers are the GOM fields checked against real
@@ -30,7 +30,7 @@ abilities in `fmt_swtor::gom::known` (`docs/REFERENCES.md`):
 | the scripts it plays | appearance actions (type 3, string 8) naming `epp.…` scripts |
 | the level it trains at | `ablAbilityDataRequiredLevel` in the class package entry |
 | an enemy's priority and chance for it | `ablAbilityDataPriority` and `ablAbilityDataAIChanceToUse` |
-| the standard-health amount it multiplies | the damage or healing table at the level the ability is trainable at (the `/<level>/<rank>` suffix), read by `swtor_world::combat` |
+| the standard-health amount it multiplies | the damage or healing table at the level the ability is trainable at (the `/<level>/<rank>` suffix), read by `swtor_combat_data::combat` |
 
 `tor ability <abl.…|short name|id>` prints all of it for one ability, and
 `--json` prints the same numbers for a script or a diff between two patches;
@@ -55,7 +55,7 @@ package (`npcClassPackage`), and that names the `apn.…` package
 (`chrAbilityPackage`). 12,574 NPC records also name packages of their own
 (`npcAbilityPackages`, `0x4000_004e_c802_b2a8`, a list). The enemy fights with
 all of them together: the class package first, then its own. That they add up
-is how swtor-dx12-emu reads them (emulator only). `swtor_world::loadout` reads
+is how swtor-dx12-emu reads them (emulator only). `swtor_combat_data::loadout` reads
 both.
 
 A package keeps its abilities in one map, `ablPackageAbilitiesList`. Each
@@ -70,7 +70,7 @@ entry's key is an ability record's id, and its value holds three numbers:
 The names come from swtor-dx12-emu's generated field table (`GomFields.kt`),
 and the order an enemy works its list in comes from that project's NPC
 rotation (`CachedPopulation.kt`). The ids are the ones beside the code in
-`swtor_world::loadout`.
+`swtor_combat_data::loadout`.
 
 The order has two parts. An enemy tries the highest priority first, and
 within one priority the chance-gated specials come before the sure attacks,
@@ -107,19 +107,23 @@ friendly unit its caster targets. With an enemy, a dead unit or nothing
 targeted, the heal goes to its caster. `World::heal_recipient` decides this for
 the simulation, and the effects of the heal's use play on the same unit.
 - **Energy** is `energy_cost` (`ablEnergyCost`, `0x4000_0000_3d2e_421d`), out
-of 100. It is the Trooper's and the Smuggler's resource. An ability that
+of 100. It is the Trooper's, the Smuggler's and the Imperial Agent's resource. An ability that
 carries a Force cost and an energy cost both is reported with its Force cost.
 
 These are ours rather than the game's:
 
-- **The Trooper's pool.** It holds 100 points, starts full, and comes back
-  faster the more is left: 5 points a second at 60% or more, 3 at 20% or
-  more, and 2 below that. The two steps and the three rates are settings in
+- **The Trooper's, Smuggler's and Agent's pool.** It holds 100 points, starts
+  full, and comes back faster the more is left: 5 points a second at 60 or more,
+  3 at 40 or more, 2 at 20 or more, and 1 below that. The three steps and the
+  four rates are settings in
   `data/combat/practice.txt`, because no record names them yet.
-- **An enemy's health.** It is 40,000 points at the practice level times a
-  rank ratio: 40% for weak, 100% standard, 310% strong, 600% elite, and
+- **An enemy's health.** It is a standard enemy's health at the enemy's level
+  times a rank ratio: 40% for weak, 100% standard, 310% strong, 600% elite, and
   4,000% for a champion or a boss. swtor-dx12-emu measured the ratios in
-  captured fights. The base and the level are settings.
+  captured fights, and a standard enemy's health from level 1 (75) to 10 (450).
+  Above that it is a share of the player's base health that falls from about 35%
+  to 22% at level 50 (`arsenal::npc_base_health`). The ratios are settings. The
+  40,000 points in `practice.txt` are used only without the install's table.
 - **A boss ignores a stun.** That is our reading of how the game treats a
   boss's control immunity, and it is not settled against a record. A slow
   still lands on a boss.
@@ -132,7 +136,7 @@ These are ours rather than the game's:
 
 An ability's effect records name the scripts it runs, through appearance
 actions (type 3, string parameter 8). A script's name starts with `epp.`, and
-`swtor_world::actions` reads the actions it makes its caster and its target
+`swtor_combat_data::actions` reads the actions it makes its caster and its target
 play, then joins each one to the humanoid action table (`am_humanoid.xml`).
 
 - **An action the table gives a clip plays that clip.** Most actions do.
@@ -155,14 +159,9 @@ names so a line can be written from real ones.
 These are `[verify]` work against a real install, looked up by hand the way the
 numbers above were. The catalog does not guess them:
 
-- an ability's tooltip text, which is where an effect's shape is said in words;
-- a healing or damage-over-time action's type number. The reader keeps every
-  action a rank holds with all its parameters, and `tor ability <name>
-  --actions` prints them, so one that heals is found by reading an ability
-  that does, then named in `fmt_swtor::gom::known::ActionKinds`. Until then no
-  action is claimed as a heal rather than read as damage;
-- which standard-damage table key an attacker uses. The install's tables hold
-  ten keys and no record says whose they are, so this is a setting
+- which standard-damage table key an enemy of each rank uses. The install's
+  tables hold ten keys. The player's is 7, the game's own toughness value for a
+  player. The keys of the ranks are still a guess, so all of them are a setting
   (`data/combat/standard_keys.txt`, `$OPENHERO_STANDARD_KEYS`) instead of a
   constant, and `tor combat` prints every key at the levels abilities train
   at so one tooltip settles it;
@@ -185,7 +184,7 @@ map from an ability's object id to an entry naming the level it is granted at.
 `crates/swtor_world/examples/ability_map.rs` reads all of them and prints each
 ability with the level it unlocks at, its record name and its name from the
 English `str.abl` table. The walk runs in about six seconds. It is an example,
-not part of the catalog: `swtor_world::loadout` reads the same packages to
+not part of the catalog: `swtor_combat_data::loadout` reads the same packages to
 build a class's bar, and reads the entry's other numbers with them.
 
 The field ids, the string-table trap, the checks made against the install and
@@ -232,5 +231,5 @@ long it runs.
   mechanics are the abilities its units cast, which are in the install, and a
   strategy is not ours to copy from a guide.
 - No companion roster or role kits: the roster is the install's own
-  `npc.companion.*` records (`swtor_world::companions`, `tor companions`), and
+  `npc.companion.*` records (`swtor_story::companions`, `tor companions`), and
   what a companion can do is the game's own ability data.

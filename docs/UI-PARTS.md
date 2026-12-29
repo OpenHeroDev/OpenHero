@@ -1,9 +1,13 @@
 # The menu's parts, without Flash
 
-**Status: design.** This is the route for every window we draw ourselves: the
-interface's own pictures, composed by Bevy's UI, with no Scaleform player
-involved. [`docs/UI-SETTINGS.md`](UI-SETTINGS.md) is the first window on it, the
-settings and debug screen. [`docs/UI-MENUS.md`](UI-MENUS.md) is the movie
+**Status: partly built.** This is the route for every window we draw ourselves:
+the interface's own pictures, composed by Bevy's UI, with no Scaleform player
+involved. This document is about the kit in `viewer_hud`, whose first window is
+the older options screen ([`docs/UI-SETTINGS.md`](UI-SETTINGS.md)); §10 says
+which steps are built. OpenHero's newer windows, such as Preferences, are Bevy
+too. They get their frame from `crates/openhero/src/flash/window_frame.rs`,
+which [`docs/DOCKED-BEVY-PANELS.md`](DOCKED-BEVY-PANELS.md) describes.
+[`docs/UI-MENUS.md`](UI-MENUS.md) is the movie
 writer, and it is not this route: it is for adding a piece inside a window the
 game already draws, where the game's movie is the only statement of where that
 window's parts sit.
@@ -57,13 +61,14 @@ statement of how to cut it up.
   `panel.tall.blue`, `bars.buttons`, `keys.round`, …), each with the path hash
   the archive stores it under. `tor ui --check` reads the table against the
   install.
-- `data/ui/sprites.txt` holds cuts: `name hash x y width height`, a rectangle
-  in the picture's own texels. `tor gfx <movie> --layout` gives the rectangles
-  and `tor gfx --link` the picture they belong to, so every cut below is one
-  the game itself draws. The table names a window body (629,254 27×27, which
-  `bwaui_alliance_window` stretches across 519 by 708), a row cell and a row
-  bar, a button plate and the three-slot button frame, a pulldown face and the
-  pointed tab. `slot.frame` is still the rounded frame the ability slots draw.
+- `data/ui/sprites.txt` holds cuts: `name movie part`, where the part is a
+  symbol the movie exports or the size of a cut it places. The movie says which
+  picture and which rectangle, so a cut moves with it when a game update packs
+  the pictures anew. `tor gfx <movie> --layout` prints both. The table names a
+  window body (27×27, which `bwaui_alliance_window` stretches across 519 by
+  708), a row bar, a button plate, the pointed tab, the frame of the player's
+  portrait and two health bars. `slot.frame` is still the rounded frame the
+  ability slots draw.
 - `data/ui/slices.txt` holds nine-slice insets: `name left right top bottom
   [tile]`, in the decoded picture's own texels. A name with a row there is
   drawn by `NodeImageMode::Sliced`, so a 27-texel window body or a 28-texel
@@ -71,26 +76,23 @@ statement of how to cut it up.
   before. The numbers were read from each picture's alpha channel, edge by
   edge, not guessed.
 - `viewer_hud::uiart` decodes a named picture (`dds::read_capped`, at most 1024
-  a side), crops a sprite's rectangle out of it (`crop`), and hands Bevy an
+  a side), crops each sprite out of the picture its movie names (`crop`), and hands Bevy an
   `Image`. A missing name is not fatal: `art.get` answers none and the widget
   keeps its flat fill.
 - `tor ui --sheet <file>.ppm --numbered --tile 160 --columns 6` draws contact
   sheets of the pictures, which is how the names were read off in the first
   place.
 
-One movie name is linked to a picture with certainty, and it happens to be the
-one that matters most: `bwa_uitexture_41.dds` (1024 by 512) is
+The code reads a movie's picture by the name the movie gives it, from
+`/resources/gfx/gfx_production/`. `pictures.txt` names pictures by hash instead,
+and one picture there is known to be one of the movies' own:
+`bwa_uitexture_41.dds` (1024 by 512) is
 `321332dba40eb4d8`, named `strip.rainbow` in the table although it holds the
 `bwaui_lib_buttons` / `bwaui_lib_textboxes` / `bwaui_pull_down` widget art. Its
 rectangles were cropped and looked at: three rounded frames, a close cross, a
 back arrow, a warning triangle, a dropdown with its arrow, a blaster pistol.
 That is a menu kit by itself.
 
-The other 131 of the 135 names the movies ask for are not joined: no spelling
-hashes to an archive path, and a size alone matches several pictures for 104 of
-them. The parts route does not need them joined to start, because it can name
-the art it wants out of `pictures.txt` and cut by a rectangle a person has
-seen.
 
 ## 3. The kit
 
@@ -100,11 +102,11 @@ from `tor gfx <movie> --layout` (§4).
 
 | part | art | where it comes from | fallback |
 |---|---|---|---|
-| window | `window.frame` (2048×1024), nine-sliced | `PICTURES` already loads it | the panel's flat fill |
+| window | `window.body` (27×27), nine-sliced | a `sprites.txt` row | the panel's flat fill |
 | wide window | `window.frame.wide` | a table row and one more name in `PICTURES` | `window.frame` |
 | inner plate | `plate.grey`, `panel.tall.blue` | either decodes whole | `BackgroundColor` |
-| row plate | a rounded frame cut from `321332dba40eb4d8` | `sprites.txt` row, from a `--layout` rect | `frame.rounded` whole |
-| row highlight | the same plate, tinted | `ImageNode::color` | a brighter flat fill |
+| row plate | `row.strip` | a `sprites.txt` row | no plate |
+| row highlight | `btn.frame`, tinted, and `tab.point` beside the row | `sprites.txt` rows, `ImageNode::color` | the row's `>` |
 | tab on / off | `frame.pill`, `frame.rect.white` | whole pictures | plate with a border |
 | button well | `bwaui_lib_buttons` regions | cuts from the widget atlas | `bars.buttons` whole |
 | arrows | the `PullDown` character sheet region (25×25) and the back-arrow cut | cuts from the widget atlas | the text `<` and `>` |
@@ -114,7 +116,7 @@ from `tor gfx <movie> --layout` (§4).
 | tick (checkbox) | no known art | — | a 10-pixel `frame.rect.white` square at 40% |
 | scroll track, thumb | `bar.strip.thin`, `keys.round` | whole pictures, unverified | no scrolling (the page fits) |
 | text | `SWTOREuro` | `flash_hud::load_game_ttf`, applied to every new `TextFont` by `apply_game_ui_font` | Bevy's default font |
-| tint | the game's colour table | `flash_hud::game::GameData::new(install).colour_table()`, name/hex pairs, no player; read in `openhero` and handed to `viewer_hud` as a resource | the HUD's own palette |
+| tint | the game's colour table | `flash_hud::game::GameData::new(install).colour_table()`, name/hex pairs, no player; nothing hands it to `viewer_hud` yet | the HUD's own palette |
 
 Two entries in that table are worth calling out because they carry the route:
 
@@ -122,7 +124,7 @@ Two entries in that table are worth calling out because they carry the route:
   from a movie: `GameData::new` takes an install and `colour_table` answers
   `name, hex, name, hex`. A Bevy-only menu can use the game's own names and
   values for text, highlights and fills.
-- The **font** is already in Bevy. `openhero/src/flash.rs` extracts
+- The **font** is already in Bevy. `crates/openhero/src/flash/render.rs` extracts
   `SWTOREuro` from `swtor_fonts.gfx` at start-up and installs it on every new
   `TextFont`, so a menu's text is the game's font with no further work.
 
@@ -141,11 +143,10 @@ already had someone place it:
     region   213,34      41x31      fill id 13  symbol PullDown
 ```
 
-`tor gfx --link` says which archive picture a movie's name is, where a size
-settles it. Together they give a `sprites.txt` line exactly:
+That gives a `sprites.txt` line exactly, by the symbol or by the cut's size:
 
 ```
-menu.pulldown 321332dba40eb4d8 213 34 41 31
+menu.pulldown bwaui_pull_down PullDown
 ```
 
 Naming the cut after the widget rather than after the movie keeps the table
@@ -199,22 +200,20 @@ want another picture behind the same widget.
 # data/ui/slices.txt
 # name left right top bottom [tile]
 window.body   9 9 9 9
-row.grid      4 4 4 4
 row.strip     6 6 6 6
 btn.frame     9 9 9 9
-btn.icon.frame 9 9 9 9
 ```
 
 Four numbers in that order, because a person measuring a frame reads the
 sides, and the two `Vec2`s are a detail of Bevy's type: `left` and `top` are
 `min_inset`, `right` and `bottom` are `max_inset`.
 
-Those five rows are what the settings window draws today. `window.body` is the
-27 by 27 cut the game stretches across a whole window; the two row plates are
-the cell and the bar the game draws list lines with; the button plates are the
-one the character-select button bar uses and the `btnWithIcon` frame. The
-window's rows, the plate behind the cursor's row and the point beside it all
-come from these tables, and a missing name falls back to the flat panel.
+Those three rows are what the options screen draws today. `window.body` is the
+27 by 27 cut the game stretches across a whole window; `row.strip` is the bar
+the game draws log lines in; `btn.frame` is the plate the character-select
+button bar uses. The window's rows, the plate behind the cursor's row and the
+point beside it all come from these tables, and a missing name falls back to
+the flat panel.
 
 `tile` asks for `SliceScaleMode::Tile { stretch_value: 1.0 }` on the sides
 instead of a stretch, for art whose edge is a repeating pattern (`bar.strip.*`,
@@ -232,18 +231,17 @@ about the scale of the window has to be coordinated with anything else.
 
 ## 6. Composing the window
 
-The settings panel in `viewer_hud` is already a Bevy node tree — `menu_frame`
-spawns a 660 by 620 `Node`, a backdrop image and the row texts. The parts route
-is a change inside that function, not a new subsystem:
+The settings panel in `viewer_hud` is a Bevy node tree — `menu_frame`
+spawns a 660-pixel wide `Node`, a backdrop image and the rows. The parts route
+is a change inside that function, not a new subsystem. All but the mouse is
+built:
 
-- `backdrop(f, art.get("window.frame"), tint)` becomes a nine-sliced
-  `ImageNode` in the same place. That alone makes the window frame the game's.
-- Each row becomes a `Node` with a plate image and a `Text` child, so the text
+- The backdrop is `window.body`, a nine-sliced `ImageNode`.
+- Each row is a `Node` with plate images and a `Text` child, so the text
   and the plate share a rectangle and the plate can be tinted.
 - A row's state is already in `hud::Menu { rows }`: the cursor is the marked
-  line. Highlighting becomes "tint the plate of row `cursor`", which is one
-  query over `Part(Kind::MenuRow(i))`.
-- Mouse: a row is a `Button` with `Interaction`, and Bevy's picking answers
+  line. Highlighting shows the button plate of that row.
+- Mouse (not built): a row is a `Button` with `Interaction`, and Bevy's picking answers
   hovered, pressed and clicked for the exact rectangle the layout gave it. The
   talk wheel already works this way (`Interaction` per choice,
   `RelativeCursorPosition` for the wheel), so this is the project's own idiom
@@ -259,8 +257,11 @@ pixels.
 
 ## 7. Mods
 
-Everything a window is made of is data in `data/ui`, so a mod restyles it
-without code:
+Everything a window is made of is data in `data/ui`, so a mod could restyle it
+without code.
+
+This is not built: the three tables are compiled into the program, and a package
+cannot change them. Replacing a picture file itself works today.
 
 - **A picture.** `pictures.txt` maps a name to the hash of the archive entry;
   a mod package's own `pictures.txt` points the name at art it ships, the way
@@ -282,10 +283,9 @@ package without breaking the project's rule.
   parts route for a window the game owns means measuring that yourself, and
   then the movie route is the better answer. For our own window there is no
   geometry to match.
-- **The 104 unsettled picture names.** The kit in §3 is small on purpose: the
-  verified atlas plus a handful of whole pictures. Reaching further into the
-  art means naming more atlases, which is the handoff's unfinished work
-  (`docs/UI-ART-HANDOFF.md`), not a UI decision.
+- **More of the art.** The kit in §3 is small on purpose: a few cuts
+  plus a handful of whole pictures. Reaching further means finding and naming
+  more pieces.
 - **Vector widgets.** A movie can draw a solid rectangle as a shape with no
   picture behind it. The parts route has no shapes, only pictures and flat
   fills; anything the game draws as a shape will want a cut or a colour.
@@ -312,28 +312,28 @@ are `tor ui --edges` and one screenshot away.
 ## 10. Build order
 
 1. **`data/ui/slices.txt` and its reader.** Done: `read_slices` sits beside
-   `read_sprites`, the table ships with five rows measured from the art's
+   `read_sprites`, the table ships with three rows measured from the art's
    alpha, and tests cover the line format and insets that leave nothing to
    stretch.
 2. **One sliced image.** Done: `menu_frame`'s backdrop is now `window.body`,
    the plate the game itself stretches across a window, drawn nine-sliced.
    Check: a screenshot at two window sizes; the corners are the art's and the
    middle stretches. Not yet seen in a window.
-3. **Row plates.** A plate behind each row, the cursor's tinted. Check: the
+3. **Row plates.** Done, with step 6. A plate behind each row, the cursor's tinted. Check: the
    same screenshot, plus one with the cursor moved.
-4. **Tabs and pages.** `Display::None` per page, the tab strip drawn from two
+4. **Tabs and pages.** Paging is done, 16 rows at a time; there are no tabs. `Display::None` per page, the tab strip drawn from two
    pictures, `Nav::Up`/`Down` still moving the cursor. Check: four screenshots,
    one per page.
-5. **The mouse.** Rows as `Button`s, `Interaction` → `nav`, wheel scrolling
+5. **The mouse.** Not built. Rows as `Button`s, `Interaction` → `nav`, wheel scrolling
    from `RelativeCursorPosition`. Check: a click changes a value, a click on a
    binding row starts capture, and the key path still works afterwards.
-6. **Cuts from the widget atlas.** Done for the settings window: seven rows,
-   every one a rectangle `tor gfx --layout` prints for `bwa_uitexture_41.dds`.
-   Each row of the window now has the game's cell behind it, the button plate
+6. **Cuts from the widget atlas.** Done for the settings window: `window.body`,
+   `row.strip`, `btn.frame` and `tab.point`, each a piece `tor gfx --layout` prints.
+   Each row of the window now has the game's bar behind it, the button plate
    behind the cursor's row, and the tab's point at its left, with the `>` the
    text panel adds trimmed off so the two do not both mark the same row.
    Check: the window, at one size, with the cursor moved. Not yet seen.
-7. **The palette.** `GameData::colour_table` read once at start-up, by name, and
+7. **The palette.** Not built. `GameData::colour_table` read once at start-up, by name, and
    the HUD's hardcoded `white`/`gold`/`dim` replaced where the game has a
    better answer. Check: the log names the entries it found, and the screen
    looks the same or closer.

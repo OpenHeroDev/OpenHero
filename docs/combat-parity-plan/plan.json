@@ -211,7 +211,7 @@
         "crates/viewer_combat/src/armory.rs",
         "crates/openhero/src/flash/panels_sync.rs",
         "crates/openhero/src/flash/char_stats.rs",
-        "crates/openhero/src/flash/bevy_char_sheet.rs",
+        "crates/openhero/src/flash/sheet_ui/data.rs",
         "crates/swtor_prep/src/stats.rs",
         "crates/swtor_combat_data/src/combat.rs",
         "crates/sim/src/resolve.rs"
@@ -3323,7 +3323,7 @@
         "openhero"
       ],
       "files": [
-        "crates/openhero/src/flash/bevy_char_sheet.rs",
+        "crates/openhero/src/flash/sheet_ui/data.rs",
         "crates/openhero/src/flash/char_stats.rs"
       ],
       "work_package_ids": [

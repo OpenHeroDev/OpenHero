@@ -1,5 +1,7 @@
 # OpenHero Performance and Graphics Implementation Plan
 
+> This is a plan from December 2026, not the current state. Its first item is done: the shaders find their lamps through a light grid. GPU-compressed textures are done too. The other items were not checked. Source paths were updated after crates were split. Line numbers are from the review date. See [SWTOR-LIGHTING-PARITY-GAPS.md](SWTOR-LIGHTING-PARITY-GAPS.md) and [STATUS.md](STATUS.md) for the current state.
+
 Every finding below was verified directly against the source code in OpenHero. All recommended changes preserve full visual and gameplay quality. Every item works with the existing Bevy `0.19.1` feature set in `Cargo.toml:34-61`, emits no AVX2 instructions, and requires no changes to `RUSTFLAGS`, the linker, or outside-crate build profiles. Two items that involve minor visual tradeoffs are separated into an optional section at the end so they are not mixed with lossless work.
 
 ---
@@ -31,7 +33,7 @@ These changes cut VRAM usage, texture bandwidth, and per-pixel shadow ALU cost w
 
 ### GPU-Compressed Texture and Terrain Pipeline
 
-`fmt_swtor::dds::read_gpu` in `crates/fmt_swtor/src/dds.rs:52-158` only supports `BC1`, `BC3`, and `BC5`. Any `BC2`, `BC4`, or `BC7` texture falls back to CPU software decompression and uncompressed RGBA8 upload, which increases load CPU time and inflates VRAM by four to eight times. In `crates/openhero/src/area_stream.rs:1431-1514` and `crates/viewer/src/terrain_splat.rs:41-43`, `terrain_layer_pixels` decodes every terrain diffuse and gloss layer to uncompressed 512x512 RGBA8, builds CPU mipmaps, and uploads an unused ~40 MB `gloss_layers` texture array that `crates/viewer/src/terrain_splat.wgsl:52-55` never samples. Similarly, `terrain_image` in `crates/openhero/src/area_stream.rs:1203-1244` always CPU-decompresses water normals, `AreaEnvBlends` normals, fallback terrain, and grass into RGBA8 even though water and `AreaEnvBlends` normals are already native DXT5nm (`BC3`).
+`fmt_swtor::dds::read_gpu` in `crates/fmt_swtor/src/dds.rs:52-158` only supports `BC1`, `BC3`, and `BC5`. Any `BC2`, `BC4`, or `BC7` texture falls back to CPU software decompression and uncompressed RGBA8 upload, which increases load CPU time and inflates VRAM by four to eight times. In `crates/viewer_area/src/area_stream.rs:1431-1514` and `crates/viewer/src/terrain_splat.rs:41-43`, `terrain_layer_pixels` decodes every terrain diffuse and gloss layer to uncompressed 512x512 RGBA8, builds CPU mipmaps, and uploads an unused ~40 MB `gloss_layers` texture array that `crates/viewer/src/terrain_splat.wgsl:52-55` never samples. Similarly, `terrain_image` in `crates/viewer_area/src/area_stream.rs:1203-1244` always CPU-decompresses water normals, `AreaEnvBlends` normals, fallback terrain, and grass into RGBA8 even though water and `AreaEnvBlends` normals are already native DXT5nm (`BC3`).
 
 1. Add `Bc2`, `Bc4`, and `Bc7` variants to `GpuFormat` and `dds::read_gpu` in `crates/fmt_swtor/src/dds.rs:52-158`, and pass the configured `max_side` cap into `raw_gpu` in `crates/swtor_world/src/materials.rs:1318-1370`.
 2. Remove the unused `gloss_layers` RGBA8 upload until Phase 5 wires up BC-compressed terrain gloss and normal arrays.
@@ -63,7 +65,7 @@ These changes eliminate per-frame allocations, spin-sleeps, redundant bone/AABB 
 1. In `animate_skinned_bodies` at `crates/viewer_bodies/src/lib.rs:6372-6644` and `crates/viewer_bodies/src/driven.rs:2378-2381`, set `use_body_scratch = true` for a `Driven` character only when it has an active animation layer (`fade`, `overlay`, `turn`, `full`, `full_prev`, or `upper`). Idle combat NPCs can then share the `posed` cache keyed by stance `AnimationSet` pointer and quantized phase, and `self.last` only needs a snapshot on stance transitions or active driving.
 2. In `Driven::ask`, `play_script_actions`, `play_blow`, `react`, and `asks_from_events_at` at `crates/viewer_bodies/src/driven.rs:1590-2465`, borrow `&set.folder` and `&set.skeleton` instead of cloning the full 120-to-200-bone skeleton on every combat hit. Cache combat and death clip lengths once per `(folder, stance)`, and skip pushing `Ask::Fight` when `driver.stance()` is already `Stance::Combat(_)`.
 3. In `bind_skins` at `crates/viewer_bodies/src/lib.rs:5119-5130`, avoid attaching `DynamicSkinnedMeshBounds` to every individual armor piece on a character, which currently recomputes the full skeleton AABB eight to twelve times per character per frame. Compute one shared `Aabb` per `SkinnedBody` in `animate_skinned_bodies` from its posed joint transforms and write it to the character's pieces when the character moves.
-4. In `step_particle_systems` and `upload_ribbon` at `crates/viewer_bodies/src/fx/particle_sim.rs:1884-2147`, cull off-screen and beyond-range ambient `FxParticleSystem` entities from `draw` and GPU mesh uploads while still advancing age and stop state. Track `was_visible: bool` on `FxParticleSystem` and `TrailState` so `Visibility` changes are only issued on transitions, and reuse a `Local<Vec<Entity>>` for orphan checks.
+4. In `step_particle_systems` and `upload_ribbon` at `crates/viewer_fx/src/fx/particle_sim.rs:1884-2147`, cull off-screen and beyond-range ambient `FxParticleSystem` entities from `draw` and GPU mesh uploads while still advancing age and stop state. Track `was_visible: bool` on `FxParticleSystem` and `TrailState` so `Visibility` changes are only issued on transitions, and reuse a `Local<Vec<Entity>>` for orphan checks.
 
 ### Flash HUD and Nameplate Frame Pacing
 
@@ -99,11 +101,11 @@ Audit the data dependencies between `Lighting`, `Hud`, `Animation`, and `Audio` 
 
 ### World Streaming, Memory, and Settings Hygiene
 
-1. In `grass::stream` at `crates/openhero/src/grass.rs:200-316`, gate the chunk scan on camera movement (`last_eye` squared distance of at least 16.0), `reach` change, or non-empty `pending`, and reuse `Local<Vec<...>>` scratch buffers.
+1. In `grass::stream` at `crates/viewer_area/src/grass.rs:200-316`, gate the chunk scan on camera movement (`last_eye` squared distance of at least 16.0), `reach` change, or non-empty `pending`, and reuse `Local<Vec<...>>` scratch buffers.
 2. In `materials::add_image` at `crates/viewer/src/materials.rs:1833-1839`, replace the hardcoded `16` with `crate::capped_anisotropy(16)` so GPU-compressed world textures honor the user's Texture Anisotropy setting.
 3. In `crates/viewer/src/materials.rs:1126-1131` and `crates/viewer/src/uber.rs:942-975`, stop retaining uncompressed RGBA8 gloss buffers in `WORLD_GLOSS` for static world props. Register only weapon and equippable paths, or store the archive path and decode on demand, saving 100 to 300+ MB of RAM on large planets.
 4. In `encode_bc4_block` and `encode_rgba_mips_to_bc5` at `crates/viewer/src/materials.rs:1844-1922`, preallocate `out` to the exact mip-chain byte length and replace the 16x8 inner search loop with O(1) integer division and an 8-byte lookup table `[1, 7, 6, 5, 4, 3, 2, 0]`.
-5. Cache all per-frame `std::env::var` and `std::env::var_os` lookups in `OnceLock` across `crates/viewer/src/lib.rs:285-290`, `crates/openhero/src/scene_setup.rs:175`, `crates/openhero/src/area_switch.rs:344`, `crates/openhero/src/uploads.rs:55-82`, `crates/flash_hud/src/bridge.rs:121-143`, `crates/flash_hud/src/thread.rs:1241`, and `crates/flash_hud/src/collections.rs:76-80`.
+5. Cache all per-frame `std::env::var` and `std::env::var_os` lookups in `OnceLock` across `crates/viewer/src/lib.rs:285-290`, `crates/openhero/src/scene_setup.rs:175`, `crates/viewer_area/src/area_switch.rs:344`, `crates/viewer_area/src/uploads.rs:55-82`, `crates/flash_hud/src/bridge.rs:121-143`, `crates/flash_hud/src/thread.rs:1241`, and `crates/flash_hud/src/collections.rs:76-80`.
 6. In `crates/openhero/src/graphics.rs:251-335`, early-return in `force_shadows_off` when shadows are enabled and no entity carries `ShadowsForcedOff`, and gate `sync_graphics` and `sync_upscaler` on `game.is_changed() || !added_cameras.is_empty()`.
 7. Wrap `GlassMaterialExt`, `OpacityFadeMaterialExt`, and `AnimatedUvExt` in `Bindless<...>` (`crates/viewer/src/glass.rs:29`, `crates/viewer/src/opacity_fade.rs:28`, `crates/viewer/src/animated_uv.rs:79`) to allow Bevy draw batching across materials, and add material deduplication plus `upgrades::prune` to `crates/viewer/src/water.rs:150-267`.
 
@@ -125,7 +127,7 @@ Audit the data dependencies between `Lighting`, `Hud`, `Animation`, and `Audio` 
 2. In `finish_local_pose_into` at `crates/viewer_bodies/src/lib.rs:5649-5676`, pass `needs_world: !body.cloth.is_empty()` and skip building and copying `scratch.world` when a character has no cloth.
 3. In `Driven::movement_set` at `crates/viewer_bodies/src/driven.rs:2289-2427`, move the `(folder, Stance) -> Option<Arc<AnimationSet>>` cache into `ClipBank` so NPCs share stance sets.
 4. In `HologramPlugin::apply_hologram_mode` at `crates/viewer/src/hologram.rs:288-355`, mark settled actors with a `HologramApplied` component and skip them unless `Added<Mesh3d>` occurs.
-5. Guard unconditional per-frame `Visibility`, light, and material writes in `crates/viewer_bodies/src/fx/step.rs:47`, `crates/viewer_bodies/src/fx/materials.rs:1278-1435`, and `crates/openhero/src/target_ring.rs:148-240`.
+5. Guard unconditional per-frame `Visibility`, light, and material writes in `crates/viewer_fx/src/fx/step.rs:47`, `crates/viewer_fx/src/fx/materials.rs:1278-1435`, and `crates/viewer_combat/src/target_ring.rs:148-240`.
 6. In `Ragdoll::World::step` at `crates/physics/src/ragdoll/world.rs:718-778`, early-return and reset `self.behind = 0.0` when no ragdoll is awake.
 7. In `ClothSim::update` at `crates/physics/src/cloth.rs:582-593`, precompute a deduplicated `active_bones: Vec<usize>` list on construction and lerp only those bones.
 8. In `ai::suspicion` at `crates/sim/src/ai.rs:1287-1298`, track `has_stealthed` during `AggroGrid::rebuild`, skip `suspicion` when false, and query `AggroGrid` when true.
@@ -139,10 +141,10 @@ Every improvement below reuses data, prepasses, or shaders that OpenHero already
 
 ### Terrain Material and Filtering Upgrades
 
-1. **Per-layer terrain normal mapping and gloss specular** in `crates/openhero/src/area_stream.rs:1431-1495`, `crates/viewer/src/terrain_splat.rs:34-48`, and `crates/viewer/src/terrain_splat.wgsl:148-209`. Pack the already-parsed `RotationMap1` and `GlossMap` layers into BC5/BC3 and BC1/BC3 `D2Array` textures, and sample them only for layers with `weight > 0.05` within 100 m of the camera using the already-uploaded `ATTRIBUTE_TANGENT`. Paired with Phase 2's BC compression, net terrain VRAM still decreases.
+1. **Per-layer terrain normal mapping and gloss specular** in `crates/viewer_area/src/area_stream.rs:1431-1495`, `crates/viewer/src/terrain_splat.rs:34-48`, and `crates/viewer/src/terrain_splat.wgsl:148-209`. Pack the already-parsed `RotationMap1` and `GlossMap` layers into BC5/BC3 and BC1/BC3 `D2Array` textures, and sample them only for layers with `weight > 0.05` within 100 m of the camera using the already-uploaded `ATTRIBUTE_TANGENT`. Paired with Phase 2's BC compression, net terrain VRAM still decreases.
 2. **Height-biased splat transitions and macro variation** in `crates/viewer/src/terrain_splat.wgsl:154-174`. Use each layer's diffuse luma as a micro-height bias on splat weights so rock and cobblestone edges break cleanly through grass and sand, and add subtle procedural world-XZ variation past 40 m to break up ground tiling.
-3. **Normal-map mip renormalization and bilinear resampling** in `crates/openhero/src/area_stream.rs:1211-1219` and `crates/openhero/src/area_stream.rs:1502-1514`. Use `viewer::mips::chain_normal` (or native BC5/BC3 mips) for unpacked normal maps and replace nearest-neighbor resampling in `resample_layer` with bilinear/box filtering.
-4. **Raise terrain anisotropy request to 16x** in `crates/openhero/src/area_stream.rs:1239` and `crates/viewer/src/terrain_splat.rs:181`. Change `capped_anisotropy(8)` to `capped_anisotropy(16)` so ground textures stay crisp at shallow grazing angles while still honoring lower user settings.
+3. **Normal-map mip renormalization and bilinear resampling** in `crates/viewer_area/src/area_stream.rs:1211-1219` and `crates/viewer_area/src/area_stream.rs:1502-1514`. Use `viewer::mips::chain_normal` (or native BC5/BC3 mips) for unpacked normal maps and replace nearest-neighbor resampling in `resample_layer` with bilinear/box filtering.
+4. **Raise terrain anisotropy request to 16x** in `crates/viewer_area/src/area_stream.rs:1239` and `crates/viewer/src/terrain_splat.rs:181`. Change `capped_anisotropy(8)` to `capped_anisotropy(16)` so ground textures stay crisp at shallow grazing angles while still honoring lower user settings.
 
 ### Bloom, Tonemapping, and Anti-Aliasing Polish
 
@@ -158,7 +160,7 @@ Every improvement below reuses data, prepasses, or shaders that OpenHero already
 
 1. **Soft VFX and volumetric fog edges** in `crates/viewer/src/animated_vfx.wgsl`, `crates/viewer/src/animated_uv.wgsl`, and `crates/viewer/src/animated_flipbook.wgsl`. Under `#ifdef DEPTH_PREPASS`, fade alpha-blended and additive VFX smoothly where they intersect floors and walls.
 2. **Soft water shorelines and water local-light specular** in `crates/viewer/src/water.wgsl:164-235`. Feather shallow water edges over the first ~0.25 m via `prepass_depth` and evaluate nearby `SWTOR_LIGHT_FLAG_DO_WATER` lamps for indoor pool and fountain reflections.
-3. **Grass wind sway** in `crates/openhero/src/grass.rs:395-410` and `crates/viewer/src/vegetation_vertex.wgsl:97-113`. Emit `ATTRIBUTE_SWAY` (`0.0` at roots, `1.0` at tips) in `grass::blade_mesh` to reuse the existing vegetation sway shader at zero extra draw calls.
+3. **Grass wind sway** in `crates/viewer_area/src/grass.rs:395-410` and `crates/viewer/src/vegetation_vertex.wgsl:97-113`. Emit `ATTRIBUTE_SWAY` (`0.0` at roots, `1.0` at tips) in `grass::blade_mesh` to reuse the existing vegetation sway shader at zero extra draw calls.
 
 ### Character and Crowd Polish
 
@@ -180,7 +182,7 @@ Every improvement below reuses data, prepasses, or shaders that OpenHero already
 The verifier flagged two items that save additional GPU time but carry a small visual tradeoff on specific scenes. Leave them out unless explicitly requested as configurable options.
 
 1. **Capping High-tier `PointLightShadowMap` from 2048 to 1024** (`crates/openhero/src/scene_setup.rs:161-165`). This cuts spot-shadow fill cost by 4x on High, with sub-centimeter texels for normal indoor lamps, but very wide outdoor spot cones could appear slightly softer.
-2. **Distant grass card LOD** (`crates/openhero/src/grass.rs:355-426`). Dropping distant grass chunks past 50% of `reach` from three crossed cards to one or two reduces alpha-test overdraw, but slightly thins distant grass density.
+2. **Distant grass card LOD** (`crates/viewer_area/src/grass.rs:355-426`). Dropping distant grass chunks past 50% of `reach` from three crossed cards to one or two reduces alpha-test overdraw, but slightly thins distant grass density.
 
 ---
 

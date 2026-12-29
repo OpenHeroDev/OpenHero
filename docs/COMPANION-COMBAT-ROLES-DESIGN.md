@@ -3,13 +3,15 @@
 Design plan for reconstructing SWTOR's server-side companion combat roles (Tank / Healer / Damage), stance AI, and Influence-rank stat scaling on top of OpenHero's existing `nco.*` companion roster and looks (Slice 14: *"Companions and groups"*).
 
 > **Superseded in part (2026-12-10).** This plan assumed that no client record named a companion's combat kit. That is wrong. `chrCompanionInfo_Prototype` holds a tank kit, a damage kit and a heal kit for 180 companions, plus a stat package for each role. Section 1 and the six hand-written role kits in section 2 below are therefore out of date. `docs/COMPANIONS.md` records the real data, and `docs/COMPANION-IMPLEMENTATION-PLAN.md` replaces the rollout order.
+>
+> **Status on 29 December 2026: built through that other plan.** Companions follow, fight in the three roles and scale with level and influence. The brain is `crates/sim/src/companion_ai.rs`, and the scaling numbers are in `data/combat/companions.txt`. The files `companion_roles.txt` and `companion_overrides.txt` do not exist. The state is saved with the character's missions.
 
 ---
 
 ## 1. Local Client Data vs. Server-Side Data
 
 ### Available Locally in Client `.tor` / GOM Archives
-- **Companion roster (`nco.*`, `crates/swtor_world/src/companions.rs`):** `Roster` (`companions.rs:33`) already reads companion records, display names, base class associations (`of_class`), and full dressed base looks + weapons.
+- **Companion roster (`nco.*`, `crates/swtor_story/src/companions.rs`):** `Roster` (`companions.rs:33`) already reads companion records, display names, base class associations (`of_class`), and full dressed base looks + weapons.
 - **Animations, voices, & conversations:** Companion body types, combat clips, voice barks, and ship/story `cnv.*` conversations are local.
 - **Abilities (`abl.*`):** Standardized companion melee/ranged tank, healer, and DPS abilities (including leaps, taunts, kolto heals, cleanses, and AoE channels) exist in the client's `abl.*` records with full `.fxspec`/`.prt` VFX and sounds.
 
@@ -44,7 +46,7 @@ Modern SWTOR standardizes companion combat into **6 role templates** (`Melee` or
 
 ## 3. Interaction with the Optimization Pass (`docs/OPTIMIZATION-AUDIT.md`)
 
-- **`OPT-16` (`crates/swtor_world/src/companions.rs:81-97`):** Currently re-parses binary `.stb` files on every single companion name lookup — parsing once into a `HashMap<u64, String>` should land alongside companion roster expansion.
+- **`OPT-16` (`crates/swtor_story/src/companions.rs:81-97`):** Currently re-parses binary `.stb` files on every single companion name lookup — parsing once into a `HashMap<u64, String>` should land alongside companion roster expansion.
 - **`RW-04` (Two-Level BVH Collision & Pathfinding):** A companion following the player continuously calls `Collision::find_path` and `Collision::step`; `RW-04` eliminates main-thread pathing hitches and `Mutex`/allocation churn.
 - **`OPT-32` (`crates/sim` Indexing & Zero-Clone AI):** Companion target/heal scans run at 40 Hz; `OPT-32`'s `EntityId -> usize` index map and zero-clone `ai::turn` keep party combat flat.
 - **`RW-07` (`CompiledSkeleton` & ECS Joint Reduction):** Keeping an always-active companion beside the player adds 140–180+ ECS joint entities today; `RW-07` cuts that overhead by `>= 40%`.
