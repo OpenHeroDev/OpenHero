@@ -76,6 +76,10 @@ pub struct Triggers {
     /// The phases of the area that have a script, and whether the player is in
     /// them.
     spaces: Vec<PhaseSpace>,
+    /// The (quest, variable) pairs the phases' scripts were just asked to set,
+    /// and the `area_clock` until which the stand-in places leave them alone. A
+    /// script can wait before it sets one.
+    phase_sets: HashMap<(String, String), f32>,
     /// Area id for which `grant_entered_area_quests` has already run.
     area_quests_checked: String,
     /// The scripts of a mission's folder that set each of its variables,
@@ -108,6 +112,10 @@ pub struct Triggers {
 /// Bounded heartbeat cadence in seconds for `On Heartbeat` and
 /// `On GlobalHeartbeat` (explicitly inferred per `docs/HYDRA-PARITY-SPEC.md` §8).
 const HEARTBEAT_INTERVAL_S: f32 = 1.0;
+
+/// How long, in seconds, a stand-in place leaves a task to the script of a
+/// phase the player has just entered or left. OpenHero's own number.
+const PHASE_SCRIPT_S: f32 = 10.0;
 
 fn script_has_trigger_actions(script: &Script) -> bool {
     [
@@ -530,7 +538,8 @@ pub fn walk_into_triggers(
     // to be on the screen, because a script can start a scene, and the missions
     // have to be read, because they say which phases are open. A taxi flies
     // over phases without entering them.
-    let mut phase_sets: HashSet<(String, String)> = HashSet::new();
+    let clock = state.area_clock;
+    state.phase_sets.retain(|_, until| *until > clock);
     if loading.0.is_none() && loading.1.is_none() && state.knew_access {
         let riding = crate::hydra_runner::travel_requests::on_taxi();
         let triggers = &mut *state;
@@ -551,7 +560,9 @@ pub fn walk_into_triggers(
                 ..Default::default()
             };
             crate::hydra_runner::enqueue_event(&script.name, event, &triggers.area, false, ctx);
-            phase_sets.extend(script.sets(event));
+            let until = clock + PHASE_SCRIPT_S;
+            let sets = script.sets(event).into_iter().map(|set| (set, until));
+            triggers.phase_sets.extend(sets);
         }
     }
     // What a volume or a stand-in place did: the variable it set and the
@@ -934,7 +945,7 @@ pub fn walk_into_triggers(
         .volumes
         .iter()
         .flat_map(|(_, s)| s.sets("On Enter"))
-        .chain(phase_sets)
+        .chain(state.phase_sets.keys().cloned())
         .collect();
     let waiting: Vec<(String, String, Vec<MapTarget>)> = missions
         .hooked_tasks(&game.world.quests)
