@@ -2199,9 +2199,23 @@ struct PageShot {
     stand: Option<Vec3>,
     move_time: f32,
     fov_time: f32,
-    /// What the camera has in focus. The game turns depth of field on from
-    /// the Origin page and leaves it off on the two pages before.
-    focus: Option<Focus>,
+    /// What the camera has in focus, and the seconds it takes to get there.
+    /// The game turns depth of field on from the Origin page and leaves it off
+    /// on the two pages before.
+    focus: Option<(Focus, f32)>,
+}
+
+/// Moves the Origin page's camera closer to the character at `stand`, and
+/// keeps the character as sharp as the camera mark has them. The focus comes
+/// nearer by as much as the camera moves along its view.
+fn zoom_in(shot: &mut CameraShot, focus: &mut Focus, stand: [f32; 3]) {
+    let before = shot.eye;
+    shot.eye[0] = stand[0] + (before[0] - stand[0]) * 0.55;
+    shot.eye[2] = stand[2] + (before[2] - stand[2]) * 0.55;
+    shot.eye[1] = (stand[1] + 1.48).max(before[1] + 0.25);
+    let forward = viewer::model::bevy_turn(shot.rotation) * Vec3::NEG_Z;
+    let closer = (Vec3::from(shot.eye) - Vec3::from(before)).dot(forward);
+    focus.depth = (focus.depth - closer / swtor_world::spawners::GR2_TO_METRES).max(0.0);
 }
 
 /// The camera mark for a page: the faction page's own, Origin's CAM1 on the
@@ -2230,14 +2244,13 @@ fn page_shot(p: &Picks, zoomed: bool) -> Option<PageShot> {
     };
     let stage = at_studio(stage, mark)?;
     let mut shot = stage.camera_shot(camera)?;
+    let (mut focus, seconds) = stage.camera_focus(camera)?;
     let pose = stage.actor_pose(mark);
     if p.step == CcsStep::Origin
         && zoomed
         && let Some(actor) = pose
     {
-        shot.eye[0] = actor.position[0] + (shot.eye[0] - actor.position[0]) * 0.55;
-        shot.eye[2] = actor.position[2] + (shot.eye[2] - actor.position[2]) * 0.55;
-        shot.eye[1] = (actor.position[1] + 1.48).max(shot.eye[1] + 0.25);
+        zoom_in(&mut shot, &mut focus, actor.position);
     }
     let numbers = stage
         .stage
@@ -2254,10 +2267,11 @@ fn page_shot(p: &Picks, zoomed: bool) -> Option<PageShot> {
         .then(|| pose.map(|a| a.facing))
         .flatten();
     let stand = pose.map(|a| Vec3::from(a.position));
-    let focus = (p.step as u32 >= CcsStep::Origin as u32)
-        .then(|| stage.camera_focus(camera))
-        .flatten()
-        .map(|(focus, _)| focus);
+    // A mark names its own time for the focus. The creator's marks store none,
+    // and then the focus moves with the camera, because a focus that jumped
+    // ahead would blur the character while the camera glides.
+    let seconds = if seconds > 0.0 { seconds } else { move_time };
+    let focus = (p.step as u32 >= CcsStep::Origin as u32).then_some((focus, seconds));
     Some(PageShot {
         shot,
         facing,
@@ -2307,14 +2321,14 @@ pub(crate) fn focus() -> Option<Focus> {
     FOCUS.lock().ok()?.as_ref().map(FocusPull::now)
 }
 
-/// Turns the creator's depth of field to a page's. It moves there with the
-/// camera, and it is there at once when it was off.
-fn refocus(now: &mut Option<FocusPull>, to: Option<Focus>, seconds: f32) {
-    if let (Some(pull), Some(to)) = (now.as_mut(), to) {
+/// Turns the creator's depth of field to a page's, over the seconds that come
+/// with it. It is there at once when it was off.
+fn refocus(now: &mut Option<FocusPull>, to: Option<(Focus, f32)>) {
+    if let (Some(pull), Some((to, seconds))) = (now.as_mut(), to) {
         pull.pull(to, seconds);
         return;
     }
-    *now = to.map(FocusPull::at);
+    *now = to.map(|(to, _)| FocusPull::at(to));
 }
 
 /// Films the creator from SWTOR's stage marks: a glide to each page's (and
@@ -2357,7 +2371,7 @@ pub(crate) fn film(
     {
         *aimed = Some(key);
         if let Ok(mut focus) = FOCUS.lock() {
-            refocus(&mut focus, target.focus, target.move_time);
+            refocus(&mut focus, target.focus);
         }
         let from = glide.map_or(target.shot, |g| g.at(now));
         *glide = Some(Glide {
@@ -2567,17 +2581,44 @@ mod tests {
             Focus::new(0.02, 0.2, 0.1, 0.35),
         );
         let mut focus = None;
-        refocus(&mut focus, None, 1.0);
+        refocus(&mut focus, None);
         assert!(focus.is_none(), "the first pages have none");
-        refocus(&mut focus, Some(origin), 1.0);
+        refocus(&mut focus, Some((origin, 1.0)));
         assert_eq!(focus.expect("on").now(), origin, "there at once");
-        refocus(&mut focus, Some(face), 1.0);
+        refocus(&mut focus, Some((face, 1.0)));
         let pull = focus.as_mut().expect("on");
         assert_eq!(pull.now(), origin);
         pull.step(0.5);
         assert!((pull.now().depth - 0.15).abs() < 1e-5);
-        refocus(&mut focus, None, 1.0);
+        refocus(&mut focus, None);
         assert!(focus.is_none(), "back on the first pages");
+    }
+
+    #[test]
+    fn the_creators_zoom_keeps_the_character_in_focus() {
+        let stand = [100.0, 5.0, -40.0];
+        // Two metres in front of the character, turned to them and tilted.
+        let eye = [102.0, 6.5, -40.0];
+        let face = Vec3::new(100.0, 6.6, -40.0);
+        let mut shot = CameraShot {
+            eye,
+            rotation: swtor_world::cutscene::look_rotation(eye, [100.0, 6.2, -40.0]),
+            fov_degrees: 70.0,
+        };
+        let distance = |shot: &CameraShot| {
+            let forward = viewer::model::bevy_turn(shot.rotation) * Vec3::NEG_Z;
+            (face - Vec3::from(shot.eye)).dot(forward) / 10.0
+        };
+        let mut focus = Focus::new(0.02, 0.2, 0.2, 0.25);
+        let before = focus.amount(distance(&shot));
+        let far = distance(&shot);
+        zoom_in(&mut shot, &mut focus, stand);
+        let near = distance(&shot);
+        assert!(near < far * 0.7, "the camera moved closer");
+        assert!((focus.amount(near) - before).abs() < 1e-3);
+        assert!(focus.amount(near) < 0.06);
+        // The focus of the mark itself would have blurred them.
+        assert!(Focus::new(0.02, 0.2, 0.2, 0.25).amount(near) > 0.2);
     }
 
     #[test]
