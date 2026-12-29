@@ -5402,6 +5402,63 @@ fn apply_sheet(me: &mut sim::Unit, sheet: &swtor_prep::stats::Sheet) {
     me.pace = u32::from(sheet.pace_percent);
 }
 
+/// Whether the player's basic attack reaches past melee. A ranged character
+/// aims where a melee one blocks.
+pub fn ranged_basic(g: &Game) -> bool {
+    g.world
+        .ability(g.basic)
+        .is_some_and(|d| d.range > sim::MELEE_REACH)
+}
+
+/// How a basic attack feels to aim, from the weapon it is made with. No
+/// class's basic attack uses the shotgun: a Scoundrel fires the pistol.
+pub fn weapon_feel(
+    weapon: swtor_combat_data::arsenal::Weapon,
+    basic: Option<&sim::AbilityDef>,
+) -> play::weapon_feel::WeaponFeel {
+    use play::weapon_feel::WeaponFeel;
+    use sim::resolve::Attack;
+    use swtor_combat_data::arsenal::Weapon;
+    let Some(basic) = basic.filter(|d| d.range > sim::MELEE_REACH) else {
+        return WeaponFeel::Melee;
+    };
+    if matches!(basic.attack, Attack::Force | Attack::Tech) {
+        return WeaponFeel::Caster;
+    }
+    match weapon {
+        Weapon::BlasterPistol | Weapon::DualBlasterPistols => WeaponFeel::Pistol,
+        Weapon::BlasterRifle => WeaponFeel::Rifle,
+        Weapon::SniperRifle => WeaponFeel::Sniper,
+        Weapon::AssaultCannon => WeaponFeel::Cannon,
+        // A Sage or a Sorcerer carries a lightsaber and attacks from afar.
+        Weapon::Lightsaber | Weapon::DualLightsabers | Weapon::DoubleBladedLightsaber => {
+            WeaponFeel::Caster
+        }
+    }
+}
+
+/// Tells the sim and the crosshair what the player fights with: whether the
+/// basic attack is ranged, how it feels to aim, and whether the character can
+/// use natural cover. It runs when a kit is put on and before every sim step,
+/// so a new class, discipline or player unit counts at once.
+pub fn sync_weapon_style(g: &mut Game) {
+    let gameplay = &g.menu.gameplay;
+    let class = kit_of(gameplay.loadout_key(), gameplay.discipline_key());
+    let covers = matches!(gameplay.advanced_key(), "sniper" | "gunslinger");
+    let ranged = ranged_basic(g);
+    g.weapon_feel = weapon_feel(class.weapon, g.world.ability(g.basic));
+    if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.ranged_style = ranged;
+        me.can_take_cover = covers;
+        // A new class does not keep the other kind's stance.
+        if ranged {
+            me.blocking = false;
+        } else {
+            me.aiming = false;
+        }
+    }
+}
+
 /// Gives the player the kit for a class and discipline: its bar, basic
 /// attack, health and resource, and a rotation that uses the bar's hardest
 /// hitters first. `level` is the character's own level, or `None` for the
@@ -5448,6 +5505,7 @@ pub fn arm_player(
     g.bar = play::bar::arrange(&g.bar_layout, &kit.bar);
     g.basic = kit.basic.unwrap_or(kit.bar[0]);
     g.known = kit.abilities.iter().map(|(def, _)| def.id).collect();
+    sync_weapon_style(g);
     (openhero_state::hooks().set_player_interrupt)(kit.interrupt);
     // The passives the character has at this level, for good: the last
     // kit's come off first.

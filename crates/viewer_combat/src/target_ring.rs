@@ -455,10 +455,10 @@ fn place(
         }
     }
     // Enemy telegraphs:
-    // - In Action Mode, render all 3 TelegraphKind cues from `g.action_telegraphs`
+    // - In the action style, render all 3 TelegraphKind cues from `g.action_telegraphs`
     //   (GroundArea/ConeArea with rising inner fill reaching border at impact ms,
     //   plus YellowSparks heavy-block and RedSparks bash-interrupt cues).
-    // - In Classic Mode (or fallback when no Action telegraphs exist), render red
+    // - In the other styles (or fallback when no Action telegraphs exist), render red
     //   rings under enemy ground-targeted casts and channels.
     struct RenderedTelegraph {
         point: [f32; 3],
@@ -468,7 +468,7 @@ fn place(
         fill_progress: f32,
     }
     let mut rendered: Vec<RenderedTelegraph> = Vec::new();
-    if g.world.rules.action && !g.action_telegraphs.is_empty() {
+    if g.style == viewer::options::CombatStyle::Action && !g.action_telegraphs.is_empty() {
         let now_ms = g.world.now;
         for t in g
             .action_telegraphs

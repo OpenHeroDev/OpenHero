@@ -225,7 +225,9 @@ pub(crate) fn use_next(g: &mut Game, locked: bool) -> Option<Event> {
     if !walking && !locked {
         walk_to_first(g);
     }
-    let moving = (walking && !g.world.rooted(PLAYER)) || g.queued.contains(&Intent::Jump);
+    // Taking cover can be a roll, which breaks a cast as a step does.
+    let leaves_the_spot = |i: &Intent| matches!(i, Intent::Jump | Intent::Cover(_));
+    let moving = (walking && !g.world.rooted(PLAYER)) || g.queued.iter().any(leaves_the_spot);
     let Some(first) = g.tactical.orders.first() else {
         auto_attack(g, moving, walking, locked);
         return None;
@@ -269,16 +271,27 @@ pub(crate) fn use_next(g: &mut Game, locked: bool) -> Option<Event> {
 }
 
 /// While paused: a new target counts at once, new uses are lined up, and a
-/// jump or a dodge is forgotten instead of happening when the fight goes on.
+/// jump, a dodge or a cover order is forgotten instead of happening when the
+/// fight goes on.
 fn paused_input(g: &mut Game) {
     collect(g);
     apply_targets(g);
-    g.queued
-        .retain(|i| !matches!(i, Intent::Jump | Intent::Dodge { .. } | Intent::Move { .. }));
+    g.queued.retain(|i| {
+        !matches!(
+            i,
+            Intent::Jump | Intent::Dodge { .. } | Intent::Move { .. } | Intent::Cover(_)
+        )
+    });
 }
 
+/// How fast the game goes while the ability wheel is open, with the option
+/// that slows it on.
+const WHEEL_SPEED: f32 = 0.25;
+
 /// Stops and starts the game's clock with the pause, and ends a pause that
-/// something else has overtaken. Runs after the frame's input.
+/// something else has overtaken. The open ability wheel slows the clock, and
+/// closes when something else takes the controls. That also ends the action
+/// style's block, aim, sprint and charge. Runs after the frame's input.
 pub fn run_clock(
     mut game: ResMut<Game>,
     mut clock: ResMut<Time<Virtual>>,
@@ -287,10 +300,26 @@ pub fn run_clock(
     picking: Option<Res<Picking>>,
     flash_input: Option<Res<FlashInputState>>,
 ) {
-    let busy = loading.is_some()
-        || area_load.is_some()
-        || picking.is_some()
-        || flash_input.is_some_and(|f| f.charselect_active);
+    let loads = loading.is_some() || area_load.is_some() || picking.is_some();
+    let (typing, selects) = flash_input
+        .as_deref()
+        .map_or((false, false), |f| (f.typing, f.charselect_active));
+    let busy = loads || selects;
+    // This also drops a choice that nothing has used yet.
+    let wheel = &game.ability_wheel;
+    if (wheel.open || wheel.chosen.is_some()) && (busy || typing || !wheel_allowed(&game)) {
+        game.ability_wheel.cancel();
+    }
+    // The preferences window lets go in `read_input`.
+    if game.style == CombatStyle::Action
+        && (busy || game.talk.is_some() || game.defeat.is_some() || game.creating || game.menu.open)
+    {
+        let_go(&mut game);
+        if game.talk.is_some() || game.menu.open || loads {
+            // The keys held now do not count when the player is back.
+            game.mapper.release_all();
+        }
+    }
     if game.tactical.paused {
         if busy || !may_pause(&game) {
             game.tactical.paused = false;
@@ -303,6 +332,11 @@ pub fn run_clock(
         clock.pause();
     } else if !paused && clock.is_paused() {
         clock.unpause();
+    }
+    let slow = game.ability_wheel.open && game.menu.gameplay.ability_wheel_slow;
+    let speed = if slow { WHEEL_SPEED } else { 1.0 };
+    if clock.relative_speed() != speed {
+        clock.set_relative_speed(speed);
     }
 }
 
@@ -317,7 +351,8 @@ mod tests {
     fn game(style: CombatStyle) -> Game {
         let mut g = openhero_state::new_game(false);
         g.style = style;
-        g.world.rules.action = false;
+        g.world
+            .set_rules(openhero_state::action_rules(style, &g.menu.gameplay));
         g.rig.mode = Mode::Classic;
         g.world.units.retain(|u| u.id == PLAYER);
         g.world
@@ -364,12 +399,42 @@ mod tests {
         }
     }
 
+    /// One frame of [`run_clock`]. Returns the clock's speed after it.
+    fn clock_after(app: &mut App) -> f32 {
+        use bevy::ecs::system::RunSystemOnce;
+        app.world_mut().run_system_once(run_clock).unwrap();
+        app.world().resource::<Time<Virtual>>().relative_speed()
+    }
+
+    #[test]
+    fn the_open_wheel_slows_the_clock_and_a_window_closes_it() {
+        let mut g = game(CombatStyle::Tactical);
+        g.menu.gameplay.ability_wheel = true;
+        g.menu.gameplay.ability_wheel_slow = true;
+        g.ability_wheel.open();
+        let mut app = App::new();
+        app.insert_resource(g)
+            .insert_resource(Time::<Virtual>::default());
+        assert_eq!(clock_after(&mut app), WHEEL_SPEED);
+        let mut g = app.world_mut().resource_mut::<Game>();
+        g.menu.gameplay.ability_wheel_slow = false;
+        assert_eq!(clock_after(&mut app), 1.0);
+        let mut g = app.world_mut().resource_mut::<Game>();
+        g.menu.gameplay.ability_wheel_slow = true;
+        g.ability_wheel.chosen = Some((0, None));
+        g.flash_window_open = true;
+        assert_eq!(clock_after(&mut app), 1.0);
+        let g = app.world().resource::<Game>();
+        assert!(!g.ability_wheel.open && g.ability_wheel.chosen.is_none());
+    }
+
     #[test]
     fn a_pause_takes_targets_and_actions_but_not_jumps() {
         let mut g = game(CombatStyle::Tactical);
         toggle_pause(&mut g);
         assert!(g.tactical.paused);
         g.queued.push(Intent::Jump);
+        g.queued.push(Intent::Cover(play::CoverOrder::Toggle));
         combat_input::press(&mut g, Press::Ability(HIT));
         paused_input(&mut g);
         assert_eq!(g.world.unit(PLAYER).unwrap().target, Some(FOE));

@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::spawn_ledger::{Fall, SpawnLedger};
+use play::CoverOrder;
 use swtor_story::placeables::rules::object_state;
+use viewer::options::CombatStyle;
 use viewer_area::area_stream::object_use;
 
 // Bevy system parameters are resources, not one argument list.
@@ -26,7 +28,11 @@ pub fn read_input(
         Res<bevy::input::mouse::AccumulatedMouseScroll>,
     ),
     (pads, time, real): (Query<&Gamepad>, Res<Time>, Res<Time<Real>>),
-    flash_input: Option<Res<openhero_state::FlashInputState>>,
+    (flash_input, windows, mut cover_hold): (
+        Option<Res<openhero_state::FlashInputState>>,
+        Query<&Window, With<PrimaryWindow>>,
+        Local<CoverHold>,
+    ),
 ) {
     let g = &mut *game;
     // A tactical pause stops the game's clock, but not the camera.
@@ -41,12 +47,16 @@ pub fn read_input(
     // The mouse wheel zooms the camera, as in SWTOR, unless the cursor is
     // over the HUD (which scrolls its own lists and the minimap's zoom) or
     // the character creator is open.
-    if scroll.delta.y != 0.0 && !g.creating && !g.hud_pointer && !g.menu.open && g.talk.is_none() {
+    // With the ability wheel open it turns that instead.
+    let notches = match scroll.unit {
+        bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,
+        bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y / 100.0,
+    };
+    if g.ability_wheel.open {
+        // Scrolling down goes to the next entry.
+        g.ability_wheel.scroll(-notches.round() as i32);
+    } else if notches != 0.0 && !g.creating && !g.hud_pointer && !g.menu.open && g.talk.is_none() {
         let tuned = viewer::tune::Movement::current();
-        let notches = match scroll.unit {
-            bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,
-            bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y / 100.0,
-        };
         let step = (1.0 + tuned.camera_zoom_step.max(0.0)).powf(-notches);
         g.zoom_target = (g.zoom_target * step).clamp(
             tuned.camera_zoom_min.max(0.0),
@@ -88,6 +98,8 @@ pub fn read_input(
         .as_deref()
         .map_or((false, false), |f| (f.typing, f.charselect_active));
     if g.flash_prefs_open || charselect_active || typing {
+        g.ability_wheel.cancel();
+        let_go(g);
         g.mapper.release_all();
         let released = g.mapper.finish(0.0);
         // Escape closes the preferences window, as SWTOR's does.
@@ -124,10 +136,7 @@ pub fn read_input(
     for k in keys.get_just_pressed() {
         g.mapper.press(Source::Key(key_name(*k)));
         // Optional ESO-style double-tap W/A/S/D Roll Dodge in Action Mode.
-        if g.rig.mode == Mode::Action
-            && g.world.rules.action
-            && g.menu.gameplay.action_double_tap_dodge
-        {
+        if action_camera(g) && g.world.rules.dodge && g.menu.gameplay.action_double_tap_dodge {
             let dir = match k {
                 KeyCode::KeyW => Some((0i8, 1i8)),
                 KeyCode::KeyS => Some((0, -1)),
@@ -138,9 +147,7 @@ pub fn read_input(
             if let Some(d) = dir
                 && let Some((dx, dy)) = g.action_double_tap.tap(d, g.world.now)
             {
-                if g.attack_charge.cancel().is_some() {
-                    g.queued.push(Intent::HeavyChargeCancel);
-                }
+                drop_charge(g);
                 let (x, y) = camera_relative(dx, dy, g.rig.yaw);
                 g.queued.push(Intent::Dodge { x, y });
             }
@@ -155,7 +162,7 @@ pub fn read_input(
         (MouseButton::Middle, 2),
     ] {
         // A click on the SWTOR HUD is the HUD's, not an attack or a turn.
-        if mouse.just_pressed(b) && !g.hud_pointer {
+        if mouse.just_pressed(b) && !g.hud_pointer && !click_is_taken(g, b) {
             g.mapper.press(Source::Mouse(i));
         }
         if mouse.just_released(b) {
@@ -172,7 +179,7 @@ pub fn read_input(
         g.steer_keys = play::steer::Keys {
             forward: axis(KeyCode::KeyS, KeyCode::KeyW),
             turn: axis(KeyCode::KeyA, KeyCode::KeyD),
-            strafe: if g.world.rules.action {
+            strafe: if g.style == CombatStyle::Action {
                 0.0
             } else {
                 axis(KeyCode::KeyQ, KeyCode::KeyE)
@@ -253,7 +260,8 @@ pub fn read_input(
     // camera and the character with it (the turn keys strafe), the left
     // button turns only the camera, and both together run forward. A press
     // that began on the HUD stays the HUD's.
-    let held = |b: MouseButton| mouse.pressed(b) && !g.hud_pointer;
+    // The ability wheel holds the camera still.
+    let held = |b: MouseButton| mouse.pressed(b) && !g.hud_pointer && !g.ability_wheel.open;
     let (left, right) = (held(MouseButton::Left), held(MouseButton::Right));
     g.mouse_steer = right;
     if g.rig.mode == Mode::Classic {
@@ -264,10 +272,21 @@ pub fn read_input(
         g.mouse_run = false;
     }
     let frame = g.mapper.finish(dt);
+    if g.ability_wheel.open {
+        let height = windows.single().map_or(1_080.0, |w| w.height().max(1.0));
+        let wheel = &mut g.ability_wheel;
+        wheel.point(motion.delta.x / height, motion.delta.y / height);
+        wheel.stick(frame.right_stick.0, frame.right_stick.1);
+        // The wheel can slow the game's clock, so it goes by the real one.
+        wheel.tick(real.delta_secs());
+    }
     act(g, &frame);
     // A slot clicked on the SWTOR HUD fires like its key. The HUD already
     // played the press, so it is not sent back as a key.
     for slot in std::mem::take(&mut g.hud_clicks) {
+        if g.ability_wheel.open {
+            continue;
+        }
         if let Some(id) = g.bar.get(slot as usize).copied() {
             press(g, Press::Ability(id));
         }
@@ -292,12 +311,14 @@ pub fn read_input(
         g.movement = (0.0, 0.0);
     } else {
         steer(g, &frame, dt);
+        cover_hold.step(g);
         crate::tactical::keep_walking(g);
     }
     g.frame = frame;
     if g.menu.open || g.flash_prefs_open {
         // The menu takes over: let go of everything held (running,
         // blocking, a held attack) as if each button were released.
+        let_go(g);
         g.mapper.release_all();
         let released = g.mapper.finish(0.0);
         act(
@@ -365,6 +386,10 @@ pub fn menu_input(
     for pad in pads {
         let lt = pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0) > 0.5;
         let rt = pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0) > 0.5;
+        // Bevy calls the bumpers "triggers" and the triggers "triggers 2".
+        // `Menu::capture` keeps only the modifiers the pad's profile uses.
+        let lb = pad.pressed(GamepadButton::LeftTrigger);
+        let rb = pad.pressed(GamepadButton::RightTrigger);
         for b in pad.digital().get_just_pressed() {
             let nav = match b {
                 GamepadButton::DPadUp => Some(Nav::Up),
@@ -381,7 +406,7 @@ pub fn menu_input(
                 if *b == GamepadButton::Start {
                     navs.push(Nav::Back);
                 } else if let Some(p) = pad_button(*b) {
-                    captured = captured.or(Some((Source::Pad(p), Modifiers { lt, rt })));
+                    captured = captured.or(Some((Source::Pad(p), Modifiers { lt, rt, lb, rb })));
                 } else if *b == GamepadButton::RightTrigger2 {
                     captured = captured.or(Some((
                         Source::Pad(input::PadButton::RightTrigger),
@@ -406,6 +431,10 @@ pub fn menu_input(
             Outcome::StyleChanged => {
                 let style = g.menu.style;
                 (openhero_state::hooks().set_style)(g, style, true);
+            }
+            Outcome::ActionRulesChanged => {
+                g.world
+                    .set_rules(openhero_state::action_rules(g.style, &g.menu.gameplay));
             }
             Outcome::PlayerChanged => {
                 switch_test_player(
@@ -1399,12 +1428,14 @@ pub fn click_target(
     /// How far the mouse may travel during a click, in pixels.
     const CLICK_SLOP: f32 = 6.0;
     let g = &mut *game;
-    if mouse.just_pressed(MouseButton::Left) && !g.hud_pointer {
+    // A click with the ability wheel open is not on the world.
+    let taken = g.hud_pointer || g.ability_wheel.open;
+    if mouse.just_pressed(MouseButton::Left) && !taken {
         *press_left = Some(0.0);
     } else if let Some(travel) = press_left.as_mut() {
         *travel += motion.delta.length();
     }
-    if mouse.just_pressed(MouseButton::Right) && !g.hud_pointer {
+    if mouse.just_pressed(MouseButton::Right) && !taken {
         *press_right = Some(0.0);
     } else if let Some(travel) = press_right.as_mut() {
         *travel += motion.delta.length();
@@ -1415,7 +1446,7 @@ pub fn click_target(
         && press_right
             .take()
             .is_some_and(|travel| travel <= CLICK_SLOP);
-    if g.hud_pointer
+    if taken
         || (g.rig.mode == Mode::Action && g.rig.cursor_free)
         || g.menu.open
         || g.flash_prefs_open
@@ -2631,10 +2662,217 @@ pub fn interact(
     }
 }
 
-/// Whether the player's basic attack is ranged (> 4.5 m reach), used to select
-/// melee (1200 ms) vs ranged (1400 ms) Full Heavy Attack charge duration.
-fn is_ranged_basic(g: &Game) -> bool {
-    g.world.ability(g.basic).is_some_and(|d| d.range > 450)
+/// Whether the action style's camera and controls are in use. The style can
+/// also be played with the classic camera.
+pub fn action_camera(g: &Game) -> bool {
+    g.rig.mode == Mode::Action && g.style == CombatStyle::Action
+}
+
+/// Whether the attack button makes light attacks and charges heavy ones. If
+/// not, holding it repeats the basic attack.
+fn charges_attacks(g: &Game) -> bool {
+    action_camera(g) && g.world.rules.light_heavy && !g.menu.gameplay.action_hold_repeat_light
+}
+
+/// Whether a melee character holds the block button and can block at all.
+fn guarding(g: &Game, f: &Frame) -> bool {
+    action_camera(g) && g.world.rules.block && !ranged_basic(g) && f.held.contains(&Action::Block)
+}
+
+/// Drops a heavy attack that is charging.
+fn drop_charge(g: &mut Game) {
+    if g.attack_charge.cancel().is_some() {
+        g.queued.push(Intent::HeavyChargeCancel);
+    }
+}
+
+/// The attack button goes down, or a block ends while it is still held.
+fn begin_attack(g: &mut Game) {
+    if charges_attacks(g) {
+        sync_attack_charge_tunables(g);
+        g.attack_charge.press(g.world.now, ranged_basic(g));
+    } else {
+        g.repeat.press();
+    }
+}
+
+/// The block button goes down in the action camera. A ranged character aims
+/// instead of blocking.
+fn raise_guard(g: &mut Game, f: &Frame) {
+    if ranged_basic(g) {
+        g.action_weapon_drawn = true;
+        g.queued.push(Intent::Aim(true));
+    } else if g.world.rules.block {
+        g.action_weapon_drawn = true;
+        drop_charge(g);
+        let frees = g.world.rules.break_free && player_is_cced(g);
+        g.queued.push(if frees && f.held.contains(&Action::Attack) {
+            Intent::BreakFree
+        } else {
+            Intent::Block(true)
+        });
+    }
+}
+
+/// Rolls the way the player moves, or backwards when they stand still.
+fn roll(g: &mut Game) {
+    drop_charge(g);
+    let (x, y) = if g.movement == (0.0, 0.0) {
+        camera_relative(0.0, -1.0, g.rig.yaw)
+    } else {
+        g.movement
+    };
+    g.queued.push(Intent::Dodge { x, y });
+}
+
+/// Ends the action style's block, aim, sprint, charge and held attack, when
+/// something else takes the controls. It changes the player's unit itself
+/// instead of queueing intents, because the sim stands still in a
+/// conversation or on a loading screen. Calling it again changes nothing.
+pub(crate) fn let_go(g: &mut Game) {
+    if g.style != CombatStyle::Action {
+        return;
+    }
+    g.queued.retain(|i| {
+        !matches!(
+            i,
+            Intent::Block(true)
+                | Intent::Aim(true)
+                | Intent::Sprint(true)
+                | Intent::HeavyChargeStart
+        )
+    });
+    g.attack_charge.cancel();
+    g.repeat.release();
+    for held in [Action::Attack, Action::Block, Action::Sprint] {
+        g.frame.held.remove(&held);
+    }
+    if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.blocking = false;
+        me.aiming = false;
+        me.action_sprinting = false;
+        me.heavy_charge_started_at = None;
+    }
+}
+
+/// Whether a mouse click already has a use, so it is no key press: the
+/// ability wheel is open, the action camera's cursor is free, or the click
+/// confirms or cancels the action style's ground placement ([`ground_aim`]).
+fn click_is_taken(g: &Game, button: MouseButton) -> bool {
+    g.ability_wheel.open
+        || (g.rig.mode == Mode::Action && g.rig.cursor_free)
+        || (g.style == CombatStyle::Action
+            && g.ground_aim.is_some()
+            && matches!(button, MouseButton::Left | MouseButton::Right))
+}
+
+/// What the block button still held asks for this tick. A stun or a roll
+/// ends a block or an aim, and it starts again when they are over. A block
+/// that broke for want of endurance stays down until the next press. `busy`
+/// is whether the player was stunned or rolling on the last tick.
+fn hold_guard(g: &Game, busy: &mut bool) -> Option<Intent> {
+    let me = g.world.unit(PLAYER)?;
+    let was_busy = std::mem::replace(busy, me.staggered(g.world.now) || me.dodge.is_some());
+    if *busy
+        || !me.alive()
+        || !action_camera(g)
+        || g.rig.cursor_free
+        || !g.frame.held.contains(&Action::Block)
+    {
+        return None;
+    }
+    if me.ranged_style {
+        (!me.aiming && !me.action_sprinting).then_some(Intent::Aim(true))
+    } else {
+        (was_busy && !me.blocking && g.world.rules.block).then_some(Intent::Block(true))
+    }
+}
+
+/// The cover key. In the action camera it goes to the marked spot, from
+/// another spot too. With no mark it leaves cover, or crouches in place.
+/// Elsewhere it is SWTOR's own key: the nearest spot, or crouch, or leave.
+fn cover_key(g: &mut Game) {
+    let me = g.world.unit(PLAYER);
+    let order = if !action_camera(g) {
+        CoverOrder::Toggle
+    } else if let Some(spot) = g
+        .cover_mark
+        .filter(|_| me.is_some_and(|u| u.can_take_cover))
+    {
+        CoverOrder::Take(spot)
+    } else if me.is_some_and(|u| u.in_cover) {
+        CoverOrder::Leave
+    } else {
+        CoverOrder::Crouch
+    };
+    g.queued.push(Intent::Cover(order));
+}
+
+/// Keeps a player who ran into natural cover there. The keys they held while
+/// they pressed the cover key would walk them straight out again, so those do
+/// nothing until the player lets go of them.
+#[derive(Default)]
+pub struct CoverHold {
+    spot: Option<usize>,
+    held: bool,
+}
+
+impl CoverHold {
+    /// One frame, after the keys were turned into movement.
+    fn step(&mut self, g: &mut Game) {
+        let spot = g
+            .world
+            .unit(PLAYER)
+            .filter(|u| u.in_cover)
+            .and_then(|u| u.cover_point);
+        if spot != self.spot {
+            self.held = spot.is_some();
+            self.spot = spot;
+            if self.held {
+                g.autorun = false;
+            }
+        }
+        self.held &= g.movement != (0.0, 0.0);
+        if self.held {
+            g.movement = (0.0, 0.0);
+        }
+    }
+}
+
+/// The way the player's body faces in natural cover: the way the cover does.
+/// `None` out of it, and while the player aims, attacks or turns by hand.
+fn cover_yaw(g: &Game) -> Option<f32> {
+    let me = g.world.unit(PLAYER).filter(|u| u.in_cover)?;
+    let facing = me.cover_facing_deg?;
+    let turns = g.rig.mode == Mode::Classic && (g.mouse_steer || g.steer_keys.turn != 0.0);
+    let busy = turns
+        || g.menu.gameplay.autoplay
+        || me.aiming
+        || g.repeat.is_held()
+        || me.heavy_charge_started_at.is_some()
+        || me.caster.activating.is_some()
+        || me.gcd_until > g.world.now;
+    (!busy).then(|| (facing as f32).to_radians())
+}
+
+/// Turns `yaw` toward `to` by at most `most` radians, the short way round.
+fn turn_toward(yaw: f32, to: f32, most: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let delta = (to - yaw + PI).rem_euclid(TAU) - PI;
+    (yaw + delta.clamp(-most, most)).rem_euclid(TAU)
+}
+
+/// Whether the ability wheel may be open now. A window, a menu, a
+/// conversation, a defeat or a stun closes it, and it then uses nothing.
+pub(crate) fn wheel_allowed(g: &Game) -> bool {
+    g.menu.gameplay.ability_wheel
+        && !g.menu.open
+        && !g.flash_prefs_open
+        && !g.flash_window_open
+        && g.talk.is_none()
+        && g.defeat.is_none()
+        && !g.creating
+        && !player_is_cced(g)
 }
 
 /// Whether the player is currently hard crowd-controlled (stunned, knocked down,
@@ -2745,16 +2983,30 @@ fn sync_attack_charge_tunables(g: &mut Game) {
 /// A frame's actions, as intents and camera changes.
 pub fn act(g: &mut Game, f: &Frame) {
     g.bar_keys.clear();
-    let action_mode = g.rig.mode == Mode::Action && g.world.rules.action;
-    let eso_dual_bar = action_mode
-        && g.menu.gameplay.action_bar_style == input::options::ActionBarStyle::EsoDual5Plus1;
+    let camera = action_camera(g);
+    let wheel_open = g.ability_wheel.open;
+    let eso_dual_bar =
+        camera && g.menu.gameplay.action_bar_style == input::options::ActionBarStyle::EsoDual5Plus1;
     if eso_dual_bar {
         ensure_action_bars_populated(g);
     }
     for a in &f.pressed {
+        // The open ability wheel holds these back. A gamepad still reports a
+        // slot for a face button pressed with both bumpers held.
+        if wheel_open
+            && matches!(
+                a,
+                Action::Attack | Action::Bash | Action::Rotation | Action::Slot { .. }
+            )
+        {
+            continue;
+        }
         match *a {
             // The action camera belongs to the action style.
-            Action::ToggleActionCamera if g.world.rules.action => g.rig.toggle(),
+            Action::ToggleActionCamera if g.style == CombatStyle::Action => {
+                let_go(g);
+                g.rig.toggle();
+            }
             Action::SwapShoulder if g.rig.mode == Mode::Action => {
                 g.menu.gameplay.action_shoulder_left = !g.menu.gameplay.action_shoulder_left;
                 g.rig.swap_shoulder();
@@ -2763,14 +3015,12 @@ pub fn act(g: &mut Game, f: &Frame) {
                 let side = &mut g.menu.gameplay.camera_side_offset;
                 *side = -*side;
             }
-            Action::BarSwap if action_mode => {
+            Action::BarSwap if camera => {
                 ensure_action_bars_populated(g);
                 g.action_bars.swap_cooldown_ms =
                     viewer::tune::ActionMode::current().bar_swap_cooldown_ms as u64;
                 if g.action_bars.swap(g.world.now) {
-                    if g.attack_charge.cancel().is_some() {
-                        g.queued.push(Intent::HeavyChargeCancel);
-                    }
+                    drop_charge(g);
                     if let (Some(ui_ev), _) = openhero_state::action_cue_events(
                         openhero_state::ActionSoundCue::BarSwapShift,
                     ) {
@@ -2783,14 +3033,12 @@ pub fn act(g: &mut Game, f: &Frame) {
                     g.log.push(format!("bar swap: {side}"));
                 }
             }
-            Action::Bash if action_mode => {
+            Action::Bash if g.world.rules.bash => {
                 g.action_weapon_drawn = true;
-                if g.attack_charge.cancel().is_some() {
-                    g.queued.push(Intent::HeavyChargeCancel);
-                }
+                drop_charge(g);
                 g.queued.push(Intent::Bash);
             }
-            Action::BreakFree if action_mode => {
+            Action::BreakFree if g.world.rules.break_free => {
                 g.action_weapon_drawn = true;
                 g.queued.push(Intent::BreakFree);
             }
@@ -2823,23 +3071,18 @@ pub fn act(g: &mut Game, f: &Frame) {
                 }
             }
             Action::Attack => {
-                if action_mode {
+                if camera {
                     g.action_weapon_drawn = true;
-                    if f.held.contains(&Action::Block) {
-                        if player_is_cced(g) {
-                            g.queued.push(Intent::BreakFree);
-                        } else {
-                            if g.attack_charge.cancel().is_some() {
-                                g.queued.push(Intent::HeavyChargeCancel);
-                            }
-                            g.queued.push(Intent::Bash);
-                        }
-                    } else if g.menu.gameplay.action_hold_repeat_light {
-                        g.repeat.press();
-                    } else {
-                        sync_attack_charge_tunables(g);
-                        g.attack_charge.press(g.world.now, is_ranged_basic(g));
+                    if !guarding(g, f) {
+                        begin_attack(g);
+                    } else if g.world.rules.break_free && player_is_cced(g) {
+                        g.queued.push(Intent::BreakFree);
+                    } else if g.world.rules.bash {
+                        drop_charge(g);
+                        g.queued.push(Intent::Bash);
                     }
+                    // Without the bash rule the click waits: the attack
+                    // starts when the block ends, if the button is held.
                 } else if g.tactical.paused {
                     press(g, Press::Ability(g.basic));
                 } else {
@@ -2894,7 +3137,7 @@ pub fn act(g: &mut Game, f: &Frame) {
                         g.bar_keys.push((slot + 1, true));
                     }
                     if let Some(id) = g.bar.get(i).copied() {
-                        if action_mode
+                        if camera
                             && g.world.ability(id).is_some_and(is_ground_ability)
                             && g.menu.gameplay.quick_cast_ground
                                 == input::options::QuickCastGround::Automatic
@@ -2906,12 +3149,6 @@ pub fn act(g: &mut Game, f: &Frame) {
                 }
             }
             Action::TargetNext | Action::TargetPrevious | Action::TargetNearest => {
-                // In Action Mode, Tab (`TargetNext`) assigns/toggles ESO-style
-                // Target Focus on the soft-targeted enemy if one is under the reticle.
-                if action_mode && *a == Action::TargetNext && g.soft.current.is_some() {
-                    g.soft.toggle_focus(g.soft.current);
-                    continue;
-                }
                 let me = g
                     .world
                     .unit(PLAYER)
@@ -2936,6 +3173,14 @@ pub fn act(g: &mut Game, f: &Frame) {
                     g.picked_npc = None;
                 }
                 g.soft.current = t;
+                if camera {
+                    // Without a lock, an enemy away from the crosshair would
+                    // drop on the next frame.
+                    match t {
+                        Some(t) => g.soft.lock_on(t),
+                        None => g.soft.locked = false,
+                    }
+                }
                 g.queued.push(Intent::SetTarget(t));
             }
             Action::TargetSelf => {
@@ -2954,17 +3199,21 @@ pub fn act(g: &mut Game, f: &Frame) {
                 g.focus_target = cur;
                 g.picked_npc = None;
                 g.soft.current = old;
+                if camera {
+                    // As for the next-target key: only a lock keeps an enemy
+                    // that is away from the crosshair.
+                    match old.filter(|t| g.world.unit(*t).is_some_and(|u| u.hostile)) {
+                        Some(t) => g.soft.lock_on(t),
+                        None => g.soft.locked = false,
+                    }
+                }
                 g.queued.push(Intent::SetTarget(old));
                 g.log.push(match cur {
                     Some(f) => format!("focus target set to #{}", f.0),
                     None => "focus target cleared".into(),
                 });
             }
-            Action::TakeCover => {
-                g.world.toggle_cover(PLAYER);
-                let on = g.world.unit(PLAYER).is_some_and(|u| u.in_cover);
-                g.log.push(if on { "cover on" } else { "cover off" }.into());
-            }
+            Action::TakeCover => cover_key(g),
             Action::CameraReset => {
                 g.rig.reset_behind(g.facing);
             }
@@ -2980,42 +3229,28 @@ pub fn act(g: &mut Game, f: &Frame) {
                 );
             }
             Action::LockTarget => {
-                if action_mode {
-                    g.soft.toggle_focus(g.soft.current);
-                } else {
-                    g.soft.toggle_lock();
+                let before = g.soft.current;
+                g.soft.toggle_lock();
+                if g.soft.current != before {
+                    // The lock moved to the enemy under the crosshair.
+                    g.queued.push(Intent::SetTarget(g.soft.current));
                 }
             }
             Action::ClearTarget => {
                 g.soft.current = None;
-                g.soft.focus = None;
                 g.soft.locked = false;
                 g.picked_npc = None;
                 g.queued.push(Intent::SetTarget(None));
             }
             Action::Dodge => {
-                if action_mode && g.attack_charge.cancel().is_some() {
-                    g.queued.push(Intent::HeavyChargeCancel);
+                if g.world.rules.dodge {
+                    roll(g);
                 }
-                let (x, y) = if g.movement == (0.0, 0.0) {
-                    camera_relative(0.0, -1.0, g.rig.yaw)
-                } else {
-                    g.movement
-                };
-                g.queued.push(Intent::Dodge { x, y });
             }
             Action::Jump => {
                 // ESO gamepad chord: LeftTrigger (Block) + South (Jump) -> Roll Dodge.
-                if action_mode && f.held.contains(&Action::Block) {
-                    if g.attack_charge.cancel().is_some() {
-                        g.queued.push(Intent::HeavyChargeCancel);
-                    }
-                    let (x, y) = if g.movement == (0.0, 0.0) {
-                        camera_relative(0.0, -1.0, g.rig.yaw)
-                    } else {
-                        g.movement
-                    };
-                    g.queued.push(Intent::Dodge { x, y });
+                if camera && g.world.rules.dodge && f.held.contains(&Action::Block) {
+                    roll(g);
                 } else {
                     g.queued.push(Intent::Jump);
                 }
@@ -3032,7 +3267,7 @@ pub fn act(g: &mut Game, f: &Frame) {
                     .push(if g.walking { "walk on" } else { "walk off" }.into());
             }
             Action::Sprint => {
-                if action_mode {
+                if camera && g.world.rules.sprint {
                     g.queued.push(Intent::Sprint(true));
                 } else {
                     g.sprinting = !g.sprinting;
@@ -3048,28 +3283,24 @@ pub fn act(g: &mut Game, f: &Frame) {
             }
             // In the classic camera the right mouse button orbits; it only
             // blocks in the action camera (Q blocks in both).
+            Action::Block if camera => raise_guard(g, f),
             Action::Block if !(g.rig.mode == Mode::Classic && g.orbit) => {
-                if action_mode {
-                    g.action_weapon_drawn = true;
-                    if g.attack_charge.cancel().is_some() {
-                        g.queued.push(Intent::HeavyChargeCancel);
-                    }
-                    if player_is_cced(g) && f.held.contains(&Action::Attack) {
-                        g.queued.push(Intent::BreakFree);
-                    } else {
-                        g.queued.push(Intent::Block(true));
-                    }
-                } else {
-                    g.queued.push(Intent::Block(true));
-                }
+                g.queued.push(Intent::Block(true));
+            }
+            Action::AbilityWheel if !wheel_open && wheel_allowed(g) => {
+                drop_charge(g);
+                g.ability_wheel.open();
             }
             _ => {}
         }
     }
     for a in &f.released {
         match *a {
+            // One button went up and another went down in the same frame, so
+            // the player still holds it.
+            Action::Attack | Action::Block | Action::Sprint if f.held.contains(a) => {}
             Action::Attack => {
-                if action_mode && !g.menu.gameplay.action_hold_repeat_light {
+                if charges_attacks(g) {
                     let basic = g.basic;
                     let attack_aim = aim_for(g, basic);
                     if let Some(ev) = g.attack_charge.release(g.world.now) {
@@ -3106,8 +3337,32 @@ pub fn act(g: &mut Game, f: &Frame) {
                 }
                 g.repeat.release();
             }
-            Action::Block => g.queued.push(Intent::Block(false)),
-            Action::Sprint if action_mode => g.queued.push(Intent::Sprint(false)),
+            Action::Block => {
+                let ranged = camera && ranged_basic(g);
+                g.queued.push(if ranged {
+                    Intent::Aim(false)
+                } else {
+                    Intent::Block(false)
+                });
+                // The attack that waited for the block to end starts now.
+                if camera
+                    && !ranged
+                    && g.world.rules.block
+                    && !wheel_open
+                    && !g.rig.cursor_free
+                    && f.held.contains(&Action::Attack)
+                {
+                    begin_attack(g);
+                }
+            }
+            Action::Sprint if g.world.rules.sprint => g.queued.push(Intent::Sprint(false)),
+            Action::AbilityWheel => {
+                if wheel_allowed(g) {
+                    g.ability_wheel.release();
+                } else if g.ability_wheel.open {
+                    g.ability_wheel.cancel();
+                }
+            }
             Action::Rotation if eso_dual_bar => {
                 if let Some((5, ability)) = g.action_ground_held
                     && g.ground_aim == Some(ability)
@@ -3143,14 +3398,27 @@ pub fn act(g: &mut Game, f: &Frame) {
     }
     if g.rig.mode == Mode::Action {
         // An open menu frees the cursor too, so it can be clicked.
+        let was_free = g.rig.cursor_free;
         g.rig.cursor_free = f.held.contains(&Action::ShowCursor)
             || g.rig.cursor_released
             || g.menu.open
             || g.flash_prefs_open
             || g.flash_window_open;
+        if g.rig.cursor_free && !was_free {
+            // The mouse is the interface's now. A ranged character whose aim
+            // key stays held aims again once the cursor is locked.
+            for button in 0..=2 {
+                g.mapper.release(Source::Mouse(button));
+            }
+            let_go(g);
+        }
     }
-    let from_pad = f.last_device == Device::Gamepad;
-    g.rig.look(f.look.0, f.look.1, g.orbit, from_pad);
+    // The ability wheel has the mouse and the right stick while it is open,
+    // and on the frame it closes.
+    if !wheel_open && !g.ability_wheel.open {
+        let from_pad = f.last_device == Device::Gamepad;
+        g.rig.look(f.look.0, f.look.1, g.orbit, from_pad);
+    }
 }
 
 /// Turns this frame's movement input into the player's movement, facing and
@@ -3185,7 +3453,10 @@ pub fn steer(g: &mut Game, f: &Frame, dt: f32) {
     } else {
         1.0
     };
-    g.rig.distance += (g.zoom_target - g.rig.distance) * k;
+    // The aim zoom shortens the distance on top of that ([`ease_aim_zoom`]).
+    let scale = g.aim_zoom.boom_scale(&g.weapon_feel.values());
+    let unzoomed = g.rig.distance / scale;
+    g.rig.distance = (unzoomed + (g.zoom_target - unzoomed) * k) * scale;
     let rates = Rates {
         turn: tuned.keyboard_turn_degrees.to_radians(),
         backpedal: tuned.backpedal_share,
@@ -3225,6 +3496,97 @@ pub fn steer(g: &mut Game, f: &Frame, dt: f32) {
         g.movement = camera_relative(x, y, g.rig.yaw);
     } else {
         g.movement = camera_relative(f.movement.0, f.movement.1, g.rig.yaw);
+    }
+}
+
+/// Zooms in while a ranged character aims in the action camera, and out again
+/// after. The distance the player chose (`g.zoom_target`) stays as it is.
+fn ease_aim_zoom(g: &mut Game, dt: f32) {
+    let feel = g.weapon_feel.values();
+    let aiming = action_camera(g)
+        && g.talk.is_none()
+        && g.world.unit(PLAYER).is_some_and(|u| u.aiming && u.alive());
+    let unzoomed = g.rig.distance / g.aim_zoom.boom_scale(&feel);
+    g.aim_zoom.step(aiming, dt);
+    g.rig.distance = unzoomed * g.aim_zoom.boom_scale(&feel);
+}
+
+/// The most that shots open the crosshair (`Game::reticle_bloom`).
+const BLOOM_MAX: f32 = 1.5;
+
+/// The abilities the player let off in the sim step just made: an instant
+/// one as it was used, a cast as it filled, and a channel at each of its
+/// ticks. `before` is what the player was casting before the step.
+fn player_shots(w: &World, before: Option<swtor_prep::combat::Activating>) -> Vec<AbilityId> {
+    use swtor_prep::combat::Activation;
+    let after = w.unit(PLAYER).and_then(|u| u.caster.activating);
+    let id_of = |index: u32| w.abilities.get(index as usize).map(|d| d.id);
+    let mut shots: Vec<AbilityId> = w
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Used { by, ability, .. } if *by == PLAYER => Some(*ability),
+            _ => None,
+        })
+        // A cast or a channel that only began has not gone off yet.
+        .filter(|ability| after.is_none_or(|a| id_of(a.ability) != Some(*ability)))
+        .collect();
+    let same = |a: &swtor_prep::combat::Activating, b: &swtor_prep::combat::Activating| {
+        a.ability == b.ability && a.started == b.started
+    };
+    // A channel under way ticked since the last step.
+    if let Some(a) = after {
+        let fired = before.filter(|b| same(b, &a)).map_or(0, |b| b.fired);
+        if a.fired > fired {
+            shots.extend(id_of(a.ability));
+        }
+    }
+    // What was under way is over, and nothing broke it.
+    if let Some(b) = before
+        && after.is_none_or(|a| !same(&a, &b))
+        && let Some(id) = id_of(b.ability)
+    {
+        let broken = w.events.iter().any(|e| {
+            matches!(e, Event::CastBroken { by, ability } if *by == PLAYER && *ability == id)
+                || matches!(e, Event::Interrupted { who, ability, .. } if *who == PLAYER && *ability == id)
+        });
+        let last = match b.activation {
+            Activation::Cast { .. } => true,
+            Activation::Channel { ticks, .. } => b.fired < ticks,
+        };
+        if last && !broken {
+            shots.push(id);
+        }
+    }
+    shots
+}
+
+/// Shows the kick of the player's own shots: the camera jumps up a little
+/// and settles, and the crosshair opens. Only the drawn camera moves
+/// ([`sync`]). The rig, which every shot is aimed by, does not.
+fn show_recoil(g: &mut Game, shots: &[AbilityId]) {
+    if !action_camera(g) {
+        return;
+    }
+    let feel = g.weapon_feel.values();
+    let caster = g.weapon_feel == play::weapon_feel::WeaponFeel::Caster;
+    let fired = shots
+        .iter()
+        .filter_map(|id| g.world.ability(*id))
+        .filter(|d| {
+            let strikes = d.damage > 0 || !d.follow_ups.is_empty() || !d.off_hand.is_empty();
+            // A thrown grenade does not kick the gun.
+            let weapon = caster || d.attack == sim::resolve::Attack::Ranged;
+            strikes && weapon && d.range > sim::MELEE_REACH
+        })
+        .count();
+    if fired == 0 {
+        return;
+    }
+    g.reticle_bloom = (g.reticle_bloom + feel.bloom_per_shot * fired as f32).min(BLOOM_MAX);
+    if feel.recoil_kick_deg > g.action_camera_shake {
+        g.action_camera_shake = feel.recoil_kick_deg;
+        g.action_camera_shake_phase = 0.0;
     }
 }
 
@@ -3324,7 +3686,12 @@ pub fn press(g: &mut Game, p: Press) {
 /// SWTOR Auto-Target Closest Enemy: when activating an offensive ability with
 /// no living hostile target selected, pick the nearest hostile enemy within
 /// targeting range (at least 40 m) and clear any friendly NPC selection.
+/// In the action camera the player's own aim picks the target, so it does
+/// nothing there.
 fn auto_target_for_attack(g: &mut Game, ability: AbilityId) -> Option<EntityId> {
+    if action_camera(g) {
+        return None;
+    }
     let tuned = viewer::tune::Movement::current();
     if !(g.menu.gameplay.auto_target_closest && tuned.auto_target_closest > 0.5) {
         return None;
@@ -3417,6 +3784,28 @@ fn clamp_ground_point_to_ability(g: &Game, ability: AbilityId, mut pt: [f32; 3])
     pt
 }
 
+/// The spot under the current target, for a harmful ground ability in the
+/// action camera with `action_ground_on_target` on. `None` when there is no
+/// enemy to put it on or the enemy is out of reach: the player then places it.
+fn ground_on_target(g: &Game, ability: AbilityId) -> Option<Aim> {
+    if !action_camera(g) || !g.menu.gameplay.action_ground_on_target {
+        return None;
+    }
+    if g.world.ability(ability)?.heal.is_some() {
+        return None;
+    }
+    let target = g.soft.current.and_then(|t| g.world.unit(t))?;
+    if !target.hostile || !target.alive() {
+        return None;
+    }
+    let aim = ground_aim_at(viewer::to_bevy(target.position).to_array());
+    let reached = !matches!(
+        g.world.check_aim(PLAYER, ability, aim),
+        Err(Refusal::OutOfRange | Refusal::TooClose)
+    );
+    reached.then_some(aim)
+}
+
 pub fn fire(g: &mut Game, p: Press) {
     let ability = match p {
         Press::Ability(a) => Some(a),
@@ -3427,6 +3816,15 @@ pub fn fire(g: &mut Game, p: Press) {
     let ground = g.world.ability(ability).is_some_and(is_ground_ability);
     if ground {
         let now = g.world.now;
+        // The option to put ground abilities on the current target. It goes
+        // before every way of placing them by hand.
+        if let Some(aim) = ground_on_target(g, ability) {
+            g.ground_aim = None;
+            g.ground_point = None;
+            g.action_ground_held = None;
+            g.queued.push(Intent::Use { ability, aim });
+            return;
+        }
         // Action Mode QuickCastGround:
         // - On: instant cast at the reticle's ground point, clamped to [min_range, max_range].
         // - Automatic: arm on press, cast immediately on key release (handled in `act`).
@@ -3494,7 +3892,7 @@ pub fn fire(g: &mut Game, p: Press) {
     }
     let aim = aim_for(g, ability);
     // Automatic soft-aim assist in Action Mode: smoothly orient the character
-    // toward the active soft target or Target Focus without jerking camera yaw.
+    // toward the target without jerking camera yaw.
     if g.rig.mode == Mode::Action
         && let Aim::Target(tid) = aim
         && let (Some(me), Some(tu)) = (g.world.unit(PLAYER), g.world.unit(tid))
@@ -3524,6 +3922,10 @@ pub fn ground_aim(
         && g.menu.gameplay.quick_cast_ground == input::options::QuickCastGround::On;
     let armed_ability = g.ground_aim;
     if armed_ability.is_none() && !instant_track {
+        return;
+    }
+    // The ability wheel has the mouse.
+    if g.ability_wheel.open {
         return;
     }
     if g.talk.is_some() || g.menu.open || g.flash_prefs_open || g.creating {
@@ -3564,19 +3966,19 @@ pub fn ground_aim(
         .ok()
         .and_then(|p| *p)
         .map(|f| f * Vec2::new(window.width(), window.height()));
-    let cursor = scripted
-        .or_else(|| {
-            (!g.rig.cursor_free && g.rig.mode == Mode::Action)
-                .then_some(Vec2::new(window.width() * 0.5, window.height() * 0.5))
-        })
-        .or_else(|| window.cursor_position());
-    let Some(cursor) = cursor else { return };
-    let Ok(ray) = camera.viewport_to_world(at, cursor) else {
-        return;
-    };
-    let origin = ray.origin;
-    let dir = Vec3::from(ray.direction);
     let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+    let (origin, dir) = if scripted.is_none() && !g.rig.cursor_free && g.rig.mode == Mode::Action {
+        // The crosshair, without the recoil that the drawn camera shows.
+        crosshair_ray(g, &walk)
+    } else {
+        let Some(cursor) = scripted.or_else(|| window.cursor_position()) else {
+            return;
+        };
+        let Ok(ray) = camera.viewport_to_world(at, cursor) else {
+            return;
+        };
+        (ray.origin, Vec3::from(ray.direction))
+    };
     // When tracking live reticle floor for `QuickCastGround::On` (no armed
     // ability), keep the floor point unclamped up to 35 m so `fire()` clamps
     // to the actual ground ability's `[min_range, max_range]`.
@@ -3625,8 +4027,9 @@ pub fn ground_aim(
 }
 
 /// Where an ability goes. The classic camera: the current target. The
-/// action camera: Target Focus / locked target, or the reticle's soft target
-/// if it is in the ability's reach, else full 3D free-aim along `rig.forward()`.
+/// action camera: the locked target, or the one under the crosshair if it is
+/// in the ability's reach, else the way the camera looks. The sim uses that
+/// direction only with the free aim rule.
 pub fn aim_for(g: &Game, ability: AbilityId) -> Aim {
     if g.rig.mode == Mode::Classic {
         return Aim::None;
@@ -3684,21 +4087,117 @@ pub fn candidates(w: &World) -> Vec<Candidate> {
         .collect()
 }
 
+/// Where the crosshair's ray starts and the way it goes, in Bevy's space.
+fn crosshair_ray(g: &Game, walk: &Walk) -> (Vec3, Vec3) {
+    let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+    let (eye, look, _) = camera_view(&g.rig, feet, &walk.collision);
+    (eye, (look - eye).normalize_or_zero())
+}
+
+/// How near the crosshair's ray passes to the head joint for a headshot, in
+/// metres, on a body of the normal size.
+const HEAD_RADIUS_M: f32 = 0.14;
+/// How much larger that is on a gamepad.
+const HEAD_RADIUS_PAD: f32 = 1.6;
+
+/// Whether a ray from `eye` along the unit vector `dir` passes within
+/// `radius` of `head`.
+fn ray_near(eye: Vec3, dir: Vec3, head: Vec3, radius: f32) -> bool {
+    let to = head - eye;
+    let along = to.dot(dir);
+    along > 0.0 && (to - dir * along).length() <= radius
+}
+
+/// Tells the sim whose head the crosshair is on, when that changed. The
+/// intent goes before what was asked for this frame, so an attack made in the
+/// same frame counts with it. `seen` is the sim's time and the number of
+/// intents at the end of the last frame.
+fn report_head_aim(g: &mut Game, head: Option<EntityId>, seen: &mut (u64, usize)) {
+    let last = g
+        .queued
+        .iter()
+        .rev()
+        .find_map(|i| match i {
+            Intent::HeadAim(t) => Some(*t),
+            _ => None,
+        })
+        .unwrap_or_else(|| g.world.unit(PLAYER).and_then(|u| u.head_aim));
+    if last != head {
+        // The sim took the older intents if a step was made since.
+        let at = if seen.0 == g.world.now {
+            seen.1.min(g.queued.len())
+        } else {
+            0
+        };
+        g.queued.insert(at, Intent::HeadAim(head));
+    }
+}
+
+/// The cover spot to mark for the player to roll to: the usable one nearest
+/// to the crosshair. `eye` is the camera's place in the sim's axes, in
+/// centimetres.
+///
+/// The second after taking cover, when no spot can be taken, does not hide
+/// the mark.
+fn marked_cover(g: &mut Game, eye: [f32; 3]) -> Option<usize> {
+    let free_look = !g.rig.cursor_free && g.talk.is_none() && g.defeat.is_none() && !g.creating;
+    if !free_look || g.world.cover_points.is_empty() {
+        return None;
+    }
+    let i = g.world.units.iter().position(|u| u.id == PLAYER)?;
+    let me = &mut g.world.units[i];
+    if !me.can_take_cover {
+        return None;
+    }
+    let (at, own) = (me.position, me.cover_point);
+    // The sim's own test says no during the cooldown and the roll, so both
+    // are put aside while it is asked.
+    let ready_at = std::mem::replace(&mut me.cover_ready_at, 0);
+    let rolling = if own.is_some() {
+        me.leaping.take()
+    } else {
+        None
+    };
+    let mark = play::cover::pick_cover(
+        eye,
+        g.rig.forward(),
+        g.world.cover_points_near(at, sim::COVER_ROLL_RANGE_CM),
+        |spot| own != Some(spot) && g.world.can_reach_cover(PLAYER, spot),
+        g.cover_mark,
+    );
+    let me = &mut g.world.units[i];
+    me.cover_ready_at = ready_at;
+    if rolling.is_some() {
+        me.leaping = rolling;
+    }
+    mark
+}
+
 /// The action camera's reticle picks the target, every frame (2-stage capsule
-/// raycast + magnetism cone with sticky decay and Target Focus priority).
-pub fn aim(mut game: ResMut<Game>, walk: Res<Walk>) {
+/// raycast + magnetism cone with sticky decay). It also marks the cover spot
+/// under the crosshair, and with the headshot rule on it tests the target's
+/// head.
+pub fn aim(
+    mut game: ResMut<Game>,
+    walk: Res<Walk>,
+    (bodies, joints): (Query<(&Body, &SkinnedBody)>, Query<&GlobalTransform>),
+    mut seen: Local<(u64, usize)>,
+) {
     let g = &mut *game;
     if g.rig.mode != Mode::Action {
+        g.cover_mark = None;
+        if g.world.rules.headshots {
+            report_head_aim(g, None, &mut seen);
+        }
+        *seen = (g.world.now, g.queued.len());
         return;
     }
     let tuned = viewer::tune::ActionMode::current();
-    g.soft.cone = tuned.magnetism_cone_rad;
+    g.soft.cone = g.weapon_feel.values().cone_with(tuned.magnetism_cone_rad);
     g.soft.grace_ms = tuned.soft_target_grace_ms as u64;
-    g.soft.focus_cone = tuned.target_focus_cone_deg.to_radians();
     g.soft.capsule_radius = (tuned.capsule_width * 0.5) * 100.0;
     g.soft.capsule_height = tuned.capsule_height * 100.0;
-    let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
-    let (eye, _, _) = camera_view(&g.rig, feet, &walk.collision);
+    let (eye, dir) = crosshair_ray(g, &walk);
     let before = g.soft.current;
     let now = g.soft.update_at(
         from_bevy(eye),
@@ -3706,9 +4205,31 @@ pub fn aim(mut game: ResMut<Game>, walk: Res<Walk>) {
         &candidates(&g.world),
         g.world.now,
     );
+    if g.world.rules.headshots {
+        let pad = g.frame.last_device == Device::Gamepad;
+        let head = now.filter(|_| !g.rig.cursor_free).filter(|t| {
+            // A body whose skeleton has no head has no weak point.
+            let Some(at) = bodies
+                .iter()
+                .find(|(body, _)| body.0 == *t)
+                .and_then(|(_, skinned)| head_joint(skinned))
+                .and_then(|joint| joints.get(joint).ok())
+            else {
+                return false;
+            };
+            let (scale, _, place) = at.to_scale_rotation_translation();
+            let size = scale.abs().max_element() * if pad { HEAD_RADIUS_PAD } else { 1.0 };
+            let point = |v: Vec3| fmt_swtor::math::V3::new(v.x, v.y, v.z);
+            ray_near(eye, dir, place, HEAD_RADIUS_M * size)
+                && !walk.collision.segment_blocked(point(eye), point(place))
+        });
+        report_head_aim(g, head, &mut seen);
+    }
     if now != before {
         g.queued.push(Intent::SetTarget(now));
     }
+    g.cover_mark = marked_cover(g, from_bevy(eye));
+    *seen = (g.world.now, g.queued.len());
 }
 
 /// The Autoplay option's turn: the autopilot (`sim::autopilot`) picks the
@@ -4393,6 +4914,28 @@ fn area_place(feet: fmt_swtor::math::V3) -> [i32; 3] {
     viewer::from_bevy(area_to_bevy(feet)).map(|x| x.round() as i32)
 }
 
+/// The capsule of a player who rolls to cover, at `here` on the roll's way.
+/// The sim already saw that the way is clear, so nothing low on it stops the
+/// roll short of the spot, and the feet stay on the floor.
+fn roll_motion(collision: &viewer::collision::Collision, here: Vec3) -> viewer::collision::Motion {
+    /// How far above or below the straight way the floor may be, in metres.
+    const FLOOR_M: f32 = 0.5;
+    let mut feet = bevy_to_area(here);
+    if let Some(y) = collision
+        .floor_y_near(feet, FLOOR_M)
+        .filter(|y| (y - feet.y).abs() <= FLOOR_M)
+    {
+        feet.y = y;
+    }
+    viewer::collision::Motion {
+        feet,
+        prev_feet: feet,
+        grounded: true,
+        last_ground: Some(feet),
+        ..Default::default()
+    }
+}
+
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
@@ -4442,6 +4985,7 @@ pub fn step(
         mut gathering,
         mut carried_buf,
         mut engaged_barks,
+        mut guard_busy,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
@@ -4457,6 +5001,7 @@ pub fn step(
         Local<GatheringRuntime>,
         Local<Vec<EntityId>>,
         Local<std::collections::HashSet<EntityId>>,
+        Local<bool>,
     ),
 ) {
     if pending.is_some() || game.tactical.paused {
@@ -4495,6 +5040,7 @@ pub fn step(
     }
     // A defeated player is out of the fight until the way back opens.
     let defeated = g.defeat.is_some();
+    sync_weapon_style(g);
     let (now, busy) = (g.world.now, busy_until(&g.world));
     // Lifts and platforms move first, with whoever stands on them, so that
     // the steps below are only what each one walks.
@@ -4536,7 +5082,12 @@ pub fn step(
     if g.menu.gameplay.autoplay {
         autoplay(g, locked.0);
     }
-    let mut intents: Vec<(EntityId, Intent)> = g.queued.drain(..).map(|i| (PLAYER, i)).collect();
+    let guard = hold_guard(g, &mut guard_busy);
+    let mut intents: Vec<(EntityId, Intent)> = guard
+        .into_iter()
+        .chain(g.queued.drain(..))
+        .map(|i| (PLAYER, i))
+        .collect();
     // A full-body attack, a hard landing or a death holds the player still.
     if g.movement != (0.0, 0.0) && !locked.0 && !defeated {
         intents.push((
@@ -4555,9 +5106,8 @@ pub fn step(
     let basic = g.basic;
     // Action Mode Light/Heavy Attack charge tick (holds > 250 ms enter Heavy Charge;
     // reaching 1200 ms melee / 1400 ms ranged auto-fires Full Heavy Attack).
-    if g.world.rules.action
-        && g.rig.mode == Mode::Action
-        && !g.menu.gameplay.action_hold_repeat_light
+    if charges_attacks(g)
+        && !g.ability_wheel.open
         && !defeated
         && let Some(ev) = g.attack_charge.tick(now)
     {
@@ -4585,7 +5135,8 @@ pub fn step(
     }
     // A button press this tick goes first; the held attack waits for the next GCD.
     let pressed_use = intents.iter().any(|(_, i)| matches!(i, Intent::Use { .. }));
-    if g.repeat.is_held() && !pressed_use && !defeated {
+    // The ability wheel holds it back.
+    if g.repeat.is_held() && !pressed_use && !defeated && !g.ability_wheel.open {
         let auto_target = auto_target_for_attack(g, basic);
         if let Some(t) = auto_target {
             intents.push((PLAYER, Intent::SetTarget(Some(t))));
@@ -4605,6 +5156,22 @@ pub fn step(
                 },
             ));
         }
+    }
+    // In natural cover the body faces the way the cover does ([`cover_yaw`]),
+    // so an attack made from it turns to where the action camera looks.
+    let attacks = intents.iter().any(|(_, i)| {
+        matches!(
+            i,
+            Intent::Use { .. } | Intent::LightAttack { .. } | Intent::HeavyAttack { .. }
+        )
+    });
+    if attacks
+        && action_camera(g)
+        && g.world
+            .unit(PLAYER)
+            .is_some_and(|u| u.cover_facing_deg.is_some())
+    {
+        g.facing = g.rig.yaw;
     }
     // Using an ability on a target turns you to face it (when auto_face_target is enabled).
     let tuned_combat = viewer::tune::Movement::current();
@@ -4683,7 +5250,16 @@ pub fn step(
         })
     });
     crate::exhaustion::step(g, area_id);
+    let (was_casting, was_leaping) = g.world.unit(PLAYER).map_or((None, false), |u| {
+        (u.caster.activating, u.leaping.is_some())
+    });
     g.world.step(&intents);
+    let shots = player_shots(&g.world, was_casting);
+    show_recoil(g, &shots);
+    // A roll to a natural cover spot, with its last step.
+    let rolls_to_cover = g.world.unit(PLAYER).is_some_and(|u| {
+        u.cover_point.is_some() && u.alive() && (was_leaping || u.leaping.is_some())
+    });
     let casting_or_channeling = g
         .world
         .unit(PLAYER)
@@ -4696,7 +5272,9 @@ pub fn step(
             walk.motion.feet = bevy_to_area(here);
         } else {
             let delta = here - to_bevy(before.unwrap_or(at));
-            if delta.length() > 2.0 {
+            if rolls_to_cover {
+                walk.motion = roll_motion(&walk.collision, here);
+            } else if delta.length() > 2.0 {
                 // A respawn or a teleport: the capsule goes with it.
                 walk.motion = viewer::collision::Motion {
                     feet: bevy_to_area(here),
@@ -5020,7 +5598,9 @@ pub fn step(
     });
     driven::asks_from_events_at(&shown_now, now, &mut asks);
     if let Some(mut queue) = action_fx {
-        viewer_bodies::fx::push_action_fx_events(&shown_now, g.world.rules.action, &mut queue);
+        let rules = g.world.rules;
+        let shows = rules.block || rules.bash || rules.break_free;
+        viewer_bodies::fx::push_action_fx_events(&shown_now, shows, &mut queue);
     }
     for h in &mut held {
         let mut reactions = driven::Asks::default();
@@ -5055,7 +5635,7 @@ pub fn step(
                     ));
                 }
             }
-            Event::Blocked { on, perfect, .. } if g.world.rules.action => {
+            Event::Blocked { on, perfect, .. } if g.world.rules.block => {
                 let pos = g.world.unit(on).map_or(Vec3::ZERO, |u| to_bevy(u.position));
                 if perfect {
                     crate::play_action_cue(
@@ -5080,7 +5660,7 @@ pub fn step(
                 by,
                 on,
                 interrupted,
-            } if g.world.rules.action => {
+            } if g.world.rules.bash => {
                 let pos = g.world.unit(on).map_or(Vec3::ZERO, |u| to_bevy(u.position));
                 if interrupted {
                     crate::play_action_cue(
@@ -5105,12 +5685,15 @@ pub fn step(
                 by,
                 off_balance_exploit,
                 ..
-            } if g.world.rules.action && off_balance_exploit && by == PLAYER => {
+            } if g.world.rules.light_heavy && off_balance_exploit && by == PLAYER => {
                 g.action_hitstop_secs = action_tuned.hitstop_ms as f32 / 1000.0;
                 g.action_camera_shake = action_tuned.hitstop_camera_kick_deg;
                 g.action_camera_shake_phase = 0.0;
             }
-            Event::Dodged { who, .. } if g.world.rules.action && who == PLAYER => {
+            Event::Headshot { by, .. } if by == PLAYER => {
+                g.action_reticle_pulse = 1.0;
+            }
+            Event::Dodged { who, .. } if g.world.rules.dodge && who == PLAYER => {
                 let pos = g
                     .world
                     .unit(who)
@@ -5121,7 +5704,9 @@ pub fn step(
                     &mut combat_sounds,
                 );
             }
-            Event::ActionStaminaLow { who } if g.world.rules.action && who == PLAYER => {
+            Event::ActionStaminaLow { who }
+                if g.world.rules.spends_endurance() && who == PLAYER =>
+            {
                 let pos = g
                     .world
                     .unit(who)
@@ -5132,7 +5717,7 @@ pub fn step(
                     &mut combat_sounds,
                 );
             }
-            Event::BrokeFree { who, .. } if g.world.rules.action && who == PLAYER => {
+            Event::BrokeFree { who, .. } if g.world.rules.break_free && who == PLAYER => {
                 let pos = g
                     .world
                     .unit(who)
@@ -5150,11 +5735,12 @@ pub fn step(
                 center,
                 radius_cm,
                 until,
-            } if g.world.rules.action
-                || matches!(
-                    kind,
-                    sim::TelegraphKind::GroundArea | sim::TelegraphKind::ConeArea
-                ) =>
+            } if match kind {
+                // Yellow sparks tell the player to block, and red to bash.
+                sim::TelegraphKind::YellowSparks => g.world.rules.block,
+                sim::TelegraphKind::RedSparks => g.world.rules.bash,
+                sim::TelegraphKind::GroundArea | sim::TelegraphKind::ConeArea => true,
+            } =>
             {
                 let mapped_kind = match kind {
                     sim::TelegraphKind::YellowSparks => viewer::ActionTelegraphKind::YellowSparks,
@@ -5627,7 +6213,8 @@ pub fn step(
                 who.0,
                 until.saturating_sub(now) as f32 / 1000.0
             ),
-            Event::ActionStaminaLow { who } => format!("#{} not enough resource", who.0),
+            Event::ActionStaminaLow { who } => format!("#{} not enough endurance", who.0),
+            Event::Headshot { by, on } => format!("#{} headshot on #{}", by.0, on.0),
             Event::HeavyImpact {
                 by,
                 on,
@@ -6488,6 +7075,9 @@ pub fn sync(
 ) {
     let g = &mut *game;
     let dt = time.delta_secs();
+    ease_aim_zoom(g, dt);
+    let recover = g.weapon_feel.values().bloom_recover_per_sec;
+    g.reticle_bloom = (g.reticle_bloom - recover * dt).max(0.0);
     g.action_reticle_pulse = (g.action_reticle_pulse - dt * 5.0).max(0.0);
     g.action_hitstop_secs = (g.action_hitstop_secs - dt).max(0.0);
     if g.action_camera_shake > 0.001 {
@@ -6501,26 +7091,31 @@ pub fn sync(
     if in_combat {
         g.action_weapon_drawn = true;
     }
-    let blocking = g.world.unit(PLAYER).is_some_and(|u| u.blocking);
-    if g.talk.is_none() && !g.steered && !g.creating {
+    let guards = g.world.unit(PLAYER).is_some_and(|u| u.blocking || u.aiming);
+    /// How fast the body turns to a target or to cover, in radians a second.
+    const TURN_RATE: f32 = 14.0;
+    let acts = g.talk.is_none() && !g.creating;
+    if let Some(yaw) = cover_yaw(g).filter(|_| acts) {
+        g.action_soft_aim_yaw = None;
+        g.facing = turn_toward(g.facing, yaw, TURN_RATE * dt);
+    } else if acts && !g.steered {
         if g.rig.mode == Mode::Action {
-            let follows = g.rig.character_follows_ex(
+            let follows = g.rig.character_follows_ex(play::camera::FollowState {
                 moving,
                 in_combat,
-                g.action_weapon_drawn,
-                blocking,
-                g.menu.gameplay.action_free_orbit_ooc,
-            );
+                weapon_drawn: g.action_weapon_drawn,
+                free_orbit_ooc: g.menu.gameplay.action_free_orbit_ooc,
+                combat_action: guards || g.repeat.is_held() || g.attack_charge.is_charging(),
+            });
             if let Some(target_yaw) = g.action_soft_aim_yaw {
                 // Smooth soft-aim assist toward target without jerking camera yaw.
                 use std::f32::consts::{PI, TAU};
                 let delta = (target_yaw - g.facing + PI).rem_euclid(TAU) - PI;
-                let step = (14.0 * dt).min(delta.abs());
                 if delta.abs() <= 0.03 {
                     g.facing = target_yaw;
                     g.action_soft_aim_yaw = None;
                 } else {
-                    g.facing = (g.facing + delta.signum() * step).rem_euclid(TAU);
+                    g.facing = turn_toward(g.facing, target_yaw, TURN_RATE * dt);
                 }
             } else if follows {
                 g.facing = g.rig.yaw;
@@ -6676,7 +7271,7 @@ pub fn sync(
         }
         *c = cam_tf;
         fov = (openhero_state::hooks().charselect_lens)();
-        if fov <= 1.0 && g.rig.mode == Mode::Action && g.world.rules.action {
+        if fov <= 1.0 && action_camera(g) {
             let action_tuned = viewer::tune::ActionMode::current();
             g.action_fov_kick.ease_secs = action_tuned.fov_ease_seconds;
             let target_kick = if !g.menu.gameplay.action_dynamic_fov {
@@ -6689,7 +7284,10 @@ pub fn sync(
                 0.0
             };
             g.action_fov_kick.update(target_kick, dt);
-            fov = g.action_fov_kick.current_fov(action_tuned.base_fov_degrees);
+            // The aim zoom has no switch: it is what aiming does.
+            fov = (g.action_fov_kick.current_fov(action_tuned.base_fov_degrees)
+                + g.aim_zoom.fov_offset(&g.weapon_feel.values()))
+            .clamp(1.0, play::camera::FOV_Y_MAX);
         }
     }
     if let Ok(mut p) = projection.single_mut() {
@@ -7916,5 +8514,461 @@ mod respawn_tests {
             ]
         );
         assert!(queue.0.iter().all(|ev| ev.source_entity == Some(foe_id)));
+    }
+}
+
+/// The action style's controls, without a window.
+#[cfg(test)]
+mod action_control_tests {
+    use super::*;
+    use play::CoverPoint;
+    use play::weapon_feel::WeaponFeel;
+
+    const FOE: EntityId = EntityId(900);
+    const BLADE: AbilityId = AbilityId(9_001);
+    const GUN: AbilityId = AbilityId(9_002);
+    const BOMB: AbilityId = AbilityId(9_003);
+
+    /// The action camera with every rule on, and an enemy 5 m ahead.
+    fn game(basic: AbilityId) -> Game {
+        let mut g = crate::new_game(false);
+        g.style = CombatStyle::Action;
+        g.menu.gameplay = input::options::Gameplay::default();
+        g.menu.gameplay.action_hold_repeat_light = false;
+        g.menu.gameplay.ability_wheel = true;
+        g.rig.mode = Mode::Action;
+        g.rig.cursor_free = false;
+        g.rig.cursor_released = false;
+        g.rig.yaw = 0.0;
+        g.rig.pitch = 0.0;
+        g.world.set_rules(sim::Rules::all_extras());
+        g.world.units.retain(|u| u.id == PLAYER);
+        g.world.auras.clear();
+        g.world
+            .abilities
+            .push(sim::AbilityDef::instant(BLADE, 100, 400));
+        let mut gun = sim::AbilityDef::instant(GUN, 100, 3_000);
+        gun.attack = sim::resolve::Attack::Ranged;
+        g.world.abilities.push(gun);
+        let mut bomb = sim::AbilityDef::instant(BOMB, 100, 3_000);
+        bomb.target_rule = sim::TargetRule::GroundAoE;
+        g.world.abilities.push(bomb);
+        let at = g.world.unit(PLAYER).unwrap().position;
+        let foe = sim::Unit::new(FOE, 1_000_000, [at[0], at[1] + 500, at[2]], true);
+        g.world.units.push(foe);
+        g.basic = basic;
+        g.soft = Default::default();
+        g.queued.clear();
+        sync_weapon_style(&mut g);
+        g
+    }
+
+    fn me(g: &mut Game) -> &mut sim::Unit {
+        g.world.units.iter_mut().find(|u| u.id == PLAYER).unwrap()
+    }
+
+    fn frame(pressed: &[Action], released: &[Action], held: &[Action]) -> Frame {
+        let mut f = Frame {
+            pressed: pressed.to_vec(),
+            released: released.to_vec(),
+            ..default()
+        };
+        for a in held {
+            f.held.insert(*a);
+        }
+        f
+    }
+
+    /// What one frame of input asks the sim for.
+    fn asks(g: &mut Game, f: &Frame) -> Vec<Intent> {
+        g.queued.clear();
+        act(g, f);
+        std::mem::take(&mut g.queued)
+    }
+
+    fn down(a: Action) -> Frame {
+        frame(&[a], &[], &[a])
+    }
+
+    #[test]
+    fn a_melee_character_blocks_and_a_ranged_one_aims() {
+        let mut g = game(BLADE);
+        assert_eq!(asks(&mut g, &down(Action::Block)), [Intent::Block(true)]);
+        g.world.set_rules(sim::Rules::default());
+        assert!(asks(&mut g, &down(Action::Block)).is_empty());
+
+        let mut g = game(GUN);
+        g.world.set_rules(sim::Rules::default());
+        assert_eq!(asks(&mut g, &down(Action::Block)), [Intent::Aim(true)]);
+        let up = frame(&[], &[Action::Block], &[]);
+        assert_eq!(asks(&mut g, &up), [Intent::Aim(false)]);
+    }
+
+    #[test]
+    fn one_block_button_up_and_another_down_keeps_the_block() {
+        let mut g = game(BLADE);
+        let both = frame(&[Action::Block], &[Action::Block], &[Action::Block]);
+        assert_eq!(asks(&mut g, &both), [Intent::Block(true)]);
+    }
+
+    #[test]
+    fn a_click_while_blocking_bashes_only_with_the_rule() {
+        let click = frame(&[Action::Attack], &[], &[Action::Attack, Action::Block]);
+        let mut g = game(BLADE);
+        assert_eq!(asks(&mut g, &click), [Intent::Bash]);
+        g.world.rules.bash = false;
+        assert!(asks(&mut g, &click).is_empty());
+        assert!(!g.repeat.is_held());
+        me(&mut g).stunned_until = u64::MAX;
+        assert_eq!(asks(&mut g, &click), [Intent::BreakFree]);
+        g.world.rules.break_free = false;
+        assert!(asks(&mut g, &click).is_empty());
+    }
+
+    #[test]
+    fn the_attack_starts_when_the_block_ends() {
+        let mut g = game(BLADE);
+        g.world.rules.light_heavy = false;
+        let up = frame(&[], &[Action::Block], &[Action::Attack]);
+        assert_eq!(asks(&mut g, &up), [Intent::Block(false)]);
+        assert!(g.repeat.is_held());
+    }
+
+    #[test]
+    fn the_keys_of_rules_that_are_off() {
+        let mut g = game(BLADE);
+        g.world.set_rules(sim::Rules::default());
+        for key in [Action::Dodge, Action::Bash, Action::BreakFree] {
+            assert!(asks(&mut g, &down(key)).is_empty(), "{key:?}");
+        }
+        let jump = frame(&[Action::Jump], &[], &[Action::Jump, Action::Block]);
+        assert_eq!(asks(&mut g, &jump), [Intent::Jump]);
+        // SWTOR's own sprint switch stays.
+        let was = g.sprinting;
+        assert!(asks(&mut g, &down(Action::Sprint)).is_empty());
+        assert_ne!(g.sprinting, was);
+
+        g.world.set_rules(sim::Rules::all_extras());
+        assert!(matches!(asks(&mut g, &jump)[..], [Intent::Dodge { .. }]));
+        assert_eq!(asks(&mut g, &down(Action::Sprint)), [Intent::Sprint(true)]);
+    }
+
+    #[test]
+    fn letting_go_ends_everything_that_is_held() {
+        let mut g = game(GUN);
+        g.queued = vec![Intent::Aim(true), Intent::Jump];
+        g.repeat.press();
+        g.frame.held.insert(Action::Block);
+        let unit = me(&mut g);
+        unit.aiming = true;
+        unit.action_sprinting = true;
+        unit.heavy_charge_started_at = Some(0);
+        let_go(&mut g);
+        assert_eq!(g.queued, [Intent::Jump]);
+        assert!(!g.repeat.is_held() && !g.frame.held.contains(&Action::Block));
+        let unit = me(&mut g);
+        assert!(!unit.aiming && !unit.action_sprinting);
+        assert!(unit.heavy_charge_started_at.is_none());
+    }
+
+    #[test]
+    fn a_free_cursor_ends_the_aim_and_takes_the_clicks() {
+        let mut g = game(GUN);
+        me(&mut g).aiming = true;
+        assert!(!click_is_taken(&g, MouseButton::Left));
+        act(&mut g, &down(Action::FreeCursor));
+        assert!(g.rig.cursor_free && !me(&mut g).aiming);
+        assert!(click_is_taken(&g, MouseButton::Left));
+    }
+
+    #[test]
+    fn a_click_that_places_an_ability_does_nothing_else() {
+        let mut g = game(GUN);
+        g.ground_aim = Some(BOMB);
+        assert!(click_is_taken(&g, MouseButton::Left));
+        assert!(click_is_taken(&g, MouseButton::Right));
+        assert!(!click_is_taken(&g, MouseButton::Middle));
+        g.style = CombatStyle::Classic;
+        g.rig.mode = Mode::Classic;
+        assert!(!click_is_taken(&g, MouseButton::Left));
+    }
+
+    #[test]
+    fn a_held_button_aims_again_after_a_stun_and_blocks_only_then() {
+        let mut busy = false;
+        let mut g = game(GUN);
+        g.frame.held.insert(Action::Block);
+        assert_eq!(hold_guard(&g, &mut busy), Some(Intent::Aim(true)));
+        me(&mut g).aiming = true;
+        assert_eq!(hold_guard(&g, &mut busy), None);
+
+        let mut g = game(BLADE);
+        g.frame.held.insert(Action::Block);
+        // A block that broke does not come back by itself.
+        assert_eq!(hold_guard(&g, &mut busy), None);
+        me(&mut g).stunned_until = u64::MAX;
+        assert_eq!(hold_guard(&g, &mut busy), None);
+        me(&mut g).stunned_until = 0;
+        assert_eq!(hold_guard(&g, &mut busy), Some(Intent::Block(true)));
+        assert_eq!(hold_guard(&g, &mut busy), None);
+    }
+
+    #[test]
+    fn a_new_weapon_ends_the_other_kinds_stance() {
+        let mut g = game(GUN);
+        assert!(me(&mut g).ranged_style);
+        me(&mut g).aiming = true;
+        g.basic = BLADE;
+        sync_weapon_style(&mut g);
+        assert_eq!(g.weapon_feel, WeaponFeel::Melee);
+        assert!(!me(&mut g).ranged_style && !me(&mut g).aiming);
+    }
+
+    #[test]
+    fn the_feel_follows_the_weapon_and_the_attack() {
+        use swtor_combat_data::arsenal::Weapon;
+        let g = game(GUN);
+        let (blade, gun) = (g.world.ability(BLADE), g.world.ability(GUN));
+        let feel = weapon_feel;
+        assert_eq!(feel(Weapon::SniperRifle, gun), WeaponFeel::Sniper);
+        assert_eq!(feel(Weapon::DualBlasterPistols, gun), WeaponFeel::Pistol);
+        assert_eq!(feel(Weapon::AssaultCannon, gun), WeaponFeel::Cannon);
+        assert_eq!(feel(Weapon::SniperRifle, blade), WeaponFeel::Melee);
+        assert_eq!(feel(Weapon::SniperRifle, None), WeaponFeel::Melee);
+        let mut force = gun.unwrap().clone();
+        force.attack = sim::resolve::Attack::Force;
+        assert_eq!(feel(Weapon::Lightsaber, Some(&force)), WeaponFeel::Caster);
+    }
+
+    #[test]
+    fn the_target_keys_lock_in_the_action_camera() {
+        let mut g = game(BLADE);
+        asks(&mut g, &down(Action::TargetNext));
+        assert_eq!((g.soft.current, g.soft.locked), (Some(FOE), true));
+        asks(&mut g, &down(Action::LockTarget));
+        assert!(!g.soft.locked);
+
+        let mut g = game(BLADE);
+        g.style = CombatStyle::Classic;
+        g.rig.mode = Mode::Classic;
+        asks(&mut g, &down(Action::TargetNext));
+        assert_eq!((g.soft.current, g.soft.locked), (Some(FOE), false));
+    }
+
+    #[test]
+    fn ground_abilities_go_on_the_target_with_the_option() {
+        let mut g = game(GUN);
+        g.soft.current = Some(FOE);
+        g.menu.gameplay.action_ground_on_target = false;
+        assert!(ground_on_target(&g, BOMB).is_none());
+        g.menu.gameplay.action_ground_on_target = true;
+        press(&mut g, Press::Ability(BOMB));
+        let placed = |i: &Intent| {
+            matches!(
+                i,
+                Intent::Use {
+                    ability: BOMB,
+                    aim: Aim::Ground(_)
+                }
+            )
+        };
+        assert!(g.queued.iter().any(placed));
+        assert!(g.ground_aim.is_none());
+        // Too far away, so the player places it.
+        g.world
+            .units
+            .iter_mut()
+            .find(|u| u.id == FOE)
+            .unwrap()
+            .position[1] += 9_000;
+        assert!(ground_on_target(&g, BOMB).is_none());
+    }
+
+    #[test]
+    fn the_head_is_reported_before_the_attack_and_only_on_a_change() {
+        let mut g = game(GUN);
+        let mut seen = (g.world.now, 1);
+        g.queued = vec![Intent::Jump, Intent::Bash];
+        report_head_aim(&mut g, Some(FOE), &mut seen);
+        let wanted = [Intent::Jump, Intent::HeadAim(Some(FOE)), Intent::Bash];
+        assert_eq!(g.queued, wanted);
+        report_head_aim(&mut g, Some(FOE), &mut seen);
+        assert_eq!(g.queued, wanted);
+        // The sim took those, and a step passed.
+        g.queued = vec![Intent::Bash];
+        me(&mut g).head_aim = Some(FOE);
+        g.world.now += 25;
+        report_head_aim(&mut g, None, &mut seen);
+        assert_eq!(g.queued, [Intent::HeadAim(None), Intent::Bash]);
+    }
+
+    #[test]
+    fn the_crosshair_has_to_pass_close_to_the_head() {
+        let head = Vec3::new(0.1, 0.0, -10.0);
+        let near = |radius| ray_near(Vec3::ZERO, Vec3::NEG_Z, head, radius);
+        assert!(near(HEAD_RADIUS_M) && !near(0.05));
+        // A head behind the camera does not count.
+        assert!(!ray_near(Vec3::ZERO, Vec3::Z, head, HEAD_RADIUS_M));
+    }
+
+    #[test]
+    fn the_cover_key_goes_to_the_mark() {
+        let mut g = game(GUN);
+        let cover = |order| vec![Intent::Cover(order)];
+        let key = down(Action::TakeCover);
+        me(&mut g).can_take_cover = true;
+        assert_eq!(asks(&mut g, &key), cover(CoverOrder::Crouch));
+        me(&mut g).in_cover = true;
+        assert_eq!(asks(&mut g, &key), cover(CoverOrder::Leave));
+        g.cover_mark = Some(3);
+        assert_eq!(asks(&mut g, &key), cover(CoverOrder::Take(3)));
+        g.rig.mode = Mode::Classic;
+        assert_eq!(asks(&mut g, &key), cover(CoverOrder::Toggle));
+    }
+
+    #[test]
+    fn the_mark_stays_through_the_cooldown() {
+        let mut g = game(GUN);
+        let at = me(&mut g).position;
+        g.world.set_cover_points(vec![CoverPoint {
+            position: [at[0], at[1] + 600, at[2]],
+            facing_deg: 0,
+            half_length_cm: 50,
+            height_cm: 100,
+        }]);
+        let eye = [at[0] as f32, at[1] as f32 - 200.0, at[2] as f32 + 50.0];
+        assert_eq!(marked_cover(&mut g, eye), None, "this class rolls to none");
+        me(&mut g).can_take_cover = true;
+        me(&mut g).cover_ready_at = 99_000;
+        assert_eq!(marked_cover(&mut g, eye), Some(0));
+        assert_eq!(me(&mut g).cover_ready_at, 99_000);
+        me(&mut g).cover_point = Some(0);
+        assert_eq!(marked_cover(&mut g, eye), None, "already there");
+        me(&mut g).cover_point = None;
+        g.rig.cursor_free = true;
+        assert_eq!(marked_cover(&mut g, eye), None);
+    }
+
+    #[test]
+    fn keys_held_during_the_roll_do_not_leave_the_spot() {
+        let mut g = game(GUN);
+        let mut hold = CoverHold::default();
+        g.autorun = true;
+        g.movement = (0.0, 1.0);
+        hold.step(&mut g);
+        assert_eq!(g.movement, (0.0, 1.0));
+        me(&mut g).in_cover = true;
+        me(&mut g).cover_point = Some(0);
+        hold.step(&mut g);
+        assert_eq!(g.movement, (0.0, 0.0));
+        assert!(!g.autorun);
+        // Let go, then a new step.
+        hold.step(&mut g);
+        g.movement = (1.0, 0.0);
+        hold.step(&mut g);
+        assert_eq!(g.movement, (1.0, 0.0));
+    }
+
+    #[test]
+    fn the_body_faces_the_way_its_cover_does_until_it_aims() {
+        let mut g = game(GUN);
+        assert!(cover_yaw(&g).is_none());
+        let unit = me(&mut g);
+        unit.in_cover = true;
+        unit.cover_facing_deg = Some(90);
+        unit.gcd_until = 0;
+        let yaw = cover_yaw(&g).unwrap();
+        assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        me(&mut g).aiming = true;
+        assert!(cover_yaw(&g).is_none());
+        // The short way round, and no further than asked.
+        let near = turn_toward(6.2, 0.1, 0.05);
+        assert!((near - 6.25).abs() < 1e-4);
+        assert!((turn_toward(6.2, 0.1, 1.0) - 0.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_shot_shows_recoil_and_leaves_the_aim_alone() {
+        let mut g = game(GUN);
+        g.weapon_feel = WeaponFeel::Sniper;
+        let aimed = (g.rig.yaw, g.rig.pitch);
+        show_recoil(&mut g, &[BLADE]);
+        assert_eq!(g.reticle_bloom, 0.0);
+        show_recoil(&mut g, &[GUN]);
+        assert!(g.reticle_bloom > 0.0 && g.action_camera_shake > 0.0);
+        for _ in 0..20 {
+            show_recoil(&mut g, &[GUN]);
+        }
+        assert!(g.reticle_bloom <= BLOOM_MAX);
+        assert_eq!((g.rig.yaw, g.rig.pitch), aimed);
+    }
+
+    #[test]
+    fn aiming_zooms_and_gives_the_distance_back() {
+        let mut g = game(GUN);
+        g.weapon_feel = WeaponFeel::Sniper;
+        // No rule has to be on.
+        g.world.set_rules(sim::Rules::default());
+        let (distance, chosen) = (g.rig.distance, g.zoom_target);
+        me(&mut g).aiming = true;
+        for _ in 0..120 {
+            ease_aim_zoom(&mut g, 1.0 / 60.0);
+        }
+        assert!(g.rig.distance < distance * 0.5);
+        assert_eq!(g.zoom_target, chosen);
+        me(&mut g).aiming = false;
+        for _ in 0..120 {
+            ease_aim_zoom(&mut g, 1.0 / 60.0);
+        }
+        assert!((g.rig.distance - distance).abs() < 1e-2);
+    }
+
+    #[test]
+    fn the_wheel_opens_with_its_option_and_holds_the_rest_back() {
+        let mut g = game(GUN);
+        g.bar = vec![GUN];
+        g.menu.gameplay.ability_wheel = false;
+        act(&mut g, &down(Action::AbilityWheel));
+        assert!(!g.ability_wheel.open);
+
+        g.menu.gameplay.ability_wheel = true;
+        act(&mut g, &down(Action::AbilityWheel));
+        assert!(g.ability_wheel.open);
+        let slot = Action::Slot { bar: 0, slot: 0 };
+        let mut f = frame(&[slot, Action::Attack], &[], &[Action::AbilityWheel]);
+        f.look = (1.0, 0.5);
+        assert!(asks(&mut g, &f).is_empty());
+        assert!(!g.repeat.is_held() && !g.attack_charge.is_charging());
+        assert_eq!((g.rig.yaw, g.rig.pitch), (0.0, 0.0));
+        assert!(click_is_taken(&g, MouseButton::Left));
+
+        g.ability_wheel.set_entries(vec![1], vec![0]);
+        g.ability_wheel.point(0.0, -0.3);
+        act(&mut g, &frame(&[], &[Action::AbilityWheel], &[]));
+        assert!(!g.ability_wheel.open);
+        assert_eq!(g.ability_wheel.chosen, Some((0, None)));
+    }
+
+    #[test]
+    fn a_window_or_a_stun_closes_the_wheel_without_a_choice() {
+        let mut g = game(GUN);
+        for style in [
+            CombatStyle::Classic,
+            CombatStyle::Tactical,
+            CombatStyle::Action,
+        ] {
+            g.style = style;
+            assert!(wheel_allowed(&g));
+        }
+        act(&mut g, &down(Action::AbilityWheel));
+        g.ability_wheel.set_entries(vec![1], vec![0]);
+        g.ability_wheel.point(0.0, -0.3);
+        me(&mut g).stunned_until = u64::MAX;
+        assert!(!wheel_allowed(&g));
+        act(&mut g, &frame(&[], &[Action::AbilityWheel], &[]));
+        assert!(!g.ability_wheel.open && g.ability_wheel.chosen.is_none());
+        me(&mut g).stunned_until = 0;
+        g.flash_window_open = true;
+        assert!(!wheel_allowed(&g));
     }
 }
