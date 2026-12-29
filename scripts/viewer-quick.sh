@@ -53,6 +53,12 @@ if ! flock -n 9; then
     flock 9
 fi
 
+# A machine can have a program that closes a running game before a build, so
+# that nobody tests and compiles at the same time. Without one, nothing happens.
+if command -v openhero-close-game >/dev/null; then
+    openhero-close-game --what "The branch $(git branch --show-current)"
+fi
+
 if [ -f /run/.containerenv ] || [ -n "${CONTAINER_ID:-}" ]; then
     CARGO_TARGET_DIR=target-box "${quick[@]}" 9>&-
 else
