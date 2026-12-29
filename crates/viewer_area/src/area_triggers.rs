@@ -15,14 +15,14 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use swtor_story::hydra::{self, Script, Trigger};
-use swtor_story::phase_access::PhaseAccess;
+use swtor_story::phase_access::{Entrant, PhaseAccess};
 use swtor_story::quests::MapTarget;
 
 use crate::{Game, QuestIndex};
 
 mod phase_walls;
 
-use phase_walls::{PhaseRecords, PhaseWall, WallEffects};
+use phase_walls::{PhaseRecords, PhaseSpace, PhaseWall, WallEffects};
 
 /// How near the player must come to the place of a volume the area lacks
 /// (an estimate: a hallway volume's reach).
@@ -73,6 +73,9 @@ pub struct Triggers {
     walls_seeded: bool,
     /// The walls' open and closed effects.
     wall_effects: WallEffects,
+    /// The phases of the area that have a script, and whether the player is in
+    /// them.
+    spaces: Vec<PhaseSpace>,
     /// Area id for which `grant_entered_area_quests` has already run.
     area_quests_checked: String,
     /// The scripts of a mission's folder that set each of its variables,
@@ -83,14 +86,18 @@ pub struct Triggers {
     /// Each held mission's phase scripts that run as the phase spins up,
     /// read once per mission.
     spinups: HashMap<String, Vec<Script>>,
-    /// Area-level phase scripts (`phsConditionalHydraScript` and
-    /// `hyd.<area_or_phase_prefix>.*` phase controllers), discovered once per area.
+    /// Area-level phase scripts (`hyd.<area_or_phase_prefix>.*` phase
+    /// controllers), discovered once per area. The scripts that phase records
+    /// name are in `spaces`.
     area_spinups: Option<Vec<Script>>,
     /// Those that played or fired, while their conditions still hold.
     spun: HashSet<String>,
     /// The quest log, player level, `PhaseState::dirty_epoch` and class the
     /// volumes and phase walls were last worked out for.
     last_log_fingerprint: u64,
+    /// The mission variables the phases were last judged by. The volumes do
+    /// not follow these, so they have a fingerprint of their own.
+    last_variables: u64,
     last_player_level: u8,
     last_phase_epoch: u64,
     last_class: Option<String>,
@@ -228,19 +235,31 @@ fn evaluate_volume_event(
     }
 }
 
+/// Mixes numbers into one, which changes when any of them does.
+fn fingerprint(numbers: impl Iterator<Item = u64>) -> u64 {
+    numbers.fold(0xcbf2_9ce4_8422_2325, |h: u64, n| {
+        (h ^ n).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 fn quest_log_fingerprint(log: &sim::quests::Log) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for (quest, progress) in log.iter() {
-        h ^= quest;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    fingerprint(log.iter().flat_map(|(quest, progress)| {
         let step = match progress {
             sim::quests::Progress::At(s) => s as u64,
             sim::quests::Progress::Done => u64::MAX,
         };
-        h ^= step;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
+        [quest, step]
+    }))
+}
+
+/// What the entry rules of a phase read besides the missions' steps: the
+/// mission variables, and the missions finished an earlier time.
+fn variables_fingerprint(log: &sim::quests::Log) -> u64 {
+    fingerprint(
+        log.variables()
+            .flat_map(|(id, value)| [id, value as u64])
+            .chain(log.finished_before()),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -256,6 +275,10 @@ pub fn walk_into_triggers(
     phase_state: Option<Res<openhero_state::phases::PhaseState>>,
     phased_placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
     generation: Option<Res<openhero_state::AreaGeneration>>,
+    loading: (
+        Option<Res<crate::area_stream::PendingAreaBuild>>,
+        Option<Res<crate::area_stream::RevealArea>>,
+    ),
     mut state: Local<Triggers>,
     mut frame: Local<u32>,
 ) {
@@ -313,6 +336,13 @@ pub fn walk_into_triggers(
             phase_records,
             &|id| crate::area_exits::area_exists(&install.0, id),
         );
+        let area_phase = read_area_phase(&install.0, &catalog.0, &parsed.0.area_id);
+        let mut spaces = phase_walls::spaces(
+            &parsed.0.area_id,
+            &p_triggers,
+            phase_records,
+            area_phase.as_ref(),
+        );
         if let Some(pp) = phased_placeables.as_deref() {
             // A door inside this area opens and closes by its own rules.
             for wall in walls.iter_mut().filter(|w| w.dest_area.is_some()) {
@@ -331,9 +361,10 @@ pub fn walk_into_triggers(
             }
         }
         info!(
-            "area triggers: {} active volumes and {} phase walls in {}",
+            "area triggers: {} active volumes, {} phase walls and {} phases with a script in {}",
             volumes.len(),
             walls.len(),
+            spaces.len(),
             parsed.0.area_id
         );
         for wall in &mut state.walls {
@@ -342,20 +373,31 @@ pub fn walk_into_triggers(
         let wall_effects = std::mem::take(&mut state.wall_effects);
         // Phases share scripts, such as the one of a class's hangars.
         let mut scripts: HashMap<u64, Option<Script>> = HashMap::new();
+        let mut read_script = |id: u64| {
+            scripts
+                .entry(id)
+                .or_insert_with(|| {
+                    let (name, f) = catalog.0.fields_and_name_by_id(&install.0, id).ok()?;
+                    Some(hydra::read(&name, &f.fields))
+                })
+                .clone()
+        };
         for wall in &mut walls {
-            if let Some(id) = wall.script_id() {
-                wall.script = scripts
-                    .entry(id)
-                    .or_insert_with(|| {
-                        let (name, f) = catalog.0.fields_and_name_by_id(&install.0, id).ok()?;
-                        Some(hydra::read(&name, &f.fields))
-                    })
-                    .clone();
+            wall.script = wall.script_id().and_then(&mut read_script);
+        }
+        for space in &mut spaces {
+            space.script = read_script(space.script_id);
+            if space.fills_area()
+                && let Some(script) = &space.script
+            {
+                space.moves_player = moves_player(script, "On Enter", &mut |name| {
+                    crate::hydra_runner::script_named(&install.0, &catalog.0, name)
+                });
             }
         }
         // Reading every mission takes seconds, so a thread does it, once.
         static READING: std::sync::Once = std::sync::Once::new();
-        if !walls.is_empty() {
+        if !walls.is_empty() || !spaces.is_empty() {
             READING.call_once(|| {
                 let (install, catalog) = (install.0.clone(), catalog.0.clone());
                 std::thread::spawn(move || {
@@ -369,16 +411,19 @@ pub fn walk_into_triggers(
             volumes,
             walls,
             wall_effects,
+            spaces,
             last_phase_epoch: u64::MAX,
             ..Default::default()
         };
     }
 
     let log_fp = quest_log_fingerprint(&game.world.quests);
+    let variables = variables_fingerprint(&game.world.quests);
     let phase_epoch = phase_state.as_ref().map_or(0, |ps| ps.0.dirty_epoch);
     let class = viewer::run_env::var("OPENHERO_CLASS").ok();
     let access = PHASE_ACCESS.get();
     let state_changed = log_fp != state.last_log_fingerprint
+        || variables != state.last_variables
         || game.player_level != state.last_player_level
         || phase_epoch != state.last_phase_epoch
         || class != state.last_class
@@ -388,6 +433,7 @@ pub fn walk_into_triggers(
 
     if state_changed {
         state.last_log_fingerprint = log_fp;
+        state.last_variables = variables;
         state.last_player_level = game.player_level;
         state.last_phase_epoch = phase_epoch;
 
@@ -398,20 +444,24 @@ pub fn walk_into_triggers(
         });
         state.last_class = class;
         state.knew_access = access.is_some();
-        let entrant = phase_walls::Entrant {
+        let entrant = Entrant {
             level: game.player_level.max(1),
             class: class_id,
             log: &game.world.quests,
             access,
         };
         for wall in &mut state.walls {
-            phase_walls::judge(wall, &entrant);
+            wall.judge(&entrant);
             if !wall.placed_colliders.is_empty() {
                 let collision = std::sync::Arc::make_mut(&mut walk.collision);
                 for &idx in &wall.placed_colliders {
                     collision.set_instance_active(idx, !wall.open());
                 }
             }
+        }
+        for space in &mut state.spaces {
+            let refusal = space.rules.refusal(space.script.as_ref(), &entrant);
+            space.open = refusal.is_none();
         }
     }
 
@@ -474,6 +524,34 @@ pub fn walk_into_triggers(
                 }
                 (openhero_state::hooks().save_quests)(&mut game);
             }
+        }
+    }
+    // The scripts of the phases the player goes into and out of. The area has
+    // to be on the screen, because a script can start a scene, and the missions
+    // have to be read, because they say which phases are open. A taxi flies
+    // over phases without entering them.
+    let mut phase_sets: HashSet<(String, String)> = HashSet::new();
+    if loading.0.is_none() && loading.1.is_none() && state.knew_access {
+        let riding = crate::hydra_runner::travel_requests::on_taxi();
+        let triggers = &mut *state;
+        for (i, event) in phase_walls::crossings(&mut triggers.spaces, me, riding) {
+            let space = &triggers.spaces[i];
+            let Some(script) = space.script.as_ref().filter(|_| space.answers(event)) else {
+                continue;
+            };
+            info!(
+                "area triggers: phase {}: {} {event}",
+                space.name, script.name
+            );
+            let ctx = crate::hydra_runner::ActorContext {
+                self_actor: Some(script.name.clone()),
+                object_self: Some(script.name.clone()),
+                instigator: Some("player".to_string()),
+                phase_owner: Some("player".to_string()),
+                ..Default::default()
+            };
+            crate::hydra_runner::enqueue_event(&script.name, event, &triggers.area, false, ctx);
+            phase_sets.extend(script.sets(event));
         }
     }
     // What a volume or a stand-in place did: the variable it set and the
@@ -850,11 +928,13 @@ pub fn walk_into_triggers(
     }
 
     // Waiting tasks no volume of the area does: the place their scripts
-    // name instead.
+    // name instead. A task the script of a phase was just asked to do is left
+    // to that script, so that its scene plays once.
     let placed: HashSet<(String, String)> = state
         .volumes
         .iter()
         .flat_map(|(_, s)| s.sets("On Enter"))
+        .chain(phase_sets)
         .collect();
     let waiting: Vec<(String, String, Vec<MapTarget>)> = missions
         .hooked_tasks(&game.world.quests)
@@ -963,16 +1043,76 @@ fn read_phase_records(
         .collect()
 }
 
+/// The phase that fills a whole area, by its name without `phs.`, when there is
+/// one: a flashpoint, a stronghold or a class's ship.
+fn read_area_phase(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    area_id: &str,
+) -> Option<(String, fmt_swtor::gom::known::PhaseRecord)> {
+    use fmt_swtor::gom::phase_modes;
+    let instances = catalog
+        .fields_by_name(install, phase_modes::PHASE_INSTANCES)
+        .ok()?;
+    let phase = phase_modes::phase_of_area(&instances, area_id.parse().ok()?)?;
+    let (name, fields) = catalog.fields_and_name_by_id(install, phase).ok()?;
+    let name = name.to_ascii_lowercase().strip_prefix("phs.")?.to_string();
+    let record = fmt_swtor::gom::known::PhaseRecord::from_fields(&fields);
+    Some((name, record))
+}
+
+/// Whether an event of a script moves the player, itself or through a script it
+/// runs. `read` finds a script by its name. Conditions are not looked at.
+fn moves_player(
+    script: &Script,
+    event: &str,
+    read: &mut dyn FnMut(&str) -> Option<std::sync::Arc<Script>>,
+) -> bool {
+    fn search(
+        script: &Script,
+        event: &str,
+        read: &mut dyn FnMut(&str) -> Option<std::sync::Arc<Script>>,
+        seen: &mut HashSet<(String, String)>,
+    ) -> bool {
+        let place = (script.name.to_ascii_lowercase(), event.to_ascii_lowercase());
+        if !seen.insert(place) {
+            return false;
+        }
+        let Some(event) = script.event_named(event) else {
+            return false;
+        };
+        event.actions.iter().filter(|a| !a.ignored).any(|action| {
+            match action.name.to_ascii_lowercase().as_str() {
+                "teleport to" | "move to checkpoint" | "travel to" | "travel to via path" => true,
+                "execute hydra script" => {
+                    let arg = action.arg.trim();
+                    if !arg.starts_with("hyd.") {
+                        // An event of the same script.
+                        return search(script, &format!("On Custom:{arg}"), read, seen);
+                    }
+                    swtor_world::elevators::script_call(arg).is_some_and(|(name, event)| {
+                        read(&name).is_some_and(|called| search(&called, &event, read, seen))
+                    })
+                }
+                _ => false,
+            }
+        })
+    }
+    search(script, event, read, &mut HashSet::new())
+}
+
 /// Finds the scripts that run while the area is loaded, once for each area:
-/// phase controllers and scripts with an `On Spinup` event. A phase's own
-/// script is not among them, because it runs when the player enters the phase
-/// (`phase_walls`).
+/// phase controllers and scripts with an `On Spinup` event. `phase_scripts` are
+/// the scripts, in lower case, that the area's phases name as their own. Their
+/// "On Enter" and "On Exit" run as the player goes into the phase and out of it
+/// ([`phase_walls::crossings`]), so only their "On Spinup" is wanted here.
 fn discover_area_phase_scripts(
     game: &Game,
     missions: &swtor_story::quests::Missions,
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     area_id: &str,
+    phase_scripts: &HashSet<String>,
 ) -> Vec<Script> {
     let area_u64 = area_id.parse::<u64>().ok();
     let mut prefixes: Vec<String> = Vec::new();
@@ -1046,7 +1186,8 @@ fn discover_area_phase_scripts(
             }
             let lower = name.to_ascii_lowercase();
             let script = hydra::read(&name, &fields.fields);
-            let is_phase_ctrl = lower.contains(".phase.") || lower.ends_with("phase_controller");
+            let is_phase_ctrl = (lower.contains(".phase.") || lower.ends_with("phase_controller"))
+                && !phase_scripts.contains(&lower);
             if (is_phase_ctrl || script.event_named("On Spinup").is_some())
                 && seen.insert(script.name.clone())
             {
@@ -1058,8 +1199,8 @@ fn discover_area_phase_scripts(
 }
 
 /// Evaluates `script`'s phase/spinup event (`"On Spinup"`, or `"On Enter"` on
-/// `phase_controller` / `phsConditionalHydraScript` scripts) and returns the
-/// non-ambush Hydra actions to enqueue when its conditions hold.
+/// phase controllers that no phase record names) and returns the non-ambush
+/// Hydra actions to enqueue when its conditions hold.
 fn collect_phase_actions(
     script: &Script,
     event_name: &str,
@@ -1107,7 +1248,22 @@ fn spin_up_phases(
         .collect();
     if state.area_spinups.is_none() {
         let area_id = state.area.clone();
-        let discovered = discover_area_phase_scripts(game, missions, install, catalog, &area_id);
+        let phase_scripts: HashSet<String> = state
+            .walls
+            .iter()
+            .filter_map(|w| w.script.as_ref())
+            // An "On Enter" that `spaces` does not run is left to this search.
+            .chain(
+                state
+                    .spaces
+                    .iter()
+                    .filter(|s| !s.moves_player)
+                    .filter_map(|s| s.script.as_ref()),
+            )
+            .map(|script| script.name.to_ascii_lowercase())
+            .collect();
+        let discovered =
+            discover_area_phase_scripts(game, missions, install, catalog, &area_id, &phase_scripts);
         info!(
             "area triggers: {} area phase scripts in {area_id}",
             discovered.len()
@@ -1414,7 +1570,7 @@ mod tests {
             let mut log = sim::quests::Log::default();
             log.take(quest);
             log.set_step(quest, step);
-            let entrant = phase_walls::Entrant {
+            let entrant = Entrant {
                 level: 5,
                 class: catalog.id_by_name(
                     &install,
@@ -1423,8 +1579,211 @@ mod tests {
                 log: &log,
                 access: Some(&access),
             };
-            phase_walls::judge(&mut wall, &entrant);
+            wall.judge(&entrant);
             assert_eq!(wall.open(), enters, "{class} on step {step}");
+        }
+    }
+
+    /// A character of the highest level may enter the Eternity Vault, whose
+    /// record asks for level 85.
+    #[test]
+    fn a_level_80_character_enters_the_eternity_vault() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let fields = catalog
+            .fields_by_name(&install, "phs.location.flashpoint.raid.eternity_vault")
+            .unwrap();
+        let record = fmt_swtor::gom::known::PhaseRecord::from_fields(&fields);
+        assert_eq!(record.required_level, Some(85));
+        let rules = swtor_story::phase_access::EntryRules::of(&record);
+        let log = sim::quests::Log::default();
+        let entrant = |level: u8| Entrant {
+            level,
+            class: None,
+            log: &log,
+            access: None,
+        };
+        assert_eq!(rules.refusal(None, &entrant(80)), None);
+        assert!(rules.refusal(None, &entrant(79)).is_some());
+    }
+
+    #[test]
+    fn a_move_in_a_script_that_is_run_moves_the_player() {
+        let script = |name: &str, event: &str, action: &str, arg: &str| Script {
+            name: name.into(),
+            events: vec![hydra::Event {
+                name: event.into(),
+                actions: vec![hydra::Action {
+                    name: action.into(),
+                    arg: arg.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let run = "Execute Hydra Script";
+        let bind = script(
+            "hyd.bind",
+            "On Custom:Move To Bind",
+            "Teleport To",
+            "mpn.bed",
+        );
+        let looped = script("hyd.loop", "On Custom:again", run, "hyd.loop:again");
+        let mut read = |name: &str| {
+            [&bind, &looped]
+                .into_iter()
+                .find(|s| s.name == name)
+                .map(|s| std::sync::Arc::new(s.clone()))
+        };
+        for (action, arg, moves) in [
+            ("Teleport To", "mpn.start", true),
+            (run, "hyd.bind:Move To Bind", true),
+            (run, "hyd.bind:Other", false),
+            (run, "hyd.loop:again", false),
+            (run, "hyd.gone:again", false),
+            ("Play Music", "event.music", false),
+        ] {
+            let phase = script("hyd.phase", "On Enter", action, arg);
+            let found = moves_player(&phase, "On Enter", &mut read);
+            assert_eq!(found, moves, "{action} {arg}");
+        }
+    }
+
+    /// Corellia's flashpoint moves the player to its start, and the Alderaan
+    /// stronghold to its bind point through another script. The Imperial
+    /// flagship moves nobody.
+    #[test]
+    fn the_installed_area_phases_that_move_the_player_are_known() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        for (area, moves) in [
+            ("4611686309928804006", true),
+            ("4611686359654927000", true),
+            ("4611686351279967010", false),
+        ] {
+            let whole = read_area_phase(&install, &catalog, area).expect(area);
+            let spaces = phase_walls::spaces(area, &[], &PhaseRecords::new(), Some(&whole));
+            let (name, fields) = catalog
+                .fields_and_name_by_id(&install, spaces[0].script_id)
+                .unwrap();
+            let script = hydra::read(&name, &fields.fields);
+            let found = moves_player(&script, "On Enter", &mut |name| {
+                crate::hydra_runner::script_named(&install, &catalog, name)
+            });
+            assert_eq!(found, moves, "{name}");
+        }
+    }
+
+    /// The Warrior meets Vemrin in the hallway, the Smuggler finds Reki and the
+    /// Consular comes back to Yuon Par. Each scene is in the script of a phase,
+    /// and plays on the way in, once.
+    #[test]
+    fn the_installed_phase_scripts_play_their_scene_once() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let records = read_phase_records(&install, &catalog);
+        let access = PhaseAccess::load(&install, &catalog);
+        let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
+        // The area, the phase, the class, the mission, its step, what an
+        // earlier step has set, and the scene.
+        for (area_id, phase, class, quest, step, done, scene) in [
+            (
+                "4611686022825732973",
+                "kor_academy_tremel_chamber",
+                "sith_warrior",
+                "qst.location.korriban.class.sith_warrior.arm_yourself",
+                6,
+                "qm_got_warblade",
+                "cnv.location.korriban.class.sith_warrior.vemrin2",
+            ),
+            (
+                "4611686019802843831",
+                "ord_smuggler_rekis_house",
+                "smuggler",
+                "qst.location.ord_mantell.class.smuggler.desperate_times",
+                3,
+                "qm_killed_separatists",
+                "cnv.location.ord_mantell.class.smuggler.reki",
+            ),
+            (
+                "4611686019869492753",
+                "tyt_consular_yuon_quarters",
+                "jedi_wizard",
+                "qst.location.tython.class.jedi_wizard.pilgrims",
+                7,
+                "qm_escaped_cave",
+                "cnv.location.tython.class.jedi_consular_new.master_yuon_par",
+            ),
+        ] {
+            let area = swtor_world::areas::ParsedArea::read(&install, area_id).unwrap();
+            let volumes = hydra::phase_triggers(&area);
+            let mut spaces = phase_walls::spaces(area_id, &volumes, &records, None);
+            spaces.retain(|s| s.name == phase);
+            assert_eq!(spaces.len(), 1, "{phase}");
+            let (name, fields) = catalog
+                .fields_and_name_by_id(&install, spaces[0].script_id)
+                .unwrap();
+            let script = hydra::read(&name, &fields.fields);
+            spaces[0].script = Some(script.clone());
+
+            let mission = missions.find(quest).unwrap();
+            let mut log = sim::quests::Log::default();
+            log.take(mission.id);
+            log.set_step(mission.id, step);
+            let (variable, _) = mission.variables.iter().find(|(_, n)| n == done).unwrap();
+            let owner = swtor_story::talk::quest_of_variable(*variable);
+            log.set_variable(owner, *variable, 1);
+
+            let entrant = Entrant {
+                level: 80,
+                class: catalog.id_by_name(
+                    &install,
+                    &swtor_combat_data::conditions::class_record(class),
+                ),
+                log: &log,
+                access: Some(&access),
+            };
+            assert_eq!(spaces[0].rules.refusal(Some(&script), &entrant), None);
+            spaces[0].open = true;
+            let room = volumes
+                .iter()
+                .find(|v| {
+                    v.kind == hydra::TRIGGER_PHASE_INSIDE && v.name.eq_ignore_ascii_case(phase)
+                })
+                .unwrap();
+            assert_eq!(
+                phase_walls::crossings(&mut spaces, room.centre, false),
+                [(0, "On Enter")]
+            );
+            assert!(spaces[0].answers("On Enter"));
+
+            let event = script.event_named("On Enter").unwrap();
+            let run = |log: &sim::quests::Log| {
+                let ctx = crate::hydra_runner::conditions::EvalContext::minimal(log, None);
+                let group = crate::hydra_runner::select_group_with_ctx(&script, event, &ctx);
+                group.map_or_else(Default::default, |g| (g.conversations(), g.sets()))
+            };
+            let (scenes, sets) = run(&log);
+            assert_eq!(scenes, [scene], "{phase}");
+            for (quest, variable) in sets {
+                missions.record_hook(&mut log, &quest, &variable);
+            }
+            assert_eq!(log.step(mission.id), Some(step + 1), "{phase}");
+            let (again, _): (Vec<String>, Vec<(String, String)>) = run(&log);
+            assert!(again.is_empty(), "{phase} plays {again:?} again");
         }
     }
 
@@ -1516,6 +1875,16 @@ mod tests {
         let ctx = crate::hydra_runner::conditions::EvalContext::minimal(&log, Some(false));
         let again = evaluate_volume_event(&script, "On Enter", &ctx, &missions, false);
         assert!(again.conversations.is_empty() && again.waited_hooks.is_empty());
+    }
+
+    #[test]
+    fn a_changed_mission_variable_is_noticed_apart_from_the_steps() {
+        let mut log = sim::quests::Log::default();
+        log.take(1);
+        let (steps, variables) = (quest_log_fingerprint(&log), variables_fingerprint(&log));
+        log.set_variable(1, 2, 1);
+        assert_eq!(quest_log_fingerprint(&log), steps);
+        assert_ne!(variables_fingerprint(&log), variables);
     }
 
     #[test]

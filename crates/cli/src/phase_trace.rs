@@ -11,7 +11,7 @@ use sim::quests::Log;
 use swtor_combat_data::conditions::{
     Fact, PlayerContext, class_record, evaluate_by_id, quest_owners,
 };
-use swtor_story::phase_access::PhaseAccess;
+use swtor_story::phase_access::{Entrant, EntryRules, PhaseAccess, Refusal};
 use swtor_story::phases::{PhaseOverlay, PhaseRuleTable, VisibilityInput, resolve_visibility};
 use swtor_story::placeables::{PlaceableMeta, placeable_meta};
 use swtor_story::quests::Missions;
@@ -105,6 +105,8 @@ fn load_placeable_meta(
     }
 }
 
+/// Whether a phase's wall is open to the player, by the rules the game's walls
+/// use, and why not.
 fn gateway_eligible_summary(
     install: &Install,
     catalog: &PrototypeCatalog,
@@ -114,40 +116,24 @@ fn gateway_eligible_summary(
     log: &Log,
     access: &PhaseAccess,
 ) -> (bool, String) {
-    // The catalog finds no phase by its name alone. The game reads them by
-    // the start of the name too.
-    let found = catalog.records_starting_with(install, phs_fqn);
-    let Some((_, _, fields)) = found.into_iter().find(|(_, name, _)| name == phs_fqn) else {
-        return (false, format!("no record {phs_fqn}"));
+    let fields = match catalog.fields_by_name(install, phs_fqn) {
+        Ok(fields) => fields,
+        Err(e) => return (false, e),
     };
     let phs = PhaseRecord::from_fields(&fields);
-    let class_id = catalog.id_by_name(install, &class_record(class));
-    if !phs.required_classes.is_empty()
-        && class_id.is_none_or(|id| !phs.required_classes.contains(&id))
-    {
-        return (false, format!("closed to {class}"));
-    }
-    if let Some(req_lvl) = phs.required_level
-        && i64::from(level) < req_lvl
-    {
-        return (false, format!("requires level {req_lvl}"));
-    }
-    let listed = phs.name_id.filter(|phase| access.lists(*phase));
-    let mut missions = phs
-        .access_quests
-        .iter()
-        .chain(&phs.normal_mode_access_quests)
-        .chain(&phs.solo_mode_access_quests)
-        .chain(&phs.only_solo_mode_access_quests)
-        .peekable();
-    if !phs.always_enter
-        && (listed.is_some() || missions.peek().is_some())
-        && !listed.is_some_and(|phase| access.granted(phase, log))
-        && !missions.any(|&q| log.progress(q).is_some() || log.has_finished(q))
-    {
-        return (false, "requires a mission that leads there".to_string());
-    }
-    (true, "eligible".to_string())
+    let script = phs
+        .conditional_hydra_script
+        .and_then(|id| catalog.fields_and_name_by_id(install, id).ok())
+        .map(|(name, f)| swtor_story::hydra::read(&name, &f.fields));
+    let player = Entrant {
+        level,
+        class: catalog.id_by_name(install, &class_record(class)),
+        log,
+        access: Some(access),
+    };
+    let refusal = EntryRules::of(&phs).refusal(script.as_ref(), &player);
+    let why = refusal.map_or_else(|| "eligible".to_string(), Refusal::message);
+    (refusal.is_none(), why)
 }
 
 fn trace_1_world_events(install: &Install, catalog: &PrototypeCatalog, rules: &PhaseRuleTable) {

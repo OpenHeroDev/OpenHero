@@ -7,8 +7,10 @@
 use std::collections::HashMap;
 
 use fmt_swtor::gom::fields::{Field, Fields, Value};
+use fmt_swtor::gom::known::PhaseRecord;
 use fmt_swtor::qst::{BRANCH_NUMBER, BRANCHES, STEP_NUMBER, STEPS};
 use sim::quests::Log;
+use swtor_combat_data::arsenal::MAX_LEVEL;
 
 use crate::hydra::{Script, Term};
 
@@ -74,6 +76,112 @@ impl PhaseAccess {
         self.steps
             .get(&phase)
             .is_some_and(|steps| steps.iter().any(|&(q, at)| log.step(q) == Some(at)))
+    }
+}
+
+/// Who a phase's record lets in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EntryRules {
+    /// The phase asks for no mission.
+    always_enter: bool,
+    /// The level the phase asks for, at most [`MAX_LEVEL`].
+    level: u8,
+    /// The classes that may enter. Every class may when there are none.
+    classes: Vec<u64>,
+    /// Missions that let the player in, in any mode of the phase.
+    missions: Vec<u64>,
+    /// The number mission steps list the phase by.
+    phase: Option<i64>,
+}
+
+/// What the entry rules look at.
+pub struct Entrant<'a> {
+    pub level: u8,
+    pub class: Option<u64>,
+    pub log: &'a Log,
+    /// `None` until the missions are read. Until then only the missions the
+    /// phase's own record names are asked for.
+    pub access: Option<&'a PhaseAccess>,
+}
+
+/// Why a player may not enter a phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Class,
+    /// The level the phase asks for.
+    Level(u8),
+    Mission,
+    /// The phase's script has a rule of its own, and it does not hold.
+    Script,
+}
+
+impl Refusal {
+    /// What the player is told.
+    pub fn message(self) -> String {
+        match self {
+            Refusal::Class => "Your class cannot enter this area.".into(),
+            Refusal::Level(level) => format!("You must be level {level} to enter this area."),
+            Refusal::Mission => "You need a mission that leads here to enter this area.".into(),
+            Refusal::Script => "You cannot enter this area yet.".into(),
+        }
+    }
+}
+
+impl EntryRules {
+    /// The rules of a phase's record. The raids ask for level 85, which no
+    /// character reaches, so the level stops at the highest one there is.
+    pub fn of(record: &PhaseRecord) -> Self {
+        let level = record.required_level.unwrap_or(0);
+        Self {
+            always_enter: record.always_enter,
+            level: level.clamp(0, i64::from(MAX_LEVEL)) as u8,
+            classes: record.required_classes.clone(),
+            missions: [
+                &record.access_quests,
+                &record.normal_mode_access_quests,
+                &record.hard_mode_access_quests,
+                &record.solo_mode_access_quests,
+                &record.only_solo_mode_access_quests,
+                &record.master_mode_access_quests,
+            ]
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect(),
+            phase: record.name_id,
+        }
+    }
+
+    /// Why the player may not enter, or `None` when they may. The class and
+    /// the level always count. A phase that a mission step lists, or whose
+    /// record names missions, needs one of those. `phsAlwaysEnter` waives the
+    /// missions. The rule of the phase's `script` closes the phase only when it
+    /// is known not to hold.
+    pub fn refusal(&self, script: Option<&Script>, player: &Entrant) -> Option<Refusal> {
+        if !self.classes.is_empty() && player.class.is_none_or(|c| !self.classes.contains(&c)) {
+            Some(Refusal::Class)
+        } else if player.level < self.level {
+            Some(Refusal::Level(self.level))
+        } else if !self.always_enter && !self.missions_allow(player) {
+            Some(Refusal::Mission)
+        } else if script.is_some_and(|s| script_allows(s, player.log) == Some(false)) {
+            Some(Refusal::Script)
+        } else {
+            None
+        }
+    }
+
+    fn missions_allow(&self, player: &Entrant) -> bool {
+        let listed = self
+            .phase
+            .zip(player.access)
+            .filter(|(phase, access)| access.lists(*phase));
+        (listed.is_none() && self.missions.is_empty())
+            || listed.is_some_and(|(phase, access)| access.granted(phase, player.log))
+            || self
+                .missions
+                .iter()
+                .any(|&q| player.log.progress(q).is_some() || player.log.has_finished(q))
     }
 }
 
@@ -178,6 +286,51 @@ mod tests {
         for (at, open) in [(1, false), (2, true), (3001, true), (3002, false)] {
             log.set_step(5, at);
             assert_eq!(access.granted(-7, &log), open, "step {at}");
+        }
+    }
+
+    #[test]
+    fn a_raid_that_asks_for_level_85_opens_at_the_highest_level() {
+        let raid = EntryRules::of(&PhaseRecord {
+            required_level: Some(85),
+            ..Default::default()
+        });
+        let log = Log::default();
+        let refusal = |level: u8| {
+            let player = Entrant {
+                level,
+                class: None,
+                log: &log,
+                access: None,
+            };
+            raid.refusal(None, &player)
+        };
+        assert_eq!(refusal(79), Some(Refusal::Level(80)));
+        assert_eq!(refusal(80), None);
+    }
+
+    #[test]
+    fn a_mission_of_any_mode_opens_the_phase() {
+        let rules = EntryRules::of(&PhaseRecord {
+            normal_mode_access_quests: vec![1],
+            hard_mode_access_quests: vec![2],
+            solo_mode_access_quests: vec![3],
+            only_solo_mode_access_quests: vec![4],
+            master_mode_access_quests: vec![5],
+            ..Default::default()
+        });
+        for mission in 0..=5 {
+            let mut log = Log::default();
+            log.take(mission);
+            let player = Entrant {
+                level: 1,
+                class: None,
+                log: &log,
+                access: None,
+            };
+            let refused = rules.refusal(None, &player);
+            let expected = (mission == 0).then_some(Refusal::Mission);
+            assert_eq!(refused, expected, "mission {mission}");
         }
     }
 
