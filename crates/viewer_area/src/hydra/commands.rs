@@ -1,7 +1,9 @@
 //! Execution helpers for Hydra state and presentation commands.
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
-use swtor_story::hydra::Action;
+use swtor_story::hydra::{Action, Script};
 
 use super::actors::{self, resolve_actor, resolve_actor_with_key, target_matches};
 use super::conditions;
@@ -9,6 +11,7 @@ use super::queues::{
     self, ActorContext, AnimCommand, AudioCommand, CameraShakeCommand, GuiCommand, MovementCommand,
     SpaceCommand, VfxCommand, WorldCommand,
 };
+use super::script_items;
 use crate::Game;
 
 /// Parses a `Fade to Color` / `Fade from Color` argument string for RGB and duration.
@@ -133,12 +136,11 @@ pub fn parse_overlay_arg(raw: &str) -> (String, f32) {
     (trimmed.to_string(), 0.5)
 }
 
-/// Parses an item count from an argument or option string (default 1).
-pub fn parse_item_count(raw_opt: Option<&str>) -> i32 {
-    raw_opt
-        .and_then(|s| s.trim().parse::<i32>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(1)
+/// The script an action came from, whose toolbox names its items.
+fn running_script(world: &World, name: Option<&str>) -> Option<Arc<Script>> {
+    let install = world.get_resource::<viewer::SharedInstall>()?;
+    let catalog = world.get_resource::<viewer::SharedCatalog>()?;
+    super::script_named(&install.0, &catalog.0, name?)
 }
 
 /// Applies `Set Quest Granted`, `Set Quest Failed`, or `Set Quest Removed`.
@@ -299,7 +301,7 @@ pub fn dispatch_command(
     name_lower: &str,
     ctx: &ActorContext,
     thread_target: Option<&str>,
-    _script_name: Option<&str>,
+    script_name: Option<&str>,
     area: &str,
 ) -> bool {
     let raw_subj = action.subject.as_ref().map(|t| t.name.as_str());
@@ -337,82 +339,20 @@ pub fn dispatch_command(
         }
 
         // --- Items & quest items ---
-        "give items" => {
-            let item = if arg.is_empty() {
-                resolved_subj.clone().unwrap_or_default()
-            } else {
-                arg.to_string()
-            };
-            let count = action
-                .options
-                .first_int()
-                .map(|n| n as i32)
-                .filter(|&n| n > 0)
-                .unwrap_or_else(|| parse_item_count(opt_str));
-            if !item.is_empty() {
-                queues::push_world(WorldCommand::GiveItems {
-                    item,
-                    count,
-                    is_quest_item: false,
-                    target: resolved_subj,
-                });
-            }
+        "give items" | "take items" => {
+            let script = running_script(world, script_name);
+            script_items::change_bag(script.as_deref(), action, name_lower == "give items");
             true
         }
-        "take items" => {
-            let item = if arg.is_empty() {
-                resolved_subj.clone().unwrap_or_default()
-            } else {
-                arg.to_string()
-            };
-            let count = action
-                .options
-                .first_int()
-                .map(|n| n as i32)
-                .filter(|&n| n > 0)
-                .unwrap_or_else(|| parse_item_count(opt_str));
-            if !item.is_empty() {
-                queues::push_world(WorldCommand::TakeItems {
-                    item,
-                    count,
-                    is_quest_item: false,
-                    target: resolved_subj,
-                });
-            }
+        "give quest item" | "take quest item" => {
+            let script = running_script(world, script_name);
+            let give = name_lower == "give quest item";
+            script_items::change_quest_item(world, script.as_deref(), action, give);
             true
         }
-        "give quest item" => {
-            let item = if arg.is_empty() {
-                resolved_subj.clone().unwrap_or_default()
-            } else {
-                arg.to_string()
-            };
-            if !item.is_empty() {
-                actors::add_quest_item(&item, 1);
-                queues::push_world(WorldCommand::GiveItems {
-                    item,
-                    count: 1,
-                    is_quest_item: true,
-                    target: resolved_subj,
-                });
-            }
-            true
-        }
-        "take quest item" => {
-            let item = if arg.is_empty() {
-                resolved_subj.clone().unwrap_or_default()
-            } else {
-                arg.to_string()
-            };
-            if !item.is_empty() {
-                actors::remove_quest_item(&item, 1);
-                queues::push_world(WorldCommand::TakeItems {
-                    item,
-                    count: 1,
-                    is_quest_item: true,
-                    target: resolved_subj,
-                });
-            }
+        "send mail" => {
+            let script = running_script(world, script_name);
+            script_items::send_mail(world, script.as_deref(), arg);
             true
         }
 
@@ -1110,7 +1050,6 @@ pub fn dispatch_command(
         // --- Auxiliary commands ---
         "disable wnkavator"
         | "achievement event"
-        | "send mail"
         | "take taxi route"
         | "queue taxi route"
         | "unlock additional advanced class"

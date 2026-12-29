@@ -275,18 +275,6 @@ pub enum WorldCommand {
         target: String,
         owner: Option<String>,
     },
-    GiveItems {
-        item: String,
-        count: i32,
-        is_quest_item: bool,
-        target: Option<String>,
-    },
-    TakeItems {
-        item: String,
-        count: i32,
-        is_quest_item: bool,
-        target: Option<String>,
-    },
     ContactUpdate {
         op: String,
         contact: String,

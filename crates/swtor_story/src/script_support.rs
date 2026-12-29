@@ -61,14 +61,12 @@ pub const COMMANDS: &[(&str, Support)] = &[
     ("set quest granted", Working),
     ("set quest failed", Working),
     ("set quest removed", Working),
-    // The items never reach the player's bag. A mission item is counted for
-    // later script conditions, but the mission log is not told.
-    ("give items", LogOnly),
-    ("take items", LogOnly),
-    ("give quest item", LogOnly),
-    ("take quest item", LogOnly),
+    ("give items", Working),
+    ("take items", Working),
+    ("give quest item", Working),
+    ("take quest item", Working),
     ("roll loot package", LogOnly),
-    ("send mail", LogOnly),
+    ("send mail", Working),
     ("achievement event", LogOnly),
     ("unlock additional advanced class", LogOnly),
     // Conversations and messages.
@@ -210,7 +208,7 @@ mod tests {
     #[test]
     fn a_command_is_found_whatever_its_case_and_an_unknown_one_has_no_handler() {
         assert_eq!(support("Set Quest State"), Support::Working);
-        assert_eq!(support(" Send Mail "), Support::LogOnly);
+        assert_eq!(support(" Take Taxi Route "), Support::LogOnly);
         assert_eq!(support("End Warzone"), Support::NoHandler);
     }
 

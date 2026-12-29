@@ -1356,7 +1356,7 @@ impl Missions {
 
     /// Ticks each item task of a mission's current step to the count of its
     /// item held.
-    fn tick_held(&self, log: &mut Log, mission: usize) -> Vec<Change> {
+    pub fn tick_held(&self, log: &mut Log, mission: usize) -> Vec<Change> {
         let Some(m) = self.by_index(mission) else {
             return vec![];
         };

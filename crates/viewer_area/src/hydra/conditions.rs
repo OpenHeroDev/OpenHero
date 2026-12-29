@@ -311,6 +311,8 @@ impl EvalContext {
         let (equipped, inv_items) = (openhero_state::hooks().inventory_items)(world);
         ctx.equipped_items.extend(equipped);
         ctx.inventory_items.extend(inv_items);
+        ctx.inventory_items
+            .extend(super::script_items::held_mission_items(world));
         ctx
     }
 }
@@ -580,8 +582,7 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
                 Some(
                     ctx.inventory_items
                         .iter()
-                        .any(|i| target_matches(i, needle))
-                        || actors::has_quest_item(needle),
+                        .any(|i| target_matches(i, needle)),
                 )
             }
         }

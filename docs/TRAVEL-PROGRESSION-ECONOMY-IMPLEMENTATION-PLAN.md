@@ -443,22 +443,20 @@ files:
   - crates/swtor_world/src/mail.rs
   - crates/swtor_world/src/lib.rs
   - crates/openhero/src/combat_input.rs
-  - data/quests/mail_triggers.txt
 symbols:
   - MailInbox
 data_files:
-  - data/quests/mail_triggers.txt
   - mail.txt
 verification:
   - cargo test -p swtor_world mail
 ```
 
-1. Build `crates/swtor_world/src/mail.rs` and `data/quests/mail_triggers.txt` mapping `(mission_id, completed_step)` to `(sender, subject_stb, body_stb, credits, optional_item)`.
+1. Deliver a letter to the inbox in `crates/swtor_story/src/mail.rs` when a mission script runs its `Send Mail` command. The client files name each letter but do not hold its sender, text or attachments, so the letter says that its text is missing.
 2. Persist inbox messages and claimed flags in `mail.txt`.
 3. Trace the Mailbox Scaleform movie in `/run/media/system/HD2/working files/OpenHero_Reference/hud_dump/`, then wire mailbox placeables (`plc.*mailbox*`) and the Flash HUD mail indicator so players can read story follow-up letters and claim attached credits or items.
 
 Acceptance criteria:
-- Unit tests verify `mail_triggers.txt` matching, `.stb` subject/body resolution, and `mail.txt` persistence with attachment claim tracking.
+- Unit tests verify that a script letter arrives once, and that `mail.txt` keeps letters, attachments and what was claimed.
 
 ---
 

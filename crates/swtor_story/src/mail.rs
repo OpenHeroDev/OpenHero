@@ -1,182 +1,155 @@
-//! Story follow-up mail triggers, `.stb` string resolution, and per-character
-//! `mail.txt` inbox persistence.
+//! A character's mailbox, kept in `saves/<char_id>/mail.txt`.
+//!
+//! Two things put a letter there. A mission script's `Send Mail` command names
+//! a mail record, and a script's item that found the bag full waits in a
+//! letter. The install holds no mail records, so the words of a script's
+//! letter are not known, and [`LetterTexts::script`] says so.
 
-use std::collections::HashMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fmt_swtor::stb;
 use tor_vfs::Install;
 
 use crate::save::{SCHEMA_VERSION, SaveError, atomic_write_str, char_dir};
 
-/// One story mail trigger loaded from `data/quests/mail_triggers.txt`.
+/// The most attachments the mail window shows on one letter.
+pub const MAX_ATTACHMENTS: usize = 8;
+
+/// The string table of the mail window.
+const MAIL_TABLE: &str = "gui.mail";
+/// Its entries that name the sender of the game's own letters, the title and
+/// the text of a letter with lost items, and mail itself.
+const TEXT_SYSTEM_SENDER: u32 = 47;
+const TEXT_LOST_SUBJECT: u32 = 48;
+const TEXT_LOST_BODY: u32 = 49;
+const TEXT_MAIL: u32 = 399;
+
+/// Times read before this (2001) come from saves that counted play time
+/// instead of the clock.
+const FIRST_CLOCK_SECS: u64 = 1_000_000_000;
+
+/// Goes up whenever a mailbox is saved, so the HUD knows to read it again.
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// How many times a mailbox has been saved in this run.
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Relaxed)
+}
+
+/// The clock, in seconds since 1970.
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// One item stack a letter carries. A stack that was taken stays with a count
+/// of 0, so the others keep their places in the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MailTrigger {
-    pub mission_id: String,
-    /// `None` matches any completed step (`*`).
-    pub completed_step: Option<u32>,
-    pub sender: String,
-    pub subject_stb: String,
-    pub body_stb: String,
-    pub credits: i64,
-    pub optional_item: Option<String>,
+pub struct MailAttachment {
+    /// The item's record name (`itm.…`).
+    pub record: String,
+    pub count: u32,
 }
 
-/// Table of story mail triggers keyed by `(mission_id, completed_step)`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MailTriggerTable {
-    pub triggers: Vec<MailTrigger>,
-}
-
-impl MailTriggerTable {
-    /// Loads triggers from `path`, returning an empty table if missing.
-    pub fn load(path: &Path) -> Self {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::from_text(&text),
-            Err(_) => Self::default(),
-        }
-    }
-
-    /// Parses `data/quests/mail_triggers.txt` lines.
-    pub fn from_text(text: &str) -> Self {
-        let mut triggers = Vec::new();
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let parts: Vec<&str> = line.split('|').map(str::trim).collect();
-            if parts.len() < 7 {
-                continue;
-            }
-            let mission_id = parts[0].to_string();
-            let completed_step = if parts[1] == "*" {
-                None
-            } else {
-                match parts[1].parse::<u32>() {
-                    Ok(step) => Some(step),
-                    Err(_) => continue,
-                }
-            };
-            let sender = parts[2].to_string();
-            let subject_stb = parts[3].to_string();
-            let body_stb = parts[4].to_string();
-            let credits = parts[5].parse::<i64>().unwrap_or(0);
-            let optional_item = if parts[6].is_empty() || parts[6].eq_ignore_ascii_case("none") {
-                None
-            } else {
-                Some(parts[6].to_string())
-            };
-            triggers.push(MailTrigger {
-                mission_id,
-                completed_step,
-                sender,
-                subject_stb,
-                body_stb,
-                credits,
-                optional_item,
-            });
-        }
-        Self { triggers }
-    }
-
-    /// Returns all triggers matching `(mission_id, completed_step)`.
-    pub fn matching(&self, mission_id: &str, completed_step: u32) -> Vec<&MailTrigger> {
-        self.triggers
-            .iter()
-            .filter(|t| {
-                t.mission_id.eq_ignore_ascii_case(mission_id)
-                    && t.completed_step.is_none_or(|s| s == completed_step)
-            })
-            .collect()
-    }
-}
-
-/// Parses a `table:id` or `table#id` `.stb` reference.
-pub fn parse_stb_ref(spec: &str) -> Option<(&str, u64)> {
-    let trimmed = spec.trim();
-    let (table, raw_id) = trimmed
-        .rsplit_once(':')
-        .or_else(|| trimmed.rsplit_once('#'))?;
-    let table = table.trim();
-    let id = raw_id.trim().parse::<u64>().ok()?;
-    if table.is_empty() {
-        return None;
-    }
-    Some((table, id))
-}
-
-/// Resolves a `.stb` string reference using `lookup(table, id)`, falling back
-/// to the literal `spec` text when `spec` is not a table reference or is absent.
-pub fn resolve_stb_text(spec: &str, lookup: &mut dyn FnMut(&str, u64) -> Option<String>) -> String {
-    if let Some((table, id)) = parse_stb_ref(spec)
-        && let Some(resolved) = lookup(table, id)
-    {
-        return resolved;
-    }
-    spec.to_string()
-}
-
-/// Resolves a `.stb` reference against a mounted SWTOR [`Install`], caching
-/// raw table bytes in `cache`.
-pub fn resolve_stb_from_install(
-    spec: &str,
-    install: &Install,
-    cache: &mut HashMap<String, Vec<u8>>,
-) -> String {
-    resolve_stb_text(spec, &mut |table, id| {
-        if !cache.contains_key(table) {
-            if let Some(Ok(bytes)) = install.read(&stb::path("en-us", table)) {
-                cache.insert(table.to_string(), bytes.into_owned());
-            } else {
-                return None;
-            }
-        }
-        let bytes = cache.get(table)?;
-        let entries = stb::read(bytes).ok()?;
-        stb::exact(&entries, id)
-            .into_iter()
-            .next()
-            .map(|e| e.text.to_string())
-    })
-}
-
-/// One story mail message in a character's inbox (`saves/<char_id>/mail.txt`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MailMessage {
-    pub id: u64,
-    pub mission_id: String,
-    pub completed_step: u32,
+/// Who a letter is from, its title and its text.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LetterTexts {
     pub sender: String,
     pub subject: String,
     pub body: String,
+}
+
+impl LetterTexts {
+    /// The texts of the letter `record` that a mission script sends. The
+    /// install names the sender of the game's own mail. The letter's title and
+    /// text are not in the files, so the title is `mission`'s and the text
+    /// says what is missing.
+    pub fn script(install: Option<&Install>, record: &str, mission: Option<&str>) -> Self {
+        let [sender, mail] = shipped(install, [TEXT_SYSTEM_SENDER, TEXT_MAIL]);
+        Self {
+            sender: sender.unwrap_or_else(|| "System".into()),
+            subject: mission
+                .map(str::to_string)
+                .or(mail)
+                .unwrap_or_else(|| "Letter".into()),
+            body: format!(
+                "The game files do not contain the text of this letter. Its name there is {record}."
+            ),
+        }
+    }
+
+    /// The texts of a letter that holds items the bag had no room for.
+    pub fn lost_items(install: Option<&Install>) -> Self {
+        let [sender, subject, body] = shipped(
+            install,
+            [TEXT_SYSTEM_SENDER, TEXT_LOST_SUBJECT, TEXT_LOST_BODY],
+        );
+        Self {
+            sender: sender.unwrap_or_else(|| "System".into()),
+            subject: subject.unwrap_or_else(|| "Your items".into()),
+            body: body.unwrap_or_else(|| {
+                "Your inventory had no room for the items in this letter.".into()
+            }),
+        }
+    }
+}
+
+/// The mail window's strings numbered `wanted`, read from the install.
+fn shipped<const N: usize>(install: Option<&Install>, wanted: [u32; N]) -> [Option<String>; N] {
+    let bytes = install
+        .and_then(|i| i.read(&stb::path("en-us", MAIL_TABLE)))
+        .and_then(Result::ok);
+    let entries = bytes
+        .as_deref()
+        .and_then(|b| stb::read(b).ok())
+        .unwrap_or_default();
+    wanted.map(|n| {
+        entries
+            .iter()
+            .find(|e| e.id as u32 == n)
+            .map(|e| e.text.to_string())
+            .filter(|t| !t.trim().is_empty())
+    })
+}
+
+/// One letter in a character's mailbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailMessage {
+    pub id: u64,
+    /// What sent it: a mail record's name, or empty for lost items.
+    pub source: String,
+    pub sender: String,
+    pub subject: String,
+    pub body: String,
+    /// The credits still in it.
     pub credits: i64,
-    pub item_fqn: Option<String>,
+    pub attachments: Vec<MailAttachment>,
     pub read: bool,
-    pub credits_claimed: bool,
-    pub item_claimed: bool,
+    /// When it came ([`now_secs`]).
     pub received_at_secs: u64,
 }
 
 impl MailMessage {
-    /// Number of unclaimed attachments (`credits > 0` and/or `item_fqn`).
-    pub fn unclaimed_attachment_count(&self) -> usize {
-        let mut count = 0;
-        if self.credits > 0 && !self.credits_claimed {
-            count += 1;
-        }
-        if self.item_fqn.is_some() && !self.item_claimed {
-            count += 1;
-        }
-        count
+    /// The item stacks still in it.
+    pub fn attachment_count(&self) -> usize {
+        self.attachments.iter().filter(|a| a.count > 0).count()
     }
 
-    /// Unclaimed credits remaining on this message.
-    pub fn unclaimed_credits(&self) -> i64 {
-        if self.credits > 0 && !self.credits_claimed {
-            self.credits
-        } else {
+    /// Whether it still holds credits or items.
+    pub fn holds_anything(&self) -> bool {
+        self.credits > 0 || self.attachment_count() > 0
+    }
+
+    /// How long ago it came, in seconds. A letter from a save that did not
+    /// keep the clock counts as new.
+    pub fn age_secs(&self, now: u64) -> u64 {
+        if self.received_at_secs < FIRST_CLOCK_SECS {
             0
+        } else {
+            now.saturating_sub(self.received_at_secs)
         }
     }
 }
@@ -186,11 +159,14 @@ pub fn mail_path(settings_dir: &Path, char_id: &str) -> PathBuf {
     char_dir(settings_dir, char_id).join("mail.txt")
 }
 
-/// Per-character story mail inbox persisted in `saves/<char_id>/mail.txt`.
+/// A character's letters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailInbox {
     pub schema_version: u32,
     pub messages: Vec<MailMessage>,
+    /// The mail records already delivered. A deleted letter stays here, so a
+    /// script that runs again does not send it twice.
+    delivered: BTreeSet<String>,
     next_id: u64,
 }
 
@@ -199,53 +175,70 @@ impl Default for MailInbox {
         Self {
             schema_version: SCHEMA_VERSION,
             messages: Vec::new(),
+            delivered: BTreeSet::new(),
             next_id: 1,
         }
     }
 }
 
+/// What [`MailInbox::take`] handed over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Taken {
+    pub credits: i64,
+    pub items: u32,
+    /// Items that did not fit and are still in the letter.
+    pub left: u32,
+}
+
 impl MailInbox {
-    /// Delivers any matching triggers for `(mission_id, completed_step)` that
-    /// have not already been delivered to this inbox.
-    pub fn deliver_for_step(
+    fn push(
         &mut self,
-        triggers: &MailTriggerTable,
-        mission_id: &str,
-        completed_step: u32,
-        now_secs: u64,
-        stb_lookup: &mut dyn FnMut(&str, u64) -> Option<String>,
-    ) -> Vec<u64> {
-        let mut delivered = Vec::new();
-        for trig in triggers.matching(mission_id, completed_step) {
-            let already_delivered = self.messages.iter().any(|m| {
-                m.mission_id.eq_ignore_ascii_case(&trig.mission_id)
-                    && m.completed_step == completed_step
-                    && m.sender == trig.sender
-            });
-            if already_delivered {
-                continue;
-            }
-            let id = self.next_id;
-            self.next_id += 1;
-            let subject = resolve_stb_text(&trig.subject_stb, stb_lookup);
-            let body = resolve_stb_text(&trig.body_stb, stb_lookup);
-            self.messages.push(MailMessage {
-                id,
-                mission_id: trig.mission_id.clone(),
-                completed_step,
-                sender: trig.sender.clone(),
-                subject,
-                body,
-                credits: trig.credits,
-                item_fqn: trig.optional_item.clone(),
-                read: false,
-                credits_claimed: trig.credits <= 0,
-                item_claimed: trig.optional_item.is_none(),
-                received_at_secs: now_secs,
-            });
-            delivered.push(id);
+        source: &str,
+        texts: LetterTexts,
+        items: Vec<MailAttachment>,
+        now: u64,
+    ) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.messages.push(MailMessage {
+            id,
+            source: source.to_string(),
+            sender: texts.sender,
+            subject: texts.subject,
+            body: texts.body,
+            credits: 0,
+            attachments: items,
+            read: false,
+            received_at_secs: now,
+        });
+        id
+    }
+
+    /// Whether the letter `record` has come before.
+    pub fn was_delivered(&self, record: &str) -> bool {
+        self.delivered.contains(&record.trim().to_ascii_lowercase())
+    }
+
+    /// Delivers the letter `record` that a script sends, the first time only.
+    pub fn deliver_script_letter(
+        &mut self,
+        record: &str,
+        texts: LetterTexts,
+        now: u64,
+    ) -> Option<u64> {
+        let record = record.trim();
+        if record.is_empty() || !self.delivered.insert(record.to_ascii_lowercase()) {
+            return None;
         }
-        delivered
+        Some(self.push(record, texts, Vec::new(), now))
+    }
+
+    /// Holds items the bag had no room for, in as many letters as they need.
+    pub fn hold_items(&mut self, items: Vec<MailAttachment>, texts: &LetterTexts, now: u64) {
+        let items: Vec<_> = items.into_iter().filter(|a| a.count > 0).collect();
+        for part in items.chunks(MAX_ATTACHMENTS) {
+            self.push("", texts.clone(), part.to_vec(), now);
+        }
     }
 
     pub fn unread_count(&self) -> usize {
@@ -261,42 +254,41 @@ impl MailInbox {
     }
 
     pub fn mark_read(&mut self, id: u64) -> bool {
-        if let Some(msg) = self.messages.iter_mut().find(|m| m.id == id) {
-            msg.read = true;
-            true
-        } else {
-            false
+        match self.messages.iter_mut().find(|m| m.id == id) {
+            Some(msg) => {
+                msg.read = true;
+                true
+            }
+            None => false,
         }
     }
 
-    /// Claims attached credits once and returns the amount granted.
-    pub fn claim_credits(&mut self, id: u64) -> i64 {
+    /// Takes the credits and items out of letter `id`, or with `slot` only
+    /// the item in that place (from 0). `put` is given a record and a count
+    /// and returns how many of them found room. The rest stay in the letter.
+    pub fn take(
+        &mut self,
+        id: u64,
+        slot: Option<usize>,
+        put: &mut dyn FnMut(&str, u32) -> u32,
+    ) -> Taken {
+        let mut taken = Taken::default();
         let Some(msg) = self.messages.iter_mut().find(|m| m.id == id) else {
-            return 0;
+            return taken;
         };
-        if msg.credits_claimed || msg.credits <= 0 {
-            return 0;
+        if slot.is_none() {
+            taken.credits = std::mem::take(&mut msg.credits).max(0);
         }
-        msg.credits_claimed = true;
-        msg.credits
-    }
-
-    /// Claims the attached item FQN once and returns it.
-    pub fn claim_item(&mut self, id: u64) -> Option<String> {
-        let msg = self.messages.iter_mut().find(|m| m.id == id)?;
-        if msg.item_claimed {
-            return None;
+        for (at, item) in msg.attachments.iter_mut().enumerate() {
+            if item.count == 0 || slot.is_some_and(|s| s != at) {
+                continue;
+            }
+            let fitted = put(&item.record, item.count).min(item.count);
+            item.count -= fitted;
+            taken.items += fitted;
+            taken.left += item.count;
         }
-        let item = msg.item_fqn.clone()?;
-        msg.item_claimed = true;
-        Some(item)
-    }
-
-    /// Claims both credits and any attached item on message `id`.
-    pub fn claim_all(&mut self, id: u64) -> (i64, Option<String>) {
-        let credits = self.claim_credits(id);
-        let item = self.claim_item(id);
-        (credits, item)
+        taken
     }
 
     pub fn delete_message(&mut self, id: u64) -> bool {
@@ -305,33 +297,45 @@ impl MailInbox {
         self.messages.len() < before
     }
 
-    /// Serializes inbox state into `mail.txt` format.
+    /// The mailbox as `mail.txt` holds it: a `delivered <record>` line for
+    /// each script letter that has come, and a `mail` line of 12 columns for
+    /// each letter. Column 3 and the two claimed marks are kept from the
+    /// first version of the file.
     pub fn to_text(&self) -> String {
         let mut out = format!("schema_version = {}\n", self.schema_version);
+        for record in &self.delivered {
+            out.push_str(&format!("delivered {record}\n"));
+        }
         for msg in &self.messages {
-            let item = msg.item_fqn.as_deref().unwrap_or("none");
-            let subj = escape_pipe(&msg.subject);
-            let body = escape_pipe(&msg.body);
+            let items = if msg.attachments.is_empty() {
+                "none".to_string()
+            } else {
+                let each: Vec<String> = msg
+                    .attachments
+                    .iter()
+                    .map(|a| format!("{}*{}", a.record, a.count))
+                    .collect();
+                each.join(";")
+            };
             out.push_str(&format!(
-                "mail {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}\n",
+                "mail {} | {} | 0 | {} | {} | {} | {} | {} | {} | {} | {} | {}\n",
                 msg.id,
-                msg.mission_id,
-                msg.completed_step,
+                escape_pipe(&msg.source),
                 escape_pipe(&msg.sender),
-                subj,
-                body,
+                escape_pipe(&msg.subject),
+                escape_pipe(&msg.body),
                 msg.credits,
-                item,
+                items,
                 u8::from(msg.read),
-                u8::from(msg.credits_claimed),
-                u8::from(msg.item_claimed),
+                u8::from(msg.credits <= 0),
+                u8::from(msg.attachment_count() == 0),
                 msg.received_at_secs
             ));
         }
         out
     }
 
-    /// Parses `mail.txt` text into a [`MailInbox`].
+    /// Reads `mail.txt`.
     pub fn from_text(text: &str) -> Result<Self, SaveError> {
         let mut inbox = Self::default();
         let mut seen_version = false;
@@ -351,6 +355,8 @@ impl MailInbox {
                 }
                 inbox.schema_version = v;
                 seen_version = true;
+            } else if let Some(rest) = line.strip_prefix("delivered ") {
+                inbox.delivered.insert(rest.trim().to_ascii_lowercase());
             } else if let Some(rest) = line.strip_prefix("mail ") {
                 let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
                 if parts.len() != 12 {
@@ -359,39 +365,20 @@ impl MailInbox {
                 let id = parts[0]
                     .parse::<u64>()
                     .map_err(|_| SaveError::Malformed(format!("invalid mail id '{}'", parts[0])))?;
-                let mission_id = parts[1].to_string();
-                let completed_step = parts[2]
-                    .parse::<u32>()
-                    .map_err(|_| SaveError::Malformed(format!("invalid step '{}'", parts[2])))?;
-                let sender = unescape_pipe(parts[3]);
-                let subject = unescape_pipe(parts[4]);
-                let body = unescape_pipe(parts[5]);
                 let credits = parts[6]
                     .parse::<i64>()
                     .map_err(|_| SaveError::Malformed(format!("invalid credits '{}'", parts[6])))?;
-                let item_fqn = if parts[7].is_empty() || parts[7].eq_ignore_ascii_case("none") {
-                    None
-                } else {
-                    Some(parts[7].to_string())
-                };
-                let read = parts[8] != "0";
-                let credits_claimed = parts[9] != "0";
-                let item_claimed = parts[10] != "0";
-                let received_at_secs = parts[11].parse::<u64>().unwrap_or(0);
                 inbox.next_id = inbox.next_id.max(id.saturating_add(1));
                 inbox.messages.push(MailMessage {
                     id,
-                    mission_id,
-                    completed_step,
-                    sender,
-                    subject,
-                    body,
-                    credits,
-                    item_fqn,
-                    read,
-                    credits_claimed,
-                    item_claimed,
-                    received_at_secs,
+                    source: unescape_pipe(parts[1]),
+                    sender: unescape_pipe(parts[3]),
+                    subject: unescape_pipe(parts[4]),
+                    body: unescape_pipe(parts[5]),
+                    credits: if parts[9] == "0" { credits } else { 0 },
+                    attachments: attachments_of(parts[7], parts[10] != "0"),
+                    read: parts[8] != "0",
+                    received_at_secs: parts[11].parse::<u64>().unwrap_or(0),
                 });
             }
         }
@@ -408,7 +395,9 @@ impl MailInbox {
     /// Atomically saves `saves/<char_id>/mail.txt` via [`crate::save::atomic_write_str`].
     pub fn save(&self, settings_dir: &Path, char_id: &str) -> std::io::Result<()> {
         let path = mail_path(settings_dir, char_id);
-        atomic_write_str(&path, &self.to_text())
+        atomic_write_str(&path, &self.to_text())?;
+        REVISION.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Loads `saves/<char_id>/mail.txt`, returning an empty inbox if missing.
@@ -420,6 +409,47 @@ impl MailInbox {
             Err(err) => Err(SaveError::Malformed(err.to_string())),
         }
     }
+}
+
+/// Loads a character's mailbox, changes it with `change` and saves it. A file
+/// that cannot be read is left as it is.
+pub fn edit<T>(
+    settings_dir: &Path,
+    char_id: &str,
+    change: impl FnOnce(&mut MailInbox) -> T,
+) -> Result<T, SaveError> {
+    let mut inbox = MailInbox::load(settings_dir, char_id)?;
+    let before = inbox.clone();
+    let out = change(&mut inbox);
+    if inbox != before {
+        inbox
+            .save(settings_dir, char_id)
+            .map_err(|e| SaveError::Malformed(e.to_string()))?;
+    }
+    Ok(out)
+}
+
+/// The item column: `<record>*<count>` joined by `;`, or `none`. A record
+/// without a count is from the first version of the file, which held one item.
+fn attachments_of(column: &str, claimed: bool) -> Vec<MailAttachment> {
+    if column.is_empty() || column.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    column
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|item| {
+            let (record, count) = match item.rsplit_once('*') {
+                Some((record, n)) => (record, n.parse().unwrap_or(1)),
+                None => (item, 1),
+            };
+            MailAttachment {
+                record: record.to_string(),
+                count: if claimed { 0 } else { count },
+            }
+        })
+        .collect()
 }
 
 fn escape_pipe(s: &str) -> String {
@@ -453,7 +483,6 @@ fn unescape_pipe(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -466,75 +495,118 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn mail_triggers_match_and_resolve_stb_strings() {
-        let triggers = MailTriggerTable::from_text(
-            "qst.tython.forge | 3 | Master Orgus | str.gui.mail:1001 | str.gui.mail:1002 | 500 | itm.gen.gift_01\n\
-             qst.korriban.trials | * | Overseer Tremel | Fallback Subject | Fallback Body | 250 | none\n",
-        );
-
-        assert_eq!(triggers.matching("qst.tython.forge", 2).len(), 0);
-        assert_eq!(triggers.matching("qst.tython.forge", 3).len(), 1);
-        assert_eq!(triggers.matching("qst.korriban.trials", 99).len(), 1);
-
-        let mut inbox = MailInbox::default();
-        let delivered = inbox.deliver_for_step(
-            &triggers,
-            "qst.tython.forge",
-            3,
-            1200,
-            &mut |table, id| match (table, id) {
-                ("str.gui.mail", 1001) => Some("Well Done, Padawan".to_string()),
-                ("str.gui.mail", 1002) => Some("Please accept this gift.".to_string()),
-                _ => None,
-            },
-        );
-        assert_eq!(delivered.len(), 1);
-        assert_eq!(inbox.unread_count(), 1);
-        assert_eq!(inbox.messages[0].subject, "Well Done, Padawan");
-        assert_eq!(inbox.messages[0].body, "Please accept this gift.");
-
-        // Duplicate delivery for the same step is ignored.
-        let dup = inbox.deliver_for_step(&triggers, "qst.tython.forge", 3, 1300, &mut |_, _| None);
-        assert!(dup.is_empty());
+    fn stack(record: &str, count: u32) -> MailAttachment {
+        MailAttachment {
+            record: record.into(),
+            count,
+        }
     }
 
     #[test]
-    fn mail_txt_round_trip_and_attachment_claims() {
-        let dir = temp_dir("mail_save");
-        let triggers = MailTriggerTable::from_text(
-            "qst.tython.forge | * | Master Orgus | Subject | Body | 500 | itm.gen.gift_01\n",
-        );
-        let mut inbox = MailInbox::default();
-        let ids = inbox.deliver_for_step(&triggers, "qst.tython.forge", 1, 50, &mut |_, _| None);
-        let id = ids[0];
+    fn a_script_letter_comes_once_even_after_a_restart_and_a_delete() {
+        let dir = temp_dir("mail_once");
+        let name = "mail.location.tython.forge.completed";
+        let send = || {
+            edit(&dir, "hero_1", |inbox| {
+                let texts = LetterTexts::script(None, name, Some("The Forge"));
+                inbox.deliver_script_letter(name, texts, 2_000_000_000)
+            })
+            .unwrap()
+        };
+        let id = send().expect("the first time it comes");
+        assert_eq!(send(), None);
 
-        assert!(inbox.mark_read(id));
-        assert_eq!(inbox.unread_count(), 0);
-        assert_eq!(inbox.claim_credits(id), 500);
-        assert_eq!(inbox.claim_credits(id), 0);
-        assert_eq!(inbox.claim_item(id).as_deref(), Some("itm.gen.gift_01"));
-        assert_eq!(inbox.claim_item(id), None);
+        let inbox = MailInbox::load(&dir, "hero_1").unwrap();
+        assert_eq!(inbox.messages.len(), 1);
+        assert_eq!(inbox.messages[0].subject, "The Forge");
+        assert!(inbox.messages[0].body.contains(name));
+        assert!(!inbox.messages[0].holds_anything());
 
-        inbox.save(&dir, "hero_1").unwrap();
-        let loaded = MailInbox::load(&dir, "hero_1").unwrap();
+        edit(&dir, "hero_1", |inbox| inbox.delete_message(id)).unwrap();
+        assert_eq!(send(), None);
+        let inbox = MailInbox::load(&dir, "hero_1").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-
-        assert_eq!(loaded, inbox);
-        assert!(loaded.messages[0].read);
-        assert!(loaded.messages[0].credits_claimed);
-        assert!(loaded.messages[0].item_claimed);
+        assert!(inbox.messages.is_empty());
+        assert!(inbox.was_delivered(name));
     }
 
     #[test]
-    fn mail_triggers_txt_parses_repository_file() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("data/quests/mail_triggers.txt");
-        let table = MailTriggerTable::load(&path);
-        assert!(!table.triggers.is_empty());
+    fn a_letter_keeps_what_does_not_fit_and_its_places() {
+        let mut inbox = MailInbox::default();
+        let texts = LetterTexts::lost_items(None);
+        inbox.hold_items(
+            vec![stack("itm.a", 2), stack("itm.b", 5), stack("itm.none", 0)],
+            &texts,
+            2_000_000_000,
+        );
+        let id = inbox.messages[0].id;
+        assert_eq!(inbox.get(id).unwrap().attachment_count(), 2);
+
+        // The bag has room for three.
+        let mut room = 3;
+        let taken = inbox.take(id, None, &mut |_, count| {
+            let fits = count.min(room);
+            room -= fits;
+            fits
+        });
+        assert_eq!((taken.items, taken.left), (3, 4));
+        assert_eq!(
+            inbox.get(id).unwrap().attachments,
+            [stack("itm.a", 0), stack("itm.b", 4)]
+        );
+
+        // What is left survives a save, in the same place.
+        let mut back = MailInbox::from_text(&inbox.to_text()).unwrap();
+        assert_eq!(back, inbox);
+        assert_eq!(back.take(id, Some(0), &mut |_, n| n), Taken::default());
+        assert_eq!(back.take(id, Some(1), &mut |_, n| n).items, 4);
+        assert!(!back.get(id).unwrap().holds_anything());
+        assert_eq!(back.take(id, None, &mut |_, n| n), Taken::default());
+    }
+
+    #[test]
+    fn many_lost_items_share_letters_of_eight() {
+        let mut inbox = MailInbox::default();
+        let items = (0..10).map(|i| stack(&format!("itm.{i}"), 1)).collect();
+        inbox.hold_items(items, &LetterTexts::lost_items(None), 0);
+        let counts: Vec<_> = inbox
+            .messages
+            .iter()
+            .map(|m| m.attachment_count())
+            .collect();
+        assert_eq!(counts, [8, 2]);
+    }
+
+    #[test]
+    fn the_first_version_of_the_file_still_reads() {
+        let text = "schema_version = 1\n\
+             mail 4 | qst.a | 1 | Someone | Title | One\\pTwo | 500 | itm.gift | 1 | 0 | 0 | 50\n\
+             mail 5 | qst.b | 1 | Someone | Title | Text | 500 | itm.gift | 0 | 1 | 1 | 50\n";
+        let mut inbox = MailInbox::from_text(text).unwrap();
+        assert_eq!(inbox.messages[0].body, "One|Two");
+        assert_eq!(inbox.messages[0].attachments, [stack("itm.gift", 1)]);
+        assert_eq!(inbox.messages[0].age_secs(2_000_000_000), 0);
+        assert!(!inbox.messages[1].holds_anything());
+        assert_eq!(inbox.unread_count(), 1);
+        assert_eq!(inbox.take(4, None, &mut |_, n| n).credits, 500);
+        assert_eq!(inbox.take(4, None, &mut |_, n| n).credits, 0);
+        // A new letter does not reuse a number.
+        inbox.hold_items(vec![stack("itm.c", 1)], &LetterTexts::lost_items(None), 0);
+        assert_eq!(inbox.messages[2].id, 6);
+    }
+
+    #[test]
+    fn a_mailbox_that_cannot_be_read_is_left_alone() {
+        let dir = temp_dir("mail_broken");
+        let path = mail_path(&dir, "hero_1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "schema_version = 1\nmail nonsense\n").unwrap();
+        let sent = edit(&dir, "hero_1", |inbox| {
+            inbox.deliver_script_letter("mail.a", LetterTexts::default(), 0)
+        });
+        let kept = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(sent.is_err());
+        assert!(kept.contains("nonsense"));
     }
 }

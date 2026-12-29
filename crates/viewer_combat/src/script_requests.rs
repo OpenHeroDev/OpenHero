@@ -656,24 +656,6 @@ pub fn consume_hydra_commands(
             WorldCommand::SetActiveAndOwned { target, owner } => {
                 info!("hydra_world: Set Active and Owned '{target}' owner={owner:?}");
             }
-            WorldCommand::GiveItems {
-                item,
-                count,
-                is_quest_item,
-                ..
-            } => {
-                let kind = if is_quest_item { "quest item" } else { "item" };
-                game.log.push(format!("Received {count}x {kind}: {item}"));
-            }
-            WorldCommand::TakeItems {
-                item,
-                count,
-                is_quest_item,
-                ..
-            } => {
-                let kind = if is_quest_item { "quest item" } else { "item" };
-                game.log.push(format!("Removed {count}x {kind}: {item}"));
-            }
             WorldCommand::ContactUpdate { op, contact, arg } => {
                 info!("hydra_world: Contact {op} on '{contact}' ({arg})");
             }

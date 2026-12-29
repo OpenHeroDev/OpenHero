@@ -1,0 +1,486 @@
+//! The mail window (`Mail`, `MailViewMessage`) and the mail count on the
+//! menu bar, over the letters in `saves/<char_id>/mail.txt`.
+//!
+//! The window asks for its letters with `cmdGetMailHeaders` and keeps a row
+//! until `setDeleteMailResponse` removes it. There are no other players to
+//! write to, so a letter the player sends is refused the way SWTOR refuses an
+//! unknown name, and the draft stays in the window.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use bevy::prelude::*;
+use flash_hud::panels::{ItemEntry, item_slot_tuple};
+use flash_hud::{HudThread, Value};
+use swtor_world::mail::{self, MAX_ATTACHMENTS, MailInbox, MailMessage};
+
+use super::commands::{CommandContext, warn_player};
+use super::{Overlay, inventory_ui};
+
+/// `HSLEnums.MAIL_FLAG_*`.
+const FLAG_HAS_ATTACHMENTS: u32 = 1 << 3;
+const FLAG_ALREADY_READ: u32 = 1 << 7;
+const FLAG_NOT_RESPONDABLE: u32 = 1 << 8;
+const FLAG_DO_NOT_EXPIRE: u32 = 1 << 14;
+
+/// `Mail.RESPONSE_*`.
+const RESPONSE_SUCCESS: f64 = 0.0;
+const RESPONSE_SERVER_FAIL: f64 = 1.0;
+const RESPONSE_BAD_NAME: f64 = 2.0;
+const RESPONSE_ATTACHMENT_FAIL: f64 = 7.0;
+
+/// `IconButtonIdBase.ICONBUTTONID_TYPE_MAILITEM`.
+const ICON_TYPE_MAIL_ITEM: f64 = 15.0;
+
+/// How often the fixed answers are given again: the HUD forgets them when it
+/// changes its movie.
+const ANSWERS_EVERY: Duration = Duration::from_secs(1);
+
+/// What the HUD was last told.
+struct Shown {
+    /// The mailbox and its save count, once read.
+    mailbox: Option<(String, u64)>,
+    count: usize,
+    answered: Option<Instant>,
+    /// The letter in the reading window: a click on one attachment sends the
+    /// slot and not the letter.
+    open_letter: Option<u64>,
+    window: bool,
+}
+
+static SHOWN: Mutex<Shown> = Mutex::new(Shown {
+    mailbox: None,
+    count: 0,
+    answered: None,
+    open_letter: None,
+    window: false,
+});
+
+fn shown<T>(with: impl FnOnce(&mut Shown) -> T) -> T {
+    with(&mut SHOWN.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn num(n: impl Into<f64>) -> Value {
+    Value::Number(n.into())
+}
+
+/// The save folder name of character `toon`.
+pub(super) fn char_id_of(toon: Option<u32>) -> String {
+    toon.map_or_else(
+        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
+        |id| id.to_string(),
+    )
+}
+
+/// Changes the playing character's mailbox and saves it.
+fn edit<T>(change: impl FnOnce(&mut MailInbox) -> T) -> Option<T> {
+    let dir = ::input::settings_dir()?;
+    let char_id = char_id_of(crate::story::current_toon());
+    match mail::edit(&dir, &char_id, change) {
+        Ok(out) => Some(out),
+        Err(e) => {
+            warn!("mail: {char_id}: {e}");
+            None
+        }
+    }
+}
+
+/// Shows the number of unread letters on the menu bar.
+pub(crate) fn push_count(thread: &HudThread, inbox: &MailInbox) {
+    let count = count_args(inbox.unread_count());
+    flash_hud::set_answer("getsMailCount", Value::List(count.clone()));
+    thread.invoke("toggleMailIndicator", count);
+}
+
+/// Whether the mail icon lights up, the unread count, and a second reason to
+/// light it, which nothing here has.
+fn count_args(unread: usize) -> Vec<Value> {
+    vec![
+        Value::Bool(unread > 0),
+        num(unread as f64),
+        Value::Bool(false),
+    ]
+}
+
+/// `setMailHeaders`' nine values for each letter.
+fn header_args(inbox: &MailInbox, now: u64) -> Vec<Value> {
+    let mut args = Vec::with_capacity(inbox.messages.len() * 9);
+    for msg in &inbox.messages {
+        args.extend([
+            num(msg.id as f64),
+            num(flags_of(msg)),
+            num(msg.age_secs(now) as f64),
+            // Letters do not expire (`FLAG_DO_NOT_EXPIRE`), so the window
+            // does not read this.
+            num(0.0),
+            num(msg.attachment_count() as f64),
+            num(msg.credits as f64),
+            Value::String(msg.sender.clone()),
+            Value::String(msg.subject.clone()),
+            // Not greyed out.
+            Value::Bool(false),
+        ]);
+    }
+    args
+}
+
+fn flags_of(msg: &MailMessage) -> u32 {
+    let mut flags = FLAG_DO_NOT_EXPIRE | FLAG_NOT_RESPONDABLE;
+    if msg.read {
+        flags |= FLAG_ALREADY_READ;
+    }
+    if msg.attachment_count() > 0 {
+        flags |= FLAG_HAS_ATTACHMENTS;
+    }
+    flags
+}
+
+/// The item id of an attachment on the HUD, apart from the bag's ids.
+fn attachment_id(letter: u64, slot: usize) -> u32 {
+    0x5000_0000 | ((letter as u32 & 0xff_ffff) << 4) | (slot as u32 & 0xf)
+}
+
+/// `onChangedPlayerRecievedMailSlots`' values for a slot (from 0). An empty
+/// slot has no type.
+fn slot_args(slot: usize, item: Option<&ItemEntry>) -> Vec<Value> {
+    let number = slot as u8 + 1;
+    let Some(item) = item else {
+        return vec![num(number), num(f64::NAN)];
+    };
+    let mut args = item_slot_tuple(number, item).to_vec();
+    args[1] = num(ICON_TYPE_MAIL_ITEM);
+    args
+}
+
+/// Shows a letter's attachments, and empties the other slots.
+fn push_slots(thread: &HudThread, ctx: &CommandContext, msg: &MailMessage) {
+    for slot in 0..MAX_ATTACHMENTS {
+        let item = msg
+            .attachments
+            .get(slot)
+            .filter(|a| a.count > 0)
+            .map(|held| {
+                let read = ctx
+                    .install
+                    .as_deref()
+                    .zip(ctx.catalog.as_deref())
+                    .and_then(|(i, c)| inventory_ui::item_from_record(&i.0, &c.0, &held.record));
+                ItemEntry {
+                    id: attachment_id(msg.id, slot),
+                    stack_count: held.count,
+                    ..read.unwrap_or_else(|| ItemEntry {
+                        name: held.record.clone(),
+                        ..Default::default()
+                    })
+                }
+            });
+        if let Some(item) = &item {
+            // For its tooltip.
+            thread.set_item(item.clone());
+        }
+        thread.invoke(
+            "onChangedPlayerRecievedMailSlots",
+            slot_args(slot, item.as_ref()),
+        );
+    }
+}
+
+/// The letters a command names: a number, or a list of them.
+fn ids_in(arg: Option<&Value>) -> Vec<u64> {
+    match arg {
+        Some(Value::List(list)) => list.iter().flat_map(|v| ids_in(Some(v))).collect(),
+        Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => vec![*n as u64],
+        Some(Value::String(s)) => s.trim().parse().into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Sends every letter's row, when the window is open.
+fn push_headers(thread: &HudThread) {
+    if let Some(args) = edit(|inbox| header_args(inbox, mail::now_secs())) {
+        thread.invoke("setMailHeaders", args);
+    }
+}
+
+/// Takes what the letters `ids` hold, or only the attachment in `slot`.
+fn take(
+    o: &Overlay,
+    inventory: &mut inventory_ui::PlayerInventory,
+    ctx: &CommandContext,
+    ids: &[u64],
+    slot: Option<usize>,
+) {
+    let game = ctx.install.as_deref().zip(ctx.catalog.as_deref());
+    let mut unreadable = Vec::new();
+    let mut left = 0;
+    for &id in ids {
+        let done = edit(|inbox| {
+            let taken = inbox.take(id, slot, &mut |record, count| {
+                let fitted = game.and_then(|(i, c)| {
+                    crate::combat_flash::put_count_in_bag(inventory, &i.0, &c.0, record, count)
+                });
+                if fitted.is_none() {
+                    unreadable.push(record.to_string());
+                }
+                fitted.unwrap_or(0)
+            });
+            (taken, inbox.get(id).cloned())
+        });
+        let Some((taken, Some(msg))) = done else {
+            continue;
+        };
+        left += taken.left;
+        if taken.credits > 0 {
+            crate::taxi::queue_credits(taken.credits);
+        }
+        if shown(|s| s.open_letter) == Some(id) {
+            push_slots(&o.thread, ctx, &msg);
+            o.thread.invoke(
+                "updateMailCreditsAfterClaiming",
+                vec![num(msg.credits as f64)],
+            );
+        }
+        let result = if taken.left > 0 {
+            RESPONSE_ATTACHMENT_FAIL
+        } else {
+            RESPONSE_SUCCESS
+        };
+        o.thread.invoke(
+            "setAttachmentExtractResponse",
+            vec![num(id as f64), num(result)],
+        );
+    }
+    for record in &unreadable {
+        warn_player(
+            o,
+            format!("OpenHero could not read the item {record}. It is still in the letter."),
+        );
+    }
+    if left > 0 && unreadable.is_empty() {
+        let text = inventory_ui::inventory_full_text(ctx.install.as_deref().map(|i| &*i.0));
+        warn_player(o, text);
+    }
+}
+
+/// Acts on a command of the mail window. False when it is not one.
+pub(super) fn take_command(
+    o: &Overlay,
+    inventory: &mut inventory_ui::PlayerInventory,
+    ctx: &CommandContext,
+    name: &str,
+    args: &[Value],
+) -> bool {
+    let letter = ids_in(args.first()).first().copied();
+    match name {
+        "cmdGetMailHeaders" => {
+            shown(|s| s.window = true);
+            push_headers(&o.thread);
+        }
+        // The inbox is tab 0. The others are for writing a letter.
+        "cmdViewingMailTab" => {
+            if letter == Some(0) {
+                push_headers(&o.thread);
+            }
+        }
+        "cmdCloseMailBox" => {
+            shown(|s| {
+                s.window = false;
+                s.open_letter = None;
+            });
+            o.thread
+                .invoke("setShowMailWindow", vec![Value::Bool(false)]);
+        }
+        "cmdOpenMailMessage" => {
+            let Some(id) = letter else { return true };
+            let opened = edit(|inbox| {
+                inbox.mark_read(id);
+                inbox.get(id).cloned()
+            });
+            if let Some(Some(msg)) = opened {
+                shown(|s| s.open_letter = Some(id));
+                o.thread.invoke(
+                    "setMailMessageDetails",
+                    vec![
+                        num(msg.id as f64),
+                        Value::String(msg.body.clone()),
+                        num(msg.credits as f64),
+                        // Nobody taxes the credits.
+                        num(0.0),
+                    ],
+                );
+                push_slots(&o.thread, ctx, &msg);
+            }
+        }
+        "cmdClosedMailMessage" => shown(|s| {
+            if letter.is_none() || s.open_letter == letter {
+                s.open_letter = None;
+            }
+        }),
+        "cmdDeleteMailMessage" => {
+            let Some(id) = letter else { return true };
+            let gone = edit(|inbox| inbox.delete_message(id));
+            let result = if gone.is_some() {
+                RESPONSE_SUCCESS
+            } else {
+                RESPONSE_SERVER_FAIL
+            };
+            o.thread
+                .invoke("setDeleteMailResponse", vec![num(id as f64), num(result)]);
+        }
+        "cmdTakeMailAttachment" => {
+            let slot = letter.and_then(|n| (n as usize).checked_sub(1));
+            if let (Some(slot), Some(id)) = (slot, shown(|s| s.open_letter)) {
+                take(o, inventory, ctx, &[id], Some(slot));
+            }
+        }
+        // The button names the filled slots too, which is everything the
+        // letter holds.
+        "cmdTakeMailCreditsAndItemsAttachments" => {
+            take(o, inventory, ctx, &ids_in(args.first()), None);
+        }
+        "cmdTakeAllAttachments" => take(o, inventory, ctx, &ids_in(args.first()), None),
+        "cmdSendPersonalMailMessage" => {
+            o.thread.invoke(
+                "setCreateMailResponse",
+                vec![num(0.0), num(RESPONSE_BAD_NAME)],
+            );
+        }
+        "cmdSendGuildMailMessage" => {
+            o.thread.invoke(
+                "setCreateMailResponse",
+                vec![num(0.0), num(RESPONSE_SERVER_FAIL)],
+            );
+        }
+        // Items cannot be put in a draft, so there is nothing to hand back.
+        "cmdComposeMailCancel" => {}
+        // Answered at once (`give_answers`).
+        "cmdComputeMaxMailableCreditsForTarget" | "cmdGetMailCreditTaxForTarget" => {}
+        _ => return false,
+    }
+    true
+}
+
+/// The answers the window reads as it opens.
+fn give_answers(unread: usize) {
+    flash_hud::set_answers_batch([
+        ("getsMailCount".to_string(), Value::List(count_args(unread))),
+        (
+            "getsMaxMailAttachments".to_string(),
+            num(MAX_ATTACHMENTS as f64),
+        ),
+        // Whether the character is in a guild, and its name.
+        (
+            "getsPlayerGuildMailInfo".to_string(),
+            Value::List(vec![Value::Bool(false), Value::String(String::new())]),
+        ),
+        // A letter to nobody can carry no credits, and is not taxed.
+        (
+            "cmdComputeMaxMailableCreditsForTarget".to_string(),
+            Value::List(vec![num(0.0)]),
+        ),
+        ("cmdGetMailCreditTaxForTarget".to_string(), num(0.0)),
+    ]);
+}
+
+/// Keeps the mail count and the open window in step with the playing
+/// character's mailbox. The file is read when it was saved or the character
+/// changed.
+pub(super) fn sync(o: &Overlay) {
+    let now = (char_id_of(crate::story::current_toon()), mail::revision());
+    let (changed, open) = shown(|s| {
+        let changed = s.mailbox.as_ref() != Some(&now);
+        if changed && s.mailbox.as_ref().is_some_and(|(id, _)| *id != now.0) {
+            s.open_letter = None;
+            s.window = false;
+        }
+        if changed {
+            s.mailbox = Some(now.clone());
+        }
+        (changed, s.window)
+    });
+    if changed {
+        let inbox = edit(|inbox| inbox.clone()).unwrap_or_default();
+        shown(|s| s.count = inbox.unread_count());
+        push_count(&o.thread, &inbox);
+        if open {
+            let args = header_args(&inbox, mail::now_secs());
+            o.thread.invoke("setMailHeaders", args);
+        }
+    }
+    let due = shown(|s| {
+        let due = changed || s.answered.is_none_or(|at| at.elapsed() >= ANSWERS_EVERY);
+        if due {
+            s.answered = Some(Instant::now());
+        }
+        due.then_some(s.count)
+    });
+    if let Some(unread) = due {
+        give_answers(unread);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use swtor_world::mail::{LetterTexts, MailAttachment};
+
+    fn inbox() -> MailInbox {
+        let mut inbox = MailInbox::default();
+        let now = 2_000_000_000;
+        inbox.deliver_script_letter("mail.a", LetterTexts::script(None, "mail.a", None), now);
+        inbox.hold_items(
+            vec![MailAttachment {
+                record: "itm.test".into(),
+                count: 3,
+            }],
+            &LetterTexts::lost_items(None),
+            now,
+        );
+        inbox
+    }
+
+    #[test]
+    fn headers_carry_the_flags_and_the_age_the_window_reads() {
+        let mut inbox = inbox();
+        inbox.mark_read(1);
+        let args = header_args(&inbox, 2_000_000_090);
+        assert_eq!(args.len(), 18);
+        let number = |i: usize| match args[i] {
+            Value::Number(n) => n as u32,
+            _ => panic!("value {i} is not a number"),
+        };
+        // Read, no attachments, 90 seconds old.
+        assert_eq!(number(1), 128 + 256 + 16384);
+        assert_eq!(number(2), 90);
+        assert_eq!(number(4), 0);
+        // Unread, one stack.
+        assert_eq!(number(10), 8 + 256 + 16384);
+        assert_eq!(number(13), 1);
+    }
+
+    #[test]
+    fn take_all_reads_the_list_of_letters() {
+        let list = Value::List(vec![num(3.0), num(7.0)]);
+        assert_eq!(ids_in(Some(&list)), [3, 7]);
+        assert_eq!(ids_in(Some(&num(4.0))), [4]);
+        assert!(ids_in(None).is_empty());
+        assert!(ids_in(Some(&num(f64::NAN))).is_empty());
+    }
+
+    #[test]
+    fn a_slot_has_the_mail_item_type_or_none() {
+        let item = ItemEntry {
+            id: attachment_id(2, 0),
+            name: "Token".into(),
+            stack_count: 3,
+            ..Default::default()
+        };
+        let args = slot_args(0, Some(&item));
+        assert!(matches!(args[0], Value::Number(1.0)));
+        assert!(matches!(args[1], Value::Number(15.0)));
+        assert!(matches!(args[5], Value::Number(3.0)));
+        let empty = slot_args(7, None);
+        assert!(matches!(empty[0], Value::Number(8.0)));
+        assert!(matches!(empty[1], Value::Number(n) if n.is_nan()));
+    }
+}

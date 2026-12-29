@@ -198,8 +198,6 @@ struct HydraWorldState {
     quick_travel_forbidden: bool,
     /// Current phase difficulty mode.
     difficulty: PhaseDifficulty,
-    /// Quest items held outside standard `PlayerInventory` (item FQN lowercase -> count).
-    quest_items: HashMap<String, i32>,
 }
 
 static WORLD_STATE: OnceLock<Mutex<HydraWorldState>> = OnceLock::new();
@@ -471,47 +469,6 @@ pub fn has_contact(contact: &str) -> bool {
             s.contacts
                 .keys()
                 .any(|c| c == &key || target_matches(c, &key))
-        })
-        .unwrap_or(false)
-}
-
-pub fn add_quest_item(item: &str, count: i32) {
-    let key = norm(item);
-    if key.is_empty() || count <= 0 {
-        return;
-    }
-    if let Ok(mut s) = state().lock() {
-        *s.quest_items.entry(key).or_insert(0) += count;
-    }
-}
-
-pub fn remove_quest_item(item: &str, count: i32) {
-    let key = norm(item);
-    if key.is_empty() || count <= 0 {
-        return;
-    }
-    if let Ok(mut s) = state().lock()
-        && let Some(cur) = s.quest_items.get_mut(&key)
-    {
-        *cur -= count;
-        if *cur <= 0 {
-            s.quest_items.remove(&key);
-        }
-    }
-}
-
-pub fn has_quest_item(item: &str) -> bool {
-    let key = norm(item);
-    if key.is_empty() {
-        return false;
-    }
-    state()
-        .lock()
-        .ok()
-        .map(|s| {
-            s.quest_items
-                .iter()
-                .any(|(k, &c)| c > 0 && (k == &key || target_matches(k, &key)))
         })
         .unwrap_or(false)
 }

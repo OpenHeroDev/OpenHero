@@ -16,6 +16,8 @@ pub mod commands;
 pub mod conditions;
 #[path = "hydra/queues.rs"]
 pub mod queues;
+#[path = "hydra/script_items.rs"]
+pub mod script_items;
 #[path = "hydra/timers.rs"]
 pub mod timers;
 
@@ -815,7 +817,9 @@ pub fn run(world: &mut World) {
                 if kept.is_empty() {
                     Vec::new()
                 } else {
-                    vec![(0.0, kept, None)]
+                    // The script's name lets its item labels be looked up.
+                    let script = title.starts_with("hyd.").then(|| title.clone());
+                    vec![(0.0, kept, script)]
                 }
             }
             QueuedPayload::ScriptEvent {

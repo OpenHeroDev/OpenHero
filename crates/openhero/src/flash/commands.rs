@@ -249,6 +249,8 @@ pub(super) fn drain_hud_commands(
     inventory: &mut inventory_ui::PlayerInventory,
     ctx: &mut CommandContext,
 ) {
+    super::script_items::apply(o, inventory, ctx);
+    super::mail_ui::sync(o);
     // Slot clicks and preference changes the HUD sent back.
     // The docked Bevy windows send the same commands (`sheet_ui`).
     let mut sent = std::mem::take(&mut o.local_commands);
@@ -264,6 +266,9 @@ pub(super) fn drain_hud_commands(
             || super::destroy::take_command(&name)
             || super::galaxy_map_ui::take_command(&name, &args)
         {
+            continue;
+        }
+        if super::mail_ui::take_command(o, inventory, ctx, &name, &args) {
             continue;
         }
         // The Collections window's inspect and claim buttons.
@@ -1753,74 +1758,6 @@ pub(super) fn drain_hud_commands(
             // and the window closed.
             ("cmdElevatorGoToFloor", Some(n)) if n >= 1.0 => crate::elevators::pick(n as u32),
             ("cmdElevatorBoardWindowClosed", _) => crate::elevators::close(),
-            // Story mail & mailbox window (`Mail` / `MailViewMessage`).
-            ("cmdCloseMailBox", _) => {
-                o.thread
-                    .invoke("setShowMailWindow", vec![Value::Bool(false)]);
-            }
-            ("cmdOpenMailMessage", Some(msg_id)) => {
-                if let Some(dir) = ::input::settings_dir() {
-                    let char_id = crate::story::current_toon().map_or_else(
-                        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
-                        |id| id.to_string(),
-                    );
-                    if let Ok(mut inbox) = swtor_world::mail::MailInbox::load(&dir, &char_id) {
-                        let id = msg_id as u64;
-                        inbox.mark_read(id);
-                        let _ = inbox.save(&dir, &char_id);
-                        if let Some(msg) = inbox.get(id) {
-                            o.thread.invoke(
-                                "setMailMessageDetails",
-                                vec![
-                                    Value::Number(msg.id as f64),
-                                    Value::String(msg.body.clone()),
-                                    Value::Number(msg.unclaimed_credits() as f64),
-                                    Value::Number(0.0),
-                                ],
-                            );
-                        }
-                        crate::combat_input::push_mail_hud_sync(&o.thread, &inbox, Some(true));
-                    }
-                }
-            }
-            ("cmdDeleteMailMessage", Some(msg_id)) => {
-                if let Some(dir) = ::input::settings_dir() {
-                    let char_id = crate::story::current_toon().map_or_else(
-                        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
-                        |id| id.to_string(),
-                    );
-                    if let Ok(mut inbox) = swtor_world::mail::MailInbox::load(&dir, &char_id) {
-                        inbox.delete_message(msg_id as u64);
-                        let _ = inbox.save(&dir, &char_id);
-                        crate::combat_input::push_mail_hud_sync(&o.thread, &inbox, Some(true));
-                    }
-                }
-            }
-            ("cmdTakeMailCreditsAndItemsAttachments", Some(msg_id))
-            | ("cmdTakeAllAttachments", Some(msg_id)) => {
-                if let Some(dir) = ::input::settings_dir() {
-                    let char_id = crate::story::current_toon().map_or_else(
-                        || swtor_world::save::DEFAULT_CHAR_ID.to_string(),
-                        |id| id.to_string(),
-                    );
-                    if let Ok(mut inbox) = swtor_world::mail::MailInbox::load(&dir, &char_id) {
-                        let (credits, item) = inbox.claim_all(msg_id as u64);
-                        if credits > 0 {
-                            crate::taxi::queue_credits(credits);
-                            o.thread
-                                .invoke("updateMailCreditsAfterClaiming", vec![Value::Number(0.0)]);
-                        }
-                        if let Some(fqn) = item
-                            && let (Some(inst), Some(cat)) =
-                                (ctx.install.as_deref(), ctx.catalog.as_deref())
-                        {
-                            let _ = crate::loot::put_in_bag(inventory, &inst.0, &cat.0, &fqn);
-                        }
-                        let _ = inbox.save(&dir, &char_id);
-                        crate::combat_input::push_mail_hud_sync(&o.thread, &inbox, Some(true));
-                    }
-                }
-            }
             // A window of the movie's own opened (1) or closed (2): the
             // preferences (2), so Escape knows it.
             ("cmdWindowStatusCallback", _) => {

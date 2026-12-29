@@ -312,6 +312,7 @@ In the retail game, these commands run on the server and mutate world, quest, NP
 | `Set Quest Removed` | `qst.*` FQN | Removes the named mission from the player's active journal. |
 | `Give Quest Item` | Short name matching a type-36 variable | Grants one unit of the mission item named by the script's type-36 variable. |
 | `Take Quest Item` | Short name matching a type-36 variable | Removes one unit of the mission item from mission inventory or bag. |
+| `Send Mail` | Letter record name (`mail.*`) | Delivers the letter to the player's mailbox once. The client files hold no text for it. |
 | `Give Items` | Item label (count in `hydOptionIntValues`, fallback `hydOptions`, else 1) | Adds the resolved item (from a type-8 variable matching the label) and count to the player's bag. |
 | `Take Items` | Item label (count in `hydOptionIntValues`, fallback `hydOptions`, else 1) | Removes the resolved item and count from the player's bag. |
 | `Grant Codex` | `cdx.*` FQN | Grants the codex entry (or claims the datacron) once per character. |
@@ -330,7 +331,7 @@ In the retail game, these commands run on the server and mutate world, quest, NP
 | `Add Counter` | Integer delta | Adds the signed delta to the session counter keyed by the target counter variable (type 32). |
 | `Contact Add`, `Contact Add At Status`, `Contact Set Status`, `Contact Summon`, `Contact Summon Active`, `Dismiss Companion`, `Delete Companion`, `Contact Modify Influence`, `Contact Set Influence Level`, `Contact Set Role` | Contact `nco.*`, status, role, or influence delta (with contact FQN in `hydOptions` when the value holds status/amount) | Manages companion contacts, summoning, dismissal, combat roles, and influence ranks. |
 | `Disable Wnkavator` | 1-based floor index | Disables the specified floor button in the elevator/shuttle panel opened by the current `On Use` event. |
-| `Achievement Event`, `Send Mail`, `Take Taxi Route`, `Queue Taxi Route`, `Lock Taxi Destination`, `Unlock Additional Advanced Class`, `Force Leash`, `Wait For Owner`, `Set Owner`, `Set MedCenter Enable`, `Toggle Exhaustion Volume`, `Roll Loot Package`, `Remove Active Morph`, `Grant Mount`, `Bind to Mapnote`, `Force Bind to Mapnote`, `Jump to Medcenter`, `Space Combat Encounter` | Event/mail/route/style/encounter/mapnote name or id | Auxiliary server-side commands observed in the live census for achievements, mail, taxi queues, leashing, medcenters, exhaustion volumes, loot rolls, morph removal, mounts, mapnote binds, and space encounters. |
+| `Achievement Event`, `Take Taxi Route`, `Queue Taxi Route`, `Lock Taxi Destination`, `Unlock Additional Advanced Class`, `Force Leash`, `Wait For Owner`, `Set Owner`, `Set MedCenter Enable`, `Toggle Exhaustion Volume`, `Roll Loot Package`, `Remove Active Morph`, `Grant Mount`, `Bind to Mapnote`, `Force Bind to Mapnote`, `Jump to Medcenter`, `Space Combat Encounter` | Event/mail/route/style/encounter/mapnote name or id | Auxiliary server-side commands observed in the live census for achievements, mail, taxi queues, leashing, medcenters, exhaustion volumes, loot rolls, morph removal, mounts, mapnote binds, and space encounters. |
 
 ## 8. Explicit Inferences and Out-of-Scope Subsystems
 

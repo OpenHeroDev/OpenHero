@@ -36,6 +36,7 @@ mod kit;
 #[cfg(test)]
 mod live_trace_tests;
 mod loot_ui;
+pub(crate) mod mail_ui;
 mod map_markers;
 mod maps;
 mod menubar_ui;
@@ -48,6 +49,7 @@ mod portraits;
 pub mod preferences_ui;
 mod render;
 pub(crate) mod saber_bench;
+mod script_items;
 mod sheet_ui;
 mod sync;
 mod tactical_layout;

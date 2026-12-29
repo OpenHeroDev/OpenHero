@@ -30,48 +30,43 @@ pub(crate) fn sync_flash_input_state(
     }
 }
 
+/// Shows the mail count of `inbox`, and opens or closes the mail window when
+/// `open_window` says so. The window asks for its letters itself.
 #[cfg(feature = "flash_hud")]
 pub(crate) fn push_mail_hud_sync(
     thread: &flash_hud::HudThread,
     inbox: &swtor_world::mail::MailInbox,
     open_window: Option<bool>,
 ) {
-    use flash_hud::Value;
-
-    let unread = inbox.unread_count() as f64;
-    let has_unread = inbox.has_unread();
-    thread.invoke(
-        "toggleMailIndicator",
-        vec![
-            Value::Bool(has_unread),
-            Value::Number(unread),
-            Value::Bool(open_window.unwrap_or(false)),
-        ],
-    );
-
+    crate::flash::mail_ui::push_count(thread, inbox);
     if let Some(open) = open_window {
-        thread.invoke("setShowMailWindow", vec![Value::Bool(open)]);
-        if open {
-            let mut args = Vec::with_capacity(inbox.messages.len() * 9);
-            for msg in &inbox.messages {
-                let flags = if msg.read { 1.0 } else { 0.0 };
-                args.push(Value::Number(msg.id as f64));
-                args.push(Value::Number(flags));
-                args.push(Value::Number(0.0)); // age
-                args.push(Value::Number(30.0)); // expireTime (days)
-                args.push(Value::Number(msg.unclaimed_attachment_count() as f64));
-                args.push(Value::Number(msg.unclaimed_credits() as f64));
-                args.push(Value::String(msg.sender.clone()));
-                args.push(Value::String(msg.subject.clone()));
-                args.push(Value::Bool(false)); // disabledFlag
-            }
-            thread.invoke("setMailHeaders", args);
-        }
+        thread.invoke("setShowMailWindow", vec![flash_hud::Value::Bool(open)]);
     }
 }
 
-/// Puts a looted item in the bag: onto a stack of the same record when one
-/// has room (junk stacks, `itmStackSize`), else in the first free slot.
+/// Puts `count` items of `record` in the bag: onto stacks of the same record
+/// that have room (`itmStackSize`), else in free slots. Returns how many
+/// found room, or `None` when the record cannot be read.
+#[cfg(feature = "flash_hud")]
+pub(crate) fn put_count_in_bag(
+    inventory: &mut crate::flash::inventory_ui::PlayerInventory,
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    record: &str,
+    count: u32,
+) -> Option<u32> {
+    use crate::flash::inventory_ui::{item_fields, item_from_record};
+
+    let item = item_from_record(install, catalog, record)?;
+    let most = item_fields(install, catalog, record)
+        .and_then(|f| fmt_swtor::gom::known::ItemRecord::from_fields(&f).stack_size)
+        .unwrap_or(1)
+        .max(1) as u32;
+    Some(inventory.add_count(&item, record, most, count))
+}
+
+/// Puts one looted item in the bag ([`put_count_in_bag`]). False when the bag
+/// is full or the record cannot be read.
 #[cfg(feature = "flash_hud")]
 pub(crate) fn put_in_bag(
     inventory: &mut crate::flash::inventory_ui::PlayerInventory,
@@ -79,40 +74,7 @@ pub(crate) fn put_in_bag(
     catalog: &swtor_world::catalog::PrototypeCatalog,
     record: &str,
 ) -> bool {
-    let most = crate::flash::inventory_ui::item_fields(install, catalog, record)
-        .and_then(|f| fmt_swtor::gom::known::ItemRecord::from_fields(&f).stack_size)
-        .unwrap_or(1)
-        .max(1) as u32;
-    if stack_onto(inventory, record, most) {
-        return true;
-    }
-    inventory
-        .add_item_to_bag(install, catalog, record)
-        .is_some()
-}
-
-/// Adds one to a bag stack of `record` holding fewer than `most`.
-#[cfg(feature = "flash_hud")]
-pub(crate) fn stack_onto(
-    inventory: &mut crate::flash::inventory_ui::PlayerInventory,
-    record: &str,
-    most: u32,
-) -> bool {
-    if most <= 1 {
-        return false;
-    }
-    let records = &inventory.item_records;
-    let Some(item) = inventory
-        .bag
-        .iter_mut()
-        .flatten()
-        .find(|it| it.stack_count < most && records.get(&it.id).is_some_and(|r| r == record))
-    else {
-        return false;
-    };
-    item.stack_count += 1;
-    inventory.dirty = true;
-    true
+    put_count_in_bag(inventory, install, catalog, record, 1) == Some(1)
 }
 
 /// Without SWTOR's HUD there is no loot window: a right-click on a corpse
@@ -336,10 +298,12 @@ mod tests {
             ..Default::default()
         };
         let slot = inv.put_in_bag(item, Some(pelt)).unwrap();
-        assert!(stack_onto(&mut inv, pelt, 2));
+        let more = inv.find_bag(slot).unwrap().clone();
+        assert_eq!(inv.add_count(&more, pelt, 2, 1), 1);
         assert_eq!(inv.find_bag(slot).unwrap().stack_count, 2);
-        assert!(!stack_onto(&mut inv, pelt, 2), "a full stack");
-        assert!(!stack_onto(&mut inv, "itm.other", 40), "another record");
-        assert!(!stack_onto(&mut inv, pelt, 1), "gear does not stack");
+        assert_eq!(inv.bag_used(), 1);
+        // A full stack, and then a new one.
+        assert_eq!(inv.add_count(&more, pelt, 2, 1), 1);
+        assert_eq!(inv.bag_used(), 2);
     }
 }
