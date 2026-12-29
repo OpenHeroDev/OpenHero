@@ -146,6 +146,8 @@ pub struct Graphics {
     pub saber_smear: bool,
     /// When true, a lightsaber's blade is drawn round and not as flat planes.
     pub round_sabers: bool,
+    /// When true, a phase wall the player can walk through is not drawn.
+    pub hide_open_phase_walls: bool,
     /// When true, a lightsaber's killing blow can cut a part off an enemy.
     pub dismemberment: bool,
     /// When true, dismemberment can take a head off.
@@ -189,6 +191,7 @@ impl Default for Graphics {
             saber_marks: true,
             saber_smear: false,
             round_sabers: false,
+            hide_open_phase_walls: false,
             dismemberment: false,
             decapitation: true,
             animated_deaths: true,
@@ -426,7 +429,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\nround_sabers {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\nround_sabers {}\nhide_open_phase_walls {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -448,6 +451,7 @@ impl Graphics {
             u8::from(self.saber_marks),
             u8::from(self.saber_smear),
             u8::from(self.round_sabers),
+            u8::from(self.hide_open_phase_walls),
             u8::from(self.dismemberment),
             u8::from(self.decapitation),
             u8::from(self.animated_deaths),
@@ -550,6 +554,7 @@ impl Graphics {
             "saber_marks" => self.saber_marks = on,
             "saber_smear" => self.saber_smear = on,
             "round_sabers" => self.round_sabers = on,
+            "hide_open_phase_walls" => self.hide_open_phase_walls = on,
             "dismemberment" => self.dismemberment = on,
             "animated_deaths" => self.animated_deaths = on,
             "decapitation" => self.decapitation = on,
@@ -610,6 +615,7 @@ mod tests {
             saber_marks: false,
             saber_smear: true,
             round_sabers: true,
+            hide_open_phase_walls: true,
             dismemberment: true,
             decapitation: false,
             animated_deaths: false,

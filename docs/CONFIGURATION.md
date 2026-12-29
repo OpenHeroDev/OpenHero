@@ -45,6 +45,9 @@ the others are on the Graphics page:
   is off by default. SWTOR draws a blade as several flat planes that cross, so
   the blade looks like a star from its tip. The round blade keeps the
   weapon's own textures, colours and animation.
+- **Hide Open Phase Walls** hides the green wall at the entrance of a story area
+  that the player can enter. It is off by default. The entrance still works, and
+  the red wall of a closed area always shows.
 - **Dismemberment** lets a killing blow with a lightsaber cut an enemy apart.
   It is off by default. The blow cuts off the head, an arm, a leg or the upper
   body, and the wound glows for 3 seconds. Each cut plays one of four of the

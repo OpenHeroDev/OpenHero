@@ -322,6 +322,7 @@ pub(super) fn build_graphics(
         saber_marks: gr.saber_marks,
         saber_smear: gr.saber_smear,
         round_sabers: gr.round_sabers,
+        hide_open_phase_walls: gr.hide_open_phase_walls,
         dismemberment: gr.dismemberment,
         decapitation: gr.decapitation,
         animated_deaths: gr.animated_deaths,

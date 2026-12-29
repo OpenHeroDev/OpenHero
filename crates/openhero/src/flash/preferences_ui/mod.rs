@@ -208,6 +208,7 @@ pub(super) enum BoolId {
     SaberMarks,
     SaberSmear,
     RoundSabers,
+    HideOpenPhaseWalls,
     Dismemberment,
     Decapitation,
     AnimatedDeaths,
@@ -1161,6 +1162,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::SaberMarks => gr.saber_marks,
         BoolId::SaberSmear => gr.saber_smear,
         BoolId::RoundSabers => gr.round_sabers,
+        BoolId::HideOpenPhaseWalls => gr.hide_open_phase_walls,
         BoolId::Dismemberment => gr.dismemberment,
         BoolId::Decapitation => gr.decapitation,
         BoolId::AnimatedDeaths => gr.animated_deaths,
@@ -1234,6 +1236,9 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::SaberMarks => s.gameplay.graphics.saber_marks = next,
         BoolId::SaberSmear => s.gameplay.graphics.saber_smear = next,
         BoolId::RoundSabers => s.gameplay.graphics.round_sabers = next,
+        BoolId::HideOpenPhaseWalls => {
+            s.gameplay.graphics.hide_open_phase_walls = next;
+        }
         BoolId::Dismemberment => s.gameplay.graphics.dismemberment = next,
         BoolId::Decapitation => s.gameplay.graphics.decapitation = next,
         BoolId::AnimatedDeaths => s.gameplay.graphics.animated_deaths = next,

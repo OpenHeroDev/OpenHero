@@ -238,6 +238,8 @@ pub struct GraphicsOptions {
     pub saber_smear: bool,
     /// A lightsaber's blade is drawn round and not as flat planes.
     pub round_sabers: bool,
+    /// A phase wall the player can walk through is not drawn.
+    pub hide_open_phase_walls: bool,
     /// A lightsaber's killing blow can cut a part off an enemy.
     pub dismemberment: bool,
     pub decapitation: bool,
@@ -284,6 +286,7 @@ impl Default for GraphicsOptions {
             saber_marks: true,
             saber_smear: false,
             round_sabers: false,
+            hide_open_phase_walls: false,
             dismemberment: false,
             decapitation: true,
             animated_deaths: true,
@@ -592,6 +595,13 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "A lightsaber's blade is drawn as a round beam, so it does not look like a star from its tip. SWTOR draws a blade as several flat planes that cross.",
             false,
             g.round_sabers,
+        ),
+        record_bool(
+            "openhero_hide_open_phase_walls",
+            "Hide Open Phase Walls",
+            "Hides the green wall at the entrance of a story area that you can enter. You can still walk in. The red wall of a closed area always shows. SWTOR always shows both walls.",
+            false,
+            g.hide_open_phase_walls,
         ),
         record_bool(
             "openhero_dismemberment",

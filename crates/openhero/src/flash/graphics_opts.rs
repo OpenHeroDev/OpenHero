@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 34] = [
+const IDS: [&str; 35] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -35,6 +35,7 @@ const IDS: [&str; 34] = [
     "openhero_saber_marks",
     "openhero_saber_smear",
     "openhero_round_sabers",
+    "openhero_hide_open_phase_walls",
     "openhero_dismemberment",
     "openhero_dismemberment_rate",
     "openhero_decapitation",
@@ -124,14 +125,15 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         return;
     }
     let original = *gp;
-    // Gamma, lightsaber marks and smear, dismemberment, the colour-blind
-    // filter and the upscaler options are not part of any preset.
+    // Gamma, the lightsaber options, open phase walls, dismemberment, the
+    // colour-blind filter and the upscaler options are not part of any preset.
     let preset_owned = !matches!(
         id,
         "openhero_gamma"
             | "openhero_saber_marks"
             | "openhero_saber_smear"
             | "openhero_round_sabers"
+            | "openhero_hide_open_phase_walls"
             | "openhero_dismemberment"
             | "openhero_dismemberment_rate"
             | "openhero_decapitation"
@@ -229,6 +231,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         "openhero_saber_marks" => g.saber_marks = truthy(val),
         "openhero_saber_smear" => g.saber_smear = truthy(val),
         "openhero_round_sabers" => g.round_sabers = truthy(val),
+        "openhero_hide_open_phase_walls" => g.hide_open_phase_walls = truthy(val),
         "openhero_dismemberment" => g.dismemberment = truthy(val),
         "openhero_animated_deaths" => g.animated_deaths = truthy(val),
         "openhero_decapitation" => g.decapitation = truthy(val),
@@ -302,6 +305,8 @@ mod tests {
         assert!(gp.graphics.saber_smear);
         apply_play(&mut gp, "openhero_round_sabers", "true");
         assert!(gp.graphics.round_sabers);
+        apply_play(&mut gp, "openhero_hide_open_phase_walls", "true");
+        assert!(gp.graphics.hide_open_phase_walls);
         apply_play(&mut gp, "openhero_decapitation", "false");
         assert!(!gp.graphics.decapitation);
         apply_play(&mut gp, "openhero_animated_deaths", "false");

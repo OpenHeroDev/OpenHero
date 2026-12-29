@@ -1127,6 +1127,7 @@ fn build_graphics_page(
             ctx,
             snap,
             &[
+                ("Hide Open Phase Walls", BoolId::HideOpenPhaseWalls, true),
                 ("NPC Cloth Physics", BoolId::NpcCloth, cloth_on),
                 (
                     "Conversation Cloth Physics",
