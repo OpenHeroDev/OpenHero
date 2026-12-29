@@ -1193,14 +1193,16 @@ pub(crate) fn reset_action_to_default(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
 
     use flash_hud::options::{CustomOptionDef, OptionPageProvider, register_option_page_provider};
 
     use super::*;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    // The settings folder is one for the whole program, so every test that
+    // moves it holds the same lock.
+    use crate::flash::LIVE_STATE_LOCK as ENV_LOCK;
 
     fn temp_settings_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1216,7 +1218,7 @@ mod tests {
 
     #[test]
     fn snapshot_dirty_cancel_and_per_page_reset() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_settings_dir("draft");
         let prev = std::env::var_os("OPENHERO_SETTINGS");
         unsafe { std::env::set_var("OPENHERO_SETTINGS", &dir) };
@@ -1394,7 +1396,7 @@ mod tests {
 
     #[test]
     fn option_page_provider_routes_under_addons_tab() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = Arc::new(DummyProvider {
             flag: AtomicBool::new(false),
         });
