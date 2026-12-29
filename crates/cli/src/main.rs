@@ -23,8 +23,10 @@ mod occlusion;
 mod outfit;
 mod palette;
 mod phase_trace;
+mod planet;
 mod probe;
 mod reachability;
+mod report_diff;
 mod saber;
 mod skin;
 mod spawners;
@@ -2877,6 +2879,36 @@ fn main() {
                     .map(|w| w[1].as_str())
                     .collect(),
                 flag("--at").and_then(|v| v.parse().ok()),
+            );
+        }
+        Some("planet") => {
+            let name = args
+                .get(1)
+                .filter(|a| !a.starts_with("--"))
+                .unwrap_or_else(|| usage());
+            let areas: Vec<u64> = args
+                .windows(2)
+                .filter(|w| w[0] == "--area")
+                .map(|w| w[1].parse().unwrap_or_else(|_| usage()))
+                .collect();
+            planet::show(
+                &open(flag("--names")),
+                name,
+                &areas,
+                flag("--lang").unwrap_or("en-us"),
+                args.iter().any(|a| a == "--json"),
+                row_limit(flag("--limit")),
+            );
+        }
+        Some("diff") => {
+            let (Some(old), Some(new)) = (args.get(1), args.get(2)) else {
+                usage()
+            };
+            report_diff::show(
+                old,
+                new,
+                args.iter().any(|a| a == "--fail-on-regression"),
+                row_limit(flag("--limit")),
             );
         }
         Some("story") => {
