@@ -8,6 +8,25 @@ In progress. The archive reader, character select for up to 50 characters (prese
 
 Mission progression supports step hand-offs, spawner and object phasing, map and world markers, interact abilities, trigger volumes, hologram calls, and mission item drops. Conversations play on stage cameras with voice, lip sync, full-body holograms, cutscene overlays, and crossfading gestures, while area music plays from the install's own sound banks. Runtime area switching works through area doors, elevator panels, area exits, the galaxy map, and taxis with speeder rides. Outdoor areas such as Tython draw `.hms` terrain with `.emt` splat materials, billboard grass, water bodies, heightfield collision, up to 4 shadow cascades, shadow quality presets, NPC patrol paths, and Fleet civilian crowds, backed by completed `RW-01` through `RW-10` runtime optimizations (GPU-compressed DDS, worker NPC skinning, cached occlusion, and zero-copy Flash HUD rendering). The game's own Flash HUD runs over the view by default in Ruffle (`OPENHERO_FLASH_HUD=0` disables it), with GPU-rendered 3D portraits, ability bars, tooltips, the Character Sheet, Outfitter, Collections, Inventory, Loot Window, Mission Log, World Map, Interface Layout Editor, Taxi Window, Elevator Panels, and floating nameplates (`bwaui_nameplates.gfx`). A model, an area, or a clip from your install can still be shown on its own.
 
+## Added on 29 December 2026
+
+Automated tests cover these changes, and several of the tests read the real game files. Nobody has played through them in the game yet.
+
+- **Mission items.** Mission scripts give items to the bag and take them out of it. An item that does not fit waits in the mailbox.
+- **Letters.** Characters send the player letters when a mission script asks for it. 1,123 letters have their own text from the installed game. The game files do not say which text belongs to which letter, so OpenHero matched them by reading. 163 of the matches are only likely.
+- **Mission endings.** A mission can fail because of a time limit or a death. A failed class story mission starts over, so the story can go on. Bonus missions start and end with the tasks that name them.
+- **Daily and weekly missions.** A repeatable mission can be taken again after its reset, at 12:00 UTC. The reset also works while the game is closed.
+- **Currencies.** The Currency tab lists the currencies in the game data with the amounts the character or the legacy has earned. The made-up Tech Fragments and Conquest Commendations are gone. No vendor asks for a currency yet, because the game files hold no such price.
+- **Spawners.** Spawners choose their enemies by the chances in the game data, and they follow its counts, limits and delays. Many records name a timer whose length is unknown. Those enemies still come back after 6 minutes.
+- **Story area entrances.** The walls follow the player's mission choices. The scene at an entrance plays when the player goes in. A raid that asks for level 85 opens at level 80, the highest level in OpenHero.
+- **Hazards.** Exhaustion zones, drowning, deadly cold and deadly falls hurt the player, with the timing and damage from the game data.
+- **Flashpoint levels.** A flashpoint in story mode raises a character who is under its level and holds back one who is over it. The character gets their own level back on leaving.
+- **Objects and doors.** Objects can ask for a level or a faction, give codex entries, and play the changes in their records when they are used.
+- **Enemies and NPCs.** Defeating some enemies and talking to some NPCs gives a codex entry. Enemies that are immune to knockback stay on their feet.
+- **Conversation replies.** A reply without a voice of its own no longer opens a second menu with one entry. The voiced line now follows at once.
+- **Hair detail.** Hair colours are drawn at full detail. Before, they were drawn at half detail, which made some hair look flat. Nearly black hair still looks flat.
+- **Planet reports.** The `tor planet` command reports on one planet, and `tor diff` compares two saved reports. `tor quest --check` says for each mission task whether it can be finished.
+
 ## Added on 26 December 2026
 
 - **Touch screens on Linux (X11).** A tap now counts as a left click. Before, a tap moved the cursor but pressed nothing. It has not been tried on a Steam Deck or another touch screen yet ([#36](https://github.com/OpenHeroDev/OpenHero/issues/36)).
@@ -56,23 +75,27 @@ These changes are on `main`. The combat work follows the plan in [`combat-parity
 ## Data coverage
 
 The install holds 828,304 files, 758,343 game objects and 160,129 XML
-files. The 2026-12-21 survey in [`DATA-STATUS.md`](DATA-STATUS.md)
+files. The 2026-12-29 survey in [`DATA-STATUS.md`](DATA-STATUS.md)
 counts how much of that data OpenHero's code reads.
 
-| what was counted | 3 December | 21 December |
-|---|---|---|
-| File formats, weighted by file count | 95% | 97% |
-| Game object kinds, by the fields each kind reads | 16% | 48% |
-| Game object fields, by field id | 4% | 18% |
-| XML items, by element and attribute | 33% | 52% |
-| Overall | 37% | 54% |
+| what was counted | 3 December | 21 December | 29 December |
+|---|---|---|---|
+| File formats, weighted by file count | 95% | 97% | 97% |
+| Game object kinds, by the fields each kind reads | 16% | 48% | 55% |
+| Game object fields, by field id | 4% | 18% | 22% |
+| XML items, by element and attribute | 33% | 52% | 52% |
+| Overall | 37% | 54% | 57% |
+
+The file formats were not counted again on 29 December, so that figure is the
+earlier one. The count was made before most of the changes of 29 December, so
+it leaves them out.
 
 A field counts as read when OpenHero's code mentions it. That does not prove
 the feature behind it works in the game. The field figure is low because the
 game's large numeric tables hold more than half of all the distinct fields,
-and OpenHero reads 6% of those. Space combat, item morphs and most of crafting
+and OpenHero reads 10% of those. Space combat, item morphs and most of crafting
 are also unread. Weighted by how much data each item carries, the same four
-rows give 72%.
+rows give 75%.
 
 Since the 2026-12-03 audit, readers and decoders have been added for texture sampler state (`.tex`), garment dye palettes (`<Palette>`), character specifications (`/resources/art/dynamic/spec/<body_type>.dat`), all 8 base classes, 16 advanced classes, and 48 disciplines (`class.*` and `dis.*`), playable areas (`world.*`), `appSlot`, species names and scales (`chrSpeciesScalePrototype`), items and appearances (`ipp.*`, `itm.*`, `npcVendorPackages`, `npcLootPackages`), `cnd.*` condition trees, `emt.*` emotes, `pth.*` patrol paths, `mpn.*` map notes, `tax.*` taxi routes, `cdx.*` codex entries, `phs.*` area phases, `nco.*` companion contacts, `ach.*` achievements, `schem.*` crafting schematics, `npp.*` soundset overrides, and `spn.*` idle and entry animations. Later work also added full compiled Hydra scripts (`fmt_swtor::scpt`), elevator panel definitions, taxi networks, Collections and Outfitter records, loot tables, companion roster tables, and client FX parameter curves (`fmt_swtor::fxparam`, `fmt_swtor::fxparticle`), alongside Morpheme `.mph` state paths, `.emt` environment blends, and `.hms` terrain tiles. See [`HARDCODED-GAMEPLAY-AUDIT.md`](HARDCODED-GAMEPLAY-AUDIT.md) for the full tracking audit.
 

@@ -103,6 +103,24 @@ game's controller settings in Steam and set one of them to Left Mouse Click. A
 tap on the screen should also work as a left click, but this has not been tried
 on a Steam Deck yet.
 
+## Missions and the world
+
+These follow SWTOR, with a few differences.
+
+- **Story areas.** A green wall at an entrance means that your character may
+  enter. A red wall means that they may not enter yet.
+- **Full bag.** An item that a mission gives waits in the mailbox if the bag has
+  no room for it.
+- **Letters.** Characters from the story write to you. A letter without a known
+  text shows its name in a short note.
+- **Daily and weekly missions.** You can take them again after their reset at
+  12:00 UTC, on the days that the game data gives. The reset does not need the
+  game to be running.
+- **Failed missions.** Some missions have a time limit or need someone to stay
+  alive. A class story mission that fails starts over.
+- **Hazards.** Leaving the map, deep water, deadly cold and deadly falls hurt
+  your character.
+
 ## Settings
 
 Press Esc (Menu on a gamepad) and open Preferences. The Game tab has the

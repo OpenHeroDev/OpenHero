@@ -45,20 +45,20 @@ ranks the open issues by priority and suggests good places to start.
 
 | # | Milestone | Progress | What's left |
 |---|---|---|---|
-| 1 | **Walk the Republic ship** | `██████████████████░░` 90% | The planet outside the ship's windows ([#51](https://github.com/OpenHeroDev/OpenHero/issues/51)), and room lighting ([#40](https://github.com/OpenHeroDev/OpenHero/issues/40), [#67](https://github.com/OpenHeroDev/OpenHero/issues/67)) |
+| 1 | **Walk the Republic ship** | `██████████████████░░` 90% | The planet outside the ship's windows ([#51](https://github.com/OpenHeroDev/OpenHero/issues/51)) |
 | 2 | **Meet the ship's droid** | `███████████████████░` 95% | Fixes: the wrong character sometimes speaking ([#112](https://github.com/OpenHeroDev/OpenHero/issues/112)), and close-ups that are too tight ([#23](https://github.com/OpenHeroDev/OpenHero/issues/23)) |
-| 3 | **The player character** | `███████████████████░` 95% | Fixes: a crash ([#55](https://github.com/OpenHeroDev/OpenHero/issues/55)) and a freeze ([#57](https://github.com/OpenHeroDev/OpenHero/issues/57)) in the character creator |
+| 3 | **The player character** | `███████████████████░` 95% | A crash in the character creator on some Windows computers ([#55](https://github.com/OpenHeroDev/OpenHero/issues/55)) |
 | 4 | **One fight on the Esseles** | `█████████████████░░░` 85% | Checking a live fight inside the Esseles, and animation and effect gaps ([#83](https://github.com/OpenHeroDev/OpenHero/issues/83)) |
 | 5 | **The interface** | `███████████████░░░░░` 75% | Replacing SWTOR's Flash interface with a faster built-in one ([#47](https://github.com/OpenHeroDev/OpenHero/issues/47)), and a full gamepad layout ([#90](https://github.com/OpenHeroDev/OpenHero/issues/90)) |
-| 6 | **One fight that ends** | `██████████████░░░░░░` 70% | Checking combat against the live game ([#54](https://github.com/OpenHeroDev/OpenHero/issues/54)), and level sync ([#113](https://github.com/OpenHeroDev/OpenHero/issues/113)) |
-| 7 | **A mission that advances** | `███████████████░░░░░` 75% | Unread mission conditions ([#24](https://github.com/OpenHeroDev/OpenHero/issues/24)), and repeatable missions ([#94](https://github.com/OpenHeroDev/OpenHero/issues/94)) |
-| 8 | **Gear and the character sheet** | `██████████████░░░░░░` 70% | Limits on who can wear what ([#141](https://github.com/OpenHeroDev/OpenHero/issues/141)), gear upgrades ([#115](https://github.com/OpenHeroDev/OpenHero/issues/115)), and currencies ([#114](https://github.com/OpenHeroDev/OpenHero/issues/114)) |
+| 6 | **One fight that ends** | `██████████████░░░░░░` 70% | Checking combat against the live game ([#54](https://github.com/OpenHeroDev/OpenHero/issues/54)), and checking level sync in the game ([#113](https://github.com/OpenHeroDev/OpenHero/issues/113)) |
+| 7 | **A mission that advances** | `███████████████░░░░░` 75% | Playing missions through to find what breaks ([#80](https://github.com/OpenHeroDev/OpenHero/issues/80)), and heroics and daily areas ([#94](https://github.com/OpenHeroDev/OpenHero/issues/94)) |
+| 8 | **Gear and the character sheet** | `██████████████░░░░░░` 70% | Gear limits for companions ([#189](https://github.com/OpenHeroDev/OpenHero/issues/189)), gear upgrades ([#115](https://github.com/OpenHeroDev/OpenHero/issues/115)), and vendors that take currencies ([#114](https://github.com/OpenHeroDev/OpenHero/issues/114)) |
 | 9 | **The class's own abilities** | `████████████████░░░░` 80% | Ability trainers, the rest of stealth and cover, and second combat styles ([#131](https://github.com/OpenHeroDev/OpenHero/issues/131)) |
 | 10 | **Two areas and the way between them** | `███████████████░░░░░` 75% | Checking full round trips, and travel cutscenes ([#111](https://github.com/OpenHeroDev/OpenHero/issues/111)) |
 | 11 | **The whole Esseles, then the Black Talon** | `░░░░░░░░░░░░░░░░░░░░` 0% | Playing both flashpoints from start to finish ([#81](https://github.com/OpenHeroDev/OpenHero/issues/81)) |
 | 12 | **The starting planet** | `███████████░░░░░░░░░` 55% | All eight starting planet stories ([#80](https://github.com/OpenHeroDev/OpenHero/issues/80)), and mounts ([#53](https://github.com/OpenHeroDev/OpenHero/issues/53)) |
-| 13 | **The content pipeline** | `██░░░░░░░░░░░░░░░░░░` 10% | Reports on what works on each planet, and what each game patch changes ([#78](https://github.com/OpenHeroDev/OpenHero/issues/78)) |
-| 14 | **Companions and groups** | `███████░░░░░░░░░░░░░` 35% | More natural companions ([#107](https://github.com/OpenHeroDev/OpenHero/issues/107)), the contact list ([#82](https://github.com/OpenHeroDev/OpenHero/issues/82)), and co-op ([#31](https://github.com/OpenHeroDev/OpenHero/issues/31)) |
+| 13 | **The content pipeline** | `██░░░░░░░░░░░░░░░░░░` 10% | Running the planet reports and patch comparisons, and fixing what they find ([#78](https://github.com/OpenHeroDev/OpenHero/issues/78)) |
+| 14 | **Companions and groups** | `███████░░░░░░░░░░░░░` 35% | More natural companions ([#107](https://github.com/OpenHeroDev/OpenHero/issues/107)), and co-op ([#31](https://github.com/OpenHeroDev/OpenHero/issues/31)) |
 | 15 | **The rest of the game** | `░░░░░░░░░░░░░░░░░░░░` 0% | Later stories ([#93](https://github.com/OpenHeroDev/OpenHero/issues/93)), crafting ([#29](https://github.com/OpenHeroDev/OpenHero/issues/29)), and full addon support ([#44](https://github.com/OpenHeroDev/OpenHero/issues/44)) |
 
 [Project status](docs/STATUS.md) has the details and recent changes.
