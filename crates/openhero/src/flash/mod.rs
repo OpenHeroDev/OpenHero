@@ -868,6 +868,8 @@ pub(crate) struct Overlay {
     /// game's `Game::player_xp` and friends, the played character's own).
     pub(super) player_xp: u32,
     pub(super) player_level: u32,
+    /// The level they fight at, as last sent.
+    pub(super) player_fights_at: u32,
     pub(super) player_xp_needed: u32,
     pub(super) player_rested_xp: u32,
     pub(super) player_is_resting: bool,

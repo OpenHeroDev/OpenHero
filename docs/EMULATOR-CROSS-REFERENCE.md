@@ -510,7 +510,7 @@ A character over the limit fights at it. Their base stats, rating curves, base h
 
 Gear is held to the rating of a premium item at the limit (`itmRatings` in `itmRatingTablePrototype`). `itmRatingToItemLevel` turns that rating back into an item level for each quality, which the weapon and armor tables are read at. Endurance, Presence, Mastery, Power, Critical, Defense and Absorption drop with the rating. Accuracy and Alacrity do not. **Emulator only.** The emulator scales these by the ratio of two steps of the rating curve in `cbtStandardRatingInfo`, which is an estimate. Retail gives better gear something more, by an unknown rule.
 
-Flashpoints can also raise a character's level, by mode (`phsNormalModeBolsterLevel` and similar). OpenHero does not do this yet.
+Flashpoints can also raise a character's level, by mode (`phsStoryModeBolsterLevel` and similar), and each mode can set its own limit (`phsSoloModeLevelSyncStableId` and similar). A limit's id is the 64-bit FNV-1a hash of a name that ends in the level. OpenHero plays every flashpoint in its story mode. It counts the gear of a raised character as premium gear of the raised level, which is **a guess**.
 
 OpenHero's code is `crates/swtor_combat_data/src/level_sync.rs`. `tor areas --levels` lists every area's limit.
 

@@ -916,6 +916,7 @@ impl Overlay {
             untracked_quests: std::collections::HashSet::new(),
             player_xp: 0,
             player_level: 1,
+            player_fights_at: 1,
             player_xp_needed: 0,
             player_rested_xp: 0,
             player_is_resting: false,

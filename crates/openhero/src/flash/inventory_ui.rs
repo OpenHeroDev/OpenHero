@@ -1929,7 +1929,7 @@ impl PlayerInventory {
         thread: &HudThread,
         player_name: &str,
         combat_style: &str,
-        level: u32,
+        (level, fights_at): (u32, u32),
         char_sheet: &CharacterSheetInfo,
     ) {
         // 1. Update `as.VariablesPlayer` via `as.InvokeFunctions` (sprite 21619)
@@ -1939,7 +1939,10 @@ impl PlayerInventory {
             "setPlayerName",
             vec![Value::String(player_name.to_string())],
         );
-        thread.invoke_function("setPlayerLevel", super::sync::player_level_args(level));
+        thread.invoke_function(
+            "setPlayerLevel",
+            super::sync::player_level_args(level, fights_at),
+        );
         thread.invoke_function(
             "setPlayerClass",
             vec![

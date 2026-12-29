@@ -868,6 +868,7 @@ pub fn new_game(scripted: bool) -> Game {
         stats_level: 0,
         kit_level: 0,
         area_level_cap: None,
+        area_level_floor: None,
         foe_levels: std::collections::HashMap::new(),
         foe_toughness: std::collections::HashMap::new(),
         player_weapons: None,

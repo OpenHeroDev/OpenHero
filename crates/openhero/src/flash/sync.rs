@@ -144,19 +144,24 @@ pub(super) fn send(
         && overlay.sent.player.is_some()
     {
         let level = u32::from(g.player_level.max(1));
-        if overlay.player_level != level
+        let fights_at = u32::from(g.combat_level());
+        let level_changed = overlay.player_level != level || overlay.player_fights_at != fights_at;
+        if level_changed
             || overlay.player_xp != g.player_xp
             || overlay.player_xp_needed != g.player_xp_needed
             || overlay.player_rested_xp != g.player_rested_xp
             || overlay.player_is_resting != g.player_is_resting
         {
-            if overlay.player_level != level {
+            if level_changed {
                 overlay
                     .thread
-                    .invoke_function("setPlayerLevel", player_level_args(level));
+                    .invoke_function("setPlayerLevel", player_level_args(level, fights_at));
                 overlay.thread.invoke(
                     "setCharacterLevel",
-                    vec![Value::Number(PLAYER_ID), Value::Number(f64::from(level))],
+                    vec![
+                        Value::Number(PLAYER_ID),
+                        Value::Number(f64::from(fights_at)),
+                    ],
                 );
             }
             overlay.thread.invoke_function(
@@ -176,6 +181,7 @@ pub(super) fn send(
                     .invoke_function("setPlayerIsResting", vec![Value::Bool(g.player_is_resting)]);
             }
             overlay.player_level = level;
+            overlay.player_fights_at = fights_at;
             overlay.player_xp = g.player_xp;
             overlay.player_xp_needed = g.player_xp_needed;
             overlay.player_rested_xp = g.player_rested_xp;
@@ -293,7 +299,10 @@ pub(super) fn send(
             feed.clock,
         );
         if before.player.is_none() {
-            thread.invoke_function("setPlayerLevel", player_level_args(overlay.player_level));
+            thread.invoke_function(
+                "setPlayerLevel",
+                player_level_args(overlay.player_level, overlay.player_fights_at),
+            );
             thread.invoke_function(
                 "setPlayerXp",
                 vec![Value::Number(f64::from(overlay.player_xp))],
@@ -642,18 +651,17 @@ pub(super) fn send(
 /// the last, the four levels that colour a target's (the HUD works the colour
 /// out itself), and the level the player fights at, which is what the unit
 /// frames show.
-pub(super) fn player_level_args(level: u32) -> Vec<Value> {
+pub(super) fn player_level_args(level: u32, fights_at: u32) -> Vec<Value> {
     let n = Value::Number;
-    let level = n(f64::from(level));
     vec![
-        level.clone(),
+        n(f64::from(level)),
         Value::Bool(false),
         Value::Bool(false),
         n(0.0),
         n(0.0),
         n(0.0),
         n(0.0),
-        level,
+        n(f64::from(fights_at)),
     ]
 }
 

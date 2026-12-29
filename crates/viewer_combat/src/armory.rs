@@ -229,6 +229,8 @@ pub struct Armory {
     /// Cached attitude of an NPC record to the player's side, keyed like
     /// `area_enemies`: (hostile, aggressive).
     pub attitudes: std::sync::Mutex<std::collections::HashMap<(String, bool), (bool, bool)>>,
+    /// The levels characters fight at in each area visited, by its id.
+    fight_levels: std::sync::Mutex<std::collections::HashMap<String, FightLevels>>,
 }
 
 /// Whether the player is on the Empire's side: their origin story's
@@ -304,7 +306,7 @@ impl Armory {
     /// asked for: its abilities, the string table's names for them, and the
     /// clips their own effect scripts name. `None` when it was built before.
     /// `level` is the character's own and `combat_level` the one they fight
-    /// at, which level sync can hold lower.
+    /// at, which level sync can hold lower and a flashpoint can raise.
     pub fn player_kit(
         &self,
         install: &tor_vfs::Install,
@@ -316,6 +318,27 @@ impl Armory {
     ) -> Option<std::sync::Arc<swtor_combat_data::arsenal::Kit>> {
         self.kit_reader()
             .player_kit(install, class, discipline, level, combat_level, utilities)
+    }
+
+    /// The levels characters fight at in the area `area_id`, read from the
+    /// install the first time; no limits without an area.
+    fn fight_levels(&self, install: &tor_vfs::Install, area_id: Option<&str>) -> FightLevels {
+        let Some(id) = area_id else {
+            return FightLevels::default();
+        };
+        let known = self.fight_levels.lock().ok();
+        if let Some(levels) = known.and_then(|known| known.get(id).copied()) {
+            return levels;
+        }
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &self.catalog,
+            install,
+        };
+        let levels = FightLevels::of(&source, &self.tables.areas, id);
+        if let Ok(mut known) = self.fight_levels.lock() {
+            known.insert(id.to_string(), levels);
+        }
+        levels
     }
 
     /// What reads the player's kits, for a thread of its own.
@@ -367,10 +390,10 @@ impl KitReader {
             catalog: &self.catalog,
             install,
         };
-        let limit = swtor_combat_data::level_sync::gear_limit(&self.tables, level, combat_level);
-        let mainhand_weapon = equipped_mainhand.as_deref().and_then(|r| {
-            swtor_combat_data::arsenal::weapon_damage_for_record(&source, &self.tables, r, limit)
-        });
+        let shift = GearShift::of(&self.tables, level, combat_level);
+        let mainhand_weapon = equipped_mainhand
+            .as_deref()
+            .and_then(|r| GearShift::weapon_damage(shift, &source, &self.tables, r));
         let kit = std::sync::Arc::new(swtor_combat_data::arsenal::player_kit_with_weapon(
             &source,
             &self.tables,
@@ -962,6 +985,7 @@ pub fn prepare_arm(
         encounter_delays: std::sync::Mutex::new(std::collections::HashMap::new()),
         encounter_music: std::sync::Mutex::new(std::collections::HashMap::new()),
         attitudes: std::sync::Mutex::new(std::collections::HashMap::new()),
+        fight_levels: Default::default(),
     };
     // The player's own kit, read now: the fight it is armed for starts before
     // any options screen is opened. An area arms the player at the
@@ -969,9 +993,7 @@ pub fn prepare_arm(
     // loading screen says the level: read there, it was 0.7-1 s of the
     // loading screen's frame.
     let level = player_level.unwrap_or(armory.practice.level);
-    let combat_level = area
-        .and_then(|id| armory.tables.areas.level_sync(id))
-        .map_or(level, |cap| level.min(cap));
+    let combat_level = armory.fight_levels(&install, area).at(level);
     let armed = armory.player_kit(
         &install,
         class,
@@ -1128,7 +1150,7 @@ pub fn arm(
         let loadout = game.menu.gameplay.loadout;
         let discipline = game.menu.gameplay.discipline_key().to_string();
         let level = area.is_some().then_some(game.player_level);
-        game.area_level_cap = area_level_cap(armory, area.as_deref());
+        set_area_levels(&mut game, armory, &install.0, area.as_deref());
         arm_player(&mut game, armory, &install.0, loadout, &discipline, level);
         arm_foes(&mut game, armory, &install.0);
         return;
@@ -1166,7 +1188,7 @@ pub fn arm(
     commands.insert_resource(enemies);
     commands.insert_resource(sounds);
     let level = area.is_some().then_some(game.player_level);
-    game.area_level_cap = area_level_cap(&armory, area.as_deref());
+    set_area_levels(&mut game, &armory, &install, area.as_deref());
     arm_player(&mut game, &armory, &install, loadout, &discipline, level);
     arm_foes(&mut game, &armory, &install);
     let line = format!(
@@ -1180,10 +1202,18 @@ pub fn arm(
     commands.insert_resource(armory);
 }
 
-/// The highest level a character fights at in the area in play, from the
-/// install; `None` in the practice arena and where the area sets none.
-fn area_level_cap(armory: &Armory, area: Option<&viewer::AreaPlay>) -> Option<u8> {
-    armory.tables.areas.level_sync(&area?.id)
+/// Sets the levels characters fight at in the area in play: its limit, and
+/// the level a flashpoint raises them to. The practice arena has neither. The
+/// character's own level is not touched, so the next area gives it back.
+fn set_area_levels(
+    game: &mut Game,
+    armory: &Armory,
+    install: &tor_vfs::Install,
+    area: Option<&viewer::AreaPlay>,
+) {
+    let levels = armory.fight_levels(install, area.map(|area| area.id.as_str()));
+    game.area_level_floor = levels.floor;
+    game.area_level_cap = levels.cap;
 }
 
 /// Finds the seconds into a caster animation clip when `trigger_id` fires,
@@ -3981,28 +4011,12 @@ pub fn area_enemy_aggro_cm(npc: &fmt_swtor::gom::known::Npc) -> i32 {
     area_enemy_aggro_and_friend_cm(npc).0
 }
 
-/// Whether `area_id` is The Esseles (`4611686033507370314`) or another Story Mode
-/// flashpoint area when played solo. Open-world and planetary areas always
-/// return `false` so their NPC HP values remain completely untouched.
+/// Whether the area `area_id` is a flashpoint played in its story mode.
+/// Open-world and planetary areas always return `false` so their NPC HP
+/// values remain completely untouched.
 pub fn is_story_mode_flashpoint(area_id: &str) -> bool {
-    matches!(
-        area_id.trim(),
-        "4611686033507370314" // (Republic) The Esseles
-            | "4611686027378771320" // (Empire) The Black Talon
-            | "4611686051463571693" // (Republic) Taral V
-            | "4611686051463571770" // (Republic) Maelstrom Prison
-            | "4611686051284472468" // (Empire) Boarding Party
-            | "4611686051983571021" // (Empire) The Foundry
-            | "4611686056896931332" // Directive 7
-            | "4611686053134237022" // Battle of Ilum
-            | "4611686053134231191" // The False Emperor
-            | "4611686348053967000" // Assault on Tython
-            | "4611686298214250068" // Korriban Incursion
-            | "4611686349056137002" // Depths of Manaan
-            | "4611686350302787022" // Legacy of the Rakata
-            | "4611686351202427000" // Blood Hunt
-            | "4611686350943797003" // Battle of Rishi
-    )
+    let id = area_id.trim().parse::<u64>().ok();
+    id.and_then(swtor_combat_data::level_sync::mode_of) == Some(PhaseMode::Story)
 }
 
 pub fn area_enemy_cache_key(
@@ -5187,10 +5201,12 @@ pub fn player_armor_weight(loadout: usize, discipline: &str) -> i64 {
     swtor_combat_data::arsenal::armor_weight(kit.advanced)
 }
 
+use fmt_swtor::gom::phase_modes::PhaseMode;
+use swtor_combat_data::level_sync::{FightLevels, GearShift};
 pub use swtor_combat_data::level_sync::{PlayerGear, WornPart};
 
-/// What the player wears, as their items have it: level sync is worked out
-/// each time the sheet is set, so leaving a synced area gives everything
+/// What the player wears, as their items have it: a level shift is worked
+/// out each time the sheet is set, so leaving the area gives everything
 /// back. `None` until the inventory has been read once.
 static PLAYER_GEAR: std::sync::Mutex<Option<PlayerGear>> = std::sync::Mutex::new(None);
 /// The weapon the player's kit strikes with, set by [`arm_player`].
@@ -5242,12 +5258,12 @@ pub fn sync_player_armor(game: &mut Game, total_armor_rating: u32, level: u8) {
 /// stats, maximum health and alacrity, through the game's own curves
 /// (`swtor_combat_data::arsenal::player_sheet`). Health keeps its share of the
 /// maximum, so putting on an Endurance piece does not heal or hurt. A
-/// `level` under the one the kit was armed for (`Game::kit_level`) is level
-/// sync, and holds the gear down too.
+/// `level` other than the one the kit was armed for (`Game::kit_level`) is
+/// level sync or a flashpoint's raised level, and shifts the gear too.
 pub fn sync_player_gear(game: &mut Game, armory: &Armory, gear: PlayerGear, level: u8) {
-    let held = swtor_combat_data::level_sync::gear_limit(&armory.tables, game.kit_level, level)
-        .map(|limit| gear.limited(&armory.tables, limit));
-    let worn = held.as_ref().unwrap_or(&gear);
+    let shifted = GearShift::of(&armory.tables, game.kit_level, level)
+        .map(|shift| gear.shifted(&armory.tables, shift));
+    let worn = shifted.as_ref().unwrap_or(&gear);
     let mut ratings =
         swtor_combat_data::arsenal::player_ratings(level, worn.stats(), worn.armor_rating as f32);
     // The kit's weapon adds the Force or tech power its row in the weapon
@@ -5351,7 +5367,7 @@ fn apply_sheet(me: &mut sim::Unit, sheet: &swtor_prep::stats::Sheet) {
 /// Gives the player the kit for a class and discipline: its bar, basic
 /// attack, health and resource, and a rotation that uses the bar's hardest
 /// hitters first. `level` is the character's own level, or `None` for the
-/// practice arena's; level sync can have them fight at a lower one.
+/// practice arena's; the area can have them fight at another one.
 pub fn arm_player(
     g: &mut Game,
     armory: &Armory,
@@ -5493,9 +5509,10 @@ pub fn arm_player(
         Ok(rotation) => g.rotation = rotation,
         Err(error) => g.log.push(format!("abilities: rotation: {error:?}")),
     }
-    let synced = match combat_level < level {
-        true => format!(", synced to {combat_level}"),
-        false => String::new(),
+    let synced = match combat_level.cmp(&level) {
+        std::cmp::Ordering::Less => format!(", synced to {combat_level}"),
+        std::cmp::Ordering::Greater => format!(", raised to {combat_level}"),
+        std::cmp::Ordering::Equal => String::new(),
     };
     g.log.push(format!(
         "loadout: {} {}, {} abilities on the bar, level {level}{synced}",
@@ -5506,7 +5523,7 @@ pub fn arm_player(
 }
 
 /// In an area or story, keeps the player's combat numbers at the
-/// character's level, or at the area's limit when they are over it
+/// character's level, or at the level the area holds or raises them to
 /// (`Game::combat_level`): once the area is in play, and again at each level
 /// gained, the kit and health are set for the new level. A level gained
 /// heals fully, as in SWTOR. The new kit is read on a background thread and
@@ -5763,6 +5780,7 @@ mod event_pair_tests {
     fn story_mode_flashpoint_scope_and_cache_key_isolate_open_world_from_esseles() {
         assert!(super::is_story_mode_flashpoint("4611686033507370314")); // The Esseles
         assert!(super::is_story_mode_flashpoint("4611686027378771320")); // The Black Talon
+        assert!(super::is_story_mode_flashpoint("4611686059528731402")); // Kaon Under Siege
         assert!(!super::is_story_mode_flashpoint("4611686019869492753")); // Tython
         assert!(!super::is_story_mode_flashpoint("4611686022825732973")); // Korriban
         assert!(!super::is_story_mode_flashpoint("4611686019047870293")); // Coruscant

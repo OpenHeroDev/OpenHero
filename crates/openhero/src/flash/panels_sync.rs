@@ -1776,7 +1776,7 @@ pub(super) fn sync_panels(
                 &overlay.thread,
                 &name,
                 style,
-                level,
+                (level, u32::from(overlay.last_combat_level)),
                 &overlay.last_char_sheet,
             );
             inventory.dirty = false;
@@ -1838,7 +1838,7 @@ pub(super) fn sync_panels(
                 &overlay.thread,
                 &name,
                 style,
-                level,
+                (level, u32::from(overlay.last_combat_level)),
                 &overlay.last_char_sheet,
             );
             // Replay live map markers when panels finish lazy-loading.

@@ -31,6 +31,7 @@ pub mod known;
 pub mod npc_extra;
 pub mod outfits;
 pub mod pack;
+pub mod phase_modes;
 pub mod prototype;
 pub mod schema;
 pub mod spawner;

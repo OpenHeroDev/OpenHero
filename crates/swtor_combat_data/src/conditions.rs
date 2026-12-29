@@ -917,11 +917,8 @@ fn test_clause(kind: i64, clause: &[Field], ctx: &PlayerContext, records: &dyn R
         // one is always at the "solo" difficulty (3). Elsewhere there is none.
         KIND_FLASHPOINT_DIFFICULTY => {
             ctx.area_id.ok_or_else(|| not_known("area"))?;
-            let now = if ctx.place() == Some(Place::Flashpoint) {
-                3
-            } else {
-                6
-            };
+            let mode = ctx.area_id.and_then(crate::level_sync::mode_of);
+            let now = mode.map_or(6, |mode| mode.difficulty());
             Ok(op(CND_FLASHPOINT_DIFFICULTY) == now)
         }
         // An operation runs in its story mode for eight players (1).

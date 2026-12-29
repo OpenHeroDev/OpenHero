@@ -1,6 +1,7 @@
-//! Level sync from area to area, through the systems the game runs: [`arm`]
-//! as each area loads and [`follow_player_level`] while it is played. The
-//! install is an empty folder and the tables are made up.
+//! Level sync and a flashpoint's raised level from area to area, through the
+//! systems the game runs: [`arm`] as each area loads and
+//! [`follow_player_level`] while it is played. The install is an empty folder
+//! and the tables are made up.
 
 use super::*;
 use bevy::ecs::system::RunSystemOnce;
@@ -11,6 +12,9 @@ use std::sync::Arc;
 const HOME: &str = "1";
 const STARTER_PLANET: &str = "2";
 const LIMIT: u8 = 10;
+/// Kaon Under Siege, whose story mode is for level 50.
+const FLASHPOINT: &str = "4611686059528731402";
+const RAISED: u8 = 50;
 
 /// Premium items rate four times their level, and a rating buys as many
 /// points of a stat as its own number.
@@ -106,7 +110,7 @@ impl Run {
         });
         let utilities = game.menu.gameplay.utilities;
         let kits = (1..=80)
-            .flat_map(|own| [(own, own), (own, own.min(LIMIT))])
+            .flat_map(|own| [(own, own), (own, own.min(LIMIT)), (own, RAISED)])
             .map(|levels| {
                 let key = (class.advanced, discipline.clone(), levels, utilities, None);
                 (key, kit.clone())
@@ -125,6 +129,17 @@ impl Run {
             encounter_delays: Default::default(),
             encounter_music: Default::default(),
             attitudes: Default::default(),
+            // The empty install has no phase records to read this from.
+            fight_levels: std::sync::Mutex::new(
+                [(
+                    FLASHPOINT.to_string(),
+                    FightLevels {
+                        floor: Some(RAISED),
+                        cap: Some(RAISED),
+                    },
+                )]
+                .into(),
+            ),
         };
         let sounds = PendingSounds {
             install: install.clone(),
@@ -277,4 +292,51 @@ fn a_character_at_or_under_the_limit_is_unchanged() {
         let run = Run::load(level, chest(5), STARTER_PLANET);
         assert_eq!(run.now(), (level, own));
     }
+}
+
+/// The character's own level and experience, which are what a save holds.
+fn saved(run: &Run) -> (u8, u32) {
+    let game = run.app.world().resource::<Game>();
+    (game.player_level, game.player_xp)
+}
+
+#[test]
+fn a_flashpoint_raises_a_low_character_until_they_leave() {
+    let own = unsynced(10, chest(10));
+    let raised = unsynced(RAISED, chest(i64::from(RAISED)));
+    assert!(raised.max_hp > own.max_hp && raised.armour_rating > own.armour_rating);
+
+    let mut run = Run::load(10, chest(10), HOME);
+    let before = saved(&run);
+    run.travel(FLASHPOINT);
+    assert_eq!(
+        run.now(),
+        (RAISED, raised),
+        "as a level 50 in level 50 gear"
+    );
+    assert_eq!(saved(&run), before, "nothing raised is saved");
+    assert_eq!(*PLAYER_GEAR.lock().unwrap(), Some(chest(10)));
+    run.travel(HOME);
+    assert_eq!(run.now(), (10, own), "their own numbers again");
+    assert_eq!(saved(&run), before);
+}
+
+#[test]
+fn a_save_in_a_flashpoint_loads_raised_and_leaves_with_its_own_level() {
+    let own = unsynced(11, chest(10));
+    let raised = unsynced(RAISED, chest(i64::from(RAISED)));
+    let mut run = Run::load(10, chest(10), FLASHPOINT);
+    assert_eq!(run.now(), (RAISED, raised));
+    // A level gained inside counts, and is fought at outside.
+    run.level_up();
+    assert_eq!(run.now(), (RAISED, raised));
+    run.travel(HOME);
+    assert_eq!(run.now(), (11, own));
+}
+
+#[test]
+fn a_flashpoint_holds_a_high_character_down_to_the_same_level() {
+    let held = unsynced(RAISED, chest(i64::from(RAISED)));
+    let run = Run::load(80, chest(80), FLASHPOINT);
+    assert_eq!(run.now(), (RAISED, held));
 }

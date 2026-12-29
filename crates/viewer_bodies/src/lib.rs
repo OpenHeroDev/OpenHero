@@ -12017,6 +12017,7 @@ mod m1_tests {
             stats_level: 0,
             kit_level: 0,
             area_level_cap: None,
+            area_level_floor: None,
             foe_spawners: Default::default(),
             npc_attitudes: Default::default(),
             phased_units: vec![],
