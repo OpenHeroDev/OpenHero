@@ -24,6 +24,14 @@ Keyboard and mouse and a gamepad work at the same time.
 | Interact | F | |
 | Escape menu | Esc | Menu |
 
+**Movement keys.** You can choose other keys for turning and strafing under
+Movement & Camera on the Key Bindings tab in Preferences. W and S always move
+forward and back. In the Action style, Q blocks and E is the key for abilities 7
+to 12, so strafing has no key of its own there. The turn keys move you sideways
+in the action camera. If you already gave A, D, Q or E another job in an older
+version, that key keeps its job, and you have to choose a key for the movement
+it would have had.
+
 **Cover.** Snipers and Gunslingers roll to the nearest cover spot within
 15 metres when they take cover. Cover spots are places that the game marks, such
 as the back of a crate. A spot gives 20% more defense against ranged attacks

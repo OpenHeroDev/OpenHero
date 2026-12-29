@@ -144,6 +144,10 @@ pub fn read_input(
     for k in keys.get_just_released() {
         g.mapper.release(Source::Key(key_name(*k)));
     }
+    // A key that came up while a conversation or a list had the keyboard.
+    let pressed: Vec<String> = keys.get_pressed().map(|k| key_name(*k)).collect();
+    g.mapper
+        .release_missed_keys(|name| pressed.iter().any(|k| k == name));
     for (b, i) in [
         (MouseButton::Left, 0),
         (MouseButton::Right, 1),
@@ -157,21 +161,54 @@ pub fn read_input(
             g.mapper.release(Source::Mouse(i));
         }
     }
+    if motion.delta != Vec2::ZERO {
+        g.mapper.mouse_motion(motion.delta.x, motion.delta.y);
+    }
+    for pad in &pads {
+        for b in pad.digital().get_just_pressed() {
+            if let Some(p) = pad_button(*b) {
+                g.mapper.press(Source::Pad(p));
+            }
+        }
+        for b in pad.digital().get_just_released() {
+            if let Some(p) = pad_button(*b) {
+                g.mapper.release(Source::Pad(p));
+            }
+        }
+        let get = |a: GamepadAxis| pad.get(a).unwrap_or(0.0);
+        g.mapper.axis(PadAxis::LeftX, get(GamepadAxis::LeftStickX));
+        g.mapper.axis(PadAxis::LeftY, get(GamepadAxis::LeftStickY));
+        g.mapper
+            .axis(PadAxis::RightX, get(GamepadAxis::RightStickX));
+        // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
+        g.mapper
+            .axis(PadAxis::RightY, -get(GamepadAxis::RightStickY));
+        g.mapper.axis(
+            PadAxis::LeftTrigger,
+            pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
+        );
+        g.mapper.axis(
+            PadAxis::RightTrigger,
+            pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
+        );
+    }
     let axis =
         |a: KeyCode, b: KeyCode| keys.pressed(b) as i32 as f32 - keys.pressed(a) as i32 as f32;
+    // The strafe and turn keys are bindings. The action style's defaults have
+    // no strafe key, because Q blocks there and E groups the abilities.
+    let side = |left: Action, right: Action| {
+        g.mapper.is_held(right) as i32 as f32 - g.mapper.is_held(left) as i32 as f32
+    };
+    let turn = side(Action::TurnLeft, Action::TurnRight);
+    let strafe = side(Action::StrafeLeft, Action::StrafeRight);
     // In the classic camera the keys steer the way SWTOR's do (`play::steer`):
-    // W and S move along the facing, A and D turn, and Q and E strafe. Q is
-    // the block key in the action style, so it strafes only in the classic
-    // style.
+    // W and S move along the facing, the turn keys turn, and the strafe keys
+    // strafe.
     if g.rig.mode == Mode::Classic {
         g.steer_keys = play::steer::Keys {
             forward: axis(KeyCode::KeyS, KeyCode::KeyW),
-            turn: axis(KeyCode::KeyA, KeyCode::KeyD),
-            strafe: if g.style == CombatStyle::Action {
-                0.0
-            } else {
-                axis(KeyCode::KeyQ, KeyCode::KeyE)
-            },
+            turn,
+            strafe,
         };
         // Pressing W or S cancels autorun (matching SWTOR).
         if g.steer_keys.forward != 0.0 {
@@ -208,40 +245,11 @@ pub fn read_input(
         g.mapper.key_movement(0.0, 0.0);
     } else {
         g.steer_keys = play::steer::Keys::default();
+        // The action camera turns the character with the view, so the turn keys
+        // move it sideways as the strafe keys do.
         g.mapper.key_movement(
-            axis(KeyCode::KeyA, KeyCode::KeyD),
+            (turn + strafe).clamp(-1.0, 1.0),
             axis(KeyCode::KeyS, KeyCode::KeyW),
-        );
-    }
-    if motion.delta != Vec2::ZERO {
-        g.mapper.mouse_motion(motion.delta.x, motion.delta.y);
-    }
-    for pad in &pads {
-        for b in pad.digital().get_just_pressed() {
-            if let Some(p) = pad_button(*b) {
-                g.mapper.press(Source::Pad(p));
-            }
-        }
-        for b in pad.digital().get_just_released() {
-            if let Some(p) = pad_button(*b) {
-                g.mapper.release(Source::Pad(p));
-            }
-        }
-        let get = |a: GamepadAxis| pad.get(a).unwrap_or(0.0);
-        g.mapper.axis(PadAxis::LeftX, get(GamepadAxis::LeftStickX));
-        g.mapper.axis(PadAxis::LeftY, get(GamepadAxis::LeftStickY));
-        g.mapper
-            .axis(PadAxis::RightX, get(GamepadAxis::RightStickX));
-        // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
-        g.mapper
-            .axis(PadAxis::RightY, -get(GamepadAxis::RightStickY));
-        g.mapper.axis(
-            PadAxis::LeftTrigger,
-            pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
-        );
-        g.mapper.axis(
-            PadAxis::RightTrigger,
-            pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
         );
     }
     // SWTOR's mouse in the classic camera: the right button turns the
@@ -2739,9 +2747,10 @@ fn raise_guard(g: &mut Game, f: &Frame) {
     }
 }
 
-/// A movement key goes down at `now_ms` of real time. The second quick press
-/// of the same key rolls that way, as the camera sees it, whichever other
-/// keys are held. The movement keys are always W, A, S and D.
+/// A movement key goes down at `now_ms` of real time, after the mapper took
+/// it. The second quick press of the same key rolls that way, as the camera
+/// sees it, whichever other keys are held. W and S always move forward and
+/// back, and the turn and strafe keys are the player's own bindings.
 fn double_tap(g: &mut Game, key: KeyCode, now_ms: u64) {
     if !action_camera(g) || !g.world.rules.dodge || !g.menu.gameplay.action_double_tap_dodge {
         return;
@@ -2749,9 +2758,11 @@ fn double_tap(g: &mut Game, key: KeyCode, now_ms: u64) {
     let dir = match key {
         KeyCode::KeyW => (0, 1),
         KeyCode::KeyS => (0, -1),
-        KeyCode::KeyA => (-1, 0),
-        KeyCode::KeyD => (1, 0),
-        _ => return,
+        _ => match g.mapper.action_of(&Source::Key(key_name(key))) {
+            Some(Action::TurnLeft | Action::StrafeLeft) => (-1, 0),
+            Some(Action::TurnRight | Action::StrafeRight) => (1, 0),
+            _ => return,
+        },
     };
     if let Some((dx, dy)) = g.action_double_tap.tap(dir, now_ms) {
         drop_charge(g);
@@ -9619,6 +9630,45 @@ mod action_control_tests {
         let rolled = rolls(&mut app);
         assert_eq!(rolled.len(), 1);
         assert!(rolled[0].0.abs() < 1e-4 && (rolled[0].1 + 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rebound_keys_turn_and_strafe_the_character() {
+        use KeyCode::{KeyA, KeyJ, KeyK, KeyQ};
+        let none = Modifiers::default();
+        let mut keys = input::Profile::keyboard_mouse();
+        keys.rebind(Action::TurnLeft, Source::Key("KeyJ".into()), none);
+        keys.rebind(Action::StrafeRight, Source::Key("KeyK".into()), none);
+        let mut g = with_keys(game(BLADE), keys);
+        g.style = CombatStyle::Classic;
+        g.rig.mode = Mode::Classic;
+        g.facing = 0.0;
+        let mut app = input_app(g);
+        let steers = |app: &mut App, keys: &[KeyCode]| {
+            input_frame(app, 100, keys);
+            let g = app.world().resource::<Game>();
+            (g.steer_keys.turn, g.steer_keys.strafe)
+        };
+        assert_eq!(steers(&mut app, &[KeyJ]), (-1.0, 0.0));
+        let g = app.world().resource::<Game>();
+        assert!(g.facing != 0.0 && g.movement == (0.0, 0.0));
+        assert_eq!(steers(&mut app, &[KeyK]), (0.0, 1.0));
+        assert!(app.world().resource::<Game>().movement != (0.0, 0.0));
+        assert_eq!(steers(&mut app, &[KeyQ, KeyJ]), (-1.0, -1.0));
+        // The old key does nothing any more.
+        assert_eq!(steers(&mut app, &[KeyA]), (0.0, 0.0));
+        assert_eq!(app.world().resource::<Game>().movement, (0.0, 0.0));
+
+        // The action camera moves sideways with the turn keys as well.
+        let mut g = app.world_mut().resource_mut::<Game>();
+        g.style = CombatStyle::Action;
+        g.rig.mode = Mode::Action;
+        g.rig.yaw = 0.0;
+        input_frame(&mut app, 100, &[KeyJ]);
+        let left = app.world().resource::<Game>().movement;
+        input_frame(&mut app, 100, &[KeyK]);
+        let right = app.world().resource::<Game>().movement;
+        assert!((left.0 + 1.0).abs() < 1e-4 && (right.0 - 1.0).abs() < 1e-4);
     }
 
     #[test]

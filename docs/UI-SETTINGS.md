@@ -98,6 +98,17 @@ These rows belong to the action style and the ability wheel:
   shoulder, Bar swap, "Abilities 7 to 12 (hold)", "Ability wheel (hold)", Take
   cover, Lock target, "Action camera on/off" and "Free the cursor".
 
+The four held actions for turning and strafing are in every style. The options
+screen lists them as "Turn left (hold)", "Turn right (hold)", "Strafe left
+(hold)" and "Strafe right (hold)", and the Preferences window has them on the
+Movement & Camera page of the Key Bindings tab. Their default keys are A, D, Q
+and E. The Action style's defaults have no strafe key, because Q blocks and E
+groups the abilities there. The files `keyboard*.txt` in the settings folder
+save them as `turn_left`, `turn_right`, `strafe_left` and `strafe_right`. A
+file from before these actions gets the default keys once, unless a key already
+does something else. The line `steer_keys true` records that, so that a key the
+player removes stays removed.
+
 The player finds these settings on
 the Action Style and Combat pages of the Addons tab, and
 [`ACTION-CAMERA-DESIGN.md`](ACTION-CAMERA-DESIGN.md) describes them.
