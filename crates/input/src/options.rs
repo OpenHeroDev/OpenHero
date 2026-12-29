@@ -124,7 +124,7 @@ pub enum Row {
     ActionBarStyle,
     /// Action Mode center reticle opacity (`10%` to `100%`).
     ActionReticleOpacity,
-    /// Whether Action Mode shows the contextual interact prompt near the reticle.
+    /// Whether the action camera shows the Interact key over what it would use.
     ActionInteractPrompt,
     /// Whether the optional minimal ESO-style Action HUD overlay is shown.
     ActionMinimalHud,
@@ -1064,7 +1064,7 @@ pub struct Gameplay {
     pub action_bar_style: ActionBarStyle,
     /// Action Mode center reticle opacity (`0.1` to `1.0`).
     pub action_reticle_opacity: f32,
-    /// When true, Action Mode displays a contextual interact prompt near the reticle.
+    /// When true, the action camera shows the Interact key over what it would use.
     pub action_interact_prompt: bool,
     /// When true, Action Mode displays the minimal ESO-style Action HUD overlay.
     pub action_minimal_hud: bool,
@@ -2536,7 +2536,7 @@ impl Menu {
                         self.gameplay.action_interact_prompt =
                             !self.gameplay.action_interact_prompt;
                         self.note = format!(
-                            "Contextual interact prompt: {}.",
+                            "Key over what you can use: {}.",
                             if self.gameplay.action_interact_prompt {
                                 "On"
                             } else {
@@ -2908,7 +2908,7 @@ impl Menu {
                 format!("{:.0}%", self.gameplay.action_reticle_opacity * 100.0),
             ),
             Row::ActionInteractPrompt => (
-                "Interact prompt".into(),
+                "Key over what you can use".into(),
                 on_off(self.gameplay.action_interact_prompt).into(),
             ),
             Row::ActionMinimalHud => (

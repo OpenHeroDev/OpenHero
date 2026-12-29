@@ -1,5 +1,5 @@
-//! Action Mode layered UI: dynamic multi-state reticle, diegetic contextual
-//! interact prompt, and optional minimal ESO-style Action HUD (Health and
+//! Action Mode layered UI: dynamic multi-state reticle, the key over what the
+//! Interact key would use, and optional minimal ESO-style Action HUD (Health and
 //! Class Resource bars with OOC fade, Dual 5+1 bar, Target Bar with
 //! Off-Balance/debuffs/cast bar, and top Compass).
 //!
@@ -14,10 +14,9 @@ use bevy::prelude::*;
 use input::Action;
 use play::camera::Mode;
 use viewer::options::{CombatStyle, KEYBOARD, PAD, bound};
-use viewer::tune::Tunable;
-use viewer::{Game, MainCamera, PLAYER};
+use viewer::{Game, InteractTarget, MainCamera, PLAYER};
 
-use crate::combat_input::{Pick, hovered, npc_opens_vendor};
+use crate::combat_input::{Pick, hovered};
 use crate::hud_bridge::{npc_class_label, short_name, unit_name};
 
 /// Reticle target allegiance and weapon-reach state.
@@ -58,13 +57,6 @@ pub(crate) struct ReticleState {
     pub light_pulse: f32,
     pub heavy_charge: Option<f32>,
     pub stealth_eye: Option<StealthEyeState>,
-}
-
-/// Per-frame snapshot for the diegetic contextual interact prompt below the reticle.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct InteractPromptState {
-    pub text: String,
-    pub greyed: bool,
 }
 
 /// The player looks at the game itself, with no window, menu or conversation
@@ -324,77 +316,111 @@ pub(crate) fn compute_reticle_state(g: &Game) -> ReticleState {
     }
 }
 
-/// Evaluates the diegetic contextual interact prompt for the entity under the
-/// center-screen reticle within 6.0 metres.
-pub(crate) fn compute_interact_prompt(g: &Game) -> Option<InteractPromptState> {
+/// How high over a character's feet its nameplate hangs, in metres, for a body
+/// of the normal size.
+const PLATE_HEIGHT: f32 = 2.45;
+/// How far over an object's top the key hangs, in metres.
+const OBJECT_GAP: f32 = 0.2;
+/// How far over an object's position the key hangs when the object's size is
+/// not known, in metres.
+const OBJECT_HEIGHT: f32 = 1.2;
+/// How far over a corpse's hips the key hangs, in metres.
+const CORPSE_GAP: f32 = 0.6;
+/// How far over its feet a corpse's hips are, in metres, when its body is not
+/// in the scene.
+const CORPSE_HIPS: f32 = 0.2;
+/// How far the top of a mission picture is over the middle of it, with a
+/// little air, in metres. The picture is 0.48 m high.
+const MISSION_PICTURE_TOP: f32 = 0.28;
+
+/// The place a character's nameplate hangs from. `feet` and `scale` are the
+/// body's own. The nameplates and the Interact key's marker both use it.
+pub(crate) fn plate_anchor(feet: Vec3, scale: f32) -> Vec3 {
+    feet + Vec3::Y * PLATE_HEIGHT * scale
+}
+
+/// Where the Interact key's marker belongs in the area, in Bevy metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct KeySpot {
+    /// The key hangs over this place.
+    top: Vec3,
+    /// The place on the ground, or on whatever the target stands on.
+    base: Vec3,
+}
+
+impl KeySpot {
+    /// Over a character, where its nameplate hangs.
+    fn character(feet: Vec3, scale: f32) -> Self {
+        Self {
+            top: plate_anchor(feet, scale),
+            base: feet,
+        }
+    }
+
+    /// Over a body that lies on the ground.
+    fn corpse(hips: Vec3) -> Self {
+        Self {
+            top: hips + Vec3::Y * CORPSE_GAP,
+            base: hips,
+        }
+    }
+
+    /// Over an object. On a tall one, such as a door, the key hangs no higher
+    /// than a nameplate would.
+    fn object(item: &play::interact::Interactable) -> Self {
+        let position = Vec3::from(item.position);
+        let Some(bounds) = item.bounds else {
+            return Self {
+                top: position + Vec3::Y * OBJECT_HEIGHT,
+                base: position,
+            };
+        };
+        let (min, max) = (Vec3::from(bounds.local_min), Vec3::from(bounds.local_max));
+        let turn = Quat::from_array(bounds.rotation);
+        let middle = Vec3::from(bounds.origin) + turn * ((min + max) * 0.5);
+        // Half the height of the turned box.
+        let half = (max - min) * 0.5;
+        let rise = (turn * Vec3::X * half.x).y.abs()
+            + (turn * Vec3::Y * half.y).y.abs()
+            + (turn * Vec3::Z * half.z).y.abs();
+        // The object's own position tells where it stands, because a door's
+        // box can reach into the floor.
+        let stands = position.y.max(middle.y - rise).min(middle.y + rise);
+        let top = (middle.y + rise + OBJECT_GAP).min(stands + PLATE_HEIGHT);
+        Self {
+            top: middle.with_y(top),
+            base: middle.with_y(stands),
+        }
+    }
+}
+
+/// What the Interact key would use and the key's name, or `None` when the
+/// marker does not show.
+fn compute_key_marker(g: &Game) -> Option<(InteractTarget, String)> {
     if !action_view(g)
         || g.rig.cursor_free
         || g.ability_wheel.open
+        || g.defeat.is_some()
         || !g.menu.gameplay.action_interact_prompt
     {
         return None;
     }
-    let pick = hovered()?;
-    let hover = g.hover?;
-    let max_reach = viewer::tune::ActionMode::current().interact_reach.max(4.0);
-    let near_reach = viewer::tune::ActionMode::current()
-        .interact_near_reach
-        .min(max_reach);
-    if hover.distance_m > max_reach {
+    Some((g.interact_target?, key_name(g, Action::Interact)?))
+}
+
+/// The point on the screen that the marker's lower edge touches, or `None`
+/// when the target is off the screen. `top` and `base` are the two ends of the
+/// target on the screen, and `room` is the height the marker needs. Close to a
+/// tall target its top is above the screen, and the marker then stays at the
+/// screen's upper edge.
+fn key_on_screen(top: Vec2, base: Option<Vec2>, view: Rect, room: f32) -> Option<Vec2> {
+    if top.x < view.min.x || top.x > view.max.x || top.y > view.max.y {
         return None;
     }
-    let key = key_name(g, Action::Interact).unwrap_or_else(|| "-".into());
-
-    let (verb, target_name, restricted) = match pick {
-        Pick::Npc(i) => {
-            let npc = g
-                .npcs
-                .get(i)
-                .filter(|n| !crate::combat_input::is_unarmed_foe(g, n))?;
-            let name = npc.screen_name.as_deref().unwrap_or(&npc.name);
-            let verb = if crate::combat_input::is_taxi_droid(npc) {
-                "Travel"
-            } else if npc_opens_vendor(g, npc) {
-                "Shop with"
-            } else {
-                "Talk to"
-            };
-            (verb, name.to_string(), false)
-        }
-        Pick::Corpse(id) => {
-            let name = g
-                .foe_names
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| format!("Corpse #{}", id.0));
-            ("Loot", name, false)
-        }
-        Pick::Interactable(i) => {
-            let item = g.interactables.get(i)?;
-            let verb = match item.kind {
-                play::interact::InteractableKind::Door => {
-                    if item.closed {
-                        "Open"
-                    } else {
-                        "Close"
-                    }
-                }
-                play::interact::InteractableKind::LootChest => "Loot",
-                play::interact::InteractableKind::Taxi => "Use Taxi",
-                play::interact::InteractableKind::AreaExit => "Enter",
-                _ => "Use",
-            };
-            let restricted = hover.state == play::interact::CursorState::Restricted;
-            (verb, item.name.clone(), restricted)
-        }
-        Pick::Unit(_) => return None,
-    };
-
-    let greyed = restricted || hover.distance_m > near_reach;
-    Some(InteractPromptState {
-        text: format!("[{key}] {verb} {target_name}"),
-        greyed,
-    })
+    if top.y < view.min.y && base.is_none_or(|b| b.y <= view.min.y) {
+        return None;
+    }
+    Some(top.with_y(top.y.max(view.min.y + room)))
 }
 
 /// Computes target opacity for minimal Action HUD resource bars: low opacity
@@ -603,11 +629,12 @@ struct ReticleStealthEye;
 #[derive(Component)]
 struct ReticleStealthEyeText;
 
+/// The Interact key over what it would use.
 #[derive(Component)]
-struct InteractPromptRoot;
+struct KeyMarkerRoot;
 
 #[derive(Component)]
-struct InteractPromptText;
+struct KeyMarkerText;
 
 #[derive(Component)]
 struct MinimalHudRoot;
@@ -734,7 +761,7 @@ impl Plugin for ActionHudPlugin {
                 Update,
                 (
                     load_reticle_art,
-                    update_reticle_and_prompt,
+                    update_reticle,
                     update_reticle_art,
                     update_minimal_hud,
                     update_compass,
@@ -744,6 +771,17 @@ impl Plugin for ActionHudPlugin {
                 )
                     .in_set(viewer::Stage::Hud)
                     .after(crate::hud_bridge::hud),
+            )
+            // The marker is placed after the camera and the bodies stopped
+            // moving for this frame. The interface is laid out right after it,
+            // so the marker never trails behind its target.
+            .add_systems(
+                PostUpdate,
+                update_key_marker
+                    .after(bevy::camera::CameraUpdateSystems)
+                    .after(viewer_fx::fx::apply_camera_shake)
+                    .before(bevy::ui::UiSystems::Content)
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             );
     }
 }
@@ -925,7 +963,7 @@ fn setup_action_hud(mut commands: Commands) {
     // The block marks have a root of their own, because the crosshair hides
     // out of combat and without the action camera. Violet diamonds to the
     // right of the crosshair stand for borrowed points. The words for a broken
-    // block are above it, and the interact prompt is below it.
+    // block are above it.
     commands
         .spawn((
             Node {
@@ -981,42 +1019,53 @@ fn setup_action_hud(mut commands: Commands) {
             });
         });
 
-    // 2. Diegetic contextual interact prompt below the reticle.
+    // 2. The Interact key over what it would use. The outer node is wide and
+    // empty, so the key stays in the middle however long its name is. It is
+    // over the nameplates (-3) and under the HUD and its windows (-1).
     commands
         .spawn((
-            InteractPromptRoot,
+            KeyMarkerRoot,
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                top: Val::Percent(50.0),
-                margin: UiRect {
-                    left: Val::Px(-120.0),
-                    top: Val::Px(28.0),
-                    ..default()
-                },
-                width: Val::Px(240.0),
-                padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
+                width: Val::Px(KEY_MARKER_WIDTH),
+                height: Val::Px(KEY_MARKER_HEIGHT),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.04, 0.06, 0.10, 0.78)),
-            BorderColor::all(Color::srgba(0.95, 0.82, 0.35, 0.65)),
-            GlobalZIndex(21),
+            GlobalZIndex(-2),
             bevy::ui::FocusPolicy::Pass,
             Visibility::Hidden,
         ))
-        .with_children(|p| {
-            p.spawn((
-                InteractPromptText,
-                Text::new(""),
-                TextFont {
-                    font_size: FontSize::Px(14.0),
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    min_width: Val::Px(KEY_MARKER_HEIGHT),
+                    height: Val::Px(KEY_MARKER_HEIGHT),
+                    padding: UiRect::horizontal(Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(5.0)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    flex_shrink: 0.0,
                     ..default()
                 },
-                TextColor(Color::srgb(0.98, 0.94, 0.80)),
-            ));
+                BackgroundColor(Color::srgba(0.04, 0.06, 0.10, 0.82)),
+                BorderColor::all(Color::srgba(1.0, 0.84, 0.25, 0.95)),
+                bevy::ui::FocusPolicy::Pass,
+            ))
+            .with_children(|cap| {
+                cap.spawn((
+                    KeyMarkerText,
+                    Text::new(""),
+                    TextFont {
+                        font_size: FontSize::Px(14.0),
+                        ..default()
+                    },
+                    TextLayout::no_wrap(),
+                    TextColor(Color::srgb(1.0, 0.84, 0.25)),
+                ));
+            });
         });
 
     // 3. Minimal ESO-style bottom-center resource bars + 5+1 Action Bar.
@@ -1312,7 +1361,7 @@ fn setup_action_hud(mut commands: Commands) {
             });
         });
 
-    // 6. The cover marker's label, in the interact prompt's look.
+    // 6. The cover marker's label.
     commands
         .spawn((
             CoverLabelRoot,
@@ -1343,6 +1392,13 @@ fn setup_action_hud(mut commands: Commands) {
             ));
         });
 }
+
+/// The width of the node that keeps the Interact key in its middle, and the
+/// key's height, in UI pixels.
+const KEY_MARKER_WIDTH: f32 = 240.0;
+const KEY_MARKER_HEIGHT: f32 = 22.0;
+/// The empty space between the key and what is under it, in UI pixels.
+const KEY_MARKER_GAP: f32 = 2.0;
 
 /// The cover label's width in UI pixels. It is centred on the marker.
 const COVER_LABEL_WIDTH: f32 = 150.0;
@@ -1552,12 +1608,11 @@ fn update_cover_marker(
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn update_reticle_and_prompt(
+fn update_reticle(
     (game, pictures): (Res<Game>, Res<ReticlePictures>),
     loading: Query<(), With<crate::LoadingScreen>>,
     mut vis_set: ParamSet<(
         Query<&mut Visibility, With<ActionReticleRoot>>,
-        Query<&mut Visibility, With<InteractPromptRoot>>,
         Query<(&mut Node, &mut BackgroundColor, &mut Visibility), With<ReticleDot>>,
         Query<(
             &ReticleTick,
@@ -1576,15 +1631,10 @@ fn update_reticle_and_prompt(
         Query<(&mut Node, &mut BorderColor, &mut Visibility), With<ReticleStealthEye>>,
     )>,
     mut stealth_text: Query<(&mut Text, &mut TextColor), With<ReticleStealthEyeText>>,
-    mut prompt_text: Query<
-        (&mut Text, &mut TextColor),
-        (With<InteractPromptText>, Without<ReticleStealthEyeText>),
-    >,
 ) {
     let g = &*game;
     let is_loading = !loading.is_empty();
 
-    // 1. Reticle
     let mut rs = compute_reticle_state(g);
     if is_loading {
         rs.visible = false;
@@ -1604,7 +1654,7 @@ fn update_reticle_and_prompt(
         // The game's pictures take the place of the bars and the corners.
         let art = pictures.ready;
         let stealthed = rs.stealth_eye.is_some();
-        if let Ok((mut node, mut bg, mut vis)) = vis_set.p2().single_mut() {
+        if let Ok((mut node, mut bg, mut vis)) = vis_set.p1().single_mut() {
             // The dot grows while the crosshair is on the target's head.
             let size = if rs.head_aim { 7.0 } else { 4.0 };
             node.width = Val::Px(size);
@@ -1620,7 +1670,7 @@ fn update_reticle_and_prompt(
         }
         let spread = 6.0 * rs.scale + rs.light_pulse * 7.0;
         let tick_len = (7.0 * rs.scale).clamp(4.0, 10.0);
-        for (tick, mut node, mut bg, mut vis) in &mut vis_set.p3() {
+        for (tick, mut node, mut bg, mut vis) in &mut vis_set.p2() {
             bg.0 = col;
             *vis = if stealthed || art {
                 Visibility::Hidden
@@ -1658,7 +1708,7 @@ fn update_reticle_and_prompt(
         } else {
             col
         };
-        for (br, mut node, mut border, mut vis) in &mut vis_set.p4() {
+        for (br, mut node, mut border, mut vis) in &mut vis_set.p3() {
             *border = BorderColor::all(b_col);
             *vis = if rs.soft_targeted && !stealthed && !art {
                 Visibility::Inherited
@@ -1684,7 +1734,7 @@ fn update_reticle_and_prompt(
                 }
             }
         }
-        if let Ok((mut node, mut vis)) = vis_set.p5().single_mut() {
+        if let Ok((mut node, mut vis)) = vis_set.p4().single_mut() {
             node.top = Val::Px(-b_off - 15.0);
             *vis = if rs.locked && !stealthed && !art {
                 Visibility::Inherited
@@ -1692,7 +1742,7 @@ fn update_reticle_and_prompt(
                 Visibility::Hidden
             };
         }
-        if let Ok((mut node, mut border, mut vis)) = vis_set.p6().single_mut() {
+        if let Ok((mut node, mut border, mut vis)) = vis_set.p5().single_mut() {
             if let Some(p) = rs.heavy_charge {
                 let size = 56.0 - 42.0 * p.clamp(0.0, 1.0);
                 let half = size * 0.5;
@@ -1710,7 +1760,7 @@ fn update_reticle_and_prompt(
                 *vis = Visibility::Hidden;
             }
         }
-        if let Ok((mut node, mut border, mut vis)) = vis_set.p7().single_mut() {
+        if let Ok((mut node, mut border, mut vis)) = vis_set.p6().single_mut() {
             if let Some(eye) = rs.stealth_eye {
                 let (h, col, glyph) = match eye {
                     StealthEyeState::Hidden => {
@@ -1736,34 +1786,160 @@ fn update_reticle_and_prompt(
             }
         }
     }
+}
 
-    // 2. Diegetic contextual interact prompt
-    let prompt = if is_loading {
-        None
-    } else {
-        compute_interact_prompt(g)
+/// Places the Interact key over what it would use.
+///
+/// It runs before the interface is laid out, so that the key's place is this
+/// frame's. The scene's `GlobalTransform`s are worked out later in the frame,
+/// so the system works out the few it needs from the `Transform`s itself.
+///
+/// A wall does not hide the key, because the key also works past a small
+/// obstacle.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn update_key_marker(
+    game: Res<Game>,
+    ui_scale: Res<UiScale>,
+    loading: Query<(), With<crate::LoadingScreen>>,
+    #[cfg(feature = "flash_hud")] overlay: Option<Res<crate::flash::Overlay>>,
+    aliases: Option<Res<viewer_bodies::SpeakerAliases>>,
+    cameras: Query<(Entity, &Camera), With<MainCamera>>,
+    bodies: Query<(
+        Entity,
+        &viewer_bodies::SkinnedBody,
+        Option<&viewer_bodies::Body>,
+        &InheritedVisibility,
+    )>,
+    pictures: Query<
+        (&GlobalTransform, &InheritedVisibility),
+        With<crate::mission_markers::MarkerQuad>,
+    >,
+    places: TransformHelper,
+    mut root: Query<(&mut Node, &mut Visibility), With<KeyMarkerRoot>>,
+    mut text: Query<&mut Text, With<KeyMarkerText>>,
+) {
+    let g = &*game;
+    let Ok((mut node, mut vis)) = root.single_mut() else {
+        return;
     };
-    if let Ok(mut vis) = vis_set.p1().single_mut() {
-        let want = if prompt.is_some() {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-        if *vis != want {
-            *vis = want;
-        }
+    let place_of = |e: Entity| places.compute_global_transform(e).ok();
+    // How far the nameplate with this id reaches over its anchor, in window
+    // pixels.
+    #[cfg(feature = "flash_hud")]
+    let plate_rise = |id: u64| overlay.as_deref().and_then(|o| o.plate_rise(id));
+    #[cfg(not(feature = "flash_hud"))]
+    let plate_rise = |_: u64| None::<f32>;
+
+    let shown = compute_key_marker(g)
+        .filter(|_| loading.is_empty())
+        .and_then(|(target, key)| {
+            let (camera_entity, camera) = cameras.single().ok()?;
+            let eye = place_of(camera_entity)?;
+            let view = camera.logical_viewport_rect()?;
+            let project = |p: Vec3| camera.world_to_viewport(&eye, p).ok();
+
+            let mut rise = 0.0;
+            let mut picture_top = None;
+            let spot = match target {
+                InteractTarget::Npc(i) => {
+                    let npc = g.npcs.get(i)?;
+                    let post = viewer::to_bevy(npc.position);
+                    // An NPC who can fight has a unit of their own, and their
+                    // nameplate hangs over that unit.
+                    let fighter = g.world.units.iter().find(|u| {
+                        u.alive()
+                            && u.brain.as_ref().is_some_and(|b| b.home == npc.position)
+                            && g.foe_spawners
+                                .get(&u.id)
+                                .is_some_and(|(spawner, _)| *spawner == npc.record)
+                    });
+                    // An NPC placed twice is drawn once, under the first
+                    // one's name. Of two bodies with one name, the nearest to
+                    // the NPC's post is the right one.
+                    let drawn_as = aliases
+                        .as_ref()
+                        .and_then(|a| a.0.get(&npc.name))
+                        .unwrap_or(&npc.name);
+                    let (scale, feet) = bodies
+                        .iter()
+                        .filter(|(_, body, _, seen)| {
+                            seen.get() && body.spawner.as_ref() == Some(drawn_as)
+                        })
+                        .filter_map(|(e, ..)| place_of(e))
+                        .min_by(|a, b| {
+                            let far = |at: &GlobalTransform| at.translation().distance(post);
+                            far(a).total_cmp(&far(b))
+                        })
+                        .map_or((1.0, post), |at| {
+                            let (scale, _, feet) = at.to_scale_rotation_translation();
+                            (scale.y, feet)
+                        });
+                    rise = g
+                        .npcs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| n.name == *drawn_as)
+                        .find_map(|(k, _)| {
+                            plate_rise(crate::hud_bridge::NPC_TARGET_ID_BASE + k as u64)
+                        })
+                        .or_else(|| plate_rise(fighter?.id.0 as u64))
+                        .unwrap_or(0.0);
+                    let (scale, feet) =
+                        fighter.map_or((scale, feet), |u| (1.0, viewer::to_bevy(u.position)));
+                    // The key goes over a mission's picture as well.
+                    let picture = feet
+                        + Vec3::Y
+                            * (viewer_bodies::fx::NAMEPLATE_HEIGHT
+                                + viewer_bodies::fx::ABOVE_NAMEPLATE)
+                            * scale;
+                    picture_top = pictures
+                        .iter()
+                        .any(|(at, seen)| seen.get() && at.translation().distance(picture) < 0.3)
+                        .then(|| picture + Vec3::Y * MISSION_PICTURE_TOP);
+                    KeySpot::character(feet, scale)
+                }
+                InteractTarget::Corpse(id) => {
+                    // The body can fall and slide away from the unit's
+                    // position, and its hips go with it.
+                    let hips = bodies
+                        .iter()
+                        .find(|(_, _, unit, _)| unit.is_some_and(|b| b.0 == id))
+                        .and_then(|(_, body, ..)| {
+                            body.set.compiled.bip01.and_then(|bone| body.joint(bone))
+                        })
+                        .and_then(place_of)
+                        .map(|at| at.translation());
+                    KeySpot::corpse(match hips {
+                        Some(hips) => hips,
+                        None => viewer::to_bevy(g.world.unit(id)?.position) + Vec3::Y * CORPSE_HIPS,
+                    })
+                }
+                InteractTarget::Object(i) => KeySpot::object(g.interactables.get(i)?),
+            };
+            let mut top = project(spot.top)?;
+            top.y -= rise;
+            if let Some(picture) = picture_top.and_then(project) {
+                top.y = top.y.min(picture.y);
+            }
+            let room = (KEY_MARKER_HEIGHT + 2.0 * KEY_MARKER_GAP) * ui_scale.0;
+            let at = key_on_screen(top, project(spot.base), view, room)?;
+            Some((key, at / ui_scale.0.max(0.01)))
+        });
+    let Some((key, at)) = shown else {
+        vis.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let left = Val::Px(at.x - KEY_MARKER_WIDTH * 0.5);
+    let top = Val::Px(at.y - KEY_MARKER_GAP - KEY_MARKER_HEIGHT);
+    if node.left != left || node.top != top {
+        node.left = left;
+        node.top = top;
     }
-    if let Some(prompt) = prompt
-        && let Ok((mut txt, mut col)) = prompt_text.single_mut()
+    vis.set_if_neq(Visibility::Visible);
+    if let Ok(mut text) = text.single_mut()
+        && text.0 != key
     {
-        if txt.0 != prompt.text {
-            txt.0 = prompt.text;
-        }
-        col.0 = if prompt.greyed {
-            Color::srgb(0.62, 0.62, 0.66)
-        } else {
-            Color::srgb(0.98, 0.94, 0.80)
-        };
+        text.0 = key;
     }
 }
 
@@ -2325,13 +2501,14 @@ mod tests {
             Update,
             (
                 load_reticle_art,
-                update_reticle_and_prompt,
+                update_reticle,
                 update_reticle_art,
                 update_minimal_hud,
                 update_compass,
                 update_event_marks,
                 update_block_marks,
                 update_cover_marker,
+                update_key_marker,
             ),
         );
         // Runs Startup + first Update frame; any Bevy B0001 query conflict panics here.
@@ -2347,6 +2524,218 @@ mod tests {
             g.menu.gameplay.action_top_compass = true;
         }
         app.update();
+    }
+
+    /// A game in the action camera with a chest that the Interact key would
+    /// open, 5 m in front of the origin.
+    fn by_a_chest() -> Game {
+        let mut g = fight();
+        g.rig.cursor_free = false;
+        let (keys, pad) = viewer::options::defaults(CombatStyle::Action);
+        g.mapper.profiles = vec![keys, pad];
+        g.interactables = vec![object([0.0, 0.0, -5.0], None)];
+        g.interact_target = Some(InteractTarget::Object(0));
+        g
+    }
+
+    fn object(
+        position: [f32; 3],
+        bounds: Option<play::interact::InteractBounds>,
+    ) -> play::interact::Interactable {
+        play::interact::Interactable {
+            id: 1,
+            name: "Chest".into(),
+            record: "plc.test.chest".into(),
+            kind: play::interact::InteractableKind::LootChest,
+            position,
+            bounds,
+            reach_m: play::interact::DEFAULT_INTERACT_REACH_M,
+            channel_ms: 0,
+            restricted: false,
+            phased_out: false,
+            closed: false,
+            collider_index: None,
+            destroys: false,
+            use_ability: None,
+        }
+    }
+
+    fn box_at(
+        origin: [f32; 3],
+        rotation: Quat,
+        min: [f32; 3],
+        max: [f32; 3],
+    ) -> Option<play::interact::InteractBounds> {
+        Some(play::interact::InteractBounds {
+            origin,
+            rotation: rotation.to_array(),
+            local_min: min,
+            local_max: max,
+        })
+    }
+
+    #[test]
+    fn the_key_shows_only_with_a_target_and_the_switch_on() {
+        let mut g = by_a_chest();
+        let (target, key) = compute_key_marker(&g).expect("a marker");
+        assert_eq!(target, InteractTarget::Object(0));
+        assert_eq!(key, "F");
+        g.interact_target = None;
+        assert_eq!(compute_key_marker(&g), None);
+
+        let mut g = by_a_chest();
+        g.menu.gameplay.action_interact_prompt = false;
+        assert_eq!(compute_key_marker(&g), None);
+
+        let mut g = by_a_chest();
+        g.rig.cursor_free = true;
+        assert_eq!(compute_key_marker(&g), None);
+        g.rig.cursor_free = false;
+        g.ability_wheel.open();
+        assert_eq!(compute_key_marker(&g), None);
+
+        let mut g = by_a_chest();
+        g.menu.open = true;
+        assert_eq!(compute_key_marker(&g), None);
+
+        // The classic camera has no marker.
+        let mut g = by_a_chest();
+        g.rig.mode = Mode::Classic;
+        assert_eq!(compute_key_marker(&g), None);
+    }
+
+    #[test]
+    fn the_key_is_named_for_the_device_used_last() {
+        let mut g = by_a_chest();
+        g.frame.last_device = input::Device::Gamepad;
+        let (_, button) = compute_key_marker(&g).expect("a marker");
+        assert_ne!(button, "F");
+        // Without a button for Interact there is no marker.
+        g.mapper.profiles[PAD]
+            .binds
+            .retain(|_, a| *a != Action::Interact);
+        assert_eq!(compute_key_marker(&g), None);
+    }
+
+    #[test]
+    fn the_key_hangs_where_a_nameplate_does() {
+        let feet = Vec3::new(1.0, 2.0, 3.0);
+        assert!(plate_anchor(feet, 1.0).distance(Vec3::new(1.0, 4.45, 3.0)) < 1e-5);
+        // A larger body has a higher nameplate.
+        let spot = KeySpot::character(feet, 2.0);
+        assert_eq!(spot.top, plate_anchor(feet, 2.0));
+        assert!((spot.top.y - 6.9).abs() < 1e-5);
+        assert_eq!(spot.base, feet);
+        // A corpse lies on the ground, so its key is much lower.
+        let spot = KeySpot::corpse(feet);
+        assert!(spot.top.y > feet.y && spot.top.y < plate_anchor(feet, 1.0).y - 1.0);
+    }
+
+    #[test]
+    fn the_key_hangs_over_an_objects_top_and_stays_low_on_a_door() {
+        let at = [4.0, 1.0, -2.0];
+        let spot = KeySpot::object(&object(at, None));
+        assert!((spot.top.y - (1.0 + OBJECT_HEIGHT)).abs() < 1e-5);
+
+        let chest = box_at(at, Quat::IDENTITY, [-0.5, 0.0, -0.3], [0.5, 0.8, 0.3]);
+        let spot = KeySpot::object(&object(at, chest));
+        assert!(spot.top.distance(Vec3::new(4.0, 1.8 + OBJECT_GAP, -2.0)) < 1e-4);
+        assert!((spot.base.y - 1.0).abs() < 1e-4);
+
+        // The box's middle turns with the object.
+        let half_turn = Quat::from_rotation_y(std::f32::consts::PI);
+        let aside = box_at(at, half_turn, [0.0, 0.0, -0.3], [2.0, 0.8, 0.3]);
+        let spot = KeySpot::object(&object(at, aside));
+        assert!((spot.top.x - 3.0).abs() < 1e-4);
+
+        // A box that lies on its side is as high as it is wide.
+        let side = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let fallen = box_at(at, side, [-0.5, -0.1, -0.1], [0.5, 0.1, 0.1]);
+        let spot = KeySpot::object(&object(at, fallen));
+        assert!((spot.top.y - (1.5 + OBJECT_GAP)).abs() < 1e-4);
+
+        // A door 8 m high that reaches 1 m into the floor.
+        let door = box_at(at, Quat::IDENTITY, [-3.0, -1.0, -0.2], [3.0, 7.0, 0.2]);
+        let spot = KeySpot::object(&object(at, door));
+        assert!((spot.top.y - (1.0 + PLATE_HEIGHT)).abs() < 1e-4);
+        assert!((spot.base.y - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_key_stays_on_the_screen_and_hides_with_its_target() {
+        let view = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let at = |x: f32, y: f32| Vec2::new(x, y);
+        let below = Some(at(600.0, 500.0));
+        let place = |top: Vec2, base: Option<Vec2>| key_on_screen(top, base, view, 26.0);
+        assert_eq!(place(at(600.0, 300.0), below), Some(at(600.0, 300.0)));
+        // The top of a near target is above the screen.
+        assert_eq!(place(at(600.0, -90.0), below), Some(at(600.0, 26.0)));
+        // The whole target is above the screen, or its foot is behind the camera.
+        assert_eq!(place(at(600.0, -90.0), Some(at(600.0, -10.0))), None);
+        assert_eq!(place(at(600.0, -90.0), None), None);
+        assert_eq!(place(at(-5.0, 300.0), below), None);
+        assert_eq!(place(at(1290.0, 300.0), below), None);
+        assert_eq!(place(at(600.0, 730.0), below), None);
+    }
+
+    #[test]
+    fn the_key_shows_over_its_target_on_the_screen() {
+        fn key(app: &mut App) -> (Visibility, Val, Val) {
+            let world = app.world_mut();
+            let mut root = world.query_filtered::<(&Visibility, &Node), With<KeyMarkerRoot>>();
+            let (vis, node) = root.single(world).unwrap();
+            (*vis, node.left, node.top)
+        }
+        let mut app = App::new();
+        app.insert_resource(by_a_chest());
+        app.init_resource::<UiScale>();
+        app.add_systems(Startup, setup_action_hud);
+        app.add_systems(Update, update_key_marker);
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(1280, 720),
+            scale_factor: 1.0,
+        });
+        camera.computed.clip_from_view =
+            Mat4::perspective_infinite_reverse_rh(1.0, 1280.0 / 720.0, 0.1);
+        // The camera is as high as the key's place over the chest, so that
+        // place is in the middle of the screen.
+        let eye = app
+            .world_mut()
+            .spawn((
+                camera,
+                Transform::from_xyz(0.0, OBJECT_HEIGHT, 0.0),
+                MainCamera,
+            ))
+            .id();
+        app.update();
+        let near = |v: Val, want: f32| matches!(v, Val::Px(x) if (x - want).abs() < 0.1);
+        let over = |scale: f32| {
+            (
+                640.0 / scale - KEY_MARKER_WIDTH * 0.5,
+                360.0 / scale - KEY_MARKER_GAP - KEY_MARKER_HEIGHT,
+            )
+        };
+        let (vis, left, top) = key(&mut app);
+        assert_eq!(vis, Visibility::Visible);
+        let want = over(1.0);
+        assert!(near(left, want.0) && near(top, want.1), "{left:?} {top:?}");
+
+        // A larger interface keeps the key over the same place.
+        app.world_mut().resource_mut::<UiScale>().0 = 2.0;
+        app.update();
+        let (_, left, top) = key(&mut app);
+        let want = over(2.0);
+        assert!(near(left, want.0) && near(top, want.1), "{left:?} {top:?}");
+
+        // The camera turns away from the chest.
+        app.world_mut()
+            .entity_mut(eye)
+            .get_mut::<Transform>()
+            .unwrap()
+            .rotate_y(std::f32::consts::PI);
+        app.update();
+        assert_eq!(key(&mut app).0, Visibility::Hidden);
     }
 
     #[test]

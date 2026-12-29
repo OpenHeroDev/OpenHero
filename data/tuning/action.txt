@@ -14,8 +14,6 @@ dodge_fov_offset 5.0
 fov_ease_seconds 0.25
 
 # Reticle interaction and targeting.
-interact_reach 6.0
-interact_near_reach 4.0
 capsule_width 0.8
 capsule_height 1.9
 magnetism_cone_rad 0.18

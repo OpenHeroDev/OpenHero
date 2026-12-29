@@ -1624,16 +1624,22 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 true,
             );
         });
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Key Over What You Can Use",
+                BoolId::ActionInteractPrompt,
+                true,
+                "In the action camera, the Interact key shows over the character, corpse or object that it would use.",
+            )],
+        );
         checkbox_grid(
             card,
             ctx,
             snap,
             &[
-                (
-                    "Contextual Interact Prompt",
-                    BoolId::ActionInteractPrompt,
-                    true,
-                ),
                 ("Minimal Action HUD", BoolId::ActionMinimalHud, true),
                 ("Top Compass Bar", BoolId::ActionTopCompass, true),
             ],
