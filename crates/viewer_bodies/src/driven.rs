@@ -817,6 +817,10 @@ pub struct WeaponFxAnchor {
     pub hand: &'static str,
     pub active_fx: Option<Entity>,
     pub lit: bool,
+    /// Whether the weapon is not drawn, because its body or the weapon itself
+    /// is hidden. The parts of its effects do not hang from the body, so
+    /// `viewer_fx` removes every effect on a hidden weapon.
+    pub hidden: bool,
     /// Whether this is a lightsaber's main blade. Such a blade hums, burns
     /// marks and can leave a smear.
     pub saber: bool,
@@ -859,6 +863,7 @@ impl WeaponFxAnchor {
             hand,
             active_fx: None,
             lit: false,
+            hidden: false,
             points: Default::default(),
         }
     }

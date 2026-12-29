@@ -118,6 +118,7 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
+        g.frame.stick_walk = false;
         g.steer_keys = play::steer::Keys::default();
         g.mouse_steer = false;
         g.autorun = false;
@@ -136,6 +137,12 @@ pub fn read_input(
         }
         return;
     }
+    // A scene whose conversation has yet to open, because the screen fades
+    // first, is left the same way.
+    if g.scene.open().is_some() && !g.menu.open && keys.just_pressed(KeyCode::Escape) {
+        g.close_talk(true);
+        return;
+    }
     for k in keys.get_just_pressed() {
         g.mapper.press(Source::Key(key_name(*k)));
         double_tap(g, *k, real.elapsed().as_millis() as u64);
@@ -143,6 +150,10 @@ pub fn read_input(
     for k in keys.get_just_released() {
         g.mapper.release(Source::Key(key_name(*k)));
     }
+    // A key that came up while a conversation or a list had the keyboard.
+    let pressed: Vec<String> = keys.get_pressed().map(|k| key_name(*k)).collect();
+    g.mapper
+        .release_missed_keys(|name| pressed.iter().any(|k| k == name));
     for (b, i) in [
         (MouseButton::Left, 0),
         (MouseButton::Right, 1),
@@ -156,21 +167,54 @@ pub fn read_input(
             g.mapper.release(Source::Mouse(i));
         }
     }
+    if motion.delta != Vec2::ZERO {
+        g.mapper.mouse_motion(motion.delta.x, motion.delta.y);
+    }
+    for pad in &pads {
+        for b in pad.digital().get_just_pressed() {
+            if let Some(p) = pad_button(*b) {
+                g.mapper.press(Source::Pad(p));
+            }
+        }
+        for b in pad.digital().get_just_released() {
+            if let Some(p) = pad_button(*b) {
+                g.mapper.release(Source::Pad(p));
+            }
+        }
+        let get = |a: GamepadAxis| pad.get(a).unwrap_or(0.0);
+        g.mapper.axis(PadAxis::LeftX, get(GamepadAxis::LeftStickX));
+        g.mapper.axis(PadAxis::LeftY, get(GamepadAxis::LeftStickY));
+        g.mapper
+            .axis(PadAxis::RightX, get(GamepadAxis::RightStickX));
+        // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
+        g.mapper
+            .axis(PadAxis::RightY, -get(GamepadAxis::RightStickY));
+        g.mapper.axis(
+            PadAxis::LeftTrigger,
+            pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
+        );
+        g.mapper.axis(
+            PadAxis::RightTrigger,
+            pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
+        );
+    }
     let axis =
         |a: KeyCode, b: KeyCode| keys.pressed(b) as i32 as f32 - keys.pressed(a) as i32 as f32;
+    // The strafe and turn keys are bindings. The action style's defaults have
+    // no strafe key, because Q blocks there and E groups the abilities.
+    let side = |left: Action, right: Action| {
+        g.mapper.is_held(right) as i32 as f32 - g.mapper.is_held(left) as i32 as f32
+    };
+    let turn = side(Action::TurnLeft, Action::TurnRight);
+    let strafe = side(Action::StrafeLeft, Action::StrafeRight);
     // In the classic camera the keys steer the way SWTOR's do (`play::steer`):
-    // W and S move along the facing, A and D turn, and Q and E strafe. Q is
-    // the block key in the action style, so it strafes only in the classic
-    // style.
+    // W and S move along the facing, the turn keys turn, and the strafe keys
+    // strafe.
     if g.rig.mode == Mode::Classic {
         g.steer_keys = play::steer::Keys {
             forward: axis(KeyCode::KeyS, KeyCode::KeyW),
-            turn: axis(KeyCode::KeyA, KeyCode::KeyD),
-            strafe: if g.style == CombatStyle::Action {
-                0.0
-            } else {
-                axis(KeyCode::KeyQ, KeyCode::KeyE)
-            },
+            turn,
+            strafe,
         };
         // Pressing W or S cancels autorun (matching SWTOR).
         if g.steer_keys.forward != 0.0 {
@@ -207,40 +251,11 @@ pub fn read_input(
         g.mapper.key_movement(0.0, 0.0);
     } else {
         g.steer_keys = play::steer::Keys::default();
+        // The action camera turns the character with the view, so the turn keys
+        // move it sideways as the strafe keys do.
         g.mapper.key_movement(
-            axis(KeyCode::KeyA, KeyCode::KeyD),
+            (turn + strafe).clamp(-1.0, 1.0),
             axis(KeyCode::KeyS, KeyCode::KeyW),
-        );
-    }
-    if motion.delta != Vec2::ZERO {
-        g.mapper.mouse_motion(motion.delta.x, motion.delta.y);
-    }
-    for pad in &pads {
-        for b in pad.digital().get_just_pressed() {
-            if let Some(p) = pad_button(*b) {
-                g.mapper.press(Source::Pad(p));
-            }
-        }
-        for b in pad.digital().get_just_released() {
-            if let Some(p) = pad_button(*b) {
-                g.mapper.release(Source::Pad(p));
-            }
-        }
-        let get = |a: GamepadAxis| pad.get(a).unwrap_or(0.0);
-        g.mapper.axis(PadAxis::LeftX, get(GamepadAxis::LeftStickX));
-        g.mapper.axis(PadAxis::LeftY, get(GamepadAxis::LeftStickY));
-        g.mapper
-            .axis(PadAxis::RightX, get(GamepadAxis::RightStickX));
-        // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
-        g.mapper
-            .axis(PadAxis::RightY, -get(GamepadAxis::RightStickY));
-        g.mapper.axis(
-            PadAxis::LeftTrigger,
-            pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
-        );
-        g.mapper.axis(
-            PadAxis::RightTrigger,
-            pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
         );
     }
     // SWTOR's mouse in the classic camera: the right button turns the
@@ -258,7 +273,7 @@ pub fn read_input(
         g.orbit = right;
         g.mouse_run = false;
     }
-    let frame = g.mapper.finish(dt);
+    let mut frame = g.mapper.finish(dt);
     if g.ability_wheel.open {
         let height = windows.single().map_or(1_080.0, |w| w.height().max(1.0));
         let wheel = &mut g.ability_wheel;
@@ -301,6 +316,7 @@ pub fn read_input(
         cover_hold.step(g);
         crate::tactical::keep_walking(g);
     }
+    frame.stick_walk = stick_walks(g, &frame);
     g.frame = frame;
     if g.menu.open || g.flash_prefs_open {
         // The menu takes over: let go of everything held (running,
@@ -316,6 +332,38 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
+        g.frame.stick_walk = false;
+    }
+}
+
+/// Whether the left stick's small tilt makes the player walk this frame. It
+/// does not when the keys or Autoplay move the player, and a held combat
+/// sprint goes before it. Call it after [`steer`]. The simulation step walks
+/// by `Game::frame`, and so do the bodies.
+fn stick_walks(g: &Game, f: &Frame) -> bool {
+    f.stick_walk
+        && !g.steered
+        && !g.menu.gameplay.autoplay
+        && !g.world.unit(PLAYER).is_some_and(|u| u.action_sprinting)
+}
+
+/// Shortens the player's steps to the walk's length while the stick walks
+/// them. Sprint and other speed buffs stay on the player, so that a small tilt
+/// does not take the Sprint buff off and put it back on. A slow that is
+/// already slower than a walk stays as it is.
+fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)]) {
+    let speed = w.speed_of(PLAYER);
+    if speed <= sim::WALK_SPEED {
+        return;
+    }
+    let share = sim::WALK_SPEED as f32 / speed as f32;
+    for (who, intent) in intents {
+        if let Intent::Move { x, y } = intent
+            && *who == PLAYER
+        {
+            *x *= share;
+            *y *= share;
+        }
     }
 }
 
@@ -953,6 +1001,11 @@ pub fn harvest_gathering_node(
     items: &swtor_story::item_catalog::ItemCatalog,
     commands: Option<&mut Commands>,
 ) -> Vec<String> {
+    // The skill is written to disk at once, and nothing is saved during a
+    // scene or before a story's opening one.
+    if g.saves_held() {
+        return Vec::new();
+    }
     if !gathering.rules_loaded {
         gathering.rules = swtor_story::crafting::CraftingRules::load(std::path::Path::new(
             "data/crafting/rules.txt",
@@ -1578,6 +1631,8 @@ fn interact_held_back(g: &Game) -> bool {
     g.menu.open
         || g.flash_prefs_open
         || g.talk.is_some()
+        // A scene that still fades in. Leaving it undoes what happens in it.
+        || g.scene.open().is_some()
         || g.creating
         || g.defeat.is_some()
         || g.ability_wheel.open
@@ -2755,6 +2810,8 @@ pub fn interact(
         game.log.push(format!("used {}", npc.name));
         return;
     }
+    // Leaving the conversation undoes its greeting too.
+    game.begin_scene();
     // Fire `On Interact` on the NPC's Hydra script when interacted with.
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         let area_id = current_area_id();
@@ -2907,9 +2964,10 @@ fn raise_guard(g: &mut Game, f: &Frame) {
     }
 }
 
-/// A movement key goes down at `now_ms` of real time. The second quick press
-/// of the same key rolls that way, as the camera sees it, whichever other
-/// keys are held. The movement keys are always W, A, S and D.
+/// A movement key goes down at `now_ms` of real time, after the mapper took
+/// it. The second quick press of the same key rolls that way, as the camera
+/// sees it, whichever other keys are held. W and S always move forward and
+/// back, and the turn and strafe keys are the player's own bindings.
 fn double_tap(g: &mut Game, key: KeyCode, now_ms: u64) {
     if !action_camera(g) || !g.world.rules.dodge || !g.menu.gameplay.action_double_tap_dodge {
         return;
@@ -2917,9 +2975,11 @@ fn double_tap(g: &mut Game, key: KeyCode, now_ms: u64) {
     let dir = match key {
         KeyCode::KeyW => (0, 1),
         KeyCode::KeyS => (0, -1),
-        KeyCode::KeyA => (-1, 0),
-        KeyCode::KeyD => (1, 0),
-        _ => return,
+        _ => match g.mapper.action_of(&Source::Key(key_name(key))) {
+            Some(Action::TurnLeft | Action::StrafeLeft) => (-1, 0),
+            Some(Action::TurnRight | Action::StrafeRight) => (1, 0),
+            _ => return,
+        },
     };
     if let Some((dx, dy)) = g.action_double_tap.tap(dir, now_ms) {
         drop_charge(g);
@@ -4201,7 +4261,7 @@ pub fn fire(g: &mut Game, p: Press) {
     // Automatic soft-aim assist in Action Mode: smoothly orient the character
     // toward the target without jerking camera yaw.
     if g.rig.mode == Mode::Action
-        && let Aim::Target(tid) = aim
+        && let Some(tid) = faced_by(g, ability, aim)
         && let (Some(me), Some(tu)) = (g.world.unit(PLAYER), g.world.unit(tid))
     {
         let to = |p: [i32; 3]| p.map(|v| v as f32);
@@ -4214,6 +4274,22 @@ pub fn fire(g: &mut Game, p: Press) {
         g.action_weapon_drawn = true;
     }
     g.queued.push(Intent::Use { ability, aim });
+}
+
+/// The unit the player turns to when they use `ability` with `aim`. A heal
+/// that goes to its caster turns them to nobody, also with an enemy targeted.
+fn faced_by(g: &Game, ability: AbilityId, aim: Aim) -> Option<EntityId> {
+    let asked = match aim {
+        Aim::Target(t) => Some(t),
+        _ => None,
+    };
+    let heals = g.world.ability(ability).is_some_and(|d| d.heal.is_some());
+    let target = if heals {
+        Some(g.world.heal_recipient(PLAYER, ability, asked))
+    } else {
+        asked
+    };
+    target.filter(|t| *t != PLAYER)
 }
 
 /// Follows the mouse or center-screen reticle with the ground reticle while a
@@ -4591,6 +4667,62 @@ fn follow_free_shot(g: &mut Game, walk: &Walk) {
             reach as f32 / 100.0,
         ));
     }
+}
+
+/// Who the heal of the `Event::Used` at `at` in the world's events goes to, or
+/// the ground it was put on, in the simulation's centimetres. The effects of
+/// its use play there. The unit's own target is often an enemy, whom a heal
+/// never goes to. `aim` is how the player aimed it in this step. `None` when
+/// the ability heals nobody.
+fn heal_used_on(
+    w: &World,
+    at: usize,
+    aim: Option<Aim>,
+) -> Option<(Option<EntityId>, Option<[i32; 3]>)> {
+    let Event::Used { by, ability, .. } = *w.events.get(at)? else {
+        return None;
+    };
+    let def = w.ability(ability).filter(|d| d.heal.is_some())?;
+    // A cast or a channel keeps its own target, whatever the player targets
+    // next.
+    if let Some(u) = w.unit(by)
+        && let Some(act) = u.caster.activating
+        && w.abilities
+            .get(act.ability as usize)
+            .is_some_and(|d| d.id == ability)
+    {
+        if let Some(t) = act.target {
+            return Some((Some(EntityId(t)), None));
+        }
+        if u.cast_ground.is_some() {
+            return Some((None, u.cast_ground));
+        }
+    }
+    if let Some(Aim::Ground(place)) = aim {
+        let cm = place.map(|v| (v * 100.0).round() as i32);
+        return Some((None, Some(cm)));
+    }
+    // An instant heal has landed already. An area of healing lands on the unit
+    // in its middle first. One that still flies has healed nobody, so what
+    // this finds would be a tick of an older heal.
+    let healed = w.events[at + 1..]
+        .iter()
+        .filter(|_| def.travel.is_none())
+        .find_map(|e| match *e {
+            Event::Healed {
+                by: b,
+                on,
+                ability: a,
+                ..
+            } if b == by && a == ability => Some(on),
+            _ => None,
+        });
+    let asked = match aim {
+        Some(Aim::Target(t)) => Some(t),
+        _ => None,
+    };
+    let on = healed.unwrap_or_else(|| w.heal_recipient(by, ability, asked));
+    Some((Some(on), None))
 }
 
 /// Who an attack along the crosshair was drawn at: nobody when it has no
@@ -5730,12 +5862,18 @@ pub fn step(
     // Using an ability on a target turns you to face it (when auto_face_target is enabled).
     let tuned_combat = viewer::tune::Movement::current();
     if g.menu.gameplay.auto_face_target && tuned_combat.auto_face_target > 0.5 {
-        let aimed_at = intents.iter().find_map(|(_, i)| match i {
+        let aimed_at = intents.iter().find_map(|(_, i)| match *i {
             Intent::Use {
-                aim: Aim::Target(t),
-                ..
-            } => Some(*t),
-            Intent::Use { aim: Aim::None, .. } => g.world.unit(PLAYER).and_then(|u| u.target),
+                ability,
+                aim: aim @ Aim::Target(_),
+            } => faced_by(g, ability, aim),
+            Intent::Use {
+                ability,
+                aim: Aim::None,
+            } => {
+                let target = g.world.unit(PLAYER).and_then(|u| u.target);
+                faced_by(g, ability, target.map_or(Aim::None, Aim::Target))
+            }
             _ => None,
         });
         if let (Some(me), Some(t)) = (g.world.unit(PLAYER), aimed_at.and_then(|t| g.world.unit(t)))
@@ -5766,11 +5904,15 @@ pub fn step(
         if me.god_mode && me.hp < me.max_hp {
             me.hp = me.max_hp;
         }
-        me.speed = if g.walking {
+        // The walk toggle and a small tilt of the stick both walk.
+        me.speed = if g.walking || g.frame.stick_walk {
             sim::WALK_SPEED
         } else {
             sim::BASE_RUN_SPEED
         };
+    }
+    if g.frame.stick_walk {
+        walk_by_stick(&g.world, &mut intents);
     }
     if *post_step_events > 0 {
         let keep = g.world.events.len().saturating_sub(*post_step_events);
@@ -5888,7 +6030,9 @@ pub fn step(
     if let Some(ch) = g.interact_channel {
         let pos = walk.feet(&g.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
         let hurt = channel_broken_by_damage(&g.interactables, ch.target_id, &g.world.events);
-        if ch.broken_by_move(pos) || jumping || hurt {
+        // Nothing can be gained while a scene holds saving back, so the object
+        // stays as it is for later.
+        if ch.broken_by_move(pos) || jumping || hurt || g.saves_held() {
             g.interact_channel = None;
             g.log.push("interaction cancelled".into());
         } else if ch.finished(g.world.now) {
@@ -6189,7 +6333,14 @@ pub fn step(
     if g.world.events.iter().any(attacked) {
         g.struck_along = along.and_then(|(ability, struck)| Some((ability, struck?)));
     }
-    for e in &g.world.events {
+    // How the player aimed an ability in this step.
+    let aimed = |ability: AbilityId| {
+        intents.iter().rev().find_map(|(who, i)| match *i {
+            Intent::Use { ability: a, aim } if *who == PLAYER && a == ability => Some(aim),
+            _ => None,
+        })
+    };
+    for (at, e) in g.world.events.iter().enumerate() {
         match *e {
             Event::CastBroken { by, ability } => {
                 fx_stops.0.push((by, Some(ability)));
@@ -6382,6 +6533,8 @@ pub fn step(
             }
             _ => {}
         }
+        // Where a heal that was aimed at the ground was put.
+        let mut healed_ground = None;
         // The combat result each hit shows, by the client's numbers: 1 hit,
         // 32 critical hit, 63 glancing hit (a shielded hit), 3 resisted,
         // and 30, 31, 53 and 62 for a miss, a parry, a deflection and a
@@ -6396,8 +6549,12 @@ pub fn step(
                             sim::TargetRule::SelfOrNone | sim::TargetRule::Friendly
                         )
                 });
+                let aim = if by == PLAYER { aimed(ability) } else { None };
                 let target = if self_only {
                     Some(by)
+                } else if let Some((on, ground)) = heal_used_on(&g.world, at, aim) {
+                    healed_ground = ground.map(to_bevy);
+                    on
                 } else if let Some((_, struck)) =
                     along.filter(|(a, _)| by == PLAYER && *a == ability)
                 {
@@ -6496,7 +6653,9 @@ pub fn step(
                 }
                 pt
             };
-            let ground_pos = if is_ground_aoe {
+            let ground_pos = if let Some(place) = healed_ground {
+                Some(snap_to_floor(place))
+            } else if is_ground_aoe {
                 if let Some(tid) = target
                     && let Some(tu) = g.world.unit(tid)
                 {
@@ -9567,6 +9726,13 @@ mod action_control_tests {
         assert!(!wheel_allowed(&g));
     }
 
+    /// `g` with the keys of `keys` instead of the ones saved on this machine.
+    fn with_keys(mut g: Game, keys: input::Profile) -> Game {
+        let pad = input::Profile::gamepad_action();
+        g.mapper = input::Mapper::new(vec![keys, pad]);
+        g
+    }
+
     /// The program's input system on `g`, without a window.
     fn input_app(g: Game) -> App {
         let mut app = App::new();
@@ -9667,7 +9833,7 @@ mod action_control_tests {
     #[test]
     fn two_quick_taps_roll_the_way_the_camera_sees_the_key() {
         use KeyCode::{KeyA, KeyD, KeyW};
-        let mut app = input_app(game(BLADE));
+        let mut app = input_app(with_keys(game(BLADE), input::Profile::keyboard_action()));
         input_frame(&mut app, 1_000, &[KeyW]);
         input_frame(&mut app, 100, &[]);
         input_frame(&mut app, 100, &[KeyW]);
@@ -9687,6 +9853,154 @@ mod action_control_tests {
         let rolled = rolls(&mut app);
         assert_eq!(rolled.len(), 1);
         assert!(rolled[0].0.abs() < 1e-4 && (rolled[0].1 + 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rebound_keys_turn_and_strafe_the_character() {
+        use KeyCode::{KeyA, KeyJ, KeyK, KeyQ};
+        let none = Modifiers::default();
+        let mut keys = input::Profile::keyboard_mouse();
+        keys.rebind(Action::TurnLeft, Source::Key("KeyJ".into()), none);
+        keys.rebind(Action::StrafeRight, Source::Key("KeyK".into()), none);
+        let mut g = with_keys(game(BLADE), keys);
+        g.style = CombatStyle::Classic;
+        g.rig.mode = Mode::Classic;
+        g.facing = 0.0;
+        let mut app = input_app(g);
+        let steers = |app: &mut App, keys: &[KeyCode]| {
+            input_frame(app, 100, keys);
+            let g = app.world().resource::<Game>();
+            (g.steer_keys.turn, g.steer_keys.strafe)
+        };
+        assert_eq!(steers(&mut app, &[KeyJ]), (-1.0, 0.0));
+        let g = app.world().resource::<Game>();
+        assert!(g.facing != 0.0 && g.movement == (0.0, 0.0));
+        assert_eq!(steers(&mut app, &[KeyK]), (0.0, 1.0));
+        assert!(app.world().resource::<Game>().movement != (0.0, 0.0));
+        assert_eq!(steers(&mut app, &[KeyQ, KeyJ]), (-1.0, -1.0));
+        // The old key does nothing any more.
+        assert_eq!(steers(&mut app, &[KeyA]), (0.0, 0.0));
+        assert_eq!(app.world().resource::<Game>().movement, (0.0, 0.0));
+
+        // The action camera moves sideways with the turn keys as well.
+        let mut g = app.world_mut().resource_mut::<Game>();
+        g.style = CombatStyle::Action;
+        g.rig.mode = Mode::Action;
+        g.rig.yaw = 0.0;
+        input_frame(&mut app, 100, &[KeyJ]);
+        let left = app.world().resource::<Game>().movement;
+        input_frame(&mut app, 100, &[KeyK]);
+        let right = app.world().resource::<Game>().movement;
+        assert!((left.0 + 1.0).abs() < 1e-4 && (right.0 - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_small_tilt_of_the_stick_walks_without_the_walk_toggle() {
+        let mut g = with_keys(game(BLADE), input::Profile::keyboard_action());
+        g.menu.gameplay.autoplay = false;
+        g.walking = false;
+        // One frame with the stick forward: whether it walks, and how far the
+        // player asks to go.
+        let push = |g: &mut Game, raw: f32| {
+            g.mapper.axis(PadAxis::LeftY, raw);
+            let f = g.mapper.finish(0.016);
+            steer(g, &f, 0.016);
+            let walks = stick_walks(g, &f);
+            assert!(!g.walking, "the toggle stays off");
+            (walks, g.movement.0.hypot(g.movement.1))
+        };
+        for mode in [Mode::Action, Mode::Classic] {
+            g.rig.mode = mode;
+            for (raw, walks) in [(0.35, true), (1.0, false)] {
+                let (walked, length) = push(&mut g, raw);
+                assert_eq!(walked, walks, "{raw}");
+                assert!((length - 1.0).abs() < 1e-4, "{length}");
+            }
+        }
+        // A held combat sprint goes before the small tilt.
+        push(&mut g, 0.0);
+        me(&mut g).action_sprinting = true;
+        assert!(!push(&mut g, 0.35).0);
+        me(&mut g).action_sprinting = false;
+
+        // A walk covers 8 cm a tick, also with a speed buff.
+        let step = |g: &Game| {
+            let mut intents = [
+                (PLAYER, Intent::Move { x: 0.0, y: 1.0 }),
+                (FOE, Intent::Move { x: 0.0, y: 1.0 }),
+            ];
+            walk_by_stick(&g.world, &mut intents);
+            intents.map(|(_, i)| match i {
+                Intent::Move { y, .. } => y,
+                _ => unreachable!(),
+            })
+        };
+        me(&mut g).speed = sim::WALK_SPEED;
+        assert_eq!(step(&g), [1.0, 1.0]);
+        me(&mut g).speed = sim::SPRINT_SPEED;
+        let [mine, theirs] = step(&g);
+        let covered = mine * g.world.speed_of(PLAYER) as f32;
+        assert!((covered - sim::WALK_SPEED as f32).abs() < 1e-3);
+        assert_eq!(theirs, 1.0);
+    }
+
+    #[test]
+    fn a_heals_effects_go_to_who_it_heals() {
+        const ALLY: EntityId = EntityId(901);
+        const HEAL: AbilityId = AbilityId(9_010);
+        const CHANNEL: AbilityId = AbilityId(9_011);
+        const GROUND: AbilityId = AbilityId(9_012);
+        let amount = sim::Heal {
+            coefficient: 1.0,
+            standard_health: 100.0,
+            share: (0.05, 0.05),
+        };
+        let mut g = game(BLADE);
+        let at = me(&mut g).position;
+        let ally = sim::Unit::new(ALLY, 1_000_000, [at[0] + 300, at[1], at[2]], false);
+        g.world.units.push(ally);
+        let instant = sim::AbilityDef::healing(HEAL, amount, 3_000);
+        let mut channel = sim::AbilityDef::healing(CHANNEL, amount, 3_000);
+        channel.activation = Some(swtor_prep::combat::Activation::channel(3_000, 1_000, false));
+        let mut ground = sim::AbilityDef::healing(GROUND, amount, 3_000);
+        ground.target_rule = sim::TargetRule::GroundAoE;
+        ground.aoe = sim::AoE::GroundCircle {
+            radius_cm: 500,
+            max_targets: 8,
+        };
+        g.world.abilities.extend([instant, channel, ground]);
+        let used = |g: &mut Game, ability: AbilityId, aim: Aim| {
+            let u = me(g);
+            u.caster.activating = None;
+            u.gcd_until = 0;
+            g.world.step(&[(PLAYER, Intent::Use { ability, aim })]);
+            let events = &g.world.events;
+            let at = events
+                .iter()
+                .position(|e| matches!(e, Event::Used { by: PLAYER, .. }))
+                .unwrap_or_else(|| panic!("{ability:?} was not used: {events:?}"));
+            heal_used_on(&g.world, at, Some(aim))
+        };
+        for (target, to) in [(Some(FOE), PLAYER), (None, PLAYER), (Some(ALLY), ALLY)] {
+            me(&mut g).target = target;
+            for ability in [HEAL, CHANNEL] {
+                for aim in [Aim::None, target.map_or(Aim::None, Aim::Target)] {
+                    let on = used(&mut g, ability, aim);
+                    assert_eq!(on, Some((Some(to), None)), "{ability:?} at {target:?}");
+                    // The character turns to a friend, never to an enemy.
+                    let faced = faced_by(&g, ability, target.map_or(Aim::None, Aim::Target));
+                    assert_eq!(faced, Some(to).filter(|t| *t != PLAYER));
+                }
+            }
+        }
+        // A heal put on the ground keeps its place.
+        let place = at.map(|v| v as f32 / 100.0);
+        let on = used(&mut g, GROUND, Aim::Ground(place));
+        assert_eq!(on, Some((None, Some(at))));
+        // An attack is no heal.
+        me(&mut g).target = Some(FOE);
+        me(&mut g).facing_deg = 0;
+        assert_eq!(used(&mut g, GUN, Aim::Target(FOE)), None);
     }
 
     #[test]
@@ -10027,6 +10341,15 @@ mod interact_target_tests {
         }
         app.world_mut().run_system_once(interact).unwrap();
         app
+    }
+
+    #[test]
+    fn a_scene_that_fades_in_holds_the_key_back() {
+        let mut g = game(Mode::Action);
+        terminal(&mut g, 1, 1.0);
+        assert!(interact_target(&g, None).is_some());
+        g.begin_scene();
+        assert_eq!(interact_target(&g, None), None);
     }
 
     #[test]

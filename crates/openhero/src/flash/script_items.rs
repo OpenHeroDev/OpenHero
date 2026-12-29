@@ -63,7 +63,8 @@ pub(super) fn apply(
     inventory: &mut inventory_ui::PlayerInventory,
     ctx: &mut CommandContext,
 ) {
-    if inventory.seeded_key() != Some(inventory_ui::seed_key().as_str()) {
+    // Nothing goes to the bag or the mailbox during a scene.
+    if super::saves_held() || inventory.seeded_key() != Some(inventory_ui::seed_key().as_str()) {
         return;
     }
     let waiting = WAIT_UNTIL

@@ -19,7 +19,8 @@ use bevy::shader::{ShaderDefVal, ShaderRef};
 
 use crate::bindless::Bindless;
 
-pub type AnimatedFlipbookMaterial = ExtendedMaterial<StandardMaterial, Bindless<AnimatedFlipbookExt>>;
+pub type AnimatedFlipbookMaterial =
+    ExtendedMaterial<StandardMaterial, Bindless<AnimatedFlipbookExt>>;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct AnimatedFlipbookUniform {
@@ -202,6 +203,8 @@ impl AnimatedFlipbookExt {
                 target.blend = blend_state;
             }
         }
+        // The shader puts the bloom in the colour itself.
+        crate::upgrades::effect_alpha_channel_blend(descriptor);
 
         for def in defs {
             descriptor.vertex.shader_defs.push(def.into());

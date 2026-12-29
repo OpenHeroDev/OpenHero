@@ -1216,6 +1216,11 @@ pub(super) fn drain_hud_commands(
                             let Some(mut game) = world.get_resource_mut::<crate::Game>() else {
                                 return;
                             };
+                            // Left first, or leaving it later would undo the
+                            // reset.
+                            if game.talk.is_some() {
+                                game.close_talk(true);
+                            }
                             let mut log = game.world.quests.clone();
                             let own_area = missions.reset(&mut log, id);
                             let rebuild = here
@@ -1924,6 +1929,9 @@ pub(super) fn drain_hud_commands(
                         }
                     }
                     "openhero_reset_quests" => {
+                        if game.talk.is_some() {
+                            game.close_talk(true);
+                        }
                         game.world.quests = sim::quests::Log::default();
                         crate::story::save_quests(game);
                         o.clear_missions_cache();

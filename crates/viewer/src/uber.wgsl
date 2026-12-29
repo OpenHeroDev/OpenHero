@@ -48,6 +48,7 @@
     swtor_extract_gloss_srgb,
     swtor_linear_to_srgb,
     swtor_prepare_fog,
+    swtor_set_bloom_numbers,
     swtor_set_occlusion,
     swtor_set_reflection,
     swtor_set_sun_mask,
@@ -481,6 +482,7 @@ fn fragment(
                 );
             }
         }
+        swtor_set_bloom_numbers(room_lighting);
         out.color = apply_swtor_uber_lighting_with_lamps_and_fog(
             pbr_input,
             ramp_texture,
@@ -495,6 +497,11 @@ fn fragment(
             gloss,
             view_z,
         );
+        // A held weapon is also drawn in the interface's previews. They have no
+        // bloom pass, and the alpha of a solid surface is its coverage there.
+        if (pbr_input.material.flags >> 29u) < 2u && swtor_preview_view() {
+            out.color.a = 1.0;
+        }
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

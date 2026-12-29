@@ -49,6 +49,50 @@ pub fn clear_condition_vars() {
     }
 }
 
+/// What scripts have written down in their variables and counters, and the
+/// statuses they gave contacts.
+#[derive(Debug, Clone, Default)]
+pub struct KeptVariables {
+    numbers: HashMap<String, i64>,
+    texts: HashMap<String, String>,
+    counters: HashMap<String, i64>,
+    contacts: Option<(String, HashMap<u64, i64>)>,
+}
+
+impl KeptVariables {
+    /// Copies them as they are now.
+    pub fn now() -> Self {
+        Self {
+            numbers: script_vars().lock().map(|v| v.clone()).unwrap_or_default(),
+            texts: script_str_vars()
+                .lock()
+                .map(|v| v.clone())
+                .unwrap_or_default(),
+            counters: counters().lock().map(|v| v.clone()).unwrap_or_default(),
+            contacts: CONTACT_STATUSES
+                .lock()
+                .map(|v| v.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Puts them back as they were.
+    pub fn put_back(self) {
+        if let Ok(mut v) = script_vars().lock() {
+            *v = self.numbers;
+        }
+        if let Ok(mut v) = script_str_vars().lock() {
+            *v = self.texts;
+        }
+        if let Ok(mut v) = counters().lock() {
+            *v = self.counters;
+        }
+        if let Ok(mut v) = CONTACT_STATUSES.lock() {
+            *v = self.contacts;
+        }
+    }
+}
+
 pub fn set_counter(name: &str, value: i64) {
     let key = name.trim().to_ascii_lowercase();
     if key.is_empty() {

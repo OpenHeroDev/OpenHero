@@ -95,6 +95,10 @@ impl Request {
     /// Changes the log, and asks for the trip a restart makes. Answers the
     /// missions wiped.
     fn apply(self, missions: &swtor_world::quests::Missions, game: &mut crate::Game) -> Vec<u64> {
+        // What an open conversation changed goes with it.
+        if game.talk.is_some() {
+            game.close_talk(true);
+        }
         let targets = match self {
             Request::Restart(name, area) => vec![Flashpoint { name, area }],
             Request::WipeAll => ALL.to_vec(),

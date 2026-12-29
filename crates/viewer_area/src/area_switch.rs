@@ -266,7 +266,12 @@ pub fn unload_area(world: &mut World) -> usize {
         game.world.set_cover_points(Vec::new());
         game.queued.clear();
         game.tactical.reset();
-        game.talk = None;
+        // A conversation that is still open has moved the player on, so it is
+        // over and what it did stays. One the player leaves is closed before
+        // the area goes.
+        if game.talk.is_some() {
+            game.close_talk(false);
+        }
         game.respawn.clear();
         game.defeat = None;
         game.npcs.clear();
@@ -292,6 +297,7 @@ pub fn unload_area(world: &mut World) -> usize {
         phased_placeables.clear();
     }
     crate::hydra_runner::clear_area_state();
+    crate::hydra_runner::scenes::forget_area(world);
     world.insert_resource(base);
     gone
 }

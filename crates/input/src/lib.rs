@@ -137,6 +137,16 @@ pub enum Action {
     AbilityGroup,
     /// Held: the ability wheel is open, if its option is on (`play::wheel`).
     AbilityWheel,
+    /// Held: moves to the left without turning (SWTOR's Q).
+    StrafeLeft,
+    /// Held: moves to the right without turning (SWTOR's E).
+    StrafeRight,
+    /// Held: turns the character to the left (SWTOR's A). It strafes while
+    /// the right mouse button is held, and in the action camera.
+    TurnLeft,
+    /// Held: turns the character to the right (SWTOR's D). It strafes while
+    /// the right mouse button is held, and in the action camera.
+    TurnRight,
 }
 
 /// Held buttons that change what other buttons do (gamepad bars).
@@ -209,7 +219,18 @@ pub struct Profile {
     /// ([`Profile::add_wheel_key`]). A player who removed the key does not
     /// get it back.
     pub wheel_key: bool,
+    /// This profile had the default keys for strafing and turning once
+    /// ([`Profile::add_steer_keys`]). A player who removed one does not get
+    /// it back.
+    pub steer_keys: bool,
 }
+
+/// SWTOR's keys for strafing. The action style uses both keys for something
+/// else.
+const STRAFE_KEYS: [(&str, Action); 2] =
+    [("KeyQ", Action::StrafeLeft), ("KeyE", Action::StrafeRight)];
+/// SWTOR's keys for turning. Every style has them.
+const TURN_KEYS: [(&str, Action); 2] = [("KeyA", Action::TurnLeft), ("KeyD", Action::TurnRight)];
 
 /// The current set of default action controls.
 pub const ACTION_VERSION: u32 = 1;
@@ -242,6 +263,7 @@ impl Default for Profile {
             chord_triggers: Modifiers::default(),
             action_version: 0,
             wheel_key: false,
+            steer_keys: false,
         }
     }
 }
@@ -357,7 +379,11 @@ impl Profile {
             .bind(Source::Key("KeyC".into()), none, Action::TakeCover)
             .bind(Source::Key("Home".into()), none, Action::CameraReset)
             .bind(Source::Key("KeyT".into()), none, Action::AbilityWheel);
+        for (key, action) in STRAFE_KEYS.into_iter().chain(TURN_KEYS) {
+            p.bind(Source::Key(key.into()), none, action);
+        }
         p.wheel_key = true;
+        p.steer_keys = true;
         p
     }
 
@@ -367,6 +393,7 @@ impl Profile {
     /// and V for the action camera. The client turns block into aim for a
     /// ranged character. Bash has no key, because a left click while
     /// blocking bashes. E held turns the keys 1 to 6 into slots 7 to 12.
+    /// Q and E are taken, so strafing has no key of its own here.
     pub fn keyboard_action() -> Self {
         let mut p = Profile::keyboard_mouse();
         let none = Modifiers::default();
@@ -559,6 +586,18 @@ impl Profile {
     /// new ability group key is added.
     fn migrate_action_keys(&mut self) {
         let none = Modifiers::default();
+        // A file this old names no style, so reading it added the strafe
+        // keys if Q or E was free ([`Profile::add_steer_keys`]). The action
+        // style has none, and E is the ability group key.
+        for (key, action) in STRAFE_KEYS {
+            let default = Binding {
+                source: Source::Key(key.into()),
+                when: none,
+            };
+            if self.binds.get(&default) == Some(&action) {
+                self.binds.remove(&default);
+            }
+        }
         let middle = Binding {
             source: Source::Mouse(2),
             when: none,
@@ -647,6 +686,26 @@ impl Profile {
         self.wheel_key
     }
 
+    /// Gives a keyboard profile saved before strafing and turning could be
+    /// rebound their default keys, once: A and D turn, and Q and E strafe. A
+    /// key that already does something stays as it is, and the action
+    /// style's profile gets no strafe keys. [`Profile::parse`] calls it, so
+    /// every loaded profile has the keys.
+    fn add_steer_keys(&mut self) {
+        let is_pad = |b: &Binding| matches!(b.source, Source::Pad(_));
+        if self.steer_keys || self.binds.keys().all(is_pad) {
+            return;
+        }
+        self.steer_keys = true;
+        let strafes = self.action_version == 0;
+        let strafe = STRAFE_KEYS.into_iter().filter(|_| strafes);
+        for (key, action) in strafe.chain(TURN_KEYS) {
+            if !self.has_action(action) {
+                self.bind_unused(Source::Key(key.into()), Modifiers::default(), action);
+            }
+        }
+    }
+
     /// The modifiers to save with a button pressed while `held` were down.
     /// Only the ones this profile uses as modifiers count, and a bumper is
     /// not its own modifier.
@@ -672,6 +731,7 @@ impl Profile {
 //                     # lt, rt, lb and rb joined with +
 // action_controls 1   # the action style's default controls, already updated
 // wheel_key true      # the ability wheel's default key was added already
+// steer_keys true     # the strafe and turn keys were added already
 // bind pad:south lt = slot 1 0
 // bind key:KeyR = rotation
 // bind mouse:0 = attack
@@ -704,7 +764,7 @@ impl PadButton {
     }
 }
 
-const SIMPLE_ACTIONS: [(Action, &str); 41] = [
+const SIMPLE_ACTIONS: [(Action, &str); 45] = [
     (Action::Rotation, "rotation"),
     (Action::Attack, "attack"),
     (Action::LockTarget, "lock_target"),
@@ -746,6 +806,10 @@ const SIMPLE_ACTIONS: [(Action, &str); 41] = [
     (Action::PickUse, "pick_use"),
     (Action::AbilityGroup, "ability_group"),
     (Action::AbilityWheel, "ability_wheel"),
+    (Action::StrafeLeft, "strafe_left"),
+    (Action::StrafeRight, "strafe_right"),
+    (Action::TurnLeft, "turn_left"),
+    (Action::TurnRight, "turn_right"),
 ];
 
 impl Action {
@@ -853,6 +917,9 @@ impl Profile {
         if self.wheel_key {
             out.push_str("wheel_key true\n");
         }
+        if self.steer_keys {
+            out.push_str("steer_keys true\n");
+        }
         let mut binds: Vec<_> = self
             .binds
             .iter()
@@ -922,6 +989,12 @@ impl Profile {
                         .parse()
                         .map_err(|_| err("wheel_key is true or false"))?
                 }
+                "steer_keys" => {
+                    p.steer_keys = rest
+                        .trim()
+                        .parse()
+                        .map_err(|_| err("steer_keys is true or false"))?
+                }
                 "action_controls" => {
                     p.action_version = rest
                         .trim()
@@ -949,6 +1022,7 @@ impl Profile {
                 _ => return Err(err(&format!("unknown setting `{key}`"))),
             }
         }
+        p.add_steer_keys();
         Ok(p)
     }
 
@@ -1010,6 +1084,10 @@ impl HeldActions {
             Action::PickUse => 86,
             Action::AbilityGroup => 87,
             Action::AbilityWheel => 88,
+            Action::StrafeLeft => 89,
+            Action::StrafeRight => 90,
+            Action::TurnLeft => 91,
+            Action::TurnRight => 92,
         };
         Some(1u128 << idx)
     }
@@ -1052,8 +1130,13 @@ pub struct Frame {
     pub held: HeldActions,
     /// Actions that no key or button holds any more.
     pub released: Vec<Action>,
-    /// Movement, x right / y forward, length at most 1.
+    /// Movement, x right / y forward, length at most 1. The left stick alone
+    /// always gives a length of 1, because its tilt chooses between walking
+    /// and running (`stick_walk`) and not the speed.
     pub movement: (f32, f32),
+    /// The left stick is tilted only a little, so the character walks for as
+    /// long as it is. The walk toggle is separate and stays as it was.
+    pub stick_walk: bool,
     /// Camera look, radians this frame (mouse delta or right stick).
     pub look: (f32, f32),
     /// The right stick itself after its dead zone, x right / y down, length
@@ -1083,12 +1166,24 @@ pub struct Mapper {
     active: HashMap<Source, Action>,
     axes: HashMap<PadAxis, f32>,
     keys_move: (f32, f32),
+    /// The left stick was tilted far enough to run ([`STICK_RUN_TILT`]) and
+    /// has not come back below [`STICK_WALK_TILT`] since.
+    stick_runs: bool,
     mouse: (f32, f32),
     frame: Frame,
 }
 
 /// Trigger travel that counts as held for chords.
 const TRIGGER_HELD: f32 = 0.5;
+
+/// A left stick tilted at least this far makes the character run. The tilt is
+/// measured from the edge of the dead zone (0) to the rim (1). SWTOR has no
+/// value to copy, so both thresholds are OpenHero's own choice.
+pub const STICK_RUN_TILT: f32 = 0.6;
+/// A running character goes back to a walk below this tilt. It is lower than
+/// [`STICK_RUN_TILT`], so a stick held near the edge does not switch back and
+/// forth.
+pub const STICK_WALK_TILT: f32 = 0.5;
 
 impl Mapper {
     pub fn new(profiles: Vec<Profile>) -> Self {
@@ -1176,6 +1271,31 @@ impl Mapper {
         } else {
             Device::KeyboardMouse
         };
+    }
+
+    /// Whether any key or button holds `action` now.
+    pub fn is_held(&self, action: Action) -> bool {
+        self.frame.held.contains(&action)
+    }
+
+    /// The action that `s` started and still holds.
+    pub fn action_of(&self, s: &Source) -> Option<Action> {
+        self.active.get(s).copied()
+    }
+
+    /// Lets go of every key that `is_down` says is up. A key can come up
+    /// while a conversation or a list has the keyboard, and the mapper never
+    /// hears of it. Without this the character would go on turning.
+    pub fn release_missed_keys(&mut self, is_down: impl Fn(&str) -> bool) {
+        let up: Vec<Source> = self
+            .down
+            .iter()
+            .filter(|s| matches!(s, Source::Key(k) if !is_down(k)))
+            .cloned()
+            .collect();
+        for s in up {
+            self.release(s);
+        }
     }
 
     /// The chord a key makes with the Ctrl, Alt, and Shift keys held now,
@@ -1311,7 +1431,16 @@ impl Mapper {
         let ax = |a| self.axes.get(&a).copied().unwrap_or(0.0);
         let (mx, my) = stick(ax(PadAxis::LeftX), ax(PadAxis::LeftY));
         let (kx, ky) = self.keys_move;
-        let (x, y) = (mx + kx, my + ky);
+        let tilt = (mx * mx + my * my).sqrt();
+        self.stick_runs = tilt >= STICK_RUN_TILT || (self.stick_runs && tilt >= STICK_WALK_TILT);
+        // Movement keys always run, also with the stick tilted a little.
+        let stick_alone = tilt > 0.0 && (kx, ky) == (0.0, 0.0);
+        self.frame.stick_walk = stick_alone && !self.stick_runs;
+        let (x, y) = if stick_alone {
+            (mx / tilt, my / tilt)
+        } else {
+            (mx + kx, my + ky)
+        };
         let len = (x * x + y * y).sqrt();
         self.frame.movement = if len > 1.0 {
             (x / len, y / len)
@@ -1961,6 +2090,138 @@ mod tests {
             p.binds.values().filter(|a| **a == Action::Rotation).count(),
             1
         );
+    }
+
+    /// What a frame gives with the left stick pushed forward by `raw`.
+    fn stick(m: &mut Mapper, raw: f32) -> (f32, bool) {
+        m.axis(PadAxis::LeftY, raw);
+        let f = m.finish(0.016);
+        assert!(f.movement.0.abs() < 1e-6);
+        (f.movement.1, f.stick_walk)
+    }
+
+    #[test]
+    fn a_small_tilt_walks_and_a_larger_one_runs() {
+        let mut m = Mapper::new(vec![Profile::gamepad()]);
+        // The raw reading that gives a tilt past the dead zone of 0.15.
+        let raw = |tilt: f32| 0.15 + tilt * 0.85;
+        assert_eq!(stick(&mut m, 0.1), (0.0, false));
+        assert_eq!(stick(&mut m, raw(0.05)), (1.0, true));
+        // Between the thresholds the character keeps the pace it had.
+        let between = raw((STICK_RUN_TILT + STICK_WALK_TILT) / 2.0);
+        assert_eq!(stick(&mut m, between), (1.0, true));
+        assert_eq!(stick(&mut m, raw(STICK_RUN_TILT + 0.01)), (1.0, false));
+        assert_eq!(stick(&mut m, between), (1.0, false));
+        assert_eq!(stick(&mut m, raw(STICK_WALK_TILT - 0.01)), (1.0, true));
+        // A released stick starts over with a walk.
+        assert_eq!(stick(&mut m, 1.0), (1.0, false));
+        assert_eq!(stick(&mut m, 0.0), (0.0, false));
+        assert_eq!(stick(&mut m, between), (1.0, true));
+        // The movement keys run whatever the stick does.
+        m.key_movement(0.0, 1.0);
+        assert_eq!(stick(&mut m, raw(0.05)), (1.0, false));
+        m.key_movement(0.0, 0.0);
+        m.release_all();
+        assert!(!m.finish(0.016).stick_walk);
+    }
+
+    fn key(k: &str) -> Source {
+        Source::Key(k.into())
+    }
+
+    fn does(p: &Profile, k: &str) -> Option<Action> {
+        let when = Modifiers::default();
+        let source = key(k);
+        p.binds.get(&Binding { source, when }).copied()
+    }
+
+    #[test]
+    fn the_strafe_and_turn_keys_are_swtors() {
+        for p in [Profile::keyboard_mouse(), Profile::keyboard_tactical()] {
+            for (k, action) in STRAFE_KEYS.into_iter().chain(TURN_KEYS) {
+                assert_eq!(does(&p, k), Some(action), "{k}");
+            }
+        }
+        // The action style blocks with Q and groups abilities with E.
+        let p = Profile::keyboard_action();
+        for (k, action) in TURN_KEYS {
+            assert_eq!(does(&p, k), Some(action), "{k}");
+        }
+        assert_eq!(does(&p, "KeyQ"), Some(Action::Block));
+        assert_eq!(does(&p, "KeyE"), Some(Action::AbilityGroup));
+        assert!(!p.has_action(Action::StrafeLeft) && !p.has_action(Action::StrafeRight));
+    }
+
+    /// `p` as a version without strafe and turn actions saved it.
+    fn saved_before_the_steer_keys(mut p: Profile) -> String {
+        let steers = |a: &Action| STRAFE_KEYS.iter().chain(&TURN_KEYS).any(|(_, x)| x == a);
+        p.binds.retain(|_, a| !steers(a));
+        p.steer_keys = false;
+        let text = p.to_text();
+        assert!(!text.contains("steer_keys"));
+        text
+    }
+
+    #[test]
+    fn an_old_file_gets_the_strafe_and_turn_keys() {
+        for new in [
+            Profile::keyboard_mouse(),
+            Profile::keyboard_action(),
+            Profile::keyboard_tactical(),
+        ] {
+            let p = Profile::parse(&saved_before_the_steer_keys(new.clone())).unwrap();
+            assert_eq!(p.binds, new.binds);
+            assert!(p.steer_keys);
+        }
+        // A pad has no such keys.
+        let text = Profile::gamepad().to_text();
+        assert!(!Profile::parse(&text).unwrap().steer_keys);
+
+        // The player's own keys stay as they are.
+        let mut old = Profile::keyboard_mouse();
+        let none = Modifiers::default();
+        old.bind(key("KeyD"), none, Action::Holster)
+            .bind(key("KeyQ"), none, Action::Sit);
+        let p = Profile::parse(&saved_before_the_steer_keys(old)).unwrap();
+        assert_eq!(does(&p, "KeyD"), Some(Action::Holster));
+        assert_eq!(does(&p, "KeyQ"), Some(Action::Sit));
+        assert_eq!(does(&p, "KeyA"), Some(Action::TurnLeft));
+        assert_eq!(does(&p, "KeyE"), Some(Action::StrafeRight));
+        assert!(!p.has_action(Action::TurnRight) && !p.has_action(Action::StrafeLeft));
+    }
+
+    #[test]
+    fn a_removed_strafe_or_turn_key_stays_removed() {
+        let mut p = Profile::keyboard_mouse();
+        p.rebind(Action::TurnLeft, key("KeyJ"), Modifiers::default());
+        p.binds.retain(|_, a| *a != Action::StrafeLeft);
+        let back = Profile::parse(&p.to_text()).unwrap();
+        assert_eq!(back.binds, p.binds);
+        assert_eq!(does(&back, "KeyJ"), Some(Action::TurnLeft));
+        assert_eq!((does(&back, "KeyA"), does(&back, "KeyQ")), (None, None));
+    }
+
+    #[test]
+    fn an_action_file_from_before_both_changes_never_strafes() {
+        // Q was free in this file, and E was not bound yet.
+        let mut old = old_action_keys();
+        old.binds.retain(|b, _| b.source != key("KeyQ"));
+        let mut p = Profile::parse(&saved_before_the_steer_keys(old)).unwrap();
+        assert!(p.migrate_action());
+        assert_eq!(does(&p, "KeyQ"), None);
+        assert_eq!(does(&p, "KeyE"), Some(Action::AbilityGroup));
+        assert_eq!(does(&p, "KeyA"), Some(Action::TurnLeft));
+    }
+
+    #[test]
+    fn a_key_that_came_up_unseen_is_let_go() {
+        let mut m = Mapper::new(vec![Profile::keyboard_mouse()]);
+        m.press(key("KeyA"));
+        m.press(key("KeyE"));
+        assert_eq!(m.action_of(&key("KeyA")), Some(Action::TurnLeft));
+        m.release_missed_keys(|k| k == "KeyE");
+        assert!(!m.is_held(Action::TurnLeft) && m.is_held(Action::StrafeRight));
+        assert_eq!(m.finish(0.016).released, vec![Action::TurnLeft]);
     }
 
     #[test]

@@ -60,6 +60,18 @@ impl MaterialExtension for PostAccumBlendExt {
     fn enable_shadows() -> bool {
         false
     }
+
+    /// The shader puts the bloom in the colour itself; see
+    /// [`viewer::upgrades::effect_alpha_channel_blend`].
+    fn specialize(
+        _pipeline: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        viewer::upgrades::effect_alpha_channel_blend(descriptor);
+        Ok(())
+    }
 }
 
 /// Ensures a camera-attached [`PostAccumBlendOverlay`] quad exists and syncs

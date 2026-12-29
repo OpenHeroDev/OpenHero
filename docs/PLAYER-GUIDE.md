@@ -9,8 +9,8 @@ Keyboard and mouse and a gamepad work at the same time.
 
 | Classic style (default) | Keyboard and mouse | Gamepad |
 |---|---|---|
-| Move | W and S move, A and D turn, Q and E strafe | left stick |
-| Look | right mouse (A and D strafe while it is held) | right stick |
+| Move | W and S move, A and D turn, Q and E strafe | left stick (a small tilt walks, a larger one runs) |
+| Look | right mouse (the turn keys strafe while it is held) | right stick |
 | Sprint (toggle) | Shift | left stick click |
 | Walk (toggle) | / | |
 | Draw or put away the weapon | Z | |
@@ -23,6 +23,14 @@ Keyboard and mouse and a gamepad work at the same time.
 | Targets | Tab, or left click on an enemy, NPC or interactable | bumpers |
 | Interact, or answer a holocomm call | F | |
 | Escape menu | Esc | Menu |
+
+**Movement keys.** You can choose other keys for turning and strafing under
+Movement & Camera on the Key Bindings tab in Preferences. W and S always move
+forward and back. In the Action style, Q blocks and E is the key for abilities 7
+to 12, so strafing has no key of its own there. The turn keys move you sideways
+in the action camera. If you already gave A, D, Q or E another job in an older
+version, that key keeps its job, and you have to choose a key for the movement
+it would have had.
 
 **Cover.** Snipers and Gunslingers roll to the nearest cover spot within
 15 metres when they take cover. Cover spots are places that the game marks, such
@@ -236,6 +244,12 @@ These follow SWTOR, with a few differences.
   alive. A class story mission that fails starts over.
 - **Hazards.** Leaving the map, deep water, deadly cold and deadly falls hurt
   your character.
+
+### Leaving conversations and cutscenes
+
+Press Esc to leave a conversation or a cutscene. This undoes the choices you made in it, and you get none of its rewards. Talk to the character again to start it over. If a place started the scene, walk away and come back.
+
+The game does not save during a conversation or a cutscene. It saves when the scene ends. If you close the game during a scene, you continue from before the scene.
 
 ## Settings
 

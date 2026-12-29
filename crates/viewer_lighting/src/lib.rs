@@ -3496,8 +3496,8 @@ pub fn update_room_lighting(
             }
         }
     }
-    // Smoothly blend SWTOR 3-tier bloom parameters (`bloom_intensity`, cutoff,
-    // and per-tier layer weights). Two-color sky-elevation fog is synced into
+    // Smoothly blend SWTOR 3-tier bloom parameters (`bloom_intensity` and the
+    // per-tier layer weights). Two-color sky-elevation fog is synced into
     // `SwtorRampTexture` by `sync_swtor_ramp`.
     if let Some(mut bloom) = bloom {
         // The game's composite weights are `bloom_intensity` times 0.2, 0.6
@@ -3505,10 +3505,6 @@ pub fn update_room_lighting(
         let target_bloom = (tune.bloom * air.bloom * bloom_light()).clamp(0.0, tune.bloom_max);
         if (bloom.intensity - target_bloom).abs() > 0.001 {
             bloom.intensity += (target_bloom - bloom.intensity) * alpha;
-        }
-        let target_thresh = air.bloom_cutoff.clamp(0.25, 2.0);
-        if (bloom.cutoff - target_thresh).abs() > 0.01 {
-            bloom.cutoff += (target_thresh - bloom.cutoff) * alpha;
         }
         for i in 0..3 {
             let tgt_layer = target.zone.lighting.bloom_layers[i].clamp(0.0, 2.0);

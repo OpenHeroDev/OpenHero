@@ -851,6 +851,7 @@ pub fn new_game(scripted: bool) -> Game {
         sit: false,
         talk_left: false,
         talk_tail: Vec::new(),
+        scene: Default::default(),
         escape: false,
         autorun: false,
         focus_target: None,

@@ -151,7 +151,10 @@ pub(crate) fn track(
         qt.last_sync_hash = 0;
     }
 
-    if apply_binds(&mut qt, &mut game.log, travel_requests::take_binds()) {
+    // Nothing is found or saved during a scene. The player still stands at the
+    // bind point when it is over.
+    let held = game.saves_held();
+    if !held && apply_binds(&mut qt, &mut game.log, travel_requests::take_binds()) {
         // The area's points are read again, because one may be new.
         qt.area.clear();
         if let Some(dir) = ::input::settings_dir() {
@@ -175,7 +178,7 @@ pub(crate) fn track(
         };
     }
 
-    if let Some(walk) = walk.as_ref() {
+    if let Some(walk) = walk.as_ref().filter(|_| !held) {
         let qt = &mut *qt;
         let feet = viewer::area_to_bevy(walk.motion.feet).to_array();
         let unlocked = qt
@@ -314,6 +317,11 @@ pub(crate) fn run_channel(
     if forbidden {
         game.log
             .push("Quick Travel cancelled: restricted in this area.".to_string());
+        return;
+    }
+    if game.saves_held() {
+        game.log
+            .push("Quick Travel interrupted by a conversation.".to_string());
         return;
     }
     let current_feet = viewer::area_to_bevy(walk.motion.feet).to_array();

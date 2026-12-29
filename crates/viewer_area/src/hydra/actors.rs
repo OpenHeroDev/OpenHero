@@ -178,7 +178,7 @@ pub enum PhaseDifficulty {
 }
 
 /// Runtime registries for Hydra actor state and world flags.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct HydraWorldState {
     /// Actor (lowercase) -> set of active tags (lowercase).
     actor_tags: HashMap<String, HashSet<String>>,
@@ -225,6 +225,27 @@ pub fn clear_area_registries() {
         let player_key = norm(PLAYER_ACTOR);
         s.actor_tags.retain(|k, _| k == &player_key);
         s.actor_morphs.retain(|k, _| k == &player_key);
+    }
+}
+
+/// A copy of what scripts have told the registries.
+pub struct KeptActors(HydraWorldState);
+
+impl KeptActors {
+    /// Copies the registries as they are now.
+    pub fn now() -> Self {
+        Self(state().lock().map(|s| s.clone()).unwrap_or_default())
+    }
+
+    /// Puts the registries back as they were. Who stands in which volume is
+    /// left as it is, and an encounter cleared since stays cleared, because
+    /// neither is a script's doing.
+    pub fn put_back(self) {
+        if let Ok(mut s) = state().lock() {
+            let now = std::mem::replace(&mut *s, self.0);
+            s.trigger_members = now.trigger_members;
+            s.cleared_encounters.extend(now.cleared_encounters);
+        }
     }
 }
 

@@ -798,6 +798,97 @@ fn telegraph_kinds_emitted_for_ground_cone_yellow_and_red() {
     )));
 }
 
+#[test]
+fn only_an_enemys_cast_is_telegraphed() {
+    let heal = crate::Heal {
+        coefficient: 1.0,
+        standard_health: 100.0,
+        share: (0.05, 0.05),
+    };
+    const ALLY: EntityId = EntityId(9);
+    let mut w = action_world();
+    let mut ally = Unit::new(ALLY, 100_000, [200, 0, 0], false);
+    ally.stats = flat_stats();
+    w.units.push(ally);
+    let mut channel = AbilityDef::healing(ab(30), heal, 3_000);
+    channel.activation = Some(Activation::Channel {
+        interval: 1_000,
+        ticks: 3,
+        ms: 3_000,
+        at_once: false,
+    });
+    channel.interruptible = true;
+    w.abilities.push(channel);
+    let telegraphed = |w: &World| {
+        w.events
+            .iter()
+            .any(|e| matches!(e, Event::Telegraph { .. }))
+    };
+
+    // The player's channel, a player's area cast and an ally's channel.
+    for (who, ability) in [(ME, ab(30)), (ME, ab(14)), (ALLY, ab(30))] {
+        w.unit_mut(who).unwrap().caster.activating = None;
+        w.unit_mut(who).unwrap().gcd_until = 0;
+        let aim = if ability == ab(14) {
+            Aim::Ground([0.0, 1.0, 0.0])
+        } else {
+            Aim::None
+        };
+        w.step(&[(who, Intent::Use { ability, aim })]);
+        assert!(w.unit(who).unwrap().caster.activating.is_some(), "{who:?}");
+        assert!(!telegraphed(&w), "{who:?} {ability:?}");
+    }
+
+    // An enemy's cast still tells the player to bash.
+    w.step(&[(
+        FOE,
+        Intent::Use {
+            ability: ab(13),
+            aim: Aim::Target(ME),
+        },
+    )]);
+    assert!(w.events.iter().any(|e| matches!(
+        e,
+        Event::Telegraph {
+            by: FOE,
+            kind: TelegraphKind::RedSparks,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_heal_goes_to_the_friend_asked_for_or_to_its_caster() {
+    let heal = crate::Heal {
+        coefficient: 1.0,
+        standard_health: 100.0,
+        share: (0.05, 0.05),
+    };
+    const ALLY: EntityId = EntityId(9);
+    let mut w = action_world();
+    w.units.push(Unit::new(ALLY, 100_000, [200, 0, 0], false));
+    w.abilities.push(AbilityDef::healing(ab(30), heal, 3_000));
+    w.abilities.push(AbilityDef::healing(ab(31), heal, 0));
+    for (target, asked, to) in [
+        (None, None, ME),
+        (Some(FOE), None, ME),
+        (Some(ALLY), None, ALLY),
+        (Some(ALLY), Some(FOE), ME),
+        (Some(FOE), Some(ALLY), ALLY),
+    ] {
+        w.unit_mut(ME).unwrap().target = target;
+        assert_eq!(w.heal_recipient(ME, ab(30), asked), to);
+        let aim = asked.map_or(Aim::None, Aim::Target);
+        assert_eq!(w.check_aim(ME, ab(30), aim), Ok(Some(to)));
+        // A heal without reach is always its caster's.
+        assert_eq!(w.heal_recipient(ME, ab(31), asked), ME);
+        assert_eq!(w.check_aim(ME, ab(31), aim), Ok(Some(ME)));
+    }
+    w.unit_mut(ME).unwrap().target = Some(ALLY);
+    w.unit_mut(ALLY).unwrap().hp = 0;
+    assert_eq!(w.heal_recipient(ME, ab(30), None), ME);
+}
+
 // --- SWTOR's own combat, with every rule off ------------------------------
 
 #[test]

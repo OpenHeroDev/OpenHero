@@ -927,6 +927,10 @@ const COMBAT_QUICKBAR_ROWS: &[KeyBindRowDef] = &[
 ];
 
 const MOVEMENT_CAMERA_ROWS: &[KeyBindRowDef] = &[
+    kb_row("Turn Left (hold)", Action::TurnLeft),
+    kb_row("Turn Right (hold)", Action::TurnRight),
+    kb_row("Strafe Left (hold)", Action::StrafeLeft),
+    kb_row("Strafe Right (hold)", Action::StrafeRight),
     kb_row("Jump", Action::Jump),
     kb_row("Sprint", Action::Sprint),
     kb_row("Walk Toggle", Action::Walk),
@@ -1416,6 +1420,37 @@ mod tests {
         let restored = action_slots(&kb, Action::Jump);
         assert_eq!(restored[0], jump_slots[0]);
         assert_eq!(restored[1], None);
+    }
+
+    #[test]
+    fn strafing_and_turning_are_rebound_and_cleared_like_other_rows() {
+        let default_kb = Profile::keyboard_mouse();
+        let mut kb = default_kb.clone();
+        let rows = keybind_rows(KeyBindCategory::MovementCamera);
+        for (action, key) in [
+            (Action::TurnLeft, "KeyA"),
+            (Action::TurnRight, "KeyD"),
+            (Action::StrafeLeft, "KeyQ"),
+            (Action::StrafeRight, "KeyE"),
+        ] {
+            assert!(rows.iter().any(|r| r.kb_action == action), "{action:?}");
+            let bound = action_slots(&kb, action)[0].clone().unwrap();
+            assert_eq!(bound.source, Source::Key(key.into()));
+        }
+        // A key taken from another row says which one lost it.
+        let q = action_slots(&kb, Action::StrafeLeft)[0].clone().unwrap();
+        let warning = assign_keybind(&mut kb, Action::TurnLeft, 0, q);
+        assert!(warning.is_some_and(|w| w.contains("Strafe Left")));
+        assert_eq!(action_slots(&kb, Action::StrafeLeft), [None, None]);
+        clear_keybind_slot(&mut kb, Action::TurnRight, 0);
+        assert_eq!(action_slots(&kb, Action::TurnRight), [None, None]);
+        // The cleared rows stay clear after a save.
+        let back = Profile::parse(&kb.to_text()).unwrap();
+        assert!(profiles_equal(&back, &kb));
+        for row in rows {
+            reset_action_to_default(&mut kb, &default_kb, row.kb_action);
+        }
+        assert!(profiles_equal(&kb, &default_kb));
     }
 
     struct DummyProvider {

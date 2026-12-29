@@ -322,9 +322,6 @@ pub(crate) fn setup(
         .entity(camera)
         .insert(viewer::swtor_bloom::SwtorBloomParams {
             intensity: (tune.bloom * bloom_scale).clamp(0.0, tune.bloom_max),
-            cutoff: lighting
-                .as_ref()
-                .map_or(0.75, |l| l.lighting.bloom_cutoff.clamp(0.25, 2.0)),
             layers: lighting
                 .as_ref()
                 .map_or([0.4, 0.7, 1.0], |l| l.lighting.bloom_layers),

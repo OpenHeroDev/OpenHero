@@ -47,8 +47,6 @@ use crate::colorcube::{
 pub struct SwtorBloomParams {
     /// Overall bloom intensity multiplier (0 disables the pass).
     pub intensity: f32,
-    /// Luminance threshold above which LDR highlights contribute to bloom.
-    pub cutoff: f32,
     /// Per-tier composite weights (`bloom_layer0/1/2_intensity`, defaults `0.4, 0.7, 1.0`).
     pub layers: [f32; 3],
 }
@@ -57,7 +55,6 @@ impl Default for SwtorBloomParams {
     fn default() -> Self {
         Self {
             intensity: 0.25,
-            cutoff: 0.75,
             layers: [0.4, 0.7, 1.0],
         }
     }
@@ -65,7 +62,7 @@ impl Default for SwtorBloomParams {
 
 #[derive(Clone, Copy, Default, ShaderType)]
 struct BloomPassUniform {
-    step_and_cutoff: Vec4,
+    step_and_intensity: Vec4,
     layer_weights: Vec4,
     grade_params: Vec4,
     colorblind_mode: u32,
@@ -570,36 +567,36 @@ fn apply_swtor_bloom(
 
     let offsets = if bloom_active {
         let off_extract = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(
+            step_and_intensity: Vec4::new(
                 1.0 / size.width.max(1) as f32,
                 1.0 / size.height.max(1) as f32,
-                bloom_p.cutoff,
+                0.0,
                 bloom_p.intensity,
             ),
             ..default()
         });
         let off_t1_h = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(inv1.x, 0.0, 0.0, 0.0),
+            step_and_intensity: Vec4::new(inv1.x, 0.0, 0.0, 0.0),
             ..default()
         });
         let off_t1_v = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(0.0, inv1.y, 0.0, 0.0),
+            step_and_intensity: Vec4::new(0.0, inv1.y, 0.0, 0.0),
             ..default()
         });
         let off_t2_h = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(inv2.x, 0.0, 0.0, 0.0),
+            step_and_intensity: Vec4::new(inv2.x, 0.0, 0.0, 0.0),
             ..default()
         });
         let off_t2_v = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(0.0, inv2.y, 0.0, 0.0),
+            step_and_intensity: Vec4::new(0.0, inv2.y, 0.0, 0.0),
             ..default()
         });
         let off_t3_h = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(inv3.x, 0.0, 0.0, 0.0),
+            step_and_intensity: Vec4::new(inv3.x, 0.0, 0.0, 0.0),
             ..default()
         });
         let off_t3_v = cache.uniforms.push(&BloomPassUniform {
-            step_and_cutoff: Vec4::new(0.0, inv3.y, 0.0, 0.0),
+            step_and_intensity: Vec4::new(0.0, inv3.y, 0.0, 0.0),
             ..default()
         });
         Some([
@@ -621,10 +618,10 @@ fn apply_swtor_bloom(
         0.0
     };
     let off_comp = cache.uniforms.push(&BloomPassUniform {
-        step_and_cutoff: Vec4::new(
+        step_and_intensity: Vec4::new(
             0.0,
             0.0,
-            bloom_p.cutoff,
+            0.0,
             if bloom_active { bloom_p.intensity } else { 0.0 },
         ),
         layer_weights: Vec4::new(bloom_p.layers[0], bloom_p.layers[1], bloom_p.layers[2], 0.0),

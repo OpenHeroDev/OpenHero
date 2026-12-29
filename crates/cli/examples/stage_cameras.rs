@@ -1,5 +1,6 @@
-//! A stage's camera marks: name, field of view, the depth of field numbers
-//! and where each sits, in the stage's own units.
+//! A stage's camera marks: name, field of view, depth of field and where each
+//! sits, in the stage's own units. Its automatic cameras follow, each with the
+//! two marks and the template it names.
 //!
 //! cargo run --release -p cli --example stage_cameras -- <stg name> [...]
 
@@ -16,7 +17,13 @@ fn main() {
         for m in stage.cameras() {
             println!(
                 "  {} fov {:?} dof {:?} at {:?} shot {:?}",
-                m.name, m.field_of_view, m.numbers, m.position, m.shot_type
+                m.name, m.field_of_view, m.depth_of_field, m.position, m.shot_type
+            );
+        }
+        for a in &stage.auto_cameras {
+            println!(
+                "  {} of {} with {}: {}",
+                a.name, a.subject, a.other, a.template
             );
         }
     }
