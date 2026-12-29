@@ -263,6 +263,7 @@ pub fn unload_area(world: &mut World) -> usize {
     if let Some(mut game) = world.get_resource_mut::<viewer::Game>() {
         let player = sim::demo::PLAYER;
         game.world.units.retain(|u| u.id == player);
+        game.world.set_cover_points(Vec::new());
         game.queued.clear();
         game.tactical.reset();
         game.talk = None;

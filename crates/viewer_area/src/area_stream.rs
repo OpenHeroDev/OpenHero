@@ -2280,6 +2280,8 @@ struct LightingPrefetch {
     fx_lights: Option<Vec<swtor_world::lighting::FxAreaLight>>,
     /// Its rooms' lighting zones, read.
     zones: Option<Result<Vec<swtor_world::lighting::RoomZone>, String>>,
+    /// Its natural cover spots, in the order the simulation indexes them.
+    cover: Option<Vec<sim::CoverPoint>>,
 }
 
 static LIGHTING_PREFETCH: std::sync::Mutex<Option<LightingPrefetch>> = std::sync::Mutex::new(None);
@@ -2303,6 +2305,28 @@ fn prefetched_parse(id: &str) -> Option<std::sync::Arc<swtor_world::areas::Parse
     let held = LIGHTING_PREFETCH.lock().ok()?;
     let held = held.as_ref().filter(|p| p.area_id == id)?;
     held.parsed.clone()
+}
+
+/// The area's cover spots, when the worker found them for `id`. They are
+/// copied and not taken, because entering the same area again reuses this
+/// parse without running the worker.
+fn prefetched_cover(id: &str) -> Option<Vec<sim::CoverPoint>> {
+    let held = LIGHTING_PREFETCH.lock().ok()?;
+    let held = held.as_ref().filter(|p| p.area_id == id)?;
+    held.cover.clone()
+}
+
+/// The natural cover spots `parsed` places, as the simulation holds them.
+fn cover_points_from(parsed: &swtor_world::areas::ParsedArea) -> Vec<sim::CoverPoint> {
+    swtor_world::cover::cover_spots(parsed)
+        .into_iter()
+        .map(|spot| sim::CoverPoint {
+            position: spot.position,
+            facing_deg: spot.facing_deg,
+            half_length_cm: spot.half_length_cm,
+            height_cm: spot.height_cm,
+        })
+        .collect()
 }
 
 /// A lighting texture the worker decoded for `id`, taken.
@@ -2341,6 +2365,7 @@ pub fn start_lighting_prefetch(
                 return;
             };
             let parsed = std::sync::Arc::new(parsed);
+            let cover = Some(cover_points_from(&parsed));
             let profile = std::env::var("OPENHERO_LIGHT_PROFILE").ok();
             let mut wanted: Vec<swtor_world::lighting::Lighting> =
                 swtor_world::lighting::of_area_from(&parsed, profile.as_deref(), None)
@@ -2439,6 +2464,7 @@ pub fn start_lighting_prefetch(
                     decoded,
                     fx_lights,
                     zones,
+                    cover,
                 });
             }
         })
@@ -2455,6 +2481,9 @@ pub fn load_area_play(
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
 ) {
     let started = std::time::Instant::now();
+    // A load that fails below ends in the practice arena, which has no
+    // cover spots of its own.
+    game.world.set_cover_points(Vec::new());
     let AreaChoice { id, spawn } = &*choice;
     let id = id.trim().to_string();
     let spawn = spawn.clone();
@@ -2511,6 +2540,9 @@ pub fn load_area_play(
         return;
     }
     game.log.push(viewer::area_play_report(&area));
+    let cover = prefetched_cover(&id).unwrap_or_else(|| cover_points_from(&parsed));
+    info!("area {id}: {} cover spots", cover.len());
+    game.world.set_cover_points(cover);
     // The room's own light rig, from the settings text beside its rooms. A
     // room can be tried on its own with `OPENHERO_LIGHT_PROFILE`.
     let mut marks = Marks::new();

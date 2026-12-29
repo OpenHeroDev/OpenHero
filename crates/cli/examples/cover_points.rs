@@ -1,12 +1,31 @@
 //! The cover points an area places (`\engine\cover_point.cvr` room
-//! instances): how many each room holds, and every property of the first
-//! few, so the properties' meaning can be read off their values.
+//! instances): how many each room holds, every property of the first few
+//! with the spot each becomes, and the spots the game loads.
 //!
 //! cargo run --release -p cli --example cover_points -- <area id> [shown]
 
 use std::collections::BTreeMap;
 
-use fmt_swtor::area::{Prop, read_area, read_room};
+use fmt_swtor::area::{self, Prop};
+use swtor_world::areas::ParsedArea;
+use swtor_world::cover::{CoverKind, CoverNode, cover_nodes, spots_of};
+
+/// The name of a property whose meaning is known, or `-`.
+fn property_name(id: u32) -> &'static str {
+    match id {
+        area::POSITION => "position",
+        area::ROTATION => "rotation",
+        area::SCALE => "scale",
+        area::PARENT => "parent",
+        area::COVER_TYPE => "cvrType",
+        area::COVER_EDGE_POINT => "cvrEdgePoint",
+        area::COVER_EDGE_LENGTH => "cvrEdgeLength",
+        // These two are only named here. Nothing reads them.
+        0x7d9c_b993 => "cvrDirty",
+        0x1373_8cc3 => "cvrEdgeDirection",
+        _ => "-",
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -14,9 +33,9 @@ fn main() {
     let shown: usize = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(4);
     let root = tor_vfs::Install::find().expect("no install");
     let install = tor_vfs::Install::open(&root).expect("open install");
-    let dir = format!("/resources/world/areas/{id}");
-    let area = read_area(&install.read(&format!("{dir}/area.dat")).unwrap().unwrap()).unwrap();
-    let cover: Vec<(u64, String)> = area
+    let parsed = ParsedArea::read(&install, id).expect("read area");
+    let cover: Vec<(u64, String)> = parsed
+        .area
         .assets
         .iter()
         .filter(|(_, p)| p.to_ascii_lowercase().contains("cover"))
@@ -29,18 +48,15 @@ fn main() {
     let mut printed = 0;
     // Each property id, the kinds it is stored as, and its values' range.
     let mut census: BTreeMap<u32, (usize, BTreeMap<String, usize>)> = BTreeMap::new();
-    for room in &area.rooms {
-        let Some(Ok(bytes)) = install.read(&format!("{dir}/{room}.dat")) else {
+    for (room, instances) in &parsed.rooms {
+        let Some(Ok(instances)) = instances else {
             continue;
         };
-        let Ok(instances) = read_room(&bytes) else {
-            continue;
-        };
-        for inst in &instances {
+        for inst in instances {
             let Some((_, path)) = cover.iter().find(|(a, _)| *a == inst.asset) else {
                 continue;
             };
-            if !path.ends_with(".cvr") {
+            if !path.to_ascii_lowercase().ends_with(".cvr") {
                 continue;
             }
             *per_room.entry(room.clone()).or_insert(0usize) += 1;
@@ -49,7 +65,7 @@ fn main() {
                 e.0 += 1;
                 let shown = match v {
                     Prop::Word(w) => format!("{:.3}", f32::from_le_bytes(*w)),
-                    Prop::Vec3(x) if *p != fmt_swtor::area::POSITION => {
+                    Prop::Vec3(x) if *p != area::POSITION => {
                         format!("[{:.2},{:.2},{:.2}]", x[0], x[1], x[2])
                     }
                     Prop::Vec3(_) => "position".into(),
@@ -61,10 +77,20 @@ fn main() {
                 printed += 1;
                 println!("{room}: instance {:x}", inst.id);
                 for (p, v) in &inst.props {
+                    let name = property_name(*p);
                     match v {
-                        Prop::Word(w) => println!("    {p:08x} = {:.4}", f32::from_le_bytes(*w)),
-                        other => println!("    {p:08x} {other:?}"),
+                        Prop::Word(w) => {
+                            println!("    {p:08x} {name} = {:.4}", f32::from_le_bytes(*w));
+                        }
+                        other => println!("    {p:08x} {name} {other:?}"),
                     }
+                }
+                match CoverNode::read(inst) {
+                    Some(node) => match node.spot() {
+                        Some(spot) => println!("    {:?} spot: {spot:?}", node.kind),
+                        None => println!("    {:?}: not a spot", node.kind),
+                    },
+                    None => println!("    left out: a value is missing or not finite"),
                 }
             }
         }
@@ -84,9 +110,26 @@ fn main() {
             .map(|(v, c)| format!("{v} x{c}"))
             .collect();
         println!(
-            "  {p:08x} on {n}: {} distinct; {}",
+            "  {p:08x} {} on {n}: {} distinct; {}",
+            property_name(*p),
             values.len(),
             top.join(" | ")
+        );
+    }
+    let nodes = cover_nodes(&parsed);
+    let of = |kind: CoverKind| nodes.iter().filter(|n| n.kind == kind).count();
+    let spots = spots_of(&nodes);
+    println!(
+        "{} automatic, {} manual, {} exclusions; {} spots after exclusions and duplicates",
+        of(CoverKind::Automatic),
+        of(CoverKind::Manual),
+        of(CoverKind::Exclusion),
+        spots.len()
+    );
+    for (i, spot) in spots.iter().take(shown).enumerate() {
+        println!(
+            "  spot {i}: position {:?} cm, facing {} degrees, half length {} cm, height {} cm",
+            spot.position, spot.facing_deg, spot.half_length_cm, spot.height_cm
         );
     }
 }

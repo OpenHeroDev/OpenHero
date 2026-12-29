@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod clips;
 pub mod clipset;
 pub mod collision;
+pub mod cover;
 pub mod creator;
 pub mod designer_catalog;
 pub mod detail;
