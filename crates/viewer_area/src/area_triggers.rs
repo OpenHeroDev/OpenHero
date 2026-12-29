@@ -96,6 +96,9 @@ pub struct Triggers {
     area_spinups: Option<Vec<Script>>,
     /// Those that played or fired, while their conditions still hold.
     spun: HashSet<String>,
+    /// Those whose mission variables were set, while their conditions still
+    /// hold. That can be later than the rest ([`spinup_sets`]).
+    hooked: HashSet<String>,
     /// The quest log, player level, `PhaseState::dirty_epoch` and class the
     /// volumes and phase walls were last worked out for.
     last_log_fingerprint: u64,
@@ -1234,6 +1237,54 @@ fn collect_phase_actions(
     Some((sets, actions))
 }
 
+/// The mission variables a phase's "On Spinup" script sets now, out of `sets`.
+/// SWTOR makes a phase when somebody goes into it, so a script that belongs to
+/// a phase of this area sets them once the player is in there. Going to the
+/// phase is often the very task that waits for the variable.
+///
+/// The area may have no such phase, because it is in another area or its inside
+/// is not marked. A task that is done by arriving on its map page is left to
+/// that then ([`Missions::record_arrival`](swtor_story::quests::Missions::record_arrival)).
+/// Every other variable is set at once, because nothing else would do it.
+fn spinup_sets(
+    script: &str,
+    sets: Vec<(String, String)>,
+    spaces: &[PhaseSpace],
+    missions: &swtor_story::quests::Missions,
+    log: &sim::quests::Log,
+) -> Vec<(String, String)> {
+    let mut own = spaces
+        .iter()
+        .filter(|s| s.script.as_ref().is_some_and(|of| of.name == script))
+        .peekable();
+    if own.peek().is_some() {
+        return if own.any(PhaseSpace::is_entered) {
+            sets
+        } else {
+            Vec::new()
+        };
+    }
+    let arrivals: Vec<(String, String)> = missions
+        .hooked_tasks(log)
+        .into_iter()
+        .filter(|(_, _, t)| {
+            t.map_page.is_some()
+                && t.text.is_some()
+                && t.kills.is_empty()
+                && t.talks.is_empty()
+                && !t.wants_a_talk()
+        })
+        .filter_map(|(m, _, t)| Some((missions.by_index(m)?.name.clone(), t.hook.clone()?)))
+        .collect();
+    sets.into_iter()
+        .filter(|(quest, variable)| {
+            !arrivals
+                .iter()
+                .any(|(q, v)| q == quest && v.eq_ignore_ascii_case(variable))
+        })
+        .collect()
+}
+
 /// Phases a held mission's step or the loaded area's phase controller runs
 /// when spinning up: plays `Play Ambush Conversation` when near its NPC, and
 /// fires `Set Active`, `Execute Hydra Script`, `Transition to State`,
@@ -1351,15 +1402,30 @@ fn spin_up_phases(
             && (!sets.is_empty() || !actions.is_empty())
         {
             holding.insert(script.name.clone());
-            if !state.spun.contains(&script.name) {
+            let sets = if state.hooked.contains(&script.name) {
+                Vec::new()
+            } else if event_name == "On Spinup" {
+                spinup_sets(&script.name, sets, &state.spaces, missions, log)
+            } else {
+                sets
+            };
+            let actions = if state.spun.contains(&script.name) {
+                Vec::new()
+            } else {
+                actions
+            };
+            if !sets.is_empty() || !actions.is_empty() {
                 queued_phase.push((script.name.clone(), sets, actions));
             }
         }
     }
     state.spun.retain(|s| holding.contains(s));
+    state.hooked.retain(|s| holding.contains(s));
 
     for (script_name, sets, actions) in queued_phase {
-        state.spun.insert(script_name.clone());
+        if !sets.is_empty() {
+            state.hooked.insert(script_name.clone());
+        }
         for (quest, variable) in sets {
             let changes = missions.record_hook(&mut game.world.quests, &quest, &variable);
             if !changes.is_empty() {
@@ -1368,6 +1434,7 @@ fn spin_up_phases(
             }
         }
         if !actions.is_empty() {
+            state.spun.insert(script_name.clone());
             info!(
                 "area triggers: {script_name} spins up {} phase action(s)",
                 actions.len()
@@ -1985,6 +2052,149 @@ mod tests {
             actions[0].arg,
             "hyd.location.flashpoint.general.bolster_script:Black Talon / Esseles"
         );
+    }
+
+    /// A mission whose first step waits for a phase's script, and ends in the
+    /// phase. `page` is the map page the task points to.
+    fn phase_mission(page: Option<u64>) -> swtor_story::quests::Missions {
+        use swtor_story::quests::{Mission, MissionStep, MissionTask, Missions};
+        let step = |number, tasks| MissionStep {
+            number,
+            tasks,
+            ..Default::default()
+        };
+        Missions::from_list(vec![Mission {
+            id: 7,
+            name: "qst.test.chamber".into(),
+            steps: vec![
+                step(
+                    1,
+                    vec![MissionTask {
+                        number: 1,
+                        key: 1,
+                        count: 1,
+                        text: Some("Enter the Chamber".into()),
+                        hook: Some("hook_entered".into()),
+                        map_page: page,
+                        ..Default::default()
+                    }],
+                ),
+                step(
+                    2,
+                    vec![MissionTask {
+                        number: 1,
+                        key: 2,
+                        count: 1,
+                        text: Some("Speak to the Hermit".into()),
+                        ..Default::default()
+                    }],
+                ),
+            ],
+            ..Default::default()
+        }])
+    }
+
+    #[test]
+    fn a_phase_script_sets_its_variables_once_the_player_is_in_the_phase() {
+        const SCRIPT: &str = "hyd.test.phase_chamber";
+        let sets = || vec![("qst.test.chamber".to_string(), "hook_entered".to_string())];
+        let missions = phase_mission(Some(0x55));
+        let mut log = sim::quests::Log::default();
+        log.take(7);
+        log.set_step(7, 1);
+
+        let records: PhaseRecords = [(
+            "chamber".to_string(),
+            fmt_swtor::gom::known::PhaseRecord {
+                conditional_hydra_script: Some(9),
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect();
+        let room = hydra::PhaseTrigger {
+            name: "chamber".into(),
+            centre: [0.0; 3],
+            half: [5.0; 3],
+            yaw_rad: 0.0,
+            kind: hydra::TRIGGER_PHASE_INSIDE,
+        };
+        let mut spaces = phase_walls::spaces("1", &[room], &records, None);
+        assert_eq!(spaces.len(), 1);
+        spaces[0].script = Some(Script {
+            name: SCRIPT.into(),
+            ..Default::default()
+        });
+        spaces[0].open = true;
+
+        // Loaded outside, as after a restart of the game.
+        phase_walls::crossings(&mut spaces, [100.0, 0.0, 0.0], false);
+        assert!(spinup_sets(SCRIPT, sets(), &spaces, &missions, &log).is_empty());
+        // Walked in.
+        phase_walls::crossings(&mut spaces, [0.0; 3], false);
+        assert_eq!(
+            spinup_sets(SCRIPT, sets(), &spaces, &missions, &log),
+            sets()
+        );
+
+        // Without the phase in the area, arriving on the map page does the
+        // task. A task without a page has nothing else to do it.
+        assert!(spinup_sets(SCRIPT, sets(), &[], &missions, &log).is_empty());
+        let without_page = phase_mission(None);
+        assert_eq!(
+            spinup_sets(SCRIPT, sets(), &[], &without_page, &log),
+            sets()
+        );
+    }
+
+    /// Of Mind and Matter at "Enter the Sacrificial Chamber": the character
+    /// loads in outside the chamber, and then walks in.
+    #[test]
+    #[ignore = "reads the installed game"]
+    fn the_sacrificial_chamber_waits_for_the_player() {
+        const QUEST: &str = "qst.location.korriban.class.sith_sorcerer.of_mind_and_matter";
+        const SCRIPT: &str = "hyd.location.korriban.class.sith_sorcerer.of_mind_and_matter.phase_the_sacrificial_chamber";
+        const KORRIBAN: &str = "4611686022825732973";
+        let install = tor_vfs::Install::open(&tor_vfs::Install::find().unwrap()).unwrap();
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let missions = swtor_story::quests::Missions::load(&install, &catalog, "en-us");
+        let records = read_phase_records(&install, &catalog);
+        let area = swtor_world::areas::ParsedArea::read(&install, KORRIBAN).unwrap();
+        let volumes = hydra::phase_triggers(&area);
+        let mut spaces = phase_walls::spaces(KORRIBAN, &volumes, &records, None);
+        spaces.retain(|s| s.name == "kor_spindral");
+        assert_eq!(spaces.len(), 1, "the chamber's inside is marked");
+        let script = hydra::read(
+            SCRIPT,
+            &catalog.fields_by_name(&install, SCRIPT).unwrap().fields,
+        );
+        spaces[0].script = Some(script.clone());
+        spaces[0].open = true;
+
+        let quest = missions.find(QUEST).unwrap().id;
+        let mut log = sim::quests::Log::default();
+        log.take(quest);
+        log.set_step(quest, 3);
+        let run = |spaces: &[PhaseSpace], log: &mut sim::quests::Log| {
+            let (sets, _) = collect_phase_actions(&script, "On Spinup", log, Some(false)).unwrap();
+            for (q, variable) in spinup_sets(SCRIPT, sets, spaces, &missions, log) {
+                missions.record_hook(log, &q, &variable);
+            }
+        };
+        let room = volumes
+            .iter()
+            .find(|v| {
+                v.kind == hydra::TRIGGER_PHASE_INSIDE
+                    && v.name.eq_ignore_ascii_case("kor_spindral")
+            })
+            .unwrap();
+        let away = [room.centre[0] + 1000.0, room.centre[1], room.centre[2]];
+        phase_walls::crossings(&mut spaces, away, false);
+        run(&spaces, &mut log);
+        assert_eq!(log.step(quest), Some(3), "nobody has walked in yet");
+        phase_walls::crossings(&mut spaces, room.centre, false);
+        run(&spaces, &mut log);
+        assert_eq!(log.step(quest), Some(4));
     }
 
     #[test]
