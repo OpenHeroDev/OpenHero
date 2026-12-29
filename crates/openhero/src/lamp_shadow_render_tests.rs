@@ -2,7 +2,8 @@
 //! lamps' shadows reach the floor. It opens no window.
 //!
 //! `LAMP_SHADOW_OUT=<folder>` saves the pictures. `LAMP_SHADOW_AREA=1` adds
-//! the lamps of the whole area to the Jedi Temple's hall.
+//! the lamps of the whole area to the Jedi Temple's hall, and
+//! `LAMP_SHADOW_HALL=1` adds the hall's walls, floors and furniture.
 
 use std::sync::{Arc, Mutex};
 
@@ -260,6 +261,54 @@ fn a_temple_lamp_casts_the_shadow_of_a_person() {
     assert!(darker(0.95) > 0.002, "{name} casts no shadow");
 }
 
+/// Adds the walls, floors and furniture of the Jedi Temple's hall. Each piece
+/// casts or does not cast by the rule of `viewer_area::area_stream`.
+fn add_hall(world: &mut World, install: &tor_vfs::Install, area: &str) {
+    let (_, placed, _) = viewer::model::area_models(install, area).unwrap();
+    let near = |at: [f32; 3]| Vec3::from(at).distance(Vec3::new(-383.0, -55.0, -443.0)) < 90.0;
+    let paint = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::from(Color::srgb(0.7, 0.7, 0.7)));
+    let mut read = std::collections::HashMap::new();
+    let (mut casting, mut silent) = (0, 0);
+    for part in viewer::model::placed_parts(install, &placed) {
+        let piece = &placed[part.placement];
+        if !near(piece.position) || !piece.room.to_ascii_lowercase().contains("academy_interior") {
+            continue;
+        }
+        let flags = part.material.as_deref().and_then(|name| {
+            let (name, _) = swtor_world::areas::split_tint(name);
+            swtor_world::materials::flags(install, name)
+        });
+        if piece.path.contains("/fx/") {
+            continue;
+        }
+        let meshes = read
+            .entry(Arc::as_ptr(&piece.model))
+            .or_insert_with(|| viewer::model::submeshes(&piece.model));
+        let Some(mesh) = meshes.get(part.index).map(|m| m.mesh.clone()) else {
+            continue;
+        };
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        let size = Vec3::from(part.bounds.half()).length() * 2.0;
+        let silences = size < 2.5 || flags.is_some_and(|f| f.decal);
+        let mut spawned = world.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(paint.clone()),
+            Transform::from_translation(Vec3::from(piece.position))
+                .with_rotation(viewer::model::placement_rotation(piece.rotation))
+                .with_scale(Vec3::from(piece.scale)),
+        ));
+        if silences {
+            spawned.insert(bevy::light::NotShadowCaster);
+            silent += 1;
+        } else {
+            casting += 1;
+        }
+    }
+    println!("the hall has {casting} pieces that cast and {silent} that do not");
+}
+
 /// The Jedi Temple's hall: its real lamps over a plain floor at the height the
 /// player stands at, with eight boxes the size of a person on it.
 #[test]
@@ -348,6 +397,9 @@ fn the_temple_hall_shades_the_floor_behind_people() {
                 world.spawn((place, Visibility::Hidden, fade, source));
             }
             world.insert_resource(read);
+            if std::env::var_os("LAMP_SHADOW_HALL").is_some() {
+                add_hall(world, &install, "4611686019869492753");
+            }
             // A sun that lights nothing takes the first four layers.
             world.spawn((
                 DirectionalLight {
@@ -360,6 +412,10 @@ fn the_temple_hall_shades_the_floor_behind_people() {
         };
         let eye = Transform::from_xyz(-341.0, floor + 3.0, -443.0)
             .looking_at(Vec3::new(-365.0, floor + 0.5, -443.0), Vec3::Y);
+        let eye = match std::env::var_os("LAMP_SHADOW_HALL") {
+            Some(_) => eye.looking_at(Vec3::new(-383.0, floor + 9.0, -443.0), Vec3::Y),
+            None => eye,
+        };
         let away = eye.with_rotation(Quat::from_rotation_y(std::f32::consts::PI) * eye.rotation);
         draw_scene(
             setup,
