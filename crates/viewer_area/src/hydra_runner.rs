@@ -35,9 +35,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::prelude::*;
 use swtor_story::hydra::{self, Action, Condition, Script};
+use swtor_story::placeables::rules::object_key;
 use swtor_world::elevators::{self, Marker};
 
 use crate::Game;
+use crate::area_stream::object_use;
 
 #[allow(unused_imports)]
 pub use actors::{
@@ -651,8 +653,12 @@ fn apply_placeable_state(
     if target.is_empty() || state_trimmed.is_empty() {
         return;
     }
-    let mut keys: Vec<String> = Vec::new();
-    if let Some(game) = world.get_resource::<Game>() {
+    // An object's own transition script changes that one object only.
+    let own = object_use::own_object_key(world, target, script_name, ctx);
+    let mut keys: Vec<String> = own.iter().cloned().collect();
+    if own.is_none()
+        && let Some(game) = world.get_resource::<Game>()
+    {
         for item in &game.interactables {
             if actors::target_matches(&item.record, target)
                 || actors::target_matches(&item.name, target)
@@ -680,9 +686,16 @@ fn apply_placeable_state(
     if let Some(mut pp) = world.get_resource_mut::<openhero_state::phases::PhasedPlaceables>() {
         let lower = state_trimmed.to_ascii_lowercase();
         for entry in &mut pp.entries {
-            if !(keys.iter().any(|k| k == &entry.record)
-                || actors::target_matches(&entry.record, target))
-            {
+            let meant = match &own {
+                Some(key) => entry
+                    .interactable_id
+                    .is_some_and(|id| *key == object_key(&entry.record, id)),
+                None => {
+                    keys.iter().any(|k| k == &entry.record)
+                        || actors::target_matches(&entry.record, target)
+                }
+            };
+            if !meant {
                 continue;
             }
             let new_lock = if swtor_story::placeables::state_is_closed_for(&entry.record, &lower)
@@ -713,7 +726,10 @@ fn apply_placeable_state(
     info!("hydra_runner: placeable {target} -> state {state_trimmed}");
 
     // Per spec: state transitions fire `On Custom:<prev>-><state>` and `On Custom:<state>`.
-    if let Some(script) = script_name {
+    // An object's own transition script is already running that event.
+    if let Some(script) = script_name
+        && own.is_none()
+    {
         if let Some(prev_state) = prev
             && !prev_state.eq_ignore_ascii_case(state_trimmed)
         {
@@ -1190,6 +1206,15 @@ pub fn run(world: &mut World) {
                         .unwrap_or(action.arg.trim());
                     commands::apply_active_state(world, target, false);
                 }
+                "transition to state"
+                    if object_use::request_transition(
+                        world,
+                        resolved_subj.as_deref().or(raw_subj).unwrap_or(""),
+                        &action.arg,
+                        thread.script_name.as_deref(),
+                        &here,
+                        &thread.ctx,
+                    ) => {}
                 "set state" | "set dynamic placeable state" | "transition to state" => {
                     let target = resolved_subj.as_deref().or(raw_subj).unwrap_or("");
                     apply_placeable_state(

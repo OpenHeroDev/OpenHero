@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::spawn_ledger::{Fall, SpawnLedger};
+use swtor_story::placeables::rules::object_state;
+use viewer_area::area_stream::object_use;
 
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
@@ -1149,8 +1151,7 @@ pub fn sync_hydra_placeable_states(
     for item in &mut g.interactables {
         let state = phase_state
             .and_then(|ps| {
-                ps.0.placeable_states
-                    .get(&item.record)
+                object_state(&ps.0.placeable_states, &item.record, Some(item.id))
                     .or_else(|| {
                         item.record
                             .rsplit('.')
@@ -1234,6 +1235,7 @@ fn use_near_object(
     door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
     shared_install: Option<&viewer::SharedInstall>,
     shared_catalog: Option<&viewer::SharedCatalog>,
+    placeables: Option<&openhero_state::phases::PhasedPlaceables>,
 ) {
     let Some(me) = g.world.unit(PLAYER) else {
         return;
@@ -1257,8 +1259,13 @@ fn use_near_object(
         })
         .map(|(n, i)| (n, play::interact::resolve_hover(at, i)))
         .filter(|(_, h)| h.state == play::interact::CursorState::Valid)
-        .min_by(|a, b| a.1.distance_m.total_cmp(&b.1.distance_m))
-        .map(|(n, _)| n);
+        .map(|(n, h)| {
+            let refused = object_use::refusal(g, placeables, g.interactables[n].id).is_some();
+            (n, refused, h.distance_m)
+        })
+        // An object the player may use comes before a nearer one they may not.
+        .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
+        .map(|(n, ..)| n);
     let Some(n) = found else {
         return;
     };
@@ -1273,6 +1280,10 @@ fn use_near_object(
             item.kind,
         )
     };
+    if let Some(why) = object_use::refusal(g, placeables, id) {
+        g.log.push(why);
+        return;
+    }
     if let (Some(install), Some(catalog)) = (shared_install, shared_catalog) {
         let area_id = current_area_id();
         (openhero_state::hooks().run_on_interact)(
@@ -1717,6 +1728,12 @@ pub fn click_target(
                         g.log.push(format!("{name} is out of range"));
                     }
                     play::interact::CursorState::Valid => {
+                        let id = g.interactables[i].id;
+                        if let Some(why) = object_use::refusal(g, phased_placeables.as_deref(), id)
+                        {
+                            g.log.push(why);
+                            return;
+                        }
                         let item = &mut g.interactables[i];
                         if item.channel_ms > 0 {
                             g.interact_channel = Some(play::interact::InteractChannel::start(
@@ -2342,6 +2359,7 @@ pub fn interact(
     door_colliders: Option<Res<viewer_area::area_stream::DynamicDoorColliders>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
+    phased_placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
 ) {
     if !std::mem::take(&mut game.interact) {
         return;
@@ -2383,6 +2401,12 @@ pub fn interact(
                             item.channel_ms,
                             item.kind,
                         );
+                        if let Some(why) =
+                            object_use::refusal(&game, phased_placeables.as_deref(), id)
+                        {
+                            game.log.push(why);
+                            return;
+                        }
                         if let (Some(install), Some(catalog)) =
                             (shared_install.as_deref(), shared_catalog.as_deref())
                         {
@@ -2472,6 +2496,7 @@ pub fn interact(
             door_colliders.as_deref(),
             shared_install.as_deref(),
             shared_catalog.as_deref(),
+            phased_placeables.as_deref(),
         );
         return;
     };
@@ -4877,34 +4902,21 @@ pub fn step(
                 );
             }
             if let (Some(ps), Some(pp)) = (phase_state.as_deref_mut(), phased_placeables.as_deref())
-                && let Some(entry) = pp.get_by_interactable(id)
             {
-                if entry.meta.despawn_on_use {
-                    let respawn_at_ms = entry
-                        .meta
-                        .despawn_time_ms
-                        .filter(|&ms| ms > 0)
-                        .map(|ms| g.world.now.saturating_add(ms));
-                    ps.0.despawned_placeables.insert(
+                let mission_state = index
+                    .loaded()
+                    .and_then(|m| m.phase_state_object(&record, &g.world.quests));
+                object_use::finish_use(
+                    g,
+                    ps,
+                    pp,
+                    object_use::Use {
                         id,
-                        swtor_story::phases::PlaceableTimer::Despawn {
-                            hide_at_ms: g.world.now,
-                            respawn_at_ms,
-                        },
-                    );
-                    ps.0.dirty_epoch = ps.0.dirty_epoch.saturating_add(1);
-                } else if entry.meta.disable_on_use || entry.meta.disable_for_time {
-                    let reenable_at_ms = entry
-                        .meta
-                        .disable_time_ms
-                        .filter(|&ms| ms > 0)
-                        .map(|ms| g.world.now.saturating_add(ms));
-                    ps.0.despawned_placeables.insert(
-                        id,
-                        swtor_story::phases::PlaceableTimer::Disable { reenable_at_ms },
-                    );
-                    ps.0.dirty_epoch = ps.0.dirty_epoch.saturating_add(1);
-                }
+                        area: area_id,
+                        mission_state,
+                    },
+                    chest.then(|| crate::loot::chest_entity_id(id)),
+                );
             }
         }
     }
@@ -7188,7 +7200,7 @@ mod respawn_tests {
         ];
 
         // Keyboard interact opens unlocked door without softlocking.
-        use_near_object(&mut g, None, &mut walk, None, None, None);
+        use_near_object(&mut g, None, &mut walk, None, None, None, None);
         assert!(!g.interactables[0].closed);
         assert_eq!(g.used_object, Some(1_000_010));
         g.used_object = None;
@@ -7265,7 +7277,7 @@ mod respawn_tests {
         );
         g.interactables[0].position = [50.0, 0.0, 0.0];
         g.interactables[1].position = [1.5, 0.0, 0.0];
-        use_near_object(&mut g, None, &mut walk, None, None, None);
+        use_near_object(&mut g, None, &mut walk, None, None, None, None);
         assert!(
             !g.interactables[1].closed,
             "player must still toggle door open"
@@ -7380,7 +7392,7 @@ mod respawn_tests {
             use_ability: None,
         });
 
-        use_near_object(&mut g, None, &mut walk, None, None, None);
+        use_near_object(&mut g, None, &mut walk, None, None, None, None);
         assert_eq!(g.used_object, Some(1_000_020));
     }
 

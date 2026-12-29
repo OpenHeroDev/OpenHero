@@ -10,6 +10,8 @@
 //! the state its `plcdynStartState` field names, so only the visuals of that
 //! state are drawn.
 
+pub mod rules;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -52,6 +54,9 @@ const DYN_STATE_NAMES: u64 = 0x4000_0004_950f_607c;
 const DYN_USABLE_STATES: u64 = 0x4000_0041_1e8c_7680;
 const DYN_SCANNABLE_STATES: u64 = 0x4000_0041_1e8c_7681;
 const DYN_STATE_TO_DOOR_ENUM: u64 = 0x4000_000d_15e1_ff74;
+/// Whether one row of a `dyn.` record stops who walks into it
+/// (`dynIsCollidable`).
+const DYN_COLLIDABLE: u64 = 0x4000_0043_e13c_7b10;
 const PLC_INTERACT_ABILITY: u64 = 0x4000_000a_1d6b_4924;
 const PLC_LOOT_ABILITY: u64 = 0x4000_000a_2d7b_8777;
 const PLC_LOOT_PACKAGE: u64 = 0x4000_0009_ae2f_555b;
@@ -655,7 +660,7 @@ pub fn mark_moving_models(
             local: turn.then(base),
             solid: match placement.role {
                 VisualRole::Permanent | VisualRole::ClosedOnly => true,
-                VisualRole::DynamicProp => platform.to_stand_on,
+                VisualRole::DynamicProp => platform.to_stand_on && placement.shown,
                 VisualRole::OpenOnly => false,
             },
         });
@@ -676,6 +681,10 @@ pub const FIXED_PLACEABLE_ROOM: &str = "placeables_fixed";
 /// `Collision::set_instance_active`.
 pub const TOGGLEABLE_PLACEABLE_ROOM: &str = "placeables_toggleable";
 
+/// The room name of a `dyn.` visual of anything but a door that its record
+/// makes solid (`dynIsCollidable`).
+pub const SOLID_PLACEABLE_ROOM: &str = "placeables_solid";
+
 /// The room name of an alternate-state (`Open` / `Disturbed` / `FusionCut`)
 /// dynamic placeable visual: drawn when open, never blocks walking while closed.
 pub const ALT_PLACEABLE_ROOM: &str = "placeables_alt";
@@ -683,7 +692,8 @@ pub const ALT_PLACEABLE_ROOM: &str = "placeables_alt";
 /// Whether walking collides with a placed model. Everything a room file
 /// places collides, a placeable with one fixed model collides, and
 /// toggleable door/barrier leaves collide (so `Collision::set_instance_active`
-/// can enable/disable them as doors open and close). Lifts and moving
+/// can enable/disable them as doors open and close). The other visuals of a
+/// `dyn.` record collide when the record makes them solid. Lifts and moving
 /// platforms are collided with where they are now, not here. Non-blocking dynamic
 /// props, moving path placeables, and open-state alternate meshes do not.
 pub fn blocks_walking(placed: &Placed) -> bool {
@@ -783,6 +793,9 @@ pub fn dynamic_placeable_spec(
 /// Per-piece visibility map from one row of `dynObjectList` (`dynObjectStates`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DynPieceState {
+    /// The model's path. A record can place one model several times, each
+    /// time in other states; from the second such row on, the row's number
+    /// follows the path.
     pub visual: Option<String>,
     /// Lowercased state name -> `true` when the `dynObjectStates` entry is
     /// non-empty, `false` when empty.
@@ -805,7 +818,7 @@ impl DynPieceState {
 
 /// Visibility, lifecycle timer, and dynamic state metadata decoded from a
 /// `plc.` record and its optional `dyn.` model.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlaceableMeta {
     pub always_visible: bool,
     pub despawn_on_use: bool,
@@ -820,11 +833,34 @@ pub struct PlaceableMeta {
     pub usable_states: HashMap<String, bool>,
     pub scannable_states: HashMap<String, bool>,
     pub door_states: HashMap<String, i64>,
+    pub rules: rules::UseRules,
+    pub transitions: rules::Transitions,
+    /// Whether the object's own script changes its state when it is used.
+    /// The script is read elsewhere, so [`placeable_meta`] leaves this unset.
+    pub script_sets_state: bool,
+}
+
+impl PlaceableMeta {
+    /// Whether the piece called `piece` shows in `state`.
+    pub fn shows_piece(&self, piece: &str, state: Option<&str>) -> bool {
+        let Some(state) = state else {
+            return true;
+        };
+        self.piece_states
+            .iter()
+            .find(|p| {
+                p.visual
+                    .as_deref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(piece))
+            })
+            .is_none_or(|p| p.shows_in_state(state))
+    }
 }
 
 fn non_neg_u64(value: &Value) -> Option<u64> {
     match value {
-        Value::Int(v) | Value::Enum(v) => u64::try_from(*v).ok(),
+        // Records store their times as a time value, in milliseconds.
+        Value::Int(v) | Value::Enum(v) | Value::Time(v) => u64::try_from(*v).ok(),
         _ => None,
     }
 }
@@ -860,6 +896,41 @@ fn decode_int_state_map(dynamic: &Fields, field_id: u64) -> HashMap<String, i64>
         .collect()
 }
 
+/// The states each row of a `dyn.` record's list shows in, in the list's
+/// order.
+fn piece_states(dynamic: &Fields) -> Vec<DynPieceState> {
+    let mut out: Vec<DynPieceState> = Vec::new();
+    let Some(list) = field(dynamic, DYN_OBJECT_LIST) else {
+        return out;
+    };
+    let mut seen: HashMap<String, HashMap<String, bool>> = HashMap::new();
+    for (index, object) in rows(list).into_iter().enumerate() {
+        let mut states = HashMap::new();
+        if let Some(Value::Map(entries)) = object_field(object, DYN_OBJECT_STATES) {
+            for (k, entry) in entries {
+                if let Some(name) = non_empty_text(Some(k)) {
+                    let visible = matches!(entry, Value::Object(fields) if !fields.is_empty());
+                    states.insert(name.to_ascii_lowercase(), visible);
+                }
+            }
+        }
+        let visual = object_field(object, DYN_VISUAL)
+            .and_then(as_text)
+            .map(|path| {
+                let first = seen
+                    .entry(path.to_ascii_lowercase())
+                    .or_insert_with(|| states.clone());
+                if *first == states {
+                    path.to_string()
+                } else {
+                    format!("{path}#{index}")
+                }
+            });
+        out.push(DynPieceState { visual, states });
+    }
+    out
+}
+
 /// Decodes [`PlaceableMeta`] from a `plc.` record and, when `plcModel` names a
 /// `dyn.` record, its dynamic state tables and per-piece `dynObjectStates`.
 pub fn placeable_meta(source: &dyn PrototypeSource, record: &Fields) -> PlaceableMeta {
@@ -873,6 +944,7 @@ pub fn placeable_meta(source: &dyn PrototypeSource, record: &Fields) -> Placeabl
         start_state: non_empty_text(field(record, PLC_START_STATE)),
         disturbed_state: non_empty_text(field(record, PLC_DISTURBED_STATE)),
         end_state: non_empty_text(field(record, PLC_END_STATE)),
+        rules: rules::read_use_rules(record),
         ..Default::default()
     };
 
@@ -880,24 +952,13 @@ pub fn placeable_meta(source: &dyn PrototypeSource, record: &Fields) -> Placeabl
         && model.starts_with("dyn.")
         && let Ok(dynamic) = source.fields_by_name(&model)
     {
-        if let Some(list) = field(&dynamic, DYN_OBJECT_LIST) {
-            for object in rows(list) {
-                let visual = object_field(object, DYN_VISUAL)
-                    .and_then(as_text)
-                    .map(str::to_string);
-                let mut states = HashMap::new();
-                if let Some(Value::Map(entries)) = object_field(object, DYN_OBJECT_STATES) {
-                    for (k, entry) in entries {
-                        if let Some(name) = non_empty_text(Some(k)) {
-                            let visible =
-                                matches!(entry, Value::Object(fields) if !fields.is_empty());
-                            states.insert(name.to_ascii_lowercase(), visible);
-                        }
-                    }
-                }
-                meta.piece_states.push(DynPieceState { visual, states });
-            }
-        }
+        // The state it stands in at first, also when the record names none.
+        meta.start_state = meta
+            .start_state
+            .or_else(|| meta.disturbed_state.clone())
+            .or_else(|| first_state(&dynamic));
+        meta.piece_states = piece_states(&dynamic);
+        meta.transitions = rules::read_transitions(&dynamic);
         meta.usable_states = decode_bool_state_map(&dynamic, DYN_USABLE_STATES);
         meta.scannable_states = decode_bool_state_map(&dynamic, DYN_SCANNABLE_STATES);
         meta.door_states = decode_int_state_map(&dynamic, DYN_STATE_TO_DOOR_ENUM);
@@ -941,6 +1002,25 @@ pub struct PlaceablePlacement {
     pub role: VisualRole,
     pub initial_closed: bool,
     pub initial_locked: bool,
+    /// The piece's name in [`PlaceableMeta::piece_states`].
+    pub piece: String,
+    /// Whether it shows in the state the placeable starts in.
+    pub shown: bool,
+    /// Whether it can appear or go away while the area is open: it shows in
+    /// some of the placeable's states only, or using the placeable removes it.
+    pub changes: bool,
+}
+
+/// One model of a placeable, before it is placed.
+#[derive(Debug, Clone, PartialEq)]
+struct PieceVisual {
+    visual: Visual,
+    role: VisualRole,
+    piece: String,
+    shown: bool,
+    changes: bool,
+    /// Whether it stops who walks into it.
+    solid: bool,
 }
 
 fn visual_from_object(object: &Value) -> Option<Visual> {
@@ -1003,22 +1083,6 @@ pub fn placeable_visuals(
     placeable_visuals_for_state(source, record, None)
 }
 
-fn is_toggleable_door_or_barrier(record_name: &str, spec: &DynamicPlaceableSpec) -> bool {
-    if is_door_record(record_name) || is_barrier_record(record_name) {
-        return true;
-    }
-    spec.states
-        .iter()
-        .chain(spec.start_state.iter())
-        .chain(spec.disturbed_state.iter())
-        .any(|s| {
-            matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "open" | "opened" | "closed" | "locked" | "fusioncut"
-            )
-        })
-}
-
 fn pick_state_matching(
     record_name: &str,
     spec: &DynamicPlaceableSpec,
@@ -1057,11 +1121,27 @@ fn pick_state_matching(
         .map(str::to_string)
 }
 
+/// The states a placeable can come to: the ones its record names and the ones
+/// its model's transitions lead between.
+fn reachable_states(record: &Fields, dynamic: &Fields, initial: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = initial.map(str::to_string).into_iter().collect();
+    out.extend(
+        [PLC_DISTURBED_STATE, PLC_END_STATE]
+            .into_iter()
+            .filter_map(|id| non_empty_text(field(record, id))),
+    );
+    out.extend(rules::read_use_rules(record).loot_state);
+    for row in rules::read_transitions(dynamic).rows {
+        out.extend([row.from, row.to]);
+    }
+    out
+}
+
 fn role_visuals_for_placeable(
     source: &dyn PrototypeSource,
     record_name: &str,
     record: &Fields,
-) -> Result<(Vec<(Visual, VisualRole)>, bool, bool), String> {
+) -> Result<(Vec<PieceVisual>, bool, bool), String> {
     let model = field(record, PLC_MODEL)
         .and_then(as_text)
         .filter(|text| !text.is_empty())
@@ -1071,28 +1151,35 @@ fn role_visuals_for_placeable(
     let initial_locked = initial_state
         .as_deref()
         .is_some_and(|s| s.trim().eq_ignore_ascii_case("locked"));
-    let is_toggleable = is_toggleable_door_or_barrier(record_name, &spec);
+    // A chest has the states Closed and Open too, but only a door or a
+    // barrier is opened by walking up to it.
+    let is_toggleable = is_door_record(record_name) || is_barrier_record(record_name);
     let initial_closed = initial_state
         .as_deref()
         .and_then(|s| state_is_closed_for(record_name, s))
         .unwrap_or(is_toggleable);
+    let goes_away = matches!(field(record, PLC_DESPAWN_ON_USE), Some(Value::Bool(true)));
 
     if !model.starts_with("dyn.") {
-        let role = if is_toggleable {
-            VisualRole::ClosedOnly
-        } else {
-            VisualRole::Permanent
-        };
+        let path = model_path(model);
         return Ok((
-            vec![(
-                Visual {
-                    path: model_path(model),
+            vec![PieceVisual {
+                piece: path.clone(),
+                visual: Visual {
+                    path,
                     offset: [0.0; 3],
                     rotation: [0.0; 3],
                     scale: [1.0; 3],
                 },
-                role,
-            )],
+                role: if is_toggleable {
+                    VisualRole::ClosedOnly
+                } else {
+                    VisualRole::Permanent
+                },
+                shown: true,
+                changes: goes_away,
+                solid: true,
+            }],
             initial_closed,
             initial_locked,
         ));
@@ -1101,12 +1188,39 @@ fn role_visuals_for_placeable(
     let dynamic = source.fields_by_name(model)?;
     let list =
         field(&dynamic, DYN_OBJECT_LIST).ok_or_else(|| format!("{model} lists no visuals"))?;
+    let pieces: Vec<(&Value, Visual, DynPieceState)> = rows(list)
+        .into_iter()
+        .zip(piece_states(&dynamic))
+        .filter_map(|(object, states)| Some((object, visual_from_object(object)?, states)))
+        .collect();
+    let made =
+        |object: &Value, visual: Visual, states: DynPieceState, role: VisualRole| PieceVisual {
+            piece: states.visual.unwrap_or_else(|| visual.path.clone()),
+            visual,
+            role,
+            shown: shows_in(object, initial_state.as_deref()),
+            changes: goes_away,
+            solid: matches!(
+                object_field(object, DYN_COLLIDABLE),
+                Some(Value::Bool(true))
+            ),
+        };
     if !is_toggleable {
-        let visuals = rows(list)
+        let states = reachable_states(record, &dynamic, initial_state.as_deref());
+        let visuals = pieces
             .into_iter()
-            .filter(|object| shows_in(object, initial_state.as_deref()))
-            .filter_map(visual_from_object)
-            .map(|v| (v, VisualRole::DynamicProp))
+            .filter_map(|(object, visual, piece)| {
+                let mut made = made(object, visual, piece, VisualRole::DynamicProp);
+                let elsewhere = |shown: bool| {
+                    states
+                        .iter()
+                        .any(|state| shows_in(object, Some(state)) == shown)
+                };
+                // A piece none of its states shows is never seen.
+                (made.shown || elsewhere(true)).then_some(())?;
+                made.changes |= !made.shown || elsewhere(false);
+                Some(made)
+            })
             .collect();
         return Ok((visuals, false, false));
     }
@@ -1116,19 +1230,10 @@ fn role_visuals_for_placeable(
     let open_state = pick_state_matching(record_name, &spec, false)
         .or_else(|| (!initial_closed).then(|| initial_state.clone()).flatten());
 
-    let objects: Vec<&Value> = rows(list)
-        .into_iter()
-        .filter(|object| {
-            object_field(object, DYN_VISUAL)
-                .and_then(as_text)
-                .is_some_and(|p| p.to_ascii_lowercase().ends_with(".gr2"))
-        })
-        .collect();
-
-    let mut classified = Vec::with_capacity(objects.len());
+    let mut classified = Vec::with_capacity(pieces.len());
     let mut has_closed_only = false;
     let mut has_open_only = false;
-    for &object in &objects {
+    for (object, visual, piece) in pieces {
         let in_closed = closed_state
             .as_deref()
             .is_some_and(|s| shows_in(object, Some(s)));
@@ -1147,9 +1252,7 @@ fn role_visuals_for_placeable(
             }
             (false, false) => continue,
         };
-        if let Some(v) = visual_from_object(object) {
-            classified.push((v, role));
-        }
+        classified.push(made(object, visual, piece, role));
     }
 
     // If a door/barrier has no per-state visibility split (for instance an
@@ -1157,23 +1260,25 @@ fn role_visuals_for_placeable(
     // `dyn.` lacking state maps), treat its visuals as ClosedOnly so opening
     // disables both collision and mesh visibility cleanly.
     if !has_closed_only && !has_open_only {
-        for (_, role) in &mut classified {
-            *role = VisualRole::ClosedOnly;
+        for piece in &mut classified {
+            piece.role = VisualRole::ClosedOnly;
         }
     }
 
     if classified.is_empty() {
-        let fallback = placeable_visuals_for_state(source, record, initial_state.as_deref())?;
         let role = if initial_closed {
             VisualRole::ClosedOnly
         } else {
             VisualRole::OpenOnly
         };
-        return Ok((
-            fallback.into_iter().map(|v| (v, role)).collect(),
-            initial_closed,
-            initial_locked,
-        ));
+        classified = rows(list)
+            .into_iter()
+            .zip(piece_states(&dynamic))
+            .filter(|(object, _)| shows_in(object, initial_state.as_deref()))
+            .filter_map(|(object, states)| {
+                Some(made(object, visual_from_object(object)?, states, role))
+            })
+            .collect();
     }
 
     Ok((classified, initial_closed, initial_locked))
@@ -1216,12 +1321,14 @@ pub fn placeable_models_with_placements(
                 }
             };
         let at = V3::from_array(spawner.position);
-        for (visual, role) in visuals {
-            let room = match role {
-                VisualRole::Permanent => FIXED_PLACEABLE_ROOM,
-                VisualRole::ClosedOnly => TOGGLEABLE_PLACEABLE_ROOM,
-                VisualRole::OpenOnly => ALT_PLACEABLE_ROOM,
-                VisualRole::DynamicProp => PLACEABLE_ROOM,
+        for made in visuals {
+            let PieceVisual { visual, role, .. } = made;
+            let room = match (role, made.solid) {
+                (VisualRole::Permanent, true) => FIXED_PLACEABLE_ROOM,
+                (VisualRole::ClosedOnly, true) => TOGGLEABLE_PLACEABLE_ROOM,
+                (VisualRole::DynamicProp, true) => SOLID_PLACEABLE_ROOM,
+                (VisualRole::OpenOnly, _) | (VisualRole::ClosedOnly, false) => ALT_PLACEABLE_ROOM,
+                (VisualRole::Permanent | VisualRole::DynamicProp, false) => PLACEABLE_ROOM,
             };
             let model = match cache
                 .entry(visual.path.to_ascii_lowercase())
@@ -1254,6 +1361,9 @@ pub fn placeable_models_with_placements(
                 role,
                 initial_closed,
                 initial_locked,
+                piece: made.piece,
+                shown: made.shown,
+                changes: made.changes,
             });
         }
     }
@@ -1895,6 +2005,9 @@ mod tests {
             role,
             initial_closed: false,
             initial_locked: false,
+            piece: "/art/lift.gr2".into(),
+            shown: true,
+            changes: false,
         };
         // A deck 2 m beside its spawner, its open-state twin, and a crate
         // of another spawner.
@@ -2075,7 +2188,7 @@ mod tests {
         assert_eq!(
             roles
                 .iter()
-                .map(|(v, r)| (v.path.as_str(), *r))
+                .map(|p| (p.visual.path.as_str(), p.role))
                 .collect::<Vec<_>>(),
             vec![
                 ("/art/doors/frame.gr2", VisualRole::Permanent),
@@ -2135,6 +2248,7 @@ mod tests {
         assert!(!blocks_walking(&placed_in(PLACEABLE_ROOM)));
         assert!(!blocks_walking(&placed_in(MOVING_PLACEABLE_ROOM)));
         assert!(!blocks_walking(&placed_in(ALT_PLACEABLE_ROOM)));
+        assert!(blocks_walking(&placed_in(SOLID_PLACEABLE_ROOM)));
 
         assert_eq!(state_is_closed_for("plc.door.x", "Open"), Some(false));
         assert_eq!(state_is_closed_for("plc.door.x", "Disturbed"), Some(false));
@@ -2289,10 +2403,10 @@ mod tests {
             (PLC_MODEL, Value::Str("dyn.test.meta_door".into())),
             (PLC_ALWAYS_VISIBLE, Value::Bool(true)),
             (PLC_DESPAWN_ON_USE, Value::Bool(true)),
-            (PLC_DESPAWN_TIME, Value::Int(5000)),
+            (PLC_DESPAWN_TIME, Value::Time(5000)),
             (PLC_DISABLE_ON_USE, Value::Bool(true)),
             (PLC_DISABLE_FOR_TIME, Value::Bool(true)),
-            (PLC_DISABLE_TIME, Value::Int(12000)),
+            (PLC_DISABLE_TIME, Value::Time(12000)),
             (PLC_START_STATE, Value::Str("Closed".into())),
             (PLC_DISTURBED_STATE, Value::Str("Opening".into())),
             (PLC_END_STATE, Value::Str("Open".into())),

@@ -1,5 +1,7 @@
 //! Area loading, terrain/water/prop chunk streaming, occlusion, and NPC streaming.
 
+pub mod object_use;
+
 use super::*;
 use fmt_swtor::lod_schema::{LEVELS, distance_scale};
 use swtor_world::models::ModelLevels;
@@ -380,14 +382,29 @@ pub fn attach_npc_patrol(
     entity: Entity,
     spawner: &viewer::model::Spawner,
     patrols: &[swtor_story::patrols::NpcPatrolRoute],
+    (install, catalog): (&tor_vfs::Install, &swtor_world::catalog::PrototypeCatalog),
 ) {
     if let Some(route) = swtor_story::patrols::match_spawner_patrol(patrols, spawner) {
         commands.entity(entity).insert((
             NpcPatrol::from_route(route, spawner.position),
             viewer_bodies::NpcLocomotion::default(),
         ));
+        let hovers = catalog
+            .spawned_records(install, spawner)
+            .ok()
+            .and_then(|records| records.into_iter().next())
+            .and_then(|(record, _)| catalog.npc_extra(install, &record))
+            .is_some_and(|npc| npc.ignores_grounding);
+        if hovers {
+            commands.entity(entity).insert(KeepsPlacedHeight);
+        }
     }
 }
+
+/// Marks a character whose record says it ignores the ground, such as one that
+/// hovers. It keeps the height it was placed at while it walks its route.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct KeepsPlacedHeight;
 
 /// Resolves per-waypoint Hydra script FQNs for `path_fqn` from its `pth.*` record.
 fn resolve_patrol_waypoint_scripts(
@@ -441,6 +458,7 @@ pub fn step_npc_patrols(
             &mut Transform,
             &mut viewer_bodies::NpcLocomotion,
             &Visibility,
+            Has<KeepsPlacedHeight>,
         ),
         Without<Body>,
     >,
@@ -455,7 +473,7 @@ pub fn step_npc_patrols(
         return;
     }
     if game.talk.is_some() {
-        for (_, _, _, mut loco, _) in &mut npcs {
+        for (_, _, _, mut loco, _, _) in &mut npcs {
             loco.moving = false;
         }
         return;
@@ -473,7 +491,7 @@ pub fn step_npc_patrols(
     };
 
     positions.clear();
-    for (entity, patrol, _, _, vis) in &npcs {
+    for (entity, patrol, _, _, vis, _) in &npcs {
         if *vis == Visibility::Hidden {
             continue;
         }
@@ -487,7 +505,7 @@ pub fn step_npc_patrols(
         collision, body, ..
     } = walk;
 
-    for (entity, mut patrol, mut transform, mut loco, vis) in &mut npcs {
+    for (entity, mut patrol, mut transform, mut loco, vis, hovers) in &mut npcs {
         if *vis == Visibility::Hidden
             || patrol.finished
             || patrol.paused
@@ -660,7 +678,11 @@ pub fn step_npc_patrols(
         let step_dist = (patrol.speed_mps * dt).min(dist);
         let delta = Vec3::new(steer_dir.x * step_dist, 0.0, steer_dir.z * step_dist);
         let before = patrol.motion.feet;
-        collision.step(body, &mut patrol.motion, bevy_to_area(delta), dt);
+        if hovers {
+            patrol.motion.feet = before + bevy_to_area(delta);
+        } else {
+            collision.step(body, &mut patrol.motion, bevy_to_area(delta), dt);
+        }
         let after = patrol.motion.feet;
         let moved_xz = ((after.x - before.x).powi(2) + (after.z - before.z).powi(2)).sqrt();
 
@@ -3982,6 +4004,11 @@ pub fn show_area(
             // stations), by their place: drawn on their own, so the use can
             // take them out of the scene.
             let mut destroyable_spots: Vec<Vec3> = vec![];
+            // The interactables that call an elevator.
+            let mut elevator_panels: std::collections::HashSet<u64> = Default::default();
+            let mut gathering_records: std::collections::HashSet<String> = Default::default();
+            // Objects whose own script sets their state when they are used.
+            let mut self_moving_records: std::collections::HashSet<String> = Default::default();
             let mut first_placeable = usize::MAX;
             let mut placeable_placements: Vec<swtor_story::placeables::PlaceablePlacement> =
                 Vec::new();
@@ -4072,10 +4099,35 @@ pub fn show_area(
                         }
                     }
                 }
+                // An object that shows its own end is not taken out of the
+                // scene: its record says what is left of it.
+                let changes: std::collections::HashSet<&str> = placeable_placements
+                    .iter()
+                    .filter(|p| p.changes)
+                    .map(|p| p.record.as_str())
+                    .collect();
                 destroyable_spots = infos
                     .iter()
-                    .filter(|i| (i.destroys || i.gathering_skill().is_some()) && !i.is_door)
+                    .filter(|i| {
+                        i.gathering_skill().is_some()
+                            || (i.destroys && !changes.contains(i.record.as_str()))
+                    })
+                    .filter(|i| !i.is_door)
                     .map(|i| Vec3::from(i.position))
+                    .collect();
+                gathering_records = infos
+                    .iter()
+                    .filter(|i| i.gathering_skill().is_some())
+                    .map(|i| i.record.clone())
+                    .collect();
+                self_moving_records = infos
+                    .iter()
+                    .filter(|i| {
+                        i.script.as_deref().is_some_and(|script| {
+                            swtor_story::placeables::rules::script_sets_own_state(&i.record, script)
+                        })
+                    })
+                    .map(|i| i.record.clone())
                     .collect();
                 let class = viewer::run_env::var("OPENHERO_CLASS").ok();
                 let exits =
@@ -4095,6 +4147,10 @@ pub fn show_area(
                 let exits: Vec<_> = exits
                     .into_iter()
                     .filter(|(i, _)| !panel_indexes.contains(i))
+                    .collect();
+                elevator_panels = panel_indexes
+                    .iter()
+                    .map(|i| FIRST_PLACEABLE_ID + *i as u64)
                     .collect();
                 let use_ms: Vec<Option<u64>> = infos.iter().map(|i| i.use_ms).collect();
                 info!("area exits: {}", exits.len());
@@ -4328,7 +4384,8 @@ pub fn show_area(
                 if let Some(p) = placed.get(placed_idx) {
                     let is_placeable_sentinel = p.room
                         == swtor_story::placeables::TOGGLEABLE_PLACEABLE_ROOM
-                        || p.room == swtor_story::placeables::FIXED_PLACEABLE_ROOM;
+                        || p.room == swtor_story::placeables::FIXED_PLACEABLE_ROOM
+                        || p.room == swtor_story::placeables::SOLID_PLACEABLE_ROOM;
                     if !is_placeable_sentinel && !p.room.is_empty() {
                         if floor_rooms.by_collider.len() <= col_idx {
                             floor_rooms.by_collider.resize(col_idx + 1, String::new());
@@ -4369,6 +4426,10 @@ pub fn show_area(
                 usize,
                 (usize, String, bool),
             > = Default::default();
+            // The placeables' models that can appear or go away while the area
+            // is open, by their index in `placed`, and whether each shows now.
+            let mut changing_visuals: std::collections::HashMap<usize, bool> = Default::default();
+            let mut undrawn: std::collections::HashSet<usize> = Default::default();
             if let Some(pp) = phased_placeables.as_deref_mut() {
                 pp.clear();
             }
@@ -4384,6 +4445,16 @@ pub fn show_area(
                     String,
                     swtor_story::placeables::PlaceableMeta,
                 > = Default::default();
+                let read_meta = |record: &str| {
+                    use swtor_world::catalog::PrototypeSource;
+                    let mut meta = source
+                        .fields_by_name(record)
+                        .map(|f| swtor_story::placeables::placeable_meta(&source, &f))
+                        .unwrap_or_default();
+                    meta.name_records(&mut |record_id| catalog.name_by_id(&install, record_id));
+                    meta.script_sets_state = self_moving_records.contains(record);
+                    meta
+                };
                 let mut entry_by_interactable: std::collections::HashMap<u64, usize> =
                     Default::default();
                 for (i, p) in placeable_placements.iter().enumerate() {
@@ -4394,18 +4465,24 @@ pub fn show_area(
                                 .distance_squared(Vec3::from(p.spawner_position))
                                 < 1e-4
                     }) else {
+                        // Nothing changes an object that cannot be used, so
+                        // the models of its other states are not needed.
+                        if !p.shown {
+                            undrawn.insert(placed_idx);
+                            if let Some(col_idx) = collider_map.get(placed_idx).copied().flatten() {
+                                std::sync::Arc::make_mut(&mut walk.collision)
+                                    .set_instance_active(col_idx, false);
+                            }
+                        }
                         continue;
                     };
                     let meta = meta_cache
                         .entry(item.record.clone())
-                        .or_insert_with(|| {
-                            use swtor_world::catalog::PrototypeSource;
-                            source
-                                .fields_by_name(&item.record)
-                                .map(|f| swtor_story::placeables::placeable_meta(&source, &f))
-                                .unwrap_or_default()
-                        })
+                        .or_insert_with(|| read_meta(&item.record))
                         .clone();
+                    if let Some(reach_m) = meta.rules.reach_m {
+                        item.reach_m = reach_m;
+                    }
                     let decision = if let Some(ps) = phase_state.as_deref() {
                         let input = swtor_story::phases::VisibilityInput {
                             area_id: &id,
@@ -4451,9 +4528,12 @@ pub fn show_area(
                                 marker_entity: None,
                                 meta: meta.clone(),
                                 collision_instances: Vec::new(),
-                                // A platform is stood on whether or not
-                                // anything of it is closed.
-                                blocks_walking: is_platform || decision.blocks_collision,
+                                // Only a door is walked through once it is
+                                // open. Of the other objects, only the models
+                                // that stay solid are listed here.
+                                blocks_walking: is_platform
+                                    || item.kind != play::interact::InteractableKind::Door
+                                    || decision.blocks_collision,
                                 door_lock: if item.kind == play::interact::InteractableKind::Door
                                     && item.restricted
                                 {
@@ -4465,27 +4545,76 @@ pub fn show_area(
                             entry_by_interactable.insert(item.id, idx);
                             idx
                         };
+                        let shows = decision.visible
+                            && meta.shows_piece(&p.piece, decision.dyn_state.as_deref());
+                        // A door's leaves follow the door.
+                        let door = item.kind == play::interact::InteractableKind::Door;
+                        let spot = destroyable_spots.iter().find(|s| {
+                            placed.get(placed_idx).is_some_and(|m| {
+                                s.distance(Vec3::from(m.position)) < DESTROYABLE_REACH_M
+                            })
+                        });
+                        let gathered = gathering_records.contains(&item.record);
+                        if p.changes && !door && !gathered {
+                            changing_visuals.insert(placed_idx, shows);
+                        } else if !p.shown && !door {
+                            // A gathering node goes away as a whole, so what
+                            // its record would show afterwards is not drawn.
+                            undrawn.insert(placed_idx);
+                        }
                         if let Some(col_idx) = col_idx_opt {
-                            // A platform's door leaf opens on its own, while
-                            // the rest stays solid.
                             let own_door = is_platform
                                 && p.role == swtor_story::placeables::VisualRole::ClosedOnly;
-                            if !own_door && let Some(entry) = pp.entries.get_mut(entry_idx) {
+                            let changes = changing_visuals.contains_key(&placed_idx);
+                            let mut solid_now = decision.visible;
+                            let chest = item.kind == play::interact::InteractableKind::LootChest;
+                            // Anything that could be the way on, or that goes
+                            // away, never blocks the player.
+                            let stays_solid = door
+                                || is_platform
+                                || !(elevator_panels.contains(&item.id)
+                                    || spot.is_some()
+                                    || gathered
+                                    || (changes && !chest))
+                                    && object_use::never_a_way(item, &meta, &p.piece);
+                            if own_door {
+                                // A platform's door leaf opens on its own,
+                                // while the rest stays solid.
+                            } else if undrawn.contains(&placed_idx) || !stays_solid {
+                                solid_now = false;
+                            } else if !door && !is_platform && changes {
+                                solid_now = shows;
+                                // The collider follows this entity, which is
+                                // shown and hidden like the model.
+                                let stand_in = commands.spawn((
+                                    Transform::default(),
+                                    if shows {
+                                        Visibility::Inherited
+                                    } else {
+                                        Visibility::Hidden
+                                    },
+                                    object_use::SolidPiece(col_idx),
+                                ));
+                                let stand_in = stand_in.id();
+                                if let Some(entry) = pp.entries.get_mut(entry_idx) {
+                                    entry
+                                        .child_pieces
+                                        .entry(p.piece.clone())
+                                        .or_default()
+                                        .push(stand_in);
+                                }
+                            } else if let Some(entry) = pp.entries.get_mut(entry_idx) {
                                 entry.collision_instances.push(col_idx);
                             }
-                            if !decision.visible {
+                            if !solid_now {
                                 std::sync::Arc::make_mut(&mut walk.collision)
                                     .set_instance_active(col_idx, false);
                             }
                         }
-                        let piece_name = placed
-                            .get(placed_idx)
-                            .map(|m| m.path.clone())
-                            .unwrap_or_default();
                         tracked_placeable_visuals
-                            .insert(placed_idx, (entry_idx, piece_name, decision.visible));
+                            .insert(placed_idx, (entry_idx, p.piece.clone(), decision.visible));
                     }
-                    if let Some(placed_model) = placed.get(placed_idx) {
+                    if let Some(placed_model) = placed.get(placed_idx).filter(|_| p.shown) {
                         item.bounds = expand_interact_bounds(item.bounds, placed_model);
                     }
                     if item.kind != play::interact::InteractableKind::Door {
@@ -4515,6 +4644,33 @@ pub fn show_area(
                 }
                 for item in &mut game.interactables {
                     item.bounds = item.bounds.map(pad_interact_bounds);
+                    // An object without a model has rules and states too.
+                    if !entry_by_interactable.contains_key(&item.id)
+                        && let Some(pp) = phased_placeables.as_deref_mut()
+                    {
+                        let meta = meta_cache
+                            .entry(item.record.clone())
+                            .or_insert_with(|| read_meta(&item.record))
+                            .clone();
+                        if let Some(reach_m) = meta.rules.reach_m {
+                            item.reach_m = reach_m;
+                        }
+                        pp.push(openhero_state::phases::PhasedPlaceableEntry {
+                            record: item.record.clone(),
+                            interactable_id: Some(item.id),
+                            root_entity: Entity::PLACEHOLDER,
+                            child_pieces: Default::default(),
+                            marker_entity: None,
+                            meta,
+                            collision_instances: Vec::new(),
+                            blocks_walking: false,
+                            door_lock: if item.restricted {
+                                openhero_state::phases::DoorLock::LockedHydra
+                            } else {
+                                openhero_state::phases::DoorLock::Unlocked
+                            },
+                        });
+                    }
                 }
             }
             commands.insert_resource(DynamicDoorColliders(door_colliders_map));
@@ -5087,9 +5243,14 @@ pub fn show_area(
                 if moves && detail.start > 0.0 {
                     continue;
                 }
+                if undrawn.contains(&part.placement) {
+                    continue;
+                }
+                let changing = changing_visuals.get(&part.placement).copied();
                 // A placeable the player can destroy is drawn on its own, so
                 // its use takes it out of the scene.
                 if part.placement >= first_placeable
+                    && changing.is_none()
                     && let Some(spot) = destroyable_spots
                         .iter()
                         .find(|s| s.distance(Vec3::from(placement.position)) < DESTROYABLE_REACH_M)
@@ -5165,6 +5326,8 @@ pub fn show_area(
                                 show_when_closed,
                             },
                         ));
+                    } else if changing == Some(false) {
+                        ent.insert(Visibility::Hidden);
                     }
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -5230,8 +5393,10 @@ pub fn show_area(
                     }
                     continue;
                 }
-                if !manage_props {
-                    // Culling and occlusion both off: draw and decode everything up front.
+                // A model that comes and goes with its placeable's state is
+                // drawn on its own too, because a merged prop cannot be
+                // hidden.
+                if !manage_props || changing.is_some() {
                     let material = part
                         .material
                         .as_deref()
@@ -5242,6 +5407,16 @@ pub fn show_area(
                         MeshMaterial3d(material),
                         transform,
                     ));
+                    if let Some(shows) = changing {
+                        ent.insert((
+                            if shows {
+                                Visibility::Inherited
+                            } else {
+                                Visibility::Hidden
+                            },
+                            viewer::uber::RoomLighting(room_ramp.clone()),
+                        ));
+                    }
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
@@ -6393,7 +6568,13 @@ pub fn show_area_people(
                                     }
                                 }
                             }
-                            attach_npc_patrol(&mut commands, entity, spawner, area_patrols_now);
+                            attach_npc_patrol(
+                                &mut commands,
+                                entity,
+                                spawner,
+                                area_patrols_now,
+                                (&install, &catalog),
+                            );
                             pending_area_enemies.push((entity, (*spawner).clone()));
                             continue;
                         }
@@ -6478,7 +6659,13 @@ pub fn show_area_people(
                     spawner,
                     head,
                 );
-                attach_npc_patrol(&mut commands, entity, spawner, area_patrols_now);
+                attach_npc_patrol(
+                    &mut commands,
+                    entity,
+                    spawner,
+                    area_patrols_now,
+                    (&install, &catalog),
+                );
                 pending_area_enemies.push((entity, (*spawner).clone()));
             }
             commands.insert_resource(openhero_state::PendingAreaEnemies {
@@ -8954,7 +9141,7 @@ pub fn stream_area_npcs(
                     .insert(viewer::uber::RoomLighting(handle));
             }
             if let Some(ap) = area_patrols.as_deref() {
-                attach_npc_patrol(&mut commands, entity, spawner, &ap.0);
+                attach_npc_patrol(&mut commands, entity, spawner, &ap.0, (install, catalog));
             }
             if let Some(enemies) = pending_enemies.as_deref_mut() {
                 enemies.queue.push((entity, spawner.clone()));

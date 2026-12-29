@@ -833,6 +833,17 @@ fn main() {
         Update,
         combat_input::tick_placeable_timers.before(mission_markers::sync_phase_visibility),
     )
+    .add_systems(
+        Update,
+        (
+            viewer_area::area_stream::object_use::tick_used_objects
+                .after(sync)
+                .after(combat_input::tick_placeable_timers)
+                .before(mission_markers::sync_phase_visibility),
+            viewer_area::area_stream::object_use::sync_solid_pieces
+                .after(mission_markers::sync_phase_visibility),
+        ),
+    )
     .add_systems(Update, area_triggers::walk_into_triggers.after(sync))
     .add_systems(
         PostUpdate,

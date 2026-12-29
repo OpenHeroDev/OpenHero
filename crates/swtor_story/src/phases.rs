@@ -109,8 +109,11 @@ impl PhaseOverlay {
         placeable_key: impl Into<String>,
         state: impl Into<String>,
     ) {
+        let key = placeable_key.into();
+        // A state given to a whole record replaces those of its single objects.
         self.placeable_states
-            .insert(placeable_key.into(), state.into());
+            .retain(|known, _| !crate::placeables::rules::is_object_of(known, &key));
+        self.placeable_states.insert(key, state.into());
         self.dirty_epoch += 1;
     }
 
@@ -118,6 +121,8 @@ impl PhaseOverlay {
     pub fn reset_placeable(&mut self, placeable_key: &str) {
         self.hydra_active.remove(placeable_key);
         self.placeable_states.remove(placeable_key);
+        self.placeable_states
+            .retain(|known, _| !crate::placeables::rules::is_object_of(known, placeable_key));
         self.hydra_dyn_piece
             .retain(|(key, _), _| key != placeable_key);
         self.dirty_epoch += 1;
@@ -382,12 +387,14 @@ pub fn resolve_visibility(
     overlay: &PhaseOverlay,
     rules: &PhaseRuleTable,
 ) -> VisibilityDecision {
-    let dyn_state = overlay
-        .placeable_states
-        .get(input.record)
-        .cloned()
-        .or_else(|| input.mission_dyn_state.map(str::to_string))
-        .or_else(|| input.default_dyn_state.map(str::to_string));
+    let dyn_state = crate::placeables::rules::object_state(
+        &overlay.placeable_states,
+        input.record,
+        input.interactable_id,
+    )
+    .cloned()
+    .or_else(|| input.mission_dyn_state.map(str::to_string))
+    .or_else(|| input.default_dyn_state.map(str::to_string));
 
     // Hard gate 0: invisible utility appearance.
     if input.is_invisible_appearance {

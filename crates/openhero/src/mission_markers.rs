@@ -591,19 +591,23 @@ pub(crate) fn sync_phase_visibility(
                 None
             };
             for entry in &pp.entries {
-                let dyn_usable = overlay
-                    .placeable_states
-                    .get(&entry.record)
+                let own_state = swtor_world::placeables::rules::object_state(
+                    &overlay.placeable_states,
+                    &entry.record,
+                    entry.interactable_id,
+                );
+                // A state the record does not list ends the use of an object
+                // the player used. One a script gave the whole record does not,
+                // as a mission may still need the object.
+                let used = entry.interactable_id.is_some_and(|id| {
+                    overlay.placeable_states.contains_key(
+                        &swtor_world::placeables::rules::object_key(&entry.record, id),
+                    )
+                });
+                let dyn_usable = own_state
                     .or(entry.meta.start_state.as_ref())
-                    .and_then(|st| {
-                        let key = st.to_ascii_lowercase();
-                        entry
-                            .meta
-                            .usable_states
-                            .get(&key)
-                            .or_else(|| entry.meta.scannable_states.get(&key))
-                            .copied()
-                    });
+                    .filter(|state| used || entry.meta.lists_state(state))
+                    .and_then(|state| entry.meta.usable_in(state));
                 let input = swtor_world::phases::VisibilityInput {
                     area_id,
                     record: &entry.record,
@@ -638,8 +642,7 @@ pub(crate) fn sync_phase_visibility(
                             item,
                             switches.as_deref(),
                         ) != Some(true);
-                    let explicit_state = overlay.placeable_states.contains_key(&entry.record)
-                        || input.mission_dyn_state.is_some();
+                    let explicit_state = own_state.is_some() || input.mission_dyn_state.is_some();
                     if explicit_state
                         && item.kind == play::interact::InteractableKind::Door
                         && let Some(closed) = decision.dyn_state.as_deref().and_then(|st| {

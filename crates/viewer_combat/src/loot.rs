@@ -615,6 +615,7 @@ pub fn settle(g: &mut Game, loot: &mut CorpseLoot, corpse: EntityId) {
         if let Some(&interactable_id) = loot.chests.get(&corpse) {
             loot.corpses.remove(&corpse);
             loot.consumed_chests.insert(interactable_id);
+            viewer_area::area_stream::object_use::container_emptied(corpse);
             if let Some(item) = g.interactables.iter_mut().find(|i| i.id == interactable_id) {
                 item.restricted = true;
             }
