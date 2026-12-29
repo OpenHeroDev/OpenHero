@@ -342,6 +342,10 @@ pub struct FollowState {
 pub struct AimZoom {
     /// How far the zoom is in, from 0 to 1.
     pub amount: f32,
+    /// What the camera's distance is multiplied by now, if the zoom changed
+    /// it. The weapon can change while the player aims, so the scale that was
+    /// used is kept and not worked out again.
+    pub applied: Option<f32>,
 }
 
 impl AimZoom {

@@ -3458,7 +3458,7 @@ pub fn steer(g: &mut Game, f: &Frame, dt: f32) {
         1.0
     };
     // The aim zoom shortens the distance on top of that ([`ease_aim_zoom`]).
-    let scale = g.aim_zoom.boom_scale(&g.weapon_feel.values());
+    let scale = g.aim_zoom.applied.unwrap_or(1.0);
     let unzoomed = g.rig.distance / scale;
     g.rig.distance = (unzoomed + (g.zoom_target - unzoomed) * k) * scale;
     let rates = Rates {
@@ -3510,9 +3510,11 @@ fn ease_aim_zoom(g: &mut Game, dt: f32) {
     let aiming = action_camera(g)
         && g.talk.is_none()
         && g.world.unit(PLAYER).is_some_and(|u| u.aiming && u.alive());
-    let unzoomed = g.rig.distance / g.aim_zoom.boom_scale(&feel);
+    let unzoomed = g.rig.distance / g.aim_zoom.applied.unwrap_or(1.0);
     g.aim_zoom.step(aiming, dt);
-    g.rig.distance = unzoomed * g.aim_zoom.boom_scale(&feel);
+    let scale = g.aim_zoom.boom_scale(&feel);
+    g.aim_zoom.applied = Some(scale);
+    g.rig.distance = unzoomed * scale;
 }
 
 /// The most that shots open the crosshair (`Game::reticle_bloom`).
@@ -4204,9 +4206,10 @@ pub fn aim(
     let (eye, dir) = crosshair_ray(g, &walk);
     // The reach is measured from the character, as an ability's range is, so
     // the camera's distance behind the character is added.
-    let back = g.world.unit(PLAYER).map_or(0.0, |me| {
-        eye.distance(to_bevy(me.position)) * 100.0
-    });
+    let back = g
+        .world
+        .unit(PLAYER)
+        .map_or(0.0, |me| eye.distance(to_bevy(me.position)) * 100.0);
     g.soft.range = TARGET_REACH_CM + back;
     let before = g.soft.current;
     let now = g.soft.update_at(

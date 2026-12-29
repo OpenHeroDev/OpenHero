@@ -399,7 +399,6 @@ pub(crate) fn set_style(g: &mut Game, style: CombatStyle, persist: bool) {
     g.action_fov_kick.offset_deg = 0.0;
     g.action_soft_aim_yaw = None;
     g.action_reticle_pulse = 0.0;
-    g.aim_zoom = play::camera::AimZoom::default();
     g.reticle_bloom = 0.0;
     g.cover_mark = None;
     // Its key is no longer held for the new controls.

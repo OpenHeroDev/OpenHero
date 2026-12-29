@@ -1678,7 +1678,6 @@ mod tests {
         with_settings("style", |dir| {
             let mut game = crate::config::new_game(false);
             assert_eq!(game.style, CombatStyle::Classic);
-            game.aim_zoom.amount = 1.0;
             game.reticle_bloom = 0.5;
             game.cover_mark = Some(3);
             crate::set_style(&mut game, CombatStyle::Action, true);
@@ -1689,7 +1688,6 @@ mod tests {
                     ..Default::default()
                 }
             );
-            assert_eq!(game.aim_zoom.amount, 0.0);
             assert_eq!(game.reticle_bloom, 0.0);
             assert_eq!(game.cover_mark, None);
             for ended in [
