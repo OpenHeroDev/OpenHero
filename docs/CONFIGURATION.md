@@ -41,7 +41,9 @@ the others are on the Graphics page:
 - **Lightsaber Smear** draws a white fan of light with a rim in the blade's
   colour behind a lightsaber that is swung fast. It is off by default. The
   fan covers the last 1/48 of a second of the swing, which is how long a film
-  camera's shutter is open for one frame.
+  camera's shutter is open for one frame. The coloured trails that SWTOR's
+  basic lightsaber attacks leave are not drawn while it is on, because the two
+  would overlap.
 - **Rounded Lightsaber Blades** draws each lightsaber blade as a round beam. It
   is off by default. SWTOR draws a blade as several flat planes that cross, so
   the blade looks like a star from its tip. The round blade keeps the

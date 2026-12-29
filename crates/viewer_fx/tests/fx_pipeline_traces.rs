@@ -2486,6 +2486,48 @@ fn trace_12_special_sabers_draw_each_blade_once() {
                 "{row}: no smear at {middle}, but {smears:?}"
             );
         }
+
+        // The trail of the game's basic attacks is not drawn over a smear. It
+        // is drawn again when the blade has none.
+        let trail = swtor_combat_data::fx::resolve(
+            &env.install,
+            "abilities/all/all_dynamic_standard_saber_trail",
+            true,
+        )
+        .expect("the basic attacks' trail");
+        viewer_bodies::fx::spawn_actor_fx_at(&mut app.world_mut().commands(), trail, who, who);
+        app.world_mut().flush();
+        let trails = |app: &mut App| {
+            let world = app.world_mut();
+            let alive: usize = world
+                .query::<&FxParticleSystem>()
+                .iter(world)
+                .map(FxParticleSystem::trail_count)
+                .sum();
+            let shown = world
+                .query_filtered::<&Visibility, With<viewer_fx::fx::FxParticleTrail>>()
+                .iter(world)
+                .filter(|v| **v != Visibility::Hidden)
+                .count();
+            (alive, shown)
+        };
+        for frame in 61..70 {
+            swing(&mut app, frame);
+        }
+        let (alive, shown) = trails(&mut app);
+        assert!(alive > 0, "{row}: the trail does not run");
+        assert_eq!(shown, 0, "{row}: a trail is drawn over the smear");
+        for (entity, _) in &anchors {
+            app.world_mut()
+                .get_mut::<WeaponFxAnchor>(*entity)
+                .unwrap()
+                .lit = false;
+        }
+        for frame in 70..74 {
+            swing(&mut app, frame);
+        }
+        let (alive, shown) = trails(&mut app);
+        assert!(alive > 0 && shown > 0, "{row}: {alive} trails, {shown} drawn");
     }
 }
 

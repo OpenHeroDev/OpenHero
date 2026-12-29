@@ -2063,6 +2063,9 @@ pub struct FxParticleSystem {
     pub(super) look: Option<Handle<super::SoftParticleMaterial>>,
     /// The weapon's anchor, for a particle of a weapon's own effect.
     pub(super) weapon: Option<Entity>,
+    /// Who swings, for the trail the game draws behind a swung lightsaber. It
+    /// is not drawn while that body's blades have smears.
+    swung_by: Option<play::EntityId>,
     pub(super) draw_order: i32,
     /// The upright quad a weapon's emitter drew last, when it drew just one.
     pub(super) quad: Option<BladeQuad>,
@@ -2498,12 +2501,23 @@ fn spawn_from_template(
         sort_group,
         look: None,
         weapon: None,
+        swung_by: None,
         draw_order: 0,
         quad: None,
         was_visible: false,
         sky: SkyLink::Unknown,
     });
     ent.id()
+}
+
+/// Whether an emitter draws the trail most lightsaber attacks leave behind the
+/// blade. The game has one particle file for each kind of attack that uses it
+/// (normal, critical, fading, fan and gradient), and all their names hold this
+/// text. An ability's own swing effect has a file of another name.
+fn draws_saber_trail(tree: &ParticleTree) -> bool {
+    tree.path
+        .to_ascii_lowercase()
+        .contains("dynamic_saber_trail")
 }
 
 /// Starts an emitter node's particle system on its placed node.
@@ -2681,6 +2695,7 @@ pub(super) fn spawn_particle_system(
         sort_group: Some(group),
         look,
         weapon: inst.target_entity,
+        swung_by: draws_saber_trail(tree).then_some(inst.owner_caster),
         draw_order: e.draw_order,
         quad: None,
         was_visible: false,
@@ -3113,7 +3128,11 @@ pub fn step_particle_systems(
     mut images: Option<ResMut<Assets<Image>>>,
     mut batch_pool: Option<ResMut<FxBillboardBatchPool>>,
     mut step_scratch: Local<ParticleStepScratch>,
-    (parents, skies): (Query<&ChildOf>, SkyRoots),
+    (parents, skies, smears): (
+        Query<&ChildOf>,
+        SkyRoots,
+        Option<Res<crate::saber_smear::SaberSmears>>,
+    ),
 ) {
     let ParticleStepScratch {
         trail_pool,
@@ -3428,7 +3447,11 @@ pub fn step_particle_systems(
                     !f.intersects_sphere(&sphere, true)
                 })
             });
-        let draw_culled = sky_hidden || (can_cull_draw && (beyond_range || off_screen));
+        // A smear takes the place of the trail.
+        let smeared = sys
+            .swung_by
+            .is_some_and(|who| smears.as_ref().is_some_and(|s| s.replaces_trails_of(who)));
+        let draw_culled = sky_hidden || smeared || (can_cull_draw && (beyond_range || off_screen));
         if let (Some(t_key), Some(t_mat)) = (sys.trail_batch_key, sys.trail_material.as_ref()) {
             if !draw_culled && !sys.sim.trails.is_empty() {
                 let entry = trail_pool.entry_or_spawn(
@@ -4104,6 +4127,7 @@ mod tests {
                         sort_group: None,
                         look: None,
                         weapon: None,
+                        swung_by: None,
                         draw_order: 0,
                         quad: None,
                         was_visible: false,
@@ -4890,6 +4914,7 @@ mod tests {
                     sort_group: None,
                     look: None,
                     weapon: None,
+                    swung_by: None,
                     draw_order: 0,
                     quad: None,
                     was_visible: false,
@@ -5075,6 +5100,7 @@ mod tests {
                         sort_group: None,
                         look: None,
                         weapon: None,
+                        swung_by: None,
                         draw_order: 0,
                         quad: None,
                         was_visible: false,
@@ -5193,6 +5219,7 @@ mod tests {
                 sort_group: None,
                 look: None,
                 weapon: None,
+                swung_by: None,
                 draw_order: 0,
                 quad: None,
                 was_visible: false,
@@ -5692,6 +5719,7 @@ mod tests {
                     sort_group: None,
                     look: None,
                     weapon: None,
+                    swung_by: None,
                     draw_order: 0,
                     quad: None,
                     was_visible: false,
@@ -5832,6 +5860,7 @@ mod tests {
                     sort_group: None,
                     look: None,
                     weapon: None,
+                    swung_by: None,
                     draw_order: 0,
                     quad: None,
                     was_visible: false,
@@ -5964,6 +5993,7 @@ mod tests {
                     sort_group: None,
                     look: None,
                     weapon: None,
+                    swung_by: None,
                     draw_order: 0,
                     quad: None,
                     was_visible: false,
@@ -6300,6 +6330,7 @@ mod tests {
                         sort_group: None,
                         look: None,
                         weapon: None,
+                        swung_by: None,
                         draw_order: 0,
                         quad: None,
                         was_visible: false,

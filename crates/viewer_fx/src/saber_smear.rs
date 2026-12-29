@@ -17,6 +17,8 @@
 //! - A fan is flat, so it would be a thin line from its edge. Crossed planes
 //!   along the blade come in as the camera nears that view, and give it the
 //!   width of a blade from there too.
+//! - The game's own lightsaber attacks leave a coloured trail. A body whose
+//!   blades have smears does not show it, because the two would overlap.
 //! - Every fan has a mesh of its own, sorted from the middle of its blade, so
 //!   it is drawn over the blade's glow and under its core from every side.
 //!   The fans share a material for each draw order. A fan's place among the
@@ -31,10 +33,12 @@ use bevy::light::NotShadowCaster;
 use bevy::math::bounding::Aabb3d;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use play::EntityId;
 use swtor_combat_data::fx_hue::FxHueTable;
 use viewer::{MainCamera, SharedInstall};
 use viewer_bodies::SkinnedBody;
 use viewer_bodies::driven::WeaponFxAnchor;
+use viewer_bodies::fx::FxId;
 
 use crate::fx::{BladeQuad, FxInstance, FxParticleSystem};
 use crate::saber_marks::BLADE_LENGTH;
@@ -245,9 +249,19 @@ pub struct SaberSmears {
     fans_buf: Fans,
     edges_buf: Vec<Pose>,
     lit: HashSet<Entity>,
+    /// Who holds the lit blades.
+    holders: HashSet<EntityId>,
     /// How many fans the last frame drew, and the fastest turn it saw.
     pub fans: usize,
     pub fastest: f32,
+}
+
+impl SaberSmears {
+    /// Whether this body's blades have smears, so that the trails the game
+    /// draws behind its attacks would lie over them.
+    pub fn replaces_trails_of(&self, body: EntityId) -> bool {
+        self.holders.contains(&body)
+    }
 }
 
 /// An entity that draws one fan. It is kept for the next swing.
@@ -593,7 +607,7 @@ pub fn smear_blades(
         Option<&InheritedVisibility>,
     )>,
     parents: Query<&ChildOf>,
-    bodies: Query<&GlobalTransform, With<SkinnedBody>>,
+    bodies: Query<(&GlobalTransform, Option<&FxId>), With<SkinnedBody>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
     effects: Query<&FxInstance>,
     systems: Query<&FxParticleSystem>,
@@ -601,6 +615,7 @@ pub fn smear_blades(
 ) {
     let state = &mut *state;
     let on = game.is_none_or(|g| g.menu.gameplay.graphics.saber_smear);
+    state.holders.clear();
     if !on && state.blades.is_empty() && state.drawn.iter().all(|d| !d.shown) {
         return;
     }
@@ -624,10 +639,13 @@ pub fn smear_blades(
             let Some(way) = place.affine().transform_vector3(Vec3::Y).try_normalize() else {
                 continue;
             };
-            let body = parents
+            let holder = parents
                 .iter_ancestors(entity)
-                .find_map(|up| bodies.get(up).ok())
-                .map_or(Vec3::ZERO, GlobalTransform::translation);
+                .find_map(|up| bodies.get(up).ok());
+            state
+                .holders
+                .extend(holder.and_then(|(_, id)| id).map(|id| id.0));
+            let body = holder.map_or(Vec3::ZERO, |(place, _)| place.translation());
             state.lit.insert(entity);
             let blade = state.blades.entry(entity).or_insert_with(|| {
                 let hues = install
