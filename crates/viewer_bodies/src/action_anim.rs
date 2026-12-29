@@ -374,6 +374,9 @@ impl ActionAnimState {
                     t,
                     scratch,
                 );
+                if ov.kind == ActionOverrideKind::RollDodge {
+                    keep_roll_over_body(&set.skeleton, &set.compiled, local, scratch);
+                }
                 viewer::blend::blend_local_masked(local, scratch, w, mask);
             } else if ov.kind == ActionOverrideKind::RollDodge {
                 if let Some(run_name) = sets
@@ -463,6 +466,9 @@ impl ActionAnimState {
                     t,
                     scratch,
                 );
+                if ov.kind == ActionOverrideKind::RollDodge {
+                    keep_roll_over_body(&set.skeleton, &set.compiled, local, scratch);
+                }
                 viewer::blend::blend_local_masked(local, scratch, w, mask);
             } else if ov.kind == ActionOverrideKind::RollDodge {
                 // Fast crouch-dash fallback when a body lacks a native dodge/roll clip.
@@ -483,6 +489,57 @@ impl ActionAnimState {
                 }
                 apply_crouch_dash_pose(&set.compiled, local, w);
             }
+        }
+    }
+}
+
+/// Where `bone` stands in the skeleton's own space (y up) under `local`.
+fn bone_place(
+    skeleton: &fmt_swtor::gr2::Model,
+    local: &[viewer::model::LocalBone],
+    bone: usize,
+) -> Option<Vec3> {
+    let mut place = local.get(bone)?.translation;
+    let mut at = bone;
+    while let Some(up) = parent_of(skeleton, at) {
+        let b = local.get(up)?;
+        place = b.rotation * place + b.translation;
+        at = up;
+    }
+    Some(place)
+}
+
+/// The bone `bone` hangs from, by the rule `world_from_local` poses with.
+fn parent_of(skeleton: &fmt_swtor::gr2::Model, bone: usize) -> Option<usize> {
+    let up = skeleton.skeleton.get(bone)?.parent? as usize;
+    (up < bone).then_some(up)
+}
+
+/// Takes a roll clip's own travel out of `roll`: the whole pose slides level
+/// until its pelvis is over the spot where `base` has it. The sim moves the
+/// body through a Roll Dodge, so travel in the clip as well would draw it
+/// away from where it stands. The clip's rise and fall stays.
+fn keep_roll_over_body(
+    skeleton: &fmt_swtor::gr2::Model,
+    compiled: &viewer::model::CompiledSkeleton,
+    base: &[viewer::model::LocalBone],
+    roll: &mut [viewer::model::LocalBone],
+) {
+    let Some(pelvis) = compiled.index_of("Pelvis") else {
+        return;
+    };
+    let (Some(want), Some(have)) = (
+        bone_place(skeleton, base, pelvis),
+        bone_place(skeleton, roll, pelvis),
+    ) else {
+        return;
+    };
+    let slide = Vec3::new(want.x - have.x, 0.0, want.z - have.z);
+    // A skeleton can have several roots (the spine's may not be the
+    // pelvis's), and all of them slide together.
+    for (i, bone) in roll.iter_mut().enumerate() {
+        if parent_of(skeleton, i).is_none() {
+            bone.translation += slide;
         }
     }
 }
@@ -707,6 +764,83 @@ mod tests {
             find_dodge_clip(&empty, Weapon::Saber, RollDir::Forward),
             None
         );
+    }
+
+    /// A turned root over the pelvis, and a spine with a root of its own.
+    fn roll_skeleton() -> fmt_swtor::gr2::Model {
+        let bone = |name: &str, parent: Option<u32>| fmt_swtor::gr2::Bone {
+            name: name.into(),
+            parent,
+            local: Mat4::IDENTITY.to_cols_array_2d(),
+            inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
+        };
+        fmt_swtor::gr2::Model {
+            kind: fmt_swtor::gr2::Kind::Skeleton,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: vec![
+                bone("Bip01", None),
+                bone("Pelvis", Some(0)),
+                bone("RootSpine", None),
+                bone("Chest", Some(2)),
+            ],
+            attachments: vec![],
+        }
+    }
+
+    fn roll_pose(places: [Vec3; 4]) -> Vec<viewer::model::LocalBone> {
+        let mut pose = places.map(|translation| viewer::model::LocalBone {
+            rotation: Quat::IDENTITY,
+            translation,
+        });
+        pose[0].rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        pose.to_vec()
+    }
+
+    #[test]
+    fn a_roll_clip_that_travels_stays_over_the_body() {
+        let skeleton = roll_skeleton();
+        let compiled = viewer::model::CompiledSkeleton::new(&skeleton);
+        let base = roll_pose([
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.10, 0.0),
+            Vec3::new(0.0, 0.11, 0.0),
+            Vec3::new(0.0, 0.02, 0.0),
+        ]);
+        // Curled up low and far off to one side. The travel is in the
+        // pelvis's own key, under a turned root.
+        let mut roll = roll_pose([
+            Vec3::ZERO,
+            Vec3::new(0.3, 0.04, 0.2),
+            Vec3::new(0.2, 0.05, -0.3),
+            Vec3::new(0.0, 0.02, 0.0),
+        ]);
+        let places = |pose: &[viewer::model::LocalBone]| -> Vec<Vec3> {
+            (0..4)
+                .map(|i| bone_place(&skeleton, pose, i).unwrap())
+                .collect()
+        };
+        let before = places(&roll);
+        assert!(before[1].x.abs() > 0.1 && before[1].z.abs() > 0.1);
+
+        keep_roll_over_body(&skeleton, &compiled, &base, &mut roll);
+        let after = places(&roll);
+
+        assert!(after[1].abs_diff_eq(Vec3::new(0.0, 0.04, 0.0), 1e-5));
+        // The body keeps its shape: the spine slid with the pelvis.
+        assert!((after[3] - after[1]).abs_diff_eq(before[3] - before[1], 1e-5));
+    }
+
+    #[test]
+    fn a_roll_clip_that_stays_put_is_unchanged() {
+        let skeleton = roll_skeleton();
+        let compiled = viewer::model::CompiledSkeleton::new(&skeleton);
+        let base = roll_pose([Vec3::ZERO, Vec3::Y * 0.10, Vec3::Y * 0.11, Vec3::ZERO]);
+        let mut roll = roll_pose([Vec3::ZERO, Vec3::Y * 0.04, Vec3::Y * 0.05, Vec3::ZERO]);
+        let before = roll.clone();
+        keep_roll_over_body(&skeleton, &compiled, &base, &mut roll);
+        assert_eq!(roll, before);
     }
 
     #[test]
