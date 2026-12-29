@@ -196,10 +196,13 @@ pub(crate) fn record_frame_times(
 /// draw shadow maps, and how many shadow views that makes (a point light
 /// draws six, a directional light one per cascade). Then how many casters
 /// each cascade draws, and how many it had before the ones whose shadow is
-/// not seen were dropped.
+/// not seen were dropped. The same follows for the lamps of the rooms.
 pub(crate) fn log_shadow_casters(
     time: Res<Time<Real>>,
     casters: Option<Res<viewer_lighting::shadow_casters::CascadeCasterCounts>>,
+    lamp_casters: Option<Res<viewer_lighting::shadow_casters::LampCasterCounts>>,
+    room_lamps: Query<(&viewer_lighting::RoomLamp, Has<SpotLight>, &ViewVisibility)>,
+    limit: Option<Res<viewer_lighting::LampShadowLimit>>,
     mut last: Local<f32>,
     directional: Query<(&DirectionalLight, Option<&bevy::light::CascadeShadowConfig>)>,
     points: Query<&PointLight>,
@@ -237,6 +240,27 @@ pub(crate) fn log_shadow_casters(
         println!(
             "shadow casters per cascade: {:?} drawn of {:?}",
             casters.drawn, casters.found
+        );
+    }
+    let lit = room_lamps.iter().filter(|(lamp, ..)| lamp.fade > 0.0);
+    let casting = lit.clone().filter(|(lamp, ..)| lamp.casts_shadows);
+    println!(
+        "lamps: {} placed, {} lit, {} of those cast in the game, {} have a shadow map and {} of \
+         those are in view, with the limit {:?}",
+        room_lamps.iter().len(),
+        lit.count(),
+        casting.count(),
+        room_lamps.iter().filter(|(_, map, _)| *map).count(),
+        room_lamps
+            .iter()
+            .filter(|(_, map, seen)| *map && seen.get())
+            .count(),
+        limit.and_then(|limit| limit.0)
+    );
+    if let Some(casters) = lamp_casters {
+        println!(
+            "shadow casters of {} lamps: {} drawn of {}",
+            casters.lamps, casters.drawn, casters.found
         );
     }
 }
