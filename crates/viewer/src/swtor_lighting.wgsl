@@ -472,8 +472,18 @@ fn swtor_sample_cascade_pcf7(
     let depth = light_local.z;
     let radius = uv_texel * (2.25 * res_scale);
 
+    // The three outermost taps go first. Where they agree the pixel is fully
+    // lit or fully shadowed, and the other four are skipped.
     var sum: f32 = 0.0;
-    for (var i: u32 = 0u; i < 7u; i = i + 1u) {
+    for (var i: u32 = 4u; i < 7u; i = i + 1u) {
+        let d = VOGEL_7[i];
+        let rd = vec2<f32>(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x);
+        sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd * radius, depth, array_index);
+    }
+    if sum <= 0.001 || sum >= 2.999 {
+        return sum * 0.33333334;
+    }
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
         let d = VOGEL_7[i];
         let rd = vec2<f32>(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x);
         sum = sum + shadow_sampling::sample_shadow_map_hardware(base_uv + rd * radius, depth, array_index);
@@ -610,7 +620,8 @@ fn swtor_fetch_directional_shadow_tiered(
             && (c_idx == 0u || (c_idx == 1u && quality_tier >= 1u) || (c_idx == 2u && quality_tier >= 2u))
         {
             let this_far = (*light).cascades[c_idx].far_bound;
-            let next_near = (1.0 - (*light).cascades_overlap_proportion) * this_far;
+            // The game blends over at most 3.5 m.
+            let next_near = this_far - min((*light).cascades_overlap_proportion * this_far, 3.5);
             if depth >= next_near {
                 let blend_t = clamp((depth - next_near) / max(this_far - next_near, 1e-4), 0.0, 1.0);
                 let next_s = swtor_sample_cascade_by_tier(
@@ -696,7 +707,8 @@ fn swtor_fetch_directional_shadow(
         let next_idx = c_idx + 1u;
         if next_idx < n_cascades && c_idx < 2u {
             let this_far = (*light).cascades[c_idx].far_bound;
-            let next_near = (1.0 - (*light).cascades_overlap_proportion) * this_far;
+            // The game blends over at most 3.5 m.
+            let next_near = this_far - min((*light).cascades_overlap_proportion * this_far, 3.5);
             if depth >= next_near {
                 let blend_t = clamp((depth - next_near) / max(this_far - next_near, 1e-4), 0.0, 1.0);
                 let next_s = swtor_sample_cascade_by_tier(

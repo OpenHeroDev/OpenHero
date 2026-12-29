@@ -194,9 +194,12 @@ pub(crate) fn record_frame_times(
 
 /// Every five seconds with `OPENHERO_FPS_LOG`: how many lights of each kind
 /// draw shadow maps, and how many shadow views that makes (a point light
-/// draws six, a directional light one per cascade).
+/// draws six, a directional light one per cascade). Then how many casters
+/// each cascade draws, and how many it had before the ones whose shadow is
+/// not seen were dropped.
 pub(crate) fn log_shadow_casters(
     time: Res<Time<Real>>,
+    casters: Option<Res<viewer_lighting::shadow_casters::CascadeCasterCounts>>,
     mut last: Local<f32>,
     directional: Query<(&DirectionalLight, Option<&bevy::light::CascadeShadowConfig>)>,
     points: Query<&PointLight>,
@@ -230,6 +233,12 @@ pub(crate) fn log_shadow_casters(
     println!(
         "shadows: {d} directional, {p} point, {s} spot lights cast shadows ({views} shadow views)"
     );
+    if let Some(casters) = casters {
+        println!(
+            "shadow casters per cascade: {:?} drawn of {:?}",
+            casters.drawn, casters.found
+        );
+    }
 }
 
 #[derive(bevy::ecs::system::SystemParam)]

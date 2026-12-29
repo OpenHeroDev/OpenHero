@@ -11,7 +11,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
-use bevy::core_pipeline::{Core3d, Core3dSystems};
+use bevy::core_pipeline::Core3d;
+use bevy::core_pipeline::mip_generation::experimental::depth::early_downsample_depth;
+use bevy::core_pipeline::prepass::node::early_prepass;
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::pbr::{EARLY_SHADOW_PASS, per_view_shadow_pass, shared_shadow_pass};
 use bevy::prelude::*;
@@ -41,16 +43,25 @@ impl Plugin for GpuTimesPlugin {
             // The two systems are exclusive. So the span opens and closes on
             // the one thread that runs the schedule, whichever executor runs
             // it. The recorder pairs a span's ends per thread.
+            //
+            // A render system's commands join the frame's list only when
+            // `ApplyDeferred` runs, and this schedule adds none of its own.
+            // Without the two here both timestamps came next to each other,
+            // away from the shadow passes. The camera's early prepass is kept
+            // before the span, as nothing else orders the two.
             render.add_systems(
                 Core3d,
                 (
-                    shadows_begin
+                    (ApplyDeferred, shadows_begin)
+                        .chain()
+                        .after(early_prepass)
                         .before(per_view_shadow_pass::<EARLY_SHADOW_PASS>)
                         .before(shared_shadow_pass::<EARLY_SHADOW_PASS>),
-                    shadows_end
+                    (ApplyDeferred, shadows_end)
+                        .chain()
                         .after(per_view_shadow_pass::<EARLY_SHADOW_PASS>)
                         .after(shared_shadow_pass::<EARLY_SHADOW_PASS>)
-                        .before(Core3dSystems::MainPass),
+                        .before(early_downsample_depth),
                 ),
             );
         }
@@ -65,8 +76,9 @@ fn shadows_end(world: &mut World) {
     stamp(world, false);
 }
 
-/// A timestamp written in a command buffer of its own, queued after the
-/// systems before this one and before those after it.
+/// A timestamp written in a command buffer of its own. It is finished here,
+/// because the frame's list puts unfinished encoders after every finished
+/// buffer.
 fn stamp(world: &mut World, begin: bool) {
     let Some(recorder) = world.get_resource::<DiagnosticsRecorder>() else {
         return;
@@ -81,7 +93,7 @@ fn stamp(world: &mut World, begin: bool) {
     }
     world
         .resource_mut::<PendingCommandBuffers>()
-        .push_encoder(encoder);
+        .push([encoder.finish()]);
 }
 
 /// Each pass's GPU ms, and the main passes' fragment invocations, per

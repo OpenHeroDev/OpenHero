@@ -992,6 +992,11 @@ pub const LARGE_PROP_CHUNK_SIZE: f32 = 200.0;
 /// large-structure tier instead of the regular 80 m tier.
 pub const LARGE_PROP_DIAG: f32 = 12.0;
 
+/// Props with a smaller bounding-box diagonal than this, in metres, cast no
+/// shadow in the far cascades
+/// ([`viewer_lighting::shadow_casters::ShadowCasterRadius`]).
+const SMALL_CASTER_DIAG: f32 = 6.0;
+
 /// Minimum prop bounding-box diagonal in metres to keep permanently spawned
 /// across the whole planet (giant mountains, temples, distant skyline).
 pub const LANDMARK_PROP_DIAG: f32 = 80.0;
@@ -1010,6 +1015,8 @@ pub struct PropBlueprint {
     pub occluder: Option<Occluder>,
     pub material_name: Option<String>,
     pub no_shadow_caster: bool,
+    /// The radius of the largest prop in a merged mesh.
+    pub caster_radius: Option<f32>,
     /// At which distances it is drawn.
     pub detail: PropDetail,
     /// Every level of detail, when they share this one entity.
@@ -4751,6 +4758,9 @@ pub fn show_area(
                 material: Option<String>,
                 env_blend: Option<u32>,
                 no_shadow_caster: bool,
+                // The far shadow cascades leave these out, so they are not
+                // merged with larger props.
+                small_caster: bool,
                 detail_bucket: u8,
                 attr_mask: u8,
             }
@@ -5259,6 +5269,7 @@ pub fn show_area(
                         material: part.material.clone(),
                         env_blend: placement.env_blend,
                         no_shadow_caster,
+                        small_caster: diag_sq < SMALL_CASTER_DIAG * SMALL_CASTER_DIAG,
                         detail_bucket: detail_bucket(detail.end),
                         attr_mask: built_part.attr_mask,
                     };
@@ -5283,6 +5294,7 @@ pub fn show_area(
                         occluder: part.occluder,
                         material_name: part.material.clone(),
                         no_shadow_caster,
+                        caster_radius: None,
                         detail,
                         lod: collapsed,
                         room_ramp: prop_ramp,
@@ -5367,6 +5379,10 @@ pub fn show_area(
                     let merged_meshes = viewer::model::merge_static_meshes(&parts_ref);
                     let room_ramp = to_merge[0].room_ramp.clone();
                     let detail = PropDetail::batch(batch_center, to_merge.iter().map(|c| c.detail));
+                    let caster_radius = to_merge
+                        .iter()
+                        .map(|c| Vec3::from(c.bounds.half()).length())
+                        .fold(0.0, f32::max);
                     let batch_transform = Transform::from_translation(batch_center);
                     for merged in merged_meshes {
                         let aabb = bevy::camera::primitives::MeshAabb::compute_aabb(&merged);
@@ -5388,6 +5404,7 @@ pub fn show_area(
                                     occluder: None,
                                     material_name: key.material.clone(),
                                     no_shadow_caster: key.no_shadow_caster,
+                                    caster_radius: Some(caster_radius),
                                     detail,
                                     lod: None,
                                     room_ramp: room_ramp.clone(),
@@ -5419,6 +5436,7 @@ pub fn show_area(
                                 bevy::camera::visibility::RenderLayers::layer(0),
                                 viewer::uber::RoomLighting(room_ramp.clone()),
                                 detail,
+                                viewer_lighting::shadow_casters::ShadowCasterRadius(caster_radius),
                             ));
                             if let Some(aabb) = aabb {
                                 spawned.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -5450,6 +5468,7 @@ pub fn show_area(
                                 occluder: None,
                                 material_name: key.material.clone(),
                                 no_shadow_caster: key.no_shadow_caster,
+                                caster_radius: None,
                                 detail: c.detail,
                                 lod: None,
                                 room_ramp: c.room_ramp,
@@ -6865,6 +6884,9 @@ pub fn stream_prop_tier(
             }
             if let Some(lod) = &bp.lod {
                 spawned.insert(lod.clone());
+            }
+            if let Some(radius) = bp.caster_radius {
+                spawned.insert(viewer_lighting::shadow_casters::ShadowCasterRadius(radius));
             }
             let tiny_clutter = bp
                 .aabb
@@ -13046,6 +13068,7 @@ mod m4_tests {
             occluder: None,
             material_name: None,
             no_shadow_caster: false,
+            caster_radius: None,
             detail: PropDetail::new(&Box3::new([0.0; 3], [1.0; 3]), (0.0, 1.0)),
             lod: None,
             room_ramp: viewer::uber::SwtorRoomHandle {

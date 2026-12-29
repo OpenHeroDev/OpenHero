@@ -14,6 +14,8 @@
 //! state. The light levels come from `data/tuning/lighting.txt` and change
 //! while the program runs.
 
+pub mod shadow_casters;
+
 use bevy::light::cluster::{ClusterConfig, ClusterFarZMode};
 use bevy::prelude::*;
 use swtor_world::regions::{EnviroRegions, SceneAir};
@@ -387,7 +389,8 @@ pub struct LightingPlugin;
 
 impl Plugin for LightingPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LightFocus>()
+        app.add_plugins(shadow_casters::plugin)
+            .init_resource::<LightFocus>()
             .init_resource::<LightRoom>()
             .init_resource::<FloorRooms>()
             .init_resource::<LampShadowLimit>()
