@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
+use viewer::state::FreeShot;
 
 /// Unique identifier for a tracked combat projectile transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,6 +37,10 @@ pub struct ProjectileTriggerEvent {
     pub ability: AbilityId,
     pub projectile_name: String,
     pub position: Vec3,
+    /// Where the projectile was just before `position`.
+    pub came_from: Vec3,
+    /// Set for a shot without a target (see [`ProjectileOracle::mark_free`]).
+    pub free: Option<FreeShot>,
 }
 
 /// Active projectile flight state stored inside [`ProjectileOracle`].
@@ -57,6 +62,8 @@ pub struct TrackedProjectile {
     /// launched effect projectile sets its destination itself (see
     /// [`ProjectileOracle::set_destination`]).
     pub track_target: bool,
+    /// Set for a shot without a target (see [`ProjectileOracle::mark_free`]).
+    pub free: Option<FreeShot>,
 }
 
 /// Central registry tracking active combat projectiles by transaction ID.
@@ -113,6 +120,7 @@ impl ProjectileOracle {
                 },
                 near_fired: false,
                 track_target: true,
+                free: None,
             },
         );
         tx_id
@@ -198,6 +206,16 @@ impl ProjectileOracle {
         )
     }
 
+    /// Marks a projectile as a shot without a target. Its arrival is no hit on
+    /// a body, so it never reaches [`Self::recent_impacts`] and lets go of no
+    /// held hit. Its other events carry the mark.
+    pub fn mark_free(&mut self, tx_id: ProjectileTransactionId, shot: FreeShot) {
+        if let Some(p) = self.active.get_mut(&tx_id) {
+            p.free = Some(shot);
+            p.target = None;
+        }
+    }
+
     /// Moves a launched projectile's destination.
     pub fn set_destination(&mut self, tx_id: ProjectileTransactionId, pos: Vec3) {
         if let Some(p) = self.active.get_mut(&tx_id) {
@@ -229,6 +247,11 @@ impl ProjectileOracle {
     /// Removes a projectile from the oracle without emitting further events.
     pub fn unregister(&mut self, tx_id: ProjectileTransactionId) -> bool {
         self.active.remove(&tx_id).is_some()
+    }
+
+    /// Every projectile in flight.
+    pub fn in_flight(&self) -> impl Iterator<Item = &TrackedProjectile> {
+        self.active.values()
     }
 
     /// Returns the number of currently tracked projectiles.
@@ -280,11 +303,13 @@ impl ProjectileOracle {
                     ability: proj.ability,
                     projectile_name: proj.projectile_name.clone(),
                     position: proj.position,
+                    came_from: proj.position,
+                    free: proj.free,
                 });
             }
 
             if dist <= step_dist.max(0.15) {
-                proj.position = proj.target_pos;
+                let came_from = std::mem::replace(&mut proj.position, proj.target_pos);
                 let ev = ProjectileTriggerEvent {
                     tx_id,
                     kind: ProjectileTriggerKind::Collide,
@@ -293,9 +318,13 @@ impl ProjectileOracle {
                     ability: proj.ability,
                     projectile_name: proj.projectile_name.clone(),
                     position: proj.target_pos,
+                    came_from,
+                    free: proj.free,
                 };
                 self.pending_events.push(ev.clone());
-                self.recent_impacts.push(ev);
+                if ev.free.is_none() {
+                    self.recent_impacts.push(ev);
+                }
                 finished.push(tx_id);
             } else if proj.age >= proj.timeout_secs {
                 let ev = ProjectileTriggerEvent {
@@ -306,9 +335,13 @@ impl ProjectileOracle {
                     ability: proj.ability,
                     projectile_name: proj.projectile_name.clone(),
                     position: proj.position,
+                    came_from: proj.position,
+                    free: proj.free,
                 };
                 self.pending_events.push(ev.clone());
-                self.recent_impacts.push(ev);
+                if ev.free.is_none() {
+                    self.recent_impacts.push(ev);
+                }
                 finished.push(tx_id);
             } else {
                 proj.position += delta / dist * step_dist;
@@ -374,6 +407,41 @@ mod tests {
         let evs = oracle.drain_events();
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].kind, ProjectileTriggerKind::Collide);
+        assert_eq!(oracle.active_count(), 0);
+    }
+
+    #[test]
+    fn a_shot_without_a_target_arrives_but_is_no_hit() {
+        let mut oracle = ProjectileOracle::default();
+        let end = Vec3::new(0.0, 8.0, 6.0);
+        let shot = FreeShot {
+            point: end,
+            surface: true,
+        };
+        let tx = oracle.register(
+            EntityId(1),
+            Some(EntityId(2)),
+            AbilityId(42),
+            "blaster_bolt",
+            Vec3::ZERO,
+            end,
+            40.0,
+            0.0,
+            5.0,
+        );
+        oracle.mark_free(tx, shot);
+        // The old target moves, and the shot does not follow it.
+        let old_target = |_| Some(Vec3::new(50.0, 0.0, 0.0));
+        oracle.step(0.2, old_target);
+        oracle.step(0.2, old_target);
+        let evs = oracle.drain_events();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, ProjectileTriggerKind::Collide);
+        assert_eq!(evs[0].target, None);
+        assert_eq!(evs[0].free, Some(shot));
+        assert!(evs[0].position.distance(end) < 1e-4);
+        assert!(evs[0].came_from.distance(end) > 1.0);
+        assert!(oracle.drain_impacts().is_empty(), "no body was hit");
         assert_eq!(oracle.active_count(), 0);
     }
 

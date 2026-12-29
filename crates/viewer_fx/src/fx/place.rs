@@ -682,6 +682,9 @@ pub(super) struct LaunchOrder {
     pub(super) start_offset: f32,
     /// Metres.
     pub(super) near_distance: f32,
+    /// Set for a shot without a target. The projectile then flies to the
+    /// effect's `ground_pos`.
+    pub(super) free: Option<viewer::state::FreeShot>,
 }
 
 /// Launches an effect's projectile the client's way: a carrier object
@@ -747,6 +750,9 @@ pub(super) fn launch_carrier(
         order.near_distance,
         timeout,
     );
+    if let Some(shot) = order.free {
+        oracle.mark_free(tx, shot);
+    }
     let tf = Transform::from_translation(start).with_rotation(projectile_rotation(vel));
     let c = commands.spawn((tf, Visibility::Visible, FxNode)).id();
     inst.owned.push(c);

@@ -952,6 +952,7 @@ pub fn new_game(scripted: bool) -> Game {
         action_hitstop_secs: 0.0,
         action_reticle_pulse: 0.0,
         action_soft_aim_yaw: None,
+        free_shot: None,
         action_weapon_drawn: false,
         action_double_tap: viewer::DoubleTapDodge::default(),
         action_ground_held: None,

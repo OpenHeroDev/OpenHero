@@ -3,6 +3,7 @@
 use super::*;
 use crate::spawn_ledger::{Fall, SpawnLedger};
 use play::CoverOrder;
+use play::rotation::View as _;
 use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
 use viewer_area::area_stream::object_use;
@@ -41,6 +42,9 @@ pub fn read_input(
     } else {
         time.delta_secs()
     };
+    // This comes before every early return below. The style is changed in the
+    // Preferences window, and the camera has to move while it is still open.
+    ease_shoulder(g, dt);
     // Keep the ability queue window synced to the options menu (`gameplay.txt`).
     g.queue
         .set_window(u64::from(g.menu.gameplay.ability_queue_ms.min(1000)));
@@ -135,23 +139,7 @@ pub fn read_input(
     }
     for k in keys.get_just_pressed() {
         g.mapper.press(Source::Key(key_name(*k)));
-        // Optional ESO-style double-tap W/A/S/D Roll Dodge in Action Mode.
-        if action_camera(g) && g.world.rules.dodge && g.menu.gameplay.action_double_tap_dodge {
-            let dir = match k {
-                KeyCode::KeyW => Some((0i8, 1i8)),
-                KeyCode::KeyS => Some((0, -1)),
-                KeyCode::KeyA => Some((-1, 0)),
-                KeyCode::KeyD => Some((1, 0)),
-                _ => None,
-            };
-            if let Some(d) = dir
-                && let Some((dx, dy)) = g.action_double_tap.tap(d, g.world.now)
-            {
-                drop_charge(g);
-                let (x, y) = camera_relative(dx, dy, g.rig.yaw);
-                g.queued.push(Intent::Dodge { x, y });
-            }
-        }
+        double_tap(g, *k, real.elapsed().as_millis() as u64);
     }
     for k in keys.get_just_released() {
         g.mapper.release(Source::Key(key_name(*k)));
@@ -2718,6 +2706,61 @@ fn raise_guard(g: &mut Game, f: &Frame) {
     }
 }
 
+/// A movement key goes down at `now_ms` of real time. The second quick press
+/// of the same key rolls that way, as the camera sees it, whichever other
+/// keys are held. The movement keys are always W, A, S and D.
+fn double_tap(g: &mut Game, key: KeyCode, now_ms: u64) {
+    if !action_camera(g) || !g.world.rules.dodge || !g.menu.gameplay.action_double_tap_dodge {
+        return;
+    }
+    let dir = match key {
+        KeyCode::KeyW => (0, 1),
+        KeyCode::KeyS => (0, -1),
+        KeyCode::KeyA => (-1, 0),
+        KeyCode::KeyD => (1, 0),
+        _ => return,
+    };
+    if let Some((dx, dy)) = g.action_double_tap.tap(dir, now_ms) {
+        drop_charge(g);
+        let (x, y) = camera_relative(dx, dy, g.rig.yaw);
+        g.queued.push(Intent::Dodge { x, y });
+    }
+}
+
+/// Clears everything that only the action camera shows or remembers, when
+/// the player enters or leaves it.
+pub fn reset_action_camera(g: &mut Game) {
+    g.action_ground_held = None;
+    g.action_camera_shake = 0.0;
+    g.action_camera_shake_phase = 0.0;
+    g.action_hitstop_secs = 0.0;
+    g.action_fov_kick.offset_deg = 0.0;
+    g.action_soft_aim_yaw = None;
+    g.action_reticle_pulse = 0.0;
+    g.reticle_bloom = 0.0;
+    g.cover_mark = None;
+    g.free_shot = None;
+    g.action_double_tap.reset();
+}
+
+/// Moves the camera sideways to where the settings of the current camera put
+/// it: over a shoulder in the action camera, and in the middle in the classic
+/// one unless the player moved it.
+fn ease_shoulder(g: &mut Game, dt: f32) {
+    let offset = g.menu.gameplay.action_shoulder_offset.abs();
+    g.rig
+        .set_shoulder_offset(if g.menu.gameplay.action_shoulder_left {
+            -offset
+        } else {
+            offset
+        });
+    g.rig.vertical_offset = g.menu.gameplay.action_vertical_offset;
+    g.rig.plain_shoulder = g.menu.gameplay.camera_side_offset;
+    g.rig.plain_vertical = g.menu.gameplay.camera_vertical_offset;
+    g.rig.shoulder_swap_rate = viewer::tune::ActionMode::current().shoulder_swap_rate;
+    g.rig.update_shoulder(dt);
+}
+
 /// Rolls the way the player moves, or backwards when they stand still.
 fn roll(g: &mut Game) {
     drop_charge(g);
@@ -2943,23 +2986,92 @@ pub fn ensure_action_bars_populated(g: &mut Game) {
     g.action_bar_pool = pool;
 }
 
+/// Whether a press of `ability` would do something now, and if not, why. The
+/// quickbars, the rotation and the ability wheel can all ask this. An attack
+/// that may go off without a target is not refused for the lack of one, or
+/// for one it cannot strike.
+pub fn check_press(g: &Game, ability: AbilityId) -> Result<(), Refusal> {
+    let w = &g.world;
+    match aim_for(g, ability) {
+        aim @ Aim::Facing(_) if attacks_freely(g, ability) => {
+            w.check_aim(PLAYER, ability, aim).map(|_| ())
+        }
+        _ => w.check(PLAYER, ability, w.unit(PLAYER).and_then(|u| u.target)),
+    }
+}
+
+/// Whether a press of `ability` now sends an attack along the crosshair and
+/// not at a target.
+pub fn along_crosshair(g: &Game, ability: AbilityId) -> bool {
+    attacks_freely(g, ability) && matches!(aim_for(g, ability), Aim::Facing(_))
+}
+
+/// What the one-button rotation would use now.
+pub fn next_in_rotation(g: &Game) -> Option<AbilityId> {
+    let view = g.world.view(PLAYER);
+    if action_camera(g) && g.world.rules.free_aim {
+        g.rotation.next(&FreeAimView { game: g, view })
+    } else {
+        g.rotation.next(&view)
+    }
+}
+
+/// The rotation's view of the fight with free aim on. It differs from the
+/// sim's own only for attacks that go off along the crosshair.
+struct FreeAimView<'a> {
+    game: &'a Game,
+    view: sim::View<'a>,
+}
+
+impl play::rotation::View for FreeAimView<'_> {
+    fn ready(&self, a: AbilityId) -> bool {
+        if along_crosshair(self.game, a) {
+            check_press(self.game, a).is_ok()
+        } else {
+            self.view.ready(a)
+        }
+    }
+    fn in_range(&self, a: AbilityId) -> bool {
+        along_crosshair(self.game, a) || self.view.in_range(a)
+    }
+    fn resource(&self) -> f32 {
+        self.view.resource()
+    }
+    fn self_health(&self) -> f32 {
+        self.view.self_health()
+    }
+    fn target_health(&self) -> Option<f32> {
+        self.view.target_health()
+    }
+    fn has_buff(&self, b: AbilityId) -> bool {
+        self.view.has_buff(b)
+    }
+    fn target_has_debuff(&self, d: AbilityId) -> bool {
+        self.view.target_has_debuff(d)
+    }
+    fn enemies_near_target(&self) -> u32 {
+        self.view.enemies_near_target()
+    }
+    fn busy(&self) -> bool {
+        self.view.busy()
+    }
+}
+
 struct SimUmbrellaCtx<'a> {
-    world: &'a World,
+    game: &'a Game,
 }
 
 impl play::bar::UmbrellaContext for SimUmbrellaCtx<'_> {
     fn ready(&self, ability: AbilityId) -> bool {
-        let target = self.world.unit(PLAYER).and_then(|u| u.target);
         !matches!(
-            self.world.check(PLAYER, ability, target),
+            check_press(self.game, ability),
             Err(Refusal::Cooling | Refusal::Locked | Refusal::Cost | Refusal::Stacks)
         )
     }
 
     fn in_range(&self, ability: AbilityId) -> bool {
-        let target = self.world.unit(PLAYER).and_then(|u| u.target);
         !matches!(
-            self.world.check(PLAYER, ability, target),
+            check_press(self.game, ability),
             Err(Refusal::OutOfRange
                 | Refusal::TooClose
                 | Refusal::OutOfArc
@@ -2968,8 +3080,8 @@ impl play::bar::UmbrellaContext for SimUmbrellaCtx<'_> {
     }
 
     fn target_health_pct(&self) -> Option<f32> {
-        let t = self.world.unit(PLAYER)?.target?;
-        let u = self.world.unit(t)?;
+        let w = &self.game.world;
+        let u = w.unit(w.unit(PLAYER)?.target?)?;
         (u.max_hp > 0).then(|| (u.hp as f32 / u.max_hp as f32).clamp(0.0, 1.0))
     }
 }
@@ -3009,6 +3121,7 @@ pub fn act(g: &mut Game, f: &Frame) {
             // The action camera belongs to the action style.
             Action::ToggleActionCamera if g.style == CombatStyle::Action => {
                 let_go(g);
+                reset_action_camera(g);
                 g.rig.toggle();
             }
             Action::SwapShoulder if g.rig.mode == Mode::Action => {
@@ -3060,7 +3173,7 @@ pub fn act(g: &mut Game, f: &Frame) {
             Action::Rotation => {
                 if eso_dual_bar {
                     g.action_weapon_drawn = true;
-                    let ctx = SimUmbrellaCtx { world: &g.world };
+                    let ctx = SimUmbrellaCtx { game: g };
                     if let Some(id) = g.action_bars.resolve_slot(5, &g.action_bar_pool, &ctx) {
                         if g.world.ability(id).is_some_and(is_ground_ability)
                             && g.menu.gameplay.quick_cast_ground
@@ -3117,7 +3230,7 @@ pub fn act(g: &mut Game, f: &Frame) {
                             || (slot == 4 && f.held.contains(&Action::Slot { bar: 0, slot: 3 })));
                     let local_slot = if lb_rb_chord { 5 } else { slot as usize };
                     g.bar_keys.push((local_slot as u8 + 1, true));
-                    let ctx = SimUmbrellaCtx { world: &g.world };
+                    let ctx = SimUmbrellaCtx { game: g };
                     if let Some(id) =
                         g.action_bars
                             .resolve_slot(local_slot, &g.action_bar_pool, &ctx)
@@ -3306,7 +3419,7 @@ pub fn act(g: &mut Game, f: &Frame) {
             Action::Attack => {
                 if charges_attacks(g) {
                     let basic = g.basic;
-                    let attack_aim = aim_for(g, basic);
+                    let attack_aim = swing_aim(g, basic);
                     if let Some(ev) = g.attack_charge.release(g.world.now) {
                         match ev {
                             play::attack::AttackEvent::LightAttack => {
@@ -3437,20 +3550,6 @@ pub fn steer(g: &mut Game, f: &Frame, dt: f32) {
         return;
     }
     let tuned = viewer::tune::Movement::current();
-    // Sync Action Mode shoulder/vertical offsets and ease the horizontal shoulder smoothly.
-    let action_tuned = viewer::tune::ActionMode::current();
-    let raw_off = g.menu.gameplay.action_shoulder_offset.abs();
-    let signed_off = if g.menu.gameplay.action_shoulder_left {
-        -raw_off
-    } else {
-        raw_off
-    };
-    g.rig.set_shoulder_offset(signed_off);
-    g.rig.vertical_offset = g.menu.gameplay.action_vertical_offset;
-    g.rig.plain_shoulder = g.menu.gameplay.camera_side_offset;
-    g.rig.plain_vertical = g.menu.gameplay.camera_vertical_offset;
-    g.rig.shoulder_swap_rate = action_tuned.shoulder_swap_rate;
-    g.rig.update_shoulder(dt);
     // The camera eases to the distance the wheel asked for.
     let k = if tuned.camera_zoom_rate > 0.0 {
         1.0 - (-tuned.camera_zoom_rate * dt).exp()
@@ -3815,7 +3914,7 @@ fn ground_on_target(g: &Game, ability: AbilityId) -> Option<Aim> {
 pub fn fire(g: &mut Game, p: Press) {
     let ability = match p {
         Press::Ability(a) => Some(a),
-        Press::Rotation => g.rotation.next(&g.world.view(PLAYER)),
+        Press::Rotation => next_in_rotation(g),
         Press::Item(_) => None,
     };
     let Some(ability) = ability else { return };
@@ -3905,6 +4004,12 @@ pub fn fire(g: &mut Game, p: Press) {
     {
         let to = |p: [i32; 3]| p.map(|v| v as f32);
         g.action_soft_aim_yaw = Some(targeting::face_yaw(to(me.position), to(tu.position)));
+    }
+    if matches!(aim, Aim::Facing(_)) && attacks_freely(g, ability) {
+        // The character faces the crosshair, not the target of an older
+        // attack.
+        g.action_soft_aim_yaw = None;
+        g.action_weapon_drawn = true;
     }
     g.queued.push(Intent::Use { ability, aim });
 }
@@ -4032,15 +4137,82 @@ pub fn ground_aim(
     g.ground_point = Some([hit.x, hit.y, hit.z]);
 }
 
+/// Whether an attack with `ability` may go along the crosshair and strike
+/// nothing. The free aim rule allows that in the action camera for abilities
+/// that do damage at a distance or in melee. It does not allow it for leaps
+/// and pulls, which need someone to go to or to fetch.
+fn attacks_freely(g: &Game, ability: AbilityId) -> bool {
+    action_camera(g)
+        && g.world.rules.free_aim
+        && g.world.ability(ability).is_some_and(|d| {
+            harms(&g.world, d) && d.range > 0 && !d.leap && !d.pull && !is_ground_ability(d)
+        })
+}
+
+/// Whether an ability hurts an enemy it strikes, at once or over time.
+fn harms(w: &World, d: &sim::AbilityDef) -> bool {
+    d.heal.is_none() && d.target_rule != sim::TargetRule::Friendly && w.does_damage(d)
+}
+
+/// Whether `def` can strike `t` from where the player stands, by the sim's
+/// own reach. Cooldowns and costs do not count. `needs_sight` asks for a
+/// clear line even when the ability does not.
+fn can_strike(w: &World, def: &sim::AbilityDef, t: EntityId, needs_sight: bool) -> bool {
+    use sim::Sight as _;
+    let (Some(me), Some(u)) = (w.unit(PLAYER), w.unit(t)) else {
+        return false;
+    };
+    if !u.alive() || !me.opposes(u) {
+        return false;
+    }
+    let d2: i64 = (0..3)
+        .map(|i| (i64::from(me.position[i]) - i64::from(u.position[i])).pow(2))
+        .sum();
+    let near = i64::from(def.min_range.max(0));
+    if d2 > i64::from(w.reach_of(PLAYER, def)).pow(2) || d2 < near * near {
+        return false;
+    }
+    if !needs_sight && !def.flags.requires_line_of_sight {
+        return true;
+    }
+    // The sim looks for an enemy in cover at the height it crouches at.
+    let mut seen = u.position;
+    if u.in_cover {
+        seen[2] -= sim::SIGHT_EYE_HEIGHT_CM - sim::CROUCHED_SIGHT_HEIGHT_CM;
+    }
+    !w.sight
+        .as_ref()
+        .is_some_and(|s| s.blocked(me.position, seen))
+}
+
 /// Where an ability goes. The classic camera: the current target. The
 /// action camera: the locked target, or the one under the crosshair if it is
 /// in the ability's reach, else the way the camera looks. The sim uses that
-/// direction only with the free aim rule.
+/// direction only with the free aim rule. With that rule an attack also goes
+/// the way the camera looks when it cannot strike the locked target.
 pub fn aim_for(g: &Game, ability: AbilityId) -> Aim {
+    aim_with(g, ability, false)
+}
+
+/// Where a light or heavy attack goes. The sim asks for a clear line for
+/// each of them, whatever the ability's record says.
+fn swing_aim(g: &Game, ability: AbilityId) -> Aim {
+    aim_with(g, ability, true)
+}
+
+fn aim_with(g: &Game, ability: AbilityId, needs_sight: bool) -> Aim {
     if g.rig.mode == Mode::Classic {
         return Aim::None;
     }
     let w = &g.world;
+    if attacks_freely(g, ability)
+        && let Some(def) = w.ability(ability)
+    {
+        return match g.soft.current {
+            Some(t) if can_strike(w, def, t, needs_sight) => Aim::Target(t),
+            _ => Aim::Facing(g.rig.forward()),
+        };
+    }
     let reach = w.ability(ability).map_or(0, |a| a.range) as i64;
     let in_reach = |t: EntityId| {
         let (Some(me), Some(u)) = (w.unit(PLAYER), w.unit(t)) else {
@@ -4095,9 +4267,155 @@ pub fn candidates(w: &World) -> Vec<Candidate> {
 
 /// Where the crosshair's ray starts and the way it goes, in Bevy's space.
 fn crosshair_ray(g: &Game, walk: &Walk) -> (Vec3, Vec3) {
+    ray_of(&g.rig, g, walk)
+}
+
+fn ray_of(rig: &play::camera::Rig, g: &Game, walk: &Walk) -> (Vec3, Vec3) {
     let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
-    let (eye, look, _) = camera_view(&g.rig, feet, &walk.collision);
+    let (eye, look, _) = camera_view(rig, feet, &walk.collision);
     (eye, (look - eye).normalize_or_zero())
+}
+
+/// The place under the crosshair that a shot along `way` goes to. `way` is in
+/// the sim's axes, with any length. The camera may have turned a little since
+/// the shot was asked for, so the crosshair is put back to `way` first.
+/// `reach` is the ability's, in metres from the character's feet, which is
+/// where the sim measures from.
+fn shot_point(g: &Game, walk: &Walk, way: [f32; 3], reach: f32) -> FreeShot {
+    let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+    let nowhere = FreeShot {
+        point: feet,
+        surface: false,
+    };
+    let way = Vec3::from(way).normalize_or_zero();
+    if way == Vec3::ZERO {
+        return nowhere;
+    }
+    let rig = play::camera::Rig {
+        yaw: way.x.atan2(way.y),
+        pitch: way.z.clamp(-1.0, 1.0).asin(),
+        ..g.rig
+    };
+    let (eye, dir) = ray_of(&rig, g, walk);
+    if dir == Vec3::ZERO {
+        return nowhere;
+    }
+    // What stands between the camera and the character does not count, so the
+    // ray starts beside the character's head. A wall between the head and
+    // that place would be passed through, so there it starts at the head.
+    let head = feet + Vec3::Y * play::camera::EYE_HEIGHT;
+    let beside = eye + dir * (head - eye).dot(dir).max(0.0);
+    let area = &walk.collision;
+    let start = if area
+        .segment_hit(bevy_to_area(head), bevy_to_area(beside))
+        .is_some()
+    {
+        head
+    } else {
+        beside
+    };
+    // How far along the ray the ability's reach ends.
+    let from_feet = start - feet;
+    let half = from_feet.dot(dir);
+    let inside = half * half - from_feet.length_squared() + reach * reach;
+    let length = if inside > 0.0 {
+        (inside.sqrt() - half).max(0.0)
+    } else {
+        0.0
+    };
+    if area.is_empty() {
+        // The practice arena is a flat floor with no collision of its own.
+        let down = (feet.y - start.y) / dir.y;
+        return if dir.y < 0.0 && (0.0..=length).contains(&down) {
+            FreeShot {
+                point: start + dir * down,
+                surface: true,
+            }
+        } else {
+            FreeShot {
+                point: start + dir * length,
+                surface: false,
+            }
+        };
+    }
+    // A piece at a time, so a long ray does not gather the whole area. The
+    // pieces overlap a little, so that nothing slips through between two.
+    const PIECE: f32 = 4.0;
+    const OVERLAP: f32 = 0.01;
+    let mut done = 0.0;
+    while done < length {
+        let end = (done + PIECE).min(length);
+        let from = start + dir * (done - OVERLAP).max(0.0);
+        let to = start + dir * end;
+        if let Some(hit) = area.segment_hit(bevy_to_area(from), bevy_to_area(to)) {
+            return FreeShot {
+                point: area_to_bevy(hit.point),
+                surface: true,
+            };
+        }
+        done = end;
+    }
+    FreeShot {
+        point: start + dir * length,
+        surface: false,
+    }
+}
+
+/// Sets [`Game::free_shot`] after a sim step. A cast or a channel keeps the
+/// place it had when it started.
+fn follow_free_shot(g: &mut Game, walk: &Walk) {
+    let Some(way) = g.world.free_shot(PLAYER) else {
+        g.free_shot = None;
+        return;
+    };
+    let used = g.world.events.iter().rev().find_map(|e| match e {
+        Event::Used { by, ability, .. } if *by == PLAYER => Some(*ability),
+        _ => None,
+    });
+    let Some(def) = used.and_then(|a| g.world.ability(a)) else {
+        return;
+    };
+    // Another ability leaves the attack before it as it was.
+    if harms(&g.world, def) {
+        // A cone in front of its user has its reach in the cone.
+        let reach = match def.aoe {
+            sim::AoE::Cone { range_cm, .. } if def.range == 0 => range_cm,
+            _ => g.world.reach_of(PLAYER, def),
+        };
+        g.free_shot = Some(shot_point(
+            g,
+            walk,
+            way.map(|v| v as f32),
+            reach as f32 / 100.0,
+        ));
+    }
+}
+
+/// Who an attack along the crosshair was drawn at: nobody when it has no
+/// target, else the first unit it reached in this step. An attack that lands
+/// later gives its target as `ahead`, the unit that stood in its way.
+fn struck_along(w: &World, ability: AbilityId, ahead: Option<EntityId>) -> Option<EntityId> {
+    if w.free_shot(PLAYER).is_some() {
+        return None;
+    }
+    w.events
+        .iter()
+        .find_map(|e| match *e {
+            Event::Hit {
+                by, on, ability: a, ..
+            }
+            | Event::Blocked {
+                by, on, ability: a, ..
+            }
+            | Event::Defended {
+                by, on, ability: a, ..
+            }
+            | Event::Resisted {
+                by, on, ability: a, ..
+            } if by == PLAYER && a == ability => Some(on),
+            _ => None,
+        })
+        .or(ahead)
 }
 
 /// How near the crosshair's ray passes to the head joint for a headshot, in
@@ -5129,7 +5447,7 @@ pub fn step(
                 intents.push((PLAYER, Intent::HeavyChargeStart));
             }
             play::attack::AttackEvent::FullHeavyAttack { charge_ms } => {
-                let attack_aim = aim_for(g, basic);
+                let attack_aim = swing_aim(g, basic);
                 intents.push((
                     PLAYER,
                     Intent::HeavyAttack {
@@ -5178,11 +5496,32 @@ pub fn step(
             Intent::Use { .. } | Intent::LightAttack { .. } | Intent::HeavyAttack { .. }
         )
     });
-    if attacks
-        && action_camera(g)
-        && g.world
-            .unit(PLAYER)
-            .is_some_and(|u| u.cover_facing_deg.is_some())
+    // An attack along the crosshair turns the character that way too.
+    let along = intents.iter().rev().find_map(|(_, i)| match *i {
+        Intent::Use {
+            ability,
+            aim: Aim::Facing(way),
+        }
+        | Intent::LightAttack {
+            ability,
+            aim: Aim::Facing(way),
+        }
+        | Intent::HeavyAttack {
+            ability,
+            aim: Aim::Facing(way),
+            ..
+        } if attacks_freely(g, ability) => Some((ability, way)),
+        _ => None,
+    });
+    if along.is_some() {
+        g.action_soft_aim_yaw = None;
+    }
+    if along.is_some()
+        || (attacks
+            && action_camera(g)
+            && g.world
+                .unit(PLAYER)
+                .is_some_and(|u| u.cover_facing_deg.is_some()))
     {
         g.facing = g.rig.yaw;
     }
@@ -5265,6 +5604,14 @@ pub fn step(
     crate::exhaustion::step(g, area_id);
     let (was_casting, was_leaping) = g.world.unit(PLAYER).map_or((None, false), |u| {
         (u.caster.activating, u.leaping.is_some())
+    });
+    // The unit in the way of an attack along the crosshair, before it moves.
+    let along = along.map(|(ability, way)| {
+        let reach = g
+            .world
+            .ability(ability)
+            .map_or(0, |d| g.world.reach_of(PLAYER, d));
+        (ability, g.world.along(PLAYER, reach, way))
     });
     g.world.step(&intents);
     let shots = player_shots(&g.world, was_casting);
@@ -5627,6 +5974,10 @@ pub fn step(
     g.action_telegraphs
         .retain(|t| t.until_ms > now && g.world.unit(t.by).is_some_and(|u| u.alive()));
     let action_tuned = viewer::tune::ActionMode::current();
+    follow_free_shot(g, &walk);
+    // The attack along the crosshair, and who it is drawn at. The target the
+    // player had before is not touched by it.
+    let along = along.map(|(ability, ahead)| (ability, struck_along(&g.world, ability, ahead)));
     for e in &g.world.events {
         match *e {
             Event::CastBroken { by, ability } => {
@@ -5838,6 +6189,10 @@ pub fn step(
                 });
                 let target = if self_only {
                     Some(by)
+                } else if let Some((_, struck)) =
+                    along.filter(|(a, _)| by == PLAYER && *a == ability)
+                {
+                    struck
                 } else {
                     g.world.unit(by).and_then(|u| u.target)
                 };
@@ -5951,6 +6306,13 @@ pub fn step(
                 } else {
                     None
                 }
+            } else if caster == PLAYER
+                && target.is_none()
+                && let Some(shot) = g
+                    .free_shot
+                    .filter(|_| along.is_some_and(|(a, _)| a == ability))
+            {
+                Some(shot.point)
             } else if caster == PLAYER && target.is_none() {
                 g.world.unit(PLAYER).map(|u| {
                     let p = to_bevy(u.position);
@@ -6064,6 +6426,9 @@ pub fn step(
             }
             Event::CastBroken { by, ability } => {
                 format!("#{} {} broken off", by.0, name_of(ability))
+            }
+            Event::BlockBuilt { who, amount } => {
+                format!("#{} built {} by blocking", who.0, amount / 100)
             }
             Event::Whiffed { ability, .. } => format!("{} hit nothing", name_of(ability)),
             Event::Hook { by, event, .. } => format!("#{} runs script event {event}", by.0),
@@ -8550,6 +8915,7 @@ mod action_control_tests {
         g.menu.gameplay = input::options::Gameplay::default();
         g.menu.gameplay.action_hold_repeat_light = false;
         g.menu.gameplay.ability_wheel = true;
+        g.menu.gameplay.action_double_tap_dodge = true;
         g.rig.mode = Mode::Action;
         g.rig.cursor_free = false;
         g.rig.cursor_released = false;
@@ -8984,5 +9350,342 @@ mod action_control_tests {
         me(&mut g).stunned_until = 0;
         g.flash_window_open = true;
         assert!(!wheel_allowed(&g));
+    }
+
+    /// The program's input system on `g`, without a window.
+    fn input_app(g: Game) -> App {
+        let mut app = App::new();
+        app.insert_resource(g)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<bevy::input::mouse::AccumulatedMouseScroll>()
+            .init_resource::<Time>()
+            .init_resource::<Time<Real>>()
+            .add_message::<AppExit>();
+        app
+    }
+
+    /// One frame of input, `ms` after the last, in which `keys` go down.
+    fn input_frame(app: &mut App, ms: u64, keys: &[KeyCode]) {
+        use bevy::ecs::system::RunSystemOnce;
+        let passed = std::time::Duration::from_millis(ms);
+        let world = app.world_mut();
+        world.resource_mut::<Time>().advance_by(passed);
+        world.resource_mut::<Time<Real>>().advance_by(passed);
+        let mut input = world.resource_mut::<ButtonInput<KeyCode>>();
+        input.release_all();
+        input.clear();
+        for key in keys {
+            input.press(*key);
+        }
+        world.run_system_once(read_input).unwrap();
+    }
+
+    fn rolls(app: &mut App) -> Vec<(f32, f32)> {
+        std::mem::take(&mut app.world_mut().resource_mut::<Game>().queued)
+            .into_iter()
+            .filter_map(|i| match i {
+                Intent::Dodge { x, y } => Some((x, y)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_classic_camera_is_in_the_middle_behind_an_open_window() {
+        // The style is changed in the Preferences window, which stays open.
+        // Autoplay steers the player itself, and must not hold the camera.
+        let states: [fn(&mut Game); 5] = [
+            |_| {},
+            |g| g.flash_prefs_open = true,
+            |g| g.menu.open = true,
+            |g| g.creating = true,
+            |g| g.menu.gameplay.autoplay = true,
+        ];
+        for (n, state) in states.into_iter().enumerate() {
+            let mut app = input_app(game(GUN));
+            let side = |app: &App| {
+                let rig = app.world().resource::<Game>().rig;
+                camera_view(&rig, Vec3::ZERO, &Default::default()).0.x
+            };
+            for _ in 0..120 {
+                input_frame(&mut app, 16, &[]);
+            }
+            assert!(side(&app) > 0.5, "over the shoulder");
+            let mut game = app.world_mut().resource_mut::<Game>();
+            let g = &mut *game;
+            state(g);
+            // What a change to the Classic style does to the camera.
+            g.style = CombatStyle::Classic;
+            reset_action_camera(g);
+            g.rig.toggle();
+            for _ in 0..120 {
+                input_frame(&mut app, 16, &[]);
+            }
+            assert!(side(&app).abs() < 1e-4, "state {n}: {}", side(&app));
+        }
+    }
+
+    #[test]
+    fn the_camera_key_drops_what_only_the_action_camera_shows() {
+        let mut g = game(GUN);
+        g.action_camera_shake = 1.5;
+        g.action_fov_kick.offset_deg = 4.0;
+        g.action_soft_aim_yaw = Some(1.0);
+        g.free_shot = Some(FreeShot {
+            point: Vec3::ONE,
+            surface: false,
+        });
+        act(&mut g, &down(Action::ToggleActionCamera));
+        assert_eq!(g.rig.mode, Mode::Classic);
+        assert_eq!(
+            (g.action_camera_shake, g.action_fov_kick.offset_deg),
+            (0.0, 0.0)
+        );
+        assert!(g.action_soft_aim_yaw.is_none() && g.free_shot.is_none());
+    }
+
+    #[test]
+    fn two_quick_taps_roll_the_way_the_camera_sees_the_key() {
+        use KeyCode::{KeyA, KeyD, KeyW};
+        let mut app = input_app(game(BLADE));
+        input_frame(&mut app, 1_000, &[KeyW]);
+        input_frame(&mut app, 100, &[]);
+        input_frame(&mut app, 100, &[KeyW]);
+        assert_eq!(rolls(&mut app), [(0.0, 1.0)]);
+        // The next tap starts over.
+        input_frame(&mut app, 100, &[KeyW]);
+        assert!(rolls(&mut app).is_empty());
+        // Another key in between does too.
+        input_frame(&mut app, 1_000, &[KeyA]);
+        input_frame(&mut app, 50, &[KeyD]);
+        input_frame(&mut app, 50, &[KeyA]);
+        assert!(rolls(&mut app).is_empty());
+        // The camera looks along +x here, so right is -y.
+        app.world_mut().resource_mut::<Game>().rig.yaw = std::f32::consts::FRAC_PI_2;
+        input_frame(&mut app, 1_000, &[KeyD]);
+        input_frame(&mut app, 100, &[KeyD]);
+        let rolled = rolls(&mut app);
+        assert_eq!(rolled.len(), 1);
+        assert!(rolled[0].0.abs() < 1e-4 && (rolled[0].1 + 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_double_tap_counts_real_time_and_needs_its_rule_and_option() {
+        use KeyCode::KeyW;
+        // The sim's clock stands still through this whole test.
+        let mut app = input_app(game(BLADE));
+        input_frame(&mut app, 1_000, &[KeyW]);
+        input_frame(&mut app, 400, &[KeyW]);
+        assert!(rolls(&mut app).is_empty(), "too slow");
+        let off: [fn(&mut Game); 4] = [
+            |g| g.world.rules.dodge = false,
+            |g| g.menu.gameplay.action_double_tap_dodge = false,
+            |g| g.flash_prefs_open = true,
+            |g| {
+                g.style = CombatStyle::Classic;
+                g.rig.toggle();
+            },
+        ];
+        for (n, off) in off.into_iter().enumerate() {
+            let mut g = game(BLADE);
+            g.menu.gameplay.action_double_tap_dodge = true;
+            off(&mut g);
+            let mut app = input_app(g);
+            input_frame(&mut app, 1_000, &[KeyW]);
+            input_frame(&mut app, 100, &[KeyW]);
+            assert!(rolls(&mut app).is_empty(), "case {n}");
+        }
+    }
+
+    fn foe(g: &mut Game) -> &mut sim::Unit {
+        g.world.units.iter_mut().find(|u| u.id == FOE).unwrap()
+    }
+
+    fn goes_ahead(g: &Game, ability: AbilityId) -> bool {
+        matches!(aim_for(g, ability), Aim::Facing(_))
+    }
+
+    #[test]
+    fn an_attack_goes_to_a_target_it_can_strike_and_else_along_the_crosshair() {
+        let mut g = game(GUN);
+        assert!(goes_ahead(&g, GUN), "no target");
+        g.soft.lock_on(FOE);
+        assert_eq!(aim_for(&g, GUN), Aim::Target(FOE));
+        // 5 m is too far for the blade, which reaches 4 m.
+        assert!(goes_ahead(&g, BLADE));
+        let at = me(&mut g).position;
+        foe(&mut g).position = [at[0], at[1] + 3_100, at[2]];
+        assert!(goes_ahead(&g, GUN), "out of reach");
+        foe(&mut g).position = [at[0], at[1] + 500, at[2]];
+        let gun = |d: &sim::AbilityDef| d.id == GUN;
+        let i = g.world.abilities.iter().position(gun).unwrap();
+        g.world.abilities[i].min_range = 1_000;
+        assert!(goes_ahead(&g, GUN), "too close");
+        g.world.abilities[i].min_range = 0;
+        g.world.sight = Some(sim::SightHook::new(|_: [i32; 3], _: [i32; 3]| true));
+        g.world.abilities[i].flags.requires_line_of_sight = false;
+        assert_eq!(aim_for(&g, GUN), Aim::Target(FOE));
+        assert!(matches!(swing_aim(&g, GUN), Aim::Facing(_)));
+        g.world.abilities[i].flags.requires_line_of_sight = true;
+        assert!(goes_ahead(&g, GUN), "out of sight");
+        g.world.sight = None;
+        foe(&mut g).hp = 0;
+        assert!(goes_ahead(&g, GUN), "dead");
+    }
+
+    #[test]
+    fn a_locked_target_out_of_reach_keeps_leaps_and_the_plain_rules() {
+        let mut g = game(BLADE);
+        g.soft.lock_on(FOE);
+        let blade = |d: &sim::AbilityDef| d.id == BLADE;
+        let i = g.world.abilities.iter().position(blade).unwrap();
+        for (leap, pull, damage) in [(true, false, 100), (false, true, 100), (false, false, 0)] {
+            let def = &mut g.world.abilities[i];
+            (def.leap, def.pull, def.damage) = (leap, pull, damage);
+            assert_eq!(aim_for(&g, BLADE), Aim::Target(FOE));
+        }
+        let def = &mut g.world.abilities[i];
+        (def.leap, def.pull, def.damage) = (false, false, 100);
+        assert!(goes_ahead(&g, BLADE));
+        g.world.rules.free_aim = false;
+        assert_eq!(aim_for(&g, BLADE), Aim::Target(FOE));
+        g.rig.mode = Mode::Classic;
+        assert_eq!(aim_for(&g, BLADE), Aim::None);
+    }
+
+    #[test]
+    fn every_way_to_attack_works_with_nothing_targeted() {
+        let ahead = |i: &Intent| {
+            matches!(
+                i,
+                Intent::Use {
+                    ability: GUN,
+                    aim: Aim::Facing(_)
+                }
+            )
+        };
+        let mut g = game(GUN);
+        g.action_soft_aim_yaw = Some(2.0);
+        press(&mut g, Press::Ability(GUN));
+        assert!(g.queued.iter().any(ahead));
+        assert!(g.action_soft_aim_yaw.is_none() && g.action_weapon_drawn);
+
+        // The held attack asks this each tick.
+        assert!(g.world.check_aim(PLAYER, GUN, aim_for(&g, GUN)).is_ok());
+
+        // The one-button rotation, and what the quickbar shows.
+        g.rotation = play::rotation::Priority {
+            discipline: String::new(),
+            rules: vec![play::rotation::Rule {
+                ability: GUN,
+                when: vec![
+                    play::rotation::Condition::Ready,
+                    play::rotation::Condition::InRange,
+                ],
+            }],
+        };
+        assert_eq!(check_press(&g, GUN), Ok(()));
+        assert_eq!(next_in_rotation(&g), Some(GUN));
+        g.queued.clear();
+        press(&mut g, Press::Rotation);
+        assert!(g.queued.iter().any(ahead));
+        // A target out of reach does not stop it either.
+        foe(&mut g).position[1] += 9_000;
+        me(&mut g).target = Some(FOE);
+        assert_eq!(next_in_rotation(&g), Some(GUN));
+        g.world.rules.free_aim = false;
+        assert_ne!(check_press(&g, GUN), Ok(()));
+
+        // A light attack.
+        let mut g = game(GUN);
+        asks(&mut g, &down(Action::Attack));
+        let up = frame(&[], &[Action::Attack], &[]);
+        assert!(matches!(
+            asks(&mut g, &up)[..],
+            [Intent::LightAttack {
+                ability: GUN,
+                aim: Aim::Facing(_)
+            }]
+        ));
+    }
+
+    #[test]
+    fn a_shot_without_a_target_ends_where_the_crosshair_points() {
+        use fmt_swtor::math::V3;
+        use viewer::collision::{Collision, Triangle};
+        let mut g = game(GUN);
+        me(&mut g).position = [0, 0, 0];
+        g.rig.distance = 6.0;
+        g.rig.shoulder = 0.55;
+        // The practice arena has a floor and no collision.
+        let mut walk = Walk::default();
+        let down = shot_point(&g, &walk, [0.0, 0.8, -0.6], 30.0);
+        assert!(down.surface && down.point.y.abs() < 1e-3, "{down:?}");
+        assert!((down.point.x - 0.55).abs() < 1e-3 && down.point.z < 0.0);
+        let sky = shot_point(&g, &walk, [0.0, 0.6, 0.8], 30.0);
+        assert!(!sky.surface && sky.point.y > 20.0, "{sky:?}");
+        assert!((sky.point.length() - 30.0).abs() < 1e-2);
+
+        // Walls 10 m ahead and 1.5 m behind, where the camera would be.
+        let wall = |z: f32| {
+            let (low, high, side) = (-1.0, 40.0, 40.0);
+            [
+                Triangle::new(
+                    V3::new(-side, low, z),
+                    V3::new(side, low, z),
+                    V3::new(side, high, z),
+                ),
+                Triangle::new(
+                    V3::new(-side, low, z),
+                    V3::new(side, high, z),
+                    V3::new(-side, high, z),
+                ),
+            ]
+        };
+        walk.collision =
+            std::sync::Arc::new(Collision::from_triangles([wall(-10.0), wall(1.5)].concat()));
+        let hit = shot_point(&g, &walk, [0.0, 1.0, 0.0], 30.0);
+        assert!(hit.surface && (hit.point.z + 10.0).abs() < 1e-2, "{hit:?}");
+        // The wall is past a blade's reach.
+        let short = shot_point(&g, &walk, [0.0, 1.0, 0.0], 4.0);
+        assert!(!short.surface && short.point.z > -4.01, "{short:?}");
+        // Something between the camera and the character is passed over.
+        walk.collision =
+            std::sync::Arc::new(Collision::from_triangles([wall(-10.0), wall(0.2)].concat()));
+        let hit = shot_point(&g, &walk, [0.0, 1.0, 0.0], 30.0);
+        assert!((hit.point.z + 10.0).abs() < 1e-2, "{hit:?}");
+    }
+
+    #[test]
+    fn the_place_of_a_shot_is_set_with_the_attack_and_goes_with_a_target() {
+        let mut g = game(GUN);
+        let walk = Walk::default();
+        foe(&mut g).position[1] -= 9_000;
+        me(&mut g).target = Some(FOE);
+        press(&mut g, Press::Ability(GUN));
+        let intents: Vec<_> = g.queued.drain(..).map(|i| (PLAYER, i)).collect();
+        g.world.step(&intents);
+        follow_free_shot(&mut g, &walk);
+        assert!(g.free_shot.is_some_and(|s| !s.surface));
+        assert_eq!(struck_along(&g.world, GUN, Some(FOE)), None);
+        // The place stays while the character turns and nothing new is fired.
+        let first = g.free_shot;
+        g.rig.yaw = 1.0;
+        g.world.step(&[]);
+        follow_free_shot(&mut g, &walk);
+        assert_eq!(g.free_shot, first);
+
+        let at = me(&mut g).position;
+        foe(&mut g).position = [at[0], at[1] + 500, at[2]];
+        me(&mut g).gcd_until = 0;
+        let aim = Aim::Target(FOE);
+        g.world.step(&[(PLAYER, Intent::Use { ability: GUN, aim })]);
+        follow_free_shot(&mut g, &walk);
+        assert!(g.free_shot.is_none());
     }
 }

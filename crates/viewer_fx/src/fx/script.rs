@@ -16,8 +16,9 @@ use bevy::prelude::*;
 use play::{AbilityId, EntityId};
 use swtor_combat_data::appearance_script::{Context, EffResult, Output, Run, ScriptPlan, Start};
 use swtor_combat_data::effect_program::{EffectProgram, Play, Site, State};
-use viewer::state::Game;
+use viewer::state::{FreeShot, Game, SharedInstall};
 
+use super::free_shot::{self, Landings};
 use super::*;
 use crate::projectile_oracle::{ProjectileOracle, ProjectileTriggerKind};
 
@@ -51,6 +52,9 @@ pub(super) struct LiveRun {
     hits: u32,
     /// When it heard the last one.
     last_hit: f32,
+    /// Where the use's shots go when it is an attack without a target. The
+    /// run then has no `target`, and `ground_pos` is the same place.
+    free: Option<FreeShot>,
 }
 
 /// Every live script run.
@@ -62,6 +66,8 @@ pub struct FxScripts {
     recent: Vec<(EntityId, Option<AbilityId>, u32, f32)>,
     /// When each caster's ability last started its end scripts.
     ends_started: Vec<(EntityId, AbilityId, f32)>,
+    /// The casts and channels without a target that still run.
+    landings: Landings,
     seed: u32,
 }
 
@@ -76,6 +82,7 @@ fn effect_state(
     weapons: &[(i64, i64)],
     random: f32,
     on_hit: bool,
+    free: Option<FreeShot>,
 ) -> State {
     let t = target.unwrap_or(caster);
     let mut s = State {
@@ -105,6 +112,16 @@ fn effect_state(
             s.distance = Some((d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt() / 100.0);
         }
         None => s.target_exists = false,
+    }
+    if let Some(shot) = free {
+        // The shot's end stands for an enemy there, so the shot looks as it
+        // does at an enemy (inferred).
+        s.target_exists = true;
+        s.target_is_caster = false;
+        s.target_alive = true;
+        s.target_is_enemy = true;
+        s.target_is_player = false;
+        s.distance = Some(viewer::to_bevy(c.position).distance(shot.point));
     }
     s
 }
@@ -194,6 +211,11 @@ impl FxScripts {
                 ctx.target_exists = false;
             }
         }
+        if self.runs[i].free.is_some() {
+            // A step that launches a shot may ask for a target. The shot's
+            // end stands for it (inferred).
+            ctx.target_exists = true;
+        }
         ctx
     }
 
@@ -214,7 +236,12 @@ impl FxScripts {
             .and_then(|g| g.world.ability(cue.ability))
             .and_then(|d| d.debuff)
             .map(|(id, _)| id);
+        let free = game
+            .filter(|_| !cue.on_hit && cue.target.is_none())
+            .and_then(|g| viewer_bodies::driven::free_shot(g, cue.caster, cue.ability));
         if cue.on_hit && !matches!(cue.part, super::HitPart::Effects | super::HitPart::Looks) {
+            // The hit plays the landing itself.
+            self.landings.heard_hit(cue.caster, cue.ability);
             let result = EffResult(cue.result.unwrap_or(1));
             // The hit's result goes to the runs of the same use. A later hit
             // of a run that already has one, as each tick of a channel,
@@ -240,6 +267,10 @@ impl FxScripts {
             return;
         }
         let start = if cue.on_hit { Start::Hit } else { Start::Use };
+        let cue = &FxCue {
+            ground_pos: free.map(|shot| shot.point).or(cue.ground_pos),
+            ..*cue
+        };
         self.start_plans(
             commands,
             now,
@@ -251,6 +282,95 @@ impl FxScripts {
             game,
             instances,
             debuff,
+            free,
+        );
+        // An attack without a target gets no hit cue, so its landing is found
+        // here. An attack that has no cast or channel lands at once.
+        if let Some(shot) = free
+            && !self
+                .landings
+                .wait_for(game.map(|g| &g.world), cue.caster, cue.ability, shot)
+        {
+            self.land_free(
+                commands,
+                now,
+                (cue.caster, cue.ability, shot),
+                appearances,
+                shake,
+                game,
+                instances,
+            );
+        }
+    }
+
+    /// Lands every cast that finished and every channel tick that fell since
+    /// the last frame, of the attacks without a target.
+    pub(super) fn land_free_shots(
+        &mut self,
+        commands: &mut Commands,
+        now: f32,
+        appearances: &mut FxAppearances,
+        shake: &mut FxCameraShake,
+        game: Option<&Game>,
+        instances: &mut Query<(Entity, &mut FxInstance)>,
+    ) {
+        for landed in self.landings.landed(game.map(|g| &g.world)) {
+            self.land_free(commands, now, landed, appearances, shake, game, instances);
+        }
+    }
+
+    /// One landing of an attack without a target. It does what a plain hit
+    /// does for the caster and for the shot, and nothing that shows on a body
+    /// that is hit.
+    #[allow(clippy::too_many_arguments)]
+    fn land_free(
+        &mut self,
+        commands: &mut Commands,
+        now: f32,
+        (caster, ability, shot): (EntityId, AbilityId, FreeShot),
+        appearances: &mut FxAppearances,
+        shake: &mut FxCameraShake,
+        game: Option<&Game>,
+        instances: &mut Query<(Entity, &mut FxInstance)>,
+    ) {
+        for r in &mut self.runs {
+            if r.caster == caster
+                && r.ability == ability
+                && r.free.is_some()
+                && r.plan.start == Start::Use
+                && !r.run.ended()
+            {
+                // As for hits: every tick after the first replays the run, so
+                // each tick fires its own shot.
+                if r.hits > 0 && now - r.last_hit > 0.05 {
+                    r.run.replay(&r.plan.script);
+                }
+                r.hits += 1;
+                r.last_hit = now;
+            }
+        }
+        let cue = FxCue {
+            caster,
+            target: None,
+            ability,
+            on_hit: true,
+            ground_pos: Some(shot.point),
+            result: Some(EffResult::OK.0),
+            part: super::HitPart::Whole,
+        };
+        let plans = ability_scripts(ability);
+        self.start_plans(
+            commands,
+            now,
+            &cue,
+            Start::Hit,
+            &plans,
+            appearances,
+            shake,
+            game,
+            instances,
+            None,
+            Some(shot),
         );
     }
 
@@ -269,6 +389,7 @@ impl FxScripts {
         game: Option<&Game>,
         instances: &mut Query<(Entity, &mut FxInstance)>,
         debuff: Option<AbilityId>,
+        free: Option<FreeShot>,
     ) {
         // One run of each effect program per cue, shared by its plans.
         let random = self.random();
@@ -295,6 +416,7 @@ impl FxScripts {
                         &plan.caster_weapons,
                         random,
                         true,
+                        free,
                     );
                     runs.push((key, gate.program.plays(&state)));
                 }
@@ -316,6 +438,7 @@ impl FxScripts {
                         &plan.caster_weapons,
                         random,
                         start == Start::Hit,
+                        free,
                     );
                     runs.push((key, gate.program.plays(&state)));
                 }
@@ -329,6 +452,9 @@ impl FxScripts {
                     }
                     continue;
                 }
+            }
+            if free.is_some() && start == Start::Hit && !free_shot::plays_landing(&plan.script) {
+                continue;
             }
             started.push(&plan.name);
             let appearance = appearances.begin_script(now, cue, plan.effects_hold(), debuff);
@@ -360,6 +486,7 @@ impl FxScripts {
                 fresh: true,
                 hits: u32::from(cue.on_hit),
                 last_hit: now,
+                free,
             });
             let i = self.runs.len() - 1;
             let ctx = self.context(game, i);
@@ -471,6 +598,11 @@ fn apply(
                 let Some(Some(spec)) = r.plan.effects.get(i) else {
                     continue;
                 };
+                if let Some(shot) = r.free
+                    && !free_shot::plays(cmd, spec, r.plan.start, shot)
+                {
+                    continue;
+                }
                 // A looping effect started after its appearance ended would
                 // never be stopped, so the end of a run starts none (inferred).
                 if appearance.is_none() && spec.is_looping {
@@ -507,6 +639,7 @@ fn apply(
                     constant_time: cmd.projectile_constant_time,
                     start_offset: cmd.projectile_start_offset * to_m,
                     near_distance: cmd.projectile_near_distance.unwrap_or(0.0) * to_m,
+                    free: r.free,
                 });
                 let (cb, tb) = if is_projectile {
                     (None, None)
@@ -578,6 +711,16 @@ fn apply(
                 }
             }
             Output::Voice(i) | Output::Weapon(i) => {
+                // Without a target there is nobody to cry out, and no other
+                // weapon to draw or to put away.
+                let actor = if matches!(o, Output::Voice(_)) {
+                    script.voice_cues.get(i).and_then(|v| v.actor)
+                } else {
+                    script.weapon_events.get(i).and_then(|w| w.actor)
+                };
+                if r.free.is_some() && free_shot::on_target(actor) {
+                    continue;
+                }
                 let list = if matches!(o, Output::Voice(_)) {
                     &r.plan.voices
                 } else {
@@ -665,6 +808,7 @@ pub fn step_scripts(
     mut shake: ResMut<FxCameraShake>,
     game: Option<Res<Game>>,
     mut oracle: ResMut<ProjectileOracle>,
+    install: Option<Res<SharedInstall>>,
     mut instances: Query<(Entity, &mut FxInstance)>,
 ) {
     let now = time.elapsed_secs();
@@ -687,12 +831,39 @@ pub fn step_scripts(
     }
     scripts.recent.retain(|r| now - r.3 <= NOTE_REPLAY);
     let projectile_events = oracle.drain_script_events();
+    // The ends of the shots without a target.
+    for ev in &projectile_events {
+        let Some(shot) = ev.free.filter(|_| ev.kind != ProjectileTriggerKind::Near) else {
+            continue;
+        };
+        if ev.kind == ProjectileTriggerKind::Collide && shot.surface {
+            let batched = ev.projectile_name == crate::blaster::BATCHED_BOLT;
+            let gun = batched || free_shot::holds_gun(ev.caster);
+            let install = install.as_deref().map(|i| &*i.0);
+            let plans = ability_scripts(ev.ability);
+            if let Some(fx) = free_shot::impact(&plans, &ev.projectile_name, gun, install) {
+                let at = free_shot::in_front(ev.came_from, ev.position);
+                if log_on() {
+                    println!("shot without a target: impact {} at {at:?}", fx.name);
+                }
+                viewer_bodies::fx::spawn_world_fx(&mut commands, fx, at);
+            }
+            continue;
+        }
+        // It ended in the air, so it disappears there.
+        appearances.projectile_arrived(now, ev.caster, ev.ability);
+        for (ent, mut inst) in &mut instances {
+            if inst.carrier_flight.is_some_and(|(tx, _)| tx == ev.tx_id) {
+                remove_instance_quiet(&mut commands, ent, &mut inst);
+            }
+        }
+    }
     let ended: HashMap<u64, bool> = appearances.just_ended.drain(..).collect();
     if scripts.runs.is_empty() {
         return;
     }
     let recent = scripts.recent.clone();
-    let mut ending: Vec<FxCue> = Vec::new();
+    let mut ending: Vec<(FxCue, Option<FreeShot>)> = Vec::new();
     for i in 0..scripts.runs.len() {
         let fresh = std::mem::take(&mut scripts.runs[i].fresh);
         let notes: Vec<(EntityId, Option<AbilityId>, u32)> = recent
@@ -756,9 +927,9 @@ pub fn step_scripts(
             let r = &scripts.runs[i];
             if !ending
                 .iter()
-                .any(|c: &FxCue| c.caster == r.caster && c.ability == r.ability)
+                .any(|(c, _)| c.caster == r.caster && c.ability == r.ability)
             {
-                ending.push(FxCue {
+                let cue = FxCue {
                     caster: r.caster,
                     target: r.target,
                     ability: r.ability,
@@ -766,7 +937,8 @@ pub fn step_scripts(
                     ground_pos: r.ground_pos,
                     result: None,
                     part: super::HitPart::Whole,
-                });
+                };
+                ending.push((cue, r.free));
             }
         }
         if ended.contains_key(&appearance) || too_old {
@@ -786,7 +958,7 @@ pub fn step_scripts(
     // removal plays: the end of a channel or of a buff. A use is over when
     // the last of its runs has ended.
     scripts.ends_started.retain(|e| now - e.2 <= END_GROUP);
-    for cue in ending {
+    for (cue, free) in ending {
         if scripts.runs.iter().any(|r| {
             r.caster == cue.caster && r.ability == cue.ability && r.plan.start != Start::End
         }) {
@@ -819,6 +991,7 @@ pub fn step_scripts(
             game,
             &mut instances,
             debuff,
+            free,
         );
     }
 }

@@ -878,6 +878,8 @@ pub struct BoltRequest {
     pub caster: Option<play::EntityId>,
     pub target: Option<play::EntityId>,
     pub ability: Option<play::AbilityId>,
+    /// Set for a shot without a target. The bolt then ends at this place.
+    pub free: Option<viewer::state::FreeShot>,
 }
 
 /// Blaster bolts queued for the dedicated batched blaster bolt renderer.
@@ -2115,6 +2117,9 @@ pub struct Driven {
     covers_taken: u32,
     /// Seconds the body still stays up after its last shot.
     rise_left: f32,
+    /// How far up the player's chest leans, in degrees, when the camera and
+    /// not a target decides it. It eases, so an attack does not jerk the chest.
+    pub chest_pitch: f32,
     /// The weapon whose cover clips were last loaded ahead of time.
     prewarmed_cover: Option<Weapon>,
     /// The set that stands in while the stance's own set decodes.
@@ -2144,6 +2149,58 @@ pub fn ability_is_attack(def: &sim::AbilityDef) -> bool {
         || def.interrupts > 0
         || def.pull
         || def.debuff.is_some()
+}
+
+/// Whether an attack with `def` may go along the crosshair and strike nobody.
+/// These are the same abilities for which the fight sets
+/// [`viewer::state::Game::free_shot`].
+fn goes_free(def: &sim::AbilityDef) -> bool {
+    let harms = def.damage > 0 || !def.follow_ups.is_empty() || !def.off_hand.is_empty();
+    let on_the_ground = matches!(
+        def.target_rule,
+        sim::TargetRule::GroundAoE | sim::TargetRule::PersistentGround
+    ) || matches!(def.aoe, sim::AoE::GroundCircle { .. });
+    harms
+        && def.range > 0
+        && def.heal.is_none()
+        && !def.leap
+        && !def.pull
+        && def.target_rule != sim::TargetRule::Friendly
+        && !on_the_ground
+}
+
+/// Where `who`'s attack with `ability` goes when it has no target. Only the
+/// player's attacks can go without one. `Game::free_shot` stays set until the
+/// player's next attack with a target, so an ability that is not such an
+/// attack, for example a heal, gets `None` here.
+pub fn free_shot(
+    g: &viewer::state::Game,
+    who: EntityId,
+    ability: play::AbilityId,
+) -> Option<viewer::state::FreeShot> {
+    let shot = g.free_shot.filter(|_| who == viewer::PLAYER)?;
+    g.world
+        .ability(ability)
+        .is_some_and(goes_free)
+        .then_some(shot)
+}
+
+/// Where the attack that the player is making now goes when it has no target.
+/// `asked` is an ability that the player started this frame. Without one, the
+/// ability is the running cast or channel, or else the one whose animation
+/// still plays. This is `None` as soon as that animation is over.
+pub fn free_attack(
+    g: &viewer::state::Game,
+    asked: Option<play::AbilityId>,
+) -> Option<viewer::state::FreeShot> {
+    g.free_shot?;
+    let ability = asked
+        .or_else(|| {
+            let act = g.world.unit(viewer::PLAYER)?.caster.activating?;
+            g.world.abilities.get(act.ability as usize).map(|d| d.id)
+        })
+        .or_else(|| crate::fx::caster_action(viewer::PLAYER))?;
+    free_shot(g, viewer::PLAYER, ability)
 }
 
 fn is_non_offensive_action(action: &str) -> bool {
@@ -2240,6 +2297,7 @@ impl Driven {
             cover_roll: None,
             covers_taken: seed,
             rise_left: 0.0,
+            chest_pitch: 0.0,
             prewarmed_cover: None,
             stand_in: None,
         }
@@ -2295,6 +2353,7 @@ impl Driven {
             cover_roll: None,
             covers_taken: seed,
             rise_left: 0.0,
+            chest_pitch: 0.0,
             prewarmed_cover: None,
             stand_in: None,
         }

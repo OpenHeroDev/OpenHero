@@ -9,6 +9,7 @@ mod appearance;
 mod attach;
 mod blade;
 mod cover_fx;
+mod free_shot;
 mod graph;
 mod lightning;
 mod materials;

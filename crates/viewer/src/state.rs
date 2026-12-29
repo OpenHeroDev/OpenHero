@@ -18,6 +18,16 @@ use play::targeting::Soft;
 use play::{EntityId, Intent};
 use sim::World;
 
+/// Where an attack that the player made without a target goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FreeShot {
+    /// The place, in Bevy's metres.
+    pub point: Vec3,
+    /// Whether a wall or the ground is there. Otherwise it is a place in the
+    /// air, at the end of the ability's reach.
+    pub surface: bool,
+}
+
 /// Tracks recent directional key taps (W/A/S/D) for optional ESO-style
 /// double-tap Roll Dodge.
 #[derive(Debug, Default, Clone, Copy)]
@@ -32,7 +42,9 @@ impl DoubleTapDodge {
 
     /// Records a directional tap `(dx, dy)` where each component is `-1`, `0`, or `1`.
     /// Returns `Some((dx as f32, dy as f32))` when the same direction is tapped
-    /// twice within [`Self::WINDOW_MS`].
+    /// twice within [`Self::WINDOW_MS`]. A tap of another direction in between
+    /// starts over. `now_ms` is real time: the game's own clock slows down
+    /// with the ability wheel.
     pub fn tap(&mut self, dir: (i8, i8), now_ms: u64) -> Option<(f32, f32)> {
         if dir == (0, 0) {
             return None;
@@ -348,6 +360,10 @@ pub struct Game {
     pub action_reticle_pulse: f32,
     /// Smooth soft-aim target yaw on ability cast (turns character without jerking camera).
     pub action_soft_aim_yaw: Option<f32>,
+    /// Where the player's current attack goes when it has no target: the
+    /// place under the crosshair, up to the ability's reach. It is `None`
+    /// when the latest attack has a target.
+    pub free_shot: Option<FreeShot>,
     /// Whether the player's weapon is currently drawn (for OOC free-orbit).
     pub action_weapon_drawn: bool,
     /// Optional double-tap W/A/S/D Roll Dodge detector.

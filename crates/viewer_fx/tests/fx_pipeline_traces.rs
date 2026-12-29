@@ -29,7 +29,7 @@ use viewer::MainCamera;
 use viewer::animated_flipbook::AnimatedFlipbookMaterial;
 use viewer::animated_uv::AnimatedUvMaterial;
 use viewer::animated_vfx::AnimatedVfxMaterial;
-use viewer::state::SharedInstall;
+use viewer::state::{FreeShot, Game, SharedInstall};
 use viewer_bodies::driven::{Ask, Asks, Bolts, ClipBank, CombatSoundQueue, Driven, PlayerLocked};
 use viewer_bodies::held_hits::HeldHits;
 use viewer_bodies::{AnimationSet, body_type_set, cached_clip_names, weapon_assets};
@@ -3235,4 +3235,320 @@ fn trace_14_area_telegraph_lies_on_a_step_and_turns_in_place() {
     });
     assert!(turned, "the picture turns with the file's own speed");
     assert_eq!(early[0].1, late[0].1, "the surfaces stay in place");
+}
+
+/// A running game with nothing in it.
+fn empty_game() -> Game {
+    Game {
+        world: sim::World::default(),
+        rotation: Default::default(),
+        mapper: Default::default(),
+        rig: Default::default(),
+        soft: Default::default(),
+        repeat: Default::default(),
+        queue: Default::default(),
+        style: Default::default(),
+        tactical: Default::default(),
+        queued: vec![],
+        movement: (0.0, 0.0),
+        frame: Default::default(),
+        facing: 0.0,
+        sprinting: false,
+        walking: false,
+        holster: false,
+        sit: false,
+        talk_left: false,
+        talk_tail: vec![],
+        escape: false,
+        autorun: false,
+        focus_target: None,
+        camera_height: Default::default(),
+        camera_boom: Default::default(),
+        hover: None,
+        interactables: vec![],
+        interact_channel: None,
+        item_cast: None,
+        combat_log_file: None,
+        steer_keys: Default::default(),
+        steered: false,
+        turn_rate: 0.0,
+        log: vec![],
+        caption: String::new(),
+        talk: None,
+        respawn: vec![],
+        alignment_flash: vec![],
+        defeat: None,
+        revive_choice: None,
+        holocall: None,
+        holocall_caller: None,
+        talk_object: None,
+        return_to: [0, 0, 0],
+        med_centers: vec![],
+        orbit: false,
+        mouse_steer: false,
+        mouse_run: false,
+        zoom_target: 4.0,
+        body_yaw: 0.0,
+        loco_bearing: 0.0,
+        npcs: vec![],
+        foe_names: Default::default(),
+        overlay_requests: vec![],
+        overlay_preload: vec![],
+        foe_records: Default::default(),
+        foe_respawns: Default::default(),
+        foe_died_at: Default::default(),
+        corpse_loot: Default::default(),
+        loot_request: None,
+        player_level: 1,
+        player_xp: 0,
+        player_xp_needed: 0,
+        player_rested_xp: 0,
+        player_is_resting: false,
+        player_rested_ready: false,
+        progress_toon: None,
+        used_object: None,
+        destroyed_objects: Default::default(),
+        destroyed_spots: vec![],
+        stats_level: 0,
+        kit_level: 0,
+        area_level_cap: None,
+        area_level_floor: None,
+        foe_spawners: Default::default(),
+        npc_attitudes: Default::default(),
+        phased_units: vec![],
+        foe_levels: Default::default(),
+        foe_toughness: Default::default(),
+        bar: vec![],
+        bar_layout: vec![],
+        bar_keys: vec![],
+        hud_pointer: false,
+        hud_clicks: vec![],
+        hud_cancel_effects: vec![],
+        basic: play::AbilityId(0),
+        known: vec![],
+        ground_aim: None,
+        ground_point: None,
+        ground_last_press: None,
+        player_weapons: None,
+        interact: false,
+        picked_npc: None,
+        menu: Default::default(),
+        flash_hud: false,
+        flash_prefs_open: false,
+        flash_window_open: false,
+        creating: false,
+        attack_charge: Default::default(),
+        action_bars: Default::default(),
+        action_bar_pool: vec![],
+        action_fov_kick: Default::default(),
+        aim_zoom: Default::default(),
+        weapon_feel: Default::default(),
+        reticle_bloom: 0.0,
+        cover_mark: None,
+        ability_wheel: Default::default(),
+        action_camera_shake: 0.0,
+        action_camera_shake_phase: 0.0,
+        action_hitstop_secs: 0.0,
+        action_reticle_pulse: 0.0,
+        action_soft_aim_yaw: None,
+        action_weapon_drawn: false,
+        action_double_tap: Default::default(),
+        action_ground_held: None,
+        action_telegraphs: vec![],
+        action_suspicious_until: 0,
+        free_shot: None,
+    }
+}
+
+/// Fires blaster abilities without a target up at the sky, down at the floor
+/// and at a wall. Each shot has to leave the muzzle, fly straight to its end
+/// and stop there. It plays an impact only on a surface.
+///
+/// The caster stands in for the player's body and has no skeleton, so a
+/// launch from the `fx_muzzle` bone starts at the caster's own place, which
+/// this trace puts where the muzzle is. The bolts that the body system asks
+/// for are asked for here with the same request.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_15_blaster_shots_without_a_target() {
+    use viewer_bodies::driven::{BoltRequest, set_body_weapon};
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    const DT: f32 = 1.0 / 60.0;
+    let old_target = EntityId(1502);
+    let muzzle = Vec3::new(0.4, 1.4, 0.0);
+    let ends = [
+        ("sky", Vec3::new(4.0, 24.0, -12.0), false),
+        ("floor", Vec3::new(1.0, 0.0, -4.0), true),
+        ("wall", Vec3::new(-6.0, 2.0, -9.0), true),
+    ];
+    let world_fx = EntityId(u32::MAX);
+    let impact_sound = "Play_damage_laser_impact";
+    let mut impacts_seen = 0;
+    for (name, batched) in [
+        ("abl.trooper.hammer_shot", true),
+        ("abl.trooper.full_auto", false),
+    ] {
+        let abl = ability_id(name);
+        let plans = load_ability_plans(env, &env.humanoid_table, name, "rifle");
+        assert!(!plans.is_empty(), "{name} has scripts");
+        set_ability_scripts(abl, plans);
+        assert_ne!(viewer_bodies::fx::ability_launches_projectile(abl), batched);
+        set_body_weapon(viewer::PLAYER, Weapon::Rifle);
+        for (place, point, surface) in ends {
+            let what = format!("{name} at the {place}");
+            let shot = FreeShot { point, surface };
+            let mut app = build_fx_app(env.install.clone());
+            app.init_resource::<Assets<viewer_fx::blaster::BlasterBoltMaterial>>();
+            app.add_systems(
+                Update,
+                viewer_fx::fly_bolts
+                    .after(end_appearances)
+                    .before(step_scripts),
+            );
+            let mut game = empty_game();
+            let mut me = sim::Unit::new(viewer::PLAYER, 100_000, [0, 0, 0], false);
+            // The enemy of an older attack stands to the side.
+            me.target = Some(old_target);
+            game.world.units.push(me);
+            game.world
+                .units
+                .push(sim::Unit::new(old_target, 100_000, [900, 0, 0], true));
+            game.world.abilities = vec![sim::AbilityDef::instant(abl, 100, 3_000)];
+            game.free_shot = Some(shot);
+            app.insert_resource(game);
+            spawn_camera(&mut app, Vec3::new(6.0, 4.0, 6.0));
+            let caster = spawn_actor(&mut app, viewer::PLAYER, muzzle);
+            spawn_actor(&mut app, old_target, Vec3::new(9.0, 1.0, 0.0));
+            step_app(&mut app, DT);
+
+            app.world_mut().resource_mut::<FxCues>().0.push(FxCue {
+                caster: viewer::PLAYER,
+                target: None,
+                ability: abl,
+                on_hit: false,
+                ground_pos: Some(point),
+                result: None,
+                part: HitPart::Whole,
+            });
+            caster_action_started(viewer::PLAYER, abl);
+            push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
+            if batched {
+                // The three shots of one clip.
+                for wait_secs in [0.0, 0.1, 0.2] {
+                    app.world_mut().resource_mut::<Bolts>().0.push(BoltRequest {
+                        muzzle: Some(caster),
+                        fallback_from: muzzle,
+                        to: point,
+                        wait_secs,
+                        config_id: viewer_fx::blaster::DEFAULT_BLASTER_CONFIG_ID,
+                        speed_m: None,
+                        crystal_color: None,
+                        projectile_name: None,
+                        caster: Some(viewer::PLAYER),
+                        target: None,
+                        ability: Some(abl),
+                        free: Some(shot),
+                    });
+                }
+            }
+
+            let way = (point - muzzle).normalize();
+            let mut flown: std::collections::HashMap<u64, Vec<Vec3>> = Default::default();
+            let mut impacts: HashSet<Entity> = HashSet::new();
+            let mut sounds: HashSet<String> = HashSet::new();
+            for frame in 0..60 * 12 {
+                if frame == 60 {
+                    caster_action_finished(viewer::PLAYER, false);
+                }
+                step_app(&mut app, DT);
+                let world = app.world_mut();
+                for p in world.resource::<ProjectileOracle>().in_flight() {
+                    assert_eq!(p.target, None, "{what}: no shot has a target");
+                    assert_eq!(p.free, Some(shot), "{what}");
+                    assert!(p.target_pos.distance(point) < 1e-3, "{what}: its end");
+                    flown.entry(p.tx_id.0).or_default().push(p.position);
+                }
+                let mut q = world.query::<(Entity, &FxInstance)>();
+                for (e, inst) in q.iter(world) {
+                    assert_ne!(inst.caster_id(), old_target, "{what}: {}", inst.spec_name());
+                    assert_ne!(
+                        inst.target_id(),
+                        Some(old_target),
+                        "{what}: {}",
+                        inst.spec_name()
+                    );
+                    if inst.caster_id() == world_fx {
+                        impacts.insert(e);
+                    }
+                }
+                for s in world.resource_mut::<FxSoundQueue>().0.drain(..) {
+                    if s.start_event == impact_sound {
+                        let at = s.world_pos.expect("the impact sound has a place");
+                        assert!(at.distance(point) < 0.5, "{what}: impact sound at {at}");
+                    }
+                    sounds.insert(s.start_event);
+                }
+            }
+            eprintln!(
+                "[trace 15] {what}: {} shots, {} impacts, sounds {sounds:?}",
+                flown.len(),
+                impacts.len()
+            );
+            assert!(flown.len() >= if batched { 3 } else { 1 }, "{what}: shots");
+            for path in flown.values() {
+                let first = path[0].distance(muzzle);
+                assert!(first < 2.5, "{what}: starts {first} m from the muzzle");
+                for at in path {
+                    let off = (*at - muzzle).cross(way).length();
+                    assert!(off < 0.05, "{what}: {off} m beside its line");
+                }
+                assert!(
+                    path.windows(2).all(|w| (w[1] - w[0]).dot(way) > 0.0),
+                    "{what}: flies toward its end"
+                );
+                let last = path.last().unwrap().distance(point);
+                assert!(last < 2.5, "{what}: last seen {last} m before its end");
+            }
+            assert_eq!(
+                impacts.len(),
+                if surface { flown.len() } else { 0 },
+                "{what}: one impact for each shot on a surface"
+            );
+            assert_eq!(sounds.contains(impact_sound), surface, "{what}");
+            impacts_seen += impacts.len();
+            // The script plays the shot's sound, or else the body does.
+            let shot_sound = sounds
+                .iter()
+                .any(|s| s.to_ascii_lowercase().contains("_fire"));
+            let body_sound = swtor_combat_data::combat_audio::clip_event_sound(
+                fmt_swtor::aam::RIGHT_WEAPON_FIRE,
+                Weapon::Rifle,
+            );
+            assert!(
+                shot_sound
+                    || (!viewer_bodies::fx::ability_has_weapon_fire_sound(abl)
+                        && body_sound.is_some()),
+                "{what}: the shot sounds"
+            );
+
+            let world = app.world_mut();
+            let left: Vec<String> = world
+                .query::<&FxInstance>()
+                .iter(world)
+                .map(|i| format!("{} age {:.1}", i.spec_name(), i.age()))
+                .collect();
+            assert!(left.is_empty(), "{what}: {left:?} stayed");
+            assert_eq!(world.resource::<ProjectileOracle>().active_count(), 0);
+            assert_eq!(world.resource::<BlasterBatchSystem>().active_count(), 0);
+            let shown = world
+                .query_filtered::<&Visibility, (With<FxNode>, With<Mesh3d>)>()
+                .iter(world)
+                .filter(|v| **v == Visibility::Visible)
+                .count();
+            assert_eq!(shown, 0, "{what}: parts of effects stayed");
+        }
+        set_ability_scripts(abl, Vec::new());
+    }
+    assert!(impacts_seen > 0);
 }

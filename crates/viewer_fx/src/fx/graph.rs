@@ -801,9 +801,6 @@ pub fn spawn_fx(
     for (caster, target, ability) in look_stops.0.drain(..) {
         appearances.end_look_hold(caster, target, ability);
     }
-    if cues.0.is_empty() {
-        return;
-    }
     for cue in cues.0.drain(..) {
         // Every ability's effects play through the script runner.
         let plans = ability_scripts(cue.ability);
@@ -821,6 +818,15 @@ pub fn spawn_fx(
             &mut instances,
         );
     }
+    // This comes after the cues, so a hit cue plays its landing itself.
+    scripts.land_free_shots(
+        &mut commands,
+        now_secs,
+        &mut appearances,
+        &mut shake,
+        game.as_deref(),
+        &mut instances,
+    );
 }
 
 /// Spawns one effect for a cue, under `appearance` when it has one.
@@ -1148,6 +1154,12 @@ pub fn step_fx_instances(
     let oracle_events = oracle.drain_events();
     if !oracle_events.is_empty() {
         for ev in &oracle_events {
+            // A shot without a target that ends in the air touches nothing, so
+            // it sets off none of the effect's impact nodes. `step_scripts`
+            // removes the effect.
+            if ev.free.is_some_and(|shot| !shot.surface) {
+                continue;
+            }
             for (_, mut inst, _) in &mut instances {
                 if inst.owner_caster == ev.caster && inst.ability == ev.ability {
                     match ev.kind {

@@ -22,8 +22,12 @@ use bevy::render::render_resource::{
 use bevy::shader::{ShaderDefVal, ShaderRef};
 use play::{AbilityId, EntityId};
 use viewer::bindless::Bindless;
+use viewer::state::FreeShot;
 
 use crate::projectile_oracle::{ProjectileOracle, ProjectileTransactionId};
+
+/// The projectile name of every bolt this batch flies.
+pub const BATCHED_BOLT: &str = "blaster_bolt";
 
 /// Default visual configuration ID for standard red blaster bolts.
 pub use viewer_bodies::fx::DEFAULT_BLASTER_CONFIG_ID;
@@ -331,6 +335,8 @@ pub struct ActiveBlasterBolt {
     pub speed_m: f32,
     pub tx_id: Option<ProjectileTransactionId>,
     pub oracle_meta: Option<(EntityId, Option<EntityId>, AbilityId, f32)>,
+    /// Set for a shot without a target (see [`BlasterBatchSystem::mark_free`]).
+    pub free: Option<FreeShot>,
 }
 
 struct BlasterBatch {
@@ -481,15 +487,29 @@ impl BlasterBatchSystem {
             speed_m,
             tx_id,
             oracle_meta,
+            free: None,
         });
+    }
+
+    /// Marks the bolt that [`Self::fire_bolt`] queued last as a shot without a
+    /// target. Its arrival is then no hit on a body.
+    pub fn mark_free(&mut self, shot: FreeShot, oracle: &mut ProjectileOracle) {
+        let Some(bolt) = self.bolts.last_mut() else {
+            return;
+        };
+        bolt.free = Some(shot);
+        if let Some(tx) = bolt.tx_id {
+            oracle.mark_free(tx, shot);
+        }
     }
 
     /// Returns whether any queued or in-flight bolt belongs to `(caster, target, ability)`.
     pub fn has_active_for(&self, caster: EntityId, target: EntityId, ability: AbilityId) -> bool {
         self.bolts.iter().any(|b| {
-            b.oracle_meta.is_some_and(|(c, t, a, _)| {
-                c == caster && a == ability && (t.is_none() || t == Some(target))
-            })
+            b.free.is_none()
+                && b.oracle_meta.is_some_and(|(c, t, a, _)| {
+                    c == caster && a == ability && (t.is_none() || t == Some(target))
+                })
         })
     }
 
@@ -550,6 +570,11 @@ impl BlasterBatchSystem {
                         bolt.to,
                         bolt.speed_m,
                     );
+                    if let (Some(shot), Some(tx), Some(orc)) =
+                        (bolt.free, bolt.tx_id, oracle.as_deref_mut())
+                    {
+                        orc.mark_free(tx, shot);
+                    }
                 }
             }
             bolt.travelled += bolt.speed_m * dt;
@@ -773,6 +798,65 @@ mod tests {
     }
 
     #[test]
+    fn a_shot_without_a_target_flies_from_the_muzzle_to_its_point() {
+        let mut world = World::new();
+        let muzzle = world
+            .spawn(GlobalTransform::from(Transform::from_xyz(1.0, 1.5, 0.0)))
+            .id();
+        let mut sys = BlasterBatchSystem::default();
+        let mut oracle = ProjectileOracle::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mats = Assets::<BlasterBoltMaterial>::default();
+        let shot = FreeShot {
+            point: Vec3::new(1.0, 21.5, 0.0),
+            surface: false,
+        };
+        // Two shots of a volley. The second one waits for its moment.
+        for wait in [0.0, 0.1] {
+            sys.fire_bolt(
+                DEFAULT_BLASTER_CONFIG_ID,
+                Some(muzzle),
+                Vec3::new(1.0, 1.5, 0.0),
+                shot.point,
+                wait,
+                Some(40.0),
+                Some((EntityId(1), None, AbilityId(7), 0.0)),
+                Some(&mut oracle),
+            );
+            sys.mark_free(shot, &mut oracle);
+        }
+        assert!(!sys.has_active_for(EntityId(1), EntityId(2), AbilityId(7)));
+        let mut places = world.query::<&GlobalTransform>();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        let mut ends = Vec::new();
+        for _ in 0..40 {
+            let mut commands = Commands::new(&mut queue, &world);
+            sys.step(
+                0.02,
+                &places.query(&world),
+                Some(&mut oracle),
+                &mut commands,
+                &mut meshes,
+                &mut mats,
+            );
+            assert!(
+                sys.bolts
+                    .iter()
+                    .all(|b| b.from == Vec3::new(1.0, 1.5, 0.0) && b.to == shot.point)
+            );
+            oracle.step(0.02, |_| None);
+            ends.extend(oracle.drain_events());
+        }
+        assert_eq!(ends.len(), 2, "each shot has its own bolt");
+        for end in &ends {
+            assert_eq!(end.free, Some(shot));
+            assert_eq!(end.position, shot.point);
+        }
+        assert!(oracle.drain_impacts().is_empty());
+        assert_eq!((sys.active_count(), oracle.active_count()), (0, 0));
+    }
+
+    #[test]
     fn delayed_bolt_registers_with_oracle_on_launch() {
         let mut world = World::new();
         let muzzle = world
@@ -831,7 +915,7 @@ fn register_bolt_oracle(
         caster,
         target,
         ability,
-        "blaster_bolt",
+        BATCHED_BOLT,
         from,
         to,
         speed_m,

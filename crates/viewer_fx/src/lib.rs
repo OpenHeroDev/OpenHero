@@ -208,6 +208,9 @@ pub fn fly_bolts(
             oracle_meta,
             Some(&mut oracle),
         );
+        if let Some(shot) = req.free {
+            blaster_sys.mark_free(shot, &mut oracle);
+        }
     }
     blaster_sys.step(
         time.delta_secs(),

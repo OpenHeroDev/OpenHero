@@ -875,10 +875,13 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                     }
                     _ => true,
                 };
+                // An attack along the crosshair needs no target in range.
+                let dist_ok = dist_ok
+                    || ab_id.is_some_and(|id| viewer_combat::combat_input::along_crosshair(g, id));
                 // Also flag facing-arc, too-close, and line-of-sight obstructions directly in slot usability.
                 let los_and_arc_ok = ab_id.is_none_or(|id| {
                     !matches!(
-                        w.check(PLAYER, id, me.target),
+                        viewer_combat::combat_input::check_press(g, id),
                         Err(Refusal::OutOfRange
                             | Refusal::TooClose
                             | Refusal::OutOfArc
@@ -1053,7 +1056,7 @@ pub(crate) fn slot_model(
     let w = &g.world;
     let me = w.unit(PLAYER);
     let def = w.ability(id);
-    let state = match w.check(PLAYER, id, me.and_then(|m| m.target)) {
+    let state = match viewer_combat::combat_input::check_press(g, id) {
         Err(Refusal::Cooling | Refusal::Locked) => hud::SlotState::Cooling,
         Err(Refusal::Cost) => hud::SlotState::Unaffordable,
         Err(
@@ -1204,7 +1207,7 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
         })
     });
 
-    let suggestion = g.rotation.next(&w.view(PLAYER));
+    let suggestion = viewer_combat::combat_input::next_in_rotation(g);
     let mut slots = Vec::with_capacity(hud::SLOTS);
     for (i, id) in g.bar.iter().take(hud::SLOTS - 1).enumerate() {
         slots.push(slot_model(

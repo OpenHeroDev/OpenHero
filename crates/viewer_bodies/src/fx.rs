@@ -657,8 +657,18 @@ pub fn ability_scripts(
 /// Whether a use of `id` launches a projectile from its own appearance
 /// scripts: a `PlayProjectile` step with a speed or a constant flight time.
 pub fn ability_launches_projectile(id: AbilityId) -> bool {
+    launches_at(id, swtor_combat_data::appearance_script::Start::Use)
+}
+
+/// Whether the scripts that `id` plays when it lands launch a projectile.
+/// Many casts keep the shot itself in such a script.
+pub fn ability_launches_on_landing(id: AbilityId) -> bool {
+    launches_at(id, swtor_combat_data::appearance_script::Start::Hit)
+}
+
+fn launches_at(id: AbilityId, start: swtor_combat_data::appearance_script::Start) -> bool {
     ability_scripts(id).iter().any(|p| {
-        p.start == swtor_combat_data::appearance_script::Start::Use
+        p.start == start
             && p.script
                 .effects
                 .iter()

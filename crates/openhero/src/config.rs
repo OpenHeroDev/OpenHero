@@ -394,13 +394,7 @@ pub(crate) fn set_style(g: &mut Game, style: CombatStyle, persist: bool) {
     g.queued.push(Intent::HeavyChargeCancel);
     g.repeat.release();
     g.attack_charge.cancel();
-    g.action_ground_held = None;
-    g.action_camera_shake = 0.0;
-    g.action_fov_kick.offset_deg = 0.0;
-    g.action_soft_aim_yaw = None;
-    g.action_reticle_pulse = 0.0;
-    g.reticle_bloom = 0.0;
-    g.cover_mark = None;
+    viewer_combat::combat_input::reset_action_camera(g);
     // Its key is no longer held for the new controls.
     g.ability_wheel.cancel();
     if !action {

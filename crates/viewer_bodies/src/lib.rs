@@ -7328,17 +7328,35 @@ pub fn aim_offset(want: f32, facing: f32) -> f32 {
 }
 
 /// The yaw the player's chest wants, relative to the direction the body
-/// faces, as a Bevy turn about +Y. The action camera's soft target wins,
-/// then the classic camera's tab target, then the camera's own yaw in
-/// Action mode, or `g.facing` when `strafe_body_turn` is disabled so the
-/// spine counter-twists forward. While the player aims by hand in Action mode,
-/// the camera goes before any target.
+/// faces, as a Bevy turn about +Y. The target the player chose wins (see
+/// [`chosen_target`]), then the camera's own yaw in Action mode, or `g.facing`
+/// when `strafe_body_turn` is disabled so the spine counter-twists forward.
+/// While the player aims by hand in Action mode, the camera goes before any
+/// target.
 pub fn aim_twist(g: &Game) -> f32 {
+    aim_twist_toward(g, chosen_target(g))
+}
+
+/// The enemy or friend the player chose, whom their head and chest turn to.
+/// In the action camera this is the soft target while it is locked. Without a
+/// lock the soft target is only whoever stands near the crosshair. In the
+/// classic camera it is the player's own target. A dead target and the player
+/// do not count.
+pub fn chosen_target(g: &Game) -> Option<EntityId> {
+    let target = match g.rig.mode {
+        Mode::Action => g.soft.current.filter(|_| g.soft.locked),
+        Mode::Classic => g.world.unit(PLAYER)?.target,
+    };
+    target.filter(|t| *t != PLAYER && g.world.unit(*t).is_some_and(|u| u.alive()))
+}
+
+/// As [`aim_twist`], with `chosen` as the target to turn to.
+fn aim_twist_toward(g: &Game, chosen: Option<EntityId>) -> f32 {
     let Some(me) = g.world.unit(PLAYER) else {
         return 0.0;
     };
     let by_hand = me.aiming && g.rig.mode == Mode::Action;
-    let target = g.soft.current.or(me.target).filter(|_| !by_hand);
+    let target = chosen.filter(|_| !by_hand);
     let want = match target.and_then(|t| g.world.unit(t)) {
         Some(u) => targeting::face_yaw(me.position.map(|v| v as f32), u.position.map(|v| v as f32)),
         None if g.rig.mode == Mode::Action => g.rig.yaw,
@@ -8421,20 +8439,37 @@ pub fn animate_skinned_bodies(
             *weight += (target - *weight) * k;
         }
         normalize_weights(&mut body.weights);
+        // Where the player's attack goes while they make one without a target.
+        // No target turns the body then.
+        let free = if player && !in_cutscene {
+            let started = asked.iter().rev().find_map(|(who, ask)| match ask {
+                driven::Ask::Ability(a) | driven::Ask::Use(a) if *who == PLAYER => Some(*a),
+                _ => None,
+            });
+            driven::free_attack(&game, started)
+        } else {
+            None
+        };
+        let chosen = if player && free.is_none() {
+            chosen_target(&game)
+        } else {
+            None
+        };
         let aim = if player && !in_cutscene {
             forced_aim().unwrap_or_else(|| {
                 // A body that hides in cover keeps its back straight.
                 if driven.as_deref().is_some_and(|d| d.hiding()) {
                     0.0
                 } else {
-                    aim_twist(&game)
+                    aim_twist_toward(&game, chosen)
                 }
             })
         } else {
             0.0
         };
         body.aim += (aim - body.aim) * (1.0 - (-dt / 0.12).exp());
-        // Step cutscene or gameplay head look-at toward the active target (or neutral).
+        // Step cutscene or gameplay head look-at toward the target. The player
+        // looks only at one they chose, and else straight ahead.
         let look_entity = match body.look_at_target {
             Some(explicit) => explicit,
             None if in_cutscene => {
@@ -8446,11 +8481,7 @@ pub fn animate_skinned_bodies(
                     None
                 }
             }
-            None if player => game
-                .world
-                .unit(PLAYER)
-                .and_then(|u| u.target)
-                .filter(|&tid| game.world.unit(tid).is_some_and(|t| t.alive()))
+            None if player => chosen
                 .and_then(|tid| sim_entities.get(&tid).copied())
                 .filter(|&target_ent| {
                     target_ent != entity
@@ -8516,7 +8547,7 @@ pub fn animate_skinned_bodies(
             d.target_bearing = id
                 .and_then(|i| game.world.unit(i))
                 .and_then(|u| u.target)
-                .filter(|t| Some(*t) != id)
+                .filter(|t| Some(*t) != id && free.is_none())
                 .and_then(bearing_of);
             for ta in target_actions.iter().filter(|t| Some(t.who) == id) {
                 let bearing = bearing_of(ta.by).unwrap_or(0.0);
@@ -8554,12 +8585,20 @@ pub fn animate_skinned_bodies(
                         }
                     }
                     // A gun's shot draws a bolt from the shooter's muzzle to
-                    // the target, or 15 m forward when firing untargeted,
+                    // the target, to the place under the crosshair for an
+                    // attack without a target, or else 15 m forward,
                     // unless the ability's `.epp` script already launches its
                     // own `PlayProjectile` carrier.
                     if let driven::Ask::Ability(ability_id) = ask
                         && driven::shoots(d.driver.weapon)
                         && !fx::ability_launches_projectile(*ability_id)
+                        // The clip of a cast fires no shot while the cast
+                        // runs. The script of its landing launches the shot,
+                        // also when the attack has no target.
+                        && !(free.is_some()
+                            && d.activating
+                            && d.fires.is_empty()
+                            && fx::ability_launches_on_landing(*ability_id))
                         && let Some(me) = id.and_then(|id| game.world.unit(id))
                     {
                         let feet = |u: &sim::Unit| {
@@ -8572,7 +8611,10 @@ pub fn animate_skinned_bodies(
                             }
                         };
                         let from = feet(me) + Vec3::Y * 1.4;
-                        let to = if let Some(them) = me.target.and_then(|t| game.world.unit(t)) {
+                        let target = me.target.filter(|_| free.is_none());
+                        let to = if let Some(shot) = free {
+                            shot.point
+                        } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
                             feet(them) + Vec3::Y * 1.2
                         } else {
                             let facing = (transform.rotation * Vec3::Z).normalize_or_zero();
@@ -8621,8 +8663,9 @@ pub fn animate_skinned_bodies(
                                 crystal_color: crystal_color.clone(),
                                 projectile_name: projectile_name.clone(),
                                 caster: Some(*who),
-                                target: me.target,
+                                target,
                                 ability: Some(*ability_id),
+                                free,
                             });
                         }
                         // A shot's blow lands when its first bolt arrives,
@@ -8665,7 +8708,10 @@ pub fn animate_skinned_bodies(
                     }
                 };
                 let from = feet(me) + Vec3::Y * 1.4;
-                let to = if let Some(them) = me.target.and_then(|t| game.world.unit(t)) {
+                let target = me.target.filter(|_| free.is_none());
+                let to = if let Some(shot) = free {
+                    shot.point
+                } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
                     feet(them) + Vec3::Y * 1.2
                 } else {
                     let facing = (transform.rotation * Vec3::Z).normalize_or_zero();
@@ -8711,8 +8757,9 @@ pub fn animate_skinned_bodies(
                         crystal_color,
                         projectile_name,
                         caster: Some(me.id),
-                        target: me.target,
+                        target,
                         ability: Some(ability_id),
+                        free,
                     });
                 }
             } else {
@@ -8755,7 +8802,7 @@ pub fn animate_skinned_bodies(
             let target_unit = id
                 .and_then(|i| game.world.unit(i))
                 .and_then(|u| u.target)
-                .filter(|t| Some(*t) != id)
+                .filter(|t| Some(*t) != id && free.is_none())
                 .and_then(|t| game.world.unit(t));
             let target_pitch_deg = target_unit
                 .map(|u| {
@@ -8769,11 +8816,33 @@ pub fn animate_skinned_bodies(
             } else {
                 0.0
             };
-            // A gun aimed by hand follows the camera up and down.
-            let aim_pitch_deg = (player
-                && game.rig.mode == Mode::Action
-                && game.world.unit(PLAYER).is_some_and(|u| u.aiming))
-            .then(|| game.rig.pitch.to_degrees());
+            // A gun aimed by hand follows the camera up and down. So does one
+            // that fires without a target. An enemy near the crosshair whom
+            // the player did not choose tilts the chest only while the player
+            // attacks. `None` leaves the pitch to the target.
+            let aim_pitch_deg = if !player || game.rig.mode != Mode::Action {
+                None
+            } else if game.world.unit(PLAYER).is_some_and(|u| u.aiming) {
+                d.chest_pitch = game.rig.pitch.to_degrees();
+                Some(d.chest_pitch)
+            } else if chosen.is_some() {
+                d.chest_pitch = target_pitch_deg;
+                None
+            } else {
+                let want = if free.is_some() {
+                    if driven::shoots(d.driver.weapon) {
+                        game.rig.pitch.to_degrees()
+                    } else {
+                        0.0
+                    }
+                } else if d.activating || fx::caster_action_playing(PLAYER) {
+                    target_pitch_deg
+                } else {
+                    0.0
+                };
+                d.chest_pitch += (want - d.chest_pitch) * (1.0 - (-dt / 0.08).exp());
+                Some(d.chest_pitch)
+            };
             d.driver
                 .set_combat_params(swtor_physics::driver::CombatParameters {
                     move_speed,
@@ -8811,11 +8880,14 @@ pub fn animate_skinned_bodies(
             }
             set = d.step(dt, motion, facing, &mut bank, install, &body.set);
             // When not in a cutscene and no explicit look-at target is active,
-            // fall back to Driver's CombatIkPose for combat head tracking.
+            // fall back to Driver's CombatIkPose for combat head tracking. The
+            // player's head follows only a target they chose.
             if !in_cutscene
                 && body.look_at_target.is_none()
                 && target_unit.is_some_and(|u| {
-                    u.alive() && head_follows(to_bevy(u.position) - my_pos, my_fwd)
+                    (!player || chosen == Some(u.id))
+                        && u.alive()
+                        && head_follows(to_bevy(u.position) - my_pos, my_fwd)
                 })
                 && let Some(ik) = d.pose.as_ref().map(|p| p.ik)
             {
@@ -11959,6 +12031,11 @@ mod m1_tests {
         g.rig.mode = play::camera::Mode::Action;
         g.rig.yaw = g.facing;
         assert!((aim_twist(&g) - 0.8).abs() < 1e-5);
+        // An enemy who is only near the crosshair changes nothing.
+        set_target(&mut g, EntityId(10));
+        g.soft.current = Some(EntityId(10));
+        assert_eq!(chosen_target(&g), None);
+        assert!((aim_twist(&g) - 0.8).abs() < 1e-5);
     }
 
     #[test]
@@ -11969,11 +12046,82 @@ mod m1_tests {
         g.rig.yaw = 0.3;
         g.body_yaw = 0.1;
         let foe = g.world.units.iter().find(|u| u.id != PLAYER).unwrap().id;
+        g.soft.current = Some(foe);
+        g.soft.locked = true;
         let me = g.world.units.iter_mut().find(|u| u.id == PLAYER).unwrap();
         me.target = Some(foe);
         me.aiming = true;
         // The chest turns by the 0.2 between the body and the camera.
         assert!((aim_twist(&g) + 0.2).abs() < 1e-5);
+    }
+
+    fn set_target(g: &mut Game, target: EntityId) {
+        let me = g.world.units.iter_mut().find(|u| u.id == PLAYER).unwrap();
+        me.target = Some(target);
+    }
+
+    #[test]
+    fn head_and_chest_turn_only_to_a_target_the_player_chose() {
+        let mut g = make_test_game();
+        g.world = sim::demo::demo_world().0;
+        // This enemy stands to the player's right, at a yaw of 1.25.
+        let foe = EntityId(13);
+        set_target(&mut g, foe);
+        g.soft.current = Some(foe);
+        g.rig.mode = play::camera::Mode::Action;
+        g.rig.yaw = 0.1;
+        assert_eq!(chosen_target(&g), None);
+        assert!((aim_twist(&g) + 0.1).abs() < 1e-5);
+        g.soft.locked = true;
+        assert_eq!(chosen_target(&g), Some(foe));
+        let locked = aim_twist(&g);
+        assert!(locked < -0.2, "{locked}");
+        // In the classic camera the player's own target counts.
+        g.rig.mode = play::camera::Mode::Classic;
+        g.soft.current = None;
+        g.soft.locked = false;
+        assert_eq!(chosen_target(&g), Some(foe));
+        assert_eq!(aim_twist(&g), locked);
+        // A dead target and the player themselves do not.
+        let unit = g.world.units.iter_mut().find(|u| u.id == foe).unwrap();
+        unit.hp = 0;
+        assert_eq!(chosen_target(&g), None);
+        set_target(&mut g, PLAYER);
+        assert_eq!(chosen_target(&g), None);
+    }
+
+    #[test]
+    fn only_the_players_attacks_go_to_the_free_point() {
+        let shot = viewer::state::FreeShot {
+            point: Vec3::new(1.0, 2.0, 3.0),
+            surface: false,
+        };
+        let id = play::AbilityId;
+        let mut g = make_test_game();
+        let mut heal = sim::AbilityDef::instant(id(2), 100, 3_000);
+        heal.heal = Some(sim::Heal {
+            coefficient: 1.0,
+            standard_health: 1.0,
+            share: (0.1, 0.1),
+        });
+        let mut leap = sim::AbilityDef::instant(id(3), 100, 3_000);
+        leap.leap = true;
+        g.world.abilities = vec![
+            sim::AbilityDef::instant(id(1), 100, 3_000),
+            heal,
+            leap,
+            sim::AbilityDef::instant(id(4), 0, 3_000),
+        ];
+        assert_eq!(driven::free_shot(&g, PLAYER, id(1)), None);
+        g.free_shot = Some(shot);
+        assert_eq!(driven::free_shot(&g, PLAYER, id(1)), Some(shot));
+        for other in 2..=4 {
+            assert_eq!(driven::free_shot(&g, PLAYER, id(other)), None, "{other}");
+        }
+        let foe = EntityId(PLAYER.0 + 1);
+        assert_eq!(driven::free_shot(&g, foe, id(1)), None);
+        assert_eq!(driven::free_attack(&g, Some(id(1))), Some(shot));
+        assert_eq!(driven::free_attack(&g, Some(id(2))), None);
     }
 
     fn make_test_game() -> Game {
@@ -12094,6 +12242,7 @@ mod m1_tests {
             action_ground_held: None,
             action_telegraphs: vec![],
             action_suspicious_until: 0,
+            free_shot: None,
         }
     }
 
