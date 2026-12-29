@@ -1082,10 +1082,11 @@ pub fn interact_mailbox(
         .and_then(|dir| swtor_story::mail::MailInbox::load(dir, char_id).ok())
         .unwrap_or_default();
 
+    let now = swtor_story::mail::now_secs();
     g.log.push(format!(
         "mailbox: {} message(s), {} unread",
-        inbox.messages.len(),
-        inbox.unread_count()
+        inbox.arrived(now).len(),
+        inbox.unread_count(now)
     ));
 
     if let Some(commands) = commands {

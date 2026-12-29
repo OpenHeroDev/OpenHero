@@ -3,7 +3,9 @@
 //! Two things put a letter there. A mission script's `Send Mail` command names
 //! a mail record, and a script's item that found the bag full waits in a
 //! letter. The install holds the letters' words, and [`crate::letter_links`]
-//! knows which of them belong to a script's letter name.
+//! knows which of them belong to a script's letter name, how long the letter
+//! takes and what it carries. A letter on its way is in the file already, with
+//! the time it will come.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +54,14 @@ pub struct MailAttachment {
     /// The item's record name (`itm.…`).
     pub record: String,
     pub count: u32,
+}
+
+/// What a script's letter carries, and how long it takes to come.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Enclosed {
+    pub credits: i64,
+    pub items: Vec<MailAttachment>,
+    pub delay_secs: u64,
 }
 
 /// Who a letter is from, its title and its text.
@@ -131,7 +141,7 @@ pub struct MailMessage {
     pub credits: i64,
     pub attachments: Vec<MailAttachment>,
     pub read: bool,
-    /// When it came ([`now_secs`]).
+    /// When it came, or when it will come ([`now_secs`]).
     pub received_at_secs: u64,
 }
 
@@ -144,6 +154,12 @@ impl MailMessage {
     /// Whether it still holds credits or items.
     pub fn holds_anything(&self) -> bool {
         self.credits > 0 || self.attachment_count() > 0
+    }
+
+    /// Whether it has come. A letter that was read stays, even if the clock
+    /// is set back.
+    pub fn has_arrived(&self, now: u64) -> bool {
+        self.read || self.received_at_secs <= now
     }
 
     /// How long ago it came, in seconds. A letter from a save that did not
@@ -166,6 +182,7 @@ pub fn mail_path(settings_dir: &Path, char_id: &str) -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailInbox {
     pub schema_version: u32,
+    /// Every letter, also those still on their way ([`Self::arrived`]).
     pub messages: Vec<MailMessage>,
     /// The mail records already delivered, with the time through their mission
     /// they last came in ([`Self::deliver_repeat_letter`]). A deleted letter
@@ -195,13 +212,7 @@ pub struct Taken {
 }
 
 impl MailInbox {
-    fn push(
-        &mut self,
-        source: &str,
-        texts: LetterTexts,
-        items: Vec<MailAttachment>,
-        now: u64,
-    ) -> u64 {
+    fn push(&mut self, source: &str, texts: LetterTexts, enclosed: Enclosed, now: u64) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         self.messages.push(MailMessage {
@@ -210,10 +221,10 @@ impl MailInbox {
             sender: texts.sender,
             subject: texts.subject,
             body: texts.body,
-            credits: 0,
-            attachments: items,
+            credits: enclosed.credits.max(0),
+            attachments: enclosed.items,
             read: false,
-            received_at_secs: now,
+            received_at_secs: now.saturating_add(enclosed.delay_secs),
         });
         id
     }
@@ -231,24 +242,27 @@ impl MailInbox {
             .is_some_and(|last| *last >= repeat)
     }
 
-    /// Delivers the letter `record` that a script sends, the first time only.
+    /// Delivers the letter `record` that a script sends, the first time only,
+    /// at once and with nothing in it.
     pub fn deliver_script_letter(
         &mut self,
         record: &str,
         texts: LetterTexts,
         now: u64,
     ) -> Option<u64> {
-        self.deliver_repeat_letter(record, 0, texts, now)
+        self.deliver_repeat_letter(record, 0, texts, Enclosed::default(), now)
     }
 
     /// Delivers the letter `record` that a script of a mission sends, once
     /// for each time through that mission. `repeat` counts them from 0
-    /// ([`crate::quests::Missions::repeat_number`]).
+    /// ([`crate::quests::Missions::repeat_number`]). The letter shows once its
+    /// delay is over, also when the game was closed in between.
     pub fn deliver_repeat_letter(
         &mut self,
         record: &str,
         repeat: u64,
         texts: LetterTexts,
+        enclosed: Enclosed,
         now: u64,
     ) -> Option<u64> {
         let record = record.trim();
@@ -256,23 +270,51 @@ impl MailInbox {
             return None;
         }
         self.delivered.insert(record.to_ascii_lowercase(), repeat);
-        Some(self.push(record, texts, Vec::new(), now))
+        Some(self.push(record, texts, enclosed, now))
     }
 
     /// Holds items the bag had no room for, in as many letters as they need.
     pub fn hold_items(&mut self, items: Vec<MailAttachment>, texts: &LetterTexts, now: u64) {
         let items: Vec<_> = items.into_iter().filter(|a| a.count > 0).collect();
         for part in items.chunks(MAX_ATTACHMENTS) {
-            self.push("", texts.clone(), part.to_vec(), now);
+            let enclosed = Enclosed {
+                items: part.to_vec(),
+                ..Default::default()
+            };
+            self.push("", texts.clone(), enclosed, now);
         }
     }
 
-    pub fn unread_count(&self) -> usize {
-        self.messages.iter().filter(|m| !m.read).count()
+    /// The letters that have come by `now`, the oldest first.
+    pub fn arrived(&self, now: u64) -> Vec<&MailMessage> {
+        let mut out: Vec<_> = self
+            .messages
+            .iter()
+            .filter(|m| m.has_arrived(now))
+            .collect();
+        out.sort_by_key(|m| m.received_at_secs);
+        out
     }
 
-    pub fn has_unread(&self) -> bool {
-        self.unread_count() > 0
+    /// When the next letter on its way comes.
+    pub fn next_arrival(&self, now: u64) -> Option<u64> {
+        self.messages
+            .iter()
+            .filter(|m| !m.has_arrived(now))
+            .map(|m| m.received_at_secs)
+            .min()
+    }
+
+    /// How many of the letters that have come are unread.
+    pub fn unread_count(&self, now: u64) -> usize {
+        self.messages
+            .iter()
+            .filter(|m| !m.read && m.has_arrived(now))
+            .count()
+    }
+
+    pub fn has_unread(&self, now: u64) -> bool {
+        self.unread_count(now) > 0
     }
 
     pub fn get(&self, id: u64) -> Option<&MailMessage> {
@@ -575,7 +617,7 @@ mod tests {
         let mut inbox = MailInbox::from_text(&old).unwrap();
         let send = |inbox: &mut MailInbox, repeat| {
             inbox
-                .deliver_repeat_letter(name, repeat, LetterTexts::default(), 0)
+                .deliver_repeat_letter(name, repeat, Default::default(), Default::default(), 0)
                 .is_some()
         };
         assert!(!send(&mut inbox, 0));
@@ -595,9 +637,9 @@ mod tests {
         inbox.hold_items(vec![stack("itm.a", 1)], &LetterTexts::lost_items(None), 0);
         let id = inbox.messages[0].id;
         inbox.take(id, None, &mut |_, _| 0);
-        assert!(inbox.has_unread(), "nothing was taken");
+        assert!(inbox.has_unread(0), "nothing was taken");
         inbox.take(id, Some(0), &mut |_, n| n);
-        assert!(!inbox.has_unread());
+        assert!(!inbox.has_unread(0));
     }
 
     #[test]
@@ -635,6 +677,38 @@ mod tests {
     }
 
     #[test]
+    fn a_letter_on_its_way_shows_when_its_time_comes() {
+        let now = 2_000_000_000;
+        let mut inbox = MailInbox::default();
+        let slow = Enclosed {
+            credits: 250,
+            items: vec![stack("itm.gift", 2)],
+            delay_secs: 1_800,
+        };
+        let id = inbox
+            .deliver_repeat_letter("mail.slow", 0, LetterTexts::default(), slow, now)
+            .unwrap();
+        inbox.deliver_script_letter("mail.fast", LetterTexts::default(), now + 60);
+        // The delay outlives a restart.
+        let mut inbox = MailInbox::from_text(&inbox.to_text()).unwrap();
+        let shown = |inbox: &MailInbox, at| -> Vec<String> {
+            let letters = inbox.arrived(at);
+            letters.iter().map(|m| m.source.clone()).collect()
+        };
+        assert_eq!(shown(&inbox, now + 1_799), ["mail.fast"]);
+        assert_eq!(inbox.unread_count(now + 1_799), 1);
+        assert_eq!(inbox.next_arrival(now + 1_799), Some(now + 1_800));
+        assert_eq!(shown(&inbox, now + 1_800), ["mail.fast", "mail.slow"]);
+        assert_eq!(inbox.unread_count(now + 1_800), 2);
+        assert_eq!(inbox.next_arrival(now + 1_800), None);
+
+        let taken = inbox.take(id, None, &mut |_, n| n);
+        assert_eq!((taken.credits, taken.items, taken.left), (250, 2, 0));
+        // The clock was set back after the letter was read.
+        assert_eq!(shown(&inbox, now), ["mail.slow"]);
+    }
+
+    #[test]
     fn many_lost_items_share_letters_of_eight() {
         let mut inbox = MailInbox::default();
         let items = (0..10).map(|i| stack(&format!("itm.{i}"), 1)).collect();
@@ -657,7 +731,7 @@ mod tests {
         assert_eq!(inbox.messages[0].attachments, [stack("itm.gift", 1)]);
         assert_eq!(inbox.messages[0].age_secs(2_000_000_000), 0);
         assert!(!inbox.messages[1].holds_anything());
-        assert_eq!(inbox.unread_count(), 1);
+        assert_eq!(inbox.unread_count(100), 1);
         assert_eq!(inbox.take(4, None, &mut |_, n| n).credits, 500);
         assert_eq!(inbox.take(4, None, &mut |_, n| n).credits, 0);
         // A new letter does not reuse a number.

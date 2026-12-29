@@ -57,6 +57,45 @@ const ITEM_MAX_LEVEL: u64 = 0x4000_0049_b300_6cb9;
 /// absent for a Selectable ("Choose One") reward.
 pub const ITEM_IS_PROVIDED: u64 = 0x4000_0010_d9f3_5ee5;
 
+/// How many credits a letter carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreditTier {
+    Low,
+    Medium,
+    High,
+}
+
+impl CreditTier {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+
+    /// The tier's row of the credits table, whose keys are hashed names.
+    fn row(self) -> i64 {
+        crate::hydra::fnv1a_64_upper(match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }) as i64
+    }
+
+    /// The share of its row that a letter carries. The low and medium shares
+    /// fit amounts seen in SWTOR. The high share is an estimate that
+    /// continues their step.
+    fn share(self) -> f64 {
+        match self {
+            Self::Low => 0.327,
+            Self::Medium => 0.339,
+            Self::High => 0.351,
+        }
+    }
+}
+
 /// One item a mission can give.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RewardItem {
@@ -204,6 +243,16 @@ impl RewardTables {
             .and_then(|d| self.credits_factor.get(&d).copied())
             .unwrap_or(1.0);
         (base * factor).round().max(0.0) as u32
+    }
+
+    /// The credits in a letter of `tier` to a character of `level`; 0 without
+    /// the table.
+    pub fn letter_credits(&self, tier: CreditTier, level: i64) -> i64 {
+        let level = level.clamp(1, self.max_level().max(1));
+        self.credits
+            .get(&tier.row())
+            .and_then(|levels| levels.get(&level))
+            .map_or(0, |base| (base * tier.share()).round().max(0.0) as i64)
     }
 
     /// Every item a mission's list holds, for any class.
@@ -443,6 +492,27 @@ mod tests {
         assert_eq!(tables.credits(Some(77), 1, Some(4)), 15);
         assert_eq!(tables.credits(Some(77), 1, Some(3)), 11);
         assert_eq!(tables.credits(None, 1, Some(4)), 0);
+    }
+
+    #[test]
+    fn a_letter_carries_a_share_of_its_tiers_row() {
+        let tables = RewardTables {
+            experience: HashMap::from([(1, 448), (2, 920)]),
+            credits: HashMap::from([(
+                CreditTier::Medium.row(),
+                HashMap::from([(1, 100.0), (2, 1000.0)]),
+            )]),
+            ..Default::default()
+        };
+        assert_eq!(tables.letter_credits(CreditTier::Medium, 1), 34);
+        assert_eq!(tables.letter_credits(CreditTier::Medium, 2), 339);
+        // A character above the table's last level gets the last amount.
+        assert_eq!(tables.letter_credits(CreditTier::Medium, 9), 339);
+        assert_eq!(tables.letter_credits(CreditTier::Low, 1), 0);
+        assert_eq!(
+            RewardTables::default().letter_credits(CreditTier::Low, 1),
+            0
+        );
     }
 
     #[test]
