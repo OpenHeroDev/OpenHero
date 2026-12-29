@@ -58,6 +58,7 @@ impl Plugin for ControlPlugin {
         match ControlBridge::bind(self.socket_path.clone()) {
             Ok(bridge) => {
                 info!("control: listening on {}", bridge.socket_path.display());
+                app.add_plugins(crate::lamp_snapshot::plugin);
                 app.insert_resource(bridge).add_systems(
                     Update,
                     poll_control
@@ -1449,6 +1450,16 @@ fn poll_control(
                     deadline: Instant::now() + Duration::from_secs(5),
                     reply: req.reply,
                 });
+            }
+            "lamp_snapshot" => {
+                let Some(folder) = req.payload.get("folder").and_then(Value::as_str) else {
+                    let _ = req.reply.send(
+                        json!({ "ok": false, "error": "lamp_snapshot requires string folder" }),
+                    );
+                    continue;
+                };
+                commands.insert_resource(crate::lamp_snapshot::LampSnapshotRequest(folder.into()));
+                let _ = req.reply.send(json!({ "ok": true, "folder": folder }));
             }
             "spawn_enemy" => {
                 let query = req

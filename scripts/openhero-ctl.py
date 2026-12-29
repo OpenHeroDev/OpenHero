@@ -90,6 +90,11 @@ def main() -> int:
     p_shot = sub.add_parser("screenshot")
     p_shot.add_argument("path")
 
+    p_lamps = sub.add_parser(
+        "lamp-snapshot", help="write the lit lamps and their shadows to a folder"
+    )
+    p_lamps.add_argument("folder")
+
     p_spawn = sub.add_parser("spawn-enemy")
     p_spawn.add_argument("query", nargs="?", default="")
 
@@ -190,6 +195,9 @@ def main() -> int:
         payload = {"cmd": "wait", "until": args.until, "timeout_ms": args.timeout_ms}
     elif args.cmd == "screenshot":
         payload = {"cmd": "screenshot", "path": args.path}
+    elif args.cmd == "lamp-snapshot":
+        # The game may run in another folder.
+        payload = {"cmd": "lamp_snapshot", "folder": os.path.abspath(args.folder)}
     elif args.cmd == "spawn-enemy":
         payload = {"cmd": "spawn_enemy", "query": args.query}
     elif args.cmd == "fx-state":

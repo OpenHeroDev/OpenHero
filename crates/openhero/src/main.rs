@@ -188,6 +188,8 @@ mod experience;
 mod flashpoint_test;
 #[cfg(test)]
 mod lamp_shadow_render_tests;
+#[cfg(unix)]
+mod lamp_snapshot;
 mod mission_markers;
 mod perf_overlay;
 mod portrait;
