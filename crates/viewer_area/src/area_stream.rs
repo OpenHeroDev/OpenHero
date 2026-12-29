@@ -3735,6 +3735,8 @@ fn spawner_allows_look_dedup(
     true
 }
 
+pub use swtor_combat_data::conditions::take_asked_about_effects;
+
 pub struct PlayerPhaseContext {
     pub player_class: Option<String>,
     pub unlocked_contacts: Vec<String>,

@@ -388,7 +388,7 @@ pub(crate) fn sync_phase_visibility(
     }
     if !same {
         // Only the conditions tested below are to count.
-        swtor_combat_data::conditions::take_asked_about_effects();
+        viewer_area::area_stream::take_asked_about_effects();
         // Clear Hydra overrides only for records explicitly named on any newly
         // entered quest step.
         if let (Some((prev_log, ..)), Some(ps)) = (last.as_ref(), phase_state.as_deref_mut()) {
@@ -739,7 +739,7 @@ pub(crate) fn sync_phase_visibility(
         let updated_epoch = phase_state
             .as_deref()
             .map_or(dirty_epoch, |p| p.0.dirty_epoch);
-        *effects_matter = swtor_combat_data::conditions::take_asked_about_effects();
+        *effects_matter = viewer_area::area_stream::take_asked_about_effects();
         *last = Some((
             log,
             g.npcs.len(),
