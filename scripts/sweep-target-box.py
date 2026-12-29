@@ -64,15 +64,28 @@ WORKSPACE_CRATES = {
     "ruffle_wstr",
 }
 
+# These must match the flags in scripts/viewer-quick.sh and scripts/test-quick.sh.
+# A missing flag makes the sweep delete outputs that those scripts still use.
 QUICK_CONFIG_FLAGS = [
     "--config", "profile.release.package.openhero.incremental=true",
+    "--config", "profile.release.package.openhero_state.incremental=true",
+    "--config", "profile.release.package.viewer_area.incremental=true",
+    "--config", "profile.release.package.viewer_combat.incremental=true",
     "--config", "profile.release.package.viewer.incremental=true",
     "--config", "profile.release.package.viewer_lighting.incremental=true",
     "--config", "profile.release.package.viewer_music.incremental=true",
     "--config", "profile.release.package.viewer_bodies.incremental=true",
+    "--config", "profile.release.package.viewer_fx.incremental=true",
     "--config", "profile.release.package.viewer_talk.incremental=true",
     "--config", "profile.release.package.viewer_hud.incremental=true",
     "--config", "profile.release.package.physics.incremental=true",
+]
+
+# The crates whose test builds are kept.
+TEST_CRATES = [
+    "openhero", "viewer", "viewer_lighting", "viewer_fx", "viewer_bodies",
+    "viewer_area", "viewer_combat", "swtor_world", "input", "tuning", "play",
+    "flash_hud",
 ]
 
 
@@ -134,6 +147,11 @@ def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
         ["cargo", "build", "--release", "-p", "openhero", *QUICK_CONFIG_FLAGS, "--message-format=json"],
         ["cargo", "build", "--release", "-p", "openhero", "--message-format=json"],
         ["cargo", "build", "--release", "-p", "cli", "--message-format=json"],
+        [
+            "cargo", "test", "--no-run", "--release", *QUICK_CONFIG_FLAGS,
+            *(arg for crate in TEST_CRATES for arg in ("-p", crate)),
+            "--message-format=json",
+        ],
     ]
     live_paths: set[Path] = set()
     live_hashes: set[str] = set()
@@ -175,7 +193,8 @@ def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
                 )
                 sys.exit(2)
             for fn in msg.get("filenames", []):
-                p = Path(fn)
+                # The container sees the host's folders under /run/host.
+                p = Path(fn.removeprefix("/run/host"))
                 live_paths.add(p.resolve())
                 stem = p.name.split("-")[1].split(".")[0] if "-" in p.name else ""
                 if len(stem) == 16:
@@ -304,9 +323,15 @@ def main() -> None:
         action="store_true",
         help="Sweep only older incremental/ session directories per crate.",
     )
+    parser.add_argument(
+        "--checkout",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent,
+        help="The checkout whose target-box/release is swept. The default is this one.",
+    )
     args = parser.parse_args()
 
-    repo_root = Path(__file__).resolve().parent.parent
+    repo_root = args.checkout.resolve()
     release_dir = repo_root / "target-box" / "release"
     if not release_dir.is_dir():
         print(f"Nothing to sweep: {release_dir} does not exist.")
