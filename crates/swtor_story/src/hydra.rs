@@ -1020,12 +1020,37 @@ fn test_unnegated(
     })
 }
 
-/// A quest variable's value for a character's quest log: whether the
-/// quest is held (`is_on_quest`) or done (`has_completed_quest`), else
-/// what a conversation set it to, 0 (false) until one does, as the server
-/// starts them. Eligibility and entries that are not quest variables are
-/// unknown.
+/// `companion_summoned` of `qst.companion.globalcompaniontracker`. The game
+/// keeps the `npc.companion.*` record of the companion beside the player in it.
+/// The scripts compare it with the tracker's other variables, such as `vette`,
+/// and each of those starts at the record of the companion it is named after.
+pub const COMPANION_SUMMONED: u64 = 0x80f1_41ca_6f4c_0067;
+/// `current_companion` of the same quest, which scripts use in the same way.
+pub const CURRENT_COMPANION: u64 = 0x80f1_41ca_6f4c_0066;
+
+/// The variables the companion roster answers, and their value: the record of
+/// the summoned companion, or 0 when no companion is out.
+pub fn companion_variables(log: &sim::quests::Log) -> [(u64, i64); 2] {
+    let summoned = log.companions().summoned_id().map_or(0, |id| id as i64);
+    [COMPANION_SUMMONED, CURRENT_COMPANION].map(|variable| (variable, summoned))
+}
+
+/// [`quest_value_from`] for a caller that cannot read the quests' records. A
+/// variable that nothing has set is 0 (false).
 pub fn quest_value(t: &Term, log: &sim::quests::Log) -> Option<i64> {
+    quest_value_from(t, log, &|_| None)
+}
+
+/// A quest variable's value for a character's quest log: whether the quest is
+/// held (`is_on_quest`) or done (`has_completed_quest`), or what a script or a
+/// conversation set it to. A variable that nothing has set has the value
+/// `start` gives for its id, which its quest's record holds, or 0 (false).
+/// Eligibility and entries that are not quest variables are unknown.
+pub fn quest_value_from(
+    t: &Term,
+    log: &sim::quests::Log,
+    start: &dyn Fn(u64) -> Option<i64>,
+) -> Option<i64> {
     let id = t.id?;
     let (_, var) = split_variable(&t.name)?;
     let quest = crate::talk::quest_of_variable(id);
@@ -1034,7 +1059,15 @@ pub fn quest_value(t: &Term, log: &sim::quests::Log) -> Option<i64> {
         "is_on_quest" => i64::from(matches!(progress, Some(sim::quests::Progress::At(_)))),
         "has_completed_quest" => i64::from(log.has_finished(quest)),
         "is_eligible_for_quest" => return None,
-        _ => log.variable(quest, id).unwrap_or(0),
+        _ => {
+            if let Some((_, summoned)) = companion_variables(log)
+                .into_iter()
+                .find(|(variable, _)| *variable == id)
+            {
+                return Some(summoned);
+            }
+            log.variable(quest, id).or_else(|| start(id)).unwrap_or(0)
+        }
     })
 }
 
@@ -1425,6 +1458,59 @@ mod tests {
         let value = |t: &Term| quest_value(t, &log);
         let test = |c: &Condition| test_condition(&s, c, &value);
         assert!(on_use.first_group(test).unwrap().conversations().is_empty());
+    }
+
+    #[test]
+    fn an_unset_variable_has_its_starting_value() {
+        let term = |name: &str, id: u64| Term {
+            name: name.into(),
+            id: Some(id),
+            ..Default::default()
+        };
+        let count = term("qst.a.count", 0xa1_0070);
+        let start = |id: u64| (id == 0xa1_0070).then_some(3);
+        let mut log = sim::quests::Log::default();
+        assert_eq!(quest_value_from(&count, &log, &start), Some(3));
+        assert_eq!(quest_value(&count, &log), Some(0));
+        log.set_variable(crate::talk::quest_of_variable(0xa1_0070), 0xa1_0070, 0);
+        assert_eq!(quest_value_from(&count, &log, &start), Some(0));
+    }
+
+    #[test]
+    fn the_roster_says_which_companion_is_summoned() {
+        const VETTE: u64 = 0xe000_79bb_f907_221b;
+        let tracker = |var: &str, id: u64| Term {
+            name: format!("qst.companion.globalcompaniontracker.{var}"),
+            id: Some(id),
+            ..Default::default()
+        };
+        // The constant `vette` starts at the record of her companion.
+        let constant = tracker("vette", 0x80f1_41ca_6f4c_0070);
+        let start = |id: u64| (id == 0x80f1_41ca_6f4c_0070).then_some(VETTE as i64);
+        let script = Script {
+            toolbox: vec![constant.clone()],
+            ..Default::default()
+        };
+        let mut log = sim::quests::Log::default();
+        log.companions_mut().grant(VETTE);
+        for (var, id) in [
+            ("companion_summoned", COMPANION_SUMMONED),
+            ("current_companion", CURRENT_COMPANION),
+        ] {
+            let c = Condition {
+                subject: Some(tracker(var, id)),
+                op: "==".into(),
+                value: constant.name.clone(),
+                ..Default::default()
+            };
+            let holds = |log: &sim::quests::Log| {
+                test_condition(&script, &c, &|t| quest_value_from(t, log, &start))
+            };
+            log.companions_mut().dismiss();
+            assert_eq!(holds(&log), Some(false));
+            log.companions_mut().summon(VETTE);
+            assert_eq!(holds(&log), Some(true));
+        }
     }
 
     #[test]

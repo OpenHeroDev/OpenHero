@@ -191,6 +191,11 @@ pub struct PlayerContext {
     pub inventory_item_names: Vec<String>,
     /// The average rating of the gear the player wears.
     pub item_rating: Option<i64>,
+    /// How many the player has of an item, by its record name. An item that is
+    /// carried and not listed here is one whose number is not known.
+    pub item_counts: HashMap<String, i64>,
+    /// The abilities and talents the player has, by their records' ids or by
+    /// their names hashed as [`play::rotation::ability`] does.
     pub abilities: Vec<u64>,
     /// The effects on the player, as the simulation names them: the name of
     /// the effect's ability, hashed by [`play::rotation::ability`].
@@ -206,6 +211,9 @@ pub struct PlayerContext {
     pub unlocked_contacts: Vec<u64>,
     /// Influence totals, by the same ids.
     pub contact_influence: HashMap<u64, i64>,
+    /// The status a script gave a contact, by the same ids and as
+    /// [`contact_status_number`] numbers it.
+    pub contact_statuses: HashMap<u64, i64>,
     /// Character Force alignment points (positive for Light, negative for Dark).
     pub alignment: Option<i64>,
     /// The combat styles the character has (`class.pc.advanced.*`).
@@ -334,6 +342,30 @@ pub fn style_record(advanced: &str) -> String {
         "class.pc.advanced.{}",
         crate::classes::ClassRoster::roster_advanced_key(advanced)
     )
+}
+
+/// The number a `cnd.*` record knows a contact's status by, from the status a
+/// script sets (`cntAllianceStatus_Dead`). `None` for a status whose number is
+/// not known.
+pub fn contact_status_number(status: &str) -> Option<i64> {
+    let status = status.trim().to_ascii_lowercase();
+    let word = status.strip_prefix("cntalliancestatus_").unwrap_or(&status);
+    Some(match word {
+        "hidden" => 2,
+        "unavailable" => 3,
+        "known" => 5,
+        "joined" => 6,
+        "summonable" => 7,
+        "guest" => 8,
+        "dead" => 9,
+        _ => return None,
+    })
+}
+
+/// The value the quest variable `variable` starts at, where its quest's record
+/// gives one. The answer is remembered.
+pub fn starting_value(install: &Install, catalog: &PrototypeCatalog, variable: u64) -> Option<i64> {
+    InstallRecords { install, catalog }.starting_value(variable)
 }
 
 /// A test, or a whole condition, that could not be worked out.
@@ -837,7 +869,11 @@ fn test_clause(kind: i64, clause: &[Field], ctx: &PlayerContext, records: &dyn R
         KIND_CONTACT_STATUS => {
             let contact = reference(CND_CONTACT_STATUS_CONTACT_ID)
                 .ok_or_else(|| (false, "a contact with no id".to_string()))?;
-            test_contact_status(clause, has_contact(contact))
+            let status = ctx.contact_statuses.get(&contact).or_else(|| {
+                let companion = records.companion_of_contact(contact)?;
+                ctx.contact_statuses.get(&companion)
+            });
+            test_contact_status(clause, has_contact(contact), status.copied())
                 .and_then(|h| given(Fact::Companions, h))
         }
         KIND_HAS_CONTACT => {
@@ -934,13 +970,15 @@ fn test_clause(kind: i64, clause: &[Field], ctx: &PlayerContext, records: &dyn R
                 Some(Place::Flagship) => wanted == 13,
             })
         }
-        // OpenHero is played alone, and its flashpoints run in story mode, so
-        // one is always at the "solo" difficulty (3). Elsewhere there is none.
+        // A flashpoint runs in its story mode (3), and OpenHero is played
+        // alone, so its "solo only" difficulty (4) is met as well. Elsewhere
+        // there is no difficulty (6).
         KIND_FLASHPOINT_DIFFICULTY => {
             ctx.area_id.ok_or_else(|| not_known("area"))?;
             let mode = ctx.area_id.and_then(crate::level_sync::mode_of);
             let now = mode.map_or(6, |mode| mode.difficulty());
-            Ok(op(CND_FLASHPOINT_DIFFICULTY) == now)
+            let wanted = op(CND_FLASHPOINT_DIFFICULTY);
+            Ok(wanted == now || (now == 3 && wanted == 4))
         }
         // An operation runs in its story mode for eight players (1).
         KIND_RAID_DIFFICULTY => {
@@ -972,17 +1010,21 @@ fn test_clause(kind: i64, clause: &[Field], ctx: &PlayerContext, records: &dyn R
             if ctx.abilities.contains(&id) {
                 return Ok(true);
             }
-            // A character's kit holds its class's abilities. A species' own
-            // abilities, a mount and the like are learned elsewhere.
-            if let Some(name) = records.name(id)
-                && ["abl.racials.", "abl.player."]
+            if let Some(name) = records.name(id) {
+                if ctx.abilities.contains(&play::rotation::ability(&name).0) {
+                    return Ok(true);
+                }
+                // A character's kit holds its class's abilities. A species' own
+                // abilities, a mount and the like are learned elsewhere.
+                if ["abl.racials.", "abl.player."]
                     .iter()
                     .any(|p| name.starts_with(p))
-            {
-                return Err((
-                    false,
-                    format!("whether the player learned {name} is not known"),
-                ));
+                {
+                    return Err((
+                        false,
+                        format!("whether the player learned {name} is not known"),
+                    ));
+                }
             }
             given(Fact::Abilities, false)
         }
@@ -1197,10 +1239,25 @@ fn test_items(clause: &[Field], ctx: &PlayerContext, records: &dyn Records) -> T
                 || named(id)
         }
     };
-    let found = items
+    // The listed items the player has, and how many of each the test asks for.
+    let mut found: Vec<(u64, i64)> = items
         .iter()
-        .find(|(id, _)| ref_id(id).is_some_and(has))
-        .map(|(_, count)| int_value(count).unwrap_or(1));
+        .filter_map(|(id, count)| Some((ref_id(id)?, int_value(count).unwrap_or(1))))
+        .filter(|(id, _)| has(*id))
+        .collect();
+    if !companion && found.iter().any(|(_, count)| *count > 1) {
+        let number = |id: u64| {
+            let name = records.name(id)?;
+            ctx.item_counts.get(&name).copied()
+        };
+        found.retain(|(id, count)| *count <= 1 || number(*id).is_none_or(|n| n >= *count));
+        for (id, count) in &mut found {
+            if number(*id).is_some() {
+                *count = 1;
+            }
+        }
+    }
+    let found = found.iter().map(|(_, count)| *count).min();
     let fact = if companion {
         Fact::Companions
     } else {
@@ -1221,14 +1278,19 @@ fn test_items(clause: &[Field], ctx: &PlayerContext, records: &dyn Records) -> T
     }
 }
 
-/// Whether a contact is at one of the listed statuses. All OpenHero keeps is
-/// whether the player has the companion, which makes it one that can be
-/// summoned (7).
-fn test_contact_status(clause: &[Field], has_contact: bool) -> Tested {
+/// Whether a contact is at one of the listed statuses. `status` is the one a
+/// script gave the contact. Without it, all OpenHero keeps is whether the
+/// player has the companion, which makes it one that can be summoned (7).
+fn test_contact_status(clause: &[Field], has_contact: bool, status: Option<i64>) -> Tested {
     let statuses: Vec<i64> = match get(clause, CND_CONTACT_STATUS_STATUSES) {
         Some(Value::List(items)) => items.iter().filter_map(int_value).collect(),
         _ => Vec::new(),
     };
+    if let Some(status) = status
+        && !statuses.is_empty()
+    {
+        return Ok(statuses.contains(&status));
+    }
     // Known (5), joined (6), summonable (7), a guest (8), waiting with an
     // alert (10) and reactivated (12) are the statuses of someone the player
     // has met. The others are of someone out of reach.

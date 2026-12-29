@@ -634,6 +634,14 @@ fn tests_items_worn_carried_and_on_the_companion() {
     assert_eq!(of(item(2, 1, worn())), NO);
     assert_eq!(of(item(2, 1, vec![])), YES);
     assert_eq!(of(item(3, 1, vec![])), NO);
+    assert_eq!(of(item(2, 5, vec![])), None);
+    let counted = PlayerContext {
+        item_counts: HashMap::from([("itm.carried".into(), 5)]),
+        ..by_name.clone()
+    };
+    let of = |items| one_in(&records, KIND_HAS_ITEMS, items, &counted);
+    assert_eq!(of(item(2, 5, vec![])), YES);
+    assert_eq!(of(item(2, 6, vec![])), NO);
 
     let rated = PlayerContext {
         item_rating: Some(330),
@@ -660,6 +668,33 @@ fn tests_abilities_the_kit_can_hold() {
     ctx.abilities = vec![1, 3];
     assert_eq!(one_in(&records, KIND_ABILITY, ability(1), &ctx), YES);
     assert_eq!(one_in(&records, KIND_TALENT, talent(3), &ctx), YES);
+    // The simulation names an ability by the hash of its record's name.
+    ctx.abilities = vec![play::rotation::ability("abl.agent.skill.x").0];
+    assert_eq!(one_in(&records, KIND_ABILITY, ability(1), &ctx), YES);
+}
+
+#[test]
+fn a_status_a_script_gave_answers_for_the_contact() {
+    let of = |statuses: &[i64], ctx: &PlayerContext| {
+        let list = statuses.iter().map(|n| Value::Enum(*n)).collect();
+        one(
+            KIND_CONTACT_STATUS,
+            vec![
+                (CND_CONTACT_STATUS_CONTACT_ID, Value::Ref(1)),
+                (CND_CONTACT_STATUS_STATUSES, Value::List(list)),
+            ],
+            ctx,
+        )
+    };
+    assert_eq!(of(&[9], &player()), None);
+    let at = |status: &str| PlayerContext {
+        contact_statuses: HashMap::from([(1, contact_status_number(status).unwrap())]),
+        ..player()
+    };
+    assert_eq!(of(&[9], &at("cntAllianceStatus_Dead")), YES);
+    assert_eq!(of(&[2], &at("cntAllianceStatus_Dead")), NO);
+    assert_eq!(of(&[3, 9, 2], &at("cntAllianceStatus_Hidden")), YES);
+    assert_eq!(contact_status_number("cntAllianceStatus_Alert"), None);
 }
 
 #[test]
@@ -716,6 +751,16 @@ fn tests_the_area_and_what_kind_of_place_it_is() {
         YES
     );
     assert_eq!(one(KIND_FLASHPOINT_DIFFICULTY, difficulty(3), &planet), NO);
+    // The player is always alone, so "solo only" holds in a flashpoint too.
+    assert_eq!(
+        one(KIND_FLASHPOINT_DIFFICULTY, difficulty(4), &flashpoint),
+        YES
+    );
+    assert_eq!(one(KIND_FLASHPOINT_DIFFICULTY, difficulty(4), &planet), NO);
+    assert_eq!(
+        one(KIND_FLASHPOINT_DIFFICULTY, difficulty(2), &flashpoint),
+        NO
+    );
     // "Veteran" is the default, so its record leaves the difficulty out.
     assert_eq!(one(KIND_FLASHPOINT_DIFFICULTY, vec![], &flashpoint), NO);
     let raid = |n| vec![(CND_RAID_DIFFICULTY, Value::Int(n))];
