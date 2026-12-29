@@ -56,7 +56,8 @@ place. It is new: the automatic pauses and the party are still to come.
 | Selector: line up what the card shows | G | RT + D-pad right |
 | Jump | V | |
 
-The selector stands over your target, with its name and health. Its three cards
+The selector stands over your target, with its name and health, while your
+target is in view. Its three cards
 hold your weapon attacks, your Force or tech powers, and the medpacs, stims and
 adrenals in your bag. Click an arrow or use the mouse wheel to turn a card, and
 click its icon to line that up.

@@ -26,20 +26,23 @@ use super::{Feed, GameUiFont, Overlay, ui_theme};
 mod layout {
     use super::CARDS;
 
-    pub const CARD: (f32, f32) = (82.0, 130.0);
-    pub const GAP: f32 = 8.0;
-    pub const ARROW: f32 = 30.0;
-    pub const ICON: f32 = 66.0;
-    pub const NAME: f32 = 26.0;
-    pub const BAR: (f32, f32) = (170.0, 9.0);
-    pub const CARDS_TOP: f32 = NAME + BAR.1 + 6.0;
-    pub const CAPTION: f32 = 26.0;
+    pub const CARD: (f32, f32) = (52.0, 84.0);
+    pub const GAP: f32 = 6.0;
+    pub const ARROW: f32 = 19.0;
+    pub const ICON: f32 = 44.0;
+    pub const NAME: f32 = 21.0;
+    pub const BAR: (f32, f32) = (120.0, 7.0);
+    pub const CARDS_TOP: f32 = NAME + BAR.1 + 4.0;
+    pub const CAPTION: f32 = 19.0;
 
     pub const WIDTH: f32 = CARDS as f32 * CARD.0 + (CARDS - 1) as f32 * GAP;
-    pub const HEIGHT: f32 = CARDS_TOP + CARD.1 + 6.0 + CAPTION;
+    pub const HEIGHT: f32 = CARDS_TOP + CARD.1 + 3.0 + CAPTION;
 
-    /// How far over the place of the target's name plate the selector ends.
+    /// How far over the target's head the selector ends.
     pub const OVER_TARGET: f32 = 14.0;
+    /// How far beside the middle of the head it stands when there is no room
+    /// over it.
+    pub const BESIDE_HEAD: f32 = 60.0;
     pub const MARGIN: f32 = 8.0;
 
     pub fn card_left(n: usize) -> f32 {
@@ -47,9 +50,16 @@ mod layout {
     }
 }
 
-/// How high over its feet a target's name plate stands, in metres
-/// (`sync::sync_nameplates`).
+/// How high over its feet the selector stands for a target with no body to
+/// measure, in metres, as SWTOR's name plates do (`sync::sync_nameplates`).
 const PLATE_HEIGHT: f32 = 2.45;
+
+/// From the `Head` joint, which is at the top of the neck, to over the top of
+/// the head, in metres. An estimate.
+const OVER_HEAD_JOINT: f32 = 0.4;
+
+/// The same from the highest joint of a creature without a `Head`.
+const OVER_TOP_JOINT: f32 = 0.25;
 
 #[derive(Component)]
 pub(super) struct Root;
@@ -105,6 +115,8 @@ pub(super) struct Drawn {
     view: Option<View>,
     root: Option<Entity>,
     at: Vec2,
+    /// The target measured last, and how high over its feet its head ends.
+    tall: Option<(EntityId, f32)>,
     /// In thousandths.
     health: u32,
     items: Vec<Item>,
@@ -230,6 +242,51 @@ fn state(g: &crate::Game, press: Press, target: EntityId) -> (Option<u64>, Optio
 
 type Clicked = (Changed<Interaction>, With<Click>);
 
+/// The drawn bodies, and where their joints are.
+type Bodies<'w, 's> = (
+    Query<
+        'w,
+        's,
+        (
+            &'static viewer_bodies::Body,
+            &'static viewer_bodies::SkinnedBody,
+            &'static GlobalTransform,
+            &'static InheritedVisibility,
+        ),
+    >,
+    Query<'w, 's, &'static GlobalTransform>,
+);
+
+/// How high over its feet the top of a body is now, in metres.
+fn height_of(
+    body: &viewer_bodies::SkinnedBody,
+    feet: &GlobalTransform,
+    joints: &Query<&GlobalTransform>,
+) -> Option<f32> {
+    let floor = feet.translation().y;
+    let size = feet.to_scale_rotation_translation().0.y;
+    let y = |e| joints.get(e).ok().map(|at| at.translation().y - floor);
+    let (top, over) = match viewer_bodies::head_joint(body).and_then(y) {
+        Some(head) => (head, OVER_HEAD_JOINT),
+        None => {
+            let all = body.active_joints.iter().filter_map(|&(_, e)| y(e));
+            (all.reduce(f32::max)?, OVER_TOP_JOINT)
+        }
+    };
+    let tall = top + over * size;
+    tall.is_finite().then_some(tall.clamp(0.3, 12.0))
+}
+
+/// The height to use for a target that measures `now`: small changes, such as
+/// breathing, do not move the selector, and larger ones move it smoothly.
+fn steady(last: Option<f32>, now: f32) -> f32 {
+    match last {
+        Some(last) if (now - last).abs() < 0.12 => last,
+        Some(last) => last + (now - last) * 0.15,
+        None => now,
+    }
+}
+
 /// Answers clicks, the wheel and the selector's keys, then draws it if what it
 /// shows has changed, and moves it with the target.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -239,7 +296,10 @@ pub(super) fn update(
     mut overlay: Option<ResMut<Overlay>>,
     (feed, inventory): (Res<Feed>, Res<PlayerInventory>),
     (windows, ui_scale): (Query<&Window, With<PrimaryWindow>>, Res<UiScale>),
-    cameras: Query<(&Camera, &GlobalTransform), With<viewer::MainCamera>>,
+    (cameras, (bodies, joints)): (
+        Query<(&Camera, &GlobalTransform), With<viewer::MainCamera>>,
+        Bodies,
+    ),
     wheel: Res<AccumulatedMouseScroll>,
     install: Option<Res<viewer::SharedInstall>>,
     mut images: ResMut<Assets<Image>>,
@@ -268,7 +328,31 @@ pub(super) fn update(
     let picks = std::mem::take(&mut g.tactical.picks);
     let up = tactical_ui::may_show(g, overlay.as_deref(), &loading);
     let window = windows.single().ok();
-    let (Some(target), Some(window)) = (target(g).filter(|_| up), window) else {
+    let ui = ui_scale.0.max(0.01);
+    let target = target(g).filter(|_| up);
+    // Where the top of the target's head is on the screen, if it is in view.
+    let spot = target.zip(window).and_then(|(id, window)| {
+        let screen = Vec2::new(window.width(), window.height()) / ui;
+        let feet = match bodies.iter().find(|(b, ..)| b.0 == id) {
+            Some((_, _, _, shown)) if !shown.get() => return None,
+            Some((_, body, at, _)) => {
+                if let Some(now) = height_of(body, at, &joints) {
+                    let last = drawn.tall.filter(|(who, _)| *who == id).map(|(_, h)| h);
+                    drawn.tall = Some((id, steady(last, now)));
+                }
+                at.translation()
+            }
+            None => crate::to_bevy(g.world.unit(id)?.position),
+        };
+        let tall = drawn.tall.filter(|(who, _)| *who == id);
+        let head = feet + Vec3::Y * tall.map_or(PLATE_HEIGHT, |(_, h)| h);
+        let Ok((camera, at)) = cameras.single() else {
+            return Some(screen * 0.5);
+        };
+        let spot = camera.world_to_viewport(at, head).ok()? / ui;
+        in_view(screen, spot).then_some(spot)
+    });
+    let (Some(target), Some(window), Some(spot)) = (target, window, spot) else {
         if let Some(root) = drawn.root.take() {
             commands.entity(root).despawn();
         }
@@ -281,7 +365,6 @@ pub(super) fn update(
         }
         return;
     };
-    let ui = ui_scale.0.max(0.01);
     let screen = Vec2::new(window.width(), window.height()) / ui;
     let scale = strip::scale(screen.x, screen.y);
 
@@ -331,7 +414,6 @@ pub(super) fn update(
         return;
     };
     let share = (unit.hp.max(0) as f64 / unit.max_hp.max(1) as f64).clamp(0.0, 1.0);
-    let head = crate::to_bevy(unit.position) + Vec3::Y * PLATE_HEIGHT;
     let picker = shown_picker(&g.tactical.picker, &lists);
     let before = drawn.view.take();
     let cards = std::array::from_fn(|n| {
@@ -368,12 +450,7 @@ pub(super) fn update(
     };
 
     // Where it stands: over the target, and still while the mouse is on it.
-    let spot = cameras
-        .single()
-        .ok()
-        .and_then(|(camera, at)| camera.world_to_viewport(at, head).ok())
-        .map(|p| p / ui);
-    let (at, over_target) = place(screen, spot);
+    let at = place(screen, spot, g.tactical.paused);
     let moved = drawn.root.is_none() || (over.is_none() && at != drawn.at);
     if moved {
         drawn.at = at;
@@ -408,8 +485,7 @@ pub(super) fn update(
     if let Some(o) = overlay.as_deref_mut() {
         let (a, b) = (drawn.at / screen, (drawn.at + size) / screen);
         o.tactical_picker = Some([a.x, a.y, b.x, b.y]);
-        // Held still under the mouse, it may stand elsewhere.
-        o.tactical_plate = over_target && drawn.at == at;
+        o.tactical_plate = true;
     }
 }
 
@@ -431,23 +507,48 @@ fn card_under(at: Vec2) -> Option<usize> {
     })
 }
 
-/// The selector's left top corner: over the target's name plate, but between
-/// the pause notice and the strip, and on the screen. With the target out of
-/// view it waits at the top. Also whether it is just over the target, where
-/// it stands in for the name plate.
-fn place(screen: Vec2, target: Option<Vec2>) -> (Vec2, bool) {
+/// Whether a target whose head is at `spot` is in view. A head a little over
+/// the screen's edge still counts, since the rest of a near target shows.
+fn in_view(screen: Vec2, spot: Vec2) -> bool {
+    (0.0..=screen.x).contains(&spot.x) && (-screen.y * 0.35..=screen.y).contains(&spot.y)
+}
+
+/// The selector's left top corner: over the target's head at `spot`. Where
+/// the screen's edge or the pause notice leaves no room, it moves to the side
+/// of the head instead of down onto it. It also keeps off the strip.
+fn place(screen: Vec2, spot: Vec2, paused: bool) -> Vec2 {
     let s = strip::scale(screen.x, screen.y);
     let size = Vec2::new(layout::WIDTH, layout::HEIGHT) * s;
     let margin = layout::MARGIN * s;
-    let top = (strip::BANNER_TOP + strip::BANNER.1) * s + margin;
-    let bottom = tactical_ui::strip_rect(screen)[1] * screen.y - margin;
-    let spot = target.unwrap_or(Vec2::new(screen.x * 0.5, 0.0));
-    let wanted = spot - Vec2::new(size.x * 0.5, layout::OVER_TARGET * s + size.y);
-    let at = Vec2::new(
-        wanted.x.clamp(margin, screen.x - size.x - margin),
-        wanted.y.clamp(top, bottom - size.y),
-    );
-    (at.round(), target.is_some() && at == wanted)
+    let gap = layout::OVER_TARGET * s;
+    // Whether it stands over or under something in the middle of the screen.
+    let meets =
+        |x: f32, width: f32| (x + size.x * 0.5 - screen.x * 0.5).abs() < (size.x + width) * 0.5;
+    let within = |x: f32| x.clamp(margin, screen.x - size.x - margin);
+
+    let mut at = spot - Vec2::new(size.x * 0.5, gap + size.y);
+    at.x = within(at.x);
+    let top = if paused && meets(at.x, strip::BANNER.0 * s) {
+        (strip::BANNER_TOP + strip::BANNER.1) * s + margin
+    } else {
+        margin
+    };
+    let down = top - at.y;
+    if down > 0.0 {
+        at.y = top;
+        // A little at first, so that it slides round the head.
+        let beside = size.x * 0.5 + layout::BESIDE_HEAD * s;
+        let right = spot.x + beside + size.x * 0.5 + margin <= screen.x;
+        let aside = (down * 3.0).min(beside);
+        at.x = within(at.x + if right { aside } else { -aside });
+    }
+    let bottom = if meets(at.x, strip::WIDTH * s) {
+        tactical_ui::strip_rect(screen)[1] * screen.y
+    } else {
+        screen.y
+    };
+    at.y = at.y.min(bottom - margin - size.y);
+    at.round()
 }
 
 /// The colour SWTOR's name plates give a character's name and bar, as the
@@ -519,7 +620,7 @@ fn outlined(
 fn frame(to: &mut Parent, paint: &Paint, v: &View, health: u32) {
     use layout::*;
     let at = (WIDTH * 0.5, NAME * 0.5, WIDTH);
-    outlined(to, paint, at, &v.name, 18.0, v.tone);
+    outlined(to, paint, at, &v.name, 15.0, v.tone);
     let (w, h) = BAR;
     to.spawn((
         Node {
@@ -584,7 +685,7 @@ fn card(to: &mut Parent, paint: &Paint, v: &View, n: usize) {
                     (0.0, ui_theme::BORDER_ACCENT.with_alpha(1.0)),
                 ] {
                     let at = (w * 0.5 + off, middle + off);
-                    tactical_ui::chevron(b, paint, at, 16.0, point, tone);
+                    tactical_ui::chevron(b, paint, at, 11.0, point, tone);
                 }
             });
         }
@@ -607,12 +708,12 @@ fn card(to: &mut Parent, paint: &Paint, v: &View, n: usize) {
         let light = if shown.dim { 0.38 } else { 1.0 };
         tactical_ui::slot_face(b, paint, ICON, &shown.name, shown.icon.as_ref(), light);
         if let Some(count) = shown.count {
-            tactical_ui::corner(b, paint, count.to_string(), 14.0);
+            tactical_ui::corner(b, paint, count.to_string(), 12.0);
         }
         if let Some(left) = shown.cooldown {
             b.spawn((
                 Text::new(left.to_string()),
-                ui_theme::text_font(tactical_ui::bold(paint), 26.0 * paint.scale),
+                ui_theme::text_font(tactical_ui::bold(paint), 19.0 * paint.scale),
                 TextColor(ui_theme::TEXT_PRIMARY),
                 tactical_ui::shadow(paint),
             ));
@@ -626,7 +727,7 @@ fn caption(to: &mut Parent, paint: &Paint, v: &View) {
     if let Some(shown) = &v.cards[v.chosen] {
         let at = (WIDTH * 0.5, HEIGHT - CAPTION * 0.5, WIDTH);
         let gold = ui_theme::TEXT_HEADER_GOLD;
-        outlined(to, paint, at, &shown.name, 15.0, gold);
+        outlined(to, paint, at, &shown.name, 13.0, gold);
     }
 }
 
@@ -735,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn it_stays_between_the_notice_and_the_strip() {
+    fn it_stands_over_the_head_or_beside_it_but_never_on_it() {
         for (w, h) in [
             (1280, 720),
             (1920, 1080),
@@ -746,18 +847,56 @@ mod tests {
             let screen = Vec2::new(w as f32, h as f32);
             let s = strip::scale(screen.x, screen.y);
             let size = Vec2::new(layout::WIDTH, layout::HEIGHT) * s;
-            let spots = [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (-3.0, 9.0), (0.5, 0.45)];
-            let spots = spots.map(|(x, y)| Some(screen * Vec2::new(x, y)));
-            for spot in spots.into_iter().chain([None]) {
-                let (at, over) = place(screen, spot);
-                let end = at + size;
-                let free = spot == spots[1] || spot == spots[4];
-                assert_eq!(over, free, "{w}x{h} {spot:?}");
-                assert!(at.x >= 0.0 && end.x <= screen.x, "{w}x{h} {spot:?}");
-                assert!(at.y >= (strip::BANNER_TOP + strip::BANNER.1) * s);
-                assert!(end.y <= tactical_ui::strip_rect(screen)[1] * screen.y);
+            let above = place(screen, screen * 0.5, false);
+            assert!((above.y + size.y) < screen.y * 0.5, "{w}x{h}");
+            assert!((above.x + size.x * 0.5 - screen.x * 0.5).abs() < 1.5);
+            for paused in [false, true] {
+                for x in 0..=20 {
+                    for y in -6..=20 {
+                        let spot = screen * Vec2::new(x as f32, y as f32) / 20.0;
+                        let at = place(screen, spot, paused);
+                        let what = format!("{w}x{h} {spot} {paused}: {at}");
+                        let end = at + size;
+                        assert!(at.x >= 0.0 && at.y >= 0.0, "{what}");
+                        assert!(end.x <= screen.x && end.y <= screen.y, "{what}");
+                        // The head's middle, a little under its top.
+                        let head = spot + Vec2::new(0.0, 12.0 * s);
+                        let on = Rect::from_corners(at, end).contains(head);
+                        assert!(!on || head.y < 0.0, "{what}");
+                        let middle = end.x > (screen.x - strip::WIDTH * s) * 0.5
+                            && at.x < (screen.x + strip::WIDTH * s) * 0.5;
+                        let floor = tactical_ui::strip_rect(screen)[1] * screen.y;
+                        assert!(!middle || end.y <= floor + 1.0, "{what}");
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_target_out_of_view_has_no_selector() {
+        let screen = Vec2::new(1920.0, 1080.0);
+        assert!(in_view(screen, screen * 0.5));
+        assert!(in_view(screen, Vec2::new(900.0, -100.0)));
+        for spot in [
+            (-5.0, 500.0),
+            (1930.0, 500.0),
+            (900.0, 1100.0),
+            (900.0, -500.0),
+        ] {
+            assert!(!in_view(screen, Vec2::from(spot)), "{spot:?}");
+        }
+    }
+
+    #[test]
+    fn breathing_does_not_move_it_and_kneeling_does() {
+        assert_eq!(steady(None, 1.8), 1.8);
+        assert_eq!(steady(Some(1.8), 1.85), 1.8);
+        let mut tall = 1.8;
+        for _ in 0..60 {
+            tall = steady(Some(tall), 0.9);
+        }
+        assert!((tall - 0.9).abs() < 0.13, "{tall}");
     }
 
     #[test]
