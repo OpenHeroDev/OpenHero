@@ -3,6 +3,7 @@
 //! (`codex.txt`), pays its experience once, and shows in the Codex window.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
@@ -16,6 +17,9 @@ use crate::Game;
 
 /// The sound of a new entry (`GUI_INTERFACE_SOUND_CODEXDISCOVERY`).
 const FOUND_SOUND: &str = "play_gui_interface_codexdiscovery";
+
+/// How long to wait before a codex that could not be read is tried again.
+const TRY_AGAIN: Duration = Duration::from_secs(5);
 
 /// What scripts and save slots ask for between two frames.
 #[derive(Default)]
@@ -66,6 +70,9 @@ pub(crate) struct Codex {
     shown_for: Option<(&'static str, String)>,
     /// The talk or trade whose NPC's entry was already looked up.
     greeted: Option<Greeting>,
+    /// The character's file could not be read, and is tried again then. No
+    /// entry is given meanwhile, because saving would write over the file.
+    unreadable: Option<Instant>,
 }
 
 /// A conversation or a trade the player has open.
@@ -156,6 +163,7 @@ pub(super) fn run(
         codex.character = None;
         codex.waiting.clear();
         codex.greeted = None;
+        codex.unreadable = None;
         crate::armory::take_greeted_npcs();
         return;
     }
@@ -174,11 +182,41 @@ pub(super) fn run(
         if codex.character.is_some() {
             codex.waiting.clear();
         }
-        codex.found = input::settings_dir()
-            .map(|dir| save::load_codex(&dir, &character))
-            .unwrap_or_default();
-        codex.character = Some(character);
+        codex.character = None;
+        if codex.unreadable.is_some_and(|until| Instant::now() < until) {
+            codex.waiting.extend(asked.grants);
+            return;
+        }
+        let read = input::settings_dir().map_or_else(
+            || Ok(Found::default()),
+            |dir| save::load_codex(&dir, &character),
+        );
         codex.shown_for = None;
+        match read {
+            Ok(found) => {
+                codex.found = found;
+                codex.character = Some(character);
+                codex.unreadable = None;
+            }
+            Err(e) => {
+                if codex.unreadable.is_none() {
+                    warn!("codex: the file of {character} cannot be read: {e}");
+                    if let Some(overlay) = &overlay {
+                        // Not the codex of the character before.
+                        overlay.thread.set_codex(Vec::new(), Vec::new());
+                    }
+                    game.log.push(
+                        "Your codex could not be read. OpenHero leaves the file as it is and \
+                         tries again every few seconds."
+                            .into(),
+                    );
+                }
+                codex.unreadable = Some(Instant::now() + TRY_AGAIN);
+                codex.found = Found::default();
+                codex.waiting.extend(asked.grants);
+                return;
+            }
+        }
     }
     codex.waiting.extend(asked.grants);
 

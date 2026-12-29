@@ -796,10 +796,16 @@ pub fn save_discovered_taxis(
 }
 
 /// The codex entries the character has found: none without a file yet.
-pub fn load_codex(settings_dir: &Path, char_id: &str) -> Found {
-    std::fs::read_to_string(codex_path(settings_dir, char_id))
-        .map(|text| Found::from_text(&text))
-        .unwrap_or_default()
+///
+/// # Errors
+/// When the file is there and cannot be read. The entries are unknown then,
+/// so nothing may be written over them.
+pub fn load_codex(settings_dir: &Path, char_id: &str) -> std::io::Result<Found> {
+    match std::fs::read_to_string(codex_path(settings_dir, char_id)) {
+        Ok(text) => Ok(Found::from_text(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Found::default()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Atomically writes `saves/<char_id>/codex.txt`.
@@ -1826,7 +1832,7 @@ mod tests {
         SaveProfile::new("9", "jedi_knight", "Hero")
             .save(&dir)
             .expect("save profile");
-        assert!(load_codex(&dir, "9").is_empty());
+        assert!(load_codex(&dir, "9").expect("no codex yet").is_empty());
         let mut early = Found::default();
         early.add("cdx.planets.tython");
         save_codex(&dir, "9", &early).expect("save codex");
@@ -1847,7 +1853,10 @@ mod tests {
         later.add("cdx.planets.coruscant");
         save_codex(&dir, "9", &later).expect("save codex");
         restore_save_slot(&dir, "9", "slot_codex").expect("restore slot");
-        assert_eq!(load_codex(&dir, "9"), early);
+        assert_eq!(load_codex(&dir, "9").expect("read codex"), early);
+        // A file that is no text is not taken for an empty codex.
+        std::fs::write(codex_path(&dir, "9"), [0xff, 0xfe, 0x00]).expect("damage codex");
+        assert!(load_codex(&dir, "9").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
