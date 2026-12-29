@@ -25,6 +25,7 @@
 }
 #endif
 #endif
+#import viewer::swtor_lighting::{swtor_clip_fog_distance, swtor_is_preview}
 #import viewer::swtor_tex::{tex_level, tex_load}
 
 // A material's texture and sampler, as `swtor_tex.wgsl` takes them.
@@ -994,10 +995,10 @@ fn swtor_fetch_directional_shadow_ex(
             && (c_idx == 0u || (c_idx == 1u && quality_tier >= 1u) || (c_idx == 2u && quality_tier >= 2u))
         {
             let this_far = (*primary).cascades[c_idx].far_bound;
-            // The game blends over at most 3.5 m.
+            // The game blends over at most 3.5 m, along a smooth curve.
             let next_near = this_far - min((*primary).cascades_overlap_proportion * this_far, 3.5);
             if depth >= next_near {
-                let blend_t = clamp((depth - next_near) / max(this_far - next_near, 1e-4), 0.0, 1.0);
+                let blend_t = smoothstep(next_near, max(this_far, next_near + 1e-4), depth);
                 let next_s = swtor_sample_cascade_by_tier(
                     light_id, next_idx, world_position, world_normal, frag_coord_xy,
                     lighting, disable_self_shadowing, shadow_id, quality_tier,
@@ -2126,19 +2127,11 @@ fn swtor_output_bloom_alpha(
     return clamp(mask, 0.0, 1.0);
 }
 
-/// Computes SWTOR's clip-space fog distance `length(clip_pos.xyz)` from Bevy's
-/// reverse-Z view/projection matrices by converting reverse-Z `clip.z` to
-/// forward-Z `clip.w - clip.z`.
-fn swtor_clip_fog_distance(world_pos: vec3<f32>) -> f32 {
-    let clip_pos = view_bindings::view.clip_from_world * vec4<f32>(world_pos, 1.0);
-    let forward_clip_z = clip_pos.w - clip_pos.z;
-    return length(vec3<f32>(clip_pos.x, clip_pos.y, forward_clip_z));
-}
-
 /// Applies SWTOR's two-color distance fog using full-precision `f32` fog
 /// uniforms and clip-space distance `length(clip_pos.xyz)`. When
 /// `apply_sky_fog` is true (`Uber` world geometry), blends toward
-/// `FogColorSky` and applies sky fog boost; character shaders pass `false`.
+/// `FogColorSky` and multiplies the amount by that colour's own factor;
+/// character shaders pass `false`.
 fn swtor_apply_fog_ex(
     lit_srgb: vec3<f32>,
     world_pos: vec3<f32>,
@@ -2174,10 +2167,11 @@ fn swtor_apply_fog_ex(
     );
 
     if is_two_color && apply_sky_fog {
-        let sky_boost = lighting.flags_and_sky_boost.w;
+        // A factor of 1 changes nothing, and a smaller one thins the fog.
+        let sky_factor = lighting.flags_and_sky_boost.w;
         let sky_t = clamp(((world_pos.y - cam_pos.y) * 1.75) / max(view_dist, 0.001), 0.0, 1.0);
         fog_col = mix(fog_col, lighting.fog_sky.rgb, sky_t);
-        fog_amt = clamp(fog_amt * (1.0 + sky_t * sky_boost), 0.0, 1.0);
+        fog_amt = fog_amt * (1.0 + sky_t * (sky_factor - 1.0));
     }
 
     let clamped_amt = clamp(fog_amt, 0.0, 1.0);
@@ -2194,7 +2188,7 @@ fn swtor_apply_fog(
 }
 
 /// Applies SWTOR's two-color distance fog for characters without `FogColorSky`
-/// elevation blending or sky fog boost.
+/// elevation blending or its factor.
 fn swtor_apply_character_fog(
     lit_srgb: vec3<f32>,
     world_pos: vec3<f32>,

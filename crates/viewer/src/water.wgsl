@@ -29,7 +29,7 @@
     swtor_read_room_params,
     swtor_read_diffuse_tint,
     swtor_primary_dir_light_index,
-    swtor_apply_fog,
+    swtor_apply_fog_no_sky,
     swtor_specular_aa_max_power,
     swtor_world_sun_mask,
 }
@@ -403,7 +403,8 @@ fn fragment(
     let env = water_environment(R, min(dist_g * 0.75, 2.7), ramp_col);
     let lit_srgb = mix(ramp_col * surface, env, fresnel) + local_spec * spec_mask;
 
-    let fogged = swtor_apply_fog(lit_srgb, vertex_output.world_position.xyz, ramp_texture);
+    // The game's water takes the fog by distance alone, without the sky's part.
+    let fogged = swtor_apply_fog_no_sky(lit_srgb, vertex_output.world_position.xyz, ramp_texture);
     let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
     out.color = vec4<f32>(swtor_srgb_to_linear(final_srgb), alpha);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

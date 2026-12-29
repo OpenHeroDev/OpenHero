@@ -248,9 +248,9 @@ fn register_fog_stub(cache: &mut ShaderCache<(), ()>) {
             r#"
 #define_import_path viewer::swtor_lighting
 #ifdef BINDLESS
-fn swtor_apply_fog(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: u32) -> vec4<f32> { return vec4<f32>(lit_srgb, 0.0); }
+fn swtor_apply_fog_no_sky(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: u32) -> vec4<f32> { return vec4<f32>(lit_srgb, 0.0); }
 #else
-fn swtor_apply_fog(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: texture_2d<f32>) -> vec4<f32> { return textureLoad(ramp_tex, vec2<i32>(0, 0), 0) + vec4<f32>(lit_srgb, 0.0); }
+fn swtor_apply_fog_no_sky(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: texture_2d<f32>) -> vec4<f32> { return textureLoad(ramp_tex, vec2<i32>(0, 0), 0) + vec4<f32>(lit_srgb, 0.0); }
 #endif
 "#,
             "viewer/swtor_lighting.wgsl",
@@ -947,7 +947,12 @@ fn specialized_shader_permutations_validate() {
     use bevy::render::settings::WgpuFeatures;
     use bevy::shader::{ShaderCache, ShaderDefVal};
 
-    let mut cache = ShaderCache::new((), WgpuFeatures::empty(), DownlevelFlags::empty(), load_stub);
+    let mut cache = ShaderCache::new(
+        (),
+        WgpuFeatures::empty(),
+        DownlevelFlags::empty(),
+        load_stub,
+    );
     register_pbr_stubs(&mut cache);
     register_fog_stub(&mut cache);
     let swtor_tex_id = test_asset_id(200);

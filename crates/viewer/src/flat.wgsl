@@ -19,7 +19,7 @@
 #endif
 #import viewer::swtor_lighting::{
     SWTOR_MIN_RETURN_COLOR,
-    swtor_apply_fog,
+    swtor_apply_fog_no_sky,
     swtor_linear_to_srgb,
     swtor_primary_dir_light_index,
     swtor_read_diffuse_tint,
@@ -240,9 +240,8 @@ fn fragment(vertex_output: VertexOutput) -> FragmentOutput {
 
 #ifndef FLAT_PLAIN
 #ifndef FLAT_PARALLAX
-    // These shaders' fog has no sky part, so it is read level with the eye.
-    let level = view_bindings::view.world_position + vec3<f32>(length(to_eye), 0.0, 0.0);
-    let fogged = swtor_apply_fog(srgb, level, ramp_texture);
+    // These shaders' fog has no sky part.
+    let fogged = swtor_apply_fog_no_sky(srgb, world, ramp_texture);
 #ifdef FLAT_EMISSIVE
     // The fog dims a sign and never colours it.
     srgb = srgb * clamp(1.4 - fogged.w, 0.0, 1.0) * clamp(glow + 0.5 * bloom_share, 0.0, 1.0);

@@ -289,6 +289,8 @@ pub struct Lighting {
     pub fog_colour_near: [f32; 3],
     pub fog_colour_far: [f32; 3],
     pub fog_colour_sky: [f32; 3],
+    /// The alpha of `static_fog_color_sky`. The fog amount is multiplied by it
+    /// towards the sky, so 1 changes nothing.
     pub fog_sky_boost: f32,
     pub fog_colors_start: f32,
     pub fog_colors_end: f32,
@@ -551,8 +553,7 @@ impl Lighting {
                 .unwrap_or([0.65, 0.85, 0.98]),
             fog_sky_boost: profile
                 .colour4("static_fog_color_sky")
-                .map(|c| c[3])
-                .unwrap_or(0.5),
+                .map_or(1.0, |c| c[3]),
             fog_colors_start: profile.number("static_fog_colors_start").unwrap_or(5.0),
             fog_colors_end: profile.number("static_fog_colors_end").unwrap_or(20.0),
             is_two_color_fog: profile

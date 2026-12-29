@@ -9,7 +9,7 @@
     view_transformations::position_world_to_clip,
 }
 #import viewer::swtor_tex::tex_sample
-#import viewer::swtor_lighting::swtor_apply_fog
+#import viewer::swtor_lighting::swtor_apply_fog_no_sky
 #ifdef BINDLESS
 #import bevy_pbr::{
     mesh_bindings::mesh,
@@ -401,10 +401,8 @@ fn fragment(in: Varyings) -> FragmentOutput {
     let fogs = vfx.has_room_ramp > 0.5;
 #endif
     if fogs {
-        // The effect's fog has no sky part, so it is read level with the eye.
-        let away = distance(in.world_position.xyz, view.world_position);
-        let level = view.world_position + vec3<f32>(away, 0.0, 0.0);
-        colour = swtor_apply_fog(max(colour, vec3<f32>(0.0)), level, room_ramp).rgb;
+        // The effect's fog has no sky part.
+        colour = swtor_apply_fog_no_sky(max(colour, vec3<f32>(0.0)), in.world_position.xyz, room_ramp).rgb;
     }
     let weight = vfx.bloom.x + vfx.bloom.y * BLOOM_SHARE;
     let linear_col = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(2.2)) * weight;

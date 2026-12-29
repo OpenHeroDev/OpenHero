@@ -98,7 +98,8 @@ impl SceneAir {
         if !self.two_colour {
             self.far = self.near;
             self.sky = self.near;
-            self.sky_boost = 0.0;
+            // The fog is multiplied by this towards the sky, so 1 changes nothing.
+            self.sky_boost = 1.0;
             self.two_colour = true;
         }
         let one = |a: f32, b: f32| a + (b - a) * share;

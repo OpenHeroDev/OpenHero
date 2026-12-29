@@ -500,7 +500,7 @@ mod tests {
             ),
             (
                 "viewer::swtor_lighting",
-                "#define_import_path viewer::swtor_lighting\nfn swtor_apply_fog(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: texture_2d<f32>) -> vec4<f32> { return textureLoad(ramp_tex, vec2<i32>(0, 0), 0) + vec4<f32>(lit_srgb, 0.0); }\n",
+                "#define_import_path viewer::swtor_lighting\nfn swtor_apply_fog_no_sky(lit_srgb: vec3<f32>, world_pos: vec3<f32>, ramp_tex: texture_2d<f32>) -> vec4<f32> { return textureLoad(ramp_tex, vec2<i32>(0, 0), 0) + vec4<f32>(lit_srgb, 0.0); }\n",
             ),
         ];
         for (idx, (name, src)) in stubs.iter().enumerate() {

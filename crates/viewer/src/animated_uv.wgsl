@@ -43,7 +43,7 @@
 #endif
 #endif
 #import viewer::swtor_tex::tex_sample
-#import viewer::swtor_lighting::swtor_apply_fog
+#import viewer::swtor_lighting::swtor_apply_fog_no_sky
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -259,10 +259,8 @@ fn fragment(
 
     var colour = max(rgb * hue.rgb, vec3<f32>(0.0));
     if layers.flags.w > 0.5 {
-        // The effect's fog has no sky part, so it is read level with the eye.
-        let away = distance(in.world_position.xyz, view.world_position);
-        let level = view.world_position + vec3<f32>(away, 0.0, 0.0);
-        colour = swtor_apply_fog(colour, level, room_ramp).rgb;
+        // The effect's fog has no sky part.
+        colour = swtor_apply_fog_no_sky(colour, in.world_position.xyz, room_ramp).rgb;
     }
     var alpha = min(c.a * hue.a * layer2_a, layers.pivot2.w);
     alpha = clamp(alpha * layers.flat_colour.a * material.base_color.a, 0.0, 1.0);

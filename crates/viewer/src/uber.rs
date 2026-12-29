@@ -220,7 +220,9 @@ pub struct SwtorLightingUniform {
     pub diffuse_tint: Vec4,
     /// `(room_light_dir.xyz, sample_shadows)`
     pub room_light: Vec4,
-    /// `(use_room_dir, fog_enabled, is_two_color_fog, fog_sky_boost)`
+    /// `(use_room_dir, fog_enabled, is_two_color_fog, fog_sky_factor)`. The
+    /// last is what the fog is multiplied by towards the sky, so 1 changes
+    /// nothing.
     pub flags_and_sky_boost: Vec4,
     /// `(fog_near.rgb, fog_min)`
     pub fog_near_min: Vec4,
@@ -478,6 +480,8 @@ pub struct SwtorFogParams {
     pub sky: [f32; 3],
     pub sky_boost: f32,
     pub start_m: f32,
+    /// What the fog amount is multiplied by towards the sky, which is the
+    /// alpha of the sky's fog colour. 1 changes nothing.
     pub ramp_m: f32,
     pub min: f32,
     pub max: f32,

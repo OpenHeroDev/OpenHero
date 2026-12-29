@@ -338,7 +338,7 @@ fn swtor_uber_directional(
 #ifndef MINSPEC
     // Stylized rim light (`Uber#firstPass`).
     let ndotv = dot(N, V);
-    let rim_gloss = clamp(dot(gloss.rgb, vec3<f32>(0.5)), 0.0, 1.0) * 0.6 + 0.06;
+    let rim_gloss = clamp(dot(gloss.rgb, vec3<f32>(0.5)), 0.0, 1.0) * 0.6 + 0.15;
     let rim_up = clamp(1.1 - N.y * N.y, 0.0, 1.0);
     let rim_fresnel = clamp((0.5 - abs(ndotv)) * 2.5, 0.0, 1.0);
     let rim_factor = select(0.0, ao * ao * rim_fresnel * rim_gloss * rim_up, abs(ndotv) <= 1.0);
@@ -620,10 +620,10 @@ fn swtor_fetch_directional_shadow_tiered(
             && (c_idx == 0u || (c_idx == 1u && quality_tier >= 1u) || (c_idx == 2u && quality_tier >= 2u))
         {
             let this_far = (*light).cascades[c_idx].far_bound;
-            // The game blends over at most 3.5 m.
+            // The game blends over at most 3.5 m, along a smooth curve.
             let next_near = this_far - min((*light).cascades_overlap_proportion * this_far, 3.5);
             if depth >= next_near {
-                let blend_t = clamp((depth - next_near) / max(this_far - next_near, 1e-4), 0.0, 1.0);
+                let blend_t = smoothstep(next_near, max(this_far, next_near + 1e-4), depth);
                 let next_s = swtor_sample_cascade_by_tier(
                     light_id, next_idx, world_position, world_normal, frag_coord_xy, quality_tier,
                 );
@@ -707,10 +707,10 @@ fn swtor_fetch_directional_shadow(
         let next_idx = c_idx + 1u;
         if next_idx < n_cascades && c_idx < 2u {
             let this_far = (*light).cascades[c_idx].far_bound;
-            // The game blends over at most 3.5 m.
+            // The game blends over at most 3.5 m, along a smooth curve.
             let next_near = this_far - min((*light).cascades_overlap_proportion * this_far, 3.5);
             if depth >= next_near {
-                let blend_t = clamp((depth - next_near) / max(this_far - next_near, 1e-4), 0.0, 1.0);
+                let blend_t = smoothstep(next_near, max(this_far, next_near + 1e-4), depth);
                 let next_s = swtor_sample_cascade_by_tier(
                     light_id, next_idx, world_position, world_normal, frag_coord_xy, 1u,
                 );
@@ -805,9 +805,7 @@ fn swtor_eval_fog(
     if t6.y < 0.5 {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
-    let cam_pos = view_bindings::view.world_position;
-    let delta = world_pos - cam_pos;
-    let dist = length(delta);
+    let dist = swtor_clip_fog_distance(world_pos);
 
     let fog_start = max(t5.x * 512.0, 1.0);
     let fog_ramp = max(t5.y * 1024.0, 1.0);
@@ -824,11 +822,14 @@ fn swtor_eval_fog(
     let color_t = clamp((dist - colors_start) / (colors_end - colors_start), 0.0, 1.0);
     var fog_col = select(t2.rgb, mix(t2.rgb, t3.rgb, color_t), is_two_color);
 
-    if is_two_color {
-        let sky_boost = t6.x * 2.0;
-        let sky_t = clamp(((world_pos.y - cam_pos.y) * 1.75) / max(dist, 0.001), 0.0, 1.0);
+    if is_two_color && takes_sky {
+        // The amount is multiplied by the sky colour's own factor towards the
+        // sky. A factor of 1 changes nothing, and a smaller one thins the fog.
+        let sky_factor = t6.x * 2.0;
+        let delta = world_pos - view_bindings::view.world_position;
+        let sky_t = clamp((delta.y * 1.75) / max(length(delta), 0.001), 0.0, 1.0);
         fog_col = mix(fog_col, t4.rgb, sky_t);
-        fog_amt = clamp(fog_amt * (1.0 + sky_t * sky_boost), 0.0, 1.0);
+        fog_amt = fog_amt * (1.0 + sky_t * (sky_factor - 1.0));
     }
 
     return vec4<f32>(fog_col, clamp(fog_amt, 0.0, 1.0));
@@ -893,6 +894,15 @@ fn apply_swtor_uber_lighting_with_lamps(
         view_bindings::view.view_from_world[2].z,
         view_bindings::view.view_from_world[3].z,
     ), in.world_position);
+/// The distance the game's fog is measured by: the length of the clip-space
+/// position with depth growing away from the camera. It is longer than the
+/// world distance towards the edges of the picture. Bevy's depth runs the
+/// other way, so its clip `z` is turned around first.
+fn swtor_clip_fog_distance(world_pos: vec3<f32>) -> f32 {
+    let clip_pos = view_bindings::view.clip_from_world * vec4<f32>(world_pos, 1.0);
+    return length(vec3<f32>(clip_pos.xy, clip_pos.w - clip_pos.z));
+}
+
     let fog = swtor_prepare_fog(in.world_position.xyz, ramp_tex);
     return swtor_uber_lighting(
         in, ramp_tex, ramp_samp, spec_power_scale, apply_contrast_gamma, local_srgb,
@@ -902,6 +912,31 @@ fn apply_swtor_uber_lighting_with_lamps(
 
 /// [`apply_swtor_uber_lighting_with_lamps`] reusing fog parameters and
 /// surface inputs already prepared by the caller.
+) -> vec4<f32> {
+    return swtor_eval_fog_with(world_pos, t2, t3, t4, t5, t6, true);
+}
+
+/// [`swtor_eval_fog`] without the sky's part. Grass, water, effects and the
+/// small flat shaders take the fog by distance alone.
+fn swtor_eval_fog_no_sky(
+    world_pos: vec3<f32>,
+    t2: vec4<f32>,
+    t3: vec4<f32>,
+    t4: vec4<f32>,
+    t5: vec4<f32>,
+    t6: vec4<f32>,
+) -> vec4<f32> {
+    return swtor_eval_fog_with(world_pos, t2, t3, t4, t5, t6, false);
+}
+
+fn swtor_eval_fog_with(
+    world_pos: vec3<f32>,
+    t2: vec4<f32>,
+    t3: vec4<f32>,
+    t4: vec4<f32>,
+    t5: vec4<f32>,
+    t6: vec4<f32>,
+    takes_sky: bool,
 fn apply_swtor_uber_lighting_with_lamps_and_fog(
     in: PbrInput,
     ramp_tex: SwtorTexture,
@@ -972,6 +1007,24 @@ fn swtor_uber_lighting(
             let term = clamp((ndotl + 0.1) * 6.0, 0.0, 1.0);
             var shadow: f32 = 1.0;
             if term > 0.0 && swtor_sun_mask > 0.0
+/// [`swtor_apply_fog`] without the sky's part (see [`swtor_eval_fog_no_sky`]).
+fn swtor_apply_fog_no_sky(
+    lit_srgb: vec3<f32>,
+    world_pos: vec3<f32>,
+    ramp_tex: SwtorTexture,
+) -> vec4<f32> {
+    let t6 = tex_load(ramp_tex, vec2<i32>(6, 3));
+    if t6.y < 0.5 {
+        return vec4<f32>(lit_srgb, 0.0);
+    }
+    let t2 = tex_load(ramp_tex, vec2<i32>(2, 3));
+    let t3 = tex_load(ramp_tex, vec2<i32>(3, 3));
+    let t4 = tex_load(ramp_tex, vec2<i32>(4, 3));
+    let t5 = tex_load(ramp_tex, vec2<i32>(5, 3));
+    let fog = swtor_eval_fog_no_sky(world_pos, t2, t3, t4, t5, t6);
+    return vec4<f32>(mix(lit_srgb, fog.rgb, fog.w), fog.w);
+}
+
                     && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                     && room_light.w > 0.5 {
                 shadow = swtor_fetch_directional_shadow_tiered(
