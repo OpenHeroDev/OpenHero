@@ -26,6 +26,9 @@
 #else
 #import bevy_pbr::pbr_bindings::{material, base_color_texture, base_color_sampler}
 #endif
+#ifdef PREMULTIPLY_ALPHA
+#import bevy_pbr::pbr_functions::premultiply_alpha
+#endif
 #import viewer::swtor_lighting::{swtor_linear_to_srgb, swtor_srgb_to_linear}
 #endif
 
@@ -98,16 +101,31 @@ fn fragment(
         0.0,
         1.0,
     );
+    // The top three flag bits hold the alpha mode: 0 is opaque, 1 is masked, and
+    // the rest are blended, of which 4 adds and 5 multiplies.
+    let alpha_mode = material_flags >> 29u;
     var linear_col = base_color.rgb + emissive_rgb;
     if sky_ext.fog_tint.a > 0.0 {
-        let fogged = mix(swtor_linear_to_srgb(linear_col), sky_ext.fog_tint.rgb, sky_ext.fog_tint.a);
+        // The sky behind takes the fog's colour itself, so fog only fades an
+        // adding layer to black and a multiplying one to white.
+        var fog_colour = sky_ext.fog_tint.rgb;
+        if alpha_mode == 4u {
+            fog_colour = vec3<f32>(0.0);
+        } else if alpha_mode == 5u {
+            fog_colour = vec3<f32>(1.0);
+        }
+        let fogged = mix(swtor_linear_to_srgb(linear_col), fog_colour, sky_ext.fog_tint.a);
         linear_col = swtor_srgb_to_linear(fogged);
     }
-    // The top three flag bits hold the alpha mode: 0 is opaque, 1 is masked, and
-    // the rest are blended. A blended part's alpha is its opacity, so only a
-    // solid part can carry the bloom mask there.
-    let blended = (material_flags >> 29u) >= 2u;
+    // A blended part's alpha is its opacity, so only a solid part can carry the
+    // bloom mask there.
+    let blended = alpha_mode >= 2u;
     out.color = vec4<f32>(linear_col, select(bloom_mask, base_color.a, blended));
+#ifdef PREMULTIPLY_ALPHA
+    // Bevy's blend for these modes expects the colour times the opacity, and no
+    // opacity at all from a part that adds.
+    out.color = premultiply_alpha(material_flags, out.color);
+#endif
     return out;
 #endif
 }

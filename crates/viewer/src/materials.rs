@@ -23,7 +23,9 @@ use tor_vfs::Install;
 /// The caps and the budget are the shared crate's, so the report and the
 /// run cannot drift apart.
 pub use swtor_world::appearance::FaceLayers;
-pub use swtor_world::materials::{Dye, HEAD_MAX_SIDE, PROP_MAX_SIDE, TEXEL_BUDGET, surface};
+pub use swtor_world::materials::{
+    Dye, HEAD_MAX_SIDE, PROP_MAX_SIDE, SKY_MAX_SIDE, TEXEL_BUDGET, surface,
+};
 use swtor_world::sampler::{Address, Filter, Mip, SamplerSpec};
 
 /// How far a decal's depth is moved toward the eye, in steps of the depth
@@ -602,13 +604,36 @@ impl Library {
         materials: &mut Assets<StandardMaterial>,
         images: &mut Assets<Image>,
     ) -> Option<Handle<StandardMaterial>> {
+        self.named_capped(install, name, PROP_MAX_SIDE, materials, images)
+    }
+
+    /// [`Library::named`] at a sky's cap, for the parts of a skybox.
+    pub fn named_sky(
+        &mut self,
+        install: &Install,
+        name: &str,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<StandardMaterial>> {
+        self.named_capped(install, name, SKY_MAX_SIDE, materials, images)
+    }
+
+    fn named_capped(
+        &mut self,
+        install: &Install,
+        name: &str,
+        max_side: u32,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<StandardMaterial>> {
         let (base_name, tint) = swtor_world::areas::split_tint(name);
         let path = fmt_swtor::mat::install_path(base_name)?;
-        let base = self.capped(install, &path, PROP_MAX_SIDE, materials, images)?;
+        let base = self.capped(install, &path, max_side, materials, images)?;
         let Some(tint) = tint else {
             return Some(base);
         };
-        if let Some(Some(made)) = self.materials.get(name) {
+        let key = format!("{max_side}:tinted:{name}");
+        if let Some(Some(made)) = self.materials.get(&key) {
             return Some(made.clone());
         }
         let Some(mut layered) = crate::animated_uv::layered(base.id()) else {
@@ -618,8 +643,7 @@ impl Library {
         let handle = materials.add(own);
         layered.ext.uniform.flat = Vec4::from_array(tint);
         crate::animated_uv::register(handle.id(), layered);
-        self.materials
-            .insert(name.to_string(), Some(handle.clone()));
+        self.materials.insert(key, Some(handle.clone()));
         Some(handle)
     }
 

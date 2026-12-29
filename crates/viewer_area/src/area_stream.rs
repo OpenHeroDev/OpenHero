@@ -1029,6 +1029,15 @@ pub struct PropBlueprint {
     pub env_blend: Option<u32>,
 }
 
+/// Whether a surface is blended with what stands behind it, so that the
+/// order it is drawn in shows. A masked one is solid where it is drawn.
+fn is_see_through(alpha: AlphaMode) -> bool {
+    matches!(
+        alpha,
+        AlphaMode::Blend | AlphaMode::Add | AlphaMode::Multiply | AlphaMode::Premultiplied
+    )
+}
+
 /// What each model's file says about its levels of detail, in the order of
 /// `models`, read on every core. Only the start of nearly every file is
 /// unpacked.
@@ -4957,14 +4966,20 @@ pub fn show_area(
                     // falling back to an opaque grey material draws a giant
                     // grey wall right in front of the camera.
                     let Some(base_mat) = part.material.as_deref().and_then(|name| {
-                        library.named(&install, name, &mut materials, &mut images)
+                        library.named_sky(&install, name, &mut materials, &mut images)
                     }) else {
                         continue;
                     };
                     // Skyboxes in SWTOR are pre-lit painted domes/clouds/moons
                     // and must not be washed out by directional sunlight or
-                    // DistanceFog.
-                    let material = if library.is_skydome(&base_mat) {
+                    // DistanceFog. A `Skydome` material is unlit and free of
+                    // fog already, so only a see-through one needs a copy,
+                    // for the bias that draws it behind the world.
+                    let needs_copy = !library.is_skydome(&base_mat)
+                        || materials
+                            .get(&base_mat)
+                            .is_some_and(|mat| is_see_through(mat.alpha_mode));
+                    let material = if !needs_copy {
                         base_mat
                     } else {
                         let base_id = base_mat.id();
@@ -13411,6 +13426,26 @@ pub fn collect_med_centers(
         }
     }
     centers
+}
+
+#[cfg(test)]
+mod sky_order_tests {
+    use super::{AlphaMode, is_see_through};
+
+    #[test]
+    fn only_blended_sky_layers_take_the_sort_bias() {
+        for alpha in [
+            AlphaMode::Blend,
+            AlphaMode::Add,
+            AlphaMode::Multiply,
+            AlphaMode::Premultiplied,
+        ] {
+            assert!(is_see_through(alpha), "{alpha:?}");
+        }
+        for alpha in [AlphaMode::Opaque, AlphaMode::Mask(0.5)] {
+            assert!(!is_see_through(alpha), "{alpha:?}");
+        }
+    }
 }
 
 #[cfg(test)]
