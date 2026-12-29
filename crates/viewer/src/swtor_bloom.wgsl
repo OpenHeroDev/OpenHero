@@ -43,6 +43,8 @@ fn luma_rec601(c: vec3<f32>) -> f32 {
 /// colour times that amount blooms, and no brightness cut-off applies. Colour
 /// above 1, which the game's frame cannot hold, blooms by `hdr_share` whatever
 /// the alpha is. Only a camera with a floating-point target has such colour.
+///
+/// The tiers hold display values and not linear light, as the game's do.
 @fragment
 fn fs_extract(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let step = params.step_and_strength.xy;
@@ -53,10 +55,10 @@ fn fs_extract(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let s2 = textureSampleLevel(src_tex, linear_sampler, in.uv + vec2<f32>(-step.x,  step.y), 0.0);
     let s3 = textureSampleLevel(src_tex, linear_sampler, in.uv + vec2<f32>( step.x,  step.y), 0.0);
 
-    let c0 = max(s0.rgb, vec3<f32>(0.0));
-    let c1 = max(s1.rgb, vec3<f32>(0.0));
-    let c2 = max(s2.rgb, vec3<f32>(0.0));
-    let c3 = max(s3.rgb, vec3<f32>(0.0));
+    let c0 = display_unclamped(s0.rgb);
+    let c1 = display_unclamped(s1.rgb);
+    let c2 = display_unclamped(s2.rgb);
+    let c3 = display_unclamped(s3.rgb);
 
     let w0 = 1.0 / (1.0 + luma_rec601(c0));
     let w1 = 1.0 / (1.0 + luma_rec601(c1));
@@ -75,6 +77,14 @@ fn fs_extract(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         + min(c3, one) * (clamp(s3.a, 0.0, 1.0) * w3)) * inv_w;
 
     return vec4<f32>(hdr_excess * hdr_share + masked, 1.0);
+}
+
+/// Linear light as display values. Colour above 1 goes on along the same curve.
+fn display_unclamped(c: vec3<f32>) -> vec3<f32> {
+    let light = max(c, vec3<f32>(0.0));
+    let lo = light * 12.92;
+    let hi = 1.055 * pow(light, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, light <= vec3<f32>(0.0031308));
 }
 
 /// SWTOR `BloomBlurPass`: bilinear-paired 5-tap separable blur equivalent to the
@@ -147,7 +157,11 @@ fn apply_colorblind(rgb: vec3<f32>, mode: u32, strength: f32) -> vec3<f32> {
 fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let scene = textureSampleLevel(src_tex, linear_sampler, in.uv, 0.0);
     var rgb = scene.rgb;
+    let over = max(rgb - vec3<f32>(1.0), vec3<f32>(0.0));
+    var srgb = linear_to_srgb(rgb);
 
+    // The game adds the bloom to display values. In linear light the same bloom
+    // would lift dark surfaces several times as much as bright ones.
     let intensity = params.step_and_strength.w;
     if intensity > 0.001 {
         let t1 = textureSampleLevel(tier1_tex, linear_sampler, in.uv, 0.0).rgb;
@@ -156,7 +170,7 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         let bloom = t1 * (params.layer_weights.x * intensity)
             + t2 * (params.layer_weights.y * intensity)
             + t3 * (params.layer_weights.z * intensity);
-        rgb = rgb + bloom;
+        srgb = min(srgb + bloom, vec3<f32>(1.0));
     }
 
     let grade_strength = clamp(params.grade_params.y, 0.0, 1.0);
@@ -168,8 +182,6 @@ fn fs_composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // Single sRGB round-trip fusing 3D LUT grading, LMS Daltonization, gamma
     // lift, and 1-LSB Interleaved Gradient Noise dithering while preserving
     // HDR energy above 1.0.
-    let over = max(rgb - vec3<f32>(1.0), vec3<f32>(0.0));
-    let srgb = linear_to_srgb(rgb);
     var out_srgb = srgb;
     if grade_strength > 0.001 {
         let blend = clamp(params.grade_params.x, 0.0, 1.0);
