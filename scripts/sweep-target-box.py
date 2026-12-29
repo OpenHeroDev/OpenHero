@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tomllib
@@ -140,6 +141,30 @@ def load_workspace_crates(repo_root: Path) -> set[str]:
     return allowed
 
 
+def stop_cargo(proc: subprocess.Popen, repo_root: Path) -> None:
+    """Stop the wrapper and the Cargo it started.
+
+    Cargo runs inside the container, so stopping the wrapper alone would leave
+    it compiling. Only a Cargo in this checkout with the sweep's own arguments
+    is stopped.
+    """
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            args = (entry / "cmdline").read_bytes().split(b"\0")
+            cwd = os.readlink(entry / "cwd").removeprefix("/run/host")
+        except OSError:
+            continue
+        is_cargo = Path(os.fsdecode(args[0])).name == "cargo"
+        if is_cargo and b"--message-format=json" in args and Path(cwd) == repo_root:
+            try:
+                os.kill(int(entry.name), signal.SIGTERM)
+            except OSError:
+                pass
+    proc.terminate()
+
+
 def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
     """Run active release targets with --message-format=json and collect live paths/hashes."""
     allowed_crates = load_workspace_crates(repo_root)
@@ -183,8 +208,12 @@ def collect_active_outputs(repo_root: Path) -> tuple[set[Path], set[str]]:
             pkg_id = str(msg.get("package_id", ""))
             crate_name = msg.get("target", {}).get("name", "")
             # Abort if Cargo starts compiling a non-workspace crate from scratch.
-            if not msg.get("fresh", True) and crate_name not in allowed_crates:
-                proc.terminate()
+            # A crate's own tests and examples have names of their own, so a
+            # package from the crates folder counts as OpenHero's.
+            in_crates = pkg_id.startswith("path+file://") and "/crates/" in pkg_id
+            own = crate_name in allowed_crates or in_crates
+            if not msg.get("fresh", True) and not own:
+                stop_cargo(proc, repo_root)
                 proc.wait(timeout=5)
                 print(
                     f"Error: Cargo started compiling outside crate '{crate_name}' ({pkg_id}). "
@@ -248,7 +277,10 @@ def sweep_incremental(release_dir: Path, dry_run: bool) -> tuple[int, int]:
             continue
         entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         for stale in entries[1:]:
-            freed += path_size(stale)
+            size = path_size(stale)
+            freed += size
+            if dry_run:
+                print(f"would remove {size:>12} {stale.relative_to(release_dir)}")
             removed += 1
             if not dry_run:
                 shutil.rmtree(stale)
@@ -287,7 +319,10 @@ def sweep_deps_and_examples(
                     continue
             if any(h in entry.name for h in live_hashes):
                 continue
-            freed += path_size(entry)
+            size = path_size(entry)
+            freed += size
+            if dry_run:
+                print(f"would remove {size:>12} {entry.relative_to(release_dir)}")
             removed += 1
             if not dry_run:
                 if entry.is_dir():
@@ -300,7 +335,10 @@ def sweep_deps_and_examples(
         for entry in examples_dir.iterdir():
             if entry.resolve() in live_paths:
                 continue
-            freed += path_size(entry)
+            size = path_size(entry)
+            freed += size
+            if dry_run:
+                print(f"would remove {size:>12} {entry.relative_to(release_dir)}")
             removed += 1
             if not dry_run:
                 if entry.is_dir():
