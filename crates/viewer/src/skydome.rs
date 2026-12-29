@@ -8,9 +8,14 @@ use std::collections::HashMap;
 
 use bevy::asset::embedded_asset;
 use bevy::light::NotShadowCaster;
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::{
+    AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+};
 use bevy::shader::ShaderRef;
 
 use crate::bindless::Bindless;
@@ -58,7 +63,26 @@ impl From<&SkydomeMaterialExt> for SkydomeMaterialUniform {
     }
 }
 
+/// Takes the material's `depth_bias` out of the depth test. Bevy also uses it
+/// there, where [`SKY_SORT_BIAS`] would push a see-through layer behind a dome
+/// just outside it. The drawing order reads the bias from the material.
+fn clear_depth_test_bias(descriptor: &mut RenderPipelineDescriptor) {
+    if let Some(depth_stencil) = descriptor.depth_stencil.as_mut() {
+        depth_stencil.bias.constant = 0;
+    }
+}
+
 impl MaterialExtension for SkydomeMaterialExt {
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        clear_depth_test_bias(descriptor);
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         "embedded://viewer/skydome.wgsl".into()
     }
@@ -83,7 +107,8 @@ pub struct SkydomeMesh;
 /// orders see-through draws by the middle of their box, and a sky's middle is
 /// the camera itself, so without a bias its mountains would be painted over
 /// the smoke, glass and water in front of them. The bias reaches past the
-/// camera's 10,000 m far plane.
+/// camera's 10,000 m far plane. It only orders the draws: the skydome shader
+/// keeps it out of the depth test.
 pub const SKY_SORT_BIAS: f32 = -40_000.0;
 
 /// The sort bias of a sky's effects, which the game draws over the sky's
@@ -302,6 +327,37 @@ mod tests {
 
     use super::*;
     use crate::upgrades::ForgetMaterials;
+
+    #[test]
+    fn the_sort_bias_stays_out_of_the_depth_test() {
+        use bevy::render::render_resource::{DepthBiasState, DepthStencilState, TextureFormat};
+
+        let mut descriptor = RenderPipelineDescriptor {
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: None,
+                stencil: default(),
+                bias: DepthBiasState {
+                    constant: SKY_SORT_BIAS as i32,
+                    ..default()
+                },
+            }),
+            ..default()
+        };
+        clear_depth_test_bias(&mut descriptor);
+        assert_eq!(descriptor.depth_stencil.unwrap().bias.constant, 0);
+
+        // The transparent pass sorts by the material's own bias.
+        let sky = SkydomeMaterial {
+            base: StandardMaterial {
+                depth_bias: SKY_SORT_BIAS,
+                ..default()
+            },
+            extension: Bindless(SkydomeMaterialExt::default()),
+        };
+        assert_eq!(Material::depth_bias(&sky), SKY_SORT_BIAS);
+    }
 
     #[test]
     fn forget_materials_prunes_despawned_skydome_entries() {

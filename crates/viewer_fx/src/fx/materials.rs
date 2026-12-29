@@ -213,6 +213,23 @@ fn push_tex_addressed(inner: &mut PrewarmInner, path: &str, repeat: bool, linear
     }
 }
 
+/// Whether a projector layer scrolls, tiles or mirrors its picture. Such a
+/// layer reads outside the picture's 0 to 1 range, so it needs a repeating
+/// texture.
+pub(super) fn projector_uv_moves(scroll: [f32; 2], tile: [f32; 2]) -> bool {
+    scroll != [0.0; 2] || tile != [1.0; 2]
+}
+
+/// Queues a projector layer's picture under the key that
+/// [`FxTextureCache::texture_projector`] looks up.
+fn push_tex_projector(inner: &mut PrewarmInner, path: &str, scrolling: bool) {
+    if scrolling {
+        push_tex_addressed(inner, path, true, false);
+    } else {
+        push_tex_opt(inner, path);
+    }
+}
+
 fn push_tex_masked(inner: &mut PrewarmInner, diffuse: Option<&str>, mask: Option<&str>) {
     let Some(path) = diffuse.filter(|p| !p.is_empty()) else {
         return;
@@ -354,12 +371,14 @@ fn collect_fx_prewarm_jobs(inner: &mut PrewarmInner, fx: &ResolvedFx, depth: usi
     }
     for p in &fx.projectors {
         if let Some(tex) = p.texture.as_deref() {
-            push_tex_opt(inner, tex);
+            let scrolling = projector_uv_moves([p.u_scroll, p.v_scroll], [p.u_tile, p.v_tile]);
+            push_tex_projector(inner, tex, scrolling);
         }
         if let Some(l1) = &p.layer1
             && let Some(tex) = l1.texture.as_deref()
         {
-            push_tex_opt(inner, tex);
+            let scrolling = projector_uv_moves([l1.u_scroll, l1.v_scroll], [l1.u_tile, l1.v_tile]);
+            push_tex_projector(inner, tex, scrolling);
         }
     }
     for z in &fx.lightning {
@@ -850,18 +869,22 @@ impl FxTextureCache {
         decoded
     }
 
-    /// Loads a ground projector texture and bakes an optional hue ramp using
-    /// the `(0.33, 0.34, 0.33)` luminance weights. Edge falloff is executed
-    /// in `projector_decal.wgsl` rather than baked on the CPU.
+    /// Loads a projector texture. A layer that scrolls or tiles (see
+    /// [`projector_uv_moves`]) gets a repeating copy, and any other layer gets
+    /// one that clamps at its edges. Hue ramps and edge falloff are executed in
+    /// `projector_decal.wgsl` rather than baked on the CPU.
     pub(super) fn texture_projector(
         &mut self,
         path: Option<&str>,
-        hue_ramp: Option<&Curve<[f32; 4]>>,
-        _scrolling: bool,
+        scrolling: bool,
         install: Option<&SharedInstall>,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
-        self.texture_opt(path, hue_ramp, install, images)
+        if scrolling {
+            self.texture_addressed(path, true, install, images)
+        } else {
+            self.texture_opt(path, None, install, images)
+        }
     }
 
     pub(super) fn texture_masked(
@@ -1916,6 +1939,88 @@ mod tests {
             .filter(|j| matches!(j, PrewarmJob::TextureOpt { path, .. } if path == "/resources/art/fx/prewarm_test_unique.dds"))
             .count();
         assert!(count <= 1, "expected deduplicated prewarm job, got {count}");
+    }
+
+    /// Scrolled, tiled and mirrored layers repeat their picture, and the
+    /// prewarmed copy is the one the projector then finds.
+    #[test]
+    fn moving_projector_textures_repeat_and_prewarm_under_their_own_key() {
+        assert!(!projector_uv_moves([0.0, 0.0], [1.0, 1.0]));
+        assert!(projector_uv_moves([0.0, 0.1], [1.0, 1.0]));
+        assert!(projector_uv_moves([0.0, 0.0], [-1.0, 1.0]));
+
+        // One picture on a still and on a scrolled projector, and a second
+        // layer that mirrors another.
+        let xml =
+            br"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
+            <f name='_fxProjectorList'>
+                <e><f name='_fxName'>still</f><f name='_fxProjectionTexture'>sky.dds</f></e>
+                <e>
+                    <f name='_fxName'>moving</f>
+                    <f name='_fxProjectionTexture'>sky.dds</f>
+                    <f name='_fxUScrollRate'>0.1</f>
+                    <f name='_fxProjectionTexture_layer1'>layer.dds</f>
+                    <f name='_fxVTileRate_layer1'>-1.0</f>
+                </e>
+            </f>
+        </node></marshalData></nodeWClasses>";
+        let fx = swtor_combat_data::fx::resolve_with("test/sky", |path| {
+            path.ends_with("sky.fxspec").then(|| xml.to_vec())
+        })
+        .expect("the effect resolves");
+        assert_eq!(fx.projectors.len(), 2);
+
+        let mut inner = PrewarmInner::default();
+        collect_fx_prewarm_jobs(&mut inner, &fx, 0);
+        assert_eq!(inner.pending.len(), 3, "one job for each key in use");
+
+        // Decode the jobs as the worker does.
+        let mut dds = dds_header(4, 4, b"DXT1", 1);
+        dds.extend_from_slice(&[0x11u8; 8]);
+        let mut cache = FxTextureCache::default();
+        let mut images = Assets::<Image>::default();
+        for job in inner.pending {
+            let (key, image) = match job {
+                PrewarmJob::TextureOpt { path, key_hash } => {
+                    ((path, key_hash), decode_dds_to_image(&dds))
+                }
+                PrewarmJob::TextureAddressed {
+                    path,
+                    repeat,
+                    linear,
+                    key_hash,
+                } => (
+                    (path, key_hash),
+                    build_addressed_image_fmt(&dds, repeat, linear),
+                ),
+                _ => panic!("projectors queue plain textures only"),
+            };
+            let handle = images.add(image.expect("the picture decodes"));
+            cache.by_key.insert(key, Some(handle));
+        }
+
+        // Without an install a miss gives nothing, so each hit is prewarmed.
+        let sky = fx.projectors[0].texture.as_deref();
+        let layer = fx.projectors[1].layer1.as_ref().expect("a second layer");
+        let mut load = |path: Option<&str>, scrolling: bool| {
+            cache
+                .texture_projector(path, scrolling, None, &mut images)
+                .expect("the prewarmed picture")
+        };
+        let still = load(sky, false);
+        let moving = load(sky, true);
+        let mirrored = load(layer.texture.as_deref(), true);
+        assert_ne!(still, moving);
+        let repeats = |handle: &Handle<Image>| {
+            matches!(
+                &images.get(handle).expect("the image").sampler,
+                bevy::image::ImageSampler::Descriptor(d)
+                    if d.address_mode_u == bevy::image::ImageAddressMode::Repeat
+                        && d.address_mode_v == bevy::image::ImageAddressMode::Repeat
+            )
+        };
+        assert!(repeats(&moving) && repeats(&mirrored));
+        assert!(!repeats(&still));
     }
 
     #[test]

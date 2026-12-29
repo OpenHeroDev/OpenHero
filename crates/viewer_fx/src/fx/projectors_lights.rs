@@ -5,6 +5,7 @@ use fmt_swtor::fxspec::Curve;
 use swtor_combat_data::fx::{ResolvedLight, ResolvedProjector};
 use viewer::state::{SharedInstall, Walk};
 
+use super::materials::projector_uv_moves;
 use super::projector_follow::{BoxSetup, FxProjectorBox};
 use super::projector_mesh::{Motion, Reach, Surfaces, cut_mesh};
 use super::*;
@@ -123,8 +124,7 @@ pub(super) fn spawn_projector_node(
                     (c0[3] * fade0).clamp(0.0, 1.0),
                 )
             };
-            let p_scrolling =
-                p.u_scroll != 0.0 || p.v_scroll != 0.0 || p.u_tile != 1.0 || p.v_tile != 1.0;
+            let p_scrolling = projector_uv_moves([p.u_scroll, p.v_scroll], [p.u_tile, p.v_tile]);
             let (proj_use_hue, [proj_hue0, proj_hue1, proj_hue2, proj_hue3]) = projector_hue_stops(
                 p.hue_stops.as_ref(),
                 p.hue_ramp.as_ref(),
@@ -133,7 +133,7 @@ pub(super) fn spawn_projector_node(
                     || (p.use_external_hue && p.hue_stops.is_some()),
             );
             if let Some(tex) =
-                cache.texture_projector(p.texture.as_deref(), None, p_scrolling, install, images)
+                cache.texture_projector(p.texture.as_deref(), p_scrolling, install, images)
             {
                 let (f_edge0, f_face0) = projector_fresnel(
                     p.fresnel_edge.as_ref(),
@@ -335,9 +335,8 @@ pub(super) fn spawn_projector_node(
     }) {
         return;
     }
-    let p_scrolling = p.u_scroll != 0.0 || p.v_scroll != 0.0 || p.u_tile != 1.0 || p.v_tile != 1.0;
-    let Some(tex) =
-        cache.texture_projector(p.texture.as_deref(), None, p_scrolling, install, images)
+    let p_scrolling = projector_uv_moves([p.u_scroll, p.v_scroll], [p.u_tile, p.v_tile]);
+    let Some(tex) = cache.texture_projector(p.texture.as_deref(), p_scrolling, install, images)
     else {
         return;
     };
@@ -724,11 +723,10 @@ pub(super) fn spawn_projector_node(
             primary_mat.extension.layer1_hue2 = l1_res.hues[2];
             primary_mat.extension.layer1_hue3 = l1_res.hues[3];
             primary_mat.extension.layer1_texture = Some(l1_res.tex);
-            if l1_res.u_scroll != 0.0
-                || l1_res.v_scroll != 0.0
-                || l1_res.u_tile != 1.0
-                || l1_res.v_tile != 1.0
-            {
+            if projector_uv_moves(
+                [l1_res.u_scroll, l1_res.v_scroll],
+                [l1_res.u_tile, l1_res.v_tile],
+            ) {
                 commands.entity(ent).insert(FxProjectorLayer1Scroll {
                     u_scroll: l1_res.u_scroll,
                     v_scroll: l1_res.v_scroll,
@@ -947,9 +945,8 @@ fn resolve_layer1(
     }) {
         return None;
     }
-    let scrolling =
-        l1.u_scroll != 0.0 || l1.v_scroll != 0.0 || l1.u_tile != 1.0 || l1.v_tile != 1.0;
-    let tex = cache.texture_projector(l1.texture.as_deref(), None, scrolling, install, images)?;
+    let scrolling = projector_uv_moves([l1.u_scroll, l1.v_scroll], [l1.u_tile, l1.v_tile]);
+    let tex = cache.texture_projector(l1.texture.as_deref(), scrolling, install, images)?;
     let (use_hue, hues) = projector_hue_stops(
         l1.hue_stops.as_ref(),
         l1.hue_ramp.as_ref(),
@@ -1060,8 +1057,8 @@ fn spawn_fx_model_projector(
 ) {
     let placed = super::place::spawn_placed(commands, inst, &p.name, &p.place, (), bodies, places);
     let controller = placed.entity;
-    let scrolling = p.u_scroll != 0.0 || p.v_scroll != 0.0 || p.u_tile != 1.0 || p.v_tile != 1.0;
-    let Some(tex) = cache.texture_projector(p.texture.as_deref(), None, scrolling, install, images)
+    let scrolling = projector_uv_moves([p.u_scroll, p.v_scroll], [p.u_tile, p.v_tile]);
+    let Some(tex) = cache.texture_projector(p.texture.as_deref(), scrolling, install, images)
     else {
         return;
     };

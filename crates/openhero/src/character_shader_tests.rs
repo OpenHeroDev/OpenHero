@@ -289,6 +289,9 @@ fn prepare_world_normal(n: vec3<f32>, double_sided: bool, is_front: bool) -> vec
 fn calculate_view(world_pos: vec4<f32>, is_ortho: bool) -> vec3<f32> { return vec3<f32>(0.0, 0.0, 1.0); }
 fn alpha_discard(mat: StandardMaterial, col: vec4<f32>) -> vec4<f32> { return col; }
 fn main_pass_post_lighting_processing(input: PbrInput, col: vec4<f32>) -> vec4<f32> { return col; }
+#ifdef PREMULTIPLY_ALPHA
+fn premultiply_alpha(flags: u32, col: vec4<f32>) -> vec4<f32> { return col; }
+#endif
 "#,
         ),
         (
@@ -785,6 +788,23 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         }
     }
 
+    // The sky under each blend it can have.
+    for blend in ["", "BLEND_PREMULTIPLIED_ALPHA", "BLEND_MULTIPLY"] {
+        for bindless in [false, true] {
+            let mut defs = def_sets[0].to_vec();
+            if !blend.is_empty() {
+                defs.push(ShaderDefVal::Bool("PREMULTIPLY_ALPHA".into(), true));
+                defs.push(ShaderDefVal::Bool(blend.into(), true));
+            }
+            if bindless {
+                defs.push(ShaderDefVal::Bool("BINDLESS".into(), true));
+            }
+            if let Err(err) = cache.get(0, test_asset_id(1008), &defs) {
+                panic!("WGSL validation failed for the sky, {blend}, {bindless}: {err:?}");
+            }
+        }
+    }
+
     // Validate Z-prepass (`ZPrepass_AtlasBody`, `ZPrepass_AtlasHead`) and
     // shadow-map (`ShadowMap_AtlasBody`) variants of `atlas_char_prepass.wgsl`.
     let prepass_id = test_asset_id(111);
@@ -1037,6 +1057,10 @@ fn world_shaders_take_the_scrolling_light_mask() {
     let skydome = include_str!("../../viewer/src/skydome.wgsl");
     assert!(skydome.contains("var linear_col = base_color.rgb + emissive_rgb;"));
     assert!(skydome.contains("select(bloom_mask, base_color.a, blended)"));
+    // Bevy's adding and multiplying blends take a premultiplied colour, and
+    // the fog's colour is not added to them.
+    assert!(skydome.contains("out.color = premultiply_alpha(material_flags, out.color);"));
+    assert!(skydome.contains("mix(swtor_linear_to_srgb(linear_col), fog_colour,"));
 
     let lighting = include_str!("../../viewer/src/swtor_lighting.wgsl");
     assert_eq!(

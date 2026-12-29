@@ -677,6 +677,10 @@ pub const PROP_MAX_SIDE: u32 = dds::MAX_SIDE;
 /// prop's. Shared with the `tor` command.
 pub const HEAD_MAX_SIDE: u32 = crate::appearance::HEAD_MAX_SIDE;
 
+/// The largest side a sky's texture is decoded at. One map is stretched over
+/// a large part of the view, so a prop's 512 texels show as blotches.
+pub const SKY_MAX_SIDE: u32 = 2048;
+
 /// The most texels one run decodes: 256 Mtexels, 1 GB at four bytes each.
 /// Large hubs like Carrick Station decode more than 64 Mtexels of prop maps;
 /// past this cap the rest are decoded smaller rather than left out, so a
@@ -1562,9 +1566,16 @@ impl Library {
             .texture("RotationMap1")
             .or_else(|| material.texture("RotationMap"));
         let all = maps == Maps::All;
+        // A sky is drawn unlit, so a normal map at its cap would cost sixteen
+        // times a prop's to decode and never show.
+        let normal_side = if max_side == SKY_MAX_SIDE {
+            PROP_MAX_SIDE
+        } else {
+            max_side
+        };
         let normal = all
             .then(|| {
-                rotation.and_then(|packed| self.normal(files, &mat::full_path(packed), max_side))
+                rotation.and_then(|packed| self.normal(files, &mat::full_path(packed), normal_side))
             })
             .flatten();
         // Determine shader and recolour needs up front so static world/prop
@@ -1676,7 +1687,9 @@ impl Library {
         let needs_cpu_diffuse = if gpu_char_passthrough {
             false
         } else {
-            max_side >= HEAD_MAX_SIDE
+            // A head's cap is a character's: skin and face paint go into the
+            // decoded pixels. The sky's larger cap has nothing to paint.
+            max_side == HEAD_MAX_SIDE
                 || recolour.is_some()
                 || opacity_path.is_some()
                 || needs_emissive_mask
@@ -3792,6 +3805,64 @@ mod tests {
         // two caps still decode it separately, as the library documents.
         assert_eq!(library.textures_read, 2);
         assert_eq!(library.texels, 2 * 4 * 4);
+    }
+
+    /// A sky keeps the texels a prop's cap drops, still compressed, and the
+    /// two forms of one material are kept apart.
+    #[test]
+    fn a_sky_is_larger_than_a_prop_and_stays_compressed() {
+        let mut big = vec![0u8; 128];
+        big[0..4].copy_from_slice(b"DDS ");
+        big[4..8].copy_from_slice(&124u32.to_le_bytes());
+        big[12..16].copy_from_slice(&1024u32.to_le_bytes());
+        big[16..20].copy_from_slice(&1024u32.to_le_bytes());
+        big[28..32].copy_from_slice(&9u32.to_le_bytes());
+        big[76..80].copy_from_slice(&32u32.to_le_bytes());
+        big[80..84].copy_from_slice(&4u32.to_le_bytes());
+        big[84..88].copy_from_slice(b"DXT1");
+        let mut side = 1024usize;
+        while side >= 4 {
+            big.extend(vec![0x55u8; (side / 4) * (side / 4) * 8]);
+            side /= 2;
+        }
+        let input = |name: &str| {
+            format!(
+                "<input><semantic>{name}</semantic><type>texture</type><value>\\art\\big</value></input>"
+            )
+        };
+        let sky = |alpha: &str, inputs: String| {
+            format!(
+                "<Material><Derived>Skydome</Derived><AlphaMode>{alpha}</AlphaMode>{inputs}</Material>"
+            )
+        };
+        let files = Map::new()
+            .file(
+                "resources/art/dome.mat",
+                sky("None", input("DiffuseMap") + &input("RotationMap1")),
+            )
+            .file(
+                "resources/art/clouds.mat",
+                sky("Blend", input("DiffuseMap")),
+            )
+            .file("resources/art/big.dds", big);
+        let mut library = Library::default();
+        library.set_prefer_gpu_textures(true);
+        for path in ["resources/art/dome.mat", "resources/art/clouds.mat"] {
+            for (cap, side) in [(PROP_MAX_SIDE, 512), (SKY_MAX_SIDE, 1024)] {
+                let made = library.capped(&files, path, cap).expect(path);
+                let gpu = made.diffuse_gpu.as_ref().expect("compressed");
+                assert_eq!((gpu.width, gpu.height), (side, side), "{path} at {cap}");
+                assert!(made.diffuse.is_none(), "{path} at {cap} was decoded");
+            }
+        }
+        // Nothing lights a sky, so its normal map stays at a prop's cap.
+        let dome = library
+            .capped(&files, "resources/art/dome.mat", SKY_MAX_SIDE)
+            .unwrap();
+        assert_eq!(dome.normal.as_ref().unwrap().width, PROP_MAX_SIDE);
+        // A head's cap still decodes the diffuse, for skin and face paint.
+        let head = library.at(&files, "resources/art/dome.mat").unwrap();
+        assert!(head.diffuse_gpu.is_none() && head.diffuse.is_some());
     }
 
     #[test]
