@@ -9,9 +9,9 @@ fn the_bundled_parts_load_and_fit() {
     let catalog = Catalog::read([folder]);
     assert_eq!(catalog.problems, Vec::<String>::new());
     for (kind, least) in [
-        (Kind::Emitter, 28),
-        (Kind::Shroud, 26),
-        (Kind::Pommel, 22),
+        (Kind::Emitter, 29),
+        (Kind::Shroud, 27),
+        (Kind::Pommel, 23),
         (Kind::Connector, 5),
     ] {
         assert!(catalog.of_kind(kind).count() >= least, "{kind:?}");

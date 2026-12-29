@@ -4,7 +4,7 @@ A character can carry a lightsaber built from parts, at the Lightsaber
 Workbench in the Character menu. Nothing changes until a character has built
 one.
 
-OpenHero comes with 80 parts, in `data/saber-parts`: the S.A.B.E.R. system by
+OpenHero comes with 83 parts, in `data/saber-parts`: the S.A.B.E.R. system by
 Joshua Crum (Brisingr42), under CC BY-SA 4.0. Addons can add more.
 
 > **For later:** this is meant to be an optional addon, off by default, as
