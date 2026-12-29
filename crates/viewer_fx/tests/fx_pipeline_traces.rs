@@ -3259,6 +3259,7 @@ fn empty_game() -> Game {
         sit: false,
         talk_left: false,
         talk_tail: vec![],
+        scene: Default::default(),
         escape: false,
         autorun: false,
         focus_target: None,

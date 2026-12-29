@@ -139,6 +139,10 @@ pub(crate) struct Taxis {
     read: bool,
     /// A save slot was loaded, so the window and the ride of before go.
     left_behind: bool,
+    /// The credits changed while a scene held saving back.
+    credits_unsaved: bool,
+    /// The found terminals changed while a scene held saving back.
+    terminals_unsaved: bool,
 }
 
 /// A ride a script asked for.
@@ -176,6 +180,8 @@ impl Default for Taxis {
             boarded: false,
             read: false,
             left_behind: false,
+            credits_unsaved: false,
+            terminals_unsaved: false,
         }
     }
 }
@@ -316,7 +322,35 @@ impl Taxis {
     pub(crate) fn set_credits(&mut self, credits: i64) {
         self.credits = credits;
         self.money_shown = false;
-        save_credits(self);
+        self.keep_credits();
+    }
+
+    /// Writes the credits, or notes that they have to be written once the
+    /// scene that holds saving back is over.
+    fn keep_credits(&mut self) {
+        self.credits_unsaved = crate::flash::saves_held();
+        if !self.credits_unsaved {
+            save_credits(self);
+        }
+    }
+
+    /// Writes the found terminals, or notes that they have to be written once
+    /// the scene that holds saving back is over.
+    fn keep_discovered(&mut self) {
+        self.terminals_unsaved = crate::flash::saves_held();
+        if !self.terminals_unsaved {
+            save_discovered(self);
+        }
+    }
+
+    /// Writes what a scene held back.
+    fn write_unsaved(&mut self) {
+        if std::mem::take(&mut self.credits_unsaved) {
+            save_credits(self);
+        }
+        if std::mem::take(&mut self.terminals_unsaved) {
+            save_discovered(self);
+        }
     }
 
     /// Returns a sorted list of discovered taxi record names.
@@ -340,6 +374,7 @@ impl Taxis {
     fn take_over(&mut self, names: Option<Vec<String>>) {
         // The slot is no new character, so it gets no first terminal.
         self.fresh = false;
+        self.terminals_unsaved = false;
         self.discovered = names.unwrap_or_default().into_iter().collect();
         self.drop_rides();
         self.left_behind = true;
@@ -428,6 +463,11 @@ pub(crate) fn track(
     loading: Query<(), With<crate::LoadingScreen>>,
 ) {
     let toon = crate::story::current_toon();
+    let held = crate::flash::saves_held();
+    // Another character's are written too, before they are gone.
+    if !held || taxis.toon != toon {
+        taxis.write_unsaved();
+    }
     if !taxis.is_read_for(toon) {
         taxis.toon = toon;
         taxis.read = true;
@@ -447,7 +487,7 @@ pub(crate) fn track(
         taxis.generation = taxis.generation.wrapping_add(1);
     }
     drain_pending_credits(&mut taxis);
-    if taxis.change_terminals(travel_requests::take_terminal_changes()) {
+    if !held && taxis.change_terminals(travel_requests::take_terminal_changes()) {
         save_discovered(&taxis);
         if let Some(dir) = input::settings_dir()
             && let Err(e) = write_locked(&dir, &char_id(taxis.toon), &taxis.locked)
@@ -491,7 +531,7 @@ pub(crate) fn track(
             if taxis.discovered.insert(first) {
                 taxis.generation = taxis.generation.wrapping_add(1);
             }
-            save_discovered(&taxis);
+            taxis.keep_discovered();
         }
     }
     let found: Vec<String> = taxis
@@ -509,7 +549,7 @@ pub(crate) fn track(
             taxis.generation = taxis.generation.wrapping_add(1);
             crate::ui_sound::request("play_gui_interface_taxidiscovery");
         }
-        save_discovered(&taxis);
+        taxis.keep_discovered();
         game.log
             .push("You've discovered a new taxi terminal".into());
     }
@@ -572,7 +612,7 @@ pub(crate) fn open(
     if taxis.discovered.insert(origin.record.clone()) {
         taxis.generation = taxis.generation.wrapping_add(1);
         crate::ui_sound::request("play_gui_interface_taxidiscovery");
-        save_discovered(&taxis);
+        taxis.keep_discovered();
     }
     taxis.sent = missions
         .loaded()
@@ -1266,7 +1306,7 @@ pub(crate) fn choose(
         return;
     }
     taxis.credits -= cost;
-    save_credits(&taxis);
+    taxis.keep_credits();
     if let Some(o) = overlay.as_deref() {
         o.thread.invoke(
             "setPlayerMoney",

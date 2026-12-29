@@ -513,6 +513,9 @@ pub fn open_conversation_with(
             game.log.push(format!("quests.txt: can't read {line:?}"));
         }
     }
+    // A caller that records something first, such as a greeting, has begun the
+    // scene already.
+    game.begin_scene();
     let checked = viewer::talk::quests_checked(&c);
     // The defaults' `quest_step` only starts a mission the log doesn't hold
     // yet: put on held ones it moved the player's own mission back to step 1

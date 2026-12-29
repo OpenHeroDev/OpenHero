@@ -717,6 +717,10 @@ impl PendingRewards {
         catalog: Option<&swtor_world::catalog::PrototypeCatalog>,
         thread: Option<&HudThread>,
     ) -> bool {
+        // The reward stays here until the scene is over.
+        if game.saves_held() {
+            return false;
+        }
         let Some(front) = self.queue.first() else {
             return false;
         };
@@ -863,7 +867,12 @@ pub(super) fn sync(
         pending.load_for_toon(toon);
     }
 
-    let drained = crate::story::take_queued_mission_rewards();
+    // Leaving a scene takes its missions back, so their rewards wait for its end.
+    let drained = if game.saves_held() {
+        Vec::new()
+    } else {
+        crate::story::take_queued_mission_rewards()
+    };
     if !drained.is_empty() {
         let mut player = RewardPlayer::new(&game, player_class_key(&game));
         let tables = index.loaded().map(|m| &m.rewards);

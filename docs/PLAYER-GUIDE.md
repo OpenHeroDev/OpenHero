@@ -238,6 +238,12 @@ These follow SWTOR, with a few differences.
 - **Hazards.** Leaving the map, deep water, deadly cold and deadly falls hurt
   your character.
 
+### Leaving conversations and cutscenes
+
+Press Esc to leave a conversation or a cutscene. This undoes the choices you made in it, and you get none of its rewards. Talk to the character again to start it over. If a place started the scene, walk away and come back.
+
+The game does not save during a conversation or a cutscene. It saves when the scene ends. If you close the game during a scene, you continue from before the scene.
+
 ## Settings
 
 Press Esc (Menu on a gamepad) and open Preferences. The Game tab has the

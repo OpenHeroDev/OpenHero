@@ -65,7 +65,7 @@ struct Seen {
     done: BTreeSet<u32>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct MissionWatch {
     seen: HashMap<u64, Seen>,
     /// The time the daily and weekly limits were last worked out for.

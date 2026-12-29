@@ -128,3 +128,37 @@ Conversation posture overrides drive the character animation graph through two p
 ### Pre-Rendered Bink Videos
 
 Pre-rendered cinematic movies resolve paths under `\Movies\` and `\Movies\shared\`. Before starting video playback, the client activates the audio mix snapshot `mixsnapshot_prerendered_cinematic` and passes the current movie volume to the video player.
+
+## Leaving and Saving
+
+A conversation and a cutscene are both a "scene" here. A scene begins just before the first thing it changes, which is often the greeting of the character the player talks to. It ends when its last line has played and everything it leads to has been done.
+
+### Saving During a Scene
+
+- No character progress is written to disk while a scene is open. `Game::saves_held` is the one place that decides this.
+- Saving is also held while a class story's opening scene waits for its cast. A character file that names an area would keep that scene from ever playing again.
+- A save that is asked for during a scene is only noted. It is written once the scene has ended.
+- Closing the program during a scene therefore leaves the files as they were before the scene.
+- The save menu refuses to save during a scene.
+
+### Leaving a Scene
+
+Escape and the gamepad's leave button leave a scene part way. The player drops out, and what the scene changed is undone.
+
+- The quest log goes back to how it was before the scene. It holds the missions, their variables, the alignment, the companions and their influence.
+- Mission rewards, items, currencies, credits, codex entries, titles, unlocks and letters from the scene are not given. They are only given when a scene ends.
+- The scene's scripts and timers stop. Scripts and timers from before the scene keep running.
+- Characters, objects and doors that the scene's scripts showed, hid, opened or locked go back to how they were.
+- A player whom the scene's scripts moved within the area stands where they stood before.
+
+Chat lines, sounds, experience from fighting and the paths of walking characters are not undone.
+
+### Starting a Scene Again
+
+- A conversation with a character starts again when the player talks to them again.
+- A scene that a place starts begins again when the player has left the place and comes back. It does not start again while they still stand there.
+- A class story's opening scene starts again when the player talks to its character, or when a character without a saved area is played.
+
+### Phase Scripts
+
+A phase script's "On Spinup" event runs when a phase opens for the player. The mission variables it sets are set once the player is inside the phase. Loading a character outside the phase does not set them.

@@ -99,6 +99,13 @@ pub struct Triggers {
     /// Those whose mission variables were set, while their conditions still
     /// hold. That can be later than the rest ([`spinup_sets`]).
     hooked: HashSet<String>,
+    /// The scene opened here last, by its number, and what opened it.
+    opened: Option<(u64, Opener)>,
+    /// What opened scenes the player left. Each opens its scene again only
+    /// once the player has gone away and come back.
+    left: Vec<Opener>,
+    /// The last scene the player left that was looked at here.
+    left_scene: Option<u64>,
     /// The quest log, player level, `PhaseState::dirty_epoch` and class the
     /// volumes and phase walls were last worked out for.
     last_log_fingerprint: u64,
@@ -110,6 +117,78 @@ pub struct Triggers {
     last_class: Option<String>,
     /// Whether [`PHASE_ACCESS`] was read by then.
     knew_access: bool,
+}
+
+/// What opened a scene.
+#[derive(Debug, Clone, PartialEq)]
+enum Opener {
+    /// A volume, by its place in the list.
+    Volume(usize),
+    /// A stand-in place, by its mission and variable, and where it is.
+    Place((String, String), Vec3),
+    /// A phase script's ambush, by the script, and where its NPC stood.
+    Ambush(String, Vec3),
+}
+
+impl Triggers {
+    /// Notes what opened the conversation that has just begun.
+    fn note_opened(&mut self, game: &Game, opener: Opener) {
+        if game.talk.is_some()
+            && let Some(scene) = game.scene.open()
+        {
+            self.opened = Some((scene, opener));
+        }
+    }
+
+    /// Keeps a scene the player has just left from opening again under their
+    /// feet. `scene` is the last one they left.
+    fn note_left(&mut self, scene: Option<u64>) {
+        let opened = self.opened.take();
+        if scene == self.left_scene {
+            return;
+        }
+        self.left_scene = scene;
+        // A phase's script runs again when the player goes in again. Until they
+        // leave the phase, no stand-in place does its tasks.
+        for space in self.spaces.iter().filter(|s| s.is_entered()) {
+            if let Some(script) = &space.script {
+                let sets = script.sets("On Enter");
+                self.phase_sets
+                    .extend(sets.into_iter().map(|set| (set, f32::INFINITY)));
+            }
+        }
+        let Some((_, opener)) = opened.filter(|(of, _)| Some(*of) == scene) else {
+            return;
+        };
+        match &opener {
+            Opener::Volume(volume) => self.cooldowns.retain(|(of, ..), _| of != volume),
+            Opener::Place(key, _) => {
+                self.fired.insert(key.clone());
+            }
+            Opener::Ambush(script, _) => {
+                self.spun.insert(script.clone());
+            }
+        }
+        self.left.push(opener);
+    }
+
+    /// Lets the scenes the player left open again, once they have gone away
+    /// from what opened them. `me` is where they stand.
+    fn forget_left(&mut self, me: [f32; 3]) {
+        let away = |at: &Vec3| Vec3::from(me).distance(*at) > STAND_IN_REACH_M;
+        for opener in std::mem::take(&mut self.left) {
+            match &opener {
+                Opener::Volume(i) if self.volumes.get(*i).is_none_or(|v| !v.0.contains(me)) => {}
+                Opener::Place(key, at) if away(at) => {
+                    self.fired.remove(key);
+                }
+                Opener::Ambush(script, at) if away(at) => {
+                    self.spun.remove(script);
+                }
+                _ => self.left.push(opener),
+            }
+        }
+    }
 }
 
 /// Bounded heartbeat cadence in seconds for `On Heartbeat` and
@@ -423,10 +502,13 @@ pub fn walk_into_triggers(
             walls,
             wall_effects,
             spaces,
+            left_scene: game.scene.cancelled().map(|left| left.from),
             last_phase_epoch: u64::MAX,
             ..Default::default()
         };
     }
+
+    state.note_left(game.scene.cancelled().map(|left| left.from));
 
     let log_fp = quest_log_fingerprint(&game.world.quests);
     let variables = variables_fingerprint(&game.world.quests);
@@ -483,6 +565,7 @@ pub fn walk_into_triggers(
     else {
         return;
     };
+    state.forget_left(me);
     let triggers = &mut *state;
     let companion = game
         .world
@@ -548,6 +631,13 @@ pub fn walk_into_triggers(
         let triggers = &mut *state;
         for (i, event) in phase_walls::crossings(&mut triggers.spaces, me, riding) {
             let space = &triggers.spaces[i];
+            if event == "On Exit"
+                && let Some(script) = &space.script
+            {
+                for set in script.sets("On Enter") {
+                    triggers.phase_sets.remove(&set);
+                }
+            }
             let Some(script) = space.script.as_ref().filter(|_| space.answers(event)) else {
                 continue;
             };
@@ -575,8 +665,8 @@ pub fn walk_into_triggers(
     state.prev_player_pos = Some(me);
     let now = state.area_clock;
     let mut eval_ctx: Option<crate::hydra_runner::conditions::EvalContext> = None;
-    let mut fire: Vec<(String, String, Vec<String>)> = vec![];
-    let mut scenes: Vec<String> = vec![];
+    let mut fire: Vec<(String, String, Vec<String>, Opener)> = vec![];
+    let mut scenes: Vec<(String, Opener)> = vec![];
     let mut now_inside = HashSet::new();
     let mut pass_through: Vec<usize> = Vec::new();
     {
@@ -591,6 +681,7 @@ pub fn walk_into_triggers(
             heartbeat_accum,
             phase_continue_fired,
             area_spinups,
+            left,
             ..
         } = &mut *state;
 
@@ -610,7 +701,10 @@ pub fn walk_into_triggers(
         for (i, (volume, script)) in volumes.iter().enumerate() {
             let is_in = now_inside.contains(&i);
             let swept = !is_in && !inside.contains(&i) && volume.intersects_segment(prev_me, me);
-            let reevaluate_inside = quest_or_phase_changed && is_in && inside.contains(&i);
+            let reevaluate_inside = quest_or_phase_changed
+                && is_in
+                && inside.contains(&i)
+                && !left.contains(&Opener::Volume(i));
             if (!is_in && !swept) || (inside.contains(&i) && !reevaluate_inside) {
                 continue;
             }
@@ -664,11 +758,16 @@ pub fn walk_into_triggers(
                         "area triggers: entered {} ({quest} {variable})",
                         script.name
                     );
-                    fire.push((quest, variable, outcome.conversations.clone()));
+                    fire.push((
+                        quest,
+                        variable,
+                        outcome.conversations.clone(),
+                        Opener::Volume(i),
+                    ));
                 }
             } else if let Some(c) = outcome.conversations.into_iter().next() {
                 info!("area triggers: entered {}: its scene {c}", script.name);
-                scenes.push(c);
+                scenes.push((c, Opener::Volume(i)));
             }
             if swept {
                 pass_through.push(i);
@@ -728,7 +827,7 @@ pub fn walk_into_triggers(
             }
             if let Some(c) = outcome.conversations.into_iter().next() {
                 info!("area triggers: left {}: its scene {c}", script.name);
-                scenes.push(c);
+                scenes.push((c, Opener::Volume(i)));
             }
         }
         *inside = now_inside;
@@ -935,10 +1034,11 @@ pub fn walk_into_triggers(
     }
     // A volume whose own conditions call for its conversation, with no
     // task waiting on it.
-    if let Some(c) = scenes.into_iter().next()
+    if let Some((c, opener)) = scenes.into_iter().next()
         && game.talk.is_none()
     {
         play_scene(&mut game, &c, &install.0, &catalog.0);
+        state.note_opened(&game, opener);
     }
 
     // Waiting tasks no volume of the area does: the place their scripts
@@ -992,13 +1092,20 @@ pub fn walk_into_triggers(
         };
         if Vec3::from(me).distance(spot) <= STAND_IN_REACH_M {
             info!("area triggers: reached the place of {quest} {variable} (no volume in the area)");
-            state.fired.insert(key);
-            fire.push((quest, variable, conversations));
+            state.fired.insert(key.clone());
+            fire.push((quest, variable, conversations, Opener::Place(key, spot)));
         }
     }
 
-    for (quest, variable, conversations) in fire {
+    for (quest, variable, conversations, opener) in fire {
         let g = &mut *game;
+        // Leaving the scene takes the variable back too, so it can open again.
+        if g.talk.is_none()
+            && !conversations.is_empty()
+            && missions.waits_on_hook(&g.world.quests, &quest, &variable)
+        {
+            g.begin_scene();
+        }
         let changes = missions.record_hook(&mut g.world.quests, &quest, &variable);
         if changes.is_empty() {
             continue;
@@ -1011,6 +1118,7 @@ pub fn walk_into_triggers(
         for c in conversations {
             play_scene(g, &c, &install.0, &catalog.0);
             if g.talk.is_some() {
+                state.note_opened(g, opener);
                 break;
             }
         }
@@ -1334,7 +1442,7 @@ fn spin_up_phases(
     }
 
     let volume_names: HashSet<String> = state.volumes.iter().map(|(_, s)| s.name.clone()).collect();
-    let mut play: Option<(String, String, String)> = None;
+    let mut play: Option<(String, String, String, Vec3)> = None;
     let mut queued_phase: Vec<(String, Vec<(String, String)>, Vec<hydra::Action>)> = Vec::new();
     let mut holding = HashSet::new();
 
@@ -1393,7 +1501,12 @@ fn spin_up_phases(
                         && Vec3::from(me).distance(crate::to_bevy(n.position)) <= STAND_IN_REACH_M
                 });
                 if let Some(n) = near {
-                    play = Some((script.name.clone(), action.arg.clone(), n.name.clone()));
+                    play = Some((
+                        script.name.clone(),
+                        action.arg.clone(),
+                        n.name.clone(),
+                        crate::to_bevy(n.position),
+                    ));
                 }
             }
             continue;
@@ -1443,10 +1556,11 @@ fn spin_up_phases(
         }
     }
 
-    let Some((script, conversation, npc)) = play else {
+    let Some((script, conversation, npc, at)) = play else {
         return;
     };
     state.spun.insert(script.clone());
+    game.begin_scene();
     let record = game
         .npcs
         .iter()
@@ -1466,6 +1580,7 @@ fn spin_up_phases(
         Some(install),
         Some(catalog),
     );
+    state.note_opened(game, Opener::Ambush(script, at));
 }
 
 /// A mission folder's scripts that run when their phase spins up (`On Spinup`).
@@ -2145,6 +2260,26 @@ mod tests {
             spinup_sets(SCRIPT, sets(), &[], &without_page, &log),
             sets()
         );
+    }
+
+    #[test]
+    fn a_scene_the_player_left_opens_again_after_they_have_gone_away() {
+        let mut state = Triggers::default();
+        let key = ("qst.a".to_string(), "hook_b".to_string());
+        state.opened = Some((3, Opener::Place(key.clone(), Vec3::ZERO)));
+        state.note_left(Some(3));
+        assert!(state.fired.contains(&key), "not under their feet");
+        state.forget_left([STAND_IN_REACH_M - 1.0, 0.0, 0.0]);
+        assert!(state.fired.contains(&key));
+        state.forget_left([STAND_IN_REACH_M + 1.0, 0.0, 0.0]);
+        assert!(!state.fired.contains(&key));
+
+        // One that was played to its end is not opened again.
+        state.fired.insert(key.clone());
+        state.opened = Some((5, Opener::Place(key.clone(), Vec3::ZERO)));
+        state.note_left(Some(3));
+        state.forget_left([STAND_IN_REACH_M + 1.0, 0.0, 0.0]);
+        assert!(state.fired.contains(&key));
     }
 
     /// Of Mind and Matter at "Enter the Sacrificial Chamber": the character

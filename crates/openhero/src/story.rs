@@ -516,6 +516,10 @@ pub(crate) fn apply_start(
     let Some(missions) = index.missions.as_ref() else {
         return (area, spawn);
     };
+    // Nothing is saved until the intro plays. A character file with an area
+    // would never play it again.
+    game.forget_scene();
+    game.scene.intro_waits = true;
     // A new character: this mission alone, at the intro's step.
     game.world.quests = sim::quests::Log::default();
     for (quest, step) in &start.held {
@@ -601,7 +605,7 @@ pub(crate) fn story_shots(
     let t = opened.elapsed().as_secs_f32();
     if shots.close_at.is_some_and(|at| t >= at) && game.talk.is_some() {
         info!("story shot: closing the conversation at {t:.1} s");
-        game.talk = None;
+        game.close_talk(true);
         shots.close_at = None;
     }
     while shots.next < shots.times.len() && t >= shots.times[shots.next] {
@@ -653,6 +657,7 @@ pub(crate) fn play_intro(
         return;
     }
     let Some(spawner) = run.start.spawner.clone() else {
+        game.scene.intro_waits = false;
         commands.remove_resource::<StoryRun>();
         return;
     };
@@ -660,6 +665,7 @@ pub(crate) fn play_intro(
         if run.since.elapsed().as_secs_f32() > INTRO_WAIT_SECONDS {
             game.log
                 .push(format!("story intro: {spawner} never came into the area"));
+            game.scene.intro_waits = false;
             commands.remove_resource::<StoryRun>();
         }
         return;
@@ -780,6 +786,7 @@ pub(crate) fn play_intro(
         ),
         None => info!("story intro: {} did not open", run.start.conversation),
     }
+    game.scene.intro_waits = false;
     commands.remove_resource::<StoryRun>();
 }
 
@@ -1139,12 +1146,42 @@ pub(crate) fn follow_conversations(
     mut pending_end: Local<PendingConversationEnd>,
     mut last_talk_profile: Local<Option<(String, bool, Vec<(i64, String)>)>>,
     mut watch: Local<MissionWatch>,
+    // The watcher as it was before the scene with this number.
+    mut before_scene: Local<Option<(u64, MissionWatch)>>,
     time: Res<Time>,
 ) {
     let install = shared_install.as_deref().map(|s| s.0.clone());
     let catalog = shared_catalog.as_deref().map(|c| c.0.clone());
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
     crate::combat_input::set_current_area_id(area_id);
+    // Left part way: not spoken to, and a story intro starts over the next
+    // time. A holocom call left part way rings again. The quest log is back as
+    // it was already (`Game::close_talk`), so what follows it goes back too,
+    // and nothing the scene asked for happens any more.
+    if std::mem::take(&mut game.talk_left) {
+        *talking_to = None;
+        tested.clear();
+        hooked.clear();
+        *pending_end = PendingConversationEnd::default();
+        *last_talk_profile = None;
+        if game.talk.is_none() {
+            game.holocall = None;
+            game.holocall_caller = None;
+            game.talk_object = None;
+        }
+        if let Some(left) = game.scene.cancelled() {
+            crate::hydra_runner::drop_scene_requests(left);
+            drop_scene_rewards(left);
+            if let Some((_, before)) = before_scene.take_if(|(scene, _)| *scene == left.from) {
+                *watch = before;
+            }
+        }
+    }
+    if let Some(scene) = game.scene.open()
+        && before_scene.as_ref().is_none_or(|(of, _)| *of != scene)
+    {
+        *before_scene = Some((scene, watch.clone()));
+    }
     // Whatever changed the log since the last frame starts and ends bonus
     // missions, runs step timers and calls for scripts. A mission a reset or a
     // test command took out was neither failed nor given up.
@@ -1174,6 +1211,7 @@ pub(crate) fn follow_conversations(
     // The nodes a conversation passed through in the frame it closed (a
     // fight's silent last nodes) still do what they do, first.
     let tail = std::mem::take(&mut game.talk_tail);
+    let mut played = talking_to.is_some() || !tail.is_empty();
     if !tail.is_empty() {
         let (class, female, cast) = last_talk_profile
             .as_ref()
@@ -1213,19 +1251,6 @@ pub(crate) fn follow_conversations(
         );
     }
     let Some(talk) = game.talk.as_mut() else {
-        // Left part way: not spoken to, and a story intro starts over the
-        // next time. A holocom call left part way rings again.
-        if std::mem::take(&mut game.talk_left) {
-            *talking_to = None;
-            tested.clear();
-            game.holocall = None;
-            game.holocall_caller = None;
-            game.talk_object = None;
-            hooked.clear();
-            *pending_end = PendingConversationEnd::default();
-            *last_talk_profile = None;
-            return;
-        }
         // A holocom call played to its end does its mission's call task.
         if let Some(mission) = game.holocall.take() {
             game.holocall_caller = None;
@@ -1328,6 +1353,22 @@ pub(crate) fn follow_conversations(
                 None,
                 end_ctx,
             );
+        }
+        // All the scene leads to is done, so it can be saved. A script that
+        // has begun a scene and has yet to open its conversation, because the
+        // screen fades first, is waited for.
+        played |= game
+            .scene
+            .open()
+            .is_none_or(|scene| !crate::hydra_runner::scene_is_coming(scene));
+        if played && game.finish_scene() {
+            save_quests(&mut game);
+        }
+        if !flash_hud_active()
+            && !game.saves_held()
+            && let Some(missions) = index.loaded()
+        {
+            pay_queued_rewards(&mut game, missions);
         }
         return;
     };
@@ -1876,8 +1917,14 @@ pub(crate) fn quests_path() -> Option<std::path::PathBuf> {
     Some(swtor_world::save::quests_path(&dir, &char_id))
 }
 
-/// Atomically writes the quest log to `saves/<char_id>/quests.txt`.
+/// Atomically writes the quest log to `saves/<char_id>/quests.txt`. While a
+/// scene holds saving back it only notes that the log has to be written, and
+/// `follow_conversations` writes it once the scene is over.
 pub(crate) fn save_quests(game: &mut Game) {
+    if game.saves_held() {
+        game.scene.quests_unsaved = true;
+        return;
+    }
     let Some(dir) = input::settings_dir() else {
         return;
     };
@@ -1903,6 +1950,9 @@ pub(crate) fn start_in_process(
     class: &'static str,
     player: Option<&str>,
 ) {
+    if game.talk.is_some() {
+        game.close_talk(true);
+    }
     viewer::run_env::set(STORY_ENV, class);
     viewer::run_env::set("OPENHERO_CLASS", class);
     if let Some(record) = player {
@@ -1972,7 +2022,9 @@ pub(crate) struct QueuedMissionReward {
     pub dark_points: i64,
 }
 
-static PENDING_MISSION_REWARDS: Mutex<Vec<QueuedMissionReward>> = Mutex::new(Vec::new());
+/// The rewards nobody has taken yet, each with the number of what asked for it
+/// ([`viewer::cause`]).
+static PENDING_MISSION_REWARDS: Mutex<Vec<(u64, QueuedMissionReward)>> = Mutex::new(Vec::new());
 
 /// Drains all mission completions waiting for the `MissionRewardWindow`.
 pub(crate) fn take_queued_mission_rewards() -> Vec<QueuedMissionReward> {
@@ -1980,11 +2032,53 @@ pub(crate) fn take_queued_mission_rewards() -> Vec<QueuedMissionReward> {
         .lock()
         .map(|mut queue| std::mem::take(&mut *queue))
         .unwrap_or_default()
+        .into_iter()
+        .map(|(_, reward)| reward)
+        .collect()
+}
+
+/// Drops the rewards of missions a scene finished that the player has left.
+fn drop_scene_rewards(scene: viewer::CancelledScene) {
+    if let Ok(mut queue) = PENDING_MISSION_REWARDS.lock() {
+        queue.retain(|(cause, _)| !scene.asked_for(*cause));
+    }
+}
+
+/// Gives the rewards that waited for a scene to end, without the Flash HUD,
+/// whose reward window would hand them out.
+fn pay_queued_rewards(game: &mut Game, missions: &swtor_world::quests::Missions) {
+    for reward in take_queued_mission_rewards() {
+        pay_reward(
+            game,
+            missions,
+            reward.experience,
+            reward.credits,
+            &reward.title,
+        );
+    }
+}
+
+fn pay_reward(
+    game: &mut Game,
+    missions: &swtor_world::quests::Missions,
+    experience: u32,
+    credits: i64,
+    title: &str,
+) {
+    crate::experience::grant(game, &missions.rewards, experience, title);
+    if credits > 0 {
+        let credit_line = format!("credits: +{credits} ({title})");
+        info!("{credit_line}");
+        game.log.push(credit_line);
+        #[cfg(feature = "flash_hud")]
+        crate::taxi::queue_credits(credits);
+    }
 }
 
 /// Completes a mission's reward step: grants experience and credits directly
 /// when the Flash HUD is inactive, or enqueues a [`QueuedMissionReward`] when
-/// the Flash HUD is active and the mission has rewards to claim.
+/// the Flash HUD is active and the mission has rewards to claim. A reward from
+/// a scene always waits, because leaving the scene takes the mission back.
 pub(crate) fn complete_mission_reward(
     game: &mut Game,
     mission: &swtor_world::quests::Mission,
@@ -1997,15 +2091,8 @@ pub(crate) fn complete_mission_reward(
     let level = mission.level.unwrap_or(i64::from(game.player_level)).max(1);
     let experience = missions.rewards.experience(level, mission.difficulty);
     let credits = mission_credits_reward(mission, &missions.rewards, game.player_level);
-    if !flash_hud_active() {
-        crate::experience::grant(game, &missions.rewards, experience, mission.label());
-        if credits > 0 {
-            let credit_line = format!("credits: +{credits} ({})", mission.label());
-            info!("{credit_line}");
-            game.log.push(credit_line);
-            #[cfg(feature = "flash_hud")]
-            crate::taxi::queue_credits(credits);
-        }
+    if !flash_hud_active() && !game.saves_held() {
+        pay_reward(game, missions, experience, credits, mission.label());
         return;
     }
     if experience > 0 || credits > 0 || !missions.rewards.items(mission.id).is_empty() {
@@ -2030,7 +2117,7 @@ pub(crate) fn complete_mission_reward(
             dark_points: alignment_delta.1,
         };
         if let Ok(mut queue) = PENDING_MISSION_REWARDS.lock() {
-            queue.push(reward);
+            queue.push((viewer::cause(), reward));
         }
     }
 }
@@ -2040,6 +2127,182 @@ mod tests {
     use super::*;
     use fmt_swtor::cnv::{HydraHook, Keyframe, Node, Timeline, TimelineAction};
     use swtor_world::quests::{Mission, MissionStep, MissionTask, Missions};
+
+    /// Held by the tests that fill or empty the queue of rewards.
+    static REWARDS: Mutex<()> = Mutex::new(());
+
+    /// Opens a conversation of two nodes by hand. The first gives mission 7,
+    /// alignment and influence. The second ends the mission.
+    #[cfg(feature = "flash_hud")]
+    fn open_test_talk(game: &mut Game) {
+        use fmt_swtor::cnv::{Conversation, ForceReward, Transaction};
+        let first = Node {
+            id: 1,
+            next: vec![2],
+            grants: vec![7],
+            force_reward: ForceReward::LightSide,
+            transaction_reward: Some(Transaction {
+                influence: vec![(70, 300)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let second = Node {
+            id: 2,
+            ends: vec![7],
+            ..Default::default()
+        };
+        let conversation = Conversation {
+            nodes: vec![first, second],
+            root: vec![1],
+            ..Default::default()
+        };
+        game.begin_scene();
+        game.talk = Some(viewer::Talk {
+            walk: viewer::talk::Walk::new(conversation, 1),
+            selected: 0,
+            name: "cnv.test.scene".into(),
+            bank: None,
+            voiced: None,
+            voice: Default::default(),
+            unvoiced: 0.0,
+            stop_voice: false,
+            speakers: Default::default(),
+            speaker_fqns: Default::default(),
+            lines: Default::default(),
+            wheel_lines: Default::default(),
+            generic: Default::default(),
+            generic_bank: None,
+            class: "sith_sorcerer".into(),
+            female: false,
+            director: None,
+            film: None,
+            shot: None,
+            framed: None,
+            npc: None,
+            npc_position: None,
+            faced: None,
+        });
+    }
+
+    /// A scene that is left changes neither the character nor their file, and
+    /// one that is played to its end changes both, once it is over.
+    #[cfg(feature = "flash_hud")]
+    #[test]
+    fn a_scene_is_saved_at_its_end_and_undone_when_it_is_left() {
+        let _live = crate::flash::LIVE_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _rewards = REWARDS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("openhero_scene_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = std::env::var_os("OPENHERO_SETTINGS");
+        // SAFETY: The tests that change the environment hold `LIVE_STATE_LOCK`.
+        unsafe { std::env::set_var("OPENHERO_SETTINGS", &dir) };
+        let hud = flash_hud_active();
+        set_flash_hud_active(true);
+        let _ = take_queued_mission_rewards();
+
+        let mut rewards = swtor_world::quest_rewards::RewardTables::default();
+        rewards.insert_test_credit_row(12, 10, 400.0, 4, 1.0);
+        let mut missions = Missions::from_list(vec![Mission {
+            id: 7,
+            name: "qst.test.scene".into(),
+            title: Some("The Scene".into()),
+            difficulty: Some(4),
+            level: Some(10),
+            credits_row: Some(12),
+            steps: vec![MissionStep {
+                number: 1,
+                tasks: vec![MissionTask {
+                    number: 1,
+                    key: 1,
+                    count: 1,
+                    text: Some("Wait".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }]);
+        missions.rewards = rewards;
+
+        let mut world = World::new();
+        let mut game = crate::new_game(false);
+        // A log that is empty would be read from the file.
+        game.world.quests.take(99);
+        world.insert_resource(game);
+        world.insert_resource(QuestIndex {
+            missions: Some(missions),
+            ..Default::default()
+        });
+        world.insert_resource(StoryIndex::default());
+        world.insert_resource(Time::<()>::default());
+        let mut frame = Schedule::default();
+        frame.add_systems(follow_conversations);
+        frame.run(&mut world);
+
+        let state = |world: &World| {
+            let game = world.resource::<Game>();
+            let log = &game.world.quests;
+            (
+                log.progress(7),
+                log.alignment(),
+                log.influence(70),
+                game.player_xp,
+                game.player_level,
+            )
+        };
+        let saved = || {
+            quests_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|text| sim::quests::Log::from_text(&text).0)
+        };
+        let play = |world: &mut World, frame: &mut Schedule| {
+            open_test_talk(&mut world.resource_mut::<Game>());
+            frame.run(world);
+            let mut game = world.resource_mut::<Game>();
+            game.talk.as_mut().unwrap().walk.entered.push(2);
+            frame.run(world);
+            assert!(world.resource::<Game>().saves_held());
+        };
+
+        let before = state(&world);
+        play(&mut world, &mut frame);
+        assert_ne!(state(&world), before, "the scene has changed them");
+        assert!(
+            saved().is_none_or(|log| log.progress(7).is_none()),
+            "nothing is written while it plays"
+        );
+        world.resource_mut::<Game>().close_talk(true);
+        assert_eq!(state(&world), before);
+        frame.run(&mut world);
+        assert_eq!(state(&world), before, "nothing comes after it");
+        assert!(saved().is_none_or(|log| log.progress(7).is_none()));
+        assert!(take_queued_mission_rewards().is_empty());
+        assert!(!world.resource::<Game>().saves_held());
+
+        // Opened again, it does all it would have done the first time.
+        play(&mut world, &mut frame);
+        assert!(saved().is_none_or(|log| log.progress(7).is_none()));
+        world.resource_mut::<Game>().close_talk(false);
+        frame.run(&mut world);
+        let after = state(&world);
+        assert_eq!(after.0, Some(sim::quests::Progress::Done));
+        assert!(after.1.0 > before.1.0 && after.2 > before.2);
+        let file = saved().expect("saved at its end");
+        assert_eq!(file.progress(7), after.0);
+        assert_eq!(file.alignment(), after.1);
+        assert_eq!(take_queued_mission_rewards().len(), 1);
+
+        set_flash_hud_active(hud);
+        match settings {
+            // SAFETY: As above.
+            Some(v) => unsafe { std::env::set_var("OPENHERO_SETTINGS", v) },
+            None => unsafe { std::env::remove_var("OPENHERO_SETTINGS") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn mission_notes_are_told_unless_the_mission_is_hidden() {
@@ -2332,8 +2595,7 @@ mod tests {
         use swtor_world::quest_rewards::RewardTables;
         use swtor_world::quests::{Mission, MissionStep, Missions};
 
-        static TEST_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = TEST_LOCK.lock().unwrap();
+        let _guard = REWARDS.lock().unwrap_or_else(|e| e.into_inner());
         let _drain = take_queued_mission_rewards();
         set_flash_hud_active(false);
 

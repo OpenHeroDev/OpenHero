@@ -585,7 +585,12 @@ fn put_progress(toon: &mut Toon, game: &Game) {
 /// Saves the played character's loadouts and progress at once. The gear they
 /// wear is saved as soon as it changes, so the loadout it belongs to must be
 /// too.
+/// During a conversation or cutscene they wait for [`autosave`], which writes
+/// the same as soon as the scene is over.
 pub(crate) fn save_loadouts(game: &Game) {
+    if game.saves_held() {
+        return;
+    }
     let Some(id) = crate::story::current_toon() else {
         return;
     };
@@ -1032,6 +1037,11 @@ pub(crate) fn autosave(
     if active() || crate::ccs::active() {
         return;
     }
+    if game.saves_held() {
+        // Saved at once when the scene is over, with all that waited for it.
+        *last = time.elapsed_secs() - 5.0;
+        return;
+    }
     if time.elapsed_secs() - *last < 5.0 {
         return;
     }
@@ -1102,16 +1112,33 @@ fn save_place(
 pub(crate) struct BackToSelect;
 
 /// Saves where the character is and their quest log, then goes back to
-/// character select showing them, without starting the program again.
+/// character select showing them, without starting the program again. An open
+/// conversation is left first, so what it changed is undone. A character whose
+/// story has yet to open is not saved, and their story starts again.
 pub(crate) fn back_to_select(
     mut commands: Commands,
     mut game: ResMut<Game>,
     area: Option<Res<viewer::AreaPlay>>,
     bodies: Query<(&crate::Body, &GlobalTransform)>,
+    mut waited: Local<bool>,
 ) {
+    if game.talk.is_some() {
+        game.close_talk(true);
+    }
+    let intro_waits = game.scene.intro_waits;
+    if game.saves_held() && !intro_waits {
+        *waited = true;
+        return;
+    }
+    // One more frame, in which all that waited for the scene is written.
+    if std::mem::take(&mut *waited) {
+        return;
+    }
     commands.remove_resource::<BackToSelect>();
-    save_place(area.as_deref(), &bodies, &game);
-    crate::story::save_quests(&mut game);
+    if !intro_waits {
+        save_place(area.as_deref(), &bodies, &game);
+        crate::story::save_quests(&mut game);
+    }
     let id = crate::story::current_toon();
     commands.queue(move |world: &mut World| to_select(world, id));
 }
@@ -1131,6 +1158,7 @@ pub(crate) fn to_select(world: &mut World, id: Option<u32>) {
     world.remove_resource::<crate::story::StoryRun>();
     world.remove_resource::<crate::story::StoryStart>();
     if let Some(mut game) = world.get_resource_mut::<Game>() {
+        game.forget_scene();
         game.world.quests = Default::default();
         game.creating = false;
         // Whoever is played next is read from their file, the same character

@@ -20,6 +20,8 @@ pub mod conditions;
 pub mod owner_wait;
 #[path = "hydra/queues.rs"]
 pub mod queues;
+#[path = "hydra/scenes.rs"]
+pub mod scenes;
 #[path = "hydra/script_items.rs"]
 pub mod script_items;
 #[path = "hydra/script_records.rs"]
@@ -86,6 +88,9 @@ pub struct Thread {
     pub talk_object: Option<String>,
     pub ctx: ActorContext,
     pub depth: u32,
+    /// What asked for it ([`viewer::cause`]). It tells whether it belongs to
+    /// the scene that is open.
+    pub cause: u64,
 }
 
 /// A fade under way: from one alpha/color to another over a time.
@@ -128,6 +133,8 @@ struct QueuedRun {
     talk_object: Option<String>,
     ctx: ActorContext,
     depth: u32,
+    /// What asked for it ([`viewer::cause`]).
+    cause: u64,
 }
 
 /// Active Hydra runner state.
@@ -225,6 +232,41 @@ pub fn clear_placeable_state(_record: &str) {
     PLACEABLE_STATE_EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The highest number among the running scripts that have a conversation yet to
+/// play, and 0 without any. Only scripts that hold the player still count,
+/// because those are stopped after [`LONGEST_RUN_S`].
+static COMING_SCENE: AtomicU64 = AtomicU64::new(0);
+
+fn plays_conversation(actions: &[Action]) -> bool {
+    actions
+        .iter()
+        .any(|a| !a.ignored && a.name.contains("Conversation") && a.arg.starts_with("cnv."))
+}
+
+/// Whether a script asked for since the scene with this number began has yet to
+/// open its conversation.
+pub fn scene_is_coming(scene: u64) -> bool {
+    COMING_SCENE.load(Ordering::Relaxed) >= scene
+        || pending().lock().is_ok_and(|q| {
+            q.iter().any(|run| {
+                run.hold_player
+                    && run.cause >= scene
+                    && matches!(&run.payload, QueuedPayload::Actions(a) if plays_conversation(a))
+            })
+        })
+}
+
+/// Drops what a scene asked for that the player has left, wherever it waits.
+/// Calling it again does nothing.
+pub fn drop_scene_requests(scene: viewer::CancelledScene) {
+    if let Ok(mut q) = pending().lock() {
+        q.retain(|run| !scene.asked_for(run.cause));
+    }
+    timers::drop_scene_timers(scene);
+    commands::drop_scene_commands(scene);
+    scenes::drop_held_back(scene);
+}
+
 /// Drains queued center-screen system messages (e.g. from `Broadcast String`).
 pub fn take_system_messages() -> Vec<String> {
     system_messages()
@@ -300,6 +342,7 @@ pub fn enqueue_script_actions(
             talk_object,
             ctx,
             depth: 0,
+            cause: viewer::cause(),
         });
     }
 }
@@ -343,6 +386,7 @@ pub fn enqueue_event(
             talk_object: ctx.object_self.clone(),
             ctx,
             depth: 0,
+            cause: viewer::cause(),
         });
     }
 }
@@ -836,11 +880,22 @@ pub fn run(world: &mut World) {
         .unwrap_or_default();
     let dt = world.get_resource::<Time>().map_or(0.0, |t| t.delta_secs());
 
+    COMING_SCENE.store(0, Ordering::Relaxed);
+    scenes::undo_left_scene(world, &here);
     conditions::remember_surroundings(world);
-    commands::run_waiting_mission_commands(world);
+    scenes::note_start(world, None);
+    scenes::carry_out_held_back(world);
+    // A change from before the scene must not be undone with it.
+    if world
+        .get_resource::<Game>()
+        .is_none_or(|g| g.scene.open().is_none())
+    {
+        commands::run_waiting_mission_commands(world);
+    }
 
     // Always tick callback timers and phase timed runs, even if no HydraRun is active.
     for fire in timers::advance_timers(dt, &here) {
+        let _cause = viewer::caused_by(fire.cause);
         enqueue_event(&fire.script, &fire.event, &fire.area, false, fire.ctx);
     }
     owner_wait::step(world, dt);
@@ -869,6 +924,7 @@ pub fn run(world: &mut World) {
         let talk_object = q.talk_object.clone();
         let ctx = q.ctx.clone();
         let depth = q.depth;
+        let cause = q.cause;
         let mut event_name: Option<String> = None;
         let resolved_threads: Vec<(f32, Vec<Action>, Option<String>)> = match q.payload {
             QueuedPayload::Actions(actions) => {
@@ -928,6 +984,7 @@ pub fn run(world: &mut World) {
                         talk_object: talk_object.clone(),
                         ctx: ctx.clone(),
                         depth,
+                        cause,
                     });
                 }
                 _ => {
@@ -943,6 +1000,7 @@ pub fn run(world: &mut World) {
                             talk_object: talk_object.clone(),
                             ctx: ctx.clone(),
                             depth,
+                            cause,
                         }],
                         clock: 0.0,
                         fade: Fade {
@@ -990,9 +1048,23 @@ pub fn run(world: &mut World) {
     let mut cleared_actors: HashSet<String> = HashSet::new();
     let mut cascade_events: u32 = 0;
     let mut threads = std::mem::take(&mut state.threads);
+    // Scripts that opened a scene: the number they had, and the one that makes
+    // them the scene's.
+    let mut opened: Vec<(u64, u64)> = Vec::new();
 
     for thread in &mut threads {
         while thread.next < thread.actions.len() && now >= thread.wait_until {
+            if let Some(&(_, own)) = opened.iter().find(|(before, _)| *before == thread.cause) {
+                thread.cause = own;
+            }
+            if scenes::opens_scene(&thread.actions[thread.next..])
+                && scenes::begin(world, Some(&state))
+            {
+                let own = viewer::next_cause();
+                opened.push((thread.cause, own));
+                thread.cause = own;
+            }
+            let _cause = viewer::caused_by(thread.cause);
             let owner_actor = thread
                 .ctx
                 .self_actor
@@ -1024,6 +1096,16 @@ pub fn run(world: &mut World) {
                 action.subject_key,
                 &thread.ctx,
                 thread.target.as_deref(),
+            );
+
+            scenes::note_outside(
+                world,
+                &action,
+                &name,
+                thread.cause,
+                &thread.ctx,
+                thread.target.as_deref(),
+                thread.script_name.as_deref(),
             );
 
             match name.as_str() {
@@ -1112,7 +1194,10 @@ pub fn run(world: &mut World) {
                         .ok()
                         .and_then(|m| m.get(&action.arg.trim().to_ascii_lowercase()).cloned());
                     match marker {
-                        Some(marker) => teleport(world, &marker),
+                        Some(marker) => {
+                            scenes::note_place(world, thread.cause);
+                            teleport(world, &marker);
+                        }
                         None => info!(
                             "hydra_runner: no marker named {} in {here}",
                             action.arg.trim()
@@ -1217,6 +1302,7 @@ pub fn run(world: &mut World) {
                                     talk_object: thread.talk_object.clone(),
                                     ctx: child_ctx.clone(),
                                     depth: thread.depth + 1,
+                                    cause: thread.cause,
                                 });
                             }
                         }
@@ -1344,6 +1430,13 @@ pub fn run(world: &mut World) {
     }
 
     threads.extend(started);
+    // The other actions of a script that opened a scene are the scene's too,
+    // such as those that wait for it to end.
+    for thread in &mut threads {
+        if let Some(&(_, own)) = opened.iter().find(|(before, _)| *before == thread.cause) {
+            thread.cause = own;
+        }
+    }
     threads.retain(|t| t.next < t.actions.len() || now < t.wait_until);
     set_fade_alpha(state.fade.alpha(now));
     if state.left {
@@ -1375,6 +1468,7 @@ pub fn run(world: &mut World) {
                 talk_object: None,
                 ctx: ActorContext::default(),
                 depth: 0,
+                cause: viewer::next_cause(),
             }];
             if now <= max_run + 1.0 {
                 world.insert_resource(state);
@@ -1388,6 +1482,14 @@ pub fn run(world: &mut World) {
             info!("hydra_runner: {} done after {now:.1} s", state.title);
             return;
         }
+    }
+    if state.hold_player {
+        let coming = threads
+            .iter()
+            .filter(|t| plays_conversation(&t.actions[t.next.min(t.actions.len())..]))
+            .map(|t| t.cause)
+            .max();
+        COMING_SCENE.store(coming.unwrap_or(0), Ordering::Relaxed);
     }
     state.threads = threads;
     world.insert_resource(state);

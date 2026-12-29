@@ -973,6 +973,11 @@ pub fn harvest_gathering_node(
     items: &swtor_story::item_catalog::ItemCatalog,
     commands: Option<&mut Commands>,
 ) -> Vec<String> {
+    // The skill is written to disk at once, and nothing is saved during a
+    // scene or before a story's opening one.
+    if g.saves_held() {
+        return Vec::new();
+    }
     if !gathering.rules_loaded {
         gathering.rules = swtor_story::crafting::CraftingRules::load(std::path::Path::new(
             "data/crafting/rules.txt",
@@ -2595,6 +2600,8 @@ pub fn interact(
         );
         return;
     };
+    // Leaving the conversation undoes its greeting too.
+    game.begin_scene();
     // Fire `On Interact` on the NPC's Hydra script when interacted with.
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         let area_id = current_area_id();

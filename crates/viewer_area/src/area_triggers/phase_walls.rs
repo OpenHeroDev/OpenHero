@@ -496,6 +496,11 @@ impl PhaseSpace {
             })
     }
 
+    /// Whether the player went in, and has not left since.
+    pub(super) fn is_entered(&self) -> bool {
+        self.entered
+    }
+
     /// Whether the phase's script does something for the player on `event`.
     /// Groups without actions are the phase's entry rule, and not something to
     /// run. An "On Enter" that moves the player is left out.

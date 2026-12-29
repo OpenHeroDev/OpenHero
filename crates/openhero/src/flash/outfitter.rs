@@ -1205,6 +1205,7 @@ pub(super) fn sync(
     catalog: Option<Res<viewer::SharedCatalog>>,
     mut collection: ResMut<super::wardrobe::Collection>,
     mut last_inventory: Local<Option<u64>>,
+    mut to_collect: Local<bool>,
 ) {
     let key = inventory_ui::seed_key();
     let shown = |id| SHOWN.store(id, std::sync::atomic::Ordering::Relaxed);
@@ -1338,7 +1339,13 @@ pub(super) fn sync(
     if *last_inventory != Some(signature) {
         *last_inventory = Some(signature);
         outfits.hud_dirty = true;
-        // Everything worn or carried has its look collected.
+        *to_collect = true;
+    }
+    // Everything worn or carried has its look collected. Nothing is written
+    // during a scene.
+    let held = game.saves_held();
+    if *to_collect && !held {
+        *to_collect = false;
         collection.collect(
             inventory
                 .equipped
@@ -1360,7 +1367,8 @@ pub(super) fn sync(
 
     // Saved whenever it changes.
     let text = SavedGear::of(&inventory, &outfits).write();
-    if outfits.saved_text.as_deref() != Some(&text)
+    if !held
+        && outfits.saved_text.as_deref() != Some(&text)
         && let Some(path) = gear_path()
     {
         if let Some(dir) = path.parent() {

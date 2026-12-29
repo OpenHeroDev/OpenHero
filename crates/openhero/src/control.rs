@@ -1392,8 +1392,9 @@ fn poll_control(
                     .reply
                     .send(json!({ "ok": true, "ended": t.walk.ended() }));
             }
+            // As Escape does, so what the conversation changed is undone.
             "talk_close" => {
-                game.talk = None;
+                game.close_talk(true);
                 let _ = req.reply.send(json!({ "ok": true }));
             }
             "wait" => {

@@ -378,6 +378,21 @@ impl Slot {
 /// The HUD's type number for an ability slot (`ICONBUTTONID_TYPE_ABILITY`).
 const SLOT_ABILITY: f64 = 1.0;
 
+/// Whether the character's progress must not be written now, for the parts of
+/// the HUD that do not see the game.
+static SAVES_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`Game::saves_held`](viewer::Game::saves_held), as of the last time the
+/// conversations were followed.
+pub(crate) fn saves_held() -> bool {
+    SAVES_HELD.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn note_saves_held(game: Option<Res<crate::Game>>) {
+    let held = game.is_some_and(|g| g.saves_held());
+    SAVES_HELD.store(held, std::sync::atomic::Ordering::Release);
+}
+
 /// Orders the HUD's systems after the viewer fills the feed.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FlashSet;
@@ -1128,6 +1143,12 @@ impl Plugin for FlashHudPlugin {
             return;
         }
         crate::story::set_flash_hud_active(true);
+        app.add_systems(
+            Update,
+            note_saves_held
+                .after(crate::story::follow_conversations)
+                .before(FlashSet),
+        );
         worn_look::install_filter();
         built_saber::install();
         custom_menus::register_builtin_custom_menus();
