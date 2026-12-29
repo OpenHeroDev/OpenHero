@@ -1360,9 +1360,21 @@ fn test_class(clause: &[Field], ctx: &PlayerContext) -> Tested {
     }
 }
 
+thread_local! {
+    static ASKED_ABOUT_EFFECTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a condition tested on this thread since the last call looked at the
+/// player's effects. A caller that keeps answers needs to ask again for changed
+/// effects only then.
+pub fn take_asked_about_effects() -> bool {
+    ASKED_ABOUT_EFFECTS.take()
+}
+
 /// Whether the player is under any of the listed effects, or under one with
 /// any of the listed tags.
 fn test_effects(clause: &[Field], ctx: &PlayerContext, records: &dyn Records) -> Tested {
+    ASKED_ABOUT_EFFECTS.set(true);
     let keys = |id: u64| match get(clause, id) {
         Some(Value::Map(entries)) => entries.as_slice(),
         _ => &[],

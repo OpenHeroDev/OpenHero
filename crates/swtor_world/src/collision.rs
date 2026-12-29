@@ -852,6 +852,18 @@ impl Collision {
         }
     }
 
+    /// Whether a placed collider is active, by the index that
+    /// [`Self::set_instance_active`] takes.
+    pub fn instance_active(&self, index: usize) -> Option<bool> {
+        match index.checked_sub(self.instance_map.len()) {
+            Some(i) => self.platforms.get(i).map(|p| p.active),
+            None => {
+                let at = *self.instance_map.get(index)?;
+                self.instances.get(at as usize).map(|p| p.active)
+            }
+        }
+    }
+
     /// Marks whether a placed collider blocks camera collision sweeps.
     pub fn set_instance_camera_collision(&mut self, index: usize, blocks_camera: bool) {
         if let Some(&bvh_idx) = self.instance_map.get(index)
@@ -2607,7 +2619,11 @@ mod tests {
             ..Motion::default()
         };
         assert_eq!(c.platform_under(&on_lift), Some(0));
+        assert_eq!(c.instance_active(1), Some(true));
         c.set_instance_active(1, false);
+        assert_eq!(c.instance_active(0), Some(true));
+        assert_eq!(c.instance_active(1), Some(false));
+        assert_eq!(c.instance_active(2), None);
         assert_eq!(c.platform_under(&on_lift), None);
         assert!(!c.surface_active(Surface::Moving(0)));
         assert!(c.instances[0].active);

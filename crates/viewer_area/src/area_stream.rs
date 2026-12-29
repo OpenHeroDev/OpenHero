@@ -3754,9 +3754,14 @@ impl PlayerPhaseContext {
 /// A number that changes when the player's level or the effects on them do.
 /// Whoever keeps answers from [`build_player_phase_context`] asks again when it
 /// changes. The order of the effects, their stacks and the time they have left
-/// make no difference.
-pub fn level_and_effects_fingerprint(game: &Game) -> u64 {
-    let (mut effects, mut tags) = crate::hydra_runner::conditions::player_effects(game);
+/// make no difference. Without `with_effects` only the level counts, for a
+/// caller whose conditions do not look at effects.
+pub fn level_and_effects_fingerprint(game: &Game, with_effects: bool) -> u64 {
+    let (mut effects, mut tags) = if with_effects {
+        crate::hydra_runner::conditions::player_effects(game)
+    } else {
+        Default::default()
+    };
     effects.sort_unstable();
     effects.dedup();
     tags.sort_unstable();
@@ -13715,17 +13720,18 @@ mod phase_context_tests {
     fn the_fingerprint_follows_the_level_and_the_effects() {
         let mut game = crate::config::new_game(false);
         game.world.auras.clear();
-        let bare = level_and_effects_fingerprint(&game);
+        let bare = level_and_effects_fingerprint(&game, true);
         game.world.auras.push(effect("abl.test.a", 1));
-        let one = level_and_effects_fingerprint(&game);
+        let one = level_and_effects_fingerprint(&game, true);
         assert_ne!(bare, one);
+        assert_eq!(level_and_effects_fingerprint(&game, false), bare);
         // More stacks are the same effect.
         game.world.auras[0].stacks = 3;
-        assert_eq!(level_and_effects_fingerprint(&game), one);
+        assert_eq!(level_and_effects_fingerprint(&game, true), one);
         game.world.auras.clear();
-        assert_eq!(level_and_effects_fingerprint(&game), bare);
+        assert_eq!(level_and_effects_fingerprint(&game, true), bare);
         game.player_level = game.player_level.wrapping_add(1);
-        assert_ne!(level_and_effects_fingerprint(&game), bare);
+        assert_ne!(level_and_effects_fingerprint(&game, true), bare);
     }
 }
 

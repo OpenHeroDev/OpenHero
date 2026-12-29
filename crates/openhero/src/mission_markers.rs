@@ -288,9 +288,9 @@ fn dyn_piece_visible(
 
 /// Unified phasing and visibility sync across NPCs, foes, and tracked
 /// placeables (`PhasedPlaceables`) using [`swtor_story::phases::resolve_visibility`].
-/// Re-evaluates when the quest log, the companions, the player's level or the
-/// effects on them, the NPC/foe/alias counts, or `PhaseState::dirty_epoch`
-/// change.
+/// Re-evaluates when the quest log, the companions, the player's level, the
+/// NPC/foe/alias counts, or `PhaseState::dirty_epoch` change. The effects on
+/// the player count too if a condition here looked at them the last time.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_phase_visibility(
     mut game: ResMut<Game>,
@@ -332,10 +332,20 @@ pub(crate) fn sync_phase_visibility(
         bool,
         HashSet<String>,
         Option<(u64, u64)>,
+        bool,
     )>,
 ) {
-    let (hidden, parked_set, ours, cnd_id_cache, last_cast, was_talking, twins, level_and_effects) =
-        &mut *scratch;
+    let (
+        hidden,
+        parked_set,
+        ours,
+        cnd_id_cache,
+        last_cast,
+        was_talking,
+        twins,
+        level_and_effects,
+        effects_matter,
+    ) = &mut *scratch;
     let Some(missions) = index.loaded() else {
         return;
     };
@@ -359,7 +369,7 @@ pub(crate) fn sync_phase_visibility(
     let looked = match *level_and_effects {
         Some((at, seen)) if sim_now >= at && sim_now - at < LOOK_AT_EFFECTS_MS => seen,
         _ => {
-            let seen = viewer_area::area_stream::level_and_effects_fingerprint(g);
+            let seen = viewer_area::area_stream::level_and_effects_fingerprint(g, *effects_matter);
             *level_and_effects = Some((sim_now, seen));
             seen
         }
@@ -377,6 +387,8 @@ pub(crate) fn sync_phase_visibility(
         return;
     }
     if !same {
+        // Only the conditions tested below are to count.
+        swtor_combat_data::conditions::take_asked_about_effects();
         // Clear Hydra overrides only for records explicitly named on any newly
         // entered quest step.
         if let (Some((prev_log, ..)), Some(ps)) = (last.as_ref(), phase_state.as_deref_mut()) {
@@ -600,13 +612,6 @@ pub(crate) fn sync_phase_visibility(
                 .enumerate()
                 .map(|(idx, item)| (item.id, idx))
                 .collect();
-            let has_colliders = pp.entries.iter().any(|e| !e.collision_instances.is_empty());
-            let mut col_guard = if has_colliders {
-                walk.as_deref_mut()
-                    .map(|w| std::sync::Arc::make_mut(&mut w.collision))
-            } else {
-                None
-            };
             for entry in &pp.entries {
                 let own_state = swtor_world::placeables::rules::object_state(
                     &overlay.placeable_states,
@@ -673,9 +678,18 @@ pub(crate) fn sync_phase_visibility(
                     item.restricted = !usable;
                     open = item.kind == play::interact::InteractableKind::Door && !item.closed;
                 }
-                if let Some(col) = col_guard.as_deref_mut() {
-                    for &col_idx in &entry.collision_instances {
-                        col.set_instance_active(col_idx, decision.blocks_collision && !open);
+                // Route searches share the collision, and changing it while one
+                // runs copies the whole area's. So it is only touched when
+                // something in it changes.
+                let solid = decision.blocks_collision && !open;
+                for &col_idx in &entry.collision_instances {
+                    let changes = walk
+                        .as_deref()
+                        .and_then(|w| w.collision.instance_active(col_idx))
+                        .is_some_and(|now| now != solid);
+                    if changes && let Some(w) = walk.as_deref_mut() {
+                        std::sync::Arc::make_mut(&mut w.collision)
+                            .set_instance_active(col_idx, solid);
                     }
                 }
                 for (piece_name, entities) in &entry.child_pieces {
@@ -725,6 +739,7 @@ pub(crate) fn sync_phase_visibility(
         let updated_epoch = phase_state
             .as_deref()
             .map_or(dirty_epoch, |p| p.0.dirty_epoch);
+        *effects_matter = swtor_combat_data::conditions::take_asked_about_effects();
         *last = Some((
             log,
             g.npcs.len(),
