@@ -143,6 +143,27 @@ pub struct Transition {
     pub to: String,
     /// The event of the transition script that plays the change.
     pub hook: Option<String>,
+    /// What that event does, filled by [`Transitions::read_events`]. `None`
+    /// when the script has no such event.
+    pub event: Option<HookEvent>,
+}
+
+/// What the event of a transition does to its own object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HookEvent {
+    /// The event has an action that sets a state on its own object. The action
+    /// can stand behind a condition, so it may still not run.
+    pub sets_state: bool,
+    /// When the last of those actions runs, in milliseconds after the event.
+    pub last_ms: u64,
+}
+
+/// A change's event, and what it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hook<'a> {
+    pub script: &'a str,
+    pub event: &'a str,
+    pub does: HookEvent,
 }
 
 /// A `dyn.` record's transitions and the script that plays them.
@@ -167,6 +188,7 @@ pub fn read_transitions(dynamic: &Fields) -> Transitions {
                 // The record writes the arrow of `Closed->Open` escaped, and
                 // the script's event name carries the same text.
                 hook: non_empty_text(object_field(row, TRANSITION_HOOK)),
+                event: None,
             })
         })
         .collect();
@@ -181,16 +203,65 @@ pub fn read_transitions(dynamic: &Fields) -> Transitions {
 }
 
 impl Transitions {
-    /// The script and event that play the change from one state to another.
-    /// `None` means nothing is played and the state is simply set.
-    pub fn hook(&self, from: Option<&str>, to: &str) -> Option<(&str, &str)> {
+    /// Looks up each row's event in the transition script.
+    pub fn read_events(&mut self, script: &crate::hydra::Script) {
+        for row in &mut self.rows {
+            row.event = row
+                .hook
+                .as_deref()
+                .and_then(|hook| script.event_named(hook.trim()))
+                .map(read_hook_event);
+        }
+    }
+
+    /// The event that plays the change from one state to another. `None` means
+    /// nothing is played and the state is simply set.
+    pub fn hook(&self, from: Option<&str>, to: &str) -> Option<Hook<'_>> {
         let from = from?;
         let row = self
             .rows
             .iter()
             .find(|row| same_state(&row.from, from) && same_state(&row.to, to))?;
-        Some((self.script.as_deref()?, row.hook.as_deref()?))
+        Some(Hook {
+            script: self.script.as_deref()?,
+            event: row.hook.as_deref()?,
+            does: row.event?,
+        })
     }
+}
+
+/// Whether an action sets a state of a `dyn.` object.
+fn is_state_action(name: &str) -> bool {
+    [
+        "Set State",
+        "Set Dynamic Placeable State",
+        "Transition to State",
+    ]
+    .iter()
+    .any(|known| name.trim().eq_ignore_ascii_case(known))
+}
+
+fn read_hook_event(event: &crate::hydra::Event) -> HookEvent {
+    let mut does = HookEvent::default();
+    for block in event.groups.iter().flat_map(|group| &group.action_blocks) {
+        let mut at_s = block.action_time.max(0.0);
+        for action in block.actions.iter().filter(|action| !action.ignored) {
+            if action.name.trim().eq_ignore_ascii_case("Wait") {
+                at_s += action.arg.trim().parse::<f32>().unwrap_or(0.0).max(0.0);
+            }
+            // The object itself is named by a key and not by a toolbox entry.
+            let own = action.subject.is_none()
+                && action
+                    .subject_key
+                    .and_then(crate::hydra::builtin_actor_name)
+                    .is_some_and(|name| matches!(name, "OBJECT SELF" | "SELF"));
+            if own && is_state_action(&action.name) && !action.arg.trim().is_empty() {
+                does.sets_state = true;
+                does.last_ms = does.last_ms.max((at_s * 1000.0) as u64);
+            }
+        }
+    }
+    does
 }
 
 /// How an object is used, as far as its state goes.

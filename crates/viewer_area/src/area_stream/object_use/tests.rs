@@ -1,7 +1,7 @@
 use play::interact::Interactable;
 use swtor_combat_data::conditions::faction_id;
 use swtor_story::placeables::PlaceableMeta;
-use swtor_story::placeables::rules::{Transition, Transitions, UseRules};
+use swtor_story::placeables::rules::{HookEvent, Transition, Transitions, UseRules};
 
 use super::*;
 
@@ -139,6 +139,7 @@ fn a_transition_script_is_matched_to_its_own_object() {
                 from: "On".into(),
                 to: "Off".into(),
                 hook: Some("On Custom:Off".into()),
+                event: None,
             }],
         },
         ..on_off()
@@ -258,4 +259,167 @@ fn only_objects_that_close_off_no_way_stay_solid() {
     ));
     item.kind = InteractableKind::AreaExit;
     assert!(!never_a_way(&item, &meta, "/art/props/crate_large.gr2"));
+}
+
+/// A lever whose change from On to Off names an event that does `event`.
+fn played_by(script: &str, event: Option<HookEvent>) -> PlaceableMeta {
+    PlaceableMeta {
+        transitions: Transitions {
+            script_id: Some(5),
+            script: Some(script.into()),
+            rows: vec![Transition {
+                from: "On".into(),
+                to: "Off".into(),
+                hook: Some("On Custom:On-Off".into()),
+                event,
+            }],
+        },
+        ..on_off()
+    }
+}
+
+const SETS_LATER: HookEvent = HookEvent {
+    sets_state: true,
+    last_ms: 2_000,
+};
+
+/// What was queued for `script`.
+fn queued_for(script: &str) -> Vec<String> {
+    crate::hydra_runner::take_queued()
+        .into_iter()
+        .filter(|(title, _)| title == script)
+        .map(|(_, what)| what)
+        .collect()
+}
+
+#[test]
+fn a_change_no_event_makes_is_made_at_once() {
+    let _guard = crate::hydra_runner::test_guard();
+    let script = "hyd.test.only_animates";
+    for (event, queued) in [
+        // The script lacks the event.
+        (None, vec![]),
+        // The event plays an animation and sets no state.
+        (Some(HookEvent::default()), vec!["On Custom:On-Off"]),
+    ] {
+        let (g, placeables) = two_levers(played_by(script, event));
+        let mut states = PhaseState::new();
+        queued_for(script);
+        finish_use(&g, &mut states, &placeables, using(2), None);
+        let state = object_state(&states.0.placeable_states, RECORD, Some(2));
+        assert_eq!(state.map(String::as_str), Some("Off"));
+        assert_eq!(queued_for(script), queued);
+    }
+}
+
+#[test]
+fn a_change_its_event_fails_to_make_is_made_when_the_event_is_over() {
+    let _guard = crate::hydra_runner::test_guard();
+    let script = "hyd.test.waits_or_not";
+    let (g, placeables) = two_levers(played_by(script, Some(SETS_LATER)));
+    let mut states = PhaseState::new();
+    states.0.area_id = "test_unfinished".into();
+    let mut app = App::new();
+    app.insert_resource(g)
+        .insert_resource(states)
+        .insert_resource(placeables)
+        .insert_resource(Time::<()>::default())
+        .add_systems(Update, tick_used_objects);
+    app.update();
+    let use_it = |app: &mut App| {
+        app.world_mut()
+            .resource_scope(|world, mut states: Mut<PhaseState>| {
+                let (g, placeables) = (
+                    world.resource::<Game>(),
+                    world.resource::<PhasedPlaceables>(),
+                );
+                finish_use(g, &mut states, placeables, using(2), None);
+            });
+    };
+    let pass = |app: &mut App, ms| {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(ms));
+        app.update();
+    };
+    queued_for(script);
+    use_it(&mut app);
+    assert_eq!(queued_for(script), ["On Custom:On-Off"]);
+    pass(&mut app, 2_000);
+    assert!(queued_for(script).is_empty());
+    pass(&mut app, 500);
+    assert_eq!(queued_for(script), ["Off"]);
+    pass(&mut app, 5_000);
+    assert!(queued_for(script).is_empty());
+
+    // An event that sets the state leaves nothing to do.
+    use_it(&mut app);
+    queued_for(script);
+    app.world_mut()
+        .resource_mut::<PhaseState>()
+        .set_placeable_state(object_key(RECORD, 2), "Off");
+    pass(&mut app, 5_000);
+    assert!(queued_for(script).is_empty());
+}
+
+#[test]
+fn an_event_that_asks_for_its_own_change_does_not_queue_itself() {
+    let _guard = crate::hydra_runner::test_guard();
+    let script = "hyd.test.asks_itself";
+    let (g, placeables) = two_levers(played_by(script, Some(SETS_LATER)));
+    let mut world = World::new();
+    world.insert_resource(g);
+    world.insert_resource(placeables);
+    world.insert_resource(PhaseState::new());
+    queued_for(script);
+    let ctx = own_context(RECORD, Some([9.0, 0.0, 9.0]));
+    let ask = |from| request_transition(&world, RECORD, "Off", from, "test", &ctx);
+    assert!(!ask((Some(script), Some("On Custom:On-Off"))));
+    assert!(queued_for(script).is_empty());
+    // Another event of the script plays the change, but only once.
+    assert!(ask((Some(script), Some("On Custom:Other"))));
+    assert_eq!(queued_for(script), ["On Custom:On-Off"]);
+    assert!(!ask((Some(script), Some("On Custom:Other"))));
+    assert!(queued_for(script).is_empty());
+    forget_playing(2);
+}
+
+#[test]
+fn a_script_opens_an_object_whose_event_only_animates() {
+    let _guard = crate::hydra_runner::test_guard();
+    let script = "hyd.test.cave_door";
+    let (g, placeables) = two_levers(played_by(script, Some(HookEvent::default())));
+    let mut world = World::new();
+    world.insert_resource(g);
+    world.insert_resource(placeables);
+    world.insert_resource(PhaseState::new());
+    queued_for(script);
+    let ctx = ActorContext::default();
+    let from = (Some("hyd.test.computer"), Some("On Use"));
+    assert!(request_transition(
+        &world, RECORD, "Off", from, "test", &ctx
+    ));
+    // Both levers of the record: the event, and then the state.
+    let one = ["On Custom:On-Off", "Off"];
+    assert_eq!(queued_for(script), [one, one].concat());
+}
+
+#[test]
+fn a_record_is_in_a_state_when_all_its_objects_are() {
+    let _guard = crate::hydra_runner::test_guard();
+    let (mut g, mut placeables) = two_levers(on_off());
+    let record = "plc.test.object_use.shared_state";
+    for item in &mut g.interactables {
+        item.record = record.into();
+    }
+    for entry in &mut placeables.entries {
+        entry.record = record.into();
+    }
+    let mut states = PhaseState::new();
+    tell_record_state(&g, &states, &placeables, record);
+    assert_eq!(actors::actor_state(record).as_deref(), Some("On"));
+    finish_use(&g, &mut states, &placeables, using(1), None);
+    assert_eq!(actors::actor_state(record).as_deref(), Some("On"));
+    finish_use(&g, &mut states, &placeables, using(2), None);
+    assert_eq!(actors::actor_state(record).as_deref(), Some("Off"));
 }

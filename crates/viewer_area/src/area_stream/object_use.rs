@@ -11,14 +11,17 @@ use std::sync::Mutex;
 
 use crate::Game;
 use crate::hydra_runner::queues::push_gui;
-use crate::hydra_runner::{ActorContext, GuiCommand, actors, enqueue_event};
+use crate::hydra_runner::{
+    ActorContext, GuiCommand, actors, enqueue_actions_with_ctx, enqueue_event,
+};
 use bevy::prelude::*;
 use openhero_state::phases::{PhaseState, PhasedPlaceableEntry, PhasedPlaceables};
 use play::EntityId;
 use play::interact::{Interactable, InteractableKind};
+use swtor_story::hydra::{ACTOR_OBJECT_SELF, Action};
 use swtor_story::phases::PlaceableTimer;
 use swtor_story::placeables::PlaceableMeta;
-use swtor_story::placeables::rules::{UsedAs, User, object_key, object_state};
+use swtor_story::placeables::rules::{Hook, UsedAs, User, object_key, object_state};
 
 /// Stands for one solid model that can appear or go away, by its collider's
 /// index. The collider is on while this entity is not hidden.
@@ -148,7 +151,15 @@ pub fn finish_use(
     let current = current_state(states, entry, using.mission_state);
     let to = meta.state_after_use(&entry.record, used_as, current.as_deref());
     if let Some(to) = &to {
-        change_state(g, states, entry, current.as_deref(), to, using.area);
+        change_state(
+            g,
+            states,
+            placeables,
+            entry,
+            current.as_deref(),
+            to,
+            using.area,
+        );
     }
     let container = corpse.filter(|_| used_as == UsedAs::Container);
     if let Some(corpse) = container
@@ -211,11 +222,69 @@ fn current_state(
     .map(str::to_string)
 }
 
+/// A change an event is playing. The event is to set the state itself.
+struct Playing {
+    id: u64,
+    from: Option<String>,
+    to: String,
+    /// How long the event still has for it, in seconds.
+    left_s: f32,
+}
+
+static PLAYING: Mutex<Vec<Playing>> = Mutex::new(Vec::new());
+
+/// How long after its last state action an event is given up on, in seconds
+/// (estimate). It covers the few frames until a queued event runs.
+const PLAY_MARGIN_S: f32 = 0.25;
+
+/// Notes that `hook` now plays the change of object `id`. It replaces a change
+/// that was still playing.
+fn note_playing(id: u64, from: Option<&str>, to: &str, hook: Hook) {
+    if let Ok(mut playing) = PLAYING.lock() {
+        playing.retain(|known| known.id != id);
+        playing.push(Playing {
+            id,
+            from: from.map(str::to_string),
+            to: to.to_string(),
+            left_s: hook.does.last_ms as f32 / 1000.0 + PLAY_MARGIN_S,
+        });
+    }
+}
+
+fn forget_playing(id: u64) {
+    if let Ok(mut playing) = PLAYING.lock() {
+        playing.retain(|known| known.id != id);
+    }
+}
+
+/// Whether an event is already bringing object `id` to the state `to`.
+fn is_playing(id: u64, to: &str) -> bool {
+    PLAYING.lock().is_ok_and(|playing| {
+        playing
+            .iter()
+            .any(|known| known.id == id && known.to.eq_ignore_ascii_case(to.trim()))
+    })
+}
+
+/// Sets one object's state through the script queue, after the events that are
+/// already in it. `script` is the object's own transition script.
+fn enqueue_state(script: &str, to: &str, area: &str, ctx: ActorContext) {
+    let action = Action {
+        name: "Set Dynamic Placeable State".into(),
+        arg: to.trim().to_string(),
+        subject_key: Some(ACTOR_OBJECT_SELF),
+        ..Default::default()
+    };
+    enqueue_actions_with_ctx(script, vec![action], area, false, None, ctx);
+}
+
 /// Brings one object to the state `to`. The event its record names for this
-/// change plays it and sets the state. Without one the state is set here.
+/// change plays it. An event that does not set the state, or no event at all,
+/// leaves that to this function.
 fn change_state(
     g: &Game,
     states: &mut PhaseState,
+    placeables: &PhasedPlaceables,
     entry: &PhasedPlaceableEntry,
     from: Option<&str>,
     to: &str,
@@ -224,17 +293,82 @@ fn change_state(
     let Some(id) = entry.interactable_id else {
         return;
     };
-    if let Some((script, event)) = entry.meta.transitions.hook(from, to) {
+    if let Some(hook) = entry.meta.transitions.hook(from, to) {
         let item = g.interactables.iter().find(|item| item.id == id);
         let at = item.map(|item| item.position);
-        enqueue_event(script, event, area, false, own_context(&entry.record, at));
-        // A door is open or closed at once, and its event only plays the move.
-        if item.is_none_or(|item| item.kind != InteractableKind::Door) {
+        enqueue_event(
+            hook.script,
+            hook.event,
+            area,
+            false,
+            own_context(&entry.record, at),
+        );
+        if hook.does.sets_state {
+            note_playing(id, from, to, hook);
             return;
         }
     }
+    forget_playing(id);
     states.set_placeable_state(object_key(&entry.record, id), to);
-    actors::set_actor_state(&entry.record, to);
+    tell_record_state(g, states, placeables, &entry.record);
+}
+
+/// Tells the scripts' "Is In State" test, which knows only records, the state
+/// of `record`. It is the state all placed objects of the record share. While
+/// they differ, the last state they shared stays.
+fn tell_record_state(g: &Game, states: &PhaseState, placeables: &PhasedPlaceables, record: &str) {
+    let mut each = g
+        .interactables
+        .iter()
+        .filter(|item| item.record == record)
+        .filter_map(|item| placeables.get_by_interactable(item.id))
+        .map(|entry| current_state(states, entry, None));
+    if let Some(Some(first)) = each.next()
+        && each.all(|state| state.is_some_and(|state| state.eq_ignore_ascii_case(&first)))
+    {
+        actors::set_actor_state(record, &first);
+    }
+}
+
+/// [`tell_record_state`] for a script that changed one object of `record`.
+pub fn tell_state_after_script(world: &World, record: &str) {
+    if let (Some(g), Some(states), Some(placeables)) = (
+        world.get_resource::<Game>(),
+        world.get_resource::<PhaseState>(),
+        world.get_resource::<PhasedPlaceables>(),
+    ) {
+        tell_record_state(g, states, placeables, record);
+    }
+}
+
+/// Makes "Is In State" answer for the one object an event runs on. Returns
+/// what the record's state has to be put back to after the event's conditions
+/// were tested, when other objects share the record.
+pub fn tell_own_state(world: &World, ctx: &ActorContext) -> Option<(String, String)> {
+    let g = world.get_resource::<Game>()?;
+    let placeables = world.get_resource::<PhasedPlaceables>()?;
+    let record = ctx.object_self.as_deref()?;
+    let of_record = || {
+        g.interactables
+            .iter()
+            .filter(|item| item.record.eq_ignore_ascii_case(record))
+    };
+    let alone = of_record().count() == 1;
+    let item = of_record().find(|item| match ctx.self_pos {
+        Some(at) => Vec3::from(item.position).distance_squared(Vec3::from(at)) < 1e-4,
+        None => alone,
+    })?;
+    let entry = placeables.get_by_interactable(item.id)?;
+    let mission_state = world
+        .get_resource::<openhero_state::QuestIndex>()
+        .and_then(|index| index.missions.as_ref())
+        .and_then(|m| m.phase_state_object(&item.record, &g.world.quests));
+    let now = current_state(world.get_resource::<PhaseState>()?, entry, mission_state)?;
+    let before = actors::actor_state(&item.record).or_else(|| entry.meta.start_state.clone());
+    actors::set_actor_state(&item.record, &now);
+    before
+        .filter(|_| !alone)
+        .map(|before| (item.record.clone(), before))
 }
 
 /// What an object's own script runs as.
@@ -277,13 +411,15 @@ pub fn own_object_key(
 }
 
 /// Plays a script's "Transition to State" on every object `target` names.
-/// Returns `false`, having done nothing, when one of them has no event for the
-/// change; the caller then sets the state itself.
+/// `running` is the event the request comes from. Returns `false`, having done
+/// nothing, when one of the objects has no event for the change, or when the
+/// request comes from the event that plays this very change. The caller then
+/// sets the state itself.
 pub fn request_transition(
     world: &World,
     target: &str,
     to: &str,
-    script: Option<&str>,
+    (script, running): (Option<&str>, Option<&str>),
     area: &str,
     ctx: &ActorContext,
 ) -> bool {
@@ -298,7 +434,7 @@ pub fn request_transition(
     let missions = world
         .get_resource::<openhero_state::QuestIndex>()
         .and_then(|index| index.missions.as_ref());
-    let mut runs: Vec<(&str, &str, ActorContext)> = Vec::new();
+    let mut runs: Vec<(u64, Option<String>, Hook, ActorContext)> = Vec::new();
     let mut found = false;
     for item in &g.interactables {
         let Some(entry) = placeables.get_by_interactable(item.id) else {
@@ -324,17 +460,28 @@ pub fn request_transition(
         {
             continue;
         }
-        let Some((script, event)) = entry.meta.transitions.hook(from.as_deref(), to) else {
+        let Some(hook) = entry.meta.transitions.hook(from.as_deref(), to) else {
             return false;
         };
-        runs.push((
-            script,
-            event,
-            own_context(&entry.record, Some(item.position)),
-        ));
+        let playing = is_playing(item.id, to);
+        if own.is_some()
+            && (playing || running.is_some_and(|event| event.eq_ignore_ascii_case(hook.event)))
+        {
+            return false;
+        }
+        if !playing {
+            let ctx = own_context(&entry.record, Some(item.position));
+            runs.push((item.id, from, hook, ctx));
+        }
     }
-    for (script, event, ctx) in runs {
-        enqueue_event(script, event, area, false, ctx);
+    for (id, from, hook, ctx) in runs {
+        enqueue_event(hook.script, hook.event, area, false, ctx.clone());
+        if hook.does.sets_state {
+            note_playing(id, from.as_deref(), to, hook);
+        } else {
+            forget_playing(id);
+            enqueue_state(hook.script, to, area, ctx);
+        }
     }
     found
 }
@@ -363,6 +510,7 @@ pub fn tick_used_objects(
     states: Option<ResMut<PhaseState>>,
     placeables: Option<Res<PhasedPlaceables>>,
     mut index: Option<ResMut<openhero_state::QuestIndex>>,
+    time: Option<Res<Time>>,
     mut seen: Local<Seen>,
 ) {
     let (Some(mut states), Some(placeables)) = (states, placeables) else {
@@ -376,6 +524,23 @@ pub fn tick_used_objects(
         if let Ok(mut opened) = OPENED.lock() {
             opened.clear();
         }
+        if let Ok(mut playing) = PLAYING.lock() {
+            playing.clear();
+        }
+    }
+    let area = states.0.area_id.clone();
+    let dt = time.map_or(0.0, |time| time.delta_secs());
+    for (id, to) in take_unfinished(&states, dt) {
+        let (Some(entry), Some(item)) = (
+            placeables.get_by_interactable(id),
+            game.interactables.iter().find(|item| item.id == id),
+        ) else {
+            continue;
+        };
+        if let Some(script) = entry.meta.transitions.script.as_deref() {
+            let ctx = own_context(&entry.record, Some(item.position));
+            enqueue_state(script, &to, &area, ctx);
+        }
     }
     let now = game.world.now;
     for id in take_emptied() {
@@ -388,8 +553,15 @@ pub fn tick_used_objects(
                 .as_deref()
                 .is_some_and(|from| from.eq_ignore_ascii_case(to))
             {
-                let area = states.0.area_id.clone();
-                change_state(&game, &mut states, entry, from.as_deref(), to, &area);
+                change_state(
+                    &game,
+                    &mut states,
+                    &placeables,
+                    entry,
+                    from.as_deref(),
+                    to,
+                    &area,
+                );
             }
         }
         if let Some(PlaceableTimer::Despawn { hide_at_ms, .. }) =
@@ -520,11 +692,45 @@ pub fn tick_used_objects(
         {
             states.0.despawned_placeables.remove(&id);
             states.reset_placeable(&key);
-            if let Some(start) = entry.meta.start_state.as_deref() {
-                actors::set_actor_state(&entry.record, start);
-            }
+            forget_playing(id);
+            tell_record_state(&game, &states, &placeables, &entry.record);
         }
     }
+}
+
+/// The changes whose event is over and that left their object as it was, each
+/// given once. An event can test a condition that does not hold, and a script
+/// can stop it. `dt` is the time since the last call, in seconds.
+fn take_unfinished(states: &PhaseState, dt: f32) -> Vec<(u64, String)> {
+    let Ok(mut playing) = PLAYING.lock() else {
+        return Vec::new();
+    };
+    let mut unfinished = Vec::new();
+    playing.retain_mut(|change| {
+        let suffix = format!("#{}", change.id);
+        let state = states
+            .0
+            .placeable_states
+            .iter()
+            .find(|(key, _)| key.ends_with(&suffix))
+            .map(|(_, state)| state.as_str());
+        // The event moved the object, to this state or one of its own choice.
+        if state.is_some_and(|state| {
+            !change
+                .from
+                .as_deref()
+                .is_some_and(|from| from.eq_ignore_ascii_case(state))
+        }) {
+            return false;
+        }
+        change.left_s -= dt;
+        if change.left_s > 0.0 {
+            return true;
+        }
+        unfinished.push((change.id, change.to.clone()));
+        false
+    });
+    unfinished
 }
 
 /// The opened containers with nothing left in them, each given once.

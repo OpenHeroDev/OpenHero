@@ -4452,6 +4452,11 @@ pub fn show_area(
                         .map(|f| swtor_story::placeables::placeable_meta(&source, &f))
                         .unwrap_or_default();
                     meta.name_records(&mut |record_id| catalog.name_by_id(&install, record_id));
+                    if let Some(script) = meta.transitions.script.as_deref().and_then(|name| {
+                        crate::hydra_runner::script_named(&install, &catalog, name)
+                    }) {
+                        meta.transitions.read_events(&script);
+                    }
                     meta.script_sets_state = self_moving_records.contains(record);
                     meta
                 };

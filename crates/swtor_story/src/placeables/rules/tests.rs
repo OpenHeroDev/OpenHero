@@ -2,6 +2,7 @@ use fmt_swtor::gom::fields::Field;
 use swtor_world::catalog::PrototypeSource;
 
 use super::*;
+use crate::hydra::{ACTOR_OBJECT_SELF, Action, ActionBlock, Event, Group, Script};
 use crate::placeables::{DynPieceState, placeable_meta};
 
 fn fields(pairs: Vec<(u64, Value)>) -> Fields {
@@ -34,6 +35,7 @@ fn row(from: &str, to: &str, hook: Option<&str>) -> Transition {
         from: from.into(),
         to: to.into(),
         hook: hook.map(str::to_string),
+        event: hook.map(|_| HookEvent::default()),
     }
 }
 
@@ -118,6 +120,75 @@ fn an_instigators_object_is_refused_to_everyone_else() {
     assert_eq!(rules.may_use(other), Err(Refusal::NotInstigator));
 }
 
+/// A script with one event of one group, whose blocks start at the given
+/// seconds.
+fn script_with(event: &str, blocks: Vec<(f32, Vec<Action>)>) -> Script {
+    let action_blocks = blocks
+        .into_iter()
+        .map(|(action_time, actions)| ActionBlock {
+            action_time,
+            actions,
+        })
+        .collect();
+    Script {
+        events: vec![Event {
+            name: event.into(),
+            groups: vec![Group {
+                action_blocks,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn action(name: &str, arg: &str) -> Action {
+    Action {
+        name: name.into(),
+        arg: arg.into(),
+        subject_key: Some(ACTOR_OBJECT_SELF),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_rows_event_is_read_for_what_it_does_to_its_object() {
+    let does = |hook: &str, blocks| {
+        let mut transitions = Transitions {
+            script: Some("hyd.test".into()),
+            rows: vec![row("Closed", "Open", Some("On Custom:Closed-Open"))],
+            ..Default::default()
+        };
+        transitions.read_events(&script_with(hook, blocks));
+        transitions
+            .hook(Some("Closed"), "Open")
+            .map(|hook| (hook.does.sets_state, hook.does.last_ms))
+    };
+    let event = "On Custom:Closed-Open";
+    let set = || action("Set Dynamic Placeable State", "Open");
+    assert_eq!(does("On Custom:Other", vec![(0.0, vec![set()])]), None);
+    let animates = vec![(0.0, vec![action("Play Animation", "mag.doors.open")])];
+    assert_eq!(does(event, animates), Some((false, 0)));
+    assert_eq!(does(event, vec![(0.0, vec![set()])]), Some((true, 0)));
+    let waits = vec![(1.0, vec![action("Wait", "2"), set()])];
+    assert_eq!(does(event, waits), Some((true, 3_000)));
+    let ignored = Action {
+        ignored: true,
+        ..set()
+    };
+    let others = Action {
+        subject_key: Some(crate::hydra::ACTOR_INSTIGATOR),
+        ..set()
+    };
+    assert_eq!(
+        does(event, vec![(0.0, vec![ignored, others])]),
+        Some((false, 0))
+    );
+    let asks = vec![(0.0, vec![action("Transition to State", "Open")])];
+    assert_eq!(does(event, asks), Some((true, 0)));
+}
+
 #[test]
 fn a_transition_is_found_by_both_of_its_states() {
     let mut transitions = read_transitions(&fields(vec![
@@ -139,9 +210,16 @@ fn a_transition_is_found_by_both_of_its_states() {
     ]));
     assert_eq!(transitions.script_id, Some(9));
     transitions.script = Some("hyd.door".into());
+    // The script is not known to have the event yet.
+    assert_eq!(transitions.hook(Some("closed"), "OPEN"), None);
+    transitions.read_events(&script_with("On Custom:Open", vec![]));
     assert_eq!(
         transitions.hook(Some("closed"), "OPEN"),
-        Some(("hyd.door", "On Custom:Open"))
+        Some(Hook {
+            script: "hyd.door",
+            event: "On Custom:Open",
+            does: HookEvent::default(),
+        })
     );
     // A row without an event, a change with no row, and no known start.
     assert_eq!(transitions.hook(Some("Open"), "Closed"), None);
@@ -262,14 +340,14 @@ fn state_set_by(source: &dyn PrototypeSource, script: &str, event: &str) -> Opti
         .iter()
         .flat_map(|group| &group.actions)
         .find(|a| {
-            a.name
-                .trim()
-                .eq_ignore_ascii_case("Set Dynamic Placeable State")
+            ["Set Dynamic Placeable State", "Transition to State"]
+                .iter()
+                .any(|name| a.name.trim().eq_ignore_ascii_case(name))
         })
         .map(|a| a.arg.trim().to_string())
 }
 
-/// Five objects of the game's data, each followed from who may use it to the
+/// Objects of the game's data, each followed from who may use it to the
 /// state its own transition script leaves it in.
 #[test]
 fn real_objects_follow_their_records_from_use_to_final_state() {
@@ -288,13 +366,19 @@ fn real_objects_follow_their_records_from_use_to_final_state() {
         let fields = source.fields_by_name(record).expect(record);
         let mut meta = placeable_meta(&source, &fields);
         meta.name_records(&mut |id| source.fields_and_name_by_id(id).ok().map(|(n, _)| n));
+        if let Some(name) = meta.transitions.script.clone() {
+            let fields = source.fields_by_name(&name).expect("a script");
+            let script = crate::hydra::read(&name, &fields.fields);
+            meta.transitions.read_events(&script);
+        }
         meta
     };
     // Plays one change as the game does: the event the row names, and then
     // the state that event sets.
     let play = |meta: &PlaceableMeta, from: &str, to: &str| {
-        let (script, event) = meta.transitions.hook(Some(from), to).expect("a transition");
-        state_set_by(&source, script, event).expect("a state")
+        let hook = meta.transitions.hook(Some(from), to).expect("a transition");
+        assert!(hook.does.sets_state);
+        state_set_by(&source, hook.script, hook.event).expect("a state")
     };
     let shown = |meta: &PlaceableMeta, state: &str| {
         meta.piece_states
@@ -373,4 +457,27 @@ fn real_objects_follow_their_records_from_use_to_final_state() {
     assert_eq!(play(&door, "Locked", &open), "Open");
     assert_eq!(door.closed_in(record, "Open"), Some(false));
     assert_eq!(door.usable_in("Open"), Some(false));
+
+    // This door's event only plays animations, so the state is set for it.
+    let cave = read("plc.exp.01.makeb.world.imperial.hub_2.the_specialists.tech_cave_door");
+    let hook = cave
+        .transitions
+        .hook(Some("Closed"), "Open")
+        .expect("a transition");
+    assert_eq!(hook.event, "On Custom:Closed-Open");
+    assert_eq!(hook.does, HookEvent::default());
+
+    // This projector's event asks for the very change it plays.
+    let projector =
+        read("plc.location.flashpoint.shared.ilum.event.station_hangars.arkis_holoprojector");
+    let hook = projector
+        .transitions
+        .hook(Some("On"), "Off")
+        .expect("a transition");
+    assert_eq!(hook.event, "On Custom:On-Off");
+    assert!(hook.does.sets_state);
+    assert_eq!(
+        state_set_by(&source, hook.script, hook.event).as_deref(),
+        Some("Off")
+    );
 }

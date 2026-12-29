@@ -80,6 +80,8 @@ pub struct Thread {
     pub next: usize,
     pub wait_until: f32,
     pub script_name: Option<String>,
+    /// The script's event these actions come from.
+    pub event: Option<String>,
     pub target: Option<String>,
     pub talk_object: Option<String>,
     pub ctx: ActorContext,
@@ -718,9 +720,14 @@ fn apply_placeable_state(
             }
         }
     }
-    actors::set_actor_state(target, state_trimmed);
-    for key in &keys {
-        actors::set_actor_state(key, state_trimmed);
+    if own.is_some() {
+        // Other objects of the record may be in another state.
+        object_use::tell_state_after_script(world, target);
+    } else {
+        actors::set_actor_state(target, state_trimmed);
+        for key in &keys {
+            actors::set_actor_state(key, state_trimmed);
+        }
     }
     PLACEABLE_STATE_EPOCH.fetch_add(1, Ordering::Relaxed);
     info!("hydra_runner: placeable {target} -> state {state_trimmed}");
@@ -836,6 +843,7 @@ pub fn run(world: &mut World) {
         let talk_object = q.talk_object.clone();
         let ctx = q.ctx.clone();
         let depth = q.depth;
+        let mut event_name: Option<String> = None;
         let resolved_threads: Vec<(f32, Vec<Action>, Option<String>)> = match q.payload {
             QueuedPayload::Actions(actions) => {
                 let kept: Vec<Action> = actions.into_iter().filter(|a| !a.ignored).collect();
@@ -865,8 +873,13 @@ pub fn run(world: &mut World) {
                 if !check_and_arm_trigger_cooldown(&loaded.name, ev, &ctx) {
                     continue;
                 }
+                event_name = Some(ev.name.clone());
                 let eval_ctx = EvalContext::from_world(world, ctx.clone());
+                let shared = object_use::tell_own_state(world, &ctx);
                 let groups = select_groups_with_ctx(&loaded, ev, &eval_ctx);
+                if let Some((record, state)) = shared {
+                    actors::set_actor_state(&record, &state);
+                }
                 let mut out = Vec::new();
                 for g in groups {
                     for (delay_s, acts) in group_action_slices(g) {
@@ -886,6 +899,7 @@ pub fn run(world: &mut World) {
                         next: 0,
                         wait_until: active.clock + delay_s,
                         script_name,
+                        event: event_name.clone(),
                         target: initial_target,
                         talk_object: talk_object.clone(),
                         ctx: ctx.clone(),
@@ -900,6 +914,7 @@ pub fn run(world: &mut World) {
                             next: 0,
                             wait_until: delay_s,
                             script_name,
+                            event: event_name.clone(),
                             target: initial_target,
                             talk_object: talk_object.clone(),
                             ctx: ctx.clone(),
@@ -1157,7 +1172,11 @@ pub fn run(world: &mut World) {
                     child_ctx.current = thread.target.clone().or(child_ctx.current);
                     let eval_ctx = EvalContext::from_world(world, child_ctx.clone());
                     if let Some(ev) = find_script_event(&script, &event) {
+                        let shared = object_use::tell_own_state(world, &child_ctx);
                         let groups = select_groups_with_ctx(&script, ev, &eval_ctx);
+                        if let Some((record, state)) = shared {
+                            actors::set_actor_state(&record, &state);
+                        }
                         for group in groups {
                             for (delay_s, acts) in group_action_slices(group) {
                                 if cascade_events >= MAX_CASCADE_EVENTS {
@@ -1169,6 +1188,7 @@ pub fn run(world: &mut World) {
                                     next: 0,
                                     wait_until: now + delay_s,
                                     script_name: Some(script.name.clone()),
+                                    event: Some(ev.name.clone()),
                                     target: thread.target.clone(),
                                     talk_object: thread.talk_object.clone(),
                                     ctx: child_ctx.clone(),
@@ -1211,7 +1231,7 @@ pub fn run(world: &mut World) {
                         world,
                         resolved_subj.as_deref().or(raw_subj).unwrap_or(""),
                         &action.arg,
-                        thread.script_name.as_deref(),
+                        (thread.script_name.as_deref(), thread.event.as_deref()),
                         &here,
                         &thread.ctx,
                     ) => {}
@@ -1326,6 +1346,7 @@ pub fn run(world: &mut World) {
                 next: 0,
                 wait_until: 0.0,
                 script_name: None,
+                event: None,
                 target: None,
                 talk_object: None,
                 ctx: ActorContext::default(),
@@ -1353,6 +1374,20 @@ pub fn hold_still(run: Option<Res<HydraRun>>, mut game: ResMut<Game>) {
     if run.is_some_and(|r| r.hold_player) {
         game.movement = (0.0, 0.0);
     }
+}
+
+/// Empties the queue. Gives each run's title and what it runs: its event, or
+/// its first action's argument.
+#[cfg(test)]
+pub fn take_queued() -> Vec<(String, String)> {
+    let queued = std::mem::take(&mut *pending().lock().unwrap());
+    queued
+        .into_iter()
+        .map(|run| match run.payload {
+            QueuedPayload::ScriptEvent { script, event } => (script, event),
+            QueuedPayload::Actions(actions) => (run.title, actions[0].arg.clone()),
+        })
+        .collect()
 }
 
 pub fn test_guard() -> std::sync::MutexGuard<'static, ()> {
