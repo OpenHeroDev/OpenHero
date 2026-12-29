@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::prelude::*;
+use swtor_combat_data::conditions::{self as records, Fact, Place, PlayerContext, Role};
 use swtor_story::hydra::{self, Condition, Group, Script};
 
 use super::actors::{
@@ -155,7 +156,19 @@ pub struct EvalContext {
     pub active_companion: Option<String>,
     pub abilities: Vec<String>,
     pub active_effects: Vec<String>,
+    /// The effects on the player, as the simulation names them: the name of
+    /// each one's record and of its ability, hashed by
+    /// [`play::rotation::ability`].
     pub active_effect_ids: Vec<u64>,
+    /// The tags those effects carry.
+    pub active_effect_tags: Vec<i64>,
+    /// The combat style and the discipline, by their install names.
+    pub advanced: Option<String>,
+    pub discipline: Option<String>,
+    /// Whether the area holds the player under their own level.
+    pub level_lowered: Option<bool>,
+    pub walking: Option<bool>,
+    pub resting: Option<bool>,
     pub inventory_items: Vec<String>,
     pub equipped_items: Vec<String>,
     pub actor_ctx: ActorContext,
@@ -172,6 +185,9 @@ pub struct EvalContext {
     pub catalog: Option<Arc<swtor_world::catalog::PrototypeCatalog>>,
     /// Active dynamic world-event tags from `PhaseState::active_world_events`.
     pub active_world_events: HashSet<String>,
+    /// Which of the effects, items and events above were looked up. A `cnd.*`
+    /// record that asks about one that was not is unknown.
+    pub looked_up: Vec<Fact>,
 }
 
 impl EvalContext {
@@ -215,6 +231,7 @@ impl EvalContext {
         };
         if let Some(ps) = phase_state {
             ctx.active_world_events = ps.0.active_world_events.clone();
+            ctx.looked_up.push(Fact::Events);
         }
         if let Some(game) = game {
             ctx.log = game.world.quests.clone();
@@ -232,8 +249,17 @@ impl EvalContext {
                 if aura.target == sim::demo::PLAYER {
                     ctx.active_effect_ids.push(aura.def.id.0);
                     ctx.active_effect_ids.push(aura.def.from.0);
+                    ctx.active_effect_tags.extend(&aura.def.tags);
                 }
             }
+            ctx.looked_up.push(Fact::Effects);
+            ctx.advanced = Some(game.menu.gameplay.advanced_key().to_string());
+            ctx.discipline = Some(game.menu.gameplay.discipline_key().to_string());
+            // The combat level is 0 until the kit is first set.
+            ctx.level_lowered =
+                (game.stats_level > 0).then_some(game.stats_level < game.player_level);
+            ctx.walking = Some(game.walking);
+            ctx.resting = Some(game.player_is_resting);
             for npc in &game.npcs {
                 ctx.active_entities
                     .push((npc.record.clone(), npc.name.clone(), !npc.phased_out));
@@ -313,6 +339,7 @@ impl EvalContext {
         ctx.inventory_items.extend(inv_items);
         ctx.inventory_items
             .extend(super::script_items::held_mission_items(world));
+        ctx.looked_up.push(Fact::Items);
         ctx
     }
 }
@@ -441,60 +468,85 @@ fn evaluate_passes_conditional(c: &Condition, ctx: &EvalContext) -> Option<bool>
     {
         id
     } else {
-        catalog.id_by_name(install, cnd_name)?
+        let Some(id) = catalog.id_by_name(install, cnd_name) else {
+            note(
+                &format!("condition {cnd_name}"),
+                "the catalog does not list it, so a script that asks about it gets no answer",
+            );
+            return None;
+        };
+        id
     };
     conditional_holds(cond_id, ctx)
 }
 
 /// Whether the `cnd.*` record `id` holds for the player. `None` when the
 /// install does not hold the record.
+///
+/// A test inside the record that cannot be worked out is logged once with its
+/// record's name, and a guess takes its place. A script or a door must not stop
+/// a story because of it.
 pub fn conditional_holds(id: u64, ctx: &EvalContext) -> Option<bool> {
     let (install, catalog) = (ctx.install.as_ref()?, ctx.catalog.as_ref()?);
     let pctx = player_context(ctx, install, catalog);
-    swtor_combat_data::conditions::evaluate_by_id(install, catalog, id, &pctx)
+    records::evaluate_by_id(install, catalog, id, &pctx)
 }
 
-/// What a `cnd.*` record can test about the player: their class, faction,
-/// missions and mission variables, companions, items and abilities.
-pub fn player_context(
-    ctx: &EvalContext,
-    install: &tor_vfs::Install,
-    catalog: &swtor_world::catalog::PrototypeCatalog,
-) -> swtor_combat_data::conditions::PlayerContext {
+/// The combat styles in the character's save, and whether the character may
+/// add another.
+type SavedStyles = (Vec<String>, bool);
+
+/// Reads the character's combat styles. The save is read again after two
+/// seconds at the earliest, because an area asks about hundreds of conditions
+/// at once.
+fn saved_styles() -> Option<SavedStyles> {
+    static LAST: Mutex<Option<(String, std::time::Instant, Option<SavedStyles>)>> =
+        Mutex::new(None);
+    let id = (openhero_state::hooks().current_toon)()?.to_string();
+    let mut last = LAST.lock().ok()?;
+    if let Some((of, at, styles)) = last.as_ref()
+        && *of == id
+        && at.elapsed().as_secs() < 2
+    {
+        return styles.clone();
+    }
+    let styles: Option<SavedStyles> = input::settings_dir()
+        .and_then(|dir| swtor_story::save::SaveProfile::load(&dir, &id))
+        .map(|save| {
+            let may_add = save.second_style_unlocked && save.second_style.is_none();
+            let styles = save.first_style.into_iter().chain(save.second_style);
+            (styles.collect(), may_add)
+        });
+    *last = Some((id, std::time::Instant::now(), styles.clone()));
+    styles
+}
+
+/// What a `cnd.*` record can test about the player's missions, companions and
+/// alignment.
+pub fn log_context(log: &sim::quests::Log) -> PlayerContext {
+    use sim::companions::CompanionRole;
     use sim::quests::Progress;
-    let ids = |names: &[String]| {
-        names
-            .iter()
-            .filter_map(|name| catalog.id_by_name(install, name))
-            .collect::<Vec<u64>>()
-    };
-    let companions = ctx.log.companions();
-    swtor_combat_data::conditions::PlayerContext {
-        class_id: ctx.class.as_deref().and_then(|key| {
-            let key = key.strip_prefix("class.pc.").unwrap_or(key);
-            catalog.id_by_name(install, &format!("class.pc.{key}"))
+    let companions = log.companions();
+    let summoned = companions.summoned();
+    let (light, dark) = log.alignment();
+    PlayerContext {
+        filled: vec![Fact::Missions, Fact::Companions],
+        summoned_companion_id: companions.summoned_id(),
+        companion_role: summoned.map(|c| match c.role {
+            CompanionRole::Tank => Role::Tank,
+            CompanionRole::Damage => Role::Damage,
+            CompanionRole::Heal => Role::Heal,
         }),
-        faction: ctx.republic.map(swtor_combat_data::conditions::faction_id),
-        level: ctx.level,
-        area_id: ctx.area_id.parse::<u64>().ok(),
-        summoned_companion_id: companions.summoned_id().or_else(|| {
-            ctx.active_companion
-                .as_deref()
-                .and_then(|s| parse_companion_id(s, ctx))
-        }),
-        equipped_items: ids(&ctx.equipped_items),
-        inventory_items: ids(&ctx.inventory_items),
-        abilities: ids(&ctx.abilities),
-        completed_quests: ctx.log.finished().collect(),
-        active_quests: ctx
-            .log
+        companion_items: summoned.map(|c| c.gear.clone()).unwrap_or_default(),
+        completed_quests: log.finished().collect(),
+        active_quests: log
             .iter()
             .filter_map(|(id, p)| match p {
                 Progress::At(step) => Some((id, step)),
                 Progress::Done => None,
             })
             .collect(),
-        quest_variables: ctx.log.variables().collect(),
+        quest_variables: log.variables().collect(),
         unlocked_contacts: companions
             .iter()
             .map(|c| c.spec_id)
@@ -502,11 +554,127 @@ pub fn player_context(
             .collect(),
         contact_influence: companions
             .iter()
-            .map(|c| (c.spec_id, ctx.log.influence(c.spec_id)))
+            .map(|c| (c.spec_id, log.influence(c.spec_id)))
             .collect(),
-        active_world_events: ctx.active_world_events.iter().cloned().collect(),
+        alignment: Some(light - dark),
         ..Default::default()
     }
+}
+
+/// What a `cnd.*` record can test about the player: their class, side, level,
+/// missions, companions, items, effects and place.
+pub fn player_context(
+    ctx: &EvalContext,
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+) -> PlayerContext {
+    let record = |name: String| catalog.id_by_name(install, &name);
+    let style = |key: &str| record(records::style_record(key));
+    let advanced_class_id = ctx.advanced.as_deref().and_then(style);
+    let saved = saved_styles();
+    let mut player = log_context(&ctx.log);
+    player.filled.extend(&ctx.looked_up);
+    let summoned_companion_id = player.summoned_companion_id.or_else(|| {
+        ctx.active_companion
+            .as_deref()
+            .and_then(|s| parse_companion_id(s, ctx))
+    });
+    PlayerContext {
+        class_id: ctx
+            .class
+            .as_deref()
+            .and_then(|key| record(records::class_record(key))),
+        advanced_class_id,
+        discipline_id: ctx
+            .advanced
+            .as_deref()
+            .zip(ctx.discipline.as_deref())
+            .and_then(|(advanced, key)| record(records::discipline_record(advanced, key))),
+        faction: ctx.republic.map(records::faction_id),
+        current_faction: actors::actor_faction(actors::PLAYER_ACTOR).and_then(|side| {
+            let republic = match_faction("republic", None, Some(&side))?;
+            Some(records::faction_id(republic))
+        }),
+        level: ctx.level,
+        level_lowered: ctx.level_lowered,
+        area_id: ctx.area_id.parse::<u64>().ok(),
+        summoned_companion_id,
+        // The catalog does not list most items by name, so the names go in as
+        // they are.
+        equipped_item_names: ctx.equipped_items.clone(),
+        inventory_item_names: ctx.inventory_items.clone(),
+        effects: ctx.active_effect_ids.clone(),
+        effect_tags: ctx.active_effect_tags.clone(),
+        can_add_style: saved.as_ref().map(|(_, may_add)| *may_add),
+        combat_styles: saved.map(|(styles, _)| {
+            styles
+                .iter()
+                .filter_map(|key| style(key))
+                .chain(advanced_class_id)
+                .collect()
+        }),
+        walking: ctx.walking,
+        resting: ctx.resting,
+        active_world_events: ctx.active_world_events.iter().cloned().collect(),
+        ..player
+    }
+}
+
+/// Whether the player is under the effect a script names, by its record's name
+/// or by its id.
+fn has_effect(needle: &str, ctx: &EvalContext) -> bool {
+    if ctx.active_effects.iter().any(|e| target_matches(e, needle)) {
+        return true;
+    }
+    if ctx.active_effect_ids.is_empty() {
+        return false;
+    }
+    let id = needle
+        .parse::<u64>()
+        .or_else(|_| needle.parse::<i64>().map(|id| id as u64));
+    let name = match id {
+        Ok(id) => ctx
+            .install
+            .as_ref()
+            .zip(ctx.catalog.as_ref())
+            .and_then(|(install, catalog)| catalog.name_by_id(install, id)),
+        Err(_) => Some(needle.to_string()),
+    };
+    name.is_some_and(|name| {
+        ctx.active_effect_ids
+            .contains(&play::rotation::ability(&name).0)
+    })
+}
+
+/// Notes a script test that OpenHero has no state for, once per test and value.
+fn note_no_state(script: &Script, test: &str, value: &str, taken: &str) {
+    note(
+        &format!("test \"{test}\" ({value})"),
+        &format!(
+            "OpenHero keeps nothing for it, so {taken}. Script {} asks first",
+            script.name
+        ),
+    );
+}
+
+/// Logs `what` and why it is not known, the first time `what` comes up.
+fn note(what: &str, why: &str) {
+    static TOLD: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    if TOLD
+        .get_or_init(Default::default)
+        .lock()
+        .is_ok_and(|mut told| told.insert(what.to_ascii_lowercase()))
+    {
+        warn!("scripts: {what}: {why}");
+    }
+}
+
+/// Whether the player holds the key a script asks for to the stronghold they
+/// are in. OpenHero is played alone, so the player owns every stronghold they
+/// are in and holds the owner's gold key.
+fn has_stronghold_key(key: &str, area_id: &str) -> Option<bool> {
+    let area = area_id.trim().parse::<u64>().ok()?;
+    Some(Place::of(area) == Some(Place::Stronghold) && key.eq_ignore_ascii_case("aptAccessGold"))
 }
 
 /// Evaluates a single Hydra [`Condition`] against `script` and `ctx`, returning
@@ -560,18 +728,7 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
             if needle.is_empty() {
                 None
             } else {
-                let by_name = ctx.active_effects.iter().any(|e| target_matches(e, needle));
-                let by_id = needle
-                    .parse::<u64>()
-                    .ok()
-                    .or_else(|| {
-                        ctx.install
-                            .as_ref()
-                            .zip(ctx.catalog.as_ref())
-                            .and_then(|(inst, cat)| cat.id_by_name(inst, needle))
-                    })
-                    .is_some_and(|id| ctx.active_effect_ids.contains(&id));
-                Some(by_name || by_id)
+                Some(has_effect(needle, ctx))
             }
         }
         "has item" => {
@@ -764,7 +921,10 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
         | "is achievement complete"
         | "is body type"
         | "is attack wave"
-        | "is waiting for owner" => None,
+        | "is waiting for owner" => {
+            note_no_state(script, c.op.trim(), &c.value, "the script gets no answer");
+            return None;
+        }
         "is object" => {
             let want = c.value.trim();
             if want.is_empty() {
@@ -800,6 +960,17 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
             Some(is_owner == want)
         }
         "passes conditional" => evaluate_passes_conditional(c, ctx),
+        // Operations put states on the raid and start timed raid events.
+        // OpenHero runs neither, so no state is on and no event is running.
+        "is raid state applied" => {
+            note_no_state(script, c.op.trim(), &c.value, "no raid state is on");
+            Some(false)
+        }
+        "is raid event active" => {
+            note_no_state(script, c.op.trim(), &c.value, "no raid event is running");
+            Some(false)
+        }
+        "has stronghold key" => has_stronghold_key(c.value.trim(), &ctx.area_id),
         _ => None,
     };
 
@@ -850,7 +1021,18 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
                 counters().lock().ok().and_then(|m| m.get(&key).copied())
             })
     };
-    hydra::test_condition(script, c, &value)
+    let holds = hydra::test_condition(script, c, &value);
+    if holds.is_none() {
+        note(
+            &format!(
+                "test \"{}\" of {}",
+                c.op.trim(),
+                subject_name.unwrap_or("nothing")
+            ),
+            &format!("it has no answer in script {}", script.name),
+        );
+    }
+    holds
 }
 
 /// Evaluates `group`'s conditions into three-valued truth (respecting `hydIgnore`
@@ -1065,5 +1247,52 @@ mod tests {
         assert_eq!(run(&[VAR, 16, 8, 12], &[&yes]), is(Some(true)));
         assert_eq!(run(&[VAR, 1, 12], &[&yes, &yes]), Program::Mismatch);
         assert_eq!(run(&[8], &[&yes]), is(None));
+    }
+
+    fn asks(op: &str, value: &str) -> Condition {
+        Condition {
+            op: op.into(),
+            value: value.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn no_raid_state_is_on_and_no_raid_event_runs() {
+        let (script, ctx) = (Script::default(), EvalContext::default());
+        for op in ["Is Raid State Applied", "Is Raid Event Active"] {
+            let mut c = asks(op, "4076181661942038");
+            assert_eq!(test_condition_with_ctx(&script, &c, &ctx), Some(false));
+            c.negated = true;
+            assert_eq!(test_condition_with_ctx(&script, &c, &ctx), Some(true));
+        }
+    }
+
+    #[test]
+    fn the_player_holds_the_gold_key_in_a_stronghold() {
+        let script = Script::default();
+        let at = |area: &str, key: &str| {
+            let ctx = EvalContext {
+                area_id: area.into(),
+                ..Default::default()
+            };
+            test_condition_with_ctx(&script, &asks("Has Stronghold Key", key), &ctx)
+        };
+        // The Nar Shaddaa stronghold, then Nar Shaddaa itself.
+        assert_eq!(at("4611686301174784000", "aptAccessGold"), Some(true));
+        assert_eq!(at("4611686301174784000", "aptAccessBronze"), Some(false));
+        assert_eq!(at("4611686027681070173", "aptAccessGold"), Some(false));
+        assert_eq!(at("", "aptAccessGold"), None);
+    }
+
+    #[test]
+    fn finds_an_effect_by_its_records_name() {
+        let ctx = EvalContext {
+            active_effect_ids: vec![play::rotation::ability("abl.test.carrying").0],
+            ..Default::default()
+        };
+        assert!(has_effect("abl.test.carrying", &ctx));
+        assert!(!has_effect("abl.test.other", &ctx));
+        assert!(!has_effect("12345", &ctx));
     }
 }

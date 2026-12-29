@@ -3736,14 +3736,10 @@ pub fn build_player_phase_context(
     catalog: Option<&viewer::talk::PrototypeCatalog>,
     phase_state: Option<&openhero_state::phases::PhaseState>,
 ) -> PlayerPhaseContext {
+    use swtor_combat_data::conditions::{Fact, PlayerContext, class_record, faction_id};
     let player_class = viewer::run_env::var("OPENHERO_CLASS").ok();
-    let class_id = player_class.as_deref().and_then(|c| {
-        Some((install?, catalog?)).and_then(|(i, cat)| cat.id_by_name(i, &format!("class.pc.{c}")))
-    });
     let mut unlocked_contacts = Vec::new();
-    let mut unlocked_contact_ids = Vec::new();
     for c in game.world.companions().iter().filter(|c| c.unlocked) {
-        unlocked_contact_ids.push(c.spec_id);
         unlocked_contacts.push(format!("{:016x}", c.spec_id));
         if let (Some(i), Some(cat)) = (install, catalog)
             && let Some(name) = cat.name_by_id(i, c.spec_id)
@@ -3766,28 +3762,26 @@ pub fn build_player_phase_context(
             }
         }
     }
-    let completed_quests = game.world.quests.finished().collect();
-    let active_quests = game
-        .world
-        .quests
-        .iter()
-        .filter_map(|(q, p)| match p {
-            sim::quests::Progress::At(s) => Some((q, s)),
-            sim::quests::Progress::Done => None,
-        })
-        .collect();
     let active_world_events = phase_state
         .map(|ps| ps.0.active_world_events.iter().cloned().collect())
         .unwrap_or_default();
-    let cond_ctx = swtor_combat_data::conditions::PlayerContext {
-        class_id,
+    let mut cond_ctx = PlayerContext {
+        class_id: player_class
+            .as_deref()
+            .zip(install.zip(catalog))
+            .and_then(|(class, (install, catalog))| {
+                catalog.id_by_name(install, &class_record(class))
+            }),
+        faction: crate::elevators::player_is_republic().map(faction_id),
         level: game.player_level.max(1),
-        completed_quests,
-        active_quests,
-        unlocked_contacts: unlocked_contact_ids,
+        // The combat level is 0 until the kit is first set.
+        level_lowered: (game.stats_level > 0).then_some(game.stats_level < game.player_level),
         active_world_events,
-        ..Default::default()
+        ..crate::hydra_runner::conditions::log_context(&game.world.quests)
     };
+    if phase_state.is_some() {
+        cond_ctx.filled.push(Fact::Events);
+    }
     PlayerPhaseContext {
         player_class,
         unlocked_contacts,

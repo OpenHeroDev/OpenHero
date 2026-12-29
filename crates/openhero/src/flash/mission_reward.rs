@@ -237,8 +237,15 @@ pub(crate) struct RewardPlayer {
     /// checks `cnd.` records make.
     pub equipped_items: Vec<u64>,
     pub inventory_items: Vec<u64>,
+    /// The average rating of the gear the player wears.
+    pub item_rating: Option<i64>,
     /// Record ids of the abilities and talents the player knows.
     pub abilities: Vec<u64>,
+    /// Which of the items and abilities above were filled in.
+    pub filled: Vec<swtor_world::conditions::Fact>,
+    /// The player's missions, companions and alignment, and the names of the
+    /// items that have no id above.
+    pub log: swtor_world::conditions::PlayerContext,
 }
 
 impl RewardPlayer {
@@ -248,6 +255,11 @@ impl RewardPlayer {
             advanced: game.menu.gameplay.advanced_key(),
             discipline: game.menu.gameplay.discipline_key(),
             level: game.player_level,
+            log: swtor_world::conditions::PlayerContext {
+                level_lowered: (game.stats_level > 0)
+                    .then_some(game.stats_level < game.player_level),
+                ..crate::hydra_runner::conditions::log_context(&game.world.quests)
+            },
             ..Default::default()
         }
     }
@@ -259,21 +271,37 @@ impl RewardPlayer {
         install: &tor_vfs::Install,
         catalog: &swtor_world::catalog::PrototypeCatalog,
     ) -> Self {
-        let ids = |records: Vec<String>| -> Vec<u64> {
-            records
-                .iter()
-                .filter_map(|name| inventory_ui::item_id(install, catalog, name))
-                .collect()
+        // The catalog does not list every item by name. An item without an id
+        // goes in by its name.
+        let split = |records: Vec<String>| -> (Vec<u64>, Vec<String>) {
+            let (mut ids, mut names) = (Vec::new(), Vec::new());
+            for name in records {
+                match inventory_ui::item_id(install, catalog, &name) {
+                    Some(id) => ids.push(id),
+                    None => names.push(name),
+                }
+            }
+            (ids, names)
         };
-        self.equipped_items = ids(inventory.equipped_records());
-        self.inventory_items = ids(inventory.inventory_records());
+        (self.equipped_items, self.log.equipped_item_names) = split(inventory.equipped_records());
+        (self.inventory_items, self.log.inventory_item_names) =
+            split(inventory.inventory_records());
+        self.item_rating = Some(i64::from(inventory.average_item_rating()));
+        self.fill(swtor_world::conditions::Fact::Items);
         self
     }
 
     /// Adds the record ids of the abilities and talents the player knows.
     pub(crate) fn with_abilities(mut self, abilities: Vec<u64>) -> Self {
         self.abilities = abilities;
+        self.fill(swtor_world::conditions::Fact::Abilities);
         self
+    }
+
+    fn fill(&mut self, fact: swtor_world::conditions::Fact) {
+        if !self.filled.contains(&fact) {
+            self.filled.push(fact);
+        }
     }
 
     /// What the rewards' `cnd.` records are checked against: the class, the
@@ -283,24 +311,26 @@ impl RewardPlayer {
         install: &tor_vfs::Install,
         catalog: &swtor_world::catalog::PrototypeCatalog,
     ) -> swtor_world::conditions::PlayerContext {
+        use swtor_world::conditions::{class_record, faction_id, style_record};
         let empire = matches!(
-            self.class.as_str(),
+            swtor_world::classes::ClassRoster::options_story_key(&self.class),
             "sith_warrior" | "sith_inquisitor" | "bounty_hunter" | "agent"
         );
         swtor_world::conditions::PlayerContext {
-            class_id: catalog.id_by_name(install, &format!("class.pc.{}", self.class)),
-            advanced_class_id: catalog
-                .id_by_name(install, &format!("class.pc.advanced.{}", self.advanced)),
+            filled: [self.log.filled.as_slice(), &self.filled].concat(),
+            class_id: catalog.id_by_name(install, &class_record(&self.class)),
+            advanced_class_id: catalog.id_by_name(install, &style_record(self.advanced)),
             discipline_id: catalog.id_by_name(
                 install,
                 &swtor_world::conditions::discipline_record(self.advanced, self.discipline),
             ),
-            faction: Some(if empire { 2 } else { 1 }),
+            faction: Some(faction_id(!empire)),
             level: self.level,
             equipped_items: self.equipped_items.clone(),
             inventory_items: self.inventory_items.clone(),
+            item_rating: self.item_rating,
             abilities: self.abilities.clone(),
-            ..Default::default()
+            ..self.log.clone()
         }
     }
 }

@@ -407,6 +407,8 @@ impl PrototypeCatalog {
                         | "dis"
                         | "world"
                         | "cdx"
+                        // Conditions that scripts ask for by name.
+                        | "cnd"
                         // Map note templates, taxi terminals, and patrol paths
                         // (`crate::taxi`, `crate::patrols`).
                         | "mpn"

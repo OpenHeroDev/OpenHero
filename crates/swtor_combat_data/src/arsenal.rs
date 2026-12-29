@@ -1079,26 +1079,25 @@ pub fn player_kit_with_weapon(
         .collect();
     if !conditionals.is_empty() {
         let ctx = crate::conditions::PlayerContext {
-            class_id: source.id_by_name(&format!("class.pc.{}", kit.class)),
-            advanced_class_id: source.id_by_name(&format!("class.pc.advanced.{}", kit.advanced)),
+            filled: vec![crate::conditions::Fact::Abilities],
+            class_id: source.id_by_name(&crate::conditions::class_record(kit.class)),
+            advanced_class_id: source.id_by_name(&crate::conditions::style_record(kit.advanced)),
             discipline_id,
-            faction: Some(if kit.is_empire() { 2 } else { 1 }),
+            faction: Some(crate::conditions::faction_id(!kit.is_empire())),
             level,
+            level_lowered: Some(combat_level < level),
             abilities: known_set.iter().copied().collect(),
             ..Default::default()
         };
         for id in conditionals {
-            let passes = source.fields_by_id(id).ok().is_some_and(|f| {
-                let root = fmt_swtor::gom::known::ConditionRecord::from_fields(&f);
-                crate::conditions::evaluate_record(&root, &ctx, &mut |nested| {
-                    source
-                        .fields_by_id(nested)
-                        .ok()
-                        .map(|f| fmt_swtor::gom::known::ConditionRecord::from_fields(&f))
-                })
-            });
-            if passes {
-                known_set.insert(id);
+            // A bonus the character may not have is left off, and the kit's
+            // problems name the condition.
+            match crate::conditions::evaluate_known_in(source, id, &ctx) {
+                Ok(true) => {
+                    known_set.insert(id);
+                }
+                Ok(false) => {}
+                Err(why) => out.problems.push(format!("condition {why}")),
             }
         }
     }

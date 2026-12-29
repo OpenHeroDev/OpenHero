@@ -3318,94 +3318,6 @@ pub const CND_SUMMONED_COMPANION_ID: u64 = 0x4000_004e_2b65_7779;
 pub const CND_AREA_ID: u64 = 0x4000_004f_2fb0_c04b;
 pub const CND_ABILITY_ID: u64 = 0x4000_004f_63c9_8b09;
 
-/// One clause inside a `cnd.*` condition object's `cndConditions` list.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ConditionClause {
-    pub condition_type: Option<i64>,
-    pub negate: bool,
-    pub classes: Vec<u64>,
-    pub advanced_classes: Vec<u64>,
-    pub discipline_id: Option<u64>,
-    pub faction: Option<i64>,
-    pub target_level: Option<i64>,
-    pub level_op: Option<i64>,
-    pub area_id: Option<u64>,
-    pub summoned_companion_id: Option<u64>,
-    pub nested_conditional_id: Option<u64>,
-    pub achievement_id: Option<u64>,
-    pub ability_id: Option<u64>,
-    pub items: Vec<u64>,
-    pub items_equipped_only: bool,
-}
-
-impl ConditionClause {
-    fn from_slice(fields: &[Field]) -> Self {
-        let mut out = Self::default();
-        for field in fields {
-            match (field.id, &field.value) {
-                (CND_CONDITION_TYPE, v) => out.condition_type = int_value(v),
-                (CND_NEGATE, Value::Bool(b)) => out.negate = *b,
-                (CND_OF_CLASS_CLASSES, Value::Map(entries)) => {
-                    out.classes = entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
-                }
-                (CND_OF_CLASS_ADV_CLASSES, Value::Map(entries)) => {
-                    out.advanced_classes = entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
-                }
-                (CND_DISCIPLINE_ID, v) => out.discipline_id = ref_id(v),
-                (CND_OF_FACTION, v) => out.faction = int_value(v),
-                (CND_TARGET_LEVEL, v) => out.target_level = int_value(v),
-                (CND_LEVEL_OP, v) => out.level_op = int_value(v),
-                (CND_AREA_ID, v) => out.area_id = ref_id(v),
-                (CND_SUMMONED_COMPANION_ID, v) => out.summoned_companion_id = ref_id(v),
-                (CND_NESTED_CONDITIONAL_ID, v) => out.nested_conditional_id = ref_id(v),
-                (CND_ACHIEVEMENT_ID, v) => out.achievement_id = ref_id(v),
-                (CND_ABILITY_ID, v) => out.ability_id = ref_id(v),
-                (CND_HAS_ITEMS, Value::Map(entries)) => {
-                    out.items = entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
-                }
-                (CND_HAS_ITEMS_EQUIPPED, Value::Bool(b)) => out.items_equipped_only = *b,
-                _ => {}
-            }
-        }
-        out
-    }
-}
-
-/// Decoded `cnd.*` condition tree (`cndLogic`, `cndNegate`, and `cndConditions`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ConditionRecord {
-    pub logic: Option<i64>,
-    pub negate: bool,
-    pub clauses: Vec<ConditionClause>,
-}
-
-impl ConditionRecord {
-    pub fn from_fields(f: &Fields) -> Self {
-        let mut out = Self::default();
-        for field in &f.fields {
-            match (field.id, &field.value) {
-                (CND_LOGIC, v) => out.logic = int_value(v),
-                (CND_NEGATE, Value::Bool(b)) => out.negate = *b,
-                (CND_CONDITIONS, Value::List(items)) => {
-                    for item in items {
-                        if let Value::Object(inner) = item {
-                            out.clauses.push(ConditionClause::from_slice(inner));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if out.clauses.is_empty() {
-            let single = ConditionClause::from_slice(&f.fields);
-            if single.condition_type.is_some() {
-                out.clauses.push(single);
-            }
-        }
-        out
-    }
-}
-
 // --- Emotes (`emt.*`), Patrol paths (`pth.*`), Map notes (`mpn.*`),
 //     Taxi routes (`tax.*`), and Codex (`cdx.*`) ------------------------
 
@@ -5325,28 +5237,6 @@ mod combat_movement_tests {
             Some("helmet.standard03")
         );
         assert_eq!(ipp.fx_default_color.as_deref(), Some("PURPLE"));
-
-        let cnd = ConditionRecord::from_fields(&Fields {
-            header_ids: vec![],
-            class: 0,
-            fields: vec![
-                fl(CND_LOGIC, Value::Enum(2)),
-                fl(CND_NEGATE, Value::Bool(false)),
-                fl(
-                    CND_CONDITIONS,
-                    Value::List(vec![Value::Object(vec![
-                        fl(CND_CONDITION_TYPE, Value::Enum(5)),
-                        fl(CND_TARGET_LEVEL, Value::Int(50)),
-                        fl(CND_LEVEL_OP, Value::Enum(4)),
-                        fl(CND_AREA_ID, Value::Ref(999)),
-                    ])]),
-                ),
-            ],
-        });
-        assert_eq!(cnd.logic, Some(2));
-        assert_eq!(cnd.clauses.len(), 1);
-        assert_eq!(cnd.clauses[0].target_level, Some(50));
-        assert_eq!(cnd.clauses[0].area_id, Some(999));
 
         let emt = EmoteRecord::from_fields(&Fields {
             header_ids: vec![],

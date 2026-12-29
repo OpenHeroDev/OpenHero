@@ -470,14 +470,6 @@ pub(super) fn regain_lost(world: &mut World, mut told: Local<HashSet<u64>>) {
     let contacts = overlay.alliance_contacts.clone();
     let ctx = crate::hydra_runner::EvalContext::from_world(world, Default::default());
     let mut player = crate::hydra_runner::conditions::player_context(&ctx, &install, &catalog);
-    let style = &game.menu.gameplay;
-    let (advanced, discipline) = (style.advanced_key(), style.discipline_key());
-    player.advanced_class_id =
-        catalog.id_by_name(&install, &format!("class.pc.advanced.{advanced}"));
-    player.discipline_id = catalog.id_by_name(
-        &install,
-        &swtor_world::conditions::discipline_record(advanced, discipline),
-    );
     name_contacts(&mut player, &contacts, |record| {
         catalog.id_by_name(&install, record)
     });

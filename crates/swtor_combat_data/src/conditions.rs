@@ -1,19 +1,32 @@
-//! Live evaluator for decoded `cnd.*` condition trees (`ConditionRecord`).
+//! Live evaluator for the game's conditions (`cnd.*` records).
 //!
-//! Evaluates class, advanced class, discipline, faction, level, area, summoned
-//! companion, equipped/owned items, achievements, abilities, quest completion and
-//! step progress, unlocked contacts/companions, influence, Force alignment,
-//! world events, and nested `cndNestedConditionalId` references against a
-//! [`PlayerContext`].
+//! A record holds a list of tests and says how they join: all of them, any of
+//! them, or exactly one. Each test has a kind, and its other fields only mean
+//! something for that kind. The kind therefore decides what is checked. A
+//! record leaves out a field that holds its default, so a missing field is
+//! read as that default and never as "not asked".
+//!
+//! Some answers cannot be worked out, either because OpenHero keeps nothing
+//! the test asks about or because the caller did not say. Such a test is
+//! unknown, and carries the name of its record and the reason. An unknown test
+//! only makes the whole condition unknown when the other tests do not settle
+//! it. [`evaluate_known_by_id`] passes the unknown on to a caller that must not
+//! act on a guess. [`evaluate_by_id`] logs it once and gives a guess, for a
+//! caller where a refusal could block a story.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 use fmt_swtor::gom::fields::{Field, Fields, Value};
-use fmt_swtor::gom::known::{self, ConditionClause, ConditionRecord};
+use fmt_swtor::gom::known;
 use fmt_swtor::qst;
 use tor_vfs::Install;
 
-use swtor_world::catalog::PrototypeCatalog;
+use swtor_world::catalog::{PrototypeCatalog, PrototypeSource};
+
+#[path = "condition_places.rs"]
+mod condition_places;
+pub use condition_places::Place;
 
 /// Maximum nesting depth when following `cndNestedConditionalId` references.
 const MAX_NESTING_DEPTH: usize = 16;
@@ -31,14 +44,50 @@ const CND_FORCE_ALIGNMENT_VALUE: u64 = 0x4000_004e_04ee_5c1c;
 const CND_SERVER_ALIGNMENT_RANK: u64 = 0x4000_0043_31eb_58c0;
 const CND_SERVER_ALIGNMENT_OP: u64 = 0x4000_0043_31eb_58c1;
 const CND_CONDITIONAL_ID: u64 = 0x4000_03d2_e9ae_7d13;
-const CND_CONDITIONAL_ID_LIST: u64 = 0x4000_03d3_0569_07a0;
 const CND_CONDITIONAL_INTEGER: u64 = 0x4000_03d2_f2be_2131;
 const CND_CONDITIONAL_COMPARISON_OP: u64 = 0x4000_03d2_f2be_2130;
-const CND_QUEST_VARIABLE_LIST: u64 = 0x4000_0042_9d29_1241;
 const CND_GLOBAL_VARIABLE_ID: u64 = 0x4000_004e_0c0f_2895;
 const CND_GLOBAL_VARIABLE_COMPARISON: u64 = 0x4000_004e_0c0f_2894;
 const CND_GLOBAL_VARIABLE_BOOLEAN_VALUE: u64 = 0x4000_004e_0c0f_2892;
 const CND_GLOBAL_VARIABLE_INTEGER_VALUE: u64 = 0x4000_004e_0c0f_2891;
+/// The other variable, when a variable is compared with a variable.
+const CND_GLOBAL_VARIABLE_VARIABLE_ID: u64 = 0x4000_004e_0c0f_2893;
+const CND_GLOBAL_VARIABLE_WITH_VARIABLE: u64 = 0x4000_004e_0ea6_c358;
+const CND_HAS_ITEM_TARGET: u64 = 0x4000_004e_0ea6_c35c;
+const CND_OF_CLASS_COMBAT_CLASSES: u64 = 0x4000_0044_bee2_e1c0;
+const CND_OF_FACTION_USE_CURRENT: u64 = 0x4000_0043_665b_1d21;
+const CND_WITH_EFFECT_EFFECTS: u64 = 0x4000_0042_9f09_b929;
+const CND_WITH_EFFECT_TAGS: u64 = 0x4000_0042_9f09_b92a;
+const CND_TALENT_ID: u64 = 0x4000_004f_63c9_8b0a;
+const CND_PHASE_TYPE: u64 = 0x4000_004f_2fb0_c048;
+const CND_FLASHPOINT_DIFFICULTY: u64 = 0x4000_0042_ef4c_4b00;
+const CND_RAID_DIFFICULTY: u64 = 0x4000_0042_ef4c_4b01;
+const CND_SUBSCRIPTION_LEVEL: u64 = 0x4000_0043_9428_baf1;
+const CND_AREA_FOCUS: u64 = 0x4000_0043_9428_baf0;
+const CND_ENTITLEMENT: u64 = 0x4000_004f_42e5_be48;
+const CND_DAY_OF_THE_WEEK: u64 = 0x4000_004f_3622_60f9;
+const CND_ITEM_RATING: u64 = 0x4000_004f_3622_60f8;
+const CND_ITEM_RATING_OP: u64 = 0x4000_004f_3622_60fb;
+const CND_REPUTATION_RANK: u64 = 0x4000_004e_0c0f_2888;
+const CND_REPUTATION_OP: u64 = 0x4000_004e_0c0f_288c;
+const CND_COMMAND_RANK: u64 = 0x4000_0043_31eb_58c3;
+const CND_COMMAND_RANK_OP: u64 = 0x4000_0043_31eb_58c4;
+const CND_VALOR_RANK: u64 = 0x4000_004e_2b65_7778;
+const CND_ACTIVITY_TYPE: u64 = 0x4000_004e_d2c7_0ba8;
+const CND_WARZONE_TEAM: u64 = 0x4000_004f_5b09_3f68;
+const CND_PERK_TAG_OP: u64 = 0x4000_004f_5c32_a439;
+const CND_PERK_TAG_COUNT: u64 = 0x4000_004f_5c32_a43a;
+const CND_APARTMENT_ACCESS: u64 = 0x4000_004f_59c3_c719;
+const CND_BIND_POINT_OP: u64 = 0x4000_004f_77b0_4cd8;
+const CND_BIND_POINT: u64 = 0x4000_004f_77b0_4cd9;
+const CND_TARGET_ROLE: u64 = 0x4000_0045_2d41_bbf0;
+const CND_ACTIVE_QUESTS: u64 = 0x4000_0044_f0b7_aff0;
+const CND_TARGET_ADVANCED_CLASS: u64 = 0x4000_03d2_5f81_b761;
+const CND_CHARACTER_TYPE: u64 = 0x4000_0046_2dbe_4982;
+const CND_CLIENT_LANGUAGE: u64 = 0x4000_03d3_658f_e5e3;
+
+/// A contact record's field for the companion it stands for (`cntNpcSpec`).
+const CONTACT_NPC_SPEC: u64 = 0x4000_004e_0305_9eef;
 
 /// A moment, in milliseconds since 1601, and how the current time must
 /// compare with it.
@@ -50,6 +99,12 @@ const EPOCH_1601_MS: i64 = 11_644_473_600_000;
 /// The faction ids `cnd.global.is_rep` and `cnd.global.is_imp` compare with.
 const FACTION_REPUBLIC: i64 = 1_086_966_210_362_573_345;
 const FACTION_EMPIRE: i64 = -1_855_280_666_668_608_219;
+
+/// The content access `cnd.global.has_content_access.*` asks for: Knights of
+/// the Fallen Empire, Knights of the Eternal Throne, Onslaught, Legacy of the
+/// Sith and the expansion after it. The other numbers in the records are
+/// promotions and collections.
+const EXPANSIONS_HELD: [i64; 9] = [7000, 1922, 7001, 1932, 7020, 7021, 1940, 1942, 1943];
 
 /// The id [`PlayerContext::faction`] holds for a Republic or Imperial
 /// character.
@@ -71,32 +126,91 @@ fn now_ms_since_1601() -> i64 {
         + EPOCH_1601_MS
 }
 
-/// Character and world state tested by a `cnd.*` condition tree.
+/// The day of the week of a moment, as `cnd.utility.day.*` number them: 1 is
+/// Sunday and 7 is Saturday. The day is the UTC one.
+fn day_of_the_week(ms_since_1601: i64) -> i64 {
+    // 1 January 1601 was a Monday.
+    (ms_since_1601.div_euclid(86_400_000) + 1).rem_euclid(7) + 1
+}
+
+/// A group of [`PlayerContext`] fields that are empty both when the player has
+/// nothing and when the caller did not look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fact {
+    /// `completed_quests`, `active_quests` and `quest_variables`.
+    Missions,
+    /// `summoned_companion_id`, `companion_role`, `companion_items`,
+    /// `unlocked_contacts` and `contact_influence`.
+    Companions,
+    /// `equipped_items` and `inventory_items`, or the same two by name.
+    Items,
+    /// `abilities`, which holds talents too.
+    Abilities,
+    /// `effects` and `effect_tags`.
+    Effects,
+    /// `active_world_events` and `active_world_event_ids`.
+    Events,
+}
+
+/// What a companion does, as the role tests number it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Heal = 2,
+    Tank = 3,
+    Damage = 4,
+}
+
+/// Character and world state tested by a `cnd.*` condition tree. A field that
+/// is `None`, a level of 0 and a group missing from `filled` all mean that the
+/// caller does not know, and a test that needs one is then unknown.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlayerContext {
+    /// The groups of fields the caller has filled in.
+    pub filled: Vec<Fact>,
     pub class_id: Option<u64>,
     pub advanced_class_id: Option<u64>,
     pub discipline_id: Option<u64>,
     pub faction: Option<i64>,
+    /// The side a script put the player on for now, when it is not `faction`.
+    pub current_faction: Option<i64>,
     pub level: u8,
+    /// Whether the area lowers the player's level.
+    pub level_lowered: Option<bool>,
     pub area_id: Option<u64>,
     pub summoned_companion_id: Option<u64>,
+    pub companion_role: Option<Role>,
+    /// What the summoned companion wears.
+    pub companion_items: Vec<u64>,
     pub equipped_items: Vec<u64>,
     pub inventory_items: Vec<u64>,
-    pub achievements: Vec<u64>,
+    /// The same two by record name (`itm.*`), for a caller that has no ids.
+    pub equipped_item_names: Vec<String>,
+    pub inventory_item_names: Vec<String>,
+    /// The average rating of the gear the player wears.
+    pub item_rating: Option<i64>,
     pub abilities: Vec<u64>,
+    /// The effects on the player, as the simulation names them: the name of
+    /// the effect's ability, hashed by [`play::rotation::ability`].
+    pub effects: Vec<u64>,
+    pub effect_tags: Vec<i64>,
     /// Completed quest record IDs (`qst.*`).
     pub completed_quests: Vec<u64>,
     /// Active quest record IDs mapped to their current step number.
     pub active_quests: HashMap<u64, i64>,
     /// Active quest variable IDs mapped to their integer values.
     pub quest_variables: HashMap<u64, i64>,
-    /// Unlocked companion or contact record IDs (`nco.*`, `npc.*`, or spec IDs).
+    /// Unlocked companions, by their `npc.*` spec or their `nco.*` contact.
     pub unlocked_contacts: Vec<u64>,
-    /// Contact or companion influence totals keyed by record ID.
+    /// Influence totals, by the same ids.
     pub contact_influence: HashMap<u64, i64>,
     /// Character Force alignment points (positive for Light, negative for Dark).
-    pub alignment: i64,
+    pub alignment: Option<i64>,
+    /// The combat styles the character has (`class.pc.advanced.*`).
+    pub combat_styles: Option<Vec<u64>>,
+    /// Whether the character may choose one more combat style.
+    pub can_add_style: Option<bool>,
+    pub walking: Option<bool>,
+    pub resting: Option<bool>,
     /// Active world-event tags (for example `"Rakghoul_Alderaan"` or `"all"`).
     pub active_world_events: Vec<String>,
     /// Active world-event record IDs (`wev.*`).
@@ -104,11 +218,6 @@ pub struct PlayerContext {
 }
 
 impl PlayerContext {
-    fn has_item(&self, item_id: u64, equipped_only: bool) -> bool {
-        self.equipped_items.contains(&item_id)
-            || (!equipped_only && self.inventory_items.contains(&item_id))
-    }
-
     /// Returns `true` if `quest_id` is in the completed quest set.
     pub fn is_quest_completed(&self, quest_id: u64) -> bool {
         self.completed_quests.contains(&quest_id)
@@ -116,28 +225,19 @@ impl PlayerContext {
 
     /// The value of a quest variable: what was stored for it, else what the
     /// character's missions say when it is one of the terms the game works
-    /// out (on the mission, finished it, neither), else 0. Whether the
-    /// character could be given a mission is not worked out.
-    pub fn quest_variable(&self, id: u64) -> i64 {
+    /// out (on the mission, finished it, neither). `None` when nothing says.
+    fn quest_variable(&self, id: u64) -> Option<i64> {
         if let Some(value) = self.quest_variables.get(&id) {
-            return *value;
+            return Some(*value);
         }
-        let quest = 0xe000_0000_0000_0000 | (id >> 16);
-        let (held, done) = (
-            self.active_quests.contains_key(&quest),
-            self.is_quest_completed(quest),
-        );
-        i64::from(match id & 0xffff {
+        let quest = quest_of_variable(id);
+        let (held, done) = (self.has_active_quest(quest), self.is_quest_completed(quest));
+        Some(i64::from(match id & 0xffff {
             qst::QUEST_TERM_HELD => held,
             qst::QUEST_TERM_COMPLETED => done,
             qst::QUEST_TERM_NOT_STARTED => !held && !done,
-            _ => false,
-        })
-    }
-
-    /// Returns the current step number for an active quest, if any.
-    pub fn quest_step(&self, quest_id: u64) -> Option<i64> {
-        self.active_quests.get(&quest_id).copied()
+            _ => return None,
+        }))
     }
 
     /// Returns `true` if `quest_id` is currently active in the quest log.
@@ -157,25 +257,6 @@ impl PlayerContext {
             .get(&contact_id)
             .copied()
             .unwrap_or(0)
-    }
-
-    /// Maps Force alignment points to a SWTOR alignment rank in `-5..=5`.
-    pub fn alignment_rank(&self) -> i64 {
-        let abs = self.alignment.abs();
-        let tier = if abs >= 10_000 {
-            5
-        } else if abs >= 7_500 {
-            4
-        } else if abs >= 5_000 {
-            3
-        } else if abs >= 2_500 {
-            2
-        } else if abs >= 1_000 {
-            1
-        } else {
-            0
-        };
-        if self.alignment < 0 { -tier } else { tier }
     }
 
     /// Returns `true` when the given world event ID or record name matches an
@@ -202,6 +283,15 @@ impl PlayerContext {
         }
         false
     }
+
+    fn place(&self) -> Option<Place> {
+        self.area_id.and_then(Place::of)
+    }
+}
+
+/// The quest a quest variable belongs to.
+fn quest_of_variable(variable: u64) -> u64 {
+    0xe000_0000_0000_0000 | (variable >> 16)
 }
 
 /// The name of a discipline's `dis.*` record, from the install names of its
@@ -214,6 +304,69 @@ pub fn discipline_record(advanced: &str, key: &str) -> String {
     format!("dis.{advanced}.{key}")
 }
 
+/// The name of a class's `class.pc.*` record, from either of the names
+/// OpenHero uses for it: the Jedi Consular's record is `jedi_wizard`.
+pub fn class_record(class: &str) -> String {
+    let class = class.strip_prefix("class.pc.").unwrap_or(class);
+    format!(
+        "class.pc.{}",
+        crate::classes::ClassRoster::roster_story_key(class)
+    )
+}
+
+/// The name of a combat style's `class.pc.advanced.*` record: the Sage's is
+/// `force_wizard`.
+pub fn style_record(advanced: &str) -> String {
+    format!(
+        "class.pc.advanced.{}",
+        crate::classes::ClassRoster::roster_advanced_key(advanced)
+    )
+}
+
+/// A test, or a whole condition, that could not be worked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unknown {
+    /// The name of the record that holds the test.
+    record: String,
+    why: String,
+}
+
+impl std::fmt::Display for Unknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.record, self.why)
+    }
+}
+
+/// What a test came to. `holds` is a guess when `unknown` says why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Answer {
+    holds: bool,
+    unknown: Option<Unknown>,
+}
+
+/// One test's result: the answer, or a guess and why it is one.
+type Tested = Result<bool, (bool, String)>;
+
+/// Where the evaluator reads the game's records.
+trait Records {
+    fn record(&self, id: u64) -> Option<(String, Fields)>;
+    fn name(&self, id: u64) -> Option<String>;
+    /// The record of the quest with this text id.
+    fn quest_of_text(&self, text: u64) -> Option<u64>;
+
+    /// The value a quest variable starts at, where its quest gives one.
+    fn starting_value(&self, variable: u64) -> Option<i64> {
+        let (_, fields) = self.record(quest_of_variable(variable))?;
+        qst::read(&fields)?.default_of(variable)
+    }
+
+    /// The companion a contact stands for.
+    fn companion_of_contact(&self, contact: u64) -> Option<u64> {
+        let (_, fields) = self.record(contact)?;
+        id_of(&fields.fields, CONTACT_NPC_SPEC)
+    }
+}
+
 /// The record that links each quest's text id to its record, and the map in
 /// it that does.
 const QUEST_LINKS_RECORD: &str = "qstSharedInformationPrototype";
@@ -222,16 +375,10 @@ const QUEST_LINKS: u64 = 0x4000_0034_b21e_56a2;
 /// Each quest's record id by the quest's text id (`fmt_swtor::qst::TITLE`),
 /// read once.
 fn quest_owners(install: &Install, catalog: &PrototypeCatalog) -> &'static HashMap<u64, u64> {
-    static OWNERS: std::sync::OnceLock<HashMap<u64, u64>> = std::sync::OnceLock::new();
+    static OWNERS: OnceLock<HashMap<u64, u64>> = OnceLock::new();
     OWNERS.get_or_init(|| {
         let fields = catalog.fields_by_name(install, QUEST_LINKS_RECORD).ok();
-        let links = fields.as_ref().and_then(|f| {
-            f.fields
-                .iter()
-                .find(|f| f.id == QUEST_LINKS)
-                .map(|f| &f.value)
-        });
-        match links {
+        match fields.as_ref().and_then(|f| get(&f.fields, QUEST_LINKS)) {
             Some(Value::Map(entries)) => entries
                 .iter()
                 .filter_map(|(text, quest)| Some((int_value(text)? as u64, ref_id(quest)?)))
@@ -241,296 +388,947 @@ fn quest_owners(install: &Install, catalog: &PrototypeCatalog) -> &'static HashM
     })
 }
 
-/// A quest variable's id as the character's log holds it. A `cnd.*` record
-/// names the quest by its text id, and the log by its record. Both keep the
-/// variable's own number in the low 16 bits.
-fn log_variable_id(id: u64, owners: &HashMap<u64, u64>) -> u64 {
-    owners
-        .get(&(id & !0xffff))
-        .map_or(id, |quest| quest << 16 | (id & 0xffff))
+struct InstallRecords<'a> {
+    install: &'a Install,
+    catalog: &'a PrototypeCatalog,
 }
 
-/// Rewrites the quest variables a `cnd.*` record tests to the log's ids
-/// ([`log_variable_id`]).
-fn use_quest_records(fields: &mut [Field], owners: &HashMap<u64, u64>) {
-    fn rewrite(value: &mut Value, owners: &HashMap<u64, u64>) {
-        if let Value::Ref(id) | Value::Ref2(id) = value {
-            *id = log_variable_id(*id, owners);
-        }
+/// A lookup that reads a whole record is remembered, since the same few are
+/// asked for again for every spawner of an area.
+fn remembered(
+    cache: &'static OnceLock<Mutex<HashMap<u64, Option<u64>>>>,
+    id: u64,
+    read: impl FnOnce() -> Option<u64>,
+) -> Option<u64> {
+    let cache = cache.get_or_init(Default::default);
+    if let Some(known) = cache.lock().ok().and_then(|c| c.get(&id).copied()) {
+        return known;
     }
-    for field in fields {
-        match (field.id, &mut field.value) {
-            (CND_GLOBAL_VARIABLE_ID, value) => rewrite(value, owners),
-            (CND_QUEST_VARIABLE_LIST, Value::List(items)) => {
-                items.iter_mut().for_each(|item| rewrite(item, owners));
-            }
-            (known::CND_CONDITIONS, Value::List(items)) => {
-                for item in items {
-                    if let Value::Object(clause) = item {
-                        use_quest_records(clause, owners);
-                    }
-                }
-            }
-            _ => {}
-        }
+    let value = read();
+    if let Ok(mut c) = cache.lock() {
+        c.insert(id, value);
+    }
+    value
+}
+
+impl Records for InstallRecords<'_> {
+    fn record(&self, id: u64) -> Option<(String, Fields)> {
+        self.catalog.fields_and_name_by_id(self.install, id).ok()
+    }
+
+    fn name(&self, id: u64) -> Option<String> {
+        self.catalog.name_by_id(self.install, id)
+    }
+
+    fn quest_of_text(&self, text: u64) -> Option<u64> {
+        quest_owners(self.install, self.catalog).get(&text).copied()
+    }
+
+    fn starting_value(&self, variable: u64) -> Option<i64> {
+        static STARTS: OnceLock<Mutex<HashMap<u64, Option<u64>>>> = OnceLock::new();
+        remembered(&STARTS, variable, || {
+            let (_, fields) = self.record(quest_of_variable(variable))?;
+            Some(qst::read(&fields)?.default_of(variable)? as u64)
+        })
+        .map(|n| n as i64)
+    }
+
+    fn companion_of_contact(&self, contact: u64) -> Option<u64> {
+        static COMPANIONS: OnceLock<Mutex<HashMap<u64, Option<u64>>>> = OnceLock::new();
+        remembered(&COMPANIONS, contact, || {
+            id_of(&self.record(contact)?.1.fields, CONTACT_NPC_SPEC)
+        })
     }
 }
 
-/// Evaluates a `cnd.*` condition object by its GOM id using `catalog` to
-/// resolve the root record, any `cndNestedConditionalId` references, and any
-/// referenced world-event or quest names.
+/// Records from a [`PrototypeSource`], for the reader of a character's kit.
+/// Such a source has no list of quests, so quest variables stay unknown there.
+struct SourceRecords<'a, S: PrototypeSource + ?Sized>(&'a S);
+
+impl<S: PrototypeSource + ?Sized> Records for SourceRecords<'_, S> {
+    fn record(&self, id: u64) -> Option<(String, Fields)> {
+        self.0.fields_and_name_by_id(id).ok()
+    }
+
+    fn name(&self, id: u64) -> Option<String> {
+        self.record(id).map(|(name, _)| name)
+    }
+
+    fn quest_of_text(&self, _text: u64) -> Option<u64> {
+        None
+    }
+}
+
+/// Whether the `cnd.*` record `condition_id` holds, for a caller where a
+/// refusal could block a story. A test that cannot be worked out is logged
+/// once with its record's name, and a guess takes its place. The guess is that
+/// a test nothing works out is met, and that a player whose value is not known
+/// does not have it. `None` when the install does not hold the record.
 pub fn evaluate_by_id(
     install: &Install,
     catalog: &PrototypeCatalog,
     condition_id: u64,
     ctx: &PlayerContext,
 ) -> Option<bool> {
-    let owners = quest_owners(install, catalog);
-    let (name, mut fields) = catalog.fields_and_name_by_id(install, condition_id).ok()?;
-    use_quest_records(&mut fields.fields, owners);
-    Some(evaluate_fields(
-        &fields,
-        Some(&name),
-        ctx,
-        &mut |nested_id| {
-            let (nn, mut nf) = catalog.fields_and_name_by_id(install, nested_id).ok()?;
-            use_quest_records(&mut nf.fields, owners);
-            Some((Some(nn), nf))
-        },
-        &mut |ref_id| catalog.name_by_id(install, ref_id),
-    ))
+    let records = InstallRecords { install, catalog };
+    let (name, fields) = records.record(condition_id)?;
+    let answer = evaluate(&name, &fields, ctx, &records, 0);
+    if let Some(unknown) = &answer.unknown {
+        log_once(
+            &unknown.to_string(),
+            if answer.holds { "met" } else { "not met" },
+        );
+    }
+    Some(answer.holds)
 }
 
-/// Fields a `cnd.*` record carries that test nothing: its own name and text,
-/// how it is cached, and which kinds of test it holds.
-const NOT_A_TEST: [u64; 9] = [
-    0x4000_0000_28cf_666a, // utlTemplateId
-    0x4000_0049_0b57_e470, // strLocalizedTextRetrieverExpectedVersionByVariant
-    0x4000_0049_0b57_e471, // strLocalizedTextRetrieverDesignModeTextByVariant
-    0x4000_0043_bd2c_c2c4, // cndTypeBitSet
-    0x4000_0044_8d60_c770, // cndTypeBitList
-    0x4000_0044_8d60_c771, // cndIsServerCacheable
-    0x4000_0044_8f1a_ac70, // cndIsClientCacheable
-    0x4000_0044_03a9_ce02, // cndIsTimeLimited
-    0x4000_0046_2dbe_4982, // cndConditionalTargetCharacterType: one value in every record
-];
-
 /// [`evaluate_by_id`] for a caller that must not act on a guess: an error
-/// says what could not be worked out ([`evaluate_known_fields`]).
+/// says which record could not be worked out, and why.
 pub fn evaluate_known_by_id(
     install: &Install,
     catalog: &PrototypeCatalog,
     condition_id: u64,
     ctx: &PlayerContext,
 ) -> Result<bool, String> {
-    let owners = quest_owners(install, catalog);
-    let mut read = |id: u64| {
-        let (name, mut fields) = catalog.fields_and_name_by_id(install, id).ok()?;
-        use_quest_records(&mut fields.fields, owners);
-        Some((Some(name), fields))
-    };
-    let (name, fields) =
-        read(condition_id).ok_or_else(|| format!("no record {condition_id:#018x}"))?;
-    evaluate_known_fields(&fields, name.as_deref(), ctx, &mut read, &mut |id| {
-        catalog.name_by_id(install, id)
-    })
+    known_answer(condition_id, ctx, &InstallRecords { install, catalog })
 }
 
-/// [`evaluate_fields`], but an error when any part of the condition cannot be
-/// worked out. [`evaluate_fields`] passes over a test it does not know, which
-/// then counts as met. Here such a test, a guessed one, and one about
-/// something `ctx` does not hold all make the whole condition unknown.
-pub fn evaluate_known_fields(
-    fields: &Fields,
-    record_name: Option<&str>,
+/// [`evaluate_known_by_id`] for records that come from a [`PrototypeSource`].
+/// It logs a condition that could not be worked out once.
+pub fn evaluate_known_in<S: PrototypeSource + ?Sized>(
+    source: &S,
+    condition_id: u64,
     ctx: &PlayerContext,
-    resolve_nested: &mut impl FnMut(u64) -> Option<(Option<String>, Fields)>,
-    resolve_name: &mut impl FnMut(u64) -> Option<String>,
 ) -> Result<bool, String> {
-    check_known(fields, record_name, ctx, resolve_nested, resolve_name, 0)?;
-    Ok(evaluate_fields(
-        fields,
-        record_name,
-        ctx,
-        resolve_nested,
-        resolve_name,
-    ))
+    let answer = known_answer(condition_id, ctx, &SourceRecords(source));
+    if let Err(why) = &answer {
+        log_once(why, "not met");
+    }
+    answer
 }
 
-fn check_known(
+fn known_answer(id: u64, ctx: &PlayerContext, records: &dyn Records) -> Result<bool, String> {
+    let (name, fields) = records
+        .record(id)
+        .ok_or_else(|| format!("no record {id:#018x}"))?;
+    let answer = evaluate(&name, &fields, ctx, records, 0);
+    match answer.unknown {
+        None => Ok(answer.holds),
+        Some(unknown) => Err(unknown.to_string()),
+    }
+}
+
+/// Logs a test that could not be worked out, once per record and reason.
+fn log_once(why: &str, taken: &str) {
+    static TOLD: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    if TOLD
+        .get_or_init(Default::default)
+        .lock()
+        .is_ok_and(|mut told| told.insert(why.to_string()))
+    {
+        eprintln!("condition {why}. The condition is taken as {taken}.");
+    }
+}
+
+/// How a record joins its tests.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Logic {
+    All,
+    Any,
+    One,
+}
+
+fn evaluate(
+    record: &str,
     fields: &Fields,
-    record_name: Option<&str>,
     ctx: &PlayerContext,
-    resolve_nested: &mut impl FnMut(u64) -> Option<(Option<String>, Fields)>,
-    resolve_name: &mut impl FnMut(u64) -> Option<String>,
+    records: &dyn Records,
     depth: usize,
-) -> Result<(), String> {
-    let mut clauses: Vec<&[Field]> = Vec::new();
-    for field in &fields.fields {
-        match (field.id, &field.value) {
-            (known::CND_LOGIC, v) if !matches!(int_value(v), Some(1..=3)) => {
-                return Err("an unknown way to combine its tests".to_string());
-            }
-            (known::CND_CONDITIONS, Value::List(items)) => {
-                for item in items {
-                    let Value::Object(clause) = item else {
-                        return Err("a test that is not an object".to_string());
-                    };
-                    clauses.push(clause);
+) -> Answer {
+    let unknown = |holds: bool, why: String| Answer {
+        holds,
+        unknown: Some(Unknown {
+            record: record.to_string(),
+            why,
+        }),
+    };
+    let logic = match int_of(&fields.fields, known::CND_LOGIC).unwrap_or(1) {
+        1 => Logic::All,
+        2 => Logic::Any,
+        3 => Logic::One,
+        n => return unknown(true, format!("way {n} to join its tests is not known")),
+    };
+    let tests = match get(&fields.fields, known::CND_CONDITIONS) {
+        Some(Value::List(tests)) if !tests.is_empty() => tests,
+        _ => return unknown(true, "it holds no test".to_string()),
+    };
+
+    let mut answers: Vec<Answer> = Vec::with_capacity(tests.len());
+    for test in tests {
+        let Value::Object(clause) = test else {
+            answers.push(unknown(true, "a test that is not an object".to_string()));
+            continue;
+        };
+        let mut answer = match int_of(clause, known::CND_CONDITION_TYPE).unwrap_or(1) {
+            KIND_NESTED => match id_of(clause, known::CND_NESTED_CONDITIONAL_ID) {
+                None => unknown(true, "a nested condition with no id".to_string()),
+                Some(_) if depth >= MAX_NESTING_DEPTH => {
+                    unknown(true, "its conditions are nested too deeply".to_string())
                 }
-            }
-            _ => {}
+                Some(id) => match records.record(id) {
+                    Some((name, nested)) => evaluate(&name, &nested, ctx, records, depth + 1),
+                    None => unknown(true, format!("no nested record {id:#018x}")),
+                },
+            },
+            kind => match test_clause(kind, clause, ctx, records) {
+                Ok(holds) => Answer {
+                    holds,
+                    unknown: None,
+                },
+                Err((guess, why)) => unknown(guess, why),
+            },
+        };
+        answer.holds ^= flag(clause, known::CND_NEGATE);
+        // One known answer can settle the rest, so nested records after it
+        // are not read.
+        let settles = answer.unknown.is_none()
+            && match logic {
+                Logic::All => !answer.holds,
+                Logic::Any => answer.holds,
+                Logic::One => false,
+            };
+        if settles {
+            return answer;
         }
+        answers.push(answer);
     }
-    if clauses.is_empty() {
-        clauses.push(&fields.fields);
+    let met = answers.iter().filter(|a| a.holds).count();
+    Answer {
+        holds: match logic {
+            Logic::All => met == answers.len(),
+            Logic::Any => met > 0,
+            Logic::One => met == 1,
+        },
+        unknown: answers.into_iter().find_map(|a| a.unknown),
     }
-    for clause in clauses {
-        check_known_clause(
-            clause,
-            record_name,
-            ctx,
-            resolve_nested,
-            resolve_name,
-            depth,
-        )?;
-    }
-    Ok(())
 }
 
-fn check_known_clause(
-    clause: &[Field],
-    record_name: Option<&str>,
-    ctx: &PlayerContext,
-    resolve_nested: &mut impl FnMut(u64) -> Option<(Option<String>, Fields)>,
-    resolve_name: &mut impl FnMut(u64) -> Option<String>,
-    depth: usize,
-) -> Result<(), String> {
-    // A record leaves out a value that is its field's default.
-    let has = |id: u64| clause.iter().any(|f| f.id == id && !is_unset(&f.value));
-    // A test's fields only mean something together.
-    let whole = |ids: &[u64]| {
-        if ids.iter().all(|id| has(*id)) {
-            Ok(())
+// The kinds of test, by their number in `cndConditionType`.
+const KIND_FORCE_ALIGNMENT: i64 = 1;
+const KIND_REPUTATION: i64 = 2;
+const KIND_INFLUENCE: i64 = 3;
+const KIND_GLOBAL_VARIABLE: i64 = 4;
+const KIND_HAS_ITEMS: i64 = 5;
+const KIND_SUMMONED_COMPANION: i64 = 6;
+const KIND_CONTACT_STATUS: i64 = 7;
+const KIND_VALOR_RANK: i64 = 8;
+const KIND_CLASS: i64 = 9;
+const KIND_FACTION: i64 = 10;
+const KIND_WITH_EFFECT: i64 = 11;
+const KIND_NESTED: i64 = 20;
+const KIND_HAS_CONTACT: i64 = 21;
+const KIND_FLASHPOINT_DIFFICULTY: i64 = 22;
+const KIND_RAID_DIFFICULTY: i64 = 23;
+const KIND_PAID_PERMISSION: i64 = 25;
+const KIND_LEVEL: i64 = 27;
+const KIND_ACHIEVEMENT: i64 = 28;
+const KIND_SERVER_ALIGNMENT: i64 = 31;
+const KIND_COMMAND_RANK: i64 = 32;
+const KIND_MATCHES_SERVER_ALIGNMENT: i64 = 33;
+const KIND_ACTIVITY_HIGHLIGHT: i64 = 34;
+const KIND_DISCIPLINE: i64 = 35;
+const KIND_WORLD_EVENT: i64 = 38;
+const KIND_DATE_TIME: i64 = 42;
+const KIND_AREA: i64 = 44;
+const KIND_PHASE_TYPE: i64 = 46;
+const KIND_AREA_FOCUS: i64 = 48;
+const KIND_SUBSCRIPTION: i64 = 49;
+const KIND_ITEM_RATING: i64 = 50;
+const KIND_DAY_OF_THE_WEEK: i64 = 51;
+const KIND_CONQUEST: i64 = 52;
+const KIND_ENTITLEMENT: i64 = 59;
+const KIND_TEST_SERVER: i64 = 60;
+const KIND_GROUP_LEADER: i64 = 61;
+const KIND_APARTMENT_KEY: i64 = 62;
+const KIND_APARTMENT_OWNER: i64 = 63;
+const KIND_GUILD_APARTMENT: i64 = 64;
+const KIND_WARZONE_TEAM: i64 = 66;
+const KIND_GUILD_GROUP: i64 = 69;
+const KIND_GUILD_LEVEL: i64 = 70;
+const KIND_GUILD_PERK: i64 = 72;
+const KIND_GUILD_PERK_TAG: i64 = 73;
+const KIND_ABILITY: i64 = 74;
+const KIND_TALENT: i64 = 75;
+const KIND_PVP_CHALLENGE: i64 = 76;
+const KIND_BIND_POINT: i64 = 77;
+const KIND_LEVEL_LOWERED: i64 = 78;
+const KIND_IN_GUILD: i64 = 79;
+const KIND_LOOT_DISCIPLINE: i64 = 87;
+const KIND_REPUTATION_CAP: i64 = 88;
+const KIND_STORE_CONNECTED: i64 = 90;
+const KIND_CONQUEST_PLANET: i64 = 91;
+const KIND_CONQUEST_REVIEW: i64 = 92;
+const KIND_SEASON: i64 = 93;
+const KIND_SEASON_OBJECTIVE: i64 = 94;
+const KIND_SEASON_LEVEL: i64 = 95;
+const KIND_SEASON_OBJECTIVE_CAP: i64 = 98;
+const KIND_CAN_ADD_STYLE: i64 = 101;
+const KIND_HAS_STYLE: i64 = 102;
+const KIND_ACTIVE_QUEST_COUNT: i64 = 104;
+const KIND_PVP_SEASON: i64 = 105;
+const KIND_PVP_SEASON_OBJECTIVE: i64 = 106;
+const KIND_SUMMONED_ROLE: i64 = 110;
+const KIND_QUEST_ELIGIBLE_COUNT: i64 = 116;
+const KIND_QUEST_ELIGIBLE: i64 = 117;
+const KIND_ON_QUEST: i64 = 118;
+const KIND_COMPLETED_QUEST: i64 = 119;
+const KIND_ACTIVE_COMPANION: i64 = 120;
+const KIND_ACTIVE_ROLE: i64 = 121;
+const KIND_OBSERVABLE_EFFECT: i64 = 123;
+const KIND_WALKING: i64 = 124;
+const KIND_IS_COMPANION: i64 = 125;
+const KIND_IS_PLAYER: i64 = 127;
+const KIND_IS_PET: i64 = 128;
+const KIND_IN_GROUP: i64 = 131;
+const KIND_GROUP_FINDER_QUEUE: i64 = 132;
+const KIND_GROUP_FINDER_GROUP: i64 = 134;
+const KIND_CONTENT_DIFFICULTY: i64 = 136;
+const KIND_LANGUAGE: i64 = 142;
+const KIND_CHARACTER_TYPE: i64 = 144;
+const KIND_RESTING: i64 = 145;
+
+/// What a kind of test asks about that OpenHero has no state for, or that no
+/// caller can say. These tests are refused by name.
+fn refused(kind: i64) -> &'static str {
+    match kind {
+        29 => "how much of a currency the player has",
+        37 => "whether the player may travel to a shared phase",
+        40 => "whether a legacy unlock is owned",
+        41 => "how much of the shop currency the player has",
+        45 => "whether the player is in a phase",
+        47 => "whether a collection item is unlocked",
+        53 => "the summoned companion's level",
+        67 => "whether a stronghold room is open",
+        81 => "the player's crew skills",
+        82 | 86 => "an item that is still in a loot window",
+        83 => "how much room is left in the inventory",
+        84 | 99 | 103 => "the item worn in one slot",
+        85 => "loot the player was unlucky with",
+        89 => "whether the player is on a mission of one category",
+        97 => "a timed run",
+        100 => "whether a combat style can be swapped for its mirror",
+        111 => "whether the player has a ship",
+        112 | 122 => "whether the player is on a chapter mission",
+        113 => "how long the character has been played",
+        114 => "whether a stronghold was bought",
+        115 => "a weekly currency limit",
+        126 => "whether the target is one kind of object",
+        129 => "the player's body type",
+        130 => "how far the player is through a story era",
+        133 => "when the player last logged in",
+        143 => "whether the player is on a taxi",
+        _ => "something OpenHero does not know",
+    }
+}
+
+/// Runs one test. An error holds a guess and why the answer is not known.
+fn test_clause(kind: i64, clause: &[Field], ctx: &PlayerContext, records: &dyn Records) -> Tested {
+    let int = |id: u64| int_of(clause, id).unwrap_or(0);
+    // A comparison that is left out is the first one, "not equal to".
+    let op = |id: u64| int_of(clause, id).unwrap_or(1);
+    let reference = |id: u64| id_of(clause, id);
+    // The answer when the caller filled in what the test needs, else the same
+    // answer as a guess.
+    let given = |fact: Fact, holds: bool| {
+        if ctx.filled.contains(&fact) {
+            Ok(holds)
         } else {
-            Err(format!("part of test {:#018x} is left out", ids[0]))
+            Err((
+                holds,
+                format!("the caller did not say what the player's {fact:?} are"),
+            ))
         }
     };
-    let player = |held: bool, what: &str| {
-        if held {
-            Ok(())
+    let not_known = |what: &str| (false, format!("the player's {what} is not known"));
+    let is_companion = |contact: u64| {
+        ctx.summoned_companion_id.is_some_and(|summoned| {
+            summoned == contact || records.companion_of_contact(contact) == Some(summoned)
+        })
+    };
+    let has_contact = |contact: u64| {
+        ctx.has_contact(contact)
+            || records
+                .companion_of_contact(contact)
+                .is_some_and(|c| ctx.has_contact(c))
+    };
+    let influence = |contact: u64| {
+        let id = if ctx.contact_influence.contains_key(&contact) {
+            contact
         } else {
-            Err(format!("the player's {what} is not known"))
+            records.companion_of_contact(contact).unwrap_or(contact)
+        };
+        ctx.contact_influence(id)
+    };
+    let in_stronghold = || match ctx.area_id {
+        Some(_) => Ok(ctx.place() == Some(Place::Stronghold)),
+        None => Err((true, "the player's area is not known".to_string())),
+    };
+
+    match kind {
+        KIND_FORCE_ALIGNMENT => {
+            let points = ctx.alignment.ok_or_else(|| not_known("alignment"))?;
+            let target = int(CND_FORCE_ALIGNMENT_VALUE);
+            // This comparison has an order of its own: darker than, at least
+            // as dark, equal, at least as light, lighter than.
+            match op(CND_FORCE_ALIGNMENT_COMPARISON) {
+                1 => Ok(points < target),
+                2 => Ok(points <= target),
+                3 => Ok(points == target),
+                4 => Ok(points >= target),
+                5 => Ok(points > target),
+                n => Err((true, format!("alignment comparison {n} is not known"))),
+            }
+        }
+        KIND_INFLUENCE => {
+            let contact = reference(CND_INFLUENCE_CONTACT_ID).or(ctx.summoned_companion_id);
+            let target = match reference(CND_INFLUENCE_COMPARE_CONTACT_ID) {
+                Some(other) => influence(other),
+                None => int(CND_INFLUENCE_VALUE),
+            };
+            given(
+                Fact::Companions,
+                compare(
+                    contact.map_or(0, influence),
+                    target,
+                    op(CND_INFLUENCE_COMPARISON),
+                )?,
+            )
+        }
+        KIND_GLOBAL_VARIABLE => test_variable(clause, ctx, records),
+        KIND_HAS_ITEMS => test_items(clause, ctx, records),
+        KIND_SUMMONED_COMPANION | KIND_ACTIVE_COMPANION => {
+            let field = if kind == KIND_ACTIVE_COMPANION {
+                CND_CONDITIONAL_ID
+            } else {
+                known::CND_SUMMONED_COMPANION_ID
+            };
+            given(
+                Fact::Companions,
+                // With no companion named, any companion will do.
+                match reference(field) {
+                    Some(contact) => is_companion(contact),
+                    None => ctx.summoned_companion_id.is_some(),
+                },
+            )
+        }
+        KIND_CONTACT_STATUS => {
+            let contact = reference(CND_CONTACT_STATUS_CONTACT_ID)
+                .ok_or_else(|| (false, "a contact with no id".to_string()))?;
+            test_contact_status(clause, has_contact(contact))
+                .and_then(|h| given(Fact::Companions, h))
+        }
+        KIND_HAS_CONTACT => {
+            let contact = reference(CND_HAS_CONTACT_ID)
+                .ok_or_else(|| (true, "a contact with no id".to_string()))?;
+            given(Fact::Companions, has_contact(contact))
+        }
+        KIND_SUMMONED_ROLE | KIND_ACTIVE_ROLE => given(
+            Fact::Companions,
+            ctx.companion_role
+                .is_some_and(|role| role as i64 == int(CND_TARGET_ROLE)),
+        ),
+        KIND_CLASS => test_class(clause, ctx),
+        KIND_FACTION => {
+            let mine = if flag(clause, CND_OF_FACTION_USE_CURRENT) {
+                ctx.current_faction.or(ctx.faction)
+            } else {
+                ctx.faction
+            };
+            Ok(mine.ok_or_else(|| not_known("faction"))? == int(known::CND_OF_FACTION))
+        }
+        KIND_WITH_EFFECT | KIND_OBSERVABLE_EFFECT => test_effects(clause, ctx, records),
+        KIND_LEVEL => {
+            if ctx.level == 0 {
+                return Err(not_known("level"));
+            }
+            compare(
+                i64::from(ctx.level),
+                int(known::CND_TARGET_LEVEL),
+                op(known::CND_LEVEL_OP),
+            )
+        }
+        KIND_LEVEL_LOWERED => ctx.level_lowered.ok_or_else(|| {
+            (
+                true,
+                "whether the area lowers the player's level is not known".into(),
+            )
+        }),
+        KIND_DISCIPLINE | KIND_LOOT_DISCIPLINE => {
+            // Loot is only ever picked for the discipline the player uses.
+            let mine = ctx.discipline_id.ok_or_else(|| not_known("discipline"))?;
+            Ok(reference(known::CND_DISCIPLINE_ID) == Some(mine))
+        }
+        KIND_WORLD_EVENT => {
+            let event = reference(CND_WEV_EVENT_ID)
+                .ok_or_else(|| (true, "a world event with no id".to_string()))?;
+            given(
+                Fact::Events,
+                ctx.has_world_event(Some(event), records.name(event).as_deref()),
+            )
+        }
+        KIND_DATE_TIME => compare(
+            now_ms_since_1601(),
+            int(CND_TARGET_DATE_TIME),
+            op(CND_IS_DATE_TIME_OP),
+        ),
+        KIND_DAY_OF_THE_WEEK => {
+            Ok(day_of_the_week(now_ms_since_1601()) == int(CND_DAY_OF_THE_WEEK))
+        }
+        KIND_AREA => {
+            let here = ctx.area_id.ok_or_else(|| not_known("area"))?;
+            Ok(reference(known::CND_AREA_ID) == Some(here))
+        }
+        KIND_PHASE_TYPE => {
+            let wanted = op(CND_PHASE_TYPE);
+            if ctx.area_id.is_none() {
+                return Err((true, "the player's area is not known".to_string()));
+            }
+            // The phases inside an open planet are not told apart.
+            if matches!(wanted, 1..=3 | 14) {
+                return Err((
+                    true,
+                    "whether the player is in a phase is not known".to_string(),
+                ));
+            }
+            Ok(match ctx.place() {
+                None => false,
+                Some(Place::Flashpoint) => wanted == 4,
+                Some(Place::Warzone) => matches!(wanted, 5 | 15),
+                Some(Place::SpaceMission) => wanted == 6,
+                Some(Place::Operation) => wanted == 7,
+                Some(Place::Ship) => matches!(wanted, 8 | 9),
+                Some(Place::Starfighter) => wanted == 10,
+                Some(Place::Arena) => wanted == 11,
+                Some(Place::Stronghold) => wanted == 12,
+                Some(Place::Flagship) => wanted == 13,
+            })
+        }
+        // OpenHero is played alone, and its flashpoints run in story mode, so
+        // one is always at the "solo" difficulty (3). Elsewhere there is none.
+        KIND_FLASHPOINT_DIFFICULTY => {
+            ctx.area_id.ok_or_else(|| not_known("area"))?;
+            let now = if ctx.place() == Some(Place::Flashpoint) {
+                3
+            } else {
+                6
+            };
+            Ok(op(CND_FLASHPOINT_DIFFICULTY) == now)
+        }
+        // An operation runs in its story mode for eight players (1).
+        KIND_RAID_DIFFICULTY => {
+            ctx.area_id.ok_or_else(|| not_known("area"))?;
+            Ok(ctx.place() == Some(Place::Operation) && int(CND_RAID_DIFFICULTY) == 1)
+        }
+        // The open world's own difficulty is story (1), veteran (2) or master
+        // (3). OpenHero only has story.
+        KIND_CONTENT_DIFFICULTY => compare(
+            1,
+            int(CND_CONDITIONAL_INTEGER),
+            op(CND_CONDITIONAL_COMPARISON_OP),
+        ),
+        // Every OpenHero character is a standard one (1), and not one made for
+        // a Master Mode challenge (2).
+        KIND_CHARACTER_TYPE => Ok(op(CND_CHARACTER_TYPE) == 1),
+        KIND_ITEM_RATING => compare(
+            ctx.item_rating.ok_or_else(|| not_known("item rating"))?,
+            int(CND_ITEM_RATING),
+            op(CND_ITEM_RATING_OP),
+        ),
+        KIND_ABILITY | KIND_TALENT => {
+            let field = if kind == KIND_TALENT {
+                CND_TALENT_ID
+            } else {
+                known::CND_ABILITY_ID
+            };
+            let id = reference(field).ok_or_else(|| (true, "an ability with no id".to_string()))?;
+            if ctx.abilities.contains(&id) {
+                return Ok(true);
+            }
+            // A character's kit holds its class's abilities. A species' own
+            // abilities, a mount and the like are learned elsewhere.
+            if let Some(name) = records.name(id)
+                && ["abl.racials.", "abl.player."]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+            {
+                return Err((
+                    false,
+                    format!("whether the player learned {name} is not known"),
+                ));
+            }
+            given(Fact::Abilities, false)
+        }
+        KIND_CAN_ADD_STYLE => ctx.can_add_style.ok_or_else(|| {
+            (
+                true,
+                "whether the player may add a combat style is not known".into(),
+            )
+        }),
+        KIND_HAS_STYLE => {
+            let styles = ctx
+                .combat_styles
+                .as_ref()
+                .ok_or_else(|| (true, "the player's combat styles are not known".to_string()))?;
+            Ok(reference(CND_TARGET_ADVANCED_CLASS).is_some_and(|id| styles.contains(&id)))
+        }
+        KIND_ON_QUEST | KIND_COMPLETED_QUEST => {
+            let quest = reference(CND_CONDITIONAL_ID)
+                .ok_or_else(|| (false, "a mission with no id".to_string()))?;
+            given(
+                Fact::Missions,
+                if kind == KIND_ON_QUEST {
+                    ctx.has_active_quest(quest)
+                } else {
+                    ctx.is_quest_completed(quest)
+                },
+            )
+        }
+        KIND_ACTIVE_QUEST_COUNT => given(
+            Fact::Missions,
+            compare(
+                ctx.active_quests.len() as i64,
+                int(CND_ACTIVE_QUESTS),
+                op(known::CND_LEVEL_OP),
+            )?,
+        ),
+        KIND_QUEST_ELIGIBLE | KIND_QUEST_ELIGIBLE_COUNT => Err((
+            true,
+            "whether a mission could be given is not worked out".to_string(),
+        )),
+        KIND_WALKING => ctx.walking.ok_or_else(|| {
+            (
+                true,
+                "whether the player is walking is not known".to_string(),
+            )
+        }),
+        KIND_RESTING => ctx.resting.ok_or_else(|| {
+            (
+                true,
+                "whether the player is resting is not known".to_string(),
+            )
+        }),
+        KIND_ACHIEVEMENT => Err((
+            false,
+            "OpenHero does not keep the achievements the player earned".to_string(),
+        )),
+
+        // The player of a stronghold owns it, and an owner holds the gold key
+        // (2). Silver (3) and bronze (4) are for guests, and the last (5) is
+        // for a guild's flagship.
+        KIND_APARTMENT_KEY => Ok(in_stronghold()? && op(CND_APARTMENT_ACCESS) == 2),
+        KIND_APARTMENT_OWNER => in_stronghold(),
+        KIND_GUILD_APARTMENT => {
+            in_stronghold()?;
+            Ok(ctx.place() == Some(Place::Flagship))
+        }
+        // The player cannot choose where a stronghold's visitors arrive, so it
+        // is always the default place (0).
+        KIND_BIND_POINT => compare(0, int(CND_BIND_POINT), op(CND_BIND_POINT_OP)),
+
+        // OpenHero has no accounts. The player has what a subscriber (3) with
+        // every expansion has, and no promotion or shop purchase.
+        KIND_SUBSCRIPTION => Ok(op(CND_SUBSCRIPTION_LEVEL) == 3),
+        KIND_PAID_PERMISSION => Ok(true),
+        KIND_ENTITLEMENT => Ok(EXPANSIONS_HELD.contains(&int(CND_ENTITLEMENT))),
+        KIND_TEST_SERVER | KIND_STORE_CONNECTED => Ok(false),
+        // Every area is a "player versus environment" one (2). OpenHero has no
+        // "player versus player" copies of an area (3).
+        KIND_AREA_FOCUS => Ok(op(CND_AREA_FOCUS) == 2),
+        // The game runs with the English texts (2).
+        KIND_LANGUAGE => Ok(op(CND_CLIENT_LANGUAGE) == 2),
+        KIND_IS_PLAYER => Ok(true),
+        KIND_IS_COMPANION | KIND_IS_PET => Ok(false),
+
+        // OpenHero is played alone: it has no groups, guilds or matches.
+        KIND_GROUP_LEADER
+        | KIND_IN_GROUP
+        | KIND_GROUP_FINDER_QUEUE
+        | KIND_GROUP_FINDER_GROUP
+        | KIND_GUILD_GROUP
+        | KIND_GUILD_LEVEL
+        | KIND_GUILD_PERK
+        | KIND_IN_GUILD
+        | KIND_PVP_CHALLENGE => Ok(false),
+        KIND_GUILD_PERK_TAG => compare(0, int(CND_PERK_TAG_COUNT), op(CND_PERK_TAG_OP)),
+        // The player is on no team (1).
+        KIND_WARZONE_TEAM => Ok(op(CND_WARZONE_TEAM) == 1),
+
+        // The live service runs these, and OpenHero runs none of them.
+        KIND_CONQUEST
+        | KIND_CONQUEST_PLANET
+        | KIND_CONQUEST_REVIEW
+        | KIND_SEASON
+        | KIND_SEASON_OBJECTIVE
+        | KIND_SEASON_OBJECTIVE_CAP
+        | KIND_PVP_SEASON
+        | KIND_PVP_SEASON_OBJECTIVE => Ok(false),
+        KIND_SEASON_LEVEL => compare(0, int(known::CND_TARGET_LEVEL), op(known::CND_LEVEL_OP)),
+        // No kind of activity is highlighted (1).
+        KIND_ACTIVITY_HIGHLIGHT => Ok(op(CND_ACTIVITY_TYPE) == 1),
+        // No side leads the server, so its alignment is neutral and nobody's
+        // matches it.
+        KIND_SERVER_ALIGNMENT => compare(
+            0,
+            int(CND_SERVER_ALIGNMENT_RANK),
+            op(CND_SERVER_ALIGNMENT_OP),
+        ),
+        KIND_MATCHES_SERVER_ALIGNMENT => Ok(false),
+
+        // OpenHero has no reputation, valor or renown, so each rank is 0.
+        KIND_REPUTATION => compare(0, int(CND_REPUTATION_RANK), op(CND_REPUTATION_OP)),
+        KIND_REPUTATION_CAP => Ok(false),
+        KIND_VALOR_RANK => Ok(int(CND_VALOR_RANK) <= 0),
+        KIND_COMMAND_RANK => compare(0, int(CND_COMMAND_RANK), op(CND_COMMAND_RANK_OP)),
+
+        kind => Err((
+            true,
+            format!(
+                "a test of kind {kind} asks about {}, which is not worked out",
+                refused(kind)
+            ),
+        )),
+    }
+}
+
+/// A mission variable compared with a value or with another variable.
+fn test_variable(clause: &[Field], ctx: &PlayerContext, records: &dyn Records) -> Tested {
+    let mut unknown = None;
+    let mut value = |id: u64| {
+        let id = log_variable_id(id, records);
+        if id & 0xffff == qst::QUEST_TERM_ELIGIBLE && !ctx.quest_variables.contains_key(&id) {
+            unknown = Some("whether a mission could be given is not worked out".to_string());
+        }
+        ctx.quest_variable(id)
+            .or_else(|| records.starting_value(id))
+            .unwrap_or(0)
+    };
+    let variable = id_of(clause, CND_GLOBAL_VARIABLE_ID)
+        .ok_or_else(|| (true, "a mission variable with no id".to_string()))?;
+    let actual = value(variable);
+    let target = if flag(clause, CND_GLOBAL_VARIABLE_WITH_VARIABLE) {
+        let other = id_of(clause, CND_GLOBAL_VARIABLE_VARIABLE_ID)
+            .ok_or_else(|| (true, "a second mission variable with no id".to_string()))?;
+        value(other)
+    } else {
+        // A left out value is "false", and "false" is 0.
+        int_of(clause, CND_GLOBAL_VARIABLE_INTEGER_VALUE)
+            .unwrap_or_else(|| i64::from(flag(clause, CND_GLOBAL_VARIABLE_BOOLEAN_VALUE)))
+    };
+    let op = int_of(clause, CND_GLOBAL_VARIABLE_COMPARISON).unwrap_or(1);
+    let holds = compare(actual, target, op)?;
+    match unknown {
+        Some(why) => Err((holds, why)),
+        None if ctx.filled.contains(&Fact::Missions) => Ok(holds),
+        None => Err((
+            holds,
+            "the caller did not say what the player's Missions are".to_string(),
+        )),
+    }
+}
+
+/// A quest variable's id as the character's log holds it. A `cnd.*` record
+/// names the quest by its text id, and the log by its record. Both keep the
+/// variable's own number in the low 16 bits.
+fn log_variable_id(id: u64, records: &dyn Records) -> u64 {
+    records
+        .quest_of_text(id & !0xffff)
+        .map_or(id, |quest| quest << 16 | (id & 0xffff))
+}
+
+/// Whether the player, or their companion, has any of the listed items.
+fn test_items(clause: &[Field], ctx: &PlayerContext, records: &dyn Records) -> Tested {
+    let worn_only = flag(clause, known::CND_HAS_ITEMS_EQUIPPED);
+    let Some(Value::Map(items)) = get(clause, known::CND_HAS_ITEMS).filter(|v| !is_unset(v)) else {
+        return Err((true, "a test for items that lists none".to_string()));
+    };
+    let companion = match int_of(clause, CND_HAS_ITEM_TARGET).unwrap_or(1) {
+        1 => false,
+        2 => true,
+        _ => {
+            return Err((
+                true,
+                "what the player's target wears is not known".to_string(),
+            ));
         }
     };
-    let mut tests = 0;
-    for f in clause {
-        if is_unset(&f.value) || NOT_A_TEST.contains(&f.id) {
+    let named = |id: u64| {
+        let (worn, carried) = (&ctx.equipped_item_names, &ctx.inventory_item_names);
+        if worn.is_empty() && (worn_only || carried.is_empty()) {
+            return false;
+        }
+        records
+            .name(id)
+            .is_some_and(|name| worn.contains(&name) || (!worn_only && carried.contains(&name)))
+    };
+    let has = |id: u64| {
+        if companion {
+            ctx.companion_items.contains(&id)
+        } else {
+            ctx.equipped_items.contains(&id)
+                || (!worn_only && ctx.inventory_items.contains(&id))
+                || named(id)
+        }
+    };
+    let found = items
+        .iter()
+        .find(|(id, _)| ref_id(id).is_some_and(has))
+        .map(|(_, count)| int_value(count).unwrap_or(1));
+    let fact = if companion {
+        Fact::Companions
+    } else {
+        Fact::Items
+    };
+    if !ctx.filled.contains(&fact) {
+        return Err((
+            found.is_some(),
+            format!("the caller did not say what the player's {fact:?} are"),
+        ));
+    }
+    match found {
+        Some(count) if count > 1 => Err((
+            true,
+            format!("it asks for {count} of an item, and the player has an unknown number"),
+        )),
+        found => Ok(found.is_some()),
+    }
+}
+
+/// Whether a contact is at one of the listed statuses. All OpenHero keeps is
+/// whether the player has the companion, which makes it one that can be
+/// summoned (7).
+fn test_contact_status(clause: &[Field], has_contact: bool) -> Tested {
+    let statuses: Vec<i64> = match get(clause, CND_CONTACT_STATUS_STATUSES) {
+        Some(Value::List(items)) => items.iter().filter_map(int_value).collect(),
+        _ => Vec::new(),
+    };
+    // Known (5), joined (6), summonable (7), a guest (8), waiting with an
+    // alert (10) and reactivated (12) are the statuses of someone the player
+    // has met. The others are of someone out of reach.
+    let met = |status: &i64| matches!(status, 5..=8 | 10 | 12);
+    let vague = |status: &i64| {
+        if has_contact {
+            *status != 7 && met(status)
+        } else {
+            // A contact who is not a companion yet can still be known.
+            !matches!(status, 6 | 7 | 12)
+        }
+    };
+    if has_contact && statuses.contains(&7) {
+        return Ok(true);
+    }
+    if statuses.is_empty() || statuses.iter().any(vague) {
+        return Err((
+            has_contact,
+            "OpenHero only keeps whether the player has a contact, and not its status".to_string(),
+        ));
+    }
+    Ok(false)
+}
+
+fn test_class(clause: &[Field], ctx: &PlayerContext) -> Tested {
+    let listed = |id: u64| match get(clause, id) {
+        Some(Value::Map(entries)) if !entries.is_empty() => Some(
+            entries
+                .iter()
+                .filter_map(|(k, _)| ref_id(k))
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
+    };
+    let mut asked = false;
+    let mut holds = true;
+    for (field, mine, what) in [
+        (known::CND_OF_CLASS_CLASSES, ctx.class_id, "class"),
+        (
+            known::CND_OF_CLASS_ADV_CLASSES,
+            ctx.advanced_class_id,
+            "combat style",
+        ),
+    ] {
+        let Some(wanted) = listed(field) else {
             continue;
+        };
+        asked = true;
+        match mine {
+            Some(mine) => holds &= wanted.contains(&mine),
+            None => return Err((false, format!("the player's {what} is not known"))),
         }
-        match (f.id, &f.value) {
-            (known::CND_LOGIC | known::CND_NEGATE | known::CND_CONDITION_TYPE, _) => continue,
-            (known::CND_OF_CLASS_CLASSES, Value::Map(_)) => {
-                player(ctx.class_id.is_some(), "class")?;
-            }
-            (known::CND_OF_CLASS_ADV_CLASSES, Value::Map(_)) => {
-                player(ctx.advanced_class_id.is_some(), "combat style")?;
-            }
-            (known::CND_DISCIPLINE_ID, Value::Ref(_) | Value::Ref2(_)) => {
-                player(ctx.discipline_id.is_some(), "discipline")?;
-            }
-            (known::CND_OF_FACTION, Value::Int(_)) => {
-                player(ctx.faction.is_some(), "faction")?;
-            }
-            (known::CND_AREA_ID, Value::Ref(_) | Value::Ref2(_)) => {
-                player(ctx.area_id.is_some(), "area")?;
-            }
-            (known::CND_TARGET_LEVEL | known::CND_LEVEL_OP, _) => {
-                whole(&[known::CND_TARGET_LEVEL, known::CND_LEVEL_OP])?;
-            }
-            (known::CND_ABILITY_ID, Value::Ref(_) | Value::Ref2(_)) => {
-                player(!ctx.abilities.is_empty(), "abilities")?;
-            }
-            (known::CND_HAS_ITEMS, Value::Map(_)) => {}
-            (known::CND_HAS_ITEMS_EQUIPPED, _) => whole(&[known::CND_HAS_ITEMS])?,
-            (
-                known::CND_SUMMONED_COMPANION_ID | CND_HAS_CONTACT_ID | CND_WEV_EVENT_ID,
-                Value::Ref(_) | Value::Ref2(_),
-            ) => {}
-            (CND_INFLUENCE_CONTACT_ID | CND_INFLUENCE_VALUE | CND_INFLUENCE_COMPARISON, _) => {
-                whole(&[
-                    CND_INFLUENCE_CONTACT_ID,
-                    CND_INFLUENCE_VALUE,
-                    CND_INFLUENCE_COMPARISON,
-                ])?;
-            }
-            (CND_TARGET_DATE_TIME | CND_IS_DATE_TIME_OP, _) => {
-                whole(&[CND_TARGET_DATE_TIME, CND_IS_DATE_TIME_OP])?;
-            }
-            (CND_QUEST_VARIABLE_LIST, Value::List(items)) => {
-                for item in items {
-                    let id = ref_id(item).or_else(|| int_value(item).map(|n| n as u64));
-                    check_known_variable(id)?;
-                }
-            }
-            (CND_GLOBAL_VARIABLE_ID, v) => {
-                check_known_variable(ref_id(v))?;
-                whole(&[CND_GLOBAL_VARIABLE_ID, CND_GLOBAL_VARIABLE_COMPARISON])?;
-                if !has(CND_GLOBAL_VARIABLE_BOOLEAN_VALUE)
-                    && !has(CND_GLOBAL_VARIABLE_INTEGER_VALUE)
-                {
-                    return Err("the value a variable is compared with is left out".to_string());
-                }
-            }
-            (
-                CND_GLOBAL_VARIABLE_COMPARISON
-                | CND_GLOBAL_VARIABLE_BOOLEAN_VALUE
-                | CND_GLOBAL_VARIABLE_INTEGER_VALUE,
-                _,
-            ) => whole(&[CND_GLOBAL_VARIABLE_ID])?,
-            (CND_CONDITIONAL_ID, v) => {
-                check_known_quest(ref_id(v), record_name, resolve_name)?;
-            }
-            (CND_CONDITIONAL_ID_LIST, Value::List(items)) => {
-                for item in items {
-                    check_known_quest(ref_id(item), record_name, resolve_name)?;
-                }
-            }
-            (CND_CONDITIONAL_INTEGER | CND_CONDITIONAL_COMPARISON_OP, _) => {
-                whole(&[CND_CONDITIONAL_INTEGER, CND_CONDITIONAL_COMPARISON_OP])?;
-                if !has(CND_CONDITIONAL_ID) && !has(CND_CONDITIONAL_ID_LIST) {
-                    return Err("a number that is compared with no mission".to_string());
-                }
-                if !name_has(record_name, "is_on_quest") {
-                    return Err("a number that may not be a mission step".to_string());
-                }
-            }
-            (known::CND_NESTED_CONDITIONAL_ID, v) => {
-                let id = ref_id(v).ok_or("a nested condition with no id")?;
-                if depth >= MAX_NESTING_DEPTH {
-                    return Err("its conditions are nested too deeply".to_string());
-                }
-                let (name, nested) =
-                    resolve_nested(id).ok_or_else(|| format!("no nested record {id:#018x}"))?;
-                check_known(
-                    &nested,
-                    name.as_deref(),
-                    ctx,
-                    resolve_nested,
-                    resolve_name,
-                    depth + 1,
-                )?;
-            }
-            // Among these: achievements, which the game does not track, and
-            // contact statuses and Force alignment, whose numbers are guesses.
-            (id, _) => return Err(format!("test {id:#018x} is not worked out")),
-        }
-        tests += 1;
     }
-    if tests == 0 {
-        return Err("it holds no test".to_string());
+    if !holds {
+        return Ok(false);
     }
-    Ok(())
+    if listed(CND_OF_CLASS_COMBAT_CLASSES).is_some() {
+        return Err((
+            true,
+            "it asks which class the player's combat style comes from".to_string(),
+        ));
+    }
+    if asked {
+        Ok(true)
+    } else {
+        Err((true, "a test for a class that lists none".to_string()))
+    }
+}
+
+/// Whether the player is under any of the listed effects, or under one with
+/// any of the listed tags.
+fn test_effects(clause: &[Field], ctx: &PlayerContext, records: &dyn Records) -> Tested {
+    let keys = |id: u64| match get(clause, id) {
+        Some(Value::Map(entries)) => entries.as_slice(),
+        _ => &[],
+    };
+    let (effects, tags) = (keys(CND_WITH_EFFECT_EFFECTS), keys(CND_WITH_EFFECT_TAGS));
+    if effects.is_empty() && tags.is_empty() {
+        return Err((true, "a test for an effect that lists none".to_string()));
+    }
+    if !ctx.filled.contains(&Fact::Effects) {
+        return Err((
+            true,
+            "the caller did not say what the player's Effects are".to_string(),
+        ));
+    }
+    let tagged = tags
+        .iter()
+        .filter_map(|(tag, _)| int_value(tag))
+        .any(|tag| ctx.effect_tags.contains(&tag));
+    if tagged || ctx.effects.is_empty() {
+        return Ok(tagged);
+    }
+    Ok(effects
+        .iter()
+        .filter_map(|(ability, _)| records.name(ref_id(ability)?))
+        .any(|name| ctx.effects.contains(&play::rotation::ability(&name).0)))
+}
+
+fn get(fields: &[Field], id: u64) -> Option<&Value> {
+    fields.iter().find(|f| f.id == id).map(|f| &f.value)
+}
+
+fn int_of(fields: &[Field], id: u64) -> Option<i64> {
+    get(fields, id).and_then(int_value)
+}
+
+fn flag(fields: &[Field], id: u64) -> bool {
+    matches!(get(fields, id), Some(Value::Bool(true)))
+}
+
+/// A field that names a record or a variable. Some of them are stored as
+/// plain numbers.
+fn id_of(fields: &[Field], id: u64) -> Option<u64> {
+    let value = get(fields, id)?;
+    ref_id(value)
+        .or_else(|| int_value(value).map(|n| n as u64))
+        .filter(|id| *id != 0)
 }
 
 /// Whether a value says nothing: records carry many of their fields empty.
@@ -538,417 +1336,8 @@ fn is_unset(v: &Value) -> bool {
     match v {
         Value::List(items) => items.is_empty(),
         Value::Map(entries) => entries.is_empty(),
-        Value::Bool(b) => !b,
-        Value::Str(s) => s.is_empty(),
-        Value::Ref(id) | Value::Ref2(id) => *id == 0,
         _ => false,
     }
-}
-
-/// Whether the character could be given a mission is not worked out
-/// ([`PlayerContext::quest_variable`]).
-fn check_known_variable(id: Option<u64>) -> Result<(), String> {
-    match id {
-        None => Err("a mission variable with no id".to_string()),
-        Some(id) if id & 0xffff == qst::QUEST_TERM_ELIGIBLE => {
-            Err("whether a mission could be given is not worked out".to_string())
-        }
-        Some(_) => Ok(()),
-    }
-}
-
-/// What a record asks about a mission is only in the record's own name
-/// ([`evaluate_quest_refs`]).
-fn check_known_quest(
-    id: Option<u64>,
-    record_name: Option<&str>,
-    resolve_name: &mut impl FnMut(u64) -> Option<String>,
-) -> Result<(), String> {
-    let id = id.ok_or("a mission with no id")?;
-    if !resolve_name(id).is_some_and(|n| n.starts_with("qst.")) {
-        return Err(format!("{id:#018x} is not a known mission"));
-    }
-    if name_has(record_name, "has_completed_quest") || name_has(record_name, "is_on_quest") {
-        Ok(())
-    } else {
-        Err("what it asks about a mission is not known".to_string())
-    }
-}
-
-fn name_has(record_name: Option<&str>, part: &str) -> bool {
-    record_name.is_some_and(|n| n.to_ascii_lowercase().contains(part))
-}
-
-/// Evaluates a decoded [`ConditionRecord`] against `ctx`, using `resolve_nested`
-/// to load any referenced `cndNestedConditionalId` records.
-pub fn evaluate_record(
-    record: &ConditionRecord,
-    ctx: &PlayerContext,
-    resolve_nested: &mut impl FnMut(u64) -> Option<ConditionRecord>,
-) -> bool {
-    evaluate_depth(record, ctx, resolve_nested, 0)
-}
-
-/// Evaluates raw GOM [`Fields`] for a `cnd.*` record against `ctx`, handling
-/// both [`ConditionClause`] predicates and extended quest, contact, alignment,
-/// and world-event fields.
-pub fn evaluate_fields(
-    fields: &Fields,
-    record_name: Option<&str>,
-    ctx: &PlayerContext,
-    resolve_nested: &mut impl FnMut(u64) -> Option<(Option<String>, Fields)>,
-    resolve_name: &mut impl FnMut(u64) -> Option<String>,
-) -> bool {
-    evaluate_fields_depth(fields, record_name, ctx, resolve_nested, resolve_name, 0)
-}
-
-fn evaluate_depth(
-    record: &ConditionRecord,
-    ctx: &PlayerContext,
-    resolve_nested: &mut impl FnMut(u64) -> Option<ConditionRecord>,
-    depth: usize,
-) -> bool {
-    // Verified against `client.gom` enum `cndLogicEnum`:
-    // 1 (default/omitted) = And, 2 = Or, 3 = Xor.
-    let result = if record.clauses.is_empty() {
-        true
-    } else {
-        combine_logic(record.logic, &record.clauses, |c| {
-            evaluate_clause(c, ctx, resolve_nested, depth)
-        })
-    };
-    if record.negate { !result } else { result }
-}
-
-fn evaluate_fields_depth(
-    fields: &Fields,
-    record_name: Option<&str>,
-    ctx: &PlayerContext,
-    resolve_nested: &mut impl FnMut(u64) -> Option<(Option<String>, Fields)>,
-    resolve_name: &mut impl FnMut(u64) -> Option<String>,
-    depth: usize,
-) -> bool {
-    let mut logic: Option<i64> = None;
-    let mut negate = false;
-    let mut clauses: Vec<&[Field]> = Vec::new();
-    for field in &fields.fields {
-        match (field.id, &field.value) {
-            (known::CND_LOGIC, v) => logic = int_value(v),
-            (known::CND_NEGATE, Value::Bool(b)) => negate = *b,
-            (known::CND_CONDITIONS, Value::List(items)) => {
-                for item in items {
-                    if let Value::Object(inner) = item {
-                        clauses.push(inner.as_slice());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let is_root_fallback = clauses.is_empty();
-    if is_root_fallback {
-        clauses.push(&fields.fields);
-    }
-
-    let result = combine_logic(logic, &clauses, |slice| {
-        evaluate_field_clause(
-            slice,
-            record_name,
-            !is_root_fallback,
-            ctx,
-            resolve_nested,
-            resolve_name,
-            depth,
-        )
-    });
-    if negate { !result } else { result }
-}
-
-fn combine_logic<T>(logic: Option<i64>, items: &[T], mut eval: impl FnMut(&T) -> bool) -> bool {
-    match logic {
-        Some(2) => items.iter().any(&mut eval),
-        Some(3) => items.iter().filter(|item| eval(item)).count() == 1,
-        _ => items.iter().all(&mut eval),
-    }
-}
-
-fn evaluate_clause(
-    clause: &ConditionClause,
-    ctx: &PlayerContext,
-    resolve_nested: &mut impl FnMut(u64) -> Option<ConditionRecord>,
-    depth: usize,
-) -> bool {
-    let mut matched = evaluate_core_clause(clause, ctx);
-    if let Some(nested_id) = clause.nested_conditional_id
-        && depth < MAX_NESTING_DEPTH
-        && let Some(nested) = resolve_nested(nested_id)
-    {
-        matched &= evaluate_depth(&nested, ctx, resolve_nested, depth + 1);
-    }
-    if clause.negate { !matched } else { matched }
-}
-
-fn evaluate_field_clause(
-    slice: &[Field],
-    record_name: Option<&str>,
-    apply_clause_negate: bool,
-    ctx: &PlayerContext,
-    resolve_nested: &mut impl FnMut(u64) -> Option<(Option<String>, Fields)>,
-    resolve_name: &mut impl FnMut(u64) -> Option<String>,
-    depth: usize,
-) -> bool {
-    let mut core = ConditionClause::default();
-    let mut has_contact_id: Option<u64> = None;
-    let mut status_contact_id: Option<u64> = None;
-    let mut status_list: Vec<i64> = Vec::new();
-    let mut influence_contact_id: Option<u64> = None;
-    let mut influence_compare_contact_id: Option<u64> = None;
-    let mut influence_value: Option<i64> = None;
-    let mut influence_op: Option<i64> = None;
-    let mut world_event_id: Option<u64> = None;
-    let mut force_alignment_value: Option<i64> = None;
-    let mut force_alignment_op: Option<i64> = None;
-    let mut server_alignment_rank: Option<i64> = None;
-    let mut server_alignment_op: Option<i64> = None;
-    let mut conditional_id: Option<u64> = None;
-    let mut conditional_id_list: Vec<u64> = Vec::new();
-    let mut conditional_int: Option<i64> = None;
-    let mut conditional_op: Option<i64> = None;
-    let mut quest_variables: Vec<u64> = Vec::new();
-    let mut target_date: Option<i64> = None;
-    let mut target_date_op: Option<i64> = None;
-    let mut global_var_id: Option<u64> = None;
-    let mut global_var_op: Option<i64> = None;
-    let mut global_var_bool: Option<bool> = None;
-    let mut global_var_int: Option<i64> = None;
-
-    for f in slice {
-        match (f.id, &f.value) {
-            (known::CND_CONDITION_TYPE, v) => core.condition_type = int_value(v),
-            (known::CND_NEGATE, Value::Bool(b)) => core.negate = *b,
-            (known::CND_OF_CLASS_CLASSES, Value::Map(entries)) => {
-                core.classes = entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
-            }
-            (known::CND_OF_CLASS_ADV_CLASSES, Value::Map(entries)) => {
-                core.advanced_classes = entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
-            }
-            (known::CND_DISCIPLINE_ID, v) => core.discipline_id = ref_id(v),
-            (known::CND_OF_FACTION, v) => core.faction = int_value(v),
-            (known::CND_TARGET_LEVEL, v) => core.target_level = int_value(v),
-            (known::CND_LEVEL_OP, v) => core.level_op = int_value(v),
-            (known::CND_AREA_ID, v) => core.area_id = ref_id(v),
-            (known::CND_SUMMONED_COMPANION_ID, v) => core.summoned_companion_id = ref_id(v),
-            (known::CND_NESTED_CONDITIONAL_ID, v) => core.nested_conditional_id = ref_id(v),
-            (known::CND_ACHIEVEMENT_ID, v) => core.achievement_id = ref_id(v),
-            (known::CND_ABILITY_ID, v) => core.ability_id = ref_id(v),
-            (known::CND_HAS_ITEMS, Value::Map(entries)) => {
-                core.items = entries.iter().filter_map(|(k, _)| ref_id(k)).collect();
-            }
-            (known::CND_HAS_ITEMS_EQUIPPED, Value::Bool(b)) => core.items_equipped_only = *b,
-            (CND_HAS_CONTACT_ID, v) => has_contact_id = ref_id(v),
-            (CND_CONTACT_STATUS_CONTACT_ID, v) => status_contact_id = ref_id(v),
-            (CND_CONTACT_STATUS_STATUSES, Value::List(items)) => {
-                status_list.extend(items.iter().filter_map(int_value));
-            }
-            (CND_INFLUENCE_CONTACT_ID, v) => influence_contact_id = ref_id(v),
-            (CND_INFLUENCE_COMPARE_CONTACT_ID, v) => influence_compare_contact_id = ref_id(v),
-            (CND_INFLUENCE_VALUE, v) => influence_value = int_value(v),
-            (CND_INFLUENCE_COMPARISON, v) => influence_op = int_value(v),
-            (CND_WEV_EVENT_ID, v) => world_event_id = ref_id(v),
-            (CND_FORCE_ALIGNMENT_VALUE, v) => force_alignment_value = int_value(v),
-            (CND_FORCE_ALIGNMENT_COMPARISON, v) => force_alignment_op = int_value(v),
-            (CND_SERVER_ALIGNMENT_RANK, v) => server_alignment_rank = int_value(v),
-            (CND_SERVER_ALIGNMENT_OP, v) => server_alignment_op = int_value(v),
-            (CND_CONDITIONAL_ID, v) => conditional_id = ref_id(v),
-            (CND_CONDITIONAL_ID_LIST, Value::List(items)) => {
-                conditional_id_list.extend(items.iter().filter_map(ref_id));
-            }
-            (CND_CONDITIONAL_INTEGER, v) => conditional_int = int_value(v),
-            (CND_CONDITIONAL_COMPARISON_OP, v) => conditional_op = int_value(v),
-            (CND_QUEST_VARIABLE_LIST, Value::List(items)) => {
-                for item in items {
-                    if let Some(id) = ref_id(item).or_else(|| int_value(item).map(|n| n as u64)) {
-                        quest_variables.push(id);
-                    }
-                }
-            }
-            (CND_TARGET_DATE_TIME, v) => target_date = int_value(v),
-            (CND_IS_DATE_TIME_OP, v) => target_date_op = int_value(v),
-            (CND_GLOBAL_VARIABLE_ID, v) => global_var_id = ref_id(v),
-            (CND_GLOBAL_VARIABLE_COMPARISON, v) => global_var_op = int_value(v),
-            (CND_GLOBAL_VARIABLE_BOOLEAN_VALUE, Value::Bool(b)) => global_var_bool = Some(*b),
-            (CND_GLOBAL_VARIABLE_INTEGER_VALUE, v) => global_var_int = int_value(v),
-            _ => {}
-        }
-    }
-
-    let mut matched = evaluate_core_clause(&core, ctx);
-
-    if let Some(cid) = has_contact_id {
-        matched &= ctx.has_contact(cid);
-    }
-    if !status_list.is_empty() {
-        let cid = status_contact_id
-            .or(has_contact_id)
-            .or(influence_contact_id)
-            .or(ctx.summoned_companion_id);
-        matched &= cid.is_some_and(|id| {
-            let unlocked = ctx.has_contact(id);
-            status_list
-                .iter()
-                .any(|&code| if code == 0 { !unlocked } else { unlocked })
-        });
-    }
-    if let Some(target_inf) = influence_value {
-        let cid = influence_contact_id
-            .or(influence_compare_contact_id)
-            .or(has_contact_id)
-            .or(ctx.summoned_companion_id);
-        matched &= cid
-            .is_some_and(|id| compare_level(ctx.contact_influence(id), target_inf, influence_op));
-    }
-    if let Some(ev_id) = world_event_id {
-        let ev_name = resolve_name(ev_id);
-        matched &= ctx.has_world_event(Some(ev_id), ev_name.as_deref());
-    }
-    if let Some(target_align) = force_alignment_value {
-        matched &= compare_level(ctx.alignment, target_align, force_alignment_op);
-    }
-    if let Some(target_rank) = server_alignment_rank {
-        matched &= compare_level(ctx.alignment_rank(), target_rank, server_alignment_op);
-    }
-    if !quest_variables.is_empty() {
-        matched &= quest_variables
-            .iter()
-            .all(|var_id| ctx.quest_variable(*var_id) != 0);
-    }
-    if let Some(moment) = target_date {
-        matched &= compare_level(now_ms_since_1601(), moment, target_date_op);
-    }
-    if let Some(var_id) = global_var_id {
-        let actual = ctx.quest_variable(var_id);
-        let target = global_var_int
-            .or_else(|| global_var_bool.map(i64::from))
-            .unwrap_or(1);
-        matched &= compare_level(actual, target, global_var_op.or(Some(4)));
-    }
-
-    let mut quest_refs = Vec::new();
-    if let Some(id) = conditional_id {
-        quest_refs.push(id);
-    }
-    quest_refs.extend(conditional_id_list);
-    if !quest_refs.is_empty() {
-        matched &= evaluate_quest_refs(
-            &quest_refs,
-            record_name,
-            conditional_int,
-            conditional_op,
-            ctx,
-            resolve_name,
-        );
-    }
-
-    if let Some(nested_id) = core.nested_conditional_id
-        && depth < MAX_NESTING_DEPTH
-        && let Some((nested_name, nested_fields)) = resolve_nested(nested_id)
-    {
-        matched &= evaluate_fields_depth(
-            &nested_fields,
-            nested_name.as_deref(),
-            ctx,
-            resolve_nested,
-            resolve_name,
-            depth + 1,
-        );
-    }
-
-    if apply_clause_negate && core.negate {
-        !matched
-    } else {
-        matched
-    }
-}
-
-fn evaluate_quest_refs(
-    quest_refs: &[u64],
-    record_name: Option<&str>,
-    target_step: Option<i64>,
-    step_op: Option<i64>,
-    ctx: &PlayerContext,
-    resolve_name: &mut impl FnMut(u64) -> Option<String>,
-) -> bool {
-    let name_lower = record_name.unwrap_or("").to_ascii_lowercase();
-    let requires_completed = name_lower.contains("has_completed_quest");
-    let requires_active = name_lower.contains("is_on_quest");
-
-    quest_refs.iter().all(|&qid| {
-        let is_quest_ref = resolve_name(qid)
-            .map(|n| n.starts_with("qst."))
-            .unwrap_or(true);
-        if !is_quest_ref {
-            return true;
-        }
-        if requires_completed {
-            return ctx.is_quest_completed(qid);
-        }
-        if requires_active {
-            if !ctx.has_active_quest(qid) {
-                return false;
-            }
-            return target_step.is_none_or(|t| {
-                ctx.quest_step(qid)
-                    .is_some_and(|s| compare_level(s, t, step_op))
-            });
-        }
-        if let Some(t) = target_step {
-            return ctx
-                .quest_step(qid)
-                .is_some_and(|s| compare_level(s, t, step_op));
-        }
-        ctx.is_quest_completed(qid) || ctx.has_active_quest(qid)
-    })
-}
-
-fn evaluate_core_clause(clause: &ConditionClause, ctx: &PlayerContext) -> bool {
-    let mut matched = true;
-
-    if !clause.classes.is_empty() {
-        matched &= ctx.class_id.is_some_and(|id| clause.classes.contains(&id));
-    }
-    if !clause.advanced_classes.is_empty() {
-        matched &= ctx
-            .advanced_class_id
-            .is_some_and(|id| clause.advanced_classes.contains(&id));
-    }
-    if let Some(req_dis) = clause.discipline_id {
-        matched &= ctx.discipline_id == Some(req_dis);
-    }
-    if let Some(req_faction) = clause.faction {
-        matched &= ctx.faction == Some(req_faction);
-    }
-    if let Some(req_level) = clause.target_level {
-        matched &= compare_level(i64::from(ctx.level), req_level, clause.level_op);
-    }
-    if let Some(req_area) = clause.area_id {
-        matched &= ctx.area_id == Some(req_area);
-    }
-    if let Some(req_comp) = clause.summoned_companion_id {
-        matched &= ctx.summoned_companion_id == Some(req_comp);
-    }
-    if let Some(req_ach) = clause.achievement_id {
-        matched &= ctx.achievements.contains(&req_ach);
-    }
-    if let Some(req_abl) = clause.ability_id {
-        matched &= ctx.abilities.contains(&req_abl);
-    }
-    if !clause.items.is_empty() {
-        matched &= clause
-            .items
-            .iter()
-            .any(|id| ctx.has_item(*id, clause.items_equipped_only));
-    }
-    matched
 }
 
 fn ref_id(v: &Value) -> Option<u64> {
@@ -966,451 +1355,21 @@ fn int_value(v: &Value) -> Option<i64> {
     }
 }
 
-/// Evaluates a `cndComparison` operator verified against `client.gom`:
-/// 1 = NotEqualTo, 2 = LessThan, 3 = LessThanOrEqualTo, 4 = EqualTo,
-/// 5 = GreaterThanOrEqualTo, 6 = GreaterThan. Defaults to `>=` when omitted.
-fn compare_level(actual: i64, target: i64, op: Option<i64>) -> bool {
-    match op {
-        Some(1) => actual != target,
-        Some(2) => actual < target,
-        Some(3) => actual <= target,
-        Some(4) => actual == target,
-        Some(5) => actual >= target,
-        Some(6) => actual > target,
-        _ => actual >= target,
-    }
+/// Compares two numbers the way a `cndComparison` value says: 1 is "not equal
+/// to", 2 "less than", 3 "at most", 4 "equal to", 5 "at least" and 6 "greater
+/// than".
+fn compare(actual: i64, target: i64, op: i64) -> Tested {
+    Ok(match op {
+        1 => actual != target,
+        2 => actual < target,
+        3 => actual <= target,
+        4 => actual == target,
+        5 => actual >= target,
+        6 => actual > target,
+        n => return Err((true, format!("comparison {n} is not known"))),
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn field(id: u64, value: Value) -> Field {
-        Field { id, kind: 0, value }
-    }
-
-    fn fields_from(items: Vec<(u64, Value)>) -> Fields {
-        Fields {
-            class: 0,
-            header_ids: Vec::new(),
-            fields: items.into_iter().map(|(id, v)| field(id, v)).collect(),
-        }
-    }
-
-    #[test]
-    fn evaluates_and_or_negate_and_nested_conditions() {
-        let ctx = PlayerContext {
-            class_id: Some(10),
-            level: 50,
-            area_id: Some(999),
-            equipped_items: vec![500],
-            ..Default::default()
-        };
-        let nested = ConditionRecord {
-            logic: Some(1),
-            negate: false,
-            clauses: vec![ConditionClause {
-                items: vec![500],
-                items_equipped_only: true,
-                ..Default::default()
-            }],
-        };
-        let root = ConditionRecord {
-            logic: Some(1),
-            negate: false,
-            clauses: vec![
-                ConditionClause {
-                    classes: vec![10, 11],
-                    target_level: Some(50),
-                    level_op: Some(5),
-                    ..Default::default()
-                },
-                ConditionClause {
-                    nested_conditional_id: Some(77),
-                    ..Default::default()
-                },
-            ],
-        };
-        let mut resolver = |id: u64| (id == 77).then(|| nested.clone());
-        assert!(evaluate_record(&root, &ctx, &mut resolver));
-
-        let negated = ConditionRecord {
-            negate: true,
-            ..root
-        };
-        assert!(!evaluate_record(&negated, &ctx, &mut resolver));
-
-        // Verify `cndComparison` enum operators from `client.gom`.
-        assert!(compare_level(50, 49, Some(1)));
-        assert!(compare_level(49, 50, Some(2)));
-        assert!(compare_level(50, 50, Some(3)));
-        assert!(compare_level(50, 50, Some(4)));
-        assert!(compare_level(50, 50, Some(5)));
-        assert!(compare_level(51, 50, Some(6)));
-    }
-
-    #[test]
-    fn guards_against_cyclic_nested_conditions() {
-        let ctx = PlayerContext::default();
-        let cyclic = ConditionRecord {
-            logic: Some(1),
-            negate: false,
-            clauses: vec![ConditionClause {
-                nested_conditional_id: Some(1),
-                ..Default::default()
-            }],
-        };
-        let mut resolver = |_id: u64| Some(cyclic.clone());
-        assert!(evaluate_record(&cyclic, &ctx, &mut resolver));
-    }
-
-    #[test]
-    fn evaluates_quest_completion_and_active_step_fields() {
-        const KOTFE_CH1: u64 = 0x1001;
-        const ACTIVE_QST: u64 = 0x1002;
-        const VAR_FLAG: u64 = 0x2001;
-
-        let mut ctx = PlayerContext::default();
-        ctx.completed_quests.push(KOTFE_CH1);
-        ctx.active_quests.insert(ACTIVE_QST, 3);
-        ctx.quest_variables.insert(VAR_FLAG, 1);
-
-        let completed_fields = fields_from(vec![(CND_CONDITIONAL_ID, Value::Ref(KOTFE_CH1))]);
-        let missing_fields = fields_from(vec![(CND_CONDITIONAL_ID, Value::Ref(0x9999))]);
-        let active_step_fields = fields_from(vec![
-            (CND_CONDITIONAL_ID, Value::Ref(ACTIVE_QST)),
-            (CND_CONDITIONAL_INTEGER, Value::Int(3)),
-            (CND_CONDITIONAL_COMPARISON_OP, Value::Enum(4)),
-        ]);
-        let var_fields = fields_from(vec![(
-            CND_QUEST_VARIABLE_LIST,
-            Value::List(vec![Value::Ref(VAR_FLAG)]),
-        )]);
-
-        let mut no_nested = |_id: u64| None;
-        let mut quest_names = |id: u64| {
-            Some(match id {
-                KOTFE_CH1 => "qst.seasons.01.ep_1".to_string(),
-                ACTIVE_QST => "qst.location.tython.class.jedi_knight.the_forge".to_string(),
-                _ => "qst.unknown".to_string(),
-            })
-        };
-
-        assert!(evaluate_fields(
-            &completed_fields,
-            Some("cnd.seasons.01.ep_1.has_completed_quest"),
-            &ctx,
-            &mut no_nested,
-            &mut quest_names,
-        ));
-        assert!(!evaluate_fields(
-            &missing_fields,
-            Some("cnd.seasons.01.ep_1.has_completed_quest"),
-            &ctx,
-            &mut no_nested,
-            &mut quest_names,
-        ));
-        assert!(evaluate_fields(
-            &active_step_fields,
-            Some("cnd.tython.is_on_quest"),
-            &ctx,
-            &mut no_nested,
-            &mut quest_names,
-        ));
-        assert!(evaluate_fields(
-            &var_fields,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut quest_names,
-        ));
-    }
-
-    #[test]
-    fn a_missions_text_id_becomes_its_record() {
-        let text = 0x0011_cbeb_0000_0000;
-        let quest = 0xe000_1234_5678_9abc_u64;
-        let owners = HashMap::from([(text, quest)]);
-        let mut fields = fields_from(vec![(
-            known::CND_CONDITIONS,
-            Value::List(vec![Value::Object(vec![field(
-                CND_GLOBAL_VARIABLE_ID,
-                Value::Ref(text | 2),
-            )])]),
-        )]);
-        use_quest_records(&mut fields.fields, &owners);
-        let mut ctx = PlayerContext::default();
-        let holds =
-            |ctx: &PlayerContext| evaluate_fields(&fields, None, ctx, &mut |_| None, &mut |_| None);
-        assert!(!holds(&ctx));
-        ctx.completed_quests.push(quest);
-        assert!(holds(&ctx));
-        assert_eq!(log_variable_id(0x99 << 32 | 7, &owners), 0x99 << 32 | 7);
-    }
-
-    #[test]
-    fn works_out_whether_a_mission_is_held_or_done() {
-        let quest = |n: u64| 0xe000_0000_0000_0000 | n;
-        let mut ctx = PlayerContext::default();
-        ctx.active_quests.insert(quest(0x10), 3);
-        ctx.completed_quests.push(quest(0x20));
-        let value = |ctx: &PlayerContext, n: u64, term: u64| ctx.quest_variable(n << 16 | term);
-        assert_eq!([1, 2, 5].map(|t| value(&ctx, 0x10, t)), [1, 0, 0]);
-        assert_eq!([1, 2, 5].map(|t| value(&ctx, 0x20, t)), [0, 1, 0]);
-        assert_eq!([1, 2, 5].map(|t| value(&ctx, 0x30, t)), [0, 0, 1]);
-        assert_eq!(value(&ctx, 0x20, 117), 0, "an unset variable is 0");
-        ctx.quest_variables.insert(0x20 << 16 | 117, 1);
-        assert_eq!(value(&ctx, 0x20, 117), 1);
-    }
-
-    #[test]
-    fn compares_factions_by_id_and_dates_with_now() {
-        let holds = |fields: &Fields, republic: bool| {
-            let ctx = PlayerContext {
-                faction: Some(faction_id(republic)),
-                ..Default::default()
-            };
-            evaluate_fields(fields, None, &ctx, &mut |_| None, &mut |_| None)
-        };
-        // As `cnd.global.is_imp` stores it.
-        let is_imp = fields_from(vec![(
-            known::CND_OF_FACTION,
-            Value::Int(-1_855_280_666_668_608_219),
-        )]);
-        assert!(holds(&is_imp, false));
-        assert!(!holds(&is_imp, true));
-
-        // The moment the record that opens Ossus holds; op 6 is "later than".
-        let date = |op| {
-            fields_from(vec![
-                (CND_TARGET_DATE_TIME, Value::Time(12_991_809_775_000)),
-                (CND_IS_DATE_TIME_OP, Value::Enum(op)),
-            ])
-        };
-        assert!(holds(&date(6), true));
-        assert!(!holds(&date(2), true));
-    }
-
-    #[test]
-    fn evaluates_contacts_alignment_and_world_events() {
-        const KIRA_NCO: u64 = 0x3001;
-        const SCOURGE_NCO: u64 = 0x3002;
-        const RAKGHOUL_WEV: u64 = 0x4001;
-
-        let mut ctx = PlayerContext {
-            alignment: 5500,
-            unlocked_contacts: vec![KIRA_NCO],
-            active_world_events: vec!["Rakghoul_Alderaan".to_string()],
-            ..Default::default()
-        };
-        ctx.contact_influence.insert(KIRA_NCO, 12_500);
-
-        let has_kira = fields_from(vec![(CND_HAS_CONTACT_ID, Value::Ref(KIRA_NCO))]);
-        let has_scourge = fields_from(vec![(CND_HAS_CONTACT_ID, Value::Ref(SCOURGE_NCO))]);
-        let inf_check = fields_from(vec![
-            (CND_INFLUENCE_CONTACT_ID, Value::Ref(KIRA_NCO)),
-            (CND_INFLUENCE_VALUE, Value::Int(10_000)),
-            (CND_INFLUENCE_COMPARISON, Value::Enum(5)),
-        ]);
-        let align_check = fields_from(vec![
-            (CND_FORCE_ALIGNMENT_VALUE, Value::Int(5000)),
-            (CND_FORCE_ALIGNMENT_COMPARISON, Value::Enum(5)),
-            (CND_SERVER_ALIGNMENT_RANK, Value::Int(3)),
-            (CND_SERVER_ALIGNMENT_OP, Value::Enum(4)),
-        ]);
-        let wev_check = fields_from(vec![(CND_WEV_EVENT_ID, Value::Ref(RAKGHOUL_WEV))]);
-
-        let mut no_nested = |_id: u64| None;
-        let mut names = |id: u64| (id == RAKGHOUL_WEV).then(|| "wev.rakghoul_alderaan".to_string());
-
-        assert!(evaluate_fields(
-            &has_kira,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut names
-        ));
-        assert!(!evaluate_fields(
-            &has_scourge,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut names
-        ));
-        assert!(evaluate_fields(
-            &inf_check,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut names
-        ));
-        assert!(evaluate_fields(
-            &align_check,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut names
-        ));
-        assert!(evaluate_fields(
-            &wev_check,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut names
-        ));
-
-        ctx.active_world_events.clear();
-        assert!(!evaluate_fields(
-            &wev_check,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut names
-        ));
-
-        // Flat root record with CND_NEGATE = true must negate exactly once.
-        let negated_flat = fields_from(vec![
-            (known::CND_NEGATE, Value::Bool(true)),
-            (CND_HAS_CONTACT_ID, Value::Ref(KIRA_NCO)),
-        ]);
-        assert!(!evaluate_fields(
-            &negated_flat,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut names
-        ));
-
-        // cndGlobalVariableId + cndGlobalVariableComparison + cndGlobalVariableBooleanValue.
-        const KOTFE_VAR: u64 = 0x000c_9bfe_0000_0002;
-        let global_var_check = fields_from(vec![
-            (CND_GLOBAL_VARIABLE_ID, Value::Ref(KOTFE_VAR)),
-            (CND_GLOBAL_VARIABLE_COMPARISON, Value::Enum(4)),
-            (CND_GLOBAL_VARIABLE_BOOLEAN_VALUE, Value::Bool(true)),
-        ]);
-        assert!(!evaluate_fields(
-            &global_var_check,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut names
-        ));
-        ctx.quest_variables.insert(KOTFE_VAR, 1);
-        assert!(evaluate_fields(
-            &global_var_check,
-            None,
-            &ctx,
-            &mut no_nested,
-            &mut names
-        ));
-    }
-
-    fn known(name: Option<&str>, items: Vec<(u64, Value)>, ctx: &PlayerContext) -> Option<bool> {
-        let mut nested = |id: u64| {
-            let class = |id| Value::Map(vec![(Value::Ref(id), Value::Bool(true))]);
-            match id {
-                1 => Some((
-                    None,
-                    fields_from(vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(1))]),
-                )),
-                2 => Some((
-                    None,
-                    fields_from(vec![(known::CND_OF_CLASS_CLASSES, class(10))]),
-                )),
-                _ => None,
-            }
-        };
-        let mut names = |id: u64| (id == 0x1001).then(|| "qst.test".to_string());
-        evaluate_known_fields(&fields_from(items), name, ctx, &mut nested, &mut names).ok()
-    }
-
-    #[test]
-    fn a_known_condition_gets_a_plain_answer() {
-        let mut ctx = PlayerContext {
-            class_id: Some(10),
-            completed_quests: vec![0x1001],
-            ..Default::default()
-        };
-        let done = Some("cnd.test.has_completed_quest");
-        let quest = || vec![(CND_CONDITIONAL_ID, Value::Ref(0x1001))];
-        assert_eq!(known(done, quest(), &ctx), Some(true));
-        let nested = || vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(2))];
-        assert_eq!(known(None, nested(), &ctx), Some(true));
-        // The fields every record carries do not get in the way.
-        let mut dressed = quest();
-        dressed.push((0x4000_0042_9f09_b929, Value::Map(Vec::new())));
-        dressed.push((0x4000_0044_8d60_c770, Value::List(vec![Value::Bool(true)])));
-        assert_eq!(known(done, dressed, &ctx), Some(true));
-
-        ctx.completed_quests.clear();
-        ctx.class_id = Some(11);
-        assert_eq!(known(done, quest(), &ctx), Some(false));
-        assert_eq!(known(None, nested(), &ctx), Some(false));
-    }
-
-    #[test]
-    fn a_condition_that_cannot_be_worked_out_is_unknown() {
-        let ctx = PlayerContext {
-            completed_quests: vec![0x1001],
-            ..Default::default()
-        };
-        let variable = Value::Ref(0x1001 << 16 | 0x53);
-        let status = Value::List(vec![Value::Enum(3)]);
-        for (why, fields) in [
-            ("no test at all", vec![]),
-            (
-                "only a negation",
-                vec![(known::CND_NEGATE, Value::Bool(true))],
-            ),
-            (
-                "a test nothing reads (cndPerkSId)",
-                vec![(0x4000_004f_5b0e_216e, Value::Int(5))],
-            ),
-            (
-                "a known test beside one nothing reads",
-                vec![
-                    (CND_HAS_CONTACT_ID, Value::Ref(7)),
-                    (0x4000_004f_5b0e_216e, Value::Int(5)),
-                ],
-            ),
-            (
-                "an achievement",
-                vec![(known::CND_ACHIEVEMENT_ID, Value::Ref(5))],
-            ),
-            (
-                "a contact status",
-                vec![(CND_CONTACT_STATUS_STATUSES, status)],
-            ),
-            (
-                "a player with no known class",
-                vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(2))],
-            ),
-            (
-                "a missing nested record",
-                vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(9))],
-            ),
-            (
-                "a record nested in itself",
-                vec![(known::CND_NESTED_CONDITIONAL_ID, Value::Ref(1))],
-            ),
-            (
-                "a mission, but not what about it",
-                vec![(CND_CONDITIONAL_ID, Value::Ref(0x1001))],
-            ),
-            (
-                "a variable compared with a value left out",
-                vec![
-                    (CND_GLOBAL_VARIABLE_ID, variable),
-                    (CND_GLOBAL_VARIABLE_COMPARISON, Value::Enum(4)),
-                ],
-            ),
-        ] {
-            assert_eq!(known(None, fields, &ctx), None, "{why}");
-        }
-        let both = Value::List(vec![
-            Value::Object(vec![field(CND_HAS_CONTACT_ID, Value::Ref(7))]),
-            Value::Object(vec![field(known::CND_ACHIEVEMENT_ID, Value::Ref(5))]),
-        ]);
-        assert_eq!(known(None, vec![(known::CND_CONDITIONS, both)], &ctx), None);
-    }
-}
+#[path = "conditions_tests.rs"]
+mod tests;
