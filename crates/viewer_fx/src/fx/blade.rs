@@ -7,6 +7,9 @@
 //! layer's texture, animation frame, colours, blending, size and place among
 //! the other layers, so a special blade keeps its look. A part of an effect
 //! that is not a set of crossed planes is left as it is.
+//!
+//! This is also where the effect of a weapon that is not drawn is taken away
+//! ([`cut_hidden_weapons`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,10 +26,12 @@ use bevy::render::render_resource::{
     AsBindGroup, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
 };
 use bevy::shader::ShaderRef;
+use viewer_bodies::driven::WeaponFxAnchor;
+use viewer_bodies::fx::FxSoundQueue;
 
 use super::materials::blend_as_particle;
 use super::particle_sim::BladeQuad;
-use super::{FxParticleSystem, SoftParticleExt, SoftParticleMaterial};
+use super::{FxInstance, FxParticleSystem, SoftParticleExt, SoftParticleMaterial};
 
 const BASE: MeshVertexAttribute =
     MeshVertexAttribute::new("SaberBladeBase", 0x5ABE_0001, VertexFormat::Float32x4);
@@ -195,12 +200,12 @@ pub struct RoundBlades {
     pub layers: usize,
 }
 
-/// An entity that draws one layer. It is kept for another blade.
+/// An entity that draws one layer. The next frame uses it for any blade that
+/// is lit then.
 struct Drawn {
     entity: Entity,
     mesh: Handle<Mesh>,
     material: AssetId<SaberBladeMaterial>,
-    shown: bool,
 }
 
 /// The planes of one layer of one blade.
@@ -291,8 +296,43 @@ fn write(mesh: &mut Mesh, quad: &BladeQuad, planes: usize) {
     ));
 }
 
+/// Removes the effects of every weapon that is not drawn, and answers those
+/// weapons.
+///
+/// The parts of an effect are entities of their own in the world, so hiding a
+/// body does not hide its blade. The effect is removed instead of stopped,
+/// because a stopped blade still draws in for a moment, and would do so in the
+/// air. This looks at the visibility of this very frame, so it also catches a
+/// body that was hidden after the body systems ran. The mark it leaves on the
+/// anchor makes those systems light the blade again when the body is shown.
+fn cut_hidden_weapons(
+    commands: &mut Commands,
+    effects: &mut Query<(Entity, &mut FxInstance)>,
+    weapons: &mut Query<(&mut WeaponFxAnchor, &InheritedVisibility)>,
+    sounds: &mut FxSoundQueue,
+) -> HashSet<Entity> {
+    let mut cut = HashSet::new();
+    for (entity, mut effect) in effects.iter_mut() {
+        let Some(weapon) = effect.target_entity else {
+            continue;
+        };
+        let Ok((mut anchor, seen)) = weapons.get_mut(weapon) else {
+            continue;
+        };
+        if !anchor.hidden && seen.get() {
+            continue;
+        }
+        anchor.hidden = true;
+        anchor.active_fx = None;
+        cut.insert(weapon);
+        super::appearance::remove_instance(commands, entity, &mut effect, sounds);
+    }
+    cut
+}
+
 /// Draws the crossed planes of every lightsaber as round blades. Runs after
-/// the particle systems have drawn the planes.
+/// the particle systems have drawn the planes. The effects of weapons that are
+/// not drawn go first, whether or not the option is on.
 #[allow(clippy::too_many_arguments)]
 pub fn round_blades(
     mut commands: Commands,
@@ -304,13 +344,17 @@ pub fn round_blades(
     mut round: ResMut<Assets<SaberBladeMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     alive: Query<(), With<Mesh3d>>,
+    mut effects: Query<(Entity, &mut FxInstance)>,
+    mut weapons: Query<(&mut WeaponFxAnchor, &InheritedVisibility)>,
+    mut sounds: ResMut<FxSoundQueue>,
 ) {
+    let cut = cut_hidden_weapons(&mut commands, &mut effects, &mut weapons, &mut sounds);
     let state = &mut *state;
     let on = game.map_or(state.without_game, |g| {
         g.menu.gameplay.graphics.round_sabers
     });
     state.layers = 0;
-    if !on && state.hidden.is_empty() && state.drawn.iter().all(|d| !d.shown) {
+    if !on && state.hidden.is_empty() && state.drawn.is_empty() {
         return;
     }
     // Leaving an area takes the drawn entities away.
@@ -320,7 +364,8 @@ pub fn round_blades(
     let found = if on {
         layers(systems.iter().filter_map(|(entity, sys)| {
             let (quad, _) = sys.blade_quad()?;
-            Some((entity, sys.weapon?, sys.material()?.id(), quad))
+            let weapon = sys.weapon.filter(|w| !cut.contains(w))?;
+            Some((entity, weapon, sys.material()?.id(), quad))
         }))
     } else {
         Vec::new()
@@ -340,9 +385,6 @@ pub fn round_blades(
             if let Some(mut mesh) = meshes.get_mut(&old.mesh) {
                 write(&mut mesh, &layer.quad, planes);
             }
-            if !std::mem::replace(&mut old.shown, true) {
-                commands.entity(old.entity).try_insert(Visibility::Visible);
-            }
             if std::mem::replace(&mut old.material, material.id()) != material.id() {
                 commands
                     .entity(old.entity)
@@ -359,7 +401,6 @@ pub fn round_blades(
             state.drawn.push(Drawn {
                 mesh: mesh.clone(),
                 material: material.id(),
-                shown: true,
                 entity: commands
                     .spawn((
                         Name::new("round lightsaber blade"),
@@ -375,10 +416,11 @@ pub fn round_blades(
         }
         state.layers += 1;
     }
-    for spare in state.drawn.iter_mut().skip(state.layers) {
-        if std::mem::take(&mut spare.shown) {
-            commands.entity(spare.entity).try_insert(Visibility::Hidden);
-        }
+    // What this frame shows is already settled here, so an entity that is only
+    // hidden would still be drawn once, where its blade was. One that is
+    // despawned is not.
+    for spare in state.drawn.drain(state.layers..) {
+        commands.entity(spare.entity).try_despawn();
     }
 
     // The planes go, and come back when nothing stands for them.
@@ -468,5 +510,96 @@ mod tests {
                 assert!(out.dot(*p - a) < 1e-4, "{p} is outside {face:?}");
             }
         }
+    }
+
+    /// A world in which [`round_blades`] runs, and the systems it needs first.
+    fn blade_world() -> (World, Schedule) {
+        let mut world = World::new();
+        world.init_resource::<RoundBlades>();
+        world.init_resource::<FxSoundQueue>();
+        world.init_resource::<Assets<SoftParticleMaterial>>();
+        world.init_resource::<Assets<SaberBladeMaterial>>();
+        world.init_resource::<Assets<Mesh>>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((super::super::materialize_pending_fx_spawns, round_blades).chain());
+        (world, schedule)
+    }
+
+    /// A lit weapon with the effect that plays on it.
+    fn lit_weapon(world: &mut World, seen: InheritedVisibility) -> (Entity, Entity) {
+        let weapon = world
+            .spawn((
+                WeaponFxAnchor::new("saber".into(), None, "red".into(), "RIGHT"),
+                seen,
+            ))
+            .id();
+        let who = play::EntityId(7);
+        let effect = world
+            .spawn(viewer_bodies::fx::PendingFxSpawn {
+                spec: std::sync::Arc::new(swtor_combat_data::fx::ResolvedFx::default()),
+                caster: who,
+                target: Some(who),
+                ability: play::AbilityId(0),
+                ground_pos: None,
+                anchor_override: None,
+                target_entity: Some(weapon),
+                takes_caster_scale: false,
+                is_weapon: true,
+            })
+            .id();
+        let mut anchor = world.get_mut::<WeaponFxAnchor>(weapon).unwrap();
+        anchor.lit = true;
+        anchor.active_fx = Some(effect);
+        (weapon, effect)
+    }
+
+    #[test]
+    fn a_hidden_weapon_loses_its_effects_at_once() {
+        let (mut world, mut schedule) = blade_world();
+        let (shown, kept) = lit_weapon(&mut world, InheritedVisibility::VISIBLE);
+        let (marked, marked_fx) = lit_weapon(&mut world, InheritedVisibility::VISIBLE);
+        let (weapon, effect) = lit_weapon(&mut world, InheritedVisibility::VISIBLE);
+        schedule.run(&mut world);
+        for fx in [kept, marked_fx, effect] {
+            assert!(world.get::<FxInstance>(fx).is_some());
+        }
+
+        // The parts of an effect do not hang from the weapon.
+        let part = world.spawn_empty().id();
+        world
+            .get_mut::<FxInstance>(effect)
+            .unwrap()
+            .owned
+            .push(part);
+        // The body systems mark one weapon. The other was hidden after them.
+        world.get_mut::<WeaponFxAnchor>(marked).unwrap().hidden = true;
+        world.entity_mut(weapon).insert(InheritedVisibility::HIDDEN);
+        schedule.run(&mut world);
+        for gone in [marked_fx, effect, part] {
+            assert!(world.get_entity(gone).is_err(), "{gone} is left behind");
+        }
+        for weapon in [marked, weapon] {
+            let anchor = world.get::<WeaponFxAnchor>(weapon).unwrap();
+            assert!(anchor.hidden && anchor.active_fx.is_none());
+        }
+        assert!(world.get::<FxInstance>(kept).is_some());
+        assert!(!world.get::<WeaponFxAnchor>(shown).unwrap().hidden);
+    }
+
+    #[test]
+    fn a_round_blade_goes_in_the_frame_its_planes_go() {
+        let (mut world, mut schedule) = blade_world();
+        let entity = world
+            .spawn((Mesh3d(Handle::default()), Visibility::Visible))
+            .id();
+        world.resource_mut::<RoundBlades>().drawn.push(Drawn {
+            entity,
+            mesh: Handle::default(),
+            material: AssetId::default(),
+        });
+        // A hidden entity would still be drawn in this frame.
+        schedule.run(&mut world);
+        assert!(world.get_entity(entity).is_err());
+        assert!(world.resource::<RoundBlades>().drawn.is_empty());
     }
 }

@@ -74,7 +74,13 @@ impl Plugin for BodiesPlugin {
                         .before(animate_skinned_bodies),
                     animate_skinned_bodies,
                     update_character_lods.after(animate_skinned_bodies),
-                    (saber_blades, stow_weapons, holster_weapons)
+                    (
+                        keep_scene_weapons,
+                        saber_blades,
+                        stow_weapons,
+                        holster_weapons,
+                        end_hums_of_gone_bodies,
+                    )
                         .chain()
                         .after(animate_skinned_bodies),
                 )
@@ -2739,7 +2745,9 @@ fn attach_outfit_inner(
         stow_wait: 0.0,
         melee_pieces,
         ranged_pieces,
-        weapon_drawn: true,
+        // A body dressed in the middle of a scene has its weapon put away,
+        // as the bodies that were there when the scene opened have.
+        weapon_drawn: false,
         placement: Transform::IDENTITY,
         head_pieces,
         helmet_pieces,
@@ -6620,7 +6628,8 @@ pub struct SkinnedBody {
     pub melee_pieces: Vec<Entity>,
     /// The pieces the look draws for the ranged weapon a record names.
     pub ranged_pieces: Vec<Entity>,
-    /// Whether a cutscene asks for those pieces to be shown.
+    /// Whether the conversation that is open has drawn this body's weapon. It
+    /// is false outside a conversation (see [`keep_scene_weapons`]).
     pub weapon_drawn: bool,
     /// Where the drawn body stands from its mark: a placeable's own visual
     /// offset and turn ([`AreaLook::placement`]); identity for characters.
@@ -11003,49 +11012,267 @@ pub fn weapon_on_params(at_once: bool, hand: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// Lights a driven body's lightsaber blades while it is in the combat stance
-/// and puts them out when it leaves it, growing each blade out of its hilt.
-/// Conversations keep their own weapon handling, so the blades are left
-/// alone while one plays. Returns `true` when `anchor.lit` changed.
+/// The anchors of the blades, with each one's own visibility. A scene hides
+/// the pieces of a weapon as well as whole bodies.
+type BladeAnchors<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut driven::WeaponFxAnchor,
+        Option<&'static Visibility>,
+    ),
+    Without<SkinnedBody>,
+>;
+
+/// The game's files and the colours that weapon effects are made from.
+type WeaponFxFiles<'a> = (
+    &'a tor_vfs::Install,
+    &'static swtor_combat_data::fx_hue::FxHueTable,
+);
+
+/// Lights one blade or puts it out. A blade grows out of its hilt and draws
+/// back into it. Returns `true` when `anchor.lit` changed.
+///
+/// A hidden weapon has no blade, whatever `on` says. `viewer_fx` removes its
+/// effects at once, so no effect is played for going out. When the weapon is
+/// shown again and should be lit, the whole blade is there at once.
+///
+/// A program without the game's files has no effects to play, and only the
+/// state changes.
+#[allow(clippy::too_many_arguments)]
 fn drive_weapon_fx(
     commands: &mut Commands,
-    install: &tor_vfs::Install,
-    hue_table: &swtor_combat_data::fx_hue::FxHueTable,
+    files: Option<WeaponFxFiles>,
     anchor_ent: Entity,
     anchor: &mut driven::WeaponFxAnchor,
     on: bool,
     at_once: bool,
+    hidden: bool,
     caster: EntityId,
 ) -> bool {
-    if anchor.lit == on {
+    let was_hidden = std::mem::replace(&mut anchor.hidden, hidden);
+    if hidden {
+        anchor.active_fx = None;
+        return std::mem::take(&mut anchor.lit);
+    }
+    // `viewer_fx` can find a weapon hidden before this system does. The blade
+    // is then gone although it still counts as lit.
+    let was_lit = std::mem::replace(&mut anchor.lit, on);
+    if was_hidden && !on {
+        return was_lit;
+    }
+    if was_lit == on && !was_hidden {
         return false;
     }
-    anchor.lit = on;
     if let Some(prev) = anchor.active_fx.take() {
-        commands.entity(prev).insert(fx::FxStopNow);
+        commands.entity(prev).try_insert(fx::FxStopNow);
     }
     let params: Vec<(String, String)> = if on {
-        weapon_on_params(at_once, anchor.hand)
+        weapon_on_params(at_once || was_hidden, anchor.hand)
     } else {
         vec![
             ("OFF".to_string(), "TRUE".to_string()),
             ("WEAPONHAND".to_string(), anchor.hand.to_string()),
         ]
     };
-    anchor.active_fx = fx::spawn_weapon_fx(
-        commands,
-        install,
-        hue_table,
-        &anchor.fx_spec,
-        anchor.hue_name.as_deref(),
-        &params,
-        caster,
-        anchor_ent,
-    );
+    anchor.active_fx = files.and_then(|(install, hue_table)| {
+        fx::spawn_weapon_fx(
+            commands,
+            install,
+            hue_table,
+            &anchor.fx_spec,
+            anchor.hue_name.as_deref(),
+            &params,
+            caster,
+            anchor_ent,
+        )
+    });
     if let Some(started) = anchor.active_fx {
         commands.entity(started).insert(anchor.points.clone());
     }
     true
+}
+
+/// Lights every blade of a body's melee weapons or puts them out, and starts
+/// and stops the hum with them. `hidden` is whether the body is hidden.
+#[allow(clippy::too_many_arguments)]
+fn drive_blades(
+    commands: &mut Commands,
+    files: Option<WeaponFxFiles>,
+    mut sounds: Option<&mut driven::CombatSoundQueue>,
+    anchors: &mut BladeAnchors,
+    body: &SkinnedBody,
+    on: bool,
+    for_show: bool,
+    hidden: bool,
+    caster: EntityId,
+    at: Vec3,
+) {
+    for piece in &body.melee_pieces {
+        let Ok((mut anchor, own)) = anchors.get_mut(*piece) else {
+            continue;
+        };
+        let hidden = hidden || matches!(own, Some(Visibility::Hidden));
+        let changed = drive_weapon_fx(
+            commands,
+            files,
+            *piece,
+            &mut anchor,
+            on,
+            for_show,
+            hidden,
+            caster,
+        );
+        if !changed || anchor.hand != "RIGHT" || !anchor.saber || caster == EntityId(0) {
+            continue;
+        }
+        let Some(queue) = sounds.as_deref_mut() else {
+            continue;
+        };
+        queue.0.push(if anchor.lit {
+            driven::CombatSoundEvent::start_loop(
+                caster,
+                driven::LoopKind::SaberHum,
+                swtor_combat_data::combat_audio::SABER_ACTIVE_LOOP,
+                at,
+                0.35,
+            )
+        } else {
+            driven::CombatSoundEvent::stop_loop(caster, driven::LoopKind::SaberHum)
+        });
+    }
+}
+
+/// Stops the hum of a lit lightsaber whose body is gone. A body that is
+/// despawned or dressed again takes its anchors with it, so the other systems
+/// can no longer put its blade out. This runs after them, so it knows of every
+/// blade lit in this frame. A new body that is lit for the same unit has
+/// already put its own hum in the place of the old one.
+pub fn end_hums_of_gone_bodies(
+    mut humming: Local<std::collections::HashMap<Entity, EntityId>>,
+    bodies: Query<(Entity, &SkinnedBody, &fx::FxId)>,
+    anchors: Query<&driven::WeaponFxAnchor>,
+    mut combat_sounds: Option<ResMut<driven::CombatSoundQueue>>,
+) {
+    let mut gone: Vec<EntityId> = Vec::new();
+    humming.retain(|body, who| {
+        let there = bodies.contains(*body);
+        if !there {
+            gone.push(*who);
+        }
+        there
+    });
+    for (entity, body, who) in &bodies {
+        let lit = body
+            .melee_pieces
+            .iter()
+            .filter_map(|piece| anchors.get(*piece).ok())
+            .any(|anchor| anchor.lit && anchor.saber && anchor.hand == "RIGHT");
+        if lit {
+            humming.insert(entity, who.0);
+        } else {
+            humming.remove(&entity);
+        }
+    }
+    let Some(queue) = combat_sounds.as_deref_mut() else {
+        return;
+    };
+    for who in gone {
+        if !humming.values().any(|other| *other == who) {
+            queue.0.push(driven::CombatSoundEvent::stop_loop(
+                who,
+                driven::LoopKind::SaberHum,
+            ));
+        }
+    }
+}
+
+/// The bodies whose weapon the open conversation has drawn.
+#[derive(Default)]
+pub struct SceneWeapons {
+    conversation: Option<String>,
+    drawn: Vec<(Entity, SceneActor)>,
+}
+
+/// What tells that a new body stands for the same actor as an old one.
+#[derive(PartialEq)]
+enum SceneActor {
+    Unit(EntityId),
+    Npc(String),
+}
+
+impl SceneActor {
+    fn of(body: &SkinnedBody, unit: Option<&Body>) -> Option<Self> {
+        match unit {
+            Some(unit) => Some(Self::Unit(unit.0)),
+            None => body.spawner.clone().map(Self::Npc),
+        }
+    }
+}
+
+/// Keeps [`SkinnedBody::weapon_drawn`] to what the open conversation asked for.
+///
+/// Outside a conversation it is false on every body. A conversation can open
+/// after the cutscene stage of a frame has run, and [`holster_weapons`] would
+/// otherwise light every saber for that one frame.
+///
+/// A body that is dressed again during a conversation keeps the weapon its
+/// old body had drawn. A body of the same name does not take it over while the
+/// old one still stands, because the soldiers of a crowd share one name.
+pub fn keep_scene_weapons(
+    game: Res<Game>,
+    mut scene: Local<SceneWeapons>,
+    mut bodies: Query<(Entity, &mut SkinnedBody, Option<&Body>)>,
+) {
+    let scene = &mut *scene;
+    let talk = game.talk.as_ref().map(|t| t.name.as_str());
+    if scene.conversation.as_deref() != talk {
+        scene.conversation = talk.map(str::to_string);
+        scene.drawn.clear();
+    }
+    if talk.is_none() {
+        for (_, mut body, _) in &mut bodies {
+            if body.weapon_drawn {
+                body.weapon_drawn = false;
+            }
+        }
+        return;
+    }
+    if !scene.drawn.is_empty() {
+        let mut alive: Vec<bool> = scene
+            .drawn
+            .iter()
+            .map(|(entity, _)| bodies.contains(*entity))
+            .collect();
+        for (entity, mut body, unit) in &mut bodies {
+            if !body.is_added() || body.weapon_drawn {
+                continue;
+            }
+            let Some(actor) = SceneActor::of(&body, unit) else {
+                continue;
+            };
+            let old = (0..alive.len()).find(|&i| !alive[i] && scene.drawn[i].1 == actor);
+            if let Some(i) = old {
+                scene.drawn[i].0 = entity;
+                alive[i] = true;
+                body.weapon_drawn = true;
+            }
+        }
+        // The scene has put these away again.
+        scene.drawn.retain(|(entity, _)| {
+            !bodies
+                .get(*entity)
+                .is_ok_and(|(_, body, _)| !body.weapon_drawn)
+        });
+    }
+    for (entity, body, unit) in &bodies {
+        if body.weapon_drawn
+            && !scene.drawn.iter().any(|(known, _)| *known == entity)
+            && let Some(actor) = SceneActor::of(body, unit)
+        {
+            scene.drawn.push((entity, actor));
+        }
+    }
 }
 
 /// Whether a driven body's lightsaber blades should be lit right now.
@@ -11065,7 +11292,8 @@ fn holster_owns_body(fights: bool, talking: bool) -> bool {
 }
 
 /// Drives a body's weapon `.fxspec` (such as `all_lightsaber_dynamic`) on
-/// combat draw and stow. Conversations keep their own weapon handling.
+/// combat draw and stow. Conversations keep their own weapon handling. A body
+/// that is hidden in the middle of a fight has no blade until it is shown.
 pub fn saber_blades(
     mut commands: Commands,
     game: Res<Game>,
@@ -11075,54 +11303,29 @@ pub fn saber_blades(
         &SkinnedBody,
         Option<&fx::FxId>,
         &driven::Driven,
+        Option<&Visibility>,
         Has<DrawnForShow>,
         &GlobalTransform,
     )>,
-    mut anchors: Query<&mut driven::WeaponFxAnchor>,
+    mut anchors: BladeAnchors,
 ) {
     if game.talk.is_some() {
         return;
     }
-    let Some(install) = install else {
-        return;
-    };
-    let hue_table = fx::hue_table(&install.0);
-    for (body, fx_id, d, for_show, xf) in &bodies {
-        let on = driven_saber_lit(d.driver.stance(), d.driver.dead(), for_show);
-        let caster = fx_id.map_or(EntityId(0), |f| f.0);
-        for piece in &body.melee_pieces {
-            if let Ok(mut anchor) = anchors.get_mut(*piece)
-                && drive_weapon_fx(
-                    &mut commands,
-                    &install.0,
-                    hue_table,
-                    *piece,
-                    &mut anchor,
-                    on,
-                    for_show,
-                    caster,
-                )
-                && anchor.hand == "RIGHT"
-                && anchor.saber
-                && caster != EntityId(0)
-                && let Some(q) = combat_sounds.as_deref_mut()
-            {
-                if on {
-                    q.0.push(driven::CombatSoundEvent::start_loop(
-                        caster,
-                        driven::LoopKind::SaberHum,
-                        swtor_combat_data::combat_audio::SABER_ACTIVE_LOOP,
-                        xf.translation(),
-                        0.35,
-                    ));
-                } else {
-                    q.0.push(driven::CombatSoundEvent::stop_loop(
-                        caster,
-                        driven::LoopKind::SaberHum,
-                    ));
-                }
-            }
-        }
+    let files = install.as_ref().map(|i| (&*i.0, fx::hue_table(&i.0)));
+    for (body, fx_id, d, shown, for_show, xf) in &bodies {
+        drive_blades(
+            &mut commands,
+            files,
+            combat_sounds.as_deref_mut(),
+            &mut anchors,
+            body,
+            driven_saber_lit(d.driver.stance(), d.driver.dead(), for_show),
+            for_show,
+            matches!(shown, Some(Visibility::Hidden)),
+            fx_id.map_or(EntityId(0), |f| f.0),
+            xf.translation(),
+        );
     }
 }
 
@@ -11180,6 +11383,9 @@ pub fn stow_weapons(
 /// actor does unless the scene's `Equip Weapon` draws it
 /// ([`SkinnedBody::weapon_drawn`], which a scene starts false). A saber
 /// lights only in hand. Derrin Weller greeted the Knight with a lit saber.
+///
+/// A hidden actor has no blade. The scene can hide an actor or only its
+/// weapon, and the blade comes back when both are shown.
 pub fn holster_weapons(
     mut commands: Commands,
     game: Res<Game>,
@@ -11193,10 +11399,10 @@ pub fn holster_weapons(
         Has<DrawnForShow>,
         &GlobalTransform,
     )>,
-    mut anchors: Query<&mut driven::WeaponFxAnchor, Without<SkinnedBody>>,
+    mut anchors: BladeAnchors,
 ) {
     let talking = game.talk.is_some();
-    let hue_table = install.as_ref().map(|i| fx::hue_table(&i.0));
+    let files = install.as_ref().map(|i| (&*i.0, fx::hue_table(&i.0)));
     for (mut body, fx_id, fights, shown, for_show, xf) in &mut bodies {
         if !holster_owns_body(fights, talking) {
             continue;
@@ -11211,47 +11417,18 @@ pub fn holster_weapons(
             }
             body.stowed = want_stowed;
         }
-        // A hidden actor keeps its blade hidden with it.
-        if matches!(shown, Visibility::Hidden) {
-            continue;
-        }
-        let (Some(install), Some(hue_table)) = (install.as_ref(), hue_table) else {
-            continue;
-        };
-        let caster = fx_id.map_or(EntityId(0), |f| f.0);
-        for piece in &body.melee_pieces {
-            if let Ok(mut anchor) = anchors.get_mut(*piece)
-                && drive_weapon_fx(
-                    &mut commands,
-                    &install.0,
-                    hue_table,
-                    *piece,
-                    &mut anchor,
-                    in_hand,
-                    for_show,
-                    caster,
-                )
-                && anchor.hand == "RIGHT"
-                && anchor.saber
-                && caster != EntityId(0)
-                && let Some(q) = combat_sounds.as_deref_mut()
-            {
-                if in_hand {
-                    q.0.push(driven::CombatSoundEvent::start_loop(
-                        caster,
-                        driven::LoopKind::SaberHum,
-                        swtor_combat_data::combat_audio::SABER_ACTIVE_LOOP,
-                        xf.translation(),
-                        0.35,
-                    ));
-                } else {
-                    q.0.push(driven::CombatSoundEvent::stop_loop(
-                        caster,
-                        driven::LoopKind::SaberHum,
-                    ));
-                }
-            }
-        }
+        drive_blades(
+            &mut commands,
+            files,
+            combat_sounds.as_deref_mut(),
+            &mut anchors,
+            &body,
+            in_hand,
+            for_show,
+            matches!(shown, Visibility::Hidden),
+            fx_id.map_or(EntityId(0), |f| f.0),
+            xf.translation(),
+        );
     }
 }
 
@@ -15058,6 +15235,290 @@ mod m1_tests {
 
         // Non-driven + DrawnForShow: holster_weapons owns it.
         assert!(holster_owns_body(false, false));
+    }
+
+    /// A world with the weapon systems in the order the program runs them.
+    fn weapon_world() -> (World, Schedule) {
+        let mut world = World::new();
+        world.insert_resource(make_test_game());
+        world.init_resource::<Time>();
+        world.init_resource::<driven::CombatSoundQueue>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(
+            (
+                keep_scene_weapons,
+                saber_blades,
+                stow_weapons,
+                holster_weapons,
+                end_hums_of_gone_bodies,
+            )
+                .chain(),
+        );
+        (world, schedule)
+    }
+
+    /// An actor with a lightsaber, dressed as the program dresses one, with a
+    /// hand and a hip to put it on. Answers the body, the blade's anchor, the
+    /// hand and the hip.
+    fn dress_saber_actor(world: &mut World, name: &str, id: u32) -> [Entity; 4] {
+        let set = make_test_animation_set(make_test_skeleton());
+        let root = world
+            .spawn((
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                fx::FxId(EntityId(id)),
+            ))
+            .id();
+        let blade = OutfitPiece {
+            weapon_fx: Some(WeaponFxSpec {
+                fx_spec: "all_lightsaber_dynamic".into(),
+                hue_name: None,
+                weapon_color: "red".into(),
+                hand: "RIGHT",
+                point: "fx_saber".into(),
+                saber: true,
+            }),
+            mesh: None,
+            has_skin: false,
+            used_bones: vec![],
+            lod: None,
+            material: Handle::default(),
+            is_eye: false,
+            shader: None,
+            palette: None,
+            transform: Transform::IDENTITY,
+        };
+        let outfit = OutfitAssets {
+            parts: vec![OutfitPart {
+                slot: "mainhand".into(),
+                pieces: vec![blade],
+                weapon: Some(swtor_world::clipset::Weapon::Saber),
+                on_back: false,
+                stow: None,
+                muzzle: None,
+                weapon_attachments: vec![],
+                weapon_color: None,
+            }],
+            notes: vec![],
+            cloth: vec![],
+            cloth_inverse_binds: vec![],
+        };
+        attach_outfit(
+            &mut world.commands(),
+            &set,
+            root,
+            outfit,
+            false,
+            ("bmn", Some(name)),
+        );
+        world.flush();
+        let [hand, hip] =
+            [(); 2].map(|()| world.spawn((Transform::IDENTITY, ChildOf(root))).id());
+        let mut body = world.get_mut::<SkinnedBody>(root).unwrap();
+        let anchor = body.melee_pieces[0];
+        body.weapon_homes = vec![(anchor, hand, hip)];
+        [root, anchor, hand, hip]
+    }
+
+    fn set_talk(world: &mut World, name: Option<&str>) {
+        let talk = name.map(|name| viewer::state::Talk {
+            walk: viewer::talk::Walk::new(fmt_swtor::cnv::Conversation::default(), 0),
+            selected: 0,
+            name: name.into(),
+            bank: None,
+            voiced: None,
+            voice: Default::default(),
+            unvoiced: 0.0,
+            stop_voice: false,
+            speakers: Default::default(),
+            speaker_fqns: Default::default(),
+            lines: Default::default(),
+            wheel_lines: Default::default(),
+            generic: Default::default(),
+            generic_bank: None,
+            class: String::new(),
+            female: false,
+            director: None,
+            film: None,
+            shot: None,
+            framed: None,
+            npc: None,
+            npc_position: None,
+            faced: None,
+        });
+        world.resource_mut::<Game>().talk = talk;
+    }
+
+    fn blade_lit(world: &World, anchor: Entity) -> bool {
+        world.get::<driven::WeaponFxAnchor>(anchor).unwrap().lit
+    }
+
+    /// The hums started (`true`) and stopped (`false`) since the last call.
+    fn hums(world: &mut World) -> Vec<bool> {
+        std::mem::take(&mut world.resource_mut::<driven::CombatSoundQueue>().0)
+            .iter()
+            .map(|event| event.start_loop.is_some())
+            .collect()
+    }
+
+    #[test]
+    fn an_actor_dressed_during_a_talk_waits_for_the_scene_to_draw() {
+        let (mut world, mut schedule) = weapon_world();
+        set_talk(&mut world, Some("cnv.intro"));
+        schedule.run(&mut world);
+
+        let [old, anchor, hand, hip] = dress_saber_actor(&mut world, "harkun", 7);
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
+        assert!(world.get::<SkinnedBody>(old).unwrap().stowed);
+        assert_eq!(world.get::<ChildOf>(anchor).unwrap().parent(), hip);
+        assert!(hums(&mut world).is_empty());
+
+        // The scene draws after the body appeared.
+        world.get_mut::<SkinnedBody>(old).unwrap().weapon_drawn = true;
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor));
+        assert_eq!(world.get::<ChildOf>(anchor).unwrap().parent(), hand);
+        assert_eq!(hums(&mut world), [true]);
+
+        // Another of the same name keeps its own weapon put away.
+        let [_, twin, ..] = dress_saber_actor(&mut world, "harkun", 8);
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor) && !blade_lit(&world, twin));
+
+        // The scene drew before this body appeared: it stands for the old one.
+        world.entity_mut(old).despawn();
+        let [new, anchor, ..] = dress_saber_actor(&mut world, "harkun", 7);
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor) && !blade_lit(&world, twin));
+        assert_eq!(hums(&mut world), [true], "a new hum replaces the old one");
+
+        // The scene puts it away, and a later body does not draw it again.
+        world.get_mut::<SkinnedBody>(new).unwrap().weapon_drawn = false;
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
+        world.entity_mut(new).despawn();
+        let [_, anchor, ..] = dress_saber_actor(&mut world, "harkun", 7);
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
+    }
+
+    #[test]
+    fn a_talk_opens_with_every_weapon_put_away() {
+        let (mut world, mut schedule) = weapon_world();
+        let [root, anchor, ..] = dress_saber_actor(&mut world, "harkun", 7);
+        // The end of the last conversation leaves this set.
+        world.get_mut::<SkinnedBody>(root).unwrap().weapon_drawn = true;
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
+        // This one opens after the cutscene stage of its first frame has run.
+        set_talk(&mut world, Some("cnv.intro"));
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
+        assert!(hums(&mut world).is_empty());
+
+        // A drawn weapon is put away with the conversation, and what one
+        // conversation drew is not drawn in the next.
+        world.get_mut::<SkinnedBody>(root).unwrap().weapon_drawn = true;
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor));
+        set_talk(&mut world, None);
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
+        set_talk(&mut world, Some("cnv.next"));
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
+    }
+
+    #[test]
+    fn a_hidden_or_despawned_actor_leaves_no_blade_and_no_hum() {
+        let (mut world, mut schedule) = weapon_world();
+        set_talk(&mut world, Some("cnv.intro"));
+        let [root, anchor, ..] = dress_saber_actor(&mut world, "harkun", 7);
+        world.get_mut::<SkinnedBody>(root).unwrap().weapon_drawn = true;
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor));
+        hums(&mut world);
+
+        // The scene can hide the whole actor, or only the weapon.
+        for hide in [root, anchor] {
+            let effect = world.spawn_empty().id();
+            world
+                .get_mut::<driven::WeaponFxAnchor>(anchor)
+                .unwrap()
+                .active_fx = Some(effect);
+            world.entity_mut(hide).insert(Visibility::Hidden);
+            schedule.run(&mut world);
+            let blade = world.get::<driven::WeaponFxAnchor>(anchor).unwrap();
+            assert!(!blade.lit && blade.hidden && blade.active_fx.is_none());
+            assert_eq!(hums(&mut world), [false]);
+            schedule.run(&mut world);
+            assert!(hums(&mut world).is_empty());
+
+            world.entity_mut(hide).insert(Visibility::Inherited);
+            schedule.run(&mut world);
+            let blade = world.get::<driven::WeaponFxAnchor>(anchor).unwrap();
+            assert!(blade.lit && !blade.hidden);
+            assert_eq!(hums(&mut world), [true]);
+        }
+
+        world.entity_mut(root).despawn();
+        schedule.run(&mut world);
+        assert!(world.get_entity(anchor).is_err());
+        assert_eq!(hums(&mut world), [false]);
+    }
+
+    #[test]
+    fn a_fighter_hidden_and_shown_again_has_its_blade_back() {
+        use swtor_physics::driver::{Request, Sets};
+        let (mut world, mut schedule) = weapon_world();
+        let set = make_test_animation_set(make_test_skeleton());
+        let [root, anchor, ..] = dress_saber_actor(&mut world, "fighter", 7);
+        let mut fighter =
+            driven::Driven::new_for_test(&set, swtor_world::clipset::Weapon::Saber, 1);
+        let none = |_: &str| None;
+        fighter
+            .driver
+            .request(Request::EnterCombat, &Sets::default(), &none);
+        world.entity_mut(root).insert(fighter);
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor));
+
+        world.entity_mut(root).insert(Visibility::Hidden);
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
+        world.entity_mut(root).insert(Visibility::Inherited);
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor));
+        assert_eq!(hums(&mut world), [true, false, true]);
+
+        // `viewer_fx` took the blade away late in the last frame, and the body
+        // is shown again before the weapon systems run.
+        world
+            .get_mut::<driven::WeaponFxAnchor>(anchor)
+            .unwrap()
+            .hidden = true;
+        schedule.run(&mut world);
+        let blade = world.get::<driven::WeaponFxAnchor>(anchor).unwrap();
+        assert!(blade.lit && !blade.hidden);
+        assert_eq!(hums(&mut world), [true], "it is lit again");
+
+        // A talk puts the weapon away, and the fight goes on after it.
+        set_talk(&mut world, Some("cnv.intro"));
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
+        set_talk(&mut world, None);
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor));
+
+        // A weapon drawn for show is lit without a fight.
+        let [shown, anchor, ..] = dress_saber_actor(&mut world, "style", 9);
+        world.entity_mut(shown).insert(DrawnForShow);
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor));
+        world.entity_mut(shown).insert(Visibility::Hidden);
+        schedule.run(&mut world);
+        assert!(!blade_lit(&world, anchor));
     }
 
     /// A line `seconds` long whose face holds the first wrinkle bone 0.9 cm
