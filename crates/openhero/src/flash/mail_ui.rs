@@ -46,6 +46,8 @@ struct Shown {
     /// slot and not the letter.
     open_letter: Option<u64>,
     window: bool,
+    /// A save slot replaced the character's mailbox.
+    reload: bool,
 }
 
 static SHOWN: Mutex<Shown> = Mutex::new(Shown {
@@ -54,10 +56,17 @@ static SHOWN: Mutex<Shown> = Mutex::new(Shown {
     answered: None,
     open_letter: None,
     window: false,
+    reload: false,
 });
 
 fn shown<T>(with: impl FnOnce(&mut Shown) -> T) -> T {
     with(&mut SHOWN.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Reads the character's mailbox again, after a save slot replaced it, and
+/// closes the mail windows.
+pub(crate) fn reload() {
+    shown(|s| s.reload = true);
 }
 
 fn num(n: impl Into<f64>) -> Value {
@@ -129,7 +138,8 @@ fn flags_of(msg: &MailMessage) -> u32 {
     if msg.read {
         flags |= FLAG_ALREADY_READ;
     }
-    if msg.attachment_count() > 0 {
+    // A letter that carries only credits is marked too.
+    if msg.holds_anything() {
         flags |= FLAG_HAS_ATTACHMENTS;
     }
     flags
@@ -213,7 +223,9 @@ fn take(
     let game = ctx.install.as_deref().zip(ctx.catalog.as_deref());
     let mut unreadable = Vec::new();
     let mut left = 0;
+    let mut unsaved = false;
     for &id in ids {
+        let bag = inventory.clone();
         let done = edit(|inbox| {
             let taken = inbox.take(id, slot, &mut |record, count| {
                 let fitted = game.and_then(|(i, c)| {
@@ -227,6 +239,14 @@ fn take(
             (taken, inbox.get(id).cloned())
         });
         let Some((taken, Some(msg))) = done else {
+            // The letter still holds everything, so the bag must not have
+            // it too.
+            *inventory = bag;
+            unsaved |= done.is_none();
+            o.thread.invoke(
+                "setAttachmentExtractResponse",
+                vec![num(id as f64), num(RESPONSE_SERVER_FAIL)],
+            );
             continue;
         };
         left += taken.left;
@@ -248,6 +268,12 @@ fn take(
         o.thread.invoke(
             "setAttachmentExtractResponse",
             vec![num(id as f64), num(result)],
+        );
+    }
+    if unsaved {
+        warn_player(
+            o,
+            "Your mail could not be saved, so nothing was taken from the letter.",
         );
     }
     for record in &unreadable {
@@ -382,22 +408,47 @@ fn give_answers(unread: usize) {
     ]);
 }
 
-/// Keeps the mail count and the open window in step with the playing
-/// character's mailbox. The file is read when it was saved or the character
-/// changed.
-pub(super) fn sync(o: &Overlay) {
-    let now = (char_id_of(crate::story::current_toon()), mail::revision());
-    let (changed, open) = shown(|s| {
-        let changed = s.mailbox.as_ref() != Some(&now);
-        if changed && s.mailbox.as_ref().is_some_and(|(id, _)| *id != now.0) {
-            s.open_letter = None;
-            s.window = false;
+/// What [`Shown::look`] found.
+#[derive(Debug, PartialEq, Eq)]
+struct Look {
+    /// The mailbox has to be read again.
+    changed: bool,
+    /// The windows show another mailbox and have to close.
+    close: bool,
+}
+
+impl Shown {
+    /// Compares what is shown with the mailbox `now`.
+    fn look(&mut self, now: &(String, u64)) -> Look {
+        let reload = std::mem::take(&mut self.reload);
+        let other = self.mailbox.as_ref().is_some_and(|(id, _)| *id != now.0);
+        let changed = reload || self.mailbox.as_ref() != Some(now);
+        let close = reload || other;
+        if close {
+            self.open_letter = None;
+            self.window = false;
         }
         if changed {
-            s.mailbox = Some(now.clone());
+            self.mailbox = Some(now.clone());
         }
-        (changed, s.window)
+        Look { changed, close }
+    }
+}
+
+/// Keeps the mail count and the open window in step with the playing
+/// character's mailbox. The file is read when it was saved, a save slot
+/// replaced it or the character changed.
+pub(super) fn sync(o: &Overlay) {
+    let now = (char_id_of(crate::story::current_toon()), mail::revision());
+    let (Look { changed, close }, open) = shown(|s| {
+        let look = s.look(&now);
+        (look, s.window)
     });
+    if close {
+        // The mail window closes the reading window with it.
+        o.thread
+            .invoke("setShowMailWindow", vec![Value::Bool(false)]);
+    }
     if changed {
         let inbox = edit(|inbox| inbox.clone()).unwrap_or_default();
         shown(|s| s.count = inbox.unread_count());
@@ -456,6 +507,41 @@ mod tests {
         // Unread, one stack.
         assert_eq!(number(10), 8 + 256 + 16384);
         assert_eq!(number(13), 1);
+    }
+
+    #[test]
+    fn credits_count_as_an_attachment() {
+        let mut inbox = inbox();
+        inbox.messages[0].credits = 500;
+        assert_ne!(flags_of(&inbox.messages[0]) & FLAG_HAS_ATTACHMENTS, 0);
+    }
+
+    #[test]
+    fn another_mailbox_closes_the_windows_and_is_read() {
+        let mut shown = Shown {
+            mailbox: Some(("7".into(), 3)),
+            count: 0,
+            answered: None,
+            open_letter: Some(1),
+            window: true,
+            reload: false,
+        };
+        let look = |shown: &mut Shown, id: &str, saves| {
+            let Look { changed, close } = shown.look(&(id.to_string(), saves));
+            (changed, close)
+        };
+        assert_eq!(look(&mut shown, "7", 3), (false, false));
+        assert_eq!(look(&mut shown, "7", 4), (true, false));
+        assert!(shown.window && shown.open_letter.is_some());
+        // A save slot was loaded: neither the character nor the save count
+        // tells.
+        shown.reload = true;
+        assert_eq!(look(&mut shown, "7", 4), (true, true));
+        assert!(!shown.window && shown.open_letter.is_none());
+        assert_eq!(look(&mut shown, "7", 4), (false, false));
+        shown.window = true;
+        assert_eq!(look(&mut shown, "8", 4), (true, true));
+        assert!(!shown.window);
     }
 
     #[test]

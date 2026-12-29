@@ -5,7 +5,7 @@
 //! letter. The install holds the letters' words, and [`crate::letter_links`]
 //! knows which of them belong to a script's letter name.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -167,9 +167,10 @@ pub fn mail_path(settings_dir: &Path, char_id: &str) -> PathBuf {
 pub struct MailInbox {
     pub schema_version: u32,
     pub messages: Vec<MailMessage>,
-    /// The mail records already delivered. A deleted letter stays here, so a
-    /// script that runs again does not send it twice.
-    delivered: BTreeSet<String>,
+    /// The mail records already delivered, with the time through their mission
+    /// they last came in ([`Self::deliver_repeat_letter`]). A deleted letter
+    /// stays here, so a script that runs again does not send it twice.
+    delivered: BTreeMap<String, u64>,
     next_id: u64,
 }
 
@@ -178,7 +179,7 @@ impl Default for MailInbox {
         Self {
             schema_version: SCHEMA_VERSION,
             messages: Vec::new(),
-            delivered: BTreeSet::new(),
+            delivered: BTreeMap::new(),
             next_id: 1,
         }
     }
@@ -219,7 +220,15 @@ impl MailInbox {
 
     /// Whether the letter `record` has come before.
     pub fn was_delivered(&self, record: &str) -> bool {
-        self.delivered.contains(&record.trim().to_ascii_lowercase())
+        self.was_delivered_in(record, 0)
+    }
+
+    /// Whether the letter `record` has come in time `repeat` through its
+    /// mission, or in a later one.
+    pub fn was_delivered_in(&self, record: &str, repeat: u64) -> bool {
+        self.delivered
+            .get(&record.trim().to_ascii_lowercase())
+            .is_some_and(|last| *last >= repeat)
     }
 
     /// Delivers the letter `record` that a script sends, the first time only.
@@ -229,10 +238,24 @@ impl MailInbox {
         texts: LetterTexts,
         now: u64,
     ) -> Option<u64> {
+        self.deliver_repeat_letter(record, 0, texts, now)
+    }
+
+    /// Delivers the letter `record` that a script of a mission sends, once
+    /// for each time through that mission. `repeat` counts them from 0
+    /// ([`crate::quests::Missions::repeat_number`]).
+    pub fn deliver_repeat_letter(
+        &mut self,
+        record: &str,
+        repeat: u64,
+        texts: LetterTexts,
+        now: u64,
+    ) -> Option<u64> {
         let record = record.trim();
-        if record.is_empty() || !self.delivered.insert(record.to_ascii_lowercase()) {
+        if record.is_empty() || self.was_delivered_in(record, repeat) {
             return None;
         }
+        self.delivered.insert(record.to_ascii_lowercase(), repeat);
         Some(self.push(record, texts, Vec::new(), now))
     }
 
@@ -269,6 +292,7 @@ impl MailInbox {
     /// Takes the credits and items out of letter `id`, or with `slot` only
     /// the item in that place (from 0). `put` is given a record and a count
     /// and returns how many of them found room. The rest stay in the letter.
+    /// A letter something was taken from counts as read.
     pub fn take(
         &mut self,
         id: u64,
@@ -291,6 +315,7 @@ impl MailInbox {
             taken.items += fitted;
             taken.left += item.count;
         }
+        msg.read |= taken.credits > 0 || taken.items > 0;
         taken
     }
 
@@ -302,12 +327,16 @@ impl MailInbox {
 
     /// The mailbox as `mail.txt` holds it: a `delivered <record>` line for
     /// each script letter that has come, and a `mail` line of 12 columns for
-    /// each letter. Column 3 and the two claimed marks are kept from the
+    /// each letter. The time through its mission follows the record, unless it
+    /// is 0. Column 3 and the two claimed marks are kept from the
     /// first version of the file.
     pub fn to_text(&self) -> String {
         let mut out = format!("schema_version = {}\n", self.schema_version);
-        for record in &self.delivered {
-            out.push_str(&format!("delivered {record}\n"));
+        for (record, repeat) in &self.delivered {
+            match repeat {
+                0 => out.push_str(&format!("delivered {record}\n")),
+                n => out.push_str(&format!("delivered {record} {n}\n")),
+            }
         }
         for msg in &self.messages {
             let items = if msg.attachments.is_empty() {
@@ -359,7 +388,12 @@ impl MailInbox {
                 inbox.schema_version = v;
                 seen_version = true;
             } else if let Some(rest) = line.strip_prefix("delivered ") {
-                inbox.delivered.insert(rest.trim().to_ascii_lowercase());
+                let rest = rest.trim();
+                let (record, repeat) = rest
+                    .rsplit_once(' ')
+                    .and_then(|(record, n)| Some((record.trim_end(), n.parse().ok()?)))
+                    .unwrap_or((rest, 0));
+                inbox.delivered.insert(record.to_ascii_lowercase(), repeat);
             } else if let Some(rest) = line.strip_prefix("mail ") {
                 let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
                 if parts.len() != 12 {
@@ -531,6 +565,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(inbox.messages.is_empty());
         assert!(inbox.was_delivered(name));
+    }
+
+    #[test]
+    fn a_letter_of_a_repeatable_mission_comes_once_each_time_through() {
+        let name = "mail.daily.done";
+        // A file from before the times through were kept.
+        let old = format!("schema_version = 1\ndelivered {name}\n");
+        let mut inbox = MailInbox::from_text(&old).unwrap();
+        let send = |inbox: &mut MailInbox, repeat| {
+            inbox
+                .deliver_repeat_letter(name, repeat, LetterTexts::default(), 0)
+                .is_some()
+        };
+        assert!(!send(&mut inbox, 0));
+        assert!(send(&mut inbox, 1));
+        assert!(!send(&mut inbox, 1));
+        let mut back = MailInbox::from_text(&inbox.to_text()).unwrap();
+        assert_eq!(back, inbox);
+        assert!(!send(&mut back, 1));
+        assert!(send(&mut back, 2));
+        assert_eq!(back.messages.len(), 2);
+        assert!(back.was_delivered(name));
+    }
+
+    #[test]
+    fn taking_something_out_of_a_letter_marks_it_read() {
+        let mut inbox = MailInbox::default();
+        inbox.hold_items(vec![stack("itm.a", 1)], &LetterTexts::lost_items(None), 0);
+        let id = inbox.messages[0].id;
+        inbox.take(id, None, &mut |_, _| 0);
+        assert!(inbox.has_unread(), "nothing was taken");
+        inbox.take(id, Some(0), &mut |_, n| n);
+        assert!(!inbox.has_unread());
     }
 
     #[test]
