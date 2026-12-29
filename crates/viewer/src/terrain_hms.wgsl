@@ -23,13 +23,13 @@
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
 #import viewer::swtor_lighting::{
-    apply_swtor_uber_lighting_with_lamps_and_fog,
-    swtor_extract_gloss_srgb,
     swtor_linear_to_srgb,
     swtor_prepare_fog,
     swtor_set_sun_mask,
+    swtor_world_alpha,
     swtor_world_sun_mask,
 }
+#import viewer::swtor_terrain_lighting::apply_swtor_terrain_lighting
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_HEIGHTMAP,
     swtor_eval_uber_local_light_one,
@@ -172,10 +172,16 @@ fn fragment(
 
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u {
-        out.color = pbr_input.material.base_color;
+        // An unlit solid surface does not bloom.
+        out.color = vec4<f32>(
+            pbr_input.material.base_color.rgb,
+            swtor_world_alpha(pbr_input.material.flags, pbr_input.material.base_color.a, 0.0),
+        );
     } else {
         let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
-        let gloss = swtor_extract_gloss_srgb(pbr_input, diffuse_srgb);
+        // These layers have no gloss map, and the game's ground without one has
+        // no shine.
+        let gloss = vec4<f32>(0.0);
         let view_z = dot(vec4<f32>(
             view_bindings::view.view_from_world[0].z,
             view_bindings::view.view_from_world[1].z,
@@ -211,18 +217,17 @@ fn fragment(
                 );
             }
         }
-        out.color = apply_swtor_uber_lighting_with_lamps_and_fog(
+        out.color = apply_swtor_terrain_lighting(
             pbr_input,
             ramp_texture,
             ramp_sampler,
-            63.0,
-            true,
             lamps,
             fog,
             N_lit,
             V_lit,
             diffuse_srgb,
             gloss,
+            1.0,
             view_z,
         );
     }

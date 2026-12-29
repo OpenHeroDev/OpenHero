@@ -1,7 +1,7 @@
-//! SWTOR's own terrain painting for `.hms` tiles: each tile blends up to 12
+//! SWTOR's own terrain painting for `.hms` tiles: each tile blends up to 16
 //! of its area's terrain materials by the per-point weights stored in the
 //! tile (`fmt_swtor::hms::Field`), each material tiled at its own
-//! `UvScaling`.
+//! `UvScaling`. The blend is multiplied by the tile's colour map.
 //!
 //! The area's layer textures share one `texture_2d_array` (built once, with
 //! mipmaps); each tile has its own small weight texture array (one RGBA
@@ -16,6 +16,25 @@ use bevy::shader::ShaderRef;
 
 use crate::bindless::Bindless;
 
+/// The slot's material derives from `TerrainAntiTile`, whose specular light
+/// does not fade in shadow. `terrain_splat.wgsl` has the same number.
+pub const SLOT_ANTI_TILE: i32 = 1 << 20;
+/// The slot always draws its diffuse, gloss and normal map with the two
+/// texture axes swapped and at 0.67 of the scale. `terrain_splat.wgsl` has
+/// the same number.
+pub const SLOT_SWAPPED: i32 = 1 << 21;
+/// The most slices the texture arrays may have for a slot to name them all.
+pub const MAX_SLICES: usize = 1023;
+
+/// What one weight slot draws, as one number of [`TerrainSplatUniform::layer`].
+/// Bits 0 to 9 hold the array layer. Bits 10 to 19 hold the diffuse array's
+/// layer with the distant colour plus 1, or 0 for a material without one. The
+/// flags [`SLOT_ANTI_TILE`] and [`SLOT_SWAPPED`] lie above them.
+pub fn pack_slot(layer: usize, distant: Option<usize>, flags: i32) -> i32 {
+    debug_assert!(layer < MAX_SLICES && distant.is_none_or(|d| d < MAX_SLICES));
+    layer as i32 | (distant.map_or(0, |d| d as i32 + 1) << 10) | flags
+}
+
 /// A `StandardMaterial` whose albedo comes from the tile's terrain layers.
 pub type TerrainSplatMaterial = ExtendedMaterial<StandardMaterial, Bindless<TerrainSplatExt>>;
 
@@ -25,12 +44,15 @@ pub const MAX_SLOTS: usize = 16;
 
 #[derive(ShaderType, Reflect, Debug, Clone, Copy, Default)]
 pub struct TerrainSplatUniform {
-    /// The array layer each slot draws, or -1 for an unused slot.
+    /// What each slot draws ([`pack_slot`]), or -1 for an unused slot.
     pub layer: [IVec4; 4],
     /// Repeats per metre of ground, for each slot.
     pub scale: [Vec4; 4],
-    /// Weight texture size in texels (x, y), then the slot count.
+    /// Weight texture size in texels (x, y), then the slot count, then the
+    /// flags of the area's gloss and normal arrays.
     pub weights_size: Vec4,
+    /// Colour map size in texels (x, y). The rest is unused.
+    pub colour_size: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
@@ -38,7 +60,8 @@ pub struct TerrainSplatUniform {
 #[bindless(index_table(range(100..128), binding(130)))]
 pub struct TerrainSplatExt {
     pub uniform: TerrainSplatUniform,
-    /// The area's layer diffuse textures, one array layer each.
+    /// The area's layer diffuse textures in display space, one array layer
+    /// each, then the distant colour textures of the anti-tiling materials.
     #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
     pub layers: Handle<Image>,
@@ -50,7 +73,8 @@ pub struct TerrainSplatExt {
     #[texture(105)]
     #[sampler(106)]
     pub ramp_texture: Handle<Image>,
-    /// Each layer's gloss map, in the same order as `layers`.
+    /// Each layer's gloss map, in the same order as `layers`: the specular
+    /// colour in RGB and the exponent in alpha.
     #[texture(107, dimension = "2d_array")]
     #[sampler(108)]
     pub gloss_layers: Handle<Image>,
@@ -58,6 +82,10 @@ pub struct TerrainSplatExt {
     #[texture(109, dimension = "2d_array")]
     #[sampler(110)]
     pub normal_layers: Handle<Image>,
+    /// This tile's colour map, which multiplies the blended diffuse. It is
+    /// read with the sampler of `weights`.
+    #[texture(111)]
+    pub colours: Handle<Image>,
     /// The room's lighting numbers, for the scrolling light mask.
     #[texture(120, filterable = false)]
     pub lighting: Handle<Image>,
@@ -454,6 +482,43 @@ pub fn weight_array(width: u32, height: u32, slots: usize, weights: &[u8]) -> Im
     image
 }
 
+/// A tile's colour map (`fmt_swtor::hms::Field::colours`, one RGB triple per
+/// grid point) as an RGBA8 image. The game multiplies display colours by
+/// these bytes as they are, so the format does not decode them.
+pub fn colour_map(width: u32, height: u32, rgb: &[u8]) -> Image {
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let points = width as usize * height as usize;
+    let mut data = vec![255u8; points * 4];
+    for (texel, colour) in data.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
+        texel[..3].copy_from_slice(colour);
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
+}
+
+/// The colour map of a tile that has none: one white texel.
+pub fn white_colour_map() -> Image {
+    colour_map(1, 1, &[255; 3])
+}
+
 /// A view that is always a 2D array, even with one layer (wgpu would
 /// otherwise make a one-layer image a plain 2D view).
 fn array_view() -> bevy::render::render_resource::TextureViewDescriptor<'static> {
@@ -490,6 +555,47 @@ mod tests {
         assert_eq!(gloss.texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
         assert_eq!(gloss.texture_descriptor.mip_level_count, 4);
         assert_eq!(gloss.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    }
+
+    #[test]
+    fn a_slot_packs_its_layer_distant_colour_and_flags() {
+        assert_eq!(pack_slot(5, None, 0), 5);
+        let packed = pack_slot(7, Some(0), SLOT_ANTI_TILE | SLOT_SWAPPED);
+        assert_eq!(packed & 0x3ff, 7);
+        assert_eq!(((packed >> 10) & 0x3ff) - 1, 0);
+        assert_ne!(packed & SLOT_ANTI_TILE, 0);
+        assert_ne!(packed & SLOT_SWAPPED, 0);
+        // The largest slice reaches neither the flags nor the sign.
+        let largest = pack_slot(MAX_SLICES - 1, Some(MAX_SLICES - 1), 0);
+        assert!(largest >= 0);
+        assert_eq!(largest & (SLOT_ANTI_TILE | SLOT_SWAPPED), 0);
+        assert_eq!(((largest >> 10) & 0x3ff) as usize - 1, MAX_SLICES - 1);
+    }
+
+    #[test]
+    fn the_shader_reads_the_slot_flags_the_uniform_writes() {
+        let shader = include_str!("terrain_splat.wgsl");
+        for (name, flag) in [
+            ("TERRAIN_SLOT_ANTI_TILE", SLOT_ANTI_TILE),
+            ("TERRAIN_SLOT_SWAPPED", SLOT_SWAPPED),
+        ] {
+            assert!(
+                shader.contains(&format!("const {name}: i32 = {flag:#x};")),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_colour_map_keeps_its_bytes_and_is_not_srgb() {
+        let map = colour_map(2, 1, &[10, 20, 30, 40, 50, 60]);
+        assert_eq!(map.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(map.texture_descriptor.mip_level_count, 1);
+        assert_eq!(
+            map.data.as_deref(),
+            Some(&[10u8, 20, 30, 255, 40, 50, 60, 255][..])
+        );
+        assert_eq!(white_colour_map().data.as_deref(), Some(&[255u8; 4][..]));
     }
 
     #[test]

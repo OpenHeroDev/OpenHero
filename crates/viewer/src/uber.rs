@@ -1321,6 +1321,10 @@ const SWTOR_LIGHTING_SHADER_HANDLE: Handle<Shader> =
 const SWTOR_CHAR_LIGHTING_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("3f9c1b77-52a4-4a86-b5d9-6e0c7a1f2d84");
 
+/// The lighting of painted terrain (`swtor_terrain_lighting.wgsl`).
+const SWTOR_TERRAIN_LIGHTING_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("d1f85e36-7a2c-4c90-b04e-9e63f7a8c2b1");
+
 /// Texture access for both ways of binding a material (`swtor_tex.wgsl`).
 const SWTOR_TEX_SHADER_HANDLE: Handle<Shader> =
     uuid_handle!("6b0d3a5e-91c7-4f0e-8a4d-c25e7f61b3a8");
@@ -1337,6 +1341,12 @@ impl Plugin for UberPlugin {
             app,
             SWTOR_CHAR_LIGHTING_SHADER_HANDLE,
             "swtor_char_lighting.wgsl",
+            Shader::from_wgsl
+        );
+        load_internal_asset!(
+            app,
+            SWTOR_TERRAIN_LIGHTING_SHADER_HANDLE,
+            "swtor_terrain_lighting.wgsl",
             Shader::from_wgsl
         );
         load_internal_asset!(
@@ -1630,26 +1640,6 @@ mod tests {
     }
 
     #[test]
-    fn pack_world_row3_encodes_room_light_direction_and_shadow_flag() {
-        let mut pixels = vec![0u8; RAMP_WIDTH * RAMP_HEIGHT * 4];
-        pack_world_row3(
-            &mut pixels,
-            [1.0, 1.0, 1.0],
-            1.0,
-            0.55,
-            0.30,
-            SwtorFogParams::default(),
-            SwtorRoomLightParams {
-                light_dir: [0.0, 1.0, 0.0],
-                use_room_dir: true,
-                sample_shadows: false,
-            },
-            true,
-        );
-        let p6 = (3 * RAMP_WIDTH + 6) * 4;
-        let p7 = (3 * RAMP_WIDTH + 7) * 4;
-        assert_eq!(pixels[p6 + 3], 255, "use_room_dir flag must be set");
-    #[test]
     fn a_blended_pass_keeps_the_bloom_amount_except_in_a_preview() {
         use bevy::render::render_resource::{
             BlendComponent, BlendFactor, BlendState, ColorTargetState, ColorWrites, FragmentState,
@@ -1712,6 +1702,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pack_world_row3_encodes_room_light_direction_and_shadow_flag() {
+        let mut pixels = vec![0u8; RAMP_WIDTH * RAMP_HEIGHT * 4];
+        pack_world_row3(
+            &mut pixels,
+            [1.0, 1.0, 1.0],
+            1.0,
+            0.55,
+            0.30,
+            SwtorFogParams::default(),
+            SwtorRoomLightParams {
+                light_dir: [0.0, 1.0, 0.0],
+                use_room_dir: true,
+                sample_shadows: false,
+            },
+            true,
+        );
+        let p6 = (3 * RAMP_WIDTH + 6) * 4;
+        let p7 = (3 * RAMP_WIDTH + 7) * 4;
+        assert_eq!(pixels[p6 + 3], 255, "use_room_dir flag must be set");
         assert!((pixels[p7] as i32 - 128).abs() <= 1);
         assert_eq!(pixels[p7 + 1], 255);
         assert!((pixels[p7 + 2] as i32 - 128).abs() <= 1);

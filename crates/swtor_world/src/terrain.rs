@@ -662,6 +662,16 @@ pub struct TerrainLayerMaterial {
     /// The gloss map (`GlossMap`), as an archive path: specular colour in
     /// RGB and the specular exponent in alpha.
     pub gloss: Option<String>,
+    /// Whether the material derives from `TerrainAntiTile`. The others derive
+    /// from `Uber`.
+    pub anti_tile: bool,
+    /// An anti-tiling material's `DiffuseMap2`, as an archive path: the colour
+    /// it changes to with distance, and in alpha the pattern that chooses
+    /// between its two texture scales.
+    pub distant: Option<String>,
+    /// `UseDistantAntiTile` of an anti-tiling material. Without it `distant`
+    /// is not used as a colour, and the pattern comes from its green channel.
+    pub distant_anti_tile: bool,
     /// The material's `UvScaling`: repeats per game unit (10 m) of ground
     /// ([verify] the unit).
     pub uv_scale: [f32; 2],
@@ -675,6 +685,31 @@ pub(crate) fn texture_path(reference: &str) -> String {
     let p = p.strip_suffix(".dds").unwrap_or(p);
     let p = p.strip_suffix(".tex").unwrap_or(p);
     format!("/resources/{p}.dds")
+}
+
+/// One palette entry with what its material names, or with nothing to draw
+/// when it has no material.
+fn layer_material(
+    id: u32,
+    name: String,
+    mat: Option<&fmt_swtor::mat::Material>,
+) -> TerrainLayerMaterial {
+    let texture = |semantic: &str| mat.and_then(|m| m.texture(semantic)).map(texture_path);
+    let anti_tile = mat.is_some_and(|m| m.derived.eq_ignore_ascii_case("TerrainAntiTile"));
+    TerrainLayerMaterial {
+        id,
+        name,
+        diffuse: texture("DiffuseMap"),
+        normal: texture("RotationMap1"),
+        gloss: texture("GlossMap"),
+        anti_tile,
+        distant: texture("DiffuseMap2").filter(|_| anti_tile),
+        distant_anti_tile: anti_tile
+            && mat.and_then(|m| m.flag("UseDistantAntiTile")) == Some(true),
+        uv_scale: mat
+            .and_then(|m| m.vector::<2>("UvScaling", 1.0))
+            .unwrap_or([1.0, 1.0]),
+    }
 }
 
 /// An area's terrain palette (`area.dat` section 4), each name resolved to
@@ -699,23 +734,7 @@ pub fn area_terrain_materials(
                 .and_then(Result::ok)
                 .and_then(|bytes| fmt_swtor::mat::decode_text(&bytes).ok())
                 .and_then(|text| fmt_swtor::mat::Material::read(&text).ok());
-            let (diffuse, normal, gloss, uv_scale) = match &mat {
-                Some(m) => (
-                    m.texture("DiffuseMap").map(texture_path),
-                    m.texture("RotationMap1").map(texture_path),
-                    m.texture("GlossMap").map(texture_path),
-                    m.vector::<2>("UvScaling", 1.0).unwrap_or([1.0, 1.0]),
-                ),
-                None => (None, None, None, [1.0, 1.0]),
-            };
-            TerrainLayerMaterial {
-                id,
-                name,
-                diffuse,
-                normal,
-                gloss,
-                uv_scale,
-            }
+            layer_material(id, name, mat.as_ref())
         })
         .collect()
 }
@@ -893,6 +912,34 @@ mod tests {
             scale,
             tile: tile(),
         }
+    }
+
+    #[test]
+    fn a_palette_entry_takes_its_anti_tiling_inputs() {
+        let read = |derived: &str| {
+            let text = format!(
+                r"<Material><Derived>{derived}</Derived>
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>art\a_d</value></input>
+                <input><semantic>DiffuseMap2</semantic><type>texture</type><value>art\far_d</value></input>
+                <input><semantic>UseDistantAntiTile</semantic><type>bool</type><value>True</value></input>
+                <input><semantic>UvScaling</semantic><type>vector2</type><value>3,3</value></input>
+                </Material>"
+            );
+            let mat = fmt_swtor::mat::Material::read(&text).expect("a material");
+            layer_material(18, "dirt".into(), Some(&mat))
+        };
+        let anti = read("TerrainAntiTile");
+        assert!(anti.anti_tile && anti.distant_anti_tile);
+        assert_eq!(anti.diffuse.as_deref(), Some("/resources/art/a_d.dds"));
+        assert_eq!(anti.distant.as_deref(), Some("/resources/art/far_d.dds"));
+        assert_eq!(anti.uv_scale, [3.0, 3.0]);
+        // The other shader never reads these inputs.
+        let uber = read("Uber");
+        assert!(!uber.anti_tile && !uber.distant_anti_tile);
+        assert_eq!(uber.distant, None);
+        // A name without a material keeps its id and draws nothing.
+        let none = layer_material(4, "gone".into(), None);
+        assert_eq!((none.id, none.diffuse, none.anti_tile), (4, None, false));
     }
 
     #[test]

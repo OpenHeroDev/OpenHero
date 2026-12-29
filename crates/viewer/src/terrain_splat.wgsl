@@ -1,7 +1,7 @@
 // SWTOR terrain painting: a tile's up to 16 layers, each one of its area's
 // terrain materials, blended by the weights the tile stores per point.
 
-#import viewer::swtor_tex::{tex_array_grad, tex_array_level, tex_load}
+#import viewer::swtor_tex::{tex_array_grad, tex_array_level, tex_level}
 #import bevy_pbr::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
@@ -19,18 +19,19 @@
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
 #import viewer::swtor_lighting::{
-    apply_swtor_uber_lighting_with_lamps,
-    swtor_extract_gloss,
-    swtor_is_fully_fogged,
     swtor_linear_to_srgb,
+    swtor_prepare_fog,
     swtor_set_sun_mask,
+    swtor_srgb_to_linear,
     swtor_world_sun_mask,
 }
+#import viewer::swtor_terrain_lighting::apply_swtor_terrain_lighting
 #import viewer::swtor_char_lighting::{
     swtor_light_cell,
     swtor_light_cell_index,
     swtor_listed_light,
     swtor_listed_light_near,
+    swtor_set_local_specular_aa,
     swtor_set_surface_room,
     SWTOR_SURFACE_HEIGHTMAP,
     swtor_eval_uber_local_light_one,
@@ -38,11 +39,19 @@
 #import bevy_pbr::mesh_view_bindings as view_bindings
 #endif
 
+// Each `layer` number packs what one weight slot draws, as `pack_slot` in
+// `terrain_splat.rs` writes it, or is -1 for an unused slot.
 struct TerrainSplatUniform {
     layer: array<vec4<i32>, 4>,
     scale: array<vec4<f32>, 4>,
     weights_size: vec4<f32>,
+    colour_size: vec4<f32>,
 }
+
+/// The slot's material derives from `TerrainAntiTile`.
+const TERRAIN_SLOT_ANTI_TILE: i32 = 0x100000;
+/// The slot always draws its textures with their axes swapped.
+const TERRAIN_SLOT_SWAPPED: i32 = 0x200000;
 
 #ifdef BINDLESS
 // Every material of a batch shares these; a mesh's slot picks its own row of
@@ -60,7 +69,7 @@ struct MaterialIndices {
     gloss_sampler: u32,
     normal_texture: u32,
     normal_sampler: u32,
-    unused_111: u32,
+    colour_texture: u32,
     unused_112: u32,
     unused_113: u32,
     unused_114: u32,
@@ -93,6 +102,7 @@ var<private> gloss_texture: u32;
 var<private> gloss_sampler: u32;
 var<private> normal_texture: u32;
 var<private> normal_sampler: u32;
+var<private> colour_texture: u32;
 var<private> room_lighting: u32;
 var<private> cloud_texture: u32;
 var<private> cloud_sampler: u32;
@@ -116,6 +126,7 @@ fn bind_material(instance_index: u32) {
     gloss_sampler = bound.gloss_sampler;
     normal_texture = bound.normal_texture;
     normal_sampler = bound.normal_sampler;
+    colour_texture = bound.colour_texture;
     room_lighting = bound.room_lighting;
     cloud_texture = bound.cloud;
     cloud_sampler = bound.cloud_sampler;
@@ -148,6 +159,8 @@ var normal_texture: texture_2d_array<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(110)
 var normal_sampler: sampler;
 #ifndef PREPASS_PIPELINE
+@group(#{MATERIAL_BIND_GROUP}) @binding(111)
+var colour_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(120)
 var room_lighting: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(121)
@@ -195,20 +208,27 @@ fn fragment(
     let has_gloss = (flags & 1u) != 0u;
     let has_normal = (flags & 2u) != 0u;
     let normal_dxt5nm = (flags & 4u) != 0u;
-    let near_detail = cam_dist < 100.0;
+    // Gloss and normal maps fade out between 85 m and 100 m, and are not read
+    // beyond that.
+    let detail_fade = 1.0 - smoothstep(85.0, 100.0, cam_dist);
+    // How far the anti-tiling materials have changed to their distant colour.
+    // The game counts in units of 10 m, so this runs from 15 m to 55 m.
+    let distant_fade = clamp((cam_dist * 0.1 - 1.5) * 0.25, 0.0, 1.0);
 
     // Ground the fog hides completely ends as the fog's colour whatever it is
     // painted with, so neither its layers nor its lamps are worked out.
     let unlit = (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) != 0u;
-    let fully_fogged = !unlit
-        && swtor_is_fully_fogged(vertex_output.world_position.xyz, ramp_texture);
+    let fog = swtor_prepare_fog(vertex_output.world_position.xyz, ramp_texture);
+    let fully_fogged = !unlit && fog.fully_fogged;
 
-    var albedo = vec3<f32>(0.0);
+    // The game lights every layer on its own and adds the results. Here the
+    // layers are mixed in display space first, and the ground is lit once.
+    var albedo_srgb = vec3<f32>(0.0);
     var total = 0.0;
+    var uber_total = 0.0;
     var gloss_accum = vec4<f32>(0.0);
-    var gloss_total = 0.0;
     var normal_xy_accum = vec2<f32>(0.0);
-    var normal_total = 0.0;
+    var detail_total = 0.0;
 
     for (var g = 0; g < 4; g = g + 1) {
         if fully_fogged || g * 4 >= slots {
@@ -220,73 +240,93 @@ fn fragment(
         let ids = splat.layer[g];
         let sc = splat.scale[g];
         for (var c = 0; c < 4; c = c + 1) {
-            let layer = ids[c];
+            let slot = ids[c];
             let weight = w[c];
-            if layer < 0 || weight <= 0.001 {
+            if slot < 0 || weight <= 0.001 {
                 continue;
             }
-            let s = sc[c];
-            let uv_layer = world_xz * s;
-            let dx_layer = dpdx_xz * s;
-            let dy_layer = dpdy_xz * s;
-            let colour = tex_array_grad(layer_texture, layer_sampler, uv_layer, layer, dx_layer, dy_layer).rgb;
-            // Height-biased splat transitions via diffuse luma: bright/raised
-            // features (cobblestones, rocks) break cleanly through grass/sand
-            // at transition boundaries without disturbing single-layer zones.
-            let luma = dot(colour, vec3<f32>(0.299, 0.587, 0.114));
-            let h_weight = max(weight + (luma - 0.5) * 0.28 * weight * (1.0 - weight), 0.0001);
-            albedo = albedo + colour * h_weight;
-            total = total + h_weight;
+            let layer = slot & 0x3ff;
+            let distant_layer = ((slot >> 10u) & 0x3ff) - 1;
+            let swapped = (slot & TERRAIN_SLOT_SWAPPED) != 0;
+            let uv = world_xz * sc[c];
+            let dx = dpdx_xz * sc[c];
+            let dy = dpdy_xz * sc[c];
+            var uv_layer = uv;
+            var dx_layer = dx;
+            var dy_layer = dy;
+            if swapped {
+                uv_layer = uv.yx * 0.67;
+                dx_layer = dx.yx * 0.67;
+                dy_layer = dy.yx * 0.67;
+            }
 
-            if near_detail && weight > 0.05 {
+            // The diffuse textures hold display colours, which are not decoded.
+            let to_distant = select(0.0, distant_fade, distant_layer >= 0);
+            var colour = vec3<f32>(0.0);
+            if to_distant < 1.0 {
+                colour = tex_array_grad(layer_texture, layer_sampler, uv_layer, layer, dx_layer, dy_layer).rgb;
+            }
+            if to_distant > 0.0 {
+                let distant_colour = tex_array_grad(
+                    layer_texture, layer_sampler, uv * 0.075358, distant_layer,
+                    dx * 0.075358, dy * 0.075358,
+                ).rgb;
+                colour = mix(colour, distant_colour, to_distant);
+            }
+            albedo_srgb = albedo_srgb + colour * weight;
+            total = total + weight;
+            if (slot & TERRAIN_SLOT_ANTI_TILE) == 0 {
+                uber_total = uber_total + weight;
+            }
+
+            if detail_fade > 0.0 && weight > 0.05 {
+                detail_total = detail_total + weight;
                 if has_gloss {
                     let gs = tex_array_grad(gloss_texture, gloss_sampler, uv_layer, layer, dx_layer, dy_layer);
-                    gloss_accum = gloss_accum + gs * h_weight;
-                    gloss_total = gloss_total + h_weight;
+                    gloss_accum = gloss_accum + gs * weight;
                 }
                 if has_normal {
                     let ns = tex_array_grad(normal_texture, normal_sampler, uv_layer, layer, dx_layer, dy_layer);
+                    // Along the mesh's tangent and bitangent, whose second
+                    // axis runs against the game's.
                     let nxy = select(
                         vec2<f32>(ns.r * 2.0 - 1.0, ns.g * 2.0 - 1.0),
                         vec2<f32>(ns.a * 2.0 - 1.0, -(ns.g * 2.0 - 1.0)),
                         normal_dxt5nm,
                     );
-                    normal_xy_accum = normal_xy_accum + nxy * h_weight;
-                    normal_total = normal_total + h_weight;
+                    // With the axes swapped the game takes x from the negated
+                    // y and y from the negated x. Since the second axis is
+                    // already negated here, that is a plain swap.
+                    normal_xy_accum = normal_xy_accum + select(nxy, nxy.yx, swapped) * weight;
                 }
             }
         }
     }
+    var uber_share = 1.0;
     if total > 0.001 {
-        albedo = albedo / total;
+        albedo_srgb = albedo_srgb / total;
+        uber_share = uber_total / total;
     } else {
-        albedo = pbr_input.material.base_color.rgb;
+        albedo_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
     }
-    // Subtle procedural world-XZ macro variation past 40 m to break up distant
-    // ground tiling at zero extra texture fetches.
-    let macro_fade = smoothstep(40.0, 120.0, cam_dist);
-    if macro_fade > 0.001 {
-        let p = world_xz * 0.037;
-        let macro_wave = sin(p.x) * cos(p.y) * 0.5 + sin(p.x * 0.43 + p.y * 0.61) * 0.5;
-        albedo = albedo * (1.0 + macro_wave * 0.07 * macro_fade);
+    if !fully_fogged {
+        // The tile's painted colour, one texel for each grid point. It is
+        // clamped and has no mips, as the weights, and shares their sampler.
+        let colour_size = splat.colour_size.xy;
+        let cuv = (vertex_output.uv * (colour_size - vec2<f32>(1.0)) + vec2<f32>(0.5)) / colour_size;
+        albedo_srgb = albedo_srgb * tex_level(colour_texture, weight_sampler, cuv, 0.0).rgb;
     }
-    pbr_input.material.base_color = vec4<f32>(albedo, 1.0);
 
-    let detail_fade = 1.0 - smoothstep(85.0, 100.0, cam_dist);
-    if gloss_total > 0.001 && detail_fade > 0.001 {
-        let g_avg = gloss_accum / gloss_total;
-        let g_spec = dot(g_avg.rgb, vec3<f32>(0.299, 0.587, 0.114));
-        let g_exp = select(g_spec, g_avg.a, g_avg.a < 0.995);
-        let target_rough = clamp(1.0 - g_exp * 0.85, 0.15, 1.0);
-        pbr_input.material.perceptual_roughness = mix(
-            pbr_input.material.perceptual_roughness,
-            target_rough,
-            detail_fade,
-        );
+    // The specular colour in RGB and the exponent in alpha. Ground without a
+    // gloss map has no shine.
+    var gloss = vec4<f32>(0.0);
+    if has_gloss && detail_total > 0.0 {
+        gloss = gloss_accum / detail_total;
+        gloss = vec4<f32>(gloss.rgb * detail_fade, gloss.a);
     }
 #ifdef VERTEX_TANGENTS
-    if normal_total > 0.001 && detail_fade > 0.001 {
-        let nxy = (normal_xy_accum / normal_total) * detail_fade;
+    if has_normal && detail_total > 0.0 {
+        let nxy = (normal_xy_accum / detail_total) * detail_fade;
         let nz = sqrt(max(1.0 - dot(nxy, nxy), 0.0));
         let vn = normalize(pbr_input.world_normal);
         let t = normalize(vertex_output.world_tangent.xyz);
@@ -297,23 +337,24 @@ fn fragment(
 
     var out: FragmentOutput;
     if unlit {
-        out.color = pbr_input.material.base_color;
+        // An unlit solid surface does not bloom.
+        out.color = vec4<f32>(swtor_srgb_to_linear(albedo_srgb), 0.0);
     } else {
+        pbr_input.material.base_color.a = 1.0;
+        let view_z = dot(vec4<f32>(
+            view_bindings::view.view_from_world[0].z,
+            view_bindings::view.view_from_world[1].z,
+            view_bindings::view.view_from_world[2].z,
+            view_bindings::view.view_from_world[3].z,
+        ), pbr_input.world_position);
+        let N = normalize(pbr_input.N);
+        let V = normalize(pbr_input.V);
+        swtor_set_local_specular_aa(N);
         // The placed lamps, each through its own ramp, falloff and projected
         // map, as the characters take them.
         var lamps = vec3<f32>(0.0);
         if !fully_fogged {
-            let diffuse_srgb = swtor_linear_to_srgb(pbr_input.material.base_color.rgb);
-            let gloss = swtor_extract_gloss(pbr_input);
-            let view_z = dot(vec4<f32>(
-                view_bindings::view.view_from_world[0].z,
-                view_bindings::view.view_from_world[1].z,
-                view_bindings::view.view_from_world[2].z,
-                view_bindings::view.view_from_world[3].z,
-            ), pbr_input.world_position);
-            let N = normalize(pbr_input.N);
             let WN = normalize(pbr_input.world_normal);
-            let V = normalize(pbr_input.V);
             swtor_set_sun_mask(swtor_world_sun_mask(
                 room_lighting, pbr_input.world_position.xyz,
                 cloud_texture, cloud_sampler, cloud_mask_texture,
@@ -332,20 +373,25 @@ fn fragment(
                     continue;
                 }
                 lamps = lamps + swtor_eval_uber_local_light_one(
-                    pbr_input, N, WN, V, diffuse_srgb, gloss, view_z,
+                    pbr_input, N, WN, V, albedo_srgb, gloss, view_z,
                     63.0, true, SWTOR_SURFACE_HEIGHTMAP,
                     swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture,
                     swtor_falloff_ramp_texture, ramp_sampler,
                 );
             }
         }
-        out.color = apply_swtor_uber_lighting_with_lamps(
+        out.color = apply_swtor_terrain_lighting(
             pbr_input,
             ramp_texture,
             ramp_sampler,
-            63.0,
-            true,
             lamps,
+            fog,
+            N,
+            V,
+            albedo_srgb,
+            gloss,
+            uber_share,
+            view_z,
         );
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

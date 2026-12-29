@@ -1694,8 +1694,9 @@ pub fn finish_terrain_material(
 }
 
 /// An area's terrain layers on the GPU: every palette material's diffuse,
-/// gloss, and normal map in GPU-compressed texture arrays, and where each
-/// palette id sits with its tiling.
+/// gloss, and normal map in GPU-compressed texture arrays, and what each
+/// palette id draws from them. The distant colour textures of anti-tiling
+/// materials follow the layers in the diffuse array.
 pub struct TerrainLayers {
     pub array: Handle<Image>,
     /// Each layer's gloss map, in the same order as `array`.
@@ -1705,8 +1706,121 @@ pub struct TerrainLayers {
     /// Bitmask packed into `TerrainSplatUniform.weights_size.w`:
     /// bit 0 = has gloss, bit 1 = has normal, bit 2 = normal is raw DXT5nm BC3.
     pub flags: u32,
-    /// Palette id -> (array layer, repeats per metre).
-    pub slot: std::collections::HashMap<u8, (i32, f32)>,
+    /// What each palette id draws.
+    pub slot: std::collections::HashMap<u8, TerrainSlot>,
+    /// The colour map of a tile without one.
+    pub no_colours: Handle<Image>,
+}
+
+/// What a tile's weight slot draws when it names one palette id.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerrainSlot {
+    /// The array layer and its flags, as `viewer::terrain_splat::pack_slot`
+    /// writes them.
+    pub packed: i32,
+    /// Repeats per metre of ground.
+    pub scale: f32,
+}
+
+/// Which textures an area's terrain arrays hold, and what each palette id
+/// draws from them.
+#[derive(Debug, Default)]
+struct TerrainSlices {
+    /// For each layer, the palette entry whose diffuse, gloss and normal map
+    /// it holds.
+    layers: Vec<usize>,
+    /// The distant colour textures that follow the layers in the diffuse
+    /// array, by path.
+    distant: Vec<String>,
+    slot: std::collections::HashMap<u8, TerrainSlot>,
+}
+
+/// Gives every palette material that can draw its place in the arrays.
+/// Materials share a layer only when their diffuse, gloss and normal map are
+/// all the same. The distant colour, the flags and the tiling belong to the
+/// slot, so sharing a layer never mixes them up.
+///
+/// `usable` says whether a diffuse texture can be read. `swapped` says whether
+/// a distant colour texture's pattern chooses the swapped texture axes
+/// everywhere.
+fn plan_terrain_slices(
+    palette: &[swtor_world::terrain::TerrainLayerMaterial],
+    usable: impl Fn(&str) -> bool,
+    swapped: impl Fn(&str) -> bool,
+) -> TerrainSlices {
+    use viewer::terrain_splat::{MAX_SLICES, SLOT_ANTI_TILE, SLOT_SWAPPED, pack_slot};
+    let mut out = TerrainSlices::default();
+    let mut placed = Vec::new();
+    for (entry, m) in palette.iter().enumerate() {
+        if !m.diffuse.as_deref().is_some_and(&usable) {
+            continue;
+        }
+        let same = out.layers.iter().position(|&i| {
+            let other = &palette[i];
+            other.diffuse == m.diffuse && other.gloss == m.gloss && other.normal == m.normal
+        });
+        let layer = same.unwrap_or_else(|| {
+            out.layers.push(entry);
+            out.layers.len() - 1
+        });
+        placed.push((m, layer));
+    }
+    for (m, layer) in placed {
+        let mut flags = 0;
+        let mut distant_layer = None;
+        if m.anti_tile {
+            flags |= SLOT_ANTI_TILE;
+        }
+        if m.distant_anti_tile
+            && let Some(path) = m.distant.as_deref().filter(|p| usable(p))
+        {
+            if swapped(path) {
+                flags |= SLOT_SWAPPED;
+            }
+            // A texture the area already draws near by is not stored twice.
+            let near = out
+                .layers
+                .iter()
+                .position(|&i| palette[i].diffuse.as_deref() == Some(path));
+            distant_layer = Some(near.unwrap_or_else(|| {
+                let at = out.distant.iter().position(|p| p == path);
+                out.layers.len()
+                    + at.unwrap_or_else(|| {
+                        out.distant.push(path.to_string());
+                        out.distant.len() - 1
+                    })
+            }));
+        }
+        if layer >= MAX_SLICES || distant_layer.is_some_and(|d| d >= MAX_SLICES) {
+            continue;
+        }
+        if let Ok(id) = u8::try_from(m.id) {
+            out.slot.insert(
+                id,
+                TerrainSlot {
+                    packed: pack_slot(layer, distant_layer, flags),
+                    // `UvScaling` repeats per game unit of ground, and a game
+                    // unit is 10 m ([verify] against the game's ground).
+                    scale: m.uv_scale[0].max(0.01) / viewer::model::GR2_TO_METRES,
+                },
+            );
+        }
+    }
+    out
+}
+
+/// Whether a distant colour texture's alpha chooses the swapped texture axes
+/// on every texel. The game rounds the alpha to 0 or 1 for each pixel. All the
+/// textures it ships are opaque, so the choice is made here once and the
+/// shader reads each map only once. A texture that is not opaque everywhere
+/// draws with the plain axes, and the log names it.
+fn pattern_always_swaps(path: &str, bytes: &[u8]) -> bool {
+    let always = fmt_swtor::dds::read_capped(bytes, TERRAIN_LAYER_SIDE)
+        .is_ok_and(|d| d.rgba.as_chunks::<4>().0.iter().all(|p| p[3] >= 128));
+    if !always {
+        warn!("terrain: the anti-tiling pattern of {path} varies, so it is not drawn");
+    }
+    always
 }
 
 /// The side every terrain layer texture is drawn at.
@@ -1730,7 +1844,7 @@ pub struct TerrainLayerPixels {
     gloss_array: Image,
     normal_array: Image,
     flags: u32,
-    slot: std::collections::HashMap<u8, (i32, f32)>,
+    slot: std::collections::HashMap<u8, TerrainSlot>,
 }
 
 /// `build_terrain_layers`'s main-thread part: the arrays added.
@@ -1744,6 +1858,7 @@ pub fn finish_terrain_layers(
         normal_array: images.add(pixels.normal_array),
         flags: pixels.flags,
         slot: pixels.slot,
+        no_colours: images.add(viewer::terrain_splat::white_colour_map()),
     }
 }
 
@@ -1846,97 +1961,94 @@ pub fn terrain_layer_pixels(
 ) -> Option<TerrainLayerPixels> {
     let palette = swtor_world::terrain::area_terrain_materials(install, area_id);
     let side = TERRAIN_LAYER_SIDE;
-    let mut diffuse_bytes: Vec<std::borrow::Cow<'_, [u8]>> = Vec::new();
-    let mut diffuse_gpu: Vec<Option<fmt_swtor::dds::GpuTexture>> = Vec::new();
-    let mut gloss_bytes: Vec<Option<std::borrow::Cow<'_, [u8]>>> = Vec::new();
-    let mut gloss_gpu: Vec<Option<fmt_swtor::dds::GpuTexture>> = Vec::new();
-    let mut normal_bytes: Vec<Option<std::borrow::Cow<'_, [u8]>>> = Vec::new();
-    let mut normal_gpu: Vec<Option<fmt_swtor::dds::GpuTexture>> = Vec::new();
-    let mut any_gloss = false;
-    let mut any_normal = false;
-    let mut by_path: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
-    let mut slot = std::collections::HashMap::new();
-    for m in &palette {
-        let Some(path) = &m.diffuse else { continue };
-        let index = if let Some(&i) = by_path.get(path) {
-            i
-        } else {
-            let Some(Ok(bytes)) = install.read(path) else {
-                continue;
-            };
-            let d_gpu = fmt_swtor::dds::read_gpu(&bytes, Some(side)).ok();
-            // Validate that at least either GPU or CPU decode succeeds.
-            if d_gpu.is_none() && fmt_swtor::dds::size(&bytes).is_err() {
-                continue;
-            }
-            diffuse_gpu.push(d_gpu);
-            diffuse_bytes.push(bytes);
-
-            let g_raw = m
-                .gloss
-                .as_ref()
-                .and_then(|g| install.read(g))
-                .and_then(Result::ok);
-            let g_gpu = g_raw
-                .as_deref()
-                .and_then(|b| fmt_swtor::dds::read_gpu(b, Some(side)).ok());
-            any_gloss |= g_raw.is_some();
-            gloss_gpu.push(g_gpu);
-            gloss_bytes.push(g_raw);
-
-            let n_raw = m
-                .normal
-                .as_ref()
-                .and_then(|n| install.read(n))
-                .and_then(Result::ok);
-            let n_gpu = n_raw
-                .as_deref()
-                .and_then(|b| fmt_swtor::dds::read_gpu(b, Some(side)).ok());
-            any_normal |= n_raw.is_some();
-            normal_gpu.push(n_gpu);
-            normal_bytes.push(n_raw);
-
-            let i = (diffuse_bytes.len() - 1) as i32;
-            by_path.insert(path.clone(), i);
-            i
-        };
-        // `UvScaling` repeats per game unit of ground, and a game unit is
-        // 10 m ([verify] against the game's ground).
-        let scale = m.uv_scale[0].max(0.01) / viewer::model::GR2_TO_METRES;
-        if let Ok(id) = u8::try_from(m.id) {
-            slot.insert(id, (index, scale));
+    // Every texture that can be a slice of the diffuse array, by path.
+    let mut files: std::collections::HashMap<&str, std::borrow::Cow<'_, [u8]>> =
+        std::collections::HashMap::new();
+    for path in palette
+        .iter()
+        .flat_map(|m| [m.diffuse.as_deref(), m.distant.as_deref()])
+        .flatten()
+    {
+        if !files.contains_key(path)
+            && let Some(Ok(bytes)) = install.read(path)
+            && fmt_swtor::dds::size(&bytes).is_ok()
+        {
+            files.insert(path, bytes);
         }
     }
+    let plan = plan_terrain_slices(
+        &palette,
+        |path| files.contains_key(path),
+        |path| {
+            files
+                .get(path)
+                .is_some_and(|bytes| pattern_always_swaps(path, bytes))
+        },
+    );
+    let gpu = |bytes: &[u8]| fmt_swtor::dds::read_gpu(bytes, Some(side)).ok();
+    let read = |path: &Option<String>| install.read(path.as_deref()?).and_then(Result::ok);
+    // The layers' own diffuse textures, then the distant colours.
+    let diffuse_bytes: Vec<&[u8]> = plan
+        .layers
+        .iter()
+        .filter_map(|&i| palette[i].diffuse.as_deref())
+        .chain(plan.distant.iter().map(String::as_str))
+        .map(|path| files[path].as_ref())
+        .collect();
+    let diffuse_gpu: Vec<_> = diffuse_bytes.iter().map(|b| gpu(b)).collect();
+    let gloss_bytes: Vec<_> = plan
+        .layers
+        .iter()
+        .map(|&i| read(&palette[i].gloss))
+        .collect();
+    let gloss_gpu: Vec<_> = gloss_bytes
+        .iter()
+        .map(|b| b.as_deref().and_then(gpu))
+        .collect();
+    let normal_bytes: Vec<_> = plan
+        .layers
+        .iter()
+        .map(|&i| read(&palette[i].normal))
+        .collect();
+    let normal_gpu: Vec<_> = normal_bytes
+        .iter()
+        .map(|b| b.as_deref().and_then(gpu))
+        .collect();
+    let any_gloss = gloss_bytes.iter().any(Option::is_some);
+    let any_normal = normal_bytes.iter().any(Option::is_some);
     if diffuse_bytes.is_empty() {
         return None;
     }
-    let layer_count = diffuse_bytes.len();
+    let layer_count = plan.layers.len();
     info!(
-        "terrain: {} palette entries, {} layer textures (gloss={}, normal={})",
+        "terrain: {} palette entries, {} layer textures, {} distant colours (gloss={}, normal={})",
         palette.len(),
         layer_count,
+        plan.distant.len(),
         any_gloss,
         any_normal,
     );
 
     // Pack diffuse directly as GPU-compressed BC1/BC3 D2Array when all layers
     // match; fall back to CPU bilinear/box resampling + BC3 encoding on mismatch.
+    // The game mixes and lights the stored display colours, so the arrays are
+    // not marked as sRGB and the shader gets them undecoded.
     let array = if let Some((img, _)) =
-        try_pack_compressed_array(side, true, &diffuse_gpu, true, |fmt, s, mips| {
+        try_pack_compressed_array(side, false, &diffuse_gpu, true, |fmt, s, mips| {
             vec![0u8; bc_chain_bytes(fmt, s, mips)]
         })
         && diffuse_gpu.iter().all(Option::is_some)
     {
         img
     } else {
-        let mut rgba_layers = Vec::with_capacity(layer_count);
+        let mut rgba_layers = Vec::with_capacity(diffuse_bytes.len());
         for bytes in &diffuse_bytes {
             let rgba = fmt_swtor::dds::read_capped(bytes, side)
                 .map(|d| resample_layer(&d, side))
                 .unwrap_or_else(|_| vec![128u8; (side * side * 4) as usize]);
             rgba_layers.push(rgba);
         }
-        viewer::terrain_splat::bc3_layer_array(side, &rgba_layers, true)
+        viewer::terrain_splat::bc3_layer_array(side, &rgba_layers, false)
     };
 
     let mut flags = 0u32;
@@ -2003,7 +2115,7 @@ pub fn terrain_layer_pixels(
         gloss_array,
         normal_array,
         flags,
-        slot,
+        slot: plan.slot,
     })
 }
 
@@ -2092,8 +2204,26 @@ fn tile_weights(f: &fmt_swtor::hms::Field) -> Image {
     )
 }
 
+/// The paint of one terrain tile as its material samples it.
+pub struct TilePaint {
+    /// The share of each layer.
+    pub weights: Image,
+    /// The colour map, when the tile has one.
+    pub colours: Option<Image>,
+}
+
+fn tile_paint(f: &fmt_swtor::hms::Field) -> TilePaint {
+    TilePaint {
+        weights: tile_weights(f),
+        colours: f
+            .colours
+            .as_ref()
+            .map(|rgb| viewer::terrain_splat::colour_map(f.width as u32, f.depth as u32, rgb)),
+    }
+}
+
 /// One terrain tile made ready to place: its index among the area's tiles,
-/// bounds, fine mesh and its triangle count, reduced meshes and splat weights.
+/// bounds, fine mesh and its triangle count, reduced meshes and paint.
 pub struct BuiltTile {
     pub index: usize,
     pub bounds: Box3,
@@ -2101,7 +2231,7 @@ pub struct BuiltTile {
     pub triangles: usize,
     /// The reduced meshes and the distances they start at, nearest first.
     pub reduced: Vec<(f32, Mesh)>,
-    pub weights: Option<Image>,
+    pub paint: Option<TilePaint>,
 }
 
 /// Where the game changes to each of a terrain tile's own reduced levels, in
@@ -2113,7 +2243,7 @@ const OWN_LEVELS_FROM_M: [f32; 3] = [64.0, 128.0, 256.0];
 /// farther out.
 const GRID_LEVELS_FROM_M: [f32; 2] = [80.0, 200.0];
 
-/// Every tile's meshes and weights, on `workers` threads. The loading
+/// Every tile's meshes and paint, on `workers` threads. The loading
 /// screen's worker does this ahead of `show_area` (~0.15-0.2 s of the
 /// arrival's frame).
 pub fn build_terrain_tiles(
@@ -2162,7 +2292,7 @@ pub fn build_terrain_tiles(
                 .iter()
                 .map(|(from, mesh)| (*from, viewer::terrain::terrain_bevy_mesh(mesh)))
                 .collect(),
-            weights: t.tile.field.as_ref().map(tile_weights),
+            paint: t.tile.field.as_ref().map(tile_paint),
         })
     };
     let workers = workers.clamp(1, tiles.len().max(1));
@@ -2198,11 +2328,12 @@ pub fn build_terrain_tiles(
 }
 
 /// A tile's own terrain material: its layer slots mapped into the area's
-/// array, and its weights as a texture. `None` when the tile has no field.
+/// arrays, and its weights and colour map as textures. `None` when the tile
+/// has no field.
 pub fn terrain_splat_material(
     tile: &swtor_world::terrain::PlacedTile,
     layers: &TerrainLayers,
-    weights: Option<Image>,
+    paint: Option<TilePaint>,
     images: &mut Assets<Image>,
     base: &StandardMaterial,
     room_handle: viewer::uber::SwtorRoomHandle,
@@ -2211,6 +2342,8 @@ pub fn terrain_splat_material(
     use viewer::terrain_splat::{MAX_SLOTS, TerrainSplatExt, TerrainSplatUniform};
     let f = tile.tile.field.as_ref()?;
     let slots = f.layers.len().min(MAX_SLOTS);
+    let TilePaint { weights, colours } = paint.unwrap_or_else(|| tile_paint(f));
+    let colour_size = colours.as_ref().map_or(Vec2::ONE, Image::size_f32);
     let mut uniform = TerrainSplatUniform {
         layer: [IVec4::splat(-1); 4],
         scale: [Vec4::ONE; 4],
@@ -2220,16 +2353,18 @@ pub fn terrain_splat_material(
             slots as f32,
             layers.flags as f32,
         ),
+        colour_size: colour_size.extend(0.0).extend(0.0),
     };
     for k in 0..slots {
         // Unused slots (255) and ids the palette lacks (id 0 on Tython)
         // draw nothing; the other layers' weights are renormalised.
-        if let Some(&(index, scale)) = layers.slot.get(&f.layers[k]) {
-            uniform.layer[k / 4][k % 4] = index;
-            uniform.scale[k / 4][k % 4] = scale;
+        if let Some(slot) = layers.slot.get(&f.layers[k]) {
+            uniform.layer[k / 4][k % 4] = slot.packed;
+            uniform.scale[k / 4][k % 4] = slot.scale;
         }
     }
-    let weights = images.add(weights.unwrap_or_else(|| tile_weights(f)));
+    let weights = images.add(weights);
+    let colours = colours.map_or_else(|| layers.no_colours.clone(), |c| images.add(c));
     Some(viewer::terrain_splat::TerrainSplatMaterial {
         base: base.clone(),
         extension: viewer::bindless::Bindless(TerrainSplatExt {
@@ -2242,6 +2377,7 @@ pub fn terrain_splat_material(
             cloud_mask_texture: room_handle.cloud_mask_texture,
             gloss_layers: layers.gloss_array.clone(),
             normal_layers: layers.normal_array.clone(),
+            colours,
             local_lights: global_ramp.local_lights.clone(),
             gobo_atlas_texture: global_ramp.gobo_atlas.clone(),
             falloff_ramp_texture: global_ramp.falloff_ramp_atlas.clone(),
@@ -5965,7 +6101,7 @@ fn spawn_area_ground(
                 fine,
                 triangles,
                 reduced,
-                weights,
+                paint,
             } = tile;
             terrain_tris += triangles;
             // Its box is set below, so the main world keeps no copy of
@@ -5989,7 +6125,7 @@ fn spawn_area_ground(
                 terrain_splat_material(
                     &terrain_tiles[ti],
                     layers,
-                    weights,
+                    paint,
                     images,
                     &splat_base,
                     tile_ramp.clone(),
@@ -13690,6 +13826,114 @@ pub fn collect_med_centers(
         }
     }
     centers
+}
+
+#[cfg(test)]
+mod terrain_slice_tests {
+    use super::{TerrainSlices, plan_terrain_slices, tile_paint};
+    use swtor_world::terrain::TerrainLayerMaterial;
+    use viewer::terrain_splat::{SLOT_ANTI_TILE, SLOT_SWAPPED, pack_slot};
+
+    fn material(id: u32, diffuse: &str) -> TerrainLayerMaterial {
+        TerrainLayerMaterial {
+            id,
+            name: format!("ter_{id}"),
+            diffuse: Some(diffuse.to_string()),
+            normal: Some("n".into()),
+            gloss: Some("s".into()),
+            anti_tile: false,
+            distant: None,
+            distant_anti_tile: false,
+            uv_scale: [2.0, 2.0],
+        }
+    }
+
+    fn anti(id: u32, diffuse: &str, distant: &str) -> TerrainLayerMaterial {
+        TerrainLayerMaterial {
+            anti_tile: true,
+            distant: Some(distant.to_string()),
+            distant_anti_tile: true,
+            ..material(id, diffuse)
+        }
+    }
+
+    fn plan(palette: &[TerrainLayerMaterial]) -> TerrainSlices {
+        plan_terrain_slices(palette, |p| p != "missing", |p| p != "patchy")
+    }
+
+    #[test]
+    fn only_equal_texture_sets_share_a_layer() {
+        let other_gloss = TerrainLayerMaterial {
+            gloss: None,
+            ..material(3, "a")
+        };
+        let other_normal = TerrainLayerMaterial {
+            normal: Some("n2".into()),
+            ..material(4, "a")
+        };
+        let palette = [
+            material(1, "a"),
+            material(2, "a"),
+            other_gloss,
+            other_normal,
+            material(5, "missing"),
+        ];
+        let plan = plan(&palette);
+        assert_eq!(plan.layers, [0, 2, 3]);
+        assert!(plan.distant.is_empty());
+        assert_eq!(plan.slot[&1].packed, 0);
+        assert_eq!(plan.slot[&1], plan.slot[&2]);
+        assert_eq!(plan.slot[&3].packed, 1);
+        assert_eq!(plan.slot[&4].packed, 2);
+        assert!(!plan.slot.contains_key(&5));
+        assert!((plan.slot[&1].scale - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn materials_that_share_a_layer_keep_their_own_anti_tiling() {
+        let both = SLOT_ANTI_TILE | SLOT_SWAPPED;
+        let palette = [
+            material(1, "a"),
+            anti(2, "a", "far"),
+            anti(3, "a", "a"),
+            anti(4, "b", "far"),
+            anti(5, "b", "patchy"),
+            anti(6, "b", "missing"),
+        ];
+        let plan = plan(&palette);
+        // The distant colours follow the two layers, each stored once.
+        assert_eq!(plan.layers, [0, 3]);
+        assert_eq!(plan.distant, ["far", "patchy"]);
+        assert_eq!(plan.slot[&1].packed, pack_slot(0, None, 0));
+        assert_eq!(plan.slot[&2].packed, pack_slot(0, Some(2), both));
+        assert_eq!(plan.slot[&3].packed, pack_slot(0, Some(0), both));
+        assert_eq!(plan.slot[&4].packed, pack_slot(1, Some(2), both));
+        assert_eq!(plan.slot[&5].packed, pack_slot(1, Some(3), SLOT_ANTI_TILE));
+        assert_eq!(plan.slot[&6].packed, pack_slot(1, None, SLOT_ANTI_TILE));
+    }
+
+    #[test]
+    fn a_tiles_colour_map_has_a_texel_for_each_grid_point() {
+        let mut field = fmt_swtor::hms::Field {
+            flags: 0,
+            width: 3,
+            depth: 2,
+            holes: None,
+            heights: vec![0.0; 6],
+            layers: vec![0; 4],
+            weights: vec![255; 5 * 3 * 4],
+            colours: Some((0..18).collect()),
+            detail: vec![],
+        };
+        let colours = tile_paint(&field).colours.expect("a colour map");
+        assert_eq!((colours.width(), colours.height()), (3, 2));
+        assert_eq!(
+            colours.data.as_deref().map(|d| &d[12..16]),
+            Some(&[9u8, 10, 11, 255][..])
+        );
+        field.colours = None;
+        assert!(tile_paint(&field).colours.is_none());
+    }
 }
 
 #[cfg(test)]

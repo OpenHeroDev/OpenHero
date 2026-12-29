@@ -165,6 +165,12 @@ fn swtor_set_sun_mask(mask: f32) {
     swtor_sun_mask = mask;
 }
 
+/// The mask [`swtor_set_sun_mask`] stored. Other shader modules read it here,
+/// because they cannot import the variable itself.
+fn swtor_get_sun_mask() -> f32 {
+    return swtor_sun_mask;
+}
+
 fn swtor_set_reflection(reflection: vec3<f32>) {
     swtor_reflection = reflection;
 }
