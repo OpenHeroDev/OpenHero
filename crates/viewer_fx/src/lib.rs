@@ -18,6 +18,7 @@ pub mod projectile_oracle;
 pub mod saber_hits;
 pub mod saber_marks;
 pub mod saber_smear;
+pub mod skin_hit;
 
 use bevy::prelude::*;
 use viewer::*;

@@ -69,7 +69,7 @@ const REACH: f32 = 5.0 * 4.0 / 3.0;
 const CHEST: f32 = 0.78;
 /// A blow whose blade never meets the body cuts the skin nearest to it, when
 /// that is within this distance.
-const NEAR: f32 = 0.8;
+pub(crate) const NEAR: f32 = 0.8;
 /// The most a path moves in one frame and is still the same cut.
 const MAX_STEP: f32 = 0.35;
 /// The longest a cut gets, in metres.
@@ -357,7 +357,7 @@ pub struct Bodies<'w, 's> {
 
 impl Bodies<'_, '_> {
     /// The body's shown pieces, and the skin they share.
-    fn skin(&self, body: &SkinnedBody) -> Option<(Vec<AssetId<Mesh>>, &SkinnedMesh)> {
+    pub(crate) fn skin(&self, body: &SkinnedBody) -> Option<(Vec<AssetId<Mesh>>, &SkinnedMesh)> {
         let mut shown = Vec::with_capacity(body.pieces.len());
         let mut skin = None;
         for piece in &body.pieces {
@@ -397,7 +397,7 @@ impl Bodies<'_, '_> {
     }
 
     /// Where each joint carries the bind pose to in the world.
-    fn joints(&self, skin: &SkinnedMesh) -> Option<Vec<Mat4>> {
+    pub(crate) fn joints(&self, skin: &SkinnedMesh) -> Option<Vec<Mat4>> {
         let binds = self.bindposes.get(&skin.inverse_bindposes)?;
         Some(
             skin.joints
@@ -415,18 +415,18 @@ impl Bodies<'_, '_> {
 
 /// A point of the skin, in the bind pose.
 #[derive(Clone, Copy, Debug)]
-struct Skin {
-    at: Vec3,
-    normal: Vec3,
-    joint: usize,
+pub(crate) struct Skin {
+    pub(crate) at: Vec3,
+    pub(crate) normal: Vec3,
+    pub(crate) joint: usize,
 }
 
 /// The skin a blade meets first, from its hilt, and the skin nearest to it
 /// with its distance.
 #[derive(Default)]
-struct Met {
-    touched: Option<Skin>,
-    nearest: Option<(f32, Skin)>,
+pub(crate) struct Met {
+    pub(crate) touched: Option<Skin>,
+    pub(crate) nearest: Option<(f32, Skin)>,
 }
 
 /// The attributes of a skinned mesh that a cut needs.
@@ -463,7 +463,7 @@ fn parts(mesh: &Mesh) -> Option<Parts<'_>> {
 /// Looks for the skin of `meshes` along a blade. Each vertex counts as moving
 /// with the joint that holds it most, so the blade is brought into each
 /// joint's bind pose once and no vertex has to be posed.
-fn meet(meshes: &[&Mesh], joints: &[Mat4], (hilt, tip): (Vec3, Vec3)) -> Met {
+pub(crate) fn meet(meshes: &[&Mesh], joints: &[Mat4], (hilt, tip): (Vec3, Vec3)) -> Met {
     let blades: Vec<Option<(Vec3, Vec3, f32)>> = joints
         .iter()
         .map(|joint| {
@@ -1093,12 +1093,12 @@ fn border(u: f32, v: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A post 2 m high and 0.4 m thick, its lower half held by joint 0 and
     /// its upper half by joint 1, with a corner every 5 cm.
-    fn post() -> Mesh {
+    pub(crate) fn post() -> Mesh {
         let (sides, rows) = (24u32, 41u32);
         let (mut at, mut normals, mut joints, mut indices) = (vec![], vec![], vec![], vec![]);
         for row in 0..rows {

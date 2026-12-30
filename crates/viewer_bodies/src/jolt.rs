@@ -39,6 +39,8 @@ const PARTS: &[(&str, &str, bool)] = &[
 struct Jolt {
     /// Where the bolt hit.
     at: Vec3,
+    /// The bone that holds the skin the bolt hit, when that is known.
+    bone: Option<usize>,
     /// What the part turns around, so that its top goes the bolt's way.
     axis: Vec3,
     started: f32,
@@ -108,6 +110,29 @@ fn nearest(compiled: &CompiledSkeleton, places: &[Transform], at: Vec3) -> Optio
         .map(|(_, part)| part)
 }
 
+/// The part of the body that moves with `bone`: the smallest part that holds
+/// it. A person's hips and tail hang from no part, so they turn the trunk.
+fn part_with(compiled: &CompiledSkeleton, bone: usize) -> Option<(usize, bool)> {
+    let person = compiled.index_of("lowerback").is_some() && compiled.index_of("chest").is_some();
+    if bone >= compiled.bone_count {
+        return None;
+    }
+    PARTS
+        .iter()
+        .filter_map(|&(name, _, trunk)| Some((compiled.index_of(name)?, trunk)))
+        .filter(|&(part, _)| {
+            compiled.tin[part] <= compiled.tin[bone] && compiled.tout[part] >= compiled.tout[bone]
+        })
+        .max_by_key(|&(part, _)| compiled.tin[part])
+        .or_else(|| {
+            if person {
+                Some((compiled.index_of("lowerback")?, true))
+            } else {
+                Some((aim_bone(compiled).or(compiled.root_spine)?, false))
+            }
+        })
+}
+
 /// Turns `bone` and everything that hangs from it.
 fn turn(compiled: &CompiledSkeleton, places: &mut [Transform], bone: usize, by: Quat) {
     let n = places.len().min(compiled.bone_count);
@@ -128,12 +153,27 @@ impl Jolts {
     /// A bolt flying along `way` hits the body at `at`. Both are in the world,
     /// and `body` is where the body stands.
     pub fn hit(&mut self, body: &Transform, at: Vec3, way: Vec3, now: f32) {
+        self.hit_bone(body, at, None, way, now);
+    }
+
+    /// [`Self::hit`] on the skin that `bone` of the skeleton holds. The part of
+    /// the body with that bone is jolted. Without a bone, the part nearest to
+    /// `at` is.
+    pub fn hit_bone(
+        &mut self,
+        body: &Transform,
+        at: Vec3,
+        bone: Option<usize>,
+        way: Vec3,
+        now: f32,
+    ) {
         let Some(axis) = Vec3::Y.cross(body.rotation.inverse() * way).try_normalize() else {
             return;
         };
         self.0.retain(|j| now - j.started < LASTS);
         self.0.push(Jolt {
             at: body.compute_affine().inverse().transform_point3(at),
+            bone,
             axis,
             started: now,
             part: None,
@@ -154,9 +194,11 @@ impl Jolts {
             .sum();
         let kept = (MOST / whole.max(MOST)).min(1.0);
         for jolt in &mut self.0 {
-            let part = *jolt
-                .part
-                .get_or_insert_with(|| nearest(compiled, places, jolt.at));
+            let part = *jolt.part.get_or_insert_with(|| {
+                jolt.bone
+                    .and_then(|bone| part_with(compiled, bone))
+                    .or_else(|| nearest(compiled, places, jolt.at))
+            });
             let angle = (TURN * strength(now - jolt.started) * kept).to_radians();
             let Some((bone, trunk)) = part.filter(|_| angle > 1e-5) else {
                 continue;
@@ -273,6 +315,27 @@ mod tests {
         );
         assert_ne!(places[6], rest[6]);
         assert_eq!(places[4], rest[4]);
+    }
+
+    #[test]
+    fn the_bone_under_the_skin_chooses_the_part() {
+        let (compiled, rest) = body();
+        // Every bolt ends at the feet, so only the bone tells them apart.
+        let turned = |bone| {
+            let (_, mut places) = body();
+            let mut jolts = Jolts::default();
+            jolts.hit_bone(&Transform::IDENTITY, Vec3::ZERO, Some(bone), Vec3::X, 10.0);
+            jolts.apply(&compiled, &mut places, 10.0 + RISE);
+            (0..rest.len())
+                .filter(|&i| places[i].rotation != rest[i].rotation)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(turned(6), [5, 6], "the forearm turns the arm");
+        assert_eq!(turned(7), [7], "the thigh turns the leg");
+        assert_eq!(turned(4), [4], "the head turns alone");
+        assert_eq!(turned(3), [2, 3, 4, 5, 6, 8], "the upper chest");
+        assert_eq!(turned(0), [1, 2, 3, 4, 5, 6, 8], "the hips turn the trunk");
+        assert_eq!(turned(99), turned(3), "no such bone");
     }
 
     #[test]
