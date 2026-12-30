@@ -1126,7 +1126,7 @@ mod tests {
             .init_resource::<CorpseLoot>()
             .add_systems(Update, sparkle);
         let beam = app.world_mut().spawn_empty().id();
-        let body: EntityId = 7;
+        let body: EntityId = EntityId(7);
         let mut loot = app.world_mut().resource_mut::<CorpseLoot>();
         loot.credits.insert(body, 12);
         loot.sparkles.insert(body, (beam, COMMON_LOOT_FX));
