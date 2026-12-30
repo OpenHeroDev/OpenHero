@@ -1801,7 +1801,6 @@ fn update_key_marker(
     game: Res<Game>,
     ui_scale: Res<UiScale>,
     loading: Query<(), With<crate::LoadingScreen>>,
-    #[cfg(feature = "flash_hud")] overlay: Option<Res<crate::flash::Overlay>>,
     #[cfg(feature = "flash_hud")] plates: Option<
         Res<crate::flash::unit_frames::nameplates::Nameplates>,
     >,
@@ -1829,12 +1828,9 @@ fn update_key_marker(
     // How far the nameplate with this id reaches over its anchor, in window
     // pixels, and how high that anchor is over the feet, where it is known.
     #[cfg(feature = "flash_hud")]
-    let plate_rise = |id: u64| match plates.as_deref() {
-        Some(p) => p.rise(id).map(|rise| (rise, p.height(id))),
-        None => overlay
-            .as_deref()
-            .and_then(|o| o.plate_rise(id))
-            .map(|rise| (rise, None)),
+    let plate_rise = |id: u64| {
+        let plates = plates.as_deref()?;
+        Some((plates.rise(id)?, plates.height(id)))
     };
     #[cfg(not(feature = "flash_hud"))]
     let plate_rise = |_: u64| None::<(f32, Option<f32>)>;

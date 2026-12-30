@@ -34,7 +34,6 @@ pub mod manifest_swf;
 pub mod menu_text;
 pub mod menubar;
 pub mod mod_script_api;
-pub mod nameplates;
 pub mod panels;
 pub mod quad;
 pub mod space_overlay;
@@ -270,8 +269,8 @@ pub(crate) fn make_player_hooks(
     (local_files, translator, image_provider)
 }
 
-/// Shared host wrapper for secondary Scaleform movies (`NameplateMovie`,
-/// `SpaceOverlayMovie`, `ScaleformQuadMovie`, and custom SWFs).
+/// Shared host wrapper for secondary Scaleform movies (`SpaceOverlayMovie`,
+/// `ScaleformQuadMovie`, and custom SWFs).
 pub struct MovieHost {
     pub(crate) player: Arc<Mutex<Player>>,
     pub(crate) executor: NullExecutor,
@@ -650,14 +649,6 @@ pub const HOST_DRAWN_WINDOWS: [&str; 5] = [
     "FocusTargetCastbar",
     "CompanionCastbar",
 ];
-
-/// Whether the old Flash cast bars and nameplates are used instead of the
-/// Bevy ones (`OPENHERO_FLASH_UNIT_FRAMES=1`). It is read once, so a change
-/// needs a restart.
-pub fn flash_unit_frames() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OPENHERO_FLASH_UNIT_FRAMES").is_ok_and(|v| v == "1"))
-}
 
 /// The options the movie was given for the [`HOST_DRAWN_WINDOWS`], and its
 /// global scale, in order. The host takes them once a frame.
@@ -3317,8 +3308,7 @@ pub(crate) fn movie_folder() -> Result<std::path::PathBuf, String> {
 /// "Sith" reads as "6ith" at 12 px) for about the same drawn-frame cost on
 /// the HUD's own thread. A GPU slow at it gets Medium, or Low if it has no
 /// Medium, while the picture moves (see [`draw_quality::MotionQuality`]).
-/// `OPENHERO_HUD_QUALITY` (low, medium, high, best) overrides both, for the HUD
-/// and the nameplates.
+/// `OPENHERO_HUD_QUALITY` (low, medium, high, best) overrides both.
 fn hud_quality() -> ruffle_render::quality::StageQuality {
     use ruffle_render::quality::StageQuality;
     match std::env::var("OPENHERO_HUD_QUALITY")
