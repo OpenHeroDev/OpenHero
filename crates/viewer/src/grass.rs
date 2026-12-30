@@ -532,7 +532,7 @@ fn swtor_grass_lighting(
             let taps = body.matches("swtor_fetch_directional_shadow").count()
                 + body.matches("swtor_sample_cascade_pcf1(").count();
             assert_eq!(taps, 1, "{name}");
-            for costly in ["swtor_contact_shadow(", "pcf7(", "pcf3(", "_tiered("] {
+            for costly in ["pcf7(", "pcf3(", "_tiered("] {
                 assert!(!body.contains(costly), "{name} calls {costly}");
             }
         }

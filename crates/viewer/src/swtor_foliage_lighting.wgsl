@@ -125,9 +125,6 @@ fn swtor_vegetation_lighting(
             let mask = swtor_get_sun_mask();
             // Where the clouds hide the sun the shadow map changes nothing.
             let reads_map = mask > 0.0 && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
-            // Plants take no contact shadow, as in the game. Leaves are in the
-            // depth prepass, so a contact shadow would let the cards of one
-            // tree darken each other.
 
             // The light's angle as the ramp and as the contrast curve read it,
             // how much sun reaches the leaf, and the backlight before the

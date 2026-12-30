@@ -1060,17 +1060,23 @@ fn foliage_has_the_same_position_in_both_passes() {
     assert_eq!(vertex.matches("position_world_to_clip(out.").count(), 1);
 }
 
-/// Leaves are in the prepass depth, so a contact shadow would let the cards of
-/// one tree darken each other.
+/// The game has no contact shadows. Grass and leaves are in the prepass depth,
+/// so a shadow read from that depth would draw dark strips on the ground at
+/// the foot of every tuft.
 #[test]
-fn foliage_takes_no_contact_shadow() {
-    let body = include_str!("../../viewer/src/swtor_foliage_lighting.wgsl")
-        .split("\nfn swtor_vegetation_lighting(")
-        .nth(1)
-        .and_then(|rest| rest.split("\nfn ").next())
-        .expect("the foliage lighting");
-    assert!(body.contains("swtor_fetch_directional_shadow_tiered("));
-    assert!(!body.contains("swtor_contact_shadow("));
+fn no_shader_draws_contact_shadows() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../viewer/src");
+    let mut read = 0;
+    for entry in std::fs::read_dir(folder).expect("the shader folder") {
+        let path = entry.expect("a folder entry").path();
+        if path.extension().is_none_or(|kind| kind != "wgsl") {
+            continue;
+        }
+        let shader = std::fs::read_to_string(&path).expect("a readable shader");
+        assert!(!shader.contains("contact_shadow"), "{}", path.display());
+        read += 1;
+    }
+    assert!(read > 20, "only {read} shaders were found");
 }
 
 /// Every world shader the game dims with its scrolling light mask hands the

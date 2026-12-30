@@ -198,7 +198,7 @@ Software occlusion (`OPENHERO_OCCLUSION`) is disabled by default ([viewer/src/li
 
 [scene_setup.rs](file:///run/media/system/HD2/working%20files/OpenHero/crates/openhero/src/scene_setup.rs#L41) unconditionally inserts `DepthPrepass` on `MainCamera` solely for `SoftParticleMaterial` and `DistortionMaterial`, doubling opaque geometry submission on CPU-bound frames even when zero soft particles or distortion emitters are active. `soft_particle.wgsl` already provides a `#ifdef DEPTH_PREPASS` fallback.
 
-- **Target fix.** Make `DepthPrepass` configurable or toggle it dynamically based on active soft-particle/distortion emitters, unless kept intentionally for `GFX-03` contact shadows.
+- **Target fix.** Make `DepthPrepass` configurable or toggle it dynamically based on active soft-particle/distortion emitters, unless another effect needs it. The `GFX-03` contact shadows that used it were removed on 2026-12-29.
 
 ### SR-21 Blocking Main-Thread Wait and GPU Copy for Nameplates
 
@@ -272,6 +272,8 @@ When `self.track_upscale` is true in [materials.rs](file:///run/media/system/HD2
 Indoor spot lamp shadows currently use Bevy's 1-tap `Hardware2x2` filter, making close-up indoor shadows look noticeably sharper and blockier than outdoor sun shadows. Running a 4-tap Interleaved Gradient Noise PCF kernel on the 1 to 4 active spot lights (gated by `SR-01` on `N·L > -0.1` and `min_shadow < 0.999`) softens indoor shadows to match outdoor sun shadows at minimal cost.
 
 ### GFX-03 Screen-Space Contact Shadows Using the Existing Depth Prepass
+
+Removed on 2026-12-29. SWTOR has no such effect. Once grass was in the depth prepass, the effect drew dark strips on the ground at the foot of every tuft. The original proposal follows.
 
 Because `MainCamera` already renders a full-resolution `DepthPrepass`, a 6-to-8-step screen-space raymarch along the sun direction for pixels within `15 m` to `20 m` (gated on `N·L > 0.0` and `shadow > 0.05`) adds micro-shadows on character faces, collars, armor seams, grass blades, and small props under `2.5 m` that carry `NotShadowCaster`. It also hides peter-panning caused by `shadow_normal_bias: 1.6`.
 

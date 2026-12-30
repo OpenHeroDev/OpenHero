@@ -14,14 +14,6 @@
     shadow_sampling,
     shadows,
 }
-#ifdef DEPTH_PREPASS
-#ifndef PREPASS_PIPELINE
-#import bevy_pbr::{
-    prepass_utils::prepass_depth,
-    view_transformations::depth_ndc_to_view_z,
-}
-#endif
-#endif
 #import viewer::swtor_tex::{tex_level, tex_load}
 
 // A material's texture and sampler, as `swtor_tex.wgsl` takes them.
@@ -838,55 +830,6 @@ fn swtor_fetch_directional_shadow(
     return mix(shadow, 1.0, fade_t);
 }
 
-/// 6-step screen-space contact shadow raymarch along `L` using the depth prepass.
-fn swtor_contact_shadow(
-    world_pos: vec3<f32>,
-    L: vec3<f32>,
-    ndotl: f32,
-    shadow: f32,
-    view_z: f32,
-    frag_coord_xy: vec2<f32>,
-    quality_tier: u32,
-) -> f32 {
-#ifdef DEPTH_PREPASS
-#ifndef PREPASS_PIPELINE
-#ifndef MINSPEC
-    let depth = -view_z;
-    if quality_tier == 0u || ndotl <= 0.0 || shadow <= 0.05 || depth > 20.0 {
-        return 1.0;
-    }
-    let jitter = swtor_ign(frag_coord_xy);
-    let max_ray_len = 0.25;
-    let thickness = 0.12;
-    let clip_start = view_bindings::view.clip_from_world * vec4<f32>(world_pos, 1.0);
-    let clip_end = view_bindings::view.clip_from_world * vec4<f32>(world_pos + L * max_ray_len, 1.0);
-    for (var i: u32 = 0u; i < 6u; i = i + 1u) {
-        let t = (f32(i) + 0.25 + jitter * 0.5) * (1.0 / 6.0);
-        let clip = mix(clip_start, clip_end, t);
-        if clip.w <= 0.0 {
-            continue;
-        }
-        let ndc = clip.xyz / clip.w;
-        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        if uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 {
-            continue;
-        }
-        let sample_frag_xy = view_bindings::view.main_pass_viewport.xy + uv * view_bindings::view.main_pass_viewport.zw;
-        let scene_ndc = prepass_depth(vec4<f32>(sample_frag_xy, 0.0, 1.0), 0u);
-        let scene_z = depth_ndc_to_view_z(scene_ndc);
-        let ray_z = depth_ndc_to_view_z(ndc.z);
-        let delta = scene_z - ray_z;
-        if delta > 0.008 && delta < thickness {
-            let fade = smoothstep(14.0, 20.0, depth);
-            return mix(0.35, 1.0, fade);
-        }
-    }
-#endif
-#endif
-#endif
-    return 1.0;
-}
-
 /// Picks the primary directional light index from Bevy's extracted directional
 /// light array (which is in arbitrary ECS order), preferring the shadow-casting
 /// sun/key light and falling back to the brightest directional light.
@@ -1101,9 +1044,6 @@ fn swtor_uber_lighting(
                     && room_light.w > 0.5 {
                 shadow = swtor_fetch_directional_shadow_tiered(
                     key_idx, in.world_position, in.world_normal, view_z, in.frag_coord.xy, quality_tier,
-                );
-                shadow = shadow * swtor_contact_shadow(
-                    in.world_position.xyz, L, ndotl, shadow, view_z, in.frag_coord.xy, quality_tier,
                 );
             }
             shadow = shadow * swtor_sun_mask;

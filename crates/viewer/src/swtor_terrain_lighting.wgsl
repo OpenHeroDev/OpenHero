@@ -17,7 +17,6 @@
     SWTOR_MIN_RETURN_COLOR,
     SwtorPreparedFog,
     swtor_bloom_alpha,
-    swtor_contact_shadow,
     swtor_eval_fog,
     swtor_fetch_directional_shadow_tiered,
     swtor_get_sun_mask,
@@ -110,11 +109,8 @@ fn apply_swtor_terrain_lighting(
                 visible = select(0.0, term * term, faces_light);
                 if visible > 0.0 && sun_mask > 0.0
                         && (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u {
-                    var shadow = swtor_fetch_directional_shadow_tiered(
+                    let shadow = swtor_fetch_directional_shadow_tiered(
                         key_idx, in.world_position, in.world_normal, view_z, in.frag_coord.xy, quality_tier,
-                    );
-                    shadow = shadow * swtor_contact_shadow(
-                        in.world_position.xyz, L, ndotl, shadow, view_z, in.frag_coord.xy, quality_tier,
                     );
                     visible = visible * shadow;
                 }
