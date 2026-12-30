@@ -1052,6 +1052,26 @@ pub fn set_body_weapon(who: EntityId, weapon: Weapon) {
     }
 }
 
+/// The hue of each body's weapon in `fxhuecolors.tbl`, as the bodies last saw
+/// it. The effects of a gun's shots take it.
+static BODY_HUES: std::sync::Mutex<Option<HashMap<EntityId, String>>> = std::sync::Mutex::new(None);
+
+/// Records the hue of the weapon `who`'s body holds, or that it has none.
+pub fn set_body_hue(who: EntityId, hue: Option<String>) {
+    if let Ok(mut map) = BODY_HUES.lock() {
+        let map = map.get_or_insert_with(Default::default);
+        match hue {
+            Some(hue) => map.insert(who, hue),
+            None => map.remove(&who),
+        };
+    }
+}
+
+/// The hue of the weapon `who`'s body holds.
+pub fn body_hue(who: EntityId) -> Option<String> {
+    BODY_HUES.lock().ok()?.as_ref()?.get(&who).cloned()
+}
+
 /// The weapon in each weapon slot of `weapon`, as the appearance scripts'
 /// weapon checks read them: (`cbtSlot`, `cbtType`). The slots are 2 primary
 /// ranged, 3 secondary melee, 4 secondary ranged and 5 primary melee. The

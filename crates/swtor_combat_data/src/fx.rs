@@ -1219,7 +1219,9 @@ impl ResolvedFx {
         let stops = crate::fx_hue::gradient_to_particle_hues(curve);
         let light_rgb = crate::fx_hue::gradient_light_rgb(curve);
         for e in &mut self.emitters {
-            if e.emitter_use_hue && e.hue_ramp.is_none() {
+            // The weapon's colour wins over the ramp in the particle file, as
+            // in the client. The ramps of the bolts are grey.
+            if e.emitter_use_hue {
                 e.hue_ramp = Some(curve.clone());
                 e.particle_hues = stops;
             }
@@ -1273,7 +1275,7 @@ impl ResolvedFx {
             }
         }
         for z in &mut self.lightning {
-            if z.use_hue && z.spec.hue_ramp.is_none() {
+            if z.use_hue {
                 z.hue_stops = Some(stops);
             }
         }

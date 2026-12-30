@@ -254,6 +254,9 @@ pub struct WeaponMeshes {
     pub melee_weapon_color: Option<String>,
     /// One of the 7 `WeaponColor` texture buckets for the offhand weapon.
     pub melee_offhand_weapon_color: Option<String>,
+    /// The hue name in `fxhuecolors.tbl` for the bolts of the gun, or of the
+    /// offhand gun when only that one has a colour.
+    pub ranged_hue: Option<String>,
     /// GOM `itmSoundType` for the mainhand melee weapon.
     pub melee_sound_type: Option<String>,
     /// GOM `itmSoundType` for the offhand melee weapon.
@@ -455,6 +458,10 @@ pub fn weapon_meshes_for_record(
         ranged_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
     let ranged_offhand_sound_type =
         ranged_off_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
+    let ranged_hue = [ranged_item, ranged_off_item]
+        .into_iter()
+        .flatten()
+        .find_map(|item| weapon_fx_from_item(install, catalog, item, false).1);
     let stow = |item: Option<u64>, off_hand: bool| {
         weapon_stow_from_item(install, catalog, item?, off_hand)
     };
@@ -476,6 +483,7 @@ pub fn weapon_meshes_for_record(
         melee_offhand_hue,
         melee_weapon_color,
         melee_offhand_weapon_color,
+        ranged_hue,
         melee_sound_type,
         melee_offhand_sound_type,
         ranged_sound_type,

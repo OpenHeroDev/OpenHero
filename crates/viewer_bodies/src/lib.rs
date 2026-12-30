@@ -498,6 +498,8 @@ pub struct PreparedOutfitPart {
     pub muzzle: Option<Vec3>,
     pub weapon_material_path: Option<String>,
     pub weapon_model_name: Option<String>,
+    /// The hue of a gun's bolts.
+    pub weapon_color: Option<String>,
     pub pieces: Vec<PreparedPiece>,
 }
 
@@ -1347,6 +1349,7 @@ fn prepare_weapon_part(
         muzzle,
         weapon_material_path,
         weapon_model_name: Some(file_name(path).to_string()),
+        weapon_color: None,
         pieces,
     })
 }
@@ -1577,59 +1580,6 @@ pub fn prepared_piece_meshes(
         .collect()
 }
 
-fn ranged_color_from_record(
-    install: &tor_vfs::Install,
-    catalog: &viewer::talk::PrototypeCatalog,
-    record: &fmt_swtor::gom::fields::Fields,
-    body_type: &str,
-) -> Option<String> {
-    const NPC_EQUIPMENT: u64 = 0x4000_0008_4f77_70b5;
-    const EQUIP_BODY: u64 = 0x4000_0009_f512_9c78;
-    const EQUIP_RANGED: u64 = 0x4000_0009_f512_9c79;
-    const EQUIP_RANGED_OFFHAND: u64 = 0x4000_0009_f512_9c7a;
-    let list = record.fields.iter().find(|f| f.id == NPC_EQUIPMENT)?;
-    let fmt_swtor::gom::fields::Value::List(entries) = &list.value else {
-        return None;
-    };
-    let mut fallback = None;
-    let mut chosen = None;
-    for entry in entries {
-        let fmt_swtor::gom::fields::Value::Object(inner) = entry else {
-            continue;
-        };
-        let has_ranged = inner
-            .iter()
-            .any(|f| f.id == EQUIP_RANGED || f.id == EQUIP_RANGED_OFFHAND);
-        if !has_ranged {
-            continue;
-        }
-        let body = inner
-            .iter()
-            .find(|f| f.id == EQUIP_BODY)
-            .and_then(|f| match &f.value {
-                fmt_swtor::gom::fields::Value::Str(s) => Some(s.as_str()),
-                _ => None,
-            });
-        if body.is_some_and(|n| n.eq_ignore_ascii_case(body_type)) {
-            chosen = Some(inner);
-            break;
-        }
-        fallback.get_or_insert(inner);
-    }
-    let inner = chosen.or(fallback)?;
-    let item = inner.iter().find_map(|f| {
-        (f.id == EQUIP_RANGED || f.id == EQUIP_RANGED_OFFHAND)
-            .then_some(&f.value)
-            .and_then(|v| match v {
-                fmt_swtor::gom::fields::Value::Ref(id)
-                | fmt_swtor::gom::fields::Value::Ref2(id) => Some(*id),
-                _ => None,
-            })
-    })?;
-    let (_, hue, wc) = swtor_world::appearance::weapon_fx_from_item(install, catalog, item, false);
-    hue.or(wc)
-}
-
 /// A model's pieces, skinned where its vertices hang from the skeleton and
 /// drawn as the file has them where they do not. A model whose meshes are all
 /// unweighted is drawn the way it always was.
@@ -1839,6 +1789,7 @@ pub fn prepare_npc_geometry_with_set(
             muzzle: None,
             weapon_material_path: None,
             weapon_model_name: None,
+            weapon_color: None,
             pieces,
         });
     }
@@ -1882,6 +1833,9 @@ pub fn prepare_npc_geometry_with_set(
             &parsed
         };
         if let Some(mut part) = prepare_weapon_part(path, slot, wfx, model) {
+            if slot == "ranged" {
+                part.weapon_color = look.weapons.ranged_hue.clone();
+            }
             part.stow = stow.clone();
             parts.push(part);
         }
@@ -3585,6 +3539,9 @@ pub fn dress_area_npc_cached(
                 spawner.name,
                 file_name(path)
             ));
+            if slot == "ranged" {
+                part.weapon_color = weapons.ranged_hue.clone();
+            }
             part.stow = stow.clone();
             assets.parts.push(part);
         }
@@ -3979,7 +3936,7 @@ pub fn dress_area_npc_prepared(
                 stow: prep_part.stow,
                 muzzle: prep_part.muzzle,
                 weapon_attachments: Vec::new(),
-                weapon_color: None,
+                weapon_color: prep_part.weapon_color,
             });
         }
     }
@@ -4239,7 +4196,7 @@ pub fn arriving_player_plan(
     }
     let mut look = player_look(install, catalog, &who.appearance);
     let wrec = who.weapon_record.as_deref().unwrap_or(&who.name);
-    let (weapons, _) = resolve_weapons(install, catalog, wrec, &look.outfit.body_type);
+    let weapons = resolve_weapons(install, catalog, wrec, &look.outfit.body_type);
     look.weapons = weapons;
     prefetch_look_models(install, &mut look);
     for path in [
@@ -5303,19 +5260,18 @@ pub fn dress_unit(
 
 /// As [`dress_unit`], with the models a worker made ahead. Whatever is not
 /// among them is read here.
-/// Resolves the weapons and ranged crystal colour for `weapon_record` on
+/// Resolves the weapons and their colours for `weapon_record` on
 /// `body_type`, shared by the worker prefetch and main-thread dressing.
 fn resolve_weapons(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
     weapon_record: &str,
     body_type: &str,
-) -> (swtor_world::appearance::WeaponMeshes, Option<String>) {
+) -> swtor_world::appearance::WeaponMeshes {
     // `item:<item>[+<item>]`: `itm.` records' own weapons, a main-hand one
     // and an off-hand one, each by its id or its name. The character
     // creator's preview weapons and the starting weapons are such.
-    let mut r_color: Option<String> = None;
-    let w = if let Some(ids) = weapon_record.strip_prefix("item:") {
+    if let Some(ids) = weapon_record.strip_prefix("item:") {
         let mesh = |id: Option<u64>, off_hand: bool| {
             let item_id = id?;
             let path = swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
@@ -5351,7 +5307,7 @@ fn resolve_weapons(
                 w.ranged = Some(path);
                 w.ranged_sound_type = sound_type;
                 w.ranged_stow = stow;
-                r_color = hue.or(wc);
+                w.ranged_hue = hue.or(wc);
             }
         }
         if let Some((path, melee, fx_spec, hue, wc, sound_type, stow)) = off {
@@ -5366,9 +5322,7 @@ fn resolve_weapons(
                 w.ranged_offhand = Some(path);
                 w.ranged_offhand_sound_type = sound_type;
                 w.ranged_offhand_stow = stow;
-                if r_color.is_none() {
-                    r_color = hue.or(wc);
-                }
+                w.ranged_hue = w.ranged_hue.or_else(|| hue.or(wc));
             }
         }
         w
@@ -5377,12 +5331,10 @@ fn resolve_weapons(
             .fields_by_name(install, weapon_record)
             .ok()
             .map(|record| {
-                r_color = ranged_color_from_record(install, catalog, &record, body_type);
                 viewer::appearance::weapon_meshes_for_record(install, catalog, &record, body_type)
             })
             .unwrap_or_default()
-    };
-    (w, r_color)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5502,8 +5454,7 @@ fn dress_unit_with_inner(
         (None, Some(record), true) => record.clone(),
         _ => name.to_string(),
     };
-    let (weapons, ranged_color) =
-        resolve_weapons(install, catalog, &weapon_record, &outfit.body_type);
+    let weapons = resolve_weapons(install, catalog, &weapon_record, &outfit.body_type);
     // A lightsaber with no color crystal names no colour, and its blade would
     // be drawn white. The player's is blue.
     let plain_hue = |path: &Option<String>| {
@@ -5588,7 +5539,7 @@ fn dress_unit_with_inner(
                 say(game, format!("{who} {name}: {slot} {said}"));
             }
             if part.weapon_color.is_none() && (slot == "ranged" || slot == "offhand") {
-                part.weapon_color = ranged_color.clone();
+                part.weapon_color = weapons.ranged_hue.clone();
             }
             part.stow = stow.clone();
             say(
@@ -8202,6 +8153,7 @@ pub fn attach_drivers(
         };
         let mut driver = driven::Driven::new(&mut bank, &area.install, &body.set, weapon, sim.0.0);
         driven::set_body_weapon(sim.0, driver.driver.weapon);
+        driven::set_body_hue(sim.0, body.weapon_color.clone());
         // `OPENHERO_SHOT_COMBAT=1` starts the player with the weapon drawn,
         // for stills of the combat stance with no foe about.
         static SHOT_COMBAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -9053,6 +9005,7 @@ pub fn animate_skinned_bodies(
                 && body.last_reported_weapon != Some(d.driver.weapon)
             {
                 driven::set_body_weapon(i, d.driver.weapon);
+                driven::set_body_hue(i, body.weapon_color.clone());
                 body.last_reported_weapon = Some(d.driver.weapon);
             }
             d.target_bearing = id

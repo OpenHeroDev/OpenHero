@@ -355,6 +355,13 @@ struct Effects<'a, 'w, 's> {
     rolled: &'a mut RolledEffects,
 }
 
+/// How an effect differs from the one in the plan, besides its rolls.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct Look {
+    /// The hue of the gun, or the one that the script names.
+    hue: Option<String>,
+}
+
 /// How many effects [`RolledEffects`] keeps.
 const ROLLED_KEPT: usize = 256;
 
@@ -364,38 +371,75 @@ const ROLLED_KEPT: usize = 256;
 #[derive(Default)]
 struct RolledEffects {
     install: Option<Arc<tor_vfs::Install>>,
-    /// By the address of the plan's effect and the parameters. The plan's
-    /// effect is kept too, so that its address stays its own.
-    made: HashMap<(usize, Vec<(String, String)>), [Arc<ResolvedFx>; 2]>,
+    /// The plan's effect is kept too, so that its address stays its own.
+    made: HashMap<MadeKey, [Arc<ResolvedFx>; 2]>,
 }
+
+/// The address of the plan's effect, the parameters when a roll has changed
+/// them, and the look.
+type MadeKey = (usize, Option<Vec<(String, String)>>, Look);
 
 impl RolledEffects {
     /// The effect that the command `effect` of `plan` plays, with the value
-    /// that each rolled variable of `run` has now. `base` is the plan's effect.
+    /// that each rolled variable of `run` has now, and with `look`. `base` is
+    /// the plan's effect.
     fn effect(
         &mut self,
         plan: &ScriptPlan,
         effect: usize,
         base: &Arc<ResolvedFx>,
         run: &Run,
+        look: Look,
     ) -> Arc<ResolvedFx> {
-        let Some(params) = rolled_params(&plan.script, effect, run) else {
+        let params = rolled_params(&plan.script, effect, run);
+        if params.is_none() && look == Look::default() {
             return base.clone();
-        };
+        }
         if log_on() {
-            println!("script {}: rolled {params:?}", plan.name);
+            println!("script {}: rolled {params:?}, {look:?}", plan.name);
         }
         if self.made.len() >= ROLLED_KEPT {
             self.made.clear();
         }
         let install = self.install.as_deref();
-        let key = (Arc::as_ptr(base) as usize, params);
+        let key = (Arc::as_ptr(base) as usize, params, look);
         if let Some([_, made]) = self.made.get(&key) {
             return made.clone();
         }
-        let made = Arc::new(with_params(plan, effect, base, &key.1, install));
+        let mut made = match &key.1 {
+            Some(params) => with_params(plan, effect, base, params, install),
+            None => (**base).clone(),
+        };
+        paint(&mut made, key.2.hue.as_deref(), install);
+        let made = Arc::new(made);
         self.made.insert(key, [base.clone(), made.clone()]);
         made
+    }
+}
+
+/// Gives an effect the colour `hue` of `fxhuecolors.tbl`. A name that is not in
+/// the table changes nothing.
+pub(super) fn paint(fx: &mut ResolvedFx, hue: Option<&str>, install: Option<&tor_vfs::Install>) {
+    if let (Some(hue), Some(install)) = (hue, install)
+        && let Some(curve) = viewer_bodies::fx::hue_table(install).get(hue)
+    {
+        fx.apply_hue(curve);
+    }
+}
+
+/// The hue that the command `effect` has now, with the values that `run` has
+/// rolled.
+fn hue_of(script: &Script, effect: usize, run: &Run, ctx: &Context) -> Option<String> {
+    let cmd = &script.effects[effect];
+    match rolled_params(script, effect, run) {
+        Some(params) => run.resolve_play_fx_hue(
+            &PlayFx {
+                params,
+                ..cmd.clone()
+            },
+            ctx,
+        ),
+        None => run.resolve_play_fx_hue(cmd, ctx),
     }
 }
 
@@ -577,6 +621,11 @@ impl FxScripts {
             same_appearance_played: same,
             ..Default::default()
         };
+        if free_shot::holds_gun(caster) {
+            // A body has one colour for both of its guns.
+            ctx.caster_primary_ranged_hue = viewer_bodies::driven::body_hue(caster);
+            ctx.caster_secondary_ranged_hue = ctx.caster_primary_ranged_hue.clone();
+        }
         if let Some(g) = game {
             ctx.caster_in_combat = g.world.in_combat(caster);
             if let Some(u) = g.world.unit(caster) {
@@ -1286,18 +1335,21 @@ fn apply(
                 let Some(Some(base)) = r.plan.effects.get(i) else {
                     continue;
                 };
-                // The variables still hold what the step rolled. No script of
-                // the game rolls a variable again in the same event after an
-                // effect has read it.
-                let spec = &fx.rolled.effect(&r.plan, i, base, &r.run);
                 let is_projectile = cmd.is_projectile();
                 let impact = if is_projectile {
                     Impact::Usual
                 } else {
                     let blow = r.blows.get(begun.blow).copied().flatten();
-                    let kind = (spec.is_looping, begun.target_bone.is_some());
+                    let kind = (base.is_looping, begun.target_bone.is_some());
                     impact_of(cmd, kind, flown, blow, fx.shots)
                 };
+                // The variables still hold what the step rolled. No script of
+                // the game rolls a variable again in the same event after an
+                // effect has read it.
+                let look = Look {
+                    hue: hue_of(script, i, &r.run, ctx),
+                };
+                let spec = &fx.rolled.effect(&r.plan, i, base, &r.run, look);
                 // An effect on a body that a shot without a target reached plays
                 // there, although the fight knows no target.
                 if let Some(shot) = r.free
@@ -1643,16 +1695,7 @@ fn launch_order(
             on_use: r.plan.start == Start::Use,
             // Until the fight has given a result, the script only assumes one.
             result: (!r.blows.is_empty()).then_some(begun.result),
-            hue: match rolled_params(&r.plan.script, begun.effect, &r.run) {
-                Some(params) => {
-                    let rolled = PlayFx {
-                        params,
-                        ..cmd.clone()
-                    };
-                    r.run.resolve_play_fx_hue(&rolled, ctx)
-                }
-                None => r.run.resolve_play_fx_hue(cmd, ctx),
-            },
+            hue: hue_of(&r.plan.script, begun.effect, &r.run, ctx),
             returning,
             blind,
             seen: None,
@@ -1773,7 +1816,8 @@ pub fn step_scripts(
             let gun = batched || free_shot::holds_gun(ev.caster);
             let install = install.as_deref().map(|i| &*i.0);
             let plans = ability_scripts(ev.ability);
-            if let Some(fx) = free_shot::impact(&plans, &ev.projectile_name, gun, install) {
+            if let Some(mut fx) = free_shot::impact(&plans, &ev.projectile_name, gun, install) {
+                paint(&mut fx, ev.shot.hue.as_deref(), install);
                 let at = free_shot::in_front(ev.came_from, ev.position);
                 if log_on() {
                     println!("shot at the surroundings: impact {} at {at:?}", fx.name);
@@ -2240,12 +2284,15 @@ mod tests {
         let mut run = Run::new(&plan.script);
         run.start(&plan.script, &ctx);
         // Before the roll, the plan's own effect stands.
-        assert!(Arc::ptr_eq(&rolled.effect(&plan, 0, base, &run), base));
+        assert!(Arc::ptr_eq(
+            &rolled.effect(&plan, 0, base, &run, Look::default()),
+            base
+        ));
         let mut seen: HashMap<String, usize> = HashMap::new();
         for _ in 0..1000 {
             run.caster_note(&plan.script, &ctx, 7);
             let power = run.var("varPower").unwrap().to_string();
-            let first = rolled.effect(&plan, 0, base, &run);
+            let first = rolled.effect(&plan, 0, base, &run, Look::default());
             let color = ("COLOR".to_string(), "RED".to_string());
             assert_eq!(first.condition_values.len(), 2);
             assert!(first.condition_values.contains(&color));
@@ -2254,10 +2301,13 @@ mod tests {
                     .condition_values
                     .contains(&("POWER".into(), power.clone()))
             );
-            let second = rolled.effect(&plan, 1, base, &run);
+            let second = rolled.effect(&plan, 1, base, &run, Look::default());
             assert_eq!(second.condition_values, first.condition_values);
             // An effect that reads no roll never changes.
-            assert!(Arc::ptr_eq(&rolled.effect(&plan, 2, base, &run), base));
+            assert!(Arc::ptr_eq(
+                &rolled.effect(&plan, 2, base, &run, Look::default()),
+                base
+            ));
             *seen.entry(power).or_default() += 1;
         }
         // The weights are 6, 3 and 1.
