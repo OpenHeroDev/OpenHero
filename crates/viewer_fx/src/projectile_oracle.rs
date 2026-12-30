@@ -37,6 +37,9 @@ const AT_POINT: f32 = 0.15;
 /// and the trail of one shot end within this time of each other.
 const SHOT_KEPT: f32 = 10.0;
 
+/// The most shots at surfaces that wait for their marks.
+const MOST_STRUCK: usize = 32;
+
 /// Unique identifier for a tracked combat projectile transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ProjectileTransactionId(pub u64);
@@ -235,6 +238,9 @@ pub struct ProjectileOracle {
     pub pending_events: Vec<ProjectileTriggerEvent>,
     /// The end of each shot at a target, once per shot, for what waits on it.
     pub recent_impacts: Vec<ProjectileTriggerEvent>,
+    /// The shots that stopped at a surface, once per shot, for the marks they
+    /// burn.
+    pub struck: Vec<ProjectileTriggerEvent>,
     /// The same events, kept for the appearance script runner.
     pub script_events: Vec<ProjectileTriggerEvent>,
 }
@@ -509,6 +515,9 @@ impl ProjectileOracle {
             self.active.remove(&ev.tx_id);
             ev.first = ev.shot.number == 0 || self.ended.insert(ev.shot.number, clock).is_none();
             self.pending_events.push(ev.clone());
+            if ev.end == FlightEnd::Wall && ev.first && self.struck.len() < MOST_STRUCK {
+                self.struck.push(ev.clone());
+            }
             if ev.free.is_none() && ev.first && !ev.shot.returning {
                 self.recent_impacts.push(ev);
             }

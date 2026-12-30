@@ -301,9 +301,10 @@ Lightsaber Effects page of the Addons tab. Each option is explained in
 [Configuration](CONFIGURATION.md#graphics-settings).
 
 **Blaster marks.** A blaster bolt that hits a character burns a small hole with a
-glowing orange rim into the body. The rim cools in 3 seconds, and the mark is gone
+glowing orange rim into the body. A bolt that hits a wall, the floor or an object
+burns the same hole there. The rim cools in 3 seconds, and the mark is gone
 after 10 seconds. A bolt that misses, or that the target blocks, deflects, dodges or
-resists, leaves no mark. SWTOR does not have these marks. The Blaster Marks option
+resists, leaves no mark on the target. SWTOR does not have these marks. The Blaster Marks option
 turns them off.
 
 Dynamic Resolution keeps the game smooth in busy scenes. It lowers the resolution

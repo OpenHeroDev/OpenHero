@@ -1,4 +1,5 @@
-//! The burn a blaster bolt leaves on a character it hits.
+//! The burn a blaster bolt leaves on a character it hits. [`surface_marks`]
+//! draws the same burn on walls, floors and objects.
 //!
 //! The effect is OpenHero's own. SWTOR shows sparks and a flash for an ordinary
 //! shot and leaves no mark (`docs/LIGHTSABER-SLASH-MARKS.md`). The Blaster Marks
@@ -15,6 +16,7 @@
 //!   changes to the next material, so nothing is painted or uploaded for it.
 //!
 //! [`body_marks`]: crate::body_marks
+//! [`surface_marks`]: crate::surface_marks
 
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::TAU;
@@ -33,14 +35,14 @@ use crate::saber_marks::{self, BURN_ORDER, GLOW_ORDER, band, glow_colour, noise,
 
 /// Half the width of a mark, in metres. The ring is about half as wide as the
 /// mark, and the soot and the streaks fill the rest.
-const HALF_WIDTH: f32 = 0.05;
+pub(crate) const HALF_WIDTH: f32 = 0.05;
 /// How much larger or smaller than that a mark can be, as a share.
 const SIZE_SPREAD: f32 = 0.1;
 /// How far under and over the hit skin is burned, in metres.
 const DEPTH: f32 = 0.06;
 /// A bolt that hits this close to an older mark heats that mark again and makes
 /// no new one, in metres.
-const SAME_SPOT: f32 = 0.03;
+pub(crate) const SAME_SPOT: f32 = 0.03;
 /// The most marks on one body, and on all of them. The oldest goes first.
 const MOST_ON_ONE: usize = 12;
 const MOST_MARKS: usize = 64;
@@ -48,7 +50,7 @@ const MOST_MARKS: usize = 64;
 /// body.
 const MOST_NEW: usize = 4;
 /// How many different marks are painted.
-const VARIANTS: u32 = 3;
+pub(crate) const VARIANTS: u32 = 3;
 /// How many colours the ring goes through as it cools.
 const GLOW_STEPS: u32 = 32;
 /// How many strengths the burn goes through as it fades.
@@ -110,7 +112,12 @@ impl Paints {
     ) -> Handle<StandardMaterial> {
         if self.textures.is_empty() {
             self.textures = (0..VARIANTS)
-                .map(|v| (images.add(burn_texture(v)), images.add(glow_texture(v))))
+                .map(|v| {
+                    (
+                        images.add(texture(v, burn_texel)),
+                        images.add(texture(v, glow_texel)),
+                    )
+                })
                 .collect();
         }
         let (burn, glow) = &self.textures[variant as usize];
@@ -221,7 +228,7 @@ impl BlasterMarks {
 
 /// How the mark with this number is turned, in radians, and its size as a share
 /// of the usual one. The same number always gives the same answer.
-fn turn_and_size(number: u32) -> (f32, f32) {
+pub(crate) fn turn_and_size(number: u32) -> (f32, f32) {
     let mut h = number.wrapping_add(1).wrapping_mul(0x9E37_79B1);
     h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     h ^= h >> 13;
@@ -345,7 +352,14 @@ pub fn mark_bolts(game: Option<Res<Game>>, bolts: Res<BoltHits>, mut marker: Mar
 }
 
 /// A mark has about as many pixels to a centimetre as a lightsaber's cut.
-const TEXTURE_SIZE: (u32, u32) = (64, 64);
+pub(crate) const TEXTURE_SIZE: (u32, u32) = (64, 64);
+
+/// One variant's texture for one layer.
+fn texture(variant: u32, texel: fn(u32, f32, f32) -> [f32; 4]) -> Image {
+    paint(TEXTURE_SIZE, ImageAddressMode::ClampToEdge, |u, v| {
+        texel(variant, u, v)
+    })
+}
 
 /// Where a point of the texture is: how far from the middle (1 at the nearest
 /// point of the border), and how far around it, from 0 to 1.
@@ -356,43 +370,39 @@ fn around(u: f32, v: f32) -> (f32, f32) {
 
 /// A charred hole with a ragged edge, soft soot around it and a few short
 /// streaks that point outwards. It is clear along the whole border.
-fn burn_texture(variant: u32) -> Image {
+pub(crate) fn burn_texel(variant: u32, u: f32, v: f32) -> [f32; 4] {
     let seed = 20 + variant * 10;
-    paint(TEXTURE_SIZE, ImageAddressMode::ClampToEdge, |u, v| {
-        let (off, turn) = around(u, v);
-        let ragged = 0.7 + 0.2 * noise(turn * 9.0, 0.0, 9, seed);
-        let char = (band(off, ragged) * 2.6).min(1.0);
-        let soot = 0.4 * band(off, 0.95);
-        // Only the highest of these teeth become a streak, so there are few of
-        // them. A streak is narrower farther out.
-        let tooth = 0.5 + 0.5 * (turn * 30.0 * TAU).cos();
-        let height = noise(turn * 30.0, 0.0, 30, seed + 1) * tooth;
-        let streak = ((height - 0.4 - 0.9 * (off - 0.5).max(0.0)) / 0.2).clamp(0.0, 1.0);
-        let streak = 0.85 * streak * ((0.95 - off) / 0.2).clamp(0.0, 1.0);
-        let fine = noise(u * 20.0, v * 20.0, 20, seed + 3);
-        let alpha = char.max(soot).max(streak) * (0.8 + 0.2 * fine);
-        [0.05, 0.035, 0.03, alpha]
-    })
+    let (off, turn) = around(u, v);
+    let ragged = 0.7 + 0.2 * noise(turn * 9.0, 0.0, 9, seed);
+    let char = (band(off, ragged) * 2.6).min(1.0);
+    let soot = 0.4 * band(off, 0.95);
+    // Only the highest of these teeth become a streak, so there are few of
+    // them. A streak is narrower farther out.
+    let tooth = 0.5 + 0.5 * (turn * 30.0 * TAU).cos();
+    let height = noise(turn * 30.0, 0.0, 30, seed + 1) * tooth;
+    let streak = ((height - 0.4 - 0.9 * (off - 0.5).max(0.0)) / 0.2).clamp(0.0, 1.0);
+    let streak = 0.85 * streak * ((0.95 - off) / 0.2).clamp(0.0, 1.0);
+    let fine = noise(u * 20.0, v * 20.0, 20, seed + 3);
+    let alpha = char.max(soot).max(streak) * (0.8 + 0.2 * fine);
+    [0.05, 0.035, 0.03, alpha]
 }
 
 /// A lumpy, uneven ring with a soft halo. Its thick places are white and the
 /// rest is orange, and the material's colour goes over both.
-fn glow_texture(variant: u32) -> Image {
+pub(crate) fn glow_texel(variant: u32, u: f32, v: f32) -> [f32; 4] {
     // With these numbers each variant has one or two thick places.
     let seed = 34 + variant * 10;
-    paint(TEXTURE_SIZE, ImageAddressMode::ClampToEdge, |u, v| {
-        let (off, turn) = around(u, v);
-        let lump = noise(turn * 8.0, 0.0, 8, seed);
-        let hot = ((lump - 0.6) / 0.25).clamp(0.0, 1.0);
-        let ring = (off - 0.44 - 0.1 * noise(turn * 8.0, 0.0, 8, seed + 1)).abs();
-        let whole = ((noise(turn * 11.0, 0.0, 11, seed + 2) - 0.15) / 0.35).clamp(0.0, 1.0);
-        let whole = (0.3 + 0.7 * whole).max(hot);
-        let fine = noise(turn * 24.0, off * 8.0, 24, seed + 3);
-        let core = band(ring, 0.12 + 0.16 * lump * lump) * whole;
-        let core = core * (0.6 + 0.4 * hot) * (0.75 + 0.25 * fine);
-        let alpha = (core + 0.2 * band(ring, 0.4)).min(1.0);
-        [1.0, 0.65 + 0.35 * hot, 0.35 + 0.65 * hot, alpha]
-    })
+    let (off, turn) = around(u, v);
+    let lump = noise(turn * 8.0, 0.0, 8, seed);
+    let hot = ((lump - 0.6) / 0.25).clamp(0.0, 1.0);
+    let ring = (off - 0.44 - 0.1 * noise(turn * 8.0, 0.0, 8, seed + 1)).abs();
+    let whole = ((noise(turn * 11.0, 0.0, 11, seed + 2) - 0.15) / 0.35).clamp(0.0, 1.0);
+    let whole = (0.3 + 0.7 * whole).max(hot);
+    let fine = noise(turn * 24.0, off * 8.0, 24, seed + 3);
+    let core = band(ring, 0.12 + 0.16 * lump * lump) * whole;
+    let core = core * (0.6 + 0.4 * hot) * (0.75 + 0.25 * fine);
+    let alpha = (core + 0.2 * band(ring, 0.4)).min(1.0);
+    [1.0, 0.65 + 0.35 * hot, 0.35 + 0.65 * hot, alpha]
 }
 
 #[cfg(test)]
@@ -658,7 +668,7 @@ mod tests {
     fn the_textures_are_a_dark_hole_in_a_glowing_ring() {
         let (w, h) = (TEXTURE_SIZE.0 as usize, TEXTURE_SIZE.1 as usize);
         for variant in 0..VARIANTS {
-            let (burn, glow) = (burn_texture(variant), glow_texture(variant));
+            let (burn, glow) = (texture(variant, burn_texel), texture(variant, glow_texel));
             let alpha = |image: &Image, x: usize, y: usize| {
                 image.data.as_ref().expect("pixels")[(y * w + x) * 4 + 3]
             };

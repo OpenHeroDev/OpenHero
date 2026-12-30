@@ -176,8 +176,8 @@ OpenHero cannot draw SWTOR's own marks correctly. This comes from reading `crate
 
 ## OpenHero's blaster marks
 
-A blaster bolt that hits a character leaves a small burn on the body. The Blaster Marks option on the Lightsaber Effects page of the Addons tab turns this off. It is on by default, and it does not depend on the Lightsaber Marks option.
-The code is in `crates/viewer_fx/src/blaster_marks.rs`. It has not been compared with anything in SWTOR, because SWTOR has no such mark. Nobody has looked at it in the running game yet.
+A blaster bolt that hits a character leaves a small burn on the body. A bolt that ends at a wall, the floor or an object leaves the same burn there. The Blaster Marks option on the Lightsaber Effects page of the Addons tab turns this off. It is on by default, and it does not depend on the Lightsaber Marks option.
+The code for bodies is in `crates/viewer_fx/src/blaster_marks.rs`, and the code for surfaces is in `crates/viewer_fx/src/surface_marks.rs`. It has not been compared with anything in SWTOR, because SWTOR has no such mark. Nobody has looked at it in the running game yet.
 
 ### Which bolts leave a mark
 
@@ -188,6 +188,15 @@ The code is in `crates/viewer_fx/src/blaster_marks.rs`. It has not been compared
 - A bolt that a wall stops leaves no mark on the target.
 - Damage over time leaves no mark.
 - A dead body still takes marks.
+
+### Marks on walls, floors and objects
+
+- Every shot of a gun that ends at a surface leaves one mark. That includes a bolt that misses its target and a shot without a target.
+- Grenades and Force powers leave no mark, because the user of the power holds no gun or the projectile ends at a place on the ground.
+- The mark is cut out of the triangles that are drawn there, as a lightsaber's burn is. It does not hang past an edge, and it goes when its object goes.
+- Things without collision, such as some fences and small decorations, take no mark, because bolts fly through them.
+- Walls, floors and objects together hold at most 64 marks. A shot that ends more than 40 m from the camera leaves none.
+- All these marks together are two draws.
 
 ### Look
 

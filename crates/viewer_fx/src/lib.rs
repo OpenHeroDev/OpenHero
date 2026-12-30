@@ -20,6 +20,7 @@ pub mod saber_hits;
 pub mod saber_marks;
 pub mod saber_smear;
 pub mod skin_hit;
+pub mod surface_marks;
 
 use bevy::prelude::*;
 use viewer::*;
@@ -49,6 +50,7 @@ impl Plugin for FxPlugin {
             .init_resource::<fx_budget::FxRelevanceBudget>()
             .init_resource::<projectile_oracle::ProjectileOracle>()
             .init_resource::<saber_marks::SaberMarks>()
+            .init_resource::<surface_marks::SurfaceMarks>()
             .init_resource::<saber_smear::SaberSmears>()
             .init_resource::<body_marks::BodyMarks>()
             .init_resource::<bolt_hits::BoltHits>()
@@ -97,6 +99,7 @@ impl Plugin for FxPlugin {
                     saber_marks::burn_marks,
                     body_marks::mark_bodies,
                     blaster_marks::mark_bolts,
+                    surface_marks::mark_surfaces,
                     saber_smear::smear_blades,
                 )
                     .after(bevy::transform::TransformSystems::Propagate)

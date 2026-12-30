@@ -56,11 +56,13 @@ page of the Addons tab. The others are on the Graphics page:
   10 seconds. A blade makes a quiet sound while it burns a wall or the floor,
   and a sound when it cuts somebody it only passes through. They are OpenHero's own. SWTOR's slash marks are not drawn yet
   ([note](LIGHTSABER-SLASH-MARKS.md)).
-- **Blaster Marks** burns a mark into a character that a blaster bolt hits. It is
-  on by default. The mark is a small charred hole with a molten orange ring. The
+- **Blaster Marks** burns a mark into whatever a blaster bolt hits: a character, a
+  wall, the floor or an object. It is on by default. The mark is a small charred hole with a molten orange ring. The
   ring cools in 3 seconds, and the mark disappears after 10 seconds. A bolt that
-  misses, or that the target blocks, deflects, dodges or resists, leaves no mark. One
-  body holds at most 12 marks, and all bodies together hold at most 64. The quality
+  misses, or that the target blocks, deflects, dodges or resists, leaves no mark on the
+  target. It marks the wall or the floor if it reaches one. One body holds at most 12
+  marks, all bodies together hold at most 64, and walls, floors and objects together
+  hold another 64. The quality
   presets do not change this option. `gameplay.txt` saves it as `blaster_marks`,
   which is 0 or 1. The marks are OpenHero's own
   ([note](LIGHTSABER-SLASH-MARKS.md#openheros-blaster-marks)).
