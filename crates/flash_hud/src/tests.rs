@@ -782,9 +782,18 @@ fn live_layout_overrides_hold_when_set_before_the_hud_is_ready() {
     assert_eq!(corner(vec![top_right]).as_deref(), Some("Number(4.0)"));
 }
 
-/// Starts the real HUD with a cast of the player's and draws it. With
-/// `host_draws` the host draws the cast bars, so the movie must not.
-fn hud_with_a_cast(host_draws: bool) -> FlashHud {
+/// Starts the real HUD and lets the player cast. With `host_draws` the host
+/// draws the cast bars, so the movie must not. Also returns how many pixels
+/// the cast changed in the place of the player's cast bar.
+fn hud_with_a_cast(host_draws: bool) -> (FlashHud, usize) {
+    // Where the shipped profile puts the bar at this size.
+    let place = |hud: &mut FlashHud| -> Vec<[u8; 4]> {
+        let (w, _, rgba) = hud.render().expect("the HUD draws");
+        (520..540_u32)
+            .flat_map(|y| (553..727_u32).map(move |x| ((y * w + x) * 4) as usize))
+            .map(|at| [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]])
+            .collect()
+    };
     let root = tor_vfs::Install::find().expect("no SWTOR install found");
     let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
     let mut hud = FlashHud::new(install, 1280, 720).expect("boot FlashHud");
@@ -795,6 +804,10 @@ fn hud_with_a_cast(host_draws: bool) -> FlashHud {
     }
     assert_eq!(hud.stage(), Stage::Ready);
     hud.invoke_function("setPlayerId", vec![Value::Number(1.0)]);
+    for _ in 0..10 {
+        hud.tick(dt);
+    }
+    let before = place(&mut hud);
     hud.invoke(
         "setCharacterCast",
         vec![
@@ -811,7 +824,9 @@ fn hud_with_a_cast(host_draws: bool) -> FlashHud {
         std::thread::sleep(dt);
         hud.tick(dt);
     }
-    hud
+    let during = place(&mut hud);
+    let changed = before.iter().zip(&during).filter(|(a, b)| a != b).count();
+    (hud, changed)
 }
 
 /// The windows the host draws stay out of the picture, tick after tick, and
@@ -819,21 +834,9 @@ fn hud_with_a_cast(host_draws: bool) -> FlashHud {
 #[test]
 #[ignore]
 fn live_the_movie_does_not_draw_the_windows_the_host_draws() {
-    // Where the shipped profile puts the player's cast bar at this size.
-    let bar = |hud: &mut FlashHud| {
-        let (w, _, rgba) = hud.render().expect("the HUD draws");
-        let mut solid = 0;
-        for y in 520..540_u32 {
-            for x in 553..727_u32 {
-                solid += u32::from(rgba[((y * w + x) * 4 + 3) as usize] > 128);
-            }
-        }
-        solid
-    };
-    let mut with = hud_with_a_cast(false);
-    let mut without = hud_with_a_cast(true);
-    let (drawn, hidden) = (bar(&mut with), bar(&mut without));
-    println!("solid pixels in the bar's place: {drawn} drawn, {hidden} hidden");
+    let (_, drawn) = hud_with_a_cast(false);
+    let (without, hidden) = hud_with_a_cast(true);
+    println!("pixels the cast changed: {drawn} drawn, {hidden} hidden");
     assert!(drawn > 1_500, "the movie draws its own cast bar: {drawn}");
     assert_eq!(hidden, 0, "the movie still draws the hidden cast bar");
 
@@ -856,7 +859,7 @@ fn live_the_movie_does_not_draw_the_windows_the_host_draws() {
 #[test]
 #[ignore]
 fn live_the_host_hears_of_layout_changes_to_its_windows() {
-    let mut hud = hud_with_a_cast(true);
+    let (mut hud, _) = hud_with_a_cast(true);
     let option = |bucket: &str| crate::game::ProfileOption {
         bucket: bucket.into(),
         option: "anchorXOffset".into(),
