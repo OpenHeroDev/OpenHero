@@ -3814,6 +3814,10 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
                     .chain()
                     .after(watch_activations)
                     .before(end_appearances),
+            )
+            .add_systems(
+                PostUpdate,
+                viewer_bodies::bind_skins.before(TransformSystems::Propagate),
             );
         let mut game = empty_game();
         game.menu.gameplay.bolt_jolts = jolts;
@@ -3829,7 +3833,12 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
         game.world.abilities = vec![def];
         dress_foe(&mut app, env, &mut game, record, FOE, foe_at);
         app.insert_resource(game);
-        spawn_camera(&mut app, Vec3::new(6.0, 4.0, 6.0));
+        let eye = Vec3::new(6.0, 4.0, 6.0);
+        spawn_camera(&mut app, eye);
+        let round = jolts.then_some(eye);
+        app.world_mut()
+            .resource_mut::<BlasterBatchSystem>()
+            .round_from = round;
         spawn_actor(&mut app, viewer::PLAYER, muzzle);
         for _ in 0..30 {
             step_app(&mut app, DT);
@@ -3883,6 +3892,19 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
                 free: None,
             });
         }
+        if jolts && !dodged && name.ends_with("hammer_shot") {
+            // Nothing here works out what is visible, so every piece is shown.
+            let world = app.world_mut();
+            for mut seen in world
+                .query_filtered::<&mut InheritedVisibility, With<bevy::mesh::skinning::SkinnedMesh>>()
+                .iter_mut(world)
+            {
+                *seen = InheritedVisibility::VISIBLE;
+            }
+            check_skin_hits(&mut app, record, muzzle, foe_at);
+        }
+        let mut round_quads = 0;
+        let mut last_drawn = 0;
         let mut heads = Vec::new();
         let mut shots = std::collections::BTreeMap::new();
         for frame in 0..240 {
@@ -3896,6 +3918,12 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
                 );
                 shots.insert(p.tx_id.0, (frame, shot));
             }
+            let mut systems = app.world_mut().query::<&viewer_fx::fx::FxParticleSystem>();
+            let drawn = systems.iter(app.world()).map(|s| s.round_quads()).sum();
+            round_quads = round_quads.max(drawn);
+            if drawn > 0 {
+                last_drawn = frame;
+            }
             let mut bodies = app.world_mut().query::<&SkinnedBody>();
             let body = bodies.single(app.world()).expect("the foe's body");
             let bone = body.set.compiled.head.expect("a head");
@@ -3904,7 +3932,24 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
         }
         if jolts && !dodged {
             eprintln!("[trace 17] {name}: shots, each when last seen: {shots:?}");
+            eprintln!(
+                "[trace 17] {name}: up to {round_quads} quads turned to the camera, last in frame {last_drawn}"
+            );
         }
+        assert!(
+            jolts || round_quads == 0,
+            "{name}: flat with the option off"
+        );
+        // Full Auto flies SWTOR's own standard bolt, one flat strip.
+        assert!(
+            !jolts || dodged || !name.contains("full_auto") || round_quads > 0,
+            "{name}: SWTOR's bolt is not drawn, or stays flat"
+        );
+        // The flight takes 0.25 s, and the bolt goes when it lands.
+        assert!(
+            last_drawn < 30,
+            "{name}: the bolt stays in its target, last seen in frame {last_drawn}"
+        );
         caster_action_finished(viewer::PLAYER, true);
         set_ability_scripts(abl, Vec::new());
         (heads, scripted)
@@ -3953,4 +3998,42 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
         }
     }
     assert!(failed.is_empty(), "no good jolt: {failed:?}");
+}
+
+/// Looks for the skin on lines from the muzzle to several heights of the body,
+/// as a landing bolt does.
+fn check_skin_hits(app: &mut App, record: &str, from: Vec3, stands: Vec3) {
+    use viewer_bodies::SkinnedBody;
+    let mut state = bevy::ecs::system::SystemState::<(
+        viewer_fx::body_marks::Bodies,
+        Res<Assets<Mesh>>,
+        Query<&SkinnedBody>,
+        Query<&GlobalTransform>,
+    )>::new(app.world_mut());
+    let (bodies, meshes, foe, places) = state.get(app.world()).expect("the bodies");
+    let body = foe.single().expect("the foe's body");
+    let mut found = 0;
+    for height in [0.3f32, 0.6, 1.0, 1.3, 1.6] {
+        let to = stands + Vec3::Y * height;
+        let hit = viewer_fx::skin_hit::skin_hit(&bodies, &meshes, body, from, to);
+        let Some(hit) = hit else {
+            eprintln!("[trace 17] {record}: no skin at {height} m");
+            continue;
+        };
+        found += 1;
+        let bone = hit.bone.expect("the joint is a bone of the skeleton");
+        let bones = &body.set.compiled.bone_indices;
+        let (name, _) = bones.iter().find(|(_, i)| **i == bone).expect("its name");
+        eprintln!(
+            "[trace 17] {record}: skin at {height} m is {:.2?} on {name}",
+            hit.at
+        );
+        let way = (to - from).normalize();
+        let off = (hit.at - from).reject_from_normalized(way).length();
+        assert!(off < 0.8, "{off} m beside the line");
+        let joint = places.get(hit.joint).expect("the joint").translation();
+        assert!(joint.distance(hit.at) < 1.5, "{name} is at {joint}");
+        assert!(hit.at.distance(stands) < 3.0, "on the body");
+    }
+    assert!(found >= 3, "{record}: skin on {found} of 5 lines");
 }

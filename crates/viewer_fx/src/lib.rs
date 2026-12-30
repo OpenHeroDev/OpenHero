@@ -77,7 +77,9 @@ impl Plugin for FxPlugin {
                         .chain()
                         .after(viewer_bodies::attach_drivers)
                         .before(viewer_bodies::animate_skinned_bodies),
-                    fly_bolts.after(viewer_bodies::animate_skinned_bodies),
+                    (blaster::watch_round_bolts, fly_bolts)
+                        .chain()
+                        .after(viewer_bodies::animate_skinned_bodies),
                     fx::end_appearances.after(viewer_bodies::animate_skinned_bodies),
                     fx::step_scripts.after(fly_bolts).after(fx::end_appearances),
                 )

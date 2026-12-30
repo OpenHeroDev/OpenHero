@@ -2069,6 +2069,11 @@ pub struct FxParticleSystem {
     /// Who swings, for the trail the game draws behind a swung lightsaber. It
     /// is not drawn while that body's blades have smears.
     swung_by: Option<play::EntityId>,
+    /// The flying object this emitter's effect hangs from, when it is the bolt
+    /// of a gun. Its +X points along the flight.
+    bolt: Option<Entity>,
+    /// How many of a bolt's flat quads the last step turned to the camera.
+    round_quads: usize,
     pub(super) draw_order: i32,
     /// The upright quad a weapon's emitter drew last, when it drew just one.
     pub(super) quad: Option<BladeQuad>,
@@ -2135,6 +2140,34 @@ fn instances_from_sky(texels: &mut [[f32; 4]], cam: Vec3, sky_scale: f32) {
     }
 }
 
+/// Turns the flat quads of a blaster bolt that lie along its flight `way`
+/// toward the camera, so that they do not show as crossed or spinning planes.
+/// Quads that are not longer than wide, or lie across the flight, stay. Answers
+/// how many it turned.
+fn round_bolt_quads(texels: &mut [[f32; 4]], way: Vec3, eye: Vec3) -> usize {
+    let xyz = |t: &[f32; 4]| Vec3::new(t[0], t[1], t[2]);
+    let mut turned = 0;
+    for quad in texels.chunks_exact_mut(INSTANCE_TEX_WIDTH as usize) {
+        let (at, right, up) = (xyz(&quad[0]), xyz(&quad[1]), xyz(&quad[2]));
+        let upright = up.length_squared() >= right.length_squared();
+        let (long, wide) = if upright {
+            (up, right.length())
+        } else {
+            (right, up.length())
+        };
+        if !(long.length() > wide * 1.5 && long.normalize_or_zero().dot(way).abs() > 0.9) {
+            continue;
+        }
+        let (long, side) = crate::blaster::face(at, long, wide, eye);
+        // Either way round, the front of the quad faces the camera.
+        let (right, up) = if upright { (side, long) } else { (long, -side) };
+        quad[1][..3].copy_from_slice(&right.to_array());
+        quad[2][..3].copy_from_slice(&up.to_array());
+        turned += 1;
+    }
+    turned
+}
+
 /// [`instances_from_sky`] for model particles.
 fn models_from_sky(draws: &mut [ModelDraw], cam: Vec3, sky_scale: f32) {
     for draw in draws {
@@ -2157,6 +2190,11 @@ impl FxParticleSystem {
     /// The blade plane a weapon's emitter drew last, and its draw order.
     pub fn blade_quad(&self) -> Option<(BladeQuad, i32)> {
         self.quad.map(|q| (q, self.draw_order))
+    }
+
+    /// How many flat quads of a blaster bolt it drew toward the camera last.
+    pub fn round_quads(&self) -> usize {
+        self.round_quads
     }
 
     /// The look of its billboards, which emitters that look the same share.
@@ -2505,6 +2543,8 @@ fn spawn_from_template(
         look: None,
         weapon: None,
         swung_by: None,
+        bolt: None,
+        round_quads: 0,
         draw_order: 0,
         quad: None,
         was_visible: false,
@@ -2699,6 +2739,10 @@ pub(super) fn spawn_particle_system(
         look,
         weapon: inst.target_entity,
         swung_by: draws_saber_trail(tree).then_some(inst.owner_caster),
+        bolt: inst
+            .carrier
+            .filter(|_| inst.carrier_flight.is_some() && super::holds_gun(inst.owner_caster)),
+        round_quads: 0,
         draw_order: e.draw_order,
         quad: None,
         was_visible: false,
@@ -3197,12 +3241,14 @@ pub fn step_particle_systems(
     mut images: Option<ResMut<Assets<Image>>>,
     mut batch_pool: Option<ResMut<FxBillboardBatchPool>>,
     mut step_scratch: Local<ParticleStepScratch>,
-    (parents, skies, smears): (
+    (parents, skies, smears, blasters): (
         Query<&ChildOf>,
         SkyRoots,
         Option<Res<crate::saber_smear::SaberSmears>>,
+        Option<Res<crate::blaster::BlasterBatchSystem>>,
     ),
 ) {
+    let round_bolts = blasters.is_some_and(|b| b.round_from.is_some());
     let ParticleStepScratch {
         trail_pool,
         ribbon: scratch,
@@ -3670,6 +3716,14 @@ pub fn step_particle_systems(
         instance_scratch.clear();
         sys.sim
             .draw_instances(clock, frame, sim_cam, cam_rot, instance_scratch);
+        if round_bolts
+            && sys.sim.particle().orientation == Orientation::None
+            && let Some(way) = sys
+                .bolt
+                .and_then(|c| node_xfs.p0().get(c).ok().map(|at| *at.right()))
+        {
+            sys.round_quads = round_bolt_quads(instance_scratch, way, cam_pos);
+        }
         if let Some(anchor) = sys.weapon {
             sys.quad = BladeQuad::read(instance_scratch, node_xfs.p0().get(anchor).ok());
         }
@@ -4197,6 +4251,8 @@ mod tests {
                         look: None,
                         weapon: None,
                         swung_by: None,
+                        bolt: None,
+                        round_quads: 0,
                         draw_order: 0,
                         quad: None,
                         was_visible: false,
@@ -4984,6 +5040,8 @@ mod tests {
                     look: None,
                     weapon: None,
                     swung_by: None,
+                    bolt: None,
+                    round_quads: 0,
                     draw_order: 0,
                     quad: None,
                     was_visible: false,
@@ -5170,6 +5228,8 @@ mod tests {
                         look: None,
                         weapon: None,
                         swung_by: None,
+                        bolt: None,
+                        round_quads: 0,
                         draw_order: 0,
                         quad: None,
                         was_visible: false,
@@ -5289,6 +5349,8 @@ mod tests {
                 look: None,
                 weapon: None,
                 swung_by: None,
+                bolt: None,
+                round_quads: 0,
                 draw_order: 0,
                 quad: None,
                 was_visible: false,
@@ -5789,6 +5851,8 @@ mod tests {
                     look: None,
                     weapon: None,
                     swung_by: None,
+                    bolt: None,
+                    round_quads: 0,
                     draw_order: 0,
                     quad: None,
                     was_visible: false,
@@ -5930,6 +5994,8 @@ mod tests {
                     look: None,
                     weapon: None,
                     swung_by: None,
+                    bolt: None,
+                    round_quads: 0,
                     draw_order: 0,
                     quad: None,
                     was_visible: false,
@@ -6063,6 +6129,8 @@ mod tests {
                     look: None,
                     weapon: None,
                     swung_by: None,
+                    bolt: None,
+                    round_quads: 0,
                     draw_order: 0,
                     quad: None,
                     was_visible: false,
@@ -6271,6 +6339,43 @@ mod tests {
     }
 
     #[test]
+    fn the_flat_quads_of_a_bolt_turn_toward_the_camera() {
+        let eye = Vec3::new(4.0, 3.0, 9.0);
+        let quad = |right: Vec3, up: Vec3| {
+            [
+                [0.0, 0.0, 0.0, 0.0],
+                right.extend(0.0).to_array(),
+                up.extend(0.25).to_array(),
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0; 4],
+            ]
+        };
+        let xyz = |t: [f32; 4]| Vec3::new(t[0], t[1], t[2]);
+        for turn in [0.0f32, 0.7, 2.0, 4.0] {
+            let across = Quat::from_rotation_x(turn) * Vec3::Y * 0.2;
+            for mut texels in [quad(across, Vec3::X * 0.6), quad(Vec3::X * -0.6, across)] {
+                let before = texels;
+                assert_eq!(round_bolt_quads(&mut texels, Vec3::X, eye), 1);
+                let (right, up) = (xyz(texels[1]), xyz(texels[2]));
+                assert!(right.cross(up).normalize().dot(eye.normalize()) > 0.99 * 0.8);
+                let long = if before[2][0] > 0.5 { up } else { right };
+                assert!((long.length() - 0.6).abs() < 1e-4);
+                assert_eq!(texels[2][3], 0.25, "the texel's other value stays");
+                assert_eq!((texels[0], texels[3]), (before[0], before[3]));
+            }
+        }
+        // A square glow, and a quad across the flight.
+        for keep in [
+            quad(Vec3::Y * 0.2, Vec3::X * 0.2),
+            quad(Vec3::X * 0.2, Vec3::Y * 0.6),
+        ] {
+            let mut texels = keep;
+            assert_eq!(round_bolt_quads(&mut texels, Vec3::X, eye), 0);
+            assert_eq!(texels, keep);
+        }
+    }
+
+    #[test]
     fn instance_colours_saturate_to_bytes_like_the_drawn_ribbon() {
         let t = tree(
             &[("NumberToEmit", "1"), ("EmitFrequency", "10")],
@@ -6432,6 +6537,8 @@ mod tests {
                         look: None,
                         weapon: None,
                         swung_by: None,
+                        bolt: None,
+                        round_quads: 0,
                         draw_order: 0,
                         quad: None,
                         was_visible: false,

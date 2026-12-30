@@ -86,9 +86,21 @@ fn fragment(
         // Procedural plasma bolt profile: hot tapered core along V with soft radial halo across U.
         let u = abs(vertex_output.uv.x * 2.0 - 1.0);
         let v = abs(vertex_output.uv.y * 2.0 - 1.0);
-        let tip = 1.0 - smoothstep(0.65, 1.0, v);
-        let core = pow(clamp(1.0 - u, 0.0, 1.0), 1.6) * tip;
-        let halo = pow(clamp(1.0 - u, 0.0, 1.0), 3.4) * tip;
+        var tip = 1.0 - smoothstep(0.65, 1.0, v);
+        var off = u;
+#ifdef VERTEX_UVS_B
+        // A round bolt says how many times longer than wide it looks. Seen
+        // from its front it goes over to a round spot.
+        let shape = vertex_output.uv_b.x;
+        if shape > 0.0 {
+            let end_on = 1.0 - smoothstep(2.0, 6.0, shape);
+            let past = max(v * shape - max(shape - 1.0, 0.0), 0.0);
+            off = mix(u, length(vec2<f32>(u, past)), end_on);
+            tip = mix(tip, 1.0, end_on);
+        }
+#endif
+        let core = pow(clamp(1.0 - off, 0.0, 1.0), 1.6) * tip;
+        let halo = pow(clamp(1.0 - off, 0.0, 1.0), 3.4) * tip;
         let intensity = clamp(core * 0.65 + halo * 0.65, 0.0, 1.0);
         base = vec4<f32>(intensity, intensity, intensity, intensity * base.a);
     }
