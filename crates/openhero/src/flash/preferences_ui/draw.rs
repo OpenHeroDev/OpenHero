@@ -1472,7 +1472,7 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                     "Rounded Blaster Bolts",
                     BoolId::RoundBolts,
                     true,
-                    "A blaster bolt is drawn as a round beam. Without this option it is made of flat strips, which show when a bolt is seen from the front or from close by.",
+                    "A blaster bolt is drawn as a round beam. Without this option it is a flat strip, which can show when a bolt is seen from the front or from close by.",
                 ),
             ],
         );

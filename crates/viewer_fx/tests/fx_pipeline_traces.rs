@@ -3538,6 +3538,7 @@ fn trace_15_blaster_shots_without_a_target() {
                         target: None,
                         ability: Some(abl),
                         free: Some(shot),
+                        unseen: false,
                     });
                 }
             }
@@ -3941,6 +3942,7 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
                 target: Some(FOE),
                 ability: Some(abl),
                 free: None,
+                unseen: false,
             });
         }
         if jolts && !dodged && name.ends_with("hammer_shot") {
@@ -4161,8 +4163,9 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
     const FOE: EntityId = EntityId(1802);
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
-    let muzzle = Vec3::new(0.0, 1.4, 0.0);
-    let foe_at = Vec3::new(0.0, 1.0, -15.0);
+    // Far from the middle of the map, where a part without a place would be.
+    let muzzle = Vec3::new(-270.0, 26.4, -200.0);
+    let foe_at = muzzle + Vec3::new(0.0, -0.4, -15.0);
     for (name, weapon) in [
         ("abl.bounty_hunter.rapid_shots", ("pistol", Weapon::Pistol)),
         ("abl.trooper.hammer_shot", ("rifle", Weapon::Rifle)),
@@ -4193,7 +4196,7 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
         game.world.abilities = vec![def];
         app.insert_resource(game);
         // Behind the shooter's shoulder, as in the game.
-        let eye = Vec3::new(1.0, 2.6, 5.0);
+        let eye = muzzle + Vec3::new(1.0, 1.2, 5.0);
         spawn_camera(&mut app, eye);
         spawn_actor(&mut app, viewer::PLAYER, muzzle);
         spawn_actor(&mut app, FOE, foe_at);
@@ -4222,6 +4225,8 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
         let mut seen = HashSet::new();
         // How far the bolt's strip is turned around its length, per frame.
         let mut turns: Vec<f32> = Vec::new();
+        // Whether the flash of the shot shows at the gun.
+        let mut flash = false;
         for frame in 0..90 {
             if [2, 12, 22].contains(&frame) {
                 push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
@@ -4233,7 +4238,19 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
                 .in_flight()
                 .map(|p| (p.tx_id.0, p.position))
                 .collect();
+            // A trail must not reach back to the middle of the map.
+            for fx in drawn_fx(app.world_mut()) {
+                for p in &fx.points {
+                    let along = (muzzle.z - p.z).clamp(0.0, 15.0);
+                    let off = p.distance(muzzle.lerp(foe_at, along / 15.0));
+                    assert!(off < 6.0, "{name} f{frame}: {p} is {off} m off the flight");
+                }
+            }
             let quads = drawn_quads(app.world_mut());
+            flash |= quads.iter().any(|(c, r, u, ..)| {
+                let long = r.length().max(u.length()) > 2.0 * r.length().min(u.length());
+                !long && c.distance(muzzle) < 0.6
+            });
             for (tx, at) in flying {
                 shots.insert(tx);
                 let near: Vec<_> = quads
@@ -4255,7 +4272,7 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
                     );
                     seen.insert(tx);
                     // The strip is 0.4 m wide and 1.2 m long.
-                    if (u.length() - 0.6).abs() < 0.05 {
+                    if (u.length() - 0.6).abs() < 0.05 && r.length() < 0.3 {
                         let way = (foe_at - muzzle).normalize();
                         assert!(u.normalize().dot(way).abs() > 0.99, "along the flight");
                         turns.push(r.normalize().dot(Vec3::Y).abs());
@@ -4269,6 +4286,7 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
             seen.len()
         );
         assert!(shots.len() >= 3, "{name}: every shot flies");
+        assert!(flash, "{name}: the gun flashes");
         assert_eq!(shots, seen, "{name}: every projectile is drawn");
         // SWTOR spins the flat strip, so it is not edge-on all the way.
         let flat = turns.iter().filter(|t| **t < 0.7).count();

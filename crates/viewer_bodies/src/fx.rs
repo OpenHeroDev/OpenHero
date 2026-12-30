@@ -689,6 +689,62 @@ pub fn ability_shots_scripted(id: AbilityId) -> bool {
     ability_launches_projectile(id) || ability_launches_on_landing(id)
 }
 
+/// Whether a script of `id` shows the shot at the attacker without launching
+/// a projectile, as a laser, a cone of fire or a muzzle flash does. SWTOR adds
+/// no bolt to such an attack.
+///
+/// An effect that draws something at the attacker's gun counts. An effect that
+/// draws something at the attacker's body counts only when it goes to somebody
+/// or something else, because one from the body to the same body is a glow or a
+/// shield. Effects at the target alone, such as impacts, do not count.
+pub fn ability_shows_its_shot(id: AbilityId) -> bool {
+    use swtor_combat_data::appearance_script::Start;
+    ability_scripts(id).iter().any(|plan| {
+        let mut effects = plan.script.effects.iter().zip(&plan.effects);
+        plan.start != Start::End
+            && effects.any(|(cmd, fx)| {
+                !cmd.is_projectile()
+                    && !cmd.on_appearance_end
+                    && fx
+                        .as_ref()
+                        .is_some_and(|fx| drawn_at_attacker(cmd, fx, plan.start == Start::Use))
+            })
+    })
+}
+
+/// Whether an effect draws something at the attacker's gun, or at the
+/// attacker's body on its way to another place. Either end of an effect can be
+/// the gun. In a script of the use, an effect that names no actor starts at the
+/// attacker.
+fn drawn_at_attacker(
+    cmd: &fmt_swtor::gom::epp::PlayFx,
+    fx: &swtor_combat_data::fx::ResolvedFx,
+    on_use: bool,
+) -> bool {
+    use fmt_swtor::gom::epp::ActorRole;
+    use swtor_combat_data::fx::AttachTarget;
+    let gun = |role: Option<ActorRole>| {
+        matches!(
+            role,
+            Some(ActorRole::CasterPrimaryRanged | ActorRole::CasterSecondaryRanged)
+        )
+    };
+    let from_body = match cmd.fx_caster_role {
+        Some(role) => role == ActorRole::Caster,
+        None => on_use,
+    };
+    let leaves = from_body && cmd.fx_target_role != Some(ActorRole::Caster);
+    (gun(cmd.fx_caster_role) || leaves) && fx.draws_at(AttachTarget::Caster)
+        || gun(cmd.fx_target_role) && fx.draws_at(AttachTarget::Target)
+}
+
+/// Whether the attacker's gun draws OpenHero's plain bolt for `id`. It does so
+/// only when no script of the ability shows a shot, so that no gun fires with
+/// nothing to see.
+pub fn ability_needs_plain_bolt(id: AbilityId) -> bool {
+    !ability_shots_scripted(id) && !ability_shows_its_shot(id)
+}
+
 fn launches_at(id: AbilityId, start: swtor_combat_data::appearance_script::Start) -> bool {
     ability_scripts(id)
         .iter()
@@ -823,4 +879,152 @@ pub fn caster_action(caster: EntityId) -> Option<AbilityId> {
 /// Drains ended caster ability animations for `viewer_fx::fx::appearance`.
 pub fn take_caster_action_ended() -> Vec<(EntityId, AbilityId, bool)> {
     std::mem::take(&mut *ENDED.lock().unwrap())
+}
+
+#[cfg(test)]
+mod shot_tests {
+    use super::*;
+    use fmt_swtor::gom::epp::{ActorRole, PlayFx, Script};
+    use swtor_combat_data::appearance_script::{ScriptPlan, Start};
+    use swtor_combat_data::fx::{ResolvedFx, resolve_projectile_fallback};
+
+    fn command(caster: Option<ActorRole>, target: Option<ActorRole>) -> PlayFx {
+        PlayFx {
+            fx: "test".into(),
+            params: Vec::new(),
+            implicit_bindings: Vec::new(),
+            handle: None,
+            is_looping: false,
+            fx_priority: 2,
+            fx_channel: 1,
+            step: 1,
+            trigger: None,
+            fx_caster: None,
+            fx_target: None,
+            fx_caster_role: caster,
+            fx_target_role: target,
+            caster_bone: None,
+            target_bone: None,
+            caster_bone_var: None,
+            target_bone_var: None,
+            on_projectile_hit: false,
+            on_appearance_end: false,
+            projectile_speed: None,
+            projectile_arc: None,
+            projectile_near_distance: None,
+            projectile_trajectory: Default::default(),
+            projectile_name: None,
+            projectile_constant_time: None,
+            projectile_start_offset: 0.0,
+            projectile_server_time: false,
+        }
+    }
+
+    /// Gives the ability `id` one script that starts at `start` and plays one
+    /// effect.
+    fn play(id: u64, start: Start, command: PlayFx, fx: ResolvedFx) -> AbilityId {
+        let id = AbilityId(id);
+        let plan = ScriptPlan {
+            name: "epp.test_shot".into(),
+            start,
+            script: Script {
+                effects: vec![command],
+                ..Default::default()
+            },
+            effects: vec![Some(Arc::new(fx))],
+            voices: Vec::new(),
+            weapons: Vec::new(),
+            caster_weapons: Vec::new(),
+            gate: None,
+            action_clips: Vec::new(),
+        };
+        set_ability_scripts(id, vec![plan]);
+        id
+    }
+
+    /// An effect that draws a glow at its caster's end.
+    fn glow() -> ResolvedFx {
+        resolve_projectile_fallback("missile", "fx_muzzle", "vfx_aim01", 4.0, 0.0)
+    }
+
+    #[test]
+    fn a_shot_that_the_script_shows_needs_no_plain_bolt() {
+        use ActorRole::{Caster, CasterPrimaryRanged, CasterSecondaryRanged, GroundTarget, Target};
+        // The gun's laser, the second gun's flash, and a cone from the body.
+        for (i, (from, to)) in [
+            (Some(CasterPrimaryRanged), Some(Target)),
+            (Some(CasterPrimaryRanged), Some(CasterPrimaryRanged)),
+            (Some(CasterSecondaryRanged), Some(GroundTarget)),
+            (Some(Caster), Some(Target)),
+            (None, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = play(990_200 + i as u64, Start::Use, command(from, to), glow());
+            assert!(ability_shows_its_shot(id), "{from:?} to {to:?}");
+            assert!(!ability_needs_plain_bolt(id), "{from:?} to {to:?}");
+        }
+    }
+
+    #[test]
+    fn a_flash_at_the_gun_counts_at_either_end_of_its_effect() {
+        use ActorRole::{Caster, CasterPrimaryRanged, Target};
+        let mut at_target = glow();
+        at_target.dummies[0].place.attach = swtor_combat_data::fx::NodeRef::Target;
+        let to = |who| command(Some(Caster), Some(who));
+        let flash = play(
+            990_210,
+            Start::Use,
+            to(CasterPrimaryRanged),
+            at_target.clone(),
+        );
+        assert!(ability_shows_its_shot(flash));
+        let impact = play(990_211, Start::Use, to(Target), at_target);
+        assert!(!ability_shows_its_shot(impact));
+    }
+
+    #[test]
+    fn an_impact_a_glow_or_a_sound_is_no_shot() {
+        use ActorRole::{Caster, CasterPrimaryRanged, Target};
+        let gun = || command(Some(CasterPrimaryRanged), Some(Target));
+        let mut late = gun();
+        late.on_appearance_end = true;
+        let impact = command(Some(Target), Some(Target));
+        let shield = command(Some(Caster), Some(Caster));
+        for (i, (start, cmd, fx)) in [
+            (Start::Hit, impact, glow()),
+            (Start::Use, shield, glow()),
+            // On a landing, an effect without a place is at the target.
+            (Start::Hit, command(None, None), glow()),
+            (Start::End, gun(), glow()),
+            (Start::Use, late, glow()),
+            // This effect holds only a sound.
+            (Start::Use, gun(), ResolvedFx::default()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = play(990_220 + i as u64, start, cmd, fx);
+            assert!(!ability_shows_its_shot(id), "case {i}");
+            assert!(ability_needs_plain_bolt(id), "case {i}");
+        }
+        assert!(ability_needs_plain_bolt(AbilityId(990_239)));
+    }
+
+    #[test]
+    fn a_launched_shot_needs_no_plain_bolt() {
+        let mut launch = command(
+            Some(ActorRole::CasterPrimaryRanged),
+            Some(ActorRole::Target),
+        );
+        launch.projectile_speed = Some(4.0);
+        // The carrier draws nothing, but the script has its own shot.
+        let unseen =
+            resolve_projectile_fallback("blaster_bolt", "fx_muzzle", "vfx_aim01", 4.0, 0.0);
+        let id = play(990_240, Start::Use, launch, unseen);
+        assert!(!ability_shows_its_shot(id));
+        assert!(ability_shots_scripted(id));
+        assert!(!ability_needs_plain_bolt(id));
+    }
 }

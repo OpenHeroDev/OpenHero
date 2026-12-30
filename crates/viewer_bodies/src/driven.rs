@@ -928,6 +928,10 @@ pub struct BoltRequest {
     pub ability: Option<play::AbilityId>,
     /// Set for a shot without a target. The bolt then ends at this place.
     pub free: Option<viewer::state::FreeShot>,
+    /// A script of the ability shows the shot, as a laser does. The bolt is then
+    /// not drawn. It still flies, so that the hit has its moment, its jolt and
+    /// its burn mark.
+    pub unseen: bool,
 }
 
 /// Blaster bolts queued for the dedicated batched blaster bolt renderer.
@@ -936,6 +940,9 @@ pub struct Bolts(pub Vec<BoltRequest>);
 
 /// How fast a drawn blaster bolt flies, in metres a second.
 pub const BOLT_SPEED: f32 = 40.0;
+/// How fast a bolt flies that is not drawn, in metres a second. A laser or a
+/// blast reaches its target almost at once.
+pub const UNSEEN_BOLT_SPEED: f32 = 200.0;
 
 /// One blaster bolt in flight. It is only a picture: the sim has already
 /// settled the shot.

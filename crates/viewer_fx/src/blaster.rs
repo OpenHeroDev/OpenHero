@@ -166,6 +166,13 @@ pub fn config_id_from_name(name: &str) -> u64 {
     }
 }
 
+/// A check for development. OpenHero's plain bolt shows neon pink, whatever the
+/// colour of the weapon, because it flies only when an attack starts none of
+/// SWTOR's own bolts. `None` gives it the colour of the weapon again.
+/// `STAND_IN_COLOR` in `swtor_combat_data` is the same check for a projectile
+/// whose effect could not be read.
+const PLAIN_BOLT_CHECK: Option<Vec3> = Some(Vec3::new(1.0, 0.0, 0.55));
+
 /// Reusable visual configuration for a class of blaster bolts.
 #[derive(Debug, Clone)]
 pub struct BlasterVisualConfig {
@@ -188,6 +195,13 @@ pub struct BlasterVisualConfig {
 }
 
 impl BlasterVisualConfig {
+    /// The three hue stops the bolt is drawn with.
+    fn drawn_hues(&self) -> [Vec4; 3] {
+        let own = [self.hue0, self.hue1, self.hue2];
+        // The core has the same colour, so that no part of the bolt is white.
+        PLAIN_BOLT_CHECK.map_or(own, |pink| own.map(|hue| pink.extend(hue.w)))
+    }
+
     /// Standard red/orange blaster bolt preset.
     pub fn red_default() -> Self {
         Self {
@@ -350,6 +364,8 @@ pub struct ActiveBlasterBolt {
     pub crosshair: bool,
     /// The place on a body that it follows.
     pub aim: Option<AimPoint>,
+    /// It flies without being drawn (see [`BlasterBatchSystem::hide`]).
+    pub unseen: bool,
 }
 
 impl ActiveBlasterBolt {
@@ -394,16 +410,6 @@ impl ActiveBlasterBolt {
     }
 }
 
-/// OpenHero's bright bolt around one of SWTOR's own blaster bolts. SWTOR draws
-/// only a thin flat strip there. It has no flight of its own and goes where the
-/// projectile goes.
-#[derive(Debug, Clone)]
-struct Glow {
-    tx: ProjectileTransactionId,
-    config_id: u64,
-    from: Vec3,
-}
-
 /// Where a bolt is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Streak {
@@ -413,15 +419,6 @@ struct Streak {
     /// How far it reaches at most behind and before its middle, in metres.
     behind: f32,
     before: f32,
-}
-
-/// Whether the effect `name` is one of SWTOR's blaster bolts. Hammer Shot has
-/// bolts of its own for some of a trooper's cells. The trail behind a
-/// bolt and the flash at the muzzle are not.
-pub(crate) fn is_scripted_bolt(name: &str) -> bool {
-    let name = name.to_ascii_lowercase().replace('\\', "/");
-    let shot = name.starts_with("abilities/blasterfire/") || name.contains("hammershot_bolt");
-    shot && name.contains("bolt") && !name.contains("trail") && !name.contains("flash")
 }
 
 struct BlasterBatch {
@@ -457,10 +454,11 @@ pub struct BlasterBatchSystem {
     configs: HashMap<u64, BlasterVisualConfig>,
     batches: HashMap<u64, BlasterBatch>,
     bolts: Vec<ActiveBlasterBolt>,
-    glows: Vec<Glow>,
     pub debug: BlasterDebugFlags,
-    /// Where the camera is, while bolts are drawn round. `None` draws two flat
-    /// planes that cross.
+    /// Where the camera is. Every bolt faces it.
+    pub eye: Option<Vec3>,
+    /// Where the camera is, while the Rounded Blaster Bolts option is on. It
+    /// gives the bolts a round shape and turns SWTOR's own strips to the camera.
     pub round_from: Option<Vec3>,
     /// The place under the player's crosshair in this frame.
     pub sight: Option<Sight>,
@@ -481,6 +479,7 @@ pub fn watch_round_bolts(
         .find(|(_, main)| *main)
         .or_else(|| cameras.iter().next())
         .map(|(at, _)| at.translation());
+    blasters.eye = eye;
     blasters.round_from = eye.filter(|_| game.menu.gameplay.round_bolts);
 }
 
@@ -562,9 +561,10 @@ impl BlasterBatchSystem {
                 && let Some(mut mat) = mats.get_mut(&batch.material)
             {
                 mat.base.base_color_texture = config.texture.clone();
-                mat.extension.hue0 = config.hue0;
-                mat.extension.hue1 = config.hue1;
-                mat.extension.hue2 = config.hue2;
+                let [hue0, hue1, hue2] = config.drawn_hues();
+                mat.extension.hue0 = hue0;
+                mat.extension.hue1 = hue1;
+                mat.extension.hue2 = hue2;
                 let (base_w, bloom_w) = crate::fx::pack_bloom_material_params(3, true);
                 mat.extension.bloom_gain = config.bloom_gain * (base_w + bloom_w * 0.5);
                 mat.extension.use_procedural = u32::from(config.texture.is_none());
@@ -618,6 +618,7 @@ impl BlasterBatchSystem {
             hue: None,
             crosshair: false,
             aim: None,
+            unseen: false,
         });
     }
 
@@ -645,58 +646,30 @@ impl BlasterBatchSystem {
             .any(|b| b.crosshair && !b.launched && b.wait_secs <= dt)
     }
 
-    /// Draws the bright bolt around the projectile `tx` that a script launched,
-    /// until that projectile's flight ends. `hue` names its colour. The oracle
-    /// learns nothing of it, so it lands on nobody and makes no sound.
-    pub(crate) fn glow_around(
-        &mut self,
-        tx: ProjectileTransactionId,
-        hue: Option<&str>,
-        hue_table: Option<&swtor_combat_data::fx_hue::FxHueTable>,
-        oracle: &ProjectileOracle,
-    ) {
-        let taken =
-            self.glows.iter().any(|g| g.tx == tx) || self.bolts.iter().any(|b| b.tx_id == Some(tx));
-        let Some((from, _)) = oracle.flight(tx).filter(|_| !taken) else {
-            return;
-        };
-        let config_id = self.config_for_crystal(hue, None, None, hue_table);
-        self.glows.push(Glow {
-            tx,
-            config_id,
-            from,
-        });
+    /// Stops the bolt that [`Self::fire_bolt`] queued last from being drawn. It
+    /// still flies and lands.
+    pub fn hide(&mut self) {
+        if let Some(bolt) = self.bolts.last_mut() {
+            bolt.unseen = true;
+        }
     }
 
     /// Every bolt to draw now, with its visual configuration.
-    fn streaks(&self, oracle: Option<&ProjectileOracle>) -> Vec<(u64, Streak)> {
-        let plain = self.bolts.iter().filter(|b| b.launched).map(|bolt| {
-            let total = bolt.from.distance(bolt.to).max(0.001);
-            let way = (bolt.to - bolt.from) / total;
-            let streak = Streak {
-                at: bolt.from + way * bolt.travelled,
-                way,
-                behind: bolt.travelled,
-                before: (total - bolt.travelled).max(0.05),
-            };
-            (bolt.config_id, streak)
-        });
-        // The effect of the projectile is drawn where the oracle took it at the
-        // end of the last frame, so the glow is drawn there too.
-        let glows = self.glows.iter().filter_map(|glow| {
-            let (at, to) = oracle?.flight(glow.tx)?;
-            let way = (to - at)
-                .try_normalize()
-                .or_else(|| (at - glow.from).try_normalize())?;
-            let streak = Streak {
-                at,
-                way,
-                behind: glow.from.distance(at),
-                before: at.distance(to).max(0.05),
-            };
-            Some((glow.config_id, streak))
-        });
-        plain.chain(glows).collect()
+    fn streaks(&self) -> impl Iterator<Item = (u64, Streak)> + '_ {
+        self.bolts
+            .iter()
+            .filter(|b| b.launched && !b.unseen)
+            .map(|bolt| {
+                let total = bolt.from.distance(bolt.to).max(0.001);
+                let way = (bolt.to - bolt.from) / total;
+                let streak = Streak {
+                    at: bolt.from + way * bolt.travelled,
+                    way,
+                    behind: bolt.travelled,
+                    before: (total - bolt.travelled).max(0.05),
+                };
+                (bolt.config_id, streak)
+            })
     }
 
     /// Marks the bolt that [`Self::fire_bolt`] queued last as a shot without a
@@ -757,8 +730,8 @@ impl BlasterBatchSystem {
             .or_insert_with(BlasterVisualConfig::yellow);
     }
 
-    /// Steps every active blaster bolt and rebuilds the pooled crossed-quad
-    /// batch meshes in one pass per visual configuration.
+    /// Steps every active blaster bolt and rebuilds the pooled batch
+    /// meshes in one pass per visual configuration.
     pub fn step(
         &mut self,
         dt: f32,
@@ -769,6 +742,10 @@ impl BlasterBatchSystem {
         materials: &mut Assets<BlasterBoltMaterial>,
     ) {
         self.ensure_default_configs();
+        // A change of area takes every drawn entity away, these too. A batch
+        // whose entity is gone is made again for its next bolt.
+        self.batches
+            .retain(|_, batch| places.contains(batch.entity));
         if self.debug.pause {
             return;
         }
@@ -826,12 +803,9 @@ impl BlasterBatchSystem {
             bolt.travelled < total
         });
 
-        self.glows
-            .retain(|g| oracle.as_deref().is_some_and(|o| o.flight(g.tx).is_some()));
-
         // Group the bolts to draw by visual config ID.
         let mut by_cfg: HashMap<u64, Vec<Streak>> = HashMap::new();
-        for (config_id, streak) in self.streaks(oracle.as_deref()) {
+        for (config_id, streak) in self.streaks() {
             by_cfg.entry(config_id).or_default().push(streak);
         }
 
@@ -855,6 +829,7 @@ impl BlasterBatchSystem {
                 mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; 3]);
                 mesh.insert_indices(bevy::mesh::Indices::U32(vec![0, 0, 0]));
                 let mesh_handle = meshes.add(mesh);
+                let [hue0, hue1, hue2] = cfg.drawn_hues();
                 let mat_handle = materials.add(BlasterBoltMaterial {
                     base: StandardMaterial {
                         base_color: Color::WHITE,
@@ -866,9 +841,9 @@ impl BlasterBatchSystem {
                         ..default()
                     },
                     extension: Bindless(BlasterBoltExt {
-                        hue0: cfg.hue0,
-                        hue1: cfg.hue1,
-                        hue2: cfg.hue2,
+                        hue0,
+                        hue1,
+                        hue2,
                         bloom_gain: {
                             let (base_w, bloom_w) = crate::fx::pack_bloom_material_params(3, true);
                             cfg.bloom_gain * (base_w + bloom_w * 0.5)
@@ -909,7 +884,7 @@ impl BlasterBatchSystem {
         let mut shapes: Vec<[f32; 2]> = Vec::new();
         let mut tris: Vec<u32> = Vec::new();
 
-        // Rebuild crossed-quad geometry for each pooled batch.
+        // Rebuild the geometry of each pooled batch.
         for (&cfg_id, batch) in &mut self.batches {
             let Some(streaks) = by_cfg.get(&cfg_id) else {
                 if batch.was_visible {
@@ -924,8 +899,8 @@ impl BlasterBatchSystem {
                     .try_insert(Visibility::Visible);
                 batch.was_visible = true;
             }
-            // Each bolt is 2 crossed quads (8 vertices, 12 indices), or 2
-            // quads that both face the camera.
+            // Each bolt is 2 quads in the same place (8 vertices, 12 indices).
+            // Both face the camera, so a bolt never shows as crossed planes.
             positions.clear();
             normals.clear();
             uvs.clear();
@@ -949,17 +924,18 @@ impl BlasterBatchSystem {
                 let right = dir.cross(up_ref).normalize_or_zero();
                 let up = right.cross(dir).normalize_or_zero();
 
-                // A round bolt keeps both planes, so it is as bright as a flat
-                // one, and both of them face the camera.
-                let mut planes = [(right, up), (up, right)];
+                // The light of the two quads adds up to the bolt's brightness.
+                let mut planes = [(right, up); 2];
                 let (mut tail, mut head, mut shape) = (tail, head, 0.0);
-                if let Some(eye) = self.round_from {
+                if let Some(eye) = self.eye {
                     let middle = (tail + head) * 0.5;
                     let (long, side) = face(middle, (head - tail) * 0.5, half_w, eye);
                     (tail, head) = (middle - long, middle + long);
                     let to_eye = (eye - middle).normalize_or(Vec3::Y);
                     planes = [(side.normalize_or_zero(), to_eye); 2];
-                    shape = long.reject_from_normalized(to_eye).length() / half_w;
+                    if self.round_from.is_some() {
+                        shape = long.reject_from_normalized(to_eye).length() / half_w;
+                    }
                 }
 
                 for (axis, norm) in planes {
@@ -1252,72 +1228,53 @@ mod tests {
             &mut meshes,
             &mut mats,
         );
+        queue.apply(world);
         oracle.step(dt, |_| None, |_, _| None);
     }
 
     #[test]
-    fn only_the_bolt_itself_glows() {
-        for (name, bolt) in [
-            ("abilities/blasterfire/dynamic_standard_blaster_bolt", true),
-            ("abilities/BlasterFire/dynamic_standard_blaster_bolt", true),
-            (
-                "abilities/blasterfire/dynamic_standard_blaster_bolt_trail",
-                false,
-            ),
-            (
-                "abilities/blasterfire/dynamic_standard_blaster_muzzle_flash",
-                false,
-            ),
-            ("abilities/spy/sp_snipe_projectile_01", false),
-        ] {
-            assert_eq!(is_scripted_bolt(name), bolt, "{name}");
+    fn a_bolt_never_shows_as_crossed_planes() {
+        let eye = Vec3::new(4.0, 3.0, 6.0);
+        for round in [None, Some(eye)] {
+            let mut world = World::new();
+            let mut meshes = Assets::<Mesh>::default();
+            let mut mats = Assets::<BlasterBoltMaterial>::default();
+            let mut sys = BlasterBatchSystem {
+                eye: Some(eye),
+                round_from: round,
+                ..default()
+            };
+            let id = DEFAULT_BLASTER_CONFIG_ID;
+            let to = Vec3::X * 20.0;
+            sys.fire_bolt(id, None, Vec3::ZERO, to, 0.0, Some(40.0), None, None);
+            let mut places = world.query::<&GlobalTransform>();
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            let mut commands = Commands::new(&mut queue, &world);
+            let places = places.query(&world);
+            sys.step(0.1, &places, None, &mut commands, &mut meshes, &mut mats);
+            let mesh = meshes.get(&sys.batches[&id].mesh).unwrap();
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(at)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("the bolt has corners");
+            };
+            assert_eq!(at.len(), 8);
+            assert_eq!(at[..4], at[4..], "both quads lie in the same place");
+            let [a, b, c] = [at[0], at[1], at[2]].map(Vec3::from);
+            let front = (b - a).cross(c - a).normalize();
+            let to_eye = (eye - (a + c) * 0.5).normalize();
+            assert!(front.dot(to_eye).abs() > 0.99, "it faces the camera");
+            if let Some(pink) = PLAIN_BOLT_CHECK {
+                let look = &mats.get(&sys.batches[&id].material).unwrap().extension;
+                for hue in [look.hue0, look.hue1, look.hue2] {
+                    assert_eq!(hue.truncate(), pink);
+                }
+            }
         }
     }
 
     #[test]
-    fn a_glow_follows_its_projectile_and_ends_with_it() {
-        let mut world = World::new();
-        let mut sys = BlasterBatchSystem::default();
-        let mut oracle = ProjectileOracle::default();
-        let tx = oracle.launch(
-            EntityId(1),
-            Some(EntityId(2)),
-            AbilityId(7),
-            "bolt",
-            Vec3::ZERO,
-            Vec3::X * 10.0,
-            40.0,
-            None,
-            0.0,
-            5.0,
-            FlightPath::Fixed {
-                end: FlightEnd::Body,
-            },
-            Default::default(),
-        );
-        for _ in 0..2 {
-            sys.glow_around(tx, None, None, &oracle);
-        }
-        assert_eq!((sys.glows.len(), sys.active_count()), (1, 0));
-        assert_eq!(oracle.active_count(), 1);
-        assert!(!sys.has_active_for(EntityId(1), EntityId(2), AbilityId(7)));
-        for _ in 0..3 {
-            frame(&mut world, &mut sys, &mut oracle, 0.05);
-            let (at, _) = oracle.flight(tx).unwrap();
-            let streaks = sys.streaks(Some(&oracle));
-            assert_eq!(streaks.len(), 1);
-            assert_eq!(streaks[0].1.at, at);
-            assert!(streaks[0].1.way.distance(Vec3::X) < 1e-5);
-        }
-        for _ in 0..5 {
-            frame(&mut world, &mut sys, &mut oracle, 0.05);
-        }
-        assert!(sys.glows.is_empty());
-        assert_eq!(oracle.drain_impacts().len(), 1);
-    }
-
-    #[test]
-    fn bolts_are_drawn_again_after_a_change_of_area() {
+    fn an_unseen_bolt_lands_and_is_not_drawn() {
         let mut world = World::new();
         let mut sys = BlasterBatchSystem::default();
         let mut oracle = ProjectileOracle::default();
@@ -1327,13 +1284,43 @@ mod tests {
             Vec3::ZERO,
             Vec3::X * 20.0,
             0.0,
-            None,
+            Some(200.0),
             Some((EntityId(1), Some(EntityId(2)), AbilityId(7), 1.5)),
             Some(&mut oracle),
         );
-        let tx = sys.bolts[0].tx_id.unwrap();
-        sys.glow_around(tx, None, None, &oracle);
-        assert_eq!(sys.streaks(Some(&oracle)).len(), 1);
+        sys.hide();
+        for _ in 0..20 {
+            frame(&mut world, &mut sys, &mut oracle, 0.02);
+            assert_eq!(sys.streaks().count(), 0);
+        }
+        assert!(sys.batches.is_empty());
+        assert_eq!(oracle.drain_impacts().len(), 1);
+    }
+
+    #[test]
+    fn bolts_are_drawn_again_after_a_change_of_area() {
+        let mut world = World::new();
+        let mut sys = BlasterBatchSystem::default();
+        let mut oracle = ProjectileOracle::default();
+        let mut shoot = |world: &mut World| {
+            sys.fire_bolt(
+                DEFAULT_BLASTER_CONFIG_ID,
+                None,
+                Vec3::ZERO,
+                Vec3::X * 10.0,
+                0.0,
+                Some(40.0),
+                None,
+                None,
+            );
+            frame(world, &mut sys, &mut oracle, 0.01);
+            sys.batches[&DEFAULT_BLASTER_CONFIG_ID].entity
+        };
+        let first = shoot(&mut world);
+        assert!(world.get::<Mesh3d>(first).is_some());
+        world.despawn(first);
+        let second = shoot(&mut world);
+        assert!(world.get::<Mesh3d>(second).is_some());
     }
 
     #[test]

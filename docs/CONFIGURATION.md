@@ -111,9 +111,11 @@ page of the Addons tab. The others are on the Graphics page:
 
 - **Rounded Blaster Bolts** draws each blaster bolt as a round beam. It is off by
   default. SWTOR's standard bolt is one flat strip that spins around its own
-  length. OpenHero has a simple bolt of its own, made of two flat strips that
-  cross. With the option on, the strips of both always face the camera, and a
-  bolt that flies toward the camera shows a round end. `gameplay.txt` saves it as
+  length. OpenHero has a simple bolt of its own, which always faces the camera. It
+  flies only when an attack shows none of SWTOR's shots, and it is neon pink for
+  now, so that such attacks are easy to find.
+  With the option on, SWTOR's strip faces the camera too, and OpenHero's bolt
+  shows a round end when it flies toward the camera. `gameplay.txt` saves it as
   `round_bolts`, which is 0 or 1.
 - **Your Weapon Damage** sets how much damage the player's weapon attacks deal,
   from 50% to 500% of the normal amount. The default is 100%. `gameplay.txt`

@@ -419,11 +419,6 @@ impl ProjectileOracle {
         }
     }
 
-    /// The name of a projectile's hue.
-    pub fn hue(&self, tx_id: ProjectileTransactionId) -> Option<&str> {
-        self.active.get(&tx_id)?.shot.hue.as_deref()
-    }
-
     /// Gives a projectile the name of its hue.
     pub fn mark_hue(&mut self, tx_id: ProjectileTransactionId, hue: Option<String>) {
         if let Some(p) = self.active.get_mut(&tx_id) {

@@ -8479,8 +8479,9 @@ fn near_casting_lamp(lamps: &[(Vec3, f32)], feet: Vec3) -> bool {
 }
 
 /// The shots a gun's clip fires for a use of `ability` when no script of the
-/// ability launches them. `None` when the body draws no bolt of its own. A
-/// ranged attack whose clip names no shot fires one at its start.
+/// ability launches them. `None` when the body has no such shots. A ranged
+/// attack whose clip names no shot fires one at its start. The bolts of these
+/// shots are drawn only when [`fx::ability_needs_plain_bolt`] says so.
 fn unscripted_shots(
     world: &sim::World,
     d: &driven::Driven,
@@ -8551,6 +8552,20 @@ impl ShotLine {
         }
     }
 
+    /// Fires `shots` and returns when the first one lands, in seconds. The bolts
+    /// are not drawn when a script shows the shots.
+    fn shoot(
+        &self,
+        body: &SkinnedBody,
+        ability: play::AbilityId,
+        shots: &[driven::Shot],
+        bolts: &mut driven::Bolts,
+    ) -> Option<f32> {
+        let first = shots.first()?.at;
+        let speed_m = self.fire(body, ability, shots, bolts);
+        Some(first + self.start.distance(self.to) / speed_m)
+    }
+
     /// Queues a bolt for each of `shots`, from the gun in the hand that fires
     /// it. Returns the bolts' speed in metres a second.
     fn fire(
@@ -8562,6 +8577,8 @@ impl ShotLine {
     ) -> f32 {
         let meta = fx::ability_projectile_meta(ability).unwrap_or_default();
         let speed_m = meta.speed_m.filter(|s| s.is_finite() && *s > 0.0);
+        let unseen = !fx::ability_needs_plain_bolt(ability);
+        let speed_m = speed_m.or(unseen.then_some(driven::UNSEEN_BOLT_SPEED));
         let crystal_color = meta.hue.or_else(|| body.weapon_color.clone());
         for shot in shots {
             let off_hand = || {
@@ -8584,6 +8601,7 @@ impl ShotLine {
                 target: self.target,
                 ability: Some(ability),
                 free: self.free,
+                unseen,
             });
         }
         speed_m.unwrap_or(driven::BOLT_SPEED)
@@ -9078,23 +9096,23 @@ pub fn animate_skinned_bodies(
                         }
                     }
                     // A gun's shot draws a bolt, unless a script of the ability
-                    // launches its shots.
+                    // launches its shots or shows them in another way.
                     if let driven::Ask::Ability(ability_id) = ask
                         && let Some(shots) = unscripted_shots(&game.world, d, *ability_id)
                         && let Some(me) = id.and_then(|id| game.world.unit(id))
                     {
                         let line = ShotLine::of(&game, &walk, me, transform, struck, free);
-                        let speed_m = line.fire(&body, *ability_id, &shots, &mut bolts);
+                        let arrives = line.shoot(&body, *ability_id, &shots, &mut bolts);
                         // A shot's blow lands when its first bolt arrives,
                         // unless its clip marks a blow of its own.
-                        if d.strike.is_none() {
-                            let first_fire = shots[0].at;
-                            let arrives = first_fire + line.start.distance(line.to) / speed_m;
+                        if d.strike.is_none()
+                            && let Some(arrives) = arrives
+                        {
                             pending.strike(*who, Some(arrives));
                             if driven::driver_log_enabled() {
                                 eprintln!(
-                                    "strike: #{} fires {first_fire:.2} s in; the bolt arrives {arrives:.2} s in",
-                                    who.0
+                                    "strike: #{} fires {:.2} s in; the shot lands {arrives:.2} s in",
+                                    who.0, shots[0].at
                                 );
                             }
                         }
@@ -9116,7 +9134,7 @@ pub fn animate_skinned_bodies(
             {
                 let line = ShotLine::of(&game, &walk, me, transform, struck, free);
                 for (ability_id, shot) in flurry_bolts {
-                    line.fire(&body, ability_id, &[shot], &mut bolts);
+                    line.shoot(&body, ability_id, &[shot], &mut bolts);
                 }
             }
             let alive = id

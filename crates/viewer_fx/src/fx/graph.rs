@@ -1153,11 +1153,10 @@ pub fn step_fx_instances(
         Option<Res<Game>>,
         Option<Res<crate::skin_hit::CrosshairSight>>,
     ),
-    (mut cache, mut budget, mut oracle, mut blasters): (
+    (mut cache, mut budget, mut oracle): (
         ResMut<FxTextureCache>,
         ResMut<crate::fx_budget::FxRelevanceBudget>,
         ResMut<crate::projectile_oracle::ProjectileOracle>,
-        ResMut<crate::blaster::BlasterBatchSystem>,
     ),
     (mut meshes, mut materials, mut images): (
         ResMut<Assets<Mesh>>,
@@ -1290,14 +1289,6 @@ pub fn step_fx_instances(
             // Without its projectile the effect has no place to be.
             if !launched {
                 inst.max_age = inst.age;
-            } else if let Some(flight) = inst.carrier_flight
-                && crate::blaster::is_scripted_bolt(&inst.spec.name)
-                && super::holds_gun(inst.owner_caster)
-            {
-                let table = install.as_deref().map(|i| super::hue_table(&i.0));
-                // The launch gave a shot without a hue the colour of the weapon.
-                let hue = oracle.hue(flight.tx);
-                blasters.glow_around(flight.tx, hue, table, &oracle);
             }
         }
         inst.age += dt;

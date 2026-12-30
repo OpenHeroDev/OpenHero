@@ -1033,7 +1033,7 @@ pub struct Gameplay {
     pub random_flurry: bool,
     /// When true, a blaster bolt jolts the part of the body it hits.
     pub bolt_jolts: bool,
-    /// When true, a blaster bolt is drawn round and not as flat planes.
+    /// When true, a blaster bolt is drawn round and not as a flat strip.
     pub round_bolts: bool,
     /// The damage of the player's weapon attacks, in percent.
     pub weapon_damage: u32,

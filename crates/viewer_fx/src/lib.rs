@@ -252,11 +252,16 @@ pub fn fly_bolts(
         if let Some(shot) = req.free {
             blaster_sys.mark_free(shot, &mut oracle);
         }
-        // A plain bolt at the player's own body is no attack, and one without a
-        // target and without a place has nothing to follow.
+        if req.unseen {
+            blaster_sys.hide();
+        }
+        // An unseen bolt goes where the laser or the blast of its script goes,
+        // which is the target. A plain bolt at the player's own body is no attack,
+        // and one without a target and without a place has nothing to follow.
         let at_somebody = req.target.is_some_and(|t| Some(t) != req.caster);
         if let (Some(game), Some(caster), Some(ability)) = (&game, req.caster, req.ability)
             && (at_somebody || req.free.is_some())
+            && !req.unseen
             && bolt_hits::follows_crosshair(game, caster, req.target, ability)
         {
             blaster_sys.follow_crosshair(&places, &mut oracle);
