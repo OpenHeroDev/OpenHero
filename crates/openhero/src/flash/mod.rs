@@ -58,7 +58,7 @@ mod tactical_layout;
 mod tactical_picker;
 mod tactical_timers;
 mod tactical_ui;
-mod unit_frames;
+pub(crate) mod unit_frames;
 pub(crate) mod ui_theme;
 pub(crate) mod vendor;
 mod wardrobe;
@@ -1223,6 +1223,14 @@ impl Plugin for FlashHudPlugin {
             .insert_resource(mod_hot_reload)
             .init_resource::<portraits::PortraitState>()
             .init_resource::<unit_frames::layout::FrameLayout>()
+            .init_resource::<unit_frames::data::UnitFrameData>()
+            .add_systems(
+                Update,
+                unit_frames::data::update_unit_frame_data
+                    .run_if(|| !flash_hud::flash_unit_frames())
+                    .in_set(viewer::Stage::Hud)
+                    .before(FlashSet),
+            )
             .add_systems(
                 Update,
                 unit_frames::layout::follow_profile

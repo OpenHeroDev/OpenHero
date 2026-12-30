@@ -6,6 +6,7 @@
 //! `docs/UNIT-FRAMES-SPEC.md`, and `docs/UNIT-FRAMES-TABLED.md` for the frames
 //! that were left out.
 
+pub(crate) mod data;
 pub(crate) mod layout;
 
 /// One of SWTOR's windows that is drawn here. The profile keeps each window's
