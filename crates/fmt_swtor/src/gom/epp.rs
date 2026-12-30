@@ -435,6 +435,9 @@ pub struct PlayFx {
     pub projectile_constant_time: Option<f32>,
     /// Forward launch offset in HeroEngine units (`effAppParam_ProjectileStartOffset`, key 78).
     pub projectile_start_offset: f32,
+    /// Whether the projectile takes its flight time from the server when the
+    /// server gives one.
+    pub projectile_server_time: bool,
 }
 
 impl PlayFx {
@@ -969,6 +972,7 @@ pub fn read(fields: &[Field]) -> Script {
                             projectile_name: None,
                             projectile_constant_time: None,
                             projectile_start_offset: 0.0,
+                            projectile_server_time: false,
                         });
                     }
                 }
@@ -986,6 +990,10 @@ pub fn read(fields: &[Field]) -> Script {
                             Some(Value::Float(x)) if *x > 0.0 => Some(*x),
                             _ => None,
                         };
+                        let server_time = matches!(
+                            map_get(c, COMMAND_BOOLS, KEY_PROJ_USE_SERVER_TIME),
+                            Some(Value::Bool(true))
+                        );
                         let start_offset = match map_get(c, COMMAND_FLOATS, KEY_PROJ_START_OFFSET) {
                             Some(Value::Float(x)) if *x > 0.0 => *x,
                             _ => 0.0,
@@ -1026,6 +1034,7 @@ pub fn read(fields: &[Field]) -> Script {
                             projectile_name: text(KEY_PROJ_NAME),
                             projectile_constant_time: constant_time,
                             projectile_start_offset: start_offset,
+                            projectile_server_time: server_time,
                         });
                     }
                 }

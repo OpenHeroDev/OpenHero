@@ -872,8 +872,7 @@ pub(super) struct LaunchOrder {
     pub(super) speed: f32,
     pub(super) constant_time: Option<f32>,
     /// The flight time that the fight gives, in seconds. It wins over `speed`
-    /// and `constant_time`. Nothing sets it yet, because the script reader does
-    /// not say which commands ask for it.
+    /// and `constant_time`.
     pub(super) server_time: Option<f32>,
     /// Metres.
     pub(super) start_offset: f32,

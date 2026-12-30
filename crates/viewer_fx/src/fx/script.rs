@@ -1109,6 +1109,17 @@ fn launch_order(
     if blind {
         course = Course::Scatter;
     }
+    // The fight's own flight time, where the command asks for it. A bolt that
+    // comes back has none.
+    let server_time = game
+        .zip(units)
+        .filter(|_| cmd.projectile_server_time && !returning)
+        .and_then(|(g, (from, to))| {
+            let travel = g.world.ability(r.ability)?.travel?;
+            let cm = from.position.iter().zip(&to.position);
+            let cm = cm.map(|(a, b)| i64::from(a - b).pow(2)).sum();
+            Some(travel.flight(sim::isqrt(cm)) as f32 / 1000.0)
+        });
     let bones = |bone: Option<&str>| swtor_combat_data::fx::bone_list(bone.unwrap_or(""));
     LaunchOrder {
         name: cmd.projectile_name.clone().unwrap_or_default(),
@@ -1122,7 +1133,7 @@ fn launch_order(
         aim: None,
         speed: cmd.projectile_speed.unwrap_or(0.0) * to_m,
         constant_time: cmd.projectile_constant_time,
-        server_time: None,
+        server_time,
         start_offset: cmd.projectile_start_offset * to_m,
         // The number is a time, although its name says distance.
         near_secs: cmd.projectile_near_distance.unwrap_or(0.0),
@@ -1595,6 +1606,7 @@ mod tests {
             projectile_name: Some("bolt".into()),
             projectile_constant_time: None,
             projectile_start_offset: 0.0,
+            projectile_server_time: false,
         }
     }
 

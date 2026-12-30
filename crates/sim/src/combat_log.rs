@@ -42,6 +42,7 @@ pub fn format_event(
             critical,
             shielded,
             absorbed,
+            periodic: _,
         } => {
             let dmg = amount / 100;
             let star = if critical { "*" } else { "" };
@@ -407,6 +408,7 @@ pub fn format_ui_event(
             critical,
             shielded,
             absorbed,
+            periodic: _,
         } => {
             let dmg = amount / 100;
             let star = if critical { "*" } else { "" };
@@ -707,6 +709,7 @@ mod tests {
             critical: true,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         };
         let line = format_event(
             3_661_250,
@@ -751,6 +754,7 @@ mod tests {
                 critical: true,
                 shielded: true,
                 absorbed: 10_000,
+                periodic: false,
             },
             name,
             ab_name,

@@ -100,6 +100,7 @@ impl BoltHits {
                     on,
                     ability,
                     critical,
+                    periodic: false,
                     ..
                 } => {
                     let result = if critical {
@@ -306,6 +307,7 @@ mod tests {
             critical: false,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         }
     }
 

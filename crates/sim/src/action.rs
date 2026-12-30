@@ -841,6 +841,7 @@ impl World {
             critical: false,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         });
         self.record_damage_threat(who, target_id, damage, 100);
 

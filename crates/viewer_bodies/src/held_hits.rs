@@ -129,7 +129,11 @@ pub struct HeldHits {
 fn blow_on(e: &Event) -> Option<(EntityId, EntityId, AbilityId)> {
     match *e {
         Event::Hit {
-            by, on, ability, ..
+            by,
+            on,
+            ability,
+            periodic: false,
+            ..
         }
         | Event::Defended {
             by, on, ability, ..
@@ -459,6 +463,7 @@ mod tests {
             critical: false,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         }
     }
 

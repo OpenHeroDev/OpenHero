@@ -330,6 +330,7 @@ mod tests {
             projectile_name: None,
             projectile_constant_time: None,
             projectile_start_offset: 0.0,
+            projectile_server_time: false,
         }
     }
 

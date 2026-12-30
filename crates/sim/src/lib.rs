@@ -1655,6 +1655,9 @@ pub enum Event {
         shielded: bool,
         /// What absorbs on the target took before `amount` got through.
         absorbed: Centi,
+        /// Whether an effect over time did it. Such a tick is no blow of an
+        /// attack, so no shot belongs to it.
+        periodic: bool,
     },
     /// Health restored: `amount` is what actually went back in, so an
     /// over-heal is trimmed at full health.
@@ -3343,6 +3346,7 @@ impl World {
                 critical,
                 shielded,
                 absorbed,
+                periodic: true,
             });
             self.record_damage_threat(inst.source, inst.target, amount, inst.threat_multiplier);
             self.leech(inst.source, inst.ability, amount, inst.lifesteal);
@@ -5669,6 +5673,7 @@ impl World {
                 critical,
                 shielded,
                 absorbed,
+                periodic: false,
             },
         });
         let steal = self.lifesteal_per_mille(by, def.id, def.lifesteal);
@@ -6177,6 +6182,7 @@ impl World {
                 critical,
                 shielded,
                 absorbed,
+                periodic: false,
             }
         });
         if gain.headshot {
@@ -6341,6 +6347,7 @@ impl World {
                     critical: false,
                     shielded: false,
                     absorbed: 0,
+                    periodic: false,
                 });
                 self.record_damage_threat(on, by, back, 100);
                 if died {
@@ -6395,6 +6402,7 @@ impl World {
                 critical: false,
                 shielded: false,
                 absorbed: 0,
+                periodic: false,
             });
             // The guardian draws the threat of what it takes.
             self.record_damage_threat(by, guardian, part, 100);

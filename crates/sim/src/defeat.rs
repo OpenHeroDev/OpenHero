@@ -142,6 +142,7 @@ pub fn hurt_by_area(
         critical: false,
         shielded: false,
         absorbed: 0,
+        periodic: false,
     });
     if died {
         world.falls(who, who);

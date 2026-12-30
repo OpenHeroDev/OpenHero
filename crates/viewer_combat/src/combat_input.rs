@@ -6632,9 +6632,17 @@ pub fn step(
                 true,
                 Some(if critical { 32 } else { 1 }),
             )),
+            // A blocked shot stops at the blade, so its bolt leaves no hit on the
+            // body. Any other blocked blow counts as a plain hit.
             Event::Blocked {
                 by, on, ability, ..
-            } => Some((by, Some(on), ability, true, Some(1))),
+            } => Some((
+                by,
+                Some(on),
+                ability,
+                true,
+                Some(if blows[at].is_some() { 31 } else { 1 }),
+            )),
             Event::Defended {
                 by,
                 on,
@@ -6748,7 +6756,15 @@ pub fn step(
                 on_hit,
                 ground_pos,
                 result,
-                part: viewer_bodies::fx::HitPart::Whole,
+                // A tick of an effect over time shows its impact and fires no
+                // shot.
+                part: if matches!(*e, Event::Hit { periodic: true, .. })
+                    && ranged_attack(&g.world, ability)
+                {
+                    viewer_bodies::fx::HitPart::Effects
+                } else {
+                    viewer_bodies::fx::HitPart::Whole
+                },
                 blow: blows[at],
             };
             match held.iter_mut().find(|h| on_hit && h.holds_event(at)) {
@@ -8611,6 +8627,7 @@ mod respawn_tests {
             critical: false,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         }];
         let list = [kolto.clone(), terminal.clone()];
         assert!(!channel_broken_by_damage(&list, kolto.id, &hit_events));
@@ -9277,6 +9294,7 @@ mod respawn_tests {
             critical: false,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         });
         world.events.push(Event::Hit {
             by: PLAYER,
@@ -9286,6 +9304,7 @@ mod respawn_tests {
             critical: false,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         });
         world.events.push(Event::Hit {
             by: PLAYER,
@@ -9295,6 +9314,7 @@ mod respawn_tests {
             critical: true,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         });
         world.events.push(Event::Died { who: foe_id });
 
@@ -10148,6 +10168,7 @@ mod action_control_tests {
             critical: false,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         };
         let rolled = Event::Avoided {
             by: shooter,

@@ -1320,6 +1320,7 @@ pub(crate) mod tests {
             critical: false,
             shielded: false,
             absorbed: 0,
+            periodic: false,
         };
         let blows = |world: &sim::World, marks: &mut BodyMarks| {
             marks.note(world, &mut SaberHits::default());
