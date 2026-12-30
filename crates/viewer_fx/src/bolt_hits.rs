@@ -19,7 +19,7 @@ use viewer_bodies::SkinnedBody;
 use viewer_bodies::driven::Driven;
 use viewer_bodies::fx::{Blow, FxId};
 
-use crate::body_marks::Bodies;
+use crate::body_marks::{Bodies, RANGE};
 use crate::projectile_oracle::{FlightEnd, ProjectileTriggerEvent};
 use crate::skin_hit::{SkinHit, skin_hit};
 
@@ -27,6 +27,9 @@ use crate::skin_hit::{SkinHit, skin_hit};
 const KEEPS: Ms = 3_000;
 /// How long a bolt that arrives before its result waits for it.
 const WAITS: Ms = 400;
+/// How much later than its bolt a step of the sim can be and still be the one
+/// that fired it, because a frame's step and its bolts share no clock.
+const SAME_MOMENT: Ms = 60;
 /// How far before its end the search follows a bolt's line, in metres. A bolt
 /// flies to a bone, so its last step can begin inside the body.
 const LINE: f32 = 2.0;
@@ -42,6 +45,9 @@ struct Landed {
     /// The way it flew. Zero for a bolt fired from very close.
     way: Vec3,
     since: Ms,
+    /// When it left the gun, on the sim's clock. `None` for an attack that the
+    /// sim itself lands on arrival, whose latest results are its own.
+    left: Option<Ms>,
     /// Its own result, when it was launched with one.
     result: Option<EffResult>,
     blow: Option<Blow>,
@@ -69,7 +75,8 @@ pub struct BoltContact {
 /// The results of the latest attacks, and the bolts that landed.
 #[derive(Resource, Default)]
 pub struct BoltHits {
-    results: HashMap<Shot, (VecDeque<EffResult>, Ms)>,
+    /// The results of each step of the sim that had any, the oldest first.
+    results: HashMap<Shot, VecDeque<(Ms, VecDeque<EffResult>)>>,
     landed: Vec<Landed>,
     /// The bolts that hit a body in this frame. [`jolt_bodies`] fills it in
     /// `Update`, and it holds nothing from the frame before.
@@ -100,7 +107,10 @@ fn hits(result: EffResult) -> bool {
 
 impl BoltHits {
     fn note(&mut self, events: &[Event], now: Ms) {
-        self.results.retain(|_, (_, at)| now < *at + KEEPS);
+        self.results.retain(|_, steps| {
+            steps.retain(|(at, _)| now < *at + KEEPS);
+            !steps.is_empty()
+        });
         for e in events {
             let (by, on, ability, result) = match *e {
                 Event::Hit {
@@ -138,12 +148,11 @@ impl BoltHits {
             };
             // The blows of one step belong together. Those of a later step are
             // another use or another tick.
-            let (results, at) = self.results.entry((by, on, ability)).or_default();
-            if *at != now {
-                results.clear();
-                *at = now;
+            let steps = self.results.entry((by, on, ability)).or_default();
+            match steps.back_mut() {
+                Some((at, results)) if *at == now => results.push_back(result),
+                _ => steps.push_back((now, VecDeque::from([result]))),
             }
-            results.push_back(result);
         }
     }
 
@@ -164,6 +173,14 @@ impl BoltHits {
                     at: ev.position,
                     way: ev.direction,
                     since: game.world.now,
+                    left: game
+                        .world
+                        .ability(ev.ability)
+                        .is_none_or(|d| d.travel.is_none())
+                        .then(|| {
+                            let flew = (ev.age.max(0.0) * 1_000.0) as Ms;
+                            game.world.now.saturating_sub(flew)
+                        }),
                     // A script of the use knows only the results it has heard.
                     result: ev.shot.result.filter(|_| !ev.shot.on_use),
                     blow: ev.shot.brings(),
@@ -179,7 +196,17 @@ impl BoltHits {
         let results = &mut self.results;
         self.landed.retain(|bolt| {
             let result = bolt.result.or_else(|| {
-                let (left, _) = results.get_mut(&bolt.shot)?;
+                let steps = results.get_mut(&bolt.shot)?;
+                // A bolt belongs to the latest step before it left. The next
+                // tick of a channel can come while it is still in the air.
+                let i = match bolt.left {
+                    Some(at) => steps
+                        .iter()
+                        .rposition(|(step, _)| *step <= at + SAME_MOMENT)
+                        .unwrap_or(0),
+                    None => steps.len().checked_sub(1)?,
+                };
+                let (_, left) = steps.get_mut(i)?;
                 // A use can fire more bolts than it has results. The last
                 // result counts for the rest.
                 if left.len() > 1 {
@@ -216,9 +243,18 @@ pub fn note_results(
     let now = game.world.now;
     if !needs_contact(&game) {
         *bolts = BoltHits::default();
-    } else if seen.replace(now) != Some(now) {
-        bolts.note(&game.world.events, now);
+        *seen = None;
+        return;
     }
+    let before = seen.replace(now);
+    if before == Some(now) {
+        return;
+    }
+    // The clock goes back when an area loads, and the old units are gone then.
+    if before.is_some_and(|t| now < t) {
+        *bolts = BoltHits::default();
+    }
+    bolts.note(&game.world.events, now);
 }
 
 /// Finds where this frame's bolts hit, and jolts the bodies there when the
@@ -234,6 +270,7 @@ pub fn jolt_bodies(
     mut bolts: ResMut<BoltHits>,
     meshes: Res<Assets<Mesh>>,
     skinned: Query<(Entity, &FxId, &SkinnedBody)>,
+    camera: Query<&GlobalTransform, With<viewer::MainCamera>>,
     mut bodies: ParamSet<(
         Bodies,
         Query<(&FxId, &Transform, &mut Driven), With<SkinnedBody>>,
@@ -245,7 +282,13 @@ pub fn jolt_bodies(
     let Some(game) = game.filter(|_| !bolts.landed.is_empty()) else {
         return;
     };
+    let jolts = game.menu.gameplay.bolt_jolts;
+    let eye = camera.iter().next().map(GlobalTransform::translation);
     for (bolt, result) in bolts.take(game.world.now) {
+        // Marks are not drawn that far away, so nothing needs the search.
+        if !jolts && eye.is_some_and(|eye| eye.distance_squared(bolt.at) > RANGE * RANGE) {
+            continue;
+        }
         let (by, on, ability) = bolt.shot;
         let Some((entity, _, body)) = skinned.iter().find(|(_, id, _)| id.0 == on) else {
             continue;
@@ -261,7 +304,7 @@ pub fn jolt_bodies(
         });
         let Some(way) = way else { continue };
         let skin = skin_hit(&bodies.p0(), &meshes, body, bolt.at - way * LINE, bolt.at);
-        if game.menu.gameplay.bolt_jolts
+        if jolts
             && let Ok((_, stands, mut driven)) = bodies.p1().get_mut(entity)
             && !driven.driver.dead()
         {
@@ -301,6 +344,7 @@ mod tests {
             at: Vec3::Y,
             way: Vec3::Y,
             since,
+            left: Some(since),
             result: None,
             blow: None,
             hue: None,
@@ -362,6 +406,20 @@ mod tests {
                 ..bolt(1_400)
             });
             assert_eq!(bolts.take(1_400).len(), hits);
+        }
+    }
+
+    #[test]
+    fn a_late_bolt_of_a_channel_keeps_the_result_of_its_own_tick() {
+        let mut bolts = BoltHits::default();
+        bolts.note(&[hit()], 1_000);
+        bolts.note(&[blocked()], 2_000);
+        for (left, hits) in [(1_800, 1), (2_100, 0)] {
+            bolts.landed.push(Landed {
+                left: Some(left),
+                ..bolt(2_400)
+            });
+            assert_eq!(bolts.take(2_400).len(), hits);
         }
     }
 
