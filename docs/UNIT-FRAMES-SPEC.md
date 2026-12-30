@@ -2,7 +2,7 @@
 
 **Status on 2026-12-30:** only the nameplates and the five cast bars move to Bevy for now, as a test of the look and the frame rate. The other windows in this document stay in Flash. [UNIT-FRAMES-TABLED.md](UNIT-FRAMES-TABLED.md) records everything known about them.
 
-The plan is that OpenHero draws SWTOR's unit frames, cast bars, effect trays and nameplates itself, in Rust and Bevy, instead of running their Flash movies. This document describes how SWTOR's own windows look and behave, and how the Rust version is put together. The goal is the same look and the same behaviour as in SWTOR.
+OpenHero draws the nameplates and the cast bars itself, in Rust and Bevy, instead of drawing their Flash movies. The same plan covers the unit frames and effect trays later. This document describes how SWTOR's own windows look and behave, and how the Rust version is put together. The goal is the same look and the same behaviour as in SWTOR.
 
 The code is in `crates/openhero/src/flash/unit_frames/`. Each statement about SWTOR below was read from its interface movies, its interface profile or its client scripts. The section "Unknown and inferred" lists what was not.
 
@@ -10,10 +10,10 @@ The code is in `crates/openhero/src/flash/unit_frames/`. Each statement about SW
 
 1. **Artwork comes from the game's movies.** The kit reads the `.gfx` files from the player's own installation and turns them into clips. A clip has the pictures, positions, masks, blend modes, nine-slice grids, frame labels and timelines that the movie gives it. The kit runs no ActionScript. The behaviour that SWTOR's scripts add is written in Rust, and it works on the same clip names.
 2. **Data comes from OpenHero's own state.** The frames read `flash::Feed` and the game state, not the movie. OpenHero keeps sending the same data to the Flash HUD, because the map, the quickbars, the character sheet and other Flash windows also read it.
-3. **The Interface Editor stays in Flash.** The old Flash windows stay loaded, but they are neither drawn nor clickable. The editor can therefore still select and move them, and the Bevy frames follow every option it changes, at once.
-4. **Drawing order.** From back to front: nameplates, floating combat text, unit frames with their trays and cast bars, the Flash HUD, the player's cast bar. SWTOR puts the player's cast bar above its other windows.
-5. **The mouse.** The Flash HUD gets the mouse first where it draws something solid. The frames come next, and then the world. Nameplates never take the mouse, as in SWTOR.
-6. **Comparison switch.** `OPENHERO_FLASH_UNIT_FRAMES=1` draws the old Flash windows and nameplates instead of the Bevy ones. It is temporary.
+3. **The Interface Editor stays in Flash.** The five old Flash cast bars stay loaded, but they are neither drawn nor clickable. The editor can therefore still select and move them, and the Bevy cast bars follow every option it changes, at once.
+4. **Drawing order.** From back to front: nameplates, floating combat text, the cast bars of the other four units, the Flash HUD, the player's cast bar. SWTOR puts the player's cast bar above its other windows. It draws the other four cast bars over some of its windows, but here every Flash window covers them.
+5. **The mouse.** The cast bars and nameplates never take the mouse. OpenHero still targets units in the world in its own way.
+6. **Comparison switch.** `OPENHERO_FLASH_UNIT_FRAMES=1` draws the old Flash windows and nameplates instead of the Bevy ones. It is temporary. The Flash nameplate movie starts only with this switch. The scripts of the Flash cast bars run in both cases.
 
 ## Windows
 
@@ -99,6 +99,9 @@ An icon is 50 pixels times the tray's scale, and icons are 3 pixels apart. An ic
 - Plates do not fade, and SWTOR does not sort them by distance.
 - The health bar shows only for a damaged unit, unless the option to always show it is on or the unit is a target or focus target that is not friendly.
 - Dead units have no plate unless they are the target or focus target. No plate shows during a conversation.
+- SWTOR shows the player's own plate, and the health bar of friendly plates, by default.
+- An enemy's plate is red (1, 0, 0), and a friendly character's plate is green (0, 1, 0). The class badge shows the combat style. `data.rs` holds the full tables.
+- A plate shows no flair and no guild heraldry, because OpenHero has neither.
 - The parts are stacked upwards in this order: cast bar, Resolve bar, health bar, name.
 
 ## Right-click menu
@@ -113,5 +116,8 @@ The frames can draw the following states, but nothing in OpenHero sets them yet:
 
 - How SWTOR picks a nameplate with the mouse was not found. OpenHero keeps its own way to target units in the world.
 - One unit of SWTOR's world distance is taken as 10 metres. The range limit for group members is then about 31 metres.
-- The names and default values of SWTOR's nameplate options were not found. OpenHero keeps its own options.
+- SWTOR has nameplate options that OpenHero lacks: separate options for other players, companions and pets, always showing the class badge or the Resolve bar, guild options and the hint for the next target. OpenHero has two options of its own. One hides the plates of units that are neither damaged nor in combat, and the other shows health bars only on damaged units.
+- A plate's height comes from the resting skeleton. It does not follow poses or falls.
+- A name that is too long for its cast bar is cut. Where SWTOR cuts it exactly was not confirmed.
+- Nothing in OpenHero reports a missed cast yet, so that look never appears.
 - The focus target's Resolve ring stays empty in SWTOR as far as the scripts show, because that frame is never told the threshold.
