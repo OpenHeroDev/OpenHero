@@ -1196,6 +1196,7 @@ impl Plugin for FlashHudPlugin {
             app.add_plugins((
                 unit_frames::material::FrameKitPlugin,
                 unit_frames::cast_bar::CastBarPlugin,
+                unit_frames::nameplates::NameplatePlugin,
             ));
         }
         app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
@@ -1315,7 +1316,7 @@ impl Plugin for FlashHudPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    sync::sync_nameplates,
+                    sync::sync_nameplates.run_if(flash_hud::flash_unit_frames),
                     render::show_nameplates.run_if(flash_hud::flash_unit_frames),
                 )
                     .chain()

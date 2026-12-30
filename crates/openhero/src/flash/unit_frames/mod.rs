@@ -13,6 +13,7 @@ pub(crate) mod clips;
 pub(crate) mod data;
 pub(crate) mod layout;
 pub(crate) mod material;
+pub(crate) mod nameplates;
 pub(crate) mod text;
 
 /// One of SWTOR's windows that is drawn here. The profile keeps each window's

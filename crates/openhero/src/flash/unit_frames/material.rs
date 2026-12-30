@@ -53,7 +53,9 @@ impl Plugin for FrameKitPlugin {
                 PostUpdate,
                 draw_surfaces
                     .before(UiSystems::Prepare)
-                    .before(VisibilitySystems::VisibilityPropagate),
+                    .before(VisibilitySystems::VisibilityPropagate)
+                    // A changed picture then reaches the screen in this frame.
+                    .before(bevy::asset::AssetEventSystems),
             );
     }
 }
@@ -326,7 +328,7 @@ fn node_offset(area: Rect, position: Vec2, scale: f32) -> Vec2 {
     position + area.min * scale + area.size() * (scale - 1.0) * 0.5
 }
 
-fn draw_surfaces(
+pub(crate) fn draw_surfaces(
     mut commands: Commands,
     kit: Option<Res<FrameKit>>,
     windows: Query<&Window, With<PrimaryWindow>>,
