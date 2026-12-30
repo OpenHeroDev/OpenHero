@@ -1071,7 +1071,7 @@ mod small_targets {
         at_each_quality(|compared| {
             for outer in BLEND_MODES {
                 for inner in [BlendMode::Multiply, BlendMode::Add, BlendMode::Difference] {
-                    let scene = |step, deep| {
+                    let scene = |step: u32, deep: u32| {
                         over_a_change(step, |c| {
                             layer(c, outer, |c| {
                                 rect(c, tint(1, 200), [100.0, 120.0, 300.0, 260.0]);
