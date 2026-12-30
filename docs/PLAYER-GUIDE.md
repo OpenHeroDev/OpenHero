@@ -308,7 +308,8 @@ Lightsaber Effects page of the Addons tab. Each option is explained in
 **Blaster marks.** A blaster bolt that hits a character burns a small hole with a
 glowing orange rim into the body. A bolt that hits a wall, the floor or an object
 burns the same hole there. The rim cools in 3 seconds, and the mark is gone
-after 10 seconds. A bolt that misses, or that the target blocks, deflects, dodges or
+after 10 seconds. Pistols burn small holes, rifles burn medium ones, and heavy shots
+burn large ones. A bare face is burned only by the blow that kills. A bolt that misses, or that the target blocks, deflects, dodges or
 resists, leaves no mark on the target. SWTOR does not have these marks. The Blaster Marks option
 turns them off.
 
