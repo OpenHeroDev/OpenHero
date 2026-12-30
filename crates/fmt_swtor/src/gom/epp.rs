@@ -16,8 +16,9 @@ pub const STEP_COUNT: u64 = 0x4000_0000_8e8e_2ce6;
 pub const TRIGGERS: u64 = 0x4000_0000_e9ae_6b74;
 /// Steps guaranteed to fire if their trigger never arrives before end.
 pub const TRIGGERS_GUARANTEED: u64 = 0x4000_0000_e9ae_6b75;
-/// Repeatable caster animation note trigger map (note id -> step numbers).
-pub const TRIGGERS_REPEATABLE: u64 = 0x4000_0001_abe5_0c32;
+/// The steps that run on every trigger instead of once per run. It is a map
+/// from step number to a yes, and only the presence of the key counts.
+pub const REPEATABLE_STEPS: u64 = 0x4000_0001_abe5_0c32;
 /// Target animation note trigger map (note id -> step numbers).
 pub const TRIGGERS_TARGET_NOTE: u64 = 0x4000_0001_9934_ceb1;
 /// Projectile-collision trigger map (projectile name -> step numbers).
@@ -98,9 +99,12 @@ pub const KEY_IS_LOOPING: i64 = 30;
 pub const KEY_FX_PARAMS: i64 = 31;
 pub const KEY_FX_HANDLE: i64 = 32;
 pub const KEY_VAR_VALUES: i64 = 33;
+pub const KEY_FX_CASTER_BONE_VAR: i64 = 39;
+pub const KEY_FX_TARGET_BONE_VAR: i64 = 40;
 pub const KEY_FX_VAR_PARAMS: i64 = 43; // effAppParam_VarDynamicData
 pub const KEY_PROJ_KIND: i64 = 44; // effAppParam_ModelSpec
 pub const KEY_PROJ_TARGET_BONE: i64 = 46; // effAppParam_ToBone
+pub const KEY_PROJ_TARGET_BONE_VAR: i64 = 47;
 pub const KEY_PROJ_TRAJECTORY: i64 = 48; // effAppParam_ProjectileTrajectory
 pub const KEY_PROJ_NEAR_DIST: i64 = 49; // effAppParam_NearDistance (previously misnamed KEY_PROJ_ARC)
 pub const KEY_PROJ_ARC: i64 = 49; // kept for backward compatibility
@@ -111,6 +115,7 @@ pub const KEY_PROJ_NAME: i64 = 53;
 pub const KEY_PROJ_CASTER: i64 = 54; // effAppParam_FromActor
 pub const KEY_PROJ_TARGET: i64 = 55; // effAppParam_ToActor
 pub const KEY_PROJ_SOURCE_BONE: i64 = 56; // effAppParam_FromBone
+pub const KEY_PROJ_SOURCE_BONE_VAR: i64 = 57;
 pub const KEY_WEAPON_SLOT: i64 = 60;
 pub const KEY_FX_DYN_BIND: i64 = 64; // effAppParam_Implicit_DynamicData
 pub const KEY_GRUNT_EVENT: i64 = 77;
@@ -406,6 +411,12 @@ pub struct PlayFx {
     pub caster_bone: Option<String>,
     /// Optional target attach bone override from `COMMAND_STRINGS[23]` / `[46]`.
     pub target_bone: Option<String>,
+    /// The script variable that holds the caster bone, from
+    /// `COMMAND_STRINGS[39]` / `[57]`. It wins over `caster_bone`.
+    pub caster_bone_var: Option<String>,
+    /// The script variable that holds the target bone, from
+    /// `COMMAND_STRINGS[40]` / `[47]`. It wins over `target_bone`.
+    pub target_bone_var: Option<String>,
     /// True when this step is triggered by projectile collision or proximity.
     pub on_projectile_hit: bool,
     /// True when this step is triggered when the appearance script ends.
@@ -427,6 +438,12 @@ pub struct PlayFx {
 }
 
 impl PlayFx {
+    /// Whether the command launches a projectile. It then has a speed or a
+    /// constant flight time.
+    pub fn is_projectile(&self) -> bool {
+        self.projectile_speed.is_some() || self.projectile_constant_time.is_some()
+    }
+
     /// The Wwise event the effect plays, when it names one.
     pub fn sound(&self) -> Option<&str> {
         self.params
@@ -539,19 +556,21 @@ pub struct Script {
     pub step_conditions: Vec<(usize, Vec<StepCondition>)>,
     /// Per-step `effAppearanceSubScheduleHasTrigger` flag (`1`-based step -> bool).
     pub step_has_trigger: Vec<(usize, bool)>,
-    /// Combined trigger map (legacy convenience view across caster/repeatable/target maps).
+    /// Combined trigger map (legacy convenience view across the caster and target maps).
     pub triggers: Vec<(u32, Vec<usize>)>,
-    /// One-shot caster animation note trigger map (`TRIGGERS`).
+    /// Caster animation note trigger map (`TRIGGERS`).
     pub triggers_oneshot: Vec<(u32, Vec<usize>)>,
-    /// Repeatable caster animation note trigger map (`TRIGGERS_REPEATABLE`).
-    pub triggers_repeatable: Vec<(u32, Vec<usize>)>,
+    /// The steps that run on every trigger (`REPEATABLE_STEPS`), in step
+    /// order. Every other note step runs once per run.
+    pub repeatable_steps: Vec<usize>,
     /// Target animation note trigger map (`TRIGGERS_TARGET_NOTE`).
     pub triggers_target_note: Vec<(u32, Vec<usize>)>,
-    /// Projectile collide trigger map keyed by `ProjectileName`.
+    /// Projectile collide trigger map keyed by `ProjectileName`. The steps
+    /// under an empty name are for the projectiles no other entry names.
     pub projectile_collide_by_name: Vec<(String, Vec<usize>)>,
-    /// Projectile near trigger map keyed by `ProjectileName`.
+    /// Projectile near trigger map, keyed in the same way.
     pub projectile_near_by_name: Vec<(String, Vec<usize>)>,
-    /// Projectile timeout trigger map keyed by `ProjectileName`.
+    /// Projectile timeout trigger map, keyed in the same way.
     pub projectile_timeout_by_name: Vec<(String, Vec<usize>)>,
     /// Steps executed when the appearance script ends (`TRIGGERS_ON_END`).
     pub on_appearance_end_steps: Vec<usize>,
@@ -570,6 +589,16 @@ impl Script {
     /// The actions the target plays.
     pub fn target_actions(&self) -> impl Iterator<Item = &PlayAction> {
         self.actions.iter().filter(|a| a.who == Who::Target)
+    }
+
+    /// Whether some step launches a projectile.
+    pub fn launches_projectile(&self) -> bool {
+        self.effects.iter().any(PlayFx::is_projectile)
+    }
+
+    /// Whether `step` runs on every trigger instead of once per run.
+    pub fn is_repeatable(&self, step: usize) -> bool {
+        self.repeatable_steps.contains(&step)
     }
 
     /// The trigger that starts step `step`, if any.
@@ -699,11 +728,7 @@ fn read_conditions(step_fields: &[Field]) -> Vec<StepCondition> {
 /// Reads a script's fields.
 pub fn read(fields: &[Field]) -> Script {
     let mut script = Script::default();
-    for (trig_field, bucket) in [
-        (TRIGGERS, 0u8),
-        (TRIGGERS_REPEATABLE, 1u8),
-        (TRIGGERS_TARGET_NOTE, 2u8),
-    ] {
+    for (trig_field, bucket) in [(TRIGGERS, 0u8), (TRIGGERS_TARGET_NOTE, 1u8)] {
         if let Some(Value::Map(entries)) = field(fields, trig_field) {
             for (k, v) in entries {
                 let (Some(trigger), Value::List(steps)) = (key(k), v) else {
@@ -717,13 +742,20 @@ pub fn read(fields: &[Field]) -> Script {
                 if let Ok(trigger) = u32::try_from(trigger) {
                     match bucket {
                         0 => script.triggers_oneshot.push((trigger, steps.clone())),
-                        1 => script.triggers_repeatable.push((trigger, steps.clone())),
                         _ => script.triggers_target_note.push((trigger, steps.clone())),
                     }
                     script.triggers.push((trigger, steps));
                 }
             }
         }
+    }
+    if let Some(Value::Map(entries)) = field(fields, REPEATABLE_STEPS) {
+        script.repeatable_steps = entries
+            .iter()
+            .filter_map(|(k, _)| key(k))
+            .filter_map(|s| usize::try_from(s).ok())
+            .collect();
+        script.repeatable_steps.sort_unstable();
     }
     if let Some(Value::List(steps)) = field(fields, TRIGGERS_GUARANTEED) {
         for s in steps
@@ -759,7 +791,7 @@ pub fn read(fields: &[Field]) -> Script {
                             proj_hit_steps.push(s);
                         }
                     }
-                    if !proj_name.is_empty() && !parsed.is_empty() {
+                    if !parsed.is_empty() {
                         match bucket {
                             0 => script.projectile_collide_by_name.push((proj_name, parsed)),
                             1 => script.projectile_near_by_name.push((proj_name, parsed)),
@@ -926,6 +958,8 @@ pub fn read(fields: &[Field]) -> Script {
                             fx_target_role: target_role,
                             caster_bone: text(KEY_FX_CASTER_BONE),
                             target_bone: text(KEY_FX_TARGET_BONE),
+                            caster_bone_var: text(KEY_FX_CASTER_BONE_VAR),
+                            target_bone_var: text(KEY_FX_TARGET_BONE_VAR),
                             on_projectile_hit: proj_hit_steps.contains(&number),
                             on_appearance_end: end_steps.contains(&number),
                             projectile_speed: None,
@@ -981,6 +1015,8 @@ pub fn read(fields: &[Field]) -> Script {
                             fx_target_role: target_role,
                             caster_bone: text(KEY_PROJ_SOURCE_BONE),
                             target_bone: text(KEY_PROJ_TARGET_BONE),
+                            caster_bone_var: text(KEY_PROJ_SOURCE_BONE_VAR),
+                            target_bone_var: text(KEY_PROJ_TARGET_BONE_VAR),
                             on_projectile_hit: proj_hit_steps.contains(&number),
                             on_appearance_end: end_steps.contains(&number),
                             projectile_speed: speed,
@@ -1594,6 +1630,90 @@ mod tests {
         assert_eq!(s.stop_effects[0].handle, "Shock1");
         assert_eq!(s.camera_shakes.len(), 1);
         assert!((s.camera_shakes[0].duration - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reads_the_repeatable_steps_and_the_unnamed_projectiles_steps() {
+        let s = read(&[
+            f(
+                TRIGGERS,
+                Value::Map(vec![(
+                    Value::Int(7),
+                    Value::List(vec![Value::Int(1), Value::Int(2)]),
+                )]),
+            ),
+            f(
+                REPEATABLE_STEPS,
+                Value::Map(vec![
+                    (Value::Int(2), Value::Bool(true)),
+                    // Only the presence of the key counts.
+                    (Value::Int(1), Value::Bool(false)),
+                ]),
+            ),
+            f(
+                TRIGGERS_PROJECTILE_COLLIDE,
+                Value::Map(vec![(
+                    Value::Str(String::new()),
+                    Value::List(vec![Value::Int(3)]),
+                )]),
+            ),
+            f(
+                STEPS,
+                Value::List(vec![step(vec![]), step(vec![]), step(vec![])]),
+            ),
+        ]);
+        assert_eq!(s.repeatable_steps, vec![1, 2]);
+        assert!(s.is_repeatable(2) && !s.is_repeatable(3));
+        // The step numbers are not read as notes.
+        assert_eq!(s.triggers, vec![(7, vec![1, 2])]);
+        assert_eq!(s.projectile_collide_by_name, vec![(String::new(), vec![3])]);
+    }
+
+    #[test]
+    fn reads_the_variables_that_hold_the_bones() {
+        let bolt = Value::Object(vec![
+            f(COMMAND_KIND, Value::Enum(LAUNCH_PROJECTILE)),
+            f(
+                COMMAND_STRINGS,
+                Value::Map(vec![
+                    (Value::Enum(KEY_FX), Value::Str("bolt".into())),
+                    (
+                        Value::Enum(KEY_PROJ_SOURCE_BONE),
+                        Value::Str("fx_muzzle".into()),
+                    ),
+                    (
+                        Value::Enum(KEY_PROJ_TARGET_BONE_VAR),
+                        Value::Str("varTargetBone".into()),
+                    ),
+                ]),
+            ),
+            f(
+                COMMAND_FLOATS,
+                Value::Map(vec![(Value::Enum(KEY_PROJ_SPEED), Value::Float(4.0))]),
+            ),
+        ]);
+        let flash = command(
+            PLAY_FX,
+            vec![
+                (KEY_FX, "flash"),
+                (KEY_FX_CASTER_BONE_VAR, "varFrom"),
+                (KEY_FX_TARGET_BONE_VAR, "varTo"),
+            ],
+            None,
+            None,
+        );
+        let s = read(&[f(STEPS, Value::List(vec![step(vec![bolt, flash])]))]);
+        assert!(s.launches_projectile());
+        let bolt = &s.effects[0];
+        assert!(bolt.is_projectile());
+        assert_eq!(bolt.caster_bone.as_deref(), Some("fx_muzzle"));
+        assert_eq!(bolt.caster_bone_var, None);
+        assert_eq!(bolt.target_bone, None);
+        assert_eq!(bolt.target_bone_var.as_deref(), Some("varTargetBone"));
+        let flash = &s.effects[1];
+        assert!(!flash.is_projectile());
+        assert_eq!(flash.caster_bone_var.as_deref(), Some("varFrom"));
+        assert_eq!(flash.target_bone_var.as_deref(), Some("varTo"));
     }
 
     #[test]

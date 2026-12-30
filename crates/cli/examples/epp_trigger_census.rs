@@ -10,7 +10,7 @@ fn main() {
     let install = tor_vfs::Install::open(&root).expect("open install");
     let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
     let names = catalog.names_starting_with("epp.");
-    let mut notes: [BTreeMap<u32, usize>; 3] = Default::default();
+    let mut notes: [BTreeMap<u32, usize>; 2] = Default::default();
     let mut lists: BTreeMap<&str, usize> = BTreeMap::new();
     let mut scripts = 0usize;
     for name in &names {
@@ -19,21 +19,17 @@ fn main() {
         };
         let s = fmt_swtor::gom::epp::read(&fields.fields);
         scripts += 1;
-        for (i, list) in [
-            &s.triggers_oneshot,
-            &s.triggers_repeatable,
-            &s.triggers_target_note,
-        ]
-        .into_iter()
-        .enumerate()
+        for (i, list) in [&s.triggers_oneshot, &s.triggers_target_note]
+            .into_iter()
+            .enumerate()
         {
             for (n, _) in list {
                 *notes[i].entry(*n).or_default() += 1;
             }
         }
         for (label, used) in [
-            ("caster note, once", !s.triggers_oneshot.is_empty()),
-            ("caster note, every time", !s.triggers_repeatable.is_empty()),
+            ("caster note", !s.triggers_oneshot.is_empty()),
+            ("repeatable steps", !s.repeatable_steps.is_empty()),
             ("target note", !s.triggers_target_note.is_empty()),
             ("guaranteed", !s.guaranteed_steps.is_empty()),
             (
@@ -57,14 +53,7 @@ fn main() {
     for (k, v) in &lists {
         println!("{v:7}  {k}");
     }
-    for (i, label) in [
-        "caster note, once",
-        "caster note, every time",
-        "target note",
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (i, label) in ["caster note", "target note"].iter().enumerate() {
         println!("{label}: {} distinct notes", notes[i].len());
         let mut v: Vec<_> = notes[i].iter().collect();
         v.sort_by(|a, b| b.1.cmp(a.1));

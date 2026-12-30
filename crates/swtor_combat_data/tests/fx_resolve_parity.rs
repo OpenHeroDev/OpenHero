@@ -69,6 +69,8 @@ fn play_fx_stub(step: usize) -> PlayFx {
         fx_target_role: None,
         caster_bone: None,
         target_bone: None,
+        caster_bone_var: None,
+        target_bone_var: None,
         on_projectile_hit: false,
         on_appearance_end: false,
         projectile_speed: None,

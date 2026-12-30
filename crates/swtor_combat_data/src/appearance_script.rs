@@ -1,18 +1,27 @@
 //! The appearance script runner: one live run of an `epp.` script.
 //!
 //! A script is a list of steps. Each step has conditions and commands. A
-//! step runs once, when what it waits on happens:
+//! step runs when what it waits on happens:
 //!
-//! - A step that no trigger list names runs when the script starts, in step
-//!   order.
+//! - A step without a trigger runs when the script starts, in step order.
 //! - A step in the caster note list runs when the caster's animation reaches
 //!   that note. A step in the target note list runs on the target's note.
 //!   The note numbers are the animation files' event numbers; 0 is the start
-//!   of a clip, 1 its end and 2 its blend-out.
-//! - A step in a projectile list runs when the named projectile collides,
-//!   comes near, or times out.
-//! - When the script ends, every guaranteed step that has not run yet runs,
-//!   and then the end steps run.
+//!   of a clip, 1 its end and 2 its blend-out. A note step runs once per
+//!   run. A step in the repeatable list runs on every note instead.
+//! - A step in a projectile list runs every time the named projectile
+//!   collides, comes near, or times out.
+//! - When the script ends, every guaranteed step that no note has run yet
+//!   runs, and then the end steps run. A projectile event does not count as
+//!   that run.
+//!
+//! A run holds the combat results of its use as a queue. `GetNextResult`
+//! takes the next result and makes it the current one. After the last one it
+//! answers [`EffResult::TERMINATE`] and the current result stays. That answer
+//! stops nothing but the pass over the steps without a trigger.
+//! `ReplayAppearance` runs that pass again. An enemy's flurry replays itself
+//! when its shoot animation ends, so it shoots once for each result and then
+//! stops.
 //!
 //! Before a step runs, its conditions are checked in order, and the first
 //! one that fails stops the step. An `Else` condition passes only when the
@@ -26,6 +35,7 @@
 use std::collections::HashMap;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fmt_swtor::gom::epp::{self, Script, StepCondition};
 
@@ -106,6 +116,13 @@ pub struct ScriptPlan {
     pub action_clips: Vec<Vec<ClipChoice>>,
 }
 
+impl ScriptPlan {
+    /// Whether the script launches a projectile.
+    pub fn launches_projectile(&self) -> bool {
+        self.script.launches_projectile()
+    }
+}
+
 /// The weapon types (`cbtType`) by slot (`cbtSlot`) for one of OpenHero's
 /// weapon names. Slot 5 is the primary melee slot, 3 the secondary melee
 /// slot, 2 the primary ranged slot and 4 the secondary ranged slot. Type 3
@@ -146,6 +163,8 @@ impl EffResult {
     pub const DEFLECT: EffResult = EffResult(53);
     pub const DODGE: EffResult = EffResult(62);
     pub const GLANCE: EffResult = EffResult(63);
+    /// The answer of `GetNextResult` when no result is left.
+    pub const TERMINATE: EffResult = EffResult(66);
     pub const GLANCED_CRIT: EffResult = EffResult(111);
 
     /// Whether this result matches `want`. A glancing critical hit matches
@@ -210,26 +229,84 @@ pub enum Output {
     Voice(usize),
 }
 
-/// Why a step runs. Steps that run from the guaranteed pass do not play
-/// actions, since the animation they would follow is over (inferred).
+/// What was current when a step started an effect. A launched projectile
+/// remembers it, because the run may have moved on when the projectile lands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectStart {
+    /// The effect's index in [`Script::effects`].
+    pub effect: usize,
+    /// Which result was current, counted from 0 in the order of
+    /// [`Run::add_result`]. A projectile past the last result repeats the
+    /// last number.
+    pub blow: usize,
+    /// The result that was current.
+    pub result: EffResult,
+    /// The caster bone, as [`Run::caster_bone`] gave it.
+    pub caster_bone: Option<String>,
+    /// The target bone, as [`Run::target_bone`] gave it.
+    pub target_bone: Option<String>,
+}
+
+/// Why a step runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pass {
-    Normal,
+    /// The steps without a trigger, at the start and at each replay. The
+    /// answer [`EffResult::TERMINATE`] stops the pass, and no other does.
+    Start,
+    /// An animation note. Only a repeatable step runs more than once.
+    Note,
+    /// A projectile's event. Its steps have no once-only check, and they do
+    /// not count as run for the other passes.
+    Projectile,
+    /// The guaranteed steps that no note has run, at the end.
     Guaranteed,
+    /// The end steps.
+    End,
 }
+
+impl Pass {
+    /// Whether the run is over. Its last steps play no actions and replay
+    /// nothing, since the animation they would follow is over (inferred).
+    fn ending(self) -> bool {
+        matches!(self, Pass::Guaranteed | Pass::End)
+    }
+}
+
+/// How many times one event may replay the appearance. OpenHero's own bound
+/// against a script that replays itself without waiting for a note.
+const REPLAY_LIMIT: u8 = 16;
+
+/// The number of runs made so far, which seeds each run's random rolls.
+static RUNS_MADE: AtomicU64 = AtomicU64::new(0);
 
 /// One live run of a script.
 #[derive(Debug, Clone)]
 pub struct Run {
+    /// The steps that ran at least once, for any reason.
     executed: Vec<bool>,
+    /// The steps a note or the guaranteed pass ran. The once-only check
+    /// reads this list.
+    once: Vec<bool>,
+    /// The steps that ran since the last event came in.
+    this_event: Vec<bool>,
     /// Set when the last step checked passed.
     last_passed: bool,
     /// The result code of the last step checked: 1 for pass, 7 for fail.
     last_code: u8,
     /// The combat results this appearance shows, in order.
     results: Vec<EffResult>,
-    /// The result the script is on.
-    cursor: usize,
+    /// The index of the current result.
+    current: usize,
+    /// How many results the script has taken or skipped.
+    taken: usize,
+    /// Set while the last pass over the start steps found no result left.
+    terminated: bool,
+    /// How many replays this event may still make.
+    replays_left: u8,
+    /// The state of the run's own random rolls.
+    rng: u64,
+    /// The effects started since the last event came in.
+    starts: Vec<EffectStart>,
     vars: HashMap<String, String>,
     /// Hit notes set by steps that ran, still to be fired.
     pending_notes: Vec<u32>,
@@ -245,19 +322,26 @@ fn steps_for<K: PartialEq>(list: &[(K, Vec<usize>)], key: &K) -> Vec<usize> {
         .collect()
 }
 
+/// The steps a projectile list names for `name`. A name the list does not
+/// hold gets the steps under the empty name, as in the client.
 fn named(list: &[(String, Vec<usize>)], name: &str) -> Vec<usize> {
-    list.iter()
-        .filter(|(k, _)| k.eq_ignore_ascii_case(name))
-        .flat_map(|(_, s)| s.iter().copied())
-        .collect()
+    let of = |name: &str| -> Vec<usize> {
+        list.iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .flat_map(|(_, s)| s.iter().copied())
+            .collect()
+    };
+    let steps = of(name);
+    if steps.is_empty() { of("") } else { steps }
 }
 
-/// Whether some trigger list names `step`.
+/// Whether `step` waits for a trigger. The step's own flag says so, and a
+/// step that some trigger list names counts too.
 pub fn is_triggered(script: &Script, step: usize) -> bool {
     let in_list = |l: &[(u32, Vec<usize>)]| l.iter().any(|(_, s)| s.contains(&step));
     let in_named = |l: &[(String, Vec<usize>)]| l.iter().any(|(_, s)| s.contains(&step));
-    in_list(&script.triggers_oneshot)
-        || in_list(&script.triggers_repeatable)
+    script.step_has_trigger.contains(&(step, true))
+        || in_list(&script.triggers_oneshot)
         || in_list(&script.triggers_target_note)
         || in_named(&script.projectile_collide_by_name)
         || in_named(&script.projectile_near_by_name)
@@ -271,10 +355,17 @@ impl Run {
     pub fn new(script: &Script) -> Run {
         Run {
             executed: vec![false; script.steps + 1],
+            once: vec![false; script.steps + 1],
+            this_event: vec![false; script.steps + 1],
             last_passed: false,
             last_code: 1,
             results: Vec::new(),
-            cursor: 0,
+            current: 0,
+            taken: 0,
+            terminated: false,
+            replays_left: 0,
+            rng: RUNS_MADE.fetch_add(1, Ordering::Relaxed),
+            starts: Vec::new(),
             vars: HashMap::new(),
             pending_notes: Vec::new(),
             started: false,
@@ -282,9 +373,97 @@ impl Run {
         }
     }
 
-    /// Adds the combat result of one hit this appearance shows.
+    /// Adds the combat result of one hit this appearance shows, behind the
+    /// results the run already holds.
     pub fn add_result(&mut self, result: EffResult) {
         self.results.push(result);
+    }
+
+    /// Adds the results of all blows of one use, in order.
+    pub fn add_results(&mut self, results: impl IntoIterator<Item = EffResult>) {
+        self.results.extend(results);
+    }
+
+    /// The number of the current result, counted from 0.
+    pub fn blow(&self) -> usize {
+        self.current.min(self.results.len().saturating_sub(1))
+    }
+
+    /// How many results `GetNextResult` can still take. A script without
+    /// that command never takes one.
+    pub fn results_left(&self) -> usize {
+        self.queue_length().saturating_sub(self.taken)
+    }
+
+    /// Whether the last start or replay found no result left. The script
+    /// then plays no further blow by itself.
+    pub fn terminated(&self) -> bool {
+        self.terminated
+    }
+
+    /// Takes the record of an effect that the last event started. Call it
+    /// once for each [`Output::Effect`], before the run gets another event.
+    pub fn take_start(&mut self, effect: usize) -> Option<EffectStart> {
+        let at = self.starts.iter().position(|s| s.effect == effect)?;
+        Some(self.starts.remove(at))
+    }
+
+    /// The caster bone of an effect or projectile command, found as
+    /// [`Run::target_bone`] finds the target bone.
+    pub fn caster_bone(&self, cmd: &epp::PlayFx) -> Option<String> {
+        self.bone(cmd.caster_bone_var.as_deref(), cmd.caster_bone.as_deref())
+    }
+
+    /// The target bone of an effect or projectile command. A command that
+    /// names a variable uses the variable's current value, and any other
+    /// command uses its own bone name. The client drops a command whose
+    /// variable is not set. OpenHero falls back to the command's own bone
+    /// name, so the shot is still seen.
+    pub fn target_bone(&self, cmd: &epp::PlayFx) -> Option<String> {
+        self.bone(cmd.target_bone_var.as_deref(), cmd.target_bone.as_deref())
+    }
+
+    fn bone(&self, var: Option<&str>, own: Option<&str>) -> Option<String> {
+        var.and_then(|v| self.var(v))
+            .or(own)
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(str::to_string)
+    }
+
+    /// How many results the queue holds. A run whose results have not
+    /// arrived yet counts as one ordinary hit (inferred).
+    fn queue_length(&self) -> usize {
+        self.results.len().max(1)
+    }
+
+    /// `GetNextResult`: the next result becomes the current one. When none
+    /// is left, the answer is [`EffResult::TERMINATE`] and the current result
+    /// stays.
+    fn next_result(&mut self) -> EffResult {
+        if self.taken >= self.queue_length() {
+            return EffResult::TERMINATE;
+        }
+        self.current = self.taken;
+        self.taken += 1;
+        self.result()
+    }
+
+    /// `SkipNextResult`: the next result is passed over and the current one
+    /// stays.
+    fn skip_result(&mut self) {
+        self.taken = (self.taken + 1).min(self.queue_length());
+    }
+
+    /// A fresh random number for a roll. Every run starts from its own
+    /// number, so two uses roll differently.
+    fn random(&mut self) -> u64 {
+        // The SplitMix64 generator.
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
     }
 
     /// Reads a script variable set by `SetVar` or `Roll` (case-insensitive).
@@ -439,12 +618,13 @@ impl Run {
         table.get(&name)
     }
 
-    /// The result the script is on. Until a result arrives, the script sees
+    /// The current result. Before the script takes one, it is the first
+    /// result. Until a result arrives, the script sees
     /// an ordinary hit (inferred: the client gets its results with the
     /// ability's activation, and OpenHero's fight sends them with each hit).
     pub fn result(&self) -> EffResult {
         self.results
-            .get(self.cursor)
+            .get(self.current)
             .or(self.results.last())
             .copied()
             .unwrap_or(EffResult::OK)
@@ -454,42 +634,76 @@ impl Run {
         self.ended
     }
 
+    /// Whether `step` ran at least once in this run, for any reason.
     pub fn executed(&self, step: usize) -> bool {
         self.executed.get(step).copied().unwrap_or(false)
     }
 
-    /// Starts the run: every step that no trigger names runs, in order.
+    /// Clears what belongs to one event, before the next one is handled.
+    fn begin_event(&mut self) {
+        self.this_event.fill(false);
+        self.starts.clear();
+        self.replays_left = REPLAY_LIMIT;
+    }
+
+    /// Starts the run: every step without a trigger runs, in order.
     pub fn start(&mut self, script: &Script, ctx: &Context) -> Vec<Output> {
         if self.started {
             return Vec::new();
         }
         self.started = true;
-        let steps: Vec<usize> = (1..=script.steps)
-            .filter(|&s| !is_triggered(script, s))
-            .collect();
-        let mut out = self.run_steps(script, ctx, &steps, Pass::Normal);
+        self.begin_event();
+        let mut out = self.start_pass(script, ctx);
         self.fire_pending(script, ctx, &mut out);
         out
     }
 
+    /// Runs the steps without a trigger, in order, until one of them finds
+    /// no result left. A replay changes nothing else: variables, results and
+    /// the steps already run stay as they are.
+    fn start_pass(&mut self, script: &Script, ctx: &Context) -> Vec<Output> {
+        let steps: Vec<usize> = (1..=script.steps)
+            .filter(|&s| !is_triggered(script, s))
+            .collect();
+        self.terminated = false;
+        self.run_steps(script, ctx, &steps, Pass::Start)
+    }
+
+    /// Whether `ReplayAppearance` may run the start steps again. The client
+    /// always does. Some scripts never take a result, and they loop there
+    /// until the server ends their appearance. OpenHero has no such end, so
+    /// it plays them once.
+    fn may_replay(&self, script: &Script) -> bool {
+        let takes = |s: usize| script.result_ops.contains(&(s, epp::GET_NEXT_RESULT));
+        self.replays_left > 0
+            && ((1..=script.steps).any(|s| takes(s) && !is_triggered(script, s))
+                || (self.results_left() > 0 && (1..=script.steps).any(takes)))
+    }
+
     /// The caster's animation reached `note`.
     pub fn caster_note(&mut self, script: &Script, ctx: &Context, note: u32) -> Vec<Output> {
-        let mut steps = steps_for(&script.triggers_oneshot, &note);
-        steps.extend(steps_for(&script.triggers_repeatable, &note));
-        self.run_note_steps(script, ctx, steps)
+        let steps = steps_for(&script.triggers_oneshot, &note);
+        self.run_event(script, ctx, steps, Pass::Note)
     }
 
     /// The target's animation reached `note`.
     pub fn target_note(&mut self, script: &Script, ctx: &Context, note: u32) -> Vec<Output> {
         let steps = steps_for(&script.triggers_target_note, &note);
-        self.run_note_steps(script, ctx, steps)
+        self.run_event(script, ctx, steps, Pass::Note)
     }
 
-    fn run_note_steps(&mut self, script: &Script, ctx: &Context, steps: Vec<usize>) -> Vec<Output> {
+    fn run_event(
+        &mut self,
+        script: &Script,
+        ctx: &Context,
+        steps: Vec<usize>,
+        pass: Pass,
+    ) -> Vec<Output> {
         if !self.started || self.ended || steps.is_empty() {
             return Vec::new();
         }
-        let mut out = self.run_steps(script, ctx, &steps, Pass::Normal);
+        self.begin_event();
+        let mut out = self.run_steps(script, ctx, &steps, pass);
         self.fire_pending(script, ctx, &mut out);
         out
     }
@@ -501,9 +715,10 @@ impl Run {
             guard += 1;
             let notes = std::mem::take(&mut self.pending_notes);
             for note in notes {
-                let mut steps = steps_for(&script.triggers_oneshot, &note);
-                steps.extend(steps_for(&script.triggers_repeatable, &note));
-                let more = self.run_steps(script, ctx, &steps, Pass::Normal);
+                // Each note is an event of its own.
+                self.this_event.fill(false);
+                let steps = steps_for(&script.triggers_oneshot, &note);
+                let more = self.run_steps(script, ctx, &steps, Pass::Note);
                 out.extend(more);
             }
         }
@@ -518,13 +733,13 @@ impl Run {
         name: &str,
     ) -> Vec<Output> {
         let steps = named(&script.projectile_collide_by_name, name);
-        self.run_note_steps(script, ctx, steps)
+        self.run_event(script, ctx, steps, Pass::Projectile)
     }
 
     /// The projectile named `name` came near its target.
     pub fn projectile_near(&mut self, script: &Script, ctx: &Context, name: &str) -> Vec<Output> {
         let steps = named(&script.projectile_near_by_name, name);
-        self.run_note_steps(script, ctx, steps)
+        self.run_event(script, ctx, steps, Pass::Projectile)
     }
 
     /// The projectile named `name` timed out.
@@ -535,47 +750,48 @@ impl Run {
         name: &str,
     ) -> Vec<Output> {
         let steps = named(&script.projectile_timeout_by_name, name);
-        self.run_note_steps(script, ctx, steps)
+        self.run_event(script, ctx, steps, Pass::Projectile)
     }
 
-    /// Ends the run: the guaranteed steps that have not run yet run, and
+    /// Ends the run: the guaranteed steps that no note has run yet run, and
     /// then the end steps run.
     pub fn end(&mut self, script: &Script, ctx: &Context) -> Vec<Output> {
         if self.ended {
             return Vec::new();
         }
-        let guaranteed: Vec<usize> = script
-            .guaranteed_steps
-            .iter()
-            .copied()
-            .filter(|&s| !self.executed(s))
-            .collect();
-        let mut out = self.run_steps(script, ctx, &guaranteed, Pass::Guaranteed);
+        self.begin_event();
+        let mut out = self.run_steps(script, ctx, &script.guaranteed_steps, Pass::Guaranteed);
         self.pending_notes.clear();
-        let end = script.on_appearance_end_steps.clone();
-        out.extend(self.run_steps(script, ctx, &end, Pass::Guaranteed));
+        out.extend(self.run_steps(script, ctx, &script.on_appearance_end_steps, Pass::End));
         self.pending_notes.clear();
         self.ended = true;
         out
     }
 
     /// The run's ability ticked again while the run was alive, as a channel
-    /// does. Every step that waits on a note or a projectile may run once
-    /// more, and the script moves on to the next result (inferred from the
-    /// client's "replay looping appearance" effect trigger). Guaranteed and
-    /// end steps are not replayed.
+    /// does. It runs no step by itself. It has two effects:
+    ///
+    /// - A note step that runs once per run may run once more (inferred). A
+    ///   step that launches a projectile, a guaranteed step and an end step
+    ///   stay as they are. A repeatable step needs no replay, so a tick never
+    ///   adds a bolt.
+    /// - A script without result commands moves on to the next result. A
+    ///   script that takes its results itself keeps its place.
     pub fn replay(&mut self, script: &Script) {
         for s in 1..=script.steps {
-            if is_triggered(script, s)
-                && !script.guaranteed_steps.contains(&s)
+            if !script.guaranteed_steps.contains(&s)
                 && !script.on_appearance_end_steps.contains(&s)
-                && let Some(e) = self.executed.get_mut(s)
+                && !script
+                    .effects
+                    .iter()
+                    .any(|e| e.step == s && e.is_projectile())
+                && let Some(ran) = self.once.get_mut(s)
             {
-                *e = false;
+                *ran = false;
             }
         }
-        if self.cursor + 1 < self.results.len() {
-            self.cursor += 1;
+        if script.result_ops.is_empty() && self.current + 1 < self.results.len() {
+            self.current += 1;
         }
     }
 
@@ -588,14 +804,27 @@ impl Run {
     ) -> Vec<Output> {
         let mut out = Vec::new();
         for &step in steps {
-            if step == 0 || step > script.steps || self.executed(step) {
+            if step == 0 || step >= self.executed.len() {
                 continue;
             }
-            if !self.check(script, ctx, step) {
+            let done = match pass {
+                Pass::Note => self.once[step] && !script.is_repeatable(step),
+                Pass::Guaranteed => self.once[step],
+                Pass::Start | Pass::Projectile | Pass::End => false,
+            };
+            if done || !self.check(script, ctx, step) {
                 continue;
+            }
+            let answer = self.execute(script, ctx, step, pass, &mut out);
+            if pass == Pass::Start && answer == EffResult::TERMINATE {
+                self.terminated = true;
+                break;
             }
             self.executed[step] = true;
-            self.execute(script, step, pass, &mut out);
+            self.this_event[step] = true;
+            if matches!(pass, Pass::Note | Pass::Guaranteed) {
+                self.once[step] = true;
+            }
         }
         out
     }
@@ -676,18 +905,20 @@ impl Run {
             8 => ctx.death_blow,
             9 => !ctx.death_blow,
             10 => {
-                // Parameter 58 is an appearance number. Number 0 is this
-                // appearance: the check fails when the same script already
-                // played for the same use of the ability, as for the second
-                // target of an area attack (inferred). Another number is
-                // read as a step of this run (inferred).
+                // Parameter 58 is a step number, and 0 is the step itself.
+                // The check fails when that step already ran for the same
+                // event. The client handles one event for every target in
+                // turn, so a step that asks about itself runs for the first
+                // target only. OpenHero has one run per target, and
+                // `same_appearance_played` stands for the earlier targets
+                // (inferred).
                 let n = c.int(58).unwrap_or(0);
                 if n < 0 || n as usize > script.steps {
                     true
                 } else if n == 0 {
-                    !ctx.same_appearance_played && !self.executed(step)
+                    !ctx.same_appearance_played && !self.this_event[step]
                 } else {
-                    !self.executed(n as usize)
+                    !self.this_event[n as usize]
                 }
             }
             // More enemies: OpenHero does not count them here.
@@ -727,19 +958,24 @@ impl Run {
         }
     }
 
-    fn execute(&mut self, script: &Script, step: usize, pass: Pass, out: &mut Vec<Output>) {
+    /// Runs a step's commands. The answer is the last one that was not OK,
+    /// or OK. A command that does not answer OK does not stop the commands
+    /// after it.
+    fn execute(
+        &mut self,
+        script: &Script,
+        ctx: &Context,
+        step: usize,
+        pass: Pass,
+        out: &mut Vec<Output>,
+    ) -> EffResult {
         for v in script.set_vars.iter().filter(|v| v.step == step) {
             self.vars.insert(v.var_name.clone(), v.value.clone());
         }
-        for (i, r) in script.rolls.iter().enumerate() {
-            if r.step != step || r.choices.is_empty() {
-                continue;
-            }
-            // A weighted pick, seeded by the step and the result count so a
-            // run is repeatable.
+        for r in script.rolls.iter().filter(|r| r.step == step) {
+            // A weighted pick, rolled again each time the step runs.
             let total: i64 = r.choices.iter().map(|(_, w)| (*w).max(1)).sum();
-            let mut pick = (self.results.len() as i64 * 7919 + i as i64 * 104729 + step as i64)
-                .rem_euclid(total.max(1));
+            let mut pick = (self.random() % total.max(1) as u64) as i64;
             for (v, w) in &r.choices {
                 pick -= (*w).max(1);
                 if pick < 0 {
@@ -749,12 +985,19 @@ impl Run {
             }
         }
         for (i, a) in script.actions.iter().enumerate() {
-            if a.step == step && pass == Pass::Normal {
+            if a.step == step && !pass.ending() {
                 out.push(Output::Action(i));
             }
         }
         for (i, f) in script.effects.iter().enumerate() {
             if f.step == step {
+                self.starts.push(EffectStart {
+                    effect: i,
+                    blow: self.blow(),
+                    result: self.result(),
+                    caster_bone: self.caster_bone(f),
+                    target_bone: self.target_bone(f),
+                });
                 out.push(Output::Effect(i));
             }
         }
@@ -776,17 +1019,19 @@ impl Run {
                 out.push(Output::Voice(i));
             }
         }
-        for &(s, op) in &script.result_ops {
-            if s != step {
-                continue;
-            }
+        let mut answer = EffResult::OK;
+        for &(_, op) in script.result_ops.iter().filter(|(s, _)| *s == step) {
             match op {
-                // Get and skip both move the script to the next result
-                // (inferred from their names and the client's result list).
-                epp::GET_NEXT_RESULT | epp::SKIP_NEXT_RESULT
-                    if self.cursor + 1 < self.results.len() =>
-                {
-                    self.cursor += 1;
+                epp::GET_NEXT_RESULT => {
+                    if self.next_result() == EffResult::TERMINATE {
+                        answer = EffResult::TERMINATE;
+                    }
+                }
+                epp::SKIP_NEXT_RESULT => self.skip_result(),
+                epp::REPLAY_APPEARANCE if !pass.ending() && self.may_replay(script) => {
+                    self.replays_left -= 1;
+                    let more = self.start_pass(script, ctx);
+                    out.extend(more);
                 }
                 _ => {}
             }
@@ -796,13 +1041,14 @@ impl Run {
         for h in script.hit_notes.iter().filter(|h| h.step == step) {
             self.pending_notes.push(h.note);
         }
+        answer
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fmt_swtor::gom::epp::{HitNote, PlayFx, StepCondition};
+    use fmt_swtor::gom::epp::{HitNote, PlayAction, PlayFx, RollCmd, StepCondition, Who};
 
     fn fx(step: usize) -> PlayFx {
         PlayFx {
@@ -821,6 +1067,8 @@ mod tests {
             fx_target_role: None,
             caster_bone: None,
             target_bone: None,
+            caster_bone_var: None,
+            target_bone_var: None,
             on_projectile_hit: false,
             on_appearance_end: false,
             projectile_speed: None,
@@ -859,6 +1107,158 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn bolt(step: usize, name: &str) -> PlayFx {
+        PlayFx {
+            projectile_speed: Some(4.0),
+            projectile_name: Some(name.into()),
+            ..fx(step)
+        }
+    }
+
+    fn action(step: usize, name: &str) -> PlayAction {
+        PlayAction {
+            action: name.into(),
+            overlay: false,
+            who: Who::Caster,
+            step,
+            trigger: None,
+            float_87: None,
+            clip_end: None,
+            clip_speed: None,
+        }
+    }
+
+    fn bone_roll(step: usize) -> RollCmd {
+        RollCmd {
+            var_name: "varTargetBone".into(),
+            choices: vec![
+                ("vfx_hip_left".into(), 1),
+                ("vfx_hip_right".into(), 1),
+                ("vfx_head".into(), 2),
+                ("vfx_chest".into(), 6),
+            ],
+            step,
+            trigger: None,
+        }
+    }
+
+    /// A burst in the shape of Hammer Shot and Flurry of Bolts. Each fire
+    /// event 7 rolls a bone and takes a result in step 2. Step 3 then fires
+    /// the miss bolt, step 4 the parry bolt or step 5 the attack bolt. Step 6
+    /// waits on the same event but is not repeatable. Step 7 is the attack
+    /// bolt's impact.
+    fn burst() -> Script {
+        let aimed = PlayFx {
+            target_bone_var: Some("varTargetBone".into()),
+            ..bolt(5, "attackBolt")
+        };
+        Script {
+            steps: 7,
+            effects: vec![
+                bolt(3, "missBolt"),
+                PlayFx {
+                    target_bone: Some("fx_clash".into()),
+                    ..bolt(4, "parryBolt")
+                },
+                aimed,
+                fx(6),
+                fx(7),
+            ],
+            actions: vec![action(1, "Shoot")],
+            rolls: vec![bone_roll(2)],
+            result_ops: vec![(2, epp::GET_NEXT_RESULT)],
+            step_conditions: vec![
+                (3, vec![result_cond(17, &[30, 62, 33, 61])]),
+                (4, vec![result_cond(17, &[53])]),
+                (5, vec![result_cond(18, &[30, 62, 33, 61, 53])]),
+                (7, vec![result_cond(17, &[1, 32]), cond(10)]),
+            ],
+            triggers_oneshot: vec![(7, vec![2, 3, 4, 5, 6])],
+            repeatable_steps: vec![2, 3, 4, 5],
+            projectile_collide_by_name: vec![("attackBolt".into(), vec![7])],
+            ..Default::default()
+        }
+    }
+
+    /// The enemies' ranged basic attack, `epp.flurry.npc.ranged`, with the
+    /// steps that decide how often it shoots, as the game data writes them.
+    /// Steps 1 to 7 have no trigger. Step 1 takes a result, and step 6 or 7
+    /// starts the shoot animation. Steps 9 to 14 fire. Step 22 replays the
+    /// appearance when that animation blends out.
+    fn npc_flurry() -> Script {
+        let droid = |kind: i64| {
+            let mut c = cond(kind);
+            c.int_lists.push((63, vec![11]));
+            c
+        };
+        let off_hand = || {
+            let mut c = cond(25);
+            c.ints = vec![(4, 3), (60, 4)];
+            c.int_lists = vec![(62, vec![2])];
+            c
+        };
+        let aimed = |step: usize| PlayFx {
+            target_bone_var: Some("varTargetBone".into()),
+            ..bolt(step, "attackBolt")
+        };
+        let parried = |step: usize| PlayFx {
+            target_bone: Some("fx_clash".into()),
+            ..bolt(step, "parryBolt")
+        };
+        Script {
+            steps: 22,
+            actions: vec![action(6, "RangeShoot"), action(7, "Attack4")],
+            effects: vec![
+                aimed(9),
+                aimed(10),
+                aimed(11),
+                parried(12),
+                parried(13),
+                parried(14),
+                bolt(16, "reflectBolt"),
+                fx(17),
+                fx(19),
+                fx(21),
+            ],
+            rolls: vec![bone_roll(1)],
+            replays_appearance: true,
+            result_ops: vec![(1, epp::GET_NEXT_RESULT), (22, epp::REPLAY_APPEARANCE)],
+            result_queue_ops: 1,
+            step_conditions: vec![
+                (6, vec![droid(7)]),
+                (7, vec![droid(6)]),
+                (9, vec![result_cond(18, &[53]), droid(7)]),
+                (10, vec![result_cond(18, &[53]), droid(6)]),
+                (11, vec![result_cond(18, &[53]), off_hand()]),
+                (12, vec![result_cond(17, &[53]), droid(7)]),
+                (13, vec![result_cond(17, &[53]), droid(6)]),
+                (14, vec![result_cond(17, &[53]), off_hand()]),
+                (17, vec![result_cond(17, &[1, 63]), cond(9)]),
+                (19, vec![result_cond(17, &[32]), cond(9)]),
+                (21, vec![result_cond(17, &[30, 61, 62])]),
+            ],
+            step_has_trigger: (1..=22).map(|s| (s, s >= 8)).collect(),
+            triggers_oneshot: vec![
+                (0, vec![8]),
+                (2, vec![22]),
+                (7, vec![9, 10, 12, 13]),
+                (50, vec![11, 14]),
+            ],
+            repeatable_steps: vec![9, 10, 11, 12, 13, 14, 22],
+            guaranteed_steps: vec![8, 22],
+            projectile_collide_by_name: vec![
+                ("attackBolt".into(), vec![17, 18, 19, 20, 21]),
+                ("parryBolt".into(), vec![16]),
+            ],
+            projectile_near_by_name: vec![("parryBolt".into(), vec![15])],
+            ..Default::default()
+        }
+    }
+
+    fn acts(out: &[Output]) -> bool {
+        out.iter().any(|o| matches!(o, Output::Action(_)))
     }
 
     /// Force Lightning's channel script, as the game data writes it: step 1
@@ -1011,6 +1411,241 @@ mod tests {
         assert!(run.caster_note(&s, &Context::default(), 7).is_empty());
         // The untriggered step does not run again.
         assert!(run.executed(1));
+    }
+
+    #[test]
+    fn seven_fire_events_launch_seven_bolts_in_one_run() {
+        let s = burst();
+        assert!(s.launches_projectile());
+        let ctx = Context::default();
+        let mut run = Run::new(&s);
+        run.add_results([EffResult::OK; 7]);
+        assert!(acts(&run.start(&s, &ctx)));
+        for shot in 0..7 {
+            let out = effects(&run.caster_note(&s, &ctx, 7));
+            // Step 6 is not repeatable, so its effect plays once.
+            let expected = if shot == 0 { vec![2, 3] } else { vec![2] };
+            assert_eq!(out, expected);
+            assert_eq!(run.take_start(2).map(|l| l.blow), Some(shot));
+        }
+        assert_eq!(run.results_left(), 0);
+    }
+
+    #[test]
+    fn each_shot_takes_the_next_result_and_extra_shots_repeat_the_last() {
+        let s = burst();
+        let ctx = Context::default();
+        let mut run = Run::new(&s);
+        run.add_results([EffResult::OK, EffResult::MISS, EffResult::DEFLECT]);
+        // Before the first shot, the first result is the current one.
+        assert_eq!((run.result(), run.results_left()), (EffResult::OK, 3));
+        run.start(&s, &ctx);
+        let mut fired = Vec::new();
+        for _ in 0..5 {
+            run.caster_note(&s, &ctx, 7);
+            let shot = [0, 1, 2].into_iter().find_map(|i| run.take_start(i));
+            fired.push(shot.map(|l| (l.effect, l.blow, l.result)));
+        }
+        assert_eq!(
+            fired,
+            vec![
+                Some((2, 0, EffResult::OK)),
+                Some((0, 1, EffResult::MISS)),
+                Some((1, 2, EffResult::DEFLECT)),
+                Some((1, 2, EffResult::DEFLECT)),
+                Some((1, 2, EffResult::DEFLECT)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_skipped_result_leaves_the_current_one() {
+        let mut s = burst();
+        s.result_ops = vec![(1, epp::SKIP_NEXT_RESULT), (2, epp::GET_NEXT_RESULT)];
+        let ctx = Context::default();
+        let mut run = Run::new(&s);
+        run.add_results([EffResult::OK, EffResult::MISS]);
+        run.start(&s, &ctx);
+        assert_eq!((run.result(), run.results_left()), (EffResult::OK, 1));
+        assert_eq!(effects(&run.caster_note(&s, &ctx, 7)), vec![0, 3]);
+        assert_eq!((run.result(), run.blow()), (EffResult::MISS, 1));
+    }
+
+    #[test]
+    fn every_bolt_runs_its_collide_steps() {
+        // The collide step is not in the repeatable list.
+        let s = burst();
+        let ctx = Context::default();
+        let mut run = Run::new(&s);
+        run.add_results([EffResult::OK; 3]);
+        run.start(&s, &ctx);
+        for _ in 0..3 {
+            run.caster_note(&s, &ctx, 7);
+        }
+        for _ in 0..3 {
+            let out = run.projectile_collide(&s, &ctx, "attackBolt");
+            assert_eq!(effects(&out), vec![4]);
+        }
+    }
+
+    #[test]
+    fn a_projectile_event_does_not_count_for_the_guaranteed_steps() {
+        let mut s = burst();
+        s.guaranteed_steps = vec![6, 7];
+        let ctx = Context::default();
+        let mut run = Run::new(&s);
+        run.add_result(EffResult::OK);
+        run.start(&s, &ctx);
+        run.caster_note(&s, &ctx, 7);
+        run.projectile_collide(&s, &ctx, "attackBolt");
+        // The note ran step 6. Only the collision ran step 7.
+        assert_eq!(effects(&run.end(&s, &ctx)), vec![4]);
+    }
+
+    #[test]
+    fn an_unnamed_projectile_entry_serves_the_names_without_an_entry() {
+        let mut s = burst();
+        s.projectile_collide_by_name = vec![("parryBolt".into(), vec![6]), ("".into(), vec![7])];
+        let ctx = Context::default();
+        let mut run = Run::new(&s);
+        run.start(&s, &ctx);
+        let mut hit = |name: &str| effects(&run.projectile_collide(&s, &ctx, name));
+        assert_eq!(hit(""), vec![4]);
+        assert_eq!(hit("attackBolt"), vec![4]);
+        assert_eq!(hit("parryBolt"), vec![3]);
+    }
+
+    #[test]
+    fn a_channel_tick_adds_no_bolts() {
+        let mut s = burst();
+        // A second bolt that is not repeatable fires once, ticks or not.
+        s.effects.push(bolt(6, "opener"));
+        let ctx = Context::default();
+        let mut run = Run::new(&s);
+        run.add_result(EffResult::OK);
+        run.start(&s, &ctx);
+        assert_eq!(effects(&run.caster_note(&s, &ctx, 7)), vec![2, 3, 5]);
+        for _ in 0..3 {
+            run.add_result(EffResult::OK);
+            run.replay(&s);
+        }
+        // The ticks left the results for the shots to take.
+        assert_eq!(run.results_left(), 3);
+        assert_eq!(effects(&run.caster_note(&s, &ctx, 7)), vec![2]);
+    }
+
+    #[test]
+    fn the_enemy_flurry_shoots_once_for_each_blow_and_stops() {
+        let s = npc_flurry();
+        let ctx = Context {
+            caster_weapons: vec![(2, 6)],
+            ..Default::default()
+        };
+        for blows in 1..=3 {
+            let mut run = Run::new(&s);
+            run.add_results(vec![EffResult::OK; blows]);
+            let mut out = run.start(&s, &ctx);
+            let mut shots = Vec::new();
+            // The bound only keeps a broken script from looping here.
+            while acts(&out) && shots.len() < 10 {
+                run.caster_note(&s, &ctx, 0);
+                assert_eq!(effects(&run.caster_note(&s, &ctx, 7)), vec![0]);
+                let shot = run.take_start(0).unwrap();
+                assert!(shot.target_bone.is_some());
+                shots.push(shot.blow);
+                // The rifle has no off hand, so event 50 fires nothing.
+                assert!(run.caster_note(&s, &ctx, 50).is_empty());
+                assert_eq!(
+                    effects(&run.projectile_collide(&s, &ctx, "attackBolt")),
+                    vec![7]
+                );
+                assert!(!run.terminated());
+                out = run.caster_note(&s, &ctx, 2);
+            }
+            assert_eq!(shots, (0..blows).collect::<Vec<_>>());
+            assert!(run.terminated());
+            assert!(run.caster_note(&s, &ctx, 2).is_empty());
+            assert!(run.end(&s, &ctx).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_enemy_flurry_fires_the_bolt_of_each_result() {
+        let s = npc_flurry();
+        let ctx = Context::default();
+        let mut run = Run::new(&s);
+        run.add_results([EffResult::DEFLECT, EffResult::OK]);
+        run.start(&s, &ctx);
+        assert_eq!(effects(&run.caster_note(&s, &ctx, 7)), vec![3]);
+        let parried = run.take_start(3).unwrap();
+        assert_eq!(parried.target_bone.as_deref(), Some("fx_clash"));
+        run.caster_note(&s, &ctx, 2);
+        assert_eq!(effects(&run.caster_note(&s, &ctx, 7)), vec![0]);
+    }
+
+    #[test]
+    fn a_replay_that_never_takes_a_result_does_not_loop() {
+        let s = Script {
+            steps: 2,
+            actions: vec![action(1, "Idle")],
+            result_ops: vec![(2, epp::REPLAY_APPEARANCE)],
+            triggers_oneshot: vec![(2, vec![2])],
+            repeatable_steps: vec![2],
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let mut run = Run::new(&s);
+        assert!(acts(&run.start(&s, &ctx)));
+        assert!(run.caster_note(&s, &ctx, 2).is_empty());
+    }
+
+    #[test]
+    fn a_rolled_bone_changes_between_shots_and_between_uses() {
+        let s = burst();
+        let ctx = Context::default();
+        let bone_of_shot = |run: &mut Run| {
+            run.caster_note(&s, &ctx, 7);
+            run.take_start(2).and_then(|l| l.target_bone).unwrap()
+        };
+        let mut run = Run::new(&s);
+        run.start(&s, &ctx);
+        let burst: Vec<String> = (0..500).map(|_| bone_of_shot(&mut run)).collect();
+        let first_shots: Vec<String> = (0..500)
+            .map(|_| {
+                let mut run = Run::new(&s);
+                run.start(&s, &ctx);
+                bone_of_shot(&mut run)
+            })
+            .collect();
+        for bones in [burst, first_shots] {
+            let count = |b: &str| bones.iter().filter(|x| *x == b).count();
+            for (bone, _) in &s.rolls[0].choices {
+                assert!(count(bone) > 0, "{bone} is never hit");
+            }
+            // The chest has six of the ten chances and the left hip has one.
+            assert!(count("vfx_chest") > 2 * count("vfx_hip_left"));
+        }
+    }
+
+    #[test]
+    fn a_bone_variable_wins_over_the_commands_own_bone() {
+        let mut s = burst();
+        s.set_vars.push(epp::SetVarCmd {
+            var_name: "varTargetBone".into(),
+            value: "Head".into(),
+            step: 1,
+        });
+        let mut cmd = bolt(5, "attackBolt");
+        cmd.target_bone = Some("vfx_aim01".into());
+        cmd.caster_bone = Some(" ".into());
+        let mut run = Run::new(&s);
+        assert_eq!(run.target_bone(&cmd).as_deref(), Some("vfx_aim01"));
+        assert_eq!(run.caster_bone(&cmd), None);
+        cmd.target_bone_var = Some("vartargetbone".into());
+        // The variable is not set yet.
+        assert_eq!(run.target_bone(&cmd).as_deref(), Some("vfx_aim01"));
+        run.start(&s, &Context::default());
+        assert_eq!(run.target_bone(&cmd).as_deref(), Some("Head"));
     }
 
     #[test]
