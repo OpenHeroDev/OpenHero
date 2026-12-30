@@ -655,11 +655,14 @@ impl EmitterSim {
             .as_ref()
             .map_or(0.0, |s| s.get(0.0, &mut seed, clk))
             * self.life_mod;
-        let life_for_rot = p
+        // The client reads the starting rotation from the emitter's file, not
+        // from the particle's.
+        let e = &tree.spec;
+        let life_for_rot = e
             .life_span
             .as_ref()
             .map_or(0.0, |s| s.get(0.0, &mut seed, clk));
-        let rot = p
+        let rot = e
             .initial_rotation_2d
             .as_ref()
             .map_or(0.0, |s| {
@@ -6233,6 +6236,38 @@ mod tests {
         // Orientation::Y keeps the up vector aligned with +Y (scaled by FX_TO_METRES = 10).
         assert!((out[2][1] - 10.0).abs() < 1e-4, "up_h.y={}", out[2][1]);
         assert!(out[2][0].abs() < 1e-4 && out[2][2].abs() < 1e-4);
+    }
+
+    /// SWTOR's standard blaster bolt: a strip that is three times as high as
+    /// wide, turned by its emitter so that it lies along the flight.
+    #[test]
+    fn the_emitters_file_sets_the_starting_rotation() {
+        let long_side = |emitter: &str, particle: &str| {
+            let t = tree(
+                &[
+                    ("NumberToEmit", "1"),
+                    ("EmitFrequency", "10"),
+                    ("InitialRotation2D", emitter),
+                ],
+                &[
+                    ("ParticleType", "BILLBOARD_POINT"),
+                    ("LifeSpan", "10"),
+                    ("Size2D", "0.1"),
+                    ("XScale2D", "0.2"),
+                    ("YScale2D", "0.6"),
+                    ("OrientationAxis", "NONE"),
+                    ("InitialRotation2D", particle),
+                ],
+            );
+            let mut sim = EmitterSim::new(t, 0.0, 1, 1.0, [1.0; 4]);
+            let cam = Vec3::new(0.0, 0.0, 2.0);
+            sim.update(0.05, 0.05, frame(), cam, false);
+            let mut out = Vec::new();
+            sim.draw_instances(0.05, frame(), cam, Quat::IDENTITY, &mut out);
+            Vec3::new(out[2][0], out[2][1], out[2][2]).normalize()
+        };
+        assert!(long_side("90", "").dot(Vec3::X).abs() > 0.999);
+        assert!(long_side("", "90").dot(Vec3::Y).abs() > 0.999);
     }
 
     #[test]
