@@ -407,9 +407,12 @@ fn show_cast_bars(
             .look(bar.unit)
             .filter(|_| layout.visible(window, state.get_or_insert_with(|| sources.state())));
         let track = data.cast(bar.unit);
-        let (Some(look), Some(cast), Some(overlay), Some(options)) =
-            (look, track.key(), overlay.as_deref(), layout.options(window))
-        else {
+        let (Some(look), Some(cast), Some(overlay), Some(options)) = (
+            look,
+            track.key(),
+            overlay.as_deref(),
+            layout.options(window),
+        ) else {
             if surface.visible {
                 surface.visible = false;
             }
@@ -676,7 +679,10 @@ mod tests {
         let (mut bar, mut tree) = bar();
         let icon = || Some(Arc::new(Picture::new(52, 52, Vec::new())));
         let mut loads = 0;
-        let next = CastKey { started: 200, ..KEY };
+        let next = CastKey {
+            started: 200,
+            ..KEY
+        };
         for key in [KEY, KEY, next, next] {
             bar.set_icon(&mut tree, key, || {
                 loads += 1;

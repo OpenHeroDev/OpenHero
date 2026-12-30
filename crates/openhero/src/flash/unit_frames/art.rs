@@ -460,7 +460,10 @@ impl Builder<'_> {
             let picture = &self.pictures[i];
             places[i] = packer.place(picture.width, picture.height);
             if places[i].is_none() {
-                log_once(format!("a picture is {} pixels wide, too wide", picture.width));
+                log_once(format!(
+                    "a picture is {} pixels wide, too wide",
+                    picture.width
+                ));
             }
         }
         let height = packer.height().max(1);
@@ -665,7 +668,10 @@ fn read_bitmap<D: AsRef<[u8]>>(
     let (width, height) = (u32::from(bitmap.width), u32::from(bitmap.height));
     let length = width as usize * height as usize * 4;
     if !matches!(bitmap.format, swf::BitmapFormat::Rgb32) {
-        log_once(format!("{movie} has picture {} in an old format", bitmap.id));
+        log_once(format!(
+            "{movie} has picture {} in an old format",
+            bitmap.id
+        ));
         return None;
     }
     let argb = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
@@ -788,18 +794,27 @@ fn read_shape(movie: &str, shape: &swf::Shape) -> RawShape {
                 RawPaint::Bitmap(*id, scale, offset)
             }
             _ => {
-                log_once(format!("{movie} shape {} has a gradient, not drawn", shape.id));
+                log_once(format!(
+                    "{movie} shape {} has a gradient, not drawn",
+                    shape.id
+                ));
                 continue;
             }
         };
         if found.slanted {
-            log_once(format!("{movie} shape {} is not a rectangle, not drawn", shape.id));
+            log_once(format!(
+                "{movie} shape {} is not a rectangle, not drawn",
+                shape.id
+            ));
             continue;
         }
         pieces.push((rect, paint));
     }
     if slanted_line {
-        log_once(format!("{movie} shape {} has a curved line, not drawn", shape.id));
+        log_once(format!(
+            "{movie} shape {} has a curved line, not drawn",
+            shape.id
+        ));
     }
     // Flash draws a shape's lines over its fills.
     pieces.extend(strokes);

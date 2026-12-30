@@ -212,7 +212,12 @@ impl FrameLayout {
     /// window that is not a cast bar.
     pub(crate) fn place(&self, id: WindowId, screen: &HudScreen) -> Option<Placement> {
         let options = self.options(id)?;
-        Some(place(CASTBAR_SIZE, screen.size(), self.global_scale, options))
+        Some(place(
+            CASTBAR_SIZE,
+            screen.size(),
+            self.global_scale,
+            options,
+        ))
     }
 
     /// Whether a cast bar may be shown now. The bar itself still shows only
@@ -602,10 +607,7 @@ mod tests {
         // A numeric entry with an empty value arrives as 0.
         assert_eq!(set(&mut layout, "scale", 0.0).scale, 0.25);
         assert_eq!(set(&mut layout, "alpha", 5.0).alpha, 5.0);
-        assert_eq!(
-            set(&mut layout, "anchorXOffset", -9999.0).x,
-            -9999.0
-        );
+        assert_eq!(set(&mut layout, "anchorXOffset", -9999.0).x, -9999.0);
     }
 
     #[test]
@@ -622,7 +624,11 @@ mod tests {
         let full_hd = screen((1920, 1080));
         let mut layout = shipped();
         layout.apply_all(&anchored(2.0, 82.5, -283.0));
-        layout.apply(&option("TargetCastbar", "enabled", OptionValue::Bool(false)));
+        layout.apply(&option(
+            "TargetCastbar",
+            "enabled",
+            OptionValue::Bool(false),
+        ));
         assert_at(layout.place(id, &full_hd).unwrap(), (82.5, 767.0));
         assert!(!layout.visible(WindowId::TargetCastbar, &PLAYING));
 
@@ -652,10 +658,22 @@ mod tests {
         assert!(layout.visible(id, &PLAYING));
         assert!(!layout.visible(WindowId::TargetOfTargetCastbar, &PLAYING));
         let hiding = [
-            InterfaceState { hud_shown: false, ..PLAYING },
-            InterfaceState { conversation: true, ..PLAYING },
-            InterfaceState { covered: true, ..PLAYING },
-            InterfaceState { character_select: true, ..PLAYING },
+            InterfaceState {
+                hud_shown: false,
+                ..PLAYING
+            },
+            InterfaceState {
+                conversation: true,
+                ..PLAYING
+            },
+            InterfaceState {
+                covered: true,
+                ..PLAYING
+            },
+            InterfaceState {
+                character_select: true,
+                ..PLAYING
+            },
         ];
         for state in hiding {
             assert!(!layout.visible(id, &state), "{state:?} shows the bar");

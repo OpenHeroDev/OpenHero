@@ -359,7 +359,9 @@ impl ClipTree {
     /// The width and height of the clip in its parent, as Flash's `_width`
     /// and `_height` give them. Hidden parts count.
     pub(crate) fn size(&self, id: ClipId) -> Vec2 {
-        let own = self.own_bounds(id).map_or(Vec2::ZERO, |bounds| bounds.size());
+        let own = self
+            .own_bounds(id)
+            .map_or(Vec2::ZERO, |bounds| bounds.size());
         own * self.scale(id).abs()
     }
 
@@ -476,7 +478,12 @@ impl ClipTree {
             Character::Shape(shape) => found.push(shape.bounds),
             Character::Empty => {}
             Character::Sprite(sprite) => {
-                for placement in sprite.frames.get(clip.frame).into_iter().flat_map(|f| f.iter()) {
+                for placement in sprite
+                    .frames
+                    .get(clip.frame)
+                    .into_iter()
+                    .flat_map(|f| f.iter())
+                {
                     if let Some(child) = child_of(&clip.children, placement) {
                         let place = self.get(child)?.place;
                         found.extend(self.own_bounds(child).map(|b| place.rect(b)));
@@ -564,9 +571,7 @@ impl ClipTree {
                     }
                     if let Some(child) = child {
                         self.paint_clip(child, inner, view, list);
-                    } else if let Character::Shape(shape) =
-                        library.character(placement.character)
-                    {
+                    } else if let Character::Shape(shape) = library.character(placement.character) {
                         inner.place = inside.place.then(place);
                         inner.tint = inside.tint.then(tint);
                         let grid = grid.filter(|_| place == Place::IDENTITY);
@@ -582,7 +587,14 @@ impl ClipTree {
             let rect = Rect::from_corners(Vec2::ZERO, picture.size());
             let own = Texture::Own(list.pictures.len());
             list.pictures.push(picture.clone());
-            push_item(list, inside, inside.place.rect(rect), own, rect, [Cuts::NONE; 2]);
+            push_item(
+                list,
+                inside,
+                inside.place.rect(rect),
+                own,
+                rect,
+                [Cuts::NONE; 2],
+            );
         }
         if let Some(label) = &mut clip.label {
             // A label is drawn at its size on the screen and is never
@@ -646,7 +658,14 @@ fn paint_shape(shape: &Shape, inside: Inherited, grid: Option<(Rect, Vec2)>, lis
                     add: Vec4::ZERO,
                 });
                 let flat = Inherited { tint, ..inside };
-                push_item(list, flat, rect, Texture::Flat, Rect::default(), [Cuts::NONE; 2]);
+                push_item(
+                    list,
+                    flat,
+                    rect,
+                    Texture::Flat,
+                    Rect::default(),
+                    [Cuts::NONE; 2],
+                );
             }
             Paint::Atlas(part) => {
                 let cuts = grid.map_or([Cuts::NONE; 2], |(grid, scale)| {

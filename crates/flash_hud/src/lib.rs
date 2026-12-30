@@ -2282,8 +2282,8 @@ impl FlashHud {
     }
 
     fn record_layout_change(&self, bucket: &str, option: &str, value: &Value) {
-        let wanted = HOST_DRAWN_WINDOWS.contains(&bucket)
-            || (bucket == "Global" && option == "GlobalScale");
+        let wanted =
+            HOST_DRAWN_WINDOWS.contains(&bucket) || (bucket == "Global" && option == "GlobalScale");
         if !self.host_draws_windows || !wanted {
             return;
         }

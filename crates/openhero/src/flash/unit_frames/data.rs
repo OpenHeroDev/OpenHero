@@ -1207,10 +1207,7 @@ pub(crate) fn npc_plate_wanted(game: &crate::Game, index: usize) -> bool {
     let (enemy, _) = npc_attitude(game, npc);
     !npc.phased_out
         && npc.screen_name.is_some()
-        && plate_wanted(
-            &game.menu.gameplay,
-            npc_plate_state(game, index, enemy),
-        )
+        && plate_wanted(&game.menu.gameplay, npc_plate_state(game, index, enemy))
 }
 
 #[cfg(test)]
@@ -1245,7 +1242,11 @@ mod tests {
     #[test]
     fn a_cast_fills_and_a_channel_empties() {
         let mut track = CastTrack::default();
-        assert!(step(&mut track, Some(cast(1_000, 3_000, 2_000, false)), 1_000));
+        assert!(step(
+            &mut track,
+            Some(cast(1_000, 3_000, 2_000, false)),
+            1_000
+        ));
         assert_eq!((track.name(), track.icon()), ("Bolt", "bolt"));
         let look = track.look(1_500.0).unwrap();
         close(look.value, 0.5);
@@ -1439,7 +1440,10 @@ mod tests {
         let f = RelationFacts::default();
         let enemy = RelationFacts { enemy: true, ..f };
         assert_eq!(relation(f), Relation::Green);
-        assert_eq!(relation(RelationFacts { player: true, ..f }), Relation::DarkBlue);
+        assert_eq!(
+            relation(RelationFacts { player: true, ..f }),
+            Relation::DarkBlue
+        );
         assert_eq!(relation(enemy), Relation::Yellow);
         assert_eq!(
             relation(RelationFacts {
@@ -1471,7 +1475,13 @@ mod tests {
             }),
             Relation::LightBlue
         );
-        assert_eq!(relation(RelationFacts { dead: true, ..enemy }), Relation::Gray);
+        assert_eq!(
+            relation(RelationFacts {
+                dead: true,
+                ..enemy
+            }),
+            Relation::Gray
+        );
     }
 
     #[test]
@@ -1492,10 +1502,22 @@ mod tests {
         assert!(plate_wanted(&o, dead_target));
         o.nameplate_show_enemy_npcs = true;
         assert!(plate_wanted(&o, enemy));
-        assert!(!plate_wanted(&o, PlateState { dead: true, ..enemy }));
+        assert!(!plate_wanted(
+            &o,
+            PlateState {
+                dead: true,
+                ..enemy
+            }
+        ));
         o.nameplate_always_show = false;
         assert!(!plate_wanted(&o, enemy));
-        assert!(plate_wanted(&o, PlateState { damaged: true, ..enemy }));
+        assert!(plate_wanted(
+            &o,
+            PlateState {
+                damaged: true,
+                ..enemy
+            }
+        ));
     }
 
     #[test]
@@ -1584,7 +1606,10 @@ mod tests {
         badges.dedup();
         assert_eq!(badges.len(), 16);
         assert_eq!(class_badge("force_wizard"), class_badge("sage"));
-        assert_eq!(class_badge("sage"), Some((5, [251.0 / 255.0, 227.0 / 255.0, 0.0])));
+        assert_eq!(
+            class_badge("sage"),
+            Some((5, [251.0 / 255.0, 227.0 / 255.0, 0.0]))
+        );
         assert_eq!(class_badge("rancor"), None);
     }
 }

@@ -149,7 +149,11 @@ fn load_kit(
     // The graphics card gets the only copy of the atlas.
     let pixels = std::mem::take(&mut loaded.art.atlas.rgba);
     let atlas = images.add(sheet_image(size, pixels, RenderAssetUsages::RENDER_WORLD));
-    let blank = images.add(sheet_image((1, 1), vec![0; 4], RenderAssetUsages::RENDER_WORLD));
+    let blank = images.add(sheet_image(
+        (1, 1),
+        vec![0; 4],
+        RenderAssetUsages::RENDER_WORLD,
+    ));
     commands.insert_resource(FrameKit {
         game: loaded.game,
         art: Arc::new(loaded.art),
@@ -357,9 +361,17 @@ pub(crate) fn draw_surfaces(
                 let list = surface.tree.paint(view);
                 surface.painted.view = Some(view);
                 let had_material = surface.painted.material.is_some();
-                update_material(&mut surface.painted, &list, &kit, &mut materials, &mut images);
+                update_material(
+                    &mut surface.painted,
+                    &list,
+                    &kit,
+                    &mut materials,
+                    &mut images,
+                );
                 if !had_material && let Some(material) = &surface.painted.material {
-                    commands.entity(entity).insert(MaterialNode(material.clone()));
+                    commands
+                        .entity(entity)
+                        .insert(MaterialNode(material.clone()));
                 }
             }
         }

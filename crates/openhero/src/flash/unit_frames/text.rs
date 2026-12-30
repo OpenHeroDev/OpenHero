@@ -67,7 +67,10 @@ impl Font {
             // The third version of the tag has 20 times finer outlines.
             let em = if font.version >= 3 { 20480.0 } else { 1024.0 };
             let (ascent, descent) = font.layout.as_ref().map_or((0.8, 0.2), |layout| {
-                (f32::from(layout.ascent) / em, f32::from(layout.descent) / em)
+                (
+                    f32::from(layout.ascent) / em,
+                    f32::from(layout.descent) / em,
+                )
             });
             return Ok(Self {
                 ascent,
@@ -396,7 +399,10 @@ impl TextLayout {
         let area = ink.inflate(margin);
         let size = area.size();
         if !(size.x >= 1.0 && size.y >= 1.0 && size.x <= MAX_SIDE && size.y <= MAX_SIDE) {
-            log_once(format!("a label of {} by {} pixels was left out", size.x, size.y));
+            log_once(format!(
+                "a label of {} by {} pixels was left out",
+                size.x, size.y
+            ));
             return None;
         }
         let (width, height) = (size.x as usize, size.y as usize);
@@ -424,10 +430,11 @@ impl TextLayout {
         });
         let mut rgba = Vec::with_capacity(width * height * 4);
         for (i, cover) in ink.iter().enumerate() {
-            let (glow_colour, glow_alpha) = glow.as_ref().map_or(([0; 3], 0.0), |(glow, spread)| {
-                let alpha = glow.alpha * (spread[i] * glow.strength).clamp(0.0, 1.0);
-                (glow.colour, alpha * (1.0 - cover))
-            });
+            let (glow_colour, glow_alpha) =
+                glow.as_ref().map_or(([0; 3], 0.0), |(glow, spread)| {
+                    let alpha = glow.alpha * (spread[i] * glow.strength).clamp(0.0, 1.0);
+                    (glow.colour, alpha * (1.0 - cover))
+                });
             for c in 0..3 {
                 let ink = f32::from(self.colour[c]) * cover;
                 let edge = f32::from(glow_colour[c]) * glow_alpha;
@@ -497,7 +504,10 @@ fn read_markup(text: &str, size: Option<f32>) -> Vec<Vec<(u16, f32)>> {
         if c == '<'
             && let Some(end) = rest.find('>')
         {
-            let tag = rest[1..end].trim().trim_end_matches('/').to_ascii_lowercase();
+            let tag = rest[1..end]
+                .trim()
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
             let name = tag.split_whitespace().next().unwrap_or_default();
             match name {
                 "br" => lines.push(Vec::new()),
@@ -806,9 +816,15 @@ pub(super) mod tests {
         assert_eq!(&edge[..3], &[0, 0, 0]);
         assert!(edge[3] > 100);
         style.glow = None;
-        let (bare, _) = TextLayout::new(&font, &style, "a").draw(&font, 1.0).unwrap();
+        let (bare, _) = TextLayout::new(&font, &style, "a")
+            .draw(&font, 1.0)
+            .unwrap();
         assert_eq!((bare.width, bare.height), (10, 10));
-        assert!(TextLayout::new(&font, &style, "").draw(&font, 1.0).is_none());
+        assert!(
+            TextLayout::new(&font, &style, "")
+                .draw(&font, 1.0)
+                .is_none()
+        );
     }
 
     #[test]

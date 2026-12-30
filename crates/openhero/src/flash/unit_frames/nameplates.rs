@@ -204,11 +204,7 @@ struct PlatePoints {
 impl PlatePoints {
     /// The names of the points in the order SWTOR looks for them, in the lower
     /// case the skeletons are kept in.
-    const NAMES: [&str; 3] = [
-        "attach_nameplate",
-        "attach_nameplate_fallback",
-        "nameplate",
-    ];
+    const NAMES: [&str; 3] = ["attach_nameplate", "attach_nameplate_fallback", "nameplate"];
 
     /// The height over the feet in metres, before the body's own scale.
     /// `skeleton` is what `compiled` was made from.
@@ -230,8 +226,7 @@ impl PlatePoints {
             .and_then(|&bone| skeleton.world_transforms().get(bone).copied())
             .map(|place| place[3][1] * viewer::model::GR2_TO_METRES)
             .filter(|height| height.is_finite() && *height > 0.1);
-        self.heights
-            .insert(key, (Arc::downgrade(compiled), height));
+        self.heights.insert(key, (Arc::downgrade(compiled), height));
         height
     }
 }
