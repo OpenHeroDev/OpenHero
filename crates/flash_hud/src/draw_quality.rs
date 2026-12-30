@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use ruffle_core::Player;
 use ruffle_render::quality::StageQuality;
-use ruffle_render_wgpu::backend::DrawnFrame;
+use ruffle_render_wgpu::backend::{DrawnFrame, FullReason};
 
+use crate::redraw_cause::RedrawCause;
 use crate::{gpu_blit::GpuBlitter, gpu_clock::GpuClock, hud_quality, hud_renderer};
 
 /// When a movie is drawn with less anti-aliasing: while its picture has kept
@@ -122,6 +123,8 @@ pub(crate) struct RedrawStats {
     switches: u32,
     /// The measured GPU times, by quality.
     took: Vec<(StageQuality, Vec<Duration>)>,
+    /// How many full redraws each reason caused.
+    full_for: Vec<(FullReason, u32)>,
 }
 
 impl RedrawStats {
@@ -135,6 +138,7 @@ impl RedrawStats {
             covered: 0.0,
             switches: 0,
             took: Vec::new(),
+            full_for: Vec::new(),
         }
     }
 
@@ -145,6 +149,14 @@ impl RedrawStats {
             Some(_) => self.partial += 1,
         }
         self.covered += share.unwrap_or(1.0);
+    }
+
+    /// Why the last redraw covered the whole picture.
+    pub fn full_because(&mut self, reason: FullReason) {
+        match self.full_for.iter_mut().find(|(r, _)| *r == reason) {
+            Some((_, count)) => *count += 1,
+            None => self.full_for.push((reason, 1)),
+        }
     }
 
     pub fn switched(&mut self) {
@@ -178,6 +190,9 @@ impl RedrawStats {
             100.0 * stats.covered / f64::from(redraws.max(1)),
             stats.switches,
         );
+        for (reason, count) in &stats.full_for {
+            line += &format!(" {count} full redraws had the reason {reason:?}.");
+        }
         for (quality, times) in &mut stats.took {
             times.sort();
             let ms = |took: Duration| took.as_secs_f64() * 1000.0;
@@ -330,6 +345,8 @@ pub(crate) struct DrawQuality {
     /// `None` when the GPU cannot tell how long a draw takes.
     clock: Option<GpuClock>,
     stats: RedrawStats,
+    /// Names what the redraws are for, when that was asked for.
+    pub(crate) cause: RedrawCause,
     /// The movie's share of [`gpu_ms_per_second`].
     cost: Arc<Mutex<GpuCost>>,
 }
@@ -353,6 +370,7 @@ impl DrawQuality {
             motion: MotionQuality::default(),
             clock: blitter.and_then(GpuBlitter::clock),
             stats: RedrawStats::new(Instant::now()),
+            cause: RedrawCause::from_env(),
             cost: GPU_COSTS.add(Instant::now()),
         }
     }
@@ -380,6 +398,9 @@ impl DrawQuality {
         let Some(frame) = renderer.take_drawn_frame() else {
             return false;
         };
+        if let Some(reason) = renderer.take_full_reason() {
+            self.stats.full_because(reason);
+        }
         locked(&self.cost).redrawn(Instant::now());
         let size = renderer.target().size;
         self.stats.redrawn(match frame {
@@ -389,6 +410,7 @@ impl DrawQuality {
                     / (f64::from(size.width) * f64::from(size.height)).max(1.0),
             ),
         });
+        self.cause.drawn(player, frame, [size.width, size.height]);
         // Without a clock the movie plays it safe.
         let slow = self.clock.as_ref().is_none_or(GpuClock::is_slow);
         let lower = may_lower && !self.fixed && self.motion.drawn(Instant::now(), slow);
@@ -429,6 +451,9 @@ impl DrawQuality {
         let now = Instant::now();
         if self.stats.is_due(now) {
             eprintln!("{}", self.stats.report(self.name, self.current, now));
+            if let Some(line) = self.cause.report(self.name) {
+                eprintln!("{line}");
+            }
         }
     }
 }
@@ -547,6 +572,7 @@ mod tests {
         let now = start + Duration::from_secs(15);
         assert!(stats.is_due(now));
         stats.redrawn(None);
+        stats.full_because(FullReason::MostOfStage);
         stats.redrawn(Some(0.5));
         stats.redrawn(Some(0.0));
         stats.switched();
@@ -557,6 +583,10 @@ mod tests {
         let line = stats.report("The HUD", StageQuality::High, now);
         assert!(line.contains("0.2 times a second"), "{line}");
         assert!(line.contains("1 full redraws and 2 partial ones"), "{line}");
+        assert!(
+            line.contains("1 full redraws had the reason MostOfStage."),
+            "{line}"
+        );
         assert!(line.contains("50% of the screen"), "{line}");
         assert!(line.contains("changed 1 times"), "{line}");
         assert!(

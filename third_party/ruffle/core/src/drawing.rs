@@ -317,6 +317,15 @@ impl Drawing {
         Some(handle.clone())
     }
 
+    /// OpenHero patch: the address of the shape the renderer made from this
+    /// drawing, or `None` before it was drawn. It changes when a script draws
+    /// the shape again, even if the new shape looks the same.
+    pub fn shape_address(&self) -> Option<usize> {
+        self.render_handle
+            .get()
+            .map(|handle| std::sync::Arc::as_ptr(&handle.0).cast::<()>() as usize)
+    }
+
     pub fn render(&self, context: &mut RenderContext) {
         if let Some(handle) = self.register_or_replace(context.renderer) {
             context

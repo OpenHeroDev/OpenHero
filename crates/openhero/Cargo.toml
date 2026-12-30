@@ -37,6 +37,9 @@ openhero_state.workspace = true
 viewer_area.workspace = true
 viewer_combat.workspace = true
 flash_hud = { path = "../flash_hud", optional = true }
+# Reads the game's interface movies for the cast bars and nameplates.
+swf = { path = "../../third_party/ruffle/swf", default-features = false, optional = true }
+miniz_oxide = { workspace = true, optional = true }
 # The first loading screen's picture, a JPEG beside the game's client.
 image.workspace = true
 # The SWTOR icon on the window and taskbar, read from the install's client.
@@ -68,7 +71,7 @@ naga = "29.0.4"
 # SWTOR's own HUD, run in Ruffle. Built by default; shown when
 # OPENHERO_FLASH_HUD is set.
 default = ["flash_hud"]
-flash_hud = ["dep:flash_hud"]
+flash_hud = ["dep:flash_hud", "dep:swf", "dep:miniz_oxide"]
 
 [lints]
 workspace = true

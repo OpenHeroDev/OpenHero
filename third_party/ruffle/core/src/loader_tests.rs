@@ -3,10 +3,13 @@
 
 use crate::PlayerBuilder;
 use crate::backend::navigator::{NullExecutor, NullNavigatorBackend};
-use crate::external::{call_avm1_path, get_avm1_path};
+use crate::config::ScaleformConfig;
+use crate::display_object::{DisplayObject, TDisplayObject, TDisplayObjectContainer};
+use crate::external::{Value as HostValue, call_avm1_path, get_avm1_path, set_avm1_path};
 use crate::limits::ExecutionLimit;
 use crate::loader::LoaderStatus;
 use crate::player::Player;
+use crate::string::WStr;
 use crate::tag_utils::SwfMovieData;
 use std::sync::{Arc, Mutex};
 use swf::avm1::types::{Action, DefineFunction, Value};
@@ -74,6 +77,30 @@ fn movie(tags: &[Tag<'_>]) -> Vec<u8> {
     out
 }
 
+/// Puts the clip `id` on the timeline at depth 1. With `clip_depth` it is the
+/// mask of a clip layer.
+fn place(id: u16, name: &str, clip_depth: Option<u16>) -> Tag<'_> {
+    Tag::PlaceObject(Box::new(PlaceObject {
+        version: 2,
+        action: PlaceObjectAction::Place(id),
+        depth: 1,
+        matrix: None,
+        color_transform: None,
+        ratio: None,
+        name: Some(SwfStr::from_utf8_str(name)),
+        clip_depth,
+        class_name: None,
+        filters: None,
+        background_color: None,
+        blend_mode: None,
+        clip_actions: None,
+        has_image: false,
+        is_bitmap_cached: None,
+        is_visible: None,
+        amf_data: None,
+    }))
+}
+
 /// A movie with one clip, `bar`, whose class `Bar` sets `ready` to 1 as it is
 /// made and adds 1 in its `onLoad`, after `padding` clips nothing uses: enough
 /// of them, and the movie takes more than one step to read.
@@ -136,28 +163,19 @@ fn child_movie(padding: u16) -> Vec<u8> {
             id: 1,
             action_data: &init,
         },
-        Tag::PlaceObject(Box::new(PlaceObject {
-            version: 2,
-            action: PlaceObjectAction::Place(1),
-            depth: 1,
-            matrix: None,
-            color_transform: None,
-            ratio: None,
-            name: Some(SwfStr::from_utf8_str("bar")),
-            clip_depth: None,
-            class_name: None,
-            filters: None,
-            background_color: None,
-            blend_mode: None,
-            clip_actions: None,
-            has_image: false,
-            is_bitmap_cached: None,
-            is_visible: None,
-            amf_data: None,
-        })),
+        place(1, "bar", None),
         Tag::ShowFrame,
     ]);
     movie(&tags)
+}
+
+/// The switch is set for one player only, because the tests run side by side
+/// and some of them need a player without it.
+fn scaleform() -> ScaleformConfig {
+    ScaleformConfig {
+        load_order: true,
+        ..Default::default()
+    }
 }
 
 /// Loads the child movie into `_root.window.target`, then runs `after`. When
@@ -166,7 +184,6 @@ fn child_movie(padding: u16) -> Vec<u8> {
 /// With `close_window`, the window goes once the child's file is there but
 /// not read yet.
 fn load_child(folder: &str, after: &[Action<'_>], close_window: bool) -> Arc<Mutex<Player>> {
-    crate::loader::SCALEFORM_LOAD_ORDER.store(true, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("{folder}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let padding = if close_window { 20_000 } else { 0 };
@@ -244,6 +261,7 @@ fn load_child(folder: &str, after: &[Action<'_>], close_window: bool) -> Arc<Mut
         .with_navigator(NullNavigatorBackend::with_base_path(&dir, &executor).unwrap())
         .with_movie(SwfMovieData::from_data(&root, url, None, None).unwrap())
         .with_autoplay(true)
+        .with_scaleform_config(scaleform())
         .build();
     let mut closed = false;
     for _ in 0..5 {
@@ -310,4 +328,356 @@ fn closing_a_window_calls_off_loads_inside_it() {
         read(&player, "_root", "arrived").as_deref(),
         Some("Undefined")
     );
+}
+
+/// `object.name = value`, where `object` is a path from `_root`, as in
+/// `window.spin`.
+fn set<'a>(object: &'a str, name: &'a str, value: Vec<Action<'a>>) -> Vec<Action<'a>> {
+    let mut out = vec![text(object), Action::GetVariable, text(name)];
+    out.extend(value);
+    out.push(Action::SetMember);
+    out
+}
+
+/// A player whose root holds `window`, and in it two attached clips:
+/// - `spin` has 100 frames and adds 1 to its `count` in each onEnterFrame.
+/// - `holder` has the clip `layer`, a copy of `spin` without the counter, as
+///   the mask of a clip layer.
+///
+/// `_global.noInvisibleAdvance` gets the value `global`, if there is one.
+/// `after` runs at the end of the root's script.
+fn window_player(
+    config: ScaleformConfig,
+    global: Option<Action<'_>>,
+    after: &[Action<'_>],
+) -> Arc<Mutex<Player>> {
+    let count_up = code(&[
+        text("this"),
+        Action::GetVariable,
+        text("count"),
+        text("this"),
+        Action::GetVariable,
+        text("count"),
+        Action::GetMember,
+        number(1),
+        Action::Add2,
+        Action::SetMember,
+    ]);
+    let attach = |name: &str| {
+        call(
+            "window",
+            "attachMovie",
+            vec![
+                number(if name == "spin" { 1 } else { 2 }),
+                text(name),
+                text(name),
+            ],
+            3,
+        )
+    };
+
+    let mut script = Vec::new();
+    if let Some(value) = global {
+        script.extend(set("_global", "noInvisibleAdvance", vec![value]));
+    }
+    script.extend(call(
+        "_root",
+        "createEmptyMovieClip",
+        vec![number(1), text("window")],
+        2,
+    ));
+    script.extend(attach("spin"));
+    script.extend(attach("holder"));
+    script.extend(set("window.spin", "count", vec![number(0)]));
+    script.extend(set(
+        "window.spin",
+        "onEnterFrame",
+        vec![function(None, &count_up)],
+    ));
+    script.extend_from_slice(after);
+    let script = code(&script);
+
+    let export = |id, name| ExportedAsset {
+        id,
+        name: SwfStr::from_utf8_str(name),
+    };
+    let root = movie(&[
+        Tag::DefineSprite(Sprite {
+            id: 1,
+            num_frames: 100,
+            tags: (0..100).map(|_| Tag::ShowFrame).collect(),
+        }),
+        Tag::DefineSprite(Sprite {
+            id: 2,
+            num_frames: 1,
+            tags: vec![place(1, "layer", Some(5)), Tag::ShowFrame],
+        }),
+        Tag::ExportAssets(vec![export(1, "spin"), export(2, "holder")]),
+        Tag::DoAction(&script),
+        Tag::ShowFrame,
+    ]);
+    let url = "file:///window.swf".to_string();
+    let player = PlayerBuilder::new()
+        .with_movie(SwfMovieData::from_data(&root, url, None, None).unwrap())
+        .with_autoplay(true)
+        .with_scaleform_config(config)
+        .build();
+    run_frames(&player, 3);
+    player
+}
+
+fn asks_for_it() -> Option<Action<'static>> {
+    Some(push(Value::Bool(true)))
+}
+
+fn run_frames(player: &Arc<Mutex<Player>>, frames: usize) {
+    let mut player = player.lock().unwrap();
+    for _ in 0..frames {
+        player.preload(&mut ExecutionLimit::none());
+        player.run_frame();
+    }
+}
+
+fn show(player: &Arc<Mutex<Player>>, path: &str, visible: bool) {
+    let mut player = player.lock().unwrap();
+    let found = player.mutate_with_update_context(|context| {
+        set_avm1_path(context, path, "_visible", HostValue::Bool(visible))
+    });
+    assert!(found, "there is no {path}");
+}
+
+/// A number on the object at `path`. It is NaN, which equals nothing, when
+/// there is no such number.
+fn read_number(player: &Arc<Mutex<Player>>, path: &str, name: &str) -> f64 {
+    read(player, path, name)
+        .and_then(|value| {
+            value
+                .strip_prefix("Number(")?
+                .strip_suffix(')')?
+                .parse()
+                .ok()
+        })
+        .unwrap_or(f64::NAN)
+}
+
+/// How many frames the clip at `path` moves on while the movie runs three.
+fn frames_moved(player: &Arc<Mutex<Player>>, path: &str) -> f64 {
+    let before = read_number(player, path, "_currentframe");
+    run_frames(player, 3);
+    read_number(player, path, "_currentframe") - before
+}
+
+/// The counter and the timeline frame of `spin`.
+fn spin(player: &Arc<Mutex<Player>>) -> (f64, f64) {
+    (
+        read_number(player, "_root.window.spin", "count"),
+        read_number(player, "_root.window.spin", "_currentframe"),
+    )
+}
+
+#[test]
+fn hidden_clip_stops_and_continues() {
+    let player = window_player(scaleform(), asks_for_it(), &[]);
+    let (count, frame) = spin(&player);
+    assert!(count > 0.0 && frame > 1.0, "{count} {frame}");
+
+    show(&player, "_root.window", false);
+    run_frames(&player, 3);
+    assert_eq!(spin(&player), (count, frame));
+
+    // It goes on where it stopped and does not make up the missed frames.
+    show(&player, "_root.window", true);
+    run_frames(&player, 2);
+    assert_eq!(spin(&player), (count + 2.0, frame + 2.0));
+
+    // Its own `_visible` counts as well.
+    show(&player, "_root.window.spin", false);
+    run_frames(&player, 3);
+    assert_eq!(spin(&player), (count + 2.0, frame + 2.0));
+}
+
+#[test]
+fn transparent_clip_keeps_running() {
+    let player = window_player(
+        scaleform(),
+        asks_for_it(),
+        &set("window", "_alpha", vec![number(0)]),
+    );
+    let (count, frame) = spin(&player);
+    run_frames(&player, 3);
+    assert_eq!(spin(&player), (count + 3.0, frame + 3.0));
+}
+
+#[test]
+fn hidden_clip_runs_when_the_movie_does_not_ask() {
+    for global in [None, Some(push(Value::Bool(false)))] {
+        let player = window_player(scaleform(), global, &[]);
+        let (count, frame) = spin(&player);
+        show(&player, "_root.window", false);
+        run_frames(&player, 3);
+        assert_eq!(spin(&player), (count + 3.0, frame + 3.0));
+    }
+}
+
+#[test]
+fn hidden_clip_runs_without_the_scaleform_switch() {
+    let player = window_player(ScaleformConfig::default(), asks_for_it(), &[]);
+    let (count, frame) = spin(&player);
+    show(&player, "_root.window", false);
+    run_frames(&player, 3);
+    assert_eq!(spin(&player), (count + 3.0, frame + 3.0));
+}
+
+#[test]
+fn hidden_clip_obeys_goto() {
+    let player = window_player(scaleform(), asks_for_it(), &[]);
+    show(&player, "_root.window", false);
+    let (count, _) = spin(&player);
+    player
+        .lock()
+        .unwrap()
+        .mutate_with_update_context(|context| {
+            call_avm1_path(
+                context,
+                "_root.window.spin",
+                "gotoAndStop",
+                vec![HostValue::Number(40.0)],
+            );
+        });
+    assert_eq!(spin(&player), (count, 40.0));
+    run_frames(&player, 3);
+    assert_eq!(spin(&player), (count, 40.0));
+
+    show(&player, "_root.window", true);
+    run_frames(&player, 2);
+    assert_eq!(spin(&player), (count + 2.0, 40.0));
+}
+
+/// A movie loaded into a hidden window still sets up its clips. `ready` is 1
+/// after the constructor of `bar`, and 2 after its `onLoad`.
+#[test]
+fn hidden_clip_still_gets_on_load() {
+    let mut hide = set(
+        "_global",
+        "noInvisibleAdvance",
+        vec![push(Value::Bool(true))],
+    );
+    hide.extend(set("window", "_visible", vec![push(Value::Bool(false))]));
+    let player = load_child("ruffle-hidden-load", &hide, false);
+    assert_eq!(
+        read(&player, "_root.window", "_visible").as_deref(),
+        Some("Bool(false)")
+    );
+    assert_eq!(
+        read(&player, "_root", "ready").as_deref(),
+        Some("Number(2.0)")
+    );
+}
+
+/// The same for a clip that a script attaches: it gets its `onLoad` and
+/// stands on its first frame.
+#[test]
+fn clip_attached_under_a_hidden_clip_is_set_up() {
+    let on_load = code(&[
+        text("_root"),
+        Action::GetVariable,
+        text("loaded"),
+        number(1),
+        Action::SetMember,
+    ]);
+    let mut after = set("window", "_visible", vec![push(Value::Bool(false))]);
+    after.extend(call(
+        "window",
+        "attachMovie",
+        vec![number(3), text("late"), text("holder")],
+        3,
+    ));
+    after.extend(set("window.late", "onLoad", vec![function(None, &on_load)]));
+    let player = window_player(scaleform(), asks_for_it(), &after);
+    assert_eq!(read_number(&player, "_root", "loaded"), 1.0);
+    // `layer` is what the first frame of `holder` places.
+    assert_eq!(
+        read_number(&player, "_root.window.late.layer", "_currentframe"),
+        1.0
+    );
+}
+
+fn child_named<'gc>(parent: DisplayObject<'gc>, name: &str) -> Option<DisplayObject<'gc>> {
+    parent
+        .as_container()?
+        .child_by_name(WStr::from_units(name.as_bytes()), true)
+}
+
+/// `unloadMovie` makes a clip new again, and only the frame loop runs it then.
+/// That first run must come even while the clip is hidden.
+#[test]
+fn hidden_clip_never_misses_its_first_run() {
+    let player = window_player(scaleform(), asks_for_it(), &[]);
+    show(&player, "_root.window", false);
+    let initialized = || {
+        player
+            .lock()
+            .unwrap()
+            .mutate_with_update_context(|context| {
+                context
+                    .stage
+                    .root_clip()
+                    .and_then(|root| child_named(root, "window"))
+                    .and_then(|window| child_named(window, "spin"))
+                    .and_then(|spin| spin.as_movie_clip())
+                    .map(|spin| spin.initialized())
+            })
+    };
+    assert_eq!(initialized(), Some(true));
+    player
+        .lock()
+        .unwrap()
+        .mutate_with_update_context(|context| {
+            call_avm1_path(context, "_root.window.spin", "unloadMovie", Vec::new());
+        });
+    assert_eq!(initialized(), Some(false));
+    run_frames(&player, 1);
+    assert_eq!(initialized(), Some(true));
+}
+
+/// An invisible mask still cuts the picture, so it keeps moving, and so do
+/// the clips inside it.
+#[test]
+fn hidden_mask_keeps_moving() {
+    let mut mask = call(
+        "_root",
+        "createEmptyMovieClip",
+        vec![number(2), text("content")],
+        2,
+    );
+    mask.extend(call(
+        "content",
+        "setMask",
+        vec![text("window"), Action::GetVariable],
+        1,
+    ));
+    let player = window_player(scaleform(), asks_for_it(), &mask);
+    show(&player, "_root.window", false);
+    assert_eq!(frames_moved(&player, "_root.window.spin"), 3.0);
+
+    // Without the mask it is an ordinary hidden clip.
+    player
+        .lock()
+        .unwrap()
+        .mutate_with_update_context(|context| {
+            call_avm1_path(context, "_root.content", "setMask", vec![HostValue::Null]);
+        });
+    assert_eq!(frames_moved(&player, "_root.window.spin"), 0.0);
+}
+
+/// The mask of a clip layer is drawn with its parent, so it keeps moving
+/// until the parent is hidden.
+#[test]
+fn hidden_clip_layer_mask_moves_with_its_parent() {
+    let player = window_player(scaleform(), asks_for_it(), &[]);
+    show(&player, "_root.window.holder.layer", false);
+    assert_eq!(frames_moved(&player, "_root.window.holder.layer"), 3.0);
+
+    show(&player, "_root.window", false);
+    assert_eq!(frames_moved(&player, "_root.window.holder.layer"), 0.0);
 }

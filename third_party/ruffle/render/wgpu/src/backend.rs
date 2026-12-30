@@ -2,9 +2,13 @@ use crate::buffer_builder::BufferBuilder;
 use crate::buffer_pool::{BufferPool, TexturePool};
 use crate::context3d::WgpuContext3D;
 use crate::filters::FilterSource;
-use crate::mesh::{CommonGradient, Mesh, PendingDraw};
+use crate::mesh::{BitmapRef, CommonGradient, Mesh, PendingDraw, as_mesh};
 use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::surface::buffers::ChunkBuffers;
+use crate::surface::mask::{MaskMode, MaskState};
+use crate::surface::region::{
+    ContentBounds, drawn_bounds, has_layer_in_mask_shape, has_shader_blend, regions_enabled,
+};
 use crate::surface::{LayerRef, Surface};
 use crate::target::{MaybeOwnedBuffer, TextureTarget};
 use crate::target::{RenderTargetFrame, TextureBufferInfo};
@@ -21,7 +25,7 @@ use ruffle_render::backend::{RenderBackend, ShapeHandle, ViewportDimensions};
 use ruffle_render::bitmap::{
     Bitmap, BitmapFormat, BitmapHandle, BitmapSource, PixelRegion, RgbaBufRead, SyncHandle,
 };
-use ruffle_render::commands::CommandList;
+use ruffle_render::commands::{Command, CommandList};
 use ruffle_render::error::Error as BitmapError;
 use ruffle_render::filters::Filter;
 use ruffle_render::pixel_bender::{PixelBenderShader, PixelBenderShaderHandle};
@@ -78,12 +82,70 @@ pub enum DrawnFrame {
     Part([u32; 4]),
 }
 
+/// OpenHero patch: why a frame drew the whole picture. See
+/// `WgpuRenderBackend::take_full_reason`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FullReason {
+    /// There was no picture yet. A target that does not keep its picture
+    /// between frames always answers this.
+    NoPicture,
+    /// The host asked for it, for example because it wrote into a texture.
+    HostRequest,
+    /// The size, the quality or another way of drawing changed.
+    Settings,
+    /// The last frame could not get its output.
+    LostOutput,
+    /// The background color changed.
+    Background,
+    /// The host gave a rectangle that lies off the stage, or it gave one while
+    /// the frame also uses a texture that was written.
+    GivenRect,
+    /// The frame has a PixelBender shader blend.
+    ShaderBlend,
+    /// It cannot be told where a changed command draws. This is so for Stage3D
+    /// and for a transform with depth.
+    UnknownBounds,
+    /// A blend layer or alpha mask changed that is part of a mask's shape.
+    LayerInMaskShape,
+    /// The changed commands leave the masks in another state than before.
+    MaskOrder,
+    /// The changes cover three quarters of the stage or more.
+    MostOfStage,
+    /// More textures were written than are remembered.
+    ManyTextures,
+    /// `set_full_redraw` is on, which also turns off the finer rules.
+    OldRules,
+}
+
+/// OpenHero patch: what a new frame has to draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Damage {
+    /// The picture would come out the same.
+    Nothing,
+    /// Only `[x, y, w, h]`, in physical pixels.
+    Part([u32; 4]),
+    Full(FullReason),
+}
+
+/// OpenHero patch: how many written textures are remembered between two frames.
+/// With more of them the next frame is drawn in full.
+const MAX_WRITTEN_TEXTURES: usize = 256;
+
 /// OpenHero patch: the texture memory cached and filtered pictures may take up
 /// within one frame, in bytes.
 const OFFSCREEN_POOL_BUDGET: u64 = 256 * 1024 * 1024;
 
 /// OpenHero patch: the longest a frame waits for that memory to come free.
 const OFFSCREEN_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// OpenHero patch: the bytes per stage pixel that the frame's texture pool may
+/// hold in sizes the last frame did not use. It is enough for the textures of
+/// one frame of the whole stage with 8 samples a pixel, so drawing a small part
+/// does not throw those away.
+const IDLE_POOL_BYTES_PER_PIXEL: u64 = 48;
+
+/// OpenHero patch: the least that budget comes to, for a small stage.
+const IDLE_POOL_MIN_BUDGET: u64 = 64 * 1024 * 1024;
 
 pub struct WgpuRenderBackend<T: RenderTarget> {
     pub(crate) descriptors: Arc<Descriptors>,
@@ -110,9 +172,17 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     /// Optional per-frame scissor damage rect `[x, y, w, h]` in physical pixels (RP-02).
     damage_rect: Option<[u32; 4]>,
     /// OpenHero patch: what the target holds now, or `None` when the next
-    /// frame has to be drawn whatever it is. Anything that writes a texture or
-    /// changes how commands are drawn clears it (`invalidate_frame`).
+    /// frame has to be drawn whatever it is. Anything that changes how commands
+    /// are drawn clears it (`drop_drawn_frame`).
     drawn_frame: Option<(Color, CommandList)>,
+    /// OpenHero patch: why `drawn_frame` is `None`.
+    dropped_for: FullReason,
+    /// OpenHero patch: the textures that were written since `drawn_frame` was
+    /// drawn or found unchanged. See `note_written`.
+    written_textures: Vec<BitmapRef>,
+    /// OpenHero patch: why the last drawn frame was a full one, until it is
+    /// taken.
+    full_reason: Option<FullReason>,
     /// OpenHero patch: whether the last `submit_frame` drew.
     frame_was_drawn: bool,
     /// OpenHero patch: what the last drawn frame covered, until it is taken.
@@ -120,6 +190,9 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     /// OpenHero patch: where the next drawn frame notes when the GPU began and
     /// finished it. See `time_next_frame`.
     frame_timer: Option<wgpu::QuerySet>,
+    /// OpenHero patch: whether a frame may use targets smaller than the stage.
+    /// See `set_full_redraw`.
+    uses_regions: bool,
 }
 
 impl WgpuRenderBackend<SwapChainTarget> {
@@ -282,6 +355,94 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         self.frame_timer.is_some()
     }
 
+    /// OpenHero patch: with `full`, a frame and its blend layers are drawn into
+    /// textures of the size of the stage, as Ruffle does. Otherwise they only
+    /// cover what is drawn. The environment variable `OPENHERO_HUD_FULL_REDRAW`
+    /// sets how a backend starts out. The picture is the same either way.
+    ///
+    /// With `full`, a written texture and a change inside a mask also make the
+    /// next frame draw the whole picture.
+    pub fn set_full_redraw(&mut self, full: bool) {
+        self.uses_regions = !full;
+        self.drop_drawn_frame(FullReason::Settings);
+    }
+
+    /// OpenHero patch: why the last drawn frame drew the whole picture, or
+    /// `None` when it drew a part or the reason was already taken. Like
+    /// `take_drawn_frame`, it only tells about the latest drawn frame.
+    pub fn take_full_reason(&mut self) -> Option<FullReason> {
+        self.full_reason.take()
+    }
+
+    /// OpenHero patch: has the next frame draw the whole picture.
+    fn drop_drawn_frame(&mut self, reason: FullReason) {
+        self.drawn_frame = None;
+        self.dropped_for = reason;
+        self.written_textures.clear();
+    }
+
+    /// OpenHero patch: remembers that the texture of `handle` gets new pixels,
+    /// so that the next frame draws everything again that uses it. A host that
+    /// writes into a texture itself calls this, and `Player::ask_for_frame`.
+    pub fn note_written(&mut self, handle: &BitmapHandle) {
+        // The next frame draws everything already.
+        if self.drawn_frame.is_none() {
+            return;
+        }
+        if !self.uses_regions {
+            self.drop_drawn_frame(FullReason::OldRules);
+        } else if self.written_textures.iter().any(|w| w.names(handle)) {
+            // It is known already.
+        } else if self.written_textures.len() < MAX_WRITTEN_TEXTURES {
+            self.written_textures.push(BitmapRef::new(handle));
+        } else {
+            self.drop_drawn_frame(FullReason::ManyTextures);
+        }
+    }
+
+    /// OpenHero patch: what has to be drawn so that the target shows
+    /// `commands`. `given` is the rectangle the host gave for this frame.
+    fn frame_damage(
+        &self,
+        clear: Color,
+        commands: &CommandList,
+        given: Option<[u32; 4]>,
+    ) -> Damage {
+        let Some((drawn_clear, drawn)) = &self.drawn_frame else {
+            return Damage::Full(self.dropped_for);
+        };
+        if *drawn_clear != clear {
+            return Damage::Full(FullReason::Background);
+        }
+        let (width, height) = (self.target.width(), self.target.height());
+        let is_unchanged = || drawn.draws_the_same(commands);
+
+        if !self.uses_regions {
+            if is_unchanged() {
+                return Damage::Nothing;
+            }
+            let part = match given {
+                Some(rect) => clamp_damage_rect(rect, width, height),
+                None => compute_damage_rect(drawn, commands, width, height),
+            };
+            return part.map_or(Damage::Full(FullReason::OldRules), Damage::Part);
+        }
+
+        if let Some(rect) = given {
+            // The host speaks for the commands it changed. It does not know
+            // which textures the movie wrote.
+            if written_bounds(commands, &self.written_textures) != Ok(ContentBounds::Empty) {
+                return Damage::Full(FullReason::GivenRect);
+            }
+            if is_unchanged() {
+                return Damage::Nothing;
+            }
+            return clamp_damage_rect(rect, width, height)
+                .map_or(Damage::Full(FullReason::GivenRect), Damage::Part);
+        }
+        changed_area(drawn, commands, &self.written_textures, width, height)
+    }
+
     /// OpenHero patch: how much of the picture was drawn since this was asked
     /// last, or `None` when no frame was drawn.
     pub fn take_drawn_frame(&mut self) -> Option<DrawnFrame> {
@@ -379,15 +540,19 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             scaleform_add_keeps_alpha: false,
             damage_rect: None,
             drawn_frame: None,
+            dropped_for: FullReason::NoPicture,
+            written_textures: Vec::new(),
+            full_reason: None,
             frame_was_drawn: false,
             drawn_part: None,
             frame_timer: None,
+            uses_regions: regions_enabled(),
         })
     }
 
     pub fn set_scaleform_add_keeps_alpha(&mut self, keep_alpha: bool) {
         self.scaleform_add_keeps_alpha = keep_alpha;
-        self.drawn_frame = None;
+        self.drop_drawn_frame(FullReason::Settings);
         self.surface.set_add_keeps_alpha(keep_alpha);
     }
 
@@ -459,6 +624,23 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         let lyon_mesh =
             self.shape_tessellator
                 .tessellate_shape_with_scale(shape, bitmap_source, scale);
+        // OpenHero patch: a stroke can reach outside the bounds the movie gives,
+        // and a command is left out by these bounds. So they are taken from
+        // what is really drawn.
+        let bounds = lyon_mesh
+            .draws
+            .iter()
+            .flat_map(|draw| &draw.vertices)
+            .map(|vertex| [vertex.x, vertex.y, vertex.x, vertex.y])
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+            .unwrap_or(bounds);
 
         let mut draws = Vec::with_capacity(lyon_mesh.draws.len());
         let mut uniform_buffer = BufferBuilder::new(
@@ -620,7 +802,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             self.target.format(),
         );
         self.surface.set_add_keeps_alpha(self.scaleform_add_keeps_alpha);
-        self.drawn_frame = None;
+        self.drop_drawn_frame(FullReason::Settings);
 
         self.viewport_scale_factor = dimensions.scale_factor;
         self.texture_pool = TexturePool::new();
@@ -683,12 +865,12 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             self.target.format(),
         );
         self.surface.set_add_keeps_alpha(self.scaleform_add_keeps_alpha);
-        self.drawn_frame = None;
+        self.drop_drawn_frame(FullReason::Settings);
     }
 
     fn set_scaleform_add_keeps_alpha(&mut self, keep_alpha: bool) {
         self.scaleform_add_keeps_alpha = keep_alpha;
-        self.drawn_frame = None;
+        self.drop_drawn_frame(FullReason::Settings);
         self.surface.set_add_keeps_alpha(keep_alpha);
     }
 
@@ -701,7 +883,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
     }
 
     fn invalidate_frame(&mut self) {
-        self.drawn_frame = None;
+        self.drop_drawn_frame(FullReason::HostRequest);
     }
 
     fn viewport_dimensions(&self) -> ViewportDimensions {
@@ -743,33 +925,39 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         // OpenHero patch: a movie marks its stage for drawing on every frame of
         // its timeline, although most frames of an interface change nothing.
         // The target keeps its picture between frames, so a frame that would
-        // draw the same one again is left out.
-        if cache_entries.is_empty()
-            && self.drawn_frame.as_ref().is_some_and(|(drawn, list)| {
-                *drawn == clear && list.draws_the_same(&commands)
-            })
-        {
-            self.damage_rect = None;
-            self.frame_was_drawn = false;
-            return;
-        }
+        // draw the same one again is left out. That is also the case when only
+        // something off the stage changed, or a texture that is not shown.
         let target_w = self.target.width();
         let target_h = self.target.height();
-        let explicit_damage = self.damage_rect.take();
-        let effective_damage = if T::KEEPS_PICTURE {
-            match (explicit_damage, self.drawn_frame.as_ref()) {
-                (Some(rect), Some((prev_clear, _))) if *prev_clear == clear => {
-                    clamp_damage_rect(rect, target_w, target_h)
+        let given = self.damage_rect.take();
+        // The cached and filtered pictures that come with the frame are written
+        // below. Only the places that show them have to be drawn again.
+        for entry in &cache_entries {
+            self.note_written(&entry.handle);
+        }
+        let damage = match self.frame_damage(clear, &commands, given) {
+            // The movie counts on these pictures being drawn now, even when
+            // nothing on the stage shows them yet. One pixel stands in for a
+            // frame.
+            Damage::Nothing if !cache_entries.is_empty() => Damage::Part([0, 0, 1, 1]),
+            damage => damage,
+        };
+        let wrote_textures = !self.written_textures.is_empty();
+        self.written_textures.clear();
+        let (effective_damage, full_reason) = match damage {
+            Damage::Nothing => {
+                if wrote_textures {
+                    // No frame follows that would submit this work and let go
+                    // of its textures.
+                    self.active_frame.submit_direct(&self.descriptors);
+                    self.offscreen_texture_pool = TexturePool::new();
                 }
-                (None, Some((prev_clear, prev_commands)))
-                    if cache_entries.is_empty() && *prev_clear == clear =>
-                {
-                    compute_damage_rect(prev_commands, &commands, target_w, target_h)
-                }
-                _ => None,
+                self.drawn_frame = Some((clear, commands));
+                self.frame_was_drawn = false;
+                return;
             }
-        } else {
-            None
+            Damage::Part(rect) => (Some(rect), None),
+            Damage::Full(reason) => (None, Some(reason)),
         };
         self.frame_was_drawn = true;
 
@@ -780,12 +968,13 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 self.target.width(),
                 self.target.height(),
             );
-            self.drawn_frame = None;
+            self.drop_drawn_frame(FullReason::LostOutput);
             self.frame_was_drawn = false;
             return;
         };
 
         self.drawn_part = Some(effective_damage.map_or(DrawnFrame::Full, DrawnFrame::Part));
+        self.full_reason = full_reason;
 
         let frame_timer = self.frame_timer.take();
         if let Some(timer) = &frame_timer {
@@ -877,6 +1066,8 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         }
 
         self.surface.set_damage_rect(effective_damage);
+        self.surface
+            .set_uses_regions(self.uses_regions && !has_layer_in_mask_shape(&commands));
         self.surface.draw_commands_and_copy_to(
             frame_output.view(),
             RenderTargetMode::FreshWithColor(wgpu::Color {
@@ -898,6 +1089,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         );
         // A swap chain hands out another texture each time.
         self.drawn_frame = T::KEEPS_PICTURE.then_some((clear, commands));
+        self.dropped_for = FullReason::NoPicture;
         self.profiler
             .resolve_queries(&mut self.active_frame.command_encoder);
         if let Some(timer) = &frame_timer {
@@ -908,6 +1100,11 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         self.active_frame
             .submit_for_target(&self.descriptors, &self.target, frame_output);
         self.offscreen_texture_pool = TexturePool::new();
+        if self.uses_regions {
+            let pixels = u64::from(target_w) * u64::from(target_h);
+            self.texture_pool
+                .end_frame((pixels * IDLE_POOL_BYTES_PER_PIXEL).max(IDLE_POOL_MIN_BUDGET));
+        }
         self.profiler
             .end_frame()
             .expect("Frame should end successfully");
@@ -987,7 +1184,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             return Ok(());
         }
 
-        self.drawn_frame = None;
+        self.note_written(handle);
         let texture = as_texture(handle);
 
         let mut bitmap = bitmap.to_rgba();
@@ -1036,7 +1233,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         quality: StageQuality,
         bounds: PixelRegion,
     ) -> Option<Box<dyn SyncHandle>> {
-        self.drawn_frame = None;
+        self.note_written(&handle);
         let texture = as_texture(&handle);
 
         let extent = wgpu::Extent3d {
@@ -1109,7 +1306,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         dest_point: (i32, i32),
         filter: Filter,
     ) -> Option<Box<dyn SyncHandle>> {
-        self.drawn_frame = None;
+        self.note_written(&destination);
         let source_texture = as_texture(&source);
         let dest_texture = as_texture(&destination);
 
@@ -1208,7 +1405,9 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         arguments: &[PixelBenderShaderArgument],
         target: &PixelBenderTarget,
     ) -> Result<PixelBenderOutput, BitmapError> {
-        self.drawn_frame = None;
+        if let PixelBenderTarget::Bitmap(handle) = target {
+            self.note_written(handle);
+        }
         let output_channels = shader
             .0
             .parsed_shader()
@@ -1667,7 +1866,7 @@ mod offscreen_pool_tests {
         let mut prev = CommandList::new();
         prev.draw_rect(
             Color::RED,
-            Matrix::create_box(
+            Matrix::create_box_with_rotation(
                 10.0,
                 10.0,
                 0.0,
@@ -1677,7 +1876,7 @@ mod offscreen_pool_tests {
         );
         prev.draw_rect(
             Color::BLUE,
-            Matrix::create_box(
+            Matrix::create_box_with_rotation(
                 10.0,
                 10.0,
                 0.0,
@@ -1689,7 +1888,7 @@ mod offscreen_pool_tests {
         let mut curr = CommandList::new();
         curr.draw_rect(
             Color::RED,
-            Matrix::create_box(
+            Matrix::create_box_with_rotation(
                 10.0,
                 10.0,
                 0.0,
@@ -1699,7 +1898,7 @@ mod offscreen_pool_tests {
         );
         curr.draw_rect(
             Color::GREEN,
-            Matrix::create_box(
+            Matrix::create_box_with_rotation(
                 10.0,
                 10.0,
                 0.0,
@@ -1713,6 +1912,201 @@ mod offscreen_pool_tests {
         assert!(rect[1] >= 390 && rect[1] <= 400);
         assert!(rect[2] < 100 && rect[3] < 100);
     }
+
+    const STAGE: (u32, u32) = (1920, 1080);
+
+    fn square(commands: &mut CommandList, color: Color, x: i32, y: i32, side: f32) {
+        commands.draw_rect(
+            color,
+            Matrix::create_box(
+                side,
+                side,
+                Twips::from_pixels_i32(x),
+                Twips::from_pixels_i32(y),
+            ),
+        );
+    }
+
+    /// What `content` draws, seen through a mask. The mask is a square at
+    /// (`x`, 100) that is 100 pixels wide.
+    fn masked(commands: &mut CommandList, x: i32, content: impl FnOnce(&mut CommandList)) {
+        commands.push_mask();
+        square(commands, Color::WHITE, x, 100, 100.0);
+        commands.activate_mask();
+        content(commands);
+        commands.deactivate_mask();
+        square(commands, Color::WHITE, x, 100, 100.0);
+        commands.pop_mask();
+    }
+
+    fn list(build: impl FnOnce(&mut CommandList)) -> CommandList {
+        let mut commands = CommandList::new();
+        build(&mut commands);
+        commands
+    }
+
+    fn area(prev: &CommandList, curr: &CommandList, written: &[BitmapRef]) -> Damage {
+        changed_area(prev, curr, written, STAGE.0, STAGE.1)
+    }
+
+    /// The damage of a square, which is drawn up to 4 pixels larger.
+    fn around(x: u32, y: u32, w: u32, h: u32) -> Damage {
+        Damage::Part([x - 4, y - 4, w + 8, h + 8])
+    }
+
+    #[test]
+    fn a_change_inside_masks_damages_only_what_changed() {
+        let text = |color| {
+            list(|c| {
+                masked(c, 100, |c| {
+                    square(c, Color::BLUE, 100, 100, 100.0);
+                    masked(c, 120, |c| square(c, color, 130, 110, 10.0));
+                })
+            })
+        };
+        let (red, green) = (text(Color::RED), text(Color::GREEN));
+        assert_eq!(area(&red, &green, &[]), around(130, 110, 10, 10));
+        assert_eq!(area(&red, &red, &[]), Damage::Nothing);
+        // The older rule gives up.
+        assert_eq!(compute_damage_rect(&red, &green, STAGE.0, STAGE.1), None);
+    }
+
+    #[test]
+    fn a_changed_mask_damages_its_old_and_new_shape() {
+        let shown = |x| {
+            list(|c| {
+                square(c, Color::RED, 900, 900, 50.0);
+                masked(c, x, |c| square(c, Color::BLUE, 150, 150, 10.0));
+                square(c, Color::RED, 900, 900, 50.0);
+            })
+        };
+        assert_eq!(
+            area(&shown(100), &shown(130), &[]),
+            around(100, 100, 130, 100)
+        );
+        // A mask that comes or goes, before and after one that is alike.
+        let masks = |xs: &[i32]| {
+            list(|c| {
+                for x in xs {
+                    masked(c, *x, |c| square(c, Color::BLUE, *x, 100, 10.0));
+                }
+            })
+        };
+        let cases: [(&[i32], &[i32]); 3] = [
+            (&[100, 300], &[100]),
+            (&[300, 100], &[100]),
+            (&[100, 300, 500], &[100, 500]),
+        ];
+        for (more, less) in cases {
+            let (more, less) = (masks(more), masks(less));
+            for (a, b) in [(&more, &less), (&less, &more)] {
+                let Damage::Part([x, y, w, h]) = area(a, b, &[]) else {
+                    panic!("a full redraw");
+                };
+                assert!(x <= 300 && x + w >= 400 && y <= 100 && y + h >= 200);
+            }
+        }
+    }
+
+    #[test]
+    fn changes_off_the_stage_damage_nothing() {
+        let at = |x| list(|c| square(c, Color::RED, x, 0, 10.0));
+        assert_eq!(area(&at(-50), &at(-100), &[]), Damage::Nothing);
+        assert_eq!(area(&at(-50), &at(-5), &[]), Damage::Part([0, 0, 9, 14]));
+        let huge = list(|c| square(c, Color::RED, 0, 0, 5000.0));
+        assert_eq!(
+            area(&at(0), &huge, &[]),
+            Damage::Full(FullReason::MostOfStage)
+        );
+    }
+
+    #[test]
+    fn a_layer_that_shapes_a_mask_is_drawn_in_full_when_it_changes() {
+        use ruffle_render::commands::RenderBlendMode;
+        let shown = |color| {
+            list(|c| {
+                c.push_mask();
+                c.blend(
+                    list(|c| square(c, color, 0, 0, 10.0)),
+                    RenderBlendMode::Builtin(swf::BlendMode::Layer),
+                );
+                c.activate_mask();
+                c.deactivate_mask();
+                c.pop_mask();
+            })
+        };
+        assert_eq!(
+            area(&shown(Color::RED), &shown(Color::BLUE), &[]),
+            Damage::Full(FullReason::LayerInMaskShape)
+        );
+    }
+
+    /// Stands in for a texture, because only its handle matters here.
+    #[derive(Debug)]
+    struct NoTexture;
+    impl ruffle_render::bitmap::BitmapHandleImpl for NoTexture {}
+
+    fn no_texture() -> BitmapHandle {
+        BitmapHandle(Arc::new(NoTexture))
+    }
+
+    fn picture(commands: &mut CommandList, handle: &BitmapHandle, x: i32) {
+        commands.render_bitmap(
+            handle.clone(),
+            Transform {
+                matrix: Matrix::translate(Twips::from_pixels_i32(x), Twips::from_pixels_i32(100)),
+                ..Default::default()
+            },
+            false,
+            PixelSnapping::Always,
+            PixelRegion::for_whole_size(30, 20),
+        );
+    }
+
+    #[test]
+    fn a_written_texture_damages_where_it_is_drawn() {
+        use ruffle_render::commands::RenderBlendMode;
+        let (map, other) = (no_texture(), no_texture());
+        let written = [BitmapRef::new(&map)];
+        let shown = list(|c| {
+            picture(c, &other, 900);
+            masked(c, 100, |c| {
+                let layer = list(|c| picture(c, &map, 200));
+                c.blend(layer, RenderBlendMode::Builtin(swf::BlendMode::Add));
+            });
+        });
+        assert_eq!(area(&shown, &shown, &[]), Damage::Nothing);
+        assert_eq!(area(&shown, &shown, &written), around(200, 100, 30, 20));
+
+        // Together with a changed command.
+        let more = list(|c| {
+            c.commands.extend(shown.commands.iter().cloned());
+            square(c, Color::RED, 300, 100, 20.0);
+        });
+        assert_eq!(area(&shown, &more, &written), around(200, 100, 120, 20));
+
+        // Nothing draws it any more, or ever did.
+        let unused = list(|c| picture(c, &other, 900));
+        assert_eq!(area(&unused, &unused, &written), Damage::Nothing);
+        assert_eq!(area(&shown, &unused, &written), around(100, 100, 130, 100));
+    }
+
+    #[test]
+    fn a_new_bitmap_is_never_taken_for_a_dropped_one() {
+        let written: Vec<_> = (0..100)
+            .map(|_| {
+                let handle = no_texture();
+                let written = BitmapRef::new(&handle);
+                assert!(written.names(&handle));
+                assert!(written.is_same(&BitmapRef::new(&handle)));
+                written
+            })
+            .collect();
+        for _ in 0..100 {
+            let handle = no_texture();
+            assert!(!written.iter().any(|w| w.names(&handle)));
+        }
+    }
 }
 
 fn clamp_damage_rect(rect: [u32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
@@ -1725,14 +2119,191 @@ fn clamp_damage_rect(rect: [u32; 4], width: u32, height: u32) -> Option<[u32; 4]
     (w > 0 && h > 0).then_some([x, y, w, h])
 }
 
+/// OpenHero patch: what differs between the pictures of two command lists, when
+/// the textures in `written` got new pixels in between.
+fn changed_area(
+    prev: &CommandList,
+    curr: &CommandList,
+    written: &[BitmapRef],
+    width: u32,
+    height: u32,
+) -> Damage {
+    match changed_bounds(prev, curr, written) {
+        Ok(ContentBounds::Empty) => Damage::Nothing,
+        Ok(ContentBounds::Unknown) => Damage::Full(FullReason::UnknownBounds),
+        Ok(ContentBounds::Within(bounds)) => damaged_pixels(bounds, width, height),
+        Err(reason) => Damage::Full(reason),
+    }
+}
+
+/// OpenHero patch: a rectangle that holds every pixel in which the pictures of
+/// two command lists can differ, or the reason why none can be told.
+///
+/// The lists are split into a common beginning, a changed span and a common
+/// end. Take a pixel that no command of either span draws to, neither in color
+/// nor in the stencil. When the span begins, the target, the stencil and the
+/// state of the masks are the same for both lists, because the beginning is.
+/// The spans leave the color and the stencil of that pixel alone. If they also
+/// leave the masks in the same state, the common end does the same to it in
+/// both lists, and the pixel comes out the same. It does not matter how many
+/// masks are open where a span begins or ends, or which mask commands it holds.
+///
+/// So the bounds of all commands in both spans are enough. That includes the
+/// shapes of a changed mask, before and after. What a mask shows stands between
+/// the two times its shape is drawn, so it lies in the span as well.
+fn changed_bounds(
+    prev: &CommandList,
+    curr: &CommandList,
+    written: &[BitmapRef],
+) -> Result<ContentBounds, FullReason> {
+    let (a, b) = (&prev.commands, &curr.commands);
+    let begin = a
+        .iter()
+        .zip(b)
+        .take_while(|(a, b)| a.draws_the_same(b))
+        .count();
+    let end = a[begin..]
+        .iter()
+        .rev()
+        .zip(b[begin..].iter().rev())
+        .take_while(|(a, b)| a.draws_the_same(b))
+        .count();
+    let spans = [&a[begin..a.len() - end], &b[begin..b.len() - end]];
+
+    let mut bounds = written_bounds(curr, written)?;
+    if bounds == ContentBounds::Empty && spans.iter().all(|span| span.is_empty()) {
+        return Ok(ContentBounds::Empty);
+    }
+    // It may carry a change to any other pixel.
+    if has_shader_blend(curr) {
+        return Err(FullReason::ShaderBlend);
+    }
+
+    let mut masks = MaskState::empty();
+    for command in &a[..begin] {
+        follow_masks(&mut masks, command);
+    }
+    let mut after = [masks; 2];
+    for (span, masks) in spans.into_iter().zip(&mut after) {
+        for command in span {
+            let draws_mask = matches!(
+                masks.mode,
+                MaskMode::DrawMaskStencil | MaskMode::ClearMaskStencil
+            );
+            if draws_mask
+                && matches!(
+                    command,
+                    Command::Blend(..) | Command::RenderAlphaMask { .. }
+                )
+            {
+                return Err(FullReason::LayerInMaskShape);
+            }
+            follow_masks(masks, command);
+            bounds = bounds.union(drawn_bounds(command));
+        }
+    }
+    if after[0] != after[1] {
+        return Err(FullReason::MaskOrder);
+    }
+    Ok(bounds)
+}
+
+/// OpenHero patch: the state of the masks after `command`, as the renderer
+/// keeps it.
+fn follow_masks(masks: &mut MaskState, command: &Command) {
+    match command {
+        Command::PushMask => masks.push_mask(),
+        Command::ActivateMask => masks.activate_mask(),
+        Command::DeactivateMask => masks.deactivate_mask(),
+        Command::PopMask => masks.pop_mask(),
+        _ => {}
+    }
+}
+
+/// OpenHero patch: the bounds of every command that draws a texture in
+/// `written`, also inside layers and masks. A pixel of a layer only changes the
+/// same pixel of what is around it, so the bounds of the layer do not matter.
+fn written_bounds(
+    commands: &CommandList,
+    written: &[BitmapRef],
+) -> Result<ContentBounds, FullReason> {
+    let mut bounds = ContentBounds::Empty;
+    if written.is_empty() {
+        return Ok(bounds);
+    }
+    let mut draws_mask = false;
+    for command in &commands.commands {
+        let changed = match command {
+            Command::PushMask | Command::DeactivateMask => {
+                draws_mask = true;
+                continue;
+            }
+            Command::ActivateMask | Command::PopMask => {
+                draws_mask = false;
+                continue;
+            }
+            Command::RenderBitmap { bitmap, .. } | Command::RenderStage3D { bitmap, .. }
+                if written.iter().any(|w| w.names(bitmap)) =>
+            {
+                drawn_bounds(command)
+            }
+            Command::RenderShape { shape, .. } if as_mesh(shape).uses_any(written) => {
+                drawn_bounds(command)
+            }
+            Command::Blend(layer, _) => layer_written_bounds([layer], written, draws_mask)?,
+            Command::RenderAlphaMask {
+                maskee_commands,
+                mask_commands,
+            } => layer_written_bounds([maskee_commands, mask_commands], written, draws_mask)?,
+            _ => continue,
+        };
+        bounds = bounds.union(changed);
+    }
+    Ok(bounds)
+}
+
+/// OpenHero patch: `written_bounds` of the lists that make up one layer.
+fn layer_written_bounds<const N: usize>(
+    lists: [&CommandList; N],
+    written: &[BitmapRef],
+    draws_mask: bool,
+) -> Result<ContentBounds, FullReason> {
+    let mut bounds = ContentBounds::Empty;
+    for list in lists {
+        bounds = bounds.union(written_bounds(list, written)?);
+    }
+    if draws_mask && bounds != ContentBounds::Empty {
+        return Err(FullReason::LayerInMaskShape);
+    }
+    Ok(bounds)
+}
+
+/// OpenHero patch: the pixels of the stage that `bounds` touches.
+fn damaged_pixels(bounds: [f32; 4], width: u32, height: u32) -> Damage {
+    let [x_min, y_min, x_max, y_max] = bounds;
+    let x0 = (x_min.floor().max(0.0) as u32).min(width);
+    let y0 = (y_min.floor().max(0.0) as u32).min(height);
+    let x1 = (x_max.ceil().max(0.0) as u32).min(width);
+    let y1 = (y_max.ceil().max(0.0) as u32).min(height);
+    if x1 <= x0 || y1 <= y0 {
+        return Damage::Nothing;
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    // A frame of most of the stage gains nothing from being cut.
+    if u64::from(w) * u64::from(h) * 4 >= u64::from(width) * u64::from(height) * 3 {
+        return Damage::Full(FullReason::MostOfStage);
+    }
+    Damage::Part([x0, y0, w, h])
+}
+
+/// The rule from before `changed_area`. `set_full_redraw` brings it back, so
+/// that both can be timed.
 fn compute_damage_rect(
     prev: &CommandList,
     curr: &CommandList,
     width: u32,
     height: u32,
 ) -> Option<[u32; 4]> {
-    use ruffle_render::commands::Command;
-
     let a = &prev.commands;
     let b = &curr.commands;
     let min_len = a.len().min(b.len());
@@ -1787,37 +2358,40 @@ fn compute_damage_rect(
     Some([x0, y0, w, h])
 }
 
-fn accumulate_command_bounds(
-    cmd: &ruffle_render::commands::Command,
+/// Adds the bounds of what a command draws to `out`, in stage pixels and `pad`
+/// pixels larger. Answers `false` when they cannot be told.
+pub(crate) fn accumulate_command_bounds(
+    cmd: &Command,
     pad: f32,
     out: &mut Option<[f32; 4]>,
 ) -> bool {
-    use ruffle_render::commands::Command;
-
     match cmd {
         Command::RenderShape { shape, transform } => {
             if transform.tz != 0.0 || transform.perspective_projection.is_some() {
                 return false;
             }
             let mesh = crate::mesh::as_mesh(shape);
-            merge_transformed_rect(transform.matrix, mesh.bounds, pad, out);
-            true
+            merge_transformed_rect(transform.matrix, mesh.bounds, pad, out)
         }
         Command::RenderBitmap {
-            transform, region, ..
+            transform,
+            region,
+            pixel_snapping,
+            ..
         } => {
             if transform.tz != 0.0 || transform.perspective_projection.is_some() {
                 return false;
             }
             let rect = [0.0, 0.0, region.width() as f32, region.height() as f32];
-            merge_transformed_rect(transform.matrix, rect, pad, out);
-            true
+            // OpenHero patch: the picture is drawn where it is snapped to.
+            let mut matrix = transform.matrix;
+            pixel_snapping.apply(&mut matrix);
+            merge_transformed_rect(matrix, rect, pad, out)
         }
         Command::DrawRect { matrix, .. }
         | Command::DrawLine { matrix, .. }
         | Command::DrawLineRect { matrix, .. } => {
-            merge_transformed_rect(*matrix, [0.0, 0.0, 1.0, 1.0], pad, out);
-            true
+            merge_transformed_rect(*matrix, [0.0, 0.0, 1.0, 1.0], pad, out)
         }
         Command::Blend(sub, _) => {
             // Filters and blend layers can expand past geometry edges (glow/drop-shadow).
@@ -1845,12 +2419,13 @@ fn accumulate_command_bounds(
     }
 }
 
+/// Answers `false`, and adds nothing, when a corner has no finite place.
 fn merge_transformed_rect(
     matrix: ruffle_render::matrix::Matrix,
     rect: [f32; 4],
     pad: f32,
     out: &mut Option<[f32; 4]>,
-) {
+) -> bool {
     let [x0, y0, x1, y1] = rect;
     let tx = matrix.tx.to_pixels() as f32;
     let ty = matrix.ty.to_pixels() as f32;
@@ -1868,7 +2443,7 @@ fn merge_transformed_rect(
         max_y = max_y.max(py);
     }
     if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
-        return;
+        return false;
     }
     let next = [min_x - pad, min_y - pad, max_x + pad, max_y + pad];
     *out = Some(match *out {
@@ -1880,4 +2455,5 @@ fn merge_transformed_rect(
         ],
         None => next,
     });
+    true
 }

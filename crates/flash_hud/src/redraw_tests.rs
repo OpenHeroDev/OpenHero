@@ -487,3 +487,1524 @@ fn an_enlarged_picture_is_drawn_from_its_extra_pixels() {
     assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(show(1.5, true), [[255, 255, 0]; 2]);
 }
+
+/// Draws the same lists of commands with two renderers and compares every
+/// pixel. One renderer draws as little as it can. The other one draws the whole
+/// picture each time, into textures of the size of the stage.
+mod compared {
+    use std::sync::Arc;
+
+    use ruffle_core::swf::{self, BlendMode, Color, Twips};
+    use ruffle_render::backend::{RenderBackend, ShapeHandle, ViewportDimensions};
+    use ruffle_render::bitmap::{
+        Bitmap, BitmapFormat, BitmapHandle, BitmapSize, BitmapSource, PixelRegion, PixelSnapping,
+    };
+    use ruffle_render::commands::{Command, CommandHandler, CommandList, RenderBlendMode};
+    use ruffle_render::matrix::Matrix;
+    use ruffle_render::quality::StageQuality;
+    use ruffle_render::shape_utils::DistilledShape;
+    use ruffle_render::transform::Transform;
+    use ruffle_render_wgpu::backend::{DrawnFrame, WgpuRenderBackend};
+    use ruffle_render_wgpu::target::TextureTarget;
+
+    /// The sides of the stage. The smallest texture for a part of it has sides
+    /// of 64 pixels.
+    pub const STAGE: u32 = 512;
+
+    /// The size of the picture that the tests draw and write.
+    pub const PICTURE: (u32, u32) = (24, 16);
+
+    type Backend = WgpuRenderBackend<TextureTarget>;
+
+    pub struct Compared {
+        pub part: Backend,
+        whole: Backend,
+        pub clear: Color,
+        pub quality: StageQuality,
+        seen: Vec<u8>,
+        wanted: Vec<u8>,
+    }
+
+    impl Compared {
+        /// `None` without a GPU. Both renderers use the same device, so either
+        /// one can draw the pictures and shapes that the other one made.
+        pub fn new(quality: StageQuality) -> Option<Self> {
+            let Some(gpu) = super::shared_gpu() else {
+                eprintln!("not tested: no GPU");
+                return None;
+            };
+            let descriptors = crate::shared_descriptors(&gpu);
+            let backend = |full| {
+                let target = TextureTarget::new(&descriptors.device, (STAGE, STAGE)).unwrap();
+                let mut backend = Backend::new(Arc::clone(&descriptors), target).unwrap();
+                backend.set_quality(quality);
+                backend.set_full_redraw(full);
+                backend
+            };
+            Some(Self {
+                part: backend(false),
+                whole: backend(true),
+                clear: Color::from_rgb(0x20_30_40, 255),
+                quality,
+                seen: Vec::new(),
+                wanted: Vec::new(),
+            })
+        }
+
+        /// Draws the list with both and compares the pictures. Answers what the
+        /// economical renderer drew.
+        #[track_caller]
+        pub fn draw(&mut self, what: &str, commands: &CommandList) -> Option<DrawnFrame> {
+            self.part
+                .submit_frame(self.clear, commands.clone(), Vec::new());
+            let drawn = self.part.take_drawn_frame();
+            assert_eq!(drawn.is_some(), self.part.frame_was_drawn(), "{what}");
+            self.whole.invalidate_frame();
+            self.whole
+                .submit_frame(self.clear, commands.clone(), Vec::new());
+            assert_eq!(
+                self.whole.take_drawn_frame(),
+                Some(DrawnFrame::Full),
+                "{what}"
+            );
+            let (width, _) = self.part.capture_frame_into(&mut self.seen, true).unwrap();
+            self.whole
+                .capture_frame_into(&mut self.wanted, true)
+                .unwrap();
+            let mut corners = Vec::new();
+            if self.quality != StageQuality::Low {
+                outline_corners(commands, &mut corners);
+            }
+            self.compare(what, width as usize, drawn, &corners);
+            drawn
+        }
+
+        #[track_caller]
+        fn compare(
+            &self,
+            what: &str,
+            width: usize,
+            drawn: Option<DrawnFrame>,
+            corners: &[(f64, f64)],
+        ) {
+            assert_eq!(self.seen.len(), self.wanted.len(), "{what}");
+            if self.seen == self.wanted {
+                return;
+            }
+            let wrong: Vec<usize> = self
+                .seen
+                .chunks_exact(4)
+                .zip(self.wanted.chunks_exact(4))
+                .enumerate()
+                .filter(|(_, (seen, wanted))| {
+                    seen.iter().zip(*wanted).any(|(a, b)| a.abs_diff(*b) > 1)
+                })
+                .map(|(at, _)| at)
+                .filter(|at| {
+                    let (x, y) = ((at % width) as f64, (at / width) as f64);
+                    !corners
+                        .iter()
+                        .any(|corner| (corner.0 - x).abs() <= 1.0 && (corner.1 - y).abs() <= 1.0)
+                })
+                .collect();
+            let Some(first) = wrong.first() else {
+                return;
+            };
+            let xs = || wrong.iter().map(move |at| at % width);
+            let ys = || wrong.iter().map(move |at| at / width);
+            let colour = |picture: &[u8]| picture[first * 4..first * 4 + 4].to_vec();
+            panic!(
+                "{what}, at {} quality: {} pixels are wrong. They lie between ({}, {}) and \
+                 ({}, {}). The first one is ({}, {}). It is {:?} and should be {:?}. The renderer \
+                 drew {drawn:?}.",
+                self.quality,
+                wrong.len(),
+                xs().min().unwrap(),
+                ys().min().unwrap(),
+                xs().max().unwrap(),
+                ys().max().unwrap(),
+                first % width,
+                first / width,
+                colour(&self.seen),
+                colour(&self.wanted),
+            );
+        }
+
+        /// Draws the list and expects that only a part of the stage was drawn.
+        /// Answers that part.
+        #[track_caller]
+        pub fn draw_part(&mut self, what: &str, commands: &CommandList) -> [u32; 4] {
+            match self.draw(what, commands) {
+                Some(DrawnFrame::Part(part)) => part,
+                other => panic!("{what}: expected a part of the stage, but {other:?} was drawn"),
+            }
+        }
+
+        /// Draws the list and expects that the whole stage was drawn.
+        #[track_caller]
+        pub fn draw_full(&mut self, what: &str, commands: &CommandList) {
+            assert_eq!(self.draw(what, commands), Some(DrawnFrame::Full), "{what}");
+        }
+
+        /// The picture after the last `draw`.
+        pub fn picture(&self) -> Vec<u8> {
+            self.seen.clone()
+        }
+
+        pub fn set_add_keeps_alpha(&mut self, keep: bool) {
+            for backend in [&mut self.part, &mut self.whole] {
+                backend.set_scaleform_add_keeps_alpha(keep);
+            }
+        }
+
+        pub fn resize(&mut self, width: u32, height: u32) {
+            for backend in [&mut self.part, &mut self.whole] {
+                backend.set_viewport_dimensions(ViewportDimensions {
+                    width,
+                    height,
+                    scale_factor: 1.0,
+                });
+            }
+        }
+
+        pub fn change_quality(&mut self, quality: StageQuality) {
+            self.quality = quality;
+            for backend in [&mut self.part, &mut self.whole] {
+                backend.set_quality(quality);
+            }
+        }
+
+        /// A picture whose pixels all differ from their neighbours.
+        pub fn new_picture(&mut self, seed: u32) -> BitmapHandle {
+            self.part.register_bitmap(pattern(seed)).unwrap()
+        }
+
+        /// Writes new pixels into the picture, as a movie does. The economical
+        /// renderer is told, and the other one always draws everything.
+        pub fn write_picture(&mut self, handle: &BitmapHandle, seed: u32) {
+            let whole = PixelRegion::for_whole_size(PICTURE.0, PICTURE.1);
+            self.part
+                .update_texture(handle, pattern(seed), whole)
+                .unwrap();
+        }
+
+        /// A shape whose bitmap fill is `picture`.
+        pub fn new_shape(&mut self, shape: &swf::Shape, picture: &BitmapHandle) -> ShapeHandle {
+            self.part
+                .register_shape(DistilledShape::from(shape), &Fill(picture.clone()))
+        }
+    }
+
+    /// The corners of every line rectangle in the list, at any depth. With more
+    /// than one sample a pixel, the ends of two lines meet there on the edge of
+    /// a sample. The GPU may count that sample or not, depending on the size of
+    /// the target, so these pixels are not compared.
+    fn outline_corners(commands: &CommandList, out: &mut Vec<(f64, f64)>) {
+        for command in &commands.commands {
+            match command {
+                Command::DrawLineRect { matrix, .. } => {
+                    let (x, y) = (matrix.tx.to_pixels(), matrix.ty.to_pixels());
+                    let (right, below) = (x + f64::from(matrix.a), y + f64::from(matrix.d));
+                    out.extend([(x, y), (right, y), (x, below), (right, below)]);
+                }
+                Command::Blend(layer, _) => outline_corners(layer, out),
+                Command::RenderAlphaMask {
+                    maskee_commands,
+                    mask_commands,
+                } => {
+                    outline_corners(maskee_commands, out);
+                    outline_corners(mask_commands, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Gives a shape its bitmap.
+    struct Fill(BitmapHandle);
+
+    impl BitmapSource for Fill {
+        fn bitmap_size(&self, _: u16) -> Option<BitmapSize> {
+            Some(BitmapSize {
+                width: PICTURE.0,
+                height: PICTURE.1,
+            })
+        }
+
+        fn bitmap_handle(&self, _: u16, _: &mut dyn RenderBackend) -> Option<BitmapHandle> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// Runs a test with 1 and with 4 samples a pixel.
+    pub fn at_each_quality(test: impl Fn(&mut Compared)) {
+        for quality in [StageQuality::Low, StageQuality::High] {
+            let Some(mut compared) = Compared::new(quality) else {
+                return;
+            };
+            test(&mut compared);
+        }
+    }
+
+    fn pattern(seed: u32) -> Bitmap<'static> {
+        let pixels = PICTURE.0 * PICTURE.1;
+        let data: Vec<u8> = (0..pixels)
+            .flat_map(|at| {
+                let Color { r, g, b, .. } = tint(seed * pixels + at, 255);
+                [r, g, b, 255]
+            })
+            .collect();
+        Bitmap::new(PICTURE.0, PICTURE.1, BitmapFormat::Rgba, data)
+    }
+
+    /// A colour that has little to do with the one for the next number.
+    pub fn tint(number: u32, alpha: u8) -> Color {
+        Color::from_rgb(number.wrapping_add(1).wrapping_mul(0x9E37_79B1) >> 8, alpha)
+    }
+
+    /// Rounds to a twentieth of a pixel, which is as fine as Flash places
+    /// things.
+    fn twips(pixels: f64) -> Twips {
+        Twips::new((pixels * 20.0).round() as i32)
+    }
+
+    pub fn box_matrix([x, y, width, height]: [f64; 4]) -> Matrix {
+        Matrix::create_box(width as f32, height as f32, twips(x), twips(y))
+    }
+
+    pub fn moved(x: f64, y: f64) -> Transform {
+        Transform {
+            matrix: Matrix::translate(twips(x), twips(y)),
+            ..Default::default()
+        }
+    }
+
+    pub fn list(build: impl FnOnce(&mut CommandList)) -> CommandList {
+        let mut commands = CommandList::new();
+        build(&mut commands);
+        commands
+    }
+
+    /// A rectangle given by its left and top edge, its width and its height.
+    pub fn rect(commands: &mut CommandList, colour: Color, place: [f64; 4]) {
+        commands.draw_rect(colour, box_matrix(place));
+    }
+
+    pub fn layer(
+        commands: &mut CommandList,
+        mode: BlendMode,
+        build: impl FnOnce(&mut CommandList),
+    ) {
+        commands.blend(list(build), RenderBlendMode::Builtin(mode));
+    }
+
+    /// What `content` draws, seen through what `shape` draws.
+    pub fn masked(
+        commands: &mut CommandList,
+        shape: impl Fn(&mut CommandList),
+        content: impl FnOnce(&mut CommandList),
+    ) {
+        commands.push_mask();
+        shape(commands);
+        commands.activate_mask();
+        content(commands);
+        commands.deactivate_mask();
+        shape(commands);
+        commands.pop_mask();
+    }
+
+    pub fn picture_at(commands: &mut CommandList, picture: &BitmapHandle, x: f64, y: f64) {
+        commands.render_bitmap(
+            picture.clone(),
+            moved(x, y),
+            false,
+            PixelSnapping::Never,
+            PixelRegion::for_whole_size(PICTURE.0, PICTURE.1),
+        );
+    }
+
+    /// Fills the stage with 64 squares of different colours, so that a pixel
+    /// drawn in the wrong place shows.
+    pub fn backdrop(commands: &mut CommandList) {
+        for at in 0..64 {
+            let place = [f64::from(at % 8) * 64.0, f64::from(at / 8) * 64.0];
+            rect(commands, tint(at, 255), [place[0], place[1], 64.0, 64.0]);
+        }
+    }
+
+    /// The backdrop, a square that changes with `step`, and `build` over it. The
+    /// square covers (200, 200) to (260, 260).
+    pub fn over_a_change(step: u32, build: impl FnOnce(&mut CommandList)) -> CommandList {
+        list(|c| {
+            backdrop(c);
+            rect(c, tint(100 + step, 200), [200.0, 200.0, 60.0, 60.0]);
+            build(c);
+        })
+    }
+
+    /// An outline through `points`, in pixels.
+    pub fn outline(
+        fill: Option<swf::FillStyle>,
+        line: Option<swf::LineStyle>,
+        points: &[(i32, i32)],
+    ) -> swf::Shape {
+        let px = Twips::from_pixels_i32;
+        let xs = || points.iter().map(move |point| px(point.0));
+        let ys = || points.iter().map(move |point| px(point.1));
+        let bounds = swf::Rectangle {
+            x_min: xs().min().unwrap(),
+            x_max: xs().max().unwrap(),
+            y_min: ys().min().unwrap(),
+            y_max: ys().max().unwrap(),
+        };
+        let mut shape = vec![swf::ShapeRecord::StyleChange(Box::new(
+            swf::StyleChangeData {
+                move_to: Some(swf::Point::new(px(points[0].0), px(points[0].1))),
+                fill_style_0: None,
+                fill_style_1: fill.is_some().then_some(1),
+                line_style: line.is_some().then_some(1),
+                new_styles: None,
+            },
+        ))];
+        shape.extend(
+            points
+                .windows(2)
+                .map(|pair| swf::ShapeRecord::StraightEdge {
+                    delta: swf::PointDelta::new(
+                        px(pair[1].0 - pair[0].0),
+                        px(pair[1].1 - pair[0].1),
+                    ),
+                }),
+        );
+        swf::Shape {
+            version: 4,
+            id: 1,
+            shape_bounds: bounds,
+            edge_bounds: bounds,
+            flags: swf::ShapeFlag::empty(),
+            styles: swf::ShapeStyles {
+                fill_styles: fill.into_iter().collect(),
+                line_styles: line.into_iter().collect(),
+            },
+            shape,
+        }
+    }
+
+    /// A rectangle of the size of the test picture, filled with it.
+    pub fn filled_with_picture() -> swf::Shape {
+        let (w, h) = (PICTURE.0 as i32, PICTURE.1 as i32);
+        let scale = swf::Fixed16::from_f32(20.0);
+        outline(
+            Some(swf::FillStyle::Bitmap {
+                id: 1,
+                matrix: swf::Matrix::scale(scale, scale),
+                is_smoothed: false,
+                is_repeating: false,
+            }),
+            None,
+            &[(0, 0), (w, 0), (w, h), (0, h), (0, 0)],
+        )
+    }
+
+    pub const BLEND_MODES: [BlendMode; 14] = [
+        BlendMode::Normal,
+        BlendMode::Layer,
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::Lighten,
+        BlendMode::Darken,
+        BlendMode::Difference,
+        BlendMode::Add,
+        BlendMode::Subtract,
+        BlendMode::Invert,
+        BlendMode::Alpha,
+        BlendMode::Erase,
+        BlendMode::Overlay,
+        BlendMode::HardLight,
+    ];
+
+    /// Numbers that look random and are the same in every run (SplitMix64).
+    pub struct Numbers(pub u64);
+
+    impl Numbers {
+        /// A number from 0 up to but not including `end`.
+        pub fn below(&mut self, end: u32) -> u32 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % u64::from(end)) as u32
+        }
+
+        pub fn one_in(&mut self, end: u32) -> bool {
+            self.below(end) == 0
+        }
+    }
+}
+
+/// The picture is the same when targets only cover a part of the stage.
+mod small_targets {
+    use ruffle_core::swf::{self, BlendMode, Color, Twips};
+    use ruffle_render::backend::RenderBackend;
+    use ruffle_render::bitmap::{PixelRegion, PixelSnapping};
+    use ruffle_render::commands::{Command, CommandHandler, CommandList};
+    use ruffle_render::matrix::Matrix;
+    use ruffle_render::quality::StageQuality;
+
+    use super::compared::*;
+
+    #[test]
+    fn small_changes_at_the_corners_and_in_the_middle() {
+        const SPOTS: [(f64, f64); 6] = [
+            (0.0, 0.0),
+            (500.0, 0.0),
+            (0.0, 500.0),
+            (500.0, 500.0),
+            (250.0, 250.0),
+            (-6.0, 300.0),
+        ];
+        at_each_quality(|compared| {
+            let scene = |changed: usize| {
+                list(|c| {
+                    backdrop(c);
+                    for (at, (x, y)) in SPOTS.into_iter().enumerate() {
+                        let colour = tint(at as u32 + u32::from(at < changed) * 50, 180);
+                        rect(c, colour, [x, y, 12.0, 12.0]);
+                    }
+                })
+            };
+            compared.draw_full("the first frame", &scene(0));
+            for changed in 1..=SPOTS.len() {
+                let what = format!("spot {changed}");
+                let [_, _, w, h] = compared.draw_part(&what, &scene(changed));
+                assert!(w <= 20 && h <= 20, "{what}: {w} by {h}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_given_rectangle_partly_off_the_stage() {
+        at_each_quality(|compared| {
+            let scene = |step| {
+                list(|c| {
+                    backdrop(c);
+                    rect(c, tint(step, 180), [485.0, 495.0, 60.0, 60.0]);
+                })
+            };
+            compared.draw_full("the first frame", &scene(1));
+            compared.part.set_damage_rect(Some([480, 490, 200, 200]));
+            let part = compared.draw_part("a given rectangle", &scene(2));
+            assert_eq!(part, [480, 490, 32, 22]);
+            compared.part.set_damage_rect(Some([600, 0, 10, 10]));
+            compared.draw_full("a rectangle off the stage", &scene(3));
+        });
+    }
+
+    #[test]
+    fn a_moving_square_leaves_nothing_behind() {
+        at_each_quality(|compared| {
+            let scene = |step: u32| {
+                list(|c| {
+                    backdrop(c);
+                    let at = f64::from(step);
+                    rect(
+                        c,
+                        tint(7, 170),
+                        [at * 9.35 - 20.0, at * 7.3 - 10.0, 21.0, 15.0],
+                    );
+                })
+            };
+            compared.draw_full("the first frame", &scene(0));
+            for step in 1..55 {
+                compared.draw_part(&format!("step {step}"), &scene(step));
+            }
+        });
+    }
+
+    #[test]
+    fn every_blend_mode_around_a_change() {
+        at_each_quality(|compared| {
+            for mode in BLEND_MODES {
+                let scene = |under, over| {
+                    over_a_change(under, |c| {
+                        // Inside the change, across its edge and outside of it.
+                        for (at, place) in [
+                            [210.0, 210.0, 30.0, 30.0],
+                            [240.0, 180.0, 100.0, 45.0],
+                            [400.0, 400.0, 50.0, 50.0],
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            layer(c, mode, |c| {
+                                rect(c, tint(200 + at as u32 + over, 255), place);
+                                let [x, y, w, h] = place;
+                                rect(c, tint(210, 120), [x + 10.3, y + 5.0, w, h]);
+                            });
+                        }
+                        layer(c, mode, |_| {});
+                    })
+                };
+                compared.part.invalidate_frame();
+                compared.draw_full(&format!("{mode:?}"), &scene(0, 0));
+                compared.draw_part(&format!("{mode:?} over a change"), &scene(1, 0));
+                compared.draw_part(&format!("{mode:?} with other layers"), &scene(1, 20));
+            }
+        });
+    }
+
+    #[test]
+    fn alpha_and_erase_find_their_layer() {
+        /// Draws an Alpha or Erase layer somewhere.
+        type Place = fn(&mut CommandList, BlendMode);
+        fn cut(c: &mut CommandList, mode: BlendMode) {
+            layer(c, mode, |c| {
+                rect(c, Color::from_rgb(0, 130), [220.0, 190.0, 70.0, 50.0]);
+            });
+        }
+        let places: [(&str, Place); 4] = [
+            ("directly in a Layer", |c, mode| {
+                layer(c, BlendMode::Layer, |c| {
+                    rect(c, tint(1, 220), [180.0, 180.0, 150.0, 150.0]);
+                    cut(c, mode);
+                });
+            }),
+            ("one level deeper", |c, mode| {
+                layer(c, BlendMode::Layer, |c| {
+                    rect(c, tint(1, 220), [150.0, 150.0, 200.0, 200.0]);
+                    layer(c, BlendMode::Normal, |c| {
+                        rect(c, tint(2, 220), [230.0, 210.0, 90.0, 20.0]);
+                        cut(c, mode);
+                    });
+                });
+            }),
+            ("deeper, in a layer that draws nothing else", |c, mode| {
+                layer(c, BlendMode::Layer, |c| {
+                    rect(c, tint(1, 220), [150.0, 150.0, 200.0, 200.0]);
+                    layer(c, BlendMode::Multiply, |c| cut(c, mode));
+                });
+            }),
+            ("without a Layer", |c, mode| {
+                rect(c, tint(1, 220), [180.0, 180.0, 150.0, 150.0]);
+                cut(c, mode);
+            }),
+        ];
+        at_each_quality(|compared| {
+            for mode in [BlendMode::Alpha, BlendMode::Erase] {
+                for (name, place) in places {
+                    compared.part.invalidate_frame();
+                    for step in 0..3 {
+                        let what = format!("{mode:?} {name}, step {step}");
+                        let scene = over_a_change(step, |c| place(c, mode));
+                        if step == 0 {
+                            compared.draw_full(&what, &scene);
+                        } else {
+                            compared.draw_part(&what, &scene);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn nested_blends_of_different_sizes() {
+        at_each_quality(|compared| {
+            for outer in BLEND_MODES {
+                for inner in [BlendMode::Multiply, BlendMode::Add, BlendMode::Difference] {
+                    let scene = |step: u32, deep: u32| {
+                        over_a_change(step, |c| {
+                            layer(c, outer, |c| {
+                                rect(c, tint(1, 200), [100.0, 120.0, 300.0, 260.0]);
+                                layer(c, inner, |c| {
+                                    rect(c, tint(2, 200), [190.0, 230.0, 90.0, 40.0]);
+                                    layer(c, BlendMode::Invert, |c| {
+                                        rect(c, tint(3 + deep, 200), [250.0, 240.0, 9.0, 9.0]);
+                                    });
+                                    layer(c, BlendMode::HardLight, |c| {
+                                        rect(c, tint(4 + deep, 200), [20.0, 20.0, 9.0, 9.0]);
+                                    });
+                                });
+                            });
+                        })
+                    };
+                    let what = format!("{inner:?} in {outer:?}");
+                    compared.part.invalidate_frame();
+                    compared.draw_full(&what, &scene(0, 0));
+                    compared.draw_part(&format!("{what} over a change"), &scene(1, 0));
+                    compared.draw_part(&format!("{what} with other layers"), &scene(1, 9));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn masks_and_blends_around_a_change() {
+        type Place = fn(&mut CommandList);
+        let wide = |c: &mut CommandList| rect(c, tint(5, 210), [150.0, 150.0, 200.0, 200.0]);
+        let places: [(&str, Place); 7] = [
+            ("a blend inside a mask", |c| {
+                masked(
+                    c,
+                    |c| rect(c, Color::WHITE, [220.0, 180.0, 100.0, 60.0]),
+                    |c| {
+                        layer(c, BlendMode::Multiply, |c| {
+                            rect(c, tint(1, 230), [210.0, 200.0, 60.0, 100.0]);
+                        });
+                        layer(c, BlendMode::Screen, |c| {
+                            rect(c, tint(2, 230), [240.0, 170.0, 60.0, 100.0]);
+                        });
+                    },
+                );
+            }),
+            ("a mask inside a blend", |c| {
+                layer(c, BlendMode::Difference, |c| {
+                    masked(
+                        c,
+                        |c| rect(c, Color::WHITE, [220.0, 180.0, 100.0, 60.0]),
+                        |c| rect(c, tint(5, 210), [150.0, 150.0, 200.0, 200.0]),
+                    );
+                    rect(c, tint(3, 230), [205.0, 205.0, 10.0, 10.0]);
+                });
+            }),
+            ("nested masks", |c| {
+                masked(
+                    c,
+                    |c| rect(c, Color::WHITE, [180.0, 180.0, 100.0, 60.0]),
+                    |c| {
+                        masked(
+                            c,
+                            |c| rect(c, Color::WHITE, [220.0, 210.0, 100.0, 100.0]),
+                            |c| rect(c, tint(5, 210), [150.0, 150.0, 200.0, 200.0]),
+                        );
+                        rect(c, tint(6, 120), [190.0, 150.0, 200.0, 65.0]);
+                    },
+                );
+            }),
+            ("a mask of two shapes, one of them outside", |c| {
+                masked(
+                    c,
+                    |c| {
+                        rect(c, Color::WHITE, [250.0, 250.0, 50.0, 50.0]);
+                        rect(c, Color::WHITE, [400.0, 20.0, 50.0, 50.0]);
+                    },
+                    |c| rect(c, tint(5, 210), [0.0, 0.0, 512.0, 512.0]),
+                );
+            }),
+            ("a mask outside of the change", |c| {
+                masked(
+                    c,
+                    |c| rect(c, Color::WHITE, [400.0, 20.0, 50.0, 50.0]),
+                    |c| rect(c, tint(5, 210), [0.0, 0.0, 512.0, 512.0]),
+                );
+            }),
+            ("an empty mask", |c| {
+                masked(
+                    c,
+                    |_| {},
+                    |c| rect(c, tint(5, 210), [0.0, 0.0, 512.0, 512.0]),
+                );
+            }),
+            ("an empty mask inside another", |c| {
+                masked(
+                    c,
+                    |c| rect(c, Color::WHITE, [180.0, 180.0, 100.0, 60.0]),
+                    |c| {
+                        masked(
+                            c,
+                            |_| {},
+                            |c| rect(c, tint(5, 210), [0.0, 0.0, 512.0, 512.0]),
+                        );
+                        rect(c, tint(6, 210), [190.0, 200.0, 40.0, 40.0]);
+                    },
+                );
+            }),
+        ];
+        at_each_quality(|compared| {
+            for (name, place) in places {
+                let scene = |step| {
+                    over_a_change(step, |c| {
+                        place(c);
+                        // What follows is no longer masked.
+                        layer(c, BlendMode::Overlay, wide);
+                    })
+                };
+                compared.part.invalidate_frame();
+                compared.draw_full(name, &scene(0));
+                compared.draw_part(name, &scene(1));
+            }
+        });
+    }
+
+    /// Ruffle draws such a layer into the stencil as a rectangle that is as
+    /// large as the stage. The mask then hides nothing.
+    #[test]
+    fn a_layer_as_the_shape_of_a_mask() {
+        at_each_quality(|compared| {
+            for mode in [BlendMode::Layer, BlendMode::Add, BlendMode::Multiply] {
+                let scene = |step| {
+                    over_a_change(step, |c| {
+                        masked(
+                            c,
+                            |c| {
+                                layer(c, mode, |c| {
+                                    rect(c, Color::WHITE, [220.0, 180.0, 100.0, 60.0]);
+                                });
+                            },
+                            |c| rect(c, tint(5, 210), [100.0, 100.0, 300.0, 300.0]),
+                        );
+                    })
+                };
+                let what = format!("a mask of a {mode:?} layer");
+                compared.part.invalidate_frame();
+                compared.draw_full(&what, &scene(0));
+                compared.draw_part(&what, &scene(1));
+            }
+        });
+    }
+
+    #[test]
+    fn alpha_masks_that_overlap_or_not() {
+        let places: [(&str, [f64; 4], [f64; 4]); 5] = [
+            (
+                "partly",
+                [180.0, 180.0, 60.0, 60.0],
+                [210.0, 220.0, 90.0, 90.0],
+            ),
+            (
+                "not at all",
+                [180.0, 180.0, 40.0, 40.0],
+                [230.0, 230.0, 40.0, 40.0],
+            ),
+            (
+                "outside of the change",
+                [20.0, 20.0, 60.0, 60.0],
+                [50.0, 50.0, 60.0, 60.0],
+            ),
+            ("with an empty maskee", [0.0; 4], [210.0, 220.0, 90.0, 90.0]),
+            ("with an empty mask", [180.0, 180.0, 60.0, 60.0], [0.0; 4]),
+        ];
+        at_each_quality(|compared| {
+            for (name, maskee, mask) in places {
+                let half = |number, place: [f64; 4]| {
+                    list(|c| {
+                        if place != [0.0; 4] {
+                            rect(c, tint(number, 160), place);
+                        }
+                    })
+                };
+                let scene = |step| {
+                    over_a_change(step, |c| {
+                        c.render_alpha_mask(half(1, maskee), half(2, mask));
+                    })
+                };
+                let what = format!("alpha masks that overlap {name}");
+                compared.part.invalidate_frame();
+                compared.draw_full(&what, &scene(0));
+                compared.draw_part(&what, &scene(1));
+            }
+        });
+    }
+
+    #[test]
+    fn add_with_and_without_its_alpha() {
+        at_each_quality(|compared| {
+            // The difference only shows where nothing solid lies below.
+            compared.clear = Color::from_rgba(0);
+            let scene = |step| {
+                list(|c| {
+                    rect(c, tint(step, 120), [200.0, 200.0, 60.0, 60.0]);
+                    layer(c, BlendMode::Add, |c| {
+                        rect(c, tint(5, 150), [180.0, 230.0, 200.0, 50.0]);
+                    });
+                    layer(c, BlendMode::Layer, |c| {
+                        layer(c, BlendMode::Add, |c| {
+                            rect(c, tint(6, 150), [220.0, 180.0, 20.0, 200.0]);
+                        });
+                    });
+                })
+            };
+            let mut pictures = Vec::new();
+            for keep in [false, true] {
+                compared.set_add_keeps_alpha(keep);
+                compared.draw_full(&format!("alpha kept: {keep}"), &scene(0));
+                compared.draw_part(&format!("alpha kept: {keep}"), &scene(1));
+                pictures.push(compared.picture());
+            }
+            assert!(pictures[0] != pictures[1], "the setting does nothing");
+        });
+    }
+
+    #[test]
+    fn bitmaps_between_pixels() {
+        at_each_quality(|compared| {
+            let picture = compared.new_picture(1);
+            for snapping in [
+                PixelSnapping::Always,
+                PixelSnapping::Auto,
+                PixelSnapping::Never,
+            ] {
+                let scene = |step: u32| {
+                    over_a_change(step, |c| {
+                        // They cross each edge of the change, and one moves.
+                        for (at, (x, y)) in [
+                            (190.3, 210.65),
+                            (250.65, 220.3),
+                            (215.3, 195.3),
+                            (220.65, 252.65),
+                            (300.3 + f64::from(step) * 0.35, 220.3),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            c.render_bitmap(
+                                picture.clone(),
+                                moved(x, y),
+                                at % 2 == 0,
+                                snapping,
+                                PixelRegion::for_whole_size(PICTURE.0, PICTURE.1),
+                            );
+                        }
+                    })
+                };
+                compared.part.invalidate_frame();
+                compared.draw_full(&format!("{snapping:?}"), &scene(0));
+                for step in 1..5 {
+                    compared.draw_part(&format!("{snapping:?}, step {step}"), &scene(step));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn strokes_and_lines_across_the_edges_of_a_target() {
+        at_each_quality(|compared| {
+            let picture = compared.new_picture(1);
+            let line = swf::LineStyle::new()
+                .with_width(Twips::from_pixels_i32(10))
+                .with_color(tint(3, 200))
+                .with_start_cap(swf::LineCapStyle::None)
+                .with_end_cap(swf::LineCapStyle::None);
+            // The corners of this stroke lie on whole pixels, because its sides
+            // are as 3 to 4 to 5.
+            let slanted = outline(None, Some(line.clone()), &[(60, 60), (360, 460)]);
+            let slanted = compared.new_shape(&slanted, &picture);
+            let bent = line.with_join_style(swf::LineJoinStyle::Bevel);
+            let bent = outline(None, Some(bent), &[(40, 300), (300, 300), (300, 40)]);
+            let bent = compared.new_shape(&bent, &picture);
+            let scene = |x: u32, y: u32, step: u32| {
+                list(|c| {
+                    backdrop(c);
+                    c.render_shape(slanted.clone(), moved(0.0, 0.0));
+                    c.render_shape(bent.clone(), moved(0.0, 0.0));
+                    c.draw_line(tint(8, 255), box_matrix([30.0, 150.0, 400.0, 1.0]));
+                    c.draw_line(
+                        tint(9, 255),
+                        Matrix {
+                            a: 0.0,
+                            b: 400.0,
+                            c: -1.0,
+                            d: 0.0,
+                            tx: Twips::from_pixels_i32(150),
+                            ty: Twips::from_pixels_i32(30),
+                        },
+                    );
+                    c.draw_line_rect(tint(10, 255), box_matrix([90.0, 90.0, 230.0, 220.0]));
+                    let place = [f64::from(x), f64::from(y), 9.0, 9.0];
+                    rect(c, tint(20 + step, 140), place);
+                })
+            };
+            for y in (30..480).step_by(75) {
+                for x in (30..480).step_by(75) {
+                    let what = format!("a change at ({x}, {y})");
+                    compared.part.invalidate_frame();
+                    compared.draw_full(&what, &scene(x, y, 0));
+                    compared.draw_part(&what, &scene(x, y, 1));
+                }
+            }
+        });
+    }
+
+    /// Lines that lie between two pixels, or are slanted.
+    #[test]
+    fn uneven_lines_across_the_edges_of_a_target() {
+        at_each_quality(|compared| {
+            let scene = |x: u32, y: u32, step: u32| {
+                list(|c| {
+                    backdrop(c);
+                    for i in 0..12 {
+                        let at = 20.3 + f64::from(i) * 40.0;
+                        c.draw_line(tint(8, 255), box_matrix([10.5, at, 480.0, 1.0]));
+                        c.draw_line(
+                            tint(9, 255),
+                            Matrix {
+                                a: 450.0,
+                                b: 130.0,
+                                c: 0.0,
+                                d: 1.0,
+                                tx: Twips::from_pixels(12.35),
+                                ty: Twips::from_pixels(at),
+                            },
+                        );
+                    }
+                    c.draw_line_rect(tint(10, 255), box_matrix([90.5, 90.5, 230.0, 220.0]));
+                    let place = [f64::from(x), f64::from(y), 9.0, 9.0];
+                    rect(c, tint(20 + step, 140), place);
+                })
+            };
+            for y in (30..480).step_by(37) {
+                for x in (30..480).step_by(75) {
+                    let what = format!("a change at ({x}, {y})");
+                    compared.part.invalidate_frame();
+                    compared.draw_full(&what, &scene(x, y, 0));
+                    compared.draw_part(&what, &scene(x, y, 1));
+                }
+            }
+        });
+    }
+
+    /// Such a transform needs a target of the whole stage. The damage still
+    /// limits what is copied from it.
+    #[test]
+    fn a_transform_with_depth() {
+        at_each_quality(|compared| {
+            let picture = compared.new_picture(1);
+            let shape = compared.new_shape(&filled_with_picture(), &picture);
+            let scene = |step, depth| {
+                over_a_change(step, |c| {
+                    let mut transform = moved(215.0, 215.0);
+                    transform.tz = depth;
+                    c.render_shape(shape.clone(), transform);
+                    layer(c, BlendMode::Multiply, |c| {
+                        rect(c, tint(5, 210), [190.0, 190.0, 40.0, 40.0]);
+                    });
+                })
+            };
+            compared.draw_full("the first frame", &scene(0, 40.0));
+            compared.draw_part("a change below", &scene(1, 40.0));
+            compared.draw_full("a change of the depth", &scene(1, 60.0));
+        });
+    }
+
+    #[test]
+    fn another_size_or_quality_between_changes() {
+        at_each_quality(|compared| {
+            let scene = |step| {
+                over_a_change(step, |c| {
+                    layer(c, BlendMode::HardLight, |c| {
+                        rect(c, tint(5, 210), [190.0, 190.0, 400.0, 40.0]);
+                    });
+                })
+            };
+            let quality = compared.quality;
+            let mut step = 0;
+            compared.draw_full("the first frame", &scene(step));
+            for (width, height) in [(700, 530), (512, 600), (STAGE, STAGE)] {
+                compared.resize(width, height);
+                compared.draw_full(&format!("{width} by {height}"), &scene(step));
+                for quality in [StageQuality::Low, StageQuality::High, quality] {
+                    step += 1;
+                    compared.draw_part(&format!("{width} by {height}"), &scene(step));
+                    compared.change_quality(quality);
+                    compared.draw_full("another quality", &scene(step));
+                }
+            }
+        });
+    }
+
+    /// Everything the random lists draw with.
+    struct Art {
+        picture: ruffle_render::bitmap::BitmapHandle,
+        shape: ruffle_render::backend::ShapeHandle,
+    }
+
+    /// Mostly something small, and mostly on the stage. The fractions are never
+    /// a half, because the edge of a texel would then lie on the middle of a
+    /// pixel and could count for either side.
+    fn random_place(numbers: &mut Numbers) -> [f64; 4] {
+        let mut start = || {
+            let fraction = [0.0, 0.3, 0.65][numbers.below(3) as usize];
+            f64::from(numbers.below(560)) - 40.0 + fraction
+        };
+        let (x, y) = (start(), start());
+        let largest = if numbers.one_in(8) { 300 } else { 70 };
+        let mut side = || f64::from(1 + numbers.below(largest));
+        [x, y, side(), side()]
+    }
+
+    fn random_colour(numbers: &mut Numbers) -> Color {
+        let alpha = [255, 255, 160, 90][numbers.below(4) as usize];
+        tint(numbers.below(1000), alpha)
+    }
+
+    fn random_drawing(numbers: &mut Numbers, art: &Art, c: &mut CommandList) {
+        let place = random_place(numbers);
+        let colour = random_colour(numbers);
+        match numbers.below(8) {
+            0 => picture_at(c, &art.picture, place[0], place[1]),
+            1 => {
+                let mut transform = moved(place[0], place[1]);
+                if numbers.one_in(20) {
+                    transform.tz = 30.0;
+                }
+                c.render_shape(art.shape.clone(), transform);
+            }
+            2 => c.draw_line(colour, box_matrix(place.map(f64::floor))),
+            3 => c.draw_line_rect(colour, box_matrix(place.map(f64::floor))),
+            _ => rect(c, colour, place),
+        }
+    }
+
+    fn random_list(numbers: &mut Numbers, art: &Art, depth: u32, most: u32) -> CommandList {
+        list(|c| {
+            for _ in 0..numbers.below(most + 1) {
+                random_command(numbers, art, depth, c);
+            }
+        })
+    }
+
+    fn random_command(numbers: &mut Numbers, art: &Art, depth: u32, c: &mut CommandList) {
+        let kind = if depth == 0 { 9 } else { numbers.below(10) };
+        match kind {
+            0..=2 => {
+                let mode = BLEND_MODES[numbers.below(BLEND_MODES.len() as u32) as usize];
+                let content = random_list(numbers, art, depth - 1, 3);
+                layer(c, mode, |c| *c = content);
+            }
+            3 | 4 => {
+                let shape = list(|c| {
+                    for _ in 0..numbers.below(3) {
+                        random_drawing(numbers, art, c);
+                    }
+                    if numbers.one_in(20) {
+                        layer(c, BlendMode::Layer, |c| random_drawing(numbers, art, c));
+                    }
+                });
+                let content = random_list(numbers, art, depth - 1, 3);
+                let add = |c: &mut CommandList, more: &CommandList| {
+                    c.commands.extend(more.commands.iter().cloned());
+                };
+                masked(c, |c| add(c, &shape), |c| add(c, &content));
+            }
+            5 => {
+                let maskee = random_list(numbers, art, depth - 1, 2);
+                let mask = random_list(numbers, art, depth - 1, 2);
+                c.render_alpha_mask(maskee, mask);
+            }
+            _ => random_drawing(numbers, art, c),
+        }
+    }
+
+    /// Changes one drawing command somewhere in the list, if it meets one.
+    fn change_one(numbers: &mut Numbers, commands: &mut [Command]) {
+        if commands.is_empty() {
+            return;
+        }
+        let at = numbers.below(commands.len() as u32) as usize;
+        match &mut commands[at] {
+            Command::Blend(layer, _) => change_one(numbers, &mut layer.commands),
+            Command::RenderAlphaMask {
+                maskee_commands,
+                mask_commands,
+            } => {
+                let half = if numbers.one_in(2) {
+                    maskee_commands
+                } else {
+                    mask_commands
+                };
+                change_one(numbers, &mut half.commands);
+            }
+            Command::DrawRect { color, matrix } => {
+                if numbers.one_in(2) {
+                    *color = random_colour(numbers);
+                } else {
+                    *matrix = box_matrix(random_place(numbers));
+                }
+            }
+            Command::RenderBitmap { transform, .. } | Command::RenderShape { transform, .. } => {
+                transform.matrix.tx += Twips::from_pixels_i32(5);
+            }
+            _ => {}
+        }
+    }
+
+    /// Draws random lists, each changed a few times at random. The time limit
+    /// only matters for a very slow GPU.
+    #[test]
+    fn random_lists_changed_at_random() {
+        const SEEDS: u32 = 120;
+        const STEPS: u32 = 8;
+        const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(40);
+        let started = std::time::Instant::now();
+        let Some(mut low) = Compared::new(StageQuality::Low) else {
+            return;
+        };
+        let mut high = Compared::new(StageQuality::High).unwrap();
+        let (mut frames, mut parts) = (0, 0);
+        for seed in 0..SEEDS {
+            if started.elapsed() > TIME_LIMIT {
+                println!("stopped before seed {seed} because of the time");
+                break;
+            }
+            let compared = if seed % 2 == 0 { &mut low } else { &mut high };
+            let mut numbers = Numbers(u64::from(seed));
+            compared.clear = if numbers.one_in(3) {
+                Color::from_rgba(0)
+            } else {
+                random_colour(&mut numbers)
+            };
+            compared.part.invalidate_frame();
+            let picture = compared.new_picture(seed);
+            let shape = compared.new_shape(&filled_with_picture(), &picture);
+            let art = Art { picture, shape };
+            // Each item is one command, or all the commands of one mask.
+            let mut items: Vec<CommandList> = (0..3 + numbers.below(8))
+                .map(|_| list(|c| random_command(&mut numbers, &art, 3, c)))
+                .collect();
+            for step in 0..STEPS {
+                if step > 0 {
+                    let at = numbers.below(items.len() as u32) as usize;
+                    let new = list(|c| random_command(&mut numbers, &art, 3, c));
+                    match numbers.below(8) {
+                        0 => items.insert(at, new),
+                        1 if items.len() > 1 => drop(items.remove(at)),
+                        2 => items[at] = new,
+                        3 => {
+                            let other = numbers.below(items.len() as u32) as usize;
+                            items.swap(at, other);
+                        }
+                        4 => compared.write_picture(&art.picture, seed * STEPS + step + 1000),
+                        _ => change_one(&mut numbers, &mut items[at].commands),
+                    }
+                }
+                let commands = list(|c| {
+                    for item in &items {
+                        c.commands.extend(item.commands.iter().cloned());
+                    }
+                });
+                let drawn = compared.draw(&format!("seed {seed}, step {step}"), &commands);
+                frames += u32::from(drawn.is_some());
+                parts += u32::from(matches!(
+                    drawn,
+                    Some(ruffle_render_wgpu::backend::DrawnFrame::Part(_))
+                ));
+            }
+        }
+        println!(
+            "{parts} of {frames} random frames drew a part, in {:?}",
+            started.elapsed()
+        );
+        assert!(frames > 100, "only {frames} frames were compared");
+        assert!(parts * 4 > frames, "only {parts} of {frames} drew a part");
+    }
+}
+
+/// A written texture and a change inside a mask only redraw what they change.
+mod small_damage {
+    use ruffle_core::swf::{self, BlendMode, Color};
+    use ruffle_render::backend::{RenderBackend, ShapeHandle};
+    use ruffle_render::bitmap::{BitmapHandle, PixelRegion};
+    use ruffle_render::commands::{CommandHandler, CommandList};
+    use ruffle_render::filters::Filter;
+    use ruffle_render::quality::StageQuality;
+    use ruffle_render_wgpu::backend::{DrawnFrame, FullReason};
+
+    use super::compared::*;
+
+    #[test]
+    fn a_written_picture_is_drawn_again_where_it_is_used() {
+        type Place = fn(&mut CommandList, &BitmapHandle, &ShapeHandle);
+        fn window(c: &mut CommandList) {
+            rect(c, Color::WHITE, [220.0, 180.0, 20.0, 60.0]);
+        }
+        let places: [(&str, Place); 7] = [
+            ("a bitmap", |c, picture, _| {
+                picture_at(c, picture, 210.0, 210.0)
+            }),
+            ("a filled shape", |c, _, shape| {
+                c.render_shape(shape.clone(), moved(210.3, 210.0))
+            }),
+            ("in a blend", |c, picture, _| {
+                layer(c, BlendMode::Multiply, |c| {
+                    picture_at(c, picture, 210.0, 210.0)
+                });
+            }),
+            ("a shape in two blends", |c, _, shape| {
+                layer(c, BlendMode::Layer, |c| {
+                    rect(c, tint(5, 200), [100.0, 100.0, 300.0, 300.0]);
+                    layer(c, BlendMode::Screen, |c| {
+                        c.render_shape(shape.clone(), moved(210.0, 210.0));
+                    });
+                });
+            }),
+            ("in a mask", |c, picture, _| {
+                masked(c, window, |c| picture_at(c, picture, 210.0, 210.0));
+            }),
+            ("in a blend in a mask", |c, picture, _| {
+                masked(c, window, |c| {
+                    layer(c, BlendMode::Add, |c| picture_at(c, picture, 210.0, 210.0));
+                });
+            }),
+            ("in an alpha mask", |c, picture, _| {
+                c.render_alpha_mask(
+                    list(|c| picture_at(c, picture, 210.0, 210.0)),
+                    list(|c| rect(c, tint(1, 130), [220.0, 180.0, 60.0, 60.0])),
+                );
+            }),
+        ];
+        at_each_quality(|compared| {
+            let picture = compared.new_picture(0);
+            let shape = compared.new_shape(&filled_with_picture(), &picture);
+            for (name, place) in places {
+                let scene = |step| {
+                    over_a_change(step, |c| {
+                        place(c, &picture, &shape);
+                        rect(c, tint(9, 100), [0.0, 205.0, 512.0, 10.0]);
+                    })
+                };
+                compared.part.invalidate_frame();
+                compared.draw_full(name, &scene(0));
+                for seed in 1..4 {
+                    let before = compared.picture();
+                    compared.write_picture(&picture, seed);
+                    let [x, y, w, h] = compared.draw_part(name, &scene(0));
+                    assert!(before != compared.picture(), "{name}: nothing changed");
+                    assert!(x >= 200 && y >= 200 && w <= 40 && h <= 30, "{name}");
+                    assert_eq!(compared.part.take_full_reason(), None);
+                    assert_eq!(compared.draw(name, &scene(0)), None, "{name}: drawn again");
+                }
+                // Together with another change.
+                compared.write_picture(&picture, 4);
+                compared.draw_part(name, &scene(1));
+            }
+        });
+    }
+
+    #[test]
+    fn a_written_picture_that_is_not_shown_changes_nothing() {
+        at_each_quality(|compared| {
+            let picture = compared.new_picture(0);
+            let scene = |shown: bool| {
+                over_a_change(0, |c| {
+                    if shown {
+                        picture_at(c, &picture, 210.0, 210.0);
+                    }
+                })
+            };
+            compared.draw_full("the first frame", &scene(false));
+            compared.write_picture(&picture, 1);
+            assert_eq!(compared.draw("not shown", &scene(false)), None);
+            compared.draw_part("shown at last", &scene(true));
+            // Written in the frame that stops showing it.
+            compared.write_picture(&picture, 2);
+            compared.draw_part("no longer shown", &scene(false));
+        });
+    }
+
+    #[test]
+    fn a_picture_that_the_renderer_draws_into() {
+        at_each_quality(|compared| {
+            let picture = compared.new_picture(0);
+            let other = compared.new_picture(1);
+            let scene = over_a_change(0, |c| picture_at(c, &picture, 210.0, 210.0));
+            compared.draw_full("the first frame", &scene);
+            for step in 0..3 {
+                let commands = list(|c| rect(c, tint(step, 255), [3.0, 3.0, 9.0, 9.0]));
+                let _ = compared.part.render_offscreen(
+                    picture.clone(),
+                    commands,
+                    StageQuality::Low,
+                    PixelRegion::for_whole_size(PICTURE.0, PICTURE.1),
+                );
+                compared.draw_part("drawn into", &scene);
+            }
+            let blur = Filter::BlurFilter(swf::BlurFilter {
+                blur_x: swf::Fixed16::from_f32(4.0),
+                blur_y: swf::Fixed16::from_f32(4.0),
+                flags: swf::BlurFilterFlags::from_passes(1),
+            });
+            let before = compared.picture();
+            let _ =
+                compared
+                    .part
+                    .apply_filter(other, (0, 0), PICTURE, picture.clone(), (0, 0), blur);
+            compared.draw_part("filtered into", &scene);
+            assert!(before != compared.picture(), "the filter did nothing");
+        });
+    }
+
+    /// A cached or filtered picture that changes comes along with the frame.
+    #[test]
+    fn a_cached_picture_is_drawn_again_where_it_is_shown() {
+        use ruffle_render::backend::BitmapCacheEntry;
+        at_each_quality(|compared| {
+            let picture = compared.new_picture(0);
+            let blur = Filter::BlurFilter(swf::BlurFilter {
+                blur_x: swf::Fixed16::from_f32(4.0),
+                blur_y: swf::Fixed16::from_f32(4.0),
+                flags: swf::BlurFilterFlags::from_passes(1),
+            });
+            let entry = |step: u32, filters: Vec<Filter>| BitmapCacheEntry {
+                handle: picture.clone(),
+                commands: list(|c| rect(c, tint(step, 255), [3.0, 3.0, 9.0, 9.0])),
+                clear: Color::from_rgba(0),
+                filters,
+            };
+            let shown = over_a_change(0, |c| picture_at(c, &picture, 210.0, 210.0));
+            let hidden = over_a_change(0, |_| {});
+            compared.draw_full("the first frame", &shown);
+            for (step, filters) in [(1, vec![]), (2, vec![blur.clone()]), (3, vec![blur.clone()])] {
+                let before = compared.picture();
+                // The renderer of the reference reads the same texture.
+                compared.part.submit_frame(
+                    compared.clear,
+                    shown.clone(),
+                    vec![entry(step, filters)],
+                );
+                let drawn = compared.part.take_drawn_frame();
+                let Some(DrawnFrame::Part([_, _, width, height])) = drawn else {
+                    panic!("step {step} drew {drawn:?}");
+                };
+                assert!(width < 64 && height < 64, "{width} by {height}");
+                assert_eq!(compared.draw("shown", &shown), None);
+                assert!(before != compared.picture(), "step {step} changed nothing");
+            }
+            // It is drawn while nothing shows it, and is right once it is shown.
+            compared.draw("taken away", &hidden);
+            compared
+                .part
+                .submit_frame(compared.clear, hidden.clone(), vec![entry(9, vec![blur])]);
+            assert_eq!(
+                compared.part.take_drawn_frame(),
+                Some(DrawnFrame::Part([0, 0, 1, 1]))
+            );
+            compared.draw("still away", &hidden);
+            compared.draw_part("shown again", &shown);
+        });
+    }
+
+    #[test]
+    fn the_host_and_a_given_rectangle_still_draw_everything() {
+        at_each_quality(|compared| {
+            let picture = compared.new_picture(0);
+            let scene = |step| over_a_change(step, |c| picture_at(c, &picture, 400.0, 400.0));
+            compared.draw_full("the first frame", &scene(0));
+
+            compared.part.invalidate_frame();
+            compared.draw_full("asked for by the host", &scene(0));
+            let reason = compared.part.take_full_reason();
+            assert_eq!(reason, Some(FullReason::HostRequest));
+
+            // The rectangle leaves out the picture that was written.
+            compared.write_picture(&picture, 1);
+            compared.part.set_damage_rect(Some([190, 190, 80, 80]));
+            compared.draw_full("a given rectangle", &scene(1));
+            let reason = compared.part.take_full_reason();
+            assert_eq!(reason, Some(FullReason::GivenRect));
+        });
+    }
+
+    #[test]
+    fn changes_inside_masks() {
+        at_each_quality(|compared| {
+            // Two letters in a text field, which lies in a window.
+            let scene = |letter, field: f64, windows: u32| {
+                list(|c| {
+                    backdrop(c);
+                    for window in 0..windows {
+                        let left = 100.0 + 90.0 * f64::from(window);
+                        masked(
+                            c,
+                            |c| rect(c, Color::WHITE, [left, 100.0, 80.0, 60.0]),
+                            |c| {
+                                rect(c, tint(1, 180), [0.0, 0.0, 512.0, 512.0]);
+                                masked(
+                                    c,
+                                    |c| {
+                                        rect(c, Color::WHITE, [left + 10.0, 110.0, field, 20.0]);
+                                    },
+                                    |c| {
+                                        rect(c, tint(2, 255), [left + 12.0, 112.0, 9.0, 15.0]);
+                                        let place = [left + 32.0, 112.0, 9.3, 25.0];
+                                        rect(c, tint(letter, 255), place);
+                                    },
+                                );
+                            },
+                        );
+                    }
+                    rect(c, tint(3, 120), [130.0, 90.0, 20.0, 90.0]);
+                })
+            };
+            compared.draw_full("the first frame", &scene(10, 60.0, 1));
+
+            let before = compared.picture();
+            let [_, _, w, h] = compared.draw_part("another letter", &scene(11, 60.0, 1));
+            assert!(before != compared.picture(), "the letter does not show");
+            assert!(w <= 20 && h <= 34, "{w} by {h}");
+
+            for field in [25.0, 5.0, 35.65, 70.0] {
+                let [_, _, w, h] = compared.draw_part("another field", &scene(11, field, 1));
+                assert!(w <= 80 && h <= 40, "{w} by {h}");
+            }
+            for windows in [2, 4, 3, 0, 1, 0] {
+                let what = format!("{windows} windows");
+                // Each window also holds a square of the size of the stage.
+                compared.draw(&what, &scene(11, 60.0, windows));
+            }
+        });
+    }
+
+    #[test]
+    fn a_mask_that_comes_and_goes() {
+        at_each_quality(|compared| {
+            let scene = |has_mask: bool, x: f64| {
+                over_a_change(0, |c| {
+                    let content = |c: &mut CommandList| {
+                        rect(c, tint(5, 200), [210.0, 210.0, 90.0, 30.0]);
+                    };
+                    let shape = |c: &mut CommandList| {
+                        rect(c, Color::WHITE, [x, 200.0, 40.0, 20.0]);
+                    };
+                    if has_mask {
+                        masked(c, shape, content);
+                    } else {
+                        content(c);
+                    }
+                    masked(c, shape, |c| {
+                        rect(c, tint(6, 200), [200.0, 190.0, 90.0, 20.0]);
+                    });
+                })
+            };
+            compared.draw_full("the first frame", &scene(false, 230.0));
+            for (step, (has_mask, x)) in [
+                (true, 230.0),
+                (true, 250.3),
+                (false, 250.3),
+                (false, 215.0),
+                (true, 240.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                compared.draw_part(&format!("step {step}"), &scene(has_mask, x));
+            }
+        });
+    }
+
+    #[test]
+    fn a_change_off_the_stage_draws_nothing() {
+        at_each_quality(|compared| {
+            let scene = |step: u32| {
+                over_a_change(0, |c| {
+                    let x = 600.0 + f64::from(step);
+                    rect(c, tint(step, 255), [x, 20.0, 50.0, 50.0]);
+                })
+            };
+            compared.draw_full("the first frame", &scene(0));
+            assert_eq!(compared.draw("off the stage", &scene(1)), None);
+            // What was left out is remembered.
+            let shown = over_a_change(0, |c| rect(c, tint(1, 255), [20.0, 20.0, 50.0, 50.0]));
+            compared.draw_part("on the stage", &shown);
+        });
+    }
+}

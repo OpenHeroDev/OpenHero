@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use super::Overlay;
-use super::render::{NameplateOverlayNode, OverlayNode, SharedHudGpuBridge};
+use super::render::{OverlayNode, SharedHudGpuBridge};
 use super::ui_theme::{self, ButtonKind};
 use super::window_frame::{RustFrameAnchor, RustFrameChrome, RustFrameSpec, RustWindowFrames};
 
@@ -325,8 +325,7 @@ pub(super) fn step_aside(
     picker: Option<Res<viewer::chooser::Picker>>,
     picking: Option<Res<crate::Picking>>,
     loading: Query<(), With<crate::LoadingScreen>>,
-    mut node: Query<&mut Visibility, (With<OverlayNode>, Without<NameplateOverlayNode>)>,
-    mut np_node: Query<&mut Visibility, (With<NameplateOverlayNode>, Without<OverlayNode>)>,
+    mut node: Query<&mut Visibility, With<OverlayNode>>,
     mut last_paused: Local<Option<bool>>,
 ) {
     let want_paused = crate::ccs::active() && !game.flash_prefs_open;
@@ -336,11 +335,6 @@ pub(super) fn step_aside(
     }
     if !overlay.shown {
         for mut v in &mut node {
-            if *v != Visibility::Hidden {
-                *v = Visibility::Hidden;
-            }
-        }
-        for mut v in &mut np_node {
             if *v != Visibility::Hidden {
                 *v = Visibility::Hidden;
             }
@@ -365,21 +359,6 @@ pub(super) fn step_aside(
     for mut v in &mut node {
         if *v != want {
             *v = want;
-        }
-    }
-    // An empty nameplate layer would still be blended over the whole window.
-    let np_want = if want == Visibility::Hidden
-        || !overlay.nameplates_shown
-        || !overlay.thread.nameplates_visible()
-        || overlay.last_dialog_active
-    {
-        Visibility::Hidden
-    } else {
-        Visibility::Visible
-    };
-    for mut v in &mut np_node {
-        if *v != np_want {
-            *v = np_want;
         }
     }
 }

@@ -1577,40 +1577,6 @@ impl GameData {
             .unwrap_or_default()
     }
 
-    /// Read SWTOR's six nameplate configuration values from discovered
-    /// `client_settings.ini` when present, falling back to defaults.
-    pub fn nameplate_config(&self) -> crate::nameplates::NameplateConfig {
-        let mut cfg = crate::nameplates::NameplateConfig::default();
-        let Some(root) = self.install_root() else {
-            return cfg;
-        };
-        if let Some(settings_dir) = find_swtor_settings_dir(&root)
-            && let Ok(text) = std::fs::read_to_string(settings_dir.join("client_settings.ini"))
-        {
-            for line in text.lines() {
-                let Some((k, v)) = line.split_once('=') else {
-                    continue;
-                };
-                let Ok(val) = v.trim().parse::<f32>() else {
-                    continue;
-                };
-                if !val.is_finite() {
-                    continue;
-                }
-                match k.trim() {
-                    "NameplateMinimumDistance" => cfg.minimum_distance = val.max(0.0),
-                    "NameplateMaximumDistance" => cfg.maximum_distance = val.max(1.0),
-                    "NameplateMinimumScale" => cfg.minimum_scale = val.clamp(0.1, 3.0),
-                    "NameplateMaximumScale" => cfg.maximum_scale = val.clamp(0.1, 3.0),
-                    "NameplateScaleModifier" => cfg.scale_modifier = val.clamp(0.1, 3.0),
-                    "NameplateDepth" => cfg.depth = val,
-                    _ => {}
-                }
-            }
-        }
-        cfg
-    }
-
     /// Shipped GUI profiles listed in `/resources/gfx/profiles/defaultProfiles.xml`
     /// as `(display_name, file_stem)` pairs, falling back to `[("Default", "default")]`.
     pub fn default_profiles(&self) -> Vec<(String, String)> {

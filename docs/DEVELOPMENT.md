@@ -198,7 +198,7 @@ full name and lists the candidates when it names more than one.
 | `swtor_world_facade` | presents `swtor_world`, `swtor_combat_data` and `swtor_story` to the `openhero` program as one crate |
 | `cli` | the `tor` command: `check`, `ls`, `hash`, `extract`, `gom`, `area`, `lights`, `materials`, `occlusion`, `spawners`, `arena`, `walk`, `terrain`, `coverage`, `outfit`, `palette`, `dds`, `ui`, `gfx`, `ability`, `loadout`, `plays`, `clips`, `combat`, `companions`, `companion`, `motions`, `clip`, `probe`, `cnv`, `quest`, `story`, `face`, `str`, `grep`, `scan` and more; `tor --help` lists them all |
 | `looktool` | standalone character appearance and garment inspection tool |
-| `flash_hud` | vendored Ruffle Scaleform host, SWF conversion, GPU texture sharing, and floating nameplates |
+| `flash_hud` | vendored Ruffle Scaleform host, SWF conversion, and GPU texture sharing |
 | `viewer` | what the window is built from (Bevy): device names, sim space in Bevy's, models, materials, looks, the options screen, the tuning files |
 | `viewer_lighting` | room lighting: a room's lighting profile as Bevy lights, eased between rooms, lamp shadows, the rim light and the sky scene |
 | `viewer_music` | area music: zone playlists, cutscene music cues and the quieter music during a conversation |

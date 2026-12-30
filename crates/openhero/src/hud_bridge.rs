@@ -1672,7 +1672,7 @@ const ITEM_CAST_ID: u32 = 999_002;
 
 /// An object's spawner name as words (`remote control station` ->
 /// `Remote Control Station`).
-fn title_case(name: &str) -> String {
+pub(crate) fn title_case(name: &str) -> String {
     name.split_whitespace()
         .filter(|w| *w != "dynamic")
         .map(|w| {

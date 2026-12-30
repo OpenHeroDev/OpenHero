@@ -42,8 +42,6 @@ pub(crate) struct Bridge {
     pub(crate) pending_profile_load: Option<String>,
     /// Active UI localization language set via `fscommand("setLanguage", ...)`.
     pub(crate) language: String,
-    /// Global screen-space scale factor set via `_root.setNameplatesScreenScale`.
-    pub(crate) nameplates_screen_scale: f64,
     /// Active HUD viewport dimensions for `getsScreenWidth` / `getsScreenHeight`.
     pub(crate) viewport_width: f64,
     pub(crate) viewport_height: f64,
@@ -158,7 +156,6 @@ impl Bridge {
             pending_profile_saved: None,
             pending_profile_load: None,
             language: "en-us".to_string(),
-            nameplates_screen_scale: 1.0,
             viewport_width: 1920.0,
             viewport_height: 1080.0,
             cached_vars: HashMap::new(),
@@ -673,15 +670,6 @@ impl Bridge {
                 Some(Value::String(encoded)) => Value::String(decode_hyperlink_format(encoded)),
                 _ => Value::String(String::new()),
             },
-            "openhero_setNameplatesScreenScale" => {
-                if let Some(Value::Number(scale)) = args.first()
-                    && scale.is_finite()
-                    && *scale > 0.0
-                {
-                    self.nameplates_screen_scale = *scale;
-                }
-                Value::Undefined
-            }
             _ => ext::dispatch_query(&self.game, name, args).unwrap_or(Value::Undefined),
         }
     }

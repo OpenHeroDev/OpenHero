@@ -1801,7 +1801,9 @@ fn update_key_marker(
     game: Res<Game>,
     ui_scale: Res<UiScale>,
     loading: Query<(), With<crate::LoadingScreen>>,
-    #[cfg(feature = "flash_hud")] overlay: Option<Res<crate::flash::Overlay>>,
+    #[cfg(feature = "flash_hud")] plates: Option<
+        Res<crate::flash::unit_frames::nameplates::Nameplates>,
+    >,
     aliases: Option<Res<viewer_bodies::SpeakerAliases>>,
     cameras: Query<(Entity, &Camera), With<MainCamera>>,
     bodies: Query<(
@@ -1824,11 +1826,14 @@ fn update_key_marker(
     };
     let place_of = |e: Entity| places.compute_global_transform(e).ok();
     // How far the nameplate with this id reaches over its anchor, in window
-    // pixels.
+    // pixels, and how high that anchor is over the feet, where it is known.
     #[cfg(feature = "flash_hud")]
-    let plate_rise = |id: u64| overlay.as_deref().and_then(|o| o.plate_rise(id));
+    let plate_rise = |id: u64| {
+        let plates = plates.as_deref()?;
+        Some((plates.rise(id)?, plates.height(id)))
+    };
     #[cfg(not(feature = "flash_hud"))]
-    let plate_rise = |_: u64| None::<f32>;
+    let plate_rise = |_: u64| None::<(f32, Option<f32>)>;
 
     let shown = compute_key_marker(g)
         .filter(|_| loading.is_empty())
@@ -1874,7 +1879,7 @@ fn update_key_marker(
                             let (scale, _, feet) = at.to_scale_rotation_translation();
                             (scale.y, feet)
                         });
-                    rise = g
+                    let plate = g
                         .npcs
                         .iter()
                         .enumerate()
@@ -1882,8 +1887,8 @@ fn update_key_marker(
                         .find_map(|(k, _)| {
                             plate_rise(crate::hud_bridge::NPC_TARGET_ID_BASE + k as u64)
                         })
-                        .or_else(|| plate_rise(fighter?.id.0 as u64))
-                        .unwrap_or(0.0);
+                        .or_else(|| plate_rise(fighter?.id.0 as u64));
+                    rise = plate.map_or(0.0, |(rise, _)| rise);
                     let (scale, feet) =
                         fighter.map_or((scale, feet), |u| (1.0, viewer::to_bevy(u.position)));
                     // The key goes over a mission's picture as well.
@@ -1896,7 +1901,11 @@ fn update_key_marker(
                         .iter()
                         .any(|(at, seen)| seen.get() && at.translation().distance(picture) < 0.3)
                         .then(|| picture + Vec3::Y * MISSION_PICTURE_TOP);
-                    KeySpot::character(feet, scale)
+                    let mut spot = KeySpot::character(feet, scale);
+                    if let Some(height) = plate.and_then(|(_, height)| height) {
+                        spot.top = feet + Vec3::Y * height;
+                    }
+                    spot
                 }
                 InteractTarget::Corpse(id) => {
                     // The body can fall and slide away from the unit's

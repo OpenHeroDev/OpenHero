@@ -2,6 +2,7 @@ pub mod buffers;
 mod chunk;
 mod commands;
 pub mod mask;
+pub mod region;
 pub mod target;
 
 use crate::backend::RenderTargetMode;
@@ -25,6 +26,7 @@ use tracing::instrument;
 use wgpu_profiler::Scope;
 
 use crate::surface::mask::MaskState;
+use crate::surface::region::{Region, needs_whole_stage};
 use chunk::ChunkBlendMode;
 
 #[derive(Debug)]
@@ -36,6 +38,9 @@ pub struct Surface {
     format: wgpu::TextureFormat,
     add_keeps_alpha: bool,
     damage_rect: Option<[u32; 4]>,
+    /// OpenHero patch: whether targets may cover only the part of the stage that
+    /// is drawn. See `surface/region.rs`.
+    uses_regions: bool,
 }
 
 impl Surface {
@@ -66,6 +71,7 @@ impl Surface {
             format: frame_buffer_format,
             add_keeps_alpha: false,
             damage_rect: None,
+            uses_regions: false,
         }
     }
 
@@ -75,6 +81,46 @@ impl Surface {
 
     pub fn set_damage_rect(&mut self, rect: Option<[u32; 4]>) {
         self.damage_rect = rect;
+    }
+
+    /// OpenHero patch: lets the frame and its layers use targets smaller than
+    /// the stage, and resolves the samples of a target only when it is read.
+    pub fn set_uses_regions(&mut self, uses_regions: bool) {
+        self.uses_regions = uses_regions;
+    }
+
+    pub fn uses_regions(&self) -> bool {
+        self.uses_regions
+    }
+
+    /// The damage rect cut to the stage, or `None` when nothing is left of it.
+    fn clamped_damage(&self) -> Option<[u32; 4]> {
+        let [x, y, w, h] = self.damage_rect?;
+        let x = x.min(self.size.width);
+        let y = y.min(self.size.height);
+        let w = w.min(self.size.width - x);
+        let h = h.min(self.size.height - y);
+        (w > 0 && h > 0).then_some([x, y, w, h])
+    }
+
+    /// OpenHero patch: the part of the stage a frame is drawn into. It is a
+    /// little larger than the damage, because a GPU may drop a line whose
+    /// middle lies outside the target although its edge reaches inside.
+    fn frame_region(&self, commands: &CommandList) -> Region {
+        let whole = Region::whole(self.size);
+        match self.clamped_damage() {
+            Some([x, y, w, h]) if self.uses_regions && !needs_whole_stage(commands) => {
+                const MARGIN: f32 = 2.0;
+                let bounds = [
+                    x as f32 - MARGIN,
+                    y as f32 - MARGIN,
+                    (x + w) as f32 + MARGIN,
+                    (y + h) as f32 + MARGIN,
+                ];
+                Region::covering(bounds, whole).unwrap_or(whole)
+            }
+            _ => whole,
+        }
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -92,7 +138,9 @@ impl Surface {
         layer: LayerRef<'encoder>,
         texture_pool: &'global mut TexturePool,
     ) {
-        let target = self.draw_commands(
+        let region = self.frame_region(commands);
+        let target = self.draw_commands_in(
+            region,
             render_target_mode,
             descriptors,
             meshes,
@@ -104,13 +152,12 @@ impl Surface {
             texture_pool,
         );
 
-        let scissor = self.damage_rect.and_then(|[x, y, w, h]| {
-            let x = x.min(self.size.width);
-            let y = y.min(self.size.height);
-            let w = w.min(self.size.width.saturating_sub(x));
-            let h = h.min(self.size.height.saturating_sub(y));
-            (w > 0 && h > 0).then_some([x, y, w, h])
-        });
+        let viewport = (region != Region::whole(self.size)).then_some([
+            region.x,
+            region.y,
+            region.width,
+            region.height,
+        ]);
 
         crate::utils::run_copy_pipeline_with_scissor(
             descriptors,
@@ -119,7 +166,8 @@ impl Surface {
             target.color_view(),
             1,
             draw_encoder,
-            scissor,
+            self.clamped_damage(),
+            viewport,
         );
     }
 
@@ -137,10 +185,41 @@ impl Surface {
         nearest_layer: LayerRef<'encoder>,
         texture_pool: &'encoder mut TexturePool,
     ) -> CommandTarget {
-        let target = CommandTarget::new(
+        self.draw_commands_in(
+            Region::whole(self.size),
+            render_target_mode,
+            descriptors,
+            meshes,
+            commands,
+            staging_belt,
+            chunk_buffers,
+            draw_encoder,
+            nearest_layer,
+            texture_pool,
+        )
+    }
+
+    /// OpenHero patch: draws the commands into a target that covers only
+    /// `region` of the stage. The commands keep their stage coordinates.
+    #[expect(clippy::too_many_arguments)]
+    pub fn draw_commands_in<'encoder, 'global: 'encoder>(
+        &self,
+        region: Region,
+        render_target_mode: RenderTargetMode,
+        descriptors: &'encoder Descriptors,
+        meshes: &'encoder Vec<Mesh>,
+        commands: &CommandList,
+        staging_belt: &'encoder mut wgpu::util::StagingBelt,
+        chunk_buffers: &'encoder mut ChunkBuffers,
+        draw_encoder: &'encoder mut Scope<'global, wgpu::CommandEncoder>,
+        nearest_layer: LayerRef<'encoder>,
+        texture_pool: &'encoder mut TexturePool,
+    ) -> CommandTarget {
+        let target = CommandTarget::new_for_region(
             descriptors,
             texture_pool,
             self.size,
+            region,
             self.format,
             self.sample_count,
             render_target_mode,
@@ -164,10 +243,14 @@ impl Surface {
 
         // If nothing happened, ensure it's cleared so we don't operate on garbage data
         target.ensure_cleared(draw_encoder);
+        target.resolve_if_stale(draw_encoder);
 
         target
     }
 
+    /// OpenHero patch: `resolve` says whether the resolved texture of the target
+    /// has to be up to date afterwards. Without it, the target does that itself
+    /// before it is read.
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn execute_chunk<'global>(
         &self,
@@ -180,7 +263,15 @@ impl Surface {
         draw_encoder: &mut Scope<'global, wgpu::CommandEncoder>,
         nearest_layer: LayerRef<'_>,
         texture_pool: &mut TexturePool,
+        resolve: bool,
     ) {
+        let color_attachments = || {
+            if resolve {
+                target.color_attachments()
+            } else {
+                target.unresolved_color_attachments()
+            }
+        };
         match chunk {
             Chunk::Draw {
                 chunk,
@@ -203,7 +294,7 @@ impl Surface {
                         }
                     ),
                     wgpu::RenderPassDescriptor {
-                        color_attachments: &[target.color_attachments()],
+                        color_attachments: &[color_attachments()],
                         depth_stencil_attachment: if needs_stencil {
                             target.stencil_attachment(descriptors, texture_pool)
                         } else {
@@ -214,14 +305,10 @@ impl Surface {
                 );
                 render_pass.set_bind_group(0, target.globals().bind_group(), &[]);
                 render_pass.set_bind_group(1, &chunk_buffers.bind_group, &[]);
-                if let Some([x, y, w, h]) = self.damage_rect {
-                    let x = x.min(self.size.width);
-                    let y = y.min(self.size.height);
-                    let w = w.min(self.size.width.saturating_sub(x));
-                    let h = h.min(self.size.height.saturating_sub(y));
-                    if w > 0 && h > 0 {
-                        render_pass.set_scissor_rect(x, y, w, h);
-                    }
+                if let Some([x, y, w, h]) = self.clamped_damage() {
+                    // OpenHero patch: the target may start inside the stage.
+                    let region = target.region();
+                    render_pass.set_scissor_rect(x - region.x, y - region.y, w, h);
                 }
                 let add_keeps_alpha = self.add_keeps_alpha
                     || crate::blend::SCALEFORM_ADD_KEEPS_ALPHA
@@ -240,6 +327,7 @@ impl Surface {
             }
             Chunk::Blend {
                 texture,
+                region: _,
                 blend_mode: ChunkBlendMode::Shader(shader),
                 needs_stencil,
             } => {
@@ -276,6 +364,7 @@ impl Surface {
             }
             Chunk::Blend {
                 texture,
+                region,
                 blend_mode: ChunkBlendMode::Complex(blend_mode),
                 needs_stencil,
             } => {
@@ -291,8 +380,16 @@ impl Surface {
                     _ => target,
                 };
 
-                let parent_blend_buffer =
-                    parent.update_blend_buffer(descriptors, texture_pool, draw_encoder);
+                // OpenHero patch: a layer that covers a part of its parent only
+                // needs that part. Every layer lies within all those around it,
+                // so this holds for a parent further out as well.
+                let part;
+                let parent_blend_buffer = if parent.region() == region {
+                    parent.update_blend_buffer(descriptors, texture_pool, draw_encoder)
+                } else {
+                    part = parent.copy_region(region, descriptors, texture_pool, draw_encoder);
+                    &part
+                };
 
                 let blend_bind_group =
                     descriptors
@@ -341,7 +438,7 @@ impl Surface {
                             }
                         )
                         .as_deref(),
-                        color_attachments: &[target.color_attachments()],
+                        color_attachments: &[color_attachments()],
                         depth_stencil_attachment: if needs_stencil {
                             target.stencil_attachment(descriptors, texture_pool)
                         } else {
@@ -363,6 +460,19 @@ impl Surface {
                 }
 
                 render_pass.set_bind_group(2, &blend_bind_group, &[]);
+
+                // OpenHero patch: the shader fills the viewport with the layer.
+                let within = target.region();
+                if region != within {
+                    render_pass.set_viewport(
+                        (region.x - within.x) as f32,
+                        (region.y - within.y) as f32,
+                        region.width as f32,
+                        region.height as f32,
+                        0.0,
+                        1.0,
+                    );
+                }
 
                 render_pass.set_vertex_buffer(
                     0,

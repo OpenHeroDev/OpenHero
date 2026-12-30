@@ -1749,14 +1749,6 @@ fn root_decode_hyperlink_format<'gc>(
     forward_root_native(act, "openhero_decodeHyperlinkFormat", args)
 }
 
-fn root_set_nameplates_screen_scale<'gc>(
-    act: &mut Avm1Activation<'_, 'gc>,
-    _this: Avm1Object<'gc>,
-    args: &[Avm1Value<'gc>],
-) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
-    forward_root_native(act, "openhero_setNameplatesScreenScale", args)
-}
-
 fn avm1_get_f64<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
     obj: Avm1Object<'gc>,
@@ -2025,31 +2017,6 @@ pub fn bind_root_host_functions(context: &mut UpdateContext<'_>) -> bool {
     true
 }
 
-/// Bind `_root.setNameplatesScreenScale` exclusively on the nameplate movie.
-pub fn bind_nameplate_host_functions(context: &mut UpdateContext<'_>) -> bool {
-    let Some(base_clip) = context.stage.root_clip() else {
-        return false;
-    };
-    let mut activation = Avm1Activation::from_nothing(
-        context,
-        Avm1ActivationIdentifier::root("[BindNameplateHostFunctions]"),
-        base_clip,
-    );
-    let Some(root_obj) = base_clip.object1_or_undef().as_object(&mut activation) else {
-        return false;
-    };
-    let fn_key = AvmString::new_utf8(activation.gc(), "Function");
-    let fn_proto = activation.resolve_prototype([fn_key]);
-    let cb = crate::avm1::FunctionObject::native(root_set_nameplates_screen_scale).build(
-        activation.strings(),
-        fn_proto,
-        None,
-    );
-    let key = AvmString::new_utf8(activation.gc(), "setNameplatesScreenScale");
-    let _ = root_obj.set(key, Avm1Value::Object(cb), &mut activation);
-    true
-}
-
 /// Invoke `_root.onCustomFunctionsReady()` if ActionScript has defined it.
 /// Returns `true` when the callback existed and was invoked.
 pub fn invoke_custom_functions_ready(context: &mut UpdateContext<'_>) -> bool {
@@ -2141,412 +2108,6 @@ pub fn set_avm1_variable_path(context: &mut UpdateContext<'_>, path: &str, value
     let leaf = AvmString::new_utf8(activation.gc(), parts[parts.len() - 1]);
     let avm1_val = value.into_avm1_direct(&mut activation);
     cur.set(leaf, avm1_val, &mut activation).is_ok()
-}
-
-/// Ensure `_root.__openhero_nameplates` exists as an AVM1 object map so
-/// created `Nameplate` instances remain GC-rooted across frames.
-fn nameplate_registry<'gc>(
-    activation: &mut Avm1Activation<'_, 'gc>,
-    root_obj: Avm1Object<'gc>,
-) -> Option<Avm1Object<'gc>> {
-    let reg_k = AvmString::new_utf8(activation.gc(), "__openhero_nameplates");
-    if let Ok(existing) = root_obj.get(reg_k, activation)
-        && let Some(obj) = existing.as_object(activation)
-    {
-        return Some(obj);
-    }
-    let obj_proto = activation.prototypes().object;
-    let map = Avm1Object::new(&activation.context.strings, Some(obj_proto));
-    let _ = root_obj.set(reg_k, Avm1Value::Object(map), activation);
-    Some(map)
-}
-
-/// Create or update one floating Scaleform nameplate inside `bwaui_nameplates.gfx`
-/// using the native `createNameplate` / `getMovieClip` contract.
-#[allow(clippy::too_many_arguments)]
-pub fn sync_nameplate(
-    context: &mut UpdateContext<'_>,
-    id: u64,
-    x: f64,
-    y: f64,
-    scale_pct: f64,
-    depth_order: i32,
-    visible: bool,
-    name: &str,
-    title: &str,
-    health_ratio: f64,
-    // 0 the player and companion (green), 1 neutral (yellow), 2 hostile
-    // (red), 3 any other friend (blue).
-    attitude: u8,
-    selected: bool,
-) -> bool {
-    let Some(base_clip) = context.stage.root_clip() else {
-        return false;
-    };
-    let mut activation = Avm1Activation::from_nothing(
-        context,
-        Avm1ActivationIdentifier::root("[SyncNameplate]"),
-        base_clip,
-    );
-    let Some(root_obj) = base_clip.object1_or_undef().as_object(&mut activation) else {
-        return false;
-    };
-    let Some(registry) = nameplate_registry(&mut activation, root_obj) else {
-        return false;
-    };
-    let id_k = AvmString::new_utf8(activation.gc(), id.to_string());
-    let np = match registry
-        .get(id_k, &mut activation)
-        .ok()
-        .and_then(|v| v.as_object(&mut activation))
-    {
-        Some(existing) => existing,
-        None => {
-            let create_k = AvmString::new_utf8(activation.gc(), "createNameplate");
-            let created = root_obj
-                .call_method(
-                    create_k,
-                    &[Avm1Value::Number(id as f64)],
-                    &mut activation,
-                    crate::avm1::ExecutionReason::Special,
-                )
-                .ok()
-                .and_then(|v| v.as_object(&mut activation))
-                .or_else(|| {
-                    let loader = avm1_object_at_path(&mut activation, "as.Loader.NameplateLoader")?;
-                    let get_k = AvmString::new_utf8(activation.gc(), "getNameplateLoader");
-                    let inst = loader
-                        .call_method(
-                            get_k,
-                            &[],
-                            &mut activation,
-                            crate::avm1::ExecutionReason::Special,
-                        )
-                        .ok()?
-                        .as_object(&mut activation)?;
-                    inst.call_method(
-                        create_k,
-                        &[Avm1Value::Number(id as f64)],
-                        &mut activation,
-                        crate::avm1::ExecutionReason::Special,
-                    )
-                    .ok()?
-                    .as_object(&mut activation)
-                });
-            let Some(created) = created else {
-                return false;
-            };
-            let _ = registry.set(id_k, Avm1Value::Object(created), &mut activation);
-            created
-        }
-    };
-
-    let prev_name_k = AvmString::new_utf8(activation.gc(), "__oh_name");
-    let prev_title_k = AvmString::new_utf8(activation.gc(), "__oh_title");
-    let prev_sel_k = AvmString::new_utf8(activation.gc(), "__oh_sel");
-    let prev_hostile_k = AvmString::new_utf8(activation.gc(), "__oh_hostile");
-    let prev_name = np
-        .get(prev_name_k, &mut activation)
-        .ok()
-        .and_then(|v| v.coerce_to_string(&mut activation).ok())
-        .map(|s| s.to_utf8_lossy().into_owned())
-        .unwrap_or_default();
-    let prev_title = np
-        .get(prev_title_k, &mut activation)
-        .ok()
-        .and_then(|v| v.coerce_to_string(&mut activation).ok())
-        .map(|s| s.to_utf8_lossy().into_owned())
-        .unwrap_or_default();
-    let prev_sel = avm1_get_bool(&mut activation, np, "__oh_sel");
-    let prev_attitude = np
-        .get(prev_hostile_k, &mut activation)
-        .ok()
-        .and_then(|v| v.coerce_to_f64(&mut activation).ok())
-        .unwrap_or(-1.0);
-
-    if prev_name != name || prev_title != title {
-        let name_s = AvmString::new_utf8(activation.gc(), name);
-        let title_s = AvmString::new_utf8(activation.gc(), title);
-        let m_name_k = AvmString::new_utf8(activation.gc(), "m_name");
-        let m_title_k = AvmString::new_utf8(activation.gc(), "m_title");
-        let _ = np.set(m_name_k, Avm1Value::String(name_s), &mut activation);
-        let _ = np.set(m_title_k, Avm1Value::String(title_s), &mut activation);
-        let _ = np.set(prev_name_k, Avm1Value::String(name_s), &mut activation);
-        let _ = np.set(prev_title_k, Avm1Value::String(title_s), &mut activation);
-        let show_hp_k = AvmString::new_utf8(activation.gc(), "m_alwaysShowHP");
-        let _ = np.set(show_hp_k, Avm1Value::Bool(true), &mut activation);
-        let upd_text_k = AvmString::new_utf8(activation.gc(), "updateText");
-        let _ = np.call_method(
-            upd_text_k,
-            &[],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        );
-    }
-
-    // Selection and reaction colour, once the plate's own clips exist (before
-    // `m_loaded` its arrow and name box are not there to take them), and
-    // again whenever they change. `setIsSelected` takes the movie's
-    // `NP_SELECTEDSTATE_*` (1 none, 2 the target) and shows the arrow only
-    // over the target; `setTextColor` (0..1 a channel) colours the name and
-    // bars: red for an enemy, blue for a friendly NPC, green for the player
-    // and the companion.
-    let applied_k = AvmString::new_utf8(activation.gc(), "__oh_applied");
-    let applied = avm1_get_bool(&mut activation, np, "__oh_applied");
-    let loaded = avm1_get_bool(&mut activation, np, "m_loaded");
-    if loaded && (!applied || prev_sel != selected || prev_attitude != f64::from(attitude)) {
-        let sel_k = AvmString::new_utf8(activation.gc(), "m_selectedState");
-        // `setIsSelected` does nothing when the state is already the one asked.
-        let _ = np.set(sel_k, Avm1Value::Undefined, &mut activation);
-        let set_sel_k = AvmString::new_utf8(activation.gc(), "setIsSelected");
-        let _ = np.call_method(
-            set_sel_k,
-            &[Avm1Value::Number(if selected { 2.0 } else { 1.0 })],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        );
-        let (r, g, b) = match attitude {
-            2 => (1.0, 0.15, 0.15),
-            1 => (1.0, 0.85, 0.15),
-            3 => (0.25, 0.5, 1.0),
-            _ => (0.15, 1.0, 0.2),
-        };
-        let colour_k = AvmString::new_utf8(activation.gc(), "setTextColor");
-        let _ = np.call_method(
-            colour_k,
-            &[
-                Avm1Value::Number(r),
-                Avm1Value::Number(g),
-                Avm1Value::Number(b),
-                Avm1Value::Number(1.0),
-            ],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        );
-        let upd_colors_k = AvmString::new_utf8(activation.gc(), "updateColors");
-        let _ = np.call_method(
-            upd_colors_k,
-            &[],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        );
-        let _ = np.set(prev_sel_k, Avm1Value::Bool(selected), &mut activation);
-        let _ = np.set(
-            prev_hostile_k,
-            Avm1Value::Number(f64::from(attitude)),
-            &mut activation,
-        );
-        let _ = np.set(applied_k, Avm1Value::Bool(true), &mut activation);
-    }
-
-    // Health through the plate's own `setMaxHealth`/`setHealth`, which draw
-    // its bar under the name (SWTOR shows it at full health too, its own
-    // `m_alwaysShowHP`); out of a thousand, as the ratio is all there is.
-    if loaded {
-        let hp = (health_ratio.clamp(0.0, 1.0) * 1000.0).round();
-        let shown_hp_k = AvmString::new_utf8(activation.gc(), "__oh_hp");
-        let shown_hp = np
-            .get(shown_hp_k, &mut activation)
-            .ok()
-            .and_then(|v| match v {
-                Avm1Value::Number(n) => Some(n),
-                _ => None,
-            });
-        if shown_hp != Some(hp) {
-            for (method, value) in [
-                ("setAlwaysShowHP", Avm1Value::Bool(true)),
-                ("setMaxHealth", Avm1Value::Number(1000.0)),
-                ("setHealth", Avm1Value::Number(hp)),
-            ] {
-                let k = AvmString::new_utf8(activation.gc(), method);
-                let _ = np.call_method(
-                    k,
-                    &[value],
-                    &mut activation,
-                    crate::avm1::ExecutionReason::Special,
-                );
-            }
-            // The bar's place under the name is laid out with it shown.
-            let layout_k = AvmString::new_utf8(activation.gc(), "doLayout");
-            let _ = np.call_method(
-                layout_k,
-                &[],
-                &mut activation,
-                crate::avm1::ExecutionReason::Special,
-            );
-            let _ = np.set(shown_hp_k, Avm1Value::Number(hp), &mut activation);
-        }
-    }
-
-    let get_mc_k = AvmString::new_utf8(activation.gc(), "getMovieClip");
-    let mc = np
-        .call_method(
-            get_mc_k,
-            &[],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        )
-        .ok()
-        .and_then(|v| v.as_object(&mut activation))
-        .or_else(|| avm1_get_obj(&mut activation, np, "m_movieClip"));
-
-    if let Some(mc) = mc {
-        let k_x = AvmString::new_utf8(activation.gc(), "_x");
-        let k_y = AvmString::new_utf8(activation.gc(), "_y");
-        let k_xs = AvmString::new_utf8(activation.gc(), "_xscale");
-        let k_ys = AvmString::new_utf8(activation.gc(), "_yscale");
-        let k_vis = AvmString::new_utf8(activation.gc(), "_visible");
-        let _ = mc.set(k_x, Avm1Value::Number(x), &mut activation);
-        let _ = mc.set(k_y, Avm1Value::Number(y), &mut activation);
-        let _ = mc.set(k_xs, Avm1Value::Number(scale_pct), &mut activation);
-        let _ = mc.set(k_ys, Avm1Value::Number(scale_pct), &mut activation);
-        let _ = mc.set(k_vis, Avm1Value::Bool(visible), &mut activation);
-        if depth_order >= 0 {
-            let swap_k = AvmString::new_utf8(activation.gc(), "swapDepths");
-            let _ = mc.call_method(
-                swap_k,
-                &[Avm1Value::Number(f64::from(depth_order))],
-                &mut activation,
-                crate::avm1::ExecutionReason::Special,
-            );
-        }
-        // Keep health bar fill scaled to `health_ratio` when the clip exposes one.
-        if let Some(bar) = avm1_get_obj(&mut activation, mc, "healthBarMC")
-            .or_else(|| avm1_get_obj(&mut activation, mc, "mc_healthBar"))
-        {
-            let pct = (health_ratio.clamp(0.0, 1.0)) * 100.0;
-            let _ = bar.set(k_xs, Avm1Value::Number(pct), &mut activation);
-        }
-    }
-    true
-}
-
-/// Destroy one floating Scaleform nameplate inside `bwaui_nameplates.gfx`.
-pub fn destroy_nameplate(context: &mut UpdateContext<'_>, id: u64) -> bool {
-    let Some(base_clip) = context.stage.root_clip() else {
-        return false;
-    };
-    let mut activation = Avm1Activation::from_nothing(
-        context,
-        Avm1ActivationIdentifier::root("[DestroyNameplate]"),
-        base_clip,
-    );
-    let Some(root_obj) = base_clip.object1_or_undef().as_object(&mut activation) else {
-        return false;
-    };
-    let Some(registry) = nameplate_registry(&mut activation, root_obj) else {
-        return false;
-    };
-    let id_k = AvmString::new_utf8(activation.gc(), id.to_string());
-    let Some(np) = registry
-        .get(id_k, &mut activation)
-        .ok()
-        .and_then(|v| v.as_object(&mut activation))
-    else {
-        return false;
-    };
-    let clear_k = AvmString::new_utf8(activation.gc(), "clear");
-    let _ = np.call_method(
-        clear_k,
-        &[],
-        &mut activation,
-        crate::avm1::ExecutionReason::Special,
-    );
-    // `NameplateLoader.destroyNameplate` only puts the plate to sleep: its
-    // clip stays on the stage, drawn where it last stood. Take it off.
-    if let Some(mc) = avm1_get_obj(&mut activation, np, "m_movieClip") {
-        let vis_k = AvmString::new_utf8(activation.gc(), "_visible");
-        let _ = mc.set(vis_k, Avm1Value::Bool(false), &mut activation);
-        let remove_k = AvmString::new_utf8(activation.gc(), "removeMovieClip");
-        let _ = mc.call_method(
-            remove_k,
-            &[],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        );
-    }
-    let destroy_k = AvmString::new_utf8(activation.gc(), "destroyNameplate");
-    let destroyed_on_root = root_obj
-        .get(destroy_k, &mut activation)
-        .ok()
-        .and_then(|v| v.as_object(&mut activation))
-        .is_some();
-    if destroyed_on_root {
-        let _ = root_obj.call_method(
-            destroy_k,
-            &[Avm1Value::Object(np)],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        );
-    } else if let Some(loader) = avm1_object_at_path(&mut activation, "as.Loader.NameplateLoader") {
-        let get_k = AvmString::new_utf8(activation.gc(), "getNameplateLoader");
-        if let Ok(inst_val) = loader.call_method(
-            get_k,
-            &[],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        ) && let Some(inst) = inst_val.as_object(&mut activation)
-        {
-            let _ = inst.call_method(
-                destroy_k,
-                &[Avm1Value::Object(np)],
-                &mut activation,
-                crate::avm1::ExecutionReason::Special,
-            );
-        }
-    }
-    let _ = registry.delete(&mut activation, id_k);
-    true
-}
-
-/// Clear all active floating nameplates inside `bwaui_nameplates.gfx`.
-pub fn clear_nameplates(context: &mut UpdateContext<'_>) -> bool {
-    let Some(base_clip) = context.stage.root_clip() else {
-        return false;
-    };
-    let mut activation = Avm1Activation::from_nothing(
-        context,
-        Avm1ActivationIdentifier::root("[ClearNameplates]"),
-        base_clip,
-    );
-    let Some(root_obj) = base_clip.object1_or_undef().as_object(&mut activation) else {
-        return false;
-    };
-    let clear_k = AvmString::new_utf8(activation.gc(), "clear");
-    if root_obj
-        .get(clear_k, &mut activation)
-        .ok()
-        .and_then(|v| v.as_object(&mut activation))
-        .is_some()
-    {
-        let _ = root_obj.call_method(
-            clear_k,
-            &[],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        );
-    } else if let Some(loader) = avm1_object_at_path(&mut activation, "as.Loader.NameplateLoader") {
-        let get_k = AvmString::new_utf8(activation.gc(), "getNameplateLoader");
-        if let Ok(inst_val) = loader.call_method(
-            get_k,
-            &[],
-            &mut activation,
-            crate::avm1::ExecutionReason::Special,
-        ) && let Some(inst) = inst_val.as_object(&mut activation)
-        {
-            let _ = inst.call_method(
-                clear_k,
-                &[],
-                &mut activation,
-                crate::avm1::ExecutionReason::Special,
-            );
-        }
-    }
-    let reg_k = AvmString::new_utf8(activation.gc(), "__openhero_nameplates");
-    let obj_proto = activation.prototypes().object;
-    let fresh = Avm1Object::new(&activation.context.strings, Some(obj_proto));
-    let _ = root_obj.set(reg_k, Avm1Value::Object(fresh), &mut activation);
-    true
 }
 
 /// Read the movie's `_isDragging` flag, if defined on `_root`.
@@ -3906,6 +3467,57 @@ pub fn set_avm1_windows_movable(context: &mut UpdateContext<'_>, movable: bool) 
             );
         }
     }
+}
+
+/// OpenHero patch: hides the layout windows named in `buckets` from drawing
+/// and from the mouse, and shows every other one. They stay loaded and keep
+/// their `_visible`, so the Interface Editor still selects and moves them.
+/// Returns whether any window changed.
+///
+/// A window loads its movie when it is first needed and may load it again,
+/// which clears the mark, so the host calls this after every tick.
+pub fn hide_avm1_layout_windows(context: &mut UpdateContext<'_>, buckets: &[&str]) -> bool {
+    use crate::display_object::TDisplayObject;
+    let Some(base_clip) = context.stage.root_clip() else {
+        return false;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[HideLayoutWindows]"),
+        base_clip,
+    );
+    let activation = &mut activation;
+    // The field is read directly, because the getter would create a manager.
+    let Some(layouts) =
+        avm1_object_at_path(activation, "as.UI.Window.LayoutManager.LayoutManager")
+            .and_then(|class| avm1_get_obj(activation, class, "m_layoutManager"))
+            .and_then(|manager| avm1_get_obj(activation, manager, "m_layoutFrames"))
+    else {
+        return false;
+    };
+    let bucket_key = AvmString::new_utf8(activation.gc(), "m_bucketName");
+    let mut changed = false;
+    for i in 0..layouts.length(activation).unwrap_or(0) {
+        let Some(layout) = layouts.get_element(activation, i).as_object(activation) else {
+            continue;
+        };
+        let Some(name) = layout
+            .get(bucket_key, activation)
+            .ok()
+            .and_then(|v| v.coerce_to_string(activation).ok())
+        else {
+            continue;
+        };
+        let Some(clip) = avm1_get_obj(activation, layout, "m_window")
+            .and_then(|window| avm1_get_obj(activation, window, "m_movieClip"))
+            .and_then(|clip| clip.as_display_object())
+        else {
+            continue;
+        };
+        let name = name.to_utf8_lossy();
+        changed |= clip.set_host_hidden(buckets.iter().any(|b| name == *b));
+    }
+    changed
 }
 
 /// Hide empty party member and party target frames when the player is solo.

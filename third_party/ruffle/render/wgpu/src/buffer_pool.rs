@@ -1,5 +1,6 @@
 use crate::descriptors::Descriptors;
 use crate::globals::Globals;
+use crate::surface::region::Region;
 use fnv::FnvHashMap;
 use std::fmt::{Debug, Formatter};
 use std::ops::Deref;
@@ -9,13 +10,39 @@ use std::sync::{Arc, Mutex, Weak};
 type PoolInner<T> = Mutex<Vec<T>>;
 type Constructor<Type, Description> = Box<dyn Fn(&Descriptors, &Description) -> Type>;
 
+/// OpenHero patch: how many globals a pool keeps. Every region of the stage
+/// needs its own, and the one that was used the longest ago makes room.
+const MAX_GLOBALS: usize = 256;
+
+/// OpenHero patch: a texture size that this many frames did not use is dropped.
+const MAX_IDLE_FRAMES: u64 = 300;
+
 #[derive(Debug, Default)]
 pub struct TexturePool {
-    pools: FnvHashMap<TextureKey, BufferPool<(wgpu::Texture, wgpu::TextureView), AlwaysCompatible>>,
-    globals_cache: FnvHashMap<GlobalsKey, Arc<Globals>>,
-    /// OpenHero patch: bytes of every texture this pool has made. A pool keeps
-    /// its textures until it is dropped, so this is also what it holds.
+    pools: FnvHashMap<TextureKey, SizedPool>,
+    globals_cache: FnvHashMap<GlobalsKey, CachedGlobals>,
+    /// OpenHero patch: counts the calls of `end_frame`.
+    frame: u64,
+    /// OpenHero patch: counts the calls of `get_globals`.
+    globals_uses: u64,
+}
+
+/// OpenHero patch: the textures of one size and kind.
+#[derive(Debug)]
+struct SizedPool {
+    textures: BufferPool<(wgpu::Texture, wgpu::TextureView), AlwaysCompatible>,
+    /// Bytes of every texture made here. The pool keeps its textures until it
+    /// is dropped, so this is also what it holds.
     bytes: Arc<AtomicU64>,
+    /// The frame that took a texture from here last.
+    last_used: u64,
+}
+
+/// OpenHero patch: globals, and the count of `globals_uses` at their last use.
+#[derive(Debug)]
+struct CachedGlobals {
+    globals: Arc<Globals>,
+    last_used: u64,
 }
 
 impl TexturePool {
@@ -37,7 +64,6 @@ impl TexturePool {
             format,
             sample_count,
         };
-        let bytes = &self.bytes;
         let pool = self.pools.entry(key).or_insert_with(|| {
             let label = if cfg!(feature = "render_debug_labels") {
                 use std::sync::atomic::{AtomicU32, Ordering};
@@ -47,52 +73,114 @@ impl TexturePool {
             } else {
                 None
             };
-            let bytes = bytes.clone();
-            BufferPool::new(Box::new(move |descriptors, _description| {
-                bytes.fetch_add(texture_bytes(size, format, sample_count), Ordering::Relaxed);
-                let texture = descriptors.device.create_texture(&wgpu::TextureDescriptor {
-                    label: label.as_deref(),
-                    size,
-                    mip_level_count: 1,
-                    sample_count,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    view_formats: &[format],
-                    usage,
-                });
-                let view = texture.create_view(&Default::default());
-                (texture, view)
-            }))
+            let bytes = Arc::new(AtomicU64::new(0));
+            let made = bytes.clone();
+            let textures = BufferPool::new(Box::new(
+                move |descriptors: &Descriptors, _: &AlwaysCompatible| {
+                    made.fetch_add(texture_bytes(size, format, sample_count), Ordering::Relaxed);
+                    let texture = descriptors.device.create_texture(&wgpu::TextureDescriptor {
+                        label: label.as_deref(),
+                        size,
+                        mip_level_count: 1,
+                        sample_count,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        view_formats: &[format],
+                        usage,
+                    });
+                    let view = texture.create_view(&Default::default());
+                    (texture, view)
+                },
+            ));
+            SizedPool {
+                textures,
+                bytes,
+                last_used: 0,
+            }
         });
-        pool.take(descriptors, AlwaysCompatible)
+        pool.last_used = self.frame;
+        pool.textures.take(descriptors, AlwaysCompatible)
     }
 
     /// Bytes of texture memory this pool holds, in use or waiting for reuse.
     pub fn held_bytes(&self) -> u64 {
-        self.bytes.load(Ordering::Relaxed)
+        self.pools
+            .values()
+            .map(|pool| pool.bytes.load(Ordering::Relaxed))
+            .sum()
+    }
+
+    /// OpenHero patch: lets go of textures that recent frames did not use, for a
+    /// pool that lives across frames. It keeps at most `idle_budget` bytes of
+    /// textures in sizes that the frame that just ended did not use. The sizes
+    /// that were used last are kept first.
+    pub fn end_frame(&mut self, idle_budget: u64) {
+        let frame = self.frame;
+        self.frame += 1;
+        let idle = self
+            .pools
+            .iter()
+            .filter(|(_, pool)| pool.last_used < frame)
+            .map(|(key, pool)| {
+                let bytes = pool.bytes.load(Ordering::Relaxed);
+                (*key, frame - pool.last_used, bytes)
+            })
+            .collect();
+        for key in sizes_to_drop(idle, idle_budget) {
+            self.pools.remove(&key);
+        }
     }
 
     pub fn get_globals(
         &mut self,
         descriptors: &Descriptors,
-        viewport_width: u32,
-        viewport_height: u32,
+        stage: wgpu::Extent3d,
+        region: Region,
     ) -> Arc<Globals> {
-        self.globals_cache
-            .entry(GlobalsKey {
-                viewport_width,
-                viewport_height,
-            })
-            .or_insert_with(|| {
-                Arc::new(Globals::new(
+        let key = GlobalsKey { stage, region };
+        self.globals_uses += 1;
+        if self.globals_cache.len() >= MAX_GLOBALS && !self.globals_cache.contains_key(&key) {
+            let oldest = self
+                .globals_cache
+                .iter()
+                .min_by_key(|(_, cached)| cached.last_used)
+                .map(|(key, _)| *key);
+            if let Some(oldest) = oldest {
+                self.globals_cache.remove(&oldest);
+            }
+        }
+        let cached = self
+            .globals_cache
+            .entry(key)
+            .or_insert_with(|| CachedGlobals {
+                globals: Arc::new(Globals::new(
                     &descriptors.device,
                     &descriptors.bind_layouts.globals,
-                    viewport_width,
-                    viewport_height,
-                ))
-            })
-            .clone()
+                    stage,
+                    region,
+                )),
+                last_used: 0,
+            });
+        cached.last_used = self.globals_uses;
+        cached.globals.clone()
     }
+}
+
+/// OpenHero patch: which idle sizes `TexturePool::end_frame` drops. Each entry
+/// of `idle` is a size, the number of frames since its last use and its bytes.
+fn sizes_to_drop<K>(mut idle: Vec<(K, u64, u64)>, budget: u64) -> Vec<K> {
+    idle.sort_by_key(|(_, frames, _)| *frames);
+    let mut kept = 0;
+    idle.into_iter()
+        .filter_map(|(key, frames, bytes)| {
+            if frames <= MAX_IDLE_FRAMES && kept + bytes <= budget {
+                kept += bytes;
+                None
+            } else {
+                Some(key)
+            }
+        })
+        .collect()
 }
 
 /// The size of a pooled texture's pixels: one mip, every sample.
@@ -114,8 +202,8 @@ struct TextureKey {
 
 #[derive(Copy, Clone, Debug, Hash, Eq, PartialEq)]
 struct GlobalsKey {
-    viewport_width: u32,
-    viewport_height: u32,
+    stage: wgpu::Extent3d,
+    region: Region,
 }
 
 pub trait BufferDescription: Clone + Debug {
@@ -234,5 +322,24 @@ impl<Type, Description: BufferDescription> Deref for PoolEntry<Type, Description
 
     fn deref(&self) -> &Self::Target {
         self.item.as_ref().expect("Item should exist until dropped")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_sizes_are_dropped_by_age_and_budget() {
+        let idle = vec![
+            ("old", MAX_IDLE_FRAMES + 1, 1),
+            ("third", 9, 40),
+            ("first", 1, 60),
+            ("second", 2, 50),
+        ];
+        // The first and the third fit in 100 bytes, the second does not.
+        assert_eq!(sizes_to_drop(idle.clone(), 100), ["second", "old"]);
+        assert_eq!(sizes_to_drop(idle.clone(), 1000), ["old"]);
+        assert_eq!(sizes_to_drop(idle, 0), ["first", "second", "third", "old"]);
     }
 }

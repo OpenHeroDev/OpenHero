@@ -1059,6 +1059,13 @@ fn main() {
             .after(step),
     );
     #[cfg(feature = "flash_hud")]
+    app.add_systems(
+        FixedUpdate,
+        flash::unit_frames::data::note_cast_ends
+            .after(step)
+            .run_if(resource_exists::<flash::unit_frames::data::UnitFrameData>),
+    );
+    #[cfg(feature = "flash_hud")]
     app.add_plugins(flash::FlashHudPlugin)
         .configure_sets(Update, flash::FlashSet.in_set(Stage::Hud).after(hud))
         .init_resource::<charselect::CharSelect>()

@@ -3,11 +3,12 @@ use crate::target::RenderTarget;
 use crate::{Descriptors, GradientUniforms, PosColorVertex, PosUvVertex, as_texture};
 use std::any::Any;
 use std::ops::Range;
+use std::sync::{Arc, Weak};
 use wgpu::util::DeviceExt;
 
 use crate::buffer_builder::BufferBuilder;
 use ruffle_render::backend::{ShapeHandle, ShapeHandleImpl};
-use ruffle_render::bitmap::BitmapSource;
+use ruffle_render::bitmap::{BitmapHandle, BitmapHandleImpl, BitmapSource};
 use ruffle_render::tessellator::{Bitmap, Draw as LyonDraw, DrawType as TessDrawType, Gradient};
 use swf::{CharacterId, GradientInterpolation};
 
@@ -24,6 +25,38 @@ pub struct Mesh {
 }
 
 impl ShapeHandleImpl for Mesh {}
+
+/// OpenHero patch: names a bitmap without keeping its texture alive.
+///
+/// While one of these exists, the memory that held the handle's data is not
+/// given to anything else, even when the last handle is gone and the texture
+/// with it. So a new bitmap can never be taken for an old one.
+#[derive(Clone, Debug)]
+pub struct BitmapRef(Weak<dyn BitmapHandleImpl>);
+
+impl BitmapRef {
+    pub fn new(handle: &BitmapHandle) -> Self {
+        Self(Arc::downgrade(&handle.0))
+    }
+
+    pub fn is_same(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(self.0.as_ptr(), other.0.as_ptr())
+    }
+
+    pub fn names(&self, handle: &BitmapHandle) -> bool {
+        std::ptr::addr_eq(self.0.as_ptr(), Arc::as_ptr(&handle.0))
+    }
+}
+
+impl Mesh {
+    /// OpenHero patch: whether a fill of this shape draws one of `bitmaps`.
+    pub fn uses_any(&self, bitmaps: &[BitmapRef]) -> bool {
+        self.draws
+            .iter()
+            .filter_map(|draw| draw.bitmap.as_ref())
+            .any(|used| bitmaps.iter().any(|bitmap| bitmap.is_same(used)))
+    }
+}
 
 pub fn as_mesh(handle: &ShapeHandle) -> &Mesh {
     <dyn Any>::downcast_ref(&*handle.0).expect("Shape handle must be a WGPU ShapeData")
@@ -45,6 +78,10 @@ impl PendingDraw {
         uniform_buffer: &wgpu::Buffer,
         gradients: &[CommonGradient],
     ) -> Draw {
+        let bitmap = match &self.draw_type {
+            PendingDrawType::Bitmap { bitmap, .. } => Some(bitmap.clone()),
+            PendingDrawType::Color | PendingDrawType::Gradient { .. } => None,
+        };
         Draw {
             draw_type: self
                 .draw_type
@@ -52,6 +89,7 @@ impl PendingDraw {
             vertices: self.vertices,
             indices: self.index_offset..(self.index_offset + self.num_indices),
             mask_indices: self.index_offset..(self.index_offset + self.num_mask_indices),
+            bitmap,
         }
     }
 }
@@ -62,6 +100,9 @@ pub struct Draw {
     pub vertices: Range<wgpu::BufferAddress>,
     pub indices: Range<u32>,
     pub mask_indices: Range<u32>,
+    /// OpenHero patch: the bitmap a bitmap fill draws. The bind group in
+    /// `draw_type` does not tell which one it is.
+    pub bitmap: Option<BitmapRef>,
 }
 
 impl PendingDraw {
@@ -143,6 +184,7 @@ pub enum PendingDrawType {
     },
     Bitmap {
         binds: BitmapBinds,
+        bitmap: BitmapRef,
     },
 }
 
@@ -191,6 +233,7 @@ impl PendingDrawType {
 
         Some(PendingDrawType::Bitmap {
             binds: binds.clone(),
+            bitmap: BitmapRef::new(&handle),
         })
     }
 
@@ -237,7 +280,7 @@ impl PendingDrawType {
                     });
                 DrawType::Gradient { bind_group }
             }
-            PendingDrawType::Bitmap { binds } => DrawType::Bitmap { binds },
+            PendingDrawType::Bitmap { binds, .. } => DrawType::Bitmap { binds },
         }
     }
 }
