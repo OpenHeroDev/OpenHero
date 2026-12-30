@@ -4431,6 +4431,39 @@ fn ranged_attack(w: &World, ability: AbilityId) -> bool {
         .is_some_and(|d| d.attack == sim::resolve::Attack::Ranged && d.heal.is_none())
 }
 
+/// Whether the use of `ability` launches one projectile for all the targets it
+/// has among `events`, as an area attack does. Their landings then stay together
+/// and wait for that projectile.
+fn one_shot_for_all(events: &[Event], ability: AbilityId) -> bool {
+    if !viewer_bodies::fx::ability_launches_projectile(ability)
+        || viewer_bodies::fx::ability_launches_on_landing(ability)
+    {
+        return false;
+    }
+    let mut struck = events.iter().filter_map(|e| match *e {
+        Event::Hit {
+            by, on, ability: a, ..
+        }
+        | Event::Blocked {
+            by, on, ability: a, ..
+        }
+        | Event::Defended {
+            by, on, ability: a, ..
+        }
+        | Event::Resisted {
+            by, on, ability: a, ..
+        }
+        | Event::Avoided {
+            by, on, ability: a, ..
+        } if a == ability => Some((by, on)),
+        _ => None,
+    });
+    let Some((by, on)) = struck.next() else {
+        return false;
+    };
+    struck.any(|(b, o)| b == by && o != on)
+}
+
 /// The ranged abilities among this step's blows whose shots the player sees
 /// fly. Their scripts launch the shots, or the attacker's gun draws plain bolts
 /// for them.
@@ -6318,8 +6351,9 @@ pub fn step(
     // the client holds an event until its projectile collides. Its result
     // still goes to the scripts at once. Each blow of a ranged attack waits for
     // its own bolt.
-    let blows =
-        viewer_bodies::held_hits::number_blows(&g.world.events, |a| ranged_attack(&g.world, a));
+    let blows = viewer_bodies::held_hits::number_blows(&g.world.events, |a| {
+        ranged_attack(&g.world, a) && !one_shot_for_all(&g.world.events, a)
+    });
     let drawn = bolts_drawn(&g.world.events, &blows);
     let (shown_now, mut held) =
         viewer_bodies::held_hits::split_events(&g.world.events, &blows, |a| {
@@ -6641,7 +6675,11 @@ pub fn step(
                 Some(on),
                 ability,
                 true,
-                Some(if blows[at].is_some() { 31 } else { 1 }),
+                Some(if ranged_attack(&g.world, ability) {
+                    31
+                } else {
+                    1
+                }),
             )),
             Event::Defended {
                 by,
@@ -6660,7 +6698,9 @@ pub fn step(
                 on,
                 ability,
                 why,
-            } if blows[at].is_some() => Some((by, Some(on), ability, true, Some(why.eff_result()))),
+            } if ranged_attack(&g.world, ability) => {
+                Some((by, Some(on), ability, true, Some(why.eff_result())))
+            }
             Event::AuraApplied { who, by, aura, .. } => {
                 let from = g
                     .world
@@ -6749,6 +6789,7 @@ pub fn step(
             } else {
                 None
             };
+            let launches_on_landing = viewer_bodies::fx::ability_launches_on_landing(ability);
             let cue = viewer_bodies::fx::FxCue {
                 caster,
                 target,
@@ -6757,10 +6798,15 @@ pub fn step(
                 ground_pos,
                 result,
                 // A tick of an effect over time shows its impact and fires no
-                // shot.
-                part: if matches!(*e, Event::Hit { periodic: true, .. })
-                    && ranged_attack(&g.world, ability)
-                {
+                // shot. Neither does an effect that a shooter gets from their
+                // own attack.
+                part: if match *e {
+                    Event::Hit { periodic: true, .. } => {
+                        ranged_attack(&g.world, ability) || launches_on_landing
+                    }
+                    Event::AuraApplied { who, by, .. } => who == by && launches_on_landing,
+                    _ => false,
+                } {
                     viewer_bodies::fx::HitPart::Effects
                 } else {
                     viewer_bodies::fx::HitPart::Whole
