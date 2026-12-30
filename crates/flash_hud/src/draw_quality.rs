@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use ruffle_core::Player;
 use ruffle_render::quality::StageQuality;
-use ruffle_render_wgpu::backend::DrawnFrame;
+use ruffle_render_wgpu::backend::{DrawnFrame, FullReason};
 
 use crate::redraw_cause::RedrawCause;
 use crate::{gpu_blit::GpuBlitter, gpu_clock::GpuClock, hud_quality, hud_renderer};
@@ -123,6 +123,8 @@ pub(crate) struct RedrawStats {
     switches: u32,
     /// The measured GPU times, by quality.
     took: Vec<(StageQuality, Vec<Duration>)>,
+    /// How many full redraws each reason caused.
+    full_for: Vec<(FullReason, u32)>,
 }
 
 impl RedrawStats {
@@ -136,6 +138,7 @@ impl RedrawStats {
             covered: 0.0,
             switches: 0,
             took: Vec::new(),
+            full_for: Vec::new(),
         }
     }
 
@@ -146,6 +149,14 @@ impl RedrawStats {
             Some(_) => self.partial += 1,
         }
         self.covered += share.unwrap_or(1.0);
+    }
+
+    /// Why the last redraw covered the whole picture.
+    pub fn full_because(&mut self, reason: FullReason) {
+        match self.full_for.iter_mut().find(|(r, _)| *r == reason) {
+            Some((_, count)) => *count += 1,
+            None => self.full_for.push((reason, 1)),
+        }
     }
 
     pub fn switched(&mut self) {
@@ -179,6 +190,9 @@ impl RedrawStats {
             100.0 * stats.covered / f64::from(redraws.max(1)),
             stats.switches,
         );
+        for (reason, count) in &stats.full_for {
+            line += &format!(" {count} full redraws had the reason {reason:?}.");
+        }
         for (quality, times) in &mut stats.took {
             times.sort();
             let ms = |took: Duration| took.as_secs_f64() * 1000.0;
@@ -384,6 +398,9 @@ impl DrawQuality {
         let Some(frame) = renderer.take_drawn_frame() else {
             return false;
         };
+        if let Some(reason) = renderer.take_full_reason() {
+            self.stats.full_because(reason);
+        }
         locked(&self.cost).redrawn(Instant::now());
         let size = renderer.target().size;
         self.stats.redrawn(match frame {
@@ -555,6 +572,7 @@ mod tests {
         let now = start + Duration::from_secs(15);
         assert!(stats.is_due(now));
         stats.redrawn(None);
+        stats.full_because(FullReason::MostOfStage);
         stats.redrawn(Some(0.5));
         stats.redrawn(Some(0.0));
         stats.switched();
@@ -565,6 +583,10 @@ mod tests {
         let line = stats.report("The HUD", StageQuality::High, now);
         assert!(line.contains("0.2 times a second"), "{line}");
         assert!(line.contains("1 full redraws and 2 partial ones"), "{line}");
+        assert!(
+            line.contains("1 full redraws had the reason MostOfStage."),
+            "{line}"
+        );
         assert!(line.contains("50% of the screen"), "{line}");
         assert!(line.contains("changed 1 times"), "{line}");
         assert!(

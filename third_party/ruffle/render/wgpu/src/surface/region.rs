@@ -135,6 +135,51 @@ pub fn needs_whole_stage(commands: &CommandList) -> bool {
     })
 }
 
+/// Whether a PixelBender shader blend stands anywhere in the list. It may read
+/// and change any pixel of the target it is drawn into.
+pub fn has_shader_blend(commands: &CommandList) -> bool {
+    commands.commands.iter().any(|command| match command {
+        Command::Blend(_, RenderBlendMode::Shader(_)) => true,
+        Command::Blend(layer, RenderBlendMode::Builtin(_)) => has_shader_blend(layer),
+        Command::RenderAlphaMask {
+            maskee_commands,
+            mask_commands,
+        } => has_shader_blend(maskee_commands) || has_shader_blend(mask_commands),
+        _ => false,
+    })
+}
+
+/// Whether a blend layer or alpha mask is part of a mask's own shape, anywhere
+/// in the list.
+///
+/// Such a layer is drawn into the stencil as one rectangle, and its transparent
+/// pixels count as well. The mask therefore lets through whatever the layer's
+/// texture covers, which in Ruffle is the whole stage. A frame with such a mask
+/// has to keep textures of that size, or it would show less.
+pub fn has_layer_in_mask_shape(commands: &CommandList) -> bool {
+    let mut only_stencil = false;
+    commands.commands.iter().any(|command| match command {
+        Command::PushMask | Command::DeactivateMask => {
+            only_stencil = true;
+            false
+        }
+        Command::ActivateMask | Command::PopMask => {
+            only_stencil = false;
+            false
+        }
+        Command::Blend(layer, _) => only_stencil || has_layer_in_mask_shape(layer),
+        Command::RenderAlphaMask {
+            maskee_commands,
+            mask_commands,
+        } => {
+            only_stencil
+                || has_layer_in_mask_shape(maskee_commands)
+                || has_layer_in_mask_shape(mask_commands)
+        }
+        _ => false,
+    })
+}
+
 /// Where a command list puts color.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum ContentBounds {
@@ -147,7 +192,7 @@ pub enum ContentBounds {
 }
 
 impl ContentBounds {
-    fn union(self, other: Self) -> Self {
+    pub fn union(self, other: Self) -> Self {
         match (self, other) {
             (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
             (Self::Empty, bounds) | (bounds, Self::Empty) => bounds,
@@ -210,13 +255,7 @@ pub fn content_bounds(commands: &CommandList) -> ContentBounds {
                 only_stencil = false;
                 continue;
             }
-            Command::Blend(_, RenderBlendMode::Shader(_)) => ContentBounds::Unknown,
-            Command::Blend(layer, RenderBlendMode::Builtin(_)) => content_bounds(layer),
-            Command::RenderAlphaMask {
-                maskee_commands,
-                mask_commands,
-            } => content_bounds(maskee_commands).intersection(content_bounds(mask_commands)),
-            command => command_bounds(command),
+            command => drawn_bounds(command),
         };
         if drawn == ContentBounds::Unknown {
             return ContentBounds::Unknown;
@@ -226,6 +265,25 @@ pub fn content_bounds(commands: &CommandList) -> ContentBounds {
         }
     }
     bounds
+}
+
+/// Where one command can change its target, in color or in the stencil.
+///
+/// A mask command changes no pixel by itself. For a layer this holds only where
+/// it is not part of a mask's shape. See `has_layer_in_mask_shape`.
+pub fn drawn_bounds(command: &Command) -> ContentBounds {
+    match command {
+        Command::PushMask | Command::ActivateMask | Command::DeactivateMask | Command::PopMask => {
+            ContentBounds::Empty
+        }
+        Command::Blend(_, RenderBlendMode::Shader(_)) => ContentBounds::Unknown,
+        Command::Blend(layer, RenderBlendMode::Builtin(_)) => content_bounds(layer),
+        Command::RenderAlphaMask {
+            maskee_commands,
+            mask_commands,
+        } => content_bounds(maskee_commands).intersection(content_bounds(mask_commands)),
+        command => command_bounds(command),
+    }
 }
 
 /// The bounds of one command that is not a layer.
@@ -374,6 +432,32 @@ mod tests {
         let mut commands = CommandList::new();
         commands.render_alpha_mask(maskee, CommandList::new());
         assert_eq!(content_bounds(&commands), ContentBounds::Empty);
+    }
+
+    #[test]
+    fn layers_in_mask_shapes_are_found_at_any_depth() {
+        let layer = |inner: CommandList| {
+            let mut commands = CommandList::new();
+            commands.blend(inner, RenderBlendMode::Builtin(BlendMode::Layer));
+            commands
+        };
+        let masked = |shape: &CommandList, content: &CommandList| {
+            let mut commands = CommandList::new();
+            commands.push_mask();
+            commands.commands.extend(shape.commands.iter().cloned());
+            commands.activate_mask();
+            commands.commands.extend(content.commands.iter().cloned());
+            commands.deactivate_mask();
+            commands.commands.extend(shape.commands.iter().cloned());
+            commands.pop_mask();
+            commands
+        };
+        let mut plain = CommandList::new();
+        square(&mut plain, 0, 0, 10.0);
+        let blended = layer(plain.clone());
+        assert!(!has_layer_in_mask_shape(&masked(&plain, &blended)));
+        assert!(has_layer_in_mask_shape(&masked(&blended, &plain)));
+        assert!(has_layer_in_mask_shape(&layer(masked(&blended, &plain))));
     }
 
     #[test]
