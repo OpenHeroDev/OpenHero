@@ -239,7 +239,7 @@ So the effects that cannot end themselves last exactly as long as the appearance
   - The caster starts another ability's animation. Every effect of the old appearance ends at once.
   - The ability's activation ends, for an ability with a cast or channel time. The effects end in the usual way when the ability succeeded, and at once when it failed or was interrupted. That the time checked is the cast or channel time is inferred.
   - Four other caster events end every effect at once. Which events these are was not found.
-- If the appearance launched a projectile, it waits for the projectile. It ends 1 second after the projectile arrives.
+- If the appearance launched a projectile, it waits for the projectile. It ends 1 second after the projectile arrives. The effect that flies as the projectile does not wait. It is stopped when the projectile hits something or runs out of time. (Observed. That particles already in the air vanish with it is inferred.)
 - Otherwise the appearance ends as soon as its steps have run. Effects without a master timeout end at once, and effects with one run on until it passes.
 
 **Still not known.**

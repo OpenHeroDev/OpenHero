@@ -113,7 +113,7 @@ These paths were left by G1 and have since been replaced:
 - The tick rates guessed from control script names (`LightsaberSparks`, `Hatred` and `effFxControlScript`) are removed. The client ignores the control script.
 - The tick rate guessed for channels, between 0.25 and 1 second, is removed. So are the 0.5-second default tick for a `TICKER` master with a fire rate of 0, and the clamp of an authored fire rate to between 0.08 and 5 seconds.
 - The cutscene stop now stops the effect's master group. The effect's stop nodes start, and the effect is destroyed 5 seconds later unless its timeout is still pending. That the cutscene command uses the master's stop is inferred.
-- The projectile arrival shortcut is removed. A projectile's effects end with its appearance, 1 second after the projectile arrives.
+- The projectile arrival shortcut is removed. The effect that flies as the projectile ends at once when the projectile hits something or runs out of time, as in the client. The appearance's other effects end with the appearance, 1 second after the projectile arrives.
 - The made-up master timeouts that the projectile adapter wrote for `PlayProjectile` effects are removed. The authored timeout stays.
 - The 1.5-second stop grace is removed.
 - The effect stop list now only ends the caster's appearance holds. A failed activation or a death ends those appearances at once, and their effects with them.

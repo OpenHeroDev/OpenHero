@@ -831,9 +831,19 @@ pub fn step_scripts(
     }
     scripts.recent.retain(|r| now - r.3 <= NOTE_REPLAY);
     let projectile_events = oracle.drain_script_events();
-    // The ends of the shots without a target.
     for ev in &projectile_events {
-        let Some(shot) = ev.free.filter(|_| ev.kind != ProjectileTriggerKind::Near) else {
+        if ev.kind == ProjectileTriggerKind::Near {
+            continue;
+        }
+        // The client's projectile ends its own effect when it hits something
+        // or runs out of time. The effect does not wait for its appearance.
+        for (ent, mut inst) in &mut instances {
+            if inst.carrier_flight.is_some_and(|(tx, _)| tx == ev.tx_id) {
+                remove_instance_quiet(&mut commands, ent, &mut inst);
+            }
+        }
+        // The ends of the shots without a target.
+        let Some(shot) = ev.free else {
             continue;
         };
         if ev.kind == ProjectileTriggerKind::Collide && shot.surface {
@@ -850,13 +860,8 @@ pub fn step_scripts(
             }
             continue;
         }
-        // It ended in the air, so it disappears there.
+        // It ended in the air.
         appearances.projectile_arrived(now, ev.caster, ev.ability);
-        for (ent, mut inst) in &mut instances {
-            if inst.carrier_flight.is_some_and(|(tx, _)| tx == ev.tx_id) {
-                remove_instance_quiet(&mut commands, ent, &mut inst);
-            }
-        }
     }
     let ended: HashMap<u64, bool> = appearances.just_ended.drain(..).collect();
     if scripts.runs.is_empty() {
