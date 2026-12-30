@@ -226,6 +226,7 @@ mod graphics;
 mod harness;
 mod hover_glow;
 mod hud_bridge;
+mod hud_toggle;
 #[cfg(feature = "flash_hud")]
 mod launcher;
 mod map_givers;
@@ -863,6 +864,11 @@ fn main() {
         ),
     )
     .add_systems(Update, area_triggers::walk_into_triggers.after(sync))
+    .add_systems(
+        PostUpdate,
+        hud_toggle::hide_hud
+            .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    )
     .add_systems(
         PostUpdate,
         mission_markers::face_mission_markers

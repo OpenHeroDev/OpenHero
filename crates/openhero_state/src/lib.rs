@@ -935,6 +935,7 @@ pub fn new_game(scripted: bool) -> Game {
         flash_hud: false,
         flash_prefs_open: false,
         flash_window_open: false,
+        hud_hidden: false,
         menu: viewer::options::Menu {
             style,
             subtitle,

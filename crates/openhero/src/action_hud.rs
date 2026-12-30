@@ -1548,7 +1548,7 @@ fn update_cover_marker(
         anim.cover = None;
     }
     if let Ok((mut at, mut material, mut vis)) = ground.single_mut() {
-        if let Some(m) = marker {
+        if let Some(m) = marker.filter(|_| !g.hud_out_of_sight()) {
             // A little above the ground, so the floor does not cut it.
             *at = Transform::from_translation(m.place + Vec3::Y * 0.04).with_rotation(m.turn);
             let look = if m.cooling {

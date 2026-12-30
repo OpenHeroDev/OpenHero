@@ -254,7 +254,7 @@ pub(super) fn pointer(
     let sy = f64::from(o.size.1) / f64::from(window.height().max(1.0));
     let at = window
         .cursor_position()
-        .filter(|_| cursor.visible && o.shown)
+        .filter(|_| cursor.visible && o.shown && !game.hud_out_of_sight())
         .map(|p| (f64::from(p.x) * sx, f64::from(p.y) * sy));
     let Some((x, y)) = at else {
         if o.cursor.take().is_some() {

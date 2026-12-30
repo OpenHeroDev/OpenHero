@@ -109,6 +109,12 @@ file from before these actions gets the default keys once, unless a key already
 does something else. The line `steer_keys true` records that, so that a key the
 player removes stays removed.
 
+"Hide or show the HUD" is in every style too. Its default key is Alt+Z, and a
+gamepad has no default button for it. The Preferences window has it on the
+Targeting & Interface page of the Key Bindings tab. The files save it as
+`toggle_hud`. An older keyboard file gets the default key once, and the line
+`hud_key true` records that.
+
 The upscaler and dynamic resolution settings have no row in `ROWS`. The player
 finds them on the Graphics page of the Preferences window. Three controls there
 are greyed out when they would do nothing:

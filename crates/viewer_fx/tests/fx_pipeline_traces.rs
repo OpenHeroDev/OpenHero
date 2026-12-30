@@ -3422,6 +3422,7 @@ fn empty_game() -> Game {
         flash_hud: false,
         flash_prefs_open: false,
         flash_window_open: false,
+        hud_hidden: false,
         creating: false,
         attack_charge: Default::default(),
         action_bars: Default::default(),

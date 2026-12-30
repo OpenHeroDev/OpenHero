@@ -967,6 +967,7 @@ const TARGETING_INTERFACE_ROWS: &[KeyBindRowDef] = &[
     kb_row("Game Menu", Action::Menu),
     kb_row("World Map", Action::Map),
     kb_row("Inventory", Action::Inventory),
+    kb_row("Hide / Show HUD", Action::ToggleHud),
 ];
 
 pub(crate) fn keybind_rows(cat: KeyBindCategory) -> &'static [KeyBindRowDef] {

@@ -307,6 +307,7 @@ pub const ROWS: &[Row] = &[
         "Free the cursor (action camera)",
     ),
     Row::Bind(Action::Interact, Action::Interact, "Interact"),
+    Row::Bind(Action::ToggleHud, Action::ToggleHud, "Hide or show the HUD"),
     Row::Reset,
 ];
 

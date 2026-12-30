@@ -368,6 +368,9 @@ pub struct Game {
     /// the character sheet, the inventory, the map and the like. The HUD
     /// sets it each frame. An open window frees the mouse.
     pub flash_window_open: bool,
+    /// The player hid the HUD with its key. Ask [`Game::hud_out_of_sight`]
+    /// whether it is hidden now.
+    pub hud_hidden: bool,
     /// The character creator is open ([`creator::CreatorScreen`]): its own
     /// system takes the keys, and the player stands still.
     pub creating: bool,
@@ -807,6 +810,19 @@ pub struct Talk {
 }
 
 impl Game {
+    /// Whether the HUD is hidden now. A window, a menu, a text field, a
+    /// conversation or the character creator brings the HUD back while it is
+    /// open.
+    pub fn hud_out_of_sight(&self) -> bool {
+        self.hud_hidden
+            && !self.menu.open
+            && !self.flash_prefs_open
+            && !self.flash_window_open
+            && !self.creating
+            && self.talk.is_none()
+            && self.scene.open().is_none()
+    }
+
     /// The level a character of `level` fights at in this area.
     pub fn synced_level(&self, level: u8) -> u8 {
         let raised = level.max(self.area_level_floor.unwrap_or(0));

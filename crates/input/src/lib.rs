@@ -147,6 +147,8 @@ pub enum Action {
     /// Held: turns the character to the right (SWTOR's D). It strafes while
     /// the right mouse button is held, and in the action camera.
     TurnRight,
+    /// Hides the whole HUD, or shows it again.
+    ToggleHud,
 }
 
 /// Held buttons that change what other buttons do (gamepad bars).
@@ -223,7 +225,14 @@ pub struct Profile {
     /// ([`Profile::add_steer_keys`]). A player who removed one does not get
     /// it back.
     pub steer_keys: bool,
+    /// This profile had the default key for hiding the HUD once
+    /// ([`Profile::add_hud_key`]). A player who removed it does not get it
+    /// back.
+    pub hud_key: bool,
 }
+
+/// The default key for hiding the HUD.
+const HUD_KEY: &str = "Alt+KeyZ";
 
 /// SWTOR's keys for strafing. The action style uses both keys for something
 /// else.
@@ -264,6 +273,7 @@ impl Default for Profile {
             action_version: 0,
             wheel_key: false,
             steer_keys: false,
+            hud_key: false,
         }
     }
 }
@@ -378,12 +388,14 @@ impl Profile {
             .bind(Source::Key("Alt+KeyF".into()), none, Action::FocusTarget)
             .bind(Source::Key("KeyC".into()), none, Action::TakeCover)
             .bind(Source::Key("Home".into()), none, Action::CameraReset)
-            .bind(Source::Key("KeyT".into()), none, Action::AbilityWheel);
+            .bind(Source::Key("KeyT".into()), none, Action::AbilityWheel)
+            .bind(Source::Key(HUD_KEY.into()), none, Action::ToggleHud);
         for (key, action) in STRAFE_KEYS.into_iter().chain(TURN_KEYS) {
             p.bind(Source::Key(key.into()), none, action);
         }
         p.wheel_key = true;
         p.steer_keys = true;
+        p.hud_key = true;
         p
     }
 
@@ -706,6 +718,24 @@ impl Profile {
         }
     }
 
+    /// Gives a keyboard profile saved before the HUD could be hidden the
+    /// default key for it, once. A key that already does something stays as
+    /// it is. [`Profile::parse`] calls it.
+    fn add_hud_key(&mut self) {
+        let is_pad = |b: &Binding| matches!(b.source, Source::Pad(_));
+        if self.hud_key || self.binds.keys().all(is_pad) {
+            return;
+        }
+        self.hud_key = true;
+        if !self.has_action(Action::ToggleHud) {
+            self.bind_unused(
+                Source::Key(HUD_KEY.into()),
+                Modifiers::default(),
+                Action::ToggleHud,
+            );
+        }
+    }
+
     /// The modifiers to save with a button pressed while `held` were down.
     /// Only the ones this profile uses as modifiers count, and a bumper is
     /// not its own modifier.
@@ -732,6 +762,7 @@ impl Profile {
 // action_controls 1   # the action style's default controls, already updated
 // wheel_key true      # the ability wheel's default key was added already
 // steer_keys true     # the strafe and turn keys were added already
+// hud_key true        # the key that hides the HUD was added already
 // bind pad:south lt = slot 1 0
 // bind key:KeyR = rotation
 // bind mouse:0 = attack
@@ -764,7 +795,7 @@ impl PadButton {
     }
 }
 
-const SIMPLE_ACTIONS: [(Action, &str); 45] = [
+const SIMPLE_ACTIONS: [(Action, &str); 46] = [
     (Action::Rotation, "rotation"),
     (Action::Attack, "attack"),
     (Action::LockTarget, "lock_target"),
@@ -810,6 +841,7 @@ const SIMPLE_ACTIONS: [(Action, &str); 45] = [
     (Action::StrafeRight, "strafe_right"),
     (Action::TurnLeft, "turn_left"),
     (Action::TurnRight, "turn_right"),
+    (Action::ToggleHud, "toggle_hud"),
 ];
 
 impl Action {
@@ -920,6 +952,9 @@ impl Profile {
         if self.steer_keys {
             out.push_str("steer_keys true\n");
         }
+        if self.hud_key {
+            out.push_str("hud_key true\n");
+        }
         let mut binds: Vec<_> = self
             .binds
             .iter()
@@ -995,6 +1030,12 @@ impl Profile {
                         .parse()
                         .map_err(|_| err("steer_keys is true or false"))?
                 }
+                "hud_key" => {
+                    p.hud_key = rest
+                        .trim()
+                        .parse()
+                        .map_err(|_| err("hud_key is true or false"))?
+                }
                 "action_controls" => {
                     p.action_version = rest
                         .trim()
@@ -1023,6 +1064,7 @@ impl Profile {
             }
         }
         p.add_steer_keys();
+        p.add_hud_key();
         Ok(p)
     }
 
@@ -1088,6 +1130,7 @@ impl HeldActions {
             Action::StrafeRight => 90,
             Action::TurnLeft => 91,
             Action::TurnRight => 92,
+            Action::ToggleHud => 93,
         };
         Some(1u128 << idx)
     }
@@ -2211,6 +2254,48 @@ mod tests {
         assert_eq!(does(&p, "KeyQ"), None);
         assert_eq!(does(&p, "KeyE"), Some(Action::AbilityGroup));
         assert_eq!(does(&p, "KeyA"), Some(Action::TurnLeft));
+    }
+
+    #[test]
+    fn alt_z_hides_the_hud_and_z_still_draws_the_weapon() {
+        for p in [
+            Profile::keyboard_mouse(),
+            Profile::keyboard_action(),
+            Profile::keyboard_tactical(),
+        ] {
+            let mut m = Mapper::new(vec![p]);
+            m.press(key("KeyZ"));
+            m.release(key("KeyZ"));
+            assert_eq!(m.finish(0.016).pressed, vec![Action::Holster]);
+            m.press(key("AltLeft"));
+            m.press(key("KeyZ"));
+            let pressed = m.finish(0.016).pressed;
+            assert!(pressed.contains(&Action::ToggleHud));
+            assert!(!pressed.contains(&Action::Holster));
+        }
+    }
+
+    #[test]
+    fn an_old_file_gets_the_key_that_hides_the_hud_once() {
+        let mut old = Profile::keyboard_action();
+        old.binds.retain(|_, a| *a != Action::ToggleHud);
+        // The key was removed after it was given: it stays removed.
+        let kept = Profile::parse(&old.to_text()).unwrap();
+        assert!(!kept.has_action(Action::ToggleHud));
+
+        old.hud_key = false;
+        let p = Profile::parse(&old.to_text()).unwrap();
+        assert_eq!(does(&p, HUD_KEY), Some(Action::ToggleHud));
+        assert!(p.hud_key);
+
+        // A key that has another job keeps it.
+        old.bind(key(HUD_KEY), Modifiers::default(), Action::Sit);
+        let p = Profile::parse(&old.to_text()).unwrap();
+        assert_eq!(does(&p, HUD_KEY), Some(Action::Sit));
+        assert!(!p.has_action(Action::ToggleHud));
+
+        let pad = Profile::parse(&Profile::gamepad().to_text()).unwrap();
+        assert!(!pad.hud_key && !pad.has_action(Action::ToggleHud));
     }
 
     #[test]

@@ -23,6 +23,7 @@ Keyboard and mouse and a gamepad work at the same time.
 | Targets | Tab, or left click on an enemy, NPC or interactable | bumpers |
 | Interact, or answer a holocomm call | F | |
 | Escape menu | Esc | Menu |
+| Hide or show the HUD | Alt+Z | |
 
 **Movement keys.** You can choose other keys for turning and strafing under
 Movement & Camera on the Key Bindings tab in Preferences. W and S always move
@@ -31,6 +32,13 @@ to 12, so strafing has no key of its own there. The turn keys move you sideways
 in the action camera. If you already gave A, D, Q or E another job in an older
 version, that key keeps its job, and you have to choose a key for the movement
 it would have had.
+
+**Hiding the HUD.** Alt+Z hides the whole HUD, including nameplates, the
+crosshair and mission markers. Press it again to show the HUD. While the HUD is
+hidden, it comes back by itself for as long as a window, a menu, the chat box or
+a conversation is open. The performance overlay and the circles on the ground
+stay. You can choose another key or a gamepad button under Targeting &
+Interface on the Key Bindings tab in Preferences.
 
 **Cover.** Snipers and Gunslingers roll to the nearest cover spot within
 15 metres when they take cover. Cover spots are places that the game marks, such

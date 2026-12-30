@@ -3495,6 +3495,7 @@ pub fn act(g: &mut Game, f: &Frame) {
                 g.rig.cursor_released = !g.rig.cursor_released;
             }
             Action::Interact => g.interact = true,
+            Action::ToggleHud => g.hud_hidden = !g.hud_hidden,
             Action::Menu => {
                 if g.flash_hud {
                     g.escape = true;
