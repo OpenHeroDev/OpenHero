@@ -532,7 +532,10 @@ pub(super) fn spawn_placed_scaled(
         }
     }
     let ent = commands
-        .spawn((tf, Visibility::Visible, FxNode, extra))
+        // Bevy has already worked out this frame's places. Particles and trails
+        // read this node's place before the next frame, so it is given here. They
+        // would start at the middle of the map otherwise.
+        .spawn((tf, world, Visibility::Visible, FxNode, extra))
         .id();
     if let Some(p) = parent {
         try_add_child(commands, p, ent);
