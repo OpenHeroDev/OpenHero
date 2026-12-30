@@ -162,6 +162,10 @@ OpenHero has two effects of its own, which were adapted from KJK. The Lightsaber
 
 The second effect burns marks into walls and floors, which also last 10 seconds.
 
+Both are heard. A blade that burns a surface plays SWTOR's sound of two blades that clash, quietly and at most every 0.1 seconds.
+A blade that meets a body plays the lightsaber hit sound of the ability's own effects. When those play none within 0.1 seconds of the hit, or when the blade only passes through the body, OpenHero plays SWTOR's critical impact sound, more quietly (`crates/viewer_fx/src/saber_hits.rs`).
+A hit is heard with the Lightsaber Marks option off too.
+
 OpenHero cannot draw SWTOR's own marks correctly. This comes from reading `crates/viewer_fx/src/fx/projectors_lights.rs`, and nothing was run to confirm it.
 
 - **A projector that paints only the target**, such as the critical hit mark, is treated as a projector on the area. It is set to paint neither objects nor terrain, so it finds no surface and draws nothing.

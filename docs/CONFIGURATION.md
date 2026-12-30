@@ -52,7 +52,8 @@ the others are on the Graphics page:
   OpenHero reads a value from 1 to 9 as 0 and a value from 10 to 19 as 20.
 - **Lightsaber Marks** turns the marks on walls and floors and the cuts on
   characters on or off. It is on by default. Marks and cuts disappear after
-  10 seconds. They are OpenHero's own. SWTOR's slash marks are not drawn yet
+  10 seconds. A blade makes a quiet sound while it burns a wall or the floor,
+  and a sound when it cuts somebody it only passes through. They are OpenHero's own. SWTOR's slash marks are not drawn yet
   ([note](LIGHTSABER-SLASH-MARKS.md)).
 - **Lightsaber Smear** draws a white fan of light with a rim in the blade's
   colour behind a lightsaber that is swung fast. It is off by default. The

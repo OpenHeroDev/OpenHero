@@ -217,6 +217,7 @@ fn stage(
         .init_resource::<fx::FxCameraShake>()
         .init_resource::<fx::FxSoundQueue>()
         .init_resource::<BodyMarks>()
+        .init_resource::<viewer_fx::saber_hits::SaberHits>()
         .add_systems(
             Update,
             (
