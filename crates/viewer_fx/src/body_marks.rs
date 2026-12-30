@@ -23,6 +23,8 @@
 //!   bends it with the body.
 //! - The path is kept in the bind pose, the pose the body was modelled in, so
 //!   it stays put on the skin however the body moves.
+//! - A cut never shows on a bare face. Only the blow that kills
+//!   the character can cut the face.
 //!
 //! [`saber_marks`]: crate::saber_marks
 
@@ -44,9 +46,7 @@ use viewer_bodies::driven::{Driven, HIT_DELAY, WeaponFxAnchor};
 use viewer_bodies::fx::{FxId, ability_launches_projectile};
 
 use crate::saber_hits::SaberHits;
-use crate::saber_marks::{
-    BLADE_LENGTH, BURN_ORDER, GLOW_ORDER, band, glow_colour, noise, paint,
-};
+use crate::saber_marks::{BLADE_LENGTH, BURN_ORDER, GLOW_ORDER, band, glow_colour, noise, paint};
 
 /// How long a cut lasts, and how much of its end it fades over.
 pub const CUT_SECS: f32 = 10.0;
@@ -93,6 +93,11 @@ const MOST_BLOWS: usize = 16;
 /// The most cuts on one body, and on all of them. The oldest goes first.
 const MOST_ON_ONE: usize = 8;
 const MOST_CUTS: usize = 96;
+/// How much of a corner's skinning the head has to hold for the corner to belong
+/// to the head. A neck is held by the neck's own joints.
+const HEAD_SHARE: f32 = 0.5;
+/// How near a corner of a mesh a place has to be to be that corner, in metres.
+const SAME_CORNER: f32 = 0.001;
 /// How near the skin a passing blade has to be to cut, in metres. It is more
 /// than [`TOUCH`] because a creature's corners are far apart.
 const GRAZE: f32 = 0.1;
@@ -120,6 +125,8 @@ struct Blow {
     lands: f32,
     /// When a blade first met the body.
     met: Option<f32>,
+    /// It is the blow that killed the body.
+    kills: bool,
     paths: Vec<Path>,
 }
 
@@ -148,6 +155,8 @@ struct Path {
     way: Vec3,
     /// The cut drawn for it, by its number.
     cut: u32,
+    /// The killing blow made it, so it can go over a bare face.
+    kills: bool,
 }
 
 /// A cut on a body.
@@ -192,6 +201,9 @@ impl BodyMarks {
     /// and missed blows have events of their own and leave no cut, and
     /// neither does a thrown lightsaber.
     fn note(&mut self, world: &sim::World, hits: &mut SaberHits) {
+        // Who dealt the last damage to each unit in this step, when that was the
+        // swing of a lightsaber.
+        let mut last: HashMap<EntityId, Option<EntityId>> = HashMap::new();
         let melee = |ability| {
             world.ability(ability).is_some_and(|def| {
                 def.attack == sim::resolve::Attack::Melee
@@ -215,7 +227,11 @@ impl BodyMarks {
                     }
                 }
                 sim::Event::Hit {
-                    by, on, ability, ..
+                    by,
+                    on,
+                    ability,
+                    periodic,
+                    ..
                 } => {
                     let swung = world.ability(ability).is_some_and(|def| {
                         melee(ability)
@@ -227,12 +243,23 @@ impl BodyMarks {
                         self.strike(by, on);
                         hits.strike(by, on);
                     }
+                    last.insert(on, (swung && !periodic).then_some(by));
+                }
+                sim::Event::Died { who } => {
+                    if let Some(by) = last.remove(&who).flatten() {
+                        self.kill(by, who);
+                    }
                 }
                 sim::Event::Blocked { by, on, .. }
                 | sim::Event::Defended { by, on, .. }
                 | sim::Event::Avoided { by, on, .. } => {
                     if let Some(swing) = self.swings.get_mut(&by) {
                         swing.spared.insert(on);
+                    }
+                    // A blocked blow still does some damage, so it can kill. It
+                    // leaves no cut.
+                    if matches!(event, sim::Event::Blocked { .. }) {
+                        last.insert(on, None);
                     }
                 }
                 _ => {}
@@ -251,8 +278,17 @@ impl BodyMarks {
                 asked: None,
                 lands: 0.0,
                 met: None,
+                kills: false,
                 paths: Vec::new(),
             });
+        }
+    }
+
+    /// Notes that the blow from `by` that is about to land on `on` kills it.
+    fn kill(&mut self, by: EntityId, on: EntityId) {
+        let latest = |b: &&mut Blow| b.by == by && b.on == on && b.asked.is_none();
+        if let Some(blow) = self.blows.iter_mut().rev().find(latest) {
+            blow.kills = true;
         }
     }
 }
@@ -374,6 +410,64 @@ impl Bodies<'_, '_> {
         Some((shown, skin?))
     }
 
+    /// The body's face, when it is bare. A body has a bare face in two cases:
+    ///
+    /// - Its look draws the `head` slot. The game takes that slot away under a
+    ///   helmet or a mask that closes over the face, so a head that is drawn
+    ///   shows its face. A helmet or a mask over it still takes marks.
+    /// - Its look is one model from head to foot, as that of a creature is, and
+    ///   it is no droid.
+    pub(crate) fn bare_face(&self, body: &SkinnedBody) -> Option<BareFace> {
+        let skeleton = &body.set.compiled;
+        let head = skeleton.head?;
+        let shown = |pieces: &[Entity]| -> Vec<AssetId<Mesh>> {
+            pieces
+                .iter()
+                .filter_map(|piece| self.pieces.get(*piece).ok())
+                .filter(|(.., visible)| visible.is_none_or(|v| v.get()))
+                .map(|(mesh, ..)| mesh.0.id())
+                .collect()
+        };
+        let whole = body.head_pieces.is_empty() && body.helmet_pieces.is_empty();
+        let bare = if whole {
+            !is_droid(body.set.anim_path.as_deref(), &body.body_type)
+        } else {
+            !shown(&body.head_pieces).is_empty()
+        };
+        if !bare {
+            return None;
+        }
+        let mut joints: Vec<bool> = (0..body.joints.len())
+            .map(|joint| skeleton.is_descendant(head, joint))
+            .collect();
+        // The joints of a cloth, such as long hair, come after the skeleton's.
+        // They belong to the head when they hang from it.
+        for run in &body.cloth {
+            let bound = &run.sim.bound;
+            for (own, joint) in run.joints.iter().enumerate() {
+                let mut at = bound.base_bone_count + own;
+                for _ in 0..=bound.attached_bones.len() {
+                    let Some(up) = at
+                        .checked_sub(bound.base_bone_count)
+                        .and_then(|own| bound.attached_bones.get(own))
+                    else {
+                        break;
+                    };
+                    at = up.parent_idx;
+                }
+                if skeleton.is_descendant(head, at)
+                    && let Some(place) = body.joints.iter().position(|j| j == joint)
+                {
+                    joints[place] = true;
+                }
+            }
+        }
+        Some(BareFace {
+            joints,
+            covers: shown(&body.helmet_pieces),
+        })
+    }
+
     /// The body's lit lightsaber blades, each from its hilt to its tip.
     fn lit(&self, body: &SkinnedBody) -> Vec<(Entity, Vec3, Vec3)> {
         body.melee_pieces
@@ -413,6 +507,88 @@ impl Bodies<'_, '_> {
                 .collect(),
         )
     }
+}
+
+/// Whether a body whose look is one model is a droid. The game keeps the clips
+/// of most droids in a folder of their own. A few droids have a type with
+/// "droid" in its name. The assassin droid moves with a human's clips, and its
+/// type is not one of the eight human ones, which are `bfn`, `bms` and the like.
+/// A droid that is made on one of those eight types cannot be told from a person.
+fn is_droid(clips: Option<&str>, body_type: &str) -> bool {
+    let clips = clips.unwrap_or_default();
+    let human = ["bfn", "bfs", "bfa", "bfb", "bmn", "bms", "bma", "bmf"]
+        .iter()
+        .any(|code| body_type.eq_ignore_ascii_case(code));
+    clips.contains("/droid/")
+        || body_type.to_ascii_lowercase().contains("droid")
+        || clips.contains("/humanoid/") && !human
+}
+
+/// A face with nothing over it. No mark is drawn on it, except from the blow that
+/// kills. The hair and the ears belong to it, and the neck does not.
+pub(crate) struct BareFace {
+    /// Whether each joint of the skin is the head's or hangs from it.
+    pub(crate) joints: Vec<bool>,
+    /// The helmet and the mask that are shown. They take marks.
+    pub(crate) covers: Vec<AssetId<Mesh>>,
+}
+
+/// A mesh of a body that a mark can be cut out of.
+#[derive(Clone, Copy)]
+pub(crate) struct Piece<'a> {
+    mesh: &'a Mesh,
+    /// The joints of the bare face, when this piece can show it. No mark goes
+    /// there.
+    pub(crate) face: Option<&'a [bool]>,
+}
+
+impl<'a> From<&'a Mesh> for Piece<'a> {
+    fn from(mesh: &'a Mesh) -> Self {
+        Piece { mesh, face: None }
+    }
+}
+
+/// The meshes `ids` of a body, with the bare face that no mark may touch.
+pub(crate) fn pieces_of<'a>(
+    ids: &[AssetId<Mesh>],
+    meshes: &'a Assets<Mesh>,
+    face: Option<&'a BareFace>,
+) -> Vec<Piece<'a>> {
+    ids.iter()
+        .filter_map(|id| {
+            Some(Piece {
+                mesh: meshes.get(*id)?,
+                face: face
+                    .filter(|face| !face.covers.contains(id))
+                    .map(|face| face.joints.as_slice()),
+            })
+        })
+        .collect()
+}
+
+/// Whether the head holds a corner of a mesh, by its joints and their weights.
+fn is_head(head: &[bool], joints: [u16; 4], weights: [f32; 4]) -> bool {
+    let held: f32 = joints
+        .into_iter()
+        .zip(weights)
+        .filter(|(joint, _)| head.get(usize::from(*joint)) == Some(&true))
+        .map(|(_, weight)| weight)
+        .sum();
+    held >= HEAD_SHARE
+}
+
+/// Whether the place `at`, a corner of one of these pieces in the bind pose, is
+/// on the bare face.
+pub(crate) fn on_face(pieces: &[Piece], at: Vec3) -> bool {
+    pieces.iter().any(|piece| {
+        let (Some(face), Some(parts)) = (piece.face, parts(piece.mesh)) else {
+            return false;
+        };
+        (0..parts.at.len()).any(|i| {
+            Vec3::from_array(parts.at[i]).distance_squared(at) < SAME_CORNER * SAME_CORNER
+                && is_head(face, parts.joints[i], parts.weights[i])
+        })
+    })
 }
 
 /// A point of the skin, in the bind pose.
@@ -546,7 +722,7 @@ fn contact(
 /// The cut along `path`: the body's triangles around it, lifted off the skin,
 /// with texture coordinates from 0 to 1 along and across it. `None` when no
 /// skin is there.
-fn cut_mesh(meshes: &[&Mesh], path: &Path) -> Option<Mesh> {
+fn cut_mesh(pieces: &[Piece], path: &Path) -> Option<Mesh> {
     let normal = path.normal.try_normalize()?;
     let gone = (path.end - path.start).reject_from(normal);
     let along = gone
@@ -557,7 +733,7 @@ fn cut_mesh(meshes: &[&Mesh], path: &Path) -> Option<Mesh> {
     let middle = (path.start + path.end) / 2.0;
     let half = gone.length().max(LEAST_LENGTH) / 2.0 + PAST_END;
     patch(
-        meshes,
+        pieces,
         (middle, normal),
         along,
         Vec3::new(half, HALF_WIDTH, DEPTH),
@@ -568,9 +744,9 @@ fn cut_mesh(meshes: &[&Mesh], path: &Path) -> Option<Mesh> {
 /// texture coordinates from 0 to 1 along and across the box. `normal` points
 /// out of the skin, and `along` lies at a right angle to it. Both are one metre
 /// long. `half` is half the box's size along, across and out of the skin.
-/// `None` when no skin is there.
+/// The triangles of a bare face are left out. `None` when no skin is there.
 pub(crate) fn patch(
-    meshes: &[&Mesh],
+    pieces: &[Piece],
     (middle, normal): (Vec3, Vec3),
     along: Vec3,
     half: Vec3,
@@ -578,9 +754,14 @@ pub(crate) fn patch(
     let across = along.cross(normal);
     let (mut at, mut normals, mut uvs) = (vec![], vec![], vec![]);
     let (mut joints, mut weights, mut indices) = (vec![], vec![], Vec::<u32>::new());
-    for mesh in meshes {
-        let (Some(parts), Some(list)) = (parts(mesh), mesh.indices()) else {
+    for piece in pieces {
+        let (Some(parts), Some(list)) = (parts(piece.mesh), piece.mesh.indices()) else {
             continue;
+        };
+        let spared = |i: usize| {
+            piece
+                .face
+                .is_some_and(|face| is_head(face, parts.joints[i], parts.weights[i]))
         };
         // Each corner's place in the box: along, across, and out of the skin.
         let place = |i: usize| {
@@ -606,7 +787,7 @@ pub(crate) fn patch(
                 .into_iter()
                 .map(|i| Vec3::from_array(parts.normals[i]))
                 .sum();
-            if faces.normalize_or_zero().dot(normal) < 0.15 {
+            if faces.normalize_or_zero().dot(normal) < 0.15 || [a, b, c].into_iter().any(spared) {
                 continue;
             }
             for (i, p) in [(a, pa), (b, pb), (c, pc)] {
@@ -789,12 +970,13 @@ fn follow(
                 &blow.paths[i]
             }
             None => {
-                blow.paths
-                    .push(begin(state, blade, &met, &joints, tip - hilt));
+                let path = begin(state, blade, &met, &joints, tip - hilt, blow.kills);
+                blow.paths.push(path);
                 &blow.paths[blow.paths.len() - 1]
             }
         };
-        let Some(mesh) = cut_mesh(&shown, path) else {
+        let face = bodies.bare_face(body).filter(|_| !path.kills);
+        let Some(mesh) = cut_mesh(&pieces_of(&pieces, meshes, face.as_ref()), path) else {
             continue;
         };
         draw(
@@ -803,8 +985,16 @@ fn follow(
     }
 }
 
-/// Starts a path where a blade that points `along` meets the skin.
-fn begin(state: &mut BodyMarks, blade: Entity, met: &Skin, joints: &[Mat4], along: Vec3) -> Path {
+/// Starts a path where a blade that points `along` meets the skin. `kills` says
+/// that the blow is the one that killed the body.
+fn begin(
+    state: &mut BodyMarks,
+    blade: Entity,
+    met: &Skin,
+    joints: &[Mat4],
+    along: Vec3,
+    kills: bool,
+) -> Path {
     state.next_id += 1;
     // A blade cuts across its own length.
     let along = joints[met.joint].inverse().transform_vector3(along);
@@ -815,6 +1005,7 @@ fn begin(state: &mut BodyMarks, blade: Entity, met: &Skin, joints: &[Mat4], alon
         normal: met.normal,
         way: along.cross(met.normal),
         cut: state.next_id,
+        kills,
     }
 }
 
@@ -910,6 +1101,11 @@ fn pass_through(
                 .passes
                 .iter()
                 .position(|p| p.on == id && p.path.blade == blade);
+            let cut = |path: &Path| {
+                let face = bodies.bare_face(body).filter(|_| !path.kills);
+                let mesh = cut_mesh(&pieces_of(&pieces, meshes, face.as_ref()), path)?;
+                Some((path.cut, mesh))
+            };
             let mesh = match known {
                 Some(i) => {
                     let pass = &mut state.passes[i];
@@ -917,11 +1113,11 @@ fn pass_through(
                     if !extend(&mut pass.path, &met) {
                         continue;
                     }
-                    cut_mesh(&shown, &pass.path).map(|mesh| (pass.path.cut, mesh))
+                    cut(&pass.path)
                 }
                 None => {
-                    let path = begin(state, blade, &met, &joints, tip - hilt);
-                    let mesh = cut_mesh(&shown, &path).map(|mesh| (path.cut, mesh));
+                    let path = begin(state, blade, &met, &joints, tip - hilt, false);
+                    let mesh = cut(&path);
                     if let Some((by, ..)) = looks.iter().find(|(_, b, _)| *b == blade) {
                         hits.pass(*by, id);
                     }
@@ -1256,6 +1452,7 @@ pub(crate) mod tests {
             normal: Vec3::NEG_X,
             way: Vec3::Y,
             cut: 1,
+            kills: false,
         }
     }
 
@@ -1263,7 +1460,7 @@ pub(crate) mod tests {
     fn a_cut_wraps_the_near_side_and_keeps_the_body_s_joints() {
         let post = post();
         let down = path(Vec3::new(-0.2, 1.2, 0.0), Vec3::new(-0.2, 0.8, 0.0));
-        let cut = cut_mesh(&[&post], &down).expect("skin is there");
+        let cut = cut_mesh(&[Piece::from(&post)], &down).expect("skin is there");
         let got = parts(&cut).expect("a skinned mesh");
         let ends = got
             .at
@@ -1284,6 +1481,77 @@ pub(crate) mod tests {
             "only the skin near the path: {}",
             got.at.len()
         );
+    }
+
+    /// How high the triangles of a cut reach.
+    fn top_of(cut: &Mesh) -> f32 {
+        let got = parts(cut).expect("a skinned mesh");
+        got.at.iter().fold(f32::MIN, |top, p| top.max(p[1]))
+    }
+
+    #[test]
+    fn a_cut_stops_at_a_bare_face_and_goes_over_a_helmet() {
+        // Joint 1 holds the upper half of the post, and is the head here.
+        let post = post();
+        let head = [false, true];
+        let bare = Piece {
+            mesh: &post,
+            face: Some(&head),
+        };
+        let across = path(Vec3::new(-0.2, 1.2, 0.0), Vec3::new(-0.2, 0.8, 0.0));
+        let top = top_of(&cut_mesh(&[bare], &across).expect("the neck is cut"));
+        assert!(top < 1.01, "the cut reaches the face: {top}");
+        let high = path(Vec3::new(-0.2, 1.6, 0.0), Vec3::new(-0.2, 1.4, 0.0));
+        assert!(cut_mesh(&[bare], &high).is_none(), "only the face is there");
+        // The same skin as a helmet is cut.
+        let top = top_of(&cut_mesh(&[Piece::from(&post)], &high).expect("a helmet"));
+        assert!(top > 1.6, "{top}");
+
+        let on = |piece, y| on_face(&[piece], Vec3::new(-0.2, y, 0.0));
+        assert!(on(bare, 1.5) && !on(bare, 0.5));
+        assert!(!on(Piece::from(&post), 1.5));
+    }
+
+    #[test]
+    fn a_corner_belongs_to_the_head_when_the_head_holds_half_of_it() {
+        let head = [false, true, true];
+        assert!(is_head(&head, [0, 1, 2, 0], [0.4, 0.3, 0.3, 0.0]));
+        assert!(!is_head(&head, [0, 1, 0, 0], [0.6, 0.4, 0.0, 0.0]));
+        // A joint past the end of the list is not the head's.
+        assert!(!is_head(&head, [9, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_helmet_is_no_part_of_the_bare_face() {
+        let mut meshes = Assets::<Mesh>::default();
+        let (skin, helmet) = (meshes.add(post()), meshes.add(post()));
+        let face = BareFace {
+            joints: vec![false, true],
+            covers: vec![helmet.id()],
+        };
+        let ids = [skin.id(), helmet.id()];
+        let faces = |face| -> Vec<bool> {
+            pieces_of(&ids, &meshes, face)
+                .iter()
+                .map(|p| p.face.is_some())
+                .collect()
+        };
+        assert_eq!(faces(Some(&face)), [true, false]);
+        assert_eq!(faces(None), [false, false]);
+    }
+
+    #[test]
+    fn droids_are_told_from_people_and_beasts() {
+        for (clips, body_type, droid) in [
+            ("/resources/anim/droid/battle", "battledroid", true),
+            ("/resources/anim/creature/acklaydroid", "acklaydroid", true),
+            ("/resources/anim/humanoid/bmnnew", "assassin", true),
+            ("/resources/anim/humanoid/bmsnew", "bms", false),
+            ("/resources/anim/creature/cat", "cat", false),
+        ] {
+            assert_eq!(is_droid(Some(clips), body_type), droid, "{body_type}");
+        }
+        assert!(!is_droid(None, "bfn"));
     }
 
     #[test]
@@ -1390,5 +1658,52 @@ pub(crate) mod tests {
         world.now = 2_000;
         world.events = vec![hit(slash, on)];
         assert_eq!(blows(&world, &mut marks), 0, "a bleed does not cut");
+    }
+
+    #[test]
+    fn only_the_blow_that_kills_is_a_killing_blow() {
+        let (by, on) = (EntityId(1), EntityId(2));
+        let slash = play::rotation::ability("abl.test.slash");
+        let mut world = sim::World::default();
+        world.now = 1_000;
+        world
+            .abilities
+            .push(sim::AbilityDef::instant(slash, 100, 450));
+        let used = sim::Event::Used {
+            by,
+            ability: slash,
+            at: 1_000,
+        };
+        let hit = |periodic| sim::Event::Hit {
+            by,
+            on,
+            ability: slash,
+            amount: 100,
+            critical: false,
+            shielded: false,
+            absorbed: 0,
+            periodic,
+        };
+        let blocked = sim::Event::Blocked {
+            by,
+            on,
+            ability: slash,
+            amount: 10,
+            perfect: false,
+        };
+        let died = || sim::Event::Died { who: on };
+        for (events, kills) in [
+            (vec![used.clone(), hit(false)], false),
+            (vec![used.clone(), hit(false), died()], true),
+            // Something else did the last damage.
+            (vec![used.clone(), hit(false), hit(true), died()], false),
+            (vec![used.clone(), hit(false), blocked, died()], false),
+        ] {
+            let mut marks = BodyMarks::default();
+            world.events = events;
+            marks.note(&world, &mut SaberHits::default());
+            assert_eq!(marks.blows.len(), 1);
+            assert_eq!(marks.blows[0].kills, kills, "{:?}", world.events);
+        }
     }
 }

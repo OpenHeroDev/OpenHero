@@ -12,6 +12,10 @@
 //!   each bolt that hits, and the jolt of the body uses the same search.
 //! - A mark is a copy of the body's own triangles around the hit, as a cut of
 //!   [`body_marks`] is. The graphics card bends it with the body.
+//! - A mark has one of three sizes ([`MarkSize`]). The gun and the attack decide
+//!   it. The size only scales the mark.
+//! - A bare face takes no mark, except from the shot that kills. A helmet, a mask
+//!   and a droid's head do take marks.
 //! - Every mark shares the same few textures and materials. A mark that cools
 //!   changes to the next material, so nothing is painted or uploaded for it.
 //!
@@ -24,25 +28,24 @@ use std::f32::consts::TAU;
 use bevy::ecs::system::SystemParam;
 use bevy::image::ImageAddressMode;
 use bevy::prelude::*;
+use sim::AbilityDef;
+use swtor_prep::combat::Activation;
 use viewer::Game;
 use viewer_bodies::SkinnedBody;
 
 use crate::body_marks::{
-    Bodies, CUT_SECS, FADE_SECS, GLOW_SECS, RANGE, layer_material, patch, spawn_layer,
+    Bodies, CUT_SECS, FADE_SECS, GLOW_SECS, RANGE, layer_material, on_face, patch, pieces_of,
+    spawn_layer,
 };
 use crate::bolt_hits::{BoltContact, BoltHits};
 use crate::saber_marks::{self, BURN_ORDER, GLOW_ORDER, band, glow_colour, noise, paint};
 
-/// Half the width of a mark, in metres. The ring is about half as wide as the
-/// mark, and the soot and the streaks fill the rest.
-pub(crate) const HALF_WIDTH: f32 = 0.05;
-/// How much larger or smaller than that a mark can be, as a share.
+/// How much larger or smaller than its size a mark can be, as a share.
 const SIZE_SPREAD: f32 = 0.1;
-/// How far under and over the hit skin is burned, in metres.
-const DEPTH: f32 = 0.06;
-/// A bolt that hits this close to an older mark heats that mark again and makes
-/// no new one, in metres.
-pub(crate) const SAME_SPOT: f32 = 0.03;
+/// An instant attack with one blow is a heavy shot from this damage coefficient
+/// on. A whole basic attack has 1.0. High Impact Bolt has 1.97 and Quickdraw has
+/// 2.51, while Quick Shot has 1.39 and Leg Shot has 0.86.
+const HEAVY_COEFFICIENT: f32 = 1.6;
 /// The most marks on one body, and on all of them. The oldest goes first.
 const MOST_ON_ONE: usize = 12;
 const MOST_MARKS: usize = 64;
@@ -55,6 +58,81 @@ pub(crate) const VARIANTS: u32 = 3;
 const GLOW_STEPS: u32 = 32;
 /// How many strengths the burn goes through as it fades.
 const FADE_STEPS: u32 = 16;
+
+/// How large a mark is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MarkSize {
+    /// A shot of a blaster pistol.
+    Small,
+    /// A shot of a rifle or a sniper rifle, and each of the rapid shots of an
+    /// assault cannon.
+    Medium,
+    /// Any other shot of an assault cannon, and a heavy shot of any gun.
+    Large,
+}
+
+impl MarkSize {
+    /// The size for a shot of the ability `def` from a body that holds the weapons
+    /// `slots` (see `viewer_bodies::driven::weapon_slots`). `charged` says that it
+    /// is a charged heavy attack.
+    pub(crate) fn of(slots: &[(i64, i64)], def: Option<&AbilityDef>, charged: bool) -> Self {
+        if charged || def.is_some_and(is_heavy) {
+            return MarkSize::Large;
+        }
+        // Slots 2 and 4 hold a gun. The types are 2 for a pistol and 8 for an
+        // assault cannon. A sniper rifle has the type of a rifle, which is 6.
+        let gun = slots.iter().find(|(slot, _)| matches!(slot, 2 | 4));
+        match gun {
+            Some((_, 2)) => MarkSize::Small,
+            Some((_, 8)) if def.is_some_and(|def| !is_rapid(def)) => MarkSize::Large,
+            _ => MarkSize::Medium,
+        }
+    }
+
+    /// Half the width of the mark, in metres. The ring is about half as wide as
+    /// the mark, and the soot and the streaks fill the rest.
+    pub(crate) fn half_width(self) -> f32 {
+        match self {
+            MarkSize::Small => 0.035,
+            MarkSize::Medium => 0.05,
+            MarkSize::Large => 0.08,
+        }
+    }
+
+    /// How far under and over the hit skin is burned, in metres. A wider mark
+    /// bends farther around a body.
+    fn depth(self) -> f32 {
+        self.half_width() * 1.2
+    }
+
+    /// A bolt that hits this close to an older mark of this size heats that mark
+    /// again and makes no new one, in metres.
+    pub(crate) fn same_spot(self) -> f32 {
+        self.half_width() * 0.6
+    }
+}
+
+/// Whether an attack fires many shots: a channel, or a burst of several blows.
+fn is_rapid(def: &AbilityDef) -> bool {
+    matches!(def.activation, Some(Activation::Channel { .. }))
+        || !def.follow_ups.is_empty()
+        || def.blows.is_some()
+}
+
+/// Whether an attack is a heavy shot. That is one with a cast time, such as
+/// Snipe, or an instant one whose single blow is much stronger than a basic
+/// attack.
+fn is_heavy(def: &AbilityDef) -> bool {
+    match def.activation {
+        Some(Activation::Cast { ms }) if ms > 0 => true,
+        _ => {
+            !is_rapid(def)
+                && def
+                    .formula
+                    .is_some_and(|f| f.coefficient >= HEAVY_COEFFICIENT)
+        }
+    }
+}
 
 /// One of the shared looks of a mark's layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,6 +223,10 @@ struct Mark {
     joint: Entity,
     /// Its middle, in the bind pose.
     at: Vec3,
+    size: MarkSize,
+    /// The killing shot made it on a body with a bare face. A later shot does not
+    /// heat it again.
+    last: bool,
     laid: f32,
     variant: u32,
     burn: (Entity, Shade),
@@ -291,10 +373,31 @@ impl Marker<'_, '_> {
             if eye.is_some_and(|eye| eye.distance_squared(hit.skin.at) > RANGE * RANGE) {
                 continue;
             }
-            let old = state
-                .marks
-                .iter()
-                .position(|m| m.on == body && m.at.distance(at) < SAME_SPOT);
+            let Ok(dressed) = skinned.get(body) else {
+                continue;
+            };
+            let Some((pieces, skin)) = bodies.skin(dressed) else {
+                continue;
+            };
+            let bare = bodies.bare_face(dressed);
+            let mut shown = pieces_of(&pieces, meshes, bare.as_ref());
+            let face = bare.is_some() && on_face(&shown, at);
+            if hit.kills {
+                shown = pieces_of(&pieces, meshes, None);
+            } else if face {
+                // Only a helmet or a mask in front of the face takes the mark.
+                shown.retain(|piece| piece.face.is_none());
+                if shown.is_empty() {
+                    continue;
+                }
+            }
+            let old = state.marks.iter().position(|m| {
+                m.on == body
+                    && !m.last
+                    && !(hit.kills && face)
+                    && m.size >= hit.size
+                    && m.at.distance(at) < m.size.same_spot()
+            });
             if let Some(mut mark) = old.and_then(|i| state.marks.remove(i)) {
                 mark.laid = now;
                 mark.cool(commands, &mut state.paints, now, materials, images);
@@ -304,22 +407,15 @@ impl Marker<'_, '_> {
             let Some(normal) = hit.skin.bind_normal.try_normalize() else {
                 continue;
             };
-            let Ok(dressed) = skinned.get(body) else {
-                continue;
-            };
-            let Some((pieces, skin)) = bodies.skin(dressed) else {
-                continue;
-            };
             if new >= MOST_NEW {
                 continue;
             }
             new += 1;
-            let (turn, size) = turn_and_size(state.made);
+            let (turn, spread) = turn_and_size(state.made);
             let along = Quat::from_axis_angle(normal, turn) * normal.any_orthonormal_vector();
-            let half = HALF_WIDTH * size;
-            let shown: Vec<&Mesh> = pieces.iter().filter_map(|id| meshes.get(*id)).collect();
-            let Some(mesh) = patch(&shown, (at, normal), along, Vec3::new(half, half, DEPTH))
-            else {
+            let half = hit.size.half_width() * spread;
+            let reach = Vec3::new(half, half, hit.size.depth());
+            let Some(mesh) = patch(&shown, (at, normal), along, reach) else {
                 continue;
             };
             let mesh = meshes.add(mesh);
@@ -335,6 +431,8 @@ impl Marker<'_, '_> {
                 on: body,
                 joint: hit.skin.joint,
                 at,
+                size: hit.size,
+                last: hit.kills && bare.is_some(),
                 laid: now,
                 variant,
                 burn: (layer(burn, "blaster mark"), burn),
@@ -465,8 +563,19 @@ mod tests {
             .count()
     }
 
-    /// A body whose only skin is the post, with the joints that hold it.
+    /// A body whose only skin is the post, with the joints that hold it. It has
+    /// no head.
     fn body(app: &mut App) -> (Entity, Vec<Entity>) {
+        body_with(app, "Chest", |_| {})
+    }
+
+    /// The same body, whose upper half is held by a joint with the name `upper`.
+    /// `dress` changes it before it is spawned.
+    fn body_with(
+        app: &mut App,
+        upper: &str,
+        dress: impl FnOnce(&mut SkinnedBody),
+    ) -> (Entity, Vec<Entity>) {
         let world = app.world_mut();
         let joints: Vec<Entity> = (0..2)
             .map(|_| world.spawn(GlobalTransform::IDENTITY).id())
@@ -483,9 +592,9 @@ mod tests {
         let piece = world
             .spawn((Mesh3d(mesh), skin, InheritedVisibility::VISIBLE))
             .id();
-        let body = world
-            .spawn((GlobalTransform::IDENTITY, skinned(vec![piece])))
-            .id();
+        let mut look = skinned(vec![piece], joints.clone(), upper);
+        dress(&mut look);
+        let body = world.spawn((GlobalTransform::IDENTITY, look)).id();
         world.entity_mut(piece).insert(ChildOf(body));
         (body, joints)
     }
@@ -511,7 +620,192 @@ mod tests {
             hue: None,
             result: EffResult::OK,
             blow: None,
+            kills: false,
+            size: MarkSize::Medium,
         }
+    }
+
+    /// The same bolt, as the one that kills the body.
+    fn killing(foe: &(Entity, Vec<Entity>), y: f32) -> BoltContact {
+        BoltContact {
+            kills: true,
+            ..hit(foe, y)
+        }
+    }
+
+    /// The highest corner of the newest mark.
+    fn top_of_newest(app: &App) -> f32 {
+        let burn = app.world().resource::<BlasterMarks>().marks.back();
+        let burn = burn.expect("a mark").burn.0;
+        let mesh = &app.world().get::<Mesh3d>(burn).expect("drawn").0;
+        let mesh = app.world().resource::<Assets<Mesh>>().get(mesh).unwrap();
+        let Some(VertexAttributeValues::Float32x3(at)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("not a mark's mesh");
+        };
+        at.iter().fold(f32::MIN, |top, p| top.max(p[1]))
+    }
+
+    #[test]
+    fn a_bare_face_burns_only_from_the_shot_that_kills() {
+        let mut app = stage();
+        // A look that is one model and a look with a head of its own.
+        let whole = body_with(&mut app, "Head", |_| {});
+        let dressed = body_with(&mut app, "Head", |look| {
+            look.head_pieces = look.pieces.clone();
+        });
+        for foe in [whole, dressed] {
+            let before = marks(&app);
+            frame(&mut app, 0.016, vec![hit(&foe, 1.5)]);
+            assert_eq!(marks(&app), before, "the face takes no mark");
+            frame(&mut app, 0.016, vec![hit(&foe, 1.0)]);
+            assert_eq!(marks(&app), before + 1, "the neck does");
+            assert!(top_of_newest(&app) < 1.01, "the mark reaches the face");
+            frame(&mut app, 0.016, vec![killing(&foe, 1.5)]);
+            assert_eq!(marks(&app), before + 2, "the killing shot marks the face");
+            assert!(top_of_newest(&app) > 1.5);
+            // Later shots at the dead body neither add to it nor heat it again.
+            let laid = |app: &App| {
+                app.world()
+                    .resource::<BlasterMarks>()
+                    .marks
+                    .back()
+                    .unwrap()
+                    .laid
+            };
+            let was = laid(&app);
+            frame(&mut app, 0.1, vec![hit(&foe, 1.5)]);
+            assert_eq!((marks(&app), laid(&app)), (before + 2, was));
+        }
+    }
+
+    #[test]
+    fn a_helmet_and_a_droid_s_head_take_marks() {
+        let mut app = stage();
+        // The game draws no head under a closed helmet.
+        let helmet = body_with(&mut app, "Head", |look| {
+            look.helmet_pieces = look.pieces.clone();
+        });
+        let droid = body_with(&mut app, "Head", |look| {
+            look.body_type = "battledroid".into()
+        });
+        frame(&mut app, 0.016, vec![hit(&helmet, 1.5), hit(&droid, 1.5)]);
+        assert_eq!(marks(&app), 2);
+    }
+
+    fn shot(attack: sim::resolve::Attack, coefficient: f32) -> AbilityDef {
+        let mut def = AbilityDef::instant(AbilityId(7), 100, 3_000);
+        def.attack = attack;
+        def.formula = Some(sim::DamageFormula {
+            coefficient,
+            share: (0.0, 0.0),
+            amount_modifier: 0.0,
+            standard_health: 0.0,
+            weapon: (0.0, 0.0),
+            percent: 100,
+        });
+        def
+    }
+
+    #[test]
+    fn the_gun_and_the_attack_decide_the_size() {
+        use MarkSize::{Large, Medium, Small};
+        use sim::resolve::Attack::{Ranged, Tech};
+        use swtor_world::clipset::Weapon;
+        let of = |weapon, def: Option<&AbilityDef>, charged| {
+            MarkSize::of(&viewer_bodies::driven::weapon_slots(weapon), def, charged)
+        };
+        let single = shot(Ranged, 0.86);
+        let mut burst = shot(Ranged, 1.0);
+        burst.follow_ups = vec![100; 6];
+        let mut channel = shot(Ranged, 1.05);
+        channel.activation = Some(Activation::Channel {
+            interval: 1_000,
+            ticks: 4,
+            ms: 3_000,
+            at_once: true,
+        });
+        let mut snipe = shot(Tech, 1.74);
+        snipe.activation = Some(Activation::Cast { ms: 1_500 });
+        // High Impact Bolt has no cast time.
+        let bolt = shot(Ranged, 1.97);
+        for (weapon, one, many) in [
+            (Weapon::Pistol, Small, Small),
+            (Weapon::DualPistol, Small, Small),
+            (Weapon::Rifle, Medium, Medium),
+            (Weapon::Cannon, Large, Medium),
+            // A droid with a gun built in holds no weapon.
+            (Weapon::Unarmed, Medium, Medium),
+        ] {
+            assert_eq!(of(weapon, Some(&single), false), one, "{weapon:?}");
+            assert_eq!(of(weapon, Some(&burst), false), many, "{weapon:?}");
+            assert_eq!(of(weapon, Some(&channel), false), many, "{weapon:?}");
+            assert_eq!(of(weapon, None, false), many, "{weapon:?}");
+            assert_eq!(of(weapon, Some(&burst), true), Large, "{weapon:?}");
+            assert_eq!(of(weapon, Some(&snipe), false), Large, "{weapon:?}");
+            assert_eq!(of(weapon, Some(&bolt), false), Large, "{weapon:?}");
+        }
+    }
+
+    /// Half the width of the newest mark, whose middle is at the height `y`. The
+    /// texture is as wide as the mark, so a corner straight above or below the
+    /// middle tells it.
+    fn half_of_newest(app: &App, y: f32) -> f32 {
+        let burn = app.world().resource::<BlasterMarks>().marks.back();
+        let burn = burn.expect("a mark").burn.0;
+        let mesh = &app.world().get::<Mesh3d>(burn).expect("drawn").0;
+        let mesh = app.world().resource::<Assets<Mesh>>().get(mesh).unwrap();
+        let (
+            Some(VertexAttributeValues::Float32x3(at)),
+            Some(VertexAttributeValues::Float32x2(uvs)),
+        ) = (
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+            mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+        )
+        else {
+            panic!("not a mark's mesh");
+        };
+        let (p, uv) = at
+            .iter()
+            .zip(uvs)
+            .find(|(p, _)| p[2].abs() < 1e-4 && (p[1] - y).abs() > 0.01)
+            .expect("a corner above or below the middle");
+        (p[1] - y).abs() / (Vec2::from_array(*uv) * 2.0 - 1.0).length()
+    }
+
+    #[test]
+    fn a_mark_on_a_body_is_as_wide_as_its_size() {
+        let mut app = stage();
+        for size in [MarkSize::Small, MarkSize::Medium, MarkSize::Large] {
+            let foe = body(&mut app);
+            let contact = BoltContact {
+                size,
+                ..hit(&foe, 0.5)
+            };
+            frame(&mut app, 0.016, vec![contact]);
+            let share = half_of_newest(&app, 0.5) / size.half_width();
+            assert!(
+                (share - 1.0).abs() < SIZE_SPREAD + 0.01,
+                "{size:?}: {share}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_larger_shot_beside_a_smaller_mark_makes_its_own() {
+        let mut app = stage();
+        let foe = body(&mut app);
+        let sized = |y, size| BoltContact {
+            size,
+            ..hit(&foe, y)
+        };
+        frame(&mut app, 0.016, vec![sized(0.5, MarkSize::Small)]);
+        frame(&mut app, 0.016, vec![sized(0.51, MarkSize::Large)]);
+        assert_eq!(marks(&app), 2);
+        // A small shot into the large mark only heats it.
+        frame(&mut app, 0.016, vec![sized(0.54, MarkSize::Small)]);
+        assert_eq!(marks(&app), 2);
+        assert!(MarkSize::Small < MarkSize::Medium && MarkSize::Medium < MarkSize::Large);
     }
 
     #[test]
@@ -686,8 +980,9 @@ mod tests {
         }
     }
 
-    /// A body with these pieces and a skeleton of one bone.
-    fn skinned(pieces: Vec<Entity>) -> SkinnedBody {
+    /// A body with these pieces and a skeleton of two bones. The second one has the
+    /// name `upper`.
+    fn skinned(pieces: Vec<Entity>, joints: Vec<Entity>, upper: &str) -> SkinnedBody {
         use fmt_swtor::gr2::{Bone, Kind, Model};
         use fmt_swtor::jba::{Jba, RootMotion};
 
@@ -697,12 +992,14 @@ mod tests {
             bounds: Default::default(),
             meshes: vec![],
             materials: vec![],
-            skeleton: vec![Bone {
-                name: "Root".into(),
-                parent: None,
-                local: id,
-                inverse_bind: id,
-            }],
+            skeleton: [("Root", None), (upper, Some(0))]
+                .map(|(name, parent)| Bone {
+                    name: name.into(),
+                    parent,
+                    local: id,
+                    inverse_bind: id,
+                })
+                .into(),
             attachments: vec![],
         };
         let clip = Arc::new(Jba {
@@ -735,7 +1032,7 @@ mod tests {
         };
         SkinnedBody {
             set: Arc::new(set),
-            joints: Vec::new(),
+            joints,
             active_joints: Vec::new(),
             helper_joint: None,
             pieces,

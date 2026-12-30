@@ -164,6 +164,10 @@ OpenHero has two lightsaber effects of its own, which were adapted from KJK. The
 
 The second effect burns marks into walls and floors, which also last 10 seconds.
 
+A cut never shows on a bare face, except from the blow that kills the character.
+The rule is the same as for blaster marks ([Bare faces](#bare-faces)). A blade
+that only passes through a body never cuts a bare face.
+
 Both are heard. A blade that burns a surface plays SWTOR's sound of two blades that clash, quietly and at most every 0.1 seconds.
 A blade that meets a body plays the lightsaber hit sound of the ability's own effects. When those play none within 0.1 seconds of the hit, or when the blade only passes through the body, OpenHero plays SWTOR's critical impact sound, more quietly (`crates/viewer_fx/src/saber_hits.rs`).
 A hit is heard with the Lightsaber Marks option off too.
@@ -187,12 +191,14 @@ The code for bodies is in `crates/viewer_fx/src/blaster_marks.rs`, and the code 
 - A bolt that misses leaves no mark, and neither does one that the target blocks, parries, deflects, dodges or resists.
 - A bolt that a wall stops leaves no mark on the target.
 - Damage over time leaves no mark.
-- A dead body still takes marks.
+- A dead body still takes marks, but not on a bare face.
+- A bare face takes no mark, except from the shot that kills ([Bare faces](#bare-faces)).
+- Some gun shots count as tech attacks in SWTOR, such as Snipe and Charged Burst. They leave a mark too. OpenHero knows them by their damage, which changes the weapon's damage by a share. The damage of a grenade, a dart or a missile does not.
 
 ### Marks on walls, floors and objects
 
 - Every shot of a gun that ends at a surface leaves one mark. That includes a bolt that misses its target and a shot without a target.
-- Grenades and Force powers leave no mark, because they are not ranged weapon attacks.
+- Grenades and Force powers leave no mark, because they do not fire the gun.
 - The mark is cut out of the triangles that are drawn there, as a lightsaber's burn is. It does not hang past an edge, and it goes when its object goes.
 - Things without collision, such as some fences and small decorations, take no mark, because bolts fly through them.
 - Walls, floors and objects together hold at most 64 marks. A shot that ends more than 40 m from the camera leaves none.
@@ -202,14 +208,14 @@ The code for bodies is in `crates/viewer_fx/src/blaster_marks.rs`, and the code 
 
 | Property | Value |
 |---|---|
-| Size | The whole mark is 10 cm wide, and the ring is about 5 cm wide. Each mark is up to 10% larger or smaller. |
+| Size | The whole mark is 7, 10 or 16 cm wide ([Sizes](#sizes)), and the ring is about half as wide. Each mark is up to 10% larger or smaller. |
 | Shape | A charred hole, an uneven molten ring, soft soot and a few short streaks. There are three variants, and each mark is turned by its own angle. |
 | Colour of the glow | Hot orange for every colour of bolt. It cools through the same colours as a lightsaber cut. |
 | Glow | 3 seconds |
 | Life | 10 seconds. The burn fades over the last 2. |
 | Place | The skin that the bolt met, 4 mm out of it. The mark is held by the body's own joints and bends with the body. |
 
-A bolt that hits within 3 cm of an older mark heats that mark again and makes no new one.
+A bolt that hits close to an older mark heats that mark again and makes no new one. The distance is 2.1 cm for a small mark, 3 cm for a medium one and 4.8 cm for a large one. A bolt that burns a larger mark than the old one makes its own.
 The mark sits on the corner of the body's mesh that is nearest to the bolt's line. It can therefore be up to 6 cm beside the line, or farther when the bolt passes beside the body.
 
 ### Sizes

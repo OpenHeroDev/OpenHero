@@ -1,9 +1,10 @@
 //! The burn a blaster bolt leaves on a wall, the floor or an object.
 //!
 //! It looks like the burn on a character ([`blaster_marks`]), lasts as long and
-//! has the same option. The way it lies on a surface comes from the lightsaber
-//! burns ([`saber_marks`]). It is cut out of the triangles that are drawn there,
-//! so it never hangs past an edge, and it goes when its object goes.
+//! has the same option and the same three sizes ([`MarkSize`]). The way it lies
+//! on a surface comes from the lightsaber burns ([`saber_marks`]). It is cut out
+//! of the triangles that are drawn there, so it never hangs past an edge, and it
+//! goes when its object goes.
 //!
 //! - The projectiles report where they stopped at a surface
 //!   ([`ProjectileOracle::struck`]). Each shot makes one mark. A bolt that misses
@@ -21,9 +22,10 @@ use viewer::{Game, MainCamera, Walk, area_to_bevy, bevy_to_area};
 
 use crate::blaster::BATCHED_BOLT;
 use crate::blaster_marks::{
-    HALF_WIDTH, SAME_SPOT, TEXTURE_SIZE, VARIANTS, burn_texel, glow_texel, turn_and_size,
+    MarkSize, TEXTURE_SIZE, VARIANTS, burn_texel, glow_texel, turn_and_size,
 };
 use crate::body_marks::{CUT_SECS, FADE_SECS, GLOW_SECS};
+use crate::bolt_hits::{BoltHits, fires_gun, left_at};
 use crate::projectile_oracle::ProjectileOracle;
 use crate::saber_marks::{
     self, BURN_ORDER, GLOW_ORDER, LIFT, Mark, cut_out, glow_colour, mesh_of, on_terrain, paint,
@@ -43,6 +45,7 @@ const REDRAW_SECS: f32 = 0.1;
 /// One bolt's burn: the pieces of the surface it covers.
 struct Burn {
     at: Vec3,
+    size: MarkSize,
     laid: f32,
     pieces: Vec<Mark>,
 }
@@ -84,7 +87,7 @@ impl SurfaceMarks {
     }
 
     /// Burns the surface that a bolt met at `end` on its `way`.
-    fn burn(&mut self, end: Vec3, way: Vec3, now: f32, area: &Collision) {
+    fn burn(&mut self, end: Vec3, way: Vec3, size: MarkSize, now: f32, area: &Collision) {
         let Some(way) = way.try_normalize() else {
             return;
         };
@@ -97,23 +100,24 @@ impl SurfaceMarks {
             return;
         };
         self.changed = true;
-        // A second bolt on the same spot heats the mark that is there.
+        // A second bolt on the same spot heats the mark that is there. A bolt that
+        // burns a larger mark makes its own.
         if let Some(i) = self
             .burns
             .iter()
-            .position(|b| b.at.distance(at) < SAME_SPOT)
+            .position(|b| b.size >= size && b.at.distance(at) < b.size.same_spot())
         {
             let mut again = self.burns.remove(i);
             again.laid = now;
             self.burns.push(again);
             return;
         }
-        let (turn, size) = turn_and_size(self.made);
+        let (turn, spread) = turn_and_size(self.made);
         let variant = self.made % VARIANTS;
         self.made = self.made.wrapping_add(1);
         let along = Quat::from_axis_angle(normal, turn) * normal.any_orthonormal_vector();
         let across = normal.cross(along);
-        let half = HALF_WIDTH * size;
+        let half = size.half_width() * spread;
         let corner = |x: f32, y: f32| at + (along * x + across * y) * half;
         let outline = [
             corner(-1.0, -1.0),
@@ -155,6 +159,7 @@ impl SurfaceMarks {
         }
         self.burns.push(Burn {
             at,
+            size,
             laid: now,
             pieces,
         });
@@ -188,7 +193,7 @@ pub fn mark_surfaces(
     time: Res<Time>,
     game: Option<Res<Game>>,
     walk: Option<Res<Walk>>,
-    mut oracle: ResMut<ProjectileOracle>,
+    (mut oracle, bolts): (ResMut<ProjectileOracle>, Res<BoltHits>),
     mut state: ResMut<SurfaceMarks>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -220,7 +225,7 @@ pub fn mark_surfaces(
     // Grenades and Force powers fly too, and burn no hole.
     let shot = |ability| {
         game.and_then(|g| g.world.ability(ability))
-            .is_none_or(|a| a.attack == sim::resolve::Attack::Ranged)
+            .is_none_or(fires_gun)
     };
     let area = walk.as_ref().map(|w| w.collision.as_ref());
     let now = time.elapsed_secs();
@@ -231,7 +236,11 @@ pub fn mark_surfaces(
             let gun = ev.projectile_name == BATCHED_BOLT
                 || crate::fx::holds_gun(ev.caster) && shot(ev.ability);
             if gun && eye.is_none_or(|eye| eye.distance_squared(ev.position) <= RANGE * RANGE) {
-                state.burn(ev.position, ev.direction, now, area);
+                let size = game.map_or(MarkSize::Medium, |g| {
+                    let fired = left_at(g.world.now, ev.age);
+                    bolts.mark_size(g, ev.caster, ev.ability, fired)
+                });
+                state.burn(ev.position, ev.direction, size, now, area);
             }
         }
     } else {
@@ -325,9 +334,9 @@ mod tests {
     fn a_bolt_burns_a_small_mark_flat_on_the_wall() {
         let (area, mut marks) = (wall(), SurfaceMarks::default());
         let end = Vec3::new(0.998, 1.0, 0.5);
-        marks.burn(end, Vec3::new(1.0, -0.2, 0.3), 0.0, &area);
+        marks.burn(end, Vec3::new(1.0, -0.2, 0.3), MarkSize::Medium, 0.0, &area);
         assert_eq!(marks.len(), 1);
-        let widest = HALF_WIDTH * 1.5 * 1.1;
+        let widest = MarkSize::Medium.half_width() * 1.5 * 1.1;
         for (p, uv) in points(&marks) {
             assert!((p.x - (1.0 - LIFT)).abs() < 1e-4, "off the wall: {p}");
             assert!(p.distance(end) < widest + 0.02, "{p}");
@@ -340,7 +349,13 @@ mod tests {
     #[test]
     fn a_mark_at_an_edge_does_not_hang_past_it() {
         let (area, mut marks) = (wall(), SurfaceMarks::default());
-        marks.burn(Vec3::new(1.0, 3.99, 0.0), Vec3::X, 0.0, &area);
+        marks.burn(
+            Vec3::new(1.0, 3.99, 0.0),
+            Vec3::X,
+            MarkSize::Medium,
+            0.0,
+            &area,
+        );
         assert_eq!(marks.len(), 1);
         assert!(points(&marks).all(|(p, _)| p.y < 4.0 + 1e-3));
     }
@@ -348,16 +363,40 @@ mod tests {
     #[test]
     fn a_bolt_that_ends_in_the_air_burns_nothing() {
         let (area, mut marks) = (wall(), SurfaceMarks::default());
-        marks.burn(Vec3::new(0.0, 1.0, 0.0), Vec3::X, 0.0, &area);
-        marks.burn(Vec3::new(1.0, 1.0, 0.0), Vec3::ZERO, 0.0, &area);
+        marks.burn(
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::X,
+            MarkSize::Medium,
+            0.0,
+            &area,
+        );
+        marks.burn(
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::ZERO,
+            MarkSize::Medium,
+            0.0,
+            &area,
+        );
         assert!(marks.is_empty());
     }
 
     #[test]
     fn a_second_bolt_on_the_same_spot_heats_the_mark_again() {
         let (area, mut marks) = (wall(), SurfaceMarks::default());
-        marks.burn(Vec3::new(1.0, 1.0, 0.0), Vec3::X, 0.0, &area);
-        marks.burn(Vec3::new(1.0, 1.01, 0.0), Vec3::X, 5.0, &area);
+        marks.burn(
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::X,
+            MarkSize::Medium,
+            0.0,
+            &area,
+        );
+        marks.burn(
+            Vec3::new(1.0, 1.01, 0.0),
+            Vec3::X,
+            MarkSize::Medium,
+            5.0,
+            &area,
+        );
         assert_eq!(marks.len(), 1);
         marks.expire(CUT_SECS + 1.0, &area);
         assert_eq!(marks.len(), 1);
@@ -366,11 +405,48 @@ mod tests {
     }
 
     #[test]
+    fn a_size_scales_the_mark_and_the_spot_it_heats() {
+        let area = wall();
+        let mut last = 0.0;
+        for size in [MarkSize::Small, MarkSize::Medium, MarkSize::Large] {
+            let mut marks = SurfaceMarks::default();
+            let at = Vec3::new(1.0, 1.0, 0.0);
+            marks.burn(at, Vec3::X, size, 0.0, &area);
+            let half = points(&marks)
+                .map(|(p, _)| (p.with_x(1.0) - at).length())
+                .fold(0.0, f32::max)
+                / std::f32::consts::SQRT_2;
+            assert!(
+                (half / size.half_width() - 1.0).abs() < 0.11,
+                "{size:?}: {half}"
+            );
+            assert!(half > last);
+            last = half;
+            for (apart, count) in [(0.9, 1), (1.1, 2)] {
+                let beside = at + Vec3::Y * size.same_spot() * apart;
+                marks.burn(beside, Vec3::X, size, 1.0, &area);
+                assert_eq!(marks.len(), count, "{size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_larger_shot_beside_a_smaller_mark_makes_its_own() {
+        let (area, mut marks) = (wall(), SurfaceMarks::default());
+        let at = Vec3::new(1.0, 1.0, 0.0);
+        marks.burn(at, Vec3::X, MarkSize::Small, 0.0, &area);
+        marks.burn(at, Vec3::X, MarkSize::Large, 1.0, &area);
+        assert_eq!(marks.len(), 2);
+        marks.burn(at, Vec3::X, MarkSize::Small, 2.0, &area);
+        assert_eq!(marks.len(), 2);
+    }
+
+    #[test]
     fn the_oldest_mark_makes_room() {
         let (area, mut marks) = (wall(), SurfaceMarks::default());
         for i in 0..MOST_MARKS + 3 {
             let at = Vec3::new(1.0, 0.3 + 0.05 * i as f32, (i % 5) as f32 * 0.2);
-            marks.burn(at, Vec3::X, i as f32 * 0.01, &area);
+            marks.burn(at, Vec3::X, MarkSize::Medium, i as f32 * 0.01, &area);
         }
         assert_eq!(marks.len(), MOST_MARKS);
         assert!(marks.burns[0].laid > 0.02);
