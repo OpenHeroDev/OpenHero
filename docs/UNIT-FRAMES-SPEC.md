@@ -1,6 +1,8 @@
 # Unit frames, cast bars, effect trays and nameplates in Bevy
 
-OpenHero draws SWTOR's unit frames, cast bars, effect trays and nameplates itself, in Rust and Bevy, instead of running their Flash movies. This document describes how SWTOR's own windows look and behave, and how the Rust version is put together. The goal is the same look and the same behaviour as in SWTOR.
+**Status on 2026-12-30:** only the nameplates and the five cast bars move to Bevy for now, as a test of the look and the frame rate. The other windows in this document stay in Flash. [UNIT-FRAMES-TABLED.md](UNIT-FRAMES-TABLED.md) records everything known about them.
+
+The plan is that OpenHero draws SWTOR's unit frames, cast bars, effect trays and nameplates itself, in Rust and Bevy, instead of running their Flash movies. This document describes how SWTOR's own windows look and behave, and how the Rust version is put together. The goal is the same look and the same behaviour as in SWTOR.
 
 The code is in `crates/openhero/src/flash/unit_frames/`. Each statement about SWTOR below was read from its interface movies, its interface profile or its client scripts. The section "Unknown and inferred" lists what was not.
 
@@ -105,7 +107,7 @@ SWTOR's own Flash menu draws the menu, and OpenHero gives it the entries. The gr
 
 ## Data that OpenHero does not have
 
-The frames can draw the following states, but nothing in OpenHero sets them yet: online state, group leader, lieutenant, target marker, ready check, PvP flag, reward lock, group invitations and removal from a group. OpenHero also has no groups yet, so the party and operations frames stay empty in normal play. `OPENHERO_TEST_GROUP=<number of other members>` fills them with pretend members for testing.
+The frames can draw the following states, but nothing in OpenHero sets them yet: online state, group leader, lieutenant, target marker, ready check, PvP flag, reward lock, group invitations and removal from a group. OpenHero also has no groups yet, so the party and operations frames stay empty in normal play. A planned switch, `OPENHERO_TEST_GROUP=<number of other members>`, would fill them with pretend members for testing. It is not written.
 
 ## Unknown and inferred
 
