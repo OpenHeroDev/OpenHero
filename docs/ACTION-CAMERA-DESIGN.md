@@ -338,7 +338,6 @@ SWTOR's server decides these values, and the game files do not hold them.
 |---|---|
 | Longest roll to a spot | 15 m |
 | Roll speed | 20 m a second, and never shorter than 0.25 s or longer than 0.75 s |
-| Protected angle | 90 degrees to each side of the spot's front |
 | Height at which the way must be clear | 50 cm above the ground |
 | Size of an exclusion box | 1 m from the middle to each side at a scale of 1 |
 | An exclusion scaled by more than 100 | The whole area has no cover spots. One of the areas in the survey has such a box, with a scale near 1,000. |
