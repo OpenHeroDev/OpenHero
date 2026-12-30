@@ -1784,16 +1784,45 @@ fn trace_7_blaster_combat_pipeline() {
     let cb_pistol_fire_3 = bank
         .clip(&env.install, "bfnnew", &set.skeleton, "cb_pistol_fire_3")
         .expect("cb_pistol_fire_3 clip");
-    assert!(
-        cb_pistol_fire_3.fires.len() >= 7,
-        "expected >= 7 RIGHT_WEAPON_FIRE events in cb_pistol_fire_3, got {:?}",
-        cb_pistol_fire_3.fires
-    );
+    // Each numbered pistol shot is an attack of its own with its own shots.
+    for (clip, shots) in [
+        ("cb_pistol_fire_1", 1),
+        ("cb_pistol_fire_2", 2),
+        ("cb_pistol_fire_3", 5),
+        ("cb_pistol_fire_4", 9),
+        ("cb_pistol_fire_5", 7),
+        ("cb_rifle_fire_1", 1),
+        ("cb_2pistol_fire_3", 9),
+    ] {
+        let loaded = bank
+            .clip(&env.install, "bfnnew", &set.skeleton, clip)
+            .unwrap_or_else(|| panic!("{clip} clip"));
+        eprintln!("[trace 7] {clip} fires {:?}", loaded.fires);
+        assert_eq!(loaded.fires.len(), shots, "{clip}: {:?}", loaded.fires);
+    }
     eprintln!(
         "[trace 7] Flurry of Bolts clip=cb_pistol_fire_3 fires({}): {:?}",
         cb_pistol_fire_3.fires.len(),
         cb_pistol_fire_3.fires
     );
+
+    // Flurry of Bolts plays the clip its network picks, every time.
+    let mut shooter = Driven::new(&mut bank, &env.install, &set, Weapon::Pistol, 1);
+    shooter.ask(Ask::Fight, &mut bank, &env.install, &set);
+    let flurry = ability_id("abl.smuggler.flurry_of_bolts_optimize");
+    for _ in 0..8 {
+        shooter
+            .script_actions
+            .push(viewer_bodies::driven::ScriptAction {
+                who: EntityId(1),
+                ability: flurry,
+                action: "RangeFireRapid".to_string(),
+                choices: Vec::new(),
+            });
+        shooter.ask(Ask::Ability(flurry), &mut bank, &env.install, &set);
+        assert_eq!(shooter.ability_clip.as_deref(), Some("cb_pistol_fire_3"));
+        assert_eq!(shooter.fires.len(), 5);
+    }
 
     // 2. Verify upper-body crossfade + non-locked movement across consecutive shots
     let mut app = build_fx_app(env.install.clone());

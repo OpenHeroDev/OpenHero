@@ -49,10 +49,6 @@ pub fn is_fire_note(id: u32) -> bool {
     )
 }
 
-/// Two main-hand fire notes closer than this, in seconds, are one shot. A clip
-/// may name the same shot with both main-hand notes (inferred).
-const SAME_SHOT: f32 = 0.02;
-
 /// A shot that a clip fires.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shot {
@@ -62,19 +58,27 @@ pub struct Shot {
     pub off_hand: bool,
 }
 
-/// The shots among a clip's events, which are sorted by time.
+/// The shots among a clip's events, which are sorted by time. These are its
+/// `right_weapon_fire` events. The notes of each hand often lie between them
+/// (`cb_rifle_fire_3`) and are no extra shots. A clip without any plain shot,
+/// such as `cb_2pistol_fire_3`, gives the shots of both hands instead.
 fn shots_of(events: &[(u32, f32)]) -> Vec<Shot> {
-    let mut shots: Vec<Shot> = Vec::new();
-    for &(id, at) in events.iter().filter(|(id, _)| is_fire_note(*id)) {
-        let off_hand = id == NOTE_FIRE_OFF_HAND;
-        let told = shots
-            .iter()
-            .any(|s| !off_hand && !s.off_hand && at - s.at < SAME_SHOT);
-        if !told {
-            shots.push(Shot { at, off_hand });
-        }
-    }
-    shots
+    let plain = |id: u32| id == fmt_swtor::aam::RIGHT_WEAPON_FIRE;
+    let any_plain = events.iter().any(|(id, _)| plain(*id));
+    events
+        .iter()
+        .filter(|(id, _)| {
+            if any_plain {
+                plain(*id)
+            } else {
+                is_fire_note(*id)
+            }
+        })
+        .map(|&(id, at)| Shot {
+            at,
+            off_hand: id == NOTE_FIRE_OFF_HAND,
+        })
+        .collect()
 }
 
 /// A clip loaded for one skeleton, with the joint each of its bones drives.
@@ -1545,11 +1549,14 @@ pub fn stow_place(
 }
 
 /// The name shared by a basic attack's numbered variants, when `name` is
-/// one: a plain swing (`cb_saber_attack_right_3`), a plain shot
-/// (`cb_rifle_fire_2`), a high deflect (`cb_saber_deflect_high_right_2`) or
-/// a high or low parry (`cb_saber_parry_low_right_3`). The game holds 8
-/// saber swings, 3 rifle shots, 4 high deflects, 5 high parries and 4 low
-/// parries.
+/// one: a plain swing (`cb_saber_attack_right_3`), a high deflect
+/// (`cb_saber_deflect_high_right_2`) or a high or low parry
+/// (`cb_saber_parry_low_right_3`). The game holds 8 saber swings, 4 high
+/// deflects, 5 high parries and 4 low parries.
+///
+/// A gun's numbered shots give nothing, because each is an attack of its
+/// own. `cb_pistol_fire_1` fires one shot and `cb_pistol_fire_4` fires nine,
+/// and the animation network picks the one an ability plays.
 /// Special moves (`cb_saber_sp2_attack_right_12`) are each their own move,
 /// so they give nothing.
 pub fn variant_family(name: &str) -> Option<&str> {
@@ -1581,7 +1588,6 @@ pub fn variant_family(name: &str) -> Option<&str> {
     let plain = matches!(
         kind,
         "attack_right"
-            | "fire"
             | "deflect_high_right"
             | "parry_high_right"
             | "parry_low_right"
@@ -1814,12 +1820,14 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_swings_and_shots_have_variants() {
+    fn only_plain_swings_and_parries_have_variants() {
         assert_eq!(
             variant_family("cb_saber_attack_right_3"),
             Some("cb_saber_attack_right_")
         );
-        assert_eq!(variant_family("cb_rifle_fire_1"), Some("cb_rifle_fire_"));
+        for shot in ["cb_rifle_fire_1", "cb_pistol_fire_3", "cb_2pistol_fire_2"] {
+            assert_eq!(variant_family(shot), None, "{shot}");
+        }
         assert_eq!(
             variant_family("cb_saber_deflect_high_right_1"),
             Some("cb_saber_deflect_high_right_")
@@ -4753,19 +4761,16 @@ mod defeat_ragdoll_tests {
 
     #[test]
     fn a_clips_shots_come_from_both_hands() {
-        let main = fmt_swtor::aam::RIGHT_WEAPON_FIRE;
-        let events = [
-            (main, 0.1),
-            (NOTE_FIRE_MAIN, 0.1),
-            (NOTE_FIRE_OFF_HAND, 0.1),
-            (fmt_swtor::aam::RIGHT_WEAPON_HIT, 0.2),
-            (NOTE_FIRE_MAIN, 0.3),
-        ];
         let shot = |at: f32, off_hand: bool| Shot { at, off_hand };
+        let both = [(48, 0.0), (49, 0.1), (50, 0.2), (49, 0.3), (2, 0.5)];
         assert_eq!(
-            shots_of(&events),
-            vec![shot(0.1, false), shot(0.1, true), shot(0.3, false)]
+            shots_of(&both),
+            vec![shot(0.1, false), shot(0.2, true), shot(0.3, false)]
         );
+        // The hands' notes are no shots of their own beside the plain ones.
+        let plain = [(49, 0.1), (7, 0.15), (50, 0.2), (7, 0.4)];
+        assert_eq!(shots_of(&plain), vec![shot(0.15, false), shot(0.4, false)]);
+        assert!(shots_of(&[(12, 0.2)]).is_empty());
     }
 
     #[test]

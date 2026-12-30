@@ -8929,11 +8929,14 @@ pub fn animate_skinned_bodies(
                 .is_some_and(|s| s.contains("lightsaber"))
                 || (body.melee_sound_type.is_none() && body.weapon_color.is_some()));
             for &ev_id in &notes {
-                let fires = driven::is_fire_note(ev_id);
-                // Both main-hand notes at once are one shot.
-                let told = ev_id == driven::NOTE_FIRE_MAIN
-                    && notes.contains(&fmt_swtor::aam::RIGHT_WEAPON_FIRE);
-                if fires && (epp_has_fire_sound || told) {
+                // Two pistols name the shots of each hand with their own notes.
+                // Such notes in another gun's clip are no shots of their own.
+                let hand_shot = d.driver.weapon == swtor_world::clipset::Weapon::DualPistol
+                    && ev_id != fmt_swtor::aam::RIGHT_WEAPON_FIRE
+                    && driven::is_fire_note(ev_id)
+                    && !notes.contains(&fmt_swtor::aam::RIGHT_WEAPON_FIRE);
+                let fires = hand_shot || ev_id == fmt_swtor::aam::RIGHT_WEAPON_FIRE;
+                if fires && epp_has_fire_sound {
                     continue;
                 }
                 let sound = if fires {
