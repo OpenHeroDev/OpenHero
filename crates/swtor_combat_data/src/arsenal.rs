@@ -1822,23 +1822,72 @@ fn npc_passives(
 pub const NPC_MELEE_BASIC: &str = "abl.flurry.npc.melee";
 pub const NPC_RANGED_BASIC: &str = "abl.flurry.npc.ranged";
 
-/// An enemy's reach: the range of its shortest-range attack, in
-/// centimetres. Its brain closes to 85% of this before it attacks, so a
-/// rifleman stands off at about 25 m and a swordsman closes to about 3.4 m.
+/// How near an enemy comes to its target, in centimetres. Its brain closes to
+/// 85% of this, measured from the edge of the larger body, before it attacks.
+///
+/// - An enemy that shoots as its ordinary attack stands off at the range of
+///   its shortest-range shot, about 25 m for a rifleman. It still strikes a
+///   target that comes to it, because its brain picks any attack that is in
+///   range.
+/// - Any other enemy closes to its shortest-range attack, about 3.4 m for a
+///   swordsman.
+///
+/// Shooting is its ordinary attack when it has a shot whose cooldown is no
+/// longer than the global cooldown (inferred). A swordsman with one pistol
+/// shot on a long cooldown still closes in, and so does a Force user, whose
+/// attacks are no shots.
 pub fn reach(kit: &Kit) -> i32 {
-    kit.abilities
-        .iter()
-        .filter(|(d, _)| kit.bar.contains(&d.id))
-        .map(|(d, _)| d.range)
-        .filter(|r| *r > 0)
-        .min()
-        .unwrap_or(sim::MELEE_REACH)
+    let on_bar = || {
+        kit.abilities
+            .iter()
+            .map(|(d, _)| d)
+            .filter(move |d| kit.bar.contains(&d.id) && d.range > 0)
+    };
+    let shots = || {
+        on_bar().filter(|d| d.attack == sim::resolve::Attack::Ranged && d.range > sim::MELEE_REACH)
+    };
+    let shooter = shots().any(|d| d.cooldown <= sim::GCD);
+    let nearest = if shooter {
+        shots().map(|d| d.range).min()
+    } else {
+        on_bar().map(|d| d.range).min()
+    };
+    nearest.unwrap_or(sim::MELEE_REACH)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fmt_swtor::gom::fields::{Field, Value};
+
+    #[test]
+    fn only_an_enemy_that_shoots_as_a_rule_stands_off() {
+        use sim::resolve::Attack::{self, Force, Melee, Ranged};
+        // Each attack's kind, range and cooldown.
+        let near = |attacks: &[(Attack, i32, u64)]| {
+            let mut kit = Kit::default();
+            for (i, &(attack, range, cooldown)) in attacks.iter().enumerate() {
+                let mut def = sim::AbilityDef::instant(AbilityId(i as u64 + 1), 100, range);
+                def.attack = attack;
+                def.cooldown = cooldown;
+                kit.bar.push(def.id);
+                kit.abilities.push((def, String::new()));
+            }
+            reach(&kit)
+        };
+        assert_eq!(near(&[]), sim::MELEE_REACH);
+        assert_eq!(near(&[(Melee, 400, 0), (Melee, 500, 6_000)]), 400);
+        // A rifleman with a rifle butt holds where all of its shots reach.
+        let rifleman = [
+            (Melee, 400, 9_000),
+            (Ranged, 3_000, 0),
+            (Ranged, 2_000, 9_000),
+        ];
+        assert_eq!(near(&rifleman), 2_000);
+        // One pistol shot now and then makes no rifleman of a swordsman.
+        assert_eq!(near(&[(Melee, 400, 0), (Ranged, 3_000, 15_000)]), 400);
+        assert_eq!(near(&[(Melee, 400, 0), (Force, 3_000, 0)]), 400);
+    }
 
     struct Starter(Fields);
 
