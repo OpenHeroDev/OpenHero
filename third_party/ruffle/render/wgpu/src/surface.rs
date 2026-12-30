@@ -103,12 +103,20 @@ impl Surface {
         (w > 0 && h > 0).then_some([x, y, w, h])
     }
 
-    /// OpenHero patch: the part of the stage a frame is drawn into.
+    /// OpenHero patch: the part of the stage a frame is drawn into. It is a
+    /// little larger than the damage, because a GPU may drop a line whose
+    /// middle lies outside the target although its edge reaches inside.
     fn frame_region(&self, commands: &CommandList) -> Region {
         let whole = Region::whole(self.size);
         match self.clamped_damage() {
             Some([x, y, w, h]) if self.uses_regions && !needs_whole_stage(commands) => {
-                let bounds = [x as f32, y as f32, (x + w) as f32, (y + h) as f32];
+                const MARGIN: f32 = 2.0;
+                let bounds = [
+                    x as f32 - MARGIN,
+                    y as f32 - MARGIN,
+                    (x + w) as f32 + MARGIN,
+                    (y + h) as f32 + MARGIN,
+                ];
                 Region::covering(bounds, whole).unwrap_or(whole)
             }
             _ => whole,

@@ -1384,6 +1384,44 @@ mod small_targets {
         });
     }
 
+    /// Lines that lie between two pixels, or are slanted.
+    #[test]
+    fn uneven_lines_across_the_edges_of_a_target() {
+        at_each_quality(|compared| {
+            let scene = |x: u32, y: u32, step: u32| {
+                list(|c| {
+                    backdrop(c);
+                    for i in 0..12 {
+                        let at = 20.3 + f64::from(i) * 40.0;
+                        c.draw_line(tint(8, 255), box_matrix([10.5, at, 480.0, 1.0]));
+                        c.draw_line(
+                            tint(9, 255),
+                            Matrix {
+                                a: 450.0,
+                                b: 130.0,
+                                c: 0.0,
+                                d: 1.0,
+                                tx: Twips::from_pixels(12.35),
+                                ty: Twips::from_pixels(at),
+                            },
+                        );
+                    }
+                    c.draw_line_rect(tint(10, 255), box_matrix([90.5, 90.5, 230.0, 220.0]));
+                    let place = [f64::from(x), f64::from(y), 9.0, 9.0];
+                    rect(c, tint(20 + step, 140), place);
+                })
+            };
+            for y in (30..480).step_by(37) {
+                for x in (30..480).step_by(75) {
+                    let what = format!("a change at ({x}, {y})");
+                    compared.part.invalidate_frame();
+                    compared.draw_full(&what, &scene(x, y, 0));
+                    compared.draw_part(&what, &scene(x, y, 1));
+                }
+            }
+        });
+    }
+
     /// Such a transform needs a target of the whole stage. The damage still
     /// limits what is copied from it.
     #[test]
@@ -1615,6 +1653,7 @@ mod small_targets {
             "{parts} of {frames} random frames drew a part, in {:?}",
             started.elapsed()
         );
+        assert!(frames > 100, "only {frames} frames were compared");
         assert!(parts * 4 > frames, "only {parts} of {frames} drew a part");
     }
 }
