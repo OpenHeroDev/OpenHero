@@ -6,8 +6,13 @@
 //! `docs/UNIT-FRAMES-SPEC.md`, and `docs/UNIT-FRAMES-TABLED.md` for the frames
 //! that were left out.
 
+pub(crate) mod art;
+pub(crate) mod bars;
+pub(crate) mod clips;
 pub(crate) mod data;
 pub(crate) mod layout;
+pub(crate) mod material;
+pub(crate) mod text;
 
 /// One of SWTOR's windows that is drawn here. The profile keeps each window's
 /// options under its [`bucket`](WindowId::bucket) name.

@@ -1192,6 +1192,9 @@ impl Plugin for FlashHudPlugin {
         {
             mod_hot_reload.discover_mod_packages(&mods_dir);
         }
+        if !flash_hud::flash_unit_frames() {
+            app.add_plugins(unit_frames::material::FrameKitPlugin);
+        }
         app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
