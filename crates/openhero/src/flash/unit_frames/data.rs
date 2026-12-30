@@ -155,8 +155,8 @@ pub(crate) struct CastKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RunningCast {
     pub(crate) key: CastKey,
-    /// When it finishes. A hit moves this: later for a cast that is pushed
-    /// back, and earlier for a channel that is cut short.
+    /// When it finishes. A hit that pushes the cast back moves this later.
+    /// The simulation never pushes a channel.
     pub(crate) ends: Ms,
     /// Its whole length without what hits added to it.
     pub(crate) length: Ms,
@@ -167,8 +167,8 @@ impl RunningCast {
     /// time left for a channel. It never leaves the range 0 to `length`.
     ///
     /// A hit that delays a cast moves `ends` later, which lowers the time that
-    /// has passed. A hit that shortens a channel moves `ends` earlier, which
-    /// lowers the time left. Both bars therefore move back, as in SWTOR.
+    /// has passed, so the bar moves back, as in SWTOR. An `ends` that moves
+    /// earlier would take a channel's bar back the same way.
     pub(crate) fn value_ms(&self, clock: f64) -> f64 {
         let left = self.ends as f64 - clock;
         let length = self.length as f64;
@@ -322,8 +322,8 @@ impl CastTrack {
         }
     }
 
-    /// Brings the track up to date. `cast` is what `unit` casts now, and
-    /// `label` gives the name and icon of a cast that starts. Returns whether
+    /// Brings the track up to date. `cast` is what `unit` casts now, `alive`
+    /// says whether the unit lives, and `label` gives the name and icon of a cast that starts. Returns whether
     /// a cast started, moved or ended.
     ///
     /// A cast can start in the same frame in which the one before it ended.
@@ -333,6 +333,7 @@ impl CastTrack {
     fn update(
         &mut self,
         unit: Option<EntityId>,
+        alive: bool,
         cast: Option<RunningCast>,
         now: Ms,
         clock: f64,
@@ -353,15 +354,23 @@ impl CastTrack {
             if let Some(c) = same {
                 changed |= put(&mut shown.ends, c.ends);
             }
-            let end = if now >= shown.ends {
+            let told = told.filter(|(ability, _)| {
+                same.is_none() && shown.key.source == CastSource::Ability(*ability)
+            });
+            // What the simulation said comes before the time. A frame that
+            // takes several steps can pass the end of an interrupted cast.
+            let end = if let Some((_, end)) = told {
+                Some(end)
+            } else if now >= shown.ends {
                 Some(CastEnd::Finished)
             } else if same.is_some() {
                 None
+            } else if alive && !matches!(shown.key.source, CastSource::Ability(_)) {
+                // The simulation sends no message when the use of an object
+                // or an item is broken off.
+                Some(CastEnd::Cancelled)
             } else {
-                Some(match told {
-                    Some((ability, end)) if shown.key.source == CastSource::Ability(ability) => end,
-                    _ => CastEnd::Stopped,
-                })
+                Some(CastEnd::Stopped)
             };
             if let Some(end) = end {
                 self.end = Some((end, clock));
@@ -491,6 +500,7 @@ impl UnitFrameData {
             let unit = which.find(game).and_then(|id| game.world.unit(id));
             changed |= self.casts[which as usize].update(
                 unit.map(|u| u.id),
+                unit.is_some_and(|u| u.alive()),
                 unit.and_then(|u| cast_of(game, u)),
                 now,
                 clock,
@@ -708,6 +718,8 @@ impl Toughness {
 
 /// Whether a plate's character is selected, with SWTOR's numbers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+// SWTOR has all of these, and OpenHero does not use every one yet.
+#[allow(dead_code)]
 pub(crate) enum Selection {
     #[default]
     None = 1,
@@ -743,6 +755,8 @@ impl Selection {
 
 /// The groups that SWTOR's nameplate options tell apart, with its numbers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+// SWTOR has all of these, and OpenHero does not use every one yet.
+#[allow(dead_code)]
 pub(crate) enum PlateKind {
     Own = 1,
     OwnCompanion = 2,
@@ -1230,7 +1244,7 @@ mod tests {
     }
 
     fn step(track: &mut CastTrack, cast: Option<RunningCast>, now: Ms) -> bool {
-        track.update(WHO, cast, now, now as f64, |_| {
+        track.update(WHO, true, cast, now, now as f64, |_| {
             ("Bolt".into(), "bolt".into())
         })
     }
@@ -1344,6 +1358,32 @@ mod tests {
     }
 
     #[test]
+    fn an_interruption_counts_even_when_the_frame_passes_the_end() {
+        let mut track = CastTrack::default();
+        step(&mut track, Some(cast(0, 2_000, 2_000, false)), 0);
+        track.note(&[Event::Interrupted {
+            who: EntityId(7),
+            ability: BOLT,
+            by: EntityId(1),
+        }]);
+        step(&mut track, None, 2_010);
+        assert_eq!(track.look(2_010.0).unwrap().end, Some(CastEnd::Interrupted));
+    }
+
+    #[test]
+    fn a_broken_use_of_an_object_is_cancelled_unless_the_user_died() {
+        for (alive, end) in [(true, Some(CastEnd::Cancelled)), (false, None)] {
+            let mut track = CastTrack::default();
+            let mut using = cast(0, 2_000, 2_000, false);
+            using.key.source = CastSource::Object(5);
+            step(&mut track, Some(using), 0);
+            let label = |_| (String::new(), String::new());
+            track.update(WHO, alive, None, 1_000, 1_000.0, label);
+            assert_eq!(track.look(1_000.0).and_then(|look| look.end), end);
+        }
+    }
+
+    #[test]
     fn another_units_events_do_not_count() {
         let mut track = CastTrack::default();
         step(&mut track, Some(cast(0, 2_000, 2_000, false)), 0);
@@ -1374,10 +1414,17 @@ mod tests {
         let mut track = CastTrack::default();
         step(&mut track, Some(cast(0, 2_000, 2_000, false)), 0);
         let label = |_| (String::new(), String::new());
-        assert!(track.update(None, None, 500, 500.0, label));
+        assert!(track.update(None, false, None, 500, 500.0, label));
         assert_eq!(track.look(500.0), None);
         let running = cast(0, 4_000, 4_000, false);
-        track.update(Some(EntityId(9)), Some(running), 1_000, 1_000.0, label);
+        track.update(
+            Some(EntityId(9)),
+            true,
+            Some(running),
+            1_000,
+            1_000.0,
+            label,
+        );
         close(track.look(1_000.0).unwrap().value, 1.0);
     }
 
