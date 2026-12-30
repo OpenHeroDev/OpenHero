@@ -39,9 +39,12 @@ use crate::hud_bridge::NPC_TARGET_ID_BASE;
 
 /// SWTOR checks the line of sight of one plate at most this often, in seconds.
 const SIGHT_INTERVAL: f64 = 0.25;
-/// The most plates whose line of sight is checked again in one frame. A plate
-/// without a result is checked at once and does not count.
+/// The most plates whose line of sight is checked again in one frame.
 const SIGHT_CHECKS: usize = 6;
+/// The most characters whose line of sight is checked for the first time in
+/// one frame. The others stay without a plate until their turn, so a plate
+/// never appears through a wall.
+const FIRST_CHECKS: usize = 16;
 /// The most plates that get their first contents in one frame. Drawing a name
 /// takes much longer than moving a plate, so a crowd that comes into view is
 /// spread over a few frames.
@@ -814,6 +817,7 @@ pub(crate) struct Nameplates {
     /// How many plates were to be on the screen in this frame.
     asked: usize,
     checks: usize,
+    first_checks: usize,
     new: usize,
     /// How old a line of sight can be before it is checked again.
     interval: f64,
@@ -852,7 +856,7 @@ impl Nameplates {
         // its turn with no more than `SIGHT_CHECKS` checks a frame.
         let turns = self.asked as f64 / SIGHT_CHECKS as f64;
         self.interval = SIGHT_INTERVAL.max(turns * step);
-        (self.asked, self.checks, self.new) = (0, 0, 0);
+        (self.asked, self.checks, self.first_checks, self.new) = (0, 0, 0, 0);
     }
 
     /// Note that a character is to have a plate in this frame.
@@ -867,9 +871,8 @@ impl Nameplates {
         plate
     }
 
-    /// Whether the camera sees the character. `blocked` casts the ray. It is
-    /// called at once for a character without a result, so that its plate
-    /// never appears through a wall.
+    /// Whether the camera sees the character. `blocked` casts the ray. A
+    /// character without a result counts as unseen until its first check.
     fn sees(&mut self, id: PlateId, blocked: impl FnOnce() -> bool) -> bool {
         let Some(plate) = self.plates.get_mut(&id) else {
             return false;
@@ -879,6 +882,11 @@ impl Nameplates {
                 return last.clear;
             }
             self.checks += 1;
+        } else {
+            if self.first_checks >= FIRST_CHECKS {
+                return false;
+            }
+            self.first_checks += 1;
         }
         let clear = !blocked();
         plate.sight = Some(Sight {
@@ -1602,13 +1610,16 @@ mod tests {
             plates.end(|_| {});
             cast
         };
-        // New characters are checked at once.
-        assert_eq!(frame(0, false).len(), 200);
-        for number in 1..15 {
-            assert!(frame(number, true).is_empty());
+        // New characters get their first check within a few frames.
+        let mut first = HashSet::new();
+        for number in 0..13 {
+            let cast = frame(number, false);
+            assert!(cast.len() <= FIRST_CHECKS);
+            first.extend(cast);
         }
+        assert_eq!(first.len(), 200);
         let mut seen = HashSet::new();
-        for number in 15..90 {
+        for number in 13..90 {
             let cast = frame(number, true);
             assert!(cast.len() <= SIGHT_CHECKS);
             seen.extend(cast);

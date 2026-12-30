@@ -43,11 +43,13 @@ pub(crate) mod order {
     /// The nameplates. The Flash nameplates used the same place.
     pub(crate) const NAMEPLATES: (i32, i32) = (-3, 0);
     /// The floating combat text and the Interact key.
+    #[allow(dead_code)]
     pub(crate) const FLYING_TEXT: (i32, i32) = (-2, 0);
     /// The first of the four cast bars behind the Flash HUD. The others take
     /// the next three places.
     pub(crate) const CASTBARS: (i32, i32) = (-2, 1);
     /// The picture of the Flash HUD, with all of its windows.
+    #[allow(dead_code)]
     pub(crate) const FLASH_HUD: (i32, i32) = (-1, 0);
     /// The player's own cast bar. SWTOR keeps it above its other windows.
     /// OpenHero's own panels start at 0, so they still cover it.
