@@ -510,13 +510,9 @@
     {
       "id": "DN-F05",
       "kind": "blocker",
-      "title": "Light through leaves ignores the tint",
-      "detail": "Plants and grass add light shining through leaves from the ramp colour alone, without the tint. Leaves would glow at full daylight strength under the moon.",
+      "title": "Light through terrain grass ignores the tint",
+      "detail": "Terrain grass adds the light that shines through its blades from the ramp colour alone, without the tint. The blades would glow at full daylight strength under the moon. Trees and bushes already multiply this light by the tint.",
       "anchors": [
-        {
-          "file": "crates/viewer/src/swtor_foliage_lighting.wgsl",
-          "symbol": "swtor_vegetation_lighting"
-        },
         {
           "file": "crates/viewer/src/swtor_foliage_lighting.wgsl",
           "symbol": "swtor_grass_lighting"
@@ -1306,7 +1302,7 @@
       "id": "WP-3.2",
       "phase_id": "P3",
       "title": "Light through leaves and grass",
-      "description": "Multiply the light that shines through leaves and grass by the diffuse tint and the direct light share.",
+      "description": "Multiply the light that shines through terrain grass by the tint that the cycle adds. Multiply the light that shines through leaves and through grass by the direct light share. Trees and bushes already take the tint, so they must not be multiplied by it again.",
       "status": "planned",
       "priority": "required",
       "size": "S",
@@ -1327,8 +1323,9 @@
         "swtor_grass_lighting"
       ],
       "acceptance_criteria": [
-        "Leaves under the moon are never brighter than the same leaves at noon.",
-        "A neutral tint gives today's result."
+        "Leaves and grass under the moon are never brighter than the same leaves and grass at noon.",
+        "A neutral tint gives today's result.",
+        "Terrain grass looks the same as today when the cycle is off, also in areas with a tint of their own."
       ],
       "tests": [
         "backlight_follows_tint"
