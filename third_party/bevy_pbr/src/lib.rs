@@ -214,6 +214,7 @@ impl Plugin for PbrPlugin {
         app.register_asset_reflect::<StandardMaterial>()
             .init_resource::<DefaultOpaqueRendererMethod>()
             .init_resource::<SpotLightShadowMap>() // OpenHero change
+            .init_resource::<SpotShadowMapCounts>() // OpenHero change
             .add_plugins((
                 MeshRenderPlugin {
                     use_gpu_instance_buffer_builder: self.use_gpu_instance_buffer_builder,
@@ -361,6 +362,8 @@ impl Plugin for PbrPlugin {
             }
         }
 
+        // OpenHero change
+        let spot_shadow_map_counts = app.world().resource::<SpotShadowMapCounts>().clone();
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -393,6 +396,7 @@ impl Plugin for PbrPlugin {
                     extract_ambient_light,
                     extract_shadow_filtering_method,
                     extract_shadow_lod_origin,
+                    extract_spot_shadow_revisions, // OpenHero change
                     late_sweep_material_instances,
                 ),
             )
@@ -414,6 +418,9 @@ impl Plugin for PbrPlugin {
             .init_gpu_resource::<LightMeta>()
             .init_gpu_resource::<RenderMaterialBindings>()
             .init_resource::<RenderShadowLodOrigin>()
+            .insert_resource(spot_shadow_map_counts) // OpenHero change
+            .init_resource::<RenderSpotShadowRevisions>() // OpenHero change
+            .init_gpu_resource::<SpotShadowCache>() // OpenHero change
             .allow_ambiguous_resource::<RenderMaterialBindings>();
 
         render_app.world_mut().add_observer(add_light_view_entities);

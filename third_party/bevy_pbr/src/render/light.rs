@@ -2982,6 +2982,12 @@ fn view_shadow_pass<const IS_LATE: bool>(
         return;
     }
 
+    // OpenHero change: the map of an earlier frame is still good.
+    let spot_shadow_cache = world.get_resource::<SpotShadowCache>();
+    if spot_shadow_cache.is_some_and(|cache| cache.keeps(view_light_entity)) {
+        return;
+    }
+
     let Some(shadow_phase) = shadow_render_phases.get(&extracted_light_view.retained_view_entity)
     else {
         return;
@@ -3017,6 +3023,9 @@ fn view_shadow_pass<const IS_LATE: bool>(
 
     if let Err(err) = shadow_phase.render(&mut render_pass, world, view_light_entity) {
         error!("Error encountered while rendering the shadow phase {err:?}");
+    } else if let Some(cache) = spot_shadow_cache {
+        // OpenHero change
+        cache.mark_drawn(view_light_entity);
     }
 }
 
@@ -3037,7 +3046,7 @@ fn point_or_spot_light_to_clusterable(point_light: &ExtractedPointLight) -> Clus
 
 /// Returns the [`RenderShadowMapVisibleEntities`] table corresponding to the
 /// given [`LightEntity`].
-fn get_shadow_map_visible_entities<'w, 's: 'w>(
+pub(crate) fn get_shadow_map_visible_entities<'w, 's: 'w>(
     shadow_map_visible_entities_query: &'w Query<'w, 's, &'_ RenderShadowMapVisibleEntities>,
     light_entity: &'_ LightEntity,
     extracted_view_light: &'_ ExtractedView,

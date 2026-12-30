@@ -201,6 +201,7 @@ pub(crate) fn log_shadow_casters(
     time: Res<Time<Real>>,
     casters: Option<Res<viewer_lighting::shadow_casters::CascadeCasterCounts>>,
     lamp_casters: Option<Res<viewer_lighting::shadow_casters::LampCasterCounts>>,
+    lamp_maps: Option<Res<bevy::pbr::SpotShadowMapCounts>>,
     room_lamps: Query<(&viewer_lighting::RoomLamp, Has<SpotLight>, &ViewVisibility)>,
     limit: Option<Res<viewer_lighting::LampShadowLimit>>,
     mut last: Local<f32>,
@@ -261,6 +262,13 @@ pub(crate) fn log_shadow_casters(
         println!(
             "shadow casters of {} lamps: {} drawn of {}",
             casters.lamps, casters.drawn, casters.found
+        );
+    }
+    if let Some(maps) = lamp_maps {
+        println!(
+            "lamp shadow maps last frame: {} drawn, {} kept from an earlier frame",
+            maps.drawn(),
+            maps.kept()
         );
     }
 }

@@ -14,11 +14,20 @@
 //! Bevy's `NotShadowCaster` takes an object out of every shadow map.
 //! [`NoSunShadow`] and [`NoLampShadow`] take it out of one kind only, and the
 //! same two systems drop the objects that carry them.
+//!
+//! [`track_lamp_casters`] then tells the renderer which lamps have casters that
+//! stand still. The renderer keeps the maps of those lamps from one frame to
+//! the next.
 
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{CascadesVisibleEntities, NoFrustumCulling, VisibleMeshEntities};
+use bevy::ecs::entity::EntityHashMap;
 use bevy::light::{CascadeShadowConfig, Cascades, NotShadowCaster, SimulationLightSystems};
 use bevy::math::Vec3A;
+use bevy::mesh::morph::MeshMorphWeights;
+use bevy::mesh::skinning::SkinnedMesh;
+use bevy::pbr::SpotLightShadowRevision;
+use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use viewer::swtor_lights::{
     SWTOR_LIGHT_TYPE_DIRECTIONAL, SWTOR_LIGHT_TYPE_OMNI, SwtorLocalLightSource,
@@ -137,6 +146,9 @@ pub struct LampCasterCounts {
 /// Adds [`cull_cascade_casters`] and [`cull_lamp_casters`].
 /// With `OPENHERO_SHADOW_CASTER_CULL=0` they drop only the casters marked
 /// [`NoSunShadow`] or [`NoLampShadow`].
+///
+/// Adds [`track_lamp_casters`] as well, unless `OPENHERO_LAMP_SHADOW_CACHE=0`.
+/// Every lamp's map is then drawn in every frame.
 pub(crate) fn plugin(app: &mut App) {
     let off = std::env::var("OPENHERO_SHADOW_CASTER_CULL").is_ok_and(|v| v.trim() == "0");
     app.init_resource::<CascadeCasterCounts>()
@@ -147,6 +159,10 @@ pub(crate) fn plugin(app: &mut App) {
             (cull_cascade_casters, cull_lamp_casters)
                 .after(SimulationLightSystems::CheckLightVisibility),
         );
+    if std::env::var("OPENHERO_LAMP_SHADOW_CACHE").is_ok_and(|v| v.trim() == "0") {
+        return;
+    }
+    app.add_systems(PostUpdate, track_lamp_casters.after(cull_lamp_casters));
 }
 
 /// Whether the systems here drop the casters whose shadow nobody can see.
@@ -452,6 +468,92 @@ fn cull_lamp_casters(
     counts.set_if_neq(now);
 }
 
+/// What the casters of one lamp were in the last frame.
+struct LampCasters {
+    casters: Vec<Entity>,
+    revision: u64,
+    /// The frame in which the lamp was last in view.
+    frame: u64,
+}
+
+/// Gives a lamp's [`SpotLightShadowRevision`] a new number whenever its shadow
+/// map could look different.
+///
+/// That is the case when a caster came, left, moved or changed its mesh. A
+/// character moves its bones all the time, and a plant sways in the wind on
+/// the graphics card, so a lamp with one of them gets a new number in every
+/// frame. The renderer itself notices new materials and a lamp that moved.
+#[allow(clippy::type_complexity)]
+fn track_lamp_casters(
+    mut commands: Commands,
+    mut lamps: Query<(
+        Entity,
+        &SpotLight,
+        &ViewVisibility,
+        &VisibleMeshEntities,
+        Option<&mut SpotLightShadowRevision>,
+    )>,
+    casters: Query<(
+        Ref<GlobalTransform>,
+        Option<Ref<Mesh3d>>,
+        Has<SkinnedMesh>,
+        Has<MeshMorphWeights>,
+        Has<MeshMaterial3d<viewer::vegetation::VegetationMaterial>>,
+    )>,
+    mut mesh_events: MessageReader<AssetEvent<Mesh>>,
+    mut known: Local<EntityHashMap<LampCasters>>,
+    mut last_revision: Local<u64>,
+    mut frame: Local<u64>,
+) {
+    *frame += 1;
+    let changed_meshes: HashSet<AssetId<Mesh>> = mesh_events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let stands_still = |&caster: &Entity| {
+        let Ok((place, mesh, skinned, morphed, sways)) = casters.get(caster) else {
+            return false;
+        };
+        !(skinned || morphed || sways || place.is_changed())
+            && mesh.is_none_or(|mesh| !mesh.is_changed() && !changed_meshes.contains(&mesh.id()))
+    };
+    for (lamp, light, seen, list, revision) in &mut lamps {
+        if !light.shadow_maps_enabled || !seen.get() {
+            continue;
+        }
+        let new = LampCasters {
+            casters: Vec::new(),
+            revision: 0,
+            frame: 0,
+        };
+        let state = known.entry(lamp).or_insert(new);
+        let same = state.revision != 0
+            && state.casters == list.entities
+            && list.entities.iter().all(stands_still);
+        state.frame = *frame;
+        if !same {
+            state.casters.clone_from(&list.entities);
+            *last_revision += 1;
+            state.revision = *last_revision;
+        }
+        let now = SpotLightShadowRevision(state.revision);
+        match revision {
+            Some(mut revision) => {
+                revision.set_if_neq(now);
+            }
+            None => {
+                commands.entity(lamp).insert(now);
+            }
+        }
+    }
+    // Nobody watched the casters of a lamp that was out of view, so it starts
+    // with a new number when it comes back.
+    known.retain(|_, state| state.frame == *frame);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,6 +752,87 @@ mod tests {
             drawn: 12,
         };
         assert_eq!(*app.world().resource::<LampCasterCounts>(), counts);
+    }
+
+    #[test]
+    fn a_lamp_gets_a_new_revision_only_when_its_casters_change() {
+        let mut app = App::new();
+        app.add_message::<AssetEvent<Mesh>>()
+            .add_systems(Update, track_lamp_casters);
+        let world = app.world_mut();
+        let mesh = AssetId::<Mesh>::from(bevy::asset::uuid::Uuid::from_u128(1));
+        let handle = Handle::from(bevy::asset::uuid::Uuid::from_u128(1));
+        let casters: Vec<Entity> = (0..3)
+            .map(|_| {
+                world
+                    .spawn((GlobalTransform::IDENTITY, Mesh3d(handle.clone())))
+                    .id()
+            })
+            .collect();
+        let light = SpotLight {
+            shadow_maps_enabled: true,
+            ..default()
+        };
+        let list = VisibleMeshEntities {
+            entities: casters[..2].to_vec(),
+        };
+        let lamp = world.spawn((light, GlobalTransform::IDENTITY, list)).id();
+        world.get_mut::<ViewVisibility>(lamp).unwrap().set_visible();
+        let mut last = None;
+        // Whether the lamp got a new number since the last call.
+        let mut renewed = |app: &mut App| {
+            app.update();
+            let now = app.world().get::<SpotLightShadowRevision>(lamp).copied();
+            assert!(now.is_some());
+            std::mem::replace(&mut last, now) != now
+        };
+        assert!(renewed(&mut app));
+        assert!(!renewed(&mut app));
+        assert!(!renewed(&mut app));
+
+        let place = |app: &mut App, caster: Entity, x: f32| {
+            *app.world_mut().get_mut::<GlobalTransform>(caster).unwrap() =
+                GlobalTransform::from_xyz(x, 0.0, 0.0);
+        };
+        place(&mut app, casters[1], 1.0);
+        assert!(renewed(&mut app), "a caster moved");
+        assert!(!renewed(&mut app));
+        place(&mut app, casters[2], 1.0);
+        assert!(!renewed(&mut app), "an object the lamp does not reach");
+
+        app.world_mut()
+            .write_message(AssetEvent::Modified { id: mesh });
+        assert!(renewed(&mut app), "a mesh changed");
+        assert!(!renewed(&mut app));
+
+        app.world_mut()
+            .get_mut::<VisibleMeshEntities>(lamp)
+            .unwrap()
+            .entities
+            .push(casters[2]);
+        assert!(renewed(&mut app), "a caster came");
+        assert!(!renewed(&mut app));
+
+        // A caster moves while the lamp is out of view.
+        app.world_mut()
+            .entity_mut(lamp)
+            .insert(ViewVisibility::HIDDEN);
+        assert!(!renewed(&mut app));
+        place(&mut app, casters[0], 2.0);
+        assert!(!renewed(&mut app));
+        app.world_mut()
+            .get_mut::<ViewVisibility>(lamp)
+            .unwrap()
+            .set_visible();
+        assert!(renewed(&mut app), "the lamp is in view again");
+        assert!(!renewed(&mut app));
+
+        // Bones move without a change of the character itself.
+        app.world_mut()
+            .entity_mut(casters[0])
+            .insert(SkinnedMesh::default());
+        assert!(renewed(&mut app));
+        assert!(renewed(&mut app));
     }
 
     /// Twelve objects at one place. Three have no marker, three carry

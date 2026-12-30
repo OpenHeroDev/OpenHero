@@ -345,6 +345,8 @@ impl Plugin for MaterialsPlugin {
                             .in_set(RenderSystems::Specialize)
                             .after(prepare_lights),
                         queue_shadows.in_set(RenderSystems::QueueMeshes),
+                        // OpenHero change
+                        choose_spot_shadow_maps_to_draw.in_set(RenderSystems::PrepareResources),
                     ),
                 );
         }
@@ -1442,6 +1444,18 @@ pub struct RenderMaterialBindings(HashMap<UntypedAssetId, MaterialBindingId>);
 pub struct PreparedMaterial {
     pub binding: MaterialBindingId,
     pub properties: Arc<MaterialProperties>,
+    /// OpenHero change: a number that no other prepared material has. A material that changed is
+    /// prepared again and gets a new one.
+    pub revision: u64,
+}
+
+/// OpenHero change: how many materials were prepared so far.
+static PREPARED_MATERIALS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// OpenHero change: how many materials were prepared so far. While it stays the same, no material
+/// has changed.
+pub(crate) fn prepared_material_count() -> u64 {
+    PREPARED_MATERIALS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn base_specialize(
@@ -1735,6 +1749,8 @@ where
 
         Ok(PreparedMaterial {
             binding,
+            // OpenHero change
+            revision: PREPARED_MATERIALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             properties: Arc::new(MaterialProperties {
                 alpha_mode: material.alpha_mode(),
                 depth_bias: material.depth_bias(),
