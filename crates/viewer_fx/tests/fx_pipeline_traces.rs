@@ -411,8 +411,6 @@ fn load_ability_plans(
             resolved.appearance_script = script_name.clone();
             resolved.appearance_hold = hold;
             resolved.projectile_start_offset = (fx.projectile_start_offset * 10.0).clamp(0.0, 20.0);
-            resolved.projectile_near_distance =
-                (fx.projectile_near_distance.unwrap_or(0.0) * 10.0).clamp(0.0, 40.0);
             if fx.projectile_name.is_some() {
                 resolved.projectile_name = fx.projectile_name.clone();
             }

@@ -1035,8 +1035,6 @@ pub struct ResolvedFx {
     pub is_looping: bool,
     /// Forward launch offset in metres (from `epp` `projectileStartOffset`).
     pub projectile_start_offset: f32,
-    /// Proximity trigger radius in metres (from `epp` `NearDistance`, key 49).
-    pub projectile_near_distance: f32,
     /// Optional named projectile handle (from `epp` `ProjectileName`, key 53).
     pub projectile_name: Option<String>,
     /// True when this effect represents a blaster bolt that can use the batched blaster fast path.

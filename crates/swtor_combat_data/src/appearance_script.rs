@@ -130,7 +130,7 @@ impl ScriptPlan {
 /// rifle and 8 an assault cannon.
 pub fn weapon_slots(weapon: &str) -> Vec<(i64, i64)> {
     let w = weapon.to_ascii_lowercase();
-    if w.contains("staff") || w.contains("double") || w.contains("2saber") {
+    if w.contains("staff") || w.contains("double") || w.contains("2saber") || w == "polearm" {
         vec![(5, 7)]
     } else if w.contains("saber") && w.contains("dual") {
         vec![(5, 3), (3, 3)]
@@ -140,7 +140,7 @@ pub fn weapon_slots(weapon: &str) -> Vec<(i64, i64)> {
         vec![(2, 2), (4, 2)]
     } else if w.contains("pistol") {
         vec![(2, 2)]
-    } else if w.contains("cannon") {
+    } else if w.contains("cannon") || w == "bfg" {
         vec![(2, 8)]
     } else if w.contains("rifle") {
         vec![(2, 6)]

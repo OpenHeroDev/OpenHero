@@ -107,12 +107,6 @@ pub fn fill(fraction: f32) -> f32 {
     fraction.clamp(0.0, 1.0) * 100.0
 }
 
-/// Metres between two sim positions (the sim keeps centimetres).
-pub fn distance(a: [i32; 3], b: [i32; 3]) -> f32 {
-    let d: i64 = (0..3).map(|i| (a[i] as i64 - b[i] as i64).pow(2)).sum();
-    (d as f32).sqrt() / 100.0
-}
-
 /// The display scale to use in place of the system's `base`, for a window of
 /// `width` by `height` real pixels. The windows are laid out for at least
 /// `LAYOUT_SCREEN`, so the scale never leaves them less room than that. A
