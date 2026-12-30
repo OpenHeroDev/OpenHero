@@ -291,6 +291,24 @@ impl FxAppearances {
         }
     }
 
+    /// A newer use of the same ability took over the caster's animation. The
+    /// script of `key` plays no further note and launches nothing more. Its
+    /// effects end in the usual way, and what is in the air still lands.
+    pub(super) fn supersede(&mut self, key: u64) {
+        if let Some(a) = self.map.get_mut(&key)
+            && !a.ended
+            && !a.is_look
+            && (a.animation != Hold::None || a.launches)
+        {
+            a.stopped = true;
+            a.results = Hold::None;
+            a.animation = Hold::Done;
+            if a.launches && !a.launched {
+                a.projectile = Hold::Done;
+            }
+        }
+    }
+
     /// The lasting look appearances of `caster`'s `ability` for `target`
     /// let go when range changes or the ward aura comes off.
     pub(super) fn end_look_hold(&mut self, caster: EntityId, target: EntityId, ability: AbilityId) {

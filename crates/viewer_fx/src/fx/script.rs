@@ -741,6 +741,36 @@ impl FxScripts {
         out
     }
 
+    /// Takes the caster's animation away from the runs of earlier uses that run
+    /// `i` follows. Without this, each of them would fire once more, at its own
+    /// old target, on every shot of the new use.
+    fn supersede_older(&self, i: usize, appearances: &mut FxAppearances) {
+        /// Runs that start closer together than this belong to one hit.
+        const ONE_HIT: f32 = 0.05;
+        /// The scripts of the two hands, or of a hit and a miss, have different
+        /// names. Within this time they can belong to one use (estimate, less
+        /// than the global cooldown).
+        const ONE_USE: f32 = 1.0;
+        let new = &self.runs[i];
+        let event_of = |r: &LiveRun| r.blows.iter().flatten().next().map(|b| b.event);
+        let event = event_of(new);
+        for old in &self.runs[..i] {
+            if old.caster != new.caster
+                || old.ability != new.ability
+                || old.plan.start != new.plan.start
+                || event.is_some() && event_of(old) == event
+            {
+                continue;
+            }
+            let age = new.born - old.born;
+            let same = old.plan.name.eq_ignore_ascii_case(&new.plan.name);
+            let both_shoot = old.plan.launches_projectile() && new.plan.launches_projectile();
+            if same && age > ONE_HIT || both_shoot && age > ONE_USE {
+                appearances.supersede(old.appearance);
+            }
+        }
+    }
+
     /// Whether a script has yet to launch a projectile that brings `hit`. The
     /// scripts of a numbered blow are those its event started, and those of the
     /// use, such as the loop of a channel.
@@ -880,6 +910,7 @@ impl FxScripts {
                     && r.plan.start == Start::Use
                     && r.over.is_none()
                     && !r.run.ended()
+                    && !appearances.stopped(r.appearance)
                 {
                     for landing in blows {
                         r.add(*landing);
@@ -1188,6 +1219,7 @@ impl FxScripts {
                 over: None,
             });
             let i = self.runs.len() - 1;
+            self.supersede_older(i, appearances);
             let ctx = self.context(game, i);
             let r = &mut self.runs[i];
             let out = r.run.start(&r.plan.script, &ctx);
@@ -1931,9 +1963,14 @@ pub fn step_scripts(
     let mut ending: Vec<(FxCue, Option<FreeShot>)> = Vec::new();
     for i in 0..scripts.runs.len() {
         let key = scripts.runs[i].appearance;
-        for note in scripts.notes_for(i, now) {
-            // The steps that a dead or stunned shooter has not reached yet
-            // never run.
+        // The steps that a dead or stunned shooter has not reached yet never
+        // run. The same goes for a use that a newer one took over from.
+        let notes = if appearances.stopped(key) {
+            Vec::new()
+        } else {
+            scripts.notes_for(i, now)
+        };
+        for note in notes {
             if appearances.stopped(key) {
                 break;
             }
@@ -2460,6 +2497,26 @@ mod tests {
 
     fn indices(r: &LiveRun) -> Vec<u16> {
         r.blows.iter().map(|b| b.unwrap().index).collect()
+    }
+
+    #[test]
+    fn a_new_use_takes_the_shots_from_the_use_before_it() {
+        let stopped = |second: &str, gap: f32, event: u64| {
+            let (mut scripts, mut appearances) = (FxScripts::default(), FxAppearances::default());
+            let first = [hit_plan("epp.shots", &[], true)];
+            let next = [hit_plan(second, &[], true)];
+            let of = |event, index| vec![landing(event, index, 2, 1, HitPart::Result)];
+            feed(&mut scripts, &mut appearances, &first, 0.0, of(1, 0));
+            feed(&mut scripts, &mut appearances, &next, gap, of(event, 1));
+            let newest = scripts.runs.last().unwrap().appearance;
+            assert!(!appearances.stopped(newest));
+            appearances.stopped(scripts.runs[0].appearance)
+        };
+        assert!(stopped("epp.shots", 1.5, 2));
+        assert!(stopped("epp.shots.miss", 1.5, 2), "a hit, and then a miss");
+        assert!(!stopped("epp.shots.offhand", 0.3, 2), "the other hand");
+        assert!(!stopped("epp.shots", 0.0, 2), "an area attack");
+        assert!(!stopped("epp.shots", 0.3, 1), "one volley");
     }
 
     #[test]
