@@ -192,6 +192,7 @@ struct MaterialIndices {
             r#"
 #define_import_path bevy_pbr::mesh_bindings
 struct Mesh {
+    first_vertex_index: u32,
     material_and_lightmap_bind_group_slot: u32,
 }
 @group(1) @binding(0) var<storage> mesh: array<Mesh>;

@@ -11,6 +11,7 @@
 
 #import bevy_pbr::{
     pbr_types::{PbrInput, STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT},
+    mesh_bindings::mesh,
     mesh_functions,
     mesh_view_bindings::view,
     forward_io::FragmentOutput,
@@ -18,10 +19,7 @@
     view_transformations::{depth_ndc_to_view_z, position_world_to_clip},
 }
 #ifdef BINDLESS
-#import bevy_pbr::{
-    mesh_bindings::mesh,
-    pbr_bindings::{material_indices, material_array},
-}
+#import bevy_pbr::pbr_bindings::{material_indices, material_array}
 #import bevy_render::bindless::{
     bindless_samplers_filtering,
     bindless_textures_2d,
@@ -148,12 +146,16 @@ fn vertex(vertex_in: Vertex) -> Varyings {
 #endif
 
     if soft_ext.instance_count > 0u {
-        let inst_id = vertex_in.vertex_index / 4u;
+        // The vertex number counts from the start of the GPU buffer, which
+        // this mesh shares with others, so the mesh's own start is taken off.
+        let vertex_id =
+            vertex_in.vertex_index - mesh[vertex_in.instance_index].first_vertex_index;
+        let inst_id = vertex_id / 4u;
         if inst_id >= soft_ext.instance_count {
             out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
             return out;
         }
-        let corner_id = vertex_in.vertex_index % 4u;
+        let corner_id = vertex_id % 4u;
         let row = i32(inst_id);
 #ifdef BINDLESS
         let inst_tex = v_soft_idx.instance_data;
