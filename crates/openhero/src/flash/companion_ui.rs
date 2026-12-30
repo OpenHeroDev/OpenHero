@@ -371,6 +371,7 @@ pub(super) fn sync_companion(
                     Some(d) => (
                         d.cooldown as f64 / 1000.0,
                         if d.on_gcd { 1.5 } else { 0.0 },
+                        // The HUD counts ranges in tens of metres.
                         d.min_range as f64 / 1000.0,
                         d.range as f64 / 1000.0,
                         match d.activation {
@@ -386,7 +387,7 @@ pub(super) fn sync_companion(
                             _ => 0.0,
                         },
                     ),
-                    None => (0.0, 1.5, 0.0, 30.0, 0.0, 0.0),
+                    None => (0.0, 1.5, 0.0, 3.0, 0.0, 0.0),
                 };
                 o.thread.set_ability(
                     ab_id,

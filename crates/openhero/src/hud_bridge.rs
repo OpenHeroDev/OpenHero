@@ -76,6 +76,12 @@ pub(crate) fn threats(w: &World) -> Vec<String> {
 /// and 3D nameplates, kept distinct from simulation `EntityId`s.
 pub(crate) const NPC_TARGET_ID_BASE: u64 = 0x4000_0000;
 
+/// How far `other` is from `me` for an ability's range, in metres: between the
+/// edges of the two bodies ([`sim::Unit::gap_cm`]).
+fn range_m(me: &sim::Unit, other: &sim::Unit) -> f64 {
+    f64::from(me.gap_cm(other)) / 100.0
+}
+
 fn percent(value: i64, max: i64) -> u32 {
     if max <= 0 {
         return 0;
@@ -542,7 +548,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
     };
     let target_unit = me.target.and_then(|t| w.unit(t)).filter(|t| t.alive());
     let target = target_unit
-        .map(|t| unit(t, Some(f64::from(hud::distance(me.position, t.position)))))
+        .map(|t| unit(t, Some(range_m(me, t))))
         .or_else(|| {
             let idx = g.picked_npc?;
             let npc = g.npcs.get(idx)?;
@@ -568,7 +574,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
                 npc: true,
                 toughness: TOUGHNESS_NONE,
                 class: area_npc_class_label(npc),
-                distance: Some(f64::from(hud::distance(me.position, npc.position))),
+                distance: Some(f64::from(me.gap_to_point_cm(npc.position)) / 100.0),
                 cast: None,
                 cast_end_outcome: None,
                 effects: Vec::new(),
@@ -583,7 +589,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
         .focus_target
         .and_then(|f| w.unit(f))
         .filter(|f| f.alive())
-        .map(|f| unit(f, Some(f64::from(hud::distance(me.position, f.position)))));
+        .map(|f| unit(f, Some(range_m(me, f))));
     let mut party_members = Vec::new();
     let mut party_targets = Vec::new();
     if me.party > 0 {
@@ -592,8 +598,7 @@ pub(crate) fn flash_feed(g: &Game) -> flash::Feed {
             .iter()
             .filter(|u| u.id != PLAYER && u.alive() && u.party == me.party)
         {
-            let dist = f64::from(hud::distance(me.position, member.position));
-            party_members.push(unit(member, Some(dist)));
+            party_members.push(unit(member, Some(range_m(me, member))));
             if let Some(mt) = member
                 .target
                 .and_then(|tid| w.unit(tid))
@@ -1174,7 +1179,7 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
             hp_percent: percent(t.hp, t.max_hp),
             hp_text: format!("{}%", percent(t.hp, t.max_hp)),
             locked: g.soft.locked,
-            distance: format!("{:.0} m", hud::distance(me.position, t.position)),
+            distance: format!("{:.0} m", range_m(me, t)),
             cast: cast_of(w, t),
             debuffs: effects_line(w, t.id),
             boss_immunity: !t.staggerable,
@@ -1187,7 +1192,10 @@ pub(crate) fn build_hud(g: &Game, picker: Option<&viewer::chooser::Picker>) -> h
                 hp_percent: 100,
                 hp_text: "100%".into(),
                 locked: false,
-                distance: format!("{:.0} m", hud::distance(me.position, npc.position)),
+                distance: format!(
+                    "{:.0} m",
+                    f64::from(me.gap_to_point_cm(npc.position)) / 100.0
+                ),
                 cast: None,
                 debuffs: String::new(),
                 boss_immunity: false,
@@ -1623,10 +1631,10 @@ pub(crate) fn cursor(
                     .zip(game.ground_point)
                     .is_some_and(|((me, def), pt)| {
                         crate::target_ring::reticle_in_range(
-                            me.position,
+                            me,
                             pt,
                             def.min_range,
-                            def.range,
+                            game.world.reach_of(PLAYER, def),
                         )
                     });
                 crate::cursor_art::CursorContext::GroundAoE { in_range }

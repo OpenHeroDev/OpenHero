@@ -57,20 +57,17 @@ pub fn target_ring_color(kind: TargetRingKind) -> LinearRgba {
 }
 
 /// Checks whether a ground-targeted AoE point (in Bevy metres) lies within
-/// `[min_range_cm, max_range_cm]` of the player's sim position (in cm).
+/// `[min_range_cm, max_range_cm]` of `player`, by the sim's own measure
+/// ([`sim::Unit::reaches_point`]). A maximum of 0 is no limit.
 pub fn reticle_in_range(
-    player_cm: [i32; 3],
+    player: &sim::Unit,
     ground_bevy: [f32; 3],
     min_range_cm: i32,
     max_range_cm: i32,
 ) -> bool {
-    let p = viewer::to_bevy(player_cm);
-    let dx = ground_bevy[0] - p.x;
-    let dz = ground_bevy[2] - p.z;
-    let dist_cm = (dx * dx + dz * dz).sqrt() * 100.0;
-    let min_ok = min_range_cm <= 0 || dist_cm >= min_range_cm as f32;
-    let max_ok = max_range_cm <= 0 || dist_cm <= max_range_cm as f32;
-    min_ok && max_ok
+    let ground = viewer::from_bevy(Vec3::from(ground_bevy)).map(|v| v.round() as i32);
+    !player.too_close_to_point(ground, min_range_cm)
+        && (max_range_cm <= 0 || player.reaches_point(ground, max_range_cm))
 }
 
 #[derive(Component)]
@@ -416,10 +413,10 @@ fn place(
                 _ => def.ground_reticule_cm,
             }
             .max(300);
-            let in_range = g
-                .world
-                .unit(viewer::PLAYER)
-                .is_none_or(|me| reticle_in_range(me.position, point, def.min_range, def.range));
+            let in_range = g.world.unit(viewer::PLAYER).is_none_or(|me| {
+                let reach = g.world.reach_of(viewer::PLAYER, def);
+                reticle_in_range(me, point, def.min_range, reach)
+            });
             Some((point, radius_cm, in_range))
         });
         match aimed {
@@ -927,12 +924,15 @@ mod tests {
 
     #[test]
     fn ground_reticle_checks_min_and_max_range() {
-        let player = [0, 0, 0];
-        // 15 m away on X (1500 cm): inside [1000, 3000]
-        assert!(reticle_in_range(player, [15.0, 0.0, 0.0], 1_000, 3_000));
-        // 5 m away: inside min_range (10 m) -> out of range
-        assert!(!reticle_in_range(player, [5.0, 0.0, 0.0], 1_000, 3_000));
-        // 35 m away: beyond max_range (30 m) -> out of range
-        assert!(!reticle_in_range(player, [35.0, 0.0, 0.0], 1_000, 3_000));
+        let player = sim::Unit::new(viewer::PLAYER, 100, [0, 0, 0], false);
+        let in_range = |x: f32| reticle_in_range(&player, [x, 0.0, 0.0], 1_000, 3_000);
+        // The range starts at the edge of the player's body, which reaches
+        // one metre from its centre.
+        assert!(in_range(15.0));
+        assert!(!in_range(10.5));
+        assert!(in_range(30.9));
+        assert!(!in_range(31.1));
+        // Without a farthest range, any distance will do.
+        assert!(reticle_in_range(&player, [90.0, 0.0, 0.0], 0, 0));
     }
 }

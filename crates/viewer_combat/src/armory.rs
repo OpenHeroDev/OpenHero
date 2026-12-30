@@ -3,7 +3,9 @@
 use super::*;
 use crate::spawn_ledger::{Hold, PostRules, SpawnLedger};
 
+mod body_size;
 mod foe_extra;
+pub use body_size::body_radius_cm;
 pub use foe_extra::*;
 
 /// The on-screen names of the abilities the armory read, by id, so the log
@@ -274,6 +276,8 @@ pub struct AreaEnemySpec {
     pub dual_wielding: bool,
     /// The melee weapon the enemy carries, for how it avoids attacks.
     pub blade: sim::Blade,
+    /// How far its body reaches from its centre, in cm.
+    pub body_radius: i32,
     /// What its record says beside its fight.
     pub extra: std::sync::Arc<FoeExtra>,
     /// The ability it uses when its fight ends in peace.
@@ -431,8 +435,9 @@ impl KitReader {
                 &self.catalog,
                 &source,
                 table,
-                &kit,
+                script_names(&kit),
                 weapon_of(class),
+                KitOwner::Player,
             );
         }
         if let Ok(mut kits) = self.player.lock() {
@@ -493,20 +498,58 @@ pub fn weapon_of(class: swtor_combat_data::arsenal::ClassKit) -> &'static str {
     }
 }
 
+/// The action table's weapon value for what an NPC carries. A melee weapon
+/// counts as a lightsaber, and so does an NPC without a weapon. A gun's kind
+/// comes from its model, as the kind that the body holds does.
+pub fn script_weapon(weapons: &swtor_world::appearance::WeaponMeshes) -> &'static str {
+    use swtor_world::clipset::Weapon;
+    let (None, Some(gun)) = (&weapons.melee, &weapons.ranged) else {
+        return Weapon::Saber.table_value();
+    };
+    match viewer_bodies::driven::weapon_from_model(gun, "ranged") {
+        Weapon::Pistol if weapons.ranged_offhand.is_some() => Weapon::DualPistol,
+        kind if viewer_bodies::driven::shoots(kind) => kind,
+        _ => Weapon::Pistol,
+    }
+    .table_value()
+}
+
+/// Whose abilities are given to the effect runner. The runner keeps one set
+/// of scripts for an ability, with the clips and the weapon of the unit that
+/// it was read for. An ability that the player shares with an enemy or a
+/// companion keeps the player's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KitOwner {
+    Player,
+    Other,
+}
+
+/// The abilities whose scripts were read for the player.
+static PLAYER_SCRIPTS: std::sync::Mutex<Option<std::collections::HashSet<AbilityId>>> =
+    std::sync::Mutex::new(None);
+
+/// Each ability of a kit and its record's name, for [`register_kit_clips`].
+fn script_names(kit: &swtor_combat_data::arsenal::Kit) -> impl Iterator<Item = (AbilityId, &str)> {
+    kit.abilities
+        .iter()
+        .map(|(def, name)| (def.id, name.as_str()))
+}
+
 /// Gives the effect runner each of a kit's abilities' scripts, with the
 /// clips their caster animations can play, and gives the body driver the
 /// ability's stun and knockdown animations. Answers how many abilities have
 /// a caster clip.
-pub fn register_kit_clips(
+pub fn register_kit_clips<'a>(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     source: &swtor_world::catalog::InstallSource,
     table: &fmt_swtor::aam::ActionTable,
-    kit: &swtor_combat_data::arsenal::Kit,
+    abilities: impl IntoIterator<Item = (AbilityId, &'a str)>,
     weapon: &str,
+    owner: KitOwner,
 ) -> usize {
     let mut named = 0;
-    for (def, name) in &kit.abilities {
+    for (id, name) in abilities {
         // Extract `PlayStunAnim` and knockdown actions from the ability's `epp`
         // scripts so stuns and knockdowns play their authored SWTOR animations.
         if let Ok(rec_fields) = catalog.fields_by_name(install, name) {
@@ -525,18 +568,27 @@ pub fn register_kit_clips(
                 for act in &parsed.actions {
                     let low = act.action.to_ascii_lowercase();
                     if low.contains("knockdown") || low.contains("knock_down") {
-                        viewer_bodies::driven::set_ability_knockdown(def.id);
+                        viewer_bodies::driven::set_ability_knockdown(id);
                     }
                     if let Some(kind) =
                         swtor_world::clipset::IncapKind::from_action_name(&act.action)
                     {
-                        viewer_bodies::driven::set_ability_stun(def.id, kind);
+                        viewer_bodies::driven::set_ability_stun(id, kind);
                         break 'script_scan;
                     }
                 }
             }
         }
-        if register_script_plans(install, catalog, source, Some(table), def.id, name, weapon) {
+        if register_script_plans(
+            install,
+            catalog,
+            source,
+            Some(table),
+            id,
+            name,
+            weapon,
+            owner,
+        ) {
             named += 1;
         }
     }
@@ -968,7 +1020,15 @@ pub fn prepare_arm(
                 } else {
                     "Saber"
                 };
-                register_kit_clips(&install, &catalog, &source, &table, &fight.kit, weapon);
+                register_kit_clips(
+                    &install,
+                    &catalog,
+                    &source,
+                    &table,
+                    script_names(&fight.kit),
+                    weapon,
+                    KitOwner::Other,
+                );
             }
             action_table = Some(table);
         }
@@ -1296,7 +1356,9 @@ pub fn clip_trigger_times(
 }
 
 /// Gives the effect runner an ability's scripts. Answers whether any of
-/// them plays a caster clip.
+/// them plays a caster clip. The scripts that the player already has for the
+/// ability stay when `owner` is anyone else.
+#[allow(clippy::too_many_arguments)]
 pub fn register_script_plans(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
@@ -1305,6 +1367,7 @@ pub fn register_script_plans(
     id: AbilityId,
     name: &str,
     weapon: &str,
+    owner: KitOwner,
 ) -> bool {
     let plans = ability_script_plans(install, catalog, source, table, name, weapon);
     let clips = plans
@@ -1317,8 +1380,31 @@ pub fn register_script_plans(
             .collect();
         println!("ability scripts {name}: {}", names.join(", "));
     }
+    // Kits are read on several threads, so the lock is held until the scripts
+    // are in.
+    let mut players = PLAYER_SCRIPTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let players = players.get_or_insert_default();
+    match owner {
+        KitOwner::Player => {
+            players.insert(id);
+        }
+        KitOwner::Other if players.contains(&id) => return clips,
+        KitOwner::Other => {}
+    }
     viewer_bodies::fx::set_ability_scripts(id, plans);
     clips
+}
+
+/// The weapon in each weapon slot of the action table's weapon value
+/// `weapon`, for the scripts' weapon checks.
+fn script_weapon_slots(weapon: &str) -> Vec<(i64, i64)> {
+    swtor_world::clipset::Weapon::ALL
+        .into_iter()
+        .find(|w| w.table_value() == weapon)
+        .map(viewer_bodies::driven::weapon_slots)
+        .unwrap_or_default()
 }
 
 /// The scripts an ability can play, with when each starts. The scripts the
@@ -1379,7 +1465,7 @@ pub fn ability_script_plans(
     weapon: &str,
 ) -> Vec<swtor_combat_data::appearance_script::ScriptPlan> {
     use fmt_swtor::gom::epp::{ActorRole, ProjectileTrajectory, Who};
-    use swtor_combat_data::appearance_script::{ScriptPlan, Start, weapon_slots};
+    use swtor_combat_data::appearance_script::{ScriptPlan, Start};
     use swtor_combat_data::fx::{AppearanceHold, AttachTarget, ResolvedFx};
     let Ok(fields) = catalog.fields_by_name(install, name) else {
         return Vec::new();
@@ -1485,9 +1571,6 @@ pub fn ability_script_plans(
             resolved.is_looping = fx.is_looping;
             resolved.appearance_script = script_name.clone();
             resolved.appearance_hold = hold;
-            resolved.projectile_start_offset = (fx.projectile_start_offset * 10.0).clamp(0.0, 20.0);
-            resolved.projectile_near_distance =
-                (fx.projectile_near_distance.unwrap_or(0.0) * 10.0).clamp(0.0, 40.0);
             if fx.projectile_name.is_some() {
                 resolved.projectile_name = fx.projectile_name.clone();
             }
@@ -1585,7 +1668,7 @@ pub fn ability_script_plans(
             effects,
             voices,
             weapons,
-            caster_weapons: weapon_slots(weapon),
+            caster_weapons: script_weapon_slots(weapon),
             gate,
             action_clips,
         });
@@ -3880,51 +3963,16 @@ pub fn spawn_enemy(
     step("names");
     let weapons =
         viewer::appearance::weapon_meshes_for_record(install, &builder.catalog, &fields, "bmf");
-    let weapon = match (&weapons.melee, &weapons.ranged) {
-        (Some(_), _) => "Saber",
-        (None, Some(path)) if path.contains("rifle") => "Rifle",
-        (None, Some(_)) => "Pistol",
-        (None, None) => "Saber",
-    };
     if let Some(table) = &armory.actions {
-        for (def, name) in &kit.abilities {
-            if let Ok(rec_fields) = armory.catalog.fields_by_name(install, name) {
-                let ability = swtor_combat_data::abilities::Ability::from_record(name, &rec_fields)
-                    .with_effects(&source);
-                let scripts: Vec<String> =
-                    ability_script_selection(&rec_fields.fields, &ability, &source)
-                        .into_iter()
-                        .map(|(s, _, _)| s)
-                        .collect();
-                'script_scan: for script_name in &scripts {
-                    let Ok(sfields) = armory.catalog.fields_by_name(install, script_name) else {
-                        continue;
-                    };
-                    let parsed = fmt_swtor::gom::epp::read(&sfields.fields);
-                    for act in &parsed.actions {
-                        let low = act.action.to_ascii_lowercase();
-                        if low.contains("knockdown") || low.contains("knock_down") {
-                            viewer_bodies::driven::set_ability_knockdown(def.id);
-                        }
-                        if let Some(kind) =
-                            swtor_world::clipset::IncapKind::from_action_name(&act.action)
-                        {
-                            viewer_bodies::driven::set_ability_stun(def.id, kind);
-                            break 'script_scan;
-                        }
-                    }
-                }
-            }
-            register_script_plans(
-                install,
-                &armory.catalog,
-                &source,
-                Some(table),
-                def.id,
-                name,
-                weapon,
-            );
-        }
+        register_kit_clips(
+            install,
+            &armory.catalog,
+            &source,
+            table,
+            script_names(&kit),
+            script_weapon(&weapons),
+            KitOwner::Other,
+        );
     }
     if let Some(banks) = &banks {
         step("clips");
@@ -3967,6 +4015,7 @@ pub fn spawn_enemy(
     unit.own_damage = own_damage(&kit);
     unit.dual_wielding = weapons.dual_wielding();
     unit.blade = blade_of_meshes(&weapons);
+    unit.body_radius = body_radius_cm(&source, &fields);
     unit.speed = 12;
     let mut brain = sim::ai::Brain::swtor(
         sim_at,
@@ -4387,6 +4436,7 @@ pub fn arm_area_enemies(
                 unit.own_damage = own_damage(&spec.fight.kit);
                 unit.dual_wielding = spec.dual_wielding;
                 unit.blade = spec.blade;
+                unit.body_radius = spec.body_radius;
                 unit.stats = sim::resolve::Stats::for_npc(
                     spec.fight.toughness.max(0) as u8,
                     spec.fight.armour,
@@ -5009,14 +5059,16 @@ impl EnemyReader {
                 .unwrap_or_else(|| swtor_combat_data::arsenal::display_name(name));
             remember_name(def.id, label);
         }
-        let weapon = match (&weapons.melee, &weapons.ranged) {
-            (Some(_), _) => "Saber",
-            (None, Some(path)) if path.contains("rifle") => "Rifle",
-            (None, Some(_)) => "Pistol",
-            (None, None) => "Saber",
-        };
         if let Some(table) = &armory.actions {
-            register_kit_clips(install, &armory.catalog, source, table, &fight.kit, weapon);
+            register_kit_clips(
+                install,
+                &armory.catalog,
+                source,
+                table,
+                script_names(&fight.kit),
+                script_weapon(&weapons),
+                KitOwner::Other,
+            );
         }
         let (aggro_cm, friend_aggro_cm) = area_enemy_aggro_and_friend_cm(&npc);
         let reach_cm = swtor_combat_data::arsenal::reach(&fight.kit);
@@ -5027,6 +5079,7 @@ impl EnemyReader {
             reach_cm,
             dual_wielding: weapons.dual_wielding(),
             blade: blade_of_meshes(&weapons),
+            body_radius: body_radius_cm(source, &fields),
             extra,
             combat_end,
         }))
@@ -5752,18 +5805,10 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
         let Some((fight, aggro)) = armory.foes.get(record) else {
             continue;
         };
-        let weapons = armory
-            .catalog
-            .fields_by_name(install, record)
-            .ok()
-            .map(|fields| {
-                viewer::appearance::weapon_meshes_for_record(
-                    install,
-                    &armory.catalog,
-                    &fields,
-                    "bmf",
-                )
-            });
+        let fields = armory.catalog.fields_by_name(install, record).ok();
+        let weapons = fields.as_ref().map(|fields| {
+            viewer::appearance::weapon_meshes_for_record(install, &armory.catalog, fields, "bmf")
+        });
         let dual_wielding = weapons.as_ref().is_some_and(|w| w.dual_wielding());
         let blade = weapons.as_ref().map_or(sim::Blade::None, blade_of_meshes);
         let kit = &fight.kit;
@@ -5776,6 +5821,9 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
             install,
         };
         let extra = read_foe_extra(&source, record);
+        let body_radius = fields
+            .as_ref()
+            .map_or(sim::DEFAULT_BODY_RADIUS_CM, |f| body_radius_cm(&source, f));
         // The last look's passives come off before this one's go in.
         g.world.settle(id);
         let health = fight.max_hp;
@@ -5788,6 +5836,7 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
             u.own_damage = own_damage(kit);
             u.dual_wielding = dual_wielding;
             u.blade = blade;
+            u.body_radius = body_radius;
             let mut brain = sim::ai::Brain::swtor(
                 home,
                 kit.bar.clone(),
@@ -5954,6 +6003,7 @@ mod event_pair_tests {
                 reach_cm: 500,
                 dual_wielding: false,
                 blade: sim::Blade::None,
+                body_radius: sim::DEFAULT_BODY_RADIUS_CM,
                 extra: Default::default(),
                 combat_end: None,
             })
@@ -5962,6 +6012,32 @@ mod event_pair_tests {
         cache.insert(fp_key.clone(), make_spec(100_000));
         assert_eq!(cache[&open_key].fight.max_hp, 400_000);
         assert_eq!(cache[&fp_key].fight.max_hp, 100_000);
+    }
+}
+
+#[cfg(test)]
+mod script_weapon_tests {
+    use super::*;
+    use swtor_world::appearance::WeaponMeshes;
+
+    #[test]
+    fn the_scripts_know_every_kind_of_weapon() {
+        let gun = |main: &str, off_hand: Option<&str>| {
+            script_weapon_slots(script_weapon(&WeaponMeshes {
+                ranged: Some(main.into()),
+                ranged_offhand: off_hand.map(str::to_string),
+                ..Default::default()
+            }))
+        };
+        assert_eq!(gun("/art/rifle_a01.gr2", None), vec![(2, 6)]);
+        assert_eq!(gun("/art/pistol_a01.gr2", None), vec![(2, 2)]);
+        assert_eq!(
+            gun("/art/pistol_a01.gr2", Some("/art/pistol_a01.gr2")),
+            vec![(2, 2), (4, 2)]
+        );
+        // The assault cannon has a table value of its own.
+        assert_eq!(script_weapon_slots("BFG"), vec![(2, 8)]);
+        assert_eq!(script_weapon(&WeaponMeshes::default()), "Saber");
     }
 }
 
