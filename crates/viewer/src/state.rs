@@ -28,6 +28,20 @@ pub struct FreeShot {
     pub surface: bool,
 }
 
+/// What lies under the crosshair of the action camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crosshair {
+    /// The place, in Bevy's metres.
+    pub point: Vec3,
+    /// The way the camera looks there, one metre long.
+    pub way: Vec3,
+    /// Whether a wall, the ground or an object is there. Otherwise it is on a
+    /// body, or in the air at the end of a shot's reach.
+    pub surface: bool,
+    /// The body that is there, whoever it is.
+    pub body: Option<EntityId>,
+}
+
 /// Tracks recent directional key taps (W/A/S/D) for optional ESO-style
 /// double-tap Roll Dodge.
 #[derive(Debug, Default, Clone, Copy)]
@@ -387,6 +401,10 @@ pub struct Game {
     /// place under the crosshair, up to the ability's reach. It is `None`
     /// when the latest attack has a target.
     pub free_shot: Option<FreeShot>,
+    /// What lies under the crosshair in this frame. It is `None` outside the
+    /// Action combat style and in the classic camera. The player's weapon and
+    /// the pictures of their shots follow it, whoever the attack strikes.
+    pub crosshair: Option<Crosshair>,
     /// The player's latest attack and the unit it struck, if the attack went
     /// along the crosshair. That unit may be another than the player's target.
     pub struck_along: Option<(play::AbilityId, EntityId)>,
