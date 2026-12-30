@@ -1517,11 +1517,14 @@ pub fn stow_place(
 }
 
 /// The name shared by a basic attack's numbered variants, when `name` is
-/// one: a plain swing (`cb_saber_attack_right_3`), a plain shot
-/// (`cb_rifle_fire_2`), a high deflect (`cb_saber_deflect_high_right_2`) or
-/// a high or low parry (`cb_saber_parry_low_right_3`). The game holds 8
-/// saber swings, 3 rifle shots, 4 high deflects, 5 high parries and 4 low
-/// parries.
+/// one: a plain swing (`cb_saber_attack_right_3`), a high deflect
+/// (`cb_saber_deflect_high_right_2`) or a high or low parry
+/// (`cb_saber_parry_low_right_3`). The game holds 8 saber swings, 4 high
+/// deflects, 5 high parries and 4 low parries.
+///
+/// A gun's numbered shots give nothing, because each is an attack of its
+/// own. `cb_pistol_fire_1` fires one shot and `cb_pistol_fire_4` fires nine,
+/// and the animation network picks the one an ability plays.
 /// Special moves (`cb_saber_sp2_attack_right_12`) are each their own move,
 /// so they give nothing.
 pub fn variant_family(name: &str) -> Option<&str> {
@@ -1553,7 +1556,6 @@ pub fn variant_family(name: &str) -> Option<&str> {
     let plain = matches!(
         kind,
         "attack_right"
-            | "fire"
             | "deflect_high_right"
             | "parry_high_right"
             | "parry_low_right"
@@ -1786,12 +1788,14 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_swings_and_shots_have_variants() {
+    fn only_plain_swings_and_parries_have_variants() {
         assert_eq!(
             variant_family("cb_saber_attack_right_3"),
             Some("cb_saber_attack_right_")
         );
-        assert_eq!(variant_family("cb_rifle_fire_1"), Some("cb_rifle_fire_"));
+        for shot in ["cb_rifle_fire_1", "cb_pistol_fire_3", "cb_2pistol_fire_2"] {
+            assert_eq!(variant_family(shot), None, "{shot}");
+        }
         assert_eq!(
             variant_family("cb_saber_deflect_high_right_1"),
             Some("cb_saber_deflect_high_right_")

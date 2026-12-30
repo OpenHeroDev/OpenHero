@@ -1800,6 +1800,24 @@ fn trace_7_blaster_combat_pipeline() {
         cb_pistol_fire_3.fires
     );
 
+    // Flurry of Bolts plays the clip its network picks, every time.
+    let mut shooter = Driven::new(&mut bank, &env.install, &set, Weapon::Pistol, 1);
+    shooter.ask(Ask::Fight, &mut bank, &env.install, &set);
+    let flurry = ability_id("abl.smuggler.flurry_of_bolts_optimize");
+    for _ in 0..8 {
+        shooter
+            .script_actions
+            .push(viewer_bodies::driven::ScriptAction {
+                who: EntityId(1),
+                ability: flurry,
+                action: "RangeFireRapid".to_string(),
+                choices: Vec::new(),
+            });
+        shooter.ask(Ask::Ability(flurry), &mut bank, &env.install, &set);
+        assert_eq!(shooter.ability_clip.as_deref(), Some("cb_pistol_fire_3"));
+        assert_eq!(shooter.fires.len(), 5);
+    }
+
     // 2. Verify upper-body crossfade + non-locked movement across consecutive shots
     let mut app = build_fx_app(env.install.clone());
     app.init_resource::<Assets<viewer_fx::blaster::BlasterBoltMaterial>>();
