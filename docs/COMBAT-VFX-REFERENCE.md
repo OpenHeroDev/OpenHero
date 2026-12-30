@@ -30,7 +30,7 @@ Every `epp.*` object in `swtor_main_global_1.tor` is the binary GOM form of the 
 | `0x400000008e8e2ce6` | `stepCount` | Int | Total number of steps in `STEPS`. |
 | `0x40000000e9ae6b7a` | `effAppearanceSubSchedules` (`STEPS`) | List<Obj> | Ordered list of steps (1-based index). |
 | `0x40000000e9ae6b74` | `TRIGGERS` | Map<Int, List<Int>> | Caster animation note ID to step numbers (fires once). |
-| `0x40000001abe50c32` | `effAppearanceTriggersRepeatableMap` | Map<Int, List<Int>> | Caster animation note ID to step numbers (fires every time). |
+| `0x40000001abe50c32` | `effAppearanceTriggersRepeatableMap` | Map<Int, Bool> | Step number to yes. A step in this map runs each time its caster animation note arrives. A note step that is not in it runs once. |
 | `0x400000019934ceb1` | `effAppearanceTriggersOnTargetAnimationNote` | Map<Int, List<Int>> | Target animation note ID to step numbers. |
 | `0x40000000e9ae6b75` | `effAppearanceTriggersGuaranteed` | List<Int> | Steps guaranteed to fire if their trigger never arrives before the script ends. |
 | `0x40000001be54e580` | `effAppearanceTriggersOnProjectileCollideByName` | Map<Str, List<Int>> | Projectile name (`effAppParam_ProjectileName`) to step numbers on impact. |

@@ -304,12 +304,13 @@ The `cover_points` example in `crates/cli` prints an area's points and the spots
 
 ### Cover and line of sight
 
-- An enemy has to see a character in cover at a height of 0.8 m. A standing character is seen at 1.5 m. A crate or a low wall between them therefore hides a character who crouches in cover.
+- Sight follows SWTOR's own rules. A standing character is seen at one point, 1.8 m above the ground.
+- A character in cover is seen at two points. At a cover spot they are 1.4 m and 0.5 m above the ground. For a character who crouches in place they are 1.65 m and 0.8 m above the ground.
+- One clear line to either point is enough to see the character. A crate or a low wall therefore hides a character only when it blocks both points.
+- The character in cover looks out from the higher of the two points.
 - An enemy who cannot see the character cannot attack them, and walks to a place with a clear line.
-- The character in cover rises to shoot, so their own attacks use the full height of 1.5 m.
-- Allies see and heal a character in cover as if they stood.
+- The same rules decide whom the character in cover can attack, and whether an ally can see and heal them.
 - This works in all three combat styles and for every unit in cover.
-- The height of 0.8 m is inferred. SWTOR's files do not name one.
 
 ### Taking cover
 
@@ -323,9 +324,9 @@ The `cover_points` example in `crates/cli` prints an area's points and the spots
 
 ### Protection
 
-- A spot gives 20% more defense against Ranged attacks that come from its front.
-- That bonus adds to the one from Hold Position, which SWTOR's own cover effect gives from every side.
-- Crouching in place gives the player only what SWTOR's own cover effect gives, so the 20% needs Hold Position.
+- Cover follows SWTOR's rule for its defense bonus. Snipers and Gunslingers with Hold Position have 20% more defense against Ranged attacks while they are in cover, from every side.
+- Other player characters get no extra defense from cover. A cover spot adds none of its own.
+- Enemies and companions in cover always have the 20%.
 - Attacks marked in SWTOR's data as ignoring cover ignore all of this.
 - A character in cover cannot be leapt to or pulled, and damage does not push their casts back.
 
