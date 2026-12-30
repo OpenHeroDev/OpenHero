@@ -192,7 +192,7 @@ The code for bodies is in `crates/viewer_fx/src/blaster_marks.rs`, and the code 
 ### Marks on walls, floors and objects
 
 - Every shot of a gun that ends at a surface leaves one mark. That includes a bolt that misses its target and a shot without a target.
-- Grenades and Force powers leave no mark, because the user of the power holds no gun or the projectile ends at a place on the ground.
+- Grenades and Force powers leave no mark, because they are not ranged weapon attacks.
 - The mark is cut out of the triangles that are drawn there, as a lightsaber's burn is. It does not hang past an edge, and it goes when its object goes.
 - Things without collision, such as some fences and small decorations, take no mark, because bolts fly through them.
 - Walls, floors and objects together hold at most 64 marks. A shot that ends more than 40 m from the camera leaves none.

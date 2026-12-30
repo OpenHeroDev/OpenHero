@@ -215,15 +215,21 @@ pub fn mark_surfaces(
         state.drawn = None;
         state.clear();
     }
+    let game = game.as_deref();
     let on = game.is_none_or(|g| g.menu.gameplay.graphics.blaster_marks);
+    // Grenades and Force powers fly too, and burn no hole.
+    let shot = |ability| {
+        game.and_then(|g| g.world.ability(ability))
+            .is_none_or(|a| a.attack == sim::resolve::Attack::Ranged)
+    };
     let area = walk.as_ref().map(|w| w.collision.as_ref());
     let now = time.elapsed_secs();
     if let Some(area) = area.filter(|a| on && !a.is_empty()) {
         state.expire(now, area);
         let eye = camera.iter().next().map(GlobalTransform::translation);
         for ev in &struck {
-            // Grenades and Force powers fly too, and burn no hole.
-            let gun = ev.projectile_name == BATCHED_BOLT || crate::fx::holds_gun(ev.caster);
+            let gun = ev.projectile_name == BATCHED_BOLT
+                || crate::fx::holds_gun(ev.caster) && shot(ev.ability);
             if gun && eye.is_none_or(|eye| eye.distance_squared(ev.position) <= RANGE * RANGE) {
                 state.burn(ev.position, ev.direction, now, area);
             }
