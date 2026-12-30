@@ -13,6 +13,7 @@ use crate::display_object::{
 use crate::frame_lifecycle::FramePhase;
 use crate::string::{AvmString, StringContext};
 use crate::tag_utils::SwfSlice;
+use fnv::FnvHashMap;
 use gc_arena::{Collect, Gc, Mutation};
 use std::borrow::Cow;
 use swf::avm1::read::Reader;
@@ -45,6 +46,57 @@ impl<'gc> GlobalEnv<'gc> {
             prototypes,
             constructor_registry: PropertyMap::new(),
         }
+    }
+}
+
+/// OpenHero patch: what an object's `_visible` and its parents mean for its
+/// frames.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClipDisplay {
+    /// The object and all of its parents are visible.
+    Shown,
+    /// The object or one of its parents is invisible.
+    Hidden,
+    /// The object is a mask or is inside one. A mask cuts the picture whether
+    /// it is visible or not, and so does everything inside it.
+    InMask,
+}
+
+/// OpenHero patch: finds the [`ClipDisplay`] of `object`. `parents` keeps the
+/// answer for each parent, so that the many clips of one window ask only once.
+/// `parents` must not outlive the frame, because its keys are addresses.
+fn clip_display(
+    object: DisplayObject<'_>,
+    parents: &mut FnvHashMap<usize, ClipDisplay>,
+) -> ClipDisplay {
+    // A mask set with `setMask` is drawn together with the clip that it cuts,
+    // which can be anywhere, so the mask's own parents do not matter.
+    if object.maskee().is_some() {
+        return ClipDisplay::InMask;
+    }
+
+    let above = match object.parent() {
+        Some(parent) if parent.as_stage().is_none() => {
+            let key = parent.as_ptr() as usize;
+            match parents.get(&key) {
+                Some(&known) => known,
+                None => {
+                    let found = clip_display(parent, parents);
+                    parents.insert(key, found);
+                    found
+                }
+            }
+        }
+        // A level, or a clip without a parent, has only its own `_visible`.
+        _ => ClipDisplay::Shown,
+    };
+
+    match above {
+        ClipDisplay::Hidden | ClipDisplay::InMask => above,
+        // The mask of a clip layer is drawn whenever its parent is drawn.
+        ClipDisplay::Shown if object.clip_depth() > 0 => ClipDisplay::InMask,
+        ClipDisplay::Shown if object.visible() => ClipDisplay::Shown,
+        ClipDisplay::Shown => ClipDisplay::Hidden,
     }
 }
 
@@ -91,6 +143,11 @@ pub struct Avm1<'gc> {
     /// the next frame has to look for it.
     pending_removals: bool,
 
+    /// OpenHero patch: the working memory of `clip_display`. It is empty
+    /// between frames and is kept only to save its allocation.
+    #[collect(require_static)]
+    clip_display_parents: FnvHashMap<usize, ClipDisplay>,
+
     /// If getBounds / getRect is called on a MovieClip with invalid bounds and the
     /// target space is identical to the origin space, but the target is not the
     /// MovieClip itself, the call can return either the default invalid rectangle
@@ -131,6 +188,7 @@ impl<'gc> Avm1<'gc> {
             has_mouse_listener: false,
             clip_exec_list: None,
             pending_removals: false,
+            clip_display_parents: FnvHashMap::default(),
 
             use_new_invalid_bounds_value: false,
             lazy_initialized_prototypes: Vec::new(),
@@ -506,6 +564,32 @@ impl<'gc> Avm1<'gc> {
         }
     }
 
+    /// OpenHero patch: whether the movie asked for hidden clips to stand
+    /// still, which SWTOR's movies do with `_global.noInvisibleAdvance = true`.
+    /// The value is read from the `_global` that the root movie sees, and no
+    /// script runs for it. Only a player with the Scaleform load order looks
+    /// at it.
+    fn hidden_clips_stand_still(context: &mut UpdateContext<'gc>) -> bool {
+        if !context.stage.scaleform_load_order() {
+            return false;
+        }
+        let Some(root) = context.stage.root_clip() else {
+            return false;
+        };
+        // A root without a real movie has version 0, which cannot run scripts.
+        if root.swf_version() == 0 {
+            return false;
+        }
+
+        let activation =
+            Activation::from_nothing(context, ActivationIdentifier::root("[Hidden clips]"), root);
+        let name = AvmString::new_ascii_static(activation.gc(), b"noInvisibleAdvance");
+        activation
+            .global_object()
+            .get_data(name, &activation)
+            .is_some_and(|value| value.as_bool(activation.swf_version()))
+    }
+
     // Run a single frame.
     #[instrument(level = "debug", skip_all)]
     pub fn run_frame(context: &mut UpdateContext<'gc>) {
@@ -516,6 +600,13 @@ impl<'gc> Avm1<'gc> {
         // would ordinarily be phased is instead run all at once in whatever order
         // the SWF requests it.
         *context.frame_phase = FramePhase::Idle;
+
+        // OpenHero patch: as in Scaleform, a clip that is hidden, or is inside
+        // a hidden clip, gets no enterFrame event and its timeline stands
+        // still, if the movie asked for it. The clip stays in the list and
+        // goes on from the same frame once it is shown.
+        let stand_still = Self::hidden_clips_stand_still(context);
+        let mut parents = std::mem::take(&mut context.avm1.clip_display_parents);
 
         // AVM1 execution order is determined by the global execution list, based on instantiation order.
         let mut prev: Option<MovieClip<'gc>> = None;
@@ -531,10 +622,20 @@ impl<'gc> Avm1<'gc> {
                 }
                 clip.set_next_avm1_clip(context.gc(), None);
             } else {
-                clip.run_frame_avm1(context);
+                // A clip that has not run yet always runs, because its first
+                // run sends onLoad and places its first frame.
+                let skip = stand_still
+                    && clip.initialized()
+                    && clip_display(clip.into(), &mut parents) == ClipDisplay::Hidden;
+                if !skip {
+                    clip.run_frame_avm1(context);
+                }
                 prev = Some(clip);
             }
         }
+
+        parents.clear();
+        context.avm1.clip_display_parents = parents;
 
         // Fire "onLoadInit" events and remove completed movie loaders.
         context
