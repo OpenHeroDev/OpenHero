@@ -515,6 +515,7 @@ mod tests {
                 critical: false,
                 shielded: false,
                 absorbed: 0,
+                periodic: false,
             },
             Event::Hit {
                 by: player,
@@ -524,6 +525,7 @@ mod tests {
                 critical: true,
                 shielded: true,
                 absorbed: 0,
+                periodic: false,
             },
             Event::Hit {
                 by: enemy,
@@ -533,6 +535,7 @@ mod tests {
                 critical: false,
                 shielded: false,
                 absorbed: 0,
+                periodic: false,
             },
             Event::Healed {
                 by: player,
@@ -619,6 +622,7 @@ mod tests {
                 critical: false,
                 shielded: false,
                 absorbed: 0,
+                periodic: false,
             },
             Event::Healed {
                 by: player,
@@ -650,6 +654,7 @@ mod tests {
                 critical: false,
                 shielded: false,
                 absorbed: 0,
+                periodic: false,
             },
             Event::Healed {
                 by: player,

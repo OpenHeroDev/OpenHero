@@ -5145,6 +5145,7 @@ dependencies = [
  "sim",
  "store",
  "swf",
+ "swtor_combat_data",
  "swtor_prep",
  "swtor_world_facade",
  "tor_vfs",

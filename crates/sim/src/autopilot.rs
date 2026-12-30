@@ -72,13 +72,14 @@ pub fn plan(w: &World, me: EntityId, suggested: Option<AbilityId>, basic: Abilit
     }
     let reach = suggested
         .and_then(|a| w.ability(a))
-        .map(|d| d.range)
+        .map(|d| w.reach_of(me, d))
         .filter(|r| *r > 0)
-        .or_else(|| w.ability(basic).map(|d| d.range))
+        .or_else(|| w.ability(basic).map(|d| w.reach_of(me, d)))
         .unwrap_or(0);
     let approach = (reach * 85 / 100).max(50);
-    let goal = w.unit(t).unwrap().position;
-    if dist2(unit.position, goal) > (approach as i64).pow(2) {
+    let foe = w.unit(t).unwrap();
+    let goal = foe.position;
+    if !unit.reaches(foe, approach) {
         let (dx, dy) = (
             (goal[0] - unit.position[0]) as i64,
             (goal[1] - unit.position[1]) as i64,

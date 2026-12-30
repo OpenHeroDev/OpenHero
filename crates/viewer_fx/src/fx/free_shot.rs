@@ -10,16 +10,16 @@
 use std::sync::{Arc, OnceLock};
 
 use bevy::prelude::*;
-use fmt_swtor::gom::epp::{ActorRole, PlayFx, Script, Who};
+use fmt_swtor::gom::epp::{ActorRole, PlayFx, RollCmd, Script, Who};
 use play::{AbilityId, EntityId};
 use sim::World;
-use swtor_combat_data::appearance_script::{EffResult, ScriptPlan, Start};
+use swtor_combat_data::appearance_script::{Context, EffResult, Run, ScriptPlan, Start};
 use swtor_combat_data::fx::{NodeRef, Placement, ResolvedFx};
 use swtor_prep::combat::{Activating, Activation};
 use viewer::state::FreeShot;
 
-/// SWTOR's generic impact of a blaster shot on surroundings. It has sparks,
-/// smoke and a sound, and no burn mark.
+/// SWTOR's generic impact of a blaster shot on surroundings. It has two
+/// flashes, two bursts of sparks and a sound. It has no smoke and no burn mark.
 const BLASTER_IMPACT: &str = "233";
 
 /// How far in front of the surface an impact plays, in metres, so that its
@@ -41,15 +41,11 @@ pub(super) fn on_target(role: Option<ActorRole>) -> bool {
     )
 }
 
-fn launches(cmd: &PlayFx) -> bool {
-    cmd.projectile_speed.is_some() || cmd.projectile_constant_time.is_some()
-}
-
 /// Whether a script that plays when an attack lands still plays without a
 /// target. It does when it launches the shot or moves the caster. Any other
 /// such script only shows what happens to the target.
 pub(super) fn plays_landing(script: &Script) -> bool {
-    script.effects.iter().any(launches)
+    script.effects.iter().any(PlayFx::is_projectile)
         || script
             .actions
             .iter()
@@ -65,7 +61,7 @@ pub(super) fn plays(cmd: &PlayFx, fx: &ResolvedFx, start: Start, shot: FreeShot)
     if on_target(from) || cmd.fx_caster == Some(Who::Target) {
         return false;
     }
-    if launches(cmd) {
+    if cmd.is_projectile() {
         return true;
     }
     let at_target = on_target(to) || cmd.fx_target == Some(Who::Target);
@@ -87,6 +83,18 @@ pub(super) fn plays(cmd: &PlayFx, fx: &ResolvedFx, start: Start, shot: FreeShot)
     // What is left stands on the target. A landing script shows its hit that
     // way.
     start != Start::Hit && !stands_on_target(fx)
+}
+
+/// Whether a part of the effect sits on the caster or comes from there.
+pub(super) fn uses_caster(fx: &ResolvedFx) -> bool {
+    let from = |p: &Placement| p.attach == NodeRef::Caster || p.start == NodeRef::Caster;
+    reaches_out(fx)
+        || fx.dummies.iter().any(|n| from(&n.place))
+        || fx.emitters.iter().any(|n| from(&n.place))
+        || fx.models.iter().any(|n| from(&n.place))
+        || fx.projectors.iter().any(|n| from(&n.place))
+        || fx.lights.iter().any(|n| from(&n.place))
+        || fx.sounds.iter().any(|n| from(&n.place))
 }
 
 /// Whether an effect goes from the caster to the target, as lightning, a beam
@@ -122,7 +130,8 @@ pub(super) fn in_front(from: Vec3, at: Vec3) -> Vec3 {
 
 /// The effect of a shot that strikes a wall or the ground. The ability's own
 /// scripts name it. A gun whose script names none plays SWTOR's generic one.
-/// The effect never leaves a mark on the surface.
+/// The effect never leaves a mark on the surface. Each shot rolls the variables
+/// that the effect reads.
 pub(super) fn impact(
     plans: &[Arc<ScriptPlan>],
     projectile: &str,
@@ -130,12 +139,47 @@ pub(super) fn impact(
     install: Option<&tor_vfs::Install>,
 ) -> Option<ResolvedFx> {
     let mut fx = match named_impact(plans, projectile) {
-        Some(fx) => (*fx).clone(),
+        Some((plan, effect, fx)) => {
+            let run = roll_for(&plan.script, effect);
+            match super::script::rolled_params(&plan.script, effect, &run) {
+                Some(params) => super::script::with_params(plan, effect, fx, &params, install),
+                None => (**fx).clone(),
+            }
+        }
         None if gun => generic_impact(install?)?,
         None => return None,
     };
     fx.projectors.clear();
     Some(fx)
+}
+
+/// A run that only rolls the variables which the command `effect` reads. A shot
+/// at the surroundings has no run of its script that hears it arrive. The rolls
+/// of the command's own step come last, so their values stay.
+fn roll_for(script: &Script, effect: usize) -> Run {
+    let read = |name: &str| {
+        script
+            .rolled_params
+            .iter()
+            .any(|p| p.effect == effect && p.var_name.eq_ignore_ascii_case(name))
+    };
+    let mut rolls: Vec<&RollCmd> = script.rolls.iter().filter(|r| read(&r.var_name)).collect();
+    rolls.sort_by_key(|r| r.step == script.effects[effect].step);
+    let only_rolls = Script {
+        steps: 1,
+        rolls: rolls
+            .into_iter()
+            .map(|r| RollCmd {
+                step: 1,
+                trigger: None,
+                ..r.clone()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut run = Run::new(&only_rolls);
+    run.start(&only_rolls, &Context::default());
+    run
 }
 
 fn generic_impact(install: &tor_vfs::Install) -> Option<ResolvedFx> {
@@ -148,12 +192,17 @@ fn generic_impact(install: &tor_vfs::Install) -> Option<ResolvedFx> {
 /// projectile's arrival plays in the world. A step for this projectile comes
 /// before a step for another one, and a step for a miss comes before a step
 /// for a hit, because a shot that misses its target strikes the surroundings.
-/// A step for a parry or a deflection does not count.
-fn named_impact(plans: &[Arc<ScriptPlan>], projectile: &str) -> Option<Arc<ResolvedFx>> {
-    let mut best: Option<(u8, &Arc<ResolvedFx>)> = None;
+/// A step for a parry or a deflection does not count. The answer has the
+/// script, the effect's place in it, and the effect.
+fn named_impact<'a>(
+    plans: &'a [Arc<ScriptPlan>],
+    projectile: &str,
+) -> Option<(&'a ScriptPlan, usize, &'a Arc<ResolvedFx>)> {
+    let mut best: Option<(u8, (&ScriptPlan, usize, &Arc<ResolvedFx>))> = None;
     for plan in plans.iter().filter(|p| p.start != Start::End) {
+        let plan: &ScriptPlan = plan;
         let script = &plan.script;
-        for (cmd, fx) in script.effects.iter().zip(&plan.effects) {
+        for (i, (cmd, fx)) in script.effects.iter().zip(&plan.effects).enumerate() {
             let Some(fx) = fx else { continue };
             if !cmd.on_projectile_hit || cmd.fx_target_role != Some(ActorRole::World) {
                 continue;
@@ -173,11 +222,11 @@ fn named_impact(plans: &[Arc<ScriptPlan>], projectile: &str) -> Option<Arc<Resol
                 });
             let score = result + 2 * u8::from(own);
             if best.is_none_or(|(b, _)| score > b) {
-                best = Some((score, fx));
+                best = Some((score, (plan, i, fx)));
             }
         }
     }
-    best.map(|(_, fx)| fx.clone())
+    best.map(|(_, found)| found)
 }
 
 /// Whether the conditions of `step` let it run for a hit with this result.
@@ -323,6 +372,8 @@ mod tests {
             fx_target_role: Some(to),
             caster_bone: None,
             target_bone: None,
+            caster_bone_var: None,
+            target_bone_var: None,
             on_projectile_hit: false,
             on_appearance_end: false,
             projectile_speed: None,
@@ -332,6 +383,7 @@ mod tests {
             projectile_name: None,
             projectile_constant_time: None,
             projectile_start_offset: 0.0,
+            projectile_server_time: false,
         }
     }
 
@@ -346,6 +398,7 @@ mod tests {
     fn on_the_body() -> ResolvedFx {
         ResolvedFx {
             dummies: vec![swtor_combat_data::fx::ResolvedDummy {
+                spin: None,
                 place: Placement {
                     attach: NodeRef::Target,
                     ..Default::default()
@@ -486,6 +539,53 @@ mod tests {
         assert_eq!(name("attackBolt").as_deref(), Some("miss"));
         let only_body = plan(vec![], vec![arrival(ActorRole::Target, 4)], &["body"]);
         assert!(impact(&only_body, "attackBolt", false, None).is_none());
+    }
+
+    #[test]
+    fn each_impact_rolls_the_variables_its_effect_reads() {
+        use fmt_swtor::gom::epp::RolledParam;
+        let roll = |step, choices: &[(&str, i64)]| RollCmd {
+            var_name: "varPower".into(),
+            choices: choices.iter().map(|(v, w)| ((*v).into(), *w)).collect(),
+            step,
+            trigger: None,
+        };
+        let hit = PlayFx {
+            params: vec![("POWER".into(), "1".into())],
+            ..arrival(ActorRole::World, 1)
+        };
+        let mut base = ResolvedFx::default();
+        base.apply_params(&hit.params);
+        let plans = [Arc::new(ScriptPlan {
+            name: "epp.shot".into(),
+            start: Start::Hit,
+            script: Script {
+                steps: 2,
+                effects: vec![hit],
+                rolls: vec![roll(1, &[("1", 1), ("2", 1)]), roll(2, &[("9", 1)])],
+                rolled_params: vec![RolledParam {
+                    effect: 0,
+                    param: 0,
+                    var_name: "varPower".into(),
+                }],
+                ..Default::default()
+            },
+            effects: vec![Some(Arc::new(base))],
+            voices: Vec::new(),
+            weapons: Vec::new(),
+            caster_weapons: Vec::new(),
+            gate: None,
+            action_clips: Vec::new(),
+        })];
+        let mut seen = [0; 2];
+        for _ in 0..200 {
+            let fx = impact(&plans, "attackBolt", true, None).unwrap();
+            assert_eq!(fx.condition_values.len(), 1);
+            // The roll of another step never decides.
+            let power: usize = fx.condition_values[0].1.parse().unwrap();
+            seen[power - 1] += 1;
+        }
+        assert!(seen.iter().all(|n| *n > 60), "{seen:?}");
     }
 
     #[test]

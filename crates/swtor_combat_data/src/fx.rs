@@ -81,6 +81,10 @@ pub struct Placement {
     pub attach_position: [f32; 3],
     /// Degrees: x pitch, y yaw, z roll.
     pub attach_rotation: [f32; 3],
+    /// A turn that OpenHero adds to a free node, as a quaternion (x, y, z, w).
+    /// The sparks of an impact have one, which takes straight up to the way
+    /// they fly.
+    pub turn: Option<[f32; 4]>,
     pub start: NodeRef,
     pub start_bones: Vec<String>,
     /// Metres, in world space.
@@ -105,6 +109,7 @@ impl Default for Placement {
             attach_bones: Vec::new(),
             attach_position: [0.0; 3],
             attach_rotation: [0.0; 3],
+            turn: None,
             start: NodeRef::None,
             start_bones: Vec::new(),
             start_offset: [0.0; 3],
@@ -151,6 +156,7 @@ impl Placement {
             attach_bones: bone_list(&p.attach_bone),
             attach_position: m(p.attach_position),
             attach_rotation: p.attach_rotation,
+            turn: None,
             start: NodeRef::parse(&p.start_loc),
             start_bones: bone_list(&p.start_loc_bone),
             start_offset: m(p.start_loc_offset),
@@ -390,6 +396,9 @@ fn parse_follow_axis_mode(raw: &str) -> FollowAxisMode {
 pub struct ResolvedDummy {
     /// Where the node sits (see [`Placement`]).
     pub place: Placement,
+    /// `DeltaRotation3D` of its file: how fast it turns around its own axes, in
+    /// radians per second.
+    pub spin: Option<fmt_swtor::fxparam::VectorParam>,
     pub name: String,
     /// The node's start conditions, checked when it starts.
     pub gate: fxspec::StartGate,
@@ -584,6 +593,13 @@ pub struct ResolvedEmitter {
 }
 
 impl ResolvedEmitter {
+    /// Whether this is a burst of sparks. SWTOR names its spark files so.
+    pub fn is_sparks(&self) -> bool {
+        self.tree
+            .as_ref()
+            .is_some_and(|tree| tree.path.to_ascii_lowercase().contains("spark"))
+    }
+
     /// Updates `_fxParticleLifeSpanModifier` when a play-time binding sets that field.
     pub fn set_lifespan_modifier(&mut self, modifier: f32) {
         self.lifespan_modifier = modifier;
@@ -1035,8 +1051,6 @@ pub struct ResolvedFx {
     pub is_looping: bool,
     /// Forward launch offset in metres (from `epp` `projectileStartOffset`).
     pub projectile_start_offset: f32,
-    /// Proximity trigger radius in metres (from `epp` `NearDistance`, key 49).
-    pub projectile_near_distance: f32,
     /// Optional named projectile handle (from `epp` `ProjectileName`, key 53).
     pub projectile_name: Option<String>,
     /// True when this effect represents a blaster bolt that can use the batched blaster fast path.
@@ -1054,6 +1068,12 @@ pub struct ResolvedFx {
     pub caster_override: Option<AttachTarget>,
     /// Optional `epp` role override for the `.fxspec`'s `TARGET` slot (`Enum(27)`).
     pub target_override: Option<AttachTarget>,
+    /// The command plays the effect in the world and not on somebody, as an
+    /// impact on the surroundings.
+    pub on_world: bool,
+    /// The number of the body that an effect in the world is on, when a shot
+    /// reached another body than its target.
+    pub on_body: Option<u32>,
     pub groups: Vec<ResolvedGroup>,
     pub dummies: Vec<ResolvedDummy>,
     pub emitters: Vec<ResolvedEmitter>,
@@ -1078,6 +1098,45 @@ pub struct ResolvedFx {
 }
 
 impl ResolvedFx {
+    /// Whether the effect draws something at `end`. Sounds and lights alone do
+    /// not count. A node that hangs from another node is where that one is, and
+    /// a node without a place starts at the caster.
+    pub fn draws_at(&self, end: AttachTarget) -> bool {
+        fn spot(place: &Placement) -> &NodeRef {
+            match place.attach {
+                NodeRef::None => &place.start,
+                _ => &place.attach,
+            }
+        }
+        let mut spots: Vec<(&str, &NodeRef)> = Vec::new();
+        spots.extend(self.dummies.iter().map(|n| (&*n.name, spot(&n.place))));
+        spots.extend(self.lights.iter().map(|n| (&*n.name, spot(&n.place))));
+        let bodies = spots.len();
+        spots.extend(self.emitters.iter().map(|n| (&*n.name, spot(&n.place))));
+        spots.extend(self.models.iter().map(|n| (&*n.name, spot(&n.place))));
+        spots.extend(self.projectors.iter().map(|n| (&*n.name, spot(&n.place))));
+        spots.extend(self.lightning.iter().map(|n| (&*n.name, spot(&n.place))));
+        spots[bodies..].iter().any(|&(_, at)| {
+            let mut at = at;
+            // The limit ends a chain of nodes that hang from each other.
+            for _ in 0..16 {
+                match at {
+                    NodeRef::Caster | NodeRef::None => return end == AttachTarget::Caster,
+                    NodeRef::Target => return end == AttachTarget::Target,
+                    NodeRef::Node(parent) => {
+                        let up = spots.iter().find(|(n, _)| n.eq_ignore_ascii_case(parent));
+                        // A node whose parent is missing goes to the target.
+                        let Some((_, up)) = up else {
+                            return end == AttachTarget::Target;
+                        };
+                        at = *up;
+                    }
+                }
+            }
+            false
+        })
+    }
+
     /// Keeps only one blade's share of a weapon's effect. `takes` tells
     /// whether the blade plays a node placed at one of the given points of the
     /// weapon. A node that hangs from another node goes where that one goes,
@@ -1167,13 +1226,35 @@ impl ResolvedFx {
         }
     }
 
+    /// Whether a part of the effect is a burst of sparks.
+    pub fn has_sparks(&self) -> bool {
+        self.emitters.iter().any(ResolvedEmitter::is_sparks)
+    }
+
+    /// Takes the sparks out of the effect. What is left still flashes and
+    /// sounds. The nodes stay, because others may hang from them.
+    pub fn remove_sparks(&mut self) {
+        for e in self.emitters.iter_mut().filter(|e| e.is_sparks()) {
+            e.tree = None;
+        }
+    }
+
+    /// Turns the sparks, and nothing else, by a quaternion (x, y, z, w).
+    pub fn turn_sparks(&mut self, turn: [f32; 4]) {
+        for e in self.emitters.iter_mut().filter(|e| e.is_sparks()) {
+            e.place.turn = Some(turn);
+        }
+    }
+
     /// Applies a `fxhuecolors.tbl` color gradient to every emitter, model,
     /// projector, light, and lightning node that requests hueing.
     pub fn apply_hue(&mut self, curve: &Curve<[f32; 4]>) {
         let stops = crate::fx_hue::gradient_to_particle_hues(curve);
         let light_rgb = crate::fx_hue::gradient_light_rgb(curve);
         for e in &mut self.emitters {
-            if e.emitter_use_hue && e.hue_ramp.is_none() {
+            // The weapon's colour wins over the ramp in the particle file, as
+            // in the client. The ramps of the bolts are grey.
+            if e.emitter_use_hue {
                 e.hue_ramp = Some(curve.clone());
                 e.particle_hues = stops;
             }
@@ -1227,7 +1308,7 @@ impl ResolvedFx {
             }
         }
         for z in &mut self.lightning {
-            if z.use_hue && z.spec.hue_ramp.is_none() {
+            if z.use_hue {
                 z.hue_stops = Some(stops);
             }
         }
@@ -1625,9 +1706,27 @@ fn tile_rate(rate: f32) -> f32 {
     }
 }
 
-/// Builds a lightweight moving projectile [`ResolvedFx`] for `epp`
-/// `COMMAND_KIND = 7` (`LAUNCH_PROJECTILE`) entries whose projectile name
-/// (such as `"blaster_bolt"`) has no standalone `.fxspec` file.
+/// The colour of every shot that OpenHero made up. SWTOR draws nothing like
+/// it, so a neon pink shot shows that something is missing.
+pub const STAND_IN_COLOR: [f32; 4] = [1.0, 0.0, 0.55, 1.0];
+
+/// Whether `kind` names a projectile that SWTOR flies unseen. A projectile
+/// command without an effect names only the model of its carrier. Both rows of
+/// the item appearance table that these commands can name hold an empty point
+/// model.
+pub fn is_unseen_carrier(kind: &str) -> bool {
+    let kind = kind.trim();
+    kind.is_empty()
+        || kind.eq_ignore_ascii_case("blaster_bolt")
+        || kind.eq_ignore_ascii_case("blaster_critbolt")
+}
+
+/// Builds the carrier of a projectile whose `kind` has no effect file.
+///
+/// A projectile without an effect ([`is_unseen_carrier`]) draws nothing, as in
+/// SWTOR. It still flies, so its arrival brings the hit. Another effect of the
+/// same script shows the shot. Any other `kind` names an effect that could not
+/// be read, and a neon pink glow stands in for it.
 pub fn resolve_projectile_fallback(
     kind: &str,
     source_bone: &str,
@@ -1635,16 +1734,6 @@ pub fn resolve_projectile_fallback(
     speed: f32,
     arc: f32,
 ) -> ResolvedFx {
-    let lower = kind.to_ascii_lowercase();
-    let tint = if lower.contains("ice") || lower.contains("cryo") || lower.contains("ion") {
-        [0.35, 0.85, 1.0, 1.0]
-    } else if lower.contains("acid") || lower.contains("poison") || lower.contains("corrosive") {
-        [0.45, 1.0, 0.3, 1.0]
-    } else if lower.contains("force") || lower.contains("lightning") {
-        [0.65, 0.5, 1.0, 1.0]
-    } else {
-        [1.0, 0.65, 0.25, 1.0]
-    };
     // Defensive divisor guard: preserve any positive authored speed, falling
     // back to 10 m/s only when speed <= 0 so `12.0 / speed_m` stays finite.
     let speed_m = if speed > 0.0 {
@@ -1656,10 +1745,11 @@ pub fn resolve_projectile_fallback(
         name: format!("proj:{kind}"),
         master_name: "epp_proj_master".to_string(),
         projectile_name: Some(kind.to_string()),
-        is_blaster_bolt: lower.contains("blaster"),
+        is_blaster_bolt: kind.to_ascii_lowercase().contains("blaster"),
         ..Default::default()
     };
     out.dummies.push(ResolvedDummy {
+        spin: None,
         place: Placement {
             attach: NodeRef::Caster,
             attach_bones: bone_list(source_bone),
@@ -1723,6 +1813,9 @@ pub fn resolve_projectile_fallback(
             rotate_with_arc: true,
         });
     }
+    if is_unseen_carrier(kind) {
+        return out;
+    }
     out.emitters.push(ResolvedEmitter {
         tree: None,
         particle_fx: None,
@@ -1785,7 +1878,7 @@ pub fn resolve_projectile_fallback(
             cycle_duration: None,
         },
         base_scale: [1.0, 1.0],
-        color: Curve::constant(tint),
+        color: Curve::constant(STAND_IN_COLOR),
         emitter_use_hue: false,
         use_particle_hueing: false,
         hue_ramp: None,
@@ -2650,6 +2743,10 @@ where
                         raw_local_pos
                     };
                 out.dummies.push(ResolvedDummy {
+                    spin: emitter_prt.as_ref().and_then(|p| {
+                        fmt_swtor::fxparticle::ParticleSpec::from_properties(&p.properties)
+                            .delta_rotation_3d
+                    }),
                     place: Placement::from_node(&e.placement, true),
                     gate: e.gate.clone(),
                     name: e.name.clone(),
@@ -3532,6 +3629,7 @@ where
             f.name.clone()
         };
         out.dummies.push(ResolvedDummy {
+            spin: None,
             place: Placement {
                 attach: NodeRef::parse(&f.attach_to),
                 attach_bones: bone_list(&f.attach_bone),
@@ -4655,6 +4753,53 @@ mod tests {
         assert!((slow.dummies[0].speed - 5.0).abs() < 1e-5);
         let zero = resolve_projectile_fallback("missile", "fx_muzzle", "vfx_aim01", 0.0, 0.1);
         assert!((zero.dummies[0].speed - 10.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_projectile_without_an_effect_flies_unseen() {
+        for kind in ["blaster_bolt", "Blaster_CritBolt", " "] {
+            let fx = resolve_projectile_fallback(kind, "fx_muzzle", "vfx_aim01", 4.0, 0.5);
+            assert!(fx.emitters.is_empty() && fx.models.is_empty(), "{kind}");
+            assert!(fx.lights.is_empty() && fx.sounds.is_empty(), "{kind}");
+            assert!(!fx.draws_at(AttachTarget::Caster), "{kind}");
+            // The carrier itself keeps its flight.
+            assert_eq!(fx.dummies.len(), 1);
+            assert!((fx.dummies[0].speed - 40.0).abs() < 1e-5);
+            assert_eq!(fx.dummies[0].target_bone, "vfx_aim01");
+            assert_eq!(fx.arcs.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_missing_projectile_effect_shows_a_pink_stand_in() {
+        for kind in ["ice_shard", "abilities/all/not_there"] {
+            let fx = resolve_projectile_fallback(kind, "fx_muzzle", "vfx_aim01", 4.0, 0.0);
+            assert_eq!(fx.emitters.len(), 1);
+            assert_eq!(fx.emitters[0].color.sample(0.5), STAND_IN_COLOR);
+        }
+    }
+
+    #[test]
+    fn an_effect_draws_at_the_end_its_nodes_hang_from() {
+        // The glow of the stand-in hangs from a node at the caster.
+        let mut fx = resolve_projectile_fallback("missile", "fx_muzzle", "vfx_aim01", 4.0, 0.0);
+        assert!(fx.draws_at(AttachTarget::Caster));
+        assert!(!fx.draws_at(AttachTarget::Target));
+        fx.dummies[0].place.attach = NodeRef::Target;
+        assert!(!fx.draws_at(AttachTarget::Caster));
+        assert!(fx.draws_at(AttachTarget::Target));
+        fx.emitters[0].place.attach = NodeRef::None;
+        assert!(fx.draws_at(AttachTarget::Caster));
+        fx.emitters[0].place.start = NodeRef::Target;
+        assert!(!fx.draws_at(AttachTarget::Caster));
+        // Two nodes that hang from each other are nowhere.
+        fx.emitters[0].place.attach = NodeRef::Node("epp_proj".into());
+        fx.dummies[0].place.attach = NodeRef::Node("epp_proj_glow".into());
+        assert!(!fx.draws_at(AttachTarget::Caster));
+        // A dummy draws nothing.
+        fx.dummies[0].place.attach = NodeRef::Caster;
+        fx.emitters.clear();
+        assert!(!fx.draws_at(AttachTarget::Caster));
     }
 }
 

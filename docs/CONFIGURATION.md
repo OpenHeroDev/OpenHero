@@ -25,9 +25,9 @@ turning the option off brings that look back. The distances and amounts behind e
 OpenHero's own, because the game's numbers are not known.
 
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
-and dismemberment ones are on the Lightsaber Effects page of the Addons tab. The
-damage ones and Blaster Hit Jolts are on the Combat page of the Addons tab, and
-the others are on the Graphics page:
+options, the dismemberment options and Blaster Marks are on the Lightsaber Effects
+page of the Addons tab. The damage options and Blaster Hit Jolts are on the Combat
+page of the Addons tab. The others are on the Graphics page:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
   DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot
@@ -56,6 +56,16 @@ the others are on the Graphics page:
   10 seconds. A blade makes a quiet sound while it burns a wall or the floor,
   and a sound when it cuts somebody it only passes through. They are OpenHero's own. SWTOR's slash marks are not drawn yet
   ([note](LIGHTSABER-SLASH-MARKS.md)).
+- **Blaster Marks** burns a mark into whatever a blaster bolt hits: a character, a
+  wall, the floor or an object. It is on by default. The mark is a small charred hole with a molten orange ring. The
+  ring cools in 3 seconds, and the mark disappears after 10 seconds. A bolt that
+  misses, or that the target blocks, deflects, dodges or resists, leaves no mark on the
+  target. It marks the wall or the floor if it reaches one. One body holds at most 12
+  marks, all bodies together hold at most 64, and walls, floors and objects together
+  hold another 64. The quality
+  presets do not change this option. `gameplay.txt` saves it as `blaster_marks`,
+  which is 0 or 1. The marks are OpenHero's own
+  ([note](LIGHTSABER-SLASH-MARKS.md#openheros-blaster-marks)).
 - **Lightsaber Smear** draws a white fan of light with a rim in the blade's
   colour behind a lightsaber that is swung fast. It is off by default. The
   fan covers the last 1/48 of a second of the swing, which is how long a film
@@ -99,11 +109,18 @@ the others are on the Graphics page:
   option changes only how the hit looks. `gameplay.txt` saves it as `bolt_jolts`,
   which is 0 or 1.
 
+- **Show Loot Beams** shows a beam of light over each body and chest that holds
+  loot. It is on by default, as in SWTOR. When it is off, you can still take the
+  loot. The option is on the Interface page of the Addons tab. `gameplay.txt`
+  saves it as `loot_beams`, which is 0 or 1.
+
 - **Rounded Blaster Bolts** draws each blaster bolt as a round beam. It is off by
   default. SWTOR's standard bolt is one flat strip that spins around its own
-  length. OpenHero has a simple bolt of its own, made of two flat strips that
-  cross. With the option on, the strips of both always face the camera, and a
-  bolt that flies toward the camera shows a round end. `gameplay.txt` saves it as
+  length. OpenHero has a simple bolt of its own, which always faces the camera. It
+  flies only when an attack shows none of SWTOR's shots, and it is neon pink for
+  now, so that such attacks are easy to find.
+  With the option on, SWTOR's strip faces the camera too, and OpenHero's bolt
+  shows a round end when it flies toward the camera. `gameplay.txt` saves it as
   `round_bolts`, which is 0 or 1.
 - **Your Weapon Damage** sets how much damage the player's weapon attacks deal,
   from 50% to 500% of the normal amount. The default is 100%. `gameplay.txt`

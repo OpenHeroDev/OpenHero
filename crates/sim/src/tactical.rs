@@ -220,7 +220,7 @@ pub fn approach(
 
 /// Whether `foe` is near enough for `def` and in sight.
 fn reaches(world: &World, me: &Unit, foe: &Unit, def: &AbilityDef) -> bool {
-    dist2(me.position, foe.position) <= i64::from(world.reach_of(me.id, def)).pow(2)
+    me.reaches(foe, world.reach_of(me.id, def))
         && (!def.flags.requires_line_of_sight || !world.sight_blocked(me.id, foe.id))
 }
 

@@ -7,6 +7,7 @@
 
 pub mod accum_trails;
 pub mod blaster;
+pub mod blaster_marks;
 pub mod body_marks;
 pub mod bolt_hits;
 pub mod distortion;
@@ -19,6 +20,7 @@ pub mod saber_hits;
 pub mod saber_marks;
 pub mod saber_smear;
 pub mod skin_hit;
+pub mod surface_marks;
 
 use bevy::prelude::*;
 use viewer::*;
@@ -48,9 +50,12 @@ impl Plugin for FxPlugin {
             .init_resource::<fx_budget::FxRelevanceBudget>()
             .init_resource::<projectile_oracle::ProjectileOracle>()
             .init_resource::<saber_marks::SaberMarks>()
+            .init_resource::<surface_marks::SurfaceMarks>()
             .init_resource::<saber_smear::SaberSmears>()
             .init_resource::<body_marks::BodyMarks>()
             .init_resource::<bolt_hits::BoltHits>()
+            .init_resource::<skin_hit::CrosshairSight>()
+            .init_resource::<blaster_marks::BlasterMarks>()
             .init_resource::<saber_hits::SaberHits>()
             .init_resource::<viewer_bodies::held_hits::HeldHits>()
             .init_resource::<fx::FxCues>()
@@ -77,7 +82,7 @@ impl Plugin for FxPlugin {
                         .chain()
                         .after(viewer_bodies::attach_drivers)
                         .before(viewer_bodies::animate_skinned_bodies),
-                    (blaster::watch_round_bolts, fly_bolts)
+                    (blaster::watch_round_bolts, skin_hit::find_sight, fly_bolts)
                         .chain()
                         .after(viewer_bodies::animate_skinned_bodies),
                     fx::end_appearances.after(viewer_bodies::animate_skinned_bodies),
@@ -94,6 +99,8 @@ impl Plugin for FxPlugin {
                 (
                     saber_marks::burn_marks,
                     body_marks::mark_bodies,
+                    blaster_marks::mark_bolts,
+                    surface_marks::mark_surfaces,
                     saber_smear::smear_blades,
                 )
                     .after(bevy::transform::TransformSystems::Propagate)
@@ -113,6 +120,7 @@ impl Plugin for FxPlugin {
                     fx::sort_sky_projectors.before(fx::step_fx_instances),
                     fx::materialize_pending_fx_spawns.before(fx::step_fx_instances),
                     fx::ready_blades.before(fx::step_fx_instances),
+                    skin_hit::find_sight.before(fx::step_fx_instances),
                     (
                         fx::step_fx_instances,
                         fx::step_fx,
@@ -143,32 +151,42 @@ pub fn release_held_hits(
     mut hits: ResMut<viewer_bodies::held_hits::HeldHits>,
     mut oracle: ResMut<projectile_oracle::ProjectileOracle>,
     blaster_sys: Res<blaster::BlasterBatchSystem>,
-    appearances: Res<fx::FxAppearances>,
+    (mut scripts, appearances): (ResMut<fx::FxScripts>, Res<fx::FxAppearances>),
     mut cues: ResMut<fx::FxCues>,
     mut asks: ResMut<viewer_bodies::driven::Asks>,
     mut sounds: ResMut<viewer_bodies::driven::CombatSoundQueue>,
     (mut bolts, game): (ResMut<bolt_hits::BoltHits>, Option<Res<Game>>),
 ) {
+    let now = time.elapsed_secs();
+    // `fx::spawn_fx` takes the cues out in every frame, so each use is seen once.
+    for cue in cues.0.iter().filter(|cue| !cue.on_hit) {
+        hits.new_use(now, cue.caster, cue.ability);
+    }
     let landed = oracle.drain_impacts();
-    if let Some(game) = game.filter(|g| g.menu.gameplay.bolt_jolts) {
+    let seen = oracle.drain_seen_impacts();
+    if let Some(game) = game.filter(|g| bolt_hits::needs_contact(g)) {
         bolts.land(&landed, &game);
+        bolts.land(&seen, &game);
+    }
+    if landed.iter().any(|ev| ev.shot.seen.is_some()) {
+        scripts.note_shots(now, &landed);
     }
     if hits.is_empty() && !hits.has_arrivals() && landed.is_empty() {
         return;
     }
-    let now = time.elapsed_secs();
-    let landed_tuples: Vec<(play::EntityId, play::AbilityId, Option<play::EntityId>)> = landed
-        .iter()
-        .map(|ev| (ev.caster, ev.ability, ev.target))
-        .collect();
-    let out = hits.release_arrivals(now, &landed_tuples, |by, ability, targets| {
-        appearances.awaits_projectile(now, by, ability)
-            || targets.iter().any(|t| {
-                oracle.has_active_for(by, *t, ability)
-                    || blaster_sys.has_active_for(by, *t, ability)
-            })
+    let arrivals: Vec<_> = landed.iter().map(|ev| ev.arrival(now)).collect();
+    let out = hits.release_arrivals(now, &arrivals, |h| {
+        let flies = |p: &projectile_oracle::TrackedProjectile| {
+            p.brings(h.by, h.ability, &h.targets, h.blow)
+        };
+        oracle.in_flight().any(flies)
+            || h.targets
+                .iter()
+                .any(|t| blaster_sys.has_active_for(h.by, *t, h.ability))
+            || scripts.may_launch(now, &appearances, h)
     });
     for h in out {
+        scripts.note_blow(now, &h);
         cues.0.extend(h.cues);
         sounds.0.extend(h.sounds);
         asks.0.extend(
@@ -192,7 +210,9 @@ pub fn fly_bolts(
     places: Query<&GlobalTransform>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<blaster::BlasterBoltMaterial>>,
+    (game, sight): (Option<Res<Game>>, Option<Res<skin_hit::CrosshairSight>>),
 ) {
+    blaster_sys.sight = sight.and_then(|s| s.0);
     let hue_table = install.as_deref().map(|i| fx::hue_table(&i.0));
     for req in bolts.0.drain(..) {
         let config_id = if req.crystal_color.is_some() || req.projectile_name.is_some() {
@@ -228,8 +248,23 @@ pub fn fly_bolts(
             oracle_meta,
             Some(&mut oracle),
         );
+        blaster_sys.mark_hue(req.crystal_color, &mut oracle);
         if let Some(shot) = req.free {
             blaster_sys.mark_free(shot, &mut oracle);
+        }
+        if req.unseen {
+            blaster_sys.hide();
+        }
+        // An unseen bolt goes where the laser or the blast of its script goes,
+        // which is the target. A plain bolt at the player's own body is no attack,
+        // and one without a target and without a place has nothing to follow.
+        let at_somebody = req.target.is_some_and(|t| Some(t) != req.caster);
+        if let (Some(game), Some(caster), Some(ability)) = (&game, req.caster, req.ability)
+            && (at_somebody || req.free.is_some())
+            && !req.unseen
+            && bolt_hits::follows_crosshair(game, caster, req.target, ability)
+        {
+            blaster_sys.follow_crosshair(&places, &mut oracle);
         }
     }
     blaster_sys.step(
@@ -248,7 +283,7 @@ mod held_hits_oracle_tests {
     use crate::projectile_oracle::{ProjectileOracle, ProjectileTriggerKind};
     use play::{AbilityId, EntityId};
     use sim::Event;
-    use viewer_bodies::held_hits::{HeldHits, split_events};
+    use viewer_bodies::held_hits::{HeldHits, number_blows, split_events};
 
     const A: EntityId = EntityId(1);
     const B: EntityId = EntityId(2);
@@ -295,23 +330,21 @@ mod held_hits_oracle_tests {
                 Vec::new()
             };
             w.step(&intents);
-            let (_, held) = split_events(&w.events, |a| a == BOLT);
+            let blows = number_blows(&w.events, |a| a == BOLT);
+            let (_, held) = split_events(&w.events, &blows, |a| a == BOLT);
             for h in held {
                 landed_sim.get_or_insert(tick);
                 hits.hold(w.now, h);
             }
-            oracle.step(dt, |_| None);
+            oracle.step(dt, |_| None, |_, _| None);
             let _ = oracle.drain_events();
             let landed = oracle.drain_impacts();
-            let landed_tuples: Vec<_> = landed
-                .iter()
-                .map(|ev| (ev.caster, ev.ability, ev.target))
-                .collect();
             let now = tick as f32 * dt;
-            let out = hits.release_arrivals(now, &landed_tuples, |by, ability, targets| {
-                targets
-                    .iter()
-                    .any(|t| oracle.has_active_for(by, *t, ability))
+            let arrivals: Vec<_> = landed.iter().map(|ev| ev.arrival(now)).collect();
+            let out = hits.release_arrivals(now, &arrivals, |h| {
+                oracle
+                    .in_flight()
+                    .any(|p| p.brings(h.by, h.ability, &h.targets, h.blow))
             });
             if !out.is_empty() {
                 assert!(
@@ -338,7 +371,8 @@ mod held_hits_oracle_tests {
             landed_sim < shown,
             "the sim lands first ({landed_sim}), the hit shows later ({shown})"
         );
-        assert!((19..=21).contains(&shown), "shown at step {shown}");
+        // The bolt arrives a metre before its target.
+        assert!((18..=20).contains(&shown), "shown at step {shown}");
     }
 
     #[test]

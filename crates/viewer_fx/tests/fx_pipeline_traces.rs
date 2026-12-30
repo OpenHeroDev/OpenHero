@@ -414,8 +414,6 @@ fn load_ability_plans(
             resolved.appearance_script = script_name.clone();
             resolved.appearance_hold = hold;
             resolved.projectile_start_offset = (fx.projectile_start_offset * 10.0).clamp(0.0, 20.0);
-            resolved.projectile_near_distance =
-                (fx.projectile_near_distance.unwrap_or(0.0) * 10.0).clamp(0.0, 40.0);
             if fx.projectile_name.is_some() {
                 resolved.projectile_name = fx.projectile_name.clone();
             }
@@ -577,6 +575,7 @@ fn trace_1_force_barrier_projector_and_looping_sound() {
         ground_pos: None,
         result: Some(1),
         part: HitPart::Whole,
+        blow: None,
     });
 
     // Frame 1: spawn_fx + step_fx_instances + queue_fx_model_overlays must bind overlays on the same frame.
@@ -984,6 +983,7 @@ fn trace_3_particles_trails_and_sub_effects() {
             ground_pos: None,
             result: Some(1),
             part: HitPart::Whole,
+            blow: None,
         });
         cues.0.push(FxCue {
             caster: caster_b,
@@ -993,6 +993,7 @@ fn trace_3_particles_trails_and_sub_effects() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
     }
     push_body_notes(caster_a, &[0, 12, 18, 49, 64]);
@@ -1343,6 +1344,7 @@ fn trace_4_lightning_force_lightning_and_chain() {
         ground_pos: None,
         result: None,
         part: HitPart::Whole,
+        blow: None,
     });
     push_body_notes(caster_id, &[12, 48]);
 
@@ -1462,6 +1464,7 @@ fn trace_4_lightning_force_lightning_and_chain() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
         cues.0.push(FxCue {
             caster: caster_cl,
@@ -1471,6 +1474,7 @@ fn trace_4_lightning_force_lightning_and_chain() {
             ground_pos: None,
             result: Some(1),
             part: HitPart::Whole,
+            blow: None,
         });
     }
     push_body_notes(caster_cl, &[0, 12, 18, 49, 64]);
@@ -1598,6 +1602,7 @@ fn trace_5_creature_ability_fallback_and_fx() {
         ground_pos: None,
         result: Some(1),
         part: HitPart::Whole,
+        blow: None,
     });
     step_app(&mut app, 1.0 / 60.0);
 
@@ -1928,6 +1933,7 @@ fn trace_7_blaster_combat_pipeline() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
         caster_action_started(caster_id, abl);
         push_body_notes(caster_id, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
@@ -1964,8 +1970,8 @@ fn trace_7_blaster_combat_pipeline() {
         );
         if abl_fqn.contains("charged_burst") {
             assert!(
-                !viewer_bodies::fx::ability_has_weapon_fire_sound(abl),
-                "charged_burst must not suppress RIGHT_WEAPON_FIRE fallback"
+                viewer_bodies::fx::ability_has_weapon_fire_sound(abl),
+                "the script of the hit plays the sounds of charged_burst's shots"
             );
         } else if abl_fqn.contains("full_auto") {
             assert!(
@@ -2798,6 +2804,7 @@ fn trace_10_no_finished_attack_leaves_an_effect() {
                     ground_pos: Some(Vec3::new(0.0, 0.0, 8.0)),
                     result: None,
                     part: HitPart::Whole,
+                    blow: None,
                 });
             }
         };
@@ -3371,6 +3378,7 @@ fn empty_game() -> Game {
         loco_bearing: 0.0,
         npcs: vec![],
         foe_names: Default::default(),
+        companion_records: Default::default(),
         overlay_requests: vec![],
         overlay_preload: vec![],
         foe_records: Default::default(),
@@ -3417,6 +3425,7 @@ fn empty_game() -> Game {
         flash_hud: false,
         flash_prefs_open: false,
         flash_window_open: false,
+        hud_hidden: false,
         creating: false,
         attack_charge: Default::default(),
         action_bars: Default::default(),
@@ -3438,6 +3447,7 @@ fn empty_game() -> Game {
         action_telegraphs: vec![],
         action_suspicious_until: 0,
         free_shot: None,
+        crosshair: None,
         struck_along: None,
     }
 }
@@ -3512,6 +3522,7 @@ fn trace_15_blaster_shots_without_a_target() {
                 ground_pos: Some(point),
                 result: None,
                 part: HitPart::Whole,
+                blow: None,
             });
             caster_action_started(viewer::PLAYER, abl);
             push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
@@ -3531,12 +3542,13 @@ fn trace_15_blaster_shots_without_a_target() {
                         target: None,
                         ability: Some(abl),
                         free: Some(shot),
+                        unseen: false,
                     });
                 }
             }
 
             let way = (point - muzzle).normalize();
-            let mut flown: std::collections::HashMap<u64, Vec<Vec3>> = Default::default();
+            let mut flown = std::collections::HashMap::new();
             let mut impacts: HashSet<Entity> = HashSet::new();
             let mut sounds: HashSet<String> = HashSet::new();
             for frame in 0..60 * 12 {
@@ -3549,7 +3561,16 @@ fn trace_15_blaster_shots_without_a_target() {
                     assert_eq!(p.target, None, "{what}: no shot has a target");
                     assert_eq!(p.free, Some(shot), "{what}");
                     assert!(p.target_pos.distance(point) < 1e-3, "{what}: its end");
-                    flown.entry(p.tx_id.0).or_default().push(p.position);
+                    // A bolt and its trail are one shot, and either can lead.
+                    let own = if p.shot.number == 0 { p.tx_id.0 } else { 0 };
+                    let shot_key = (p.shot.run, p.shot.number, own);
+                    let path: &mut Vec<Vec3> = flown.entry(shot_key).or_default();
+                    if path
+                        .last()
+                        .is_none_or(|at| (p.position - *at).dot(way) > 0.0)
+                    {
+                        path.push(p.position);
+                    }
                 }
                 let mut q = world.query::<(Entity, &FxInstance)>();
                 for (e, inst) in q.iter(world) {
@@ -3665,6 +3686,7 @@ fn trace_16_innervate_on_its_caster_and_on_an_ally() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
         // Note 12 starts the bolts, and note 1 starts the look of a caster
         // who heals themselves.
@@ -3906,6 +3928,7 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
         caster_action_started(viewer::PLAYER, abl);
         push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
@@ -3923,6 +3946,7 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
                 target: Some(FOE),
                 ability: Some(abl),
                 free: None,
+                unseen: false,
             });
         }
         if jolts && !dodged && name.ends_with("hammer_shot") {
@@ -3938,7 +3962,7 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
         }
         let mut round_quads = 0;
         let mut last_drawn = 0;
-        let mut heads = Vec::new();
+        let mut poses: Vec<Vec<Vec3>> = Vec::new();
         let mut shots = std::collections::BTreeMap::new();
         for frame in 0..240 {
             step_app(&mut app, DT);
@@ -3959,9 +3983,14 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
             }
             let mut bodies = app.world_mut().query::<&SkinnedBody>();
             let body = bodies.single(app.world()).expect("the foe's body");
-            let bone = body.set.compiled.head.expect("a head");
-            let at = app.world().get::<GlobalTransform>(body.joints[bone]);
-            heads.push(at.expect("the head's joint").translation());
+            // A bolt jolts the part it hits, which can be a leg, so every joint
+            // counts.
+            let places: Vec<Vec3> = body
+                .joints
+                .iter()
+                .filter_map(|j| Some(app.world().get::<GlobalTransform>(*j)?.translation()))
+                .collect();
+            poses.push(places);
         }
         if jolts && !dodged {
             eprintln!("[trace 17] {name}: shots, each when last seen: {shots:?}");
@@ -3985,7 +4014,7 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
         );
         caster_action_finished(viewer::PLAYER, true);
         set_ability_scripts(abl, Vec::new());
-        (heads, scripted)
+        (poses, scripted)
     };
 
     let flurry = ["abl.flurry.", "abl.smuggler."]
@@ -4008,8 +4037,16 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
             let (still, scripted) = run(record, name, weapon, false, false);
             let (jolted, _) = run(record, name, weapon, true, false);
             let (dodged, _) = run(record, name, weapon, true, true);
-            let moves = |heads: &[Vec3]| -> Vec<Vec3> {
-                heads.iter().zip(&still).map(|(a, b)| *a - *b).collect()
+            // How far the joint that moves most is from its place, per frame.
+            let moves = |poses: &[Vec<Vec3>]| -> Vec<Vec3> {
+                let most = |(a, b): (&Vec<Vec3>, &Vec<Vec3>)| {
+                    a.iter()
+                        .zip(b)
+                        .map(|(a, b)| *a - *b)
+                        .max_by(|a, b| a.length().total_cmp(&b.length()))
+                        .unwrap_or(Vec3::ZERO)
+                };
+                poses.iter().zip(&still).map(most).collect()
             };
             let (on, off) = (moves(&jolted), moves(&dodged));
             let first = on.iter().position(|m| m.length() > 1e-4);
@@ -4021,11 +4058,12 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
             let after = on.last().unwrap().length();
             let ghost = off.iter().map(|m| m.length()).fold(0.0, f32::max);
             eprintln!(
-                "[trace 17] {name} on {record}: scripted={scripted}, starts at {:?} s, moves the head {most:.3?} m, {after:.4} m at the end, {ghost:.4} m when dodged",
+                "[trace 17] {name} on {record}: scripted={scripted}, starts at {:?} s, moves a joint {most:.3?} m, {after:.4} m at the end, {ghost:.4} m when dodged",
                 first.map(|f| f as f32 * DT),
             );
-            // The bolt flies towards -z.
-            if !(0.005..0.3).contains(&-most.z) || after > 1e-3 || ghost > 1e-4 {
+            // The bolt flies along z. The top of the part goes its way, and what
+            // hangs below its joint goes the other way.
+            if !(0.005..0.4).contains(&most.z.abs()) || after > 1e-3 || ghost > 1e-4 {
                 failed.push(format!("{name} on {record}"));
             }
         }
@@ -4071,12 +4109,203 @@ fn check_skin_hits(app: &mut App, record: &str, from: Vec3, stands: Vec3) {
     assert!(found >= 3, "{record}: skin on {found} of 5 lines");
 }
 
+// ---------------------------------------------------------------------------
+// Trace 18: the bolts that a hit script launches are drawn
+// ---------------------------------------------------------------------------
+
+/// Every quad the billboards draw: its middle, its half sides, its colour, and
+/// the material that draws it.
+fn drawn_quads(world: &mut World) -> Vec<(Vec3, Vec3, Vec3, Vec4, Handle<SoftParticleMaterial>)> {
+    let mut q = world.query::<(&MeshMaterial3d<SoftParticleMaterial>, &Visibility)>();
+    let materials = world.resource::<Assets<SoftParticleMaterial>>();
+    let images = world.resource::<Assets<Image>>();
+    let mut out = Vec::new();
+    for (material, visible) in q.iter(world) {
+        if *visible != Visibility::Visible {
+            continue;
+        }
+        let Some(m) = materials.get(&material.0) else {
+            continue;
+        };
+        let Some(data) = m
+            .extension
+            .instance_data
+            .as_ref()
+            .and_then(|i| images.get(i)?.data.as_ref())
+        else {
+            continue;
+        };
+        let texels: Vec<Vec4> = data
+            .chunks_exact(16)
+            .take(m.extension.instance_count as usize * 5)
+            .map(|t| {
+                let f = |i: usize| f32::from_le_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+                Vec4::new(f(0), f(4), f(8), f(12))
+            })
+            .collect();
+        for t in texels.chunks_exact(5) {
+            out.push((
+                t[0].truncate(),
+                t[1].truncate(),
+                t[2].truncate(),
+                t[4],
+                material.0.clone(),
+            ));
+        }
+    }
+    out
+}
+
+/// Fires three shots of a burst through the script of its landing, as the game
+/// does, and looks at what is drawn along the flight.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
+    use viewer_bodies::driven::set_body_weapon;
+    use viewer_bodies::fx::Blow;
+    const DT: f32 = 1.0 / 60.0;
+    const FOE: EntityId = EntityId(1802);
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    // Far from the middle of the map, where a part without a place would be.
+    let muzzle = Vec3::new(-270.0, 26.4, -200.0);
+    let foe_at = muzzle + Vec3::new(0.0, -0.4, -15.0);
+    for (name, weapon) in [
+        ("abl.bounty_hunter.rapid_shots", ("pistol", Weapon::Pistol)),
+        ("abl.trooper.hammer_shot", ("rifle", Weapon::Rifle)),
+        ("abl.flurry.npc.ranged", ("rifle", Weapon::Rifle)),
+    ] {
+        let abl = ability_id(name);
+        let plans = load_ability_plans(env, &env.humanoid_table, name, weapon.0);
+        for p in &plans {
+            eprintln!(
+                "[trace 18] {name}: {} {:?}, launches {}",
+                p.name,
+                p.start,
+                p.launches_projectile()
+            );
+        }
+        set_ability_scripts(abl, plans);
+        set_body_weapon(viewer::PLAYER, weapon.1);
+        let mut app = build_fx_app(env.install.clone());
+        let mut game = empty_game();
+        let mut me = sim::Unit::new(viewer::PLAYER, 100_000, [0; 3], false);
+        me.target = Some(FOE);
+        game.world.units.push(me);
+        game.world
+            .units
+            .push(sim::Unit::new(FOE, 100_000, [0, 1_500, 0], true));
+        let mut def = sim::AbilityDef::instant(abl, 100, 3_000);
+        def.attack = sim::resolve::Attack::Ranged;
+        game.world.abilities = vec![def];
+        app.insert_resource(game);
+        // Behind the shooter's shoulder, as in the game.
+        let eye = muzzle + Vec3::new(1.0, 1.2, 5.0);
+        spawn_camera(&mut app, eye);
+        spawn_actor(&mut app, viewer::PLAYER, muzzle);
+        spawn_actor(&mut app, FOE, foe_at);
+        step_app(&mut app, DT);
+        let cue = |on_hit: bool, index: u16, part: HitPart| FxCue {
+            caster: viewer::PLAYER,
+            target: Some(FOE),
+            ability: abl,
+            on_hit,
+            ground_pos: None,
+            result: on_hit.then_some(1),
+            part,
+            blow: on_hit.then_some(Blow {
+                event: 1_800_000,
+                index,
+                of: 3,
+            }),
+        };
+        {
+            let mut cues = app.world_mut().resource_mut::<FxCues>();
+            cues.0.push(cue(false, 0, HitPart::Whole));
+            cues.0.extend((0..3).map(|i| cue(true, i, HitPart::Result)));
+        }
+        caster_action_started(viewer::PLAYER, abl);
+        let mut shots = HashSet::new();
+        let mut seen = HashSet::new();
+        // How far the bolt's strip is turned around its length, per frame.
+        let mut turns: Vec<f32> = Vec::new();
+        // Whether the flash of the shot shows at the gun.
+        let mut flash = false;
+        for frame in 0..90 {
+            if [2, 12, 22].contains(&frame) {
+                push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
+            }
+            step_app(&mut app, DT);
+            let flying: Vec<(u64, Vec3)> = app
+                .world()
+                .resource::<ProjectileOracle>()
+                .in_flight()
+                .map(|p| (p.tx_id.0, p.position))
+                .collect();
+            // A trail must not reach back to the middle of the map.
+            for fx in drawn_fx(app.world_mut()) {
+                for p in &fx.points {
+                    let along = (muzzle.z - p.z).clamp(0.0, 15.0);
+                    let off = p.distance(muzzle.lerp(foe_at, along / 15.0));
+                    assert!(off < 6.0, "{name} f{frame}: {p} is {off} m off the flight");
+                }
+            }
+            let quads = drawn_quads(app.world_mut());
+            flash |= quads.iter().any(|(c, r, u, ..)| {
+                let long = r.length().max(u.length()) > 2.0 * r.length().min(u.length());
+                !long && c.distance(muzzle) < 0.6
+            });
+            for (tx, at) in flying {
+                shots.insert(tx);
+                let near: Vec<_> = quads
+                    .iter()
+                    .filter(|(c, r, u, ..)| c.distance(at) < r.length() + u.length() + 0.3)
+                    .collect();
+                for (c, r, u, colour, look) in near {
+                    let to_eye = (eye - *c).normalize();
+                    let facing = r.cross(*u).normalize_or_zero().dot(to_eye).abs();
+                    let m = app.world().resource::<Assets<SoftParticleMaterial>>();
+                    let m = m.get(look).unwrap();
+                    let texture = m.base.base_color_texture.as_ref().and_then(|t| {
+                        let i = app.world().resource::<Assets<Image>>().get(t)?;
+                        Some((i.width(), i.height(), i.data.as_ref().map(Vec::len)))
+                    });
+                    eprintln!(
+                        "[trace 18] {name} f{frame} tx{tx} at {at:.2}: mid {c:.2} right {r:.3} up {u:.3} faces {facing:.2} colour {colour:.2} texture {texture:?} {:?}",
+                        m.base.alpha_mode
+                    );
+                    seen.insert(tx);
+                    // The strip is 0.4 m wide and 1.2 m long.
+                    if (u.length() - 0.6).abs() < 0.05 && r.length() < 0.3 {
+                        let way = (foe_at - muzzle).normalize();
+                        assert!(u.normalize().dot(way).abs() > 0.99, "along the flight");
+                        turns.push(r.normalize().dot(Vec3::Y).abs());
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "[trace 18] {name}: {} projectiles, {} drawn",
+            shots.len(),
+            seen.len()
+        );
+        assert!(shots.len() >= 3, "{name}: every shot flies");
+        assert!(flash, "{name}: the gun flashes");
+        assert_eq!(shots, seen, "{name}: every projectile is drawn");
+        // SWTOR spins the flat strip, so it is not edge-on all the way.
+        let flat = turns.iter().filter(|t| **t < 0.7).count();
+        assert!(flat * 4 > turns.len(), "{name}: {flat} of {}", turns.len());
+        caster_action_finished(viewer::PLAYER, true);
+        set_ability_scripts(abl, Vec::new());
+    }
+}
+
 /// Every blade effect and tuning of the lightsaber workbench, on a built
 /// hilt, from the picked effect to what is drawn. The game's own weapon system
 /// lights the blade and puts it out.
 #[test]
 #[ignore = "needs the SWTOR install"]
-fn trace_18_workbench_effects_and_tunings_are_drawn() {
+fn trace_19_workbench_effects_and_tunings_are_drawn() {
     use saber_parts::catalog::Catalog;
     use saber_parts::design::Hilt;
     use saber_parts::effect::{BLADES, TUNINGS};
@@ -4299,7 +4528,7 @@ fn trace_18_workbench_effects_and_tunings_are_drawn() {
             }
         }
         eprintln!(
-            "[trace 18] {} {} double {double}: blade planes {blades:?}, drawn {most:.2?}, bolts {bolts}, sounds {sounds:?}",
+            "[trace 19] {} {} double {double}: blade planes {blades:?}, drawn {most:.2?}, bolts {bolts}, sounds {sounds:?}",
             if is_blade { "blade" } else { "tuning" },
             effect.id
         );
@@ -4325,7 +4554,7 @@ fn trace_18_workbench_effects_and_tunings_are_drawn() {
             .iter()
             .filter_map(|d| Some(world.get::<Name>(d.entity)?.to_string()))
             .collect();
-        eprintln!("[trace 18]     when it is out: {left:?}");
+        eprintln!("[trace 19]     when it is out: {left:?}");
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

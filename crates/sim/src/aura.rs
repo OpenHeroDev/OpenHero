@@ -537,7 +537,8 @@ pub enum Check {
     Player { who: Whom, negated: bool },
     /// The distance from the aura's source to its wearer lies within the
     /// bounds (`InRange`), in cm. `range_type` is `cbtRangeCheckType`: 1
-    /// the target's center, 2 to melee reach, 3 the ground target center.
+    /// the target's center, 2 to melee distance (the center less the larger
+    /// body's radius), 3 the ground target center.
     InRange {
         min_cm: Option<i32>,
         max_cm: Option<i32>,
@@ -1579,7 +1580,7 @@ impl World {
         let (Some(s), Some(t)) = (self.unit(a.source), self.unit(a.target)) else {
             return false;
         };
-        s.alive() && crate::dist2(s.position, t.position) <= i64::from(range).pow(2)
+        s.alive() && s.reaches(t, range)
     }
 
     /// Damage and healing over time, then the auras that ran out.

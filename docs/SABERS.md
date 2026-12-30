@@ -218,7 +218,7 @@ This lights a built saber with every effect and tuning, single-bladed and
 double-bladed, and prints what is drawn. It needs the SWTOR install.
 
 ```bash
-cargo test --release -p viewer_fx --test fx_pipeline_traces trace_18 -- --ignored --nocapture
+cargo test --release -p viewer_fx --test fx_pipeline_traces trace_19 -- --ignored --nocapture
 ```
 
 `OPENHERO_TRACE_SABER=unstable,lightning` in front of the command picks some of

@@ -715,8 +715,12 @@ pub struct FlurryDamage {
     pub opening: Option<fmt_swtor::gom::known::Damage>,
     /// The main swing's damage, shared among its blows.
     pub main: fmt_swtor::gom::known::Damage,
-    /// How many blows the main swing lands.
+    /// The most blows the main swing lands. Each blow's share of the damage
+    /// is worked out for this many.
     pub blows: u32,
+    /// The fewest blows the main swing lands (`effParam_FlurryBlowsMin`). It
+    /// equals `blows` for a swing whose number of blows never changes.
+    pub fewest_blows: u32,
 }
 
 /// The flurry an effect record's damage lands as, the way the emulator
@@ -744,13 +748,14 @@ pub fn flurry_damage(fields: &[Field]) -> Option<FlurryDamage> {
         })
         .collect();
     let int = |a: &known::Action, key: i64| a.ints.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    // The fewest and the most blows a damage action lands.
     let blows_of = |a: &known::Action| {
         let min = int(a, PARAM_FLURRY_BLOWS_MIN).unwrap_or(1);
         let max = int(a, PARAM_FLURRY_BLOWS_MAX).unwrap_or(1);
         if (1..=255).contains(&min) && (min..=255).contains(&max) {
-            max as u32
+            (min as u32, max as u32)
         } else {
-            1
+            (1, 1)
         }
     };
     // The only damage action of a sub-effect, when it is a weapon strike.
@@ -768,11 +773,11 @@ pub fn flurry_damage(fields: &[Field]) -> Option<FlurryDamage> {
         |d: &known::Damage| d.standard_health_min == 0.0 && d.standard_health_max == 0.0;
     for (i, sub) in subs.iter().enumerate() {
         let Some(main) = strike(sub) else { continue };
-        let blows = blows_of(&main);
+        let (fewest, blows) = blows_of(&main);
         if blows < 2 {
             continue;
         }
-        let opening = (blows == 2 && i > 0)
+        let opening = (blows == 2 && fewest == 2 && i > 0)
             .then(|| subs[i - 1])
             .filter(|prev| {
                 let parsed = read_sub_effect(prev);
@@ -782,12 +787,13 @@ pub fn flurry_damage(fields: &[Field]) -> Option<FlurryDamage> {
                     })
             })
             .and_then(&strike)
-            .filter(|o| blows_of(o) == 1 && no_standard_health(&o.damage) && no_standard_health(&main.damage))
+            .filter(|o| blows_of(o) == (1, 1) && no_standard_health(&o.damage) && no_standard_health(&main.damage))
             .map(|o| o.damage);
         return Some(FlurryDamage {
             opening,
             main: main.damage,
             blows: blows.min(10),
+            fewest_blows: fewest.min(10),
         });
     }
     None
@@ -1019,6 +1025,32 @@ mod tests {
         assert_eq!(flurry_blows(&p, &[(site(3), "epp.tick")]), 1);
         assert_eq!(flurry_blows(&p, &[(site(1), "epp.strike_reaction")]), 1);
         assert_eq!(flurry_blows(&p, &[]), 1);
+    }
+
+    /// An effect record with one weapon strike of `min` to `max` blows.
+    fn flurry_record(min: i64, max: i64) -> Vec<Field> {
+        let f = |id, value| Field { id, kind: 0, value };
+        let ints = Value::Map(vec![
+            (Value::Enum(PARAM_FLURRY_BLOWS_MIN), Value::Int(min)),
+            (Value::Enum(PARAM_FLURRY_BLOWS_MAX), Value::Int(max)),
+        ]);
+        let strike = Value::Object(vec![
+            f(ACTION_KIND, Value::Enum(ACTION_WEAPON_DAMAGE)),
+            f(INTS, ints),
+        ]);
+        let sub = Value::Object(vec![f(ACTIONS, Value::List(vec![strike]))]);
+        vec![f(SUB_EFFECTS, Value::List(vec![sub]))]
+    }
+
+    #[test]
+    fn a_flurry_keeps_its_fewest_and_its_most_blows() {
+        let read =
+            |min, max| flurry_damage(&flurry_record(min, max)).map(|f| (f.fewest_blows, f.blows));
+        assert_eq!(read(3, 3), Some((3, 3)));
+        assert_eq!(read(2, 5), Some((2, 5)));
+        assert_eq!(read(1, 1), None);
+        // A pair out of order counts as one blow.
+        assert_eq!(read(5, 2), None);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use sim::ai::{CompanionBrain, CompanionStance};
 use sim::companion_ai::trailing_spot;
 use sim::companions::CompanionRole;
 use std::path::Path;
+use std::sync::Arc;
 use swtor_world::companions::{
     AffectionRankThreshold, CompanionScaling, KitRole, build_kit_abilities, rank_for_affection,
     read_affection_rank_map, resolve_kit_for_install,
@@ -32,6 +33,9 @@ pub(crate) struct ActiveCompanion {
     pub roster: Option<swtor_world::companions::Roster>,
     pub rank_map: Vec<AffectionRankThreshold>,
     pub scaling: Option<CompanionScaling>,
+    /// The record and the ability package whose scripts the effect runner was
+    /// last given.
+    pub scripts_for: Option<(String, u64)>,
 }
 
 /// Synchronizes `game.world.companions().summoned()` with a live `sim::Unit`,
@@ -146,6 +150,11 @@ pub(crate) fn sync_summoned_companion(
         resolve_kit_for_install(install, catalog, &comp, kit_role, None),
     ) {
         name_kit(install, &kit);
+        let scripts = (comp.record.clone(), kit.package_id);
+        if active.scripts_for.as_ref() != Some(&scripts) {
+            give_kit_scripts(install, catalog, arm, &comp.record, &kit);
+            active.scripts_for = Some(scripts);
+        }
         let built = build_kit_abilities(&kit, &arm.tables, &arm.keys, level, &stats);
         for (def, entry) in built {
             if def.range > reach {
@@ -182,6 +191,10 @@ pub(crate) fn sync_summoned_companion(
     unit.speed = 18;
     unit.stats.defence = stats.defense_per_mille;
     unit.stats.armour = stats.armor_per_mille;
+    if let Ok(record) = catalog.fields_by_name(install, &comp.record) {
+        let source = swtor_world::catalog::InstallSource { catalog, install };
+        unit.body_radius = crate::armory::body_radius_cm(&source, &record);
+    }
     let mut cb = CompanionBrain::new(PLAYER, state.role, ability_ids, reach);
     cb.stance = active.stance;
     cb.switched_off = state.switched_off_now().map(AbilityId).collect();
@@ -195,6 +208,7 @@ pub(crate) fn sync_summoned_companion(
     if let Some(name) = &comp.display {
         game.foe_names.insert(id, name.clone());
     }
+    game.companion_records.insert(id, comp.record.clone());
     if let Some(p) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
         p.companion = Some(id);
     }
@@ -265,6 +279,53 @@ fn name_kit(install: &tor_vfs::Install, kit: &swtor_world::companions::Companion
     }
 }
 
+/// Gives the effect runner the scripts and clips of a companion's abilities,
+/// for the weapon in the companion's record. Its shots then fire from its own
+/// weapon, as an enemy's do. The scripts are read beside the frame, because
+/// reading a kit's scripts can take longer than a frame.
+fn give_kit_scripts(
+    install: &Arc<tor_vfs::Install>,
+    catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+    armory: &Armory,
+    record: &str,
+    kit: &swtor_world::companions::CompanionKit,
+) {
+    let Some(table) = armory.actions.clone() else {
+        return;
+    };
+    let (install, catalog) = (install.clone(), catalog.clone());
+    let record = record.to_string();
+    let abilities: Vec<(AbilityId, String)> = kit
+        .abilities
+        .iter()
+        .map(|(a, _)| (a.id, a.name.clone()))
+        .collect();
+    bevy::tasks::AsyncComputeTaskPool::get()
+        .spawn(async move {
+            tor_vfs::priority::background();
+            let weapons = catalog
+                .fields_by_name(&install, &record)
+                .map(|fields| {
+                    viewer::appearance::weapon_meshes_for_record(&install, &catalog, &fields, "bmf")
+                })
+                .unwrap_or_default();
+            let source = swtor_world::catalog::InstallSource {
+                catalog: &catalog,
+                install: &install,
+            };
+            crate::armory::register_kit_clips(
+                &install,
+                &catalog,
+                &source,
+                &table,
+                abilities.iter().map(|(id, name)| (*id, name.as_str())),
+                crate::armory::script_weapon(&weapons),
+                crate::armory::KitOwner::Other,
+            );
+        })
+        .detach();
+}
+
 fn despawn_active(
     commands: &mut Commands,
     game: &mut Game,
@@ -278,6 +339,7 @@ fn despawn_active(
             .retain(|a| a.target != uid && a.source != uid);
         walk.foes.remove(&uid);
         game.foe_names.remove(&uid);
+        game.companion_records.remove(&uid);
     }
     if let Some(p) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
         p.companion = None;

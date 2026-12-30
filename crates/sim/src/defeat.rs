@@ -142,6 +142,7 @@ pub fn hurt_by_area(
         critical: false,
         shielded: false,
         absorbed: 0,
+        periodic: false,
     });
     if died {
         world.falls(who, who);
@@ -294,7 +295,7 @@ pub fn revive(world: &mut World, who: EntityId, at: [i32; 3]) -> bool {
         .retain(|p| !(p.target == who && is_hostile(p.source)));
     world
         .flights
-        .retain(|f| !(f.target == who && is_hostile(f.by)));
+        .retain(|f| !(f.target == who && (f.shooter.hostile || is_hostile(f.by))));
     true
 }
 
@@ -618,12 +619,16 @@ mod tests {
             lifesteal: 0,
             threat_multiplier: 100,
         });
+        let shooter = crate::Shooter::of(w.unit(FOE).unwrap(), ability_id);
         w.flights.push(Flight {
             at: 500,
             by: FOE,
             ability: ability_id,
             target: ME,
             shot: Default::default(),
+            from: [0, 0, 0],
+            clear: true,
+            shooter,
         });
 
         let mut defeat = Some(Defeat::start(ME, 100, [0, 0, 0]));

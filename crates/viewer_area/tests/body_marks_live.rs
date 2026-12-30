@@ -141,6 +141,7 @@ fn cue_events(
                 ground_pos: None,
                 result: None,
                 part: fx::HitPart::Whole,
+                blow: None,
             });
         }
     }

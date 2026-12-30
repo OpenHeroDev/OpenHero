@@ -28,6 +28,20 @@ pub struct FreeShot {
     pub surface: bool,
 }
 
+/// What lies under the crosshair of the action camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Crosshair {
+    /// The place, in Bevy's metres.
+    pub point: Vec3,
+    /// The way the camera looks there, one metre long.
+    pub way: Vec3,
+    /// Whether a wall, the ground or an object is there. Otherwise it is on a
+    /// body, or in the air at the end of a shot's reach.
+    pub surface: bool,
+    /// The body that is there, whoever it is.
+    pub body: Option<EntityId>,
+}
+
 /// Tracks recent directional key taps (W/A/S/D) for optional ESO-style
 /// double-tap Roll Dodge.
 #[derive(Debug, Default, Clone, Copy)]
@@ -226,6 +240,8 @@ pub struct Game {
     /// What each dressed practice foe is called on the target frame, from
     /// the record its look comes from.
     pub foe_names: std::collections::HashMap<EntityId, String>,
+    /// The record of each companion in the world, such as `npc.companion.t7`.
+    pub companion_records: std::collections::HashMap<EntityId, String>,
     /// Full-screen interface overlays a cutscene turned on or off this
     /// frame (`Fade to Overlay` / `Fade from Overlay`), for the HUD.
     pub overlay_requests: Vec<OverlayRequest>,
@@ -352,6 +368,9 @@ pub struct Game {
     /// the character sheet, the inventory, the map and the like. The HUD
     /// sets it each frame. An open window frees the mouse.
     pub flash_window_open: bool,
+    /// The player hid the HUD with its key. Ask [`Game::hud_out_of_sight`]
+    /// whether it is hidden now.
+    pub hud_hidden: bool,
     /// The character creator is open ([`creator::CreatorScreen`]): its own
     /// system takes the keys, and the player stands still.
     pub creating: bool,
@@ -387,6 +406,10 @@ pub struct Game {
     /// place under the crosshair, up to the ability's reach. It is `None`
     /// when the latest attack has a target.
     pub free_shot: Option<FreeShot>,
+    /// What lies under the crosshair in this frame. It is `None` outside the
+    /// Action combat style and in the classic camera. The player's weapon and
+    /// the pictures of their shots follow it, whoever the attack strikes.
+    pub crosshair: Option<Crosshair>,
     /// The player's latest attack and the unit it struck, if the attack went
     /// along the crosshair. That unit may be another than the player's target.
     pub struck_along: Option<(play::AbilityId, EntityId)>,
@@ -787,6 +810,19 @@ pub struct Talk {
 }
 
 impl Game {
+    /// Whether the HUD is hidden now. A window, a menu, a text field, a
+    /// conversation or the character creator brings the HUD back while it is
+    /// open.
+    pub fn hud_out_of_sight(&self) -> bool {
+        self.hud_hidden
+            && !self.menu.open
+            && !self.flash_prefs_open
+            && !self.flash_window_open
+            && !self.creating
+            && self.talk.is_none()
+            && self.scene.open().is_none()
+    }
+
     /// The level a character of `level` fights at in this area.
     pub fn synced_level(&self, level: u8) -> u8 {
         let raised = level.max(self.area_level_floor.unwrap_or(0));

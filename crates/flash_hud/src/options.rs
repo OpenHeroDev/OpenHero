@@ -234,6 +234,8 @@ pub struct GraphicsOptions {
     pub grass_distance: f64,
     /// Lightsaber blades burn marks into walls, floors and characters.
     pub saber_marks: bool,
+    /// Blaster bolts leave burns on the characters they hit.
+    pub blaster_marks: bool,
     /// A fast swing of a lightsaber leaves a fan of light.
     pub saber_smear: bool,
     /// A lightsaber's blade is drawn round and not as flat planes.
@@ -290,6 +292,7 @@ impl Default for GraphicsOptions {
             grass_quality: "High".to_string(),
             grass_distance: 50.0,
             saber_marks: true,
+            blaster_marks: true,
             saber_smear: false,
             round_sabers: false,
             hide_open_phase_walls: false,
@@ -640,6 +643,13 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "A lightsaber blade burns a glowing mark into each wall and floor it touches, and into each character it touches during an attack. The marks disappear after 10 seconds. SWTOR does not have this effect.",
             true,
             g.saber_marks,
+        ),
+        record_bool(
+            "openhero_blaster_marks",
+            "Blaster Marks",
+            "A blaster bolt that hits a character burns a small hole with a glowing rim into the body. A bolt that misses or is blocked leaves no mark. The marks disappear after 10 seconds. SWTOR does not have this effect.",
+            true,
+            g.blaster_marks,
         ),
         record_bool(
             "openhero_saber_smear",

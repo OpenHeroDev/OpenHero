@@ -737,6 +737,21 @@ const COMPILED_YAW_CHAIN: &[(&str, f32)] = &[
 /// Upper spine and neck bones sharing the pitch turn, summing to 1.0.
 const COMPILED_PITCH_CHAIN: &[(&str, f32)] = &[("Chest2", 0.20), ("Neck", 0.40), ("Neck1", 0.40)];
 
+/// Spine bones sharing the sideways turn of a body that points a gun, summing
+/// to 1.0. The arms hang from `Chest2`, so the gun makes the whole turn. The
+/// neck and the head hang from it too, and get the turn from there.
+const COMPILED_GUN_YAW_CHAIN: &[(&str, f32)] = &[
+    ("LowerBack", 0.15),
+    ("Chest", 0.25),
+    ("Chest1", 0.30),
+    ("Chest2", 0.30),
+];
+
+/// Spine bones sharing the tilt of a body that points a gun, summing to 1.0.
+/// The gun makes the whole tilt, as it does the turn.
+const COMPILED_GUN_PITCH_CHAIN: &[(&str, f32)] =
+    &[("Chest", 0.30), ("Chest1", 0.35), ("Chest2", 0.35)];
+
 /// Neck and head bones sharing the cutscene look-at turn.
 const COMPILED_HEAD_LOOK_CHAIN: &[(&str, f32)] = &[("Neck", 0.25), ("Neck1", 0.25), ("Head", 0.50)];
 
@@ -759,6 +774,12 @@ pub struct CompiledSkeleton {
     pub bip01: Option<usize>,
     pub yaw_chain: Vec<(usize, f32)>,
     pub pitch_chain: Vec<(usize, f32)>,
+    /// The chain that turns a gun sideways. Its shares sum to 1.0 on every
+    /// skeleton that has one of its bones.
+    pub gun_yaw_chain: Vec<(usize, f32)>,
+    /// The chain that tilts a gun. Its shares sum to 1.0 on every skeleton
+    /// that has one of its bones.
+    pub gun_pitch_chain: Vec<(usize, f32)>,
     pub head_look_chain: Vec<(usize, f32)>,
     pub upper_body_mask: Option<Vec<bool>>,
     pub head_only_mask: Option<Vec<bool>>,
@@ -886,6 +907,18 @@ impl CompiledSkeleton {
         let yaw_chain = resolve_chain(COMPILED_YAW_CHAIN);
         let pitch_chain = resolve_chain(COMPILED_PITCH_CHAIN);
         let head_look_chain = resolve_chain(COMPILED_HEAD_LOOK_CHAIN);
+        // The bones that the skeleton has take over the parts of the bones
+        // that it lacks.
+        let resolve_whole_chain = |chain: &[(&str, f32)]| -> Vec<(usize, f32)> {
+            let mut found = resolve_chain(chain);
+            let total: f32 = found.iter().map(|(_, share)| share).sum();
+            for (_, share) in &mut found {
+                *share /= total;
+            }
+            found
+        };
+        let gun_yaw_chain = resolve_whole_chain(COMPILED_GUN_YAW_CHAIN);
+        let gun_pitch_chain = resolve_whole_chain(COMPILED_GUN_PITCH_CHAIN);
 
         let build_mask = |anchor: Option<usize>| -> Option<Vec<bool>> {
             let anchor = anchor?;
@@ -913,6 +946,8 @@ impl CompiledSkeleton {
             bip01,
             yaw_chain,
             pitch_chain,
+            gun_yaw_chain,
+            gun_pitch_chain,
             head_look_chain,
             upper_body_mask,
             head_only_mask,

@@ -71,6 +71,19 @@ impl Triangle {
     }
 }
 
+/// A triangle of a model, and whether a shot strikes sparks from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Face {
+    pub tri: Triangle,
+    pub sparks: bool,
+}
+
+impl From<Triangle> for Face {
+    fn from(tri: Triangle) -> Self {
+        Face { tri, sparks: false }
+    }
+}
+
 /// `v` with each axis multiplied by the matching `scale` axis.
 fn scale_componentwise(v: V3, scale: V3) -> V3 {
     V3::new(v.x * scale.x, v.y * scale.y, v.z * scale.z)
@@ -83,6 +96,8 @@ struct Solid {
     min: V3,
     max: V3,
     normal: V3,
+    /// Whether a shot strikes sparks from it (see [`crate::sparks`]).
+    sparks: bool,
 }
 
 impl Solid {
@@ -96,6 +111,7 @@ impl Solid {
             min: least(tri.a, least(tri.b, tri.c)),
             max: greatest(tri.a, greatest(tri.b, tri.c)),
             normal,
+            sparks: false,
         })
     }
 
@@ -388,19 +404,19 @@ impl Bvh {
 /// One unique model's local-space triangles indexed by an immutable 3D BVH.
 #[derive(Clone, Debug)]
 struct ModelBvh {
-    tris: Vec<Triangle>,
+    faces: Vec<Face>,
     bvh: Bvh,
     bounds: Aabb3,
 }
 
 impl ModelBvh {
-    fn build(mut tris: Vec<Triangle>) -> Option<Self> {
-        if tris.is_empty() {
+    fn build(mut faces: Vec<Face>) -> Option<Self> {
+        if faces.is_empty() {
             return None;
         }
-        let bvh = Bvh::build(&mut tris, Aabb3::from_triangle);
+        let bvh = Bvh::build(&mut faces, |face| Aabb3::from_triangle(&face.tri));
         let bounds = bvh.root_bounds()?;
-        Some(Self { tris, bvh, bounds })
+        Some(Self { faces, bvh, bounds })
     }
 }
 
@@ -442,7 +458,10 @@ impl PlacedCollider {
         local_query.min = local_query.min - pad;
         local_query.max = local_query.max + pad;
         model.bvh.visit_aabb(&local_query, |tri_idx| {
-            let local_tri = model.tris[tri_idx];
+            let Face {
+                tri: local_tri,
+                sparks,
+            } = model.faces[tri_idx];
             if !Aabb3::from_triangle(&local_tri).overlaps(&local_query) {
                 return true;
             }
@@ -450,6 +469,7 @@ impl PlacedCollider {
             let Some(solid) = Solid::new(world_tri) else {
                 return true;
             };
+            let solid = Solid { sparks, ..solid };
             if Aabb3::from_min_max(solid.min, solid.max).overlaps(query) {
                 visit(solid)
             } else {
@@ -665,6 +685,9 @@ pub struct SurfaceHit {
     /// Metres along the line.
     pub distance: f32,
     pub surface: Surface,
+    /// Whether the surface is metal, going by its material's name. Terrain
+    /// never is.
+    pub sparks: bool,
 }
 
 /// Everything solid in an area: placed models indexed by a two-level immutable
@@ -715,7 +738,7 @@ impl Collision {
     /// placed model, or `None` where there is nothing to stand on.
     pub fn add_platform(
         &mut self,
-        triangles: Vec<Triangle>,
+        faces: Vec<impl Into<Face>>,
         path: Arc<PlatformPath>,
         local: Transform,
         scale: V3,
@@ -723,7 +746,7 @@ impl Collision {
         if scale.x.abs() < 1e-6 || scale.y.abs() < 1e-6 || scale.z.abs() < 1e-6 {
             return None;
         }
-        let model = ModelBvh::build(triangles)?;
+        let model = ModelBvh::build(faces.into_iter().map(Into::into).collect())?;
         // The platform may turn on its way, so a stop's box is as wide as
         // the model's farthest corner from the platform's middle.
         let on_platform = model
@@ -1044,7 +1067,7 @@ impl Collision {
         let model_bvhs: Vec<Option<ModelBvh>> = if workers <= 1 || n <= 4 {
             unique
                 .iter()
-                .map(|m| ModelBvh::build(from_model_skipping(m, passable)))
+                .map(|m| ModelBvh::build(faces_of_model(m, passable)))
                 .collect()
         } else {
             let next = std::sync::atomic::AtomicUsize::new(0);
@@ -1061,10 +1084,7 @@ impl Collision {
                             if i >= n {
                                 break;
                             }
-                            out.push((
-                                i,
-                                ModelBvh::build(from_model_skipping(unique[i], passable)),
-                            ));
+                            out.push((i, ModelBvh::build(faces_of_model(unique[i], passable))));
                         }
                         out
                     }));
@@ -1106,7 +1126,7 @@ impl Collision {
             let inv_scale = V3::new(1.0 / scale.x, 1.0 / scale.y, 1.0 / scale.z);
             let model = &models[model_idx as usize];
             let bounds = model.bounds.transform(origin, turn, scale);
-            total_instance_tris += model.tris.len();
+            total_instance_tris += model.faces.len();
             let source_idx = instances.len() as u32;
             instances.push(PlacedCollider {
                 bounds,
@@ -1619,6 +1639,17 @@ impl Collision {
     /// lightsaber blade from its hilt to its tip. The normal faces the side
     /// `from` is on, whichever way the model's triangle is wound.
     pub fn segment_hit(&self, from: V3, to: V3) -> Option<SurfaceHit> {
+        self.first_hit(from, to, false)
+    }
+
+    /// The first surface that stops a shot from `from` to `to`. A shot passes
+    /// what the camera passes, such as some fences, as in
+    /// [`Self::segment_blocked`].
+    pub fn shot_hit(&self, from: V3, to: V3) -> Option<SurfaceHit> {
+        self.first_hit(from, to, true)
+    }
+
+    fn first_hit(&self, from: V3, to: V3, for_camera: bool) -> Option<SurfaceHit> {
         let span = to - from;
         let length = span.length();
         if !length.is_finite() || length < 1e-4 {
@@ -1627,7 +1658,7 @@ impl Collision {
         let dir = span * (1.0 / length);
         let query = Aabb3::from_min_max(least(from, to), greatest(from, to));
         let mut best: Option<SurfaceHit> = None;
-        self.visit_tagged_solids(&query, false, &mut |s, surface| {
+        self.visit_tagged_solids(&query, for_camera, &mut |s, surface| {
             if let Some(t) = ray_triangle(from, dir, &s.tri)
                 && t <= length
                 && best.is_none_or(|b| t < b.distance)
@@ -1642,6 +1673,7 @@ impl Collision {
                     },
                     distance: t,
                     surface,
+                    sparks: s.sparks,
                 });
             }
             true
@@ -1689,6 +1721,7 @@ impl Collision {
                 normal: self.terrain_normal(point),
                 distance: high,
                 surface: Surface::Terrain,
+                sparks: false,
             });
         }
         None
@@ -2333,41 +2366,54 @@ pub fn from_model_skipping(
     model: &gr2::Model,
     passable: &std::collections::HashSet<String>,
 ) -> Vec<Triangle> {
+    faces_of_model(model, passable)
+        .into_iter()
+        .map(|face| face.tri)
+        .collect()
+}
+
+/// [`from_model_skipping`], with whether each face is metal.
+pub fn faces_of_model(
+    model: &gr2::Model,
+    passable: &std::collections::HashSet<String>,
+) -> Vec<Face> {
+    let sparks: Vec<bool> = model
+        .materials
+        .iter()
+        .map(|name| crate::sparks::can_spark(name))
+        .collect();
     let mut out = Vec::new();
     for mesh in &model.meshes {
         if mesh.indices.is_empty() || mesh.vertices.is_empty() {
             continue;
         }
-        let skipped: Vec<Vec<u16>>;
-        let indices: Vec<&[u16]> = if passable.is_empty() {
-            vec![&mesh.indices]
-        } else {
-            skipped = mesh
-                .submeshes()
-                .into_iter()
-                .filter(|part| {
-                    !part
-                        .material
-                        .and_then(|at| model.materials.get(at as usize))
-                        .is_some_and(|name| passable.contains(name))
-                })
-                .map(|part| part.indices)
-                .collect();
-            skipped.iter().map(|v| v.as_slice()).collect()
-        };
         let vertex = |i: u16| {
             mesh.vertices
                 .get(i as usize)
                 .map(|v| V3::from_array(v.position) * GR2_TO_METRES)
         };
-        for list in indices {
-            for face in list.as_chunks::<3>().0 {
+        let mut add = |indices: &[u16], sparks: bool| {
+            for face in indices.as_chunks::<3>().0 {
                 let (Some(a), Some(b), Some(c)) =
                     (vertex(face[0]), vertex(face[1]), vertex(face[2]))
                 else {
                     continue;
                 };
-                out.push(Triangle::new(a, b, c));
+                let tri = Triangle::new(a, b, c);
+                out.push(Face { tri, sparks });
+            }
+        };
+        let alike = sparks.iter().all(|s| *s == sparks[0]);
+        if passable.is_empty() && alike {
+            add(&mesh.indices, sparks.first().copied().unwrap_or(false));
+            continue;
+        }
+        for part in mesh.submeshes() {
+            let at = part.material.map(|at| at as usize);
+            let name = at.and_then(|at| model.materials.get(at));
+            if !name.is_some_and(|name| passable.contains(name)) {
+                let sparks = at.and_then(|at| sparks.get(at).copied());
+                add(&part.indices, sparks.unwrap_or(false));
             }
         }
     }
@@ -2525,6 +2571,13 @@ mod tests {
         assert_eq!(from_model(&model).len(), 2);
         let passable: std::collections::HashSet<String> = ["portal".to_string()].into();
         assert_eq!(from_model_skipping(&model, &passable).len(), 1);
+        // Each face knows whether its own material is metal.
+        model.materials = vec!["all_item_pipe".into(), "all_item_rug".into()];
+        let sparks: Vec<bool> = faces_of_model(&model, &Default::default())
+            .iter()
+            .map(|face| face.sparks)
+            .collect();
+        assert_eq!(sparks, [true, false]);
     }
 
     /// A 4 m square lift that waits 3 s at y = 0 and 3 s at y = 10, at 2 m/s,
@@ -3482,7 +3535,12 @@ mod tests {
             blocked.eye.z < 2.2,
             "solid banner pulls camera in: {blocked:?}"
         );
+        let (near, far) = (V3::new(0.0, 1.7, 0.0), V3::new(0.0, 1.7, 6.0));
+        assert!(world.shot_hit(near, far).is_some());
         world.set_instance_camera_collision(0, false);
+        // A shot passes it too, and a blade still meets it.
+        assert!(world.shot_hit(near, far).is_none());
+        assert!(world.segment_hit(near, far).is_some());
         let clear = world.camera(
             V3::new(0.0, 1.7, 0.0),
             V3::new(0.0, 0.0, -1.0),

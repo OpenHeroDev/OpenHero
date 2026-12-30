@@ -23,6 +23,7 @@ Keyboard and mouse and a gamepad work at the same time.
 | Targets | Tab, or left click on an enemy, NPC or interactable | bumpers |
 | Interact, or answer a holocomm call | F | |
 | Escape menu | Esc | Menu |
+| Hide or show the HUD | Alt+Z | |
 
 **Movement keys.** You can choose other keys for turning and strafing under
 Movement & Camera on the Key Bindings tab in Preferences. W and S always move
@@ -32,15 +33,34 @@ in the action camera. If you already gave A, D, Q or E another job in an older
 version, that key keeps its job, and you have to choose a key for the movement
 it would have had.
 
+**Hiding the HUD.** Alt+Z hides the whole HUD, including nameplates, the
+crosshair and mission markers. Press it again to show the HUD. While the HUD is
+hidden, it comes back by itself for as long as a window, a menu, the chat box or
+a conversation is open. The performance overlay and the circles on the ground
+stay. You can choose another key or a gamepad button under Targeting &
+Interface on the Key Bindings tab in Preferences.
+
 **Cover.** Snipers and Gunslingers roll to the nearest cover spot within
 15 metres when they take cover. Cover spots are places that the game marks, such
-as the back of a crate. A spot gives 20% more defense against ranged attacks
-from its front. An enemy cannot see or attack you over a crate or a low wall while
-you crouch behind it, and walks around it instead. Many spots give the extra
-defense without hiding you. Your character crouches in place when no spot is
-near. Other classes always crouch in place, and low cover hides them too. Moving
-or jumping ends cover. Cover works in all three combat styles. The cover spots
-are new and have not been tried in the game yet.
+as the back of a crate. Your character crouches in place when no spot is near.
+Other classes always crouch in place. Moving or jumping ends cover. Cover works in
+all three combat styles.
+
+Cover follows SWTOR's own rules for who can see and shoot whom. A character in
+cover can be seen at two points, a high one and a low one. At a cover spot these
+points are 1.4 metres and 0.5 metres above the ground. For a character who crouches
+in place they are 1.65 metres and 0.8 metres above the ground. An enemy can attack
+you when one of the two points is in clear view. A crate or a low wall therefore
+hides you only when it blocks both points. A standing character is seen at one
+point, 1.8 metres above the ground. The same rule decides whether you can attack an
+enemy in cover and whether an ally can heal you. An enemy that cannot see you walks
+to a place where it can.
+
+Taking cover does not make every character harder to hit. Snipers and Gunslingers
+with Hold Position have 20% more defense against ranged attacks while they are in
+cover, from every side. Other player characters get no extra defense. Enemies and
+companions in cover always have the 20%. The cover spots and these rules are new
+and have not been tried in the game yet.
 
 **Action style** adds an action camera, which SWTOR does not have. The enemy at
 your crosshair is your target, and SWTOR's own rules decide whether your attack
@@ -84,8 +104,14 @@ their own in the controls.
 
 The crosshair shows only in combat. While you are stealthed, an eye takes its
 place, and the eye also shows out of combat. For Snipers and Gunslingers, a gold
-marker on the ground shows the cover spot in the middle of your view. The cover
-key takes that spot.
+marker on the ground shows the cover spot in the middle of your view. A small
+yellow key over the spot names your cover key, and pressing it takes that spot.
+The key goes away while you are in cover.
+
+You can use one key for both jobs. Turn on "Interact Key Also Takes Cover" on the
+Combat page of the Addons tab in Preferences. The Interact key then takes cover when
+you look at a cover spot or are in a fight, and leaves cover when you are in it. It
+still uses what your crosshair is on first. The cover key keeps working too.
 
 A small yellow key hangs over the character, corpse or object that the Interact
 key would use. That is what your crosshair is on, or else the closest one in
@@ -141,6 +167,11 @@ sprinting cost nothing, but you have to wait before you can do them again.
   while you aim. You move at half speed while aiming.
 - **Headshots:** a single-target attack made with the crosshair on the enemy's head
   gets 40% critical chance. Enemies without a head cannot be hit this way.
+
+With a gun in the Action style, your character points the gun at the crosshair, also
+up and down, and every shot flies there. If your crosshair is on somebody other than
+your target, the shot lands on that body, but your target still takes the damage.
+Beams, cones and thrown grenades do not follow the crosshair.
 
 If you already used the Action style before these checkboxes existed, all the
 extras except Headshots stay on for you. If you had only Blocking on, Dodge Rolls,
@@ -273,10 +304,11 @@ installed addons are at the top of its list, and these pages are under them:
   frame is in.
 - **Action Style:** the presets and extra rules of the Action style, and its
   controls and display.
-- **Lightsaber Effects:** lightsaber marks, the smear behind a fast swing, rounded
-  blades and dismemberment.
+- **Lightsaber Effects:** lightsaber marks, blaster marks, the smear behind a fast
+  swing, rounded blades and dismemberment.
 - **Interface:** the size of the floating combat text, where subtitles stand and
-  how large they are, and more choices for nameplates.
+  how large they are, more choices for nameplates, and Show Loot Beams. That
+  option shows or hides the beam of light over bodies and chests that hold loot.
 - **Menubar:** which icons the menu bar shows, and in what order.
 - **Gamepad:** how fast the stick turns the camera, and its dead zone.
 
@@ -284,9 +316,17 @@ installed addons are at the top of its list, and these pages are under them:
 
 The Graphics page has the usual quality options, plus FSR 1.0 and DLSS
 upscaling. DLSS needs an NVIDIA RTX card and the Linux build. Other computers
-use FSR 1.0 instead. Lightsaber effects and dismemberment are on the Lightsaber
-Effects page of the Addons tab. Each option is explained in
+use FSR 1.0 instead. Lightsaber effects, blaster marks and dismemberment are on the
+Lightsaber Effects page of the Addons tab. Each option is explained in
 [Configuration](CONFIGURATION.md#graphics-settings).
+
+**Blaster marks.** A blaster bolt that hits a character burns a small hole with a
+glowing orange rim into the body. A bolt that hits a wall, the floor or an object
+burns the same hole there. The rim cools in 3 seconds, and the mark is gone
+after 10 seconds. Pistols burn small holes, rifles burn medium ones, and heavy shots
+burn large ones. A bare face is burned only by the blow that kills. A bolt that misses, or that the target blocks, deflects, dodges or
+resists, leaves no mark on the target. SWTOR does not have these marks. The Blaster Marks option
+turns them off.
 
 Dynamic Resolution keeps the game smooth in busy scenes. It lowers the resolution
 of the 3D world when the frame rate drops below the target, and raises it again

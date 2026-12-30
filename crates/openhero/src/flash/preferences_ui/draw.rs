@@ -1472,7 +1472,7 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                     "Rounded Blaster Bolts",
                     BoolId::RoundBolts,
                     true,
-                    "A blaster bolt is drawn as a round beam. Without this option it is made of flat strips, which show when a bolt is seen from the front or from close by.",
+                    "A blaster bolt is drawn as a round beam. Without this option it is a flat strip, which can show when a bolt is seen from the front or from close by.",
                 ),
             ],
         );
@@ -1651,6 +1651,17 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 "Pressing a movement key twice quickly rolls the character that way. The dodge key works too. This needs Dodge rolls.",
             )],
         );
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Interact Key Also Takes Cover",
+                BoolId::ActionInteractCovers,
+                true,
+                "In the action camera, the Interact key also takes cover and leaves it. It uses what your crosshair is on first. The cover key keeps working.",
+            )],
+        );
         control_row(card, ctx, |r| {
             draw_dropdown(
                 r,
@@ -1721,13 +1732,14 @@ fn build_lightsaber_page(
 ) {
     let dismember_on = snap.gameplay.graphics.dismemberment;
 
-    section_card(parent, ctx, "LIGHTSABERS", |card| {
+    section_card(parent, ctx, "LIGHTSABERS AND BLASTERS", |card| {
         checkbox_grid(
             card,
             ctx,
             snap,
             &[
                 ("Lightsaber Marks", BoolId::SaberMarks, true),
+                ("Blaster Marks", BoolId::BlasterMarks, true),
                 ("Lightsaber Smear", BoolId::SaberSmear, true),
                 ("Rounded Lightsaber Blades", BoolId::RoundSabers, true),
             ],
@@ -1814,6 +1826,14 @@ fn build_interface_page(
                 ),
                 ("Enemy Health Bars", BoolId::NameplateEnemyHealthBar, true),
             ],
+        );
+    });
+    section_card(parent, ctx, "LOOT", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[("Show Loot Beams", BoolId::LootBeams, true)],
         );
     });
 }

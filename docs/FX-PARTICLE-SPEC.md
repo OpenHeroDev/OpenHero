@@ -91,6 +91,8 @@ Drag, Buoyancy and Motion are read over the particle's life.
 - **Distance scale.** It starts at 1. When `MaxDistanceFromCamera` is above 0, a particle beyond it gets 0, and a particle past `max(ScaleClampDistance, MinDistanceFromCamera)` gets `1 + (DistanceScaleAdjustment - 1) * u²`. Closer than `ScaleClampDistance`, the scale is at most `d / ScaleClampDistance`.
 - **Quad.** The half-width is `Size2D * XScale2D * distance scale * emitter scale`, and the half-height uses `YScale2D`. The corners are the centre plus `side * half-width * (±1 - UPivotOffset)` plus `up * half-height * (±1 - VPivotOffset)`.
 - **Facing.** `XYZ` faces the camera. `NONE` uses the emitter's own axes, and `LieFlat` lays the quad on the emitter's horizontal plane. `X`, `Y`, and `Z` keep the quad's up direction on that emitter axis.
+- **Rotation.** The quad turns by the particle's rotation around the direction that it faces. A positive angle moves the top of the quad towards its right side, which is clockwise on the screen.
+- **Alignment to the motion.** With `AlignToTrajectory`, the particle's rotation is replaced on every step by the angle of its motion on the screen, measured from the screen's up direction. The quad's up direction then lies along the motion. `YScale2D` is therefore the length of a spark along its path, and `XScale2D` is its width. The motion is the particle's velocity plus its buoyancy speed. `InitialRotation2D` and `DeltaRotation2D` have no effect on such a particle. A particle that does not move on the screen keeps its last angle. OpenHero measures the motion along the camera's own axes and leaves the perspective out, so a spark that flies toward the camera near the edge of the screen can be turned a little differently.
 - **Colour.** `DiffuseColor` read over the particle's life. Unless `Fast` is set, alpha is multiplied by the distance fade, and the particle is skipped when the fade or the faded alpha is at most 0.001. The colour is then multiplied by the node's `_fxTintColor`. Each channel becomes a byte: 1 or more gives 255, 0 or less gives 0, and anything between is rounded.
 - **Distance fade.** It starts at 1. With `FarAlphaFalloff` above 0 and below `MaxDistanceFromCamera`, it falls linearly to 0 over the last `FarAlphaFalloff` units. With `AlphaFalloff` above 0, it rises from 0 at `MinDistanceFromCamera` to 1 at `MinDistanceFromCamera + AlphaFalloff`.
 - **Flipbook.** With `AnimationSpeed` above 0, the frame advances once every `AnimationSpeed` seconds. The next frame is the current frame plus `FrameMoveDirection`, wrapping around. A direction of 0 picks a random different frame. `RowSize` frames run across the texture and `ColumnSize` frames run down it.
@@ -111,6 +113,23 @@ Drag, Buoyancy and Motion are read over the particle's life.
 - The model's colour is `DiffuseColor` read over the particle's life. Its alpha is multiplied by the distance fade, and the particle is skipped when the result is below 0.
 - The blend pair picks the model's blend. `ONE` and `ZERO` draw opaque. `ONE` and `ONE`, or `SRCALPHA` and `ONE`, add. `SRCALPHA` and `INVSRCALPHA` blend by alpha. Any other pair draws opaque.
 - An `FXSPEC` particle starts the effect named in `EmitFXSpec` when it is born, at the emitter's node plus the particle's offset. The effect does not follow the particle. When the particle dies, the effect is stopped.
+
+- Only model particles read `InitialRotation3D`. SWTOR ignores it on a billboard, such as a spark.
+
+### The colour of a weapon
+
+- An emitter with `_fxUseHue` takes the gradient of the weapon's colour from `fxhuecolors.tbl`. The gradient replaces the `ParticleHueColors` of the particle file, even when the file has its own. The bolts and muzzle flashes of blasters have grey colours in their files, so they are white without a weapon colour.
+- The colour comes from the item. The order is the item's own colour, its older colour number, the default colour of its row in the weapon appearance table, and the default colour of its appearance. Most guns come out as `ORANGE`.
+- An appearance script passes the colour to an effect with a weapon binding or a hue parameter. A command without either gets no colour. OpenHero then keeps the colours of the particle file. What SWTOR draws there is not known.
+- OpenHero gives a character one gun colour. The off-hand gun's colour counts only when the main gun has none.
+
+### The sparks of blaster impacts
+
+SWTOR plays the same sparks on every surface and body, and they always fly straight up in the world. OpenHero differs on purpose in two ways.
+
+- **Only metal gives off sparks.** A bolt that hits anything else still shows its flash, plays its sound and leaves its mark. SWTOR's material files do not name a kind of surface, so OpenHero goes by the words in the material's name. A name with a metal in it, such as `metal`, `steel`, `pipe` or `grate`, gives off sparks. A name with a soft or dull thing in it, such as `rug`, `tree`, `rock`, `concrete`, `glass` or `screen`, does not. After that, a name with something usually made of metal, such as `crate`, `door`, `droid` or `scaffold`, does. Every other name and all terrain give off none. The full lists are in `crates/swtor_world/src/sparks.rs`.
+- **A body gives off sparks when it sounds like metal.** This is the rule that picks the sound of the impact. A lightsaber that turns a shot away always gives off sparks. Grenades, darts and missiles keep the sparks of their own effects.
+- **The sparks bounce.** They fly off the surface, lean the way the shot would bounce, and turn up to 35 degrees away from that at random. On a body they fly back towards the shooter with the same spread.
 
 ## 8. Trails
 
@@ -151,9 +170,10 @@ Several features listed as gaps in earlier revisions are now implemented in `vie
 
 These gaps remain open:
 
+- OpenHero turns a billboard by a positive rotation counterclockwise on the screen, and SWTOR turns it clockwise.
 - Trail draws force `(D3DBLEND_SRCALPHA, D3DBLEND_ONE)` (`(5, 2)`) instead of reading a separate client trail material. The client's trail material was not read.
 - OpenHero shares trail colour curves across trails using stack-local `[lo, hi]` ranges (`read_ranged`) rather than giving each trail its own curve copy. A colour with a random range still picks the same value for every trail.
 - The Hermite tangents for trail smoothing are OpenHero's own choice.
 - 43 colours with a range in one channel and 14 four-field noise strings in the shipped files do not parse.
 - The Perlin noise evaluation function is OpenHero's own, not the client's.
-- A node that hangs on an emitter file with no particle file does not turn by that file's `DeltaRotation3D`. 129 such files set it: 83 `DUMMY_EMITTER` files and 46 `BASIC_EMITTER` files. One of them is the node of the standard blaster bolt, which SWTOR spins around its own length. OpenHero draws that bolt without the spin.
+- A node whose emitter file names no particle file turns by that file's `DeltaRotation3D`, in radians per second around its own axes. 129 such files set it: 83 `DUMMY_EMITTER` files and 46 `BASIC_EMITTER` files. One of them is the node of the standard blaster bolt, which turns at 60 radians per second around the bolt's length. That the unit is the same as for a model particle is inferred. The templates whose file name starts with `fxtemplate_dummy` are not read, so a turn in one of them is not applied.

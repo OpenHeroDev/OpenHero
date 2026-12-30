@@ -1237,13 +1237,9 @@ impl EmitterSim {
             };
             let mut angle = part.rot;
             if p.align_to_trajectory {
-                let v = if link { frame.rot * part.vel } else { part.vel };
-                let sx = v.dot(cam_right);
-                let sy = v.dot(cam_up);
-                if sx != 0.0 || sy != 0.0 {
-                    angle = sy.atan2(sx)
-                        + angle.clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
-                }
+                let own = part.vel + Vec3::Y * part.vy;
+                let v = if link { frame.rot * own } else { own };
+                angle = along_motion(v.dot(cam_right), v.dot(cam_up)).unwrap_or(angle);
             }
             if angle != 0.0 {
                 let (s, c) = angle.sin_cos();
@@ -1371,13 +1367,9 @@ impl EmitterSim {
             };
             let mut angle = part.rot;
             if p.align_to_trajectory {
-                let v = if link { frame.rot * part.vel } else { part.vel };
-                let sx = v.dot(cam_right);
-                let sy = v.dot(cam_up);
-                if sx != 0.0 || sy != 0.0 {
-                    angle = sy.atan2(sx)
-                        + angle.clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
-                }
+                let own = part.vel + Vec3::Y * part.vy;
+                let v = if link { frame.rot * own } else { own };
+                angle = along_motion(v.dot(cam_right), v.dot(cam_up)).unwrap_or(angle);
             }
             if angle != 0.0 {
                 let (s, c) = angle.sin_cos();
@@ -2126,6 +2118,13 @@ impl Frame {
             scale: self.scale / sky_scale,
         }
     }
+}
+
+/// The angle that lays the up direction of a quad along its motion, which goes
+/// `right` and `up` on the screen. `None` when it does not move there. A spark's
+/// `YScale2D` is its length along the way it flies.
+fn along_motion(right: f32, up: f32) -> Option<f32> {
+    (right != 0.0 || up != 0.0).then(|| (-right).atan2(up))
 }
 
 /// Moves drawn particles from the sky's own size to the size it is drawn at,
@@ -6336,6 +6335,17 @@ mod tests {
         };
         assert!(long_side("90", "").dot(Vec3::X).abs() > 0.999);
         assert!(long_side("", "90").dot(Vec3::Y).abs() > 0.999);
+    }
+
+    #[test]
+    fn a_spark_is_long_along_its_motion() {
+        for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-0.6, 0.8), (0.3, -2.0)] {
+            let (sin, cos) = along_motion(x, y).unwrap().sin_cos();
+            // The up direction of a quad after the turn that `draw` makes.
+            let up = Vec2::Y * cos - Vec2::X * sin;
+            assert!(up.distance(Vec2::new(x, y).normalize()) < 1e-5, "{x} {y}");
+        }
+        assert_eq!(along_motion(0.0, 0.0), None);
     }
 
     #[test]

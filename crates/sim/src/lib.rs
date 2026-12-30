@@ -91,7 +91,9 @@ pub const CHANNEL_MOVE_TOLERANCE_CM: i32 = 50;
 /// (`ablPushbackBase` 500 ms and `ablPushbackLimit` 1000 ms).
 pub const CAST_PUSHBACK_MS: Ms = 500;
 pub const CAST_PUSHBACK_LIMIT_MS: Ms = 1_000;
-/// Ranged defense bonus (per mille) granted while in cover (+20%).
+/// The ranged defense, per mille, that a unit which is not a player has while
+/// it is in cover (+20%). A player gets the same amount only from Hold
+/// Position, through [`Unit::cover_aura`].
 pub const COVER_RANGED_DEFENCE: i32 = 200;
 
 /// SWTOR `ablTargetRule` enum governing who or what an ability targets.
@@ -382,19 +384,49 @@ impl Default for DamageScale {
     }
 }
 
-/// How far above a unit's feet its line of sight runs, in cm. A [`Sight`]
-/// takes positions on the ground and tests the line this far above them.
-pub const SIGHT_EYE_HEIGHT_CM: i32 = 150;
+/// How far above its feet a standing unit sees from and is seen at, in cm.
+pub const SIGHT_EYE_HEIGHT_CM: i32 = 180;
+/// How far above its feet a unit in natural cover sees from, in cm. It is
+/// also the higher of the two points at which it is seen.
+pub const COVER_EYE_HEIGHT_CM: i32 = 140;
+/// The lower point at which a unit in natural cover is seen, in cm above its
+/// feet.
+pub const COVER_LOW_POINT_CM: i32 = 50;
+/// How far above its feet a unit in crouched (portable) cover sees from, in
+/// cm. It is also the higher of the two points at which it is seen.
+pub const CROUCH_EYE_HEIGHT_CM: i32 = 165;
+/// The lower point at which a unit in crouched cover is seen, in cm above its
+/// feet.
+pub const CROUCH_LOW_POINT_CM: i32 = 80;
+/// How far behind a unit in cover the lower point stands, in cm. Behind means
+/// away from the side that the cover faces.
+pub const LOW_POINT_BACK_CM: i32 = 20;
+/// How far above the ground a way must be clear for a unit to walk along it,
+/// in cm (inferred).
+pub const WALK_CLEAR_HEIGHT_CM: i32 = 150;
 
-/// How far above its feet an enemy has to see a unit that crouches in cover,
-/// in cm. A crate or a low wall between them hides the unit. The height is
-/// inferred, because SWTOR's files do not name one.
-pub const CROUCHED_SIGHT_HEIGHT_CM: i32 = 80;
+/// How far a unit's body reaches from its centre when nothing else is known,
+/// in cm. Every player and nearly every body in SWTOR has this radius.
+pub const DEFAULT_BODY_RADIUS_CM: i32 = 100;
 
-/// A line-of-sight test between two sim positions, in centimetres. Both are
-/// where the units stand, and the test itself raises the line by
-/// [`SIGHT_EYE_HEIGHT_CM`]. The viewer supplies one backed by the area's
-/// collision; a world without one treats every line as clear.
+/// How far a shot flies from where it was fired before it ends, in cm.
+pub const SHOT_MAX_CM: i32 = 10_000;
+
+/// `at` raised by `cm`.
+pub(crate) fn raised(at: [i32; 3], cm: i32) -> [i32; 3] {
+    [at[0], at[1], at[2] + cm]
+}
+
+/// Whether a squared distance is no more than `cm`.
+pub(crate) fn within(dist2_cm: i64, cm: i32) -> bool {
+    cm >= 0 && dist2_cm <= i64::from(cm).pow(2)
+}
+
+/// A line-of-sight test between two points of the world, in centimetres. The
+/// line runs exactly from `from` to `to`, and the test adds no height.
+/// [`Unit::eye_point`] and [`Unit::sight_points`] give a unit's points. The
+/// viewer supplies a test backed by the area's collision. A world without one
+/// treats every line as clear.
 pub trait Sight: Send + Sync {
     fn blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool;
 }
@@ -591,6 +623,12 @@ pub struct AbilityDef {
     /// main hand's strikes, rolls to hit [`OFF_HAND_ACCURACY_CUT`] lower,
     /// and adds no bonus damage.
     pub off_hand: Vec<DamageFormula>,
+    /// The fewest and the most blows its swing lands, when that number
+    /// changes from use to use. The first strike and the first follow-ups are
+    /// the blows, and there are as many of them as the most blows. The number
+    /// is rolled each time the ability lands, and the blows that land share
+    /// the damage of them all. `None` always lands every blow.
+    pub blows: Option<(u32, u32)>,
 }
 
 /// How much lower an off-hand strike's accuracy is, per mille. The game's
@@ -691,9 +729,6 @@ pub const COVER_ROLL_MIN_MS: Ms = 250;
 pub const COVER_ROLL_MAX_MS: Ms = 750;
 /// Roll-to-cover movement speed in cm/s (20 m/s, `[inferred]`).
 pub const COVER_ROLL_SPEED_CM_S: i64 = 2_000;
-/// Half-angle of natural cover's frontal protection arc in degrees
-/// (`+/-90 deg`, `[inferred]`).
-pub const COVER_ARC_HALF_DEG: i32 = 90;
 /// How far above the ground the way to a cover point must be clear, in cm
 /// (`[inferred]`).
 pub const COVER_PATH_HEIGHT_CM: i32 = 50;
@@ -775,7 +810,84 @@ impl Travel {
     }
 }
 
-/// A strike on its way (`AbilityDef::travel`): it lands at `at`.
+/// What a strike in flight remembers of the unit that made it. The strike
+/// uses it when that unit is no longer in the world.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shooter {
+    pub position: [i32; 3],
+    pub facing_deg: i32,
+    pub hostile: bool,
+    pub alignment: Alignment,
+    pub faction_id: Option<i64>,
+    pub level: u8,
+    pub toughness: u8,
+    pub max_hp: Centi,
+    pub stats: Stats,
+    pub body_radius: i32,
+    pub party: u32,
+    pub master: Option<EntityId>,
+    /// Whether an enemy's brain ran it. A player has none.
+    pub has_brain: bool,
+    /// Who had taunted it, and until when.
+    pub taunted_by: Option<(EntityId, Ms)>,
+    /// Its own damage for the ability, where it had one
+    /// ([`Unit::own_damage`]).
+    pub own_damage: Option<Centi>,
+}
+
+impl Shooter {
+    fn of(u: &Unit, ability: AbilityId) -> Self {
+        Shooter {
+            position: u.position,
+            facing_deg: u.facing_deg,
+            hostile: u.hostile,
+            alignment: u.alignment,
+            faction_id: u.faction_id,
+            level: u.level,
+            toughness: u.toughness,
+            max_hp: u.max_hp,
+            stats: u.stats,
+            body_radius: u.body_radius,
+            party: u.party,
+            master: u.master,
+            has_brain: u.brain.is_some(),
+            taunted_by: u
+                .taunted_by
+                .or_else(|| u.brain.as_ref().and_then(|b| b.forced)),
+            own_damage: u
+                .own_damage
+                .iter()
+                .find(|(id, _)| *id == ability)
+                .map(|(_, amount)| *amount),
+        }
+    }
+
+    /// A dead unit with these numbers, which stands in for the shooter while
+    /// its strike lands.
+    fn stand_in(&self, id: EntityId, ability: AbilityId) -> Unit {
+        let mut u = Unit::new(id, self.max_hp, self.position, self.hostile);
+        u.hp = 0;
+        u.facing_deg = self.facing_deg;
+        u.alignment = self.alignment;
+        u.faction_id = self.faction_id;
+        u.level = self.level;
+        u.set_rank(self.toughness);
+        u.stats = self.stats;
+        u.body_radius = self.body_radius;
+        u.party = self.party;
+        u.master = self.master;
+        u.taunted_by = self.taunted_by;
+        if self.has_brain {
+            u.brain = Some(ai::Brain::new(self.position, vec![], 0));
+        }
+        u.own_damage
+            .extend(self.own_damage.map(|amount| (ability, amount)));
+        u
+    }
+}
+
+/// A strike on its way (`AbilityDef::travel`): it lands at `at`, whatever
+/// becomes of the unit that made it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flight {
     pub at: Ms,
@@ -784,6 +896,30 @@ pub struct Flight {
     pub target: EntityId,
     /// How its user was aiming when the attack was made.
     pub shot: ShotAim,
+    /// Where it was launched: its user's eyes at that moment.
+    pub from: [i32; 3],
+    /// Whether the line from `from` to the target was clear at the launch. A
+    /// wall that is in the way later stops only such a strike.
+    pub clear: bool,
+    /// The unit that made it, as it was at the launch.
+    pub shooter: Shooter,
+}
+
+/// How many blows a swing lands this time ([`AbilityDef::blows`]).
+#[derive(Debug, Clone, Copy)]
+struct RolledBlows {
+    count: u32,
+    /// The most it could have landed. Each blow's amount is worked out for
+    /// this many.
+    most: u32,
+}
+
+impl RolledBlows {
+    /// One blow's amount now: the blows that land share the damage of the
+    /// most blows (inferred).
+    fn share(self, amount: Centi) -> Centi {
+        amount * i64::from(self.most) / i64::from(self.count.max(1))
+    }
 }
 
 /// How long a leap takes, in ms. This is our choice ([verify]).
@@ -941,6 +1077,7 @@ impl AbilityDef {
             formula: None,
             follow_up_formulas: vec![],
             off_hand: vec![],
+            blows: None,
         }
     }
 
@@ -989,6 +1126,10 @@ pub struct Unit {
     pub stacks: [StackPool; 4],
     pub caster: Caster,
     pub position: [i32; 3],
+    /// How far its body reaches from its centre, in cm. Ranges are measured
+    /// from the edge of the larger of two bodies ([`Unit::reaches`]). It is
+    /// the radius of its body spec times its scale.
+    pub body_radius: i32,
     /// Alacrity as a pace in percent (100 = none).
     pub pace: u32,
     pub gcd_until: Ms,
@@ -1020,8 +1161,8 @@ pub struct Unit {
     pub level: u8,
     /// What taking cover puts on it, from the game's cover effect as its
     /// talents and abilities switch it on (`swtor_world::auras::cover_aura`).
-    /// `None` falls back to the old flat rule: +20% ranged defense and no
-    /// cast pushback in cover.
+    /// It adds ranged defense only for a unit with Hold Position. With
+    /// `None`, cover stops cast pushback and adds no defense to a player.
     pub cover_aura: Option<aura::AuraDef>,
     /// What an enemy's passive abilities keep on it while it fights. They go
     /// on when it is first struck or enters combat ([`World::rouse`]), so a
@@ -1048,7 +1189,8 @@ pub struct Unit {
     pub facing_deg: i32,
     /// True while stealthed (reduces aggro radius; breaks on offensive action or damage).
     pub stealthed: bool,
-    /// True while crouched in cover (+20% ranged defense, immune to leaps and pulls).
+    /// True while in cover. Leaps and pulls cannot reach the unit, and a unit
+    /// that is not a player has +20% ranged defense.
     pub in_cover: bool,
     /// Index into `World::cover_points` when snapped to a natural cover node
     /// (`None` for portable crouch cover or when out of cover).
@@ -1192,6 +1334,7 @@ impl Unit {
             hp: max_hp,
             max_hp,
             position,
+            body_radius: DEFAULT_BODY_RADIUS_CM,
             hostile,
             faction_id: None,
             alignment: if hostile {
@@ -1326,6 +1469,88 @@ impl Unit {
     pub fn opposes(&self, other: &Unit) -> bool {
         self.alignment.opposes(other.alignment)
     }
+
+    /// How much of the distance between the centres of the two units their
+    /// bodies take up, in cm. SWTOR counts only the larger body's radius.
+    pub fn body_with(&self, other: &Unit) -> i32 {
+        self.body_radius.max(other.body_radius).max(0)
+    }
+
+    /// The distance to `other` that ranges are measured with, in cm: the
+    /// distance between the centres less the larger body's radius, and never
+    /// below 0.
+    pub fn gap_cm(&self, other: &Unit) -> i32 {
+        (isqrt(dist2(self.position, other.position)) as i32 - self.body_with(other)).max(0)
+    }
+
+    /// The same distance to a point on the ground, in cm. Only this unit's
+    /// own body counts.
+    pub fn gap_to_point_cm(&self, point: [i32; 3]) -> i32 {
+        (isqrt(dist2(self.position, point)) as i32 - self.body_radius.max(0)).max(0)
+    }
+
+    /// Whether `other` is within a range of `range` cm.
+    pub fn reaches(&self, other: &Unit, range: i32) -> bool {
+        within(
+            dist2(self.position, other.position),
+            range.saturating_add(self.body_with(other)),
+        )
+    }
+
+    /// Whether the ground at `point` is within a range of `range` cm.
+    pub fn reaches_point(&self, point: [i32; 3], range: i32) -> bool {
+        within(
+            dist2(self.position, point),
+            range.saturating_add(self.body_radius.max(0)),
+        )
+    }
+
+    /// Whether `other` is nearer than a minimum range of `min_range` cm. A
+    /// minimum of 0 is none.
+    pub fn too_close(&self, other: &Unit, min_range: i32) -> bool {
+        min_range > 0
+            && dist2(self.position, other.position)
+                < i64::from(min_range.saturating_add(self.body_with(other))).pow(2)
+    }
+
+    /// Whether the ground at `point` is nearer than a minimum range of
+    /// `min_range` cm.
+    pub fn too_close_to_point(&self, point: [i32; 3], min_range: i32) -> bool {
+        min_range > 0
+            && dist2(self.position, point)
+                < i64::from(min_range.saturating_add(self.body_radius.max(0))).pow(2)
+    }
+
+    /// Where the unit sees from: its eyes, which are lower in cover. Its
+    /// ranged attacks are measured from here too.
+    pub fn eye_point(&self) -> [i32; 3] {
+        let height = match (self.in_cover, self.cover_facing_deg) {
+            (false, _) => SIGHT_EYE_HEIGHT_CM,
+            (true, Some(_)) => COVER_EYE_HEIGHT_CM,
+            (true, None) => CROUCH_EYE_HEIGHT_CM,
+        };
+        raised(self.position, height)
+    }
+
+    /// The points at which the unit can be seen. It is in sight when the line
+    /// to any one of them is clear. A standing unit has one, at its eyes. A
+    /// unit in cover has a second, lower point a little behind it.
+    pub fn sight_points(&self) -> [Option<[i32; 3]>; 2] {
+        let low = self.in_cover.then(|| {
+            let (height, facing) = match self.cover_facing_deg {
+                Some(facing) => (COVER_LOW_POINT_CM, facing),
+                None => (CROUCH_LOW_POINT_CM, self.facing_deg),
+            };
+            let (x, y) = action::facing_vec_1000(facing);
+            let back = |v: i64| (v * i64::from(LOW_POINT_BACK_CM) / 1_000) as i32;
+            [
+                self.position[0] - back(x),
+                self.position[1] - back(y),
+                self.position[2] + height,
+            ]
+        });
+        [Some(self.eye_point()), low]
+    }
 }
 
 /// Why a use was refused: the HUD shows it, the rotation avoids it.
@@ -1430,6 +1655,9 @@ pub enum Event {
         shielded: bool,
         /// What absorbs on the target took before `amount` got through.
         absorbed: Centi,
+        /// Whether an effect over time did it. Such a tick is no blow of an
+        /// attack, so no shot belongs to it.
+        periodic: bool,
     },
     /// Health restored: `amount` is what actually went back in, so an
     /// over-heal is trimmed at full health.
@@ -2629,20 +2857,9 @@ impl World {
         {
             return false;
         }
-        // The sight test raises its line to eye height, so the difference
-        // comes off first.
-        let low = |p: [i32; 3]| {
-            [
-                p[0],
-                p[1],
-                p[2] + COVER_PATH_HEIGHT_CM - SIGHT_EYE_HEIGHT_CM,
-            ]
-        };
+        let low = |p| raised(p, COVER_PATH_HEIGHT_CM);
         let to = cover_place(pt, u.position);
-        !self
-            .sight
-            .as_ref()
-            .is_some_and(|s| s.blocked(low(u.position), low(to)))
+        !self.line_blocked(low(u.position), low(to))
     }
 
     /// The natural cover point `who` would roll to with the plain cover key:
@@ -2662,41 +2879,6 @@ impl World {
         near.into_iter()
             .map(|(_, idx)| idx)
             .find(|&idx| self.can_reach_cover(who, idx))
-    }
-
-    /// Whether `defender`'s cover protects against an attack from `attacker`.
-    /// Portable cover protects from all directions; natural cover protects
-    /// against attacks originating within `COVER_ARC_HALF_DEG` of its facing.
-    pub fn cover_protects_against(
-        &self,
-        attacker: EntityId,
-        defender: EntityId,
-        ignores_cover: bool,
-    ) -> bool {
-        if ignores_cover {
-            return false;
-        }
-        let Some(def_unit) = self.unit(defender) else {
-            return false;
-        };
-        if !def_unit.in_cover {
-            return false;
-        }
-        let Some(cover_deg) = def_unit.cover_facing_deg else {
-            return true;
-        };
-        let Some(atk_unit) = self.unit(attacker) else {
-            return true;
-        };
-        let dx = (atk_unit.position[0] - def_unit.position[0]) as f64;
-        let dy = (atk_unit.position[1] - def_unit.position[1]) as f64;
-        if dx * dx + dy * dy < 1.0 {
-            return true;
-        }
-        let incoming_deg = dx.atan2(dy).to_degrees().rem_euclid(360.0).round() as i32;
-        let diff = (incoming_deg - cover_deg.rem_euclid(360)).abs();
-        let angular_diff = diff.min(360 - diff);
-        angular_diff <= COVER_ARC_HALF_DEG
     }
 
     /// Carries out a cover order (`Intent::Cover`).
@@ -3164,6 +3346,7 @@ impl World {
                 critical,
                 shielded,
                 absorbed,
+                periodic: true,
             });
             self.record_damage_threat(inst.source, inst.target, amount, inst.threat_multiplier);
             self.leech(inst.source, inst.ability, amount, inst.lifesteal);
@@ -3430,10 +3613,16 @@ impl World {
         // builder's Focus does not drain in the moment before the rest of a
         // pull comes in.
         let now = self.now;
-        for id in [by, on] {
+        // The dead fight nobody: a shot that lands after its shooter fell
+        // makes no threat for them.
+        let by_lives = self.unit(by).is_some_and(|u| u.alive());
+        for id in [Some(on), by_lives.then_some(by)].into_iter().flatten() {
             if let Some(u) = self.unit_mut(id) {
                 u.left_combat_at = now;
             }
+        }
+        if !by_lives {
+            return;
         }
         if let Some(target_u) = self.unit_mut(on)
             && let Some(brain) = &mut target_u.brain
@@ -3453,7 +3642,7 @@ impl World {
             };
             let (mine, theirs) = (of(by), of(current));
             let pct = self.unit(by).map_or(110, |a| {
-                ai::threat_switch_pct(dist2(u.position, a.position))
+                ai::threat_switch_pct(i64::from(u.gap_cm(a)).pow(2))
             });
             (current != by && mine > theirs && mine * 100 < theirs * pct)
                 .then_some((current, theirs, mine))
@@ -3473,7 +3662,7 @@ impl World {
         if amount <= 0 {
             return;
         }
-        let by_alignment = self.unit(by).map(|u| u.alignment);
+        let by_alignment = self.unit(by).filter(|u| u.alive()).map(|u| u.alignment);
         let Some(by_alignment) = by_alignment else {
             return;
         };
@@ -3940,7 +4129,7 @@ impl World {
                 .and_then(|t| self.unit(t))
                 .filter(|t| t.alive() && !u.opposes(t))
                 .ok_or(Refusal::NoTarget)?;
-            if dist2(u.position, t.position) > (def.range as i64).pow(2) {
+            if !u.reaches(t, def.range) {
                 return Err(Refusal::OutOfRange);
             }
             if !self.target_in_arc(u, t, def) {
@@ -3976,11 +4165,10 @@ impl World {
                 TargetRule::Friendly if u.opposes(t) => return Err(Refusal::InvalidTarget),
                 _ => {}
             }
-            let d2 = dist2(u.position, t.position);
-            if d2 > (self.reach_of(who, def) as i64).pow(2) {
+            if !u.reaches(t, self.reach_of(who, def)) {
                 return Err(Refusal::OutOfRange);
             }
-            if def.min_range > 0 && d2 < (def.min_range as i64).pow(2) {
+            if u.too_close(t, def.min_range) {
                 return Err(Refusal::TooClose);
             }
             if (def.leap || def.pull) && t.in_cover && !def.flags.ignores_cover {
@@ -4029,18 +4217,36 @@ impl World {
         self.sight_to(a, b)
     }
 
-    /// Whether something blocks `from`'s sight of `to`. An enemy has to see a
-    /// unit in cover at its crouched height ([`CROUCHED_SIGHT_HEIGHT_CM`]).
-    /// The unit in cover rises to shoot, so its own sight runs at full height,
-    /// and its allies see it as if it stood.
-    pub(crate) fn sight_to(&self, from: &Unit, to: &Unit) -> bool {
-        let mut seen = to.position;
-        if to.in_cover && from.opposes(to) {
-            seen[2] -= SIGHT_EYE_HEIGHT_CM - CROUCHED_SIGHT_HEIGHT_CM;
-        }
-        self.sight
-            .as_ref()
-            .is_some_and(|s| s.blocked(from.position, seen))
+    /// Whether something blocks `from`'s sight of `to`. The line runs from
+    /// `from`'s eyes ([`Unit::eye_point`]), and one clear line to any of
+    /// `to`'s points ([`Unit::sight_points`]) is enough. Friends and enemies
+    /// see a unit in cover by the same rule.
+    pub fn sight_to(&self, from: &Unit, to: &Unit) -> bool {
+        self.sight_from(from.eye_point(), to)
+    }
+
+    /// Whether something blocks every line from the point `from` to `to`.
+    fn sight_from(&self, from: [i32; 3], to: &Unit) -> bool {
+        self.sight.as_ref().is_some_and(|s| {
+            to.sight_points()
+                .into_iter()
+                .flatten()
+                .all(|point| s.blocked(from, point))
+        })
+    }
+
+    /// Whether something blocks the line between two points.
+    fn line_blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        self.sight.as_ref().is_some_and(|s| s.blocked(from, to))
+    }
+
+    /// Whether something stands in the way of a walk between two places on
+    /// the ground.
+    pub(crate) fn way_blocked(&self, from: [i32; 3], to: [i32; 3]) -> bool {
+        self.line_blocked(
+            raised(from, WALK_CLEAR_HEIGHT_CM),
+            raised(to, WALK_CLEAR_HEIGHT_CM),
+        )
     }
 
     /// Who `who`'s heal with `ability` goes to. `asked` is the unit it was
@@ -4096,12 +4302,11 @@ impl World {
                 (pos[1] * 100.0).round() as i32,
                 (pos[2] * 100.0).round() as i32,
             ];
-            let d2 = dist2(u.position, ground_cm);
             let reach = self.reach_of(who, def);
-            if reach > 0 && d2 > (reach as i64).pow(2) {
+            if reach > 0 && !u.reaches_point(ground_cm, reach) {
                 return Err(Refusal::OutOfRange);
             }
-            if def.min_range > 0 && d2 < (def.min_range as i64).pow(2) {
+            if u.too_close_to_point(ground_cm, def.min_range) {
                 return Err(Refusal::TooClose);
             }
             return Ok(None);
@@ -4256,8 +4461,6 @@ impl World {
     ) -> Option<EntityId> {
         let me = self.unit(who)?;
         let is_melee = reach <= MELEE_REACH;
-        let reach_sq = i64::from(reach).pow(2);
-        let min_sq = i64::from(min_range).pow(2);
 
         if is_melee {
             // Horizontal aim direction quantized to 1000, ±45° (90° frontal arc),
@@ -4280,10 +4483,11 @@ impl World {
                 let ox = i64::from(u.position[0] - me.position[0]);
                 let oy = i64::from(u.position[1] - me.position[1]);
                 let d2 = ox * ox + oy * oy;
-                if d2 > reach_sq {
+                let body = me.body_with(u);
+                if !within(d2, reach + body) {
                     continue;
                 }
-                if min_range > 0 && d2 < min_sq {
+                if min_range > 0 && d2 < i64::from(min_range + body).pow(2) {
                     continue;
                 }
                 let dot = ox * dx + oy * dy;
@@ -4317,10 +4521,7 @@ impl World {
                 let oy = i64::from(u.position[1] - me.position[1]);
                 let oz = i64::from(u.position[2] - me.position[2]);
                 let d2 = ox * ox + oy * oy + oz * oz;
-                if d2 > reach_sq {
-                    continue;
-                }
-                if min_range > 0 && d2 < min_sq {
+                if !me.reaches(u, reach) || me.too_close(u, min_range) {
                     continue;
                 }
                 if !action::line_strikes_body(me.position, line, u.position) {
@@ -4693,8 +4894,6 @@ impl World {
         }
     }
 
-    /// `who`'s reach with `def` now, in cm: its range with its talents'
-    /// change (`STAT_abl_range_max`).
     /// `def`'s threat multiplier with its talents' change
     /// (`STAT_cbt_threat_generated_modifier_percentage`).
     fn threat_multiplier_of(&self, who: EntityId, def: &AbilityDef) -> i32 {
@@ -4706,6 +4905,9 @@ impl World {
         }
     }
 
+    /// `who`'s reach with `def` now, in cm: its range with its talents'
+    /// change (`STAT_abl_range_max`). The bodies' radius comes on top of it
+    /// ([`Unit::reaches`]).
     pub fn reach_of(&self, who: EntityId, def: &AbilityDef) -> i32 {
         if def.range == 0 {
             return 0;
@@ -4823,28 +5025,43 @@ impl World {
     ) {
         if let (Some(travel), Some(t)) = (def.travel, target)
             && t != by
-            && let (Some(from), Some(to)) = (
-                self.unit(by).map(|u| u.position),
-                self.unit(t).map(|u| u.position),
-            )
+            && let (Some(me), Some(to)) = (self.unit(by), self.unit(t))
         {
-            let at = self.now + travel.flight(isqrt(dist2(from, to)));
+            let at = self.now + travel.flight(isqrt(dist2(me.position, to.position)));
             if at > self.now {
-                self.flights.push(Flight {
+                let from = me.eye_point();
+                let flight = Flight {
                     at,
                     by,
                     ability: def.id,
                     target: t,
                     shot,
-                });
+                    from,
+                    clear: !self.sight_from(from, to),
+                    shooter: Shooter::of(me, def.id),
+                };
+                self.flights.push(flight);
                 return;
             }
         }
         self.land_with_ground(by, def, target, ground_cm, shot);
     }
 
+    /// Whether `f` arrives at its target. It ends on the way when the target
+    /// is gone from the world, when the target is more than [`SHOT_MAX_CM`]
+    /// from where it was launched, and when something now stands on a line
+    /// that was clear at the launch.
+    fn flight_arrives(&self, f: &Flight) -> bool {
+        self.unit(f.target).is_some_and(|t| {
+            within(dist2(f.from, t.position), SHOT_MAX_CM)
+                && !(f.clear && self.sight_from(f.from, t))
+        })
+    }
+
     /// Strikes in flight that have arrived land, in the order they were
-    /// sent.
+    /// sent. They land though their shooter is dead by now. For a shooter
+    /// that is gone from the world, a dead stand-in with its numbers makes
+    /// the strike.
     fn land_flights(&mut self, now: Ms) {
         if self.flights.is_empty() {
             return;
@@ -4860,13 +5077,25 @@ impl World {
             }
         });
         for f in due.drain(..) {
-            if !self.unit(f.by).is_some_and(|u| u.alive()) {
+            if !self.flight_arrives(&f) {
+                self.events.push(Event::Whiffed {
+                    by: f.by,
+                    ability: f.ability,
+                });
                 continue;
             }
-            if let Some(idx) = self.ability_idx_mut(f.ability) {
-                let def = self.take_def_scratch(idx);
-                self.land_with_ground(f.by, &def, Some(f.target), None, f.shot);
-                self.restore_def_scratch(def);
+            let Some(idx) = self.ability_idx_mut(f.ability) else {
+                continue;
+            };
+            let gone = self.unit(f.by).is_none();
+            if gone {
+                self.units.push(f.shooter.stand_in(f.by, f.ability));
+            }
+            let def = self.take_def_scratch(idx);
+            self.land_with_ground(f.by, &def, Some(f.target), None, f.shot);
+            self.restore_def_scratch(def);
+            if gone {
+                self.units.retain(|u| u.id != f.by);
             }
         }
         self.scratch.flights_due = due;
@@ -5143,7 +5372,8 @@ impl World {
     /// An ability's strikes after its first (`AbilityDef::follow_ups`), on
     /// the same target: each rolls to hit and crit on its own and is cut by
     /// the target's guard, until the target falls. A unit with its own
-    /// amount for the ability scales them as its first strike is scaled.
+    /// amount for the ability scales them as its first strike is scaled. The
+    /// off-hand strikes come last. Answers whether any of them landed.
     fn follow_up_strikes(
         &mut self,
         by: EntityId,
@@ -5151,20 +5381,45 @@ impl World {
         def: &AbilityDef,
         damage_scale_pct: i64,
         gain: AimGain,
-    ) {
+        rolled: Option<RolledBlows>,
+    ) -> bool {
+        let mut landed = false;
         let mut attacker = self.effective_stats(by, def.attack);
         gain.apply(&mut attacker);
         for (i, &follow_up) in def.follow_ups.iter().enumerate() {
+            // The first strike is the first blow, so follow-up 0 is the
+            // second. Those past the last blow are no blows of the swing.
+            let blow = rolled.filter(|r| i + 1 < r.most as usize);
+            if blow.is_some_and(|r| i + 1 >= r.count as usize) {
+                continue;
+            }
             if !self.unit(t).is_some_and(|u| u.alive()) {
-                return;
+                return landed;
             }
             let mut damage = self.follow_up_amount(by, def, i, follow_up);
+            if let Some(r) = blow {
+                damage = r.share(damage);
+            }
             if damage_scale_pct != 100 {
                 damage = damage * damage_scale_pct / 100;
             }
-            self.extra_strike(by, t, def, &attacker, damage);
+            landed |= self.extra_strike(by, t, def, &attacker, damage);
         }
-        self.off_hand_strikes(by, t, def, damage_scale_pct, gain);
+        landed | self.off_hand_strikes(by, t, def, damage_scale_pct, gain)
+    }
+
+    /// Rolls how many blows `def`'s swing lands this time. Every number from
+    /// the fewest to the most is as likely as any other (inferred). An
+    /// ability that always lands the same number rolls nothing.
+    fn roll_blows(&mut self, def: &AbilityDef) -> Option<RolledBlows> {
+        let (fewest, most) = def.blows?;
+        let fewest = fewest.max(1);
+        if fewest >= most {
+            return None;
+        }
+        let span = u64::from(most - fewest) + 1;
+        let count = fewest + (self.rng.next_u64() % span) as u32;
+        Some(RolledBlows { count, most })
     }
 
     /// A dual-wielder's off-hand strikes: each rolls to hit on its own, at
@@ -5203,41 +5458,131 @@ impl World {
         landed
     }
 
-    /// The off-hand strikes of an attack whose main hand did not land. One
-    /// of them can still be the headshot, or defeat the target.
-    fn off_hand_after_a_miss(
+    /// What an attack still does when its first strike did not land. A ranged
+    /// attack fires the rest of its shots, each with its own roll. Of any
+    /// other attack only the off hand still strikes. One of these strikes can
+    /// be the headshot, or defeat the target.
+    fn strikes_after_a_miss(
         &mut self,
         by: EntityId,
         t: EntityId,
         def: &AbilityDef,
         damage_scale_pct: i64,
         gain: AimGain,
+        rolled: Option<RolledBlows>,
     ) {
-        let landed = self.off_hand_strikes(by, t, def, damage_scale_pct, gain);
+        let ranged = def.attack == Attack::Ranged;
+        let before = self.unit(t).map_or(0, |u| u.hp);
+        let landed = if ranged {
+            self.follow_up_strikes(by, t, def, damage_scale_pct, gain, rolled)
+        } else {
+            self.off_hand_strikes(by, t, def, damage_scale_pct, gain)
+        };
         if landed && gain.headshot {
             self.events.push(Event::Headshot { by, on: t });
+        }
+        // The first shot that lands does what the first strike would have
+        // done for being hurt at all.
+        if ranged && landed {
+            let by_player = self.unit(by).is_some_and(|u| self.is_player_unit(u));
+            let on_player = self.unit(t).is_some_and(|u| self.is_player_unit(u));
+            if by_player
+                && !on_player
+                && let Some(u) = self.unit_mut(t)
+            {
+                u.engaged_by_player = true;
+            }
+            if self.unit(t).is_some_and(|u| u.hp < before) {
+                self.break_on_damage(t);
+                if self.unit(t).is_some_and(|u| u.alive()) {
+                    self.set_stealth(t, false);
+                    self.push_back_cast(t);
+                }
+            }
         }
         if landed && !self.unit(t).is_some_and(|u| u.alive()) {
             self.falls(t, by);
         }
     }
 
-    /// What `t`'s cover adds to its defense against `by`'s `def`. Natural
-    /// cover defends against ranged attacks from its front. Crouched cover
-    /// defends against them from every side, unless the unit's own cover
-    /// aura carries its defense. `effIgnoresCover` bypasses cover completely.
-    fn cover_defence(&self, by: EntityId, t: EntityId, def: &AbilityDef) -> i32 {
-        let counts = def.attack == Attack::Ranged
-            && self.cover_protects_against(by, t, def.flags.ignores_cover)
-            && self
-                .unit(t)
-                .is_some_and(|u| u.cover_aura.is_none() || u.cover_facing_deg.is_some());
-        if counts { COVER_RANGED_DEFENCE } else { 0 }
+    /// What `t`'s cover adds to its defense against `def`, on top of its
+    /// auras. SWTOR defends a unit in cover only through its own cover
+    /// record, which counts for ranged attacks from every side. A player's
+    /// record is [`Unit::cover_aura`], so nothing is added here for a player.
+    /// Any other unit has the +20% of [`COVER_RANGED_DEFENCE`]. An attack
+    /// that ignores cover (`effIgnoresCover`) meets neither, so what the
+    /// cover aura gives is taken off again.
+    fn cover_defence(&self, t: EntityId, def: &AbilityDef) -> i32 {
+        let Some(u) = self.unit(t).filter(|u| u.in_cover) else {
+            return 0;
+        };
+        if def.attack != Attack::Ranged {
+            return 0;
+        }
+        if def.flags.ignores_cover {
+            return -self
+                .auras
+                .iter()
+                .filter(|a| a.target == t && a.def.cover && a.ends > self.now)
+                .flat_map(|a| {
+                    a.def
+                        .stats
+                        .iter()
+                        .map(move |(s, v)| (*s, *v * a.stacks as i32))
+                })
+                .filter(|(s, _)| *s == aura::Stat::Defence(Attack::Ranged))
+                .map(|(_, v)| v)
+                .sum::<i32>();
+        }
+        let player = self.is_player_unit(u) && u.master.is_none() && u.companion_brain.is_none();
+        if player { 0 } else { COVER_RANGED_DEFENCE }
+    }
+
+    /// `t` blocks a strike of `amount` with `def`, if it can: what gets
+    /// through, and whether the block was perfect. `None` when the strike is
+    /// not blocked. A guard that `t` cannot pay for breaks.
+    fn block_strike(
+        &mut self,
+        by: EntityId,
+        t: EntityId,
+        def: &AbilityDef,
+        amount: Centi,
+    ) -> Option<(Centi, bool)> {
+        if !self.rules.block || !self.unit(t).is_some_and(|u| u.blocking) {
+            return None;
+        }
+        let is_weapon = self.action_blockable(def)?;
+        let in_front = match (self.unit(t), self.unit(by)) {
+            (Some(def_u), Some(att_u)) => {
+                action::in_frontal_arc(def_u.position, def_u.facing_deg, att_u.position, 90)
+            }
+            _ => true,
+        };
+        if !in_front {
+            return None;
+        }
+        let now = self.now;
+        let perfect = self
+            .unit(t)
+            .is_some_and(|u| action::is_perfect_block(u, now));
+        if !self.pay_for_blocked_hit(t, perfect) {
+            self.events.push(Event::GuardBroken { who: t, by });
+            return None;
+        }
+        let through_pct = if perfect {
+            action::PERFECT_BLOCK_THROUGH_PCT
+        } else if is_weapon {
+            action::BLOCK_WEAPON_THROUGH_PCT
+        } else {
+            action::BLOCK_FORCE_TECH_THROUGH_PCT
+        };
+        Some((amount * through_pct / 100, perfect))
     }
 
     /// One strike after an ability's first hit on the same target (a
-    /// follow-up or an off-hand strike), rolled on its own. Answers whether
-    /// it landed.
+    /// follow-up or an off-hand strike), rolled on its own. A target that
+    /// blocks also blocks each shot of a ranged attack by itself (inferred).
+    /// Answers whether it landed.
     fn extra_strike(
         &mut self,
         by: EntityId,
@@ -5248,7 +5593,7 @@ impl World {
     ) -> bool {
         self.rouse(t);
         let mut target = self.effective_stats(t, def.attack);
-        target.defence += self.cover_defence(by, t, def);
+        target.defence += self.cover_defence(t, def);
         let pen = self
             .meta(by, def.id, aura::MetaStat::ArmorPen)
             .clamp(0, 1_000);
@@ -5293,7 +5638,15 @@ impl World {
             Some((on, until)) if now < until && on != t => amount * (100 - TAUNT_DAMAGE_CUT) / 100,
             _ => amount,
         };
-        let scaled = self.aura_scaled_damage(by, t, amount, def.attack, def.damage_type);
+        let mut scaled = self.aura_scaled_damage(by, t, amount, def.attack, def.damage_type);
+        let block = if def.attack == Attack::Ranged {
+            self.block_strike(by, t, def, scaled)
+        } else {
+            None
+        };
+        if let Some((through, _)) = block {
+            scaled = through;
+        }
         let scaled = self.deflect(by, t, scaled, def.attack, def.id, false);
         let (amount, absorbed) = self.soak(t, scaled, def.attack);
         let tu = self.unit_mut(t).unwrap();
@@ -5304,14 +5657,24 @@ impl World {
             tu.blocking = false;
         }
         self.record_damage_threat(by, t, amount, self.threat_multiplier_of(by, def));
-        self.events.push(Event::Hit {
-            by,
-            on: t,
-            ability: def.id,
-            amount,
-            critical,
-            shielded,
-            absorbed,
+        self.events.push(match block {
+            Some((_, perfect)) => Event::Blocked {
+                by,
+                on: t,
+                ability: def.id,
+                amount,
+                perfect,
+            },
+            None => Event::Hit {
+                by,
+                on: t,
+                ability: def.id,
+                amount,
+                critical,
+                shielded,
+                absorbed,
+                periodic: false,
+            },
         });
         let steal = self.lifesteal_per_mille(by, def.id, def.lifesteal);
         self.leech(by, def.id, amount, steal);
@@ -5473,8 +5836,12 @@ impl World {
             }
             return;
         };
+        // A shooter may have fallen while the shot flew. The dead pull nobody,
+        // leap nowhere and taunt nobody.
+        let by_lives = self.unit(by).is_some_and(|u| u.alive());
         // A pull brings the target to just short of the user.
         if def.pull
+            && by_lives
             && let (Some(to), Some(from)) = (
                 self.unit(by).map(|u| u.position),
                 self.unit(t).map(|u| u.position),
@@ -5501,6 +5868,7 @@ impl World {
         }
         // A leap carries the user to just short of its target.
         if leap
+            && by_lives
             && let (Some(from), Some(to)) = (
                 self.unit(by).map(|u| u.position),
                 self.unit(t).map(|u| u.position),
@@ -5645,26 +6013,29 @@ impl World {
                 TAUNT_MS
             };
             let d2 = match (self.unit(by), self.unit(t)) {
-                (Some(a), Some(b)) => dist2(a.position, b.position),
+                (Some(a), Some(b)) => i64::from(a.gap_cm(b)).pow(2),
                 _ => 0,
             };
-            let is_player_attacker = self.unit(by).is_some_and(|u| self.is_player_unit(u));
-            let is_player_target = self.unit(t).is_some_and(|u| self.is_player_unit(u));
-            if let Some(tu) = self.unit_mut(t) {
-                if is_player_attacker && !is_player_target {
-                    tu.engaged_by_player = true;
+            // Nobody can be made to fight the dead.
+            if by_lives {
+                let is_player_attacker = self.unit(by).is_some_and(|u| self.is_player_unit(u));
+                let is_player_target = self.unit(t).is_some_and(|u| self.is_player_unit(u));
+                if let Some(tu) = self.unit_mut(t) {
+                    if is_player_attacker && !is_player_target {
+                        tu.engaged_by_player = true;
+                    }
+                    tu.taunted_by = Some((by, now + hold));
+                    if let Some(brain) = &mut tu.brain {
+                        tu.target = Some(by);
+                        brain.taunt_at(by, now + hold, d2);
+                    }
                 }
-                tu.taunted_by = Some((by, now + hold));
-                if let Some(brain) = &mut tu.brain {
-                    tu.target = Some(by);
-                    brain.taunt_at(by, now + hold, d2);
-                }
+                self.events.push(Event::Taunted {
+                    who: t,
+                    by,
+                    ability: def.id,
+                });
             }
-            self.events.push(Event::Taunted {
-                who: t,
-                by,
-                ability: def.id,
-            });
             if def.damage == 0 {
                 self.apply_target_auras(by, t, def);
                 return;
@@ -5688,6 +6059,10 @@ impl World {
             periodic: false,
         };
         let mut strike = strike;
+        let rolled = self.roll_blows(def);
+        if let Some(r) = rolled {
+            strike.damage = r.share(strike.damage);
+        }
         if damage_scale_pct != 100 {
             strike.damage = strike.damage * damage_scale_pct / 100;
         }
@@ -5705,7 +6080,7 @@ impl World {
         attacker.surge += self.meta(by, def.id, aura::MetaStat::CritDamage);
         let gain = self.aim_gain(by, t, def, shot);
         gain.apply(&mut attacker);
-        let cover = self.cover_defence(by, t, def);
+        let cover = self.cover_defence(t, def);
         self.rouse(t);
         let mut target = self.effective_stats(t, def.attack);
         let pen = self
@@ -5725,8 +6100,9 @@ impl World {
                         how: self.avoided_how(t, def.attack, missed),
                     });
                     self.after_avoided(by, t, def.id);
-                    // The off hand rolls on its own, hit or miss.
-                    self.off_hand_after_a_miss(by, t, def, damage_scale_pct, gain);
+                    // A burst's other shots and the off hand roll on their
+                    // own, hit or miss.
+                    self.strikes_after_a_miss(by, t, def, damage_scale_pct, gain, rolled);
                     return;
                 }
                 Outcome::Resisted => {
@@ -5736,8 +6112,9 @@ impl World {
                         ability: def.id,
                     });
                     self.after_avoided(by, t, def.id);
-                    // The off hand rolls on its own, hit or miss.
-                    self.off_hand_after_a_miss(by, t, def, damage_scale_pct, gain);
+                    // A burst's other shots and the off hand roll on their
+                    // own, hit or miss.
+                    self.strikes_after_a_miss(by, t, def, damage_scale_pct, gain, rolled);
                     return;
                 }
                 Outcome::Hit {
@@ -5750,37 +6127,11 @@ impl World {
         // A defensive cooldown's cut is one of the target's auras.
         amount = self.aura_scaled_damage(by, t, amount, def.attack, def.damage_type);
         // Directional block and Timed Perfect Block.
-        let mut blocked = false;
-        let mut perfect_block = false;
-        if self.rules.block
-            && self.unit(t).is_some_and(|u| u.blocking)
-            && let Some(is_weapon) = self.action_blockable(def)
-        {
-            let in_front = match (self.unit(t), self.unit(by)) {
-                (Some(def_u), Some(att_u)) => {
-                    action::in_frontal_arc(def_u.position, def_u.facing_deg, att_u.position, 90)
-                }
-                _ => true,
-            };
-            if in_front {
-                let perfect = self
-                    .unit(t)
-                    .is_some_and(|u| action::is_perfect_block(u, now));
-                if self.pay_for_blocked_hit(t, perfect) {
-                    blocked = true;
-                    perfect_block = perfect;
-                    let through_pct = if perfect {
-                        action::PERFECT_BLOCK_THROUGH_PCT
-                    } else if is_weapon {
-                        action::BLOCK_WEAPON_THROUGH_PCT
-                    } else {
-                        action::BLOCK_FORCE_TECH_THROUGH_PCT
-                    };
-                    amount = amount * through_pct / 100;
-                } else {
-                    self.events.push(Event::GuardBroken { who: t, by });
-                }
-            }
+        let block = self.block_strike(by, t, def, amount);
+        let blocked = block.is_some();
+        let perfect_block = block.is_some_and(|(_, perfect)| perfect);
+        if let Some((through, _)) = block {
+            amount = through;
         }
         // Saber Reflect turns it back; Guard takes its share.
         amount = self.deflect(by, t, amount, def.attack, def.id, false);
@@ -5831,6 +6182,7 @@ impl World {
                 critical,
                 shielded,
                 absorbed,
+                periodic: false,
             }
         });
         if gain.headshot {
@@ -5843,8 +6195,10 @@ impl World {
         let steal = self.lifesteal_per_mille(by, def.id, def.lifesteal);
         self.leech(by, def.id, amount, steal);
         self.after_hit(by, t, def.id, amount, critical);
-        if !blocked && !died {
-            self.follow_up_strikes(by, t, def, damage_scale_pct, gain);
+        // A block stops the rest of a melee attack. The other shots of a
+        // ranged attack are on their way, and are blocked one by one.
+        if !died && (!blocked || def.attack == Attack::Ranged) {
+            self.follow_up_strikes(by, t, def, damage_scale_pct, gain, rolled);
         }
         let died = died || !self.unit(t).is_some_and(|u| u.alive());
         if def.stun > 0 && !died {
@@ -5993,6 +6347,7 @@ impl World {
                     critical: false,
                     shielded: false,
                     absorbed: 0,
+                    periodic: false,
                 });
                 self.record_damage_threat(on, by, back, 100);
                 if died {
@@ -6019,7 +6374,6 @@ impl World {
                 guards.push((a.source, r));
             }
         }
-        let at = self.unit(on).map(|u| u.position);
         for &(guardian, r) in &guards {
             if left <= 0 || (r.players && !from_player) {
                 continue;
@@ -6027,7 +6381,7 @@ impl World {
             let Some(g) = self.unit(guardian).filter(|g| g.alive()) else {
                 continue;
             };
-            if at.is_none_or(|p| dist2(p, g.position) > i64::from(r.range).pow(2)) {
+            if !self.unit(on).is_some_and(|ward| ward.reaches(g, r.range)) {
                 continue;
             }
             let part = left * i64::from(r.share.clamp(0, 1_000)) / 1_000;
@@ -6048,6 +6402,7 @@ impl World {
                 critical: false,
                 shielded: false,
                 absorbed: 0,
+                periodic: false,
             });
             // The guardian draws the threat of what it takes.
             self.record_damage_threat(by, guardian, part, 100);
@@ -6279,6 +6634,10 @@ impl World {
             eat(f.at as i64 ^ f.ability.0 as i64 ^ (f.target.0 as i64) << 40);
             eat(f.shot.bits());
             eat(f.shot.dir_bits());
+            for p in f.from {
+                eat(i64::from(p));
+            }
+            eat(f.clear as i64);
         }
         for z in &self.ground_zones {
             eat(z.ability.0 as i64);

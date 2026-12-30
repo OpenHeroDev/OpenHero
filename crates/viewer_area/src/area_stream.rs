@@ -3891,7 +3891,7 @@ fn add_platforms(
             .cloned()
             .collect();
         let collider: Option<usize> = collision.add_platform(
-            swtor_world::collision::from_model_skipping(&placed.model, &passable),
+            swtor_world::collision::faces_of_model(&placed.model, &passable),
             platform.path.clone(),
             platform.local,
             fmt_swtor::math::V3::from_array(placed.scale),
@@ -4414,14 +4414,18 @@ pub fn show_area(
                         let has_loot =
                             swtor_story::placeables::has_loot_data(&source, &info.record);
                         let is_gathering = info.gathering_skill().is_some();
-                        let kind = classify_placeable_kind(
-                            &info.record,
-                            info.is_door,
-                            info.destroys,
-                            has_on_loot,
-                            has_loot,
-                            has_on_use_script,
-                        );
+                        let kind = if info.is_decoration() && !has_loot {
+                            play::interact::InteractableKind::Decoration
+                        } else {
+                            classify_placeable_kind(
+                                &info.record,
+                                info.is_door,
+                                info.destroys,
+                                has_on_loot,
+                                has_loot,
+                                has_on_use_script,
+                            )
+                        };
                         let short = info
                             .record
                             .rsplit('.')

@@ -886,6 +886,7 @@ pub fn new_game(scripted: bool) -> Game {
         loco_bearing: 0.0,
         npcs: vec![],
         foe_names: std::collections::HashMap::new(),
+        companion_records: std::collections::HashMap::new(),
         overlay_requests: Vec::new(),
         overlay_preload: Vec::new(),
         foe_records: std::collections::HashMap::new(),
@@ -934,6 +935,7 @@ pub fn new_game(scripted: bool) -> Game {
         flash_hud: false,
         flash_prefs_open: false,
         flash_window_open: false,
+        hud_hidden: false,
         menu: viewer::options::Menu {
             style,
             subtitle,
@@ -956,6 +958,7 @@ pub fn new_game(scripted: bool) -> Game {
         action_reticle_pulse: 0.0,
         action_soft_aim_yaw: None,
         free_shot: None,
+        crosshair: None,
         struck_along: None,
         action_weapon_drawn: false,
         action_double_tap: viewer::DoubleTapDodge::default(),

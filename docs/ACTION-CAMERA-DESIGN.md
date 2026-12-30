@@ -131,10 +131,33 @@ Only the first three rows matter today, because every class with energy, energy 
 - Every ability that does damage can be used this way. Leaps, pulls and abilities that do no damage still need a target.
 - An attack along the crosshair strikes an enemy in its path, or nothing. An attack that strikes nothing still costs its resource and starts its cooldown. It builds no Focus, Rage or other resource.
 - A ranged attack follows the crosshair up and down. Its line starts at the character's eyes, and it strikes an enemy within 8 degrees or within 50 cm of that line.
-- A bolt that strikes nobody flies to the wall or the ground under the crosshair. If nothing is there, it disappears at the end of the ability's range.
+- Every shot of a gun flies to the place under the crosshair, whoever the target is (see [Shots and the weapon](#shots-and-the-weapon)). If nothing is there, it disappears after 100 m at most.
 - A melee attack ignores how far up or down the camera looks. It strikes enemies up to 2.5 m higher or lower.
 - An area that needs a target, such as a grenade thrown at an enemy, hurts nobody when no enemy is in its path. This is also so when it lands on the floor beside an enemy.
 - A melee attack aimed this way hits up to three enemies within 45 degrees of its direction. The second and third take 50% of the damage and must be within 4 m.
+
+### Shots and the weapon
+
+The rules and the picture are separate here. SWTOR's rules decide who is hit and how much damage the attack does. The crosshair decides where the shot is drawn. All of this belongs to the action style with its camera.
+
+- Each shot goes to the place under the crosshair at the moment it leaves the gun. The shots of one burst can therefore go to different places.
+- A shot at another body than the target lands on that body. The jolt, the blaster mark and the impact effect show there, on the part that the shot reaches. The target still takes the damage.
+- The target's reaction and the damage number come when the shot has flown as far as the target stands, or when the shot ends, if that is earlier.
+- A miss flies past the place under the crosshair.
+- The crosshair passes over fallen bodies and hidden enemies. It also passes over fences that the camera passes through.
+- A place beside or behind the muzzle cannot be shot at. The shot then ends 30 cm or more ahead of the muzzle.
+- An attack that strikes several enemies sends one shot to the crosshair, which is the shot at the current target. The other shots fly to their own enemies.
+- Beams, lightning, cones without a projectile, attacks at a place on the ground, and grenades thrown from the hand do not follow the crosshair.
+- The character points a raised gun at the crosshair, up to 75 degrees up or down and up to 90 degrees to each side. The chest follows the crosshair even when another enemy is locked.
+
+### Turning while a gun fires
+
+This applies to every combat style.
+
+- SWTOR twists the character's upper body toward the target while the legs face another way. The projectile starts at the muzzle and flies to the target. The game does not check which way the barrel points, and it does not turn the character. A rifle or a pistol seems to have no limit for this twist while it fires, which is inferred. A cannon stops at 45 degrees.
+- OpenHero twists the player's chest up to 90 degrees and turns the drawn body by the rest. The turn of the body is OpenHero's own. It is only drawn, so the character's real facing stays the same.
+- The gun stays on the target for 0.3 seconds after the last shot.
+- Companions and enemies keep the older twist of at most 60 degrees.
 
 ## Waiting times and marks
 
@@ -194,6 +217,8 @@ The block or the aim starts again after a stun or a roll if the button is still 
 - An object that would turn the player away, such as one of another mission, is skipped. With nothing else in reach, the key says why the object cannot be used. A locked door is skipped without a message.
 - A small yellow key hangs over the thing that the key would use. It is just above the nameplate, or where a nameplate would be. It shows the gamepad button after a gamepad was used. "Key Over What You Can Use" in Preferences turns it off.
 - With nothing in reach, the key answers a holocomm call that is waiting. This works in every combat style, but not in combat, when SWTOR also dims the call button.
+- Flags, ground markers and invisible aiming points are decorations. The key never uses them, unless a mission asks for it.
+- "Interact Key Also Takes Cover" in Preferences lets this key take cover too. It is off by default and works in the action camera only. While the player looks at a cover spot, is in combat or is in cover, the key uses only what the crosshair is on. With nothing there it does what the cover key does. At any other time it works as described above, and it does not make the character crouch. The cover spot's marker names the Interact key when that key would take the spot.
 - The classic camera has no key marker. It keeps SWTOR's order, in which the NPC the player clicked comes first.
 
 ### Mouse and windows
@@ -295,7 +320,7 @@ A survey of 17 areas found about 258,000 of them. The largest area has about 106
 - One unit in the area files is 10 m. The simulation counts in centimetres.
 - The protected front of a spot is the point's own negative z direction. Three checks on the data agree on this.
 - The width is centred on the spot. The character goes to the nearest place along it.
-- The height of the edge is kept for the marker's label and for picking a spot with the crosshair. The simulation does not use it.
+- The height of the edge is kept for the height of the cover key's marker and for picking a spot with the crosshair. The simulation does not use it.
 - Exact duplicates are dropped and the list is sorted, so each spot has the same number every time the area loads.
 - The spots are loaded with the area and cleared when the player leaves it.
 - A grid of 10 m squares keeps the search fast.
@@ -304,16 +329,18 @@ The `cover_points` example in `crates/cli` prints an area's points and the spots
 
 ### Cover and line of sight
 
-- An enemy has to see a character in cover at a height of 0.8 m. A standing character is seen at 1.5 m. A crate or a low wall between them therefore hides a character who crouches in cover.
+- Sight follows SWTOR's own rules. A standing character is seen at one point, 1.8 m above the ground.
+- A character in cover is seen at two points. At a cover spot they are 1.4 m and 0.5 m above the ground. For a character who crouches in place they are 1.65 m and 0.8 m above the ground.
+- One clear line to either point is enough to see the character. A crate or a low wall therefore hides a character only when it blocks both points.
+- The character in cover looks out from the higher of the two points.
 - An enemy who cannot see the character cannot attack them, and walks to a place with a clear line.
-- The character in cover rises to shoot, so their own attacks use the full height of 1.5 m.
-- Allies see and heal a character in cover as if they stood.
+- The same rules decide whom the character in cover can attack, and whether an ally can see and heal them.
 - This works in all three combat styles and for every unit in cover.
-- The height of 0.8 m is inferred. SWTOR's files do not name one.
 
 ### Taking cover
 
-- In the action camera, a gold marker on the ground shows the spot under the crosshair, with the cover key beside it. The key sends the character to that spot, also from another spot.
+- In the action camera, a gold marker on the ground shows the spot under the crosshair. The player's cover key hangs over the spot on a small yellow key, which looks like the Interact key's marker. Pressing it sends the character to that spot, also from another spot. The small key is hidden while the character is in cover, and when nothing is bound to taking cover.
+- The Interact key's marker does not hang over a mission object within 3 m of the marked cover, or of the character in cover. Chests, terminals, doors, corpses and people keep it.
 - Without a marked spot, the key leaves cover, or crouches in place.
 - In the other styles, the key takes the nearest spot that can be reached, crouches when there is none, and leaves cover when the character is in it.
 - The marker picks spots within about 12 degrees of the crosshair. A marked spot stays marked up to about 15 degrees. Another spot has to be about 3 degrees better to take over.
@@ -323,9 +350,9 @@ The `cover_points` example in `crates/cli` prints an area's points and the spots
 
 ### Protection
 
-- A spot gives 20% more defense against Ranged attacks that come from its front.
-- That bonus adds to the one from Hold Position, which SWTOR's own cover effect gives from every side.
-- Crouching in place gives the player only what SWTOR's own cover effect gives, so the 20% needs Hold Position.
+- Cover follows SWTOR's rule for its defense bonus. Snipers and Gunslingers with Hold Position have 20% more defense against Ranged attacks while they are in cover, from every side.
+- Other player characters get no extra defense from cover. A cover spot adds none of its own.
+- Enemies and companions in cover always have the 20%.
 - Attacks marked in SWTOR's data as ignoring cover ignore all of this.
 - A character in cover cannot be leapt to or pulled, and damage does not push their casts back.
 
@@ -337,7 +364,6 @@ SWTOR's server decides these values, and the game files do not hold them.
 |---|---|
 | Longest roll to a spot | 15 m |
 | Roll speed | 20 m a second, and never shorter than 0.25 s or longer than 0.75 s |
-| Protected angle | 90 degrees to each side of the spot's front |
 | Height at which the way must be clear | 50 cm above the ground |
 | Size of an exclusion box | 1 m from the middle to each side at a scale of 1 |
 | An exclusion scaled by more than 100 | The whole area has no cover spots. One of the areas in the survey has such a box, with a scale near 1,000. |
@@ -378,7 +404,7 @@ It is on the Combat page of the Addons tab in Preferences.
 ## Saved settings and existing players
 
 The switches are saved in `gameplay.txt` under the names in the table above. The value 1 means on and 0 means off.
-The other new names are `action_ground_on_target`, `ability_wheel` and `ability_wheel_slow`.
+The other new names are `action_ground_on_target`, `ability_wheel`, `ability_wheel_slow` and `action_interact_covers`.
 
 - **A player who already used the action style** had all of its rules before the switches existed. When the saved style is Action and the file names none of the ten rules, OpenHero turns on "Action camera with all extras".
 - **Every other player** gets the "Action camera" preset. Switching style saves the play settings before the style, so a player who tries the action style for the first time is not mistaken for an older one.

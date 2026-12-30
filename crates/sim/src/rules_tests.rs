@@ -835,7 +835,7 @@ fn a_ranged_line_strikes_who_is_on_it() {
         ([120, 300, 0], AHEAD, false),
         ([0, 300, 0], BEHIND, false),
         // Out of reach.
-        ([0, 3_100, 0], AHEAD, false),
+        ([0, 3_101, 0], AHEAD, false),
     ] {
         let mut w = range();
         w.units[1].position = at;
@@ -987,7 +987,7 @@ fn light_and_heavy_attacks_go_along_a_direction() {
 fn without_free_aim_an_attack_still_needs_its_target() {
     for (target, at, why) in [
         (None, 300, Refusal::NoTarget),
-        (Some(FOE), 3_100, Refusal::OutOfRange),
+        (Some(FOE), 3_101, Refusal::OutOfRange),
     ] {
         let mut w = field(Rules::default());
         w.units[0].target = target;
@@ -1403,12 +1403,11 @@ fn a_spot_out_of_reach_is_refused() {
     assert!(w.can_reach_cover(ME, 0));
     assert!(!w.can_reach_cover(ME, 7), "no such spot");
 
-    // A wall 60 cm high stands in the way. The sight test raises its line to
-    // eye height, 150 cm above what it is given.
-    w.sight = Some(SightHook::new(|a: [i32; 3], _: [i32; 3]| a[2] + 150 < 60));
+    // A wall 60 cm high stands in the way.
+    w.sight = Some(SightHook::new(|a: [i32; 3], _: [i32; 3]| a[2] < 60));
     refused(&mut w);
     // A step of 40 cm does not.
-    w.sight = Some(SightHook::new(|a: [i32; 3], _: [i32; 3]| a[2] + 150 < 40));
+    w.sight = Some(SightHook::new(|a: [i32; 3], _: [i32; 3]| a[2] < 40));
     assert!(w.can_reach_cover(ME, 0));
 
     let mut w = sniper();
@@ -1435,20 +1434,41 @@ fn a_spot_out_of_reach_is_refused() {
 }
 
 #[test]
-fn low_cover_hides_a_crouched_unit_from_its_enemies() {
-    let mut w = sniper();
-    // A crate one metre high: a line that ends lower than that is blocked.
-    // The sight test adds eye height, 150 cm, to what it is given.
-    w.sight = Some(SightHook::new(|_: [i32; 3], b: [i32; 3]| b[2] + 150 < 100));
+fn a_unit_sees_and_is_seen_at_the_heights_of_its_cover() {
+    let mut w = field(Rules::default());
+    let me = &mut w.units[0];
+    assert_eq!(me.eye_point(), [0, 0, 180]);
+    assert_eq!(me.sight_points(), [Some([0, 0, 180]), None]);
+    // Crouched where it stands, it faces +y.
+    me.in_cover = true;
+    assert_eq!(me.eye_point(), [0, 0, 165]);
+    assert_eq!(me.sight_points(), [Some([0, 0, 165]), Some([0, -20, 80])]);
+    // Behind natural cover that faces +x.
+    me.cover_facing_deg = Some(90);
+    assert_eq!(me.eye_point(), [0, 0, 140]);
+    assert_eq!(me.sight_points(), [Some([0, 0, 140]), Some([-20, 0, 50])]);
+}
+
+#[test]
+fn one_clear_line_is_enough_to_see_a_unit_in_cover() {
     let blocked = |w: &World, a, b| w.sight_to(w.unit(a).unwrap(), w.unit(b).unwrap());
+    let mut w = field(Rules::default());
+    w.units[0].in_cover = true;
+    let mut ally = Unit::new(OTHER, 100_000, [300, 0, 0], false);
+    ally.stats = FLAT;
+    w.units.push(ally);
+    // A wall 1.7 m high hides both of a crouched unit's points, and not a
+    // standing one. Friends and enemies are held to the same rule.
+    w.sight = Some(SightHook::new(|_: [i32; 3], b: [i32; 3]| b[2] < 170));
+    assert!(blocked(&w, FOE, ME) && blocked(&w, OTHER, ME));
+    assert!(!blocked(&w, ME, FOE) && !blocked(&w, FOE, OTHER));
+    // Over a crate one metre high the upper point is in sight.
+    w.sight = Some(SightHook::new(|_: [i32; 3], b: [i32; 3]| b[2] < 100));
     assert!(!blocked(&w, FOE, ME));
-    cover(&mut w, CoverOrder::Crouch);
-    assert!(at(&w).0);
-    assert!(blocked(&w, FOE, ME), "the crate hides the crouched unit");
-    assert!(!blocked(&w, ME, FOE), "it rises to shoot");
-    // Open ground hides nobody.
-    w.sight = Some(SightHook::new(|_: [i32; 3], _: [i32; 3]| false));
+    // Under a ledge only the lower point is.
+    w.sight = Some(SightHook::new(|_: [i32; 3], b: [i32; 3]| b[2] > 100));
     assert!(!blocked(&w, FOE, ME));
+    assert!(blocked(&w, ME, FOE));
 }
 
 #[test]
@@ -1604,4 +1624,292 @@ fn an_off_hand_strike_that_kills_after_a_miss_is_a_death() {
         seen |= missed && dead;
     }
     assert!(seen);
+}
+
+// --- Body size --------------------------------------------------------------
+
+#[test]
+fn ranges_are_measured_from_the_edge_of_the_larger_body() {
+    let check = |body: i32, at: i32, ability: AbilityId, min: i32| {
+        let mut w = field(Rules::default());
+        change(&mut w, ability, |d| d.min_range = min);
+        w.units[1].body_radius = body;
+        w.units[1].position = [0, at, 0];
+        w.check(ME, ability, Some(FOE))
+    };
+    // The player's own radius of 1 m counts for a target that is smaller.
+    for (body, edge) in [(100, 3_100), (6, 3_100), (700, 3_700)] {
+        assert_eq!(check(body, edge, SHOT, 0), Ok(()), "{body}");
+        let past = check(body, edge + 1, SHOT, 0);
+        assert_eq!(past, Err(Refusal::OutOfRange), "{body}");
+        // A minimum range starts at the same edge.
+        let near = edge - 2_000;
+        assert_eq!(check(body, near, SHOT, 1_000), Ok(()), "{body}");
+        let nearer = check(body, near - 1, SHOT, 1_000);
+        assert_eq!(nearer, Err(Refusal::TooClose), "{body}");
+    }
+    // A lightsaber's 4 m reaches 5 m between two centres.
+    assert_eq!(check(100, 500, SWING, 0), Ok(()));
+    assert_eq!(check(100, 501, SWING, 0), Err(Refusal::OutOfRange));
+}
+
+#[test]
+fn the_ground_has_no_body_of_its_own() {
+    let mut w = field(Rules::default());
+    let aim = |w: &World, y: f32| w.check_aim(ME, SHOT, Aim::Ground([0.0, y, 0.0]));
+    assert_eq!(aim(&w, 31.0), Ok(None));
+    assert_eq!(aim(&w, 31.1), Err(Refusal::OutOfRange));
+    w.units[1].body_radius = 700;
+    assert_eq!(aim(&w, 31.1), Err(Refusal::OutOfRange));
+    w.units[0].body_radius = 200;
+    assert_eq!(aim(&w, 31.1), Ok(None));
+    assert_eq!(w.units[0].gap_to_point_cm([0, 150, 0]), 0);
+    assert_eq!(w.units[0].gap_cm(&w.units[1]), 0, "never below 0");
+}
+
+// --- Cover's defense --------------------------------------------------------
+
+#[test]
+fn only_hold_position_or_not_being_a_player_makes_cover_defend() {
+    use crate::aura::Stat;
+    let mut w = field(Rules::default());
+    let mut pet = Unit::new(OTHER, 100_000, [100, 0, 0], false);
+    pet.master = Some(ME);
+    w.units.push(pet);
+    let shot = w.ability(SHOT).unwrap().clone();
+    let swing = w.ability(SWING).unwrap().clone();
+    let mut piercing = shot.clone();
+    piercing.flags.ignores_cover = true;
+    let total = |w: &World, on: EntityId, def: &AbilityDef| {
+        w.effective_stats(on, def.attack).defence + w.cover_defence(on, def)
+    };
+    for id in [ME, FOE, OTHER] {
+        w.unit_mut(id).unwrap().stats.defence = 0;
+        assert_eq!(total(&w, id, &shot), 0, "out of cover");
+        w.unit_mut(id).unwrap().in_cover = true;
+    }
+    // The direction of the shot does not matter, and nor does the spot.
+    for facing in [None, Some(0), Some(180)] {
+        for id in [ME, FOE, OTHER] {
+            w.unit_mut(id).unwrap().cover_facing_deg = facing;
+        }
+        assert_eq!(total(&w, ME, &shot), 0, "a player without Hold Position");
+        assert_eq!(total(&w, FOE, &shot), 200);
+        assert_eq!(total(&w, OTHER, &shot), 200, "a companion is no player");
+    }
+    assert_eq!(total(&w, FOE, &swing), 0);
+    assert_eq!(total(&w, FOE, &piercing), 0);
+
+    // With Hold Position the player's own cover aura defends.
+    let mut hold = AuraDef::new(AbilityId(90), PERMANENT);
+    hold.cover = true;
+    hold.stats = vec![(Stat::Defence(Attack::Ranged), 200)];
+    w.apply_aura(ME, ME, &hold);
+    assert_eq!(total(&w, ME, &shot), 200);
+    assert_eq!(total(&w, ME, &piercing), 0, "and is bypassed too");
+}
+
+// --- Bursts -----------------------------------------------------------------
+
+fn landed(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, Event::Hit { .. }))
+        .count()
+}
+
+fn missed(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, Event::Defended { .. }))
+        .count()
+}
+
+#[test]
+fn a_first_miss_ends_a_melee_flurry_but_not_a_burst() {
+    for (attack, rest) in [(Attack::Ranged, 2), (Attack::Melee, 0)] {
+        let (mut first_missed, mut rest_landed) = (0, 0);
+        for seed in 0..100 {
+            let mut w = field(Rules::default());
+            w.rng = Rng(seed);
+            w.units[0].stats.accuracy = 500;
+            change(&mut w, DOUBLE, |d| {
+                d.attack = attack;
+                d.follow_ups = vec![1_000, 1_000];
+                d.off_hand.clear();
+            });
+            let events = uses(&mut w, DOUBLE);
+            let first = events
+                .iter()
+                .find(|e| matches!(e, Event::Hit { .. } | Event::Defended { .. }));
+            if !matches!(first, Some(Event::Defended { .. })) {
+                continue;
+            }
+            first_missed += 1;
+            rest_landed += landed(&events);
+            assert_eq!(landed(&events) + missed(&events), 1 + rest, "{attack:?}");
+            let hurt = 1_000 * landed(&events) as i64;
+            assert_eq!(w.unit(FOE).unwrap().hp, 100_000 - hurt);
+        }
+        assert!(first_missed > 0);
+        assert_eq!(rest_landed > 0, attack == Attack::Ranged);
+    }
+}
+
+#[test]
+fn a_burst_stops_when_its_target_falls() {
+    let mut w = field(Rules::default());
+    w.units[1].hp = 1_500;
+    change(&mut w, DOUBLE, |d| d.follow_ups = vec![1_000; 4]);
+    let events = uses(&mut w, DOUBLE);
+    assert_eq!(landed(&events), 2);
+    let died = |e: &&Event| matches!(e, Event::Died { who: FOE });
+    assert_eq!(events.iter().filter(died).count(), 1);
+}
+
+#[test]
+fn a_blocker_blocks_every_shot_of_a_burst() {
+    let mut w = blocker(Pool::new(10_000, 10_000, 0, 0));
+    change(&mut w, DOUBLE, |d| {
+        d.follow_ups = vec![1_000, 1_000];
+        d.off_hand.clear();
+    });
+    let events = struck_with(&mut w, DOUBLE);
+    let blocks = events
+        .iter()
+        .filter(|e| matches!(e, Event::Blocked { on: ME, .. }))
+        .count();
+    assert_eq!((blocks, landed(&events)), (3, 0));
+}
+
+#[test]
+fn a_swing_rolls_its_number_of_blows_and_shares_its_damage() {
+    let mut seen = [0; 4];
+    for seed in 0..60 {
+        let mut w = field(Rules::default());
+        w.rng = Rng(seed);
+        change(&mut w, SHOT, |d| {
+            d.follow_ups = vec![1_000, 1_000];
+            d.blows = Some((1, 3));
+        });
+        let events = uses(&mut w, SHOT);
+        seen[landed(&events)] += 1;
+        assert_eq!(w.unit(FOE).unwrap().hp, 97_000, "always all the damage");
+        let mut one = Rng(seed);
+        one.next_u64();
+        assert_eq!(w.rng, one, "one roll for the number");
+    }
+    assert!(seen[0] == 0 && seen[1..].iter().all(|n| *n > 5), "{seen:?}");
+
+    // A fixed number draws nothing, and a later follow-up is no blow.
+    for (blows, hits) in [(None, 3), (Some((3, 3)), 3), (Some((2, 2)), 3)] {
+        let mut w = field(Rules::default());
+        change(&mut w, SHOT, |d| {
+            d.follow_ups = vec![1_000, 1_000];
+            d.blows = blows;
+        });
+        assert_eq!(landed(&uses(&mut w, SHOT)), hits);
+        assert!(certain(&w), "{blows:?}");
+    }
+}
+
+// --- Shots in flight ----------------------------------------------------------
+
+#[test]
+fn a_shot_lands_after_its_shooter_fell_and_gives_them_nothing() {
+    let mut w = field(Rules::default());
+    w.units[1].brain = Some(crate::ai::Brain::new([0, 300, 0], vec![], 400));
+    let mut buff = AuraDef::new(AbilityId(41), 5_000);
+    buff.positive = true;
+    change(&mut w, BOLT, |d| {
+        d.builds = 100;
+        d.lifesteal = 500;
+        d.taunt = true;
+        d.leap = true;
+        d.auras = vec![AuraUse {
+            aura: buff,
+            on_self: true,
+            whom: None,
+        }];
+    });
+    // A passive that would give points for each hit.
+    let mut proc = AuraDef::new(AbilityId(42), PERMANENT);
+    proc.reactions = vec![Reaction {
+        on: On::DamageDealt,
+        every: 0,
+        checks: vec![],
+        to: Whom::Wearer,
+        deeds: vec![Deed::Resource(500)],
+    }];
+    w.apply_aura(ME, ME, &proc);
+    uses(&mut w, BOLT);
+    let me = w.unit_mut(ME).unwrap();
+    me.hp = 0;
+    let had = me.resource.current;
+    let foe = w.unit_mut(FOE).unwrap();
+    foe.target = None;
+    foe.brain.as_mut().unwrap().threat.clear();
+    let events = run(&mut w, 600);
+    // The enemy has nobody left to fight, so it heals again at its post.
+    let hurt = events.iter().find_map(|e| match *e {
+        Event::Hit {
+            on: FOE, amount, ..
+        } => Some(amount),
+        _ => None,
+    });
+    assert_eq!(hurt, Some(1_000));
+    let me = w.unit(ME).unwrap();
+    assert_eq!((me.hp, me.resource.current), (0, had));
+    assert!(me.leaping.is_none());
+    assert!(!w.auras_on(ME).any(|a| a.def.id == AbilityId(41)));
+    let foe = w.unit(FOE).unwrap();
+    assert_eq!((foe.target, foe.taunted_by), (None, None));
+    assert!(foe.brain.as_ref().unwrap().threat.is_empty());
+}
+
+#[test]
+fn a_shot_lands_after_its_shooter_left_the_world() {
+    let mut w = field(Rules::default());
+    w.units[0].own_damage = vec![(BOLT, 2_000)];
+    uses(&mut w, BOLT);
+    w.units.retain(|u| u.id != ME);
+    let events = run(&mut w, 600);
+    assert!(hit_foe(&events));
+    assert_eq!(w.unit(FOE).unwrap().hp, 98_000, "for its own damage");
+    assert!(w.unit(ME).is_none());
+    assert_eq!(w.units.len(), 1);
+}
+
+#[test]
+fn a_wall_met_on_the_way_stops_a_shot() {
+    let wall = || Some(SightHook::new(|_: [i32; 3], _: [i32; 3]| true));
+    let mut w = field(Rules::default());
+    change(&mut w, BOLT, |d| d.builds = 100);
+    uses(&mut w, BOLT);
+    w.sight = wall();
+    let events = run(&mut w, 600);
+    assert_eq!((whiffs(&events), landed(&events)), (1, 0));
+    assert_eq!(w.unit(FOE).unwrap().hp, 100_000);
+    assert_eq!(w.unit(ME).unwrap().resource.current, 0);
+    // One that was in the way at the launch already does not.
+    let mut w = field(Rules::default());
+    w.sight = wall();
+    uses(&mut w, BOLT);
+    assert_eq!(landed(&run(&mut w, 600)), 1);
+}
+
+#[test]
+fn a_shot_ends_a_hundred_metres_from_where_it_was_fired() {
+    for (at, hits) in [(9_000, 1), (10_100, 0)] {
+        let mut w = field(Rules::default());
+        uses(&mut w, BOLT);
+        w.units[1].position = [0, at, 0];
+        let events = run(&mut w, 600);
+        assert_eq!((landed(&events), whiffs(&events)), (hits, 1 - hits));
+    }
+    // A target that is gone is not there to be struck either.
+    let mut w = field(Rules::default());
+    uses(&mut w, BOLT);
+    w.units.retain(|u| u.id != FOE);
+    assert_eq!(whiffs(&run(&mut w, 600)), 1);
 }

@@ -498,6 +498,8 @@ pub struct PreparedOutfitPart {
     pub muzzle: Option<Vec3>,
     pub weapon_material_path: Option<String>,
     pub weapon_model_name: Option<String>,
+    /// The hue of a gun's bolts.
+    pub weapon_color: Option<String>,
     pub pieces: Vec<PreparedPiece>,
 }
 
@@ -1354,6 +1356,7 @@ fn prepare_weapon_part(
         muzzle,
         weapon_material_path,
         weapon_model_name: Some(file_name(path).to_string()),
+        weapon_color: None,
         pieces,
     })
 }
@@ -1586,59 +1589,6 @@ pub fn prepared_piece_meshes(
         .collect()
 }
 
-fn ranged_color_from_record(
-    install: &tor_vfs::Install,
-    catalog: &viewer::talk::PrototypeCatalog,
-    record: &fmt_swtor::gom::fields::Fields,
-    body_type: &str,
-) -> Option<String> {
-    const NPC_EQUIPMENT: u64 = 0x4000_0008_4f77_70b5;
-    const EQUIP_BODY: u64 = 0x4000_0009_f512_9c78;
-    const EQUIP_RANGED: u64 = 0x4000_0009_f512_9c79;
-    const EQUIP_RANGED_OFFHAND: u64 = 0x4000_0009_f512_9c7a;
-    let list = record.fields.iter().find(|f| f.id == NPC_EQUIPMENT)?;
-    let fmt_swtor::gom::fields::Value::List(entries) = &list.value else {
-        return None;
-    };
-    let mut fallback = None;
-    let mut chosen = None;
-    for entry in entries {
-        let fmt_swtor::gom::fields::Value::Object(inner) = entry else {
-            continue;
-        };
-        let has_ranged = inner
-            .iter()
-            .any(|f| f.id == EQUIP_RANGED || f.id == EQUIP_RANGED_OFFHAND);
-        if !has_ranged {
-            continue;
-        }
-        let body = inner
-            .iter()
-            .find(|f| f.id == EQUIP_BODY)
-            .and_then(|f| match &f.value {
-                fmt_swtor::gom::fields::Value::Str(s) => Some(s.as_str()),
-                _ => None,
-            });
-        if body.is_some_and(|n| n.eq_ignore_ascii_case(body_type)) {
-            chosen = Some(inner);
-            break;
-        }
-        fallback.get_or_insert(inner);
-    }
-    let inner = chosen.or(fallback)?;
-    let item = inner.iter().find_map(|f| {
-        (f.id == EQUIP_RANGED || f.id == EQUIP_RANGED_OFFHAND)
-            .then_some(&f.value)
-            .and_then(|v| match v {
-                fmt_swtor::gom::fields::Value::Ref(id)
-                | fmt_swtor::gom::fields::Value::Ref2(id) => Some(*id),
-                _ => None,
-            })
-    })?;
-    let (_, hue, wc) = swtor_world::appearance::weapon_fx_from_item(install, catalog, item, false);
-    hue.or(wc)
-}
-
 /// A model's pieces, skinned where its vertices hang from the skeleton and
 /// drawn as the file has them where they do not. A model whose meshes are all
 /// unweighted is drawn the way it always was.
@@ -1848,6 +1798,7 @@ pub fn prepare_npc_geometry_with_set(
             muzzle: None,
             weapon_material_path: None,
             weapon_model_name: None,
+            weapon_color: None,
             pieces,
         });
     }
@@ -1891,6 +1842,9 @@ pub fn prepare_npc_geometry_with_set(
             &parsed
         };
         if let Some(mut part) = prepare_weapon_part(path, slot, wfx, model) {
+            if slot == "ranged" {
+                part.weapon_color = look.weapons.ranged_hue.clone();
+            }
             part.stow = stow.clone();
             parts.push(part);
         }
@@ -2750,7 +2704,6 @@ fn attach_outfit_inner(
         ranged_sound_type: None,
         ranged_offhand_sound_type: None,
         muzzle,
-        next_offhand_muzzle: false,
         weapon_attachments,
         weapon_homes,
         stowed: false,
@@ -3597,6 +3550,9 @@ pub fn dress_area_npc_cached(
                 spawner.name,
                 file_name(path)
             ));
+            if slot == "ranged" {
+                part.weapon_color = weapons.ranged_hue.clone();
+            }
             part.stow = stow.clone();
             assets.parts.push(part);
         }
@@ -3991,7 +3947,7 @@ pub fn dress_area_npc_prepared(
                 stow: prep_part.stow,
                 muzzle: prep_part.muzzle,
                 weapon_attachments: Vec::new(),
-                weapon_color: None,
+                weapon_color: prep_part.weapon_color,
             });
         }
     }
@@ -4251,7 +4207,7 @@ pub fn arriving_player_plan(
     }
     let mut look = player_look(install, catalog, &who.appearance);
     let wrec = who.weapon_record.as_deref().unwrap_or(&who.name);
-    let (weapons, _) = resolve_weapons(install, catalog, wrec, &look.outfit.body_type);
+    let weapons = resolve_weapons(install, catalog, wrec, &look.outfit.body_type);
     look.weapons = weapons;
     prefetch_look_models(install, &mut look);
     for path in [
@@ -5315,19 +5271,18 @@ pub fn dress_unit(
 
 /// As [`dress_unit`], with the models a worker made ahead. Whatever is not
 /// among them is read here.
-/// Resolves the weapons and ranged crystal colour for `weapon_record` on
+/// Resolves the weapons and their colours for `weapon_record` on
 /// `body_type`, shared by the worker prefetch and main-thread dressing.
 fn resolve_weapons(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
     weapon_record: &str,
     body_type: &str,
-) -> (swtor_world::appearance::WeaponMeshes, Option<String>) {
+) -> swtor_world::appearance::WeaponMeshes {
     // `item:<item>[+<item>]`: `itm.` records' own weapons, a main-hand one
     // and an off-hand one, each by its id or its name. The character
     // creator's preview weapons and the starting weapons are such.
-    let mut r_color: Option<String> = None;
-    let w = if let Some(ids) = weapon_record.strip_prefix("item:") {
+    if let Some(ids) = weapon_record.strip_prefix("item:") {
         let mesh = |id: Option<u64>, off_hand: bool| {
             let item_id = id?;
             let path = swtor_world::appearance::weapon_mesh_from_item(install, catalog, item_id)?;
@@ -5363,7 +5318,7 @@ fn resolve_weapons(
                 w.ranged = Some(path);
                 w.ranged_sound_type = sound_type;
                 w.ranged_stow = stow;
-                r_color = hue.or(wc);
+                w.ranged_hue = hue.or(wc);
             }
         }
         if let Some((path, melee, fx_spec, hue, wc, sound_type, stow)) = off {
@@ -5378,9 +5333,7 @@ fn resolve_weapons(
                 w.ranged_offhand = Some(path);
                 w.ranged_offhand_sound_type = sound_type;
                 w.ranged_offhand_stow = stow;
-                if r_color.is_none() {
-                    r_color = hue.or(wc);
-                }
+                w.ranged_hue = w.ranged_hue.or_else(|| hue.or(wc));
             }
         }
         w
@@ -5389,12 +5342,10 @@ fn resolve_weapons(
             .fields_by_name(install, weapon_record)
             .ok()
             .map(|record| {
-                r_color = ranged_color_from_record(install, catalog, &record, body_type);
                 viewer::appearance::weapon_meshes_for_record(install, catalog, &record, body_type)
             })
             .unwrap_or_default()
-    };
-    (w, r_color)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5514,8 +5465,7 @@ fn dress_unit_with_inner(
         (None, Some(record), true) => record.clone(),
         _ => name.to_string(),
     };
-    let (weapons, ranged_color) =
-        resolve_weapons(install, catalog, &weapon_record, &outfit.body_type);
+    let weapons = resolve_weapons(install, catalog, &weapon_record, &outfit.body_type);
     // A lightsaber with no color crystal names no colour, and its blade would
     // be drawn white. The player's is blue.
     let plain_hue = |path: &Option<String>| {
@@ -5600,7 +5550,7 @@ fn dress_unit_with_inner(
                 say(game, format!("{who} {name}: {slot} {said}"));
             }
             if part.weapon_color.is_none() && (slot == "ranged" || slot == "offhand") {
-                part.weapon_color = ranged_color.clone();
+                part.weapon_color = weapons.ranged_hue.clone();
             }
             part.stow = stow.clone();
             say(
@@ -6622,8 +6572,6 @@ pub struct SkinnedBody {
     pub ranged_offhand_sound_type: Option<String>,
     /// Compatibility alias for primary weapon's `fx_muzzle` point.
     pub muzzle: Option<Entity>,
-    /// Alternates mainhand and offhand muzzles when firing `Weapon::DualPistol`.
-    pub next_offhand_muzzle: bool,
     /// Named weapon attachment entities (`fx_saber`, `fx_saber_02`, `fx_clash`,
     /// `fx_muzzle`, `fx_muzzle_offhand`, `fx_scope`, etc.) parented under the
     /// hand joint and tracked across [`Self::weapon_homes`] stow transitions.
@@ -7469,6 +7417,342 @@ pub fn aim_pitch_transforms_compiled(
     }
 }
 
+/// How far the chest turns sideways to point a gun, in radians. This is 90
+/// degrees.
+const GUN_TWIST_LIMIT: f32 = std::f32::consts::FRAC_PI_2;
+
+/// How far a gun tilts up and down, in radians. This is 75 degrees.
+const GUN_PITCH_LIMIT: f32 = 75.0 * std::f32::consts::PI / 180.0;
+
+/// How far past straight behind a target has to go before the chest changes
+/// the side it turns to, in radians. This is 25 degrees.
+const GUN_SIDE_SLACK: f32 = 25.0 * std::f32::consts::PI / 180.0;
+
+/// How fast the chest changes sides, in radians a second. The hips turn the
+/// other way at the same speed, so the gun stays on its target.
+const GUN_TWIST_RATE: f32 = 5.0 * std::f32::consts::PI;
+
+/// The time constant with which a gun follows its aim, in seconds.
+const GUN_EASE: f32 = 0.05;
+
+/// The time constant with which a body takes up the aim, in seconds.
+const GUN_RAISE_EASE: f32 = 0.05;
+
+/// The time constant with which a body goes back to its usual pose, in
+/// seconds.
+const GUN_LOWER_EASE: f32 = 0.12;
+
+/// How long the player's gun stays on its target after the last shot, in
+/// seconds.
+const GUN_HOLD_SECS: f32 = 0.3;
+
+/// Where the player's gun should point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GunGoal {
+    /// The direction about +Y in the world, where 0 faces +Z.
+    yaw: f32,
+    /// The tilt, positive upward.
+    pitch: f32,
+    /// Whether the gun fires. Only then does the drawn body turn along when
+    /// the chest is at its limit.
+    firing: bool,
+}
+
+/// How the player's body points its gun. It is only drawn. The simulation,
+/// the camera and the player's own facing know nothing of it.
+///
+/// SWTOR twists the chest without any limit while a rifle or a pistol fires.
+/// The chest here stops at 90 degrees and the drawn body turns by the rest,
+/// so the hips follow and the spine does not break. That turn is OpenHero's
+/// own choice.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GunAim {
+    /// How much of the aim shows, from 0 to 1.
+    weight: f32,
+    /// The gun's direction about +Y in the world. It is kept in the world, so
+    /// a turn of the body does not move the gun.
+    yaw: f32,
+    /// The gun's tilt, positive upward.
+    pitch: f32,
+    /// The goal's direction from the body's own. It can go past 180 degrees,
+    /// because the chest keeps to its side for a while.
+    side: f32,
+    /// The part of the turn that the chest makes.
+    twist: f32,
+    /// The part of the turn that the whole drawn body makes.
+    turn: f32,
+    /// How long the gun still counts as firing, in seconds.
+    hold: f32,
+    /// What the latest shot went at.
+    point: Option<Vec3>,
+}
+
+/// The turns that point a gun, for one pose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GunPose {
+    /// How much of the aim shows, from 0 to 1. The turns below already have
+    /// it. The body's other aim gets the rest.
+    pub weight: f32,
+    /// The chest's turn about +Y.
+    pub twist: f32,
+    /// The whole body's turn about +Y.
+    pub turn: f32,
+    /// The gun's tilt, positive upward.
+    pub pitch: f32,
+}
+
+/// `angle` as the same direction between -180 and 180 degrees, in radians.
+fn wrap_angle(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+impl GunAim {
+    /// The turns to pose with, or `None` while the gun is not aimed.
+    fn pose(&self) -> Option<GunPose> {
+        (self.weight > 0.0).then(|| GunPose {
+            weight: self.weight,
+            twist: self.twist * self.weight,
+            turn: self.turn * self.weight,
+            pitch: self.pitch * self.weight,
+        })
+    }
+
+    /// The whole drawn body's turn about +Y now.
+    fn drawn_turn(&self) -> f32 {
+        self.turn * self.weight
+    }
+
+    /// Where the gun of a player at `shoulder` should point, or `None` when
+    /// their body keeps its usual pose. `shooting` says whether the gun fires
+    /// now, and `shot_at` is what it fires at.
+    fn goal(
+        &mut self,
+        g: &Game,
+        dt: f32,
+        shoulder: Vec3,
+        body_yaw: f32,
+        shooting: bool,
+        shot_at: Option<Vec3>,
+    ) -> Option<GunGoal> {
+        if shooting {
+            self.hold = GUN_HOLD_SECS;
+            self.point = shot_at.or(self.point);
+        } else {
+            self.hold = (self.hold - dt).max(0.0);
+            if self.hold <= 0.0 {
+                self.point = None;
+            }
+        }
+        let (yaw, pitch) = if let Some(crosshair) = g.crosshair {
+            let camera = dir_to_bevy(g.rig.forward());
+            gun_direction(shoulder, crosshair.point, Some(camera), body_yaw)
+        } else {
+            gun_direction(shoulder, self.point?, None, body_yaw)
+        };
+        Some(GunGoal {
+            yaw,
+            pitch,
+            firing: self.hold > 0.0,
+        })
+    }
+
+    /// Moves the aim toward `goal` for a body that faces `body_yaw` about +Y.
+    /// Without a goal, the body goes back to its usual pose.
+    fn step(&mut self, dt: f32, body_yaw: f32, goal: Option<GunGoal>) {
+        let ease = |tau: f32| 1.0 - (-dt / tau).exp();
+        let Some(goal) = goal else {
+            // The turns stay as they are and only fade, so that nothing swings
+            // round on the way back.
+            self.weight *= 1.0 - ease(GUN_LOWER_EASE);
+            if self.weight < 1e-3 {
+                *self = Self {
+                    hold: self.hold,
+                    point: self.point,
+                    ..Self::default()
+                };
+            }
+            self.yaw = body_yaw + self.twist + self.turn;
+            return;
+        };
+        let starts = self.weight <= 0.0;
+        let off = wrap_angle(goal.yaw - body_yaw);
+        // The chest keeps to its side until the other one is clearly shorter.
+        // Without this it would flip back and forth with a target behind.
+        let same_side = self.side + wrap_angle(off - self.side);
+        self.side = if starts || same_side.abs() > std::f32::consts::PI + GUN_SIDE_SLACK {
+            off
+        } else {
+            same_side
+        };
+        let want_yaw = if goal.firing {
+            goal.yaw
+        } else {
+            body_yaw + self.side.clamp(-GUN_TWIST_LIMIT, GUN_TWIST_LIMIT)
+        };
+        let want_pitch = goal.pitch.clamp(-GUN_PITCH_LIMIT, GUN_PITCH_LIMIT);
+        if starts {
+            self.yaw = want_yaw;
+            self.pitch = want_pitch;
+        } else {
+            let k = ease(GUN_EASE);
+            self.yaw = wrap_angle(self.yaw + wrap_angle(want_yaw - self.yaw) * k);
+            self.pitch += (want_pitch - self.pitch) * k;
+        }
+        // The gun's direction from the body, on the side the chest is on.
+        let gun = self.side + wrap_angle(self.yaw - body_yaw - self.side);
+        let want_twist = gun.clamp(-GUN_TWIST_LIMIT, GUN_TWIST_LIMIT);
+        if starts {
+            self.twist = want_twist;
+            self.turn = wrap_angle(gun - want_twist);
+        } else {
+            let most = GUN_TWIST_RATE * dt;
+            self.twist += (want_twist - self.twist).clamp(-most, most);
+            // The body makes up for whatever the chest does not turn.
+            self.turn += wrap_angle(gun - self.twist - self.turn);
+        }
+        self.weight += (1.0 - self.weight) * ease(GUN_RAISE_EASE);
+        if self.weight > 0.999 {
+            self.weight = 1.0;
+            // Whole circles show no difference at full weight. Without them
+            // the body goes back the short way later.
+            self.turn = wrap_angle(self.turn);
+        }
+    }
+}
+
+/// The direction about +Y and the tilt that point a gun at `shoulder` to
+/// `point`. `camera` is where the camera looks, for a gun that follows the
+/// crosshair. The camera stands beside and behind the body, so a point very
+/// close to the body can lie to its side or at its back. The gun then points
+/// where the camera looks. The change is made between 1.25 and 1.75 m, so
+/// that the gun does not jump. A point right above or below leaves the gun at
+/// `body_yaw`.
+fn gun_direction(shoulder: Vec3, point: Vec3, camera: Option<Vec3>, body_yaw: f32) -> (f32, f32) {
+    let to = point - shoulder;
+    let (dir, level) = match camera {
+        Some(camera) => {
+            let far = viewer::blend::smoothstep((to.length() - 1.25) / 0.5);
+            let dir = camera
+                .lerp(to.normalize_or(camera), far)
+                .normalize_or(camera);
+            (dir, dir.xz().length())
+        }
+        // A target that stands inside the player would tilt the gun straight
+        // up or down. It counts as at least 1 m away.
+        None => (to, to.xz().length().max(1.0)),
+    };
+    let yaw = if dir.xz().length_squared() < 1e-4 {
+        body_yaw
+    } else {
+        dir.x.atan2(dir.z)
+    };
+    (yaw, dir.y.atan2(level))
+}
+
+/// Whether an attack with `ability` shoots the gun that the player holds. A
+/// tech attack counts when its own script launches a projectile.
+fn shoots_the_gun(world: &sim::World, ability: play::AbilityId) -> bool {
+    world.ability(ability).is_some_and(|def| {
+        driven::ability_is_attack(def)
+            && match def.attack {
+                sim::resolve::Attack::Ranged => true,
+                sim::resolve::Attack::Tech => fx::ability_shots_scripted(ability),
+                _ => false,
+            }
+    })
+}
+
+/// Whether the player's gun fires now. `asked` is an ability that they
+/// started this frame. A cast or a channel under way counts, and so does an
+/// attack whose animation still plays.
+fn player_shoots(g: &Game, asked: Option<play::AbilityId>) -> bool {
+    let activating = g
+        .world
+        .unit(PLAYER)
+        .and_then(|u| u.caster.activating)
+        .and_then(|act| g.world.abilities.get(act.ability as usize))
+        .map(|def| def.id);
+    [asked, activating, fx::caster_action(PLAYER)]
+        .into_iter()
+        .flatten()
+        .any(|ability| shoots_the_gun(&g.world, ability))
+}
+
+/// The facing in sim yaw against which the player's walk is chosen.
+/// `drawn_turn` is the turn of the drawn body about +Y (see [`GunAim`]). While
+/// it shows, the legs step for the way the hips face.
+fn legs_facing(g: &Game, drawn_turn: f32) -> f32 {
+    if drawn_turn.abs() < 5f32.to_radians() {
+        g.facing
+    } else {
+        g.body_yaw - drawn_turn
+    }
+}
+
+/// Turns the bones of `chain` about their own joints by their shares of
+/// `angle` about `axis`.
+fn turn_chain(
+    compiled: &viewer::model::CompiledSkeleton,
+    places: &mut [Transform],
+    chain: &[(usize, f32)],
+    axis: Vec3,
+    angle: f32,
+) {
+    if angle.abs() < 1e-5 {
+        return;
+    }
+    let n = places.len().min(compiled.bone_count);
+    for &(index, share) in chain {
+        if index >= n {
+            continue;
+        }
+        let pivot = places[index].translation;
+        let turn = Quat::from_axis_angle(axis, angle * share);
+        for (joint, place) in places[..n].iter_mut().enumerate() {
+            if !compiled.is_descendant(index, joint) {
+                continue;
+            }
+            place.translation = pivot + turn * (place.translation - pivot);
+            place.rotation = (turn * place.rotation).normalize();
+        }
+    }
+}
+
+/// Points a posed body's gun: turns the chest, turns the whole body about its
+/// root, and tilts the chest. The tilt goes about the axis that is sideways to
+/// the turned chest. About the body's own sideways axis it would roll the
+/// chest instead.
+pub fn gun_aim_transforms_compiled(
+    compiled: &viewer::model::CompiledSkeleton,
+    places: &mut [Transform],
+    gun: GunPose,
+) {
+    turn_chain(
+        compiled,
+        places,
+        &compiled.gun_yaw_chain,
+        Vec3::Y,
+        gun.twist,
+    );
+    if gun.turn.abs() >= 1e-5 {
+        let turn = Quat::from_rotation_y(gun.turn);
+        for place in places.iter_mut() {
+            place.translation = turn * place.translation;
+            place.rotation = (turn * place.rotation).normalize();
+        }
+    }
+    let sideways = Quat::from_rotation_y(gun.twist + gun.turn) * Vec3::X;
+    // A negative turn about the sideways axis tilts the front up.
+    turn_chain(
+        compiled,
+        places,
+        &compiled.gun_pitch_chain,
+        sideways,
+        -gun.pitch,
+    );
+}
+
 /// Applies analytical foot-grounding and slope-alignment IK to the pelvis,
 /// knees, ankles, and toes in body-local Bevy Y-up space.
 pub fn foot_ik_transforms_compiled(
@@ -7880,6 +8164,7 @@ pub fn attach_drivers(
         };
         let mut driver = driven::Driven::new(&mut bank, &area.install, &body.set, weapon, sim.0.0);
         driven::set_body_weapon(sim.0, driver.driver.weapon);
+        driven::set_body_hue(sim.0, body.weapon_color.clone());
         // `OPENHERO_SHOT_COMBAT=1` starts the player with the weapon drawn,
         // for stills of the combat stance with no foe about.
         static SHOT_COMBAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -7967,6 +8252,8 @@ pub struct OwnPoseJob {
     has_look_at: bool,
     needs_world: bool,
     jolted: bool,
+    /// How the player points their gun.
+    gun: Option<GunPose>,
 }
 
 #[doc(hidden)]
@@ -8154,6 +8441,136 @@ fn near_casting_lamp(lamps: &[(Vec3, f32)], feet: Vec3) -> bool {
         .any(|&(at, reach)| at.distance_squared(feet) <= (reach + BODY_REACH_M).powi(2))
 }
 
+/// The shots a gun's clip fires for a use of `ability` when no script of the
+/// ability launches them. `None` when the body has no such shots. A ranged
+/// attack whose clip names no shot fires one at its start. The bolts of these
+/// shots are drawn only when [`fx::ability_needs_plain_bolt`] says so.
+fn unscripted_shots(
+    world: &sim::World,
+    d: &driven::Driven,
+    ability: play::AbilityId,
+) -> Option<Vec<driven::Shot>> {
+    if !driven::shoots(d.driver.weapon) || fx::ability_shots_scripted(ability) {
+        return None;
+    }
+    if !d.fires.is_empty() {
+        return Some(d.fires.clone());
+    }
+    let def = world.ability(ability)?;
+    let ranged = def.attack == sim::resolve::Attack::Ranged && driven::ability_is_attack(def);
+    ranged.then(|| {
+        vec![driven::Shot {
+            at: 0.0,
+            off_hand: false,
+        }]
+    })
+}
+
+/// The path of a gun's shots that no script launches.
+struct ShotLine {
+    caster: EntityId,
+    /// Where a shot starts when the gun has no muzzle point.
+    start: Vec3,
+    to: Vec3,
+    target: Option<EntityId>,
+    free: Option<viewer::state::FreeShot>,
+}
+
+impl ShotLine {
+    /// A shot goes to the target, to the place under the crosshair for an
+    /// attack without a target, or else 15 m forward.
+    fn of(
+        game: &Game,
+        walk: &Walk,
+        me: &sim::Unit,
+        transform: &Transform,
+        struck: Option<EntityId>,
+        free: Option<viewer::state::FreeShot>,
+    ) -> Self {
+        let feet = |u: &sim::Unit| {
+            if u.id == PLAYER && !walk.collision.is_empty() {
+                area_to_bevy(walk.motion.feet)
+            } else if let Some(fw) = walk.foes.get(&u.id) {
+                area_to_bevy(fw.motion.feet)
+            } else {
+                to_bevy(u.position)
+            }
+        };
+        let from = feet(me) + Vec3::Y * 1.4;
+        let target = struck.or(me.target).filter(|_| free.is_none());
+        let to = if let Some(shot) = free {
+            shot.point
+        } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
+            feet(them) + Vec3::Y * 1.2
+        } else {
+            let facing = (transform.rotation * Vec3::Z).normalize_or_zero();
+            from + facing * 15.0
+        };
+        ShotLine {
+            caster: me.id,
+            start: from + (to - from).normalize_or_zero() * 0.6,
+            to,
+            target,
+            free,
+        }
+    }
+
+    /// Fires `shots` and returns when the first one lands, in seconds. The bolts
+    /// are not drawn when a script shows the shots.
+    fn shoot(
+        &self,
+        body: &SkinnedBody,
+        ability: play::AbilityId,
+        shots: &[driven::Shot],
+        bolts: &mut driven::Bolts,
+    ) -> Option<f32> {
+        let first = shots.first()?.at;
+        let speed_m = self.fire(body, ability, shots, bolts);
+        Some(first + self.start.distance(self.to) / speed_m)
+    }
+
+    /// Queues a bolt for each of `shots`, from the gun in the hand that fires
+    /// it. Returns the bolts' speed in metres a second.
+    fn fire(
+        &self,
+        body: &SkinnedBody,
+        ability: play::AbilityId,
+        shots: &[driven::Shot],
+        bolts: &mut driven::Bolts,
+    ) -> f32 {
+        let meta = fx::ability_projectile_meta(ability).unwrap_or_default();
+        let speed_m = meta.speed_m.filter(|s| s.is_finite() && *s > 0.0);
+        let unseen = !fx::ability_needs_plain_bolt(ability);
+        let speed_m = speed_m.or(unseen.then_some(driven::UNSEEN_BOLT_SPEED));
+        let crystal_color = meta.hue.or_else(|| body.weapon_color.clone());
+        for shot in shots {
+            let off_hand = || {
+                body.weapon_attachments
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("fx_muzzle_offhand"))
+                    .map(|(_, e)| *e)
+            };
+            let muzzle = shot.off_hand.then(off_hand).flatten().or(body.muzzle);
+            bolts.0.push(driven::BoltRequest {
+                muzzle,
+                fallback_from: self.start,
+                to: self.to,
+                wait_secs: shot.at,
+                config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
+                speed_m,
+                crystal_color: crystal_color.clone(),
+                projectile_name: meta.name.clone(),
+                caster: Some(self.caster),
+                target: self.target,
+                ability: Some(ability),
+                free: self.free,
+                unseen,
+            });
+        }
+        speed_m.unwrap_or(driven::BOLT_SPEED)
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_skinned_bodies(
     mut commands: Commands,
@@ -8211,6 +8628,7 @@ pub fn animate_skinned_bodies(
         mut shared_jobs,
         mut write_jobs,
         mut casting_lamps,
+        mut gun_aim,
     ): (
         Local<AnimStats>,
         Local<std::collections::HashMap<Entity, Vec3>>,
@@ -8227,6 +8645,7 @@ pub fn animate_skinned_bodies(
         Local<Vec<SharedPoseJob>>,
         Local<Vec<WritePoseJob>>,
         Local<Vec<(Vec3, f32)>>,
+        Local<GunAim>,
     ),
 ) {
     static STATS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -8473,7 +8892,8 @@ pub fn animate_skinned_bodies(
         let target = if player && !in_cutscene {
             // Compare movement against steering `facing` (not lagging `body_yaw`)
             // so turning into or out of a strafe never flashes `RunBack`.
-            locomotion_weights(game.movement, game.facing, !walks)
+            let facing = legs_facing(&game, gun_aim.drawn_turn());
+            locomotion_weights(game.movement, facing, !walks)
         } else if npc_moving && !in_cutscene {
             // An NPC faces where it goes, so it walks or runs straight ahead.
             locomotion_weights((0.0, 1.0), 0.0, !npc_walking)
@@ -8552,6 +8972,7 @@ pub fn animate_skinned_bodies(
                 head_look_angles(transform.translation, actor_yaw, target_pos)
             });
         let mut combat_ik_angles: Option<(f32, f32)> = None;
+        let mut gun_goal: Option<GunGoal> = None;
         // The driver picks the movement set for its stance, and its layers
         // play over the movement below. Conversations keep the plain set.
         let install = area.as_deref().map(|a| &a.install);
@@ -8595,6 +9016,7 @@ pub fn animate_skinned_bodies(
                 && body.last_reported_weapon != Some(d.driver.weapon)
             {
                 driven::set_body_weapon(i, d.driver.weapon);
+                driven::set_body_hue(i, body.weapon_color.clone());
                 body.last_reported_weapon = Some(d.driver.weapon);
             }
             d.target_bearing = id
@@ -8637,101 +9059,24 @@ pub fn animate_skinned_bodies(
                             }
                         }
                     }
-                    // A gun's shot draws a bolt from the shooter's muzzle to
-                    // the target, to the place under the crosshair for an
-                    // attack without a target, or else 15 m forward,
-                    // unless the ability's `.epp` script already launches its
-                    // own `PlayProjectile` carrier.
+                    // A gun's shot draws a bolt, unless a script of the ability
+                    // launches its shots or shows them in another way.
                     if let driven::Ask::Ability(ability_id) = ask
-                        && driven::shoots(d.driver.weapon)
-                        && !fx::ability_launches_projectile(*ability_id)
-                        // The clip of a cast fires no shot while the cast
-                        // runs. The script of its landing launches the shot,
-                        // also when the attack has no target.
-                        && !(free.is_some()
-                            && d.activating
-                            && d.fires.is_empty()
-                            && fx::ability_launches_on_landing(*ability_id))
+                        && let Some(shots) = unscripted_shots(&game.world, d, *ability_id)
                         && let Some(me) = id.and_then(|id| game.world.unit(id))
                     {
-                        let feet = |u: &sim::Unit| {
-                            if u.id == PLAYER && !walk.collision.is_empty() {
-                                area_to_bevy(walk.motion.feet)
-                            } else if let Some(fw) = walk.foes.get(&u.id) {
-                                area_to_bevy(fw.motion.feet)
-                            } else {
-                                to_bevy(u.position)
-                            }
-                        };
-                        let from = feet(me) + Vec3::Y * 1.4;
-                        let target = struck.or(me.target).filter(|_| free.is_none());
-                        let to = if let Some(shot) = free {
-                            shot.point
-                        } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
-                            feet(them) + Vec3::Y * 1.2
-                        } else {
-                            let facing = (transform.rotation * Vec3::Z).normalize_or_zero();
-                            from + facing * 15.0
-                        };
-                        let start = from + (to - from).normalize_or_zero() * 0.6;
-                        let proj_meta = fx::ability_projectile_meta(*ability_id);
-                        let speed_m = proj_meta
-                            .as_ref()
-                            .and_then(|m| m.speed_m)
-                            .filter(|s| s.is_finite() && *s > 0.0);
-                        let crystal_color = proj_meta
-                            .as_ref()
-                            .and_then(|m| m.hue.clone())
-                            .or_else(|| body.weapon_color.clone());
-                        let projectile_name = proj_meta.and_then(|m| m.name);
-                        let fire_times: Vec<f32> = if d.fires.is_empty() {
-                            vec![d.fire.unwrap_or(0.0)]
-                        } else {
-                            d.fires.clone()
-                        };
-                        for &fire_at in &fire_times {
-                            let muzzle =
-                                if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
-                                    let key = if body.next_offhand_muzzle {
-                                        "fx_muzzle_offhand"
-                                    } else {
-                                        "fx_muzzle"
-                                    };
-                                    body.next_offhand_muzzle = !body.next_offhand_muzzle;
-                                    body.weapon_attachments
-                                        .iter()
-                                        .find(|(n, _)| n.eq_ignore_ascii_case(key))
-                                        .map(|(_, e)| *e)
-                                        .or(body.muzzle)
-                                } else {
-                                    body.muzzle
-                                };
-                            bolts.0.push(driven::BoltRequest {
-                                muzzle,
-                                fallback_from: start,
-                                to,
-                                wait_secs: fire_at,
-                                config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
-                                speed_m,
-                                crystal_color: crystal_color.clone(),
-                                projectile_name: projectile_name.clone(),
-                                caster: Some(*who),
-                                target,
-                                ability: Some(*ability_id),
-                                free,
-                            });
-                        }
+                        let line = ShotLine::of(&game, &walk, me, transform, struck, free);
+                        let arrives = line.shoot(&body, *ability_id, &shots, &mut bolts);
                         // A shot's blow lands when its first bolt arrives,
                         // unless its clip marks a blow of its own.
-                        if d.strike.is_none() {
-                            let first_fire = fire_times[0];
-                            let eff_speed = speed_m.unwrap_or(driven::BOLT_SPEED);
-                            let arrives = first_fire + start.distance(to) / eff_speed;
+                        if d.strike.is_none()
+                            && let Some(arrives) = arrives
+                        {
                             pending.strike(*who, Some(arrives));
                             if driven::driver_log_enabled() {
                                 eprintln!(
-                                    "strike: #{} fires {first_fire:.2} s in; the bolt arrives {arrives:.2} s in",
-                                    who.0
+                                    "strike: #{} fires {:.2} s in; the shot lands {arrives:.2} s in",
+                                    who.0, shots[0].at
                                 );
                             }
                         }
@@ -8747,76 +9092,14 @@ pub fn animate_skinned_bodies(
                 d.start_flurry(hit, &mut bank, install, &body.set);
             }
             d.advance_flurry(time.delta_secs(), &mut bank, install, &body.set);
-            if !d.flurry_bolts.is_empty()
+            let flurry_bolts = std::mem::take(&mut d.flurry_bolts);
+            if !flurry_bolts.is_empty()
                 && let Some(me) = id.and_then(|id| game.world.unit(id))
             {
-                let flurry_abilities: Vec<_> = std::mem::take(&mut d.flurry_bolts);
-                let feet = |u: &sim::Unit| {
-                    if u.id == PLAYER && !walk.collision.is_empty() {
-                        area_to_bevy(walk.motion.feet)
-                    } else if let Some(fw) = walk.foes.get(&u.id) {
-                        area_to_bevy(fw.motion.feet)
-                    } else {
-                        to_bevy(u.position)
-                    }
-                };
-                let from = feet(me) + Vec3::Y * 1.4;
-                let target = struck.or(me.target).filter(|_| free.is_none());
-                let to = if let Some(shot) = free {
-                    shot.point
-                } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
-                    feet(them) + Vec3::Y * 1.2
-                } else {
-                    let facing = (transform.rotation * Vec3::Z).normalize_or_zero();
-                    from + facing * 15.0
-                };
-                let start = from + (to - from).normalize_or_zero() * 0.6;
-                for ability_id in flurry_abilities {
-                    if fx::ability_launches_projectile(ability_id) {
-                        continue;
-                    }
-                    let proj_meta = fx::ability_projectile_meta(ability_id);
-                    let speed_m = proj_meta
-                        .as_ref()
-                        .and_then(|m| m.speed_m)
-                        .filter(|s| s.is_finite() && *s > 0.0);
-                    let crystal_color = proj_meta
-                        .as_ref()
-                        .and_then(|m| m.hue.clone())
-                        .or_else(|| body.weapon_color.clone());
-                    let projectile_name = proj_meta.and_then(|m| m.name);
-                    let muzzle = if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
-                        let key = if body.next_offhand_muzzle {
-                            "fx_muzzle_offhand"
-                        } else {
-                            "fx_muzzle"
-                        };
-                        body.next_offhand_muzzle = !body.next_offhand_muzzle;
-                        body.weapon_attachments
-                            .iter()
-                            .find(|(n, _)| n.eq_ignore_ascii_case(key))
-                            .map(|(_, e)| *e)
-                            .or(body.muzzle)
-                    } else {
-                        body.muzzle
-                    };
-                    bolts.0.push(driven::BoltRequest {
-                        muzzle,
-                        fallback_from: start,
-                        to,
-                        wait_secs: 0.0,
-                        config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
-                        speed_m,
-                        crystal_color,
-                        projectile_name,
-                        caster: Some(me.id),
-                        target,
-                        ability: Some(ability_id),
-                        free,
-                    });
+                let line = ShotLine::of(&game, &walk, me, transform, struck, free);
+                for (ability_id, shot) in flurry_bolts {
+                    line.shoot(&body, ability_id, &[shot], &mut bolts);
                 }
-            } else {
-                d.flurry_bolts.clear();
             }
             let alive = id
                 .and_then(|id| game.world.unit(id))
@@ -8872,7 +9155,9 @@ pub fn animate_skinned_bodies(
             // A gun aimed by hand follows the camera up and down. So does one
             // that fires without a target. An enemy near the crosshair whom
             // the player did not choose tilts the chest only while the player
-            // attacks. `None` leaves the pitch to the target.
+            // attacks. `None` leaves the pitch to the target. In the Action combat
+            // style the gun's own aim (see `GunAim`) replaces all of this while the
+            // gun is up.
             let aim_pitch_deg = if !player || game.rig.mode != Mode::Action {
                 None
             } else if game.world.unit(PLAYER).is_some_and(|u| u.aiming) {
@@ -8934,6 +9219,53 @@ pub fn animate_skinned_bodies(
                 }
             }
             set = d.step(dt, motion, facing, &mut bank, install, &body.set);
+            // The player's gun points at the crosshair while it is up, and at
+            // what it shoots while it fires. A roll, a bash and the drop into
+            // cover keep their own pose.
+            let gun_is_up = player
+                && !game.creating
+                && driven::shoots(d.driver.weapon)
+                && matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_))
+                && !d.hiding()
+                && !d.driver.dead()
+                && !d.driver.stunned()
+                && body.cutscene_anim.posture.is_none()
+                && d.action.override_clip.as_ref().is_none_or(|ov| {
+                    matches!(
+                        ov.kind,
+                        action_anim::ActionOverrideKind::HeavyRelease { .. }
+                    )
+                });
+            if gun_is_up && let Some(me) = game.world.unit(PLAYER) {
+                let started = asked.iter().rev().find_map(|(who, ask)| match ask {
+                    driven::Ask::Ability(a) | driven::Ask::Use(a) if *who == PLAYER => Some(*a),
+                    _ => None,
+                });
+                let shooting = player_shoots(&game, started);
+                // A cast or a channel stays on the target it began with, even
+                // when the player chooses another one.
+                let cast_at = me
+                    .caster
+                    .activating
+                    .and_then(|act| act.target)
+                    .map(EntityId)
+                    .filter(|t| *t != PLAYER);
+                let line = ShotLine::of(&game, &walk, me, transform, struck.or(cast_at), free);
+                let shot_at = (line.free.is_some()
+                    || line
+                        .target
+                        .is_some_and(|t| t != PLAYER && game.world.unit(t).is_some()))
+                .then_some(line.to);
+                // The last bone of the chain is the one the arms hang from.
+                let height = set
+                    .compiled
+                    .gun_pitch_chain
+                    .last()
+                    .and_then(|&(bone, _)| set.rest_joint_transforms.get(bone))
+                    .map_or(1.4, |place| place.translation.y);
+                let shoulder = my_pos + Vec3::Y * height * transform.scale.y;
+                gun_goal = gun_aim.goal(&game, dt, shoulder, my_yaw, shooting, shot_at);
+            }
             // When not in a cutscene and no explicit look-at target is active,
             // fall back to Driver's CombatIkPose for combat head tracking. The
             // player's head follows only a target they chose.
@@ -8953,10 +9285,12 @@ pub fn animate_skinned_bodies(
             if let Some(id) = id {
                 fx::push_body_notes(id, &notes);
             }
-            let epp_has_fire_sound = d
-                .ability_action
-                .as_ref()
-                .is_some_and(|(id, _)| fx::ability_has_weapon_fire_sound(*id));
+            // A shot sounds once. The clip's own sound gives way to that of the
+            // scripts of the ability whose animation plays.
+            let epp_has_fire_sound = id
+                .and_then(fx::caster_action)
+                .or(d.ability_action.as_ref().map(|(id, _)| *id))
+                .is_some_and(fx::ability_has_weapon_fire_sound);
             let is_lightsaber = matches!(
                 d.driver.weapon,
                 swtor_world::clipset::Weapon::Saber
@@ -8967,18 +9301,22 @@ pub fn animate_skinned_bodies(
                 .as_deref()
                 .is_some_and(|s| s.contains("lightsaber"))
                 || (body.melee_sound_type.is_none() && body.weapon_color.is_some()));
-            for ev_id in notes {
+            for &ev_id in &notes {
                 // Two pistols name the shots of each hand with their own notes.
+                // Such notes in another gun's clip are no shots of their own.
                 let hand_shot = d.driver.weapon == swtor_world::clipset::Weapon::DualPistol
-                    && matches!(ev_id, driven::NOTE_FIRE_MAIN | driven::NOTE_FIRE_OFF_HAND);
-                let sound = if hand_shot {
+                    && ev_id != fmt_swtor::aam::RIGHT_WEAPON_FIRE
+                    && driven::is_fire_note(ev_id)
+                    && !notes.contains(&fmt_swtor::aam::RIGHT_WEAPON_FIRE);
+                let fires = hand_shot || ev_id == fmt_swtor::aam::RIGHT_WEAPON_FIRE;
+                if fires && epp_has_fire_sound {
+                    continue;
+                }
+                let sound = if fires {
                     fmt_swtor::aam::RIGHT_WEAPON_FIRE
                 } else {
                     ev_id
                 };
-                if sound == fmt_swtor::aam::RIGHT_WEAPON_FIRE && epp_has_fire_sound {
-                    continue;
-                }
                 if let Some((w_ev, gain)) =
                     swtor_combat_data::combat_audio::clip_event_sound(sound, d.driver.weapon)
                 {
@@ -9114,6 +9452,13 @@ pub fn animate_skinned_bodies(
                 locked.0 = d.pose.as_ref().is_some_and(|p| p.locked);
             }
         }
+        if player && in_cutscene {
+            *gun_aim = GunAim::default();
+        } else if player {
+            let forward = transform.rotation * Vec3::Z;
+            gun_aim.step(dt, forward.x.atan2(forward.z), gun_goal);
+        }
+        let gun = gun_aim.pose().filter(|_| player);
         // A held posture (a seat, a taxi) is the whole pose: the movement
         // driver's stance would stand the body back up over it.
         let driving = driven.is_some()
@@ -9176,8 +9521,12 @@ pub fn animate_skinned_bodies(
             d.jolts.active(time.elapsed_secs())
                 && d.pose.as_ref().is_none_or(|p| p.ragdoll.is_none())
         });
-        let use_body_scratch =
-            body.cutscene_anim.is_active() || has_look_at || driving_active || has_face || jolted;
+        let use_body_scratch = body.cutscene_anim.is_active()
+            || has_look_at
+            || driving_active
+            || has_face
+            || jolted
+            || gun.is_some();
         if use_body_scratch {
             if driving_active && let (Some(d), Some(install)) = (driven.as_deref(), install) {
                 d.prewarm_clips(&mut bank, install, &set);
@@ -9190,6 +9539,7 @@ pub fn animate_skinned_bodies(
                     has_look_at,
                     needs_world,
                     jolted,
+                    gun,
                 },
             );
             write_jobs.push(WritePoseJob {
@@ -9444,14 +9794,17 @@ pub fn animate_skinned_bodies(
                         body.cutscene_anim.turn.to_degrees()
                     );
                 }
+                // A gun that is aimed turns the head along with the chest. The
+                // head's own turn and the body's other aim give way to it.
+                let rest = 1.0 - job.gun.map_or(0.0, |gun| gun.weight);
                 let look = job
                     .has_look_at
-                    .then_some((body.look_at_yaw, body.look_at_pitch));
+                    .then_some((body.look_at_yaw * rest, body.look_at_pitch * rest));
                 finish_local_pose_into(
                     &set.compiled,
                     &set.skeleton,
                     &mut body.scratch,
-                    body.aim,
+                    body.aim * rest,
                     look,
                     face_keys,
                     job.needs_world,
@@ -9461,11 +9814,12 @@ pub fn animate_skinned_bodies(
                     && pose.ragdoll.is_none()
                 {
                     let mut ik_changed = false;
-                    if pose.ik.aim_pitch.abs() > 1e-4 {
+                    let aim_pitch = pose.ik.aim_pitch * rest;
+                    if aim_pitch.abs() > 1e-4 {
                         aim_pitch_transforms_compiled(
                             &set.compiled,
                             &mut body.scratch.places,
-                            pose.ik.aim_pitch,
+                            aim_pitch,
                         );
                         ik_changed = true;
                     }
@@ -9493,6 +9847,15 @@ pub fn animate_skinned_bodies(
                         ik_changed = true;
                     }
                     if ik_changed && job.needs_world {
+                        viewer::blend::world_from_transforms_into(
+                            &body.scratch.places,
+                            &mut body.scratch.world,
+                        );
+                    }
+                }
+                if let Some(gun) = job.gun {
+                    gun_aim_transforms_compiled(&set.compiled, &mut body.scratch.places, gun);
+                    if job.needs_world {
                         viewer::blend::world_from_transforms_into(
                             &body.scratch.places,
                             &mut body.scratch.world,
@@ -12000,7 +12363,6 @@ mod m3_tests {
                 clip: (*attack_clip).clone(),
                 bones: attack_bones.clone(),
                 strike: None,
-                fire: None,
                 fires: vec![],
                 events: vec![],
             },
@@ -12013,7 +12375,6 @@ mod m3_tests {
                 clip: (*upper_clip).clone(),
                 bones: upper_bones.clone(),
                 strike: None,
-                fire: None,
                 fires: vec![],
                 events: vec![],
             },
@@ -12363,6 +12724,288 @@ mod m1_tests {
         assert_eq!(chosen_target(&g), None);
     }
 
+    /// A body whose gun points along +Z from the right hand, as the shooting
+    /// clips hold it. `chest1` says whether the skeleton has that bone.
+    fn gun_body(chest1: bool) -> (viewer::model::CompiledSkeleton, Vec<Transform>, usize) {
+        let mut names = vec![
+            ("Pelvis", None, Vec3::new(0.0, 1.0, 0.0)),
+            ("LowerBack", Some("Pelvis"), Vec3::new(0.0, 1.1, 0.0)),
+            ("Chest", Some("LowerBack"), Vec3::new(0.0, 1.2, 0.0)),
+        ];
+        if chest1 {
+            names.push(("Chest1", Some("Chest"), Vec3::new(0.0, 1.3, 0.0)));
+        }
+        let under = if chest1 { "Chest1" } else { "Chest" };
+        names.extend([
+            ("Chest2", Some(under), Vec3::new(0.0, 1.4, 0.0)),
+            ("Neck", Some("Chest2"), Vec3::new(0.0, 1.55, 0.0)),
+            ("Head", Some("Neck"), Vec3::new(0.0, 1.65, 0.0)),
+            ("RightWeapon", Some("Chest2"), Vec3::new(-0.1, 1.45, 0.4)),
+            ("LeftHip", Some("Pelvis"), Vec3::new(0.1, 0.95, 0.0)),
+        ]);
+        let at = |name: &str| names.iter().position(|(n, _, _)| *n == name);
+        let skeleton = Model {
+            kind: Kind::Skeleton,
+            bounds: Default::default(),
+            meshes: vec![],
+            materials: vec![],
+            skeleton: names
+                .iter()
+                .map(|(name, parent, _)| Bone {
+                    name: (*name).into(),
+                    parent: parent.and_then(at).map(|i| i as u32),
+                    local: ID,
+                    inverse_bind: ID,
+                })
+                .collect(),
+            attachments: vec![],
+        };
+        let places = names
+            .iter()
+            .map(|(_, _, place)| Transform::from_translation(*place))
+            .collect();
+        let weapon = at("RightWeapon").unwrap();
+        (
+            viewer::model::CompiledSkeleton::new(&skeleton),
+            places,
+            weapon,
+        )
+    }
+
+    const SHOULDER: Vec3 = Vec3::new(0.0, 1.4, 0.0);
+    const FRAME: f32 = 1.0 / 60.0;
+
+    /// The world direction of the gun of a body that faces `body_yaw`.
+    fn gun_points(aim: &GunAim, chest1: bool, body_yaw: f32) -> Vec3 {
+        let (compiled, mut places, weapon) = gun_body(chest1);
+        if let Some(pose) = aim.pose() {
+            gun_aim_transforms_compiled(&compiled, &mut places, pose);
+        }
+        Quat::from_rotation_y(body_yaw) * places[weapon].rotation * Vec3::Z
+    }
+
+    fn degrees_between(a: Vec3, b: Vec3) -> f32 {
+        a.angle_between(b).to_degrees()
+    }
+
+    fn crosshair_at(point: Vec3) -> Option<viewer::state::Crosshair> {
+        Some(viewer::state::Crosshair {
+            point,
+            way: Vec3::ZERO,
+            surface: true,
+            body: None,
+        })
+    }
+
+    /// Runs the aim for a second at a fixed goal.
+    fn settle(aim: &mut GunAim, body_yaw: f32, goal: Option<GunGoal>) {
+        for _ in 0..60 {
+            aim.step(FRAME, body_yaw, goal);
+        }
+    }
+
+    #[test]
+    fn the_gun_points_at_the_crosshair() {
+        let mut g = make_test_game();
+        for chest1 in [true, false] {
+            for point in [
+                Vec3::new(0.0, 1.4, 10.0),
+                Vec3::new(0.0, 9.0, 8.0),
+                Vec3::new(0.0, -5.0, 6.0),
+                // The chest is turned as well as tilted here.
+                Vec3::new(8.0, 7.0, 3.0),
+                Vec3::new(-8.0, -4.0, 2.0),
+            ] {
+                g.crosshair = crosshair_at(point);
+                let mut aim = GunAim::default();
+                // Nothing is fired. The gun follows the crosshair all the same.
+                let goal = aim.goal(&g, FRAME, SHOULDER, 0.0, false, None);
+                assert!(goal.is_some_and(|goal| !goal.firing));
+                settle(&mut aim, 0.0, goal);
+                let off = degrees_between(gun_points(&aim, chest1, 0.0), point - SHOULDER);
+                assert!(off < 2.0, "{point} is {off} degrees off");
+                assert!(aim.pose().unwrap().turn.abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn the_legs_and_the_hips_stay_when_only_the_chest_turns() {
+        let (compiled, rest, _) = gun_body(true);
+        let mut places = rest.clone();
+        let gun = GunPose {
+            weight: 1.0,
+            twist: 1.0,
+            turn: 0.0,
+            pitch: 0.5,
+        };
+        gun_aim_transforms_compiled(&compiled, &mut places, gun);
+        for bone in ["Pelvis", "LeftHip"] {
+            let at = compiled.index_of(bone).unwrap();
+            assert_eq!(places[at], rest[at], "{bone}");
+        }
+        // The neck and the head turn with the chest and no further.
+        let weapon = places[compiled.right_weapon.unwrap()].rotation;
+        let head = places[compiled.head.unwrap()].rotation;
+        assert!(weapon.angle_between(head) < 1e-3);
+    }
+
+    #[test]
+    fn the_guns_tilt_and_an_idle_twist_have_limits() {
+        let mut aim = GunAim::default();
+        let up = GunGoal {
+            yaw: 0.0,
+            pitch: 1.5,
+            firing: false,
+        };
+        settle(&mut aim, 0.0, Some(up));
+        assert!((aim.pose().unwrap().pitch.to_degrees() - 75.0).abs() < 0.5);
+        // A gun that does not fire never turns the drawn body.
+        let behind = GunGoal {
+            yaw: 2.5,
+            pitch: 0.0,
+            firing: false,
+        };
+        let mut aim = GunAim::default();
+        settle(&mut aim, 0.0, Some(behind));
+        let pose = aim.pose().unwrap();
+        assert!((pose.twist.to_degrees() - 90.0).abs() < 0.5, "{pose:?}");
+        assert!(pose.turn.abs() < 0.01, "{pose:?}");
+    }
+
+    #[test]
+    fn a_point_too_close_leaves_the_gun_to_the_camera() {
+        let camera = Vec3::new(0.0, -0.5, 1.0).normalize();
+        // This point is at the player's back, 0.5 m away.
+        let near = SHOULDER + Vec3::new(0.0, 0.0, -0.5);
+        let (yaw, pitch) = gun_direction(SHOULDER, near, Some(camera), 0.3);
+        assert!(yaw.abs() < 1e-4);
+        assert!((pitch - (-0.5f32).atan2(1.0)).abs() < 1e-4);
+        let far = SHOULDER + Vec3::new(3.0, 0.0, 0.0);
+        let (yaw, pitch) = gun_direction(SHOULDER, far, Some(camera), 0.3);
+        assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-4 && pitch.abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_player_who_turns_while_firing_keeps_the_gun_on_the_target() {
+        let g = make_test_game();
+        assert!(g.crosshair.is_none());
+        let target = Vec3::new(0.0, 1.2, 12.0);
+        for way in [1.0f32, -1.0] {
+            let mut aim = GunAim::default();
+            let mut body_yaw = 0.0f32;
+            // Two whole turns at 200 degrees a second.
+            for frame in 0..216 {
+                body_yaw += way * 200f32.to_radians() * FRAME;
+                let goal = aim.goal(&g, FRAME, SHOULDER, body_yaw, true, Some(target));
+                aim.step(FRAME, body_yaw, goal);
+                let pose = aim.pose().unwrap();
+                assert!(pose.twist.abs() <= GUN_TWIST_LIMIT + 1e-4, "{pose:?}");
+                if frame > 20 {
+                    let off = degrees_between(gun_points(&aim, true, body_yaw), target - SHOULDER);
+                    assert!(off < 3.0, "frame {frame} is {off} degrees off");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_target_right_behind_does_not_flip_the_chest() {
+        let mut aim = GunAim::default();
+        let behind = |degrees: f32| {
+            Some(GunGoal {
+                yaw: degrees.to_radians(),
+                pitch: 0.0,
+                firing: true,
+            })
+        };
+        settle(&mut aim, 0.0, behind(170.0));
+        assert!(aim.twist > 1.5);
+        for frame in 0..120 {
+            let side = if frame % 2 == 0 { 175.0 } else { 185.0 };
+            aim.step(FRAME, 0.0, behind(side));
+            assert!(aim.twist > 1.5, "frame {frame}: {aim:?}");
+        }
+        // The chest changes sides at 205 degrees. The gun does not move while
+        // it does.
+        settle(&mut aim, 0.0, behind(204.0));
+        assert!(aim.twist > 1.5);
+        let before = gun_points(&aim, true, 0.0);
+        for _ in 0..30 {
+            aim.step(FRAME, 0.0, behind(206.0));
+            assert!(degrees_between(gun_points(&aim, true, 0.0), before) < 3.0);
+        }
+        assert!(aim.twist < -1.5, "{aim:?}");
+    }
+
+    #[test]
+    fn the_body_eases_back_after_the_last_shot() {
+        let g = make_test_game();
+        let target = Vec3::new(3.0, 1.2, -8.0);
+        let mut aim = GunAim::default();
+        for _ in 0..60 {
+            let goal = aim.goal(&g, FRAME, SHOULDER, 0.0, true, Some(target));
+            aim.step(FRAME, 0.0, goal);
+        }
+        assert!(aim.drawn_turn() > 0.5);
+        // The gun stays on the target for 0.3 seconds, and nothing jumps.
+        let mut last = gun_points(&aim, true, 0.0);
+        for frame in 1..=120 {
+            let goal = aim.goal(&g, FRAME, SHOULDER, 0.0, false, None);
+            // The hold ends with frame 18, give or take a rounding error.
+            if frame != 18 {
+                assert_eq!(goal.is_some(), frame < 18, "frame {frame}");
+            }
+            aim.step(FRAME, 0.0, goal);
+            let now = gun_points(&aim, true, 0.0);
+            assert!(degrees_between(last, now) < 25.0, "frame {frame}");
+            last = now;
+        }
+        assert_eq!(aim.pose(), None);
+        assert_eq!(last, Vec3::Z);
+    }
+
+    #[test]
+    fn a_player_who_does_not_fire_without_a_crosshair_keeps_the_usual_pose() {
+        let g = make_test_game();
+        let mut aim = GunAim::default();
+        let foe = Some(Vec3::new(0.0, 1.0, 5.0));
+        assert_eq!(aim.goal(&g, FRAME, SHOULDER, 0.0, false, foe), None);
+        aim.step(FRAME, 0.0, None);
+        assert_eq!(aim.pose(), None);
+    }
+
+    #[test]
+    fn only_attacks_with_the_gun_count_as_shots() {
+        let id = play::AbilityId;
+        let mut g = make_test_game();
+        let mut shot = sim::AbilityDef::instant(id(9_001), 100, 3_000);
+        shot.attack = sim::resolve::Attack::Ranged;
+        let mut stab = sim::AbilityDef::instant(id(9_002), 100, 3_000);
+        stab.attack = sim::resolve::Attack::Melee;
+        let mut dart = sim::AbilityDef::instant(id(9_003), 100, 3_000);
+        dart.attack = sim::resolve::Attack::Tech;
+        g.world.abilities = vec![shot, stab, dart];
+        assert!(shoots_the_gun(&g.world, id(9_001)));
+        assert!(!shoots_the_gun(&g.world, id(9_002)));
+        // No script of this tech attack launches anything.
+        assert!(!shoots_the_gun(&g.world, id(9_003)));
+        assert!(!shoots_the_gun(&g.world, id(9_004)));
+        assert!(player_shoots(&g, Some(id(9_001))));
+    }
+
+    #[test]
+    fn the_legs_step_for_the_hips_while_the_drawn_body_turns() {
+        let mut g = make_test_game();
+        g.facing = 0.2;
+        g.body_yaw = 0.2;
+        assert_eq!(legs_facing(&g, 0.0), 0.2);
+        // The hips face right behind, so a player who runs forward backpedals.
+        let hips = legs_facing(&g, std::f32::consts::PI);
+        let weights = locomotion_weights((0.2f32.sin(), 0.2f32.cos()), hips, true);
+        assert_eq!(weights[Gait::RunBack.index()], 1.0);
+    }
+
     #[test]
     fn only_the_players_attacks_go_to_the_free_point() {
         let shot = viewer::state::FreeShot {
@@ -12474,6 +13117,7 @@ mod m1_tests {
             loco_bearing: 0.0,
             npcs: vec![],
             foe_names: Default::default(),
+            companion_records: Default::default(),
             overlay_requests: vec![],
             overlay_preload: vec![],
             foe_records: Default::default(),
@@ -12520,6 +13164,7 @@ mod m1_tests {
             flash_hud: false,
             flash_prefs_open: false,
             flash_window_open: false,
+            hud_hidden: false,
             creating: false,
             attack_charge: Default::default(),
             action_bars: Default::default(),
@@ -12541,6 +13186,7 @@ mod m1_tests {
             action_telegraphs: vec![],
             action_suspicious_until: 0,
             free_shot: None,
+            crosshair: None,
             struck_along: None,
         }
     }
@@ -12925,7 +13571,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,
@@ -14887,7 +15532,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,
@@ -15715,7 +16359,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,
@@ -16059,7 +16702,6 @@ mod m1_tests {
                         weapon: None,
                         weapon_color: None,
                         muzzle: None,
-                        next_offhand_muzzle: false,
                         weapon_attachments: vec![],
                         weapon_homes: vec![],
                         stowed: false,
@@ -16327,7 +16969,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,
@@ -16403,7 +17044,6 @@ mod m1_tests {
             weapon: None,
             weapon_color: None,
             muzzle: None,
-            next_offhand_muzzle: false,
             weapon_attachments: vec![],
             weapon_homes: vec![],
             stowed: false,
@@ -16679,7 +17319,6 @@ mod m1_tests {
                 clip: (*set_a.idle).clone(),
                 bones: vec![Some(0)],
                 strike: None,
-                fire: None,
                 fires: vec![],
                 events: vec![],
             },
@@ -16692,7 +17331,6 @@ mod m1_tests {
                 clip: (*set_b.idle).clone(),
                 bones: vec![Some(0), Some(1)],
                 strike: None,
-                fire: None,
                 fires: vec![],
                 events: vec![],
             },
@@ -17168,7 +17806,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,

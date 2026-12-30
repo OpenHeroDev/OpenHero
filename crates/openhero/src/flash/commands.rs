@@ -1497,6 +1497,10 @@ pub(super) fn drain_hud_commands(
                         game.menu.gameplay.action_interact_prompt = val == "true" || val == "1";
                         crate::config::save_gameplay(game);
                     }
+                    "openhero_action_interact_covers" => {
+                        game.menu.gameplay.action_interact_covers = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
+                    }
                     "openhero_action_minimal_hud" => {
                         game.menu.gameplay.action_minimal_hud = val == "true" || val == "1";
                         crate::config::save_gameplay(game);

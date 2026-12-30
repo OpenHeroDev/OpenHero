@@ -7,7 +7,8 @@
 //!   caster starts another ability's animation (at once), the cast breaks or
 //!   is interrupted (at once), or the caster dies, is stunned or is knocked
 //!   down (at once; which caster events count here is inferred);
-//! - a projectile, until 1 second after it arrives (the usual way);
+//! - its projectiles, until 1 second after the last one ends (the usual way);
+//! - the results that its script has yet to play, while it keeps shooting;
 //! - a lasting effect such as a buff or debuff, for an `OnApply` appearance,
 //!   until the lasting effect is removed (the usual way; inferred).
 //!
@@ -15,9 +16,14 @@
 //! keeps running until the timeout destroys it, and an effect without one is
 //! removed. When it ends at once, every effect it played is removed.
 //!
+//! A projectile outlives what would end its appearance at once, such as the
+//! death of its shooter. The other effects of the appearance then go at once,
+//! and its script plays no further note. The appearance itself ends the usual
+//! way, 1 second after its last projectile.
+//!
 //! See `docs/FX-PARITY-AUDIT.md`, unknown 5, and `docs/FX-G1-PLAN.md`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
@@ -37,6 +43,12 @@ const ANIMATION_GRACE: f32 = 0.5;
 /// How long a projectile hold waits for an arrival before it lets go, when
 /// no arrival is seen. OpenHero's own bound, not the client's.
 const PROJECTILE_FALLBACK: f32 = 5.0;
+/// How long an appearance stays after its last projectile, in seconds.
+const AFTER_ARRIVAL: f32 = 1.0;
+/// How long an appearance with results left waits for its script to play the
+/// next one, in seconds. A script asks for it when a shoot animation blends
+/// out, so this only has to outlast the end of one clip. OpenHero's own bound.
+const RESULTS_GRACE: f32 = 1.5;
 /// How long a buff hold waits to see its lasting effect before it falls back
 /// to the recorded buff duration.
 const BUFF_GRACE: f32 = 0.5;
@@ -67,6 +79,8 @@ pub(super) struct Appearance {
     born: f32,
     animation: Hold,
     projectile: Hold,
+    /// Held while the script has results left to play.
+    results: Hold,
     buff: Hold,
     /// Who carries the lasting effect, and the ids it may run under.
     buff_holder: Option<(EntityId, AbilityId, Option<AbilityId>)>,
@@ -74,7 +88,24 @@ pub(super) struct Appearance {
     is_look: bool,
     /// Set when a release cut the appearance short.
     at_once: bool,
+    /// The script launches projectiles itself.
+    launches: bool,
+    /// One of its projectiles has flown.
+    launched: bool,
+    /// It was cut short, so its script plays no further note.
+    stopped: bool,
     ended: bool,
+}
+
+impl Appearance {
+    /// What it waited for has arrived. An appearance that launches its own
+    /// projectiles waits for those instead.
+    fn arrived(&mut self, now: f32) {
+        let end = now + AFTER_ARRIVAL;
+        if !self.on_hit && !self.launches && matches!(self.projectile, Hold::Until(t) if t > end) {
+            self.projectile = Hold::Until(end);
+        }
+    }
 }
 
 /// Every appearance alive, by key. An [`FxInstance`] names its appearance.
@@ -85,6 +116,9 @@ pub struct FxAppearances {
     /// Appearances that ended since the script runner last looked, with
     /// whether they ended at once.
     pub(super) just_ended: Vec<(u64, bool)>,
+    /// Appearances that were cut short this frame while a projectile of theirs
+    /// still flies.
+    shed: Vec<u64>,
     /// Appearances begun this frame by the script runner.
     pub(super) fresh: Vec<u64>,
 }
@@ -108,7 +142,7 @@ impl FxAppearances {
         // A hit cue is the projectile's arrival.
         let projectile = match (hold.projectile, cue.on_hit) {
             (false, _) => Hold::None,
-            (true, true) => Hold::Until(now + 1.0),
+            (true, true) => Hold::Until(now + AFTER_ARRIVAL),
             (true, false) => Hold::Until(now + PROJECTILE_FALLBACK),
         };
         let (buff, buff_holder) = if hold.buff {
@@ -134,10 +168,14 @@ impl FxAppearances {
                 born: now,
                 animation,
                 projectile,
+                results: Hold::None,
                 buff,
                 buff_holder,
                 is_look: cue.part == super::HitPart::Looks,
                 at_once: false,
+                launches: false,
+                launched: false,
+                stopped: false,
                 ended: false,
             },
         );
@@ -152,75 +190,121 @@ impl FxAppearances {
         }
     }
 
-    /// Starts the appearance of one script run. A run launches its own
-    /// projectiles, so its projectile hold waits for their arrival whether
-    /// the run started on a use or on a hit.
+    /// Starts the appearance of one script run. A run that `launches` its own
+    /// projectiles waits for them, whether it started on a use or on a hit.
     pub(super) fn begin_script(
         &mut self,
         now: f32,
         cue: &FxCue,
         hold: AppearanceHold,
         debuff: Option<AbilityId>,
+        launches: bool,
     ) -> u64 {
+        let hold = AppearanceHold {
+            projectile: hold.projectile || launches,
+            ..hold
+        };
         let key = self.begin(now, cue, hold, debuff);
         if hold.projectile
             && let Some(a) = self.map.get_mut(&key)
         {
             a.projectile = Hold::Until(now + PROJECTILE_FALLBACK);
+            a.launches = launches;
             a.on_hit = false;
         }
         key
     }
 
-    /// A projectile of `caster`'s `ability` arrived: every appearance of that
-    /// use that waits on a projectile lets go 1 second later.
+    /// The script of `key` played a step while it still has results to play.
+    /// The appearance waits a moment for the next one.
+    pub(super) fn has_results(&mut self, now: f32, key: u64, left: bool) {
+        if let Some(a) = self.map.get_mut(&key) {
+            a.results = if left && !a.stopped {
+                Hold::Until(now + RESULTS_GRACE)
+            } else {
+                Hold::None
+            };
+        }
+    }
+
+    /// The script of `key` plays its caster animation again, so the appearance
+    /// waits for that one too.
+    pub(super) fn animates_again(&mut self, now: f32, key: u64) {
+        if let Some(a) = self.map.get_mut(&key)
+            && a.animation == Hold::Done
+            && !a.stopped
+        {
+            a.animation = Hold::Waiting(now + ANIMATION_GRACE);
+        }
+    }
+
+    /// Whether the appearance was cut short, so that its script plays no
+    /// further note.
+    pub(super) fn stopped(&self, key: u64) -> bool {
+        self.map.get(&key).is_some_and(|a| a.stopped)
+    }
+
+    /// Whether the script of `key` can still launch a projectile: its caster's
+    /// animation is still to come or still plays, or it has results left.
+    pub(super) fn may_launch(&self, now: f32, key: u64) -> bool {
+        self.map.get(&key).is_some_and(|a| {
+            a.launches
+                && !a.stopped
+                && !a.ended
+                && (!a.launched && a.projectile != Hold::Done
+                    || matches!(a.animation, Hold::Waiting(_) | Hold::Held)
+                    || matches!(a.results, Hold::Until(t) if t > now)
+                    || caster_action(a.caster) == Some(a.ability))
+        })
+    }
+
+    /// A projectile that no script launched arrived. Every appearance of that
+    /// use that waits for a projectile of somebody else lets go 1 second later.
     pub(super) fn projectile_arrived(&mut self, now: f32, caster: EntityId, ability: AbilityId) {
         for a in self.map.values_mut() {
-            if a.caster == caster
-                && a.ability == ability
-                && !a.on_hit
-                && matches!(a.projectile, Hold::Until(t) if t > now + 1.0)
-            {
-                a.projectile = Hold::Until(now + 1.0);
+            if a.caster == caster && a.ability == ability {
+                a.arrived(now);
             }
         }
     }
 
-    /// Whether a use of `caster`'s `ability` still waits for a projectile
-    /// that has not arrived: one its scripts have yet to launch, or one in
-    /// flight.
-    pub fn awaits_projectile(&self, now: f32, caster: EntityId, ability: AbilityId) -> bool {
-        self.map.values().any(|a| {
-            a.caster == caster
-                && a.ability == ability
-                && !a.on_hit
-                && !a.ended
-                && matches!(a.projectile, Hold::Until(t) if t > now + 1.0)
-        })
-    }
-
-    /// The projectile of the appearance `key` arrived.
+    /// A moving part of an effect of the appearance `key` arrived.
     pub(super) fn arrived(&mut self, now: f32, key: u64) {
-        if let Some(a) = self.map.get(&key)
-            && !a.on_hit
-        {
-            let (caster, ability) = (a.caster, a.ability);
-            self.projectile_arrived(now, caster, ability);
+        if let Some(a) = self.map.get_mut(&key) {
+            a.arrived(now);
         }
     }
 
     /// The activation of `caster`'s `ability` failed, or `caster` died
-    /// (`ability` is `None`): every appearance it holds with its animation
-    /// ends at once.
+    /// (`ability` is `None`): every appearance it holds with its animation, or
+    /// that launches projectiles, ends at once.
     pub(super) fn cut(&mut self, caster: EntityId, ability: Option<AbilityId>) {
         for a in self.map.values_mut() {
             if a.caster == caster
                 && ability.is_none_or(|x| x == a.ability)
-                && a.animation != Hold::None
+                && (a.animation != Hold::None || a.launches)
                 && !a.ended
             {
                 a.animation = Hold::Done;
                 a.at_once = true;
+            }
+        }
+    }
+
+    /// A newer use of the same ability took over the caster's animation. The
+    /// script of `key` plays no further note and launches nothing more. Its
+    /// effects end in the usual way, and what is in the air still lands.
+    pub(super) fn supersede(&mut self, key: u64) {
+        if let Some(a) = self.map.get_mut(&key)
+            && !a.ended
+            && !a.is_look
+            && (a.animation != Hold::None || a.launches)
+        {
+            a.stopped = true;
+            a.results = Hold::None;
+            a.animation = Hold::Done;
+            if a.launches && !a.launched {
+                a.projectile = Hold::Done;
             }
         }
     }
@@ -260,12 +344,14 @@ impl FxAppearances {
     /// Moves every hold on by the signals of this frame and returns the
     /// appearances that ended, with whether their effects end at once.
     /// `unstarted` names the appearances with an effect whose step has not
-    /// run yet; they do not end until it has.
+    /// run yet; they do not end until it has. `flying` names the appearances
+    /// with a projectile in flight.
     pub(super) fn update(
         &mut self,
         now: f32,
         game: Option<&Game>,
-        unstarted: &std::collections::HashSet<u64>,
+        unstarted: &HashSet<u64>,
+        flying: &HashSet<u64>,
     ) -> Vec<(u64, bool)> {
         let ended: Vec<(EntityId, AbilityId, bool)> = viewer_bodies::fx::take_caster_action_ended();
         for (caster, ability, at_once) in ended {
@@ -288,10 +374,35 @@ impl FxAppearances {
                     a.animation = Hold::Done;
                 }
             }
-            if let Hold::Until(t) = a.projectile
-                && now >= t
-            {
-                a.projectile = Hold::Done;
+            if flying.contains(key) {
+                a.launched = true;
+                a.projectile = Hold::Held;
+            } else if a.projectile == Hold::Held {
+                a.projectile = Hold::Until(now + AFTER_ARRIVAL);
+            } else if a.launches && !a.launched && now > a.born + ANIMATION_GRACE {
+                // Without the animation that would launch it, no projectile is
+                // coming. The script then launches it as it ends (inferred).
+                if matches!(a.animation, Hold::None | Hold::Done)
+                    && caster_action(a.caster) != Some(a.ability)
+                {
+                    a.projectile = Hold::Done;
+                }
+            }
+            if a.at_once && !a.stopped {
+                a.stopped = true;
+                a.results = Hold::None;
+                if a.launched {
+                    // What is in the air still lands.
+                    a.at_once = false;
+                    self.shed.push(*key);
+                } else if a.launches {
+                    a.projectile = Hold::Done;
+                }
+            }
+            for hold in [&mut a.projectile, &mut a.results] {
+                if matches!(*hold, Hold::Until(t) if now >= t) {
+                    *hold = Hold::Done;
+                }
             }
             if let Some((holder, ability, debuff)) = a.buff_holder {
                 let running = game.is_some_and(|g| fight_shows(g, holder, ability, debuff));
@@ -305,9 +416,10 @@ impl FxAppearances {
                 };
             }
             let free = |h: Hold| matches!(h, Hold::None | Hold::Done);
-            if (free(a.animation) && free(a.projectile) && free(a.buff) && !unstarted.contains(key))
-                || now - a.born >= HOLD_LIMIT
-            {
+            let held = [a.animation, a.projectile, a.results, a.buff]
+                .into_iter()
+                .any(|h| !free(h));
+            if (!held && !unstarted.contains(key)) || now - a.born >= HOLD_LIMIT {
                 a.ended = true;
                 out.push((*key, a.at_once));
             }
@@ -377,6 +489,7 @@ pub fn end_appearances(
     game: Option<Res<Game>>,
     mut appearances: ResMut<FxAppearances>,
     mut sound_queue: ResMut<FxSoundQueue>,
+    oracle: Res<crate::projectile_oracle::ProjectileOracle>,
     mut instances: Query<(Entity, &mut FxInstance)>,
 ) {
     let now = time.elapsed_secs();
@@ -388,7 +501,7 @@ pub fn end_appearances(
             appearances.arrived(now, key);
         }
     }
-    let mut unstarted: std::collections::HashSet<u64> = instances
+    let mut unstarted: HashSet<u64> = instances
         .iter()
         .filter(|(_, i)| !i.started)
         .filter_map(|(_, i)| i.appearance)
@@ -396,8 +509,22 @@ pub fn end_appearances(
     // An appearance whose script was started this frame has not had a chance
     // to spawn its effects yet.
     unstarted.extend(appearances.fresh.drain(..));
-    let ended = appearances.update(now, game.as_deref(), &unstarted);
-    appearances.just_ended.extend(ended.iter().copied());
+    let ended = appearances.update(now, game.as_deref(), &unstarted, &oracle.flying_runs());
+    let shed = std::mem::take(&mut appearances.shed);
+    if !shed.is_empty() {
+        for (ent, mut inst) in &mut instances {
+            let rides = inst.carrier_flight.is_some() || inst.launch.is_some();
+            if !rides && inst.appearance.is_some_and(|key| shed.contains(&key)) {
+                remove_instance(&mut commands, ent, &mut inst, &mut sound_queue);
+            }
+        }
+    }
+    // An appearance that was cut short launches nothing more, also when a bolt
+    // of it was still in the air and kept it alive.
+    for &(key, at_once) in &ended {
+        let cut = at_once || appearances.stopped(key);
+        appearances.just_ended.push((key, cut));
+    }
     if !ended.is_empty() {
         let ended: HashMap<u64, bool> = ended.into_iter().collect();
         for (ent, mut inst) in &mut instances {
@@ -408,10 +535,7 @@ pub fn end_appearances(
                 continue;
             };
             // A step that has not run yet never runs: the appearance is over.
-            let timed = inst.spec.master_timeout_authored > 0.0
-                && inst.spec.master_timeout == inst.spec.master_timeout_authored
-                && inst.started;
-            if timed && !at_once {
+            if inst.timed() && inst.started && !at_once {
                 // The usual way: the master timeout destroys it.
                 inst.appearance = None;
                 continue;
@@ -420,8 +544,7 @@ pub fn end_appearances(
         }
     }
     // Forget appearances that no effect names any more.
-    let alive: std::collections::HashSet<u64> =
-        instances.iter().filter_map(|(_, i)| i.appearance).collect();
+    let alive: HashSet<u64> = instances.iter().filter_map(|(_, i)| i.appearance).collect();
     appearances.map.retain(|k, a| !a.ended || alive.contains(k));
 }
 
@@ -485,7 +608,7 @@ mod tests {
 
     impl FxAppearances {
         fn update_t(&mut self, now: f32, game: Option<&Game>) -> Vec<(u64, bool)> {
-            self.update(now, game, &Default::default())
+            self.update(now, game, &Default::default(), &Default::default())
         }
     }
 
@@ -498,6 +621,7 @@ mod tests {
             ground_pos: None,
             result: None,
             part: super::HitPart::Whole,
+            blow: None,
         }
     }
 
@@ -594,5 +718,73 @@ mod tests {
         assert_eq!(a.map.get(&look_w1).unwrap().buff, Hold::Done);
         assert_eq!(a.map.get(&initial_look).unwrap().buff, Hold::Done);
         assert_eq!(a.map.get(&look_w2).unwrap().buff, Hold::Waiting(BUFF_GRACE));
+    }
+
+    const SHOOTS: AppearanceHold = AppearanceHold {
+        known: true,
+        animation: true,
+        projectile: true,
+        buff: false,
+    };
+
+    #[test]
+    fn a_bolt_in_flight_outlives_its_shooter() {
+        let _guard = serial();
+        let mut a = FxAppearances::default();
+        let c = cue(false);
+        let none = HashSet::new();
+        let k = a.begin_script(0.0, &c, SHOOTS, None, true);
+        caster_action_started(c.caster, c.ability);
+        assert!(a.update_t(0.1, None).is_empty());
+        assert!(a.may_launch(0.1, k));
+        let flying = HashSet::from([k]);
+        assert!(a.update(0.2, None, &none, &flying).is_empty());
+        // The shooter dies.
+        caster_action_finished(c.caster, true);
+        a.cut(c.caster, None);
+        assert!(a.update(0.3, None, &none, &flying).is_empty());
+        assert_eq!(std::mem::take(&mut a.shed), vec![k]);
+        assert!(a.stopped(k) && !a.may_launch(0.3, k));
+        // The bolt lands, and the run ends the usual way a second later.
+        assert!(a.update_t(0.6, None).is_empty());
+        assert!(a.update_t(1.5, None).is_empty());
+        assert_eq!(a.update_t(1.7, None), vec![(k, false)]);
+    }
+
+    #[test]
+    fn a_shot_that_was_not_fired_dies_with_its_shooter() {
+        let _guard = serial();
+        let mut a = FxAppearances::default();
+        let c = cue(false);
+        let k = a.begin_script(0.0, &c, SHOOTS, None, true);
+        caster_action_started(c.caster, c.ability);
+        assert!(a.update_t(0.1, None).is_empty());
+        caster_action_finished(c.caster, true);
+        a.cut(c.caster, None);
+        assert_eq!(a.update_t(0.2, None), vec![(k, true)]);
+        assert!(a.stopped(k));
+    }
+
+    #[test]
+    fn a_burst_holds_its_appearance_between_two_shots() {
+        let _guard = serial();
+        let mut a = FxAppearances::default();
+        let c = cue(false);
+        let k = a.begin_script(0.0, &c, SHOOTS, None, true);
+        caster_action_started(c.caster, c.ability);
+        let (none, flying) = (HashSet::new(), HashSet::from([k]));
+        assert!(a.update(0.2, None, &none, &flying).is_empty());
+        a.has_results(0.8, k, true);
+        caster_action_finished(c.caster, false);
+        assert!(a.update_t(0.9, None).is_empty());
+        assert!(a.update_t(2.0, None).is_empty());
+        assert!(a.may_launch(2.0, k));
+        // The script shoots again.
+        a.animates_again(2.0, k);
+        caster_action_started(c.caster, c.ability);
+        a.has_results(2.0, k, false);
+        assert!(a.update_t(2.1, None).is_empty());
+        caster_action_finished(c.caster, false);
+        assert_eq!(a.update_t(3.0, None), vec![(k, false)]);
     }
 }

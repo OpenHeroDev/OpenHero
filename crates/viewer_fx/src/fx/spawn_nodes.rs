@@ -65,9 +65,26 @@ pub(super) fn spawn_dummy_node(
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: &Query<&GlobalTransform>,
 ) {
-    super::place::spawn_placed(commands, inst, &d.name, &d.place, (), bodies, places);
+    let placed = super::place::spawn_placed(commands, inst, &d.name, &d.place, (), bodies, places);
+    start_spin(inst, placed.entity, d.spin.as_ref());
     if !d.name.is_empty() {
         inst.events.push(FxEvent::Started(d.name.clone()));
+    }
+}
+
+/// Turns a bare node by its own file's rate from now on. The flat strip of the
+/// standard blaster bolt hangs from such a node, which spins it around the
+/// bolt's length so fast that it looks round.
+fn start_spin(
+    inst: &mut FxInstance,
+    node: Entity,
+    rate: Option<&fmt_swtor::fxparam::VectorParam>,
+) {
+    let Some(rate) = rate else { return };
+    let mut seed = node.to_bits() as u32;
+    let rate = Vec3::from_array(rate.read_ranged(0.0, 0.0, 0.0, &mut seed, 0.0));
+    if rate != Vec3::ZERO && rate.is_finite() {
+        inst.spins.push((node, rate));
     }
 }
 
@@ -724,6 +741,7 @@ pub(super) fn spawn_emitter_node(
         return;
     };
     if super::particle_sim::simulated_kind(tree).is_none() {
+        start_spin(inst, placed.entity, tree.spec.delta_rotation_3d.as_ref());
         return;
     }
     // The crystal colour of the caster's weapon picks a texture when the

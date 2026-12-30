@@ -2730,6 +2730,12 @@ pub const CBT_FACTION_STRING: u64 = 0x4000_000a_f2f8_7997;
 pub const CHR_FACTION_OPPOSING_FACTIONS: u64 = 0x4000_000b_93ae_bf77;
 pub const CHR_FACTION_DEFENDED_FACTIONS: u64 = 0x4000_0009_6d06_6cda;
 pub const CHR_FACTION_DEAL_REAL_DAMAGE_TO_NPCS: u64 = 0x4000_0009_930c_01b7;
+/// The prototype that holds every body spec, and its fields: the map from a
+/// spec's id to the spec, the spec's name, and how far its body reaches from
+/// its centre in tens of metres.
+pub const CHR_SPEC_PROTOTYPE: &str = "chrSpecPrototype";
+pub const CHR_SPEC_LOOKUP: u64 = 0x4000_000f_c457_6e82;
+pub const CHR_SPEC_NAME: u64 = 0x4000_000f_c457_6e83;
 pub const CHR_SPEC_MELEE_DISTANCE: u64 = 0x4000_000a_1082_3b5c;
 /// The packages an NPC record names for itself (`npcAbilityPackages`, a list
 /// of `apn.*` ids), beside the one its class package names.
@@ -2979,6 +2985,8 @@ pub const NPP_MOVEMENT_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec8;
 pub const NPP_ARMOR_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec9;
 pub const NPP_VOCAL_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ecc;
 pub const SND_SOUNDSET_PACKAGE_SOUNDSETS: u64 = 0x4000_0008_7545_c2f3;
+/// What a blow on the character sounds like: `flesh` or `metal`, in either case.
+pub const SND_SOUNDSET_PACKAGE_IMPACT_CLASS: u64 = 0x4000_0008_7545_c2f4;
 pub const SND_SOUNDSET_PACKAGE_RECORDS: u64 = 0x4000_0008_7545_c2f8;
 pub const SND_SOUNDSET_PACKAGE_SPEC: u64 = 0x4000_0008_7545_c2f9;
 pub const SPN_ENTRY_ANIMATION: u64 = 0x4000_0029_d8fc_e7f9;
@@ -4480,7 +4488,6 @@ pub struct Npc {
     pub movement_package: Option<String>,
     pub wander_package: Option<String>,
     pub aggro_package: Option<String>,
-    pub melee_distance_metres: Option<f32>,
     /// Whether this NPC initiates combat on sight (`npcAggressive`).
     pub aggressive: Option<bool>,
     /// Visual scale multiplier (`npcTemplateVisualDataScaleAdjustment`).
@@ -4536,9 +4543,6 @@ impl Npc {
                 (NPC_VENDOR_REPAIR, Value::Bool(b)) => npc.vendor_repair = *b,
                 (NPC_LOOT_PACKAGES, Value::List(items)) => {
                     npc.loot_packages = items.iter().filter_map(ref_id).collect();
-                }
-                (CHR_SPEC_MELEE_DISTANCE, Value::Float(v)) => {
-                    npc.melee_distance_metres = Some(*v * 10.0)
                 }
                 _ => {}
             }
@@ -4602,6 +4606,79 @@ impl SpeciesTable {
     }
 
     pub fn by_name(&self, name: &str) -> Option<&SpeciesEntry> {
+        self.entries
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(name))
+    }
+}
+
+/// One body spec from `chrSpecPrototype`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodySpec {
+    pub id: i64,
+    /// The spec's short name, such as "bma" for a human body or "rancor".
+    pub name: String,
+    /// The body's radius in metres (`chrSpecMeleeDistance`). Every range is
+    /// measured from the edge of the larger of two bodies. `None` when the
+    /// spec gives none, or one that is not above zero.
+    pub melee_distance_metres: Option<f32>,
+}
+
+impl BodySpec {
+    /// The body's radius in centimetres on a character drawn at `scale`.
+    /// `scale` is the NPC's scale adjustment times its species' scale. That
+    /// the radius grows with the scale is inferred.
+    pub fn radius_cm(&self, scale: f32) -> Option<i32> {
+        self.melee_distance_metres
+            .map(|m| (m * 100.0 * scale).round() as i32)
+            .filter(|cm| *cm > 0)
+    }
+}
+
+/// Every body spec, read from `chrSpecPrototype`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BodySpecTable {
+    /// The specs in the order of their names.
+    pub entries: Vec<BodySpec>,
+}
+
+impl BodySpecTable {
+    pub fn from_fields(f: &Fields) -> Self {
+        let mut entries = Vec::new();
+        for field in &f.fields {
+            let (CHR_SPEC_LOOKUP, Value::Map(items)) = (field.id, &field.value) else {
+                continue;
+            };
+            for (k, v) in items {
+                let (Some(id), Value::Object(spec)) = (int_value(k), v) else {
+                    continue;
+                };
+                let mut entry = BodySpec {
+                    id,
+                    name: String::new(),
+                    melee_distance_metres: None,
+                };
+                for field in spec {
+                    match (field.id, &field.value) {
+                        (CHR_SPEC_NAME, Value::Str(name)) => entry.name = name.clone(),
+                        (CHR_SPEC_MELEE_DISTANCE, Value::Float(v)) if *v > 0.0 => {
+                            entry.melee_distance_metres = Some(*v * 10.0);
+                        }
+                        _ => {}
+                    }
+                }
+                entries.push(entry);
+            }
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Self { entries }
+    }
+
+    pub fn by_id(&self, id: i64) -> Option<&BodySpec> {
+        self.entries.iter().find(|e| e.id == id)
+    }
+
+    pub fn by_name(&self, name: &str) -> Option<&BodySpec> {
         self.entries
             .iter()
             .find(|e| e.name.eq_ignore_ascii_case(name))
@@ -4927,6 +5004,35 @@ mod combat_movement_tests {
         let npc = Npc::from_fields(&fields);
         assert_eq!(npc.max_level, Some(43));
         assert_eq!(npc.min_level, Some(40));
+    }
+
+    #[test]
+    fn a_body_spec_gives_its_radius_at_a_scale() {
+        let spec = |name: &str, distance: Option<f32>| {
+            let mut fields = vec![fl(CHR_SPEC_NAME, Value::Str(name.into()))];
+            fields.extend(distance.map(|d| fl(CHR_SPEC_MELEE_DISTANCE, Value::Float(d))));
+            Value::Object(fields)
+        };
+        let fields = Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![fl(
+                CHR_SPEC_LOOKUP,
+                Value::Map(vec![
+                    (Value::Int(7), spec("rancor", Some(0.7))),
+                    (Value::Int(3), spec("bma", Some(0.1))),
+                    (Value::Int(9), spec("nothing", Some(0.0))),
+                    (Value::Int(11), spec("unsaid", None)),
+                ]),
+            )],
+        };
+        let table = BodySpecTable::from_fields(&fields);
+        assert_eq!(table.entries.len(), 4);
+        assert_eq!(table.by_name("bma").unwrap().radius_cm(1.0), Some(100));
+        assert_eq!(table.by_name("Rancor").unwrap().radius_cm(1.5), Some(1_050));
+        assert_eq!(table.by_id(9).unwrap().radius_cm(1.0), None);
+        assert_eq!(table.by_id(11).unwrap().radius_cm(1.0), None);
+        assert_eq!(table.by_name("nobody"), None);
     }
 
     #[test]

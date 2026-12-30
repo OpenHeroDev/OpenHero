@@ -78,12 +78,6 @@ fn bars_clamp() {
 }
 
 #[test]
-fn distance_is_metres() {
-    assert_eq!(distance([0, 0, 0], [300, 400, 0]), 5.0);
-    assert_eq!(distance([0, 0, 0], [0, 0, 0]), 0.0);
-}
-
-#[test]
 fn the_wheel_has_gold_wedges_a_blue_hub_and_clear_corners() {
     let sample = |six: bool, x: usize, y: usize| {
         let data = wheel_rgba(six);

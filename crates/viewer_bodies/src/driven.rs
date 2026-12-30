@@ -38,26 +38,47 @@ pub const NOTE_END: u32 = 1;
 pub const NOTE_BLEND_OUT: u32 = 2;
 /// The note of a main-hand shot in the clips that fire two guns.
 pub const NOTE_FIRE_MAIN: u32 = 49;
-/// The note of an off-hand shot in those clips.
+/// The note of an off-hand shot.
 pub const NOTE_FIRE_OFF_HAND: u32 = 50;
 
-/// When a clip's shots leave the gun, from its events in time order. These
-/// are its `right_weapon_fire` events. A clip without any, such as
-/// `cb_2pistol_fire_3`, gives the shots of both hands instead.
-fn shot_times(events: &[(u32, f32)]) -> Vec<f32> {
-    let times = |ids: &[u32]| -> Vec<f32> {
-        events
-            .iter()
-            .filter(|(id, _)| ids.contains(id))
-            .map(|(_, t)| *t)
-            .collect()
-    };
-    let main = times(&[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
-    if main.is_empty() {
-        times(&[NOTE_FIRE_MAIN, NOTE_FIRE_OFF_HAND])
-    } else {
-        main
-    }
+/// Whether the animation note `id` is a gun's shot, from either hand.
+pub fn is_fire_note(id: u32) -> bool {
+    matches!(
+        id,
+        fmt_swtor::aam::RIGHT_WEAPON_FIRE | NOTE_FIRE_MAIN | NOTE_FIRE_OFF_HAND
+    )
+}
+
+/// A shot that a clip fires.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shot {
+    /// Seconds from the clip's start.
+    pub at: f32,
+    /// Whether the gun in the off hand fires it.
+    pub off_hand: bool,
+}
+
+/// The shots among a clip's events, which are sorted by time. These are its
+/// `right_weapon_fire` events. The notes of each hand often lie between them
+/// (`cb_rifle_fire_3`) and are no extra shots. A clip without any plain shot,
+/// such as `cb_2pistol_fire_3`, gives the shots of both hands instead.
+fn shots_of(events: &[(u32, f32)]) -> Vec<Shot> {
+    let plain = |id: u32| id == fmt_swtor::aam::RIGHT_WEAPON_FIRE;
+    let any_plain = events.iter().any(|(id, _)| plain(*id));
+    events
+        .iter()
+        .filter(|(id, _)| {
+            if any_plain {
+                plain(*id)
+            } else {
+                is_fire_note(*id)
+            }
+        })
+        .map(|&(id, at)| Shot {
+            at,
+            off_hand: id == NOTE_FIRE_OFF_HAND,
+        })
+        .collect()
 }
 
 /// A clip loaded for one skeleton, with the joint each of its bones drives.
@@ -68,12 +89,8 @@ pub struct Loaded {
     /// clip's own `right_weapon_hit` event, from its folder's clip library,
     /// and it is `None` for a clip that lands no blow.
     pub strike: Option<f32>,
-    /// When the clip's first shot leaves the gun, in seconds from its
-    /// start.
-    pub fire: Option<f32>,
-    /// When each of the clip's shots leaves a gun, in seconds from its
-    /// start, sorted ascending.
-    pub fires: Vec<f32>,
+    /// Every shot in the clip, from either hand, in order of time.
+    pub fires: Vec<Shot>,
     /// All discrete clip events from the folder's `.mph` library, as
     /// `(event_id, seconds_from_start)`, sorted by time.
     pub events: Vec<(u32, f32)>,
@@ -113,10 +130,8 @@ pub struct ClipFacts {
     pub length: f32,
     /// See [`Loaded::strike`].
     pub strike: Option<f32>,
-    /// See [`Loaded::fire`].
-    pub fire: Option<f32>,
     /// See [`Loaded::fires`].
-    pub fires: Vec<f32>,
+    pub fires: Vec<Shot>,
     /// See [`Loaded::events`].
     pub events: Vec<(u32, f32)>,
 }
@@ -142,15 +157,13 @@ impl ClipFacts {
             .map(|e| (e.id, e.start.clamp(0.0, 1.0) * length))
             .collect();
         events.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let fires = shot_times(&events);
         ClipFacts {
             length,
             strike: library
                 .as_ref()
                 .and_then(|(lib, file)| lib.event_start(file, fmt_swtor::aam::RIGHT_WEAPON_HIT))
                 .map(|at| at.clamp(0.0, 1.0) * length),
-            fire: fires.first().copied(),
-            fires,
+            fires: shots_of(&events),
             events,
         }
     }
@@ -159,7 +172,6 @@ impl ClipFacts {
         ClipFacts {
             length: loaded.clip.length.max(0.001),
             strike: loaded.strike,
-            fire: loaded.fire,
             fires: loaded.fires.clone(),
             events: loaded.events.clone(),
         }
@@ -592,7 +604,10 @@ fn ability_clip_names(
     let mut names = BTreeSet::new();
     for id in bar {
         for plan in crate::fx::ability_scripts(*id) {
-            if plan.start != swtor_combat_data::appearance_script::Start::Use {
+            // A shot's animation can come from the script of its landing.
+            if plan.start != swtor_combat_data::appearance_script::Start::Use
+                && !plan.launches_projectile()
+            {
                 continue;
             }
             for (i, action) in plan.script.actions.iter().enumerate() {
@@ -685,7 +700,6 @@ fn load_clip_from_install(
     swtor_world::retarget::fit_to(&mut clip, skeleton, &bones);
     let ClipFacts {
         strike,
-        fire,
         fires,
         events,
         ..
@@ -695,7 +709,6 @@ fn load_clip_from_install(
             clip,
             bones,
             strike,
-            fire,
             fires,
             events,
         })
@@ -920,6 +933,10 @@ pub struct BoltRequest {
     pub ability: Option<play::AbilityId>,
     /// Set for a shot without a target. The bolt then ends at this place.
     pub free: Option<viewer::state::FreeShot>,
+    /// A script of the ability shows the shot, as a laser does. The bolt is then
+    /// not drawn. It still flies, so that the hit has its moment, its jolt and
+    /// its burn mark.
+    pub unseen: bool,
 }
 
 /// Blaster bolts queued for the dedicated batched blaster bolt renderer.
@@ -928,6 +945,9 @@ pub struct Bolts(pub Vec<BoltRequest>);
 
 /// How fast a drawn blaster bolt flies, in metres a second.
 pub const BOLT_SPEED: f32 = 40.0;
+/// How fast a bolt flies that is not drawn, in metres a second. A laser or a
+/// blast reaches its target almost at once.
+pub const UNSEEN_BOLT_SPEED: f32 = 200.0;
 
 /// One blaster bolt in flight. It is only a picture: the sim has already
 /// settled the shot.
@@ -1035,6 +1055,26 @@ pub fn set_body_weapon(who: EntityId, weapon: Weapon) {
     if let Ok(mut map) = BODY_WEAPONS.lock() {
         map.get_or_insert_with(Default::default).insert(who, weapon);
     }
+}
+
+/// The hue of each body's weapon in `fxhuecolors.tbl`, as the bodies last saw
+/// it. The effects of a gun's shots take it.
+static BODY_HUES: std::sync::Mutex<Option<HashMap<EntityId, String>>> = std::sync::Mutex::new(None);
+
+/// Records the hue of the weapon `who`'s body holds, or that it has none.
+pub fn set_body_hue(who: EntityId, hue: Option<String>) {
+    if let Ok(mut map) = BODY_HUES.lock() {
+        let map = map.get_or_insert_with(Default::default);
+        match hue {
+            Some(hue) => map.insert(who, hue),
+            None => map.remove(&who),
+        };
+    }
+}
+
+/// The hue of the weapon `who`'s body holds.
+pub fn body_hue(who: EntityId) -> Option<String> {
+    BODY_HUES.lock().ok()?.as_ref()?.get(&who).cloned()
 }
 
 /// The weapon in each weapon slot of `weapon`, as the appearance scripts'
@@ -1812,15 +1852,6 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_without_plain_shots_fires_from_both_hands() {
-        let both = [(48, 0.0), (49, 0.1), (50, 0.2), (49, 0.3), (2, 0.5)];
-        assert_eq!(shot_times(&both), vec![0.1, 0.2, 0.3]);
-        let plain = [(49, 0.1), (7, 0.15), (7, 0.4)];
-        assert_eq!(shot_times(&plain), vec![0.15, 0.4]);
-        assert!(shot_times(&[(12, 0.2)]).is_empty());
-    }
-
-    #[test]
     fn only_plain_swings_and_parries_have_variants() {
         assert_eq!(
             variant_family("cb_saber_attack_right_3"),
@@ -2099,14 +2130,11 @@ pub struct Driven {
     /// clip's start. It is set by every ability ask, and `None` when the
     /// clip lands no blow.
     pub strike: Option<f32>,
-    /// When the first shot of the last ability's clip leaves the gun, in
-    /// seconds from the clip's start, or `None` when it fires no shot.
-    pub fire: Option<f32>,
-    /// Every `right_weapon_fire` timestamp of the last ability's clip, in
-    /// seconds from the clip's start.
-    pub fires: Vec<f32>,
+    /// Every shot of the last ability's clip.
+    pub fires: Vec<Shot>,
     /// Additional ranged shots queued by [`Self::advance_flurry`] this frame.
-    pub flurry_bolts: Vec<play::AbilityId>,
+    /// Each is timed from the start of the clip that the blow replays.
+    pub flurry_bolts: Vec<(play::AbilityId, Shot)>,
     /// The jolts of the blaster bolts that hit the body.
     pub jolts: crate::jolt::Jolts,
     /// Whether the body was moving on the ground on the most recent step.
@@ -2146,10 +2174,10 @@ pub struct Driven {
     /// How many of its own network actions the body has resolved, which
     /// picks the stroke and the hand of the next swing.
     swings: u32,
-    /// Previous clip and sample time for the full-body layer, for clip-event dispatch.
-    prev_full_event: Option<(String, f32)>,
-    /// Previous clip and sample time for the upper-body layer, for clip-event dispatch.
-    prev_upper_event: Option<(String, f32)>,
+    /// The notes given out so far for the clip on the full-body layer.
+    prev_full_event: Option<LayerNotes>,
+    /// The notes given out so far for the clip on the upper-body layer.
+    prev_upper_event: Option<LayerNotes>,
     /// Previous locomotion phase time, for footstep clip-event dispatch.
     pub prev_loco_time: Option<(String, f32)>,
     /// Reusable local-pose scratch buffer for [`Driven::apply`].
@@ -2204,6 +2232,15 @@ pub fn ability_is_attack(def: &sim::AbilityDef) -> bool {
         || def.interrupts > 0
         || def.pull
         || def.debuff.is_some()
+}
+
+/// Whether the scripts of `id` make every shot of a burst themselves. They
+/// launch the shots, or they play the shooting animation again for each one.
+fn script_repeats_shots(id: play::AbilityId) -> bool {
+    crate::fx::ability_shots_scripted(id)
+        || crate::fx::ability_scripts(id)
+            .iter()
+            .any(|p| p.script.replays_appearance)
 }
 
 /// Whether an attack with `def` may go along the crosshair and strike nobody.
@@ -2336,7 +2373,6 @@ impl Driven {
             last_variant: None,
             logged: None,
             strike: None,
-            fire: None,
             fires: Vec::new(),
             flurry_bolts: Vec::new(),
             jolts: Default::default(),
@@ -2393,7 +2429,6 @@ impl Driven {
             last_variant: None,
             logged: None,
             strike: None,
-            fire: None,
             fires: Vec::new(),
             flurry_bolts: Vec::new(),
             jolts: Default::default(),
@@ -2518,7 +2553,6 @@ impl Driven {
     ) {
         let facts = bank.facts(install, &set.folder, &name);
         self.strike = facts.as_ref().and_then(|f| f.strike);
-        self.fire = facts.as_ref().and_then(|f| f.fire);
         self.fires = facts.map(|f| f.fires.clone()).unwrap_or_default();
         let _ = bank.clip(install, &set.folder, &set.skeleton, &name);
         self.ability_clip = Some(name);
@@ -2546,7 +2580,6 @@ impl Driven {
         let is_ability_or_use = matches!(ask, Ask::Ability(_) | Ask::Use(_));
         if is_ability_or_use {
             self.strike = None;
-            self.fire = None;
             self.fires.clear();
             self.ability_clip = None;
         }
@@ -2846,6 +2879,9 @@ impl Driven {
     /// first, second and third swing. An action without such a state plays
     /// its one clip again. The first blow is the swing already playing; with
     /// the random order on it is played again with its own number.
+    ///
+    /// A gun's burst whose script shoots needs none of this. Its one clip
+    /// fires every shot, or the script itself plays the clip again.
     pub fn start_flurry(
         &mut self,
         hit: &FlurryHit,
@@ -2860,6 +2896,9 @@ impl Driven {
             return;
         }
         self.flurry_started = true;
+        if shoots(self.driver.weapon) && script_repeats_shots(ability) {
+            return;
+        }
         let (Some(table), Some(anim_path)) = (set.actions.as_deref(), set.anim_path.as_deref())
         else {
             return;
@@ -2974,9 +3013,6 @@ impl Driven {
         else {
             return;
         };
-        if queue_bolt && shoots(self.driver.weapon) {
-            self.flurry_bolts.push(ability);
-        }
         let name = choice.clip.clone();
         let clip = script_clip(
             &choice,
@@ -2996,6 +3032,14 @@ impl Driven {
             eprintln!("driver #{}: blow {chain} of {action} plays {name}", self.id);
         }
         self.set_ability_clip(name, bank.into_inner(), install, set);
+        if queue_bolt && shoots(self.driver.weapon) {
+            let first = Shot {
+                at: 0.0,
+                off_hand: false,
+            };
+            let shot = self.fires.first().copied().unwrap_or(first);
+            self.flurry_bolts.push((ability, shot));
+        }
     }
 
     /// The clip the body's own action table and networks give one of its
@@ -3179,7 +3223,7 @@ impl Driven {
         };
         let mut out = Vec::new();
         let mut check = |play: Option<&swtor_physics::driver::Play>,
-                         prev_slot: &mut Option<(String, f32)>| {
+                         prev_slot: &mut Option<LayerNotes>| {
             let facts = play.and_then(|p| bank.facts(install, &set.folder, &p.clip));
             step_layer_events(play, prev_slot, facts.as_deref(), &mut out);
         };
@@ -4717,6 +4761,91 @@ mod defeat_ragdoll_tests {
     }
 
     #[test]
+    fn a_clip_that_starts_again_gives_its_notes_again() {
+        let clip = ClipFacts {
+            events: vec![(fmt_swtor::aam::RIGHT_WEAPON_FIRE, 0.1)],
+            ..(*facts(0.5, None, &[])).clone()
+        };
+        let mut slot = None;
+        let mut step = |time: f32| {
+            let play = swtor_physics::driver::Play {
+                clip: "cb_rifle_fire".to_string(),
+                time,
+                looped: false,
+                weight: 1.0,
+            };
+            let mut out = Vec::new();
+            step_layer_events(Some(&play), &mut slot, Some(&clip), &mut out);
+            out
+        };
+        let fire = fmt_swtor::aam::RIGHT_WEAPON_FIRE;
+        assert_eq!(step(0.0), vec![NOTE_BEGIN]);
+        assert_eq!(step(0.2), vec![fire]);
+        assert_eq!(step(0.5), vec![NOTE_END, NOTE_BLEND_OUT]);
+        assert!(step(0.5).is_empty());
+        // The script plays the clip again after its end.
+        assert_eq!(step(0.0), vec![NOTE_BEGIN]);
+        assert_eq!(step(0.2), vec![fire]);
+        // A new use cuts the clip short.
+        assert_eq!(step(0.0), vec![NOTE_END, NOTE_BLEND_OUT, NOTE_BEGIN]);
+        assert_eq!(step(0.2), vec![fire]);
+    }
+
+    #[test]
+    fn a_clips_shots_come_from_both_hands() {
+        let shot = |at: f32, off_hand: bool| Shot { at, off_hand };
+        let both = [(48, 0.0), (49, 0.1), (50, 0.2), (49, 0.3), (2, 0.5)];
+        assert_eq!(
+            shots_of(&both),
+            vec![shot(0.1, false), shot(0.2, true), shot(0.3, false)]
+        );
+        // The hands' notes are no shots of their own beside the plain ones.
+        let plain = [(49, 0.1), (7, 0.15), (50, 0.2), (7, 0.4)];
+        assert_eq!(shots_of(&plain), vec![shot(0.15, false), shot(0.4, false)]);
+        assert!(shots_of(&[(12, 0.2)]).is_empty());
+    }
+
+    #[test]
+    fn a_gun_does_not_replay_a_burst_that_its_script_shoots() {
+        use fmt_swtor::gom::epp::Script;
+        use swtor_combat_data::appearance_script::{ScriptPlan, Start};
+        let base = empty_set();
+        let install = empty_install("openhero_driven_scripted_burst");
+        let mut bank = ClipBank::default();
+        let id = play::AbilityId(990_078);
+        crate::fx::set_ability_scripts(
+            id,
+            vec![ScriptPlan {
+                name: "epp.test_burst".into(),
+                start: Start::Hit,
+                script: Script {
+                    replays_appearance: true,
+                    ..Default::default()
+                },
+                effects: Vec::new(),
+                voices: Vec::new(),
+                weapons: Vec::new(),
+                caster_weapons: Vec::new(),
+                gate: None,
+                action_clips: Vec::new(),
+            }],
+        );
+        assert!(script_repeats_shots(id));
+        assert!(!script_repeats_shots(play::AbilityId(990_079)));
+        let hit = FlurryHit {
+            who: EntityId(1),
+            ability: id,
+            blows: 7,
+        };
+        let mut gun = Driven::new_for_test(&base, Weapon::Rifle, 1);
+        gun.ability_action = Some((id, "RangeShoot".to_string()));
+        gun.start_flurry(&hit, &mut bank, &install, &base);
+        assert!(gun.flurry_started && gun.flurry.is_none());
+        gun.advance_flurry(1.0, &mut bank, &install, &base);
+        assert!(gun.flurry_bolts.is_empty());
+    }
+
+    #[test]
     fn read_jba_length_from_bytes_parses_32bit_and_64bit_headers() {
         // 32-bit .jba header: u32(0) at 0..4, f32 length at 4..8.
         let mut buf32 = [0u8; 20];
@@ -4759,13 +4888,21 @@ mod defeat_ragdoll_tests {
         }
     }
 
+    /// Main-hand shots at these times.
+    fn shots_at(times: &[f32]) -> Vec<Shot> {
+        let shot = |&at: &f32| Shot {
+            at,
+            off_hand: false,
+        };
+        times.iter().map(shot).collect()
+    }
+
     fn loaded_clip(length: f32, strike: Option<f32>, fires: &[f32]) -> Arc<Loaded> {
         Arc::new(Loaded {
             clip: jba(length),
             bones: Vec::new(),
             strike,
-            fire: fires.first().copied(),
-            fires: fires.to_vec(),
+            fires: shots_at(fires),
             events: Vec::new(),
         })
     }
@@ -4856,7 +4993,7 @@ mod defeat_ragdoll_tests {
         assert_eq!(bank.in_flight_count(), 1, "the pose is still decoding");
         assert_eq!(driven.ability_clip.as_deref(), Some("late_slash"));
         assert_eq!(driven.strike, Some(0.35));
-        assert_eq!(driven.fires, vec![0.1, 0.4]);
+        assert_eq!(driven.fires, shots_at(&[0.1, 0.4]));
         assert!(driven.driver.swinging(), "the action must start at once");
 
         // A script's later step brings its own clip's times.
@@ -4865,7 +5002,7 @@ mod defeat_ragdoll_tests {
         driven.script_actions.push(slash_action(id, "late_slash"));
         driven.play_script_actions(&mut bank, &install, &base);
         assert_eq!(driven.strike, Some(0.35));
-        assert_eq!(driven.fires, vec![0.1, 0.4]);
+        assert_eq!(driven.fires, shots_at(&[0.1, 0.4]));
     }
 
     #[test]
@@ -4947,7 +5084,6 @@ mod defeat_ragdoll_tests {
                 clip: jba(2.0),
                 bones: Vec::new(),
                 strike: None,
-                fire: None,
                 fires: Vec::new(),
                 events: Vec::new(),
             },
@@ -5001,7 +5137,6 @@ mod defeat_ragdoll_tests {
                 clip: jba(length),
                 bones: Vec::new(),
                 strike: None,
-                fire: None,
                 fires: Vec::new(),
                 events: Vec::new(),
             };
@@ -5162,23 +5297,37 @@ mod defeat_ragdoll_tests {
     }
 }
 
+/// How far the notes of a layer's clip have been given out.
+#[derive(Clone, Debug)]
+struct LayerNotes {
+    clip: String,
+    /// The clip time up to which the notes are out. It is infinite once the
+    /// clip has ended.
+    told: f32,
+    /// The clip time of the last frame, which goes back when the same clip
+    /// starts again.
+    seen: f32,
+}
+
+/// Gives out the notes that a layer's clip reached since the last frame. A
+/// clip that starts again, as in an enemy's burst, gives all its notes again.
 fn step_layer_events(
     play: Option<&swtor_physics::driver::Play>,
-    prev_slot: &mut Option<(String, f32)>,
+    prev_slot: &mut Option<LayerNotes>,
     facts: Option<&ClipFacts>,
     out: &mut Vec<u32>,
 ) {
     let Some(play) = play else {
-        if prev_slot.as_ref().is_some_and(|(_, t)| t.is_finite()) {
+        if prev_slot.as_ref().is_some_and(|p| p.told.is_finite()) {
             out.extend([NOTE_END, NOTE_BLEND_OUT]);
         }
         *prev_slot = None;
         return;
     };
     let prev_t = match prev_slot {
-        Some((prev_clip, t)) if prev_clip == &play.clip => *t,
+        Some(p) if p.clip == play.clip && (play.looped || play.time >= p.seen) => p.told,
         _ => {
-            if prev_slot.as_ref().is_some_and(|(_, t)| t.is_finite()) {
+            if prev_slot.as_ref().is_some_and(|p| p.told.is_finite()) {
                 out.extend([NOTE_END, NOTE_BLEND_OUT]);
             }
             out.push(NOTE_BEGIN);
@@ -5203,14 +5352,19 @@ fn step_layer_events(
         prev_t
     };
     match prev_slot {
-        Some((prev_clip, prev_time)) => {
-            if prev_clip != &play.clip {
-                prev_clip.clone_from(&play.clip);
+        Some(p) => {
+            if p.clip != play.clip {
+                p.clip.clone_from(&play.clip);
             }
-            *prev_time = t;
+            p.told = t;
+            p.seen = play.time;
         }
         None => {
-            *prev_slot = Some((play.clip.clone(), t));
+            *prev_slot = Some(LayerNotes {
+                clip: play.clip.clone(),
+                told: t,
+                seen: play.time,
+            });
         }
     }
 }

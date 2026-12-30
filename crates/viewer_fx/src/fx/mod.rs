@@ -24,6 +24,7 @@ mod projector_mesh;
 mod projectors_lights;
 mod registry;
 mod script;
+mod sparks;
 mod spawn_nodes;
 mod step;
 
@@ -39,9 +40,9 @@ pub use blade::{RoundBlades, SaberBladeMaterial, round_blades};
 pub use blade_ready::{ReadyBlades, ReadyShape, ready_blades};
 pub use cover_fx::cue_cover_effects;
 pub use graph::{
-    FxId, FxInstance, FxStopNow, actor_fx_id, materialize_pending_fx_spawns, mirror_body_ids,
-    spawn_actor_fx, spawn_actor_fx_at, spawn_fx, spawn_room_fx, spawn_weapon_fx, spawn_world_fx,
-    step_fx_instances, stop_world_fx,
+    FxId, FxInstance, FxStopNow, WORLD, actor_fx_id, materialize_pending_fx_spawns,
+    mirror_body_ids, spawn_actor_fx, spawn_actor_fx_at, spawn_fx, spawn_room_fx, spawn_weapon_fx,
+    spawn_world_fx, step_fx_instances, stop_world_fx,
 };
 pub use lightning::sync_stealth_and_interact_vfx;
 pub use materials::{

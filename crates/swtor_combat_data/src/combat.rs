@@ -1039,6 +1039,12 @@ pub fn definition(
                     formula.percent = formula.percent * percent / 100;
                 }
             }
+            // A swing whose number of blows changes rolls it on each use. The
+            // shares above are those of the most blows, and the sim raises
+            // them when it rolls fewer.
+            if split_first && f.fewest_blows < blows {
+                def.blows = Some((f.fewest_blows.max(1), blows));
+            }
             if follow_ups > 0 {
                 let hit = worked_action(
                     a,

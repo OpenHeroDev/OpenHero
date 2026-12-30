@@ -483,10 +483,12 @@ impl PreferencesDraft {
             SidebarItem::Game(GameCategory::Graphics) => {
                 let def_gp = Gameplay::default();
                 self.draft.display = Display::default();
-                // The lightsaber effects have a page of their own.
+                // The lightsaber effects have a page of their own, and the
+                // blaster marks are on it.
                 let now = self.draft.gameplay.graphics;
                 self.draft.gameplay.graphics = opts::Graphics {
                     saber_marks: now.saber_marks,
+                    blaster_marks: now.blaster_marks,
                     saber_smear: now.saber_smear,
                     round_sabers: now.round_sabers,
                     dismemberment: now.dismemberment,
@@ -647,12 +649,14 @@ impl PreferencesDraft {
                 gp.action_bar_style = def.action_bar_style;
                 gp.action_reticle_opacity = def.action_reticle_opacity;
                 gp.action_interact_prompt = def.action_interact_prompt;
+                gp.action_interact_covers = def.action_interact_covers;
                 gp.action_minimal_hud = def.action_minimal_hud;
                 gp.action_top_compass = def.action_top_compass;
             }
             FeatureCategory::LightsaberEffects => {
                 let (gr, def) = (&mut gp.graphics, def.graphics);
                 gr.saber_marks = def.saber_marks;
+                gr.blaster_marks = def.blaster_marks;
                 gr.saber_smear = def.saber_smear;
                 gr.round_sabers = def.round_sabers;
                 gr.dismemberment = def.dismemberment;
@@ -668,6 +672,7 @@ impl PreferencesDraft {
                 gp.nameplate_always_show = def.nameplate_always_show;
                 gp.nameplate_friendly_health_bar = def.nameplate_friendly_health_bar;
                 gp.nameplate_enemy_health_bar = def.nameplate_enemy_health_bar;
+                gp.loot_beams = def.loot_beams;
             }
             // Its own page puts the icons back.
             FeatureCategory::Menubar => {}
@@ -962,6 +967,7 @@ const TARGETING_INTERFACE_ROWS: &[KeyBindRowDef] = &[
     kb_row("Game Menu", Action::Menu),
     kb_row("World Map", Action::Map),
     kb_row("Inventory", Action::Inventory),
+    kb_row("Hide / Show HUD", Action::ToggleHud),
 ];
 
 pub(crate) fn keybind_rows(cat: KeyBindCategory) -> &'static [KeyBindRowDef] {
@@ -1324,6 +1330,7 @@ mod tests {
         // page of their own.
         let was = Gameplay::default();
         draft.draft.gameplay.graphics.saber_marks = !was.graphics.saber_marks;
+        draft.draft.gameplay.graphics.blaster_marks = !was.graphics.blaster_marks;
         for (page, reset) in [
             (SidebarItem::Game(GameCategory::Graphics), false),
             (
@@ -1332,8 +1339,9 @@ mod tests {
             ),
         ] {
             draft.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
-            let now = draft.draft.gameplay.graphics.saber_marks;
-            assert_eq!(now == was.graphics.saber_marks, reset);
+            let now = draft.draft.gameplay.graphics;
+            assert_eq!(now.saber_marks == was.graphics.saber_marks, reset);
+            assert_eq!(now.blaster_marks == was.graphics.blaster_marks, reset);
         }
 
         // A page of OpenHero's own features resets only itself.
@@ -1697,6 +1705,12 @@ mod tests {
             assert_ne!(now.ability_wheel, was.ability_wheel);
             draft.reset_page(&combat, kind);
             assert_eq!(draft.draft.gameplay, was);
+
+            assert!(was.loot_beams);
+            toggle_bool(&mut draft.draft, &BoolId::LootBeams);
+            assert!(!get_bool(&draft.draft, &BoolId::LootBeams));
+            draft.reset_page(&SidebarItem::Feature(FeatureCategory::Interface), kind);
+            assert!(draft.draft.gameplay.loot_beams);
         });
     }
 

@@ -69,7 +69,15 @@ const MAX_STEP: f32 = 1.5;
 /// How far off the last contact's plane a contact may be in the same drag.
 const OFF_PLANE: f32 = 0.1;
 /// How far a mark is drawn off its surface, in metres.
-const LIFT: f32 = 0.006;
+pub(crate) const LIFT: f32 = 0.006;
+/// Where a mark's burn comes in the order in which see-through things are
+/// drawn, in metres of extra distance. A mark lies on a solid surface, so every
+/// effect that can be seen near it is in front of it. The mark is drawn first,
+/// and the lightsaber's glow then goes over it. The same number also moves the
+/// mark back in depth, by far less than it stands out of the surface.
+pub(crate) const BURN_ORDER: f32 = -200.0;
+/// The same for a mark's glow, which goes over its burn.
+pub(crate) const GLOW_ORDER: f32 = -198.0;
 /// How far in front of and behind a strip triangles are cut, in metres.
 const SLAB: f32 = 0.06;
 /// The length of surface one repeat of the texture covers, in metres.
@@ -94,11 +102,11 @@ const RANGE: f32 = 40.0;
 const IGNITE_SECS: f32 = 0.25;
 
 /// One piece of a strip: a flat convex polygon with its texture coordinates.
-struct Mark {
-    points: Vec<(Vec3, [f32; 2])>,
-    normal: Vec3,
-    laid: f32,
-    surface: Surface,
+pub(crate) struct Mark {
+    pub points: Vec<(Vec3, [f32; 2])>,
+    pub normal: Vec3,
+    pub laid: f32,
+    pub surface: Surface,
 }
 
 /// Where a blade is touching a surface.
@@ -178,9 +186,9 @@ impl SaberMarks {
         area: &Collision,
     ) {
         let mut state = self.blades.remove(&blade).unwrap_or_default();
-        let moved = state
-            .pose
-            .map_or(f32::INFINITY, |(h, t)| h.distance(hilt).max(t.distance(tip)));
+        let moved = state.pose.map_or(f32::INFINITY, |(h, t)| {
+            h.distance(hilt).max(t.distance(tip))
+        });
         if moved < MIN_STEP * 0.5 && state.contact.is_some() {
             self.blades.insert(blade, state);
             return;
@@ -342,7 +350,7 @@ impl SaberMarks {
 }
 
 /// A strip's corners moved onto the terrain under them.
-fn on_terrain(outline: [Vec3; 4], area: &Collision) -> Vec<Vec3> {
+pub(crate) fn on_terrain(outline: [Vec3; 4], area: &Collision) -> Vec<Vec3> {
     outline
         .into_iter()
         .map(|p| match area.terrain_y(bevy_to_area(p)) {
@@ -355,7 +363,11 @@ fn on_terrain(outline: [Vec3; 4], area: &Collision) -> Vec<Vec3> {
 /// The parts of the area's triangles that lie under `outline`, a convex
 /// polygon on the plane of `normal`. Triangles that stand steeply to it, or
 /// further than [`SLAB`] from it, are left out.
-fn cut_out(outline: [Vec3; 4], normal: Vec3, area: &Collision) -> Vec<(Vec<Vec3>, Surface)> {
+pub(crate) fn cut_out(
+    outline: [Vec3; 4],
+    normal: Vec3,
+    area: &Collision,
+) -> Vec<(Vec<Vec3>, Surface)> {
     let middle = outline.iter().sum::<Vec3>() / 4.0;
     // Each plane keeps the points where `point · normal >= distance`.
     let mut planes = Vec::with_capacity(6);
@@ -568,7 +580,7 @@ pub fn burn_marks(
 }
 
 /// Puts a freshly built mesh on its entity, or hides it when there is none.
-fn show(
+pub(crate) fn show(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     (entity, handle): &(Entity, Handle<Mesh>),
@@ -587,7 +599,7 @@ fn show(
 
 /// One mesh of all the marks given, each in its colour. `None` when there
 /// are none.
-fn mesh_of<'a>(marks: impl Iterator<Item = (&'a Mark, [f32; 4])>) -> Option<Mesh> {
+pub(crate) fn mesh_of<'a>(marks: impl Iterator<Item = (&'a Mark, [f32; 4])>) -> Option<Mesh> {
     // Most pieces have four or five corners.
     let room = marks.size_hint().0 * 5;
     let mut at = Vec::with_capacity(room);
@@ -610,7 +622,7 @@ fn mesh_of<'a>(marks: impl Iterator<Item = (&'a Mark, [f32; 4])>) -> Option<Mesh
     (!indices.is_empty()).then(|| build_mesh(at, normals, uvs, colours, indices))
 }
 
-fn build_mesh(
+pub(crate) fn build_mesh(
     at: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
@@ -628,6 +640,47 @@ fn build_mesh(
     .with_inserted_indices(Indices::U32(indices))
 }
 
+/// A hidden entity that draws marks on surfaces with `texture`. [`show`] gives
+/// it its marks.
+pub(crate) fn spawn_marks(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    texture: Image,
+    (alpha_mode, depth_bias, name): (AlphaMode, f32, &'static str),
+) -> (Entity, Handle<Mesh>) {
+    // One triangle with no area, so the mesh is never empty.
+    let mesh = meshes.add(build_mesh(
+        vec![[0.0; 3]; 3],
+        vec![[0.0, 1.0, 0.0]; 3],
+        vec![[0.0; 2]; 3],
+        vec![[0.0; 4]; 3],
+        vec![0, 1, 2],
+    ));
+    let material = materials.add(StandardMaterial {
+        base_color_texture: Some(images.add(texture)),
+        unlit: true,
+        fog_enabled: alpha_mode != AlphaMode::Add,
+        alpha_mode,
+        cull_mode: None,
+        depth_bias,
+        ..default()
+    });
+    let entity = commands
+        .spawn((
+            Name::new(name),
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            NotShadowCaster,
+            NoFrustumCulling,
+        ))
+        .id();
+    (entity, mesh)
+}
+
 /// The burn's and the glow's entities, hidden until they have a mark.
 fn spawn(
     commands: &mut Commands,
@@ -635,40 +688,11 @@ fn spawn(
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
 ) -> Drawn {
-    let mut one = |texture: Image, alpha_mode: AlphaMode, depth_bias: f32, name: &'static str| {
-        // One triangle with no area, so the mesh is never empty.
-        let mesh = meshes.add(build_mesh(
-            vec![[0.0; 3]; 3],
-            vec![[0.0, 1.0, 0.0]; 3],
-            vec![[0.0; 2]; 3],
-            vec![[0.0; 4]; 3],
-            vec![0, 1, 2],
-        ));
-        let material = materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(texture)),
-            unlit: true,
-            fog_enabled: alpha_mode != AlphaMode::Add,
-            alpha_mode,
-            cull_mode: None,
-            depth_bias,
-            ..default()
-        });
-        let entity = commands
-            .spawn((
-                Name::new(name),
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-                NotShadowCaster,
-                NoFrustumCulling,
-            ))
-            .id();
-        (entity, mesh)
-    };
+    let burn = (AlphaMode::Blend, BURN_ORDER, "lightsaber burns");
+    let glow = (AlphaMode::Add, GLOW_ORDER, "lightsaber glow");
     Drawn {
-        burn: one(burn_texture(), AlphaMode::Blend, 10.0, "lightsaber burns"),
-        glow: one(glow_texture(), AlphaMode::Add, 12.0, "lightsaber glow"),
+        burn: spawn_marks(commands, meshes, materials, images, burn_texture(), burn),
+        glow: spawn_marks(commands, meshes, materials, images, glow_texture(), glow),
     }
 }
 
@@ -768,6 +792,16 @@ fn glow_texture() -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_are_drawn_before_the_effects_near_them() {
+        // The more negative number is drawn first. Lightsaber effects stay
+        // within a metre of 0.
+        assert!(BURN_ORDER < GLOW_ORDER);
+        assert!(GLOW_ORDER < -100.0);
+        // The sky's effects still come before everything else.
+        assert!(BURN_ORDER > viewer::skydome::SKY_FX_SORT_BIAS);
+    }
     use swtor_world::collision::Triangle;
 
     /// A wall on the plane x = 1, 4 m wide and 4 m high, as two triangles.
@@ -842,19 +876,37 @@ mod tests {
         let mut marks = SaberMarks::default();
         for i in 0..30 {
             let pose = (Vec3::new(0.3, 1.0, 0.0), Vec3::new(1.3, 1.0, 0.0));
-            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, 1.0 / 60.0, &area);
+            marks.swing(
+                Entity::PLACEHOLDER,
+                pose,
+                i as f32 / 60.0,
+                1.0 / 60.0,
+                &area,
+            );
         }
         assert!(marks.is_empty());
         for i in 0..30 {
             let z = i as f32 / 30.0;
             let pose = (Vec3::new(-1.0, 1.0, z), Vec3::new(0.0, 1.0, z));
-            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, 1.0 / 60.0, &area);
+            marks.swing(
+                Entity::PLACEHOLDER,
+                pose,
+                i as f32 / 60.0,
+                1.0 / 60.0,
+                &area,
+            );
         }
         assert!(marks.is_empty());
         let mut marks = SaberMarks::default();
         for (i, y) in [-9.0, 1.0].into_iter().enumerate() {
             let pose = (Vec3::new(0.3, y, 0.0), Vec3::new(1.3, y, 0.0));
-            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, 1.0 / 60.0, &area);
+            marks.swing(
+                Entity::PLACEHOLDER,
+                pose,
+                i as f32 / 60.0,
+                1.0 / 60.0,
+                &area,
+            );
         }
         assert!(marks.is_empty());
     }
@@ -872,7 +924,13 @@ mod tests {
             let angle = -1.4 * i as f32 / 60.0;
             let hilt = Vec3::new(0.4, 0.5, -3.0);
             let tip = hilt + Vec3::new(angle.cos(), angle.sin(), 0.0) * 1.2;
-            marks.swing(Entity::PLACEHOLDER, (hilt, tip), i as f32 / 60.0, 1.0 / 60.0, &area);
+            marks.swing(
+                Entity::PLACEHOLDER,
+                (hilt, tip),
+                i as f32 / 60.0,
+                1.0 / 60.0,
+                &area,
+            );
         }
         let on_wall = marks.points().filter(|p| (p.x - 1.0).abs() < 0.01).count();
         let on_floor = marks.points().filter(|p| p.y.abs() < 0.01).count();
@@ -924,7 +982,13 @@ mod tests {
             let x = -1.5 + i as f32 / 20.0;
             let hilt = Vec3::new(x, ground(x, 0.3) + 0.6, 0.3);
             let pose = (hilt, hilt + Vec3::NEG_Y);
-            marks.swing(Entity::PLACEHOLDER, pose, i as f32 / 60.0, 1.0 / 60.0, &area);
+            marks.swing(
+                Entity::PLACEHOLDER,
+                pose,
+                i as f32 / 60.0,
+                1.0 / 60.0,
+                &area,
+            );
         }
         assert!(marks.len() > 20, "{} pieces", marks.len());
         for p in marks.points() {
@@ -1062,7 +1126,13 @@ mod tests {
                 let t = i as f32 / frames as f32;
                 let z = (-1.5f32).lerp(1.5, t);
                 let hilt = Vec3::new(0.3, 1.0, z);
-                marks.swing(Entity::PLACEHOLDER, (hilt, hilt + Vec3::X), i as f32 * dt, dt, &area);
+                marks.swing(
+                    Entity::PLACEHOLDER,
+                    (hilt, hilt + Vec3::X),
+                    i as f32 * dt,
+                    dt,
+                    &area,
+                );
             }
             assert!(!marks.is_empty(), "fps={fps} produced no marks");
             // Check that consecutive mark polygons have no gap wider than one mark step.
@@ -1070,8 +1140,16 @@ mod tests {
                 .marks
                 .iter()
                 .map(|m| {
-                    let min_z = m.points.iter().map(|(p, _)| p.z).fold(f32::INFINITY, f32::min);
-                    let max_z = m.points.iter().map(|(p, _)| p.z).fold(f32::NEG_INFINITY, f32::max);
+                    let min_z = m
+                        .points
+                        .iter()
+                        .map(|(p, _)| p.z)
+                        .fold(f32::INFINITY, f32::min);
+                    let max_z = m
+                        .points
+                        .iter()
+                        .map(|(p, _)| p.z)
+                        .fold(f32::NEG_INFINITY, f32::max);
                     (min_z, max_z)
                 })
                 .collect();

@@ -142,7 +142,23 @@ pub struct PlaceableInfo {
     pub elevator_package: Option<i64>,
 }
 
+/// The category of flags, ground markers and invisible aiming points. That it
+/// means "decoration" is read off the records that carry it, not off a table.
+const DECORATION_CATEGORY: i64 = 1;
+
 impl PlaceableInfo {
+    /// Whether the record gives the player nothing to use: it is in the
+    /// decorations' category and has no ability and no script.
+    pub fn is_decoration(&self) -> bool {
+        self.category == Some(DECORATION_CATEGORY)
+            && !self.has_interact_ability
+            && self.script.is_none()
+            && self.elevator_package.is_none()
+            && !self.is_door
+            && !self.destroys
+            && self.gathering_skill().is_none()
+    }
+
     /// Returns the gathering crew skill when this placeable is a world
     /// gathering node (`plc.gathering.*`, Scavenging, Archaeology,
     /// Bioanalysis, or Slicing).

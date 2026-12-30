@@ -232,6 +232,7 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
         .to_bits()
         .hash(&mut h);
     g.menu.gameplay.action_interact_prompt.hash(&mut h);
+    g.menu.gameplay.action_interact_covers.hash(&mut h);
     g.menu.gameplay.action_minimal_hud.hash(&mut h);
     g.menu.gameplay.action_top_compass.hash(&mut h);
     g.menu.gameplay.loadout_name().hash(&mut h);
@@ -326,6 +327,7 @@ pub(super) fn build_graphics(
         grass_quality: gr.grass_quality_name().to_string(),
         grass_distance: f64::from(gr.grass_distance()),
         saber_marks: gr.saber_marks,
+        blaster_marks: gr.blaster_marks,
         saber_smear: gr.saber_smear,
         round_sabers: gr.round_sabers,
         hide_open_phase_walls: gr.hide_open_phase_walls,

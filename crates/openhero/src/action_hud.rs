@@ -144,8 +144,8 @@ pub(crate) struct CoverMarker {
     pub place: Vec3,
     /// The turn that points a mesh facing -Z the way the player will face.
     pub turn: Quat,
-    /// How high above the place the label stands, in metres.
-    pub label_height: f32,
+    /// How high above the place the cover key hangs, in metres.
+    pub key_height: f32,
     /// The cover key does not work yet, because the player took cover less
     /// than a second ago.
     pub cooling: bool,
@@ -170,17 +170,22 @@ pub(crate) fn compute_cover_marker(g: &Game, last: Option<usize>) -> Option<Cove
         point,
         place: viewer::to_bevy(sim::cover_place(spot, me.position)),
         turn: Quat::from_rotation_y(-(spot.facing_deg as f32).to_radians()),
-        label_height: (spot.height_cm as f32 / 100.0).clamp(0.6, 1.4),
+        key_height: (spot.height_cm as f32 / 100.0).clamp(0.6, 1.4),
         cooling,
     })
 }
 
-/// The cover marker's label, with the cover key's name if it has a key.
-pub(crate) fn cover_label(g: &Game) -> String {
-    match key_name(g, Action::TakeCover) {
-        Some(key) => format!("[{key}] Take cover"),
-        None => "Take cover".into(),
+/// The name of the key that takes cover, for the marker over the cover spot.
+/// It is the Interact key when that key would take the cover now. `None` once
+/// the player is in cover, and when nothing is bound to it.
+pub(crate) fn cover_key(g: &Game) -> Option<String> {
+    if g.world.unit(PLAYER).is_none_or(|me| me.in_cover) {
+        return None;
     }
+    let interact = (g.interact_target.is_none() && viewer_combat::combat_input::interact_covers(g))
+        .then(|| key_name(g, Action::Interact))
+        .flatten();
+    interact.or_else(|| key_name(g, Action::TakeCover))
 }
 
 /// Returns the reticle RGBA color for `allegiance` with `opacity`.
@@ -405,7 +410,10 @@ fn compute_key_marker(g: &Game) -> Option<(InteractTarget, String)> {
     {
         return None;
     }
-    Some((g.interact_target?, key_name(g, Action::Interact)?))
+    let target = g
+        .interact_target
+        .filter(|t| !viewer_combat::combat_input::part_of_cover(g, *t))?;
+    Some((target, key_name(g, Action::Interact)?))
 }
 
 /// The point on the screen that the marker's lower edge touches, or `None`
@@ -615,10 +623,10 @@ struct BlockBrokenMark;
 struct CoverGround;
 
 #[derive(Component)]
-struct CoverLabelRoot;
+struct CoverKeyRoot;
 
 #[derive(Component)]
-struct CoverLabelText;
+struct CoverKeyText;
 
 #[derive(Component)]
 struct ReticleChargeRing;
@@ -1022,51 +1030,7 @@ fn setup_action_hud(mut commands: Commands) {
     // 2. The Interact key over what it would use. The outer node is wide and
     // empty, so the key stays in the middle however long its name is. It is
     // over the nameplates (-3) and under the HUD and its windows (-1).
-    commands
-        .spawn((
-            KeyMarkerRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Px(KEY_MARKER_WIDTH),
-                height: Val::Px(KEY_MARKER_HEIGHT),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            GlobalZIndex(-2),
-            bevy::ui::FocusPolicy::Pass,
-            Visibility::Hidden,
-        ))
-        .with_children(|root| {
-            root.spawn((
-                Node {
-                    min_width: Val::Px(KEY_MARKER_HEIGHT),
-                    height: Val::Px(KEY_MARKER_HEIGHT),
-                    padding: UiRect::horizontal(Val::Px(5.0)),
-                    border: UiRect::all(Val::Px(1.5)),
-                    border_radius: BorderRadius::all(Val::Px(5.0)),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.04, 0.06, 0.10, 0.82)),
-                BorderColor::all(Color::srgba(1.0, 0.84, 0.25, 0.95)),
-                bevy::ui::FocusPolicy::Pass,
-            ))
-            .with_children(|cap| {
-                cap.spawn((
-                    KeyMarkerText,
-                    Text::new(""),
-                    TextFont {
-                        font_size: FontSize::Px(14.0),
-                        ..default()
-                    },
-                    TextLayout::no_wrap(),
-                    TextColor(Color::srgb(1.0, 0.84, 0.25)),
-                ));
-            });
-        });
+    spawn_key_cap(&mut commands, KeyMarkerRoot, KeyMarkerText);
 
     // 3. Minimal ESO-style bottom-center resource bars + 5+1 Action Bar.
     commands
@@ -1361,37 +1325,62 @@ fn setup_action_hud(mut commands: Commands) {
             });
         });
 
-    // 6. The cover marker's label.
+    // 6. The cover key over a cover spot, which looks like the Interact key.
+    spawn_key_cap(&mut commands, CoverKeyRoot, CoverKeyText);
+}
+
+/// Spawns a small yellow key that hangs over a place in the world. `root` marks
+/// the node that moves, and `text` marks the key's name.
+fn spawn_key_cap(commands: &mut Commands, root: impl Bundle, text: impl Bundle) {
     commands
         .spawn((
-            CoverLabelRoot,
+            root,
             Node {
                 position_type: PositionType::Absolute,
-                width: Val::Px(COVER_LABEL_WIDTH),
-                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                width: Val::Px(KEY_MARKER_WIDTH),
+                height: Val::Px(KEY_MARKER_HEIGHT),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
-                border: UiRect::all(Val::Px(1.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.04, 0.06, 0.10, 0.78)),
-            BorderColor::all(Color::srgba(0.95, 0.82, 0.35, 0.65)),
-            GlobalZIndex(17),
+            GlobalZIndex(-2),
             bevy::ui::FocusPolicy::Pass,
             Visibility::Hidden,
         ))
-        .with_children(|p| {
-            p.spawn((
-                CoverLabelText,
-                Text::new(""),
-                TextFont {
-                    font_size: FontSize::Px(13.0),
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    min_width: Val::Px(KEY_MARKER_HEIGHT),
+                    height: Val::Px(KEY_MARKER_HEIGHT),
+                    padding: UiRect::horizontal(Val::Px(5.0)),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(Val::Px(5.0)),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    flex_shrink: 0.0,
                     ..default()
                 },
-                TextColor(Color::srgb(0.98, 0.94, 0.80)),
-            ));
+                BackgroundColor(Color::srgba(0.04, 0.06, 0.10, 0.82)),
+                BorderColor::all(Color::srgba(1.0, 0.84, 0.25, 0.95)),
+                bevy::ui::FocusPolicy::Pass,
+            ))
+            .with_children(|cap| {
+                cap.spawn((
+                    text,
+                    Text::new(""),
+                    TextFont {
+                        font_size: FontSize::Px(14.0),
+                        ..default()
+                    },
+                    TextLayout::no_wrap(),
+                    TextColor(KEY_COLOR),
+                ));
+            });
         });
 }
+
+/// The colour of the name on a key.
+const KEY_COLOR: Color = Color::srgb(1.0, 0.84, 0.25);
 
 /// The width of the node that keeps the Interact key in its middle, and the
 /// key's height, in UI pixels.
@@ -1399,9 +1388,6 @@ const KEY_MARKER_WIDTH: f32 = 240.0;
 const KEY_MARKER_HEIGHT: f32 = 22.0;
 /// The empty space between the key and what is under it, in UI pixels.
 const KEY_MARKER_GAP: f32 = 2.0;
-
-/// The cover label's width in UI pixels. It is centred on the marker.
-const COVER_LABEL_WIDTH: f32 = 150.0;
 
 /// The cover marker's shape on the ground, in metres. A bar stands for the
 /// edge of the cover, and an arrow behind it points the way the player will
@@ -1528,7 +1514,7 @@ fn update_block_marks(
     }
 }
 
-/// The marker on the ground and its label at the cover the player would take.
+/// The marker on the ground and the cover key at the cover the player would take.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_cover_marker(
     game: Res<Game>,
@@ -1543,10 +1529,10 @@ fn update_cover_marker(
             &mut MeshMaterial3d<StandardMaterial>,
             &mut Visibility,
         ),
-        (With<CoverGround>, Without<CoverLabelRoot>),
+        (With<CoverGround>, Without<CoverKeyRoot>),
     >,
-    mut label: Query<(&mut Node, &mut Visibility), With<CoverLabelRoot>>,
-    mut text: Query<(&mut Text, &mut TextColor), With<CoverLabelText>>,
+    mut cap: Query<(&mut Node, &mut Visibility), With<CoverKeyRoot>>,
+    mut text: Query<(&mut Text, &mut TextColor), With<CoverKeyText>>,
 ) {
     let g = &*game;
     let marker = compute_cover_marker(g, anim.cover).filter(|_| loading.is_empty());
@@ -1562,7 +1548,7 @@ fn update_cover_marker(
         anim.cover = None;
     }
     if let Ok((mut at, mut material, mut vis)) = ground.single_mut() {
-        if let Some(m) = marker {
+        if let Some(m) = marker.filter(|_| !g.hud_out_of_sight()) {
             // A little above the ground, so the floor does not cut it.
             *at = Transform::from_translation(m.place + Vec3::Y * 0.04).with_rotation(m.turn);
             let look = if m.cooling {
@@ -1578,31 +1564,31 @@ fn update_cover_marker(
             *vis = Visibility::Hidden;
         }
     }
-    let Ok((mut node, mut vis)) = label.single_mut() else {
+    let Ok((mut node, mut vis)) = cap.single_mut() else {
         return;
     };
-    let spot = marker.filter(|_| !g.ability_wheel.open).and_then(|m| {
+    let shown = marker.filter(|_| !g.ability_wheel.open).and_then(|m| {
+        let key = cover_key(g)?;
         let (camera, at) = cameras.single().ok()?;
-        let top = m.place + Vec3::Y * m.label_height;
+        let top = m.place + Vec3::Y * m.key_height;
         let on_screen = camera.world_to_viewport(at, top).ok()?;
-        Some((m, on_screen / ui_scale.0.max(0.01)))
+        Some((m, key, on_screen / ui_scale.0.max(0.01)))
     });
-    let Some((m, spot)) = spot else {
-        *vis = Visibility::Hidden;
+    let Some((m, key, spot)) = shown else {
+        vis.set_if_neq(Visibility::Hidden);
         return;
     };
-    node.left = Val::Px(spot.x - COVER_LABEL_WIDTH * 0.5);
-    node.top = Val::Px(spot.y - 12.0);
-    *vis = Visibility::Visible;
+    node.left = Val::Px(spot.x - KEY_MARKER_WIDTH * 0.5);
+    node.top = Val::Px(spot.y - KEY_MARKER_GAP - KEY_MARKER_HEIGHT);
+    vis.set_if_neq(Visibility::Visible);
     if let Ok((mut text, mut color)) = text.single_mut() {
-        let words = cover_label(g);
-        if text.0 != words {
-            text.0 = words;
+        if text.0 != key {
+            text.0 = key;
         }
         color.0 = if m.cooling {
             Color::srgb(0.62, 0.62, 0.66)
         } else {
-            Color::srgb(0.98, 0.94, 0.80)
+            KEY_COLOR
         };
     }
 }
@@ -2472,15 +2458,57 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_label_names_the_key() {
+    fn the_cover_key_is_the_bound_one_and_goes_away_in_cover() {
         let mut g = fight();
         let (keys, pad) = viewer::options::defaults(CombatStyle::Action);
         g.mapper.profiles = vec![keys, pad];
-        assert_eq!(cover_label(&g), "[C] Take cover");
+        assert_eq!(cover_key(&g).as_deref(), Some("C"));
+        g.world.units[0].in_cover = true;
+        assert_eq!(cover_key(&g), None);
+        g.world.units[0].in_cover = false;
+        // The Interact key's name, when that key takes the cover.
+        g.style = CombatStyle::Action;
+        g.rig.cursor_free = false;
+        g.cover_mark = Some(0);
+        g.menu.gameplay.action_interact_covers = true;
+        assert_eq!(cover_key(&g).as_deref(), Some("F"));
+        g.interact_target = Some(InteractTarget::Object(0));
+        assert_eq!(cover_key(&g).as_deref(), Some("C"));
+        g.interact_target = None;
+        g.menu.gameplay.action_interact_covers = false;
         g.mapper.profiles[KEYBOARD]
             .binds
             .retain(|_, a| *a != Action::TakeCover);
-        assert_eq!(cover_label(&g), "Take cover");
+        assert_eq!(cover_key(&g), None);
+    }
+
+    #[test]
+    fn a_mission_object_at_the_cover_has_no_interact_key() {
+        use play::interact::InteractableKind;
+        let mut g = by_a_chest();
+        let me = g.world.units[0].position;
+        g.world.cover_points = vec![sim::CoverPoint {
+            position: me,
+            facing_deg: 90,
+            half_length_cm: 0,
+            height_cm: 100,
+        }];
+        let place = viewer::to_bevy(me);
+        g.interactables[0].position = (place + Vec3::X).to_array();
+        g.interactables[0].kind = InteractableKind::MissionObject;
+        assert!(compute_key_marker(&g).is_some(), "no cover is marked");
+        g.cover_mark = Some(0);
+        assert_eq!(compute_key_marker(&g), None);
+        // A chest at the cover can still be opened, and shows its key.
+        g.interactables[0].kind = InteractableKind::LootChest;
+        assert!(compute_key_marker(&g).is_some());
+        // The key stays away while the player is in the cover.
+        g.interactables[0].kind = InteractableKind::MissionObject;
+        g.cover_mark = None;
+        g.world.units[0].in_cover = true;
+        assert_eq!(compute_key_marker(&g), None);
+        g.interactables[0].position = (place + Vec3::X * 5.0).to_array();
+        assert!(compute_key_marker(&g).is_some(), "it is not at the cover");
     }
 
     #[test]

@@ -126,6 +126,8 @@ pub enum Row {
     ActionReticleOpacity,
     /// Whether the action camera shows the Interact key over what it would use.
     ActionInteractPrompt,
+    /// Whether the Interact key also takes cover in the action camera.
+    ActionInteractCovers,
     /// Whether the optional minimal ESO-style Action HUD overlay is shown.
     ActionMinimalHud,
     /// Whether the top-center compass bar is shown in Action Mode.
@@ -201,6 +203,7 @@ pub const ROWS: &[Row] = &[
     Row::ActionBarStyle,
     Row::ActionReticleOpacity,
     Row::ActionInteractPrompt,
+    Row::ActionInteractCovers,
     Row::ActionMinimalHud,
     Row::ActionTopCompass,
     Row::Bind(Action::Attack, Action::Attack, "Attack (hold)"),
@@ -304,6 +307,7 @@ pub const ROWS: &[Row] = &[
         "Free the cursor (action camera)",
     ),
     Row::Bind(Action::Interact, Action::Interact, "Interact"),
+    Row::Bind(Action::ToggleHud, Action::ToggleHud, "Hide or show the HUD"),
     Row::Reset,
 ];
 
@@ -1033,7 +1037,9 @@ pub struct Gameplay {
     pub random_flurry: bool,
     /// When true, a blaster bolt jolts the part of the body it hits.
     pub bolt_jolts: bool,
-    /// When true, a blaster bolt is drawn round and not as flat planes.
+    /// When true, a body or chest that holds loot shows a beam of light.
+    pub loot_beams: bool,
+    /// When true, a blaster bolt is drawn round and not as a flat strip.
     pub round_bolts: bool,
     /// The damage of the player's weapon attacks, in percent.
     pub weapon_damage: u32,
@@ -1107,6 +1113,8 @@ pub struct Gameplay {
     pub action_reticle_opacity: f32,
     /// When true, the action camera shows the Interact key over what it would use.
     pub action_interact_prompt: bool,
+    /// When true, the Interact key also takes cover in the action camera.
+    pub action_interact_covers: bool,
     /// When true, Action Mode displays the minimal ESO-style Action HUD overlay.
     pub action_minimal_hud: bool,
     /// When true, Action Mode displays the top-center compass bar.
@@ -1151,6 +1159,7 @@ impl Default for Gameplay {
             auto_face_target: true,
             random_flurry: false,
             bolt_jolts: false,
+            loot_beams: true,
             round_bolts: false,
             weapon_damage: DEFAULT_DAMAGE_SHARE,
             power_damage: DEFAULT_DAMAGE_SHARE,
@@ -1188,6 +1197,7 @@ impl Default for Gameplay {
             action_bar_style: ActionBarStyle::FullSwtor,
             action_reticle_opacity: 0.9,
             action_interact_prompt: true,
+            action_interact_covers: false,
             action_minimal_hud: false,
             action_top_compass: true,
             nameplate_show_self: true,
@@ -1492,8 +1502,9 @@ impl Gameplay {
             .map(|r| format!("{} {}\n", r.key(), u8::from(self.action_rule(r))))
             .collect();
         rules.push_str(&format!(
-            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nbolt_jolts {}\nround_bolts {}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\n",
+            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nbolt_jolts {}\nloot_beams {}\nround_bolts {}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\naction_interact_covers {}\n",
             u8::from(self.bolt_jolts),
+            u8::from(self.loot_beams),
             u8::from(self.round_bolts),
             damage_share(self.weapon_damage as f32),
             damage_share(self.power_damage as f32),
@@ -1501,6 +1512,7 @@ impl Gameplay {
             u8::from(self.action_ground_on_target),
             u8::from(self.ability_wheel),
             u8::from(self.ability_wheel_slow),
+            u8::from(self.action_interact_covers),
         ));
         format!(
             "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
@@ -1579,6 +1591,7 @@ impl Gameplay {
             }
             match key {
                 "bolt_jolts" => out.bolt_jolts = value == "1" || value == "true",
+                "loot_beams" => out.loot_beams = value == "1" || value == "true",
                 "round_bolts" => out.round_bolts = value == "1" || value == "true",
                 "weapon_damage" | "power_damage" | "enemy_damage" => {
                     if let Ok(v) = value.parse::<f32>()
@@ -1742,6 +1755,9 @@ impl Gameplay {
                 }
                 "action_interact_prompt" => {
                     out.action_interact_prompt = value == "1" || value == "true";
+                }
+                "action_interact_covers" => {
+                    out.action_interact_covers = value == "1" || value == "true";
                 }
                 "action_minimal_hud" => {
                     out.action_minimal_hud = value == "1" || value == "true";
@@ -2620,6 +2636,18 @@ impl Menu {
                             }
                         );
                     }
+                    Row::ActionInteractCovers => {
+                        self.gameplay.action_interact_covers =
+                            !self.gameplay.action_interact_covers;
+                        self.note = format!(
+                            "Interact key also takes cover: {}.",
+                            if self.gameplay.action_interact_covers {
+                                "On"
+                            } else {
+                                "Off"
+                            }
+                        );
+                    }
                     Row::ActionMinimalHud => {
                         self.gameplay.action_minimal_hud = !self.gameplay.action_minimal_hud;
                         self.note = format!(
@@ -2688,6 +2716,7 @@ impl Menu {
                 | Row::ActionHoldRepeatLight
                 | Row::ActionBarStyle
                 | Row::ActionInteractPrompt
+                | Row::ActionInteractCovers
                 | Row::ActionMinimalHud
                 | Row::ActionTopCompass => {
                     return self.nav(Nav::Right, profiles);
@@ -2987,6 +3016,10 @@ impl Menu {
                 "Key over what you can use".into(),
                 on_off(self.gameplay.action_interact_prompt).into(),
             ),
+            Row::ActionInteractCovers => (
+                "Interact key also takes cover".into(),
+                on_off(self.gameplay.action_interact_covers).into(),
+            ),
             Row::ActionMinimalHud => (
                 "Minimal Action HUD".into(),
                 on_off(self.gameplay.action_minimal_hud).into(),
@@ -3174,6 +3207,7 @@ mod tests {
             unlock_all_appearances: true,
             random_flurry: true,
             bolt_jolts: true,
+            loot_beams: false,
             round_bolts: true,
             weapon_damage: 500,
             power_damage: 50,
@@ -3716,6 +3750,7 @@ mod tests {
             action_bar_style: ActionBarStyle::EsoDual5Plus1,
             action_reticle_opacity: 0.6,
             action_interact_prompt: false,
+            action_interact_covers: true,
             action_minimal_hud: true,
             action_top_compass: false,
             ..Gameplay::default()

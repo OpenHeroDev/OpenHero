@@ -851,6 +851,7 @@ pub(crate) fn arrive_on_pages(
 
 /// Keeps each marker over its NPC's head, facing the camera.
 pub(crate) fn face_mission_markers(
+    game: Res<Game>,
     cameras: Query<&GlobalTransform, With<viewer::MainCamera>>,
     places: Query<&GlobalTransform, Without<MarkerQuad>>,
     mut quads: Query<(&MarkerQuad, &mut Transform, &mut Visibility)>,
@@ -858,8 +859,9 @@ pub(crate) fn face_mission_markers(
     let Ok(eye) = cameras.single() else {
         return;
     };
+    let hidden = game.hud_out_of_sight();
     for (quad, mut at, mut shown) in &mut quads {
-        let Ok(over) = places.get(quad.over) else {
+        let Some(over) = places.get(quad.over).ok().filter(|_| !hidden) else {
             *shown = Visibility::Hidden;
             continue;
         };

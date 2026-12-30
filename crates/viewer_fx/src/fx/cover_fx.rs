@@ -130,6 +130,7 @@ pub fn cue_cover_effects(
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
     }
 }

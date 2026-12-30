@@ -27,6 +27,9 @@ pub const DEFAULT_PATH_REPLAN_CM: i32 = 100;
 pub const DEFAULT_HEAL_THRESHOLD_PCT: u32 = 80;
 /// Extra threat generated per tank action so the tank holds aggro.
 pub const TANK_EXTRA_THREAT: i64 = 500;
+/// How near a companion walks to a target it cannot see, in cm. It stops
+/// sooner, at its reach, once it sees the target.
+const BLOCKED_STOP_CM: i32 = 50;
 /// How long an ability the player pressed waits for the companion to finish
 /// what it is doing (its global cooldown or a cast) before it is refused.
 pub const PRESS_WAIT_MS: Ms = 3_000;
@@ -215,10 +218,7 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
     }
 
     let mut follow_spot = trailing_spot(owner_pos, owner_facing, follow_distance);
-    if w.sight
-        .as_ref()
-        .is_some_and(|s| s.0.blocked(owner_pos, follow_spot))
-    {
+    if w.way_blocked(owner_pos, follow_spot) {
         follow_spot = owner_pos;
     }
 
@@ -282,7 +282,6 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             w,
             idx,
             id,
-            position,
             alignment,
             owner_id,
             owner_party,
@@ -432,8 +431,18 @@ pub(crate) fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
     }
 
-    // Close to attack reach using cached pathing.
-    let approach = (reach * 85 / 100).max(50);
+    // Close to attack reach using cached pathing. The range checks take the
+    // larger body off the distance, so it comes on top here. With something
+    // in the way the companion walks on until it sees its target.
+    let body = w
+        .unit(t)
+        .zip(w.unit(id))
+        .map_or(0, |(foe, me)| me.body_with(foe));
+    let approach = if los_blocked {
+        BLOCKED_STOP_CM
+    } else {
+        (reach * 85 / 100).max(50) + body
+    };
     move_with_cached_path(
         w,
         grid,
@@ -610,7 +619,6 @@ fn try_heal_party(
     w: &mut World,
     idx: usize,
     id: EntityId,
-    position: [i32; 3],
     alignment: Alignment,
     owner_id: EntityId,
     owner_party: u32,
@@ -644,7 +652,7 @@ fn try_heal_party(
         if !is_friendly_heal {
             continue;
         }
-        let heal_range_sq = i64::from(heal_range).pow(2);
+        let Some(me) = w.unit(id) else { return false };
         let eff_thresh = if threshold == 0 {
             heal_threshold_pct
         } else {
@@ -660,7 +668,7 @@ fn try_heal_party(
                         || (owner_party != 0 && u.party == owner_party)
                         || u.alignment == alignment)
                     && u.hp < u.max_hp
-                    && dist2(position, u.position) <= heal_range_sq
+                    && me.reaches(u, heal_range)
                     && threshold_allows(eff_thresh, u.hp, u.max_hp)
             })
             .min_by_key(|u| (u.hp * 1_000 / u.max_hp.max(1), u.id))
@@ -743,10 +751,7 @@ fn move_with_cached_path(
     };
 
     let (los_blocked, flank_deg, waypoint) = if needs_replan {
-        let blocked = w
-            .sight
-            .as_ref()
-            .is_some_and(|s| s.0.blocked(position, goal));
+        let blocked = w.way_blocked(position, goal);
         let flank = if blocked {
             pick_flank_deg(w, position, goal)
         } else {
@@ -1053,6 +1058,41 @@ mod tests {
             8_000,
             "DPS should use burst ability first"
         );
+    }
+
+    #[test]
+    fn a_companion_walks_on_until_it_sees_its_target() {
+        let mut w = World::default();
+        w.sight = Some(SightHook::new(DoorWall { wall_x: 300 }));
+        let mut hit = ability(1, 100);
+        hit.flags.requires_line_of_sight = true;
+        w.abilities.push(hit.clone());
+        let mut owner = Unit::new(OWNER, 10_000, [500, 200, 0], false);
+        owner.in_combat = true;
+        owner.target = Some(FOE);
+        // The foe is well inside the companion's 30 m, behind the wall.
+        let start = [100, 600, 0];
+        let mut comp = Unit::new(COMP, 8_000, start, false);
+        comp.companion_brain = Some(CompanionBrain::new(
+            OWNER,
+            CompanionRole::Damage,
+            vec![hit.id],
+            3_000,
+        ));
+        let mut foe = Unit::new(FOE, 10_000, [500, 0, 0], true);
+        foe.target = Some(OWNER);
+        w.units = vec![owner, comp, foe];
+
+        w.step(&[]);
+        assert_eq!(w.unit(FOE).unwrap().hp, 10_000, "nothing to shoot at yet");
+        for _ in 0..4 {
+            w.step(&[]);
+        }
+        assert_ne!(w.unit(COMP).unwrap().position, start, "it does not wait");
+        for _ in 0..200 {
+            w.step(&[]);
+        }
+        assert!(w.unit(FOE).unwrap().hp < 10_000, "it found a clear line");
     }
 
     const TAUNT: AbilityId = AbilityId(20);

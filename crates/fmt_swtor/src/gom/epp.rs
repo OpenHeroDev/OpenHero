@@ -16,8 +16,9 @@ pub const STEP_COUNT: u64 = 0x4000_0000_8e8e_2ce6;
 pub const TRIGGERS: u64 = 0x4000_0000_e9ae_6b74;
 /// Steps guaranteed to fire if their trigger never arrives before end.
 pub const TRIGGERS_GUARANTEED: u64 = 0x4000_0000_e9ae_6b75;
-/// Repeatable caster animation note trigger map (note id -> step numbers).
-pub const TRIGGERS_REPEATABLE: u64 = 0x4000_0001_abe5_0c32;
+/// The steps that run on every trigger instead of once per run. It is a map
+/// from step number to a yes, and only the presence of the key counts.
+pub const REPEATABLE_STEPS: u64 = 0x4000_0001_abe5_0c32;
 /// Target animation note trigger map (note id -> step numbers).
 pub const TRIGGERS_TARGET_NOTE: u64 = 0x4000_0001_9934_ceb1;
 /// Projectile-collision trigger map (projectile name -> step numbers).
@@ -98,9 +99,12 @@ pub const KEY_IS_LOOPING: i64 = 30;
 pub const KEY_FX_PARAMS: i64 = 31;
 pub const KEY_FX_HANDLE: i64 = 32;
 pub const KEY_VAR_VALUES: i64 = 33;
+pub const KEY_FX_CASTER_BONE_VAR: i64 = 39;
+pub const KEY_FX_TARGET_BONE_VAR: i64 = 40;
 pub const KEY_FX_VAR_PARAMS: i64 = 43; // effAppParam_VarDynamicData
 pub const KEY_PROJ_KIND: i64 = 44; // effAppParam_ModelSpec
 pub const KEY_PROJ_TARGET_BONE: i64 = 46; // effAppParam_ToBone
+pub const KEY_PROJ_TARGET_BONE_VAR: i64 = 47;
 pub const KEY_PROJ_TRAJECTORY: i64 = 48; // effAppParam_ProjectileTrajectory
 pub const KEY_PROJ_NEAR_DIST: i64 = 49; // effAppParam_NearDistance (previously misnamed KEY_PROJ_ARC)
 pub const KEY_PROJ_ARC: i64 = 49; // kept for backward compatibility
@@ -111,6 +115,7 @@ pub const KEY_PROJ_NAME: i64 = 53;
 pub const KEY_PROJ_CASTER: i64 = 54; // effAppParam_FromActor
 pub const KEY_PROJ_TARGET: i64 = 55; // effAppParam_ToActor
 pub const KEY_PROJ_SOURCE_BONE: i64 = 56; // effAppParam_FromBone
+pub const KEY_PROJ_SOURCE_BONE_VAR: i64 = 57;
 pub const KEY_WEAPON_SLOT: i64 = 60;
 pub const KEY_FX_DYN_BIND: i64 = 64; // effAppParam_Implicit_DynamicData
 pub const KEY_GRUNT_EVENT: i64 = 77;
@@ -379,6 +384,9 @@ pub struct PlayFx {
     /// The effect's name, such as `abilities/all/all_dynamic_sparks_thin`.
     pub fx: String,
     /// Static parameters as name and value pairs (`effAppParam_DynamicData`, key 31).
+    /// A parameter that reads a rolled variable holds the roll's most likely
+    /// value here. [`Script::rolled_params`] names the variable, and whoever
+    /// runs the script puts the value of the roll in its place.
     pub params: Vec<(String, String)>,
     /// Implicit runtime bindings (`effAppParam_Implicit_DynamicData`, key 64).
     pub implicit_bindings: Vec<(String, ImplicitVar)>,
@@ -406,6 +414,12 @@ pub struct PlayFx {
     pub caster_bone: Option<String>,
     /// Optional target attach bone override from `COMMAND_STRINGS[23]` / `[46]`.
     pub target_bone: Option<String>,
+    /// The script variable that holds the caster bone, from
+    /// `COMMAND_STRINGS[39]` / `[57]`. It wins over `caster_bone`.
+    pub caster_bone_var: Option<String>,
+    /// The script variable that holds the target bone, from
+    /// `COMMAND_STRINGS[40]` / `[47]`. It wins over `target_bone`.
+    pub target_bone_var: Option<String>,
     /// True when this step is triggered by projectile collision or proximity.
     pub on_projectile_hit: bool,
     /// True when this step is triggered when the appearance script ends.
@@ -424,9 +438,18 @@ pub struct PlayFx {
     pub projectile_constant_time: Option<f32>,
     /// Forward launch offset in HeroEngine units (`effAppParam_ProjectileStartOffset`, key 78).
     pub projectile_start_offset: f32,
+    /// Whether the projectile takes its flight time from the server when the
+    /// server gives one.
+    pub projectile_server_time: bool,
 }
 
 impl PlayFx {
+    /// Whether the command launches a projectile. It then has a speed or a
+    /// constant flight time.
+    pub fn is_projectile(&self) -> bool {
+        self.projectile_speed.is_some() || self.projectile_constant_time.is_some()
+    }
+
     /// The Wwise event the effect plays, when it names one.
     pub fn sound(&self) -> Option<&str> {
         self.params
@@ -467,6 +490,17 @@ pub struct RollCmd {
     pub choices: Vec<(String, i64)>,
     pub step: usize,
     pub trigger: Option<u32>,
+}
+
+/// A parameter of an effect that takes its value from a rolled variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RolledParam {
+    /// The effect's index in [`Script::effects`].
+    pub effect: usize,
+    /// The parameter's index in [`PlayFx::params`].
+    pub param: usize,
+    /// The variable that a [`RollCmd`] sets when its step runs.
+    pub var_name: String,
 }
 
 /// A shared counter increment (`COMMAND_KIND = 4`, `INCREMENT_SHARED_VAR`).
@@ -522,6 +556,8 @@ pub struct Script {
     pub voice_cues: Vec<VoiceCue>,
     /// Weighted random variable rolls (`ROLL`).
     pub rolls: Vec<RollCmd>,
+    /// The effect parameters that read a rolled variable.
+    pub rolled_params: Vec<RolledParam>,
     /// Shared variable increments (`INCREMENT_SHARED_VAR`).
     pub increments: Vec<IncrementVarCmd>,
     /// Dye override commands (`SET_DYE_OVERRIDE`).
@@ -539,19 +575,21 @@ pub struct Script {
     pub step_conditions: Vec<(usize, Vec<StepCondition>)>,
     /// Per-step `effAppearanceSubScheduleHasTrigger` flag (`1`-based step -> bool).
     pub step_has_trigger: Vec<(usize, bool)>,
-    /// Combined trigger map (legacy convenience view across caster/repeatable/target maps).
+    /// Combined trigger map (legacy convenience view across the caster and target maps).
     pub triggers: Vec<(u32, Vec<usize>)>,
-    /// One-shot caster animation note trigger map (`TRIGGERS`).
+    /// Caster animation note trigger map (`TRIGGERS`).
     pub triggers_oneshot: Vec<(u32, Vec<usize>)>,
-    /// Repeatable caster animation note trigger map (`TRIGGERS_REPEATABLE`).
-    pub triggers_repeatable: Vec<(u32, Vec<usize>)>,
+    /// The steps that run on every trigger (`REPEATABLE_STEPS`), in step
+    /// order. Every other note step runs once per run.
+    pub repeatable_steps: Vec<usize>,
     /// Target animation note trigger map (`TRIGGERS_TARGET_NOTE`).
     pub triggers_target_note: Vec<(u32, Vec<usize>)>,
-    /// Projectile collide trigger map keyed by `ProjectileName`.
+    /// Projectile collide trigger map keyed by `ProjectileName`. The steps
+    /// under an empty name are for the projectiles no other entry names.
     pub projectile_collide_by_name: Vec<(String, Vec<usize>)>,
-    /// Projectile near trigger map keyed by `ProjectileName`.
+    /// Projectile near trigger map, keyed in the same way.
     pub projectile_near_by_name: Vec<(String, Vec<usize>)>,
-    /// Projectile timeout trigger map keyed by `ProjectileName`.
+    /// Projectile timeout trigger map, keyed in the same way.
     pub projectile_timeout_by_name: Vec<(String, Vec<usize>)>,
     /// Steps executed when the appearance script ends (`TRIGGERS_ON_END`).
     pub on_appearance_end_steps: Vec<usize>,
@@ -570,6 +608,16 @@ impl Script {
     /// The actions the target plays.
     pub fn target_actions(&self) -> impl Iterator<Item = &PlayAction> {
         self.actions.iter().filter(|a| a.who == Who::Target)
+    }
+
+    /// Whether some step launches a projectile.
+    pub fn launches_projectile(&self) -> bool {
+        self.effects.iter().any(PlayFx::is_projectile)
+    }
+
+    /// Whether `step` runs on every trigger instead of once per run.
+    pub fn is_repeatable(&self, step: usize) -> bool {
+        self.repeatable_steps.contains(&step)
     }
 
     /// The trigger that starts step `step`, if any.
@@ -699,11 +747,7 @@ fn read_conditions(step_fields: &[Field]) -> Vec<StepCondition> {
 /// Reads a script's fields.
 pub fn read(fields: &[Field]) -> Script {
     let mut script = Script::default();
-    for (trig_field, bucket) in [
-        (TRIGGERS, 0u8),
-        (TRIGGERS_REPEATABLE, 1u8),
-        (TRIGGERS_TARGET_NOTE, 2u8),
-    ] {
+    for (trig_field, bucket) in [(TRIGGERS, 0u8), (TRIGGERS_TARGET_NOTE, 1u8)] {
         if let Some(Value::Map(entries)) = field(fields, trig_field) {
             for (k, v) in entries {
                 let (Some(trigger), Value::List(steps)) = (key(k), v) else {
@@ -717,13 +761,20 @@ pub fn read(fields: &[Field]) -> Script {
                 if let Ok(trigger) = u32::try_from(trigger) {
                     match bucket {
                         0 => script.triggers_oneshot.push((trigger, steps.clone())),
-                        1 => script.triggers_repeatable.push((trigger, steps.clone())),
                         _ => script.triggers_target_note.push((trigger, steps.clone())),
                     }
                     script.triggers.push((trigger, steps));
                 }
             }
         }
+    }
+    if let Some(Value::Map(entries)) = field(fields, REPEATABLE_STEPS) {
+        script.repeatable_steps = entries
+            .iter()
+            .filter_map(|(k, _)| key(k))
+            .filter_map(|s| usize::try_from(s).ok())
+            .collect();
+        script.repeatable_steps.sort_unstable();
     }
     if let Some(Value::List(steps)) = field(fields, TRIGGERS_GUARANTEED) {
         for s in steps
@@ -759,7 +810,7 @@ pub fn read(fields: &[Field]) -> Script {
                             proj_hit_steps.push(s);
                         }
                     }
-                    if !proj_name.is_empty() && !parsed.is_empty() {
+                    if !parsed.is_empty() {
                         match bucket {
                             0 => script.projectile_collide_by_name.push((proj_name, parsed)),
                             1 => script.projectile_near_by_name.push((proj_name, parsed)),
@@ -797,6 +848,7 @@ pub fn read(fields: &[Field]) -> Script {
         }
     }
     let mut script_vars: Vec<(String, String)> = Vec::new();
+    let mut rolled_vars: Vec<String> = Vec::new();
     for step in steps {
         let Value::Object(step_fields) = step else {
             continue;
@@ -820,33 +872,11 @@ pub fn read(fields: &[Field]) -> Script {
                 && let Some(Value::Str(k)) = map_get(c, COMMAND_STRINGS, KEY_VAR_NAME)
                 && !k.trim().is_empty()
             {
-                let mut vals = Vec::new();
-                if let Some(Value::List(items)) = map_get(c, COMMAND_STRING_LISTS, KEY_VAR_VALUES) {
-                    for it in items {
-                        if let Value::Str(s) = it
-                            && !s.trim().is_empty()
-                        {
-                            vals.push(s.trim().to_string());
-                        }
-                    }
-                }
-                let mut weights = Vec::new();
-                if let Some(Value::List(items)) = map_get(c, COMMAND_INT_LISTS, KEY_VAR_VALUES) {
-                    for it in items {
-                        if let Some(w) = key(it) {
-                            weights.push(w.max(1));
-                        }
-                    }
-                }
-                if !vals.is_empty() {
-                    let best_idx = weights
-                        .iter()
-                        .enumerate()
-                        .max_by_key(|&(_, w)| *w)
-                        .map(|(i, _)| i)
-                        .unwrap_or(0)
-                        .min(vals.len() - 1);
-                    script_vars.push((k.trim().to_string(), vals[best_idx].clone()));
+                // The roll happens when its step runs. Until then, a reader of
+                // the script sees the most likely value.
+                if let Some((likely, _)) = roll_choices(c).into_iter().max_by_key(|(_, w)| *w) {
+                    script_vars.push((k.trim().to_string(), likely));
+                    rolled_vars.push(k.trim().to_string());
                 }
             } else if kind_pre == Some(INCREMENT_SHARED_VAR)
                 && let Some(Value::Str(k)) = map_get(c, COMMAND_STRINGS, KEY_VAR_NAME)
@@ -897,7 +927,8 @@ pub fn read(fields: &[Field]) -> Script {
                         }
                     });
                     if let Some(fx) = fx {
-                        let (params, implicit_bindings) = fx_params(c, &script_vars);
+                        let (params, implicit_bindings, from_vars) = fx_params(c, &script_vars);
+                        note_rolled(&mut script, &rolled_vars, from_vars);
                         let caster_role = role(KEY_FX_CASTER);
                         let target_role = role(KEY_FX_TARGET);
                         let is_looping = matches!(
@@ -926,6 +957,8 @@ pub fn read(fields: &[Field]) -> Script {
                             fx_target_role: target_role,
                             caster_bone: text(KEY_FX_CASTER_BONE),
                             target_bone: text(KEY_FX_TARGET_BONE),
+                            caster_bone_var: text(KEY_FX_CASTER_BONE_VAR),
+                            target_bone_var: text(KEY_FX_TARGET_BONE_VAR),
                             on_projectile_hit: proj_hit_steps.contains(&number),
                             on_appearance_end: end_steps.contains(&number),
                             projectile_speed: None,
@@ -935,13 +968,15 @@ pub fn read(fields: &[Field]) -> Script {
                             projectile_name: None,
                             projectile_constant_time: None,
                             projectile_start_offset: 0.0,
+                            projectile_server_time: false,
                         });
                     }
                 }
                 Some(LAUNCH_PROJECTILE | PLAY_FF_SHIP_PROJECTILE) => {
                     let fx_name = text(KEY_FX).or_else(|| text(KEY_PROJ_KIND));
                     if let Some(fx) = fx_name {
-                        let (params, implicit_bindings) = fx_params(c, &script_vars);
+                        let (params, implicit_bindings, from_vars) = fx_params(c, &script_vars);
+                        note_rolled(&mut script, &rolled_vars, from_vars);
                         let caster_role = role(KEY_PROJ_CASTER);
                         let target_role = role(KEY_PROJ_TARGET);
                         let speed = match map_get(c, COMMAND_FLOATS, KEY_PROJ_SPEED) {
@@ -952,6 +987,10 @@ pub fn read(fields: &[Field]) -> Script {
                             Some(Value::Float(x)) if *x > 0.0 => Some(*x),
                             _ => None,
                         };
+                        let server_time = matches!(
+                            map_get(c, COMMAND_BOOLS, KEY_PROJ_USE_SERVER_TIME),
+                            Some(Value::Bool(true))
+                        );
                         let start_offset = match map_get(c, COMMAND_FLOATS, KEY_PROJ_START_OFFSET) {
                             Some(Value::Float(x)) if *x > 0.0 => *x,
                             _ => 0.0,
@@ -981,6 +1020,8 @@ pub fn read(fields: &[Field]) -> Script {
                             fx_target_role: target_role,
                             caster_bone: text(KEY_PROJ_SOURCE_BONE),
                             target_bone: text(KEY_PROJ_TARGET_BONE),
+                            caster_bone_var: text(KEY_PROJ_SOURCE_BONE_VAR),
+                            target_bone_var: text(KEY_PROJ_TARGET_BONE_VAR),
                             on_projectile_hit: proj_hit_steps.contains(&number),
                             on_appearance_end: end_steps.contains(&number),
                             projectile_speed: speed,
@@ -990,6 +1031,7 @@ pub fn read(fields: &[Field]) -> Script {
                             projectile_name: text(KEY_PROJ_NAME),
                             projectile_constant_time: constant_time,
                             projectile_start_offset: start_offset,
+                            projectile_server_time: server_time,
                         });
                     }
                 }
@@ -1072,33 +1114,7 @@ pub fn read(fields: &[Field]) -> Script {
                 }
                 Some(ROLL) => {
                     if let Some(var_name) = text(KEY_VAR_NAME) {
-                        let mut vals = Vec::new();
-                        if let Some(Value::List(items)) =
-                            map_get(c, COMMAND_STRING_LISTS, KEY_VAR_VALUES)
-                        {
-                            for it in items {
-                                if let Value::Str(s) = it
-                                    && !s.trim().is_empty()
-                                {
-                                    vals.push(s.trim().to_string());
-                                }
-                            }
-                        }
-                        let mut weights = Vec::new();
-                        if let Some(Value::List(items)) =
-                            map_get(c, COMMAND_INT_LISTS, KEY_VAR_VALUES)
-                        {
-                            for it in items {
-                                if let Some(w) = key(it) {
-                                    weights.push(w.max(1));
-                                }
-                            }
-                        }
-                        let choices: Vec<(String, i64)> = vals
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, v)| (v, weights.get(i).copied().unwrap_or(1)))
-                            .collect();
+                        let choices = roll_choices(c);
                         if !choices.is_empty() {
                             script.rolls.push(RollCmd {
                                 var_name,
@@ -1283,13 +1299,60 @@ pub fn read(fields: &[Field]) -> Script {
     script
 }
 
-type FxParamsResult = (Vec<(String, String)>, Vec<(String, ImplicitVar)>);
+/// Notes which parameters of the next effect of `script` read a rolled
+/// variable.
+fn note_rolled(script: &mut Script, rolled_vars: &[String], from_vars: Vec<(usize, String)>) {
+    let effect = script.effects.len();
+    for (param, var_name) in from_vars {
+        if rolled_vars
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&var_name))
+        {
+            script.rolled_params.push(RolledParam {
+                effect,
+                param,
+                var_name,
+            });
+        }
+    }
+}
+
+/// The values a `ROLL` command picks from, each with its weight.
+fn roll_choices(c: &[Field]) -> Vec<(String, i64)> {
+    let list = |id| match map_get(c, id, KEY_VAR_VALUES) {
+        Some(Value::List(items)) => items.as_slice(),
+        _ => &[],
+    };
+    let weights: Vec<i64> = list(COMMAND_INT_LISTS)
+        .iter()
+        .filter_map(key)
+        .map(|w| w.max(1))
+        .collect();
+    list(COMMAND_STRING_LISTS)
+        .iter()
+        .filter_map(|v| match v {
+            Value::Str(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            _ => None,
+        })
+        .enumerate()
+        .map(|(i, v)| (v, weights.get(i).copied().unwrap_or(1)))
+        .collect()
+}
+
+/// The static parameters, the implicit bindings, and the parameters that read
+/// a script variable, each as its index in the first list and the variable.
+type FxParamsResult = (
+    Vec<(String, String)>,
+    Vec<(String, ImplicitVar)>,
+    Vec<(usize, String)>,
+);
 
 /// An effect command's static parameters (`KEY_FX_PARAMS = 31`) and implicit
 /// runtime variable bindings (`KEY_FX_DYN_BIND = 64`, paired with
 /// `effAppImplicitVar_*` IDs).
 fn fx_params(c: &[Field], script_vars: &[(String, String)]) -> FxParamsResult {
     let mut out = Vec::new();
+    let mut from_vars = Vec::new();
     let mut bind_names: Vec<&str> = Vec::new();
     let mut bind_ints: Vec<i64> = Vec::new();
     for f in c {
@@ -1319,6 +1382,7 @@ fn fx_params(c: &[Field], script_vars: &[(String, String)]) -> FxParamsResult {
                         .iter()
                         .find(|(vk, _)| vk.eq_ignore_ascii_case(b))
                     {
+                        from_vars.push((out.len(), b.to_string()));
                         out.push((a.to_string(), val.clone()));
                     }
                 }
@@ -1346,7 +1410,7 @@ fn fx_params(c: &[Field], script_vars: &[(String, String)]) -> FxParamsResult {
             bindings.push((name.to_string(), var));
         }
     }
-    (out, bindings)
+    (out, bindings, from_vars)
 }
 
 fn collect_epp_refs(val: &Value, out: &mut Vec<String>) {
@@ -1594,6 +1658,161 @@ mod tests {
         assert_eq!(s.stop_effects[0].handle, "Shock1");
         assert_eq!(s.camera_shakes.len(), 1);
         assert!((s.camera_shakes[0].duration - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reads_the_repeatable_steps_and_the_unnamed_projectiles_steps() {
+        let s = read(&[
+            f(
+                TRIGGERS,
+                Value::Map(vec![(
+                    Value::Int(7),
+                    Value::List(vec![Value::Int(1), Value::Int(2)]),
+                )]),
+            ),
+            f(
+                REPEATABLE_STEPS,
+                Value::Map(vec![
+                    (Value::Int(2), Value::Bool(true)),
+                    // Only the presence of the key counts.
+                    (Value::Int(1), Value::Bool(false)),
+                ]),
+            ),
+            f(
+                TRIGGERS_PROJECTILE_COLLIDE,
+                Value::Map(vec![(
+                    Value::Str(String::new()),
+                    Value::List(vec![Value::Int(3)]),
+                )]),
+            ),
+            f(
+                STEPS,
+                Value::List(vec![step(vec![]), step(vec![]), step(vec![])]),
+            ),
+        ]);
+        assert_eq!(s.repeatable_steps, vec![1, 2]);
+        assert!(s.is_repeatable(2) && !s.is_repeatable(3));
+        // The step numbers are not read as notes.
+        assert_eq!(s.triggers, vec![(7, vec![1, 2])]);
+        assert_eq!(s.projectile_collide_by_name, vec![(String::new(), vec![3])]);
+    }
+
+    #[test]
+    fn reads_the_variables_that_hold_the_bones() {
+        let bolt = Value::Object(vec![
+            f(COMMAND_KIND, Value::Enum(LAUNCH_PROJECTILE)),
+            f(
+                COMMAND_STRINGS,
+                Value::Map(vec![
+                    (Value::Enum(KEY_FX), Value::Str("bolt".into())),
+                    (
+                        Value::Enum(KEY_PROJ_SOURCE_BONE),
+                        Value::Str("fx_muzzle".into()),
+                    ),
+                    (
+                        Value::Enum(KEY_PROJ_TARGET_BONE_VAR),
+                        Value::Str("varTargetBone".into()),
+                    ),
+                ]),
+            ),
+            f(
+                COMMAND_FLOATS,
+                Value::Map(vec![(Value::Enum(KEY_PROJ_SPEED), Value::Float(4.0))]),
+            ),
+        ]);
+        let flash = command(
+            PLAY_FX,
+            vec![
+                (KEY_FX, "flash"),
+                (KEY_FX_CASTER_BONE_VAR, "varFrom"),
+                (KEY_FX_TARGET_BONE_VAR, "varTo"),
+            ],
+            None,
+            None,
+        );
+        let s = read(&[f(STEPS, Value::List(vec![step(vec![bolt, flash])]))]);
+        assert!(s.launches_projectile());
+        let bolt = &s.effects[0];
+        assert!(bolt.is_projectile());
+        assert_eq!(bolt.caster_bone.as_deref(), Some("fx_muzzle"));
+        assert_eq!(bolt.caster_bone_var, None);
+        assert_eq!(bolt.target_bone, None);
+        assert_eq!(bolt.target_bone_var.as_deref(), Some("varTargetBone"));
+        let flash = &s.effects[1];
+        assert!(!flash.is_projectile());
+        assert_eq!(flash.caster_bone_var.as_deref(), Some("varFrom"));
+        assert_eq!(flash.target_bone_var.as_deref(), Some("varTo"));
+    }
+
+    #[test]
+    fn a_rolled_parameter_keeps_its_variable_and_every_choice() {
+        let strs = |l: &[&str]| Value::List(l.iter().map(|s| Value::Str((*s).into())).collect());
+        let with = |command: Value, more: Vec<Field>| match command {
+            Value::Object(mut fields) => {
+                fields.extend(more);
+                Value::Object(fields)
+            }
+            other => other,
+        };
+        let lists = |k: i64, l: &[&str]| {
+            f(
+                COMMAND_STRING_LISTS,
+                Value::Map(vec![(Value::Enum(k), strs(l))]),
+            )
+        };
+        let size = command(
+            SET_VAR,
+            vec![(KEY_VAR_NAME, "varSize"), (KEY_VAR_VALUES, "4")],
+            None,
+            None,
+        );
+        let roll = with(
+            command(ROLL, vec![(KEY_VAR_NAME, "varPower")], None, None),
+            vec![
+                lists(KEY_VAR_VALUES, &["1", "2", "3"]),
+                f(
+                    COMMAND_INT_LISTS,
+                    Value::Map(vec![(
+                        Value::Enum(KEY_VAR_VALUES),
+                        Value::List(vec![Value::Int(3), Value::Int(6), Value::Int(1)]),
+                    )]),
+                ),
+            ],
+        );
+        let plain = command(PLAY_FX, vec![(KEY_FX, "233")], None, None);
+        let hit = with(
+            command(PLAY_FX, vec![(KEY_FX, "368")], None, None),
+            vec![lists(
+                KEY_FX_VAR_PARAMS,
+                &["SIZE", "varSize", "POWER", "varpower", "GONE", "varNone"],
+            )],
+        );
+        let s = read(&[f(
+            STEPS,
+            Value::List(vec![step(vec![size]), step(vec![roll, plain, hit])]),
+        )]);
+        let choice = |v: &str, w| (v.to_string(), w);
+        assert_eq!(s.rolls.len(), 1);
+        assert_eq!(s.rolls[0].step, 2);
+        assert_eq!(
+            s.rolls[0].choices,
+            [choice("1", 3), choice("2", 6), choice("3", 1)]
+        );
+        // The most likely value stands in the list for those who only read it.
+        let param = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(
+            s.effects[1].params,
+            [param("SIZE", "4"), param("POWER", "2")]
+        );
+        // A variable that is only set is no roll.
+        assert_eq!(
+            s.rolled_params,
+            [RolledParam {
+                effect: 1,
+                param: 1,
+                var_name: "varpower".into(),
+            }]
+        );
     }
 
     #[test]

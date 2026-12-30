@@ -893,20 +893,24 @@ pub fn collect_area_loot(
 }
 
 /// Puts the loot effect on each body holding loot, and takes it off once
-/// the body is emptied (or comes back).
+/// the body is emptied (or comes back). With the option Show Loot Beams off,
+/// no body or chest has the effect.
 fn sparkle(
     mut commands: Commands,
+    game: Option<Res<Game>>,
     mut loot: ResMut<CorpseLoot>,
     install: Option<Res<viewer::SharedInstall>>,
     mut specs: Local<HashMap<&'static str, Option<swtor_combat_data::fx::ResolvedFx>>>,
 ) {
     let loot = &mut *loot;
+    let on = game.is_none_or(|g| g.menu.gameplay.loot_beams);
     let mut want: Vec<(EntityId, &'static str)> = Vec::new();
     let held: HashSet<EntityId> = loot
         .corpses
         .keys()
         .chain(loot.credits.keys())
         .copied()
+        .filter(|_| on)
         .collect();
     for id in held {
         let fx = effect_for(
@@ -921,7 +925,7 @@ fn sparkle(
         .sparkles
         .keys()
         .copied()
-        .filter(|id| !holds_anything(loot, *id) || want.iter().any(|(w, _)| w == id))
+        .filter(|id| !on || !holds_anything(loot, *id) || want.iter().any(|(w, _)| w == id))
         .collect();
     for id in gone {
         if let Some((effect, _)) = loot.sparkles.remove(&id) {
@@ -1113,6 +1117,28 @@ mod tests {
             item: 1,
         });
         assert_eq!(effect_for(Some(&tables), &[blue, key]), MISSION_LOOT_FX);
+    }
+
+    #[test]
+    fn the_option_takes_the_beam_off_and_leaves_the_loot() {
+        let mut app = App::new();
+        app.insert_resource(crate::new_game(false))
+            .init_resource::<CorpseLoot>()
+            .add_systems(Update, sparkle);
+        let beam = app.world_mut().spawn_empty().id();
+        let body: EntityId = EntityId(7);
+        let mut loot = app.world_mut().resource_mut::<CorpseLoot>();
+        loot.credits.insert(body, 12);
+        loot.sparkles.insert(body, (beam, COMMON_LOOT_FX));
+        let beams = |app: &App| app.world().resource::<CorpseLoot>().sparkles.len();
+        app.update();
+        assert_eq!(beams(&app), 1);
+
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.menu.gameplay.loot_beams = false;
+        app.update();
+        assert_eq!(beams(&app), 0);
+        assert!(holds_anything(app.world().resource::<CorpseLoot>(), body));
     }
 
     #[test]

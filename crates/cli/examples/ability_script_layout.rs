@@ -29,7 +29,10 @@ fn main() {
             };
             let s = fmt_swtor::gom::epp::read(&sf.fields);
             println!("  -- {script}: {} steps", s.steps);
-            println!("     notes once {:?}", s.triggers_oneshot);
+            println!("     notes {:?}", s.triggers_oneshot);
+            if !s.repeatable_steps.is_empty() {
+                println!("     repeatable {:?}", s.repeatable_steps);
+            }
             if !s.triggers_target_note.is_empty() {
                 println!("     target notes {:?}", s.triggers_target_note);
             }
