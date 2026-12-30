@@ -3620,6 +3620,24 @@ mod tests {
             "tags: {:?}",
             aura.tags
         );
+        // The +20% ranged defense comes only with the abilities that the
+        // record asks for, which are Hold Position and the basic attack.
+        let defence = |aura: &AuraDef| {
+            aura.stats
+                .iter()
+                .find(|(s, _)| *s == Stat::Defence(Attack::Ranged))
+                .map(|(_, v)| *v)
+        };
+        assert_eq!(defence(&aura), None);
+        let asked_for = cover
+            .effect_records
+            .iter()
+            .flat_map(|(_, _, r)| r.subs.iter())
+            .flat_map(|s| s.checks.iter())
+            .filter_map(|c| c.ability)
+            .collect();
+        cover.known_abilities = std::sync::Arc::new(asked_for);
+        assert_eq!(defence(&cover_aura(&cover).expect("cover aura")), Some(200));
     }
 
     /// Guard's out-of-range record: the ward aura holds its redirect and

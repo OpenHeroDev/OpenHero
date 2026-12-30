@@ -6,9 +6,9 @@ use swtor_prep::combat::{Activation, Ms, Pool};
 
 use crate::action::{
     BASH_COOLDOWN_MS, BLOCK_COST_SMALL_POOL, BREAK_FREE_COOLDOWN_MS, DODGE_COOLDOWN_MS,
-    DODGE_DISTANCE_CM, DODGE_DURATION_MS, DODGE_IFRAMES_MS, HEAVY_HEAT_VENT,
-    HEAVY_RAGE_FOCUS_RESTORE, LIGHT_ATTACK_COOLDOWN_MS, Maneuver, OFF_BALANCE_DURATION_MS,
-    SPRINT_MAX_MS,
+    DODGE_DISTANCE_CM, DODGE_DURATION_MS, DODGE_IFRAMES_MS, HEAVY_HEAT_VENT, HEAVY_MELEE_CHARGE_MS,
+    HEAVY_RAGE_FOCUS_RESTORE, HEAVY_RANGED_CHARGE_MS, LIGHT_ATTACK_COOLDOWN_MS,
+    MEDIUM_ATTACK_MIN_MS, Maneuver, OFF_BALANCE_DURATION_MS, SPRINT_MAX_MS, medium_scale_pct,
 };
 use crate::aura::AuraDef;
 use crate::resolve::{Attack, DamageType, Stats};
@@ -1010,4 +1010,32 @@ fn action_edge_cases_dodge_busy_followup_scaling_cc_cleanup_and_respawn() {
     assert_eq!(me.dodge_cd_until, 0);
     assert_eq!(me.block_cost_cd_until, 0);
     assert_eq!(me.off_balance_until, 0);
+}
+
+#[test]
+fn a_medium_attack_grows_over_its_own_weapons_charge_time() {
+    for ranged in [false, true] {
+        assert_eq!(medium_scale_pct(0, ranged), 110);
+        assert_eq!(medium_scale_pct(MEDIUM_ATTACK_MIN_MS, ranged), 110);
+        assert_eq!(medium_scale_pct(9_000, ranged), 145);
+    }
+    assert_eq!(medium_scale_pct(HEAVY_MELEE_CHARGE_MS, false), 145);
+    assert_eq!(medium_scale_pct(HEAVY_RANGED_CHARGE_MS, true), 145);
+    // 0.8 of the 1.0 s a blaster needs past the shortest charge.
+    assert_eq!(medium_scale_pct(1_200, true), 138);
+
+    let struck = |ability: AbilityId| {
+        let mut w = action_world();
+        w.step(&[(
+            ME,
+            Intent::HeavyAttack {
+                ability,
+                aim: Aim::Target(FOE),
+                charge_ms: 1_200,
+                full: false,
+            },
+        )]);
+        100_000 - w.unit(FOE).unwrap().hp
+    };
+    assert_eq!((struck(ab(1)), struck(ab(2))), (1_450, 1_380));
 }

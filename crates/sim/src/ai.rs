@@ -7,7 +7,7 @@
 //! to striking distance, use the first ability in its list that is ready.
 //! Wander too far from home and it gives up, walks back and heals.
 
-use crate::{Sight, World, dist2, isqrt};
+use crate::{World, dist2, isqrt, within};
 use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::Ms;
 
@@ -575,8 +575,9 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                 .as_ref()
                 .and_then(|b| {
                     b.highest_threat_target_at(current_target, is_valid_foe, |tid| {
-                        w.unit(tid)
-                            .map_or(110, |u| threat_switch_pct(dist2(position, u.position)))
+                        w.unit(tid).zip(w.unit(id)).map_or(110, |(u, me)| {
+                            threat_switch_pct(i64::from(me.gap_cm(u)).pow(2))
+                        })
                     })
                 })
                 .or_else(|| current_target.filter(|t| is_valid_foe(*t)))
@@ -872,10 +873,18 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         }
     }
     let goal = w.unit(t).map_or(position, |u| u.position);
+    // How much of the distance to the target the two bodies take up. The
+    // range checks take it off, so every distance walked to here has it on
+    // top.
+    let body = w
+        .unit(t)
+        .zip(w.unit(id))
+        .map_or(0, |(foe, me)| me.body_with(foe));
+    let hold = reach + body;
     if now < ready_at || activating {
-        if !activating && dist2(position, goal) <= (reach as i64).pow(2) {
+        if !activating && within(dist2(position, goal), hold) {
             let speed = w.speed_of(id);
-            nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+            nudge_apart_in_melee(w, grid, id, position, goal, hold, speed);
         }
         return;
     }
@@ -911,7 +920,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
         if !is_friendly_heal {
             continue;
         }
-        let heal_range_sq = i64::from(heal_range).pow(2);
+        let Some(me) = w.unit(id) else { return };
         let eff_thresh = if threshold == 0 { 80 } else { threshold };
         let ally = w
             .units
@@ -920,7 +929,7 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
                 u.alive()
                     && u.alignment == alignment
                     && u.hp < u.max_hp
-                    && dist2(position, u.position) <= heal_range_sq
+                    && me.reaches(u, heal_range)
                     && threshold_allows(eff_thresh, u.hp, u.max_hp)
             })
             .min_by_key(|u| (u.hp * 1_000 / u.max_hp.max(1), u.id))
@@ -1029,9 +1038,9 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             if let Some(b) = &mut w.units[idx].brain {
                 b.ready_at = now + PEER_ATTACK_SPACING_MS + (u64::from(id.0) % 5) * 40;
             }
-            if dist2(position, goal) <= (reach as i64).pow(2) {
+            if within(dist2(position, goal), hold) {
                 let speed = w.speed_of(id);
-                nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+                nudge_apart_in_melee(w, grid, id, position, goal, hold, speed);
             }
             return;
         }
@@ -1044,26 +1053,26 @@ fn turn(w: &mut World, idx: usize, grid: Option<&AggroGrid>) {
             }
         }
         if w.unit(id).is_some_and(|u| u.caster.activating.is_none())
-            && dist2(position, goal) <= (reach as i64).pow(2)
+            && within(dist2(position, goal), hold)
         {
             let speed = w.speed_of(id);
-            nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+            nudge_apart_in_melee(w, grid, id, position, goal, hold, speed);
         }
         return;
     }
     w.scratch.tier_candidates = tier_candidates;
     let speed = w.speed_of(id);
-    let approach = (reach * 85 / 100).max(50);
+    let approach = (reach * 85 / 100).max(50) + body;
     // Inside its reach but with something in the way, it walks on until it
     // sees its target.
-    if los_blocked || dist2(position, goal) > (approach as i64).pow(2) {
+    if los_blocked || !within(dist2(position, goal), approach) {
         if let Some(to) = crate::route::heading(w, id, position, goal, Some(los_blocked), speed) {
             step_toward(w, grid, id, position, to, speed);
         } else {
             step_toward_or_flank(w, grid, id, position, goal, speed, los_blocked, flank_deg);
         }
     } else {
-        nudge_apart_in_melee(w, grid, id, position, goal, reach, speed);
+        nudge_apart_in_melee(w, grid, id, position, goal, hold, speed);
     }
 }
 
@@ -1118,7 +1127,7 @@ pub(crate) fn pick_flank_deg(w: &World, from: [i32; 3], to: [i32; 3]) -> Option<
             from[1] + (rad.sin() * probe).round() as i32,
             from[2],
         ];
-        if !w.sight.as_ref().is_some_and(|s| s.blocked(from, cand)) {
+        if !w.way_blocked(from, cand) {
             return Some(deg);
         }
     }
@@ -1299,13 +1308,15 @@ fn peer_separation(
     (sx, sy)
 }
 
+/// Steps away from a crowding neighbour, if that keeps the unit within
+/// `hold` cm of `goal`, centre to centre.
 fn nudge_apart_in_melee(
     w: &mut World,
     grid: Option<&AggroGrid>,
     id: EntityId,
     pos: [i32; 3],
     goal: [i32; 3],
-    reach: i32,
+    hold: i32,
     speed: i32,
 ) {
     let (sx, sy) = peer_separation(w, grid, id, pos, None);
@@ -1320,7 +1331,7 @@ fn nudge_apart_in_melee(
         return;
     }
     let cand = [pos[0] + mx, pos[1] + my, pos[2]];
-    if dist2(cand, goal) <= i64::from(reach).pow(2) {
+    if within(dist2(cand, goal), hold) {
         w.move_by(id, mx, my);
         if let (Some(f), Some(u)) = (facing_toward(cand, goal), w.unit_mut(id)) {
             u.facing_deg = f;
@@ -1926,6 +1937,35 @@ mod tests {
     }
 
     #[test]
+    fn an_enemy_closes_to_its_reach_from_the_edge_of_the_larger_body() {
+        use super::Brain;
+        use crate::{Unit, World, dist2, isqrt};
+        use play::EntityId;
+
+        for (radius, body) in [(100, 100), (700, 700), (6, 100)] {
+            let mut w = World::default();
+            let player = Unit::new(EntityId(1), 50_000, [0, 0, 0], false);
+            let mut foe = Unit::new(EntityId(2), 10_000, [2_000, 0, 0], true);
+            foe.body_radius = radius;
+            foe.target = Some(player.id);
+            let mut brain = Brain::new([2_000, 0, 0], vec![], 400);
+            brain.add_threat(player.id, 1);
+            foe.brain = Some(brain);
+            w.units = vec![player, foe];
+            for _ in 0..200 {
+                w.step(&[]);
+            }
+            // 85% of 4 m, and it walks 18 cm a step.
+            let away = isqrt(dist2(w.unit(EntityId(2)).unwrap().position, [0, 0, 0]));
+            let stop = 340 + body;
+            assert!(
+                (stop - 20..=stop).contains(&away),
+                "radius {radius}: {away}"
+            );
+        }
+    }
+
+    #[test]
     fn enemies_separate_and_path_around_each_other() {
         use super::{Brain, NPC_SEPARATION_CM};
         use crate::{AbilityDef, Unit, World, dist2, isqrt};
@@ -1937,10 +1977,10 @@ mod tests {
         w.abilities.push(AbilityDef::instant(strike, 100, 400));
 
         let player = Unit::new(EntityId(1), 50_000, [0, 0, 0], false);
-        let mut f1 = Unit::new(EntityId(2), 10_000, [600, 0, 0], true);
-        let mut f2 = Unit::new(EntityId(3), 10_000, [600, 0, 0], true);
-        f1.brain = Some(Brain::new([600, 0, 0], vec![strike], 400));
-        f2.brain = Some(Brain::new([600, 0, 0], vec![strike], 400));
+        let mut f1 = Unit::new(EntityId(2), 10_000, [700, 0, 0], true);
+        let mut f2 = Unit::new(EntityId(3), 10_000, [700, 0, 0], true);
+        f1.brain = Some(Brain::new([700, 0, 0], vec![strike], 400));
+        f2.brain = Some(Brain::new([700, 0, 0], vec![strike], 400));
         w.units = vec![player, f1, f2];
 
         for _ in 0..80 {
@@ -1958,10 +1998,10 @@ mod tests {
         let mut w2 = World::default();
         w2.abilities.push(AbilityDef::instant(strike, 100, 400));
         let p = Unit::new(EntityId(1), 50_000, [0, 0, 0], false);
-        let mut front = Unit::new(EntityId(2), 10_000, [350, 0, 0], true);
-        let mut back = Unit::new(EntityId(3), 10_000, [480, 0, 0], true);
-        front.brain = Some(Brain::new([350, 0, 0], vec![strike], 400));
-        back.brain = Some(Brain::new([480, 0, 0], vec![strike], 400));
+        let mut front = Unit::new(EntityId(2), 10_000, [450, 0, 0], true);
+        let mut back = Unit::new(EntityId(3), 10_000, [580, 0, 0], true);
+        front.brain = Some(Brain::new([450, 0, 0], vec![strike], 400));
+        back.brain = Some(Brain::new([580, 0, 0], vec![strike], 400));
         w2.units = vec![p, front, back];
 
         for _ in 0..40 {

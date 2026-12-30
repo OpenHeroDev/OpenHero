@@ -13,8 +13,8 @@ use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::{self, CastEvent, Centi, Ms, Pool};
 
 use crate::{
-    AbilityDef, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, Rules, SIGHT_EYE_HEIGHT_CM,
-    Sight, Stats, TICK, TargetRule, Unit, World, dist2, isqrt,
+    AbilityDef, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, Rules, Stats, TICK, TargetRule,
+    Unit, World, isqrt, within,
 };
 
 // --- Constants (whole numbers, deterministic) ----------------------------
@@ -135,6 +135,9 @@ const BODY_HEIGHTS_CM: [i64; 5] = [20, 60, 100, 140, 180];
 /// shooter this is wider than the 8 degrees, which cover only a hand's width
 /// there.
 const BODY_RADIUS_CM: i64 = 50;
+/// How far above a shooter's feet a freely aimed shot starts, in cm. It lies
+/// close to the camera's own height, because the player aims with the camera.
+const AIM_EYE_HEIGHT_CM: i32 = 150;
 
 /// Synthetic ability id used for Bash events and combat log entries.
 pub const BASH_ABILITY_ID: AbilityId = AbilityId(0xBA5B_0001);
@@ -245,7 +248,7 @@ pub(crate) fn line_strikes_body(from: [i32; 3], dir: [i32; 3], feet: [i32; 3]) -
     let [dx, dy, dz] = dir.map(i64::from);
     let ox = i64::from(feet[0] - from[0]);
     let oy = i64::from(feet[1] - from[1]);
-    let rise = i64::from(feet[2] - from[2]) - i64::from(SIGHT_EYE_HEIGHT_CM);
+    let rise = i64::from(feet[2] - from[2]) - i64::from(AIM_EYE_HEIGHT_CM);
     let near2 = BODY_RADIUS_CM * BODY_RADIUS_CM;
     BODY_HEIGHTS_CM.iter().any(|height| {
         let oz = rise + height;
@@ -298,8 +301,11 @@ pub fn block_cost(pool: &Pool) -> Centi {
 impl Unit {
     /// Gives the unit `amount` of its class resource. Focus and Rage pay back
     /// what the unit borrowed for blocks first. Everything that adds to a
-    /// unit's resource goes through here.
+    /// unit's resource goes through here. The dead gain nothing.
     pub fn gain_resource(&mut self, amount: Centi) {
+        if !self.alive() {
+            return;
+        }
         let mut left = amount;
         if self.resource_debt > 0 && is_focus_rage(&self.resource) {
             let paid = self.resource_debt.min(amount.max(0));
@@ -789,11 +795,7 @@ impl World {
             if !in_frontal_arc(me_pos, me_facing, u.position, 45) {
                 continue;
             }
-            if self
-                .sight
-                .as_ref()
-                .is_some_and(|s| s.blocked(me_pos, u.position))
-            {
+            if self.way_blocked(me_pos, u.position) {
                 continue;
             }
             let interruptible_cast = u.caster.activating.is_some_and(|a| a.interruptible);
@@ -1071,9 +1073,7 @@ impl World {
         let scale_pct: i64 = if full {
             160
         } else {
-            let clamped = charge_ms.clamp(MEDIUM_ATTACK_MIN_MS, HEAVY_MELEE_CHARGE_MS);
-            110 + ((clamped - MEDIUM_ATTACK_MIN_MS) as i64 * 35
-                / (HEAVY_MELEE_CHARGE_MS - MEDIUM_ATTACK_MIN_MS) as i64)
+            medium_scale_pct(charge_ms, def.attack == Attack::Ranged)
         };
         self.events.push(Event::Used {
             by: who,
@@ -1226,11 +1226,10 @@ impl World {
         if !me.opposes(tu) {
             return Err(Refusal::InvalidTarget);
         }
-        let d2 = dist2(me.position, tu.position);
-        if reach > 0 && d2 > i64::from(reach).pow(2) {
+        if reach > 0 && !me.reaches(tu, reach) {
             return Err(Refusal::OutOfRange);
         }
-        if min_range > 0 && d2 < i64::from(min_range).pow(2) {
+        if me.too_close(tu, min_range) {
             return Err(Refusal::TooClose);
         }
         if self.sight_to(me, tu) {
@@ -1260,8 +1259,9 @@ impl World {
     }
 
     /// Collects up to `MELEE_CLEAVE_MAX_TARGETS` (3) opposing visible enemies
-    /// inside a 90° frontal arc (`±45°`) within `min(reach, 400 cm)` and `±250 cm`
-    /// vertical elevation. Primary target is nearest the center aim line;
+    /// inside a 90° frontal arc (`±45°`) within `min(reach, 400 cm)` of the edge
+    /// of the larger body, and `±250 cm` vertical elevation.
+    /// Primary target is nearest the center aim line;
     /// up to 2 secondary targets follow. Zero heap allocations.
     pub(crate) fn melee_cleave_targets(
         &self,
@@ -1281,9 +1281,7 @@ impl World {
         let dx = (dir[0] / len2d * 1_000.0).round() as i64;
         let dy = (dir[1] / len2d * 1_000.0).round() as i64;
 
-        let primary_r2 = i64::from(reach).pow(2);
-        let cleave_r2 = i64::from(reach.min(MELEE_CLEAVE_REACH_CM)).pow(2);
-        let min_r2 = i64::from(min_range).pow(2);
+        let cleave_reach = reach.min(MELEE_CLEAVE_REACH_CM);
 
         let mut best: [(i64, i64, EntityId); MELEE_CLEAVE_MAX_TARGETS] =
             [(i64::MAX, i64::MAX, EntityId(0)); MELEE_CLEAVE_MAX_TARGETS];
@@ -1300,10 +1298,11 @@ impl World {
             let ox = i64::from(u.position[0] - me.position[0]);
             let oy = i64::from(u.position[1] - me.position[1]);
             let d2 = ox * ox + oy * oy;
-            if d2 > primary_r2 {
+            let body = me.body_with(u);
+            if !within(d2, reach + body) {
                 continue;
             }
-            if min_range > 0 && d2 < min_r2 {
+            if min_range > 0 && d2 < i64::from(min_range + body).pow(2) {
                 continue;
             }
             let dist = isqrt(d2);
@@ -1340,7 +1339,10 @@ impl World {
 
         let mut final_count = 0usize;
         for i in 0..count {
-            if i > 0 && best[i].1 > cleave_r2 {
+            let near = self
+                .unit(best[i].2)
+                .is_some_and(|u| within(best[i].1, cleave_reach + me.body_with(u)));
+            if i > 0 && !near {
                 continue;
             }
             out[final_count] = Some(best[i].2);
@@ -1385,6 +1387,20 @@ impl World {
             && def.damage > 0
             && def.heal.is_none()
     }
+}
+
+/// How hard a medium attack strikes, in percent of the light one: 110 at the
+/// shortest charge, rising to 145 at the full charge time of the weapon. That
+/// time is [`HEAVY_RANGED_CHARGE_MS`] for a ranged weapon and
+/// [`HEAVY_MELEE_CHARGE_MS`] for any other.
+pub fn medium_scale_pct(charge_ms: Ms, ranged: bool) -> i64 {
+    let full = if ranged {
+        HEAVY_RANGED_CHARGE_MS
+    } else {
+        HEAVY_MELEE_CHARGE_MS
+    };
+    let charged = charge_ms.clamp(MEDIUM_ATTACK_MIN_MS, full) - MEDIUM_ATTACK_MIN_MS;
+    110 + charged as i64 * 35 / (full - MEDIUM_ATTACK_MIN_MS) as i64
 }
 
 /// Checks if a unit is currently holding a block and is within the Perfect Block window.

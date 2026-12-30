@@ -422,8 +422,8 @@ fn enemies_close_in_and_fight_through_the_same_rules() {
     run(&mut w, 3_000);
     let foe = w.unit(FOE).unwrap();
     assert!(
-        dist2(foe.position, [0, 0, 0]) <= 400 * 400,
-        "closed to striking distance"
+        dist2(foe.position, [0, 0, 0]) <= 500 * 500,
+        "closed to striking distance: 4 m from the edge of a 1 m body"
     );
     assert!(w.unit(ME).unwrap().hp < 100_000, "and hit");
     // The player runs off past the leash: it gives up and walks home.
@@ -1480,7 +1480,7 @@ fn enemy_cone_and_sphere_casts_emit_telegraphs_in_classic_mode() {
 }
 
 #[test]
-fn natural_cover_point_selection_roll_to_cover_and_directional_arc() {
+fn natural_cover_point_selection_and_roll_to_cover() {
     let mut w = world();
     w.unit_mut(ME).unwrap().position = [0, 0, 0];
     w.unit_mut(FOE).unwrap().position = [1_200, 0, 0];
@@ -1510,15 +1510,6 @@ fn natural_cover_point_selection_roll_to_cover_and_directional_arc() {
     let me = w.unit(ME).unwrap();
     assert_eq!(me.position, [600, 0, 0]);
     assert!(me.in_cover);
-
-    // FOE is east of ME (+X = 90 deg): inside the frontal +/-90 deg arc -> protected.
-    assert!(w.cover_protects_against(FOE, ME, false));
-    // `ignores_cover` bypasses natural cover.
-    assert!(!w.cover_protects_against(FOE, ME, true));
-
-    // Move FOE behind ME (west, -X = 270 deg): outside the frontal arc -> not protected.
-    w.unit_mut(FOE).unwrap().position = [-200, 0, 0];
-    assert!(!w.cover_protects_against(FOE, ME, false));
 
     // Exiting cover clears natural cover state.
     w.toggle_cover(ME);

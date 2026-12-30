@@ -322,21 +322,15 @@ impl World {
             } => {
                 let inside = match (self.unit(source), self.unit(wearer)) {
                     (Some(a), Some(b)) => {
-                        let d = crate::isqrt(
-                            a.position
-                                .iter()
-                                .zip(b.position.iter())
-                                .map(|(x, y)| i64::from(*x - *y).pow(2))
-                                .sum(),
-                        ) as i32;
-                        // 2: the target is measured to melee distance, so
-                        // the melee reach comes off the distance; 3: the sim
-                        // keeps no ground target point, so it reads as the
-                        // distance to the wearer's center.
+                        // 2: "to melee distance" measures as every range
+                        // does, with the larger body's radius taken off
+                        // (inferred). 1 and 3 measure between the centres. The
+                        // sim keeps no ground target point, so 3 reads as the
+                        // distance to the wearer's centre.
                         let d = if *range_type == 2 {
-                            (d - crate::MELEE_REACH).max(0)
+                            a.gap_cm(b)
                         } else {
-                            d
+                            crate::isqrt(crate::dist2(a.position, b.position)) as i32
                         };
                         min_cm.is_none_or(|m| d >= m) && max_cm.is_none_or(|m| d <= m)
                     }
@@ -837,9 +831,14 @@ impl World {
             refresh: false,
             hit_nobody: false,
         };
-        self.react(by, On::DamageDealt, ctx(on));
+        // A shot can land after its shooter fell, and then nothing of theirs
+        // answers it.
+        let by_lives = self.unit(by).is_some_and(|u| u.alive());
+        if by_lives {
+            self.react(by, On::DamageDealt, ctx(on));
+        }
         self.react(on, On::DamageTaken, ctx(by));
-        if !self.unit(on).is_some_and(|u| u.alive()) {
+        if by_lives && !self.unit(on).is_some_and(|u| u.alive()) {
             self.react(by, On::Kill, ctx(on));
         }
     }
@@ -942,7 +941,9 @@ impl World {
             refresh: false,
             hit_nobody: false,
         };
-        self.react(by, On::HealingDealt, ctx(on));
+        if self.unit(by).is_some_and(|u| u.alive()) {
+            self.react(by, On::HealingDealt, ctx(on));
+        }
         self.react(on, On::HealingTaken, ctx(by));
     }
 }

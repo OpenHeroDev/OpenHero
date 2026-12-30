@@ -234,7 +234,8 @@ mod tests {
         walk(&mut w, 400);
         let foe = w.unit(FOE).unwrap();
         assert!(foe.position[0] > 500, "past the wall: {:?}", foe.position);
-        assert!(dist2(foe.position, [1_000, 0, 0]) <= 400 * 400);
+        // Its strikes reach 4 m from the edge of a body 1 m in radius.
+        assert!(dist2(foe.position, [1_000, 0, 0]) <= 500 * 500);
         assert!(*searches.lock().unwrap() <= 4, "it does not ask every step");
     }
 
