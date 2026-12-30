@@ -97,8 +97,6 @@ pub enum FullReason {
     LostOutput,
     /// The background color changed.
     Background,
-    /// Cached or filtered pictures were drawn along with the frame.
-    CachedPictures,
     /// The host gave a rectangle that lies off the stage, or it gave one while
     /// the frame also uses a texture that was written.
     GivenRect,
@@ -408,7 +406,6 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         &self,
         clear: Color,
         commands: &CommandList,
-        has_cache_entries: bool,
         given: Option<[u32; 4]>,
     ) -> Damage {
         let Some((drawn_clear, drawn)) = &self.drawn_frame else {
@@ -418,7 +415,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             return Damage::Full(FullReason::Background);
         }
         let (width, height) = (self.target.width(), self.target.height());
-        let is_unchanged = || !has_cache_entries && drawn.draws_the_same(commands);
+        let is_unchanged = || drawn.draws_the_same(commands);
 
         if !self.uses_regions {
             if is_unchanged() {
@@ -426,7 +423,6 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             }
             let part = match given {
                 Some(rect) => clamp_damage_rect(rect, width, height),
-                None if has_cache_entries => None,
                 None => compute_damage_rect(drawn, commands, width, height),
             };
             return part.map_or(Damage::Full(FullReason::OldRules), Damage::Part);
@@ -443,9 +439,6 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             }
             return clamp_damage_rect(rect, width, height)
                 .map_or(Damage::Full(FullReason::GivenRect), Damage::Part);
-        }
-        if has_cache_entries {
-            return Damage::Full(FullReason::CachedPictures);
         }
         changed_area(drawn, commands, &self.written_textures, width, height)
     }
@@ -937,7 +930,18 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         let target_w = self.target.width();
         let target_h = self.target.height();
         let given = self.damage_rect.take();
-        let damage = self.frame_damage(clear, &commands, !cache_entries.is_empty(), given);
+        // The cached and filtered pictures that come with the frame are written
+        // below. Only the places that show them have to be drawn again.
+        for entry in &cache_entries {
+            self.note_written(&entry.handle);
+        }
+        let damage = match self.frame_damage(clear, &commands, given) {
+            // The movie counts on these pictures being drawn now, even when
+            // nothing on the stage shows them yet. One pixel stands in for a
+            // frame.
+            Damage::Nothing if !cache_entries.is_empty() => Damage::Part([0, 0, 1, 1]),
+            damage => damage,
+        };
         let wrote_textures = !self.written_textures.is_empty();
         self.written_textures.clear();
         let (effective_damage, full_reason) = match damage {

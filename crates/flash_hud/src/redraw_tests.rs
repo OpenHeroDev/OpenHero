@@ -1707,7 +1707,7 @@ mod small_damage {
     use ruffle_render::commands::{CommandHandler, CommandList};
     use ruffle_render::filters::Filter;
     use ruffle_render::quality::StageQuality;
-    use ruffle_render_wgpu::backend::FullReason;
+    use ruffle_render_wgpu::backend::{DrawnFrame, FullReason};
 
     use super::compared::*;
 
@@ -1830,6 +1830,56 @@ mod small_damage {
                     .apply_filter(other, (0, 0), PICTURE, picture.clone(), (0, 0), blur);
             compared.draw_part("filtered into", &scene);
             assert!(before != compared.picture(), "the filter did nothing");
+        });
+    }
+
+    /// A cached or filtered picture that changes comes along with the frame.
+    #[test]
+    fn a_cached_picture_is_drawn_again_where_it_is_shown() {
+        use ruffle_render::backend::BitmapCacheEntry;
+        at_each_quality(|compared| {
+            let picture = compared.new_picture(0);
+            let blur = Filter::BlurFilter(swf::BlurFilter {
+                blur_x: swf::Fixed16::from_f32(4.0),
+                blur_y: swf::Fixed16::from_f32(4.0),
+                flags: swf::BlurFilterFlags::from_passes(1),
+            });
+            let entry = |step: u32, filters: Vec<Filter>| BitmapCacheEntry {
+                handle: picture.clone(),
+                commands: list(|c| rect(c, tint(step, 255), [3.0, 3.0, 9.0, 9.0])),
+                clear: Color::from_rgba(0),
+                filters,
+            };
+            let shown = over_a_change(0, |c| picture_at(c, &picture, 210.0, 210.0));
+            let hidden = over_a_change(0, |_| {});
+            compared.draw_full("the first frame", &shown);
+            for (step, filters) in [(1, vec![]), (2, vec![blur.clone()]), (3, vec![blur.clone()])] {
+                let before = compared.picture();
+                // The renderer of the reference reads the same texture.
+                compared.part.submit_frame(
+                    compared.clear,
+                    shown.clone(),
+                    vec![entry(step, filters)],
+                );
+                let drawn = compared.part.take_drawn_frame();
+                let Some(DrawnFrame::Part([_, _, width, height])) = drawn else {
+                    panic!("step {step} drew {drawn:?}");
+                };
+                assert!(width < 64 && height < 64, "{width} by {height}");
+                assert_eq!(compared.draw("shown", &shown), None);
+                assert!(before != compared.picture(), "step {step} changed nothing");
+            }
+            // It is drawn while nothing shows it, and is right once it is shown.
+            compared.draw("taken away", &hidden);
+            compared
+                .part
+                .submit_frame(compared.clear, hidden.clone(), vec![entry(9, vec![blur])]);
+            assert_eq!(
+                compared.part.take_drawn_frame(),
+                Some(DrawnFrame::Part([0, 0, 1, 1]))
+            );
+            compared.draw("still away", &hidden);
+            compared.draw_part("shown again", &shown);
         });
     }
 
