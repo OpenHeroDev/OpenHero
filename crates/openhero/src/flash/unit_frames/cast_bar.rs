@@ -265,6 +265,11 @@ impl CastBar {
         }
     }
 
+    /// Whose casts the bar shows.
+    pub(crate) fn unit(&self) -> CastUnit {
+        self.unit
+    }
+
     fn name_box(sides: &Sides, colour: [u8; 3]) -> TextBox {
         TextBox {
             align: sides.name_align,

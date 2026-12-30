@@ -841,6 +841,18 @@ impl Nameplates {
         self.plate(id).map(|plate| plate.height)
     }
 
+    /// The plates on the screen: each one's entity, the height of its anchor in
+    /// metres and what it shows.
+    pub(crate) fn shown(&self) -> impl Iterator<Item = (Entity, f32, &NameplateView)> {
+        self.plates
+            .values()
+            .filter(|plate| plate.shown)
+            .filter_map(|plate| {
+                let surface = plate.surface.as_ref()?;
+                Some((surface.entity, plate.height, &plate.view))
+            })
+    }
+
     fn plate(&self, id: u64) -> Option<&Plate> {
         self.plates
             .get(&plate_id(id)?)

@@ -15,6 +15,8 @@ The code is in `crates/openhero/src/flash/unit_frames/`. Each statement about SW
 5. **The mouse.** The cast bars and nameplates never take the mouse. OpenHero still targets units in the world in its own way.
 6. **Comparison switch.** `OPENHERO_FLASH_UNIT_FRAMES=1` draws the old Flash windows and nameplates instead of the Bevy ones. It is temporary. The Flash nameplate movie starts only with this switch. The scripts of the Flash cast bars run in both cases.
 
+`OPENHERO_LOG_UNIT_FRAMES=1` writes every visible cast bar and nameplate to the log ten times a second.
+
 ## Windows
 
 | Window | Size | Default anchor, x, y | Default scale | On by default |

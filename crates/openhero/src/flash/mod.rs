@@ -1197,6 +1197,7 @@ impl Plugin for FlashHudPlugin {
                 unit_frames::material::FrameKitPlugin,
                 unit_frames::cast_bar::CastBarPlugin,
                 unit_frames::nameplates::NameplatePlugin,
+                unit_frames::trace::TracePlugin,
             ));
         }
         app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())

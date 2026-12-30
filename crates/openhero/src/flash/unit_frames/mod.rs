@@ -15,6 +15,7 @@ pub(crate) mod layout;
 pub(crate) mod material;
 pub(crate) mod nameplates;
 pub(crate) mod text;
+pub(crate) mod trace;
 
 /// One of SWTOR's windows that is drawn here. The profile keeps each window's
 /// options under its [`bucket`](WindowId::bucket) name.
