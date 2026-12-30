@@ -176,6 +176,8 @@ mod loot {
 }
 
 #[cfg(test)]
+mod blaster_render_tests;
+#[cfg(test)]
 mod character_shader_tests;
 mod combat_flash;
 #[cfg(unix)]

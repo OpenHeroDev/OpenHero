@@ -5143,6 +5143,7 @@ dependencies = [
  "serde_json",
  "sim",
  "store",
+ "swtor_combat_data",
  "swtor_prep",
  "swtor_world_facade",
  "tor_vfs",
