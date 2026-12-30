@@ -410,8 +410,27 @@ impl Run {
 
     /// The caster bone of an effect or projectile command, found as
     /// [`Run::target_bone`] finds the target bone.
+    ///
+    /// Both guns call the tip of their barrel `fx_muzzle`, and the command's
+    /// role says which gun it means. A body keeps the points of its off-hand
+    /// weapon under names that end in `_offhand`. That name comes first in the
+    /// list, and the plain one follows for a body with one weapon only.
     pub fn caster_bone(&self, cmd: &epp::PlayFx) -> Option<String> {
-        self.bone(cmd.caster_bone_var.as_deref(), cmd.caster_bone.as_deref())
+        let bone = self.bone(cmd.caster_bone_var.as_deref(), cmd.caster_bone.as_deref())?;
+        let off_hand = matches!(
+            cmd.fx_caster_role,
+            Some(epp::ActorRole::CasterSecondaryRanged | epp::ActorRole::CasterSecondaryMelee)
+        );
+        let on_weapon = |b: &str| b.to_ascii_lowercase().starts_with("fx_");
+        if !off_hand || !on_weapon(&bone) {
+            return Some(bone);
+        }
+        let own = crate::fx::bone_list(&bone)
+            .into_iter()
+            .map(|b| format!("{b}_offhand"))
+            .collect::<Vec<_>>()
+            .join(",");
+        Some(format!("{own},{bone}"))
     }
 
     /// The target bone of an effect or projectile command. A command that
@@ -1626,6 +1645,62 @@ mod tests {
             // The chest has six of the ten chances and the left hip has one.
             assert!(count("vfx_chest") > 2 * count("vfx_hip_left"));
         }
+    }
+
+    #[test]
+    fn the_off_hand_gun_fires_from_its_own_muzzle() {
+        let mut cmd = bolt(5, "attackBolt");
+        cmd.caster_bone = Some("fx_muzzle".into());
+        let run = Run::new(&burst());
+        cmd.fx_caster_role = Some(epp::ActorRole::CasterPrimaryRanged);
+        assert_eq!(run.caster_bone(&cmd).as_deref(), Some("fx_muzzle"));
+        cmd.fx_caster_role = Some(epp::ActorRole::CasterSecondaryRanged);
+        let both = Some("fx_muzzle_offhand,fx_muzzle");
+        assert_eq!(run.caster_bone(&cmd).as_deref(), both);
+        cmd.caster_bone = Some("leftweapon".into());
+        assert_eq!(run.caster_bone(&cmd).as_deref(), Some("leftweapon"));
+    }
+
+    /// Flurry of Bolts fires its left gun at the note of the left hand (50).
+    /// Both the bolt and the muzzle flash play on that gun. Only the bolt names
+    /// a bone.
+    #[test]
+    fn flurry_of_bolts_fires_both_guns() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let fields = catalog
+            .fields_by_name(&install, "epp.flurry.ranged.fob_2018")
+            .expect("the script");
+        let script = epp::read(&fields.fields);
+        let guns = |note: u32| {
+            let mut run = Run::new(&script);
+            run.add_result(EffResult(1));
+            run.start(&script, &Context::default());
+            run.caster_note(&script, &Context::default(), note)
+                .into_iter()
+                .filter_map(|o| match o {
+                    Output::Effect(i) if script.effects[i].fx.contains("blasterfire") => {
+                        let cmd = &script.effects[i];
+                        Some((cmd.fx_caster_role, run.caster_bone(cmd)))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (right, left) = (
+            Some(epp::ActorRole::CasterPrimaryRanged),
+            Some(epp::ActorRole::CasterSecondaryRanged),
+        );
+        let muzzle = |names: &str| Some(names.to_string());
+        assert_eq!(guns(49), [(right, muzzle("fx_muzzle")), (right, None)]);
+        assert_eq!(
+            guns(50),
+            [(left, muzzle("fx_muzzle_offhand,fx_muzzle")), (left, None)]
+        );
     }
 
     #[test]

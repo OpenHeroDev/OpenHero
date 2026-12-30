@@ -600,6 +600,16 @@ fn weapon_bone(role: Option<fmt_swtor::gom::epp::ActorRole>) -> Option<&'static 
     }
 }
 
+/// The muzzle an effect on the caster's off-hand gun plays at when its command
+/// names no bone, such as the muzzle flash. The effect's own nodes say
+/// `fx_muzzle`, which is a point of the gun they play on. On a body that name is
+/// the main gun's. A body with one gun uses that gun's muzzle.
+fn off_hand_muzzle(role: Option<fmt_swtor::gom::epp::ActorRole>) -> Option<String> {
+    (role == Some(fmt_swtor::gom::epp::ActorRole::CasterSecondaryRanged))
+        .then(|| weapon_bone(role).map(str::to_string))
+        .flatten()
+}
+
 fn is_range_gated_look(plan: &ScriptPlan) -> bool {
     let Some(gate) = &plan.gate else {
         return false;
@@ -1559,7 +1569,15 @@ fn apply(
                 let (cb, tb) = if is_projectile {
                     (None, rolled_bone)
                 } else {
-                    (begun.caster_bone, begun.target_bone.or(rolled_bone))
+                    (
+                        begun
+                            .caster_bone
+                            .or_else(|| off_hand_muzzle(cmd.fx_caster_role)),
+                        begun
+                            .target_bone
+                            .or(rolled_bone)
+                            .or_else(|| off_hand_muzzle(cmd.fx_target_role)),
+                    )
                 };
                 fx.commands.queue(move |world: &mut World| {
                     if let Some(mut inst) = world.get_mut::<FxInstance>(ent) {
@@ -2517,6 +2535,16 @@ mod tests {
         assert!(!stopped("epp.shots.offhand", 0.3, 2), "the other hand");
         assert!(!stopped("epp.shots", 0.0, 2), "an area attack");
         assert!(!stopped("epp.shots", 0.3, 1), "one volley");
+    }
+
+    #[test]
+    fn the_flash_of_the_off_hand_gun_is_at_its_own_muzzle() {
+        use fmt_swtor::gom::epp::ActorRole;
+        let of = |role| off_hand_muzzle(Some(role));
+        let left = Some("fx_muzzle_offhand".to_string());
+        assert_eq!(of(ActorRole::CasterSecondaryRanged), left);
+        assert_eq!(of(ActorRole::CasterPrimaryRanged), None);
+        assert_eq!(of(ActorRole::Caster), None);
     }
 
     #[test]
