@@ -2109,12 +2109,30 @@ pub struct PendingKitSound {
 pub struct PendingFxSound {
     pub event_key: String,
     pub switches: Vec<(u32, u32)>,
-    pub ev: viewer_bodies::fx::AttenuatedSoundEvent,
+    /// Everyone who asked for it so far, each with what stopped it before it
+    /// was ready to play.
+    pub asked: Vec<(
+        viewer_bodies::fx::AttenuatedSoundEvent,
+        Option<StoppedEarly>,
+    )>,
     pub plan: Vec<swtor_world::sfx::EventLayer>,
-    /// What stopped it before it was ready to play.
-    pub stopped: Option<StoppedEarly>,
     #[allow(clippy::type_complexity)]
     pub task: bevy::tasks::Task<Vec<Vec<(swtor_world::sfx::SoundRef, Option<Vec<u8>>)>>>,
+}
+
+/// The most who wait for one sound while it is decoded.
+const MOST_WAITING: usize = 8;
+
+impl PendingFxSound {
+    /// Lets `ev` play the sound too once it is decoded. Several hits of the
+    /// same kind can land before the first is ready.
+    fn also(&mut self, ev: viewer_bodies::fx::AttenuatedSoundEvent) {
+        self.asked
+            .retain(|(_, stopped)| *stopped != Some(StoppedEarly::All));
+        if self.asked.len() < MOST_WAITING {
+            self.asked.push((ev, None));
+        }
+    }
 }
 
 /// How much of a sound was stopped while it was still being decoded.
@@ -2752,21 +2770,25 @@ pub fn play_fx_sounds(
                         cached_layers.len()
                     );
                 }
-                let to_play: Vec<viewer_music::sfx::CachedFxLayer> = match p.stopped {
-                    None => cached_layers.clone(),
-                    Some(StoppedEarly::All) => Vec::new(),
-                    Some(StoppedEarly::Loops) => cached_layers
-                        .iter()
-                        .filter(|l| !matches!(l.repeat, swtor_world::sfx::Repeat::Forever { .. }))
-                        .cloned()
-                        .collect(),
-                };
-                if !to_play.is_empty() {
-                    just_started.push(p.ev.clone());
+                for (ev, stopped) in std::mem::take(&mut p.asked) {
+                    let to_play: Vec<viewer_music::sfx::CachedFxLayer> = match stopped {
+                        None => cached_layers.clone(),
+                        Some(StoppedEarly::All) => Vec::new(),
+                        Some(StoppedEarly::Loops) => cached_layers
+                            .iter()
+                            .filter(|l| {
+                                !matches!(l.repeat, swtor_world::sfx::Repeat::Forever { .. })
+                            })
+                            .cloned()
+                            .collect(),
+                    };
+                    if to_play.is_empty() {
+                        continue;
+                    }
                     spawn_fx_layers(
                         &mut commands,
                         &to_play,
-                        &p.ev,
+                        &ev,
                         tune.effects_volume,
                         app_now,
                         &mut count,
@@ -2778,6 +2800,7 @@ pub fn play_fx_sounds(
                         collision,
                         player_id,
                     );
+                    just_started.push(ev);
                 }
                 if p.switches.is_empty() {
                     sounds.fx_layers.insert(p.event_key.clone(), cached_layers);
@@ -2845,10 +2868,13 @@ pub fn play_fx_sounds(
                     }
                 }
                 for (_, mut p) in &mut pending {
-                    let how =
-                        stops_early(&ev, &stops, &p.ev, p.plan.iter().map(|l| l.path.as_slice()));
-                    if how.is_some() && p.stopped != Some(StoppedEarly::All) {
-                        p.stopped = how;
+                    let PendingFxSound { asked, plan, .. } = &mut *p;
+                    for (asked, stopped) in asked {
+                        let paths = plan.iter().map(|l| l.path.as_slice());
+                        let how = stops_early(&ev, &stops, asked, paths);
+                        if how.is_some() && *stopped != Some(StoppedEarly::All) {
+                            *stopped = how;
+                        }
                     }
                 }
                 if let Some(owner) = ev.owner {
@@ -3131,15 +3157,12 @@ pub fn play_fx_sounds(
                 }
                 continue;
             }
-            // Skip duplicate in-flight decode for the same event key + switches.
+            // Join an in-flight decode of the same event key + switches.
             if let Some((_, mut p)) = pending
                 .iter_mut()
                 .find(|(_, p)| p.event_key == key && p.switches == switches)
             {
-                // One already stopped gives its place to the new one.
-                if p.stopped.take().is_some() {
-                    p.ev = ev;
-                }
+                p.also(ev);
                 continue;
             }
             let refs: Vec<Vec<swtor_world::sfx::SoundRef>> =
@@ -3159,9 +3182,8 @@ pub fn play_fx_sounds(
             commands.spawn(PendingFxSound {
                 event_key: key,
                 switches,
-                ev,
+                asked: vec![(ev, None)],
                 plan,
-                stopped: None,
                 task,
             });
         }
@@ -3356,6 +3378,10 @@ pub struct CombatLoopSound {
     pub kind: viewer_bodies::driven::LoopKind,
 }
 
+/// The sound a voice made last (see `CombatSoundEvent::voice`).
+#[derive(Component)]
+pub struct CombatVoice(pub Entity);
+
 /// Drains `viewer_bodies::driven::CombatSoundQueue` and plays 3D-attenuated
 /// combat and footstep Wwise events (including looping saber hum and saberlock
 /// clash loops).
@@ -3382,7 +3408,10 @@ pub fn play_combat_sounds(
         (Entity, Option<&viewer_music::sfx::ActiveVoiceMeta>),
         With<viewer_music::sfx::AbilitySound>,
     >,
-    loops: Query<(Entity, &CombatLoopSound)>,
+    (loops, voices): (
+        Query<(Entity, &CombatLoopSound)>,
+        Query<(Entity, &CombatVoice)>,
+    ),
     mut rng: Local<u64>,
     mut bags: Local<std::collections::HashMap<String, Vec<usize>>>,
     mut last_pick: Local<std::collections::HashMap<String, usize>>,
@@ -3577,6 +3606,14 @@ pub fn play_combat_sounds(
         if vol <= 0.0002 {
             continue;
         }
+        if let Some(voice) = ev.voice {
+            for (ent, _) in voices.iter().filter(|(_, v)| v.0 == voice) {
+                commands.entity(ent).try_despawn();
+                let before = active_voices.len();
+                active_voices.retain(|(e, ..)| *e != ent);
+                count = count.saturating_sub(before - active_voices.len());
+            }
+        }
         let priority =
             classify_combat_voice_priority(is_loco, ev.start_loop.is_some(), dist, reach);
         if !ensure_voice_slot(&mut commands, &mut active_voices, &mut count, priority, vol) {
@@ -3669,6 +3706,9 @@ pub fn play_combat_sounds(
                 ))
                 .id()
         };
+        if let Some(voice) = ev.voice {
+            commands.entity(spawned).insert(CombatVoice(voice));
+        }
         active_voices.push((
             spawned,
             priority,
@@ -7043,6 +7083,75 @@ mod script_selection_tests {
             Some(StoppedEarly::Loops)
         );
         assert_eq!(stops_early(&ended(other), &[], &sound, none()), None);
+    }
+
+    #[test]
+    fn hits_that_land_while_their_sound_is_decoded_all_wait_for_it() {
+        use viewer_bodies::fx::AttenuatedSoundEvent;
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
+        let ev = |id| AttenuatedSoundEvent {
+            start_event: "Play_hit".into(),
+            source_entity: Some(EntityId(id)),
+            ..AttenuatedSoundEvent::stop_only(String::new(), 0.0)
+        };
+        let mut pending = PendingFxSound {
+            event_key: "play_hit".into(),
+            switches: Vec::new(),
+            asked: vec![(ev(1), None)],
+            plan: Vec::new(),
+            task: bevy::tasks::AsyncComputeTaskPool::get().spawn(async { Vec::new() }),
+        };
+        pending.also(ev(2));
+        let who = |p: &PendingFxSound| -> Vec<_> {
+            p.asked
+                .iter()
+                .filter_map(|(e, _)| e.source_entity)
+                .collect()
+        };
+        assert_eq!(who(&pending), [EntityId(1), EntityId(2)]);
+        // One already stopped gives its place away.
+        pending.asked[0].1 = Some(StoppedEarly::All);
+        pending.also(ev(3));
+        assert_eq!(who(&pending), [EntityId(2), EntityId(3)]);
+        for id in 4..40 {
+            pending.also(ev(id));
+        }
+        assert_eq!(pending.asked.len(), MOST_WAITING);
+    }
+
+    #[test]
+    fn a_voice_cuts_off_its_own_last_sound_only() {
+        use viewer_bodies::driven::{CombatSoundEvent, CombatSoundQueue};
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>()
+            .init_resource::<Assets<viewer_music::sfx::ScaledAudio>>()
+            .init_resource::<CombatSoundQueue>()
+            .init_resource::<Time>()
+            .add_systems(Update, play_combat_sounds);
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<AudioSource>>()
+            .add(AudioSource {
+                bytes: Vec::new().into(),
+            });
+        let event = swtor_combat_data::combat_audio::SABER_SCORCH;
+        let mut sounds = viewer_music::sfx::AbilitySounds::default();
+        sounds
+            .by_event
+            .insert(event.to_ascii_lowercase(), vec![handle]);
+        app.insert_resource(sounds);
+        let blades = [(); 2].map(|()| app.world_mut().spawn_empty().id());
+        for (blade, playing) in [(0, 1), (0, 1), (1, 2), (1, 2)] {
+            let sound = CombatSoundEvent::one_shot(event, Vec3::X, 0.3).with_voice(blades[blade]);
+            app.world_mut()
+                .resource_mut::<CombatSoundQueue>()
+                .0
+                .push(sound);
+            app.update();
+            let world = app.world_mut();
+            let mut heard = world.query::<&CombatVoice>();
+            assert_eq!(heard.iter(world).count(), playing);
+        }
     }
 
     #[test]

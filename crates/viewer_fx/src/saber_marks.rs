@@ -20,6 +20,10 @@
 //!   orange to nothing in [`GLOW_SECS`].
 //! - A mark goes at once when the model it is on goes, as a door does when it
 //!   opens.
+//! - A blade that lays a strip sounds as well, at most every
+//!   [`SOUND_SECS`], and each sound cuts off the blade's last one. KJK times
+//!   its wall sound so. A blade that rests on a surface lays no strip and is
+//!   not heard.
 //!
 //! The two textures are made here, so no game file is needed for them.
 
@@ -32,9 +36,10 @@ use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use swtor_combat_data::combat_audio::{SABER_SCORCH, SABER_SCORCH_GAIN};
 use swtor_world::collision::{Collision, Surface};
 use viewer::{MainCamera, Walk, area_to_bevy, bevy_to_area};
-use viewer_bodies::driven::WeaponFxAnchor;
+use viewer_bodies::driven::{CombatSoundEvent, CombatSoundQueue, WeaponFxAnchor};
 
 /// How far a lit blade reaches from the hilt's `fx_saber` point, in metres.
 pub const BLADE_LENGTH: f32 = 1.0;
@@ -43,6 +48,11 @@ pub const BURN_SECS: f32 = 10.0;
 const BURN_FADE_SECS: f32 = 2.0;
 /// How long a glow lasts.
 pub const GLOW_SECS: f32 = 1.5;
+/// The least time between two sounds of one blade.
+const SOUND_SECS: f32 = 0.1;
+/// How far off its surface a burn sounds, so that the wall it is on does not
+/// muffle it, in metres.
+const SOUND_OFF: f32 = 0.25;
 /// Half the width of a strip, in metres. The textures fade out well inside
 /// it.
 const HALF_WIDTH: f32 = 0.05;
@@ -110,6 +120,10 @@ struct Blade {
     pose: Option<(Vec3, Vec3)>,
     lit_secs: f32,
     contact: Option<Contact>,
+    /// Where it laid a strip that has not been heard yet.
+    burned: Option<Vec3>,
+    /// When it last sounded.
+    sounded: Option<f32>,
 }
 
 /// The two mesh entities the marks are drawn with.
@@ -190,6 +204,17 @@ impl SaberMarks {
         self.blades.insert(blade, state);
     }
 
+    /// Where `blade` is to sound now, if it has burned something.
+    fn sound(&mut self, blade: Entity, now: f32) -> Option<Vec3> {
+        let blade = self.blades.get_mut(&blade)?;
+        let at = blade.burned.take()?;
+        if blade.sounded.is_some_and(|last| now - last < SOUND_SECS) {
+            return None;
+        }
+        blade.sounded = Some(now);
+        Some(at)
+    }
+
     /// One trace of a blade.
     fn touch(&mut self, blade: &mut Blade, (hilt, tip): (Vec3, Vec3), now: f32, area: &Collision) {
         let hit = area.segment_hit(bevy_to_area(hilt), bevy_to_area(tip));
@@ -224,6 +249,7 @@ impl SaberMarks {
             return;
         }
         let edge = self.strip(&last, (at, normal, hit.surface), None, now, area);
+        blade.burned = Some(at + normal * SOUND_OFF);
         blade.contact = Some(Contact {
             run: last.run + moved.length(),
             edge,
@@ -424,6 +450,7 @@ pub fn burn_marks(
     game: Option<Res<viewer::Game>>,
     walk: Option<Res<Walk>>,
     mut state: ResMut<SaberMarks>,
+    mut sounds: Option<ResMut<CombatSoundQueue>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -473,6 +500,12 @@ pub fn burn_marks(
                 }
                 let tip = place.transform_point(Vec3::Y * BLADE_LENGTH);
                 state.swing(entity, (hilt, tip), now, time.delta_secs(), area);
+                if let Some(at) = state.sound(entity, now)
+                    && let Some(sounds) = sounds.as_deref_mut()
+                {
+                    let sound = CombatSoundEvent::one_shot(SABER_SCORCH, at, SABER_SCORCH_GAIN);
+                    sounds.0.push(sound.with_voice(entity));
+                }
             }
             // A blade put out mid-drag still ends its mark in a point.
             let out: Vec<Entity> = state
@@ -996,6 +1029,24 @@ mod tests {
         assert!(app.world().resource::<SaberMarks>().is_empty());
         sweep(&mut app);
         assert_eq!(shown(&mut app), 2, "marks come back in the next area");
+    }
+
+    #[test]
+    fn a_blade_sounds_while_it_burns_and_not_while_it_rests() {
+        let area = wall();
+        let mut marks = SaberMarks::default();
+        let blade = Entity::PLACEHOLDER;
+        let mut heard = Vec::new();
+        for i in 0..=120 {
+            let now = i as f32 / 60.0;
+            // A drag of one second, and a second at rest.
+            let hilt = Vec3::new(0.3, 1.0, -1.0 + 2.0 * now.min(1.0));
+            marks.swing(blade, (hilt, hilt + Vec3::X), now, 1.0 / 60.0, &area);
+            heard.extend(marks.sound(blade, now).map(|_| now));
+        }
+        assert!((8..=11).contains(&heard.len()), "{heard:?}");
+        assert!(heard.windows(2).all(|w| w[1] - w[0] >= SOUND_SECS - 1e-4));
+        assert!(heard.iter().all(|t| *t <= 1.1), "{heard:?}");
     }
 
     #[test]

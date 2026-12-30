@@ -699,6 +699,8 @@ pub struct CombatSoundEvent {
     pub owner: Option<EntityId>,
     pub start_loop: Option<(EntityId, LoopKind)>,
     pub stop_loop: Option<(EntityId, LoopKind)>,
+    /// What makes the sound, where its next sound cuts this one off.
+    pub voice: Option<Entity>,
 }
 
 impl CombatSoundEvent {
@@ -710,7 +712,14 @@ impl CombatSoundEvent {
             owner: None,
             start_loop: None,
             stop_loop: None,
+            voice: None,
         }
+    }
+
+    /// Cuts off the sound that `voice` made last.
+    pub fn with_voice(mut self, voice: Entity) -> Self {
+        self.voice = Some(voice);
+        self
     }
 
     pub fn with_owner(mut self, owner: EntityId) -> Self {
@@ -732,6 +741,7 @@ impl CombatSoundEvent {
             owner: Some(owner),
             start_loop: Some((owner, kind)),
             stop_loop: None,
+            voice: None,
         }
     }
 
@@ -743,6 +753,7 @@ impl CombatSoundEvent {
             owner: Some(owner),
             start_loop: None,
             stop_loop: Some((owner, kind)),
+            voice: None,
         }
     }
 }

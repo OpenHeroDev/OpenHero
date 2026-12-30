@@ -43,6 +43,7 @@ use viewer_bodies::SkinnedBody;
 use viewer_bodies::driven::{Driven, HIT_DELAY, WeaponFxAnchor};
 use viewer_bodies::fx::{FxId, ability_launches_projectile};
 
+use crate::saber_hits::SaberHits;
 use crate::saber_marks::{BLADE_LENGTH, band, glow_colour, noise, paint};
 
 /// How long a cut lasts, and how much of its end it fades over.
@@ -57,7 +58,7 @@ const LATE: f32 = 0.4;
 /// How long a blade is followed once it has met the body.
 const SWEEP: f32 = 0.2;
 /// How long an attacker's body has to start its clip.
-const SETTLE: f32 = 0.1;
+pub(crate) const SETTLE: f32 = 0.1;
 /// How near the blade's middle line skin has to be to be cut, in metres.
 const TOUCH: f32 = 0.06;
 /// How far a blade is slid to reach a target the attack hit but the blade
@@ -188,7 +189,7 @@ impl BodyMarks {
     /// Takes in the events of the sim's last step. Blocked, parried, dodged
     /// and missed blows have events of their own and leave no cut, and
     /// neither does a thrown lightsaber.
-    fn note(&mut self, world: &sim::World) {
+    fn note(&mut self, world: &sim::World, hits: &mut SaberHits) {
         let melee = |ability| {
             world.ability(ability).is_some_and(|def| {
                 def.attack == sim::resolve::Attack::Melee
@@ -222,6 +223,7 @@ impl BodyMarks {
                     });
                     if swung {
                         self.strike(by, on);
+                        hits.strike(by, on);
                     }
                 }
                 sim::Event::Blocked { by, on, .. }
@@ -259,16 +261,16 @@ impl BodyMarks {
 pub fn note_strikes(
     game: Option<Res<Game>>,
     mut marks: ResMut<BodyMarks>,
+    mut hits: ResMut<SaberHits>,
     mut seen: Local<Option<Ms>>,
 ) {
     let Some(game) = game else {
         return;
     };
-    // A conversation stops the sim and leaves its last events standing.
-    if seen.replace(game.world.now) != Some(game.world.now)
-        && game.menu.gameplay.graphics.saber_marks
-    {
-        marks.note(&game.world);
+    // A conversation stops the sim and leaves its last events standing. The
+    // hits are heard with the marks off too, and `mark_bodies` drops the rest.
+    if seen.replace(game.world.now) != Some(game.world.now) {
+        marks.note(&game.world, &mut hits);
     }
 }
 
@@ -285,7 +287,7 @@ fn swinging(def: &sim::AbilityDef, used: Ms, now: Ms) -> bool {
 /// When the blow of the ability clip `driven` is playing lands, in seconds
 /// from now. A blow that was due already, such as a later one of a channel,
 /// lands now. `None` when no such clip plays, or it does not say.
-fn lands_in(driven: Option<&Driven>) -> Option<f32> {
+pub(crate) fn lands_in(driven: Option<&Driven>) -> Option<f32> {
     let driven = driven?;
     let pose = driven.pose.as_ref()?;
     let playing = [&pose.full, &pose.upper]
@@ -641,7 +643,7 @@ pub fn mark_bodies(
     mut commands: Commands,
     time: Res<Time>,
     game: Option<Res<Game>>,
-    mut state: ResMut<BodyMarks>,
+    (mut state, mut hits): (ResMut<BodyMarks>, ResMut<SaberHits>),
     bodies: Bodies,
     camera: Query<&GlobalTransform, With<viewer::MainCamera>>,
     alive: Query<(), With<Mesh3d>>,
@@ -712,6 +714,7 @@ pub fn mark_bodies(
     pass_through(
         &mut commands,
         state,
+        &mut hits,
         (now, time.delta_secs()),
         eye,
         &bodies,
@@ -801,6 +804,7 @@ fn begin(state: &mut BodyMarks, blade: Entity, met: &Skin, joints: &[Mat4], alon
 fn pass_through(
     commands: &mut Commands,
     state: &mut BodyMarks,
+    hits: &mut SaberHits,
     (now, frame): (f32, f32),
     eye: Option<Vec3>,
     bodies: &Bodies,
@@ -898,6 +902,9 @@ fn pass_through(
                 None => {
                     let path = begin(state, blade, &met, &joints, tip - hilt);
                     let mesh = cut_mesh(&shown, &path).map(|mesh| (path.cut, mesh));
+                    if let Some((by, ..)) = looks.iter().find(|(_, b, _)| *b == blade) {
+                        hits.pass(*by, id);
+                    }
                     state.passes.push(Pass {
                         on: id,
                         path,
@@ -1313,7 +1320,7 @@ mod tests {
             absorbed: 0,
         };
         let blows = |world: &sim::World, marks: &mut BodyMarks| {
-            marks.note(world);
+            marks.note(world, &mut SaberHits::default());
             std::mem::take(&mut marks.blows).len()
         };
 

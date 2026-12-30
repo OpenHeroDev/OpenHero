@@ -102,6 +102,17 @@ pub const SABER_CUTS: [CutSound; 4] = [
     },
 ];
 
+/// The layers of a lightsaber that touches a body with no hit sound of the
+/// game's own: those of the critical impact in [`SABER_CUTS`], quieter.
+pub const SABER_CONTACT: &[&str] = SABER_CUTS[2].layers;
+pub const SABER_CONTACT_GAIN: f32 = 0.6;
+
+/// The sound of a lightsaber that burns a wall or the floor. SWTOR has no
+/// such effect, so this is OpenHero's choice: its clash of two blades, much
+/// quieter than a block's.
+pub const SABER_SCORCH: &str = SABER_CLASH;
+pub const SABER_SCORCH_GAIN: f32 = 0.3;
+
 /// The takes of every layer of [`SABER_CUTS`], by the layer's name.
 pub fn cut_sounds(banks: &SoundBanks) -> Vec<(&'static str, Vec<SoundRef>)> {
     SABER_CUTS

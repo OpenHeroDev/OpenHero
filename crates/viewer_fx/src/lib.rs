@@ -14,6 +14,7 @@ pub mod fx_batches;
 pub mod fx_budget;
 pub mod fx_eval;
 pub mod projectile_oracle;
+pub mod saber_hits;
 pub mod saber_marks;
 pub mod saber_smear;
 
@@ -47,6 +48,7 @@ impl Plugin for FxPlugin {
             .init_resource::<saber_marks::SaberMarks>()
             .init_resource::<saber_smear::SaberSmears>()
             .init_resource::<body_marks::BodyMarks>()
+            .init_resource::<saber_hits::SaberHits>()
             .init_resource::<viewer_bodies::held_hits::HeldHits>()
             .init_resource::<fx::FxCues>()
             .init_resource::<fx::FxStops>()
@@ -90,6 +92,12 @@ impl Plugin for FxPlugin {
                 )
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::asset::AssetEventSystems),
+            )
+            .add_systems(
+                PostUpdate,
+                saber_hits::sound_hits
+                    .after(body_marks::mark_bodies)
+                    .after(fx::step_fx_instances),
             )
             .add_systems(
                 PostUpdate,
