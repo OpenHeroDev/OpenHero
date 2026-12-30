@@ -28,6 +28,7 @@
     swtor_eval_fog,
     swtor_fetch_directional_shadow_single,
     swtor_fetch_directional_shadow_tiered,
+    swtor_shadow_tier,
     swtor_get_sun_mask,
     swtor_linear_to_srgb,
     swtor_primary_dir_light_index,
@@ -144,7 +145,7 @@ fn swtor_vegetation_lighting(
                     if ndotl > -0.1 && dot(leaf.vertex_normal, L) > -0.4 {
                         var shadow = 1.0;
                         if reads_map {
-                            let quality_tier = select(1u, select(0u, 2u, t6.z > 0.75), t6.z > 0.1);
+                            let quality_tier = swtor_shadow_tier(t6.z);
                             shadow = swtor_fetch_directional_shadow_tiered(
                                 key_idx, in.world_position, in.world_normal, view_z,
                                 in.frag_coord.xy, quality_tier,

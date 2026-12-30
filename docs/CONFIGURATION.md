@@ -19,7 +19,9 @@ graphics. It covers the quality preset, window mode, resolution, vertical
 sync, frame rate, gamma, anti-aliasing, texture anisotropy, shadows, bloom,
 view distance, ground clutter, grass and the colour-blind filter. Every
 option applies at once except Texture Anisotropy, which applies to textures
-loaded after the change. The distances and amounts behind each choice are
+loaded after the change. Smooth Shadow Edges blurs the edges of the sun's
+shadows evenly and is on by default. SWTOR's own filter leaves grain there, and
+turning the option off brings that look back. The distances and amounts behind each choice are
 OpenHero's own, because the game's numbers are not known.
 
 OpenHero also has the options below, which SWTOR does not have. The lightsaber

@@ -148,6 +148,9 @@ pub struct Graphics {
     /// When true, corners and creases darken with the game's ambient
     /// occlusion.
     pub ambient_occlusion: bool,
+    /// When true, the sun's shadows have evenly blurred edges. When false, they
+    /// have SWTOR's grainy ones.
+    pub smooth_shadows: bool,
     /// Picture gamma, [`GAMMA_MIN`] to [`GAMMA_MAX`]; 1.0 leaves it unchanged.
     pub gamma: f32,
     /// Index into [`VIEW_DISTANCE`].
@@ -212,6 +215,7 @@ impl Default for Graphics {
             shadow_cascades: 4,
             bloom: true,
             ambient_occlusion: true,
+            smooth_shadows: true,
             gamma: 1.0,
             view_distance: DEFAULT_VIEW_DISTANCE,
             ground_clutter: true,
@@ -484,7 +488,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\ndynamic_resolution {}\ndynamic_resolution_fps {}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\nround_sabers {}\nhide_open_phase_walls {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\nsmooth_shadows {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\ndynamic_resolution {}\ndynamic_resolution_fps {}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\nround_sabers {}\nhide_open_phase_walls {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -493,6 +497,7 @@ impl Graphics {
             self.shadow_cascades(),
             u8::from(self.bloom),
             u8::from(self.ambient_occlusion),
+            u8::from(self.smooth_shadows),
             self.gamma(),
             key(self.view_distance_name()),
             u8::from(self.ground_clutter),
@@ -556,6 +561,7 @@ impl Graphics {
             }
             "bloom" => self.bloom = on,
             "ambient_occlusion" => self.ambient_occlusion = on,
+            "smooth_shadows" => self.smooth_shadows = on,
             "gamma" => {
                 if let Ok(v) = value.parse::<f32>()
                     && v.is_finite()
@@ -667,6 +673,7 @@ mod tests {
             shadow_cascades: 2,
             bloom: false,
             ambient_occlusion: false,
+            smooth_shadows: false,
             gamma: 1.25,
             view_distance: 3,
             ground_clutter: false,

@@ -146,7 +146,7 @@ pub(crate) fn directional_shadow_cascades(
 
 /// Keeps `DirectionalLightShadowMap`, `SpotLightShadowMap`,
 /// `PointLightShadowMap`, `LampShadowLimit`,
-/// `ShadowQualityTier`, `DepthPrepass`, and every `DirectionalLight` entity's
+/// `ShadowQualityTier`, `SmoothShadowEdges`, `DepthPrepass`, and every `DirectionalLight` entity's
 /// `CascadeShadowConfig` in sync with the player's Graphics Shadow Distance,
 /// Shadow Quality, Shadow Map Resolution and Shadow Map Cascades preferences.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -166,6 +166,7 @@ pub(crate) fn sync_shadow_settings(
     mut lamp_limit: Option<ResMut<viewer_lighting::LampShadowLimit>>,
     mut lit_lamps: Option<ResMut<viewer_lighting::LitLampLimit>>,
     mut quality_tier: Option<ResMut<viewer_lighting::ShadowQualityTier>>,
+    mut smooth_edges: Option<ResMut<viewer_lighting::SmoothShadowEdges>>,
     mut foliage_shadows: Option<ResMut<viewer::vegetation::FoliageShadowsEnabled>>,
     mut last_cascades: Local<Option<(u32, usize, usize)>>,
     added_lights: Query<(), Added<DirectionalLight>>,
@@ -212,6 +213,9 @@ pub(crate) fn sync_shadow_settings(
         && qt.0 != tier
     {
         qt.0 = tier;
+    }
+    if let Some(smooth) = smooth_edges.as_mut() {
+        smooth.set_if_neq(viewer_lighting::SmoothShadowEdges(graphics.smooth_shadows));
     }
     if let Some(fs) = foliage_shadows.as_deref_mut() {
         let want = tier >= 1;

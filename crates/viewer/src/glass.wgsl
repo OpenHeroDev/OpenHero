@@ -29,7 +29,8 @@
 }
 #import viewer::swtor_lighting::{
     SWTOR_MIN_RETURN_COLOR,
-    swtor_fetch_directional_shadow,
+    swtor_fetch_directional_shadow_tiered,
+    swtor_shadow_tier,
     swtor_linear_to_srgb,
     swtor_add_glow,
     swtor_extract_gloss_srgb,
@@ -182,8 +183,9 @@ fn fragment(
         let key_idx = swtor_primary_dir_light_index(n_dir);
         let key = &view_bindings::lights.directional_lights[key_idx];
         let casts = ((*key).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
+        let t6 = tex_load(ramp_texture, vec2<i32>(6, 3));
         let room_light = swtor_resolve_world_room_light(
-            ramp_texture, tex_load(ramp_texture, vec2<i32>(6, 3)).w,
+            ramp_texture, t6.w,
             normalize((*key).direction_to_light), casts,
         );
         L = room_light.xyz;
@@ -192,7 +194,10 @@ fn fragment(
         if term > 0.0
                 && (pbr_input.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u
                 && room_light.w > 0.5 {
-            shadow_vis = swtor_fetch_directional_shadow(key_idx, pbr_input.world_position, pbr_input.world_normal, view_z, pbr_input.frag_coord.xy);
+            shadow_vis = swtor_fetch_directional_shadow_tiered(
+                key_idx, pbr_input.world_position, pbr_input.world_normal, view_z,
+                pbr_input.frag_coord.xy, swtor_shadow_tier(t6.z),
+            );
         }
         if room_params.w > 0.5 {
             key_col = swtor_read_diffuse_tint(ramp_texture) * max(room_params.z, 0.25);

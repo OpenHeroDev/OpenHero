@@ -900,6 +900,35 @@ fn swtor_sample_cascade_pcf1(
     return shadow_sampling::sample_shadow_map_hardware(light_local.xy, light_local.z, array_index);
 }
 
+/// Samples one directional shadow cascade with nine fixed taps that together
+/// weigh a square of shadow texels like a smooth bell. Every pixel uses the
+/// same taps, so the edge of a shadow is an even blur without grain.
+fn swtor_sample_cascade_smooth(
+    light_id: u32,
+    cascade_index: u32,
+    world_position: vec4<f32>,
+    world_normal: vec3<f32>,
+    disable_self_shadowing: bool,
+    shadow_id: u32,
+) -> f32 {
+    let light = &view_bindings::lights.directional_lights[light_id];
+    let cascade = &(*light).cascades[cascade_index];
+    let texel_size = (*cascade).texel_size;
+
+    let normal_offset = (*light).shadow_normal_bias * texel_size * world_normal;
+    let self_clear = select(0.0, select(0.22, 0.28, shadow_id != 0u), disable_self_shadowing);
+    let depth_offset = ((*light).shadow_depth_bias + self_clear) * (*light).direction_to_light;
+    let offset_pos = vec4<f32>(world_position.xyz + normal_offset + depth_offset, world_position.w);
+
+    let light_local = shadows::world_to_directional_light_local(light_id, cascade_index, offset_pos);
+    if light_local.w == 0.0 {
+        return 1.0;
+    }
+
+    let array_index = i32((*light).depth_texture_base_index + cascade_index);
+    return shadow_sampling::sample_shadow_map_castano_thirteen(light_local.xy, light_local.z, array_index);
+}
+
 fn swtor_sample_cascade_by_tier(
     light_id: u32,
     cascade_index: u32,
@@ -917,13 +946,21 @@ fn swtor_sample_cascade_by_tier(
         disable_self_shadowing, shadow_id,
     );
 #else
-    if cascade_index == 0u || (cascade_index == 1u && quality_tier >= 2u) {
+    // Tiers 3 to 5 are tiers 0 to 2 with smooth shadow edges.
+    let quality = quality_tier % 3u;
+    if quality_tier >= 3u && (cascade_index <= quality || quality == 2u) {
+        return swtor_sample_cascade_smooth(
+            light_id, cascade_index, world_position, world_normal,
+            disable_self_shadowing, shadow_id,
+        );
+    }
+    if cascade_index == 0u || (cascade_index == 1u && quality >= 2u) {
         return swtor_sample_cascade_pcf7(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
             lighting, disable_self_shadowing, shadow_id,
         );
     }
-    if (cascade_index == 1u && quality_tier >= 1u) || (cascade_index >= 2u && quality_tier >= 2u) {
+    if (cascade_index == 1u && quality >= 1u) || (cascade_index >= 2u && quality >= 2u) {
         return swtor_sample_cascade_pcf3(
             light_id, cascade_index, world_position, world_normal, frag_coord_xy,
             lighting, disable_self_shadowing, shadow_id,
@@ -961,7 +998,8 @@ fn swtor_fetch_directional_shadow_ex(
         return 1.0;
     }
 
-    let quality_tier = u32(clamp(round(lighting.fog_sky.w), 0.0, 2.0));
+    let quality_tier = u32(clamp(round(lighting.fog_sky.w), 0.0, 5.0));
+    let quality = quality_tier % 3u;
     var shadow: f32 = 1.0;
     var c_idx: u32 = near_n;
     for (var i: u32 = 0u; i < near_n; i = i + 1u) {
@@ -977,7 +1015,7 @@ fn swtor_fetch_directional_shadow_ex(
         );
         let next_idx = c_idx + 1u;
         if next_idx < near_n
-            && (c_idx == 0u || (c_idx == 1u && quality_tier >= 1u) || (c_idx == 2u && quality_tier >= 2u))
+            && (c_idx == 0u || (c_idx == 1u && quality >= 1u) || (c_idx == 2u && quality >= 2u))
         {
             let this_far = (*primary).cascades[c_idx].far_bound;
             // The game blends over at most 3.5 m, along a smooth curve.

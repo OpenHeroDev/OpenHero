@@ -220,6 +220,7 @@ pub(super) enum BoolId {
     Decapitation,
     AnimatedDeaths,
     AmbientOcclusion,
+    SmoothShadows,
     DynamicResolution,
     ConversationDepthOfField,
     MinspecShaders,
@@ -1187,6 +1188,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::Decapitation => gr.decapitation,
         BoolId::AnimatedDeaths => gr.animated_deaths,
         BoolId::AmbientOcclusion => gr.ambient_occlusion,
+        BoolId::SmoothShadows => gr.smooth_shadows,
         BoolId::DynamicResolution => gr.dynamic_resolution,
         BoolId::ConversationDepthOfField => gr.conversation_depth_of_field,
         BoolId::MinspecShaders => gr.minspec_shaders,
@@ -1271,6 +1273,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
             s.gameplay.graphics.ambient_occlusion = next;
             preset_owned = true;
         }
+        BoolId::SmoothShadows => s.gameplay.graphics.smooth_shadows = next,
         BoolId::DynamicResolution => s.gameplay.graphics.dynamic_resolution = next,
         BoolId::MinspecShaders => {
             s.gameplay.graphics.minspec_shaders = next;

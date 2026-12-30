@@ -678,6 +678,9 @@ fn main() {
         game.menu.gameplay.graphics.lit_lamps(),
     ))
     .insert_resource(viewer_lighting::ShadowQualityTier(shadow_tier))
+    .insert_resource(viewer_lighting::SmoothShadowEdges(
+        game.menu.gameplay.graphics.smooth_shadows,
+    ))
     .insert_resource(Time::<Fixed>::from_hz(1000.0 / sim::TICK as f64))
     .insert_resource(ClearColor(Color::srgba(0.03, 0.05, 0.09, 0.0)))
     .insert_resource(game)

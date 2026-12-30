@@ -66,6 +66,17 @@ impl Default for ShadowQualityTier {
     }
 }
 
+/// Whether the sun's shadows have evenly blurred edges. SWTOR's own filter
+/// moves its samples by a pattern on the screen, which leaves grain.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmoothShadowEdges(pub bool);
+
+impl Default for SmoothShadowEdges {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
 /// Overrides room lighting with a neutral three-point studio rig while the
 /// character creator is open.
 #[derive(Resource, Default)]
@@ -409,6 +420,7 @@ impl Plugin for LightingPlugin {
             .init_resource::<LampShadowLimit>()
             .init_resource::<LitLampLimit>()
             .init_resource::<ShadowQualityTier>()
+            .init_resource::<SmoothShadowEdges>()
             .init_resource::<StudioLighting>()
             .init_resource::<CinematicLighting>()
             .init_resource::<CinematicLightData>()
@@ -1013,12 +1025,19 @@ fn write_lighting_uniform_in_place(u: &viewer::uber::SwtorLightingUniform, image
     }
 }
 
+/// The byte that `swtor_shadow_tier` in `swtor_lighting.wgsl` turns back into
+/// the shadow tier. Tiers 3 to 5 are tiers 0 to 2 with smooth shadow edges. A
+/// new ramp holds 0, so 0 has to be Medium.
 fn shadow_quality_row3_byte(tier: u32) -> u8 {
-    match tier {
-        0 => 64,
-        2 => 255,
+    let code = match tier {
+        0 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 3,
+        5 => 5,
         _ => 0,
-    }
+    };
+    code * 51
 }
 
 /// Keeps the shared [`viewer::uber::SwtorRampTexture`] and floating-point
@@ -1031,7 +1050,10 @@ pub fn sync_swtor_ramp(
     studio: Option<Res<StudioLighting>>,
     cinematic: Option<Res<CinematicLighting>>,
     cine_override: Option<Res<CinematicLightData>>,
-    shadow_tier: Option<Res<ShadowQualityTier>>,
+    (shadow_tier, smooth_edges): (
+        Option<Res<ShadowQualityTier>>,
+        Option<Res<SmoothShadowEdges>>,
+    ),
     camera: Query<&GlobalTransform, With<MainCamera>>,
     area_lighting: Option<Res<AreaLighting>>,
     transition: Option<Res<RoomTransition>>,
@@ -1048,7 +1070,8 @@ pub fn sync_swtor_ramp(
     let active_zone = transition.as_deref().and_then(|t| t.active_zone);
     let area_changed = area_lighting.as_ref().is_some_and(|al| al.is_changed());
     let ramps_changed = room_ramps.as_ref().is_some_and(|r| r.is_changed());
-    let tier = shadow_tier.as_deref().map_or(1, |t| t.0.min(2));
+    let smooth = smooth_edges.is_some_and(|s| s.0);
+    let tier = shadow_tier.as_deref().map_or(1, |t| t.0.min(2)) + if smooth { 3 } else { 0 };
     let tier_changed = sync_state.last_shadow_tier != Some(tier);
     // Sync the shadow quality tier byte in row 3, texel 6, blue of every
     // per-room ramp image only when the tier, room ramps, or area changes.
@@ -3908,6 +3931,19 @@ pub fn room_light(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads the byte back as `swtor_shadow_tier` does in the shader.
+    #[test]
+    fn a_ramp_keeps_the_shadow_tier() {
+        for tier in 0..6 {
+            let byte = shadow_quality_row3_byte(tier);
+            let code = (f32::from(byte) / 255.0 * 5.0).round() as u32;
+            let quality = code % 3;
+            let read = code - quality + if quality < 2 { 1 - quality } else { quality };
+            assert_eq!(read, tier);
+        }
+        assert_eq!(shadow_quality_row3_byte(1), 0, "a new ramp is Medium");
+    }
 
     #[test]
     fn a_lamp_for_walls_alone_is_listed_and_a_far_one_for_characters_is_not() {

@@ -1212,7 +1212,14 @@ fn build_graphics_page(
             card,
             ctx,
             snap,
-            &[("Ground Clutter", BoolId::GroundClutter, true)],
+            &[
+                ("Ground Clutter", BoolId::GroundClutter, true),
+                (
+                    "Smooth Shadow Edges",
+                    BoolId::SmoothShadows,
+                    shadows_on && !gr.minspec_shaders,
+                ),
+            ],
         );
     });
     section_card(parent, ctx, "CHARACTERS & CONVERSATIONS", |card| {

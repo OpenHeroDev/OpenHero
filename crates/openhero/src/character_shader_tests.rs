@@ -197,6 +197,7 @@ fn world_to_directional_light_local(light_id: u32, cascade_index: u32, offset_po
             r#"
 #define_import_path bevy_pbr::shadow_sampling
 fn sample_shadow_map_hardware(light_local: vec2<f32>, depth: f32, array_index: i32) -> f32 { return 1.0; }
+fn sample_shadow_map_castano_thirteen(light_local: vec2<f32>, depth: f32, array_index: i32) -> f32 { return 1.0; }
 "#,
         ),
         (
@@ -973,7 +974,7 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
     // Validate direct directional-shadow entrypoints from both lighting modules.
     let shadow_probe_src = r#"
 #import bevy_pbr::forward_io::{VertexOutput, FragmentOutput}
-#import viewer::swtor_lighting::swtor_fetch_directional_shadow
+#import viewer::swtor_lighting::swtor_fetch_directional_shadow_tiered
 #import viewer::swtor_char_lighting::{SwtorLightingUniform, swtor_fetch_directional_shadow_ex}
 
 @fragment
@@ -981,7 +982,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     var out: FragmentOutput;
     var u: SwtorLightingUniform;
     u.cloud_flags = vec4<f32>(0.0, 1.0, 0.0, 0.0);
-    let env_s = swtor_fetch_directional_shadow(0u, in.world_position, in.world_normal, -10.0, in.position.xy);
+    let env_s = swtor_fetch_directional_shadow_tiered(0u, in.world_position, in.world_normal, -10.0, in.position.xy, 5u);
     let char_s = swtor_fetch_directional_shadow_ex(0u, in.world_position, in.world_normal, -10.0, in.position.xy, u, false, 0u);
     out.color = vec4<f32>(env_s, char_s, 0.0, 1.0);
     return out;
@@ -1034,14 +1035,49 @@ fn shadow_wgsl_shaders_remove_far_cascade_loop_and_use_pcf7_filtering() {
     );
 
     let fetch_body = lighting_src
-        .split("fn swtor_fetch_directional_shadow(")
+        .split("fn swtor_sample_cascade_by_tier(")
         .nth(1)
         .and_then(|rest| rest.split("\nfn ").next())
-        .expect("swtor_fetch_directional_shadow body in swtor_lighting.wgsl");
+        .expect("swtor_sample_cascade_by_tier body in swtor_lighting.wgsl");
     assert!(
         fetch_body.contains("swtor_sample_cascade_pcf7("),
-        "swtor_fetch_directional_shadow in swtor_lighting.wgsl must route through swtor_sample_cascade_pcf7"
+        "swtor_sample_cascade_by_tier in swtor_lighting.wgsl must route through swtor_sample_cascade_pcf7"
     );
+}
+
+/// Smooth shadow edges use the same taps for every pixel, in the shaders of
+/// the world and of characters.
+#[test]
+fn smooth_shadow_edges_have_no_grain() {
+    for (name, shader) in [
+        (
+            "world",
+            include_str!("../../viewer/src/swtor_lighting.wgsl"),
+        ),
+        (
+            "characters",
+            include_str!("../../viewer/src/swtor_char_lighting.wgsl"),
+        ),
+    ] {
+        let body = |function: &str| {
+            shader
+                .split(function)
+                .nth(1)
+                .and_then(|rest| rest.split("\n}\n").next())
+                .unwrap_or_else(|| panic!("{name}: {function}"))
+        };
+        let smooth = body("fn swtor_sample_cascade_smooth(");
+        assert!(
+            smooth.contains("sample_shadow_map_castano_thirteen("),
+            "{name}"
+        );
+        assert!(!smooth.contains("dither"), "{name}");
+        assert!(!smooth.contains("frag_coord"), "{name}");
+        assert!(
+            body("fn swtor_sample_cascade_by_tier(").contains("swtor_sample_cascade_smooth("),
+            "{name}"
+        );
+    }
 }
 
 /// The main pass lights a leaf only where its depth equals the depth of the

@@ -334,6 +334,7 @@ pub(super) fn build_graphics(
         animated_deaths: gr.animated_deaths,
         dismemberment_rate: f64::from(gr.dismemberment_rate()),
         ambient_occlusion: gr.ambient_occlusion,
+        smooth_shadows: gr.smooth_shadows,
         minspec_shaders: gr.minspec_shaders,
         npc_cloth_simulation: gr.npc_cloth_simulation,
         conversation_cloth_simulation: gr.conversation_cloth_simulation,

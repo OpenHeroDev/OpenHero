@@ -426,9 +426,10 @@ impl SwtorLightingUniform {
     }
 
     /// Encodes the shadow quality tier (`0` = Low, `1` = Medium, `2` = High)
-    /// into `fog_sky.w` for character shaders.
+    /// into `fog_sky.w` for character shaders. Tiers `3` to `5` are the same
+    /// three with smooth shadow edges.
     pub fn set_shadow_quality_tier(&mut self, tier: u32) {
-        self.fog_sky.w = tier.min(2) as f32;
+        self.fog_sky.w = tier.min(5) as f32;
     }
 
     /// The fields in order, a texel each, as `swtor_read_lighting` reads

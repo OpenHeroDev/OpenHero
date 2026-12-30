@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 37] = [
+const IDS: [&str; 38] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -47,6 +47,7 @@ const IDS: [&str; 37] = [
     "openhero_dynamic_resolution",
     "openhero_dynamic_resolution_fps",
     "openhero_ambient_occlusion",
+    "openhero_smooth_shadows",
     "openhero_minspec_shaders",
     "openhero_npc_cloth_simulation",
     "openhero_conversation_cloth_simulation",
@@ -127,15 +128,16 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         return;
     }
     let original = *gp;
-    // Gamma, the lightsaber options, open phase walls, dismemberment, the
-    // colour-blind filter, the upscaler options and the dynamic resolution
-    // options are not part of any preset.
+    // Gamma, the lightsaber options, smooth shadow edges, open phase walls,
+    // dismemberment, the colour-blind filter, the upscaler options and the
+    // dynamic resolution options are not part of any preset.
     let preset_owned = !matches!(
         id,
         "openhero_gamma"
             | "openhero_saber_marks"
             | "openhero_saber_smear"
             | "openhero_round_sabers"
+            | "openhero_smooth_shadows"
             | "openhero_hide_open_phase_walls"
             | "openhero_dismemberment"
             | "openhero_dismemberment_rate"
@@ -265,6 +267,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
             }
         }
         "openhero_ambient_occlusion" => g.ambient_occlusion = truthy(val),
+        "openhero_smooth_shadows" => g.smooth_shadows = truthy(val),
         "openhero_minspec_shaders" => g.minspec_shaders = truthy(val),
         "openhero_npc_cloth_simulation" => g.npc_cloth_simulation = truthy(val),
         "openhero_conversation_cloth_simulation" => g.conversation_cloth_simulation = truthy(val),

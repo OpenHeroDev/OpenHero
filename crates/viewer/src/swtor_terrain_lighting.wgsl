@@ -20,6 +20,7 @@
     swtor_eval_fog,
     swtor_fetch_directional_shadow_tiered,
     swtor_get_sun_mask,
+    swtor_shadow_tier,
     swtor_linear_to_srgb,
     swtor_primary_dir_light_index,
     swtor_read_diffuse_tint,
@@ -86,7 +87,7 @@ fn apply_swtor_terrain_lighting(
             has_room,
         );
         if n_dir > 0u {
-            let quality_tier = select(1u, select(0u, 2u, t6.z > 0.75), t6.z > 0.1);
+            let quality_tier = swtor_shadow_tier(t6.z);
             let key_idx = swtor_primary_dir_light_index(n_dir);
             let key = &view_bindings::lights.directional_lights[key_idx];
             let global_dir = normalize((*key).direction_to_light);

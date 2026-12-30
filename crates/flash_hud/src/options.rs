@@ -248,6 +248,8 @@ pub struct GraphicsOptions {
     /// In percent of the killing blows.
     pub dismemberment_rate: f64,
     pub ambient_occlusion: bool,
+    /// The sun's shadows have evenly blurred edges.
+    pub smooth_shadows: bool,
     /// Characters and the world draw with the reduced shaders.
     pub minspec_shaders: bool,
     pub npc_cloth_simulation: bool,
@@ -296,6 +298,7 @@ impl Default for GraphicsOptions {
             animated_deaths: true,
             dismemberment_rate: f64::from(input::options::DEFAULT_DISMEMBERMENT_RATE),
             ambient_occlusion: true,
+            smooth_shadows: true,
             minspec_shaders: false,
             npc_cloth_simulation: true,
             conversation_cloth_simulation: true,
@@ -696,6 +699,13 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "Darkens corners, creases and the places where objects touch. The High, Very High and Ultra quality presets turn this on, and the Low and Medium presets turn it off. It has no effect while Simplified Shaders is on.",
             true,
             g.ambient_occlusion,
+        ),
+        record_bool(
+            "openhero_smooth_shadows",
+            "Smooth Shadow Edges",
+            "The sun's shadows have evenly blurred edges. While this is off, the edges are grainy, as in SWTOR. It has no effect while Simplified Shaders is on.",
+            true,
+            g.smooth_shadows,
         ),
         record_bool(
             "openhero_minspec_shaders",
@@ -1569,6 +1579,7 @@ mod tests {
         for (id, default_val, current) in [
             ("openhero_minspec_shaders", false, true),
             ("openhero_ambient_occlusion", true, true),
+            ("openhero_smooth_shadows", true, true),
             ("openhero_npc_cloth_simulation", true, true),
             ("openhero_conversation_cloth_simulation", true, false),
             ("openhero_conversation_depth_of_field", true, false),
