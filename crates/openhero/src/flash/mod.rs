@@ -58,6 +58,7 @@ mod tactical_layout;
 mod tactical_picker;
 mod tactical_timers;
 mod tactical_ui;
+mod unit_frames;
 pub(crate) mod ui_theme;
 pub(crate) mod vendor;
 mod wardrobe;
@@ -1221,6 +1222,13 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<window_frame::RustWindowArt>()
             .insert_resource(mod_hot_reload)
             .init_resource::<portraits::PortraitState>()
+            .init_resource::<unit_frames::layout::FrameLayout>()
+            .add_systems(
+                Update,
+                unit_frames::layout::follow_profile
+                    .run_if(|| !flash_hud::flash_unit_frames())
+                    .in_set(FlashSet),
+            )
             .add_systems(
                 Startup,
                 (
@@ -1292,7 +1300,10 @@ impl Plugin for FlashHudPlugin {
             // transforms are final, and shown in the same frame.
             .add_systems(
                 PostUpdate,
-                (sync::sync_nameplates, render::show_nameplates)
+                (
+                    sync::sync_nameplates,
+                    render::show_nameplates.run_if(flash_hud::flash_unit_frames),
+                )
                     .chain()
                     .after(bevy::transform::TransformSystems::Propagate)
                     .run_if(resource_exists::<Overlay>),

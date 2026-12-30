@@ -1329,7 +1329,8 @@ pub(super) fn sync_nameplates(
         overlay.nameplates.truncate(count);
         changed = true;
     }
-    if changed {
+    // The Bevy nameplates read the list from the overlay.
+    if changed && flash_hud::flash_unit_frames() {
         let entries = overlay.nameplates.clone();
         overlay.thread.set_nameplates(entries);
     }

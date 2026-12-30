@@ -6,6 +6,8 @@
 //! `docs/UNIT-FRAMES-SPEC.md`, and `docs/UNIT-FRAMES-TABLED.md` for the frames
 //! that were left out.
 
+pub(crate) mod layout;
+
 /// One of SWTOR's windows that is drawn here. The profile keeps each window's
 /// options under its [`bucket`](WindowId::bucket) name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -18,16 +20,6 @@ pub(crate) enum WindowId {
 }
 
 impl WindowId {
-    /// Every window, from the back to the front, in the order SWTOR loads
-    /// them into its layers.
-    pub(crate) const ALL: [WindowId; 5] = [
-        WindowId::CompanionCastbar,
-        WindowId::TargetCastbar,
-        WindowId::TargetOfTargetCastbar,
-        WindowId::FocusTargetCastbar,
-        WindowId::PlayerCastbar,
-    ];
-
     /// The window's name in the interface profile.
     pub(crate) fn bucket(self) -> &'static str {
         match self {
@@ -38,7 +30,4 @@ impl WindowId {
             WindowId::CompanionCastbar => "CompanionCastbar",
         }
     }
-
-    /// The window's size in SWTOR's interface units.
-    pub(crate) const SIZE: (f32, f32) = (262.0, 30.0);
 }
