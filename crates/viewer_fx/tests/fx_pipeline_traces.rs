@@ -1779,11 +1779,21 @@ fn trace_7_blaster_combat_pipeline() {
     let cb_pistol_fire_3 = bank
         .clip(&env.install, "bfnnew", &set.skeleton, "cb_pistol_fire_3")
         .expect("cb_pistol_fire_3 clip");
-    assert!(
-        cb_pistol_fire_3.fires.len() >= 7,
-        "expected >= 7 RIGHT_WEAPON_FIRE events in cb_pistol_fire_3, got {:?}",
-        cb_pistol_fire_3.fires
-    );
+    // Each numbered pistol shot is an attack of its own with its own shots.
+    for (clip, shots) in [
+        ("cb_pistol_fire_1", 1),
+        ("cb_pistol_fire_2", 2),
+        ("cb_pistol_fire_3", 5),
+        ("cb_pistol_fire_4", 9),
+        ("cb_pistol_fire_5", 7),
+        ("cb_rifle_fire_1", 1),
+    ] {
+        let loaded = bank
+            .clip(&env.install, "bfnnew", &set.skeleton, clip)
+            .unwrap_or_else(|| panic!("{clip} clip"));
+        eprintln!("[trace 7] {clip} fires {:?}", loaded.fires);
+        assert_eq!(loaded.fires.len(), shots, "{clip}: {:?}", loaded.fires);
+    }
     eprintln!(
         "[trace 7] Flurry of Bolts clip=cb_pistol_fire_3 fires({}): {:?}",
         cb_pistol_fire_3.fires.len(),

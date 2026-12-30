@@ -78,13 +78,17 @@ const EVENTS: u32 = 4;
 /// spare bytes, then gives 12 bytes an event: its start and its length, both
 /// as fractions of the clip's length, and the event's id. The id is one the
 /// body's action table names in its `<events>` list. A clip's record holds,
-/// at 16, how many tracks it plays, and at 24 an offset, counted from that
-/// field, to a list of 12 bytes a track whose first number is the track's
-/// chunk id. A track id of 0 means none. This was checked on the
-/// `bfnnew`, `bmnnew`, `bfsnew`, `acklay` and `probe` folders. Every start
-/// lies between 0 and 1, and all 1,432 saber and gun attacks of `bfnnew`
-/// that land a blow fire event 12, `right_weapon_hit`, between 0.22 and 0.31
-/// of the way through.
+/// at 16, how many tracks it plays, and at 24 an offset, counted from the
+/// record's own start, to a list of 12 bytes a track whose first number is
+/// the track's chunk id. A track id of 0 means none.
+///
+/// This was checked on `bmnnew`. Its clip library and its five ranged weapon
+/// networks each store the events of the clips they share, with their own
+/// track ids. The two give the same events for 168 of 173 shared clips, and
+/// the other five differ by at most 0.02. Every track id of the library other
+/// than 0 names a track that is there. The 16 plain right-hand saber swings
+/// fire event 12, `right_weapon_hit`, between 0.14 and 0.32 of the way
+/// through.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipEvent {
     /// When it starts, as a fraction of the clip's length.
@@ -845,7 +849,7 @@ fn record_events(
     if count > 64 {
         return Err(Error::Bad(format!("a clip of {count} event tracks")));
     }
-    let list = pointer(data, record + 24, record + 24)?;
+    let list = pointer(data, record + 24, record)?;
     let mut events = Vec::new();
     for i in 0..count {
         let id = word(data, list + 12 * i)?;
@@ -1161,7 +1165,7 @@ mod tests {
         let mut clips = clips_chunk("cb_saber_attack_right_1", 1, 2);
         // The record at 0x70 plays two tracks: chunk 9, and an id of 0 for
         // none. Its list is appended after the names, counted from the
-        // record's own field at 0x70 + 24, as real networks write it.
+        // record's own start at 0x70, as real networks write it.
         while !clips.len().is_multiple_of(4) {
             clips.push(0);
         }
@@ -1172,7 +1176,7 @@ mod tests {
         put_u32(&mut clips, list + 12, 0);
         put_u32(&mut clips, list + 20, 18);
         put_u32(&mut clips, 0x70 + 16, 2);
-        put_u64(&mut clips, 0x70 + 24, (list - (0x70 + 24)) as u64);
+        put_u64(&mut clips, 0x70 + 24, (list - 0x70) as u64);
         let mut file = Vec::new();
         file.extend(MAGIC);
         file.extend(VERSION.to_le_bytes());
@@ -1184,7 +1188,7 @@ mod tests {
         );
         chunk(&mut file, MAPS, 2, &map_chunk(3));
         chunk(&mut file, CLIPS, 3, &clips);
-        // The swing's events, as `bfnnew`'s first right-hand swing has them.
+        // The swing's events, as a real right-hand swing has them.
         chunk(
             &mut file,
             EVENTS,
