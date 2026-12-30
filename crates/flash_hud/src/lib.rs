@@ -54,6 +54,8 @@ mod redraw_cause;
 #[cfg(test)]
 mod redraw_tests;
 #[cfg(test)]
+mod live_compare_tests;
+#[cfg(test)]
 mod tests;
 
 pub use gpu_blit::{DrawTarget, GpuFrame, SharedGpu};
