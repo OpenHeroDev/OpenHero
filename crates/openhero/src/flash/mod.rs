@@ -59,6 +59,7 @@ mod tactical_picker;
 mod tactical_timers;
 mod tactical_ui;
 pub(crate) mod ui_theme;
+pub(crate) mod unit_frames;
 pub(crate) mod vendor;
 mod wardrobe;
 mod wardrobe_ui;
@@ -833,20 +834,14 @@ impl WindowRegistry {
 pub(crate) struct Overlay {
     pub(crate) thread: HudThread,
     pub(super) image: Handle<Image>,
-    pub(super) nameplates_image: Handle<Image>,
     pub(super) hud_material: Option<Handle<render::PremultipliedHudMaterial>>,
-    pub(super) nameplates_material: Option<Handle<render::PremultipliedHudMaterial>>,
     pub(crate) size: (u32, u32),
     pub(super) scale_factor: f64,
     /// Debounced pending window resize `(new_size, new_scale_factor, last_changed_at)`.
     pub(super) pending_resize: Option<((u32, u32), f64, std::time::Instant)>,
     pub(super) sent: Feed,
-    /// The nameplates last sent, rewritten in place each frame, so a list that
-    /// has not changed on screen is neither sent nor drawn again.
-    pub(super) nameplates: Vec<flash_hud::nameplates::NameplateEntry>,
     pub(crate) shown: bool,
     pub(super) applied_initial_scale: bool,
-    pub(super) nameplates_shown: bool,
     pub(super) reported: bool,
     /// When the HUD's cost was last written to the log.
     pub(super) logged: Option<std::time::Instant>,
@@ -1191,6 +1186,12 @@ impl Plugin for FlashHudPlugin {
         {
             mod_hot_reload.discover_mod_packages(&mods_dir);
         }
+        app.add_plugins((
+            unit_frames::material::FrameKitPlugin,
+            unit_frames::cast_bar::CastBarPlugin,
+            unit_frames::nameplates::NameplatePlugin,
+            unit_frames::trace::TracePlugin,
+        ));
         app.add_plugins(UiMaterialPlugin::<render::PremultipliedHudMaterial>::default())
             .init_resource::<Feed>()
             .init_resource::<inventory_ui::PlayerInventory>()
@@ -1221,6 +1222,19 @@ impl Plugin for FlashHudPlugin {
             .init_resource::<window_frame::RustWindowArt>()
             .insert_resource(mod_hot_reload)
             .init_resource::<portraits::PortraitState>()
+            .init_resource::<unit_frames::layout::FrameLayout>()
+            .init_resource::<unit_frames::data::UnitFrameData>()
+            .add_systems(
+                Update,
+                unit_frames::data::update_unit_frame_data
+                    .in_set(viewer::Stage::Hud)
+                    .before(FlashSet),
+            )
+            .add_systems(
+                Update,
+                unit_frames::layout::follow_profile
+                    .in_set(FlashSet),
+            )
             .add_systems(
                 Startup,
                 (
@@ -1287,15 +1301,6 @@ impl Plugin for FlashHudPlugin {
                     .after(render::show)
                     .after(crate::read_input)
                     .in_set(FlashSet),
-            )
-            // Nameplates are placed with this frame's camera, once its
-            // transforms are final, and shown in the same frame.
-            .add_systems(
-                PostUpdate,
-                (sync::sync_nameplates, render::show_nameplates)
-                    .chain()
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .run_if(resource_exists::<Overlay>),
             );
     }
 

@@ -34,7 +34,6 @@ pub mod manifest_swf;
 pub mod menu_text;
 pub mod menubar;
 pub mod mod_script_api;
-pub mod nameplates;
 pub mod panels;
 pub mod quad;
 pub mod space_overlay;
@@ -270,8 +269,8 @@ pub(crate) fn make_player_hooks(
     (local_files, translator, image_provider)
 }
 
-/// Shared host wrapper for secondary Scaleform movies (`NameplateMovie`,
-/// `SpaceOverlayMovie`, `ScaleformQuadMovie`, and custom SWFs).
+/// Shared host wrapper for secondary Scaleform movies (`SpaceOverlayMovie`,
+/// `ScaleformQuadMovie`, and custom SWFs).
 pub struct MovieHost {
     pub(crate) player: Arc<Mutex<Player>>,
     pub(crate) executor: NullExecutor,
@@ -640,6 +639,21 @@ impl MovieHost {
 pub static PREVIEW_IMAGES_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static HUD_FRAMES_DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The interface profile's names of the windows OpenHero draws itself. The
+/// movie keeps them loaded, so the Interface Editor can still move them, but
+/// Ruffle neither draws them nor gives them the mouse.
+pub const HOST_DRAWN_WINDOWS: [&str; 5] = [
+    "PlayerCastbar",
+    "TargetCastbar",
+    "TargetOfTargetCastbar",
+    "FocusTargetCastbar",
+    "CompanionCastbar",
+];
+
+/// The options the movie was given for the [`HOST_DRAWN_WINDOWS`], and its
+/// global scale, in order. The host takes them once a frame.
+pub(crate) type LayoutChanges = Arc<Mutex<Vec<game::ProfileOption>>>;
+
 /// One visible element in the Flash HUD's Ruffle display tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiElement {
@@ -967,6 +981,10 @@ pub struct FlashHud {
     queued: VecDeque<QueuedCommand>,
     /// Options that hold for now, whatever the player's layout says.
     layout_overrides: Vec<game::ProfileOption>,
+    /// Options the host has not taken yet. It outlives a change of root movie.
+    layout_changes: LayoutChanges,
+    /// The host draws the [`HOST_DRAWN_WINDOWS`], so the movie must not.
+    host_draws_windows: bool,
     pending_dialog: Option<(dialog::DialogState, u8)>,
     gpu_blitter: Option<gpu_blit::GpuBlitter>,
     /// Writes the host's live pictures into the movie's bitmaps on the GPU.
@@ -1353,6 +1371,8 @@ impl FlashHud {
             stage: Stage::Loading,
             queued: VecDeque::new(),
             layout_overrides: Vec::new(),
+            layout_changes: LayoutChanges::default(),
+            host_draws_windows: false,
             pending_dialog: None,
             gpu_blitter,
             live_blitter,
@@ -1635,6 +1655,21 @@ impl FlashHud {
         &self.game
     }
 
+    /// Keeps the windows the host draws out of the picture.
+    fn hide_host_drawn_windows(&mut self) {
+        if !self.host_draws_windows {
+            return;
+        }
+        if let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) {
+            let changed = player.mutate_with_update_context(|ctx| {
+                ruffle_core::external::hide_avm1_layout_windows(ctx, &HOST_DRAWN_WINDOWS)
+            });
+            if changed {
+                player.ask_for_frame();
+            }
+        }
+    }
+
     /// Run the HUD forward by `dt`.
     pub fn tick(&mut self, dt: Duration) {
         self.executor.run();
@@ -1651,6 +1686,7 @@ impl FlashHud {
         }
         self.executor.run();
         self.advance();
+        self.hide_host_drawn_windows();
         // The host never answered the dragger: the held input goes on.
         if self
             .awaiting_dragger
@@ -1823,6 +1859,7 @@ impl FlashHud {
                 if self.layout_overrides.iter().any(held) {
                     continue;
                 }
+                self.record_layout_change(&bucket, &opt, &val);
                 self.call(
                     PROFILE_MANAGER,
                     "handleGUIOptionChange",
@@ -2042,15 +2079,10 @@ impl FlashHud {
 
     /// Update the HUD's `GlobalScale` option (`1.0` = 100%).
     pub fn set_global_scale(&mut self, scale: f64) {
-        self.call_now(
-            PROFILE_MANAGER,
-            "handleGUIOptionChange",
-            vec![
-                Value::String("Global".to_string()),
-                Value::String("GlobalScale".to_string()),
-                Value::Number(scale),
-                Value::Bool(false),
-            ],
+        self.change_gui_option(
+            "Global".to_string(),
+            "GlobalScale".to_string(),
+            Value::Number(scale),
         );
     }
 
@@ -2236,6 +2268,43 @@ impl FlashHud {
         })
     }
 
+    /// Gives the movie one option of the player's layout, and keeps it for the
+    /// host when the host draws that window.
+    fn change_gui_option(&mut self, bucket: String, option: String, value: Value) {
+        self.record_layout_change(&bucket, &option, &value);
+        self.call_now(
+            PROFILE_MANAGER,
+            "handleGUIOptionChange",
+            vec![
+                Value::String(bucket),
+                Value::String(option),
+                value,
+                Value::Bool(false),
+            ],
+        );
+    }
+
+    fn record_layout_change(&self, bucket: &str, option: &str, value: &Value) {
+        let wanted =
+            HOST_DRAWN_WINDOWS.contains(&bucket) || (bucket == "Global" && option == "GlobalScale");
+        if !self.host_draws_windows || !wanted {
+            return;
+        }
+        let value = match value {
+            Value::Bool(b) => OptionValue::Bool(*b),
+            Value::Number(n) => OptionValue::Number(*n),
+            Value::String(s) => OptionValue::Text(s.clone()),
+            _ => return,
+        };
+        if let Ok(mut changes) = self.layout_changes.lock() {
+            changes.push(game::ProfileOption {
+                bucket: bucket.to_string(),
+                option: option.to_string(),
+                value,
+            });
+        }
+    }
+
     fn apply_profile_options(&mut self, options: Vec<game::ProfileOption>) {
         for option in options {
             let (value, serialized) = match option.value {
@@ -2254,16 +2323,7 @@ impl FlashHud {
                 .borrow_mut()
                 .profile_edits
                 .insert((option.bucket.clone(), option.option.clone()), serialized);
-            self.call_now(
-                PROFILE_MANAGER,
-                "handleGUIOptionChange",
-                vec![
-                    Value::String(option.bucket),
-                    Value::String(option.option),
-                    value,
-                    Value::Bool(false),
-                ],
-            );
+            self.change_gui_option(option.bucket, option.option, value);
         }
         self.enable_movable_windows();
         let overrides = std::mem::take(&mut self.layout_overrides);
@@ -2295,16 +2355,7 @@ impl FlashHud {
                 OptionValue::Number(n) => Value::Number(n),
                 OptionValue::Text(t) => Value::String(t),
             };
-            self.call_now(
-                PROFILE_MANAGER,
-                "handleGUIOptionChange",
-                vec![
-                    Value::String(option.bucket),
-                    Value::String(option.option),
-                    value,
-                    Value::Bool(false),
-                ],
-            );
+            self.change_gui_option(option.bucket, option.option, value);
         }
     }
 
@@ -2928,18 +2979,6 @@ impl FlashHud {
         })
     }
 
-    /// Tints a unit's Flash castbar (`BarWithTail.setColor`) to distinguish
-    /// uninterruptible casts (`0x788898`) from interruptible casts (`0xffffff`).
-    pub fn set_cast_interruptible(&mut self, unit_id: u32, interruptible: bool) {
-        let color = cast_bar_color(interruptible);
-        let args = vec![Value::Number(f64::from(color))];
-        for path in cast_bar_paths(unit_id) {
-            if self.call(&path, "setColor", args.clone()).is_some() {
-                break;
-            }
-        }
-    }
-
     /// Set a variable the HUD watches, such as one of `api.vars`. Queued until
     /// `Stage::Ready` when called during loading/settling.
     pub fn set(&mut self, path: &str, name: &str, value: Value) -> bool {
@@ -3257,8 +3296,7 @@ pub(crate) fn movie_folder() -> Result<std::path::PathBuf, String> {
 /// "Sith" reads as "6ith" at 12 px) for about the same drawn-frame cost on
 /// the HUD's own thread. A GPU slow at it gets Medium, or Low if it has no
 /// Medium, while the picture moves (see [`draw_quality::MotionQuality`]).
-/// `OPENHERO_HUD_QUALITY` (low, medium, high, best) overrides both, for the HUD
-/// and the nameplates.
+/// `OPENHERO_HUD_QUALITY` (low, medium, high, best) overrides both.
 fn hud_quality() -> ruffle_render::quality::StageQuality {
     use ruffle_render::quality::StageQuality;
     match std::env::var("OPENHERO_HUD_QUALITY")
@@ -3271,39 +3309,6 @@ fn hud_quality() -> ruffle_render::quality::StageQuality {
         Ok("best") => StageQuality::Best,
         _ => StageQuality::High,
     }
-}
-
-/// Identity white tint for interruptible castbars (`BarWithTail.setColor`).
-pub const CAST_BAR_INTERRUPTIBLE_COLOR: u32 = 0xff_ff_ff;
-
-/// Steel-blue/grey tint for uninterruptible castbars (`BarWithTail.setColor`).
-pub const CAST_BAR_UNINTERRUPTIBLE_COLOR: u32 = 0x78_88_98;
-
-/// Returns the 24-bit RGB `BarWithTail.setColor` tint for an interruptible
-/// (`0xffffff`) or uninterruptible (`0x788898`) castbar.
-pub fn cast_bar_color(interruptible: bool) -> u32 {
-    if interruptible {
-        CAST_BAR_INTERRUPTIBLE_COLOR
-    } else {
-        CAST_BAR_UNINTERRUPTIBLE_COLOR
-    }
-}
-
-/// Returns candidate AVM1 dot paths to `BarWithTail` for `unit_id`'s castbar.
-pub fn cast_bar_paths(unit_id: u32) -> Vec<String> {
-    let mut paths = vec![format!(
-        "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_castBarsMap.{unit_id}.m_castBar.m_castBar"
-    )];
-    match unit_id {
-        1 => paths.push(
-            "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_playerCastBar.m_castBar.m_castBar".to_string(),
-        ),
-        2 => paths.push(
-            "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_targetCastBar.m_castBar.m_castBar".to_string(),
-        ),
-        _ => {}
-    }
-    paths
 }
 
 /// Switches conversations with more than three choices to SWTOR's expanded
@@ -3384,23 +3389,4 @@ mod dialog_routing_tests {
         );
     }
 
-    #[test]
-    fn cast_bar_color_and_paths_distinguish_uninterruptible_casts() {
-        assert_eq!(cast_bar_color(true), CAST_BAR_INTERRUPTIBLE_COLOR);
-        assert_eq!(cast_bar_color(false), CAST_BAR_UNINTERRUPTIBLE_COLOR);
-        assert_eq!(
-            cast_bar_paths(1),
-            vec![
-                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_castBarsMap.1.m_castBar.m_castBar",
-                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_playerCastBar.m_castBar.m_castBar",
-            ]
-        );
-        assert_eq!(
-            cast_bar_paths(2),
-            vec![
-                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_castBarsMap.2.m_castBar.m_castBar",
-                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_targetCastBar.m_castBar.m_castBar",
-            ]
-        );
-    }
 }
