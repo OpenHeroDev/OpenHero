@@ -9,9 +9,9 @@ use bevy::prelude::*;
 use viewer::model::CompiledSkeleton;
 
 /// How far one bolt turns the part it hits, in degrees.
-const TURN: f32 = 6.0;
+const TURN: f32 = 8.4;
 /// How far all the bolts on a body turn it together, at most, in degrees.
-const MOST: f32 = 12.0;
+const MOST: f32 = 16.8;
 /// How long a jolt takes to reach its full turn, and to be over, in seconds.
 const RISE: f32 = 0.04;
 const LASTS: f32 = 0.3;

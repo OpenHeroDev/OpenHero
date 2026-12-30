@@ -93,8 +93,8 @@ the others are on the Graphics page:
   once.
 
 - **Blaster Hit Jolts** makes a blaster bolt jolt the part of the body it hits.
-  It is off by default. One bolt turns that part by up to 6 degrees, and several
-  bolts together turn it by up to 12 degrees. Each jolt is over after 0.3
+  It is off by default. One bolt turns that part by up to 8.4 degrees, and several
+  bolts together turn it by up to 16.8 degrees. Each jolt is over after 0.3
   seconds. A bolt that the target dodges, deflects or blocks causes no jolt. The
   option changes only how the hit looks. `gameplay.txt` saves it as `bolt_jolts`,
   which is 0 or 1.
