@@ -1967,8 +1967,8 @@ fn trace_7_blaster_combat_pipeline() {
         );
         if abl_fqn.contains("charged_burst") {
             assert!(
-                !viewer_bodies::fx::ability_has_weapon_fire_sound(abl),
-                "charged_burst must not suppress RIGHT_WEAPON_FIRE fallback"
+                viewer_bodies::fx::ability_has_weapon_fire_sound(abl),
+                "the script of the hit plays the sounds of charged_burst's shots"
             );
         } else if abl_fqn.contains("full_auto") {
             assert!(

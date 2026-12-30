@@ -856,8 +856,10 @@ fn apply(
         part: HitPart::Whole,
         blow: None,
     };
-    // Effects from the end of a run outlive its appearance (inferred).
-    let appearance = (!r.run.ended()).then_some(r.appearance);
+    // Effects from the end of a run outlive its appearance (inferred). So do
+    // those of a projectile that the end of the run launched.
+    let over = r.run.ended() || r.over.is_some();
+    let appearance = (!over).then_some(r.appearance);
     let script = &r.plan.script;
     for o in out {
         match o {
