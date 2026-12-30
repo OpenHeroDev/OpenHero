@@ -36,6 +36,13 @@ built with `cargo build --release`. Published builds use
 longer to link, and writes to `target/dist`. `scripts/test-quick.sh` runs tests
 the same way, for example `scripts/test-quick.sh -p sim --lib`.
 
+`scripts/test-changed.py` runs every test that a change can have broken. It
+finds the crates that changed and the crates that use them, compiles their
+tests once, and runs them side by side. When `viewer_fx` is among them it also
+runs the effect traces, which need the SWTOR install. It prints failures only
+and writes the rest to `target-box/test-logs`. `--list` only says what it would
+test. Use `--all` before a merge or a push.
+
 Before a push, `scripts/ci-local.sh` runs what CI runs — formatting, clippy
 with warnings denied, and every test — and leaves out the viewer's tests where
 the window and audio libraries are not installed, saying so. `scripts/windows-build.sh`

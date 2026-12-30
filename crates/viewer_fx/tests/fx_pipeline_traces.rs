@@ -4319,13 +4319,22 @@ fn trace_19_workbench_effects_and_tunings_are_drawn() {
     let parts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/saber-parts");
     let parts = Catalog::read([parts]);
     // `OPENHERO_TRACE_SABER` picks some by their ids, with commas between them,
-    // so they can run side by side.
+    // so they can run side by side. `OPENHERO_TRACE_PART=0/4` does the first of
+    // every four cases, for `scripts/test-changed.py`.
     let only = std::env::var("OPENHERO_TRACE_SABER").ok();
+    let (share, shares) = std::env::var("OPENHERO_TRACE_PART").map_or((0, 1), |text| {
+        let (part, parts) = text.split_once('/').expect("a part and a count");
+        let read = |n: &str| n.parse::<usize>().expect("a number");
+        (read(part), read(parts))
+    });
+    assert!(share < shares, "part {share} of {shares}");
     let cases = BLADES
         .iter()
         .map(|e| (e, true))
         .chain(TUNINGS.iter().map(|e| (e, false)))
-        .flat_map(|(e, blade)| [(e, blade, false), (e, blade, true)]);
+        .flat_map(|(e, blade)| [(e, blade, false), (e, blade, true)])
+        .skip(share)
+        .step_by(shares);
     let mut wrong = Vec::new();
     for (effect, is_blade, double) in cases {
         if only
@@ -4532,8 +4541,9 @@ fn trace_19_workbench_effects_and_tunings_are_drawn() {
             if is_blade { "blade" } else { "tuning" },
             effect.id
         );
-        // Nothing is drawn far from the saber.
-        if most.values().any(|m| m[..3].iter().any(|d| d.abs() > 10.0)) {
+        // Nothing is drawn at the middle of the map, 215 m away. The flare of
+        // one tuning flies more than 10 m.
+        if most.values().any(|m| m[..3].iter().any(|d| d.abs() > 30.0)) {
             wrong.push(format!("{} double {double}: {most:.1?}", effect.id));
         }
         // The game has the planes of both blades on the first in some effects.
