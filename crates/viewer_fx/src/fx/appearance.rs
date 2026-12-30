@@ -501,7 +501,12 @@ pub fn end_appearances(
             }
         }
     }
-    appearances.just_ended.extend(ended.iter().copied());
+    // An appearance that was cut short launches nothing more, also when a bolt
+    // of it was still in the air and kept it alive.
+    for &(key, at_once) in &ended {
+        let cut = at_once || appearances.stopped(key);
+        appearances.just_ended.push((key, cut));
+    }
     if !ended.is_empty() {
         let ended: HashMap<u64, bool> = ended.into_iter().collect();
         for (ent, mut inst) in &mut instances {

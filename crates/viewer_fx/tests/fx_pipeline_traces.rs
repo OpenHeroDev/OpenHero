@@ -3540,7 +3540,7 @@ fn trace_15_blaster_shots_without_a_target() {
             }
 
             let way = (point - muzzle).normalize();
-            let mut flown: std::collections::HashMap<u64, Vec<Vec3>> = Default::default();
+            let mut flown = std::collections::HashMap::new();
             let mut impacts: HashSet<Entity> = HashSet::new();
             let mut sounds: HashSet<String> = HashSet::new();
             for frame in 0..60 * 12 {
@@ -3553,7 +3553,16 @@ fn trace_15_blaster_shots_without_a_target() {
                     assert_eq!(p.target, None, "{what}: no shot has a target");
                     assert_eq!(p.free, Some(shot), "{what}");
                     assert!(p.target_pos.distance(point) < 1e-3, "{what}: its end");
-                    flown.entry(p.tx_id.0).or_default().push(p.position);
+                    // A bolt and its trail are one shot, and either can lead.
+                    let own = if p.shot.number == 0 { p.tx_id.0 } else { 0 };
+                    let shot_key = (p.shot.run, p.shot.number, own);
+                    let path: &mut Vec<Vec3> = flown.entry(shot_key).or_default();
+                    if path
+                        .last()
+                        .is_none_or(|at| (p.position - *at).dot(way) > 0.0)
+                    {
+                        path.push(p.position);
+                    }
                 }
                 let mut q = world.query::<(Entity, &FxInstance)>();
                 for (e, inst) in q.iter(world) {

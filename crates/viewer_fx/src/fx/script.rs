@@ -667,8 +667,13 @@ impl FxScripts {
                     for landing in own {
                         r.add(landing);
                     }
+                    continue;
                 }
-                continue;
+                if plan.launches_projectile() {
+                    continue;
+                }
+                // The run is over, so this blow gets its impact from a new one.
+                self.events.retain(|e| e.appearance != key);
             }
             if free.is_some() && start == Start::Hit && !free_shot::plays_landing(&plan.script) {
                 continue;

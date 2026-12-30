@@ -258,7 +258,7 @@ fn run_epp_census(install: &Install, id_to_name: &HashMap<u64, String>, out_dir:
                     }
                 }
             }
-            if f.id == epp::TRIGGERS_REPEATABLE
+            if f.id == epp::REPEATABLE_STEPS
                 && let Value::Map(entries) = &f.value
             {
                 for (k, _) in entries {
