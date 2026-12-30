@@ -287,6 +287,9 @@ pub struct FxScripts {
     /// The latest shots along the crosshair that brought a blow.
     shots: Vec<SeenShot>,
     rolled: RolledEffects,
+    /// Whether the characters with each record are made of metal, and so give
+    /// off sparks when a shot hits them.
+    metal: HashMap<String, bool>,
     seed: u32,
 }
 
@@ -353,6 +356,25 @@ struct Effects<'a, 'w, 's> {
     /// See [`FxScripts::shots`].
     shots: &'a mut Vec<SeenShot>,
     rolled: &'a mut RolledEffects,
+    /// See [`FxScripts::metal`].
+    metal: &'a HashMap<String, bool>,
+}
+
+impl Effects<'_, '_, '_> {
+    /// Whether `who` is a droid or another thing of metal.
+    fn is_metal(&self, who: EntityId) -> bool {
+        self.game
+            .and_then(|g| record_of(g, who))
+            .and_then(|record| self.metal.get(record))
+            .is_some_and(|metal| *metal)
+    }
+}
+
+/// The game's record of the character `who`. A player has none.
+fn record_of(game: &Game, who: EntityId) -> Option<&String> {
+    game.foe_records
+        .get(&who)
+        .or_else(|| game.companion_records.get(&who))
 }
 
 /// How an effect differs from the one in the plan, besides its rolls.
@@ -360,6 +382,9 @@ struct Effects<'a, 'w, 's> {
 struct Look {
     /// The hue of the gun, or the one that the script names.
     hue: Option<String>,
+    /// The sparks are left out, because the shot hit something that is not
+    /// metal.
+    dull: bool,
 }
 
 /// How many effects [`RolledEffects`] keeps.
@@ -392,6 +417,10 @@ impl RolledEffects {
         look: Look,
     ) -> Arc<ResolvedFx> {
         let params = rolled_params(&plan.script, effect, run);
+        let look = Look {
+            dull: look.dull && base.has_sparks(),
+            ..look
+        };
         if params.is_none() && look == Look::default() {
             return base.clone();
         }
@@ -411,6 +440,9 @@ impl RolledEffects {
             None => (**base).clone(),
         };
         paint(&mut made, key.2.hue.as_deref(), install);
+        if key.2.dull {
+            made.remove_sparks();
+        }
         let made = Arc::new(made);
         self.made.insert(key, [base.clone(), made.clone()]);
         made
@@ -588,6 +620,20 @@ fn log_on() -> bool {
 }
 
 impl FxScripts {
+    /// A record of a character in the game that nobody has said the material of.
+    pub fn unknown_record<'a>(&self, game: &'a Game) -> Option<&'a str> {
+        game.foe_records
+            .values()
+            .chain(game.companion_records.values())
+            .find(|record| !self.metal.contains_key(*record))
+            .map(String::as_str)
+    }
+
+    /// Says whether the characters with this record are made of metal.
+    pub fn set_metal(&mut self, record: &str, metal: bool) {
+        self.metal.insert(record.to_string(), metal);
+    }
+
     fn random(&mut self) -> f32 {
         // A small xorshift; the scripts' random chances need no more.
         let mut x = self.seed.wrapping_add(0x9e37_79b9);
@@ -1152,6 +1198,7 @@ impl FxScripts {
                 game,
                 shots: &mut self.shots,
                 rolled: &mut self.rolled,
+                metal: &self.metal,
             };
             apply(&mut fx, r, &ctx, out, instances, "start", None);
             if played {
@@ -1343,13 +1390,33 @@ fn apply(
                     let kind = (base.is_looping, begun.target_bone.is_some());
                     impact_of(cmd, kind, flown, blow, fx.shots)
                 };
+                // A blaster shot strikes sparks from a body of metal only. A
+                // lightsaber that turns the shot away always gives off sparks.
+                let struck = (!is_projectile
+                    && !matches!(begun.result, EffResult::PARRY | EffResult::DEFLECT)
+                    && base.has_sparks()
+                    && shot_struck(fx.game, r, flown))
+                .then(|| match &impact {
+                    Impact::On(on, _) => Some(*on),
+                    Impact::Later(shot) => fx.shots[*shot].seen.on,
+                    _ => flown.and_then(|ev| ev.shot.seen?.on).or(r.target),
+                })
+                .flatten();
                 // The variables still hold what the step rolled. No script of
                 // the game rolls a variable again in the same event after an
                 // effect has read it.
                 let look = Look {
                     hue: hue_of(script, i, &r.run, ctx),
+                    dull: struck.is_some_and(|on| !fx.is_metal(on)),
                 };
-                let spec = &fx.rolled.effect(&r.plan, i, base, &r.run, look);
+                let mut spec = fx.rolled.effect(&r.plan, i, base, &r.run, look);
+                if struck.is_some() && spec.has_sparks() {
+                    // The body has no surface to ask, so the sparks fly back
+                    // towards the shooter.
+                    let way = flown.map_or(Vec3::ZERO, |ev| ev.direction);
+                    super::sparks::scatter(Arc::make_mut(&mut spec), -way, way);
+                }
+                let spec = &spec;
                 // An effect on a body that a shot without a target reached plays
                 // there, although the fight knows no target.
                 if let Some(shot) = r.free
@@ -1704,6 +1771,16 @@ fn launch_order(
     }
 }
 
+/// Whether an effect of the run shows a blaster shot that struck a body.
+fn shot_struck(game: Option<&Game>, r: &LiveRun, flown: Option<&ProjectileTriggerEvent>) -> bool {
+    let landed = match flown {
+        Some(ev) => ev.end == FlightEnd::Body,
+        None => r.plan.start == Start::Hit,
+    };
+    let ability = game.and_then(|g| g.world.ability(r.ability));
+    landed && free_shot::holds_gun(r.caster) && ability.is_none_or(crate::bolt_hits::fires_gun)
+}
+
 /// The weapon slots of the caster. The body says what it holds. The plan's own
 /// slots are those of whoever the plan was read for, and characters can share
 /// an ability.
@@ -1767,6 +1844,7 @@ pub fn step_scripts(
     game: Option<Res<Game>>,
     mut oracle: ResMut<ProjectileOracle>,
     install: Option<Res<SharedInstall>>,
+    walk: Option<Res<viewer::Walk>>,
     mut instances: Query<(Entity, &mut FxInstance)>,
 ) {
     let now = time.elapsed_secs();
@@ -1818,6 +1896,23 @@ pub fn step_scripts(
             let plans = ability_scripts(ev.ability);
             if let Some(mut fx) = free_shot::impact(&plans, &ev.projectile_name, gun, install) {
                 paint(&mut fx, ev.shot.hue.as_deref(), install);
+                // Only a blaster shot needs metal for its sparks. The sparks of
+                // a grenade are its own.
+                let fires = |g: &Game| {
+                    let def = g.world.ability(ev.ability);
+                    def.is_none_or(crate::bolt_hits::fires_gun)
+                };
+                if (batched || gun && game.is_none_or(fires))
+                    && let Some(walk) = &walk
+                {
+                    let met = super::sparks::surface(&walk.collision, ev.position, ev.direction);
+                    match met {
+                        Some(met) if met.sparks => {
+                            super::sparks::scatter(&mut fx, met.normal, ev.direction);
+                        }
+                        _ => fx.remove_sparks(),
+                    }
+                }
                 let at = free_shot::in_front(ev.came_from, ev.position);
                 if log_on() {
                     println!("shot at the surroundings: impact {} at {at:?}", fx.name);
@@ -1855,6 +1950,7 @@ pub fn step_scripts(
                 game,
                 shots: &mut scripts.shots,
                 rolled: &mut scripts.rolled,
+                metal: &scripts.metal,
             };
             let why = format!("note {note:?}");
             let done = apply(&mut fx, r, &ctx, out, &mut instances, &why, None);
@@ -1930,6 +2026,7 @@ pub fn step_scripts(
                 game,
                 shots: &mut scripts.shots,
                 rolled: &mut scripts.rolled,
+                metal: &scripts.metal,
             };
             let why = "projectile";
             apply(&mut fx, r, &ctx, out, &mut instances, why, Some(ev));
@@ -1984,6 +2081,7 @@ pub fn step_scripts(
                 game,
                 shots: &mut scripts.shots,
                 rolled: &mut scripts.rolled,
+                metal: &scripts.metal,
             };
             let done = apply(&mut fx, r, &ctx, out, &mut instances, "end", None);
             if done.launched

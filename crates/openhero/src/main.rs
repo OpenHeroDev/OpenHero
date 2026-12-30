@@ -635,6 +635,7 @@ fn main() {
     .add_systems(
         Update,
         (
+            note_metal_bodies,
             play_fx_sounds,
             drive_fx_layers,
             play_combat_sounds,

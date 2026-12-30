@@ -2668,6 +2668,42 @@ fn npc_soundsets<'a>(
     })
 }
 
+/// Whether a character with these sound sets sounds like metal when it is hit.
+fn sounds_like_metal(
+    sets: &fmt_swtor::gom::known::NppSoundsets,
+    sounds: &viewer_music::sfx::AbilitySounds,
+) -> bool {
+    sets.sound_package
+        .as_deref()
+        .is_some_and(|package| sounds.soundset_packages.is_metal(package))
+}
+
+/// Tells the effects which characters are made of metal, by the sound they make
+/// when they are hit. Shots strike sparks from those. One kind of character is
+/// read each frame, because the first read of one takes a moment.
+pub fn note_metal_bodies(
+    mut scripts: ResMut<viewer_fx::fx::FxScripts>,
+    game: Option<Res<Game>>,
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+    sounds: Option<Res<viewer_music::sfx::AbilitySounds>>,
+) {
+    let (Some(game), Some(install), Some(catalog), Some(sounds)) = (game, install, catalog, sounds)
+    else {
+        return;
+    };
+    // The table of the sounds is read in the background.
+    if sounds.soundset_packages.is_empty() {
+        return;
+    }
+    let Some(npc) = scripts.unknown_record(&game) else {
+        return;
+    };
+    let mut read = std::collections::HashMap::new();
+    let sets = npc_soundsets(&mut read, &catalog.0, &install.0, npc);
+    scripts.set_metal(npc, sounds_like_metal(sets, &sounds));
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn play_fx_sounds(
     mut commands: Commands,
@@ -3010,10 +3046,9 @@ pub fn play_fx_sounds(
                     });
                     who == viewer_fx::fx::WORLD
                         || record.zip(catalog.as_deref()).is_some_and(|(npc, cat)| {
-                            npc_soundsets(&mut npc_soundset_cache, &cat.0, &install.0, npc)
-                                .sound_package
-                                .as_deref()
-                                .is_some_and(|package| sounds.soundset_packages.is_metal(package))
+                            let sets =
+                                npc_soundsets(&mut npc_soundset_cache, &cat.0, &install.0, npc);
+                            sounds_like_metal(sets, &sounds)
                         })
                 });
                 if hard {

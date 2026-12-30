@@ -514,8 +514,10 @@ pub(super) fn spawn_placed_scaled(
             } else {
                 Vec3::ONE
             };
+            // The sparks of an impact are turned the way they fly.
+            let turn = place.turn.map_or(Quat::IDENTITY, Quat::from_array);
             let t = Transform::from_translation(pos)
-                .with_rotation(rot_deg(place.rotation))
+                .with_rotation(turn * rot_deg(place.rotation))
                 .with_scale(scale * placed);
             (t, GlobalTransform::from(t))
         }

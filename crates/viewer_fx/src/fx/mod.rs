@@ -24,6 +24,7 @@ mod projector_mesh;
 mod projectors_lights;
 mod registry;
 mod script;
+mod sparks;
 mod spawn_nodes;
 mod step;
 

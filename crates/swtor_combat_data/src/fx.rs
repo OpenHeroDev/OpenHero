@@ -81,6 +81,10 @@ pub struct Placement {
     pub attach_position: [f32; 3],
     /// Degrees: x pitch, y yaw, z roll.
     pub attach_rotation: [f32; 3],
+    /// A turn that OpenHero adds to a free node, as a quaternion (x, y, z, w).
+    /// The sparks of an impact have one, which takes straight up to the way
+    /// they fly.
+    pub turn: Option<[f32; 4]>,
     pub start: NodeRef,
     pub start_bones: Vec<String>,
     /// Metres, in world space.
@@ -105,6 +109,7 @@ impl Default for Placement {
             attach_bones: Vec::new(),
             attach_position: [0.0; 3],
             attach_rotation: [0.0; 3],
+            turn: None,
             start: NodeRef::None,
             start_bones: Vec::new(),
             start_offset: [0.0; 3],
@@ -151,6 +156,7 @@ impl Placement {
             attach_bones: bone_list(&p.attach_bone),
             attach_position: m(p.attach_position),
             attach_rotation: p.attach_rotation,
+            turn: None,
             start: NodeRef::parse(&p.start_loc),
             start_bones: bone_list(&p.start_loc_bone),
             start_offset: m(p.start_loc_offset),
@@ -587,6 +593,13 @@ pub struct ResolvedEmitter {
 }
 
 impl ResolvedEmitter {
+    /// Whether this is a burst of sparks. SWTOR names its spark files so.
+    pub fn is_sparks(&self) -> bool {
+        self.tree
+            .as_ref()
+            .is_some_and(|tree| tree.path.to_ascii_lowercase().contains("spark"))
+    }
+
     /// Updates `_fxParticleLifeSpanModifier` when a play-time binding sets that field.
     pub fn set_lifespan_modifier(&mut self, modifier: f32) {
         self.lifespan_modifier = modifier;
@@ -1210,6 +1223,26 @@ impl ResolvedFx {
                 self.condition_values
                     .push((key.to_string(), v.trim().to_string()));
             }
+        }
+    }
+
+    /// Whether a part of the effect is a burst of sparks.
+    pub fn has_sparks(&self) -> bool {
+        self.emitters.iter().any(ResolvedEmitter::is_sparks)
+    }
+
+    /// Takes the sparks out of the effect. What is left still flashes and
+    /// sounds. The nodes stay, because others may hang from them.
+    pub fn remove_sparks(&mut self) {
+        for e in self.emitters.iter_mut().filter(|e| e.is_sparks()) {
+            e.tree = None;
+        }
+    }
+
+    /// Turns the sparks, and nothing else, by a quaternion (x, y, z, w).
+    pub fn turn_sparks(&mut self, turn: [f32; 4]) {
+        for e in self.emitters.iter_mut().filter(|e| e.is_sparks()) {
+            e.place.turn = Some(turn);
         }
     }
 
