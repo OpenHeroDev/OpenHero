@@ -782,6 +782,97 @@ fn live_layout_overrides_hold_when_set_before_the_hud_is_ready() {
     assert_eq!(corner(vec![top_right]).as_deref(), Some("Number(4.0)"));
 }
 
+/// Starts the real HUD with a cast of the player's and draws it. With
+/// `host_draws` the host draws the cast bars, so the movie must not.
+fn hud_with_a_cast(host_draws: bool) -> FlashHud {
+    let root = tor_vfs::Install::find().expect("no SWTOR install found");
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let mut hud = FlashHud::new(install, 1280, 720).expect("boot FlashHud");
+    hud.host_draws_windows = host_draws;
+    let dt = std::time::Duration::from_secs_f64(1.0 / 30.0);
+    for _ in 0..360 {
+        hud.tick(dt);
+    }
+    assert_eq!(hud.stage(), Stage::Ready);
+    hud.invoke_function("setPlayerId", vec![Value::Number(1.0)]);
+    hud.invoke(
+        "setCharacterCast",
+        vec![
+            Value::Number(1.0),
+            Value::Number(999_001.0),
+            Value::String("Dynamic Signal Jammer".into()),
+            Value::String(String::new()),
+            Value::Number(60.0),
+            Value::Number(0.0),
+            Value::Bool(false),
+        ],
+    );
+    for _ in 0..30 {
+        std::thread::sleep(dt);
+        hud.tick(dt);
+    }
+    hud
+}
+
+/// The windows the host draws stay out of the picture, tick after tick, and
+/// the player's cast bar is the one that is missing here.
+#[test]
+#[ignore]
+fn live_the_movie_does_not_draw_the_windows_the_host_draws() {
+    // Where the shipped profile puts the player's cast bar at this size.
+    let bar = |hud: &mut FlashHud| {
+        let (w, _, rgba) = hud.render().expect("the HUD draws");
+        let mut solid = 0;
+        for y in 520..540_u32 {
+            for x in 553..727_u32 {
+                solid += u32::from(rgba[((y * w + x) * 4 + 3) as usize] > 128);
+            }
+        }
+        solid
+    };
+    let mut with = hud_with_a_cast(false);
+    let mut without = hud_with_a_cast(true);
+    let (drawn, hidden) = (bar(&mut with), bar(&mut without));
+    println!("solid pixels in the bar's place: {drawn} drawn, {hidden} hidden");
+    assert!(drawn > 1_500, "the movie draws its own cast bar: {drawn}");
+    assert_eq!(hidden, 0, "the movie still draws the hidden cast bar");
+
+    let mut player = without.player.lock().unwrap();
+    let mut hide = |names: &[&str]| {
+        player.mutate_with_update_context(|ctx| {
+            ruffle_core::external::hide_avm1_layout_windows(ctx, names)
+        })
+    };
+    assert!(
+        !hide(&crate::HOST_DRAWN_WINDOWS),
+        "they were hidden already"
+    );
+    assert!(hide(&[]), "the windows can be shown again");
+    assert!(hide(&crate::HOST_DRAWN_WINDOWS));
+}
+
+/// The host hears of every change to the windows it draws, in order, and gets
+/// the player's own value back when an override ends.
+#[test]
+#[ignore]
+fn live_the_host_hears_of_layout_changes_to_its_windows() {
+    let mut hud = hud_with_a_cast(true);
+    let option = |bucket: &str| crate::game::ProfileOption {
+        bucket: bucket.into(),
+        option: "anchorXOffset".into(),
+        value: OptionValue::Number(123.0),
+    };
+    let take = |hud: &FlashHud| std::mem::take(&mut *hud.layout_changes.lock().unwrap());
+    take(&hud);
+    hud.set_layout_overrides(vec![option("PlayerCastbar"), option("MenuBar_v2")]);
+    assert_eq!(take(&hud), vec![option("PlayerCastbar")]);
+    hud.set_layout_overrides(vec![]);
+    let back = take(&hud);
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert_eq!(back[0].option, "anchorXOffset");
+    assert_ne!(back[0].value, OptionValue::Number(123.0));
+}
+
 /// A conversation or the galaxy map hides the menubar, and the movie fills
 /// the dropdowns with its own items when it comes back.
 #[test]
