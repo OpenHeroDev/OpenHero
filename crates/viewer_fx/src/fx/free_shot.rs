@@ -345,6 +345,7 @@ mod tests {
     fn on_the_body() -> ResolvedFx {
         ResolvedFx {
             dummies: vec![swtor_combat_data::fx::ResolvedDummy {
+                spin: None,
                 place: Placement {
                     attach: NodeRef::Target,
                     ..Default::default()

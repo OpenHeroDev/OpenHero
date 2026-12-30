@@ -622,6 +622,9 @@ pub struct FxInstance {
     pub(super) remove_once_started: bool,
     pub(super) pending: Vec<PendingAction>,
     pub(super) movers: Vec<super::place::PlacedMover>,
+    /// The nodes that turn all the time, each with its turn in radians per
+    /// second around its own axes.
+    pub(super) spins: Vec<(Entity, Vec3)>,
     pub(super) transformers: Vec<ActiveTransformer>,
     pub(super) arcs: Vec<ActiveArc>,
     pub(super) faders: Vec<ActiveFader>,
@@ -1011,6 +1014,7 @@ pub(super) fn spawn_cue_effect(
             remove_once_started,
             pending: Vec::new(),
             movers: Vec::new(),
+            spins: Vec::new(),
             transformers: Vec::new(),
             arcs: Vec::new(),
             faders: Vec::new(),
@@ -1094,6 +1098,7 @@ pub fn materialize_pending_fx_spawns(
                 remove_once_started: false,
                 pending: Vec::new(),
                 movers: Vec::new(),
+                spins: Vec::new(),
                 transformers: Vec::new(),
                 arcs: Vec::new(),
                 faders: Vec::new(),
@@ -1563,6 +1568,13 @@ pub fn step_fx_instances(
             true
         });
         inst.movers = movers;
+        inst.spins.retain(|&(node, rate)| {
+            let Ok(mut tf) = node_transforms.get_mut(node) else {
+                return false;
+            };
+            tf.rotation = super::place::spun(tf.rotation, rate, dt);
+            true
+        });
         // An arrival raises the target-complete event (inferred: the client
         // reads `_fxTolerance` into the mover, but its arrival event was not
         // traced).
@@ -2983,6 +2995,7 @@ pub(super) fn spawn_fx_instance(
             remove_once_started: false,
             pending: Vec::new(),
             movers: Vec::new(),
+            spins: Vec::new(),
             transformers: Vec::new(),
             arcs: Vec::new(),
             faders: Vec::new(),
@@ -3112,6 +3125,7 @@ mod timer_tests {
                 multi_target_mode: Default::default(),
             }],
             dummies: vec![ResolvedDummy {
+                spin: None,
                 place: Placement::default(),
                 name: "dum1".into(),
                 gate: StartGate {
@@ -3280,6 +3294,7 @@ mod timer_tests {
                 remove_once_started: false,
                 pending: Vec::new(),
                 movers: Vec::new(),
+                spins: Vec::new(),
                 transformers: Vec::new(),
                 arcs: Vec::new(),
                 faders: Vec::new(),
@@ -3400,6 +3415,7 @@ mod timer_tests {
                 remove_once_started: false,
                 pending: Vec::new(),
                 movers: Vec::new(),
+                spins: Vec::new(),
                 transformers: Vec::new(),
                 arcs: Vec::new(),
                 faders: Vec::new(),
@@ -3677,6 +3693,7 @@ mod timer_tests {
                 remove_once_started: false,
                 pending: Vec::new(),
                 movers: Vec::new(),
+                spins: Vec::new(),
                 transformers: Vec::new(),
                 arcs: Vec::new(),
                 faders: Vec::new(),
@@ -4039,6 +4056,7 @@ mod timer_tests {
                 remove_once_started: false,
                 pending: Vec::new(),
                 movers: Vec::new(),
+                spins: Vec::new(),
                 transformers: Vec::new(),
                 arcs: Vec::new(),
                 faders: Vec::new(),
@@ -4258,6 +4276,7 @@ mod timer_tests {
                 remove_once_started: false,
                 pending: Vec::new(),
                 movers: Vec::new(),
+                spins: Vec::new(),
                 transformers: Vec::new(),
                 arcs: Vec::new(),
                 faders: Vec::new(),

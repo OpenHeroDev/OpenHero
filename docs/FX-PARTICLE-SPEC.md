@@ -156,4 +156,4 @@ These gaps remain open:
 - The Hermite tangents for trail smoothing are OpenHero's own choice.
 - 43 colours with a range in one channel and 14 four-field noise strings in the shipped files do not parse.
 - The Perlin noise evaluation function is OpenHero's own, not the client's.
-- A node that hangs on an emitter file with no particle file does not turn by that file's `DeltaRotation3D`. 129 such files set it: 83 `DUMMY_EMITTER` files and 46 `BASIC_EMITTER` files. One of them is the node of the standard blaster bolt, which SWTOR spins around its own length. OpenHero draws that bolt without the spin.
+- A node whose emitter file names no particle file turns by that file's `DeltaRotation3D`, in radians per second around its own axes. 129 such files set it: 83 `DUMMY_EMITTER` files and 46 `BASIC_EMITTER` files. One of them is the node of the standard blaster bolt, which turns at 60 radians per second around the bolt's length. That the unit is the same as for a model particle is inferred. The templates whose file name starts with `fxtemplate_dummy` are not read, so a turn in one of them is not applied.

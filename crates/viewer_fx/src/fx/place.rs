@@ -402,6 +402,13 @@ pub(super) fn spawn_placed(
     spawn_placed_scaled(commands, inst, name, place, false, extra, bodies, places)
 }
 
+/// A node's rotation after it turned for `dt` seconds. `rate` is in radians per
+/// second around the node's own axes, in the order the client applies them.
+pub(super) fn spun(rotation: Quat, rate: Vec3, dt: f32) -> Quat {
+    let by = rate * dt;
+    (rotation * Quat::from_euler(EulerRot::YXZ, by.y, by.x, by.z)).normalize()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_placed_scaled(
     commands: &mut Commands,
@@ -1062,6 +1069,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_spinning_node_keeps_the_axis_it_spins_around() {
+        // The node's X points along the flight, as a bolt's does.
+        let start = super::super::place::projectile_rotation(Vec3::new(1.0, 0.5, -3.0));
+        let mut turned = start;
+        for _ in 0..30 {
+            turned = spun(turned, Vec3::X * 60.0, 1.0 / 60.0);
+        }
+        assert!((turned * Vec3::X).distance(start * Vec3::X) < 1e-4);
+        // 30 radians are four whole turns and 4.87 radians.
+        let angle = (start * Vec3::Y).dot(turned * Vec3::Y);
+        assert!((angle - 30.0f32.cos()).abs() < 1e-3, "{angle}");
+    }
+
+    #[test]
     fn facing_turns_plus_z_toward_the_destination() {
         for d in [
             Vec3::X,
@@ -1552,6 +1573,7 @@ mod tests {
             remove_once_started: false,
             pending: Vec::new(),
             movers: Vec::new(),
+            spins: Vec::new(),
             transformers: Vec::new(),
             arcs: Vec::new(),
             faders: Vec::new(),

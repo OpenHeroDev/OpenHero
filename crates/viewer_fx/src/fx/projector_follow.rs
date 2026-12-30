@@ -393,6 +393,7 @@ mod tests {
             pending: Vec::new(),
             movers: Vec::new(),
             transformers: Vec::new(),
+            spins: Vec::new(),
             arcs: Vec::new(),
             faders: Vec::new(),
             owned: Vec::new(),

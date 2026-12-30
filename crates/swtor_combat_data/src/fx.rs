@@ -390,6 +390,9 @@ fn parse_follow_axis_mode(raw: &str) -> FollowAxisMode {
 pub struct ResolvedDummy {
     /// Where the node sits (see [`Placement`]).
     pub place: Placement,
+    /// `DeltaRotation3D` of its file: how fast it turns around its own axes, in
+    /// radians per second.
+    pub spin: Option<fmt_swtor::fxparam::VectorParam>,
     pub name: String,
     /// The node's start conditions, checked when it starts.
     pub gate: fxspec::StartGate,
@@ -1658,6 +1661,7 @@ pub fn resolve_projectile_fallback(
         ..Default::default()
     };
     out.dummies.push(ResolvedDummy {
+        spin: None,
         place: Placement {
             attach: NodeRef::Caster,
             attach_bones: bone_list(source_bone),
@@ -2648,6 +2652,10 @@ where
                         raw_local_pos
                     };
                 out.dummies.push(ResolvedDummy {
+                    spin: emitter_prt.as_ref().and_then(|p| {
+                        fmt_swtor::fxparticle::ParticleSpec::from_properties(&p.properties)
+                            .delta_rotation_3d
+                    }),
                     place: Placement::from_node(&e.placement, true),
                     gate: e.gate.clone(),
                     name: e.name.clone(),
@@ -3530,6 +3538,7 @@ where
             f.name.clone()
         };
         out.dummies.push(ResolvedDummy {
+            spin: None,
             place: Placement {
                 attach: NodeRef::parse(&f.attach_to),
                 attach_bones: bone_list(&f.attach_bone),
