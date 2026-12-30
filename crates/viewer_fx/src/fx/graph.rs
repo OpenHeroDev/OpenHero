@@ -664,6 +664,18 @@ impl FxInstance {
     pub(crate) fn leaves_along_crosshair(&self) -> bool {
         self.launch.as_ref().is_some_and(|order| order.crosshair)
     }
+    /// Who an impact effect is on. It is [`WORLD`] for one on a wall, the ground
+    /// or an object.
+    fn struck(&self) -> EntityId {
+        use swtor_combat_data::fx::AttachTarget;
+        if self.spec.on_world {
+            return self.spec.on_body.map_or(WORLD, EntityId);
+        }
+        match (self.spec.caster_override, self.spec.target_override) {
+            (Some(AttachTarget::Target), None) => self.caster,
+            _ => self.target.unwrap_or(self.caster),
+        }
+    }
     /// Whether the effect's own projectile still flies.
     pub(super) fn flying(&self) -> bool {
         self.carrier_flight.is_some_and(|f| !f.over)
@@ -905,6 +917,10 @@ pub fn spawn_fx(
         &mut instances,
     );
 }
+
+/// The caster of an effect that belongs to no body, such as an impact on a wall.
+/// [`spawn_world_fx`] gives its effects the same one.
+pub const WORLD: EntityId = EntityId(u32::MAX);
 
 /// Spawns one effect for a cue, under `appearance` when it has one.
 pub(super) fn spawn_cue_effect(
@@ -2671,6 +2687,9 @@ pub fn step_fx_instances(
                         let src_pos = Some(placed.world.translation());
                         // The body the sound belongs to, for the mixer.
                         let src_id = match snd.place.attach {
+                            _ if swtor_world::sfx::is_bolt_impact(&snd.audio_start_event) => {
+                                inst.struck()
+                            }
                             NodeRef::Target => inst.target.unwrap_or(inst.caster),
                             _ => inst.caster,
                         };

@@ -954,12 +954,28 @@ pub const SWITCH_GROUP_ARMOR_TYPE: &str = "armor_type";
 /// `swtor_main_bnk_audiodata_1.tor` to select a character's vocal soundset.
 pub const VOCAL_SWITCH_GROUP_ID: u32 = 0x22d9_1cf8;
 
+/// The sound of a blaster bolt that hits metal or another hard surface. SWTOR's
+/// own impact events have a metal branch, but no recordings for it are in the
+/// game's files. This is SWTOR's sound of a small turret laser that hits
+/// something, which OpenHero uses in its place.
+pub const HARD_BOLT_IMPACT: &str = "Play_cine_worldevent_turretlaser_impact_small";
+
+/// Whether `event` is one of SWTOR's sounds of a blaster bolt that hits. Without
+/// a switch, both play a hit on flesh.
+pub fn is_bolt_impact(event: &str) -> bool {
+    let event = event.trim();
+    event.eq_ignore_ascii_case("Play_damage_laser_impact")
+        || event.eq_ignore_ascii_case("Play_damage_laser_general")
+}
+
 /// Mapping from `nppSoundPackage` spec names (such as `"alien_fleshraider_high"`)
 /// to localized Wwise vocal soundset switch names (such as `"Fleshrdr_M_Alien_Low_Soundset"`),
 /// loaded from `sndSoundsetPackagePrototype`.
 #[derive(Debug, Clone, Default)]
 pub struct SoundsetPackages {
     by_spec: HashMap<String, String>,
+    /// The packages of characters that sound like metal when they are hit.
+    metal: std::collections::HashSet<String>,
 }
 
 impl SoundsetPackages {
@@ -979,18 +995,24 @@ impl SoundsetPackages {
             return Self::default();
         };
         let mut by_spec = HashMap::with_capacity(entries.len());
+        let mut metal = std::collections::HashSet::new();
         for (_, row) in entries {
             let fmt_swtor::gom::fields::Value::Object(obj_fields) = row else {
                 continue;
             };
             let mut spec: Option<&str> = None;
             let mut soundset: Option<&str> = None;
+            let mut is_metal = false;
             for f in obj_fields {
                 match (f.id, &f.value) {
                     (
                         fmt_swtor::gom::known::SND_SOUNDSET_PACKAGE_SPEC,
                         fmt_swtor::gom::fields::Value::Str(s),
                     ) => spec = Some(s.trim()),
+                    (
+                        fmt_swtor::gom::known::SND_SOUNDSET_PACKAGE_IMPACT_CLASS,
+                        fmt_swtor::gom::fields::Value::Str(s),
+                    ) => is_metal = s.trim().eq_ignore_ascii_case("metal"),
                     (
                         fmt_swtor::gom::known::SND_SOUNDSET_PACKAGE_SOUNDSETS,
                         fmt_swtor::gom::fields::Value::Map(langs),
@@ -1018,6 +1040,9 @@ impl SoundsetPackages {
                     _ => {}
                 }
             }
+            if let Some(sp) = spec.filter(|sp| is_metal && !sp.is_empty()) {
+                metal.insert(sp.to_ascii_lowercase());
+            }
             if let (Some(sp), Some(ss)) = (spec, soundset)
                 && !sp.is_empty()
                 && !ss.is_empty()
@@ -1025,7 +1050,7 @@ impl SoundsetPackages {
                 by_spec.insert(sp.to_ascii_lowercase(), ss.to_string());
             }
         }
-        Self { by_spec }
+        Self { by_spec, metal }
     }
 
     /// Inserts a synthetic `sound_package -> vocal_soundset` mapping (for unit tests).
@@ -1034,6 +1059,18 @@ impl SoundsetPackages {
             sound_package.trim().to_ascii_lowercase(),
             vocal_soundset.trim().to_string(),
         );
+    }
+
+    /// Marks `sound_package` as one that sounds like metal (for unit tests).
+    pub fn insert_metal(&mut self, sound_package: &str) {
+        self.metal.insert(sound_package.trim().to_ascii_lowercase());
+    }
+
+    /// Whether a character with `sound_package` sounds like metal when it is hit,
+    /// as a droid does.
+    pub fn is_metal(&self, sound_package: &str) -> bool {
+        self.metal
+            .contains(&sound_package.trim().to_ascii_lowercase())
     }
 
     /// Returns the vocal soundset name for `sound_package` (case-insensitive).
@@ -2057,6 +2094,9 @@ mod tests {
     #[test]
     fn soundset_packages_resolve_vocal_switches() {
         let mut pkgs = SoundsetPackages::default();
+        pkgs.insert_metal("Droid_Battle");
+        assert!(pkgs.is_metal("droid_battle "));
+        assert!(!pkgs.is_metal("human_male"));
         pkgs.insert("alien_fleshraider_high", "Fleshrdr_M_Alien_Low_Soundset");
         assert_eq!(
             pkgs.vocal_soundset("ALIEN_FLESHRAIDER_HIGH"),
@@ -2064,7 +2104,10 @@ mod tests {
         );
         assert_eq!(
             pkgs.vocal_switch("alien_fleshraider_high"),
-            Some((VOCAL_SWITCH_GROUP_ID, fnv1_32("Fleshrdr_M_Alien_Low_Soundset")))
+            Some((
+                VOCAL_SWITCH_GROUP_ID,
+                fnv1_32("Fleshrdr_M_Alien_Low_Soundset")
+            ))
         );
         assert_eq!(pkgs.vocal_switch("unknown_pkg"), None);
     }

@@ -1055,6 +1055,12 @@ pub struct ResolvedFx {
     pub caster_override: Option<AttachTarget>,
     /// Optional `epp` role override for the `.fxspec`'s `TARGET` slot (`Enum(27)`).
     pub target_override: Option<AttachTarget>,
+    /// The command plays the effect in the world and not on somebody, as an
+    /// impact on the surroundings.
+    pub on_world: bool,
+    /// The number of the body that an effect in the world is on, when a shot
+    /// reached another body than its target.
+    pub on_body: Option<u32>,
     pub groups: Vec<ResolvedGroup>,
     pub dummies: Vec<ResolvedDummy>,
     pub emitters: Vec<ResolvedEmitter>,

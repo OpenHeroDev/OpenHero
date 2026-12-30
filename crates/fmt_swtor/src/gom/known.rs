@@ -2985,6 +2985,8 @@ pub const NPP_MOVEMENT_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec8;
 pub const NPP_ARMOR_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec9;
 pub const NPP_VOCAL_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ecc;
 pub const SND_SOUNDSET_PACKAGE_SOUNDSETS: u64 = 0x4000_0008_7545_c2f3;
+/// What a blow on the character sounds like: `flesh` or `metal`, in either case.
+pub const SND_SOUNDSET_PACKAGE_IMPACT_CLASS: u64 = 0x4000_0008_7545_c2f4;
 pub const SND_SOUNDSET_PACKAGE_RECORDS: u64 = 0x4000_0008_7545_c2f8;
 pub const SND_SOUNDSET_PACKAGE_SPEC: u64 = 0x4000_0008_7545_c2f9;
 pub const SPN_ENTRY_ANIMATION: u64 = 0x4000_0029_d8fc_e7f9;

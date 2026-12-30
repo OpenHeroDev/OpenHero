@@ -208,6 +208,7 @@ pub(crate) fn sync_summoned_companion(
     if let Some(name) = &comp.display {
         game.foe_names.insert(id, name.clone());
     }
+    game.companion_records.insert(id, comp.record.clone());
     if let Some(p) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
         p.companion = Some(id);
     }
@@ -338,6 +339,7 @@ fn despawn_active(
             .retain(|a| a.target != uid && a.source != uid);
         walk.foes.remove(&uid);
         game.foe_names.remove(&uid);
+        game.companion_records.remove(&uid);
     }
     if let Some(p) = game.world.units.iter_mut().find(|u| u.id == PLAYER) {
         p.companion = None;

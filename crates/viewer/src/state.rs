@@ -240,6 +240,8 @@ pub struct Game {
     /// What each dressed practice foe is called on the target frame, from
     /// the record its look comes from.
     pub foe_names: std::collections::HashMap<EntityId, String>,
+    /// The record of each companion in the world, such as `npc.companion.t7`.
+    pub companion_records: std::collections::HashMap<EntityId, String>,
     /// Full-screen interface overlays a cutscene turned on or off this
     /// frame (`Fade to Overlay` / `Fade from Overlay`), for the HUD.
     pub overlay_requests: Vec<OverlayRequest>,

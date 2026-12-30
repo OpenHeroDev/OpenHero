@@ -1162,7 +1162,10 @@ fn apply(
                     && ev.shot.elsewhere().is_some()
                     && cmd.fx_target_role == Some(fmt_swtor::gom::epp::ActorRole::World)
                 {
-                    viewer_bodies::fx::spawn_world_fx(fx.commands, (**spec).clone(), ev.position);
+                    let mut there = (**spec).clone();
+                    // The impact sounds like the body that it is on.
+                    there.on_body = ev.shot.seen.and_then(|seen| seen.on).map(|on| on.0);
+                    viewer_bodies::fx::spawn_world_fx(fx.commands, there, ev.position);
                     continue;
                 }
                 // Nothing on the target plays for a projectile that ended in

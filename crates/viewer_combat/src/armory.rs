@@ -1602,6 +1602,7 @@ pub fn ability_script_plans(
             resolved.apply_bone_overrides(caster_bone, target_bone);
             resolved.caster_override = fx.fx_caster.map(map_who);
             resolved.target_override = fx.fx_target.map(map_who);
+            resolved.on_world = fx.fx_target_role == Some(ActorRole::World);
             if fx.fx_target == Some(Who::Target) && target_bone.is_none() {
                 resolved.rolled_target_bones = rolled_bones.clone();
             }
@@ -2652,6 +2653,21 @@ pub fn split_event_pair(event: &str) -> Option<(String, String)> {
     (!start.is_empty()).then(|| (start.to_string(), stop.to_string()))
 }
 
+/// The sound sets of the character `npc`, read from the game's data once.
+fn npc_soundsets<'a>(
+    cache: &'a mut std::collections::HashMap<String, fmt_swtor::gom::known::NppSoundsets>,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    install: &tor_vfs::Install,
+    npc: &str,
+) -> &'a fmt_swtor::gom::known::NppSoundsets {
+    cache.entry(npc.to_string()).or_insert_with(|| {
+        catalog
+            .npp_fields_for_npc(install, npc)
+            .map(|f| fmt_swtor::gom::known::NppSoundsets::from_fields(&f))
+            .unwrap_or_default()
+    })
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn play_fx_sounds(
     mut commands: Commands,
@@ -2982,6 +2998,28 @@ pub fn play_fx_sounds(
                 }
                 continue;
             }
+            if swtor_world::sfx::is_bolt_impact(&ev.start_event)
+                && banks.0.has_event(swtor_world::sfx::HARD_BOLT_IMPACT)
+            {
+                // A sound that names nobody, as one in a cutscene, stays as it is.
+                let hard = ev.source_entity.is_some_and(|who| {
+                    let record = game.as_deref().and_then(|g| {
+                        g.foe_records
+                            .get(&who)
+                            .or_else(|| g.companion_records.get(&who))
+                    });
+                    who == viewer_fx::fx::WORLD
+                        || record.zip(catalog.as_deref()).is_some_and(|(npc, cat)| {
+                            npc_soundsets(&mut npc_soundset_cache, &cat.0, &install.0, npc)
+                                .sound_package
+                                .as_deref()
+                                .is_some_and(|package| sounds.soundset_packages.is_metal(package))
+                        })
+                });
+                if hard {
+                    ev.start_event = swtor_world::sfx::HARD_BOLT_IMPACT.to_string();
+                }
+            }
             just_started.push(ev.clone());
             let key = ev.start_event.to_ascii_lowercase();
             let stops = banks.0.event_stops(&key);
@@ -3029,17 +3067,9 @@ pub fn play_fx_sounds(
                         return Some(g.menu.gameplay.discipline_key().to_ascii_lowercase());
                     }
                     let npc_fqn = g.foe_records.get(&id)?;
-                    let npp_sets = if let Some(cached) = npc_soundset_cache.get(npc_fqn) {
-                        cached
-                    } else {
-                        let cat = catalog.as_deref()?;
-                        let npp = cat
-                            .0
-                            .npp_fields_for_npc(&install.0, npc_fqn)
-                            .map(|f| fmt_swtor::gom::known::NppSoundsets::from_fields(&f))
-                            .unwrap_or_default();
-                        npc_soundset_cache.entry(npc_fqn.clone()).or_insert(npp)
-                    };
+                    let cat = catalog.as_deref()?;
+                    let npp_sets =
+                        npc_soundsets(&mut npc_soundset_cache, &cat.0, &install.0, npc_fqn);
                     npp_sets.vocal_soundset_override.clone().or_else(|| {
                         npp_sets.sound_package.as_deref().and_then(|pkg| {
                             sounds

@@ -13111,6 +13111,7 @@ mod m1_tests {
             loco_bearing: 0.0,
             npcs: vec![],
             foe_names: Default::default(),
+            companion_records: Default::default(),
             overlay_requests: vec![],
             overlay_preload: vec![],
             foe_records: Default::default(),

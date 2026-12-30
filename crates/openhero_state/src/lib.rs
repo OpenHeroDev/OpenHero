@@ -886,6 +886,7 @@ pub fn new_game(scripted: bool) -> Game {
         loco_bearing: 0.0,
         npcs: vec![],
         foe_names: std::collections::HashMap::new(),
+        companion_records: std::collections::HashMap::new(),
         overlay_requests: Vec::new(),
         overlay_preload: Vec::new(),
         foe_records: std::collections::HashMap::new(),

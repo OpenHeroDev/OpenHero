@@ -212,6 +212,36 @@ The code for bodies is in `crates/viewer_fx/src/blaster_marks.rs`, and the code 
 A bolt that hits within 3 cm of an older mark heats that mark again and makes no new one.
 The mark sits on the corner of the body's mesh that is nearest to the bolt's line. It can therefore be up to 6 cm beside the line, or farther when the bolt passes beside the body.
 
+### Sizes
+
+| Size | Width | Shots |
+|---|---|---|
+| Small | 7 cm | A blaster pistol, and each shot of two pistols |
+| Medium | 10 cm | A rifle, a sniper rifle, the rapid shots of an assault cannon, and a shooter whose gun is not known |
+| Large | 16 cm | The other shots of an assault cannon, and the heavy shots of every gun |
+
+- A heavy shot is an attack with a cast time, such as Snipe, Aimed Shot and Charged Burst. An instant attack with a single blow is one too when its damage coefficient is at least 1.6, such as High Impact Bolt. A whole basic attack has a coefficient of 1.0.
+- A fully charged heavy attack of the player is a heavy shot.
+- Rapid shots are channels, such as Full Auto, and bursts of several blows, such as Hammer Shot.
+- The body data gives a sniper rifle the same type as a rifle, so the two share a size.
+
+### Bare faces
+
+- A mark never shows on a bare face. The head, the hair and the ears belong to the face, and the neck does not. A mark beside the face stops at its edge.
+- A closed helmet and a mask that covers the face take marks, and so does a droid's head.
+- The head of a creature counts as a bare face. This is OpenHero's choice, because the game's data does not mark a creature's face.
+- The blow that kills a character can mark its face. When a burst kills, that is the bolt that brings the killing blow. When the bolts do not say which blow they bring, it is the last bolt that lands.
+- Damage over time and a blocked blow can kill too, and they leave no mark on the face.
+- **Limit:** A droid that is built on a human body type, such as a skytrooper, cannot be told from a person. Its head takes no marks.
+- **Limit:** A few helmets take the place of the head in the game's data, such as that of a Pyke. They count as a bare face.
+
+### Sound
+
+- A bolt that hits a person or a creature plays SWTOR's blaster impact on flesh.
+- A bolt that hits a droid, a wall, the floor or an object plays a hard impact. The sound package of each character in the game's data says whether it is flesh or metal.
+- SWTOR's blaster impact names a metal version, but the game's files hold no recording of it. OpenHero plays SWTOR's sound of a small turret laser impact in its place. This is OpenHero's choice.
+- **Limit:** A few pet droids count as flesh in the game's data.
+
 ### Cost
 
 - One body holds at most 12 marks, and all bodies together hold at most 64. The oldest mark goes first. The lightsaber cuts have limits of their own.

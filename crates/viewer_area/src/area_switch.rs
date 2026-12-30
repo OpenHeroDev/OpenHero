@@ -276,6 +276,7 @@ pub fn unload_area(world: &mut World) -> usize {
         game.defeat = None;
         game.npcs.clear();
         game.foe_names.clear();
+        game.companion_records.clear();
         game.foe_records.clear();
         game.foe_respawns.clear();
         game.foe_spawners.clear();
