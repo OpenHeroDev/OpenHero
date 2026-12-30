@@ -547,7 +547,10 @@ pub(super) fn spawn_placed_scaled(
         }
     }
     let ent = commands
-        .spawn((tf, Visibility::Visible, FxNode, extra))
+        // Bevy has already worked out this frame's places. Particles and trails
+        // read this node's place before the next frame, so it is given here. They
+        // would start at the middle of the map otherwise.
+        .spawn((tf, world, Visibility::Visible, FxNode, extra))
         .id();
     if let Some(p) = parent {
         try_add_child(commands, p, ent);
@@ -1053,9 +1056,12 @@ pub(super) fn launch_carrier(
         oracle.mark_free(tx, shot);
     }
     let tf = Transform::from_translation(start).with_rotation(projectile_rotation(vel));
-    let c = commands.spawn((tf, Visibility::Visible, FxNode)).id();
+    let world = GlobalTransform::from(tf);
+    let c = commands
+        .spawn((tf, world, Visibility::Visible, FxNode))
+        .id();
     inst.owned.push(c);
-    inst.spawn_world.insert(c, GlobalTransform::from(tf));
+    inst.spawn_world.insert(c, world);
     inst.carrier = Some(c);
     inst.carrier_flight = Some(CarrierFlight {
         tx,
