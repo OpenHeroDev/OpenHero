@@ -7206,6 +7206,7 @@ dependencies = [
  "bevy",
  "fmt_swtor",
  "play",
+ "saber_parts",
  "sim",
  "swtor_combat_data",
  "swtor_physics",

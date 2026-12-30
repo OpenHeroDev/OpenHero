@@ -975,7 +975,12 @@ pub fn materialize_pending_fx_spawns(
     for (entity, req, points) in &pending {
         let mut spec = req.spec.clone();
         if let Some(points) = points {
-            Arc::make_mut(&mut spec).keep_nodes_of_blade(|bones| points.takes(bones));
+            let spec = Arc::make_mut(&mut spec);
+            spec.keep_nodes_of_blade(|bones| points.takes(bones));
+            if points.other_hilt {
+                // The models of a blade's effect are glowing parts of its hilt.
+                spec.models.clear();
+            }
         }
         let group_names = build_group_names(&spec);
         let mut initial_events = vec![FxEvent::FxStart];

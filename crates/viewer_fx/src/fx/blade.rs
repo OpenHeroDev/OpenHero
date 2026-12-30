@@ -338,6 +338,7 @@ fn cut_hidden_weapons(
         }
         anchor.hidden = true;
         anchor.active_fx = None;
+        anchor.tuning_fx = None;
         cut.insert(weapon);
         super::appearance::remove_instance(commands, entity, &mut effect, sounds);
     }

@@ -622,7 +622,7 @@ pub fn weapon_color_bucket(name: &str) -> &'static str {
 }
 
 /// Whether the install has the `.fxspec` file of this name.
-fn fx_file_exists(install: &tor_vfs::Install, name: &str) -> bool {
+pub fn fx_file_exists(install: &tor_vfs::Install, name: &str) -> bool {
     fmt_swtor::fxspec::normalize_fx_path(
         &format!("{}.fxspec", name.trim_end_matches(".fxspec")),
         "/resources/art/fx/fxspec",

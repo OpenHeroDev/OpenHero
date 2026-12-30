@@ -529,6 +529,11 @@ pub struct WeaponFxSpec {
     pub point: String,
     /// Whether it is a lightsaber's main blade.
     pub saber: bool,
+    /// Whether `fx_spec` was made for another hilt than the one it is on. What
+    /// it lights up on its own hilt is then left out.
+    pub other_hilt: bool,
+    /// The effect of a weapon tuning, which plays around the blade's own.
+    pub tuning: Option<String>,
 }
 
 /// One mesh (or weapon FX anchor) of a slot, ready to draw.
@@ -1318,6 +1323,8 @@ fn prepare_weapon_part(
                     saber: driven::is_lightsaber(Some(path), fx_spec)
                         && !lower_name.contains("guard"),
                     point: lower_name.clone(),
+                    other_hilt: false,
+                    tuning: None,
                 }),
                 transform: Transform {
                     translation: at,
@@ -1442,6 +1449,8 @@ fn weapon_assets_with_model(
                     saber: driven::is_lightsaber(Some(path), fx_spec)
                         && !lower_name.contains("guard"),
                     point: lower_name.clone(),
+                    other_hilt: false,
+                    tuning: None,
                 }),
                 mesh: None,
                 has_skin: false,
@@ -2631,10 +2640,12 @@ fn attach_outfit_inner(
                     wfx.hand,
                 );
                 anchor.saber = wfx.saber;
+                anchor.tuning = wfx.tuning;
                 anchor.points = fx::WeaponPoints {
                     own: wfx.point,
                     blades: blades.clone(),
                     points: points.clone(),
+                    other_hilt: wfx.other_hilt,
                 };
                 entity.insert(anchor);
             }
@@ -11108,6 +11119,7 @@ fn drive_weapon_fx(
     let was_hidden = std::mem::replace(&mut anchor.hidden, hidden);
     if hidden {
         anchor.active_fx = None;
+        anchor.tuning_fx = None;
         return std::mem::take(&mut anchor.lit);
     }
     // `viewer_fx` can find a weapon hidden before this system does. The blade
@@ -11119,7 +11131,8 @@ fn drive_weapon_fx(
     if was_lit == on && !was_hidden {
         return false;
     }
-    if let Some(prev) = anchor.active_fx.take() {
+    let playing = [anchor.active_fx.take(), anchor.tuning_fx.take()];
+    for prev in playing.into_iter().flatten() {
         commands.entity(prev).try_insert(fx::FxStopNow);
     }
     let params: Vec<(String, String)> = if on {
@@ -11144,6 +11157,28 @@ fn drive_weapon_fx(
     });
     if let Some(started) = anchor.active_fx {
         commands.entity(started).insert(anchor.points.clone());
+    }
+    // A tuning is made to go on any hilt.
+    anchor.tuning_fx =
+        files
+            .zip(anchor.tuning.as_ref())
+            .and_then(|((install, hue_table), tuning)| {
+                fx::spawn_weapon_fx(
+                    commands,
+                    install,
+                    hue_table,
+                    tuning,
+                    anchor.hue_name.as_deref(),
+                    &params,
+                    caster,
+                    anchor_ent,
+                )
+            });
+    if let Some(started) = anchor.tuning_fx {
+        commands.entity(started).insert(fx::WeaponPoints {
+            other_hilt: false,
+            ..anchor.points.clone()
+        });
     }
     true
 }
@@ -15335,6 +15370,8 @@ mod m1_tests {
                 hand: "RIGHT",
                 point: "fx_saber".into(),
                 saber: true,
+                other_hilt: false,
+                tuning: None,
             }),
             mesh: None,
             has_skin: false,
@@ -15504,10 +15541,15 @@ mod m1_tests {
                 .get_mut::<driven::WeaponFxAnchor>(anchor)
                 .unwrap()
                 .active_fx = Some(effect);
+            world
+                .get_mut::<driven::WeaponFxAnchor>(anchor)
+                .unwrap()
+                .tuning_fx = Some(effect);
             world.entity_mut(hide).insert(Visibility::Hidden);
             schedule.run(&mut world);
             let blade = world.get::<driven::WeaponFxAnchor>(anchor).unwrap();
-            assert!(!blade.lit && blade.hidden && blade.active_fx.is_none());
+            assert!(!blade.lit && blade.hidden);
+            assert!(blade.active_fx.is_none() && blade.tuning_fx.is_none());
             assert_eq!(hums(&mut world), [false]);
             schedule.run(&mut world);
             assert!(hums(&mut world).is_empty());

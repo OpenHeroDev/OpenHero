@@ -846,6 +846,9 @@ pub struct WeaponFxAnchor {
     pub weapon_color: String,
     pub hand: &'static str,
     pub active_fx: Option<Entity>,
+    /// The effect of a weapon tuning, and the one that plays now.
+    pub tuning: Option<String>,
+    pub tuning_fx: Option<Entity>,
     pub lit: bool,
     /// Whether the weapon is not drawn, because its body or the weapon itself
     /// is hidden. The parts of its effects do not hang from the body, so
@@ -892,6 +895,8 @@ impl WeaponFxAnchor {
             weapon_color,
             hand,
             active_fx: None,
+            tuning: None,
+            tuning_fx: None,
             lit: false,
             hidden: false,
             points: Default::default(),

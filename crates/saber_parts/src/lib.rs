@@ -5,7 +5,9 @@
 //! - [`hilt`]: where each part of a design sits and where its blades start.
 //! - [`glb`]: reads the models `scripts/convert-saber-part.py` writes.
 //! - [`blade`]: the blade colours a player picks from.
+//! - [`effect`]: the blade effects and the tunings a player picks from.
 //! - [`finish`]: the materials a player picks from, and painting a part.
+//! - [`bench`]: a hilt on the workbench, and [`hands`]: the hilts of both hands.
 //!
 //! Without a saved design, every saber keeps the look the game gives it.
 
@@ -13,6 +15,7 @@ pub mod bench;
 pub mod blade;
 pub mod catalog;
 pub mod design;
+pub mod effect;
 pub mod finish;
 pub mod glb;
 pub mod hilt;

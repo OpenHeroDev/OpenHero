@@ -1,7 +1,7 @@
 //! Draws the lightsaber a player built in place of the one they have
 //! equipped. The equipped saber still decides everything else: how long the
-//! hilt is, its blade's effects, its sounds, its numbers and where it is
-//! stowed, and its blade's colour unless the player picked one.
+//! hilt is, its sounds, its numbers and where it is stowed, and its blade's
+//! colour and effect unless the player picked one.
 
 use std::sync::{Arc, Mutex};
 
@@ -81,7 +81,8 @@ pub(crate) fn refit_player(
     images: &mut Assets<Image>,
 ) -> Option<String> {
     let filter = PLAYER_HILT_FILTER.lock().ok().and_then(|f| *f)?;
-    let hilt = filter(off_hand)?;
+    let mut hilt = filter(off_hand)?;
+    let missing = drop_missing(install, &mut hilt);
     if !off_hand && let Ok(mut own) = OWN_COLOUR.lock() {
         *own = part.pieces.iter().find_map(|p| {
             let fx = p.weapon_fx.as_ref()?;
@@ -92,12 +93,28 @@ pub(crate) fn refit_player(
     let done = refit(part, &hilt, &catalog(install), meshes, materials, images);
     Some(match done {
         Ok(()) => format!(
-            "built hilt, {} parts, {:.0} ms",
+            "built hilt, {} parts, {:.0} ms{missing}",
             hilt.pieces.len(),
             at.elapsed().as_secs_f64() * 1000.0
         ),
         Err(e) => format!("keeps its own look: the built hilt cannot be used, {e}"),
     })
+}
+
+/// Takes a picked blade effect or tuning off `hilt` when the install does not
+/// have its file, and names it. With such an effect there would be no blade.
+fn drop_missing(install: &tor_vfs::Install, hilt: &mut Hilt) -> String {
+    let double = hilt.is_double();
+    let mut said = String::new();
+    for picked in [&mut hilt.effect, &mut hilt.tuning] {
+        if let Some(effect) = *picked
+            && !swtor_world::appearance::fx_file_exists(install, effect.file(double))
+        {
+            said += &format!(", the install has no {}", effect.file(double));
+            *picked = None;
+        }
+    }
+    said
 }
 
 /// Where a hilt goes on a weapon whose blades leave it at `blades`: each a
@@ -233,6 +250,14 @@ pub fn refit(
             fx.weapon_color = swtor_world::appearance::weapon_color_bucket(colour.hue).to_string();
         }
         part.weapon_color = Some(colour.hue.to_string());
+    }
+    let double = hilt.is_double();
+    for fx in part.pieces.iter_mut().filter_map(|p| p.weapon_fx.as_mut()) {
+        if let Some(effect) = hilt.effect {
+            fx.fx_spec = effect.file(double).to_string();
+            fx.other_hilt = true;
+        }
+        fx.tuning = hilt.tuning.map(|t| t.file(double).to_string());
     }
     let mut starts = fit.blades.iter();
     part.pieces.retain_mut(|piece| {
@@ -460,6 +485,7 @@ mod tests {
     use super::*;
     use crate::WeaponFxSpec;
     use saber_parts::catalog::PLAIN_CONNECTOR;
+    use saber_parts::effect;
     use saber_parts::hilt::{Blade, Layout};
 
     fn layout(length: f32, double: bool) -> Layout {
@@ -556,6 +582,8 @@ mod tests {
                 hand: "RIGHT",
                 point: "fx_saber".into(),
                 saber: true,
+                other_hilt: false,
+                tuning: None,
             }),
         };
         let at = |y: f32| Transform::from_xyz(0.0, y, 0.0);
@@ -707,6 +735,8 @@ mod tests {
                 Hilt::single("vanguard_emitter", "rook_shroud", "fusion_pommel")
             };
             hilt.blade = saber_parts::blade::find("green");
+            hilt.effect = effect::find(effect::BLADES, "unstable");
+            hilt.tuning = effect::find(effect::TUNINGS, "lightning");
             refit(
                 &mut part,
                 &hilt,
@@ -735,6 +765,19 @@ mod tests {
             for fx in part.pieces.iter().filter_map(|p| p.weapon_fx.as_ref()) {
                 assert_eq!(fx.hue_name.as_deref(), Some("GREEN"));
                 assert_eq!(fx.weapon_color, "green");
+                let of = |e: Option<&'static effect::Effect>| e.unwrap().file(double);
+                assert_eq!(fx.fx_spec, of(hilt.effect));
+                assert_eq!(fx.tuning.as_deref(), Some(of(hilt.tuning)));
+                assert!(fx.other_hilt);
+            }
+        }
+        for effect in effect::BLADES.iter().chain(effect::TUNINGS) {
+            for double in [false, true] {
+                let file = effect.file(double);
+                assert!(
+                    swtor_world::appearance::fx_file_exists(&install, file),
+                    "{file}"
+                );
             }
         }
         let hues = swtor_combat_data::fx_hue::FxHueTable::load(&install);

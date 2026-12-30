@@ -52,15 +52,20 @@ pub fn ready_blades(
     if shapes.is_empty() {
         state.done.clear();
     }
-    let Some(anchor) = anchors.iter().find(|a| {
+    let mut wanted = anchors.iter().flat_map(|a| {
+        std::iter::once(&a.fx_spec)
+            .chain(&a.tuning)
+            .map(move |f| (a, f))
+    });
+    let Some((anchor, file)) = wanted.find(|(a, file)| {
         !state.done.iter().any(|(fx, colour, hued)| {
-            *fx == a.fx_spec && *colour == a.weapon_color && *hued == a.hue_name.is_some()
+            fx == *file && *colour == a.weapon_color && *hued == a.hue_name.is_some()
         })
     }) else {
         return;
     };
     state.done.insert((
-        anchor.fx_spec.clone(),
+        file.clone(),
         anchor.weapon_color.clone(),
         anchor.hue_name.is_some(),
     ));
@@ -77,7 +82,7 @@ pub fn ready_blades(
     let hue = anchor.hue_name.as_deref().and_then(|name| hues.get(name));
     let Some(fx) = swtor_combat_data::fx::resolve_with_hue(
         &install.0,
-        &anchor.fx_spec,
+        file,
         true,
         &viewer_bodies::weapon_on_params(false, anchor.hand),
         hue,

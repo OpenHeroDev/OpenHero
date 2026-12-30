@@ -163,6 +163,9 @@ pub struct WeaponPoints {
     pub blades: Arc<[String]>,
     /// Every named point. The weapon itself has an empty name.
     pub points: Arc<[(String, Entity)]>,
+    /// Whether the effect was made for another hilt than this one. What it has
+    /// on that hilt, and not on the blade, is left out.
+    pub other_hilt: bool,
 }
 
 impl WeaponPoints {
@@ -180,6 +183,10 @@ impl WeaponPoints {
     /// effect made for one blade (`fx_saber`) plays on both blades of a weapon
     /// that numbers them.
     pub fn takes(&self, bones: &[String]) -> bool {
+        let on_blade = |b: &String| b.to_ascii_lowercase().starts_with("fx_saber");
+        if self.other_hilt && !bones.is_empty() && !bones.iter().any(on_blade) {
+            return false;
+        }
         if self.own.is_empty() || self.blades.len() < 2 {
             return true;
         }

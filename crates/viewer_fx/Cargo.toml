@@ -20,6 +20,7 @@ viewer.workspace = true
 viewer_bodies.workspace = true
 
 [dev-dependencies]
+saber_parts.workspace = true
 swtor_physics.workspace = true
 
 [lints]

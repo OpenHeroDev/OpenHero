@@ -4,6 +4,8 @@
 //! hand mainhand
 //! size 1
 //! blade green
+//! effect unstable
+//! tuning lightning
 //! part hex_pommel black brass
 //! part hex_shroud black brass
 //! part bane_emitter black brass
@@ -12,10 +14,12 @@
 //! Parts are listed from the hilt's lower end up, each with the finish of its
 //! main area and of its accents. `turned` after them turns a part over, for
 //! the lower half of a double-bladed hilt. Without a `blade` line the blade
-//! has the equipped saber's own colour. `hand offhand` starts the second
+//! has the equipped saber's own colour, and without an `effect` line its own
+//! effect. Without a `tuning` line there is none. `hand offhand` starts the second
 //! hilt of a character who carries two.
 
 use crate::blade;
+use crate::effect::{self, Effect};
 use crate::finish::FINISHES;
 
 /// How far a hilt may be scaled. At 1 it is as long as the equipped saber's.
@@ -57,15 +61,28 @@ pub struct Hilt {
     pub size: f32,
     /// The colour picked for its blade. `None` is the equipped saber's own.
     pub blade: Option<&'static blade::Colour>,
+    /// The effect picked for its blade. `None` is the equipped saber's own.
+    pub effect: Option<&'static Effect>,
+    /// The tuning picked to go around its blade.
+    pub tuning: Option<&'static Effect>,
     pub pieces: Vec<Piece>,
 }
 
 impl Hilt {
-    pub fn single(emitter: &str, shroud: &str, pommel: &str) -> Hilt {
+    fn empty() -> Hilt {
         Hilt {
             size: 1.0,
             blade: None,
+            effect: None,
+            tuning: None,
+            pieces: Vec::new(),
+        }
+    }
+
+    pub fn single(emitter: &str, shroud: &str, pommel: &str) -> Hilt {
+        Hilt {
             pieces: [pommel, shroud, emitter].map(Piece::new).to_vec(),
+            ..Hilt::empty()
         }
     }
 
@@ -78,10 +95,14 @@ impl Hilt {
         }
         pieces.extend([shroud, emitter].map(Piece::new));
         Hilt {
-            size: 1.0,
-            blade: None,
             pieces,
+            ..Hilt::empty()
         }
+    }
+
+    /// Whether it has a lower half, with a blade of its own.
+    pub fn is_double(&self) -> bool {
+        self.pieces.iter().any(|p| p.turned)
     }
 
     /// Gives every part the same two finishes.
@@ -128,11 +149,7 @@ impl Design {
                         "offhand" => &mut out.off_hand,
                         _ => return Err(wrong()),
                     };
-                    hand = Some(slot.insert(Hilt {
-                        size: 1.0,
-                        blade: None,
-                        pieces: Vec::new(),
-                    }));
+                    hand = Some(slot.insert(Hilt::empty()));
                 }
                 ("size", [size], Some(hilt)) => {
                     hilt.size = size
@@ -143,6 +160,12 @@ impl Design {
                 }
                 ("blade", [colour], Some(hilt)) => {
                     hilt.blade = Some(blade::find(colour).ok_or_else(wrong)?);
+                }
+                ("effect", [id], Some(hilt)) => {
+                    hilt.effect = Some(effect::find(effect::BLADES, id).ok_or_else(wrong)?);
+                }
+                ("tuning", [id], Some(hilt)) => {
+                    hilt.tuning = Some(effect::find(effect::TUNINGS, id).ok_or_else(wrong)?);
                 }
                 // Hilts were once saved with a plain section below each emitter.
                 ("part", ["plain_core", ..], Some(_)) => {}
@@ -170,6 +193,12 @@ impl Design {
             if let Some(colour) = hilt.blade {
                 out += &format!("blade {}\n", colour.id);
             }
+            if let Some(effect) = hilt.effect {
+                out += &format!("effect {}\n", effect.id);
+            }
+            if let Some(tuning) = hilt.tuning {
+                out += &format!("tuning {}\n", tuning.id);
+            }
             for p in &hilt.pieces {
                 let turned = if p.turned { " turned" } else { "" };
                 out += &format!("part {} {} {}{turned}\n", p.part, p.main, p.accent);
@@ -192,7 +221,9 @@ mod tests {
         let main = design.main_hand.as_mut().unwrap();
         main.size = 1.25;
         main.blade = blade::find("black-red");
-        assert!(main.blade.is_some());
+        main.effect = effect::find(effect::BLADES, "unstable");
+        main.tuning = effect::find(effect::TUNINGS, "lightning");
+        assert!(main.blade.is_some() && main.effect.is_some() && main.tuning.is_some());
         assert_eq!(Design::parse(&design.to_text()), Ok(design));
         assert_eq!(Design::parse("# nothing yet\n"), Ok(Design::default()));
     }
@@ -211,6 +242,8 @@ mod tests {
             ("hand mainhand\nsize 9", 2),
             ("hand mainhand\nsize NaN", 2),
             ("hand mainhand\nblade plaid", 2),
+            ("hand mainhand\neffect lightning", 2),
+            ("hand mainhand\ntuning unstable", 2),
             ("hand foot", 1),
             ("hand mainhand\n\npart a steel", 3),
             ("hand mainhand\npart a steel steel upside", 2),

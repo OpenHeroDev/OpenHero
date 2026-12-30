@@ -137,6 +137,8 @@ mod tests {
             let hilt = Hilt {
                 size: 1.0,
                 blade: None,
+                effect: None,
+                tuning: None,
                 pieces: pieces
                     .iter()
                     .map(|(id, turned)| Piece {

@@ -144,6 +144,7 @@ fn step_app(app: &mut App, dt_secs: f32) {
 
 /// What one visible effect entity draws, in world metres.
 struct DrawnFx {
+    entity: Entity,
     /// The corners of its quads, or the vertices of its mesh.
     points: Vec<Vec3>,
     /// The point the renderer sorts it by, which is the middle of its mesh
@@ -157,6 +158,7 @@ struct DrawnFx {
 /// their material draws, in the layout `soft_particle.wgsl` reads.
 fn drawn_fx(world: &mut World) -> Vec<DrawnFx> {
     let mut q = world.query::<(
+        Entity,
         &Mesh3d,
         &GlobalTransform,
         &Visibility,
@@ -166,7 +168,7 @@ fn drawn_fx(world: &mut World) -> Vec<DrawnFx> {
     let materials = world.resource::<Assets<SoftParticleMaterial>>();
     let images = world.resource::<Assets<Image>>();
     let mut drawn = Vec::new();
-    for (mesh, place, visible, material) in q.iter(world) {
+    for (entity, mesh, place, visible, material) in q.iter(world) {
         let Some(mesh) = meshes.get(&mesh.0) else {
             continue;
         };
@@ -214,6 +216,7 @@ fn drawn_fx(world: &mut World) -> Vec<DrawnFx> {
             continue;
         };
         drawn.push(DrawnFx {
+            entity,
             points,
             sort_point,
             instanced: instances.is_some(),
@@ -4066,4 +4069,263 @@ fn check_skin_hits(app: &mut App, record: &str, from: Vec3, stands: Vec3) {
         assert!(hit.at.distance(stands) < 3.0, "on the body");
     }
     assert!(found >= 3, "{record}: skin on {found} of 5 lines");
+}
+
+/// Every blade effect and tuning of the lightsaber workbench, on a built
+/// hilt, from the picked effect to what is drawn. The game's own weapon system
+/// lights the blade and puts it out.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_18_workbench_effects_and_tunings_are_drawn() {
+    use saber_parts::catalog::Catalog;
+    use saber_parts::design::Hilt;
+    use saber_parts::effect::{BLADES, TUNINGS};
+    use viewer_bodies::driven::WeaponFxAnchor;
+    use viewer_bodies::{DrawnForShow, OutfitAssets, attach_outfit, holster_weapons};
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let set = Arc::new(
+        body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew").expect("bfnnew set"),
+    );
+    let parts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/saber-parts");
+    let parts = Catalog::read([parts]);
+    // `OPENHERO_TRACE_SABER` picks some by their ids, with commas between them,
+    // so they can run side by side.
+    let only = std::env::var("OPENHERO_TRACE_SABER").ok();
+    let cases = BLADES
+        .iter()
+        .map(|e| (e, true))
+        .chain(TUNINGS.iter().map(|e| (e, false)))
+        .flat_map(|(e, blade)| [(e, blade, false), (e, blade, true)]);
+    let mut wrong = Vec::new();
+    for (effect, is_blade, double) in cases {
+        if only
+            .as_deref()
+            .is_some_and(|ids| !ids.split(',').any(|id| id == effect.id))
+        {
+            continue;
+        }
+        let mut hilt = if double {
+            Hilt::double("wraith_emitter", "sentinel_shroud", None)
+        } else {
+            Hilt::single("vanguard_emitter", "rook_shroud", "fusion_pommel")
+        };
+        if is_blade {
+            hilt.effect = Some(effect);
+        } else {
+            hilt.tuning = Some(effect);
+        }
+        let model = if double {
+            "/resources/art/dynamic/weapon/model/dualsaber_high36_a02_v02.gr2"
+        } else {
+            "/resources/art/dynamic/weapon/model/saber_high36_a01_v01.gr2"
+        };
+        let own = if double {
+            "all_dynamic_pole_saber_01"
+        } else {
+            "all_lightsaber_dynamic"
+        };
+
+        let mut app = build_fx_app(env.install.clone());
+        app.insert_resource(empty_game());
+        app.add_systems(Update, holster_weapons);
+        let at = Vec3::new(210.0, -9.0, 45.0);
+        spawn_camera(&mut app, at + Vec3::new(3.0, 1.5, 4.0));
+        let body = spawn_actor(&mut app, EntityId(2401), at);
+        let mut library = viewer::materials::Library::default();
+        let part = app
+            .world_mut()
+            .resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+                world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                    let mut images = world.resource_mut::<Assets<Image>>();
+                    let mut part = weapon_assets(
+                        &env.install,
+                        model,
+                        "mainhand",
+                        Some((own, Some("RED"), "red")),
+                        &mut library,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                    .expect("the weapon's model");
+                    viewer_bodies::custom_saber::refit(
+                        &mut part,
+                        &hilt,
+                        &parts,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                    )
+                    .expect("the hilt fits");
+                    part
+                })
+            });
+        let outfit = OutfitAssets {
+            parts: vec![part],
+            notes: Vec::new(),
+            cloth: Vec::new(),
+            cloth_inverse_binds: Vec::new(),
+        };
+        attach_outfit(
+            &mut app.world_mut().commands(),
+            &set,
+            body,
+            outfit,
+            false,
+            ("bfnnew", None),
+        );
+        app.world_mut().flush();
+        // The body takes its place before the blade is lit.
+        for _ in 0..30 {
+            step_app(&mut app, 1.0 / 30.0);
+        }
+
+        let anchors: Vec<Entity> = {
+            let world = app.world_mut();
+            let mut q = world.query_filtered::<Entity, With<WeaponFxAnchor>>();
+            q.iter(world).collect()
+        };
+        assert_eq!(anchors.len(), if double { 2 } else { 1 });
+        for anchor in &anchors {
+            let place = app.world().get::<GlobalTransform>(*anchor).unwrap();
+            assert!(place.translation().distance(at) < 3.0, "{place:?}");
+        }
+        app.world_mut().entity_mut(body).insert(DrawnForShow);
+        // What is drawn, by its kind: how far it reaches across the blade, below
+        // the blade's start and above it, and the most points of one shape.
+        let mut most = std::collections::BTreeMap::new();
+        let mut sounds = std::collections::BTreeSet::new();
+        for frame in 0..90 {
+            step_app(&mut app, 1.0 / 30.0);
+            for cue in &app.world().resource::<FxSoundQueue>().0 {
+                sounds.insert(cue.start_event.clone());
+            }
+            if frame % 6 != 5 {
+                continue;
+            }
+            let mut all: Vec<(Entity, Vec<Vec3>)> = drawn_fx(app.world_mut())
+                .into_iter()
+                .map(|d| (d.entity, d.points))
+                .collect();
+            // The shapes of a model hang from its node.
+            let world = app.world_mut();
+            let mut q = world.query_filtered::<(Entity, &Mesh3d, &GlobalTransform), (
+                With<ChildOf>,
+                Without<MeshMaterial3d<SoftParticleMaterial>>,
+            )>();
+            let up = |of: Entity| {
+                std::iter::successors(Some(of), |e| world.get::<ChildOf>(*e).map(|c| c.parent()))
+            };
+            let meshes = world.resource::<Assets<Mesh>>();
+            for (entity, mesh, place) in q.iter(world) {
+                let hidden =
+                    up(entity).any(|e| world.get::<Visibility>(e) == Some(&Visibility::Hidden));
+                let points = meshes
+                    .get(&mesh.0)
+                    .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3());
+                // A new shape has its place one frame after its node.
+                if let Some(points) = points
+                    && !hidden
+                    && *place != GlobalTransform::IDENTITY
+                    && up(entity).any(|e| world.get::<FxNode>(e).is_some())
+                    && all.iter().all(|(e, _)| *e != entity)
+                {
+                    let points = points.iter().map(|p| place.transform_point((*p).into()));
+                    all.push((entity, points.collect()));
+                }
+            }
+            // The blade's own effect is not a tuning's.
+            let blade: Vec<Entity> = anchors
+                .iter()
+                .filter_map(|e| world.get::<WeaponFxAnchor>(*e)?.active_fx)
+                .filter_map(|fx| world.get::<FxInstance>(fx))
+                .flat_map(|live| live.owned_entities().to_vec())
+                .collect();
+            for (entity, points) in all {
+                let of_blade = up(entity).any(|e| blade.contains(&e));
+                // An empty shape is not seen.
+                let first = points.first().copied().unwrap_or_default();
+                if of_blade != is_blade || points.iter().all(|p| p.distance(first) < 1e-4) {
+                    continue;
+                }
+                let kind = if world.get::<FxParticleSystem>(entity).is_some() {
+                    "particles"
+                } else if up(entity).any(|e| world.get::<FxBeam>(e).is_some()) {
+                    "bolt"
+                } else if world
+                    .get::<MeshMaterial3d<ProjectorDecalMaterial>>(entity)
+                    .is_some()
+                {
+                    "projector"
+                } else {
+                    "model"
+                };
+                // By the nearer of the blades.
+                let [across, down, up, count] = most.entry(kind).or_insert([0.0f32; 4]);
+                *count = count.max(points.len() as f32);
+                for p in points {
+                    let near = anchors
+                        .iter()
+                        .map(|e| {
+                            let start = world.get::<GlobalTransform>(*e).unwrap().affine();
+                            start.inverse().transform_point3(p)
+                        })
+                        .max_by(|a, b| a.y.total_cmp(&b.y))
+                        .unwrap();
+                    *across = across.max(Vec2::new(near.x, near.z).length());
+                    *down = down.min(near.y);
+                    *up = up.max(near.y);
+                }
+            }
+        }
+        let bolts = drawn_bolts(app.world_mut()).len();
+        let world = app.world();
+        let mut blades = Vec::new();
+        for entity in &anchors {
+            let anchor = world.get::<WeaponFxAnchor>(*entity).unwrap();
+            assert!(anchor.lit);
+            let of = |fx: Option<Entity>| fx.and_then(|fx| world.get::<FxInstance>(fx));
+            let planes = of(anchor.active_fx).map_or(0, |live| {
+                live.owned_entities()
+                    .iter()
+                    .filter_map(|e| world.get::<FxParticleSystem>(*e)?.blade_quad())
+                    .filter(|(q, _)| q.local_tip.distance(q.local_base) > 0.8)
+                    .count()
+            });
+            blades.push(planes);
+            if of(anchor.tuning_fx).is_some() == is_blade {
+                wrong.push(format!("{}: the tuning's effect", effect.id));
+            }
+        }
+        eprintln!(
+            "[trace 18] {} {} double {double}: blade planes {blades:?}, drawn {most:.2?}, bolts {bolts}, sounds {sounds:?}",
+            if is_blade { "blade" } else { "tuning" },
+            effect.id
+        );
+        // Nothing is drawn far from the saber.
+        if most.values().any(|m| m[..3].iter().any(|d| d.abs() > 10.0)) {
+            wrong.push(format!("{} double {double}: {most:.1?}", effect.id));
+        }
+        // The game has the planes of both blades on the first in some effects.
+        if blades.iter().sum::<usize>() < 4 * blades.len() {
+            wrong.push(format!("{} double {double}: planes {blades:?}", effect.id));
+        }
+        if bolts == 0 && most.is_empty() {
+            wrong.push(format!("{} double {double}: nothing drawn", effect.id));
+        }
+
+        // Put away: every effect ends by itself.
+        app.world_mut().entity_mut(body).remove::<DrawnForShow>();
+        for _ in 0..450 {
+            step_app(&mut app, 1.0 / 30.0);
+        }
+        let world = app.world_mut();
+        let left: Vec<String> = drawn_fx(world)
+            .iter()
+            .filter_map(|d| Some(world.get::<Name>(d.entity)?.to_string()))
+            .collect();
+        eprintln!("[trace 18]     when it is out: {left:?}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
