@@ -10,6 +10,9 @@ use swtor_combat_data::fx::{
 use viewer::state::{Game, SharedInstall, Walk};
 
 use super::*;
+use crate::projectile_oracle::{
+    FlightEnd, ProjectileTriggerEvent, ProjectileTriggerKind, first_wall,
+};
 pub use viewer_bodies::fx::{
     FxId, FxStopNow, actor_fx_id, spawn_actor_fx, spawn_actor_fx_at, spawn_room_fx,
     spawn_weapon_fx, spawn_world_fx, stop_world_fx,
@@ -583,15 +586,12 @@ pub struct FxInstance {
     /// The flying projectile this effect rides on. When set, it is both the
     /// effect's `CASTER` and its `TARGET`, as in the client.
     pub(super) carrier: Option<Entity>,
-    /// The carrier's flight in the projectile oracle, and the destination
-    /// bone (or body) it flies toward.
     /// A projectile launch the script asked for, done on the effect's first
     /// step (see [`super::place::LaunchOrder`]).
     pub(super) launch: Option<super::place::LaunchOrder>,
-    pub(super) carrier_flight: Option<(
-        crate::projectile_oracle::ProjectileTransactionId,
-        Option<Entity>,
-    )>,
+    /// The carrier's flight in the projectile oracle, and what it flies
+    /// toward.
+    pub(super) carrier_flight: Option<super::place::CarrierFlight>,
     /// World transforms of nodes spawned this frame, whose
     /// `GlobalTransform` is not computed yet. Cleared every frame.
     pub(super) spawn_world: HashMap<Entity, GlobalTransform>,
@@ -656,6 +656,66 @@ impl FxInstance {
     pub fn target_id(&self) -> Option<EntityId> {
         self.target
     }
+    /// Whether the effect's own projectile still flies.
+    pub(super) fn flying(&self) -> bool {
+        self.carrier_flight.is_some_and(|f| !f.over)
+    }
+
+    /// Whether the effect file gives a master timeout that the client obeys.
+    pub(super) fn timed(&self) -> bool {
+        self.spec.master_timeout_authored > 0.0
+            && self.spec.master_timeout == self.spec.master_timeout_authored
+    }
+
+    /// What a projectile's event is to this effect, or `None` when the event
+    /// is not for it. The effect that rides on the projectile hears it, and so
+    /// do the other effects of the run that launched it. A plain bolt has no
+    /// run, so every effect of its ability hears it. A projectile that stopped
+    /// at a wall matters to its own effect only. A shot without a target that
+    /// ends in the air touches nothing, so nobody hears it.
+    fn hears(&self, ev: &ProjectileTriggerEvent) -> Option<FxEvent> {
+        if ev.free.is_some_and(|shot| !shot.surface) && ev.end != FlightEnd::Wall {
+            return None;
+        }
+        let own = match self.carrier_flight {
+            Some(flight) => {
+                if flight.tx != ev.tx_id {
+                    return None;
+                }
+                true
+            }
+            None => false,
+        };
+        let same_run = match ev.shot.run {
+            Some(run) => self.appearance == Some(run),
+            None => self.owner_caster == ev.caster && self.ability == ev.ability,
+        };
+        if !own && (!same_run || self.launch.is_some()) {
+            return None;
+        }
+        let name = ev.projectile_name.clone();
+        match (ev.kind, ev.end) {
+            (ProjectileTriggerKind::Near, _) => Some(FxEvent::ProjectileNear(name)),
+            // An end in the air is no arrival.
+            (ProjectileTriggerKind::Timeout, _) => None,
+            (ProjectileTriggerKind::Collide, FlightEnd::Wall) if !own && ev.free.is_none() => None,
+            (ProjectileTriggerKind::Collide, _) => Some(FxEvent::TargetComplete(name)),
+        }
+    }
+
+    /// The effect's own projectile has ended. The effect still hears about it
+    /// in this frame. Then `step_scripts` removes it, before the next frame is
+    /// drawn.
+    fn flight_over(&mut self) {
+        let Some(flight) = &mut self.carrier_flight else {
+            return;
+        };
+        flight.over = true;
+        // A timeout that passed during the flight must not remove the effect
+        // before it has heard.
+        self.master_timed_out = true;
+    }
+
     /// The entity of one of its nodes, by the node's name in any case.
     pub fn node(&self, name: &str) -> Option<Entity> {
         self.nodes.get(&name.to_ascii_lowercase()).copied()
@@ -801,7 +861,7 @@ pub fn spawn_fx(
     for (caster, target, ability) in look_stops.0.drain(..) {
         appearances.end_look_hold(caster, target, ability);
     }
-    for cue in cues.0.drain(..) {
+    for (cue, blows) in super::script::group_blows(cues.0.drain(..)) {
         // Every ability's effects play through the script runner.
         let plans = ability_scripts(cue.ability);
         if plans.is_empty() {
@@ -811,6 +871,7 @@ pub fn spawn_fx(
             &mut commands,
             now_secs,
             &cue,
+            &blows,
             &plans,
             &mut appearances,
             &mut shake,
@@ -1138,38 +1199,38 @@ pub fn step_fx_instances(
         budget.set_fx_limit(lt.fx_limit.round() as i32);
     }
     budget.update(active_fx_count, dt, cam_pos.unwrap_or(Vec3::ZERO), cam_fov);
-    // Step the transaction-keyed projectile oracle against live body positions.
-    oracle.step(dt, |eid| {
-        bodies
-            .iter()
-            .find(|(_, b, _, _)| b.0 == eid)
-            .map(|(_, _, _, xf)| xf.translation() + Vec3::Y * 1.1)
-    });
+    // Step the projectiles. One whose carrier is gone goes with it, so nothing
+    // unseen lands.
+    let carried: HashSet<_> = instances
+        .iter()
+        .filter(|(_, inst, _)| inst.age < inst.max_age)
+        .filter_map(|(_, inst, _)| inst.carrier_flight.map(|f| f.tx))
+        .collect();
+    oracle.keep_carried(&carried);
+    let wall = |from: Vec3, to: Vec3| {
+        walk.as_deref()
+            .and_then(|w| first_wall(&w.collision, from, to))
+    };
+    oracle.step(
+        dt,
+        |eid| {
+            bodies
+                .iter()
+                .find(|(_, b, _, _)| b.0 == eid)
+                .map(|(_, _, _, xf)| xf.translation() + Vec3::Y * 1.1)
+        },
+        wall,
+    );
     let oracle_events = oracle.drain_events();
     if !oracle_events.is_empty() {
-        for ev in &oracle_events {
-            // A shot without a target that ends in the air touches nothing, so
-            // it sets off none of the effect's impact nodes. `step_scripts`
-            // removes the effect.
-            if ev.free.is_some_and(|shot| !shot.surface) {
-                continue;
-            }
-            for (_, mut inst, _) in &mut instances {
-                if inst.owner_caster == ev.caster && inst.ability == ev.ability {
-                    match ev.kind {
-                        crate::projectile_oracle::ProjectileTriggerKind::Collide => {
-                            inst.events
-                                .push(FxEvent::TargetComplete(ev.projectile_name.clone()));
-                        }
-                        crate::projectile_oracle::ProjectileTriggerKind::Timeout => {
-                            inst.events
-                                .push(FxEvent::TimedOut(ev.projectile_name.clone()));
-                        }
-                        crate::projectile_oracle::ProjectileTriggerKind::Near => {
-                            inst.events
-                                .push(FxEvent::ProjectileNear(ev.projectile_name.clone()));
-                        }
-                    }
+        for (_, mut inst, _) in &mut instances {
+            for ev in &oracle_events {
+                let heard = inst.hears(ev);
+                inst.events.extend(heard);
+                if ev.end != FlightEnd::Flying
+                    && inst.carrier_flight.is_some_and(|f| f.tx == ev.tx_id)
+                {
+                    inst.flight_over();
                 }
             }
         }
@@ -1181,14 +1242,19 @@ pub fn step_fx_instances(
         // Nodes spawned last frame have their `GlobalTransform` now.
         inst.spawn_world.clear();
         if let Some(order) = inst.launch.take() {
-            super::place::launch_carrier(
+            let launched = super::place::launch_carrier(
                 &mut commands,
                 &mut inst,
                 order,
                 &bodies,
                 &places,
                 &mut oracle,
+                wall,
             );
+            // Without its projectile the effect has no place to be.
+            if !launched {
+                inst.max_age = inst.age;
+            }
         }
         inst.age += dt;
         // `stop_world_fx` stops the effect's master group, as the client's
@@ -1326,11 +1392,12 @@ pub fn step_fx_instances(
         // the effect raises its timeout event and is destroyed at once. A
         // stopped master without a pending timeout is destroyed 5 seconds
         // after it stopped.
+        // An effect whose projectile still flies stays with it (inferred).
         let mut destroy_now = false;
         if inst.started
             && !inst.master_timed_out
-            && inst.spec.master_timeout_authored > 0.0
-            && inst.spec.master_timeout == inst.spec.master_timeout_authored
+            && !inst.flying()
+            && inst.timed()
             && inst.age >= inst.start_delay + inst.spec.master_timeout_authored
         {
             inst.master_timed_out = true;
@@ -1346,6 +1413,7 @@ pub fn step_fx_instances(
         // Its sounds play to their end, except the endless ones, which
         // nothing could stop later.
         if inst.remove_once_started
+            && inst.carrier_flight.is_none()
             && was_started
             && prev_age > inst.start_delay
             && inst.pending.is_empty()
@@ -1456,11 +1524,11 @@ pub fn step_fx_instances(
 
         // Move the projectile carrier along its flight, with its +X along
         // the flight, as the client's projectile object.
-        if let (Some(c), Some((tx, dest))) = (inst.carrier, inst.carrier_flight) {
-            if let Some(d) = dest.and_then(|d| places.get(d).ok()) {
-                oracle.set_destination(tx, d.translation());
+        if let (Some(c), Some(flight)) = (inst.carrier, inst.carrier_flight) {
+            if let Some(to) = flight.dest.and_then(|d| d.place(&places)) {
+                oracle.set_destination(flight.tx, to);
             }
-            if let Some((pos, to)) = oracle.flight(tx)
+            if let Some((pos, to)) = oracle.flight(flight.tx)
                 && let Ok(mut tf) = node_transforms.get_mut(c)
             {
                 let v = to - pos;

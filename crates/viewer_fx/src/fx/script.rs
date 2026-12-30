@@ -4,23 +4,33 @@
 //!
 //! A run starts when its cue arrives: a script the ability names itself
 //! starts on the use, and a script an effect names starts on the hit. The
-//! run then hears the caster's and the target's animation notes, the
-//! projectile events of its ability, and the end of its appearance (see
+//! run then hears the caster's and the target's animation notes, the events of
+//! the projectiles it launched, and the end of its appearance (see
 //! [`super::appearance`]). The step rules are in
 //! `swtor_combat_data::appearance_script`.
+//!
+//! All the blows of one ranged event share one run of each hit script. A
+//! script that launches the shots starts as soon as the blows are decided and
+//! holds every result in order. Any other hit script starts when the first
+//! bolt brings its blow.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
 use swtor_combat_data::appearance_script::{Context, EffResult, Output, Run, ScriptPlan, Start};
 use swtor_combat_data::effect_program::{EffectProgram, Play, Site, State};
 use viewer::state::{FreeShot, Game, SharedInstall};
+use viewer_bodies::fx::Blow;
+use viewer_bodies::held_hits::HeldHit;
 
 use super::free_shot::{self, Landings};
 use super::*;
-use crate::projectile_oracle::{ProjectileOracle, ProjectileTriggerKind};
+use crate::projectile_oracle::{
+    FlightEnd, ProjectileOracle, ProjectileTriggerEvent, ProjectileTriggerKind, Shot,
+};
 
 /// How long a note stays available to a run that starts just after it, in
 /// seconds. A body's animation and the effect cue come from the same fight
@@ -32,6 +42,12 @@ const RUN_LIMIT: f32 = 150.0;
 /// The runs of one use whose appearances end within this many seconds of
 /// each other start the ability's end scripts once. OpenHero's own bound.
 const END_GROUP: f32 = 0.5;
+/// How long the scripts that an event has started are remembered, in seconds.
+/// It outlasts the longest flight. OpenHero's own bound.
+const EVENT_KEPT: f32 = 20.0;
+
+/// The number of the next shot (see [`Shot::number`]).
+static NEXT_SHOT: AtomicU64 = AtomicU64::new(1);
 
 /// One live run of a script.
 pub(super) struct LiveRun {
@@ -48,6 +64,8 @@ pub(super) struct LiveRun {
     born: f32,
     /// Set until the run has heard the notes from just before it started.
     fresh: bool,
+    /// Whether it has heard one of its caster's clips begin.
+    began: bool,
     /// The hits of its use the run has heard.
     hits: u32,
     /// When it heard the last one.
@@ -55,15 +73,94 @@ pub(super) struct LiveRun {
     /// Where the use's shots go when it is an attack without a target. The
     /// run then has no `target`, and `ground_pos` is the same place.
     free: Option<FreeShot>,
+    /// The blow of each result the run holds, in the same order.
+    blows: Vec<Option<Blow>>,
+    /// Set when the run's appearance has ended while its last step launched a
+    /// projectile, and since when. The run then only waits for the projectile.
+    over: Option<f32>,
+}
+
+impl LiveRun {
+    fn add(&mut self, (blow, result): Landing) {
+        self.run.add_result(EffResult(result.unwrap_or(1)));
+        self.blows.push(blow);
+    }
+
+    fn of_event(&self, event: u64) -> bool {
+        self.blows.iter().flatten().any(|b| b.event == event)
+    }
+}
+
+/// A blow of a cue, when it has a number, and its result.
+type Landing = (Option<Blow>, Option<i64>);
+
+/// A hit script that an event has started.
+struct Started {
+    event: u64,
+    script: String,
+    appearance: u64,
+    at: f32,
+}
+
+/// Which hit scripts a cue starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Which {
+    All,
+    /// Those that launch projectiles.
+    Launching,
+    /// Those that wait for a projectile.
+    Waiting,
+}
+
+/// Puts the cues of one ranged event together. The answer has a cue for each
+/// event with all of its blows, and any other cue by itself. The released blows
+/// of an event stay apart, because each comes with its own bolt.
+pub(super) fn group_blows(
+    cues: impl IntoIterator<Item = FxCue>,
+) -> Vec<(FxCue, Vec<(Option<Blow>, Option<i64>)>)> {
+    let mut out: Vec<(FxCue, Vec<Landing>)> = Vec::new();
+    for cue in cues {
+        let landing = (cue.blow, cue.result);
+        let whole = matches!(cue.part, HitPart::Whole | HitPart::Result);
+        if let Some(blow) = cue.blow.filter(|_| cue.on_hit && whole)
+            && let Some((_, landings)) = out.iter_mut().find(|(first, _)| {
+                first.part == cue.part && first.blow.is_some_and(|b| b.event == blow.event)
+            })
+        {
+            landings.push(landing);
+            continue;
+        }
+        out.push((cue, vec![landing]));
+    }
+    out
+}
+
+/// A note, as a run hears it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Heard {
+    Caster(u32),
+    Target(u32),
+}
+
+/// A note that a body reached.
+struct Note {
+    who: EntityId,
+    /// The ability animation the body was playing.
+    playing: Option<AbilityId>,
+    note: u32,
+    at: f32,
+    /// The runs that heard it, by script and by when they started.
+    heard: Vec<(String, f32)>,
 }
 
 /// Every live script run.
 #[derive(Resource, Default)]
 pub struct FxScripts {
     runs: Vec<LiveRun>,
-    /// Recent notes: the body, the ability animation it was playing, the
-    /// note and the time.
-    recent: Vec<(EntityId, Option<AbilityId>, u32, f32)>,
+    /// The notes of the last moment (see [`NOTE_REPLAY`]).
+    recent: Vec<Note>,
+    /// The hit scripts that the latest ranged events have started.
+    events: Vec<Started>,
     /// When each caster's ability last started its end scripts.
     ends_started: Vec<(EntityId, AbilityId, f32)>,
     /// The casts and channels without a target that still run.
@@ -191,7 +288,7 @@ impl FxScripts {
         let mut ctx = Context {
             target_exists: target.is_some(),
             target_is_caster: target == Some(caster),
-            caster_weapons: self.runs[i].plan.caster_weapons.clone(),
+            caster_weapons: weapons_of(caster, &self.runs[i].plan),
             target_weapons: target
                 .map(viewer_bodies::driven::body_weapon_slots)
                 .unwrap_or_default(),
@@ -219,13 +316,81 @@ impl FxScripts {
         ctx
     }
 
+    /// The notes that run `i` hears now. A run that has just started also hears
+    /// the notes from just before it, except those that an earlier run of the
+    /// same script has used. Otherwise the shots of one tick of a channel would
+    /// be fired again by the next one.
+    ///
+    /// A new clip can cut off an old one of the same body. The end notes of the
+    /// old clip then come in the same frame, and they are not for a run that
+    /// waits for the new clip.
+    fn notes_for(&mut self, i: usize, now: f32) -> Vec<Heard> {
+        use viewer_bodies::driven::{NOTE_BEGIN, NOTE_BLEND_OUT, NOTE_END};
+        let r = &mut self.runs[i];
+        let fresh = std::mem::take(&mut r.fresh);
+        if r.over.is_some() {
+            return Vec::new();
+        }
+        // A caster note counts only from the run's own ability animation.
+        let (caster, target, ability) = (r.caster, r.target, r.ability);
+        let as_caster = |n: &Note| n.who == caster && n.playing == Some(ability);
+        let recent = |n: &Note| n.at >= now || fresh;
+        let begin = self
+            .recent
+            .iter()
+            .rposition(|n| !r.began && recent(n) && as_caster(n) && n.note == NOTE_BEGIN)
+            .map(|at| (at, self.recent[at].at));
+        r.began |= begin.is_some();
+        let mut out = Vec::new();
+        for (at, n) in self.recent.iter_mut().enumerate() {
+            if !recent(n) {
+                continue;
+            }
+            if as_caster(n) {
+                let old_clip = begin.is_some_and(|(first, when)| {
+                    at < first || n.at == when && matches!(n.note, NOTE_END | NOTE_BLEND_OUT)
+                });
+                let used = n.at < now
+                    && n.heard
+                        .iter()
+                        .any(|(name, born)| *name == r.plan.name && r.born - born > 0.05);
+                if !old_clip && !used {
+                    n.heard.push((r.plan.name.clone(), r.born));
+                    out.push(Heard::Caster(n.note));
+                }
+            } else if Some(n.who) == target && n.who != caster {
+                out.push(Heard::Target(n.note));
+            }
+        }
+        out
+    }
+
+    /// Whether a script has yet to launch a projectile that brings `hit`. The
+    /// scripts of a numbered blow are those its event started, and those of the
+    /// use, such as the loop of a channel.
+    pub fn may_launch(&self, now: f32, appearances: &FxAppearances, hit: &HeldHit) -> bool {
+        self.runs.iter().any(|r| {
+            r.caster == hit.by
+                && r.ability == hit.ability
+                && r.free.is_none()
+                && r.target.is_none_or(|t| hit.targets.contains(&t))
+                && match (r.plan.start, hit.blow) {
+                    (Start::Hit, Some(blow)) => r.of_event(blow.event),
+                    (start, _) => start != Start::End,
+                }
+                && appearances.may_launch(now, r.appearance)
+        })
+    }
+
     /// Starts the runs a cue begins, or feeds a hit to the runs of its use.
+    /// `blows` are the blows the cue stands for (see [`group_blows`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn cue(
         &mut self,
         commands: &mut Commands,
         now: f32,
         cue: &FxCue,
+        blows: &[(Option<Blow>, Option<i64>)],
         plans: &[Arc<ScriptPlan>],
         appearances: &mut FxAppearances,
         shake: &mut FxCameraShake,
@@ -239,22 +404,24 @@ impl FxScripts {
         let free = game
             .filter(|_| !cue.on_hit && cue.target.is_none())
             .and_then(|g| viewer_bodies::driven::free_shot(g, cue.caster, cue.ability));
-        if cue.on_hit && !matches!(cue.part, super::HitPart::Effects | super::HitPart::Looks) {
+        if cue.on_hit && !matches!(cue.part, HitPart::Effects | HitPart::Looks) {
             // The hit plays the landing itself.
             self.landings.heard_hit(cue.caster, cue.ability);
-            let result = EffResult(cue.result.unwrap_or(1));
-            // The hit's result goes to the runs of the same use. A later hit
-            // of a run that already has one, as each tick of a channel,
-            // replays the run.
+            // The hit's results go to the runs of the same use. A later hit of
+            // a run that already has one, as each tick of a channel, lets the
+            // steps that launch nothing play once more. It adds no bolt.
             for r in &mut self.runs {
                 if r.caster == cue.caster
                     && r.ability == cue.ability
                     && r.plan.start == Start::Use
+                    && r.over.is_none()
                     && !r.run.ended()
                 {
-                    r.run.add_result(result);
-                    // Hits in the same frame are the targets of one area
-                    // attack, not later ticks.
+                    for landing in blows {
+                        r.add(*landing);
+                    }
+                    // Hits in the same frame are the blows of one volley or the
+                    // targets of one area attack, not later ticks.
                     if r.hits > 0 && now - r.last_hit > 0.05 {
                         r.run.replay(&r.plan.script);
                     }
@@ -263,9 +430,11 @@ impl FxScripts {
                 }
             }
         }
-        if cue.part == super::HitPart::Result {
-            return;
-        }
+        let which = match cue.part {
+            HitPart::Result => Which::Launching,
+            HitPart::Effects => Which::Waiting,
+            _ => Which::All,
+        };
         let start = if cue.on_hit { Start::Hit } else { Start::Use };
         let cue = &FxCue {
             ground_pos: free.map(|shot| shot.point).or(cue.ground_pos),
@@ -275,6 +444,8 @@ impl FxScripts {
             commands,
             now,
             cue,
+            blows,
+            which,
             start,
             plans,
             appearances,
@@ -340,8 +511,8 @@ impl FxScripts {
                 && r.plan.start == Start::Use
                 && !r.run.ended()
             {
-                // As for hits: every tick after the first replays the run, so
-                // each tick fires its own shot.
+                // As for hits, a tick adds no bolt. The body's own notes fire
+                // the shots.
                 if r.hits > 0 && now - r.last_hit > 0.05 {
                     r.run.replay(&r.plan.script);
                 }
@@ -356,13 +527,16 @@ impl FxScripts {
             on_hit: true,
             ground_pos: Some(shot.point),
             result: Some(EffResult::OK.0),
-            part: super::HitPart::Whole,
+            part: HitPart::Whole,
+            blow: None,
         };
         let plans = ability_scripts(ability);
         self.start_plans(
             commands,
             now,
             &cue,
+            &[(None, cue.result)],
+            Which::All,
             Start::Hit,
             &plans,
             appearances,
@@ -376,12 +550,19 @@ impl FxScripts {
 
     /// Starts every plan of `plans` that begins at `start` and whose effect
     /// conditions let it play.
+    ///
+    /// The conditions of the effects are looked at once for all the blows of an
+    /// event. Each plan then holds the results that its own effect asks for, in
+    /// order, and starts when there is one. When a hit and a miss have a script
+    /// each, the blows are shared out between them and none is shot twice.
     #[allow(clippy::too_many_arguments)]
     fn start_plans(
         &mut self,
         commands: &mut Commands,
         now: f32,
         cue: &FxCue,
+        blows: &[(Option<Blow>, Option<i64>)],
+        which: Which,
         start: Start,
         plans: &[Arc<ScriptPlan>],
         appearances: &mut FxAppearances,
@@ -394,48 +575,31 @@ impl FxScripts {
         // One run of each effect program per cue, shared by its plans.
         let random = self.random();
         let mut runs: Vec<(*const EffectProgram, Vec<Play>)> = Vec::new();
-        // A script two sub-effects play starts once for a cue.
-        let mut started: Vec<&str> = Vec::new();
-        // The flurry blows the damage of each open script site lands.
-        let mut hit_sites: Vec<(*const EffectProgram, Site, &str)> = Vec::new();
-        for plan in plans.iter().filter(|p| p.start == start) {
-            let look_plan = is_range_gated_look(plan);
-            if cue.part == super::HitPart::Looks && !look_plan {
-                continue;
-            }
-            if let Some(gate) = &plan.gate
-                && start == Start::Hit
-                && cue.part != super::HitPart::Looks
-            {
+        // The blows that each plan may play.
+        let open: Vec<Vec<Landing>> = plans
+            .iter()
+            .map(|plan| {
+                let takes = match which {
+                    Which::All => true,
+                    Which::Launching => plan.launches_projectile(),
+                    Which::Waiting => !plan.launches_projectile(),
+                };
+                if plan.start != start
+                    || !takes
+                    || cue.part == HitPart::Looks && !is_range_gated_look(plan)
+                {
+                    return Vec::new();
+                }
+                let Some(gate) = &plan.gate else {
+                    return blows.to_vec();
+                };
                 let key = Arc::as_ptr(&gate.program);
                 if !runs.iter().any(|(k, _)| *k == key) {
                     let state = effect_state(
                         game,
                         cue.caster,
                         cue.target,
-                        &plan.caster_weapons,
-                        random,
-                        true,
-                        free,
-                    );
-                    runs.push((key, gate.program.plays(&state)));
-                }
-                let plays = &runs.iter().find(|(k, _)| *k == key).unwrap().1;
-                if gate.open(plays, cue.result) {
-                    hit_sites.push((key, gate.site, plan.name.as_str()));
-                }
-            }
-            if started.iter().any(|n| n.eq_ignore_ascii_case(&plan.name)) {
-                continue;
-            }
-            if let Some(gate) = &plan.gate {
-                let key = Arc::as_ptr(&gate.program);
-                if !runs.iter().any(|(k, _)| *k == key) {
-                    let state = effect_state(
-                        game,
-                        cue.caster,
-                        cue.target,
-                        &plan.caster_weapons,
+                        &weapons_of(cue.caster, plan),
                         random,
                         start == Start::Hit,
                         free,
@@ -443,29 +607,92 @@ impl FxScripts {
                     runs.push((key, gate.program.plays(&state)));
                 }
                 let plays = &runs.iter().find(|(k, _)| *k == key).unwrap().1;
-                if !gate.open(plays, cue.result) {
-                    if log_on() {
-                        println!(
-                            "script {} ({start:?}): its effect conditions do not pass",
-                            plan.name
-                        );
-                    }
-                    continue;
+                let open: Vec<Landing> = blows
+                    .iter()
+                    .filter(|(_, result)| gate.open(plays, *result))
+                    .copied()
+                    .collect();
+                if open.is_empty() && log_on() {
+                    println!(
+                        "script {} ({start:?}): its effect conditions do not pass",
+                        plan.name
+                    );
                 }
+                open
+            })
+            .collect();
+        // The flurry blows the damage of each open script site lands.
+        let hit_sites: Vec<(*const EffectProgram, Site, &str)> = plans
+            .iter()
+            .zip(&open)
+            .filter(|(_, open)| {
+                start == Start::Hit && cue.part != HitPart::Looks && !open.is_empty()
+            })
+            .filter_map(|(plan, _)| {
+                let gate = plan.gate.as_ref()?;
+                Some((Arc::as_ptr(&gate.program), gate.site, plan.name.as_str()))
+            })
+            .collect();
+        // A script two sub-effects play starts once for a cue.
+        let mut started: Vec<&str> = Vec::new();
+        let event = cue.blow.map(|b| b.event).filter(|_| start == Start::Hit);
+        for (plan, open_here) in plans.iter().zip(&open) {
+            if open_here.is_empty() || started.iter().any(|n| n.eq_ignore_ascii_case(&plan.name)) {
+                continue;
+            }
+            let look_plan = is_range_gated_look(plan);
+            // Its blows are those that any of its sub-effects lets it play.
+            let same = |other: &ScriptPlan| other.name.eq_ignore_ascii_case(&plan.name);
+            let own: Vec<Landing> = blows
+                .iter()
+                .filter(|landing| {
+                    plans
+                        .iter()
+                        .zip(&open)
+                        .any(|(other, open)| same(other) && open.contains(landing))
+                })
+                .copied()
+                .collect();
+            // A later blow of an event goes to the run that the first one
+            // started.
+            if let Some(event) = event
+                && let Some(before) = self
+                    .events
+                    .iter()
+                    .find(|e| e.event == event && e.script.eq_ignore_ascii_case(&plan.name))
+            {
+                started.push(&plan.name);
+                let key = before.appearance;
+                if let Some(r) = self.runs.iter_mut().find(|r| r.appearance == key) {
+                    for landing in own {
+                        r.add(landing);
+                    }
+                }
+                continue;
             }
             if free.is_some() && start == Start::Hit && !free_shot::plays_landing(&plan.script) {
                 continue;
             }
             started.push(&plan.name);
-            let appearance = appearances.begin_script(now, cue, plan.effects_hold(), debuff);
+            let launches = plan.launches_projectile();
+            let appearance =
+                appearances.begin_script(now, cue, plan.effects_hold(), debuff, launches);
+            if let Some(event) = event {
+                self.events.push(Started {
+                    event,
+                    script: plan.name.clone(),
+                    appearance,
+                    at: now,
+                });
+            }
             if look_plan {
                 appearances.mark_look(appearance);
             }
             appearances.fresh.push(appearance);
+            // A use has no result yet.
+            let own: Vec<Landing> = own.into_iter().filter(|(_, r)| r.is_some()).collect();
             let mut run = Run::new(&plan.script);
-            if let Some(r) = cue.result {
-                run.add_result(EffResult(r));
-            }
+            run.add_results(own.iter().filter_map(|(_, r)| r.map(EffResult)));
             if log_on() {
                 let h = plan.effects_hold();
                 println!(
@@ -484,20 +711,35 @@ impl FxScripts {
                 handles: HashMap::new(),
                 born: now,
                 fresh: true,
+                began: false,
                 hits: u32::from(cue.on_hit),
                 last_hit: now,
                 free,
+                blows: own.iter().map(|(blow, _)| *blow).collect(),
+                over: None,
             });
             let i = self.runs.len() - 1;
             let ctx = self.context(game, i);
             let r = &mut self.runs[i];
             let out = r.run.start(&r.plan.script, &ctx);
+            let played = !out.is_empty();
             let mut fx = Effects {
                 commands,
                 shake,
                 game,
             };
-            apply(&mut fx, r, out, instances, "start");
+            apply(&mut fx, r, &ctx, out, instances, "start", None);
+            if played {
+                keep_shooting(r, now, appearances);
+            }
+        }
+        // The body repeats its clip for the blows of a flurry. A script that
+        // launches the shots asks for each of its clips itself, so the body
+        // must not add more.
+        if (cue.blow.is_some() || free.is_some())
+            && viewer_bodies::fx::ability_shots_scripted(cue.ability)
+        {
+            return;
         }
         // One count per effect program; the program with the most blows
         // decides.
@@ -536,6 +778,25 @@ impl FxScripts {
     }
 }
 
+/// Keeps the appearance of a run that shoots once for each result, for as long
+/// as it has results left. An enemy's burst asks for its next clip when the one
+/// before blends out.
+fn keep_shooting(r: &LiveRun, now: f32, appearances: &mut FxAppearances) {
+    if r.plan.script.replays_appearance && r.plan.launches_projectile() {
+        let left = r.run.results_left() > 0 && !r.run.terminated();
+        appearances.has_results(now, r.appearance, left);
+    }
+}
+
+/// Whether a command sends a projectile from the target back to the shooter, as
+/// a deflected bolt.
+fn returns(cmd: &fmt_swtor::gom::epp::PlayFx) -> bool {
+    use fmt_swtor::gom::epp::{ActorRole, Who};
+    let from = free_shot::on_target(cmd.fx_caster_role) || cmd.fx_caster == Some(Who::Target);
+    let to = cmd.fx_target_role == Some(ActorRole::Caster) || cmd.fx_target == Some(Who::Caster);
+    cmd.is_projectile() && from && to
+}
+
 trait Hold {
     fn effects_hold(&self) -> swtor_combat_data::fx::AppearanceHold;
 }
@@ -562,17 +823,24 @@ impl Hold for ScriptPlan {
     }
 }
 
-/// Does what a run's steps asked for.
+/// Does what a run's steps asked for. `flown` is the projectile's event that
+/// the steps answer, if any. The answer says whether a projectile was launched
+/// and whether the caster plays an animation.
 fn apply(
     fx: &mut Effects,
     r: &mut LiveRun,
+    ctx: &Context,
     out: Vec<Output>,
     instances: &mut Query<(Entity, &mut FxInstance)>,
     why: &str,
-) {
+    flown: Option<&ProjectileTriggerEvent>,
+) -> Applied {
+    let mut applied = Applied::default();
     if out.is_empty() {
-        return;
+        return applied;
     }
+    // The number of the shot for each blow that this event shoots.
+    let mut numbers: Vec<(usize, u64)> = Vec::new();
     let cue = FxCue {
         caster: r.caster,
         target: r.target,
@@ -580,7 +848,8 @@ fn apply(
         on_hit: r.plan.start != Start::Use,
         ground_pos: r.ground_pos,
         result: None,
-        part: super::HitPart::Whole,
+        part: HitPart::Whole,
+        blow: None,
     };
     // Effects from the end of a run outlive its appearance (inferred).
     let appearance = (!r.run.ended()).then_some(r.appearance);
@@ -589,6 +858,11 @@ fn apply(
         match o {
             Output::Effect(i) => {
                 let cmd = &script.effects[i];
+                // What was current when the step ran: the run may have moved
+                // on to another result since.
+                let Some(begun) = r.run.take_start(i) else {
+                    continue;
+                };
                 if log_on() {
                     println!(
                         "script {} {why}: step {} effect {}",
@@ -605,8 +879,27 @@ fn apply(
                 }
                 // A looping effect started after its appearance ended would
                 // never be stopped, so the end of a run starts none (inferred).
-                if appearance.is_none() && spec.is_looping {
+                let is_projectile = cmd.is_projectile();
+                if appearance.is_none() && spec.is_looping && !is_projectile {
                     continue;
+                }
+                // The answer to a returned bolt launches nothing, or two
+                // fighters could send one bolt back and forth forever.
+                if is_projectile && flown.is_some_and(|ev| ev.shot.returning) {
+                    continue;
+                }
+                // Nothing on the target plays for a projectile that ended in
+                // the air. What it plays in the world, it plays there.
+                if let Some(ev) = flown.filter(|ev| ev.end == FlightEnd::Air) {
+                    use fmt_swtor::gom::epp::ActorRole;
+                    if free_shot::on_target(cmd.fx_target_role) {
+                        continue;
+                    }
+                    if cmd.fx_target_role == Some(ActorRole::World) {
+                        let fx_there = (**spec).clone();
+                        viewer_bodies::fx::spawn_world_fx(fx.commands, fx_there, ev.position);
+                        continue;
+                    }
                 }
                 let ent = spawn_cue_effect(
                     fx.commands,
@@ -620,31 +913,22 @@ fn apply(
                 // rides on. Any other command's bones go into the effect's
                 // caster and target blocks, where they override the nodes'
                 // own bones.
-                let is_projectile =
-                    cmd.projectile_speed.is_some() || cmd.projectile_constant_time.is_some();
-                let to_m = swtor_combat_data::fx::FX_TO_METRES;
-                let launch = is_projectile.then(|| super::place::LaunchOrder {
-                    name: cmd.projectile_name.clone().unwrap_or_default(),
-                    caster_bones: swtor_combat_data::fx::bone_list(
-                        cmd.caster_bone
-                            .as_deref()
-                            .filter(|b| !b.trim().is_empty())
-                            .or_else(|| weapon_bone(cmd.fx_caster_role))
-                            .unwrap_or(""),
-                    ),
-                    target_bones: swtor_combat_data::fx::bone_list(
-                        cmd.target_bone.as_deref().unwrap_or(""),
-                    ),
-                    speed: cmd.projectile_speed.unwrap_or(0.0) * to_m,
-                    constant_time: cmd.projectile_constant_time,
-                    start_offset: cmd.projectile_start_offset * to_m,
-                    near_distance: cmd.projectile_near_distance.unwrap_or(0.0) * to_m,
-                    free: r.free,
+                let launch = is_projectile.then(|| {
+                    applied.launched = true;
+                    let number = match numbers.iter().find(|(blow, _)| *blow == begun.blow) {
+                        Some((_, number)) => *number,
+                        None => {
+                            let number = NEXT_SHOT.fetch_add(1, Ordering::Relaxed);
+                            numbers.push((begun.blow, number));
+                            number
+                        }
+                    };
+                    launch_order(fx.game, r, ctx, cmd, &begun, number)
                 });
                 let (cb, tb) = if is_projectile {
                     (None, None)
                 } else {
-                    (cmd.caster_bone.clone(), cmd.target_bone.clone())
+                    (begun.caster_bone, begun.target_bone)
                 };
                 fx.commands.queue(move |world: &mut World| {
                     if let Some(mut inst) = world.get_mut::<FxInstance>(ent) {
@@ -750,6 +1034,7 @@ fn apply(
                 }
                 use fmt_swtor::gom::epp::Who;
                 if a.who == Who::Caster && !a.overlay {
+                    applied.animates = true;
                     viewer_bodies::driven::push_script_action(
                         viewer_bodies::driven::ScriptAction {
                             who: r.caster,
@@ -778,6 +1063,118 @@ fn apply(
                     }
                 }
             }
+        }
+    }
+    applied
+}
+
+/// What [`apply`] did.
+#[derive(Default)]
+struct Applied {
+    launched: bool,
+    animates: bool,
+}
+
+/// The launch that the projectile command `cmd` of the run `r` asks for.
+fn launch_order(
+    game: Option<&Game>,
+    r: &LiveRun,
+    ctx: &Context,
+    cmd: &fmt_swtor::gom::epp::PlayFx,
+    begun: &swtor_combat_data::appearance_script::EffectStart,
+    number: u64,
+) -> super::place::LaunchOrder {
+    use super::place::{Course, LaunchOrder, course};
+    use fmt_swtor::gom::epp::{ActorRole, ProjectileTrajectory, Who};
+    let to_m = swtor_combat_data::fx::FX_TO_METRES;
+    let returning = returns(cmd);
+    let to_shooter =
+        cmd.fx_target_role == Some(ActorRole::Caster) || cmd.fx_target == Some(Who::Caster);
+    let own_target = r.target == Some(r.caster) || to_shooter && !returning;
+    let mut course = course(
+        cmd.projectile_trajectory,
+        begun.result,
+        cmd.fx_target_role == Some(ActorRole::GroundTarget),
+        to_shooter,
+        own_target,
+    );
+    let units = game.and_then(|g| Some((g.world.unit(r.caster)?, g.world.unit(r.target?)?)));
+    // A shot at someone the shooter does not see misses.
+    let blind = course == Course::Homing
+        && !returning
+        && cmd.projectile_trajectory == ProjectileTrajectory::Default
+        && game
+            .zip(units)
+            .is_some_and(|(g, (from, to))| g.world.sight_to(from, to));
+    if blind {
+        course = Course::Scatter;
+    }
+    let bones = |bone: Option<&str>| swtor_combat_data::fx::bone_list(bone.unwrap_or(""));
+    LaunchOrder {
+        name: cmd.projectile_name.clone().unwrap_or_default(),
+        caster_bones: bones(
+            begun
+                .caster_bone
+                .as_deref()
+                .or_else(|| weapon_bone(cmd.fx_caster_role)),
+        ),
+        target_bones: bones(begun.target_bone.as_deref()),
+        aim: None,
+        speed: cmd.projectile_speed.unwrap_or(0.0) * to_m,
+        constant_time: cmd.projectile_constant_time,
+        server_time: None,
+        start_offset: cmd.projectile_start_offset * to_m,
+        // The number is a time, although its name says distance.
+        near_secs: cmd.projectile_near_distance.unwrap_or(0.0),
+        course,
+        in_cover: !returning && units.is_some_and(|(_, to)| to.in_cover),
+        shot: Shot {
+            run: Some(r.appearance),
+            number,
+            blow: r.blows.get(begun.blow).copied().flatten(),
+            on_use: r.plan.start == Start::Use,
+            // Until the fight has given a result, the script only assumes one.
+            result: (!r.blows.is_empty()).then_some(begun.result),
+            hue: r.run.resolve_play_fx_hue(cmd, ctx),
+            returning,
+            blind,
+        },
+        free: r.free,
+    }
+}
+
+/// The weapon slots of the caster. The body says what it holds. The plan's own
+/// slots are those of whoever the plan was read for, and characters can share
+/// an ability.
+fn weapons_of(caster: EntityId, plan: &ScriptPlan) -> Vec<(i64, i64)> {
+    let held = viewer_bodies::driven::body_weapon_slots(caster);
+    if held.is_empty() {
+        plan.caster_weapons.clone()
+    } else {
+        held
+    }
+}
+
+/// Ends the effects whose own projectile has ended, at a body, a place, a wall
+/// or in the air. SWTOR ends a projectile's effect with its flight, the way a
+/// script's `StopFX` does. The near event ends nothing. The run that launched
+/// it goes on, with its impact steps and its later shots.
+fn end_flown(
+    commands: &mut Commands,
+    events: &[ProjectileTriggerEvent],
+    instances: &mut Query<(Entity, &mut FxInstance)>,
+) {
+    let landed: HashSet<_> = events
+        .iter()
+        .filter(|ev| ev.end != FlightEnd::Flying)
+        .map(|ev| ev.tx_id)
+        .collect();
+    if landed.is_empty() {
+        return;
+    }
+    for (ent, mut inst) in instances {
+        if inst.carrier_flight.is_some_and(|f| landed.contains(&f.tx)) {
+            remove_instance_quiet(commands, ent, &mut inst);
         }
     }
 }
@@ -825,18 +1222,24 @@ pub fn step_scripts(
                 inst.push_animation_note(note_str.clone());
             }
         }
-        scripts
-            .recent
-            .push((who, super::appearance::caster_action(who), note, now));
+        scripts.recent.push(Note {
+            who,
+            playing: super::appearance::caster_action(who),
+            note,
+            at: now,
+            heard: Vec::new(),
+        });
     }
-    scripts.recent.retain(|r| now - r.3 <= NOTE_REPLAY);
+    scripts.recent.retain(|n| now - n.at <= NOTE_REPLAY);
+    scripts.events.retain(|e| now - e.at <= EVENT_KEPT);
     let projectile_events = oracle.drain_script_events();
-    // The ends of the shots without a target.
-    for ev in &projectile_events {
-        let Some(shot) = ev.free.filter(|_| ev.kind != ProjectileTriggerKind::Near) else {
-            continue;
-        };
-        if ev.kind == ProjectileTriggerKind::Collide && shot.surface {
+    end_flown(&mut commands, &projectile_events, &mut instances);
+    for ev in projectile_events
+        .iter()
+        .filter(|ev| ev.end != FlightEnd::Flying)
+    {
+        // A bolt and its trail strike the surroundings once.
+        if ev.end == FlightEnd::Wall && ev.first {
             let batched = ev.projectile_name == crate::blaster::BATCHED_BOLT;
             let gun = batched || free_shot::holds_gun(ev.caster);
             let install = install.as_deref().map(|i| &*i.0);
@@ -844,86 +1247,103 @@ pub fn step_scripts(
             if let Some(fx) = free_shot::impact(&plans, &ev.projectile_name, gun, install) {
                 let at = free_shot::in_front(ev.came_from, ev.position);
                 if log_on() {
-                    println!("shot without a target: impact {} at {at:?}", fx.name);
+                    println!("shot at the surroundings: impact {} at {at:?}", fx.name);
                 }
                 viewer_bodies::fx::spawn_world_fx(&mut commands, fx, at);
             }
-            continue;
         }
-        // It ended in the air, so it disappears there.
-        appearances.projectile_arrived(now, ev.caster, ev.ability);
-        for (ent, mut inst) in &mut instances {
-            if inst.carrier_flight.is_some_and(|(tx, _)| tx == ev.tx_id) {
-                remove_instance_quiet(&mut commands, ent, &mut inst);
-            }
+        if ev.shot.run.is_none() {
+            appearances.projectile_arrived(now, ev.caster, ev.ability);
         }
     }
     let ended: HashMap<u64, bool> = appearances.just_ended.drain(..).collect();
     if scripts.runs.is_empty() {
         return;
     }
-    let recent = scripts.recent.clone();
     let mut ending: Vec<(FxCue, Option<FreeShot>)> = Vec::new();
     for i in 0..scripts.runs.len() {
-        let fresh = std::mem::take(&mut scripts.runs[i].fresh);
-        let notes: Vec<(EntityId, Option<AbilityId>, u32)> = recent
-            .iter()
-            .filter(|n| fresh || n.3 >= now)
-            .map(|n| (n.0, n.1, n.2))
-            .collect();
-        for (who, playing, note) in notes {
-            let (caster, target, ability) = {
-                let r = &scripts.runs[i];
-                (r.caster, r.target, r.ability)
-            };
-            // A caster note counts only from the run's own ability animation.
-            let as_caster = who == caster && playing == Some(ability);
-            let as_target = Some(who) == target && who != caster;
-            if !as_caster && !as_target {
-                continue;
+        let key = scripts.runs[i].appearance;
+        for note in scripts.notes_for(i, now) {
+            // The steps that a dead or stunned shooter has not reached yet
+            // never run.
+            if appearances.stopped(key) {
+                break;
             }
             let ctx = scripts.context(game, i);
             let r = &mut scripts.runs[i];
-            let out = if as_caster {
-                r.run.caster_note(&r.plan.script, &ctx, note)
-            } else {
-                r.run.target_note(&r.plan.script, &ctx, note)
+            let out = match note {
+                Heard::Caster(note) => r.run.caster_note(&r.plan.script, &ctx, note),
+                Heard::Target(note) => r.run.target_note(&r.plan.script, &ctx, note),
             };
+            let played = !out.is_empty();
             let mut fx = Effects {
                 commands: &mut commands,
                 shake: &mut shake,
                 game,
             };
-            apply(&mut fx, r, out, &mut instances, &format!("note {note}"));
+            let why = format!("note {note:?}");
+            let done = apply(&mut fx, r, &ctx, out, &mut instances, &why, None);
+            if done.animates {
+                appearances.animates_again(now, key);
+            }
+            if played {
+                keep_shooting(r, now, &mut appearances);
+            }
         }
         for ev in &projectile_events {
-            let (caster, ability) = (scripts.runs[i].caster, scripts.runs[i].ability);
-            if ev.caster != caster || ev.ability != ability {
+            // A projectile's events belong to the run that launched it. A plain
+            // bolt has no run, so every run of its use hears it.
+            let r = &scripts.runs[i];
+            let own = match ev.shot.run {
+                Some(run) => run == r.appearance,
+                None => ev.caster == r.caster && ev.ability == r.ability,
+            };
+            // What a script plays for an arrival is a hit on a body. A shot at
+            // a target that strikes a wall plays the impact above instead.
+            if !own || ev.end == FlightEnd::Wall && ev.free.is_none() {
                 continue;
             }
-            let ctx = scripts.context(game, i);
+            // A shot without a target that ends in the air plays nothing.
+            if ev.end == FlightEnd::Air && ev.free.is_some() {
+                continue;
+            }
+            let mut ctx = scripts.context(game, i);
+            // Only the last blow of a volley can be the one that killed.
+            if ev.shot.brings().is_some_and(|b| b.index + 1 != b.of) {
+                ctx.death_blow = false;
+            }
             let r = &mut scripts.runs[i];
-            let s = &r.plan.script;
+            // For a projectile that its shooter fired blindly, the script sees
+            // a miss. The run's own result stays as it is.
+            let real = ev.shot.blind.then(|| {
+                let mut missed = Run::new(&r.plan.script);
+                missed.add_result(EffResult::MISS);
+                missed.start(&r.plan.script, &ctx);
+                std::mem::replace(&mut r.run, missed)
+            });
+            let (s, name) = (&r.plan.script, &ev.projectile_name);
             let out = match ev.kind {
-                ProjectileTriggerKind::Collide => {
-                    r.run.projectile_collide(s, &ctx, &ev.projectile_name)
-                }
-                ProjectileTriggerKind::Near => r.run.projectile_near(s, &ctx, &ev.projectile_name),
-                ProjectileTriggerKind::Timeout => {
-                    r.run.projectile_timeout(s, &ctx, &ev.projectile_name)
-                }
+                ProjectileTriggerKind::Collide => r.run.projectile_collide(s, &ctx, name),
+                ProjectileTriggerKind::Near => r.run.projectile_near(s, &ctx, name),
+                ProjectileTriggerKind::Timeout => r.run.projectile_timeout(s, &ctx, name),
             };
             let mut fx = Effects {
                 commands: &mut commands,
                 shake: &mut shake,
                 game,
             };
-            apply(&mut fx, r, out, &mut instances, "projectile");
+            let why = "projectile";
+            apply(&mut fx, r, &ctx, out, &mut instances, why, Some(ev));
+            if let Some(real) = real {
+                r.run = real;
+            }
         }
-        let appearance = scripts.runs[i].appearance;
+        if scripts.runs[i].over.is_some() {
+            continue;
+        }
+        let stopped = ended.get(&key) == Some(&true) || appearances.stopped(key);
         let too_old = now - scripts.runs[i].born > RUN_LIMIT;
-        if (ended.contains_key(&appearance) || too_old) && scripts.runs[i].plan.start != Start::End
-        {
+        if (ended.contains_key(&key) || too_old) && scripts.runs[i].plan.start != Start::End {
             let r = &scripts.runs[i];
             if !ending
                 .iter()
@@ -936,31 +1356,54 @@ pub fn step_scripts(
                     on_hit: true,
                     ground_pos: r.ground_pos,
                     result: None,
-                    part: super::HitPart::Whole,
+                    part: HitPart::Whole,
+                    blow: None,
                 };
                 ending.push((cue, r.free));
             }
         }
-        if ended.contains_key(&appearance) || too_old {
+        if ended.contains_key(&key) || too_old {
             let ctx = scripts.context(game, i);
             let r = &mut scripts.runs[i];
-            let out = r.run.end(&r.plan.script, &ctx);
+            // The last steps can launch a projectile, when the animation that
+            // should have launched it never played. The run as it was hears that
+            // projectile land.
+            let before = r.plan.launches_projectile().then(|| r.run.clone());
+            let mut out = r.run.end(&r.plan.script, &ctx);
+            if stopped {
+                let effects = &r.plan.script.effects;
+                out.retain(|o| !matches!(o, Output::Effect(i) if effects[*i].is_projectile()));
+            }
             let mut fx = Effects {
                 commands: &mut commands,
                 shake: &mut shake,
                 game,
             };
-            apply(&mut fx, r, out, &mut instances, "end");
+            let done = apply(&mut fx, r, &ctx, out, &mut instances, "end", None);
+            if done.launched
+                && let Some(before) = before
+            {
+                r.run = before;
+                r.over = Some(now);
+            }
         }
     }
-    scripts.runs.retain(|r| !r.run.ended());
+    let flying = oracle.flying_runs();
+    scripts.runs.retain(|r| match r.over {
+        // The projectile leaves later in the frame that launches it.
+        Some(since) => since == now || flying.contains(&r.appearance),
+        None => !r.run.ended(),
+    });
     // The end of a use removes its effects, which starts the scripts their
     // removal plays: the end of a channel or of a buff. A use is over when
     // the last of its runs has ended.
     scripts.ends_started.retain(|e| now - e.2 <= END_GROUP);
     for (cue, free) in ending {
         if scripts.runs.iter().any(|r| {
-            r.caster == cue.caster && r.ability == cue.ability && r.plan.start != Start::End
+            r.caster == cue.caster
+                && r.ability == cue.ability
+                && r.plan.start != Start::End
+                && r.over.is_none()
         }) {
             continue;
         }
@@ -984,6 +1427,8 @@ pub fn step_scripts(
             &mut commands,
             now,
             &cue,
+            &[(None, None)],
+            Which::All,
             Start::End,
             &plans,
             &mut appearances,
@@ -1092,7 +1537,8 @@ mod tests {
             on_hit: true,
             ground_pos: None,
             result: None,
-            part: super::super::HitPart::Looks,
+            part: HitPart::Looks,
+            blow: None,
         };
         let mut state: SystemState<(Commands, Query<(Entity, &mut FxInstance)>)> =
             SystemState::new(&mut world);
@@ -1102,6 +1548,7 @@ mod tests {
                 &mut commands,
                 0.0,
                 &cue,
+                &[(None, None)],
                 &plans,
                 &mut appearances,
                 &mut shake,
@@ -1116,5 +1563,325 @@ mod tests {
         let app_key = scripts.runs[0].appearance;
         appearances.end_look_hold(EntityId(1), EntityId(2), AbilityId(100));
         assert!(appearances.map.contains_key(&app_key));
+    }
+
+    /// One shot command of a script's `step`.
+    fn bolt(step: usize) -> fmt_swtor::gom::epp::PlayFx {
+        use fmt_swtor::gom::epp::PlayFx;
+        PlayFx {
+            fx: format!("bolt{step}"),
+            params: Vec::new(),
+            implicit_bindings: Vec::new(),
+            handle: None,
+            is_looping: false,
+            fx_priority: 2,
+            fx_channel: 1,
+            step,
+            trigger: None,
+            fx_caster: None,
+            fx_target: None,
+            fx_caster_role: None,
+            fx_target_role: None,
+            caster_bone: None,
+            target_bone: None,
+            caster_bone_var: None,
+            target_bone_var: None,
+            on_projectile_hit: false,
+            on_appearance_end: false,
+            projectile_speed: Some(4.0),
+            projectile_arc: None,
+            projectile_near_distance: Some(0.05),
+            projectile_trajectory: Default::default(),
+            projectile_name: Some("bolt".into()),
+            projectile_constant_time: None,
+            projectile_start_offset: 0.0,
+        }
+    }
+
+    /// A hit script that an effect plays for these results, or for any when
+    /// there are none. With `shoots` it launches a bolt at each weapon note.
+    fn hit_plan(name: &str, results: &[i64], shoots: bool) -> Arc<ScriptPlan> {
+        use swtor_combat_data::effect_program::Action;
+        let effect = |actions| Effect {
+            name: String::new(),
+            tags: Vec::new(),
+            subs: vec![SubEffect {
+                actions,
+                ..Default::default()
+            }],
+        };
+        let mut plan = (*dummy_plan(name, Start::Hit, false)).clone();
+        plan.gate = Some(Gate {
+            program: Arc::new(EffectProgram {
+                effects: vec![
+                    effect(vec![Action::Call {
+                        effect: 1,
+                        results: results.to_vec(),
+                    }]),
+                    effect(vec![Action::Play(name.into())]),
+                ],
+            }),
+            site: Site {
+                effect: 1,
+                sub: 0,
+                action: 0,
+            },
+            results: results.to_vec(),
+        });
+        if shoots {
+            plan.script.steps = 1;
+            plan.script.effects = vec![bolt(1)];
+            plan.script.triggers_oneshot = vec![(7, vec![1])];
+            plan.effects = vec![None];
+        }
+        Arc::new(plan)
+    }
+
+    fn landing(event: u64, index: u16, of: u16, result: i64, part: HitPart) -> FxCue {
+        FxCue {
+            caster: EntityId(1),
+            target: Some(EntityId(2)),
+            ability: AbilityId(100),
+            on_hit: true,
+            ground_pos: None,
+            result: Some(result),
+            part,
+            blow: Some(Blow { event, index, of }),
+        }
+    }
+
+    /// Feeds one frame's cues to `scripts`.
+    fn feed(
+        scripts: &mut FxScripts,
+        appearances: &mut FxAppearances,
+        plans: &[Arc<ScriptPlan>],
+        now: f32,
+        cues: Vec<FxCue>,
+    ) {
+        use bevy::ecs::system::SystemState;
+        let mut world = World::new();
+        let mut shake = FxCameraShake::default();
+        let mut state: SystemState<(Commands, Query<(Entity, &mut FxInstance)>)> =
+            SystemState::new(&mut world);
+        let (mut commands, mut instances) = state.get_mut(&mut world).unwrap();
+        for (cue, blows) in group_blows(cues) {
+            scripts.cue(
+                &mut commands,
+                now,
+                &cue,
+                &blows,
+                plans,
+                appearances,
+                &mut shake,
+                None,
+                &mut instances,
+            );
+        }
+    }
+
+    fn indices(r: &LiveRun) -> Vec<u16> {
+        r.blows.iter().map(|b| b.unwrap().index).collect()
+    }
+
+    #[test]
+    fn the_blows_of_one_event_are_one_group() {
+        let part = HitPart::Result;
+        let alone = || FxCue {
+            blow: None,
+            ..landing(0, 0, 1, 1, HitPart::Whole)
+        };
+        let cues = vec![
+            landing(5, 0, 2, 1, part),
+            alone(),
+            landing(5, 1, 2, 30, part),
+            landing(6, 0, 1, 1, part),
+            alone(),
+            landing(5, 0, 2, 1, HitPart::Effects),
+            landing(5, 1, 2, 30, HitPart::Effects),
+        ];
+        let groups = group_blows(cues);
+        let sizes: Vec<usize> = groups.iter().map(|(_, blows)| blows.len()).collect();
+        assert_eq!(sizes, [2, 1, 1, 1, 1, 1]);
+        let results: Vec<_> = groups[0].1.iter().map(|(_, r)| *r).collect();
+        assert_eq!(results, [Some(1), Some(30)]);
+    }
+
+    #[test]
+    fn a_volley_starts_its_shots_at_once_and_its_hits_with_the_first_bolt() {
+        let (mut scripts, mut appearances) = (FxScripts::default(), FxAppearances::default());
+        let plans = [
+            hit_plan("epp.shots", &[], true),
+            hit_plan("epp.blood", &[], false),
+        ];
+        let cues = |part| {
+            (0..7)
+                .map(|i| landing(9, i, 7, 1, part))
+                .collect::<Vec<_>>()
+        };
+        let results = cues(HitPart::Result);
+        feed(&mut scripts, &mut appearances, &plans, 0.0, results);
+        assert_eq!(scripts.runs.len(), 1);
+        assert_eq!(scripts.runs[0].plan.name, "epp.shots");
+        assert_eq!(indices(&scripts.runs[0]), [0, 1, 2, 3, 4, 5, 6]);
+        for (i, cue) in cues(HitPart::Effects).into_iter().enumerate() {
+            let now = 0.2 + i as f32 * 0.1;
+            feed(&mut scripts, &mut appearances, &plans, now, vec![cue]);
+            assert_eq!(scripts.runs.len(), 2);
+            assert_eq!(scripts.runs[1].plan.name, "epp.blood");
+            assert_eq!(scripts.runs[1].blows.len(), i + 1);
+        }
+        // The next use has a run of its own.
+        let next = vec![landing(10, 0, 1, 1, HitPart::Result)];
+        feed(&mut scripts, &mut appearances, &plans, 2.0, next);
+        assert_eq!(scripts.runs.len(), 3);
+    }
+
+    #[test]
+    fn a_hit_script_and_a_miss_script_share_the_blows() {
+        let (mut scripts, mut appearances) = (FxScripts::default(), FxAppearances::default());
+        let plans = [
+            hit_plan("epp.hit", &[1, 32], true),
+            hit_plan("epp.miss", &[30], true),
+        ];
+        let cues = [1, 30, 32]
+            .into_iter()
+            .enumerate()
+            .map(|(i, result)| landing(3, i as u16, 3, result, HitPart::Result))
+            .collect();
+        feed(&mut scripts, &mut appearances, &plans, 0.0, cues);
+        let held: Vec<(&str, Vec<u16>)> = scripts
+            .runs
+            .iter()
+            .map(|r| (r.plan.name.as_str(), indices(r)))
+            .collect();
+        assert_eq!(held, [("epp.hit", vec![0, 2]), ("epp.miss", vec![1])]);
+    }
+
+    fn note(note: u32, at: f32) -> Note {
+        Note {
+            who: EntityId(1),
+            playing: Some(AbilityId(100)),
+            note,
+            at,
+            heard: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_note_that_one_run_used_is_not_heard_by_the_next_one() {
+        let (mut scripts, mut appearances) = (FxScripts::default(), FxAppearances::default());
+        let plans = [hit_plan("epp.shots", &[], true)];
+        let tick = |event| vec![landing(event, 0, 1, 1, HitPart::Result)];
+        feed(&mut scripts, &mut appearances, &plans, 0.0, tick(1));
+        scripts.recent.push(note(7, 0.1));
+        assert_eq!(scripts.notes_for(0, 0.1), [Heard::Caster(7)]);
+        assert!(scripts.notes_for(0, 0.2).is_empty());
+        feed(&mut scripts, &mut appearances, &plans, 0.3, tick(2));
+        assert!(scripts.notes_for(1, 0.3).is_empty());
+    }
+
+    #[test]
+    fn a_new_run_does_not_hear_the_end_of_the_clip_it_cuts_off() {
+        let (mut scripts, mut appearances) = (FxScripts::default(), FxAppearances::default());
+        let plans = [hit_plan("epp.shots", &[], true)];
+        let use_of = |event| vec![landing(event, 0, 1, 1, HitPart::Result)];
+        feed(&mut scripts, &mut appearances, &plans, 0.2, use_of(1));
+        // The old clip's shot and its end come before the new clip's start.
+        scripts.recent.push(note(7, 0.1));
+        for n in [1, 2, 0] {
+            scripts.recent.push(note(n, 0.2));
+        }
+        assert_eq!(scripts.notes_for(0, 0.2), [Heard::Caster(0)]);
+        // The new clip's own end counts.
+        scripts.recent.push(note(2, 0.6));
+        assert_eq!(scripts.notes_for(0, 0.6), [Heard::Caster(2)]);
+    }
+
+    #[test]
+    fn a_shot_carries_its_blow_its_result_and_its_course() {
+        use super::super::place::Course;
+        let (mut scripts, mut appearances) = (FxScripts::default(), FxAppearances::default());
+        let plans = [hit_plan("epp.shots", &[], true)];
+        let cues = vec![
+            landing(4, 0, 2, 30, HitPart::Result),
+            landing(4, 1, 2, 1, HitPart::Result),
+        ];
+        feed(&mut scripts, &mut appearances, &plans, 0.0, cues);
+        let ctx = Context::default();
+        let r = &mut scripts.runs[0];
+        r.run.caster_note(&r.plan.script, &ctx, 7);
+        let begun = r.run.take_start(0).unwrap();
+        let order = launch_order(None, r, &ctx, &r.plan.script.effects[0], &begun, 12);
+        assert!(order.course == Course::Scatter);
+        assert_eq!(order.near_secs, 0.05);
+        assert_eq!(order.shot.number, 12);
+        assert_eq!(order.shot.run, Some(r.appearance));
+        assert_eq!(order.shot.result, Some(EffResult::MISS));
+        assert_eq!(
+            order.shot.brings().map(|b| (b.event, b.index)),
+            Some((4, 0))
+        );
+    }
+
+    #[test]
+    fn an_effect_ends_with_its_projectile_however_the_flight_ends() {
+        use super::super::graph::spawn_fx_instance;
+        use super::super::place::CarrierFlight;
+        use crate::projectile_oracle::ProjectileTransactionId;
+        use bevy::ecs::system::SystemState;
+
+        let tx = ProjectileTransactionId(5);
+        let event = |kind, end, tx_id| ProjectileTriggerEvent {
+            tx_id,
+            kind,
+            end,
+            caster: EntityId(1),
+            target: Some(EntityId(2)),
+            ability: AbilityId(100),
+            projectile_name: "bolt".into(),
+            position: Vec3::ZERO,
+            came_from: Vec3::ZERO,
+            direction: Vec3::Z,
+            age: 0.2,
+            shot: Shot::default(),
+            first: true,
+            free: None,
+        };
+        let ends_with = |ev: ProjectileTriggerEvent| {
+            let mut world = World::new();
+            let mut state: SystemState<Commands> = SystemState::new(&mut world);
+            let ent = spawn_fx_instance(
+                &mut state.get_mut(&mut world).unwrap(),
+                Arc::default(),
+                EntityId(1),
+                Some(EntityId(2)),
+                AbilityId(100),
+                Vec3::ZERO,
+                f32::INFINITY,
+            );
+            state.apply(&mut world);
+            world.get_mut::<FxInstance>(ent).unwrap().carrier_flight = Some(CarrierFlight {
+                tx,
+                dest: None,
+                over: false,
+            });
+            let mut state: SystemState<(Commands, Query<(Entity, &mut FxInstance)>)> =
+                SystemState::new(&mut world);
+            let (mut commands, mut instances) = state.get_mut(&mut world).unwrap();
+            end_flown(&mut commands, &[ev], &mut instances);
+            state.apply(&mut world);
+            let inst = world.get::<FxInstance>(ent).unwrap();
+            inst.age() >= inst.max_age()
+        };
+        use ProjectileTriggerKind::{Collide, Near, Timeout};
+        // A body, a place on the ground, a wall, and the distance limit.
+        assert!(ends_with(event(Collide, FlightEnd::Body, tx)));
+        assert!(ends_with(event(Collide, FlightEnd::Place, tx)));
+        assert!(ends_with(event(Collide, FlightEnd::Wall, tx)));
+        assert!(ends_with(event(Timeout, FlightEnd::Air, tx)));
+        // It flies on when it is near, and when another projectile ends.
+        assert!(!ends_with(event(Near, FlightEnd::Flying, tx)));
+        let other = ProjectileTransactionId(6);
+        assert!(!ends_with(event(Collide, FlightEnd::Body, other)));
     }
 }

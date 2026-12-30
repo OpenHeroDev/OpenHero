@@ -141,30 +141,34 @@ pub fn release_held_hits(
     mut hits: ResMut<viewer_bodies::held_hits::HeldHits>,
     mut oracle: ResMut<projectile_oracle::ProjectileOracle>,
     blaster_sys: Res<blaster::BlasterBatchSystem>,
-    appearances: Res<fx::FxAppearances>,
+    (scripts, appearances): (Res<fx::FxScripts>, Res<fx::FxAppearances>),
     mut cues: ResMut<fx::FxCues>,
     mut asks: ResMut<viewer_bodies::driven::Asks>,
     mut sounds: ResMut<viewer_bodies::driven::CombatSoundQueue>,
     (mut bolts, game): (ResMut<bolt_hits::BoltHits>, Option<Res<Game>>),
 ) {
+    let now = time.elapsed_secs();
+    // `fx::spawn_fx` takes the cues out in every frame, so each use is seen once.
+    for cue in cues.0.iter().filter(|cue| !cue.on_hit) {
+        hits.new_use(now, cue.caster, cue.ability);
+    }
     let landed = oracle.drain_impacts();
-    if let Some(game) = game.filter(|g| g.menu.gameplay.bolt_jolts) {
+    if let Some(game) = game.filter(|g| bolt_hits::needs_contact(g)) {
         bolts.land(&landed, &game);
     }
     if hits.is_empty() && !hits.has_arrivals() && landed.is_empty() {
         return;
     }
-    let now = time.elapsed_secs();
-    let landed_tuples: Vec<(play::EntityId, play::AbilityId, Option<play::EntityId>)> = landed
-        .iter()
-        .map(|ev| (ev.caster, ev.ability, ev.target))
-        .collect();
-    let out = hits.release_arrivals(now, &landed_tuples, |by, ability, targets| {
-        appearances.awaits_projectile(now, by, ability)
-            || targets.iter().any(|t| {
-                oracle.has_active_for(by, *t, ability)
-                    || blaster_sys.has_active_for(by, *t, ability)
-            })
+    let arrivals: Vec<_> = landed.iter().map(|ev| ev.arrival(now)).collect();
+    let out = hits.release_arrivals(now, &arrivals, |h| {
+        let flies = |p: &projectile_oracle::TrackedProjectile| {
+            p.brings(h.by, h.ability, &h.targets, h.blow)
+        };
+        oracle.in_flight().any(flies)
+            || h.targets
+                .iter()
+                .any(|t| blaster_sys.has_active_for(h.by, *t, h.ability))
+            || scripts.may_launch(now, &appearances, h)
     });
     for h in out {
         cues.0.extend(h.cues);
@@ -226,6 +230,7 @@ pub fn fly_bolts(
             oracle_meta,
             Some(&mut oracle),
         );
+        blaster_sys.mark_hue(req.crystal_color, &mut oracle);
         if let Some(shot) = req.free {
             blaster_sys.mark_free(shot, &mut oracle);
         }
@@ -246,7 +251,7 @@ mod held_hits_oracle_tests {
     use crate::projectile_oracle::{ProjectileOracle, ProjectileTriggerKind};
     use play::{AbilityId, EntityId};
     use sim::Event;
-    use viewer_bodies::held_hits::{HeldHits, split_events};
+    use viewer_bodies::held_hits::{HeldHits, number_blows, split_events};
 
     const A: EntityId = EntityId(1);
     const B: EntityId = EntityId(2);
@@ -293,23 +298,21 @@ mod held_hits_oracle_tests {
                 Vec::new()
             };
             w.step(&intents);
-            let (_, held) = split_events(&w.events, |a| a == BOLT);
+            let blows = number_blows(&w.events, |a| a == BOLT);
+            let (_, held) = split_events(&w.events, &blows, |a| a == BOLT);
             for h in held {
                 landed_sim.get_or_insert(tick);
                 hits.hold(w.now, h);
             }
-            oracle.step(dt, |_| None);
+            oracle.step(dt, |_| None, |_, _| None);
             let _ = oracle.drain_events();
             let landed = oracle.drain_impacts();
-            let landed_tuples: Vec<_> = landed
-                .iter()
-                .map(|ev| (ev.caster, ev.ability, ev.target))
-                .collect();
             let now = tick as f32 * dt;
-            let out = hits.release_arrivals(now, &landed_tuples, |by, ability, targets| {
-                targets
-                    .iter()
-                    .any(|t| oracle.has_active_for(by, *t, ability))
+            let arrivals: Vec<_> = landed.iter().map(|ev| ev.arrival(now)).collect();
+            let out = hits.release_arrivals(now, &arrivals, |h| {
+                oracle
+                    .in_flight()
+                    .any(|p| p.brings(h.by, h.ability, &h.targets, h.blow))
             });
             if !out.is_empty() {
                 assert!(
@@ -336,7 +339,8 @@ mod held_hits_oracle_tests {
             landed_sim < shown,
             "the sim lands first ({landed_sim}), the hit shows later ({shown})"
         );
-        assert!((19..=21).contains(&shown), "shown at step {shown}");
+        // The bolt arrives a metre before its target.
+        assert!((18..=20).contains(&shown), "shown at step {shown}");
     }
 
     #[test]

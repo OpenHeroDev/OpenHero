@@ -340,6 +340,8 @@ pub struct ActiveBlasterBolt {
     pub oracle_meta: Option<(EntityId, Option<EntityId>, AbilityId, f32)>,
     /// Set for a shot without a target (see [`BlasterBatchSystem::mark_free`]).
     pub free: Option<FreeShot>,
+    /// The name of its hue (see [`BlasterBatchSystem::mark_hue`]).
+    pub hue: Option<String>,
 }
 
 struct BlasterBatch {
@@ -491,6 +493,7 @@ impl BlasterBatchSystem {
             tx_id,
             oracle_meta,
             free: None,
+            hue: None,
         });
     }
 
@@ -504,6 +507,18 @@ impl BlasterBatchSystem {
         if let Some(tx) = bolt.tx_id {
             oracle.mark_free(tx, shot);
         }
+    }
+
+    /// Names the hue of the bolt that [`Self::fire_bolt`] queued last, for the
+    /// marks it leaves where it lands.
+    pub fn mark_hue(&mut self, hue: Option<String>, oracle: &mut ProjectileOracle) {
+        let Some(bolt) = self.bolts.last_mut() else {
+            return;
+        };
+        if let Some(tx) = bolt.tx_id {
+            oracle.mark_hue(tx, hue.clone());
+        }
+        bolt.hue = hue;
     }
 
     /// Returns whether any queued or in-flight bolt belongs to `(caster, target, ability)`.
@@ -573,12 +588,25 @@ impl BlasterBatchSystem {
                         bolt.to,
                         bolt.speed_m,
                     );
-                    if let (Some(shot), Some(tx), Some(orc)) =
-                        (bolt.free, bolt.tx_id, oracle.as_deref_mut())
-                    {
-                        orc.mark_free(tx, shot);
+                    if let (Some(tx), Some(orc)) = (bolt.tx_id, oracle.as_deref_mut()) {
+                        orc.mark_hue(tx, bolt.hue.clone());
+                        if let Some(shot) = bolt.free {
+                            orc.mark_free(tx, shot);
+                        }
                     }
                 }
+            }
+            // The oracle flies the bolt. It knows where the target is now and
+            // whether a wall has stopped the bolt. It moves the bolt later in
+            // this frame, so the bolt is drawn where that takes it.
+            if let (Some(tx), Some(orc)) = (bolt.tx_id, oracle.as_deref()) {
+                let Some((at, to)) = orc.flight(tx) else {
+                    return false;
+                };
+                bolt.to = to;
+                bolt.travelled =
+                    (bolt.from.distance(at) + bolt.speed_m * dt).min(bolt.from.distance(to));
+                return true;
             }
             bolt.travelled += bolt.speed_m * dt;
             let total = bolt.from.distance(bolt.to);
@@ -847,7 +875,7 @@ mod tests {
                     .iter()
                     .all(|b| b.from == Vec3::new(1.0, 1.5, 0.0) && b.to == shot.point)
             );
-            oracle.step(0.02, |_| None);
+            oracle.step(0.02, |_| None, |_, _| None);
             ends.extend(oracle.drain_events());
         }
         assert_eq!(ends.len(), 2, "each shot has its own bolt");
@@ -897,6 +925,49 @@ mod tests {
         assert!(oracle.has_active_for(EntityId(1), EntityId(2), AbilityId(7)));
         assert_eq!(sys.bolts[0].from, Vec3::new(1.0, 2.0, 3.0));
     }
+
+    #[test]
+    fn a_bolt_stops_with_its_flight_and_keeps_its_hue() {
+        let mut world = World::new();
+        let mut sys = BlasterBatchSystem::default();
+        let mut oracle = ProjectileOracle::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut mats = Assets::<BlasterBoltMaterial>::default();
+        sys.fire_bolt(
+            DEFAULT_BLASTER_CONFIG_ID,
+            None,
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 20.0),
+            0.0,
+            Some(40.0),
+            Some((EntityId(1), Some(EntityId(2)), AbilityId(7), 0.0)),
+            Some(&mut oracle),
+        );
+        sys.mark_hue(Some("GREEN".into()), &mut oracle);
+        let mut places = world.query::<&GlobalTransform>();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        // The target walks away, and the bolt follows it past its first point.
+        let runs_to = Vec3::new(0.0, 0.0, 24.0);
+        let mut ends = Vec::new();
+        for _ in 0..40 {
+            let mut commands = Commands::new(&mut queue, &world);
+            sys.step(
+                0.02,
+                &places.query(&world),
+                Some(&mut oracle),
+                &mut commands,
+                &mut meshes,
+                &mut mats,
+            );
+            assert_eq!(sys.active_count(), oracle.active_count());
+            oracle.step(0.02, |_| Some(runs_to), |_, _| None);
+            ends.extend(oracle.drain_events());
+        }
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].position, runs_to);
+        assert_eq!(ends[0].shot.hue.as_deref(), Some("GREEN"));
+        assert_eq!(sys.active_count(), 0);
+    }
 }
 
 fn register_bolt_oracle(
@@ -914,6 +985,8 @@ fn register_bolt_oracle(
     } else {
         5.0
     };
+    // The oracle counts the near event in seconds.
+    let near_secs = near_m / speed_m.max(0.01);
     Some(orc.register(
         caster,
         target,
@@ -922,7 +995,7 @@ fn register_bolt_oracle(
         from,
         to,
         speed_m,
-        near_m,
+        near_secs,
         timeout_secs,
     ))
 }

@@ -41,15 +41,11 @@ pub(super) fn on_target(role: Option<ActorRole>) -> bool {
     )
 }
 
-fn launches(cmd: &PlayFx) -> bool {
-    cmd.projectile_speed.is_some() || cmd.projectile_constant_time.is_some()
-}
-
 /// Whether a script that plays when an attack lands still plays without a
 /// target. It does when it launches the shot or moves the caster. Any other
 /// such script only shows what happens to the target.
 pub(super) fn plays_landing(script: &Script) -> bool {
-    script.effects.iter().any(launches)
+    script.effects.iter().any(PlayFx::is_projectile)
         || script
             .actions
             .iter()
@@ -65,7 +61,7 @@ pub(super) fn plays(cmd: &PlayFx, fx: &ResolvedFx, start: Start, shot: FreeShot)
     if on_target(from) || cmd.fx_caster == Some(Who::Target) {
         return false;
     }
-    if launches(cmd) {
+    if cmd.is_projectile() {
         return true;
     }
     let at_target = on_target(to) || cmd.fx_target == Some(Who::Target);

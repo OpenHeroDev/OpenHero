@@ -574,6 +574,7 @@ fn trace_1_force_barrier_projector_and_looping_sound() {
         ground_pos: None,
         result: Some(1),
         part: HitPart::Whole,
+        blow: None,
     });
 
     // Frame 1: spawn_fx + step_fx_instances + queue_fx_model_overlays must bind overlays on the same frame.
@@ -981,6 +982,7 @@ fn trace_3_particles_trails_and_sub_effects() {
             ground_pos: None,
             result: Some(1),
             part: HitPart::Whole,
+            blow: None,
         });
         cues.0.push(FxCue {
             caster: caster_b,
@@ -990,6 +992,7 @@ fn trace_3_particles_trails_and_sub_effects() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
     }
     push_body_notes(caster_a, &[0, 12, 18, 49, 64]);
@@ -1340,6 +1343,7 @@ fn trace_4_lightning_force_lightning_and_chain() {
         ground_pos: None,
         result: None,
         part: HitPart::Whole,
+        blow: None,
     });
     push_body_notes(caster_id, &[12, 48]);
 
@@ -1459,6 +1463,7 @@ fn trace_4_lightning_force_lightning_and_chain() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
         cues.0.push(FxCue {
             caster: caster_cl,
@@ -1468,6 +1473,7 @@ fn trace_4_lightning_force_lightning_and_chain() {
             ground_pos: None,
             result: Some(1),
             part: HitPart::Whole,
+            blow: None,
         });
     }
     push_body_notes(caster_cl, &[0, 12, 18, 49, 64]);
@@ -1595,6 +1601,7 @@ fn trace_5_creature_ability_fallback_and_fx() {
         ground_pos: None,
         result: Some(1),
         part: HitPart::Whole,
+        blow: None,
     });
     step_app(&mut app, 1.0 / 60.0);
 
@@ -1895,6 +1902,7 @@ fn trace_7_blaster_combat_pipeline() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
         caster_action_started(caster_id, abl);
         push_body_notes(caster_id, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
@@ -2765,6 +2773,7 @@ fn trace_10_no_finished_attack_leaves_an_effect() {
                     ground_pos: Some(Vec3::new(0.0, 0.0, 8.0)),
                     result: None,
                     part: HitPart::Whole,
+                    blow: None,
                 });
             }
         };
@@ -3479,6 +3488,7 @@ fn trace_15_blaster_shots_without_a_target() {
                 ground_pos: Some(point),
                 result: None,
                 part: HitPart::Whole,
+                blow: None,
             });
             caster_action_started(viewer::PLAYER, abl);
             push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
@@ -3632,6 +3642,7 @@ fn trace_16_innervate_on_its_caster_and_on_an_ally() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
         // Note 12 starts the bolts, and note 1 starts the look of a caster
         // who heals themselves.
@@ -3864,6 +3875,7 @@ fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
             ground_pos: None,
             result: None,
             part: HitPart::Whole,
+            blow: None,
         });
         caster_action_started(viewer::PLAYER, abl);
         push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);

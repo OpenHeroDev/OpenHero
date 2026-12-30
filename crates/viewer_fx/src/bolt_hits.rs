@@ -1,73 +1,146 @@
-//! Which bodies a landing blaster bolt jolts.
+//! Where the blaster bolts meet the bodies, and which bodies they jolt.
 //!
-//! The sim settles a shot before its bolt is drawn at the target, and one use
-//! can fire several bolts. The result of each use is kept here until its bolts
-//! arrive. A bolt that the target defended, blocked or resisted jolts nobody.
+//! The sim settles a shot before its bolt is drawn at the target. A bolt that a
+//! hit script launched carries its own result. A bolt that left with the use
+//! does not, so the results of each use are kept here in order, and its bolts
+//! take them as they arrive. A bolt that the target defended, blocked or
+//! resisted touches nobody.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
 use sim::{Event, resolve::Attack};
+use swtor_combat_data::appearance_script::EffResult;
 use swtor_prep::combat::Ms;
 use viewer::Game;
 use viewer_bodies::SkinnedBody;
 use viewer_bodies::driven::Driven;
-use viewer_bodies::fx::FxId;
+use viewer_bodies::fx::{Blow, FxId};
 
-use crate::projectile_oracle::{ProjectileTriggerEvent, ProjectileTriggerKind};
+use crate::body_marks::Bodies;
+use crate::projectile_oracle::{FlightEnd, ProjectileTriggerEvent};
+use crate::skin_hit::{SkinHit, skin_hit};
 
-/// How long the result of a use counts for its bolts.
+/// How long the results of a use count for its bolts.
 const KEEPS: Ms = 3_000;
 /// How long a bolt that arrives before its result waits for it.
 const WAITS: Ms = 400;
+/// How far before its end the search follows a bolt's line, in metres. A bolt
+/// flies to a bone, so its last step can begin inside the body.
+const LINE: f32 = 2.0;
 
 /// Who used what on whom.
 type Shot = (EntityId, EntityId, AbilityId);
 
 /// A bolt that reached a body.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Landed {
     shot: Shot,
     at: Vec3,
-    came_from: Vec3,
+    /// The way it flew. Zero for a bolt fired from very close.
+    way: Vec3,
     since: Ms,
+    /// Its own result, when it was launched with one.
+    result: Option<EffResult>,
+    blow: Option<Blow>,
+    hue: Option<String>,
+}
+
+/// A bolt that hit, on the skin of the body it hit.
+#[derive(Debug, Clone)]
+pub struct BoltContact {
+    /// The entity of the body.
+    pub body: Entity,
+    pub by: EntityId,
+    pub on: EntityId,
+    pub ability: AbilityId,
+    pub skin: SkinHit,
+    /// The way the bolt flew, one metre long.
+    pub way: Vec3,
+    /// The name of the bolt's hue, when it has one.
+    pub hue: Option<String>,
+    pub result: EffResult,
+    /// The blow the bolt brought, when it is known.
+    pub blow: Option<Blow>,
 }
 
 /// The results of the latest attacks, and the bolts that landed.
 #[derive(Resource, Default)]
 pub struct BoltHits {
-    results: HashMap<Shot, (bool, Ms)>,
+    results: HashMap<Shot, (VecDeque<EffResult>, Ms)>,
     landed: Vec<Landed>,
+    /// The bolts that hit a body in this frame. [`jolt_bodies`] fills it in
+    /// `Update`, and it holds nothing from the frame before.
+    pub contacts: Vec<BoltContact>,
+}
+
+/// Whether anything shows where a bolt meets the skin. The search looks at every
+/// corner of a body's meshes, so it runs only then. An option for scorch marks
+/// belongs here too.
+pub(crate) fn needs_contact(game: &Game) -> bool {
+    game.menu.gameplay.bolt_jolts
+}
+
+/// Whether a bolt with this result hits the body.
+fn hits(result: EffResult) -> bool {
+    matches!(
+        result,
+        EffResult::OK | EffResult::CRIT | EffResult::GLANCE | EffResult::GLANCED_CRIT
+    )
 }
 
 impl BoltHits {
     fn note(&mut self, events: &[Event], now: Ms) {
         self.results.retain(|_, (_, at)| now < *at + KEEPS);
         for e in events {
-            let (by, on, ability, hit) = match *e {
+            let (by, on, ability, result) = match *e {
                 Event::Hit {
-                    by, on, ability, ..
-                } => (by, on, ability, true),
+                    by,
+                    on,
+                    ability,
+                    critical,
+                    ..
+                } => {
+                    let result = if critical {
+                        EffResult::CRIT
+                    } else {
+                        EffResult::OK
+                    };
+                    (by, on, ability, result)
+                }
                 Event::Defended {
+                    by,
+                    on,
+                    ability,
+                    how,
+                } => (by, on, ability, EffResult(how.eff_result())),
+                Event::Avoided {
+                    by,
+                    on,
+                    ability,
+                    why,
+                } => (by, on, ability, EffResult(why.eff_result())),
+                Event::Resisted { by, on, ability } => (by, on, ability, EffResult::RESISTED),
+                Event::Blocked {
                     by, on, ability, ..
-                }
-                | Event::Resisted { by, on, ability }
-                | Event::Blocked {
-                    by, on, ability, ..
-                }
-                | Event::Avoided {
-                    by, on, ability, ..
-                } => (by, on, ability, false),
+                } => (by, on, ability, EffResult::PARRY),
                 _ => continue,
             };
-            self.results.insert((by, on, ability), (hit, now));
+            // The blows of one step belong together. Those of a later step are
+            // another use or another tick.
+            let (results, at) = self.results.entry((by, on, ability)).or_default();
+            if *at != now {
+                results.clear();
+                *at = now;
+            }
+            results.push_back(result);
         }
     }
 
-    /// Keeps the blaster bolts among the projectiles that landed.
+    /// Keeps the blaster bolts among the projectiles that reached a body.
     pub(crate) fn land(&mut self, landed: &[ProjectileTriggerEvent], game: &Game) {
-        for ev in landed {
+        for ev in landed.iter().filter(|ev| ev.end == FlightEnd::Body) {
             let Some(target) = ev.target else { continue };
             let gun = || {
                 crate::fx::holds_gun(ev.caster)
@@ -76,33 +149,47 @@ impl BoltHits {
                         .ability(ev.ability)
                         .is_some_and(|d| d.attack == Attack::Ranged)
             };
-            if ev.kind == ProjectileTriggerKind::Collide
-                && (ev.projectile_name == crate::blaster::BATCHED_BOLT || gun())
-            {
+            if ev.projectile_name == crate::blaster::BATCHED_BOLT || gun() {
                 self.landed.push(Landed {
                     shot: (ev.caster, target, ev.ability),
                     at: ev.position,
-                    came_from: ev.came_from,
+                    way: ev.direction,
                     since: game.world.now,
+                    // A script of the use knows only the results it has heard.
+                    result: ev.shot.result.filter(|_| !ev.shot.on_use),
+                    blow: ev.shot.brings(),
+                    hue: ev.shot.hue.clone(),
                 });
             }
         }
     }
 
-    /// The landed bolts that hit.
-    fn take(&mut self, now: Ms) -> Vec<Landed> {
-        let mut hits = Vec::new();
-        let results = &self.results;
-        self.landed.retain(|bolt| match results.get(&bolt.shot) {
-            Some(&(hit, _)) => {
-                if hit {
-                    hits.push(*bolt);
+    /// The landed bolts that hit, each with its result.
+    fn take(&mut self, now: Ms) -> Vec<(Landed, EffResult)> {
+        let mut out = Vec::new();
+        let results = &mut self.results;
+        self.landed.retain(|bolt| {
+            let result = bolt.result.or_else(|| {
+                let (left, _) = results.get_mut(&bolt.shot)?;
+                // A use can fire more bolts than it has results. The last
+                // result counts for the rest.
+                if left.len() > 1 {
+                    left.pop_front()
+                } else {
+                    left.front().copied()
                 }
-                false
+            });
+            match result {
+                Some(result) => {
+                    if hits(result) {
+                        out.push((bolt.clone(), result));
+                    }
+                    false
+                }
+                None => now < bolt.since + WAITS,
             }
-            None => now < bolt.since + WAITS,
         });
-        hits
+        out
     }
 }
 
@@ -118,41 +205,74 @@ pub fn note_results(
         return;
     };
     let now = game.world.now;
-    if !game.menu.gameplay.bolt_jolts {
+    if !needs_contact(&game) {
         *bolts = BoltHits::default();
     } else if seen.replace(now) != Some(now) {
         bolts.note(&game.world.events, now);
     }
 }
 
-/// Jolts the bodies that this frame's bolts hit.
+/// Finds where this frame's bolts hit, and jolts the bodies there.
+///
+/// The bolts landed at the end of the last frame, and the joints have not moved
+/// since. The search therefore reads the pose in which the bolt was drawn at the
+/// body.
+#[allow(clippy::type_complexity)]
 pub fn jolt_bodies(
     time: Res<Time>,
     game: Option<Res<Game>>,
     mut bolts: ResMut<BoltHits>,
-    mut bodies: Query<(&FxId, &Transform, &mut Driven), With<SkinnedBody>>,
+    meshes: Res<Assets<Mesh>>,
+    skinned: Query<(Entity, &FxId, &SkinnedBody)>,
+    mut bodies: ParamSet<(
+        Bodies,
+        Query<(&FxId, &Transform, &mut Driven), With<SkinnedBody>>,
+    )>,
 ) {
+    if !bolts.contacts.is_empty() {
+        bolts.contacts.clear();
+    }
     let Some(game) = game.filter(|_| !bolts.landed.is_empty()) else {
         return;
     };
-    for bolt in bolts.take(game.world.now) {
-        let (by, on, _) = bolt.shot;
-        let from = bodies
-            .iter()
-            .find(|(id, ..)| id.0 == by)
-            .map(|(_, at, _)| at.translation);
-        let Some((_, stands, mut driven)) = bodies.iter_mut().find(|(id, ..)| id.0 == on) else {
+    for (bolt, result) in bolts.take(game.world.now) {
+        let (by, on, ability) = bolt.shot;
+        let Some((entity, _, body)) = skinned.iter().find(|(_, id, _)| id.0 == on) else {
             continue;
         };
-        if driven.driver.dead() {
-            continue;
-        }
         // A bolt fired from very close has no path of its own to go by.
-        let way = (bolt.at - bolt.came_from)
-            .try_normalize()
-            .or_else(|| (stands.translation - from?).try_normalize());
-        if let Some(way) = way {
-            driven.jolts.hit(stands, bolt.at, way, time.elapsed_secs());
+        let way = bolt.way.try_normalize().or_else(|| {
+            let driven = bodies.p1();
+            let place = |who: EntityId| {
+                let (_, at, _) = driven.iter().find(|(id, ..)| id.0 == who)?;
+                Some(at.translation)
+            };
+            (place(on)? - place(by)?).try_normalize()
+        });
+        let Some(way) = way else { continue };
+        let skin = skin_hit(&bodies.p0(), &meshes, body, bolt.at - way * LINE, bolt.at);
+        if game.menu.gameplay.bolt_jolts
+            && let Ok((_, stands, mut driven)) = bodies.p1().get_mut(entity)
+            && !driven.driver.dead()
+        {
+            let now = time.elapsed_secs();
+            match skin {
+                Some(skin) => driven.jolts.hit_bone(stands, skin.at, skin.bone, way, now),
+                None => driven.jolts.hit(stands, bolt.at, way, now),
+            }
+        }
+        if let Some(skin) = skin {
+            bolts.contacts.push(BoltContact {
+                body: entity,
+                by,
+                on,
+                ability,
+                skin,
+                way,
+                hue: bolt.hue,
+                result,
+                blow: bolt.blow,
+            });
         }
     }
 }
@@ -169,8 +289,11 @@ mod tests {
         Landed {
             shot: (GUNNER, FOE, SHOT),
             at: Vec3::Y,
-            came_from: Vec3::ZERO,
+            way: Vec3::Y,
             since,
+            result: None,
+            blow: None,
+            hue: None,
         }
     }
 
@@ -208,6 +331,27 @@ mod tests {
         bolts.landed.push(bolt(2_200));
         assert!(bolts.take(2_200).is_empty());
         assert!(bolts.landed.is_empty());
+    }
+
+    #[test]
+    fn each_bolt_of_a_volley_has_its_own_result() {
+        let mut bolts = BoltHits::default();
+        bolts.note(&[hit(), blocked(), hit()], 1_000);
+        // They left with the use, so they take the results in order.
+        let mut taken = Vec::new();
+        for at in [1_100, 1_200, 1_300] {
+            bolts.landed.push(bolt(at));
+            taken.push(bolts.take(at).len());
+        }
+        assert_eq!(taken, [1, 0, 1]);
+        // A bolt with a result of its own does not ask what the others did.
+        for (result, hits) in [(EffResult::MISS, 0), (EffResult::CRIT, 1)] {
+            bolts.landed.push(Landed {
+                result: Some(result),
+                ..bolt(1_400)
+            });
+            assert_eq!(bolts.take(1_400).len(), hits);
+        }
     }
 
     #[test]

@@ -449,6 +449,19 @@ impl AttenuatedSoundEvent {
 #[derive(Resource, Default)]
 pub struct FxCues(pub Vec<FxCue>);
 
+/// Which blow of a ranged attack something belongs to. All the blows that one
+/// caster lands on one target with one ability in one step of the sim are one
+/// event, and so is each tick of a channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Blow {
+    /// The number of the event. No two events share one.
+    pub event: u64,
+    /// The place of the blow in its event, counted from 0 in the sim's order.
+    pub index: u16,
+    /// How many blows the event has.
+    pub of: u16,
+}
+
 /// A single visual-effect cue from an ability use or hit.
 #[derive(Clone, Copy)]
 pub struct FxCue {
@@ -459,11 +472,15 @@ pub struct FxCue {
     pub ground_pos: Option<Vec3>,
     pub result: Option<i64>,
     pub part: HitPart,
+    /// The blow that a landing of a ranged ability is. The landings of one
+    /// event share one run of each script. `None` for a cue that stands alone.
+    pub blow: Option<Blow>,
 }
 
 /// The two parts of a hit cue. A hit carried by a projectile gives its
 /// result to the scripts of its use at once, and starts its own hit scripts
-/// only when the projectile lands (see [`crate::held_hits`]).
+/// only when the projectile lands (see [`crate::held_hits`]). A hit script
+/// that launches the projectile itself starts with the result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HitPart {
     #[default]
@@ -666,21 +683,24 @@ pub fn ability_launches_on_landing(id: AbilityId) -> bool {
     launches_at(id, swtor_combat_data::appearance_script::Start::Hit)
 }
 
+/// Whether a script of `id` launches its shots, on the use or when the blows
+/// are decided. The body then draws no bolt of its own.
+pub fn ability_shots_scripted(id: AbilityId) -> bool {
+    ability_launches_projectile(id) || ability_launches_on_landing(id)
+}
+
 fn launches_at(id: AbilityId, start: swtor_combat_data::appearance_script::Start) -> bool {
-    ability_scripts(id).iter().any(|p| {
-        p.start == start
-            && p.script
-                .effects
-                .iter()
-                .any(|e| e.projectile_speed.is_some() || e.projectile_constant_time.is_some())
-    })
+    ability_scripts(id)
+        .iter()
+        .any(|p| p.start == start && p.launches_projectile())
 }
 
 /// Whether a use of `id` already plays a weapon-fire sound through its
 /// `.epp` appearance scripts (excluding handling foley, powerup, hum, and impact).
 pub fn ability_has_weapon_fire_sound(id: AbilityId) -> bool {
     ability_scripts(id).iter().any(|p| {
-        p.start == swtor_combat_data::appearance_script::Start::Use
+        // A burst's shots can come from the script of its landing.
+        (p.start == swtor_combat_data::appearance_script::Start::Use || p.launches_projectile())
             && p.script.effects.iter().any(|e| {
                 let fx = e.fx.to_ascii_lowercase();
                 fx.starts_with("audio_weapon_ranged_fire")
