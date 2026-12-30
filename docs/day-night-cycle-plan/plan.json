@@ -514,11 +514,11 @@
       "detail": "Plants and grass add light shining through leaves from the ramp colour alone, without the tint. Leaves would glow at full daylight strength under the moon.",
       "anchors": [
         {
-          "file": "crates/viewer/src/swtor_lighting.wgsl",
+          "file": "crates/viewer/src/swtor_foliage_lighting.wgsl",
           "symbol": "swtor_vegetation_lighting"
         },
         {
-          "file": "crates/viewer/src/swtor_lighting.wgsl",
+          "file": "crates/viewer/src/swtor_foliage_lighting.wgsl",
           "symbol": "swtor_grass_lighting"
         }
       ],
@@ -1317,7 +1317,7 @@
         "DN-F05"
       ],
       "files": [
-        "crates/viewer/src/swtor_lighting.wgsl",
+        "crates/viewer/src/swtor_foliage_lighting.wgsl",
         "crates/viewer/src/grass.wgsl",
         "crates/viewer/src/vegetation.wgsl"
       ],
