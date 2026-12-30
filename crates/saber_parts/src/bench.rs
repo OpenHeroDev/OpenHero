@@ -5,6 +5,7 @@ use crate::Kind;
 use crate::blade::{COLOURS, Colour};
 use crate::catalog::{Catalog, Part};
 use crate::design::{Hilt, Piece};
+use crate::effect::{BLADES, Effect, TUNINGS};
 use crate::finish::{self, FINISHES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -16,6 +17,18 @@ pub enum Tab {
 
 impl Tab {
     pub const ALL: [Tab; 3] = [Tab::Parts, Tab::Materials, Tab::Blade];
+}
+
+/// What of the blade is picked on its tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Look {
+    Colour,
+    Effect,
+    Tuning,
+}
+
+impl Look {
+    pub const ALL: [Look; 3] = [Look::Colour, Look::Effect, Look::Tuning];
 }
 
 /// One thing the player does.
@@ -41,7 +54,10 @@ pub enum Act {
     /// A blade colour by its place in [`COLOURS`]. `None` is the equipped
     /// saber's own.
     Colour(Option<usize>),
-    TurnColour(i32),
+    /// What the blade tab picks.
+    Look(Look),
+    /// The next or the previous colour, effect or tuning.
+    TurnLook(i32),
     /// A hilt picked by this seed.
     Random(u64),
 }
@@ -65,6 +81,11 @@ pub struct Bench {
     pub lit: bool,
     /// The colour picked for the blade: `None` for the equipped saber's own.
     pub colour: Option<&'static Colour>,
+    /// The effect picked for the blade: `None` for the equipped saber's own.
+    pub effect: Option<&'static Effect>,
+    /// The tuning around the blade.
+    pub tuning: Option<&'static Effect>,
+    pub look: Look,
     size: f32,
     /// By the place of the kind in [`Kind::ALL`].
     choices: [Choice; 4],
@@ -106,6 +127,9 @@ impl Bench {
             connector: true,
             lit: false,
             colour: None,
+            effect: None,
+            tuning: None,
+            look: Look::Colour,
             size: 1.0,
             choices: choices.try_into().ok()?,
             section: Kind::Emitter,
@@ -123,7 +147,8 @@ impl Bench {
     fn take(&mut self, catalog: &Catalog, hilt: &Hilt) {
         self.size = hilt.size;
         self.colour = hilt.blade;
-        self.double = hilt.pieces.iter().any(|p| p.turned);
+        (self.effect, self.tuning) = (hilt.effect, hilt.tuning);
+        self.double = hilt.is_double();
         let has = |kind| {
             let of = |p: &&Piece| catalog.get(&p.part).is_some_and(|p| p.header.kind == kind);
             hilt.pieces.iter().filter(of).count()
@@ -250,6 +275,20 @@ impl Bench {
         COLOURS.iter().position(|c| Some(c) == self.colour)
     }
 
+    /// The place of what is picked for `look` in its list, and how many there
+    /// are. The first place, 0, is for none picked.
+    pub fn look_place(&self, look: Look) -> (usize, usize) {
+        let of = |list: &[Effect], picked: Option<&Effect>| {
+            let at = list.iter().position(|e| Some(e) == picked);
+            (at.map_or(0, |i| i + 1), list.len() + 1)
+        };
+        match look {
+            Look::Colour => (self.colour_place().map_or(0, |i| i + 1), COLOURS.len() + 1),
+            Look::Effect => of(BLADES, self.effect),
+            Look::Tuning => of(TUNINGS, self.tuning),
+        }
+    }
+
     fn targets(&self, catalog: &Catalog) -> Vec<Kind> {
         self.target
             .map_or_else(|| self.sections(catalog), |t| vec![t])
@@ -283,7 +322,10 @@ impl Bench {
                     let now = of.iter().position(|k| *k == self.target).unwrap_or(0);
                     self.target = of[turned(now, by, of.len())];
                 }
-                Tab::Blade => {}
+                Tab::Blade => {
+                    let now = Look::ALL.iter().position(|l| *l == self.look).unwrap_or(0);
+                    self.look = Look::ALL[turned(now, by, Look::ALL.len())];
+                }
             },
             Act::TurnPart(by) => {
                 if let Some(part) = self.beside(catalog, by) {
@@ -317,17 +359,31 @@ impl Bench {
                 self.colour = i.and_then(|i| COLOURS.get(i));
                 self.lit = true;
             }
-            Act::TurnColour(by) => {
-                // The equipped saber's own is the first in the ring.
-                let now = self.colour_place().map_or(0, |i| i + 1);
-                let to = turned(now, by, COLOURS.len() + 1);
-                self.act(catalog, Act::Colour(to.checked_sub(1)));
+            Act::Look(look) => self.look = look,
+            Act::TurnLook(by) => {
+                let (now, count) = self.look_place(self.look);
+                // None picked is the first in the ring.
+                let to = turned(now, by, count).checked_sub(1);
+                match self.look {
+                    Look::Colour => self.colour = to.and_then(|i| COLOURS.get(i)),
+                    Look::Effect => self.effect = to.and_then(|i| BLADES.get(i)),
+                    Look::Tuning => self.tuning = to.and_then(|i| TUNINGS.get(i)),
+                }
+                self.lit = true;
             }
             Act::Random(seed) => {
                 if let Some(hilt) = catalog.random(seed, self.double) {
-                    let (size, colour, connector) = (self.size, self.colour, self.connector);
+                    // Only the parts and their materials are random.
+                    let hilt = Hilt {
+                        size: self.size,
+                        blade: self.colour,
+                        effect: self.effect,
+                        tuning: self.tuning,
+                        ..hilt
+                    };
+                    let connector = self.connector;
                     self.take(catalog, &hilt);
-                    (self.size, self.colour, self.connector) = (size, colour, connector);
+                    self.connector = connector;
                 }
             }
         }
@@ -351,6 +407,7 @@ impl Bench {
         });
         hilt.size = self.size;
         hilt.blade = self.colour;
+        (hilt.effect, hilt.tuning) = (self.effect, self.tuning);
         for piece in &mut hilt.pieces {
             if let Some(part) = catalog.get(&piece.part) {
                 let choice = self.choice(part.header.kind);
@@ -523,6 +580,8 @@ mod tests {
                 let mut hilt = c.random(seed, double).unwrap();
                 hilt.size = 1.25;
                 hilt.blade = COLOURS.get(seed as usize % 13);
+                hilt.effect = BLADES.get(seed as usize % (BLADES.len() + 1));
+                hilt.tuning = TUNINGS.get(seed as usize % (TUNINGS.len() + 1));
                 let b = Bench::with(&c, &hilt).unwrap();
                 assert_eq!(b.hilt(&c), hilt, "seed {seed}");
                 assert!(c.layout(&b.hilt(&c)).is_ok());
@@ -571,16 +630,40 @@ mod tests {
         let (dir, c) = catalog("colours");
         let mut b = Bench::new(&c).unwrap();
         assert_eq!(b.hilt(&c).blade, None);
-        b.act(&c, Act::TurnColour(-1));
+        b.act(&c, Act::TurnLook(-1));
         assert_eq!(b.colour_place(), Some(COLOURS.len() - 1));
         assert!(b.lit, "a picked colour is shown");
-        b.act(&c, Act::TurnColour(1));
+        b.act(&c, Act::TurnLook(1));
         assert_eq!(b.colour_place(), None);
-        b.act(&c, Act::TurnColour(1));
+        b.act(&c, Act::TurnLook(1));
         b.act(&c, Act::Random(4));
         assert_eq!(b.hilt(&c).blade, COLOURS.first());
         b.act(&c, Act::Colour(None));
         assert_eq!(b.hilt(&c).blade, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn effects_and_tunings_turn_in_rings_of_their_own() {
+        let (dir, c) = catalog("effects");
+        let mut b = Bench::new(&c).unwrap();
+        b.act(&c, Act::Tab(Tab::Blade));
+        b.act(&c, Act::TurnSection(1));
+        assert_eq!(b.look, Look::Effect);
+        assert_eq!(b.look_place(b.look), (0, BLADES.len() + 1));
+        b.act(&c, Act::TurnLook(2));
+        b.act(&c, Act::Look(Look::Tuning));
+        b.act(&c, Act::TurnLook(-1));
+        // Another hilt keeps the blade as it is.
+        b.act(&c, Act::Random(4));
+        let hilt = b.hilt(&c);
+        assert_eq!(hilt.effect, BLADES.get(1));
+        assert_eq!(hilt.tuning, TUNINGS.last());
+        assert_eq!(hilt.blade, None);
+        b.act(&c, Act::TurnLook(1));
+        assert_eq!(b.hilt(&c).tuning, None);
+        b.act(&c, Act::TurnSection(1));
+        assert_eq!(b.look, Look::Colour);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

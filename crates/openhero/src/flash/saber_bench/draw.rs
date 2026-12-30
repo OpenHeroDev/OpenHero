@@ -4,9 +4,10 @@
 
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
-use saber_parts::bench::{Act, Tab};
+use saber_parts::bench::{Act, Bench, Look, Tab};
 use saber_parts::blade::COLOURS;
 use saber_parts::finish::{FINISHES, Finish};
+use saber_parts::hands::{Hands, Side};
 
 use super::ui_theme::{self as theme, ButtonKind};
 use super::{BenchRoot, Press, SaberBench, Viewport};
@@ -56,6 +57,14 @@ fn title(word: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(letters).collect())
 }
 
+fn look_name(look: Look) -> &'static str {
+    match look {
+        Look::Colour => "Color",
+        Look::Effect => "Effect",
+        Look::Tuning => "Tuning",
+    }
+}
+
 /// Everything one drawing of the window shows.
 pub(super) struct View<'a> {
     pub state: &'a SaberBench,
@@ -68,18 +77,31 @@ impl View<'_> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let s = self.state;
-        if let Some(b) = &s.bench {
+        if let Some(b) = self.bench() {
+            s.hands.as_ref().map(Hands::side).hash(&mut h);
+            (b.look, Look::ALL.map(|l| b.look_place(l))).hash(&mut h);
             (b.tab, b.double, b.accents, b.lit, b.section()).hash(&mut h);
             (b.colour_place(), b.connector).hash(&mut h);
             (b.place(&s.catalog), b.finish(&s.catalog)).hash(&mut h);
             b.sections(&s.catalog).hash(&mut h);
         }
         (s.pad, s.carried, &s.said, &s.stage.problem).hash(&mut h);
-        (s.saved.is_some(), s.unsaved()).hash(&mut h);
+        (self.can_restore(), s.unsaved()).hash(&mut h);
         s.stage.picture.as_ref().map(Handle::id).hash(&mut h);
         s.stage.frame().map(|f| f.map(f32::to_bits)).hash(&mut h);
         (self.scale.to_bits(), self.font.is_some()).hash(&mut h);
         h.finish().max(1)
+    }
+
+    /// The hilt that is shown.
+    fn bench(&self) -> Option<&Bench> {
+        self.state.hands.as_ref().map(Hands::bench)
+    }
+
+    fn can_restore(&self) -> bool {
+        let s = self.state;
+        let hands = s.hands.as_ref();
+        hands.is_some_and(|h| h.can_restore(s.saved.as_ref()))
     }
 
     fn px(&self, n: f32) -> Val {
@@ -188,7 +210,7 @@ impl View<'_> {
             ..default()
         })
         .with_children(|to| {
-            if self.state.bench.is_none() {
+            if self.bench().is_none() {
                 self.text(
                     to,
                     "There are not enough parts. \
@@ -208,13 +230,24 @@ impl View<'_> {
     }
 
     fn tabs(&self, to: &mut Parent) {
-        let Some(bench) = &self.state.bench else {
+        let Some(bench) = self.bench() else {
             return;
         };
+        let side = self.state.hands.as_ref().map_or(Side::Both, Hands::side);
         self.thirds(
             to,
             [
-                &|_| {},
+                &|left| {
+                    for to in Side::ALL {
+                        let name = match to {
+                            Side::Both => "Both Hands",
+                            Side::Main => "Main Hand",
+                            Side::Off => "Off Hand",
+                        };
+                        self.pill(left, name, Press::Hand(to), side == to, 13.0);
+                    }
+                    self.hint(left, ["H", "RS"], "", Some(Press::TurnHand(1)));
+                },
                 &|mid| {
                     self.hint(mid, ["Q", "LB"], "", Some(Press::Bench(Act::TurnTab(-1))));
                     for tab in Tab::ALL {
@@ -229,6 +262,10 @@ impl View<'_> {
                     self.hint(mid, ["E", "RB"], "", Some(Press::Bench(Act::TurnTab(1))));
                 },
                 &|end| {
+                    // No off hand holds a double-bladed saber.
+                    if side == Side::Off {
+                        return;
+                    }
                     for (name, double) in [("Single-Bladed", false), ("Double-Bladed", true)] {
                         let press = Press::Bench(Act::Double(double));
                         self.pill(end, name, press, bench.double == double, 13.0);
@@ -239,7 +276,7 @@ impl View<'_> {
     }
 
     fn sections(&self, to: &mut Parent) {
-        let Some(bench) = &self.state.bench else {
+        let Some(bench) = self.bench() else {
             return;
         };
         let catalog = &self.state.catalog;
@@ -259,6 +296,12 @@ impl View<'_> {
             ..self.row(8.0)
         })
         .with_children(|row| {
+            if bench.tab == Tab::Blade {
+                for look in Look::ALL {
+                    let press = Press::Bench(Act::Look(look));
+                    self.pill(row, look_name(look), press, bench.look == look, 13.0);
+                }
+            }
             for kind in of {
                 let name = kind.map_or_else(|| "Whole Hilt".into(), |k| title(k.name()));
                 let press = Press::Bench(Act::Section(kind));
@@ -367,7 +410,7 @@ impl View<'_> {
 
     /// What is picked, by name, and for the materials the row to pick from.
     fn picked(&self, to: &mut Parent) {
-        let Some(bench) = &self.state.bench else {
+        let Some(bench) = self.bench() else {
             return;
         };
         let catalog = &self.state.catalog;
@@ -391,6 +434,25 @@ impl View<'_> {
                     .to_string(),
                 String::new(),
             ),
+            Tab::Blade if bench.look != Look::Colour => {
+                let (at, count) = bench.look_place(bench.look);
+                let effect = bench.look == Look::Effect;
+                let (picked, none, about) = if effect {
+                    let none = "The blade of the lightsaber you carry";
+                    (bench.effect, "From Lightsaber", none)
+                } else {
+                    (bench.tuning, "None", "Nothing around the blade")
+                };
+                (
+                    format!("{} {} of {count}", look_name(bench.look), at + 1),
+                    picked.map_or(none, |e| e.name).to_string(),
+                    picked
+                        .map_or(about, |_| {
+                            "The blade shown here is plain. Save to see this on your lightsaber"
+                        })
+                        .to_string(),
+                )
+            }
             Tab::Blade => (
                 "Blade Color".to_string(),
                 bench.colour.map_or("From Crystal", |c| c.name).to_string(),
@@ -430,7 +492,16 @@ impl View<'_> {
                     self.swatches(row, of, bench.finish(catalog), Act::Finish);
                 }
                 Tab::Blade => {
-                    self.colours(row, bench.colour_place());
+                    if bench.look == Look::Colour {
+                        self.colours(row, bench.colour_place());
+                    } else {
+                        row.spawn(self.row(8.0)).with_children(|r| {
+                            for (name, by) in [("Previous", -1), ("Next", 1)] {
+                                let press = Press::Bench(Act::TurnLook(by));
+                                self.pill(r, name, press, false, 15.0);
+                            }
+                        });
+                    }
                     let name = if bench.lit { "Turn Off" } else { "Turn On" };
                     self.pill(row, name, Press::Bench(Act::Blade), bench.lit, 15.0);
                 }
@@ -502,16 +573,18 @@ impl View<'_> {
         if let Some(Err(e)) = &s.said {
             return (e.clone(), theme::TEXT_DANGER);
         }
-        let double = s.bench.as_ref().is_some_and(|b| b.double);
-        let needs = if double {
-            "a double-bladed saber"
+        let double = self.bench().is_some_and(|b| b.double);
+        let off = s.hands.as_ref().is_some_and(|h| h.side() == Side::Off);
+        let (needs, fits) = if off {
+            ("a saber in your off hand", s.carried.off == 1)
+        } else if double {
+            ("a double-bladed saber", s.carried.main == 2)
         } else {
-            "a single-bladed saber"
+            ("a single-bladed saber", s.carried.main == 1)
         };
-        let fits = s.carried.blades == if double { 2 } else { 1 };
         if let Some(Ok(done)) = s.said {
             // The hilt is saved either way, but only seen on what it fits.
-            let words = if fits || s.saved.is_none() {
+            let words = if fits || !self.can_restore() {
                 done.to_string()
             } else {
                 format!("{done}. You need {needs} equipped to see it")
@@ -530,7 +603,7 @@ impl View<'_> {
     }
 
     fn hints(&self, to: &mut Parent) {
-        let Some(bench) = &self.state.bench else {
+        let Some(bench) = self.bench() else {
             return;
         };
         self.thirds(
@@ -541,8 +614,7 @@ impl View<'_> {
                         self.hint(left, ["Up/Down", "D-pad"], "Part", None);
                         self.hint(left, ["Left/Right", "LT/RT"], "Section", None);
                         let state = &self.state;
-                        let bench = state.bench.as_ref();
-                        if bench.is_some_and(|b| b.takes_connector(&state.catalog)) {
+                        if bench.takes_connector(&state.catalog) {
                             let press = Press::Bench(Act::Connector);
                             self.hint(left, ["C", "LS"], "Connector", Some(press));
                         }
@@ -552,7 +624,8 @@ impl View<'_> {
                         self.hint(left, ["Z/X", "LT/RT"], "Section", None);
                     }
                     Tab::Blade => {
-                        self.hint(left, ["Left/Right", "D-pad"], "Color", None);
+                        self.hint(left, ["Left/Right", "D-pad"], look_name(bench.look), None);
+                        self.hint(left, ["Z/X", "LT/RT"], "Section", None);
                         self.hint(left, ["Drag", "Right Stick"], "Turn", None);
                     }
                 },
@@ -561,7 +634,7 @@ impl View<'_> {
                     self.text(mid, words, 14.0, tone);
                 },
                 &|right| {
-                    if self.state.saved.is_some() {
+                    if self.can_restore() {
                         self.pill(right, "Use the Game's Hilt", Press::Restore, false, 12.0);
                     }
                     self.hint(right, ["B", "Y"], "Blade", Some(Press::Bench(Act::Blade)));

@@ -1,10 +1,7 @@
 use super::*;
 use bevy::ecs::world::World;
+use saber_parts::bench::Look;
 use saber_parts::design::Hilt;
-
-fn plain(name: &str) -> Hilt {
-    Hilt::single(name, "a_shroud", "a_pommel")
-}
 
 #[test]
 fn the_window_fits_every_screen() {
@@ -23,22 +20,6 @@ fn the_window_fits_every_screen() {
         }
     }
     assert_eq!(frame_spec(None).id, ID);
-}
-
-#[test]
-fn both_hands_get_the_hilt_unless_the_off_hand_has_its_own() {
-    let (a, b, c) = (plain("a"), plain("b"), plain("c"));
-    let first = design(None, a.clone(), false);
-    assert_eq!(first.off_hand, Some(a.clone()));
-    // Both follow while they are alike.
-    let second = design(Some(&first), b.clone(), false);
-    assert_eq!(second.off_hand, Some(b.clone()));
-    let own = Design {
-        main_hand: Some(a.clone()),
-        off_hand: Some(c.clone()),
-    };
-    assert_eq!(design(Some(&own), b.clone(), false).off_hand, Some(c));
-    assert_eq!(design(None, a, true).off_hand, None);
 }
 
 #[test]
@@ -74,6 +55,7 @@ fn keys_and_gamepad_do_the_same() {
             (K::KeyX, B::RightTrigger2),
             (K::KeyB, B::North),
             (K::KeyC, B::LeftThumb),
+            (K::KeyH, B::RightThumb),
             (K::KeyR, B::West),
             (K::KeyF, B::South),
             (K::Escape, B::East),
@@ -87,7 +69,11 @@ fn keys_and_gamepad_do_the_same() {
     );
     assert_eq!(
         key_press(Tab::Blade, false, K::ArrowRight),
-        Some(Press::Bench(Act::TurnColour(1)))
+        Some(Press::Bench(Act::TurnLook(1)))
+    );
+    assert_eq!(
+        key_press(Tab::Blade, false, K::ArrowDown),
+        Some(Press::Bench(Act::TurnSection(1)))
     );
     assert_eq!(
         key_press(Tab::Materials, true, K::ArrowDown),
@@ -96,35 +82,42 @@ fn keys_and_gamepad_do_the_same() {
 }
 
 #[test]
-fn the_players_own_main_hand_saber_is_the_one_carried() {
+fn only_the_players_own_sabers_are_the_ones_carried() {
     use bevy::ecs::system::RunSystemOnce;
     use viewer_bodies::driven::hand_of;
     let mut world = World::new();
-    let mut arm = |id: play::EntityId, slot: &str, blades: usize, colour: &str| {
+    let mut dress = |id: play::EntityId, sabers: &[(&str, usize, &str)]| {
         let body = world.spawn(Body(id)).id();
-        let hand = world.spawn(ChildOf(body)).id();
-        for _ in 0..blades {
-            let blade = WeaponFxAnchor::new("saber".into(), None, colour.into(), hand_of(slot));
-            world.spawn((blade, ChildOf(hand)));
+        for (slot, blades, colour) in sabers {
+            let hand = world.spawn(ChildOf(body)).id();
+            for _ in 0..*blades {
+                let hand_name = hand_of(slot);
+                let blade =
+                    WeaponFxAnchor::new("saber".into(), None, colour.to_string(), hand_name);
+                world.spawn((blade, ChildOf(hand)));
+            }
         }
     };
-    arm(play::EntityId(viewer::PLAYER.0 + 1), "mainhand", 1, "red");
-    arm(viewer::PLAYER, "offhand", 1, "red");
-    arm(viewer::PLAYER, "mainhand", 2, "green");
+    let other = play::EntityId(viewer::PLAYER.0 + 1);
+    dress(other, &[("mainhand", 1, "red"), ("offhand", 2, "blue")]);
+    let own = [("offhand", 1, "red"), ("mainhand", 2, "green")];
+    dress(viewer::PLAYER, &own);
     // The same body, being dressed again.
-    arm(viewer::PLAYER, "mainhand", 2, "green");
-    let (has, colour) = world
+    dress(viewer::PLAYER, &own);
+    let (has, colours) = world
         .run_system_once(
             |blades: Blades, parents: Query<&'static ChildOf>, bodies: Query<&'static Body>| {
                 carried(&blades, &parents, &bodies)
             },
         )
         .unwrap();
-    assert_eq!(has.blades, 2);
-    assert_eq!(
-        Some(colour.colour),
-        swtor_world::appearance::saber_colour_from_name("green")
-    );
+    assert_eq!(has, Carried { main: 2, off: 1 });
+    for (colour, name) in colours.iter().zip(["green", "red"]) {
+        assert_eq!(
+            Some(colour.colour),
+            swtor_world::appearance::saber_colour_from_name(name)
+        );
+    }
 }
 
 /// Draws the window to pictures, one for each tab, without the game: to look
@@ -178,11 +171,16 @@ fn saber_bench_pictures() {
         app.world_mut().resource_mut::<Assets<Font>>().add(font)
     });
     app.insert_resource(Words(font));
+    let saved = Design {
+        main_hand: Some(hilt.clone()),
+        off_hand: Some(hilt),
+    };
     app.insert_resource(SaberBench {
-        bench: Bench::with(&catalog, &hilt),
+        hands: Hands::open(&catalog, Some(&saved), false),
+        saved: Some(saved),
         catalog,
-        own: own_glow(Some("BLUE"), "blue").unwrap(),
-        carried: Carried { blades: 1 },
+        own: [own_glow(Some("BLUE"), "blue").unwrap(); 2],
+        carried: Carried { main: 1, off: 1 },
         ..default()
     })
     .add_systems(
@@ -217,7 +215,7 @@ fn saber_bench_pictures() {
                 node.height = Val::Percent(100.0);
                 *seen = Visibility::Visible;
             }
-            let bench = state.bench.as_ref().unwrap();
+            let bench = state.hands.as_ref().unwrap().bench();
             if let Ok(node) = viewport.single() {
                 state.stage.update(
                     &mut commands,
@@ -248,13 +246,15 @@ fn saber_bench_pictures() {
     );
     app.finish();
     app.cleanup();
-    let steps: [(&str, &[Act]); 7] = [
+    let steps: [(&str, &[Act]); 9] = [
         ("parts", &[]),
         ("shroud", &[Act::TurnSection(1)]),
         ("materials", &[Act::Tab(Tab::Materials), Act::Blade]),
         ("blade", &[Act::Tab(Tab::Blade)]),
         ("blade_green", &[Act::Colour(Some(3))]),
         ("blade_black_red", &[Act::Colour(Some(10))]),
+        ("effect", &[Act::Look(Look::Effect), Act::TurnLook(2)]),
+        ("tuning", &[Act::Look(Look::Tuning), Act::TurnLook(1)]),
         (
             "double",
             &[
@@ -270,7 +270,7 @@ fn saber_bench_pictures() {
             let mut state = app.world_mut().resource_mut::<SaberBench>();
             let state = &mut *state;
             for act in acts {
-                state.bench.as_mut().unwrap().act(&state.catalog, *act);
+                state.hands.as_mut().unwrap().act(&state.catalog, *act);
             }
         }
         for _ in 0..40 {

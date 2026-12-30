@@ -58,15 +58,19 @@ pub fn catalog(install: &tor_vfs::Install) -> Arc<Catalog> {
     }
 }
 
-/// The colour the main hand's equipped saber gives its blade by itself, as
-/// [`crate::WeaponFxSpec`]'s `hue_name` and `weapon_color`.
-static OWN_COLOUR: Mutex<Option<(Option<String>, String)>> = Mutex::new(None);
+/// A blade's colour as [`crate::WeaponFxSpec`] has it: its `hue_name` and its
+/// `weapon_color`.
+type BladeColour = (Option<String>, String);
 
-/// The colour of the blade in the player's main hand without the one picked
+/// The colour the equipped saber of the main hand and the one of the off hand
+/// give their blades by themselves.
+static OWN_COLOUR: Mutex<[Option<BladeColour>; 2]> = Mutex::new([None, None]);
+
+/// The colour of the blade in one of the player's hands without the one picked
 /// for a built hilt: its gradient's name, if it has one, and its plain colour.
 /// `None` when no hilt was fitted yet.
-pub fn own_colour() -> Option<(Option<String>, String)> {
-    OWN_COLOUR.lock().ok()?.clone()
+pub fn own_colour(off_hand: bool) -> Option<BladeColour> {
+    OWN_COLOUR.lock().ok()?[usize::from(off_hand)].clone()
 }
 
 /// Refits the player's equipped saber with the hilt they built for that
@@ -83,8 +87,8 @@ pub(crate) fn refit_player(
     let filter = PLAYER_HILT_FILTER.lock().ok().and_then(|f| *f)?;
     let mut hilt = filter(off_hand)?;
     let missing = drop_missing(install, &mut hilt);
-    if !off_hand && let Ok(mut own) = OWN_COLOUR.lock() {
-        *own = part.pieces.iter().find_map(|p| {
+    if let Ok(mut own) = OWN_COLOUR.lock() {
+        own[usize::from(off_hand)] = part.pieces.iter().find_map(|p| {
             let fx = p.weapon_fx.as_ref()?;
             Some((fx.hue_name.clone(), fx.weapon_color.clone()))
         });

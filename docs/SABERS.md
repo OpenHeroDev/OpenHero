@@ -20,6 +20,12 @@ is in
 
 ## The workbench
 
+A character with a lightsaber in each hand can build a hilt for each. **Both
+Hands**, **Main Hand** and **Off Hand** at the left of the tabs pick which hilt
+is on the workbench. Both hands have the same hilt until one of them is picked.
+Going back to **Both Hands** gives both the hilt that is on the workbench. A
+hilt for the off hand is always single-bladed.
+
 Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 
 ![The workbench's Parts tab](images/saber-workbench-parts.png)
@@ -30,9 +36,18 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
   the connector, so the shrouds join each other, or puts it back.
 - **Materials** sets the main area and the accents of the whole hilt or of one
   section.
-- **Blade** shows the whole saber lit and sets the blade's colour. There are
-  12 of the game's own crystal colours. **From Crystal** keeps the colour of
-  the equipped saber's crystal. The glow is plainer than the game's own.
+- **Blade** shows the whole saber lit and sets the blade's color, effect and
+  tuning.
+  - **Color** has 12 of the game's own crystal colours. **From Crystal** keeps
+    the colour of the equipped saber's crystal.
+  - **Effect** has the 12 blades of the game that look different from each
+    other, such as the Unstable Arbiter's. **From Lightsaber** keeps the blade
+    of the equipped saber.
+  - **Tuning** has 31 of the game's weapon tunings, such as Lightning. A tuning
+    plays around the blade and the hilt.
+
+  The workbench shows a plain blade. The effect and the tuning are seen on the
+  character after **Save**.
 - **Save** puts the hilt in the character's hand at once. **Use the Game's
   Hilt** takes it away again. A hilt that was not saved is still on the
   workbench when it is opened again, until the game closes.
@@ -40,21 +55,19 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 | | Keyboard and mouse | Gamepad |
 | --- | --- | --- |
 | Change tab | Q, E | LB, RB |
-| Change section | Z, X (also Left, Right on Parts) | LT, RT |
+| Change hand | H | RS |
+| Change section, or color, effect and tuning | Z, X (also Left, Right on Parts, and Up, Down on Blade) | LT, RT |
 | Change part | Up, Down, mouse wheel | D-pad |
 | Change material | Left, Right | D-pad |
 | Main area or accents | Up, Down | D-pad |
 | Connector in or out | C | LS |
-| Change blade colour | Left, Right | D-pad |
+| Change the picked color, effect or tuning | Left, Right | D-pad |
 | Turn the hilt | Drag | Right stick |
 | Nearer or farther | Mouse wheel (not on Parts) | |
 | Blade on or off | B | Y |
 | Random hilt | R | X |
 | Save | F | A |
 | Close | Esc | B |
-
-Both hands get the same hilt. A design file with a different hilt for the off
-hand keeps it.
 
 The code is in `crates/saber_parts/src/bench.rs` (what the buttons do) and
 `crates/openhero/src/flash/saber_bench/` (the window). To draw the window to
@@ -76,8 +89,13 @@ SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero saber
 
 ## What the equipped saber still decides
 
-Only the hilt's look and the blade's colour change. The equipped saber keeps
-its numbers, its sounds, its blade's effects and where it is stowed.
+Only the look of the hilt and of the blade changes. The equipped saber keeps
+its numbers, its sounds and where it is stowed. It also keeps its blade's
+effect, unless another one is picked. A picked effect brings the sounds that
+belong to it.
+
+Some effects were made for one hilt of the game, with models and lights at
+places that only that hilt has. A built hilt leaves those out.
 
 The built hilt is made as long as the equipped saber's own, so it sits in the
 hand and on the belt as that one does. The parts are the size of a real hilt,
@@ -108,6 +126,8 @@ of save slots with their gear:
 hand mainhand
 size 1
 blade green
+effect unstable
+tuning lightning
 part hex_pommel black brass
 part hex_shroud black brass
 part bane_emitter black brass
@@ -123,6 +143,24 @@ from the length of the equipped saber's own.
 `cyan`, `blue`, `purple`, `magenta`, `white`, `black-red` or `black-blue`
 (`crates/saber_parts/src/blade.rs`). Without that line the blade has the
 equipped saber's own colour.
+
+`effect` is the look of the blade: `standard`, `unstable`, `twisted-fang`,
+`tulak-hord`, `darth-nul`, `tau`, `revan`, `derelict`, `tythian`, `furious`,
+`gray-helix` or `conqueror`. Without that line the blade has the equipped
+saber's own effect.
+
+`tuning` is the effect around the blade: `lightning`, `volatile`,
+`executioner`, `overcharged`, `incinerator`, `light`, `dark`,
+`dark-channeling`, `indigo-fog`, `gravity`, `dread-seed`, `embers`, `blossom`,
+`laser`, `gemini`, `galactic`, `technolith`, `holographic`, `holoshield`,
+`riot`, `damaged`, `creep`, `rakghoul`, `geonosian`, `ood-bnar`, `hover-light`,
+`repair-droid`, `strap`, `flare`, `festive` or `snowfall`. Without that line
+there is none.
+
+Both lists are in `crates/saber_parts/src/effect.rs`. When the install has no
+file for a picked effect or tuning, the log says so and it is left out. The
+Nightmare Dread Seed tuning is not in the list, because the game has no file of
+it for a single-bladed lightsaber.
 
 The materials are `steel`, `silver`, `gunmetal`, `black`, `brass`, `gold`,
 `copper`, `red`, `blue`, `leather`, `rubber` and `ivory`
@@ -173,3 +211,16 @@ cargo run -p viewer_bodies --example saber_preview -- <saber-parts folder> out.p
 
 This draws random hilts 1 and 2 and double-bladed hilt 3 with the character
 sheet's lighting. A saved `saber.txt` can be given in place of a number.
+
+## Checking the effects and tunings
+
+This lights a built saber with every effect and tuning, single-bladed and
+double-bladed, and prints what is drawn. It needs the SWTOR install.
+
+```bash
+cargo test --release -p viewer_fx --test fx_pipeline_traces trace_18 -- --ignored --nocapture
+```
+
+`OPENHERO_TRACE_SABER=unstable,lightning` in front of the command picks some of
+them. `cargo run --release -p cli --example saber_looks` lists every tuning and
+blade effect of the install, with the items that have them.

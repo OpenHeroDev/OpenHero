@@ -18,6 +18,7 @@ pub mod design;
 pub mod effect;
 pub mod finish;
 pub mod glb;
+pub mod hands;
 pub mod hilt;
 
 /// What a part is on a hilt.
