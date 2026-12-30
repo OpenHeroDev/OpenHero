@@ -8,6 +8,7 @@
 
 pub(crate) mod art;
 pub(crate) mod bars;
+pub(crate) mod cast_bar;
 pub(crate) mod clips;
 pub(crate) mod data;
 pub(crate) mod layout;
