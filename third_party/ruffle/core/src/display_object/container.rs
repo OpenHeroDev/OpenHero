@@ -499,7 +499,7 @@ pub trait TDisplayObjectContainer<'gc>:
         }
 
         for child in self.iter_render_list() {
-            if !child.visible() {
+            if !child.visible() || child.host_hidden() {
                 // Non-visible objects and their children are excluded from tab ordering.
                 continue;
             }
@@ -552,7 +552,7 @@ pub trait TDisplayObjectContainer<'gc>:
                 context.commands.push_mask();
                 child.render(context);
                 context.commands.activate_mask();
-            } else if child.visible() || context.commands.drawing_mask() {
+            } else if (child.visible() && !child.host_hidden()) || context.commands.drawing_mask() {
                 // Either a normal visible child, or a descendant of a mask object
                 // that we're drawing. The 'visible' flag is ignored for all descendants
                 // of a mask.

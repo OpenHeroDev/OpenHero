@@ -129,6 +129,8 @@ pub struct HudThread {
     fs_outbox: Arc<Mutex<Vec<(String, String)>>>,
     /// Custom menu events (`cmdOpenHeroCustomEvent`), oldest first (`BR-01`).
     custom_events_outbox: Arc<Mutex<Vec<crate::CustomMenuEvent>>>,
+    /// Options the movie was given for the windows the host draws.
+    layout_changes: crate::LayoutChanges,
     /// Whether the nameplates' picture shows any plate.
     nameplates_visible: Arc<AtomicBool>,
     /// Cached `NameplateMaximumDistance` read from SWTOR's configuration.
@@ -305,6 +307,8 @@ impl HudThread {
         let hud_movie_windows = movie_windows.clone();
         let prefs_dock = Arc::new(Mutex::new(crate::PrefsDockState::default()));
         let outbox = Arc::new(Mutex::new(Vec::new()));
+        let layout_changes = crate::LayoutChanges::default();
+        let hud_layout_changes = layout_changes.clone();
         let fs_outbox = Arc::new(Mutex::new(Vec::new()));
         let custom_events_outbox = Arc::new(Mutex::new(Vec::new()));
         let nameplates_visible = Arc::new(AtomicBool::new(false));
@@ -327,7 +331,9 @@ impl HudThread {
             Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
         let paused = Arc::new((Mutex::new(false), Condvar::new()));
-        let np_handle = {
+        // The Bevy nameplates need neither this thread nor its movie. The
+        // receiver is dropped then, and whatever is sent to it is lost.
+        let np_handle = if crate::flash_unit_frames() {
             let (np_slot, np_gpu_slot, np_target, np_visible, np_paused, np_shutdown) = (
                 latest_nameplates.clone(),
                 latest_nameplates_gpu.clone(),
@@ -357,6 +363,9 @@ impl HudThread {
                     )
                 })
                 .ok()
+        } else {
+            drop(np_receiver);
+            None
         };
         let np_tx = np_commands.clone();
         let input_sent: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
@@ -428,7 +437,9 @@ impl HudThread {
                     )
                 });
                 match hud {
-                    Ok(hud) => {
+                    Ok(mut hud) => {
+                        hud.layout_changes = hud_layout_changes;
+                        hud.host_draws_windows = !crate::flash_unit_frames();
                         if let Ok(mut d) = np_dist_slot.lock() {
                             *d = hud.game().nameplate_config().maximum_distance;
                         }
@@ -497,6 +508,7 @@ impl HudThread {
             outbox,
             fs_outbox,
             custom_events_outbox,
+            layout_changes,
             nameplates_visible,
             nameplate_max_distance,
             companion_state,
@@ -944,6 +956,15 @@ impl HudThread {
         self.outbox
             .lock()
             .map(|mut o| std::mem::take(&mut *o))
+            .unwrap_or_default()
+    }
+
+    /// The options the interface movie was given for the windows the host
+    /// draws, since the last call, oldest first.
+    pub fn take_layout_changes(&self) -> Vec<crate::ProfileOption> {
+        self.layout_changes
+            .lock()
+            .map(|mut c| std::mem::take(&mut *c))
             .unwrap_or_default()
     }
 
@@ -1727,7 +1748,11 @@ fn run(
                     ) {
                         Ok(next) => {
                             let overrides = std::mem::take(&mut hud.layout_overrides);
+                            let changes = hud.layout_changes.clone();
+                            let host_draws = hud.host_draws_windows;
                             hud = next;
+                            hud.layout_changes = changes;
+                            hud.host_draws_windows = host_draws;
                             hud.set_layout_overrides(overrides);
                             root_count = count;
                             // Neither the old movie's readiness nor an

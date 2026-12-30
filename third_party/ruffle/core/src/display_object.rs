@@ -737,6 +737,16 @@ impl<'gc> DisplayObjectBase<'gc> {
         changed
     }
 
+    fn host_hidden(&self) -> bool {
+        self.contains_flag(DisplayObjectFlags::HOST_HIDDEN)
+    }
+
+    fn set_host_hidden(&self, value: bool) -> bool {
+        let changed = self.host_hidden() != value;
+        self.set_flag(DisplayObjectFlags::HOST_HIDDEN, value);
+        changed
+    }
+
     fn blend_mode(&self) -> ExtendedBlendMode {
         self.blend_mode.get()
     }
@@ -1225,7 +1235,7 @@ fn additive_group(this: DisplayObject<'_>) -> bool {
     };
     let mut any = false;
     for child in container.iter_render_list() {
-        if !child.visible() {
+        if !child.visible() || child.host_hidden() {
             continue;
         }
         let additive = match child.blend_mode() {
@@ -1461,7 +1471,7 @@ fn render_non_text_self<'gc>(this: DisplayObject<'gc>, context: &mut RenderConte
             context.commands.push_mask();
             child.render(context);
             context.commands.activate_mask();
-        } else if child.visible() || context.commands.drawing_mask() {
+        } else if (child.visible() && !child.host_hidden()) || context.commands.drawing_mask() {
             child.render(context);
         }
     }
@@ -2516,6 +2526,24 @@ pub trait TDisplayObject<'gc>:
         }
     }
 
+    /// OpenHero patch: whether the host draws this object itself.
+    #[no_dynamic]
+    fn host_hidden(self) -> bool {
+        self.base().host_hidden()
+    }
+
+    /// OpenHero patch: stops this object from being drawn and from taking the
+    /// mouse, without changing anything ActionScript can read. Returns whether
+    /// that changed.
+    #[no_dynamic]
+    fn set_host_hidden(self, value: bool) -> bool {
+        let changed = self.base().set_host_hidden(value);
+        if changed && let Some(parent) = self.parent() {
+            parent.invalidate_cached_bitmap();
+        }
+        changed
+    }
+
     #[no_dynamic]
     fn meta_data(self) -> Option<Avm2Object<'gc>> {
         self.base().meta_data()
@@ -3432,6 +3460,11 @@ bitflags! {
         /// events before removing it. Removing it again with these methods in
         /// the meantime throws an error.
         const BEING_REMOVED_BY_AVM2   = 1 << 17;
+
+        /// OpenHero patch: the host draws this object itself, so it is neither
+        /// drawn nor given the mouse. ActionScript does not see this, and
+        /// `_visible` stays as the movie set it.
+        const HOST_HIDDEN             = 1 << 18;
     }
 }
 

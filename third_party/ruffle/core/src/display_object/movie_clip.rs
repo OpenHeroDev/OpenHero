@@ -2828,7 +2828,7 @@ impl<'gc> TDisplayObject<'gc> for MovieClip<'gc> {
         options: HitTestOptions,
     ) -> bool {
         if options.contains(HitTestOptions::SKIP_INVISIBLE)
-            && !self.visible()
+            && (!self.visible() || self.host_hidden())
             && self.maskee().is_none()
         {
             return false;
@@ -3153,7 +3153,7 @@ impl<'gc> TInteractiveObject<'gc> for MovieClip<'gc> {
             return None;
         }
 
-        if self.visible() {
+        if self.visible() && !self.host_hidden() {
             let this: InteractiveObject<'gc> = self.into();
 
             if let Some(masker) = self.masker()

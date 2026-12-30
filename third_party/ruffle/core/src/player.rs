@@ -3686,13 +3686,13 @@ fn is_window_container_name(name: &str) -> bool {
 /// non-mask descendants of `dobj` so hidden or transparent sub-panels never inflate hit rects.
 fn visible_world_bounds<'gc>(dobj: DisplayObject<'gc>) -> swf::Rectangle<Twips> {
     fn accum<'gc>(d: DisplayObject<'gc>, matrix: &Matrix) -> swf::Rectangle<Twips> {
-        if !d.visible() || d.alpha() <= 0.01 || d.clip_depth() > 0 {
+        if !d.visible() || d.host_hidden() || d.alpha() <= 0.01 || d.clip_depth() > 0 {
             return swf::Rectangle::default();
         }
         let mut bounds = *matrix * d.self_bounds(crate::display_object::BoundsMode::Engine);
         if let Some(ctr) = d.as_container() {
             for child in ctr.iter_render_list() {
-                if !child.visible() || child.alpha() <= 0.01 || child.clip_depth() > 0 {
+                if !child.visible() || child.host_hidden() || child.alpha() <= 0.01 || child.clip_depth() > 0 {
                     continue;
                 }
                 let child_matrix = *matrix * child.base().matrix();
@@ -3742,7 +3742,7 @@ fn collect_visible_window_rects<'gc>(context: &mut UpdateContext<'gc>) -> Vec<Wi
         custom_win_key: AvmString<'gc>,
         out: &mut Vec<WindowHitRect>,
     ) {
-        if depth > 0 && (!dobj.visible() || dobj.alpha() <= 0.01 || dobj.clip_depth() > 0) {
+        if depth > 0 && (!dobj.visible() || dobj.host_hidden() || dobj.alpha() <= 0.01 || dobj.clip_depth() > 0) {
             return;
         }
         let is_custom = depth > 0

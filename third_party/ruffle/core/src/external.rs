@@ -3908,6 +3908,57 @@ pub fn set_avm1_windows_movable(context: &mut UpdateContext<'_>, movable: bool) 
     }
 }
 
+/// OpenHero patch: hides the layout windows named in `buckets` from drawing
+/// and from the mouse, and shows every other one. They stay loaded and keep
+/// their `_visible`, so the Interface Editor still selects and moves them.
+/// Returns whether any window changed.
+///
+/// A window loads its movie when it is first needed and may load it again,
+/// which clears the mark, so the host calls this after every tick.
+pub fn hide_avm1_layout_windows(context: &mut UpdateContext<'_>, buckets: &[&str]) -> bool {
+    use crate::display_object::TDisplayObject;
+    let Some(base_clip) = context.stage.root_clip() else {
+        return false;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[HideLayoutWindows]"),
+        base_clip,
+    );
+    let activation = &mut activation;
+    // The field is read directly, because the getter would create a manager.
+    let Some(layouts) =
+        avm1_object_at_path(activation, "as.UI.Window.LayoutManager.LayoutManager")
+            .and_then(|class| avm1_get_obj(activation, class, "m_layoutManager"))
+            .and_then(|manager| avm1_get_obj(activation, manager, "m_layoutFrames"))
+    else {
+        return false;
+    };
+    let bucket_key = AvmString::new_utf8(activation.gc(), "m_bucketName");
+    let mut changed = false;
+    for i in 0..layouts.length(activation).unwrap_or(0) {
+        let Some(layout) = layouts.get_element(activation, i).as_object(activation) else {
+            continue;
+        };
+        let Some(name) = layout
+            .get(bucket_key, activation)
+            .ok()
+            .and_then(|v| v.coerce_to_string(activation).ok())
+        else {
+            continue;
+        };
+        let Some(clip) = avm1_get_obj(activation, layout, "m_window")
+            .and_then(|window| avm1_get_obj(activation, window, "m_movieClip"))
+            .and_then(|clip| clip.as_display_object())
+        else {
+            continue;
+        };
+        let name = name.to_utf8_lossy();
+        changed |= clip.set_host_hidden(buckets.iter().any(|b| name == *b));
+    }
+    changed
+}
+
 /// Hide empty party member and party target frames when the player is solo.
 pub fn hide_avm1_empty_party_frames(context: &mut UpdateContext<'_>) {
     use crate::display_object::{TDisplayObject, TDisplayObjectContainer};
