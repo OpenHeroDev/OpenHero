@@ -1031,6 +1031,8 @@ pub struct Gameplay {
     /// When true, the swings of a flurry (Strike's three) come in a random
     /// order instead of the game's first, second, third.
     pub random_flurry: bool,
+    /// When true, a blaster bolt jolts the part of the body it hits.
+    pub bolt_jolts: bool,
     /// The damage of the player's weapon attacks, in percent.
     pub weapon_damage: u32,
     /// The damage of the player's Force and tech attacks, in percent.
@@ -1146,6 +1148,7 @@ impl Default for Gameplay {
             ability_queue_ms: 500,
             auto_face_target: true,
             random_flurry: false,
+            bolt_jolts: false,
             weapon_damage: DEFAULT_DAMAGE_SHARE,
             power_damage: DEFAULT_DAMAGE_SHARE,
             enemy_damage: DEFAULT_DAMAGE_SHARE,
@@ -1486,7 +1489,8 @@ impl Gameplay {
             .map(|r| format!("{} {}\n", r.key(), u8::from(self.action_rule(r))))
             .collect();
         rules.push_str(&format!(
-            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\n",
+            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nbolt_jolts {}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\n",
+            u8::from(self.bolt_jolts),
             damage_share(self.weapon_damage as f32),
             damage_share(self.power_damage as f32),
             damage_share(self.enemy_damage as f32),
@@ -1570,6 +1574,7 @@ impl Gameplay {
                 continue;
             }
             match key {
+                "bolt_jolts" => out.bolt_jolts = value == "1" || value == "true",
                 "weapon_damage" | "power_damage" | "enemy_damage" => {
                     if let Ok(v) = value.parse::<f32>()
                         && v.is_finite()
@@ -3163,6 +3168,7 @@ mod tests {
             autoplay: true,
             unlock_all_appearances: true,
             random_flurry: true,
+            bolt_jolts: true,
             weapon_damage: 500,
             power_damage: 50,
             enemy_damage: 155,

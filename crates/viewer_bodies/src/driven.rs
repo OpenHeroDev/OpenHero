@@ -2070,6 +2070,8 @@ pub struct Driven {
     pub fires: Vec<f32>,
     /// Additional ranged shots queued by [`Self::advance_flurry`] this frame.
     pub flurry_bolts: Vec<play::AbilityId>,
+    /// The jolts of the blaster bolts that hit the body.
+    pub jolts: crate::jolt::Jolts,
     /// Whether the body was moving on the ground on the most recent step.
     pub moving: bool,
     /// The clip the last ability ask played, for the log and for the
@@ -2300,6 +2302,7 @@ impl Driven {
             fire: None,
             fires: Vec::new(),
             flurry_bolts: Vec::new(),
+            jolts: Default::default(),
             moving: false,
             ability_clip: None,
             prewarmed_weapon_stance: None,
@@ -2356,6 +2359,7 @@ impl Driven {
             fire: None,
             fires: Vec::new(),
             flurry_bolts: Vec::new(),
+            jolts: Default::default(),
             moving: false,
             ability_clip: None,
             prewarmed_weapon_stance: None,

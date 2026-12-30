@@ -3682,3 +3682,275 @@ fn trace_16_innervate_on_its_caster_and_on_an_ally() {
     }
     set_ability_scripts(id, Vec::new());
 }
+
+/// Dresses `record` as the foe `id` at `at`, as an area does.
+fn dress_foe(app: &mut App, env: &LiveEnv, game: &mut Game, record: &str, id: EntityId, at: Vec3) {
+    use viewer::appearance as ap;
+    let (install, catalog) = (&env.install, &env.catalog);
+    let own = ap::appearance_for_record(install, catalog, record).expect(record);
+    let look = viewer_bodies::AreaLook {
+        skin: ap::skin_colour(install, &own),
+        skin_palette: ap::skin_palette_with_catalog(install, catalog, &own),
+        dyes: ap::look_dyes_with_catalog(install, catalog, &own),
+        face: ap::face_layers(install, &own),
+        weapon_materials: vec![],
+        weapons: Default::default(),
+        prefetched_models: Default::default(),
+        outfit: ap::outfit_for_appearance(install, &own),
+        scale: 1.0,
+        placement: ([0.0; 3], [0.0; 3]),
+    };
+    let spawner = viewer::model::Spawner {
+        name: record.into(),
+        path: record.into(),
+        fqn: record.into(),
+        kind: viewer::model::SpawnerKind::Creature,
+        encounter: None,
+        encounter_instance: None,
+        position: at.to_array(),
+        rotation: fmt_swtor::math::Quat::IDENTITY,
+    };
+    let world = app.world_mut();
+    let out = world.resource_scope(|w, mut meshes: Mut<Assets<Mesh>>| {
+        w.resource_scope(|w, mut materials: Mut<Assets<StandardMaterial>>| {
+            w.resource_scope(|w, mut images: Mut<Assets<Image>>| {
+                viewer_bodies::dress_area_npc(
+                    &mut w.commands(),
+                    game,
+                    install,
+                    catalog,
+                    &spawner,
+                    Some(&look),
+                    &mut Default::default(),
+                    &mut None,
+                    &mut Vec::new(),
+                    &mut Default::default(),
+                    &mut viewer::materials::Library::default(),
+                    &mut meshes,
+                    &mut materials,
+                    &mut images,
+                )
+            })
+        })
+    });
+    world.flush();
+    let viewer_bodies::DressAreaOutcome::Spawned(root) = out else {
+        panic!("{record} is not dressed: {:?}", game.log);
+    };
+    world.entity_mut(root).insert((
+        viewer_bodies::Body(id),
+        FxId(id),
+        Transform::from_translation(at).with_rotation(Quat::from_rotation_y(0.7)),
+    ));
+}
+
+/// Fires real blaster abilities at real dressed bodies, with the jolt option
+/// on, off, and on against a target that dodges. The bolts fly and land in the
+/// engine's own systems. Only the first case may change the pose, and there the
+/// body has to move along the bolt's way and come back.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_17_blaster_bolts_jolt_the_bodies_they_hit() {
+    use viewer_bodies::driven::{BOLT_SPEED, BoltRequest, HIT_DELAY, set_body_weapon};
+    use viewer_bodies::{SkinnedBody, animate_skinned_bodies, attach_drivers};
+    use viewer_fx::bolt_hits::{BoltHits, jolt_bodies, note_results};
+    const DT: f32 = 1.0 / 60.0;
+    const FOE: EntityId = EntityId(1702);
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let foe_at = Vec3::new(0.0, 0.0, -10.0);
+    let muzzle = Vec3::new(0.0, 1.4, 0.0);
+
+    // Where the head is in each frame.
+    let run = |record: &str, name: &str, weapon: (&str, Weapon), jolts: bool, dodged: bool| {
+        let abl = ability_id(name);
+        let plans = load_ability_plans(env, &env.humanoid_table, name, weapon.0);
+        for fx in plans.iter().flat_map(|p| &p.script.effects) {
+            if fx.projectile_speed.is_some() && jolts && !dodged {
+                eprintln!(
+                    "[trace 17] {name} launches {} at {:?}, {:?}",
+                    fx.fx, fx.target_bone, fx.projectile_trajectory
+                );
+            }
+        }
+        set_ability_scripts(abl, plans);
+        set_body_weapon(viewer::PLAYER, weapon.1);
+        let mut app = build_fx_app(env.install.clone());
+        app.init_resource::<Assets<viewer_fx::blaster::BlasterBoltMaterial>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .init_resource::<viewer::state::CutsceneState>()
+            .init_resource::<viewer::Walk>()
+            .init_resource::<viewer_bodies::ClipClock>()
+            .init_resource::<viewer_bodies::driven::DefeatRagdolls>()
+            .init_resource::<BoltHits>()
+            .insert_resource(viewer::state::AreaMaterials {
+                install: env.install.clone(),
+                library: viewer::materials::Library::default(),
+                reported: 0,
+                enabled: false,
+                draw_distance: 0.0,
+                prop_budget: 0,
+                decode_budget: 0,
+                counts: (0, 0, 0),
+                cost: viewer::PassCost::default(),
+                last_report: std::time::Instant::now(),
+                decoding: Default::default(),
+                decoded: Default::default(),
+            })
+            .add_systems(
+                Update,
+                (
+                    note_results,
+                    attach_drivers,
+                    viewer_fx::release_held_hits,
+                    jolt_bodies,
+                )
+                    .chain()
+                    .before(spawn_fx),
+            )
+            .add_systems(
+                Update,
+                (animate_skinned_bodies, viewer_fx::fly_bolts)
+                    .chain()
+                    .after(watch_activations)
+                    .before(end_appearances),
+            );
+        let mut game = empty_game();
+        game.menu.gameplay.bolt_jolts = jolts;
+        let mut me = sim::Unit::new(viewer::PLAYER, 1_000_000, [0; 3], false);
+        me.target = Some(FOE);
+        game.world.units.push(me);
+        game.world
+            .units
+            .push(sim::Unit::new(FOE, 1_000_000_000, [0, 1_000, 0], true));
+        let mut def = sim::AbilityDef::instant(abl, 100, 3_000);
+        def.attack = sim::resolve::Attack::Ranged;
+        def.on_gcd = false;
+        game.world.abilities = vec![def];
+        dress_foe(&mut app, env, &mut game, record, FOE, foe_at);
+        app.insert_resource(game);
+        spawn_camera(&mut app, Vec3::new(6.0, 4.0, 6.0));
+        spawn_actor(&mut app, viewer::PLAYER, muzzle);
+        for _ in 0..30 {
+            step_app(&mut app, DT);
+        }
+        {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            let shot = play::Intent::Use {
+                ability: abl,
+                aim: play::Aim::Target(FOE),
+            };
+            let hit = (0..50).any(|_| {
+                game.world.step(&[(viewer::PLAYER, shot.clone())]);
+                let hits = |e: &sim::Event| matches!(e, sim::Event::Hit { on: FOE, .. });
+                game.world.events.iter().any(hits)
+            });
+            assert!(hit, "{name} never hits");
+            if dodged {
+                game.world.events = vec![sim::Event::Defended {
+                    by: viewer::PLAYER,
+                    on: FOE,
+                    ability: abl,
+                    how: sim::Avoided::Dodge,
+                }];
+            }
+        }
+        let scripted = viewer_bodies::fx::ability_launches_projectile(abl);
+        app.world_mut().resource_mut::<FxCues>().0.push(FxCue {
+            caster: viewer::PLAYER,
+            target: Some(FOE),
+            ability: abl,
+            on_hit: false,
+            ground_pos: None,
+            result: None,
+            part: HitPart::Whole,
+        });
+        caster_action_started(viewer::PLAYER, abl);
+        push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
+        if !scripted {
+            app.world_mut().resource_mut::<Bolts>().0.push(BoltRequest {
+                muzzle: None,
+                fallback_from: muzzle,
+                to: foe_at + Vec3::Y * 1.2,
+                wait_secs: HIT_DELAY,
+                config_id: viewer_fx::blaster::DEFAULT_BLASTER_CONFIG_ID,
+                speed_m: Some(BOLT_SPEED),
+                crystal_color: None,
+                projectile_name: None,
+                caster: Some(viewer::PLAYER),
+                target: Some(FOE),
+                ability: Some(abl),
+                free: None,
+            });
+        }
+        let mut heads = Vec::new();
+        let mut shots = std::collections::BTreeMap::new();
+        for frame in 0..240 {
+            step_app(&mut app, DT);
+            for p in app.world().resource::<ProjectileOracle>().in_flight() {
+                let shot = (
+                    p.projectile_name.clone(),
+                    p.target,
+                    p.position,
+                    p.target_pos,
+                );
+                shots.insert(p.tx_id.0, (frame, shot));
+            }
+            let mut bodies = app.world_mut().query::<&SkinnedBody>();
+            let body = bodies.single(app.world()).expect("the foe's body");
+            let bone = body.set.compiled.head.expect("a head");
+            let at = app.world().get::<GlobalTransform>(body.joints[bone]);
+            heads.push(at.expect("the head's joint").translation());
+        }
+        if jolts && !dodged {
+            eprintln!("[trace 17] {name}: shots, each when last seen: {shots:?}");
+        }
+        caster_action_finished(viewer::PLAYER, true);
+        set_ability_scripts(abl, Vec::new());
+        (heads, scripted)
+    };
+
+    let flurry = ["abl.flurry.", "abl.smuggler."]
+        .iter()
+        .flat_map(|p| env.catalog.names_starting_with(p))
+        .find(|n| n.to_ascii_lowercase().contains("flurry_of_bolts"))
+        .expect("Flurry of Bolts");
+    let mut failed = Vec::new();
+    for record in [
+        "npc.companion.jedi_knight.kira_carsen",
+        "npc.companion.jedi_knight.t7",
+        "npc.blueprints.creature.cat.manka_cat.standard",
+    ] {
+        for (name, weapon) in [
+            ("abl.trooper.hammer_shot", ("rifle", Weapon::Rifle)),
+            ("abl.trooper.full_auto", ("rifle", Weapon::Rifle)),
+            ("abl.smuggler.charged_burst", ("pistol", Weapon::Pistol)),
+            (flurry.as_str(), ("pistol", Weapon::Pistol)),
+        ] {
+            let (still, scripted) = run(record, name, weapon, false, false);
+            let (jolted, _) = run(record, name, weapon, true, false);
+            let (dodged, _) = run(record, name, weapon, true, true);
+            let moves = |heads: &[Vec3]| -> Vec<Vec3> {
+                heads.iter().zip(&still).map(|(a, b)| *a - *b).collect()
+            };
+            let (on, off) = (moves(&jolted), moves(&dodged));
+            let first = on.iter().position(|m| m.length() > 1e-4);
+            let most = on
+                .iter()
+                .copied()
+                .max_by(|a, b| a.length().total_cmp(&b.length()))
+                .unwrap();
+            let after = on.last().unwrap().length();
+            let ghost = off.iter().map(|m| m.length()).fold(0.0, f32::max);
+            eprintln!(
+                "[trace 17] {name} on {record}: scripted={scripted}, starts at {:?} s, moves the head {most:.3?} m, {after:.4} m at the end, {ghost:.4} m when dodged",
+                first.map(|f| f as f32 * DT),
+            );
+            // The bolt flies towards -z.
+            if !(0.005..0.3).contains(&-most.z) || after > 1e-3 || ghost > 1e-4 {
+                failed.push(format!("{name} on {record}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "no good jolt: {failed:?}");
+}

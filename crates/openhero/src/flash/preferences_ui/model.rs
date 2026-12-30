@@ -614,6 +614,7 @@ impl PreferencesDraft {
                 self.draft.require_class_trainer = false;
                 gp.auto_face_target = def.auto_face_target;
                 gp.random_flurry = def.random_flurry;
+                gp.bolt_jolts = def.bolt_jolts;
                 gp.weapon_damage = def.weapon_damage;
                 gp.power_damage = def.power_damage;
                 gp.enemy_damage = def.enemy_damage;

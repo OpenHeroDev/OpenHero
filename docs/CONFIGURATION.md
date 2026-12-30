@@ -26,8 +26,8 @@ OpenHero's own, because the game's numbers are not known.
 
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
 and dismemberment ones are on the Lightsaber Effects page of the Addons tab. The
-damage ones are on the Combat page of the Addons tab, and the others are on the
-Graphics page:
+damage ones and Blaster Hit Jolts are on the Combat page of the Addons tab, and
+the others are on the Graphics page:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
   DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot
@@ -92,6 +92,12 @@ Graphics page:
   once. An enemy that is cut through a leg or the waist always goes limp at
   once.
 
+- **Blaster Hit Jolts** makes a blaster bolt jolt the part of the body it hits.
+  It is off by default. One bolt turns that part by up to 6 degrees, and several
+  bolts together turn it by up to 12 degrees. Each jolt is over after 0.3
+  seconds. A bolt that the target dodges, deflects or blocks causes no jolt. The
+  option changes only how the hit looks. `gameplay.txt` saves it as `bolt_jolts`,
+  which is 0 or 1.
 - **Your Weapon Damage** sets how much damage the player's weapon attacks deal,
   from 50% to 500% of the normal amount. The default is 100%. `gameplay.txt`
   saves it as `weapon_damage`.

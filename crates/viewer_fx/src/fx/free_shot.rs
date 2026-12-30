@@ -108,7 +108,7 @@ fn stands_on_target(fx: &ResolvedFx) -> bool {
 
 /// Whether `caster` holds a gun, in the main hand (slot 2) or in the off hand
 /// (slot 4).
-pub(super) fn holds_gun(caster: EntityId) -> bool {
+pub(crate) fn holds_gun(caster: EntityId) -> bool {
     viewer_bodies::driven::body_weapon_slots(caster)
         .iter()
         .any(|(slot, _)| matches!(slot, 2 | 4))

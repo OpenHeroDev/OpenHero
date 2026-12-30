@@ -8,6 +8,7 @@
 pub mod accum_trails;
 pub mod blaster;
 pub mod body_marks;
+pub mod bolt_hits;
 pub mod distortion;
 pub mod fx;
 pub mod fx_batches;
@@ -48,6 +49,7 @@ impl Plugin for FxPlugin {
             .init_resource::<saber_marks::SaberMarks>()
             .init_resource::<saber_smear::SaberSmears>()
             .init_resource::<body_marks::BodyMarks>()
+            .init_resource::<bolt_hits::BoltHits>()
             .init_resource::<saber_hits::SaberHits>()
             .init_resource::<viewer_bodies::held_hits::HeldHits>()
             .init_resource::<fx::FxCues>()
@@ -66,6 +68,7 @@ impl Plugin for FxPlugin {
                 (
                     (
                         release_held_hits,
+                        bolt_hits::jolt_bodies,
                         fx::cue_cover_effects,
                         fx::spawn_fx,
                         fx::watch_activations,
@@ -141,8 +144,12 @@ pub fn release_held_hits(
     mut cues: ResMut<fx::FxCues>,
     mut asks: ResMut<viewer_bodies::driven::Asks>,
     mut sounds: ResMut<viewer_bodies::driven::CombatSoundQueue>,
+    (mut bolts, game): (ResMut<bolt_hits::BoltHits>, Option<Res<Game>>),
 ) {
     let landed = oracle.drain_impacts();
+    if let Some(game) = game.filter(|g| g.menu.gameplay.bolt_jolts) {
+        bolts.land(&landed, &game);
+    }
     if hits.is_empty() && !hits.has_arrivals() && landed.is_empty() {
         return;
     }

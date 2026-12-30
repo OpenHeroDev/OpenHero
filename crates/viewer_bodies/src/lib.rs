@@ -18,6 +18,7 @@ pub mod dismember;
 pub mod driven;
 pub mod fx;
 pub mod held_hits;
+pub mod jolt;
 
 use bevy::prelude::*;
 use play::EntityId;
@@ -7954,6 +7955,7 @@ pub struct OwnPoseJob {
     driving_active: bool,
     has_look_at: bool,
     needs_world: bool,
+    jolted: bool,
 }
 
 #[doc(hidden)]
@@ -9151,8 +9153,12 @@ pub fn animate_skinned_bodies(
         let needs_world = !body.cloth.is_empty();
         let driving_active = driving && driven.as_deref().is_some_and(|d| d.has_active_layers());
         // A face is one body's own, so its pose is too.
+        let jolted = driven.as_deref().is_some_and(|d| {
+            d.jolts.active(time.elapsed_secs())
+                && d.pose.as_ref().is_none_or(|p| p.ragdoll.is_none())
+        });
         let use_body_scratch =
-            body.cutscene_anim.is_active() || has_look_at || driving_active || has_face;
+            body.cutscene_anim.is_active() || has_look_at || driving_active || has_face || jolted;
         if use_body_scratch {
             if driving_active && let (Some(d), Some(install)) = (driven.as_deref(), install) {
                 d.prewarm_clips(&mut bank, install, &set);
@@ -9164,6 +9170,7 @@ pub fn animate_skinned_bodies(
                     driving_active,
                     has_look_at,
                     needs_world,
+                    jolted,
                 },
             );
             write_jobs.push(WritePoseJob {
@@ -9222,6 +9229,7 @@ pub fn animate_skinned_bodies(
         static POSE_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let pose_log =
             *POSE_LOG.get_or_init(|| std::env::var("OPENHERO_POSE_LOG").is_ok_and(|v| v == "1"));
+        let clock_secs = time.elapsed_secs();
         bodies.par_iter_mut().for_each(
             |(
                 entity,
@@ -9466,6 +9474,18 @@ pub fn animate_skinned_bodies(
                         ik_changed = true;
                     }
                     if ik_changed && job.needs_world {
+                        viewer::blend::world_from_transforms_into(
+                            &body.scratch.places,
+                            &mut body.scratch.world,
+                        );
+                    }
+                }
+                if job.jolted
+                    && let Some(d) = driven.as_deref_mut()
+                {
+                    d.jolts
+                        .apply(&set.compiled, &mut body.scratch.places, clock_secs);
+                    if job.needs_world {
                         viewer::blend::world_from_transforms_into(
                             &body.scratch.places,
                             &mut body.scratch.world,

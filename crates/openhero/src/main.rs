@@ -1049,6 +1049,7 @@ fn main() {
         FixedUpdate,
         (
             viewer_fx::body_marks::note_strikes,
+            viewer_fx::bolt_hits::note_results,
             viewer_bodies::dismember::note_kills,
             action_hud::note_events,
         )

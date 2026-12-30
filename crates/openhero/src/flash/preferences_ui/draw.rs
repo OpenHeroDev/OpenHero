@@ -1457,6 +1457,17 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 ("Require Class Trainer", BoolId::RequireClassTrainer, true),
             ],
         );
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Blaster Hit Jolts",
+                BoolId::BoltJolts,
+                true,
+                "A blaster bolt that hits a character jolts the part of the body it strikes. This changes only how the hit looks.",
+            )],
+        );
     });
     section_card(parent, ctx, "DAMAGE", |card| {
         note(

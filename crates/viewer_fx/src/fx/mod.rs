@@ -11,6 +11,7 @@ mod blade;
 mod blade_ready;
 mod cover_fx;
 mod free_shot;
+pub(crate) use free_shot::holds_gun;
 mod graph;
 mod lightning;
 mod materials;
