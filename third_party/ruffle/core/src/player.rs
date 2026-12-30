@@ -1146,6 +1146,12 @@ impl Player {
         self.renderer.invalidate_frame();
     }
 
+    /// OpenHero patch: has the next `render` compare the stage with what was
+    /// drawn last. Unlike `request_render`, it draws only what changed.
+    pub fn ask_for_frame(&mut self) {
+        self.needs_render = true;
+    }
+
     pub fn background_color(&mut self) -> Option<Color> {
         self.mutate_with_update_context(|context| context.stage.background_color())
     }

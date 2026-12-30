@@ -384,8 +384,9 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
     }
 
     /// OpenHero patch: remembers that the texture of `handle` gets new pixels,
-    /// so that the next frame draws everything again that uses it.
-    fn note_written(&mut self, handle: &BitmapHandle) {
+    /// so that the next frame draws everything again that uses it. A host that
+    /// writes into a texture itself calls this, and `Player::ask_for_frame`.
+    pub fn note_written(&mut self, handle: &BitmapHandle) {
         // The next frame draws everything already.
         if self.drawn_frame.is_none() {
             return;

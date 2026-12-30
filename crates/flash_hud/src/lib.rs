@@ -2503,15 +2503,18 @@ impl FlashHud {
             let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
                 return 0;
             };
+            let mut handles = Vec::new();
             for image in live {
                 let targets: Vec<wgpu::Texture> = player.mutate_with_update_context(|ctx| {
                     let list = ctx.external_interface.rtt_bitmap_list(&image.address);
                     list.iter()
                         .map(|bitmap| {
                             let handle = bitmap.bitmap_handle(ctx.gc_context, &mut *ctx.renderer);
-                            ruffle_render_wgpu::as_texture(&handle)
+                            let texture = ruffle_render_wgpu::as_texture(&handle)
                                 .wgpu_texture()
-                                .clone()
+                                .clone();
+                            handles.push(handle);
+                            texture
                         })
                         .collect()
                 });
@@ -2524,7 +2527,15 @@ impl FlashHud {
                 }
             }
             if written > 0 {
-                player.request_render();
+                // Only the places that show these pictures are drawn again.
+                if let Some(renderer) = hud_renderer(&mut player) {
+                    for handle in &handles {
+                        renderer.note_written(handle);
+                    }
+                    player.ask_for_frame();
+                } else {
+                    player.request_render();
+                }
             }
         }
         if written == 0 {
