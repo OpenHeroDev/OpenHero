@@ -1317,7 +1317,8 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_bolt_does_not_glow_twice() {
+    fn bolts_are_drawn_again_after_a_change_of_area() {
+        let mut world = World::new();
         let mut sys = BlasterBatchSystem::default();
         let mut oracle = ProjectileOracle::default();
         sys.fire_bolt(
