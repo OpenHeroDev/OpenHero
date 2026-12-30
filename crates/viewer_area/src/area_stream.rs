@@ -3891,7 +3891,7 @@ fn add_platforms(
             .cloned()
             .collect();
         let collider: Option<usize> = collision.add_platform(
-            swtor_world::collision::from_model_skipping(&placed.model, &passable),
+            swtor_world::collision::faces_of_model(&placed.model, &passable),
             platform.path.clone(),
             platform.local,
             fmt_swtor::math::V3::from_array(placed.scale),

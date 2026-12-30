@@ -41,6 +41,7 @@ pub mod sampler;
 pub mod scripted_items;
 pub mod sfx;
 pub mod skin;
+pub mod sparks;
 pub mod spawners;
 pub mod starting_items;
 pub mod terrain;

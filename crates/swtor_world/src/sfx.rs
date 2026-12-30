@@ -1066,6 +1066,11 @@ impl SoundsetPackages {
         self.metal.insert(sound_package.trim().to_ascii_lowercase());
     }
 
+    /// Whether the table has not been read.
+    pub fn is_empty(&self) -> bool {
+        self.by_spec.is_empty() && self.metal.is_empty()
+    }
+
     /// Whether a character with `sound_package` sounds like metal when it is hit,
     /// as a droid does.
     pub fn is_metal(&self, sound_package: &str) -> bool {
