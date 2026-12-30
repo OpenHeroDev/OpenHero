@@ -2,8 +2,9 @@ use crate::backend::RenderTargetMode;
 use crate::buffer_pool::{AlwaysCompatible, PoolEntry, TexturePool};
 use crate::descriptors::Descriptors;
 use crate::globals::Globals;
+use crate::surface::region::Region;
 use crate::utils::run_copy_pipeline;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -196,9 +197,15 @@ pub struct CommandTarget {
     depth: OnceCell<StencilBuffer>,
     globals: Arc<Globals>,
     size: wgpu::Extent3d,
+    /// OpenHero patch: the part of the stage this target covers. It is as large
+    /// as `size`.
+    region: Region,
     format: wgpu::TextureFormat,
     sample_count: u32,
     color_needs_clear: OnceCell<bool>,
+    /// OpenHero patch: whether the frame buffer was drawn to since the resolve
+    /// buffer was filled from it.
+    resolve_is_stale: Cell<bool>,
     render_target_mode: RenderTargetMode,
 }
 
@@ -212,7 +219,39 @@ impl CommandTarget {
         render_target_mode: RenderTargetMode,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Self {
-        let globals = pool.get_globals(descriptors, size.width, size.height);
+        Self::new_for_region(
+            descriptors,
+            pool,
+            size,
+            Region::whole(size),
+            format,
+            sample_count,
+            render_target_mode,
+            encoder,
+        )
+    }
+
+    /// OpenHero patch: a target that covers only `region` of a stage of the
+    /// size `stage`. Commands are still given in stage pixels. Only
+    /// `RenderTargetMode::FreshWithColor` can have a region that is not the
+    /// whole stage, because the other modes start from a texture of that size.
+    #[expect(clippy::too_many_arguments)]
+    pub fn new_for_region(
+        descriptors: &Descriptors,
+        pool: &mut TexturePool,
+        stage: wgpu::Extent3d,
+        region: Region,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        render_target_mode: RenderTargetMode,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Self {
+        debug_assert!(
+            region == Region::whole(stage)
+                || matches!(render_target_mode, RenderTargetMode::FreshWithColor(_))
+        );
+        let size = region.size();
+        let globals = pool.get_globals(descriptors, stage, region);
 
         let mut make_pooled_frame_buffer = || {
             FrameBuffer::new(
@@ -301,9 +340,11 @@ impl CommandTarget {
             depth: OnceCell::new(),
             globals,
             size,
+            region,
             format,
             sample_count,
             color_needs_clear: OnceCell::new(),
+            resolve_is_stale: Cell::new(false),
             render_target_mode,
         }
     }
@@ -314,6 +355,11 @@ impl CommandTarget {
 
     pub fn height(&self) -> u32 {
         self.size.height
+    }
+
+    /// OpenHero patch: the part of the stage this target covers.
+    pub fn region(&self) -> Region {
+        self.region
     }
 
     pub fn ensure_cleared(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -348,6 +394,7 @@ impl CommandTarget {
         {
             load = wgpu::LoadOp::Clear(clear_color);
         }
+        self.resolve_is_stale.set(false);
         Some(wgpu::RenderPassColorAttachment {
             view: self.frame_buffer.view(),
             resolve_target: self.resolve_buffer.as_ref().map(|b| b.view()),
@@ -357,6 +404,28 @@ impl CommandTarget {
             },
             depth_slice: None,
         })
+    }
+
+    /// OpenHero patch: like `color_attachments`, but the pass does not fill the
+    /// resolve buffer. `resolve_if_stale` has to be called before that is read.
+    pub fn unresolved_color_attachments(&self) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+        let attachment = self.color_attachments();
+        self.resolve_is_stale.set(self.resolve_buffer.is_some());
+        attachment.map(|attachment| wgpu::RenderPassColorAttachment {
+            resolve_target: None,
+            ..attachment
+        })
+    }
+
+    /// OpenHero patch: fills the resolve buffer if a pass left that out.
+    pub fn resolve_if_stale(&self, encoder: &mut wgpu::CommandEncoder) {
+        if self.resolve_is_stale.get() {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: create_debug_label!("Resolving command target").as_deref(),
+                color_attachments: &[self.color_attachments()],
+                ..Default::default()
+            });
+        }
     }
 
     pub fn sample_count(&self) -> u32 {
@@ -404,6 +473,7 @@ impl CommandTarget {
             )
         });
         self.ensure_cleared(encoder);
+        self.resolve_if_stale(encoder);
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: self
@@ -422,6 +492,43 @@ impl CommandTarget {
                 aspect: Default::default(),
             },
             self.frame_buffer.size(),
+        );
+        blend_buffer
+    }
+
+    /// OpenHero patch: a copy of what `region` of the stage looks like now. The
+    /// region has to lie within the one this target covers.
+    pub fn copy_region(
+        &self,
+        region: Region,
+        descriptors: &Descriptors,
+        pool: &mut TexturePool,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> BlendBuffer {
+        let blend_buffer = BlendBuffer::new(
+            descriptors,
+            region.size(),
+            self.format,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
+            pool,
+        );
+        self.ensure_cleared(encoder);
+        self.resolve_if_stale(encoder);
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: self.color_texture(),
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: region.x - self.region.x,
+                    y: region.y - self.region.y,
+                    z: 0,
+                },
+                aspect: Default::default(),
+            },
+            blend_buffer.texture().as_image_copy(),
+            region.size(),
         );
         blend_buffer
     }

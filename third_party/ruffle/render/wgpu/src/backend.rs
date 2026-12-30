@@ -5,6 +5,7 @@ use crate::filters::FilterSource;
 use crate::mesh::{CommonGradient, Mesh, PendingDraw};
 use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::surface::buffers::ChunkBuffers;
+use crate::surface::region::regions_enabled;
 use crate::surface::{LayerRef, Surface};
 use crate::target::{MaybeOwnedBuffer, TextureTarget};
 use crate::target::{RenderTargetFrame, TextureBufferInfo};
@@ -85,6 +86,15 @@ const OFFSCREEN_POOL_BUDGET: u64 = 256 * 1024 * 1024;
 /// OpenHero patch: the longest a frame waits for that memory to come free.
 const OFFSCREEN_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// OpenHero patch: the bytes per stage pixel that the frame's texture pool may
+/// hold in sizes the last frame did not use. It is enough for the textures of
+/// one frame of the whole stage with 8 samples a pixel, so drawing a small part
+/// does not throw those away.
+const IDLE_POOL_BYTES_PER_PIXEL: u64 = 48;
+
+/// OpenHero patch: the least that budget comes to, for a small stage.
+const IDLE_POOL_MIN_BUDGET: u64 = 64 * 1024 * 1024;
+
 pub struct WgpuRenderBackend<T: RenderTarget> {
     pub(crate) descriptors: Arc<Descriptors>,
     target: T,
@@ -120,6 +130,9 @@ pub struct WgpuRenderBackend<T: RenderTarget> {
     /// OpenHero patch: where the next drawn frame notes when the GPU began and
     /// finished it. See `time_next_frame`.
     frame_timer: Option<wgpu::QuerySet>,
+    /// OpenHero patch: whether a frame may use targets smaller than the stage.
+    /// See `set_full_redraw`.
+    uses_regions: bool,
 }
 
 impl WgpuRenderBackend<SwapChainTarget> {
@@ -282,6 +295,15 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         self.frame_timer.is_some()
     }
 
+    /// OpenHero patch: with `full`, a frame and its blend layers are drawn into
+    /// textures of the size of the stage, as Ruffle does. Otherwise they only
+    /// cover what is drawn. The environment variable `OPENHERO_HUD_FULL_REDRAW`
+    /// sets how a backend starts out. The picture is the same either way.
+    pub fn set_full_redraw(&mut self, full: bool) {
+        self.uses_regions = !full;
+        self.drawn_frame = None;
+    }
+
     /// OpenHero patch: how much of the picture was drawn since this was asked
     /// last, or `None` when no frame was drawn.
     pub fn take_drawn_frame(&mut self) -> Option<DrawnFrame> {
@@ -382,6 +404,7 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
             frame_was_drawn: false,
             drawn_part: None,
             frame_timer: None,
+            uses_regions: regions_enabled(),
         })
     }
 
@@ -459,6 +482,23 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
         let lyon_mesh =
             self.shape_tessellator
                 .tessellate_shape_with_scale(shape, bitmap_source, scale);
+        // OpenHero patch: a stroke can reach outside the bounds the movie gives,
+        // and a command is left out by these bounds. So they are taken from
+        // what is really drawn.
+        let bounds = lyon_mesh
+            .draws
+            .iter()
+            .flat_map(|draw| &draw.vertices)
+            .map(|vertex| [vertex.x, vertex.y, vertex.x, vertex.y])
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+            .unwrap_or(bounds);
 
         let mut draws = Vec::with_capacity(lyon_mesh.draws.len());
         let mut uniform_buffer = BufferBuilder::new(
@@ -877,6 +917,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         }
 
         self.surface.set_damage_rect(effective_damage);
+        self.surface.set_uses_regions(self.uses_regions);
         self.surface.draw_commands_and_copy_to(
             frame_output.view(),
             RenderTargetMode::FreshWithColor(wgpu::Color {
@@ -908,6 +949,11 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
         self.active_frame
             .submit_for_target(&self.descriptors, &self.target, frame_output);
         self.offscreen_texture_pool = TexturePool::new();
+        if self.uses_regions {
+            let pixels = u64::from(target_w) * u64::from(target_h);
+            self.texture_pool
+                .end_frame((pixels * IDLE_POOL_BYTES_PER_PIXEL).max(IDLE_POOL_MIN_BUDGET));
+        }
         self.profiler
             .end_frame()
             .expect("Frame should end successfully");
@@ -1667,7 +1713,7 @@ mod offscreen_pool_tests {
         let mut prev = CommandList::new();
         prev.draw_rect(
             Color::RED,
-            Matrix::create_box(
+            Matrix::create_box_with_rotation(
                 10.0,
                 10.0,
                 0.0,
@@ -1677,7 +1723,7 @@ mod offscreen_pool_tests {
         );
         prev.draw_rect(
             Color::BLUE,
-            Matrix::create_box(
+            Matrix::create_box_with_rotation(
                 10.0,
                 10.0,
                 0.0,
@@ -1689,7 +1735,7 @@ mod offscreen_pool_tests {
         let mut curr = CommandList::new();
         curr.draw_rect(
             Color::RED,
-            Matrix::create_box(
+            Matrix::create_box_with_rotation(
                 10.0,
                 10.0,
                 0.0,
@@ -1699,7 +1745,7 @@ mod offscreen_pool_tests {
         );
         curr.draw_rect(
             Color::GREEN,
-            Matrix::create_box(
+            Matrix::create_box_with_rotation(
                 10.0,
                 10.0,
                 0.0,
@@ -1787,7 +1833,9 @@ fn compute_damage_rect(
     Some([x0, y0, w, h])
 }
 
-fn accumulate_command_bounds(
+/// Adds the bounds of what a command draws to `out`, in stage pixels and `pad`
+/// pixels larger. Answers `false` when they cannot be told.
+pub(crate) fn accumulate_command_bounds(
     cmd: &ruffle_render::commands::Command,
     pad: f32,
     out: &mut Option<[f32; 4]>,
@@ -1800,24 +1848,27 @@ fn accumulate_command_bounds(
                 return false;
             }
             let mesh = crate::mesh::as_mesh(shape);
-            merge_transformed_rect(transform.matrix, mesh.bounds, pad, out);
-            true
+            merge_transformed_rect(transform.matrix, mesh.bounds, pad, out)
         }
         Command::RenderBitmap {
-            transform, region, ..
+            transform,
+            region,
+            pixel_snapping,
+            ..
         } => {
             if transform.tz != 0.0 || transform.perspective_projection.is_some() {
                 return false;
             }
             let rect = [0.0, 0.0, region.width() as f32, region.height() as f32];
-            merge_transformed_rect(transform.matrix, rect, pad, out);
-            true
+            // OpenHero patch: the picture is drawn where it is snapped to.
+            let mut matrix = transform.matrix;
+            pixel_snapping.apply(&mut matrix);
+            merge_transformed_rect(matrix, rect, pad, out)
         }
         Command::DrawRect { matrix, .. }
         | Command::DrawLine { matrix, .. }
         | Command::DrawLineRect { matrix, .. } => {
-            merge_transformed_rect(*matrix, [0.0, 0.0, 1.0, 1.0], pad, out);
-            true
+            merge_transformed_rect(*matrix, [0.0, 0.0, 1.0, 1.0], pad, out)
         }
         Command::Blend(sub, _) => {
             // Filters and blend layers can expand past geometry edges (glow/drop-shadow).
@@ -1845,12 +1896,13 @@ fn accumulate_command_bounds(
     }
 }
 
+/// Answers `false`, and adds nothing, when a corner has no finite place.
 fn merge_transformed_rect(
     matrix: ruffle_render::matrix::Matrix,
     rect: [f32; 4],
     pad: f32,
     out: &mut Option<[f32; 4]>,
-) {
+) -> bool {
     let [x0, y0, x1, y1] = rect;
     let tx = matrix.tx.to_pixels() as f32;
     let ty = matrix.ty.to_pixels() as f32;
@@ -1868,7 +1920,7 @@ fn merge_transformed_rect(
         max_y = max_y.max(py);
     }
     if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
-        return;
+        return false;
     }
     let next = [min_x - pad, min_y - pad, max_x + pad, max_y + pad];
     *out = Some(match *out {
@@ -1880,4 +1932,5 @@ fn merge_transformed_rect(
         ],
         None => next,
     });
+    true
 }

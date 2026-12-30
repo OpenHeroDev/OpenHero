@@ -7,6 +7,7 @@ use crate::surface::Surface;
 use crate::surface::buffers::{ChunkBufferBuilder, ChunkBuffers, DrawOffsets, DrawVertices};
 use crate::surface::chunk::{Chunk, ChunkBlendMode, DrawCommand};
 use crate::surface::mask::{MaskMode, MaskState};
+use crate::surface::region::{ContentBounds, Region, content_bounds, is_outside};
 use crate::surface::target::{CommandTarget, PoolOrArcTexture};
 use crate::{Descriptors, PosUvVertex, as_texture};
 use ruffle_render::backend::ShapeHandle;
@@ -56,6 +57,16 @@ pub fn execute_blends<'a, 'encoder, 'global: 'encoder>(
         texture_pool,
     )
     .execute_blends(commands);
+}
+
+/// OpenHero patch: places a square of one pixel over `region` of the stage.
+fn region_matrix(region: Region) -> Matrix {
+    Matrix::create_box(
+        region.width as f32,
+        region.height as f32,
+        Twips::from_pixels_i32(region.x as i32),
+        Twips::from_pixels_i32(region.y as i32),
+    )
 }
 
 struct WgpuCommandHandler<'a, 'encoder, 'global: 'encoder> {
@@ -119,6 +130,12 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
     }
 
     fn flush_current(&mut self) {
+        // OpenHero patch: a target of many chunks is only resolved when it is
+        // read. `Surface::draw_commands_in` makes sure of that at the end.
+        self.flush(!self.surface.uses_regions());
+    }
+
+    fn flush(&mut self, resolve: bool) {
         if self.current.is_empty() {
             return;
         }
@@ -141,18 +158,48 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
             self.draw_encoder,
             self.nearest_layer,
             self.texture_pool,
+            resolve,
         );
+    }
+
+    /// OpenHero patch: a layer's surface, for a stage as large as this one's.
+    fn layer_surface(&self) -> Surface {
+        let stage = self.surface.size();
+        let mut surface = Surface::new(
+            self.descriptors,
+            self.surface.quality(),
+            stage.width,
+            stage.height,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        surface.set_uses_regions(self.surface.uses_regions());
+        surface
+    }
+
+    /// OpenHero patch: the part of the stage a layer has to cover, or `None`
+    /// when it would change nothing in this target.
+    fn layer_region(&self, content: impl FnOnce() -> ContentBounds) -> Option<Region> {
+        let within = self.target.region();
+        if self.surface.uses_regions() {
+            content().region(within)
+        } else {
+            Some(within)
+        }
     }
 
     /// Streams every command to `self.target`, flushing blends immediately so
     /// temporary textures return to `self.texture_pool` right away.
     fn execute_blends(&mut self, commands: &CommandList) {
         self.execute_command_list(commands);
-        self.flush_current();
+        self.flush(true);
     }
 
     fn execute_command_list(&mut self, commands: &CommandList) {
         for command in &commands.commands {
+            // OpenHero patch: what lies outside the target is not submitted.
+            if self.surface.uses_regions() && is_outside(command, self.target.region()) {
+                continue;
+            }
             match command {
                 Command::RenderBitmap {
                     bitmap,
@@ -190,13 +237,6 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
     }
 
     fn blend_ref(&mut self, commands: &CommandList, blend_mode: &RenderBlendMode) {
-        let surface = Surface::new(
-            self.descriptors,
-            self.surface.quality(),
-            self.target.width(),
-            self.target.height(),
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
         let target_layer = if let RenderBlendMode::Builtin(BlendMode::Layer) = blend_mode {
             LayerRef::Current
         } else {
@@ -218,14 +258,30 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
             blend_type
         };
 
+        let clear_color = blend_type.default_color();
+        let region = self.layer_region(|| {
+            // A PixelBender shader may change any pixel, and so may a layer
+            // that does not start out transparent.
+            if matches!(blend_type, BlendType::Shader(_)) || clear_color != wgpu::Color::TRANSPARENT
+            {
+                ContentBounds::Unknown
+            } else {
+                content_bounds(commands)
+            }
+        });
+        let Some(region) = region else {
+            return;
+        };
+        let surface = self.layer_surface();
+
         if matches!(blend_type, BlendType::Complex(_) | BlendType::Shader(_))
             || matches!(target_layer, LayerRef::Parent(_))
         {
             self.flush_current();
         }
 
-        let clear_color = blend_type.default_color();
-        let sub_target = surface.draw_commands(
+        let sub_target = surface.draw_commands_in(
+            region,
             RenderTargetMode::FreshWithColor(clear_color),
             self.descriptors,
             self.meshes,
@@ -241,7 +297,7 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
         match blend_type {
             BlendType::Trivial(blend_mode) => {
                 let transform = Transform {
-                    matrix: Matrix::scale(sub_target.width() as f32, sub_target.height() as f32),
+                    matrix: region_matrix(region),
                     tz: 0.0,
                     color_transform: Default::default(),
                     perspective_projection: None,
@@ -289,6 +345,7 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
                 };
                 let chunk = Chunk::Blend {
                     texture: sub_target.take_color_texture(),
+                    region,
                     blend_mode: chunk_blend_mode,
                     needs_stencil: self.mask_state.count > 0,
                 };
@@ -302,6 +359,7 @@ impl<'a, 'encoder, 'global: 'encoder> WgpuCommandHandler<'a, 'encoder, 'global> 
                     self.draw_encoder,
                     self.nearest_layer,
                     self.texture_pool,
+                    !self.surface.uses_regions(),
                 );
                 self.needs_stencil = self.mask_state.count > 0;
             }
@@ -610,15 +668,17 @@ impl CommandHandler for WgpuCommandHandler<'_, '_, '_> {
 
 impl WgpuCommandHandler<'_, '_, '_> {
     fn render_alpha_mask_ref(&mut self, maskee_commands: &CommandList, mask_commands: &CommandList) {
-        let surface = Surface::new(
-            self.descriptors,
-            self.surface.quality(),
-            self.target.width(),
-            self.target.height(),
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
+        // OpenHero patch: only pixels that both layers color are drawn.
+        let region = self.layer_region(|| {
+            content_bounds(maskee_commands).intersection(content_bounds(mask_commands))
+        });
+        let Some(region) = region else {
+            return;
+        };
+        let surface = self.layer_surface();
 
-        let maskee = surface.draw_commands(
+        let maskee = surface.draw_commands_in(
+            region,
             RenderTargetMode::FreshWithColor(wgpu::Color::TRANSPARENT),
             self.descriptors,
             self.meshes,
@@ -630,10 +690,11 @@ impl WgpuCommandHandler<'_, '_, '_> {
             self.texture_pool,
         );
         maskee.ensure_cleared(self.draw_encoder);
-        let matrix = Matrix::scale(maskee.width() as f32, maskee.height() as f32);
+        let matrix = region_matrix(region);
         let maskee = maskee.take_color_texture();
 
-        let mask = surface.draw_commands(
+        let mask = surface.draw_commands_in(
+            region,
             RenderTargetMode::FreshWithColor(wgpu::Color::TRANSPARENT),
             self.descriptors,
             self.meshes,

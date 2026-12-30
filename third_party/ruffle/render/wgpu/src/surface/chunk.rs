@@ -2,6 +2,7 @@ use crate::blend::{ComplexBlend, TrivialBlend};
 use crate::pipelines::Pipelines;
 use crate::surface::buffers::{ChunkBufferBuilder, ChunkBuffers, DrawOffsets};
 use crate::surface::mask::MaskState;
+use crate::surface::region::Region;
 use crate::surface::target::PoolOrArcTexture;
 use ruffle_render::pixel_bender::PixelBenderShaderHandle;
 
@@ -13,6 +14,8 @@ pub enum Chunk {
     },
     Blend {
         texture: PoolOrArcTexture,
+        /// OpenHero patch: the part of the stage that `texture` covers.
+        region: Region,
         blend_mode: ChunkBlendMode,
         needs_stencil: bool,
     },

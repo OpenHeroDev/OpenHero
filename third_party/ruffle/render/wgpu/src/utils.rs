@@ -233,9 +233,15 @@ pub fn run_copy_pipeline(
         sample_count,
         encoder,
         None,
+        None,
     );
 }
 
+/// OpenHero patch: `scissor` limits the copy to a part of the output, which
+/// keeps its picture everywhere else. `viewport` says which part of the output
+/// the whole input covers, and without it the input covers all of it. Both are
+/// `[x, y, w, h]` in pixels of the output.
+#[expect(clippy::too_many_arguments)]
 pub fn run_copy_pipeline_with_scissor(
     descriptors: &Descriptors,
     format: wgpu::TextureFormat,
@@ -244,6 +250,7 @@ pub fn run_copy_pipeline_with_scissor(
     sample_count: u32,
     encoder: &mut CommandEncoder,
     scissor: Option<[u32; 4]>,
+    viewport: Option<[u32; 4]>,
 ) {
     let copy_bind_group = descriptors
         .device
@@ -290,6 +297,9 @@ pub fn run_copy_pipeline_with_scissor(
 
     render_pass.set_pipeline(&pipeline);
     render_pass.set_bind_group(2, &copy_bind_group, &[]);
+    if let Some([x, y, w, h]) = viewport {
+        render_pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+    }
     if let Some([x, y, w, h]) = scissor {
         render_pass.set_scissor_rect(x, y, w, h);
     }
