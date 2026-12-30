@@ -217,6 +217,8 @@ The block or the aim starts again after a stun or a roll if the button is still 
 - An object that would turn the player away, such as one of another mission, is skipped. With nothing else in reach, the key says why the object cannot be used. A locked door is skipped without a message.
 - A small yellow key hangs over the thing that the key would use. It is just above the nameplate, or where a nameplate would be. It shows the gamepad button after a gamepad was used. "Key Over What You Can Use" in Preferences turns it off.
 - With nothing in reach, the key answers a holocomm call that is waiting. This works in every combat style, but not in combat, when SWTOR also dims the call button.
+- Flags, ground markers and invisible aiming points are decorations. The key never uses them, unless a mission asks for it.
+- "Interact Key Also Takes Cover" in Preferences lets this key take cover too. It is off by default and works in the action camera only. While the player looks at a cover spot, is in combat or is in cover, the key uses only what the crosshair is on. With nothing there it does what the cover key does. At any other time it works as described above, and it does not make the character crouch. The cover spot's marker names the Interact key when that key would take the spot.
 - The classic camera has no key marker. It keeps SWTOR's order, in which the NPC the player clicked comes first.
 
 ### Mouse and windows
@@ -318,7 +320,7 @@ A survey of 17 areas found about 258,000 of them. The largest area has about 106
 - One unit in the area files is 10 m. The simulation counts in centimetres.
 - The protected front of a spot is the point's own negative z direction. Three checks on the data agree on this.
 - The width is centred on the spot. The character goes to the nearest place along it.
-- The height of the edge is kept for the marker's label and for picking a spot with the crosshair. The simulation does not use it.
+- The height of the edge is kept for the height of the cover key's marker and for picking a spot with the crosshair. The simulation does not use it.
 - Exact duplicates are dropped and the list is sorted, so each spot has the same number every time the area loads.
 - The spots are loaded with the area and cleared when the player leaves it.
 - A grid of 10 m squares keeps the search fast.
@@ -337,7 +339,8 @@ The `cover_points` example in `crates/cli` prints an area's points and the spots
 
 ### Taking cover
 
-- In the action camera, a gold marker on the ground shows the spot under the crosshair, with the cover key beside it. The key sends the character to that spot, also from another spot.
+- In the action camera, a gold marker on the ground shows the spot under the crosshair. The player's cover key hangs over the spot on a small yellow key, which looks like the Interact key's marker. Pressing it sends the character to that spot, also from another spot. The small key is hidden while the character is in cover, and when nothing is bound to taking cover.
+- The Interact key's marker does not hang over a mission object within 3 m of the marked cover, or of the character in cover. Chests, terminals, doors, corpses and people keep it.
 - Without a marked spot, the key leaves cover, or crouches in place.
 - In the other styles, the key takes the nearest spot that can be reached, crouches when there is none, and leaves cover when the character is in it.
 - The marker picks spots within about 12 degrees of the crosshair. A marked spot stays marked up to about 15 degrees. Another spot has to be about 3 degrees better to take over.
@@ -401,7 +404,7 @@ It is on the Combat page of the Addons tab in Preferences.
 ## Saved settings and existing players
 
 The switches are saved in `gameplay.txt` under the names in the table above. The value 1 means on and 0 means off.
-The other new names are `action_ground_on_target`, `ability_wheel` and `ability_wheel_slow`.
+The other new names are `action_ground_on_target`, `ability_wheel`, `ability_wheel_slow` and `action_interact_covers`.
 
 - **A player who already used the action style** had all of its rules before the switches existed. When the saved style is Action and the file names none of the ten rules, OpenHero turns on "Action camera with all extras".
 - **Every other player** gets the "Action camera" preset. Switching style saves the play settings before the style, so a player who tries the action style for the first time is not mistaken for an older one.

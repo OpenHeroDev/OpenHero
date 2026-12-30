@@ -232,6 +232,7 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
         .to_bits()
         .hash(&mut h);
     g.menu.gameplay.action_interact_prompt.hash(&mut h);
+    g.menu.gameplay.action_interact_covers.hash(&mut h);
     g.menu.gameplay.action_minimal_hud.hash(&mut h);
     g.menu.gameplay.action_top_compass.hash(&mut h);
     g.menu.gameplay.loadout_name().hash(&mut h);

@@ -1145,12 +1145,14 @@ pub fn mission_objects_usable(
     for item in &mut g.interactables {
         // A mission's own speeder, cargo or databank is used as its other
         // objects are: only by its name does it look like a taxi or a bank.
+        // The same goes for a decoration that a mission has the player use.
         if matches!(
             item.kind,
             play::interact::InteractableKind::Taxi
                 | play::interact::InteractableKind::CargoHold
                 | play::interact::InteractableKind::Mailbox
                 | play::interact::InteractableKind::Vendor
+                | play::interact::InteractableKind::Decoration
         ) && !item.record.contains(".taxi.")
             && !missions.talks(&item.record).is_empty()
         {
@@ -1533,7 +1535,9 @@ fn crosshair_target(
         }
         Pick::Interactable(i) => {
             // The list can have changed since the crosshair was looked at.
-            let item = g.interactables.get(i).filter(|item| item.id == hover.id)?;
+            let item = g.interactables.get(i).filter(|item| {
+                item.id == hover.id && item.kind != play::interact::InteractableKind::Decoration
+            })?;
             (hover.distance_m <= item.reach_m && !item.restricted && !item.phased_out).then(|| {
                 let refused = object_use::refusal(g, placeables, item.id).is_some();
                 (InteractTarget::Object(i), refused)
@@ -1590,10 +1594,15 @@ fn target_in_reach(
     taxis: bool,
 ) -> Option<InteractTarget> {
     if g.rig.mode == Mode::Action {
+        let covers = interact_covers(g);
         return crosshair_target(g, placeables, over, taxis)
-            .filter(|(_, refused)| !refused)
+            .filter(|(target, refused)| !refused && !(covers && only_cover(g, *target)))
             .map(|(target, _)| target)
-            .or_else(|| closest_target(g, placeables, taxis));
+            .or_else(|| {
+                (!covers)
+                    .then(|| closest_target(g, placeables, taxis))
+                    .flatten()
+            });
     }
     let npc = near_npc_index(g);
     if taxis
@@ -1623,6 +1632,53 @@ fn opens_taxi(g: &Game, n: &Npc, taxis: bool) -> bool {
     taxis
         && is_taxi_droid(n)
         && (g.rig.mode == Mode::Action || is_picked(g, n) || !talks_or_trades(g, n))
+}
+
+/// Whether the Interact key takes cover now when the crosshair is on nothing
+/// to use: the option is on, and the player is in a fight, is in cover or looks
+/// at a cover spot. What is merely close by then does not get in the way.
+pub fn interact_covers(g: &Game) -> bool {
+    g.menu.gameplay.action_interact_covers
+        && action_camera(g)
+        && !g.rig.cursor_free
+        && (g.cover_mark.is_some()
+            || g.world.in_combat(PLAYER)
+            || g.world.unit(PLAYER).is_some_and(|me| me.in_cover))
+}
+
+/// How near a mission object is to a cover spot when it counts as a part of
+/// that cover, in metres.
+const COVER_OBJECT_M: f32 = 3.0;
+
+/// The mission object `target`, when it stands at the cover the player looks
+/// at or is in. Chests, terminals, doors, corpses and people never count.
+fn object_at_cover(g: &Game, target: InteractTarget) -> Option<&play::interact::Interactable> {
+    let InteractTarget::Object(i) = target else {
+        return None;
+    };
+    let item = g
+        .interactables
+        .get(i)
+        .filter(|i| i.kind == play::interact::InteractableKind::MissionObject)?;
+    let me = g.world.unit(PLAYER)?;
+    let cover = if me.in_cover {
+        me.position
+    } else {
+        sim::cover_place(g.world.cover_points.get(g.cover_mark?)?, me.position)
+    };
+    (to_bevy(cover).distance(Vec3::from(item.position)) <= COVER_OBJECT_M).then_some(item)
+}
+
+/// Whether the Interact key's marker stays away from `target`, so that the
+/// cover it stands at shows the cover key only.
+pub fn part_of_cover(g: &Game, target: InteractTarget) -> bool {
+    object_at_cover(g, target).is_some()
+}
+
+/// Whether `target` is a mission object at the cover that has no ability of
+/// its own to use it. The Interact key takes the cover then, not the object.
+fn only_cover(g: &Game, target: InteractTarget) -> bool {
+    object_at_cover(g, target).is_some_and(|item| item.use_ability.is_none())
 }
 
 /// Whether something keeps the player from using the world: a menu, a
@@ -1855,6 +1911,7 @@ pub fn click_target(
     }
     for (i, item) in g.interactables.iter().enumerate() {
         if item.bounds.is_some()
+            || item.kind == play::interact::InteractableKind::Decoration
             || item.phased_out
             || g.destroyed_objects.contains(&item.id)
             || (item.restricted && item.kind != play::interact::InteractableKind::Door)
@@ -1874,6 +1931,7 @@ pub fn click_target(
             continue;
         };
         if item.phased_out
+            || item.kind == play::interact::InteractableKind::Decoration
             || g.destroyed_objects.contains(&item.id)
             || (item.restricted && item.kind != play::interact::InteractableKind::Door)
         {
@@ -2743,6 +2801,16 @@ pub fn interact(
     }
     let aimed = crosshair_target(&game, placeables, over, taxis);
     let target = target_in_reach(&game, placeables, over, taxis);
+    // The crosshair is on nothing to use, so the key takes cover. An object
+    // that turns the player away still says why.
+    if by_key
+        && target.is_none()
+        && interact_covers(&game)
+        && aimed.is_none_or(|(on, _)| only_cover(&game, on))
+    {
+        cover_key(&mut game);
+        return;
+    }
     // With nobody to talk to, the picked NPC is greeted, unless the player
     // points at something else to use.
     if !matches!(target, Some(InteractTarget::Npc(_)))
@@ -10809,6 +10877,70 @@ mod interact_target_tests {
             g.rig.mode = Mode::Classic;
             assert_eq!(interact_target(&g, None), None, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn the_interact_key_also_takes_cover_when_the_option_is_on() {
+        let orders = |g: Game| {
+            let app = interact_once(g, None, true);
+            let g = app.world().resource::<Game>();
+            (g.queued.clone(), g.answer_call, g.used_object)
+        };
+        let at_cover = |on: bool| {
+            let mut g = game(Mode::Action);
+            g.style = crate::options::CombatStyle::Action;
+            g.rig.cursor_free = false;
+            g.menu.gameplay.action_interact_covers = on;
+            g.world.units[0].can_take_cover = true;
+            let at = g.world.units[0].position;
+            g.world.cover_points = vec![sim::CoverPoint {
+                position: at,
+                facing_deg: 0,
+                half_length_cm: 0,
+                height_cm: 100,
+            }];
+            g.cover_mark = Some(0);
+            g
+        };
+        let take = vec![Intent::Cover(CoverOrder::Take(0))];
+        assert_eq!(orders(at_cover(true)), (take.clone(), false, None));
+        // Off, the key does what it always did.
+        assert_eq!(orders(at_cover(false)), (vec![], true, None));
+        // With no fight and no cover in view, it answers a call.
+        let mut g = at_cover(true);
+        g.cover_mark = None;
+        assert_eq!(orders(g), (vec![], true, None));
+        // In cover it leaves.
+        let mut g = at_cover(true);
+        g.cover_mark = None;
+        g.world.units[0].in_cover = true;
+        assert_eq!(orders(g).0, [Intent::Cover(CoverOrder::Leave)]);
+
+        // Something close by does not get in the way of the cover, but what
+        // the crosshair is on does.
+        let mut g = at_cover(true);
+        let n = terminal(&mut g, 1, 1.0);
+        assert_eq!(target_in_reach(&g, None, None, false), None);
+        over(&mut g, 1, 1.0);
+        let on = Some(Pick::Interactable(n));
+        let object = Some(InteractTarget::Object(n));
+        assert_eq!(target_in_reach(&g, None, on, false), object);
+        // A mission object with nothing to use it by is a part of the cover.
+        g.interactables[n].kind = InteractableKind::MissionObject;
+        assert_eq!(target_in_reach(&g, None, on, false), None);
+        g.menu.gameplay.action_interact_covers = false;
+        assert_eq!(target_in_reach(&g, None, on, false), object);
+    }
+
+    #[test]
+    fn a_decoration_is_never_what_interact_uses() {
+        let mut g = game(Mode::Action);
+        let n = terminal(&mut g, 1, 1.0);
+        g.interactables[n].kind = InteractableKind::Decoration;
+        assert_eq!(interact_target(&g, None), None);
+        over(&mut g, 1, 1.0);
+        let on = Some(Pick::Interactable(n));
+        assert_eq!(target_in_reach(&g, None, on, false), None);
     }
 
     #[test]

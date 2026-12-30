@@ -96,8 +96,14 @@ their own in the controls.
 
 The crosshair shows only in combat. While you are stealthed, an eye takes its
 place, and the eye also shows out of combat. For Snipers and Gunslingers, a gold
-marker on the ground shows the cover spot in the middle of your view. The cover
-key takes that spot.
+marker on the ground shows the cover spot in the middle of your view. A small
+yellow key over the spot names your cover key, and pressing it takes that spot.
+The key goes away while you are in cover.
+
+You can use one key for both jobs. Turn on "Interact Key Also Takes Cover" on the
+Combat page of the Addons tab in Preferences. The Interact key then takes cover when
+you look at a cover spot or are in a fight, and leaves cover when you are in it. It
+still uses what your crosshair is on first. The cover key keeps working too.
 
 A small yellow key hangs over the character, corpse or object that the Interact
 key would use. That is what your crosshair is on, or else the closest one in

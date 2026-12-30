@@ -1651,6 +1651,17 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 "Pressing a movement key twice quickly rolls the character that way. The dodge key works too. This needs Dodge rolls.",
             )],
         );
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "Interact Key Also Takes Cover",
+                BoolId::ActionInteractCovers,
+                true,
+                "In the action camera, the Interact key also takes cover and leaves it. It uses what your crosshair is on first. The cover key keeps working.",
+            )],
+        );
         control_row(card, ctx, |r| {
             draw_dropdown(
                 r,

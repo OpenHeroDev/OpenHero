@@ -4414,14 +4414,18 @@ pub fn show_area(
                         let has_loot =
                             swtor_story::placeables::has_loot_data(&source, &info.record);
                         let is_gathering = info.gathering_skill().is_some();
-                        let kind = classify_placeable_kind(
-                            &info.record,
-                            info.is_door,
-                            info.destroys,
-                            has_on_loot,
-                            has_loot,
-                            has_on_use_script,
-                        );
+                        let kind = if info.is_decoration() && !has_loot {
+                            play::interact::InteractableKind::Decoration
+                        } else {
+                            classify_placeable_kind(
+                                &info.record,
+                                info.is_door,
+                                info.destroys,
+                                has_on_loot,
+                                has_loot,
+                                has_on_use_script,
+                            )
+                        };
                         let short = info
                             .record
                             .rsplit('.')

@@ -649,6 +649,7 @@ impl PreferencesDraft {
                 gp.action_bar_style = def.action_bar_style;
                 gp.action_reticle_opacity = def.action_reticle_opacity;
                 gp.action_interact_prompt = def.action_interact_prompt;
+                gp.action_interact_covers = def.action_interact_covers;
                 gp.action_minimal_hud = def.action_minimal_hud;
                 gp.action_top_compass = def.action_top_compass;
             }

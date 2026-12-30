@@ -52,6 +52,9 @@ pub enum InteractableKind {
     /// A way into another area: a shuttle, a hangar door to the player's
     /// ship, or the ship's own door.
     AreaExit,
+    /// Something that only looks like an object: a flag, a marker on the
+    /// ground or an invisible aiming point. The player cannot use it.
+    Decoration,
 }
 
 impl InteractableKind {
@@ -69,6 +72,7 @@ impl InteractableKind {
             InteractableKind::Taxi => CursorAction::Taxi,
             InteractableKind::Mailbox => CursorAction::Mail,
             InteractableKind::CargoHold => CursorAction::Bank,
+            InteractableKind::Decoration => CursorAction::None,
         }
     }
 }
