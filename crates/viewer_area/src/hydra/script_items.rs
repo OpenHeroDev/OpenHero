@@ -11,7 +11,8 @@ use std::sync::Mutex;
 
 use bevy::prelude::*;
 use swtor_story::hydra::{Action, ActorType, Script, Term};
-use swtor_story::mail::{self, LetterTexts};
+use swtor_story::letter_links::{self, Delivery};
+use swtor_story::mail::{self, Enclosed, LetterTexts, MailAttachment};
 use swtor_story::quests::{Change, Missions};
 use swtor_story::talk::quest_of_variable;
 
@@ -309,7 +310,7 @@ fn mission_of_letter<'a>(
 }
 
 /// Delivers the letter `record` to a character, once for each time through its
-/// mission. `repeat` counts those from 0. True when it came now.
+/// mission. `repeat` counts those from 0. True when it was sent now.
 pub fn deliver_letter(
     settings_dir: &Path,
     char_id: &str,
@@ -317,13 +318,14 @@ pub fn deliver_letter(
     install: Option<&tor_vfs::Install>,
     mission: Option<&str>,
     repeat: u64,
+    enclosed: Enclosed,
 ) -> bool {
     let sent = mail::edit(settings_dir, char_id, |inbox| {
         if inbox.was_delivered_in(record, repeat) {
             return None;
         }
         let texts = LetterTexts::script(install, record, mission);
-        inbox.deliver_repeat_letter(record, repeat, texts, mail::now_secs())
+        inbox.deliver_repeat_letter(record, repeat, texts, enclosed, mail::now_secs())
     });
     match sent {
         Ok(id) => id.is_some(),
@@ -334,10 +336,27 @@ pub fn deliver_letter(
     }
 }
 
-/// Carries out `Send Mail`. The letter arrives with its own title and words,
-/// which `LetterTexts::script` looks up in `data/quests/letters.txt`. A letter
-/// that is not in that list arrives with a note that gives its name. A mission
-/// that repeats sends its letters again each time.
+/// The items of a letter, with the names of their records. An item that the
+/// install does not hold is left out.
+fn enclosed_items(world: &World, letter: &str, delivery: &Delivery) -> Vec<MailAttachment> {
+    let game = world
+        .get_resource::<viewer::SharedInstall>()
+        .zip(world.get_resource::<viewer::SharedCatalog>());
+    let mut out = Vec::with_capacity(delivery.items.len());
+    for &(id, count) in &delivery.items {
+        match game.and_then(|(install, catalog)| catalog.0.name_by_id(&install.0, id)) {
+            Some(record) => out.push(MailAttachment { record, count }),
+            None => warn!("hydra_runner: the item {id} of the letter {letter} was not found"),
+        }
+    }
+    out
+}
+
+/// Carries out `Send Mail`. The letter has its own title, words, delay,
+/// credits and items, which `letter_links` reads from
+/// `data/quests/letters.txt`. A letter that is not in that list arrives at once
+/// with a note that gives its name. A mission that repeats sends its letters
+/// again each time.
 pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
     let letter = letter.trim();
     let Some(dir) = ::input::settings_dir().filter(|_| !letter.is_empty()) else {
@@ -347,6 +366,8 @@ pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
         || swtor_story::save::DEFAULT_CHAR_ID.to_string(),
         |id| id.to_string(),
     );
+    let delivery = letter_links::delivery(letter);
+    let mut credits = 0;
     let mut mission: Option<(u64, Option<String>)> = None;
     if world.contains_resource::<crate::QuestIndex>() && world.contains_resource::<Game>() {
         let waits = world.resource_scope(|world, mut index: Mut<crate::QuestIndex>| {
@@ -360,7 +381,12 @@ pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
                 );
             }
             if let Some(missions) = index.loaded() {
-                let log = &world.resource::<Game>().world.quests;
+                let game = world.resource::<Game>();
+                if let Some(tier) = delivery.and_then(|d| d.credits) {
+                    let level = i64::from(game.player_level.max(1));
+                    credits = missions.rewards.letter_credits(tier, level);
+                }
+                let log = &game.world.quests;
                 mission = mission_of_letter(missions, script, letter).map(|(quest, title)| {
                     (
                         missions.repeat_number(log, quest),
@@ -375,6 +401,17 @@ pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
         }
     }
     let (repeat, title) = mission.unwrap_or_default();
+    let enclosed = delivery.map_or_else(Enclosed::default, |d| Enclosed {
+        credits,
+        items: enclosed_items(world, letter, d),
+        delay_secs: d.delay_secs,
+    });
+    let about = format!(
+        "{} credits, {} item(s), {} s on its way",
+        enclosed.credits,
+        enclosed.items.len(),
+        enclosed.delay_secs
+    );
     let install = world
         .get_resource::<viewer::SharedInstall>()
         .map(|i| i.0.clone());
@@ -385,8 +422,9 @@ pub fn send_mail(world: &mut World, script: Option<&Script>, letter: &str) {
         install.as_deref(),
         title.as_deref(),
         repeat,
+        enclosed,
     );
-    info!("hydra_runner: Send Mail {letter}: new letter {came}");
+    info!("hydra_runner: Send Mail {letter}: new letter {came}, {about}");
 }
 
 #[cfg(test)]
@@ -536,7 +574,20 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let send = |repeat| {
             let title = Some("The Key");
-            deliver_letter(&dir, "hero_1", "mail.a.completed", None, title, repeat)
+            let enclosed = Enclosed {
+                credits: 40,
+                delay_secs: 60,
+                ..Default::default()
+            };
+            deliver_letter(
+                &dir,
+                "hero_1",
+                "mail.a.completed",
+                None,
+                title,
+                repeat,
+                enclosed,
+            )
         };
         assert!(send(0));
         assert!(!send(0));
@@ -547,5 +598,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(inbox.messages.len(), 2);
         assert_eq!(inbox.messages[0].subject, "The Key");
+        assert_eq!(inbox.messages[0].credits, 40);
+        assert_eq!(inbox.unread_count(mail::now_secs()), 0, "on its way");
     }
 }

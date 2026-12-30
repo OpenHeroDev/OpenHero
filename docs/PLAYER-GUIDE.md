@@ -235,8 +235,10 @@ These follow SWTOR, with a few differences.
   enter. A red wall means that they may not enter yet.
 - **Full bag.** An item that a mission gives waits in the mailbox if the bag has
   no room for it.
-- **Letters.** Characters from the story write to you. A letter without a known
-  text shows its name in a short note.
+- **Letters.** Characters from the story write to you. Some letters arrive at
+  once, and others take between 1 minute and 3 days. The time also passes while
+  the game is closed. A letter can hold credits and items. A letter without a
+  known text shows its name in a short note.
 - **Daily and weekly missions.** You can take them again after their reset at
   12:00 UTC, on the days that the game data gives. The reset does not need the
   game to be running.

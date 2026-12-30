@@ -451,7 +451,7 @@ verification:
   - cargo test -p swtor_story mail
 ```
 
-1. Deliver a letter to the inbox in `crates/swtor_story/src/mail.rs` when a mission script runs its `Send Mail` command. The client files hold the letters' senders, titles and text, but not which of them belong to a letter name. OpenHero's own list in `data/quests/letters.txt` matches 1,123 letters to their text, and marks 163 of those matches as likely. A letter that is not in the list says that its text is missing. Attachments are not in the client files.
+1. Deliver a letter to the inbox in `crates/swtor_story/src/mail.rs` when a mission script runs its `Send Mail` command. The client files hold the letters' senders, titles and text, but not which of them belong to a letter name. The list in `data/quests/letters.txt` links 1,124 letters to their text and gives each one's delay, credits and items. It comes from Jedipedia, with permission. 15 of the letters keep OpenHero's own text match and are marked `own`. A letter that is not in the list says that its text is missing.
 2. Persist inbox messages and claimed flags in `mail.txt`.
 3. Trace the Mailbox Scaleform movie in `/run/media/system/HD2/working files/OpenHero_Reference/hud_dump/`, then wire mailbox placeables (`plc.*mailbox*`) and the Flash HUD mail indicator so players can read story follow-up letters and claim attached credits or items.
 

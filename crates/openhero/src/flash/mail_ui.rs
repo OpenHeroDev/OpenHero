@@ -41,6 +41,8 @@ struct Shown {
     /// The mailbox and its save count, once read.
     mailbox: Option<(String, u64)>,
     count: usize,
+    /// When the next letter on its way comes.
+    next_arrival: Option<u64>,
     answered: Option<Instant>,
     /// The letter in the reading window: a click on one attachment sends the
     /// slot and not the letter.
@@ -53,6 +55,7 @@ struct Shown {
 static SHOWN: Mutex<Shown> = Mutex::new(Shown {
     mailbox: None,
     count: 0,
+    next_arrival: None,
     answered: None,
     open_letter: None,
     window: false,
@@ -101,7 +104,7 @@ fn edit<T>(change: impl FnOnce(&mut MailInbox) -> T) -> Option<T> {
 
 /// Shows the number of unread letters on the menu bar.
 pub(crate) fn push_count(thread: &HudThread, inbox: &MailInbox) {
-    let count = count_args(inbox.unread_count());
+    let count = count_args(inbox.unread_count(mail::now_secs()));
     flash_hud::set_answer("getsMailCount", Value::List(count.clone()));
     thread.invoke("toggleMailIndicator", count);
 }
@@ -116,10 +119,11 @@ fn count_args(unread: usize) -> Vec<Value> {
     ]
 }
 
-/// `setMailHeaders`' nine values for each letter.
+/// `setMailHeaders`' nine values for each letter that has come.
 fn header_args(inbox: &MailInbox, now: u64) -> Vec<Value> {
-    let mut args = Vec::with_capacity(inbox.messages.len() * 9);
-    for msg in &inbox.messages {
+    let letters = inbox.arrived(now);
+    let mut args = Vec::with_capacity(letters.len() * 9);
+    for msg in letters {
         args.extend([
             num(msg.id as f64),
             num(flags_of(msg)),
@@ -435,11 +439,13 @@ struct Look {
 }
 
 impl Shown {
-    /// Compares what is shown with the mailbox `now`.
-    fn look(&mut self, now: &(String, u64)) -> Look {
+    /// Compares what is shown with the mailbox `now`. A letter whose time has
+    /// come by `clock` changes it too.
+    fn look(&mut self, now: &(String, u64), clock: u64) -> Look {
         let reload = std::mem::take(&mut self.reload);
         let other = self.mailbox.as_ref().is_some_and(|(id, _)| *id != now.0);
-        let changed = reload || self.mailbox.as_ref() != Some(now);
+        let came = self.next_arrival.is_some_and(|at| at <= clock);
+        let changed = reload || came || self.mailbox.as_ref() != Some(now);
         let close = reload || other;
         if close {
             self.open_letter = None;
@@ -454,11 +460,12 @@ impl Shown {
 
 /// Keeps the mail count and the open window in step with the playing
 /// character's mailbox. The file is read when it was saved, a save slot
-/// replaced it or the character changed.
+/// replaced it, a letter on its way came or the character changed.
 pub(super) fn sync(o: &Overlay) {
     let now = (char_id_of(crate::story::current_toon()), mail::revision());
+    let clock = mail::now_secs();
     let (Look { changed, close }, open) = shown(|s| {
-        let look = s.look(&now);
+        let look = s.look(&now, clock);
         (look, s.window)
     });
     if close {
@@ -468,10 +475,13 @@ pub(super) fn sync(o: &Overlay) {
     }
     if changed {
         let inbox = edit(|inbox| inbox.clone()).unwrap_or_default();
-        shown(|s| s.count = inbox.unread_count());
+        shown(|s| {
+            s.count = inbox.unread_count(clock);
+            s.next_arrival = inbox.next_arrival(clock);
+        });
         push_count(&o.thread, &inbox);
         if open {
-            let args = header_args(&inbox, mail::now_secs());
+            let args = header_args(&inbox, clock);
             o.thread.invoke("setMailHeaders", args);
         }
     }
@@ -527,6 +537,13 @@ mod tests {
     }
 
     #[test]
+    fn a_letter_on_its_way_is_not_in_the_window() {
+        let inbox = inbox();
+        assert!(header_args(&inbox, 1_999_999_999).is_empty());
+        assert_eq!(header_args(&inbox, 2_000_000_000).len(), 18);
+    }
+
+    #[test]
     fn credits_count_as_an_attachment() {
         let mut inbox = inbox();
         inbox.messages[0].credits = 500;
@@ -538,18 +555,26 @@ mod tests {
         let mut shown = Shown {
             mailbox: Some(("7".into(), 3)),
             count: 0,
+            next_arrival: None,
             answered: None,
             open_letter: Some(1),
             window: true,
             reload: false,
         };
         let look = |shown: &mut Shown, id: &str, saves| {
-            let Look { changed, close } = shown.look(&(id.to_string(), saves));
+            let Look { changed, close } = shown.look(&(id.to_string(), saves), 100);
             (changed, close)
         };
         assert_eq!(look(&mut shown, "7", 3), (false, false));
         assert_eq!(look(&mut shown, "7", 4), (true, false));
         assert!(shown.window && shown.open_letter.is_some());
+        // A letter on its way comes at its time, and the windows stay open.
+        shown.next_arrival = Some(101);
+        assert_eq!(look(&mut shown, "7", 4), (false, false));
+        shown.next_arrival = Some(100);
+        assert_eq!(look(&mut shown, "7", 4), (true, false));
+        assert!(shown.window);
+        shown.next_arrival = None;
         // A save slot was loaded: neither the character nor the save count
         // tells.
         shown.reload = true;

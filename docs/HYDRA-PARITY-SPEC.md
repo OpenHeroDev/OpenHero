@@ -312,7 +312,7 @@ In the retail game, these commands run on the server and mutate world, quest, NP
 | `Set Quest Removed` | `qst.*` FQN | Removes the named mission from the player's active journal. |
 | `Give Quest Item` | Short name matching a type-36 variable | Grants one unit of the mission item named by the script's type-36 variable. |
 | `Take Quest Item` | Short name matching a type-36 variable | Removes one unit of the mission item from mission inventory or bag. |
-| `Send Mail` | Letter record name (`mail.*`) | Delivers the letter to the player's mailbox once. The client files hold the text, but not which text belongs to the letter name. OpenHero's own list in `data/quests/letters.txt` makes that link. |
+| `Send Mail` | Letter record name (`mail.*`) | Delivers the letter to the player's mailbox once, after the letter's own delay and with its credits and items. The client files hold the text, but not which text belongs to the letter name, and not the delay, the credits or the items. The list in `data/quests/letters.txt` holds these. It comes from Jedipedia, with permission. |
 | `Give Items` | Item label (count in `hydOptionIntValues`, fallback `hydOptions`, else 1) | Adds the resolved item (from a type-8 variable matching the label) and count to the player's bag. |
 | `Take Items` | Item label (count in `hydOptionIntValues`, fallback `hydOptions`, else 1) | Removes the resolved item and count from the player's bag. |
 | `Grant Codex` | `cdx.*` FQN | Grants the codex entry (or claims the datacron) once per character. |
