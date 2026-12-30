@@ -2739,7 +2739,6 @@ fn attach_outfit_inner(
         ranged_sound_type: None,
         ranged_offhand_sound_type: None,
         muzzle,
-        next_offhand_muzzle: false,
         weapon_attachments,
         weapon_homes,
         stowed: false,
@@ -6611,8 +6610,6 @@ pub struct SkinnedBody {
     pub ranged_offhand_sound_type: Option<String>,
     /// Compatibility alias for primary weapon's `fx_muzzle` point.
     pub muzzle: Option<Entity>,
-    /// Alternates mainhand and offhand muzzles when firing `Weapon::DualPistol`.
-    pub next_offhand_muzzle: bool,
     /// Named weapon attachment entities (`fx_saber`, `fx_saber_02`, `fx_clash`,
     /// `fx_muzzle`, `fx_muzzle_offhand`, `fx_scope`, etc.) parented under the
     /// hand joint and tracked across [`Self::weapon_homes`] stow transitions.
@@ -8143,6 +8140,118 @@ fn near_casting_lamp(lamps: &[(Vec3, f32)], feet: Vec3) -> bool {
         .any(|&(at, reach)| at.distance_squared(feet) <= (reach + BODY_REACH_M).powi(2))
 }
 
+/// The shots a gun's clip fires for a use of `ability` when no script of the
+/// ability launches them. `None` when the body draws no bolt of its own. A
+/// ranged attack whose clip names no shot fires one at its start.
+fn unscripted_shots(
+    world: &sim::World,
+    d: &driven::Driven,
+    ability: play::AbilityId,
+) -> Option<Vec<driven::Shot>> {
+    if !driven::shoots(d.driver.weapon) || fx::ability_shots_scripted(ability) {
+        return None;
+    }
+    if !d.fires.is_empty() {
+        return Some(d.fires.clone());
+    }
+    let def = world.ability(ability)?;
+    let ranged = def.attack == sim::resolve::Attack::Ranged && driven::ability_is_attack(def);
+    ranged.then(|| {
+        vec![driven::Shot {
+            at: 0.0,
+            off_hand: false,
+        }]
+    })
+}
+
+/// The path of a gun's shots that no script launches.
+struct ShotLine {
+    caster: EntityId,
+    /// Where a shot starts when the gun has no muzzle point.
+    start: Vec3,
+    to: Vec3,
+    target: Option<EntityId>,
+    free: Option<viewer::state::FreeShot>,
+}
+
+impl ShotLine {
+    /// A shot goes to the target, to the place under the crosshair for an
+    /// attack without a target, or else 15 m forward.
+    fn of(
+        game: &Game,
+        walk: &Walk,
+        me: &sim::Unit,
+        transform: &Transform,
+        struck: Option<EntityId>,
+        free: Option<viewer::state::FreeShot>,
+    ) -> Self {
+        let feet = |u: &sim::Unit| {
+            if u.id == PLAYER && !walk.collision.is_empty() {
+                area_to_bevy(walk.motion.feet)
+            } else if let Some(fw) = walk.foes.get(&u.id) {
+                area_to_bevy(fw.motion.feet)
+            } else {
+                to_bevy(u.position)
+            }
+        };
+        let from = feet(me) + Vec3::Y * 1.4;
+        let target = struck.or(me.target).filter(|_| free.is_none());
+        let to = if let Some(shot) = free {
+            shot.point
+        } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
+            feet(them) + Vec3::Y * 1.2
+        } else {
+            let facing = (transform.rotation * Vec3::Z).normalize_or_zero();
+            from + facing * 15.0
+        };
+        ShotLine {
+            caster: me.id,
+            start: from + (to - from).normalize_or_zero() * 0.6,
+            to,
+            target,
+            free,
+        }
+    }
+
+    /// Queues a bolt for each of `shots`, from the gun in the hand that fires
+    /// it. Returns the bolts' speed in metres a second.
+    fn fire(
+        &self,
+        body: &SkinnedBody,
+        ability: play::AbilityId,
+        shots: &[driven::Shot],
+        bolts: &mut driven::Bolts,
+    ) -> f32 {
+        let meta = fx::ability_projectile_meta(ability).unwrap_or_default();
+        let speed_m = meta.speed_m.filter(|s| s.is_finite() && *s > 0.0);
+        let crystal_color = meta.hue.or_else(|| body.weapon_color.clone());
+        for shot in shots {
+            let off_hand = || {
+                body.weapon_attachments
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("fx_muzzle_offhand"))
+                    .map(|(_, e)| *e)
+            };
+            let muzzle = shot.off_hand.then(off_hand).flatten().or(body.muzzle);
+            bolts.0.push(driven::BoltRequest {
+                muzzle,
+                fallback_from: self.start,
+                to: self.to,
+                wait_secs: shot.at,
+                config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
+                speed_m,
+                crystal_color: crystal_color.clone(),
+                projectile_name: meta.name.clone(),
+                caster: Some(self.caster),
+                target: self.target,
+                ability: Some(ability),
+                free: self.free,
+            });
+        }
+        speed_m.unwrap_or(driven::BOLT_SPEED)
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn animate_skinned_bodies(
     mut commands: Commands,
@@ -8626,96 +8735,19 @@ pub fn animate_skinned_bodies(
                             }
                         }
                     }
-                    // A gun's shot draws a bolt from the shooter's muzzle to
-                    // the target, to the place under the crosshair for an
-                    // attack without a target, or else 15 m forward,
-                    // unless the ability's `.epp` script already launches its
-                    // own `PlayProjectile` carrier.
+                    // A gun's shot draws a bolt, unless a script of the ability
+                    // launches its shots.
                     if let driven::Ask::Ability(ability_id) = ask
-                        && driven::shoots(d.driver.weapon)
-                        && !fx::ability_launches_projectile(*ability_id)
-                        // The clip of a cast fires no shot while the cast
-                        // runs. The script of its landing launches the shot,
-                        // also when the attack has no target.
-                        && !(free.is_some()
-                            && d.activating
-                            && d.fires.is_empty()
-                            && fx::ability_launches_on_landing(*ability_id))
+                        && let Some(shots) = unscripted_shots(&game.world, d, *ability_id)
                         && let Some(me) = id.and_then(|id| game.world.unit(id))
                     {
-                        let feet = |u: &sim::Unit| {
-                            if u.id == PLAYER && !walk.collision.is_empty() {
-                                area_to_bevy(walk.motion.feet)
-                            } else if let Some(fw) = walk.foes.get(&u.id) {
-                                area_to_bevy(fw.motion.feet)
-                            } else {
-                                to_bevy(u.position)
-                            }
-                        };
-                        let from = feet(me) + Vec3::Y * 1.4;
-                        let target = struck.or(me.target).filter(|_| free.is_none());
-                        let to = if let Some(shot) = free {
-                            shot.point
-                        } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
-                            feet(them) + Vec3::Y * 1.2
-                        } else {
-                            let facing = (transform.rotation * Vec3::Z).normalize_or_zero();
-                            from + facing * 15.0
-                        };
-                        let start = from + (to - from).normalize_or_zero() * 0.6;
-                        let proj_meta = fx::ability_projectile_meta(*ability_id);
-                        let speed_m = proj_meta
-                            .as_ref()
-                            .and_then(|m| m.speed_m)
-                            .filter(|s| s.is_finite() && *s > 0.0);
-                        let crystal_color = proj_meta
-                            .as_ref()
-                            .and_then(|m| m.hue.clone())
-                            .or_else(|| body.weapon_color.clone());
-                        let projectile_name = proj_meta.and_then(|m| m.name);
-                        let fire_times: Vec<f32> = if d.fires.is_empty() {
-                            vec![d.fire.unwrap_or(0.0)]
-                        } else {
-                            d.fires.clone()
-                        };
-                        for &fire_at in &fire_times {
-                            let muzzle =
-                                if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
-                                    let key = if body.next_offhand_muzzle {
-                                        "fx_muzzle_offhand"
-                                    } else {
-                                        "fx_muzzle"
-                                    };
-                                    body.next_offhand_muzzle = !body.next_offhand_muzzle;
-                                    body.weapon_attachments
-                                        .iter()
-                                        .find(|(n, _)| n.eq_ignore_ascii_case(key))
-                                        .map(|(_, e)| *e)
-                                        .or(body.muzzle)
-                                } else {
-                                    body.muzzle
-                                };
-                            bolts.0.push(driven::BoltRequest {
-                                muzzle,
-                                fallback_from: start,
-                                to,
-                                wait_secs: fire_at,
-                                config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
-                                speed_m,
-                                crystal_color: crystal_color.clone(),
-                                projectile_name: projectile_name.clone(),
-                                caster: Some(*who),
-                                target,
-                                ability: Some(*ability_id),
-                                free,
-                            });
-                        }
+                        let line = ShotLine::of(&game, &walk, me, transform, struck, free);
+                        let speed_m = line.fire(&body, *ability_id, &shots, &mut bolts);
                         // A shot's blow lands when its first bolt arrives,
                         // unless its clip marks a blow of its own.
                         if d.strike.is_none() {
-                            let first_fire = fire_times[0];
-                            let eff_speed = speed_m.unwrap_or(driven::BOLT_SPEED);
-                            let arrives = first_fire + start.distance(to) / eff_speed;
+                            let first_fire = shots[0].at;
+                            let arrives = first_fire + line.start.distance(line.to) / speed_m;
                             pending.strike(*who, Some(arrives));
                             if driven::driver_log_enabled() {
                                 eprintln!(
@@ -8736,76 +8768,14 @@ pub fn animate_skinned_bodies(
                 d.start_flurry(hit, &mut bank, install, &body.set);
             }
             d.advance_flurry(time.delta_secs(), &mut bank, install, &body.set);
-            if !d.flurry_bolts.is_empty()
+            let flurry_bolts = std::mem::take(&mut d.flurry_bolts);
+            if !flurry_bolts.is_empty()
                 && let Some(me) = id.and_then(|id| game.world.unit(id))
             {
-                let flurry_abilities: Vec<_> = std::mem::take(&mut d.flurry_bolts);
-                let feet = |u: &sim::Unit| {
-                    if u.id == PLAYER && !walk.collision.is_empty() {
-                        area_to_bevy(walk.motion.feet)
-                    } else if let Some(fw) = walk.foes.get(&u.id) {
-                        area_to_bevy(fw.motion.feet)
-                    } else {
-                        to_bevy(u.position)
-                    }
-                };
-                let from = feet(me) + Vec3::Y * 1.4;
-                let target = struck.or(me.target).filter(|_| free.is_none());
-                let to = if let Some(shot) = free {
-                    shot.point
-                } else if let Some(them) = target.and_then(|t| game.world.unit(t)) {
-                    feet(them) + Vec3::Y * 1.2
-                } else {
-                    let facing = (transform.rotation * Vec3::Z).normalize_or_zero();
-                    from + facing * 15.0
-                };
-                let start = from + (to - from).normalize_or_zero() * 0.6;
-                for ability_id in flurry_abilities {
-                    if fx::ability_launches_projectile(ability_id) {
-                        continue;
-                    }
-                    let proj_meta = fx::ability_projectile_meta(ability_id);
-                    let speed_m = proj_meta
-                        .as_ref()
-                        .and_then(|m| m.speed_m)
-                        .filter(|s| s.is_finite() && *s > 0.0);
-                    let crystal_color = proj_meta
-                        .as_ref()
-                        .and_then(|m| m.hue.clone())
-                        .or_else(|| body.weapon_color.clone());
-                    let projectile_name = proj_meta.and_then(|m| m.name);
-                    let muzzle = if d.driver.weapon == swtor_world::clipset::Weapon::DualPistol {
-                        let key = if body.next_offhand_muzzle {
-                            "fx_muzzle_offhand"
-                        } else {
-                            "fx_muzzle"
-                        };
-                        body.next_offhand_muzzle = !body.next_offhand_muzzle;
-                        body.weapon_attachments
-                            .iter()
-                            .find(|(n, _)| n.eq_ignore_ascii_case(key))
-                            .map(|(_, e)| *e)
-                            .or(body.muzzle)
-                    } else {
-                        body.muzzle
-                    };
-                    bolts.0.push(driven::BoltRequest {
-                        muzzle,
-                        fallback_from: start,
-                        to,
-                        wait_secs: 0.0,
-                        config_id: fx::DEFAULT_BLASTER_CONFIG_ID,
-                        speed_m,
-                        crystal_color,
-                        projectile_name,
-                        caster: Some(me.id),
-                        target,
-                        ability: Some(ability_id),
-                        free,
-                    });
+                let line = ShotLine::of(&game, &walk, me, transform, struck, free);
+                for (ability_id, shot) in flurry_bolts {
+                    line.fire(&body, ability_id, &[shot], &mut bolts);
                 }
-            } else {
-                d.flurry_bolts.clear();
             }
             let alive = id
                 .and_then(|id| game.world.unit(id))
@@ -8942,10 +8912,12 @@ pub fn animate_skinned_bodies(
             if let Some(id) = id {
                 fx::push_body_notes(id, &notes);
             }
-            let epp_has_fire_sound = d
-                .ability_action
-                .as_ref()
-                .is_some_and(|(id, _)| fx::ability_has_weapon_fire_sound(*id));
+            // A shot sounds once. The clip's own sound gives way to that of the
+            // scripts of the ability whose animation plays.
+            let epp_has_fire_sound = id
+                .and_then(fx::caster_action)
+                .or(d.ability_action.as_ref().map(|(id, _)| *id))
+                .is_some_and(fx::ability_has_weapon_fire_sound);
             let is_lightsaber = matches!(
                 d.driver.weapon,
                 swtor_world::clipset::Weapon::Saber
@@ -8956,12 +8928,21 @@ pub fn animate_skinned_bodies(
                 .as_deref()
                 .is_some_and(|s| s.contains("lightsaber"))
                 || (body.melee_sound_type.is_none() && body.weapon_color.is_some()));
-            for ev_id in notes {
-                if ev_id == fmt_swtor::aam::RIGHT_WEAPON_FIRE && epp_has_fire_sound {
+            for &ev_id in &notes {
+                let fires = driven::is_fire_note(ev_id);
+                // Both main-hand notes at once are one shot.
+                let told = ev_id == driven::NOTE_FIRE_MAIN
+                    && notes.contains(&fmt_swtor::aam::RIGHT_WEAPON_FIRE);
+                if fires && (epp_has_fire_sound || told) {
                     continue;
                 }
+                let sound = if fires {
+                    fmt_swtor::aam::RIGHT_WEAPON_FIRE
+                } else {
+                    ev_id
+                };
                 if let Some((w_ev, gain)) =
-                    swtor_combat_data::combat_audio::clip_event_sound(ev_id, d.driver.weapon)
+                    swtor_combat_data::combat_audio::clip_event_sound(sound, d.driver.weapon)
                 {
                     let mut ev = driven::CombatSoundEvent::one_shot(w_ev, my_pos, gain);
                     if let Some(id) = id {
@@ -11957,7 +11938,6 @@ mod m3_tests {
                 clip: (*attack_clip).clone(),
                 bones: attack_bones.clone(),
                 strike: None,
-                fire: None,
                 fires: vec![],
                 events: vec![],
             },
@@ -11970,7 +11950,6 @@ mod m3_tests {
                 clip: (*upper_clip).clone(),
                 bones: upper_bones.clone(),
                 strike: None,
-                fire: None,
                 fires: vec![],
                 events: vec![],
             },
@@ -12882,7 +12861,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,
@@ -14844,7 +14822,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,
@@ -15665,7 +15642,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,
@@ -16009,7 +15985,6 @@ mod m1_tests {
                         weapon: None,
                         weapon_color: None,
                         muzzle: None,
-                        next_offhand_muzzle: false,
                         weapon_attachments: vec![],
                         weapon_homes: vec![],
                         stowed: false,
@@ -16277,7 +16252,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,
@@ -16353,7 +16327,6 @@ mod m1_tests {
             weapon: None,
             weapon_color: None,
             muzzle: None,
-            next_offhand_muzzle: false,
             weapon_attachments: vec![],
             weapon_homes: vec![],
             stowed: false,
@@ -16629,7 +16602,6 @@ mod m1_tests {
                 clip: (*set_a.idle).clone(),
                 bones: vec![Some(0)],
                 strike: None,
-                fire: None,
                 fires: vec![],
                 events: vec![],
             },
@@ -16642,7 +16614,6 @@ mod m1_tests {
                 clip: (*set_b.idle).clone(),
                 bones: vec![Some(0), Some(1)],
                 strike: None,
-                fire: None,
                 fires: vec![],
                 events: vec![],
             },
@@ -17118,7 +17089,6 @@ mod m1_tests {
                     weapon: None,
                     weapon_color: None,
                     muzzle: None,
-                    next_offhand_muzzle: false,
                     weapon_attachments: vec![],
                     weapon_homes: vec![],
                     stowed: false,

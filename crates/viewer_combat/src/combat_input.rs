@@ -2910,8 +2910,9 @@ pub fn interact(
 }
 
 /// How far from the character the crosshair, the next-target key and a lock
-/// reach, in centimetres.
-const TARGET_REACH_CM: f32 = 4_000.0;
+/// reach, in centimetres. It is measured between the bodies' edges, as an
+/// ability's range is ([`sim::Unit::reaches`]).
+const TARGET_REACH_CM: i32 = 4_000;
 
 /// Whether the action style's camera and controls are in use. The style can
 /// also be played with the classic camera.
@@ -3543,9 +3544,9 @@ pub fn act(g: &mut Game, f: &Frame) {
                 let t = targeting::cycle_cone(
                     me,
                     fwd,
-                    &candidates(&g.world),
+                    &candidates_within(&g.world, TARGET_REACH_CM),
                     current,
-                    TARGET_REACH_CM,
+                    f32::INFINITY,
                     targeting::TAB_CONE_HALF_RAD,
                     step,
                 );
@@ -4081,8 +4082,8 @@ fn auto_target_for_attack(g: &mut Game, ability: AbilityId) -> Option<EntityId> 
         .world
         .unit(PLAYER)
         .map_or([0.0; 3], |u| u.position.map(|v| v as f32));
-    let search_range = (def.range as f32).max(4_000.0);
-    let t = targeting::nearest_hostile(me, g.rig.forward(), &candidates(&g.world), search_range)?;
+    let near = candidates_within(&g.world, def.range.max(TARGET_REACH_CM));
+    let t = targeting::nearest_hostile(me, g.rig.forward(), &near, f32::INFINITY)?;
     g.picked_npc = None;
     g.soft.current = Some(t);
     Some(t)
@@ -4115,6 +4116,20 @@ fn default_ground_point(g: &Game) -> Option<[f32; 3]> {
     Some([pt.x, p.y, pt.z])
 }
 
+/// How near and how far from the player's centre the ground that `def` is put
+/// on may be, in metres. The sim measures the range from the edge of the
+/// player's body ([`sim::Unit::reaches_point`]). `open` is the farthest range,
+/// in metres, for an ability that names none.
+fn ground_reach_m(w: &World, def: Option<&sim::AbilityDef>, open: f32) -> (f32, f32) {
+    let body = w.unit(PLAYER).map_or(0, |me| me.body_radius.max(0)) as f32 / 100.0;
+    let of = |cm: i32| (cm > 0).then_some(cm as f32 / 100.0 + body);
+    let near = def.and_then(|d| of(d.min_range)).unwrap_or(0.0);
+    let far = def
+        .and_then(|d| of(w.reach_of(PLAYER, d)))
+        .unwrap_or(open + body);
+    (near, far.max(near))
+}
+
 /// Clamps a world ground point (Bevy metres) horizontally to `ability`'s
 /// `[min_range, max_range]` relative to the player's current position.
 fn clamp_ground_point_to_ability(g: &Game, ability: AbilityId, mut pt: [f32; 3]) -> [f32; 3] {
@@ -4122,15 +4137,7 @@ fn clamp_ground_point_to_ability(g: &Game, ability: AbilityId, mut pt: [f32; 3])
         return pt;
     };
     let feet = viewer::to_bevy(me.position);
-    let (min_m, max_m) = g.world.ability(ability).map_or((0.0, 30.0), |d| {
-        let min_r = (d.min_range.max(0) as f32) / 100.0;
-        let max_r = if d.range > 0 {
-            d.range as f32 / 100.0
-        } else {
-            30.0
-        };
-        (min_r, max_r.max(min_r))
-    });
+    let (min_m, max_m) = ground_reach_m(&g.world, g.world.ability(ability), 30.0);
     let dx = pt[0] - feet.x;
     let dz = pt[2] - feet.z;
     let dist = (dx * dx + dz * dz).sqrt();
@@ -4372,18 +4379,8 @@ pub fn ground_aim(
     // When tracking live reticle floor for `QuickCastGround::On` (no armed
     // ability), keep the floor point unclamped up to 35 m so `fire()` clamps
     // to the actual ground ability's `[min_range, max_range]`.
-    let (min_m, max_m) =
-        armed_ability
-            .and_then(|ab| g.world.ability(ab))
-            .map_or((0.0, 35.0), |d| {
-                let min_r = (d.min_range.max(0) as f32) / 100.0;
-                let max_r = if d.range > 0 {
-                    d.range as f32 / 100.0
-                } else {
-                    35.0
-                };
-                (min_r, max_r.max(min_r))
-            });
+    let armed = armed_ability.and_then(|ab| g.world.ability(ab));
+    let (min_m, max_m) = ground_reach_m(&g.world, armed, 35.0);
     // Intersect the floor plane when looking downward; if aiming at the sky or
     // past max_range, project along the horizontal look ray at max_range and
     // snap to the nearest walkable floor height via `walk.collision.floor_y_near`.
@@ -4428,6 +4425,41 @@ fn attacks_freely(g: &Game, ability: AbilityId) -> bool {
         })
 }
 
+/// Whether an ability is a ranged weapon attack, whose blows are numbered.
+fn ranged_attack(w: &World, ability: AbilityId) -> bool {
+    w.ability(ability)
+        .is_some_and(|d| d.attack == sim::resolve::Attack::Ranged && d.heal.is_none())
+}
+
+/// The ranged abilities among this step's blows whose shots the player sees
+/// fly. Their scripts launch the shots, or the attacker's gun draws plain bolts
+/// for them.
+fn bolts_drawn(events: &[Event], blows: &[Option<viewer_bodies::fx::Blow>]) -> Vec<AbilityId> {
+    let mut drawn = Vec::new();
+    for (e, _) in events.iter().zip(blows).filter(|(_, b)| b.is_some()) {
+        let (by, ability) = match *e {
+            Event::Hit { by, ability, .. }
+            | Event::Blocked { by, ability, .. }
+            | Event::Defended { by, ability, .. }
+            | Event::Resisted { by, ability, .. }
+            | Event::Avoided { by, ability, .. } => (by, ability),
+            _ => continue,
+        };
+        // Slot 2 is the main hand's gun.
+        let gun = || {
+            driven::body_weapon_slots(by)
+                .iter()
+                .any(|(slot, _)| *slot == 2)
+        };
+        if !drawn.contains(&ability)
+            && (viewer_bodies::fx::ability_shots_scripted(ability) || gun())
+        {
+            drawn.push(ability);
+        }
+    }
+    drawn
+}
+
 /// Whether an ability hurts an enemy it strikes, at once or over time.
 fn harms(w: &World, d: &sim::AbilityDef) -> bool {
     d.heal.is_none() && d.target_rule != sim::TargetRule::Friendly && w.does_damage(d)
@@ -4437,31 +4469,19 @@ fn harms(w: &World, d: &sim::AbilityDef) -> bool {
 /// own reach. Cooldowns and costs do not count. `needs_sight` asks for a
 /// clear line even when the ability does not.
 fn can_strike(w: &World, def: &sim::AbilityDef, t: EntityId, needs_sight: bool) -> bool {
-    use sim::Sight as _;
     let (Some(me), Some(u)) = (w.unit(PLAYER), w.unit(t)) else {
         return false;
     };
     if !u.alive() || !me.opposes(u) {
         return false;
     }
-    let d2: i64 = (0..3)
-        .map(|i| (i64::from(me.position[i]) - i64::from(u.position[i])).pow(2))
-        .sum();
-    let near = i64::from(def.min_range.max(0));
-    if d2 > i64::from(w.reach_of(PLAYER, def)).pow(2) || d2 < near * near {
+    if !me.reaches(u, w.reach_of(PLAYER, def)) || me.too_close(u, def.min_range) {
         return false;
     }
     if !needs_sight && !def.flags.requires_line_of_sight {
         return true;
     }
-    // The sim looks for an enemy in cover at the height it crouches at.
-    let mut seen = u.position;
-    if u.in_cover {
-        seen[2] -= sim::SIGHT_EYE_HEIGHT_CM - sim::CROUCHED_SIGHT_HEIGHT_CM;
-    }
-    !w.sight
-        .as_ref()
-        .is_some_and(|s| s.blocked(me.position, seen))
+    !w.sight_to(me, u)
 }
 
 /// Where an ability goes. The classic camera: the current target. The
@@ -4492,15 +4512,12 @@ fn aim_with(g: &Game, ability: AbilityId, needs_sight: bool) -> Aim {
             _ => Aim::Facing(g.rig.forward()),
         };
     }
-    let reach = w.ability(ability).map_or(0, |a| a.range) as i64;
+    let reach = w.ability(ability).map_or(0, |a| w.reach_of(PLAYER, a));
     let in_reach = |t: EntityId| {
         let (Some(me), Some(u)) = (w.unit(PLAYER), w.unit(t)) else {
             return false;
         };
-        let d: i64 = (0..3)
-            .map(|i| ((me.position[i] - u.position[i]) as i64).pow(2))
-            .sum();
-        u.alive() && (reach <= 0 || d <= reach * reach)
+        u.alive() && (reach <= 0 || me.reaches(u, reach))
     };
     match g.soft.current {
         Some(t) if g.soft.locked => Aim::Target(t),
@@ -4510,29 +4527,28 @@ fn aim_with(g: &Game, ability: AbilityId, needs_sight: bool) -> Aim {
 }
 
 pub fn candidates(w: &World) -> Vec<Candidate> {
-    let eye = w.unit(PLAYER).map(|me| {
-        [
-            me.position[0],
-            me.position[1],
-            me.position[2].saturating_add(150),
-        ]
-    });
+    candidates_where(w, |_, _| true)
+}
+
+/// The bodies within `range` cm of the player, measured between the bodies'
+/// edges.
+fn candidates_within(w: &World, range: i32) -> Vec<Candidate> {
+    candidates_where(w, |me, u| me.reaches(u, range))
+}
+
+/// The living bodies that `keep` takes. It gets the player and the body.
+fn candidates_where(w: &World, keep: impl Fn(&sim::Unit, &sim::Unit) -> bool) -> Vec<Candidate> {
+    let me = w.unit(PLAYER);
     w.units
         .iter()
-        .filter(|u| u.alive())
+        .filter(|u| u.alive() && me.is_none_or(|me| keep(me, u)))
         .map(|u| {
             let chest = [
                 u.position[0],
                 u.position[1],
                 u.position[2].saturating_add(100),
             ];
-            let visible = match (eye, w.sight.as_ref()) {
-                (Some(from), Some(sight)) if u.id != PLAYER => {
-                    use sim::Sight as _;
-                    !sight.blocked(from, chest)
-                }
-                _ => true,
-            };
+            let visible = u.id == PLAYER || me.is_none_or(|me| !w.sight_to(me, u));
             Candidate {
                 id: u.id,
                 // The chest, not the feet: what the reticle is aimed at.
@@ -4558,8 +4574,7 @@ fn ray_of(rig: &play::camera::Rig, g: &Game, walk: &Walk) -> (Vec3, Vec3) {
 /// The place under the crosshair that a shot along `way` goes to. `way` is in
 /// the sim's axes, with any length. The camera may have turned a little since
 /// the shot was asked for, so the crosshair is put back to `way` first.
-/// `reach` is the ability's, in metres from the character's feet, which is
-/// where the sim measures from.
+/// `reach` is how far from the character's feet it may lie, in metres.
 fn shot_point(g: &Game, walk: &Walk, way: [f32; 3], reach: f32) -> FreeShot {
     let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
     let nowhere = FreeShot {
@@ -4656,10 +4671,13 @@ fn follow_free_shot(g: &mut Game, walk: &Walk) {
     };
     // Another ability leaves the attack before it as it was.
     if harms(&g.world, def) {
-        // A cone in front of its user has its reach in the cone.
+        // A cone in front of its user has its reach in the cone, and the sim
+        // measures it from the user's centre. It measures any other range
+        // from the edge of the user's body.
+        let body = g.world.unit(PLAYER).map_or(0, |me| me.body_radius.max(0));
         let reach = match def.aoe {
             sim::AoE::Cone { range_cm, .. } if def.range == 0 => range_cm,
-            _ => g.world.reach_of(PLAYER, def),
+            _ => g.world.reach_of(PLAYER, def).saturating_add(body),
         };
         g.free_shot = Some(shot_point(
             g,
@@ -4857,18 +4875,14 @@ pub fn aim(
     g.soft.capsule_radius = (tuned.capsule_width * 0.5) * 100.0;
     g.soft.capsule_height = tuned.capsule_height * 100.0;
     let (eye, dir) = crosshair_ray(g, &walk);
-    // The reach is measured from the character, as an ability's range is, so
-    // the camera's distance behind the character is added.
-    let back = g
-        .world
-        .unit(PLAYER)
-        .map_or(0.0, |me| eye.distance(to_bevy(me.position)) * 100.0);
-    g.soft.range = TARGET_REACH_CM + back;
+    // The reach is measured from the character, as an ability's range is. The
+    // bodies beyond it are left out here, so the search needs no limit.
+    g.soft.range = f32::INFINITY;
     let before = g.soft.current;
     let now = g.soft.update_at(
         from_bevy(eye),
         g.rig.forward(),
-        &candidates(&g.world),
+        &candidates_within(&g.world, TARGET_REACH_CM),
         g.world.now,
     );
     if g.world.rules.headshots {
@@ -4981,12 +4995,7 @@ fn guard_looks(
         if !s.alive() || !t.alive() {
             continue;
         }
-        let dist2: i64 = (0..3)
-            .map(|i| {
-                let d = i64::from(s.position[i]) - i64::from(t.position[i]);
-                d * d
-            })
-            .sum();
+        let dist2 = i64::from(s.gap_cm(t)).pow(2);
         let active: Vec<play::AbilityId> = a
             .def
             .looks
@@ -5015,6 +5024,7 @@ fn guard_looks(
                 ground_pos: None,
                 result: None,
                 part: viewer_bodies::fx::HitPart::Looks,
+                blow: None,
             });
         }
     }
@@ -5092,6 +5102,7 @@ fn use_animation(
                     id,
                     name,
                     "Saber",
+                    crate::armory::KitOwner::Player,
                 );
                 info!("interact: {name} plays its scripts (clips: {clips})");
             }
@@ -5104,6 +5115,7 @@ fn use_animation(
                 ground_pos: None,
                 result: None,
                 part: viewer_bodies::fx::HitPart::Whole,
+                blow: None,
             });
             asks.0
                 .push((PLAYER, driven::Ask::Use(id), driven::Wait::Seconds(0.0)));
@@ -5496,7 +5508,8 @@ fn execute_placeable_use_ability(
 }
 
 /// The area's collision as the sim's line-of-sight test: a weak handle, so
-/// the walk keeps sole ownership and can change doors without copying it.
+/// the walk keeps sole ownership and can change doors without copying it. The
+/// sim gives the exact ends of the line.
 struct CollisionSight(std::sync::Weak<viewer::collision::Collision>);
 
 impl sim::Sight for CollisionSight {
@@ -5504,11 +5517,10 @@ impl sim::Sight for CollisionSight {
         let Some(collision) = self.0.upgrade() else {
             return false;
         };
-        let eye = |p: [i32; 3]| {
-            let v = viewer::to_bevy(p);
-            fmt_swtor::math::V3::new(v.x, v.y + 1.5, v.z)
-        };
-        collision.segment_blocked(eye(from), eye(to))
+        collision.segment_blocked(
+            bevy_to_area(viewer::to_bevy(from)),
+            bevy_to_area(viewer::to_bevy(to)),
+        )
     }
 }
 
@@ -6304,11 +6316,17 @@ pub fn step(
     held_hits.sim_step(now);
     // A landing carried by a projectile shows when the projectile lands, as
     // the client holds an event until its projectile collides. Its result
-    // still goes to the use's scripts at once.
-    let (shown_now, mut held) = viewer_bodies::held_hits::split_events(&g.world.events, |a| {
-        g.world.ability(a).is_some_and(|d| d.travel.is_some())
-            || viewer_bodies::fx::ability_launches_projectile(a)
-    });
+    // still goes to the scripts at once. Each blow of a ranged attack waits for
+    // its own bolt.
+    let blows =
+        viewer_bodies::held_hits::number_blows(&g.world.events, |a| ranged_attack(&g.world, a));
+    let drawn = bolts_drawn(&g.world.events, &blows);
+    let (shown_now, mut held) =
+        viewer_bodies::held_hits::split_events(&g.world.events, &blows, |a| {
+            g.world.ability(a).is_some_and(|d| d.travel.is_some())
+                || viewer_bodies::fx::ability_launches_projectile(a)
+                || drawn.contains(&a)
+        });
     driven::asks_from_events_at(&shown_now, now, &mut asks);
     if let Some(mut queue) = action_fx {
         viewer_bodies::fx::push_action_fx_events(&shown_now, g.world.rules, &mut queue);
@@ -6374,11 +6392,12 @@ pub fn step(
             }
             Event::Blocked { on, perfect, .. } if g.world.rules.block => {
                 let pos = g.world.unit(on).map_or(Vec3::ZERO, |u| to_bevy(u.position));
+                let mut sounds = driven::CombatSoundQueue::default();
                 if perfect {
                     crate::play_action_cue(
                         openhero_state::ActionSoundCue::PerfectBlockChime,
                         pos,
-                        &mut combat_sounds,
+                        &mut sounds,
                     );
                     if on == PLAYER {
                         g.action_hitstop_secs = action_tuned.hitstop_ms as f32 / 1000.0;
@@ -6389,8 +6408,13 @@ pub fn step(
                     crate::play_action_cue(
                         openhero_state::ActionSoundCue::BlockClash,
                         pos,
-                        &mut combat_sounds,
+                        &mut sounds,
                     );
+                }
+                // The clash of a blocked shot waits for its bolt.
+                match held.iter_mut().find(|h| h.holds_event(at)) {
+                    Some(h) => h.sounds.append(&mut sounds.0),
+                    None => combat_sounds.0.append(&mut sounds.0),
                 }
             }
             Event::Bashed {
@@ -6519,7 +6543,7 @@ pub fn step(
                         to_bevy(u.position),
                         0.45,
                     );
-                    match held.iter_mut().find(|h| h.events.contains(e)) {
+                    match held.iter_mut().find(|h| h.holds_event(at)) {
                         Some(h) => h.sounds.push(sound),
                         None => combat_sounds.0.push(sound),
                     }
@@ -6620,6 +6644,15 @@ pub fn step(
             Event::Resisted {
                 by, on, ability, ..
             } => Some((by, Some(on), ability, true, Some(3))),
+            // A shot that the target rolled away from is a blow of its burst
+            // too, so the scripts must count it. A shot that hit nobody has no
+            // target, and the scripts already sent its bolt.
+            Event::Avoided {
+                by,
+                on,
+                ability,
+                why,
+            } if blows[at].is_some() => Some((by, Some(on), ability, true, Some(why.eff_result()))),
             Event::AuraApplied { who, by, aura, .. } => {
                 let from = g
                     .world
@@ -6716,8 +6749,9 @@ pub fn step(
                 ground_pos,
                 result,
                 part: viewer_bodies::fx::HitPart::Whole,
+                blow: blows[at],
             };
-            match held.iter_mut().find(|h| on_hit && h.events.contains(e)) {
+            match held.iter_mut().find(|h| on_hit && h.holds_event(at)) {
                 Some(h) => {
                     fx_cues.0.push(viewer_bodies::fx::FxCue {
                         part: viewer_bodies::fx::HitPart::Result,
@@ -9295,7 +9329,7 @@ mod action_control_tests {
     const GUN: AbilityId = AbilityId(9_002);
     const BOMB: AbilityId = AbilityId(9_003);
 
-    /// The action camera with every rule on, and an enemy 5 m ahead.
+    /// The action camera with every rule on, and an enemy 6 m ahead.
     fn game(basic: AbilityId) -> Game {
         let mut g = crate::new_game(false);
         g.style = CombatStyle::Action;
@@ -9321,7 +9355,7 @@ mod action_control_tests {
         bomb.target_rule = sim::TargetRule::GroundAoE;
         g.world.abilities.push(bomb);
         let at = g.world.unit(PLAYER).unwrap().position;
-        let foe = sim::Unit::new(FOE, 1_000_000, [at[0], at[1] + 500, at[2]], true);
+        let foe = sim::Unit::new(FOE, 1_000_000, [at[0], at[1] + 600, at[2]], true);
         g.world.units.push(foe);
         g.basic = basic;
         g.soft = Default::default();
@@ -10058,11 +10092,17 @@ mod action_control_tests {
         assert!(goes_ahead(&g, GUN), "no target");
         g.soft.lock_on(FOE);
         assert_eq!(aim_for(&g, GUN), Aim::Target(FOE));
-        // 5 m is too far for the blade, which reaches 4 m.
+        // 6 m is too far for the blade, which reaches 4 m past the larger body.
         assert!(goes_ahead(&g, BLADE));
         let at = me(&mut g).position;
         foe(&mut g).position = [at[0], at[1] + 3_100, at[2]];
+        assert_eq!(aim_for(&g, GUN), Aim::Target(FOE), "its edge is in reach");
+        foe(&mut g).position = [at[0], at[1] + 3_600, at[2]];
         assert!(goes_ahead(&g, GUN), "out of reach");
+        // A rancor's body reaches 7 m from its centre.
+        foe(&mut g).body_radius = 700;
+        assert_eq!(aim_for(&g, GUN), Aim::Target(FOE));
+        foe(&mut g).body_radius = sim::DEFAULT_BODY_RADIUS_CM;
         foe(&mut g).position = [at[0], at[1] + 500, at[2]];
         let gun = |d: &sim::AbilityDef| d.id == GUN;
         let i = g.world.abilities.iter().position(gun).unwrap();
@@ -10078,6 +10118,75 @@ mod action_control_tests {
         g.world.sight = None;
         foe(&mut g).hp = 0;
         assert!(goes_ahead(&g, GUN), "dead");
+    }
+
+    #[test]
+    fn a_large_body_is_a_target_from_farther_away() {
+        let mut g = game(GUN);
+        let at = me(&mut g).position;
+        foe(&mut g).position = [at[0], at[1] + 4_500, at[2]];
+        let near = |g: &Game| {
+            candidates_within(&g.world, TARGET_REACH_CM)
+                .iter()
+                .any(|c| c.id == FOE)
+        };
+        assert!(!near(&g));
+        foe(&mut g).body_radius = 700;
+        assert!(near(&g));
+    }
+
+    #[test]
+    fn each_blow_of_a_guns_burst_waits_for_its_own_bolt() {
+        let g = game(GUN);
+        let shooter = EntityId(99_101);
+        driven::set_body_weapon(shooter, swtor_world::clipset::Weapon::Rifle);
+        let hit = |ability: AbilityId| Event::Hit {
+            by: shooter,
+            on: FOE,
+            ability,
+            amount: 5,
+            critical: false,
+            shielded: false,
+            absorbed: 0,
+        };
+        let rolled = Event::Avoided {
+            by: shooter,
+            on: FOE,
+            ability: GUN,
+            why: sim::Avoided::Dodge,
+        };
+        let events = [hit(BLADE), hit(GUN), rolled, hit(GUN)];
+        let blows = viewer_bodies::held_hits::number_blows(&events, |a| ranged_attack(&g.world, a));
+        let places: Vec<Option<(u16, u16)>> =
+            blows.iter().map(|b| b.map(|b| (b.index, b.of))).collect();
+        assert_eq!(places, [None, Some((0, 3)), Some((1, 3)), Some((2, 3))]);
+        assert_eq!(bolts_drawn(&events, &blows), [GUN]);
+        let (now, held) = viewer_bodies::held_hits::split_events(&events, &blows, |a| a == GUN);
+        assert_eq!(now, [hit(BLADE)]);
+        assert_eq!(held.len(), 3);
+        // A body without a gun draws no bolt, so its blows wait for none.
+        driven::set_body_weapon(shooter, swtor_world::clipset::Weapon::Saber);
+        assert!(bolts_drawn(&events, &blows).is_empty());
+    }
+
+    #[test]
+    fn a_target_is_visible_when_the_line_between_the_eyes_is_clear() {
+        let mut g = game(GUN);
+        // A wall that is 1.7 m high. The sight line of two standing bodies
+        // runs 1.8 m above the ground.
+        let floor = me(&mut g).position[2];
+        g.world.sight = Some(sim::SightHook::new(move |a: [i32; 3], b: [i32; 3]| {
+            a[2].min(b[2]) < floor + 170
+        }));
+        let seen = |g: &Game| {
+            candidates(&g.world)
+                .iter()
+                .any(|c| c.id == FOE && c.visible)
+        };
+        assert!(seen(&g));
+        // Both points of an enemy in crouched cover are lower than the wall.
+        foe(&mut g).in_cover = true;
+        assert!(!seen(&g));
     }
 
     #[test]
