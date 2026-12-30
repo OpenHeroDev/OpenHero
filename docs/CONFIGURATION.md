@@ -98,6 +98,13 @@ the others are on the Graphics page:
   seconds. A bolt that the target dodges, deflects or blocks causes no jolt. The
   option changes only how the hit looks. `gameplay.txt` saves it as `bolt_jolts`,
   which is 0 or 1.
+
+- **Rounded Blaster Bolts** draws each blaster bolt as a round beam. It is off by
+  default. SWTOR's standard bolt is one flat strip that spins around its own
+  length. OpenHero has a simple bolt of its own, made of two flat strips that
+  cross. With the option on, the strips of both always face the camera, and a
+  bolt that flies toward the camera shows a round end. `gameplay.txt` saves it as
+  `round_bolts`, which is 0 or 1.
 - **Your Weapon Damage** sets how much damage the player's weapon attacks deal,
   from 50% to 500% of the normal amount. The default is 100%. `gameplay.txt`
   saves it as `weapon_damage`.

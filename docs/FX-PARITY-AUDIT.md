@@ -158,6 +158,7 @@ This section records what has been learned about the unknowns so far. Each state
 - When an effect plays, the caller passes a set of dynamic-data pairs. A key that starts with `@` is a binding. Every other key is a condition value, which is stored once for the whole effect. If the same key is passed twice, the first value is kept. (Observed.)
 - When a node's start trigger fires, the node checks its condition entries. It skips entries whose key starts with `@`. Each other entry needs a condition value with the same key, and the two values must match exactly, including letter case. If a key is missing or a value differs, the node does not start. (Observed.)
 - A node checks its conditions only when its `_fxCheckDynData` field is true. (Inferred. In the game data, 9,707 nodes with conditions set this field to true, and 168 set it to false.)
+- An entry whose value is empty is never stored, so it sets no condition. (Inferred. The client stores an entry when it reads the value's text, and an empty value has no text. In the data, 32 effects list `WEAPONCOLOR` only with no value, and none of them also holds a colored variant.)
 - A binding entry names a field of the node. The value passed for the `@` key is written into that field. A node also applies bindings only when `_fxCheckDynData` is true. (Inferred.) The written value replaces the field's authored value. (Inferred.)
 
 ### Unknown 2. Where the condition values come from
@@ -238,7 +239,7 @@ So the effects that cannot end themselves last exactly as long as the appearance
   - The caster starts another ability's animation. Every effect of the old appearance ends at once.
   - The ability's activation ends, for an ability with a cast or channel time. The effects end in the usual way when the ability succeeded, and at once when it failed or was interrupted. That the time checked is the cast or channel time is inferred.
   - Four other caster events end every effect at once. Which events these are was not found.
-- If the appearance launched a projectile, it waits for the projectile. It ends 1 second after the projectile arrives.
+- If the appearance launched a projectile, it waits for the projectile. It ends 1 second after the projectile arrives. The effect that flies as the projectile does not wait. It is stopped when the projectile hits something or runs out of time. (Observed. That particles already in the air vanish with it is inferred.)
 - Otherwise the appearance ends as soon as its steps have run. Effects without a master timeout end at once, and effects with one run on until it passes.
 
 **Still not known.**

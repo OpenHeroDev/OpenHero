@@ -65,7 +65,7 @@ The particle file's `Trajectory` is read directly at the game clock and becomes 
 
 When `LinkChildren` is set on the emitter, the particle lives in the emitter's frame. Its position is the raw offset, and its velocity is not rotated. Otherwise the particle lives in the world. Its position is the emitter position plus the rotated offset, and its velocity is rotated by the emitter. With `SubFrameParticleDistribution` and more than one particle, particle `i` of `n` starts between the emitter's recorded and current positions, at `f = (i + 1) / n` of the way back.
 
-The lifespan is `LifeSpan` read at time 0, times the node's `_fxParticleLifeSpanModifier`. The starting rotation is `InitialRotation2D` in degrees, read at the emitter's age over the particle's lifespan.
+The lifespan is `LifeSpan` read at time 0, times the node's `_fxParticleLifeSpanModifier`. The starting rotation is `InitialRotation2D` in degrees. It is read from the emitter's file, not from the particle's, at the emitter's age over the `LifeSpan` in the emitter's file. 4,281 emitter files that name a particle file set it. 99 billboard particle files set it too, and that value has no effect when an emitter names the file.
 
 A flipbook particle (`RowSize` or `ColumnSize` above 1) starts on `StartFrame`. A negative `StartFrame` picks a random frame. The start frame is limited to the last frame.
 
@@ -156,3 +156,4 @@ These gaps remain open:
 - The Hermite tangents for trail smoothing are OpenHero's own choice.
 - 43 colours with a range in one channel and 14 four-field noise strings in the shipped files do not parse.
 - The Perlin noise evaluation function is OpenHero's own, not the client's.
+- A node that hangs on an emitter file with no particle file does not turn by that file's `DeltaRotation3D`. 129 such files set it: 83 `DUMMY_EMITTER` files and 46 `BASIC_EMITTER` files. One of them is the node of the standard blaster bolt, which SWTOR spins around its own length. OpenHero draws that bolt without the spin.

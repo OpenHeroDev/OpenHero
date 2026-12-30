@@ -38,7 +38,7 @@ The user wants OpenHero's effects and combat effects to match SWTOR's. Many effe
 - A client script sets `ON`, `OFF`, `TRAILS` and `WEAPONHAND` on each equipped weapon's effect when the weapon turns on or off, and plays the effect again with `FIRE=TRUE` when it fires. The exact values are in the audit.
 - Appearance scripts pass other condition keys, such as `ATTACKSIDE`, `FXTRAILRT`, `ITEM` and `POWER`.
 - `WEAPONCOLOR` and `CRITSWING` are condition keys filled from weapon data during play. Effects test `WEAPONCOLOR` for `RED`, `ORANGE`, `PURPLE`, `BLUE`, `GREEN`, `YELLOW`, `WHITE`, or an empty value.
-- 27 standard blaster bolt effects test for an empty `WEAPONCOLOR`. Three have one variant for each color and no empty variant. Which value the game passes for those weapons is unknown.
+- 27 standard blaster bolt effects list `WEAPONCOLOR` with no value. An entry with no value sets no condition, so these bolts start for every weapon. No effect holds both an empty entry and a colored variant. (Inferred from how the client stores the entries and from the data.) Three bolt effects have one variant for each color and no empty entry. Which value the game passes for those weapons is unknown.
 
 ### Hue
 
@@ -111,7 +111,7 @@ The audit counts more entries per key because it counts every node, including th
 
 - The two saber trail effects start their `Trail` group and their emitter. The group lists `@fxStartDelay` and `@fxFireRate`, and the emitter lists `@fxTrailDecayModifier` and `@fxParticleLifeSpanModifier`.
 - The lightning drain effect's sound node lists `@audio`, and its resource name is the event the ability passes.
-- The standard blaster bolt skips its `bolt` group when `WEAPONCOLOR=BLUE`, because that group tests for an empty value.
+- The standard blaster bolt starts its `bolt` group for every weapon color, because that group lists `WEAPONCOLOR` with no value.
 
 ### What is left in the binding work
 

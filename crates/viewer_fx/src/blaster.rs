@@ -378,6 +378,45 @@ pub struct BlasterBatchSystem {
     batches: HashMap<u64, BlasterBatch>,
     bolts: Vec<ActiveBlasterBolt>,
     pub debug: BlasterDebugFlags,
+    /// Where the camera is, while bolts are drawn round. `None` draws two flat
+    /// planes that cross.
+    pub round_from: Option<Vec3>,
+}
+
+/// Follows the Rounded Blaster Bolts option and the camera. Runs before the
+/// bolts are drawn.
+pub fn watch_round_bolts(
+    game: Option<Res<viewer::Game>>,
+    cameras: Query<(&GlobalTransform, Has<viewer::MainCamera>), With<Camera3d>>,
+    mut blasters: ResMut<BlasterBatchSystem>,
+) {
+    let Some(game) = game else {
+        return;
+    };
+    let eye = cameras
+        .iter()
+        .find(|(_, main)| *main)
+        .or_else(|| cameras.iter().next())
+        .map(|(at, _)| at.translation());
+    blasters.round_from = eye.filter(|_| game.menu.gameplay.round_bolts);
+}
+
+/// Turns a flat bolt around its own length until it faces a camera at `eye`.
+/// `long` goes from its middle `at` to its front end and `wide` is half its
+/// width. Answers the new `long` and the way to its side.
+///
+/// Seen from its front, a flat bolt is a thin line. It is then drawn as high
+/// as it is wide, so it never gets thinner than that.
+pub(crate) fn face(at: Vec3, long: Vec3, wide: f32, eye: Vec3) -> (Vec3, Vec3) {
+    let to_eye = (eye - at).normalize_or(Vec3::Y);
+    let side = long
+        .cross(to_eye)
+        .try_normalize()
+        .filter(|_| long.cross(to_eye).length() > long.length() * 1e-3)
+        .unwrap_or_else(|| to_eye.any_orthonormal_vector());
+    let seen = long.reject_from_normalized(to_eye).length();
+    let up = to_eye.cross(side);
+    (long + up * (wide - seen).max(0.0), side * wide)
 }
 
 impl BlasterBatchSystem {
@@ -638,6 +677,7 @@ impl BlasterBatchSystem {
                 mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
                 mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3]);
                 mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3]);
+                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; 3]);
                 mesh.insert_indices(bevy::mesh::Indices::U32(vec![0, 0, 0]));
                 let mesh_handle = meshes.add(mesh);
                 let mat_handle = materials.add(BlasterBoltMaterial {
@@ -689,6 +729,9 @@ impl BlasterBatchSystem {
         let mut positions: Vec<[f32; 3]> = Vec::new();
         let mut normals: Vec<[f32; 3]> = Vec::new();
         let mut uvs: Vec<[f32; 2]> = Vec::new();
+        // How many times longer than wide each round bolt looks, or 0 for a
+        // flat one.
+        let mut shapes: Vec<[f32; 2]> = Vec::new();
         let mut tris: Vec<u32> = Vec::new();
 
         // Rebuild crossed-quad geometry for each pooled batch.
@@ -706,15 +749,17 @@ impl BlasterBatchSystem {
                     .try_insert(Visibility::Visible);
                 batch.was_visible = true;
             }
-            // Each bolt is 2 orthogonal crossed quads (8 vertices, 12 indices)
-            // so it stays volumetric from every viewing angle.
+            // Each bolt is 2 crossed quads (8 vertices, 12 indices), or 2
+            // quads that both face the camera.
             positions.clear();
             normals.clear();
             uvs.clear();
+            shapes.clear();
             tris.clear();
             positions.reserve(indices.len() * 8);
             normals.reserve(indices.len() * 8);
             uvs.reserve(indices.len() * 8);
+            shapes.reserve(indices.len() * 8);
             tris.reserve(indices.len() * 12);
 
             let half_len = batch.config.length_m * 0.5;
@@ -732,7 +777,20 @@ impl BlasterBatchSystem {
                 let right = dir.cross(up_ref).normalize_or_zero();
                 let up = right.cross(dir).normalize_or_zero();
 
-                for (axis, norm) in [(right, up), (up, right)] {
+                // A round bolt keeps both planes, so it is as bright as a flat
+                // one, and both of them face the camera.
+                let mut planes = [(right, up), (up, right)];
+                let (mut tail, mut head, mut shape) = (tail, head, 0.0);
+                if let Some(eye) = self.round_from {
+                    let middle = (tail + head) * 0.5;
+                    let (long, side) = face(middle, (head - tail) * 0.5, half_w, eye);
+                    (tail, head) = (middle - long, middle + long);
+                    let to_eye = (eye - middle).normalize_or(Vec3::Y);
+                    planes = [(side.normalize_or_zero(), to_eye); 2];
+                    shape = long.reject_from_normalized(to_eye).length() / half_w;
+                }
+
+                for (axis, norm) in planes {
                     let base_v = positions.len() as u32;
                     let off = axis * half_w;
                     positions.push((tail - off).to_array());
@@ -742,6 +800,7 @@ impl BlasterBatchSystem {
                     let n = norm.to_array();
                     normals.extend_from_slice(&[n, n, n, n]);
                     uvs.extend_from_slice(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+                    shapes.extend_from_slice(&[[shape, 0.0]; 4]);
                     tris.extend_from_slice(&[
                         base_v,
                         base_v + 1,
@@ -786,6 +845,14 @@ impl BlasterBatchSystem {
                 } else {
                     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
                 }
+                if let Some(bevy::mesh::VertexAttributeValues::Float32x2(dst)) =
+                    mesh.attribute_mut(Mesh::ATTRIBUTE_UV_1)
+                {
+                    dst.clear();
+                    dst.extend_from_slice(&shapes);
+                } else {
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, shapes.clone());
+                }
                 if let Some(bevy::mesh::Indices::U32(dst)) = mesh.indices_mut() {
                     dst.clear();
                     dst.extend_from_slice(&tris);
@@ -826,6 +893,30 @@ mod tests {
         assert!((sys.configs.get(&id_green).unwrap().speed_m - 55.0).abs() < 1e-5);
         assert!(sys.configs.get(&id_green).unwrap().hue1.y > 0.8);
         assert!(sys.configs.get(&id_purple).unwrap().hue0.z > 0.7);
+    }
+
+    #[test]
+    fn a_round_bolt_faces_the_camera_and_never_gets_thin() {
+        let (at, eye) = (Vec3::new(3.0, 1.0, -5.0), Vec3::new(-2.0, 4.0, 6.0));
+        let to_eye = (eye - at).normalize();
+        for long in [
+            Vec3::X * 0.9,
+            Vec3::new(0.3, 0.1, -0.8),
+            to_eye * 0.9,
+            to_eye * -0.9,
+            Vec3::ZERO,
+        ] {
+            let (seen, side) = face(at, long, 0.09, eye);
+            assert!((side.length() - 0.09).abs() < 1e-4, "{long}");
+            assert!(side.dot(to_eye).abs() < 1e-4, "{long}");
+            assert!(side.dot(seen).abs() < 1e-3, "{long}");
+            let across = seen.reject_from_normalized(to_eye).length();
+            assert!(across > 0.089, "{long} looks {across} m long");
+            assert!(side.cross(seen).dot(to_eye) > 0.0, "{long} shows its front");
+        }
+        // Seen from the side, it keeps its own length.
+        let still = face(Vec3::ZERO, Vec3::X * 0.9, 0.09, Vec3::Z * 9.0).0;
+        assert!(still.distance(Vec3::X * 0.9) < 1e-5);
     }
 
     #[test]
