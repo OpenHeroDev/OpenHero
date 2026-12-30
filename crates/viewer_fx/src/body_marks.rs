@@ -50,7 +50,7 @@ use crate::saber_marks::{
 
 /// How long a cut lasts, and how much of its end it fades over.
 pub const CUT_SECS: f32 = 10.0;
-const FADE_SECS: f32 = 2.0;
+pub(crate) const FADE_SECS: f32 = 2.0;
 /// How long a cut glows.
 pub const GLOW_SECS: f32 = 3.0;
 /// How long before the blow lands the blade is followed from.
@@ -87,7 +87,7 @@ const DEPTH: f32 = 0.12;
 /// How far a cut stands out of the skin, in metres.
 const LIFT: f32 = 0.004;
 /// Fights further than this from the camera leave no cuts, in metres.
-const RANGE: f32 = 25.0;
+pub(crate) const RANGE: f32 = 25.0;
 /// The most blows followed at once.
 const MOST_BLOWS: usize = 16;
 /// The most cuts on one body, and on all of them. The oldest goes first.
@@ -353,7 +353,7 @@ pub struct Bodies<'w, 's> {
         ),
     >,
     blades: Query<'w, 's, (&'static WeaponFxAnchor, &'static GlobalTransform)>,
-    places: Query<'w, 's, &'static GlobalTransform>,
+    pub(crate) places: Query<'w, 's, &'static GlobalTransform>,
     bindposes: Res<'w, Assets<SkinnedMeshInverseBindposes>>,
 }
 
@@ -554,23 +554,41 @@ fn cut_mesh(meshes: &[&Mesh], path: &Path) -> Option<Mesh> {
         .filter(|_| gone.length() > 0.02)
         .or_else(|| path.way.reject_from(normal).try_normalize())
         .unwrap_or_else(|| normal.any_orthonormal_vector());
-    let across = along.cross(normal);
     let middle = (path.start + path.end) / 2.0;
     let half = gone.length().max(LEAST_LENGTH) / 2.0 + PAST_END;
+    patch(
+        meshes,
+        (middle, normal),
+        along,
+        Vec3::new(half, HALF_WIDTH, DEPTH),
+    )
+}
 
+/// The body's triangles in a box around `middle`, lifted off the skin, with
+/// texture coordinates from 0 to 1 along and across the box. `normal` points
+/// out of the skin, and `along` lies at a right angle to it. Both are one metre
+/// long. `half` is half the box's size along, across and out of the skin.
+/// `None` when no skin is there.
+pub(crate) fn patch(
+    meshes: &[&Mesh],
+    (middle, normal): (Vec3, Vec3),
+    along: Vec3,
+    half: Vec3,
+) -> Option<Mesh> {
+    let across = along.cross(normal);
     let (mut at, mut normals, mut uvs) = (vec![], vec![], vec![]);
     let (mut joints, mut weights, mut indices) = (vec![], vec![], Vec::<u32>::new());
     for mesh in meshes {
         let (Some(parts), Some(list)) = (parts(mesh), mesh.indices()) else {
             continue;
         };
-        // Each corner's place on the cut: along, across, and out of it.
+        // Each corner's place in the box: along, across, and out of the skin.
         let place = |i: usize| {
             let d = Vec3::from_array(*parts.at.get(i)?) - middle;
             Some(Vec3::new(
-                d.dot(along) / half,
-                d.dot(across) / HALF_WIDTH,
-                d.dot(normal) / DEPTH,
+                d.dot(along) / half.x,
+                d.dot(across) / half.y,
+                d.dot(normal) / half.z,
             ))
         };
         let mut taken = HashMap::<usize, u32>::new();
@@ -980,28 +998,8 @@ fn lay(
         .clone();
     let mesh = meshes.add(mesh);
     let mut layer = |texture, alpha_mode, depth_bias, name: &'static str| {
-        let material = materials.add(StandardMaterial {
-            base_color_texture: Some(texture),
-            unlit: true,
-            fog_enabled: alpha_mode != AlphaMode::Add,
-            alpha_mode,
-            depth_bias,
-            ..default()
-        });
-        let entity = commands
-            .spawn((
-                Name::new(name),
-                viewer_bodies::dismember::SkinMark,
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                skin.clone(),
-                Transform::IDENTITY,
-                Visibility::Inherited,
-                NotShadowCaster,
-                NoFrustumCulling,
-                ChildOf(on),
-            ))
-            .id();
+        let material = materials.add(layer_material(texture, alpha_mode, depth_bias));
+        let entity = spawn_layer(commands, on, skin, &mesh, material.clone(), name);
         (entity, material)
     };
     let cut = Cut {
@@ -1014,6 +1012,48 @@ fn lay(
         mesh,
     };
     state.cuts.push_back(cut);
+}
+
+/// The material of one layer of a mark. `depth_bias` is [`BURN_ORDER`] or
+/// [`GLOW_ORDER`].
+pub(crate) fn layer_material(
+    texture: Handle<Image>,
+    alpha_mode: AlphaMode,
+    depth_bias: f32,
+) -> StandardMaterial {
+    StandardMaterial {
+        base_color_texture: Some(texture),
+        unlit: true,
+        fog_enabled: alpha_mode != AlphaMode::Add,
+        alpha_mode,
+        depth_bias,
+        ..default()
+    }
+}
+
+/// Puts one layer of a mark on the body `on`, held by the joints of `skin`.
+pub(crate) fn spawn_layer(
+    commands: &mut Commands,
+    on: Entity,
+    skin: &SkinnedMesh,
+    mesh: &Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+    name: &'static str,
+) -> Entity {
+    commands
+        .spawn((
+            Name::new(name),
+            viewer_bodies::dismember::SkinMark,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material),
+            skin.clone(),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            NotShadowCaster,
+            NoFrustumCulling,
+            ChildOf(on),
+        ))
+        .id()
 }
 
 fn remove(commands: &mut Commands, cut: &Cut) {

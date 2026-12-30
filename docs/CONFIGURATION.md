@@ -25,9 +25,9 @@ turning the option off brings that look back. The distances and amounts behind e
 OpenHero's own, because the game's numbers are not known.
 
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
-and dismemberment ones are on the Lightsaber Effects page of the Addons tab. The
-damage ones and Blaster Hit Jolts are on the Combat page of the Addons tab, and
-the others are on the Graphics page:
+options, the dismemberment options and Blaster Marks are on the Lightsaber Effects
+page of the Addons tab. The damage options and Blaster Hit Jolts are on the Combat
+page of the Addons tab. The others are on the Graphics page:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
   DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot
@@ -56,6 +56,14 @@ the others are on the Graphics page:
   10 seconds. A blade makes a quiet sound while it burns a wall or the floor,
   and a sound when it cuts somebody it only passes through. They are OpenHero's own. SWTOR's slash marks are not drawn yet
   ([note](LIGHTSABER-SLASH-MARKS.md)).
+- **Blaster Marks** burns a mark into a character that a blaster bolt hits. It is
+  on by default. The mark is a small charred hole with a molten orange ring. The
+  ring cools in 3 seconds, and the mark disappears after 10 seconds. A bolt that
+  misses, or that the target blocks, deflects, dodges or resists, leaves no mark. One
+  body holds at most 12 marks, and all bodies together hold at most 64. The quality
+  presets do not change this option. `gameplay.txt` saves it as `blaster_marks`,
+  which is 0 or 1. The marks are OpenHero's own
+  ([note](LIGHTSABER-SLASH-MARKS.md#openheros-blaster-marks)).
 - **Lightsaber Smear** draws a white fan of light with a rim in the blade's
   colour behind a lightsaber that is swung fast. It is off by default. The
   fan covers the last 1/48 of a second of the swing, which is how long a film

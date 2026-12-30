@@ -213,6 +213,7 @@ pub(super) enum BoolId {
     Bloom,
     GroundClutter,
     SaberMarks,
+    BlasterMarks,
     SaberSmear,
     RoundSabers,
     HideOpenPhaseWalls,
@@ -1186,6 +1187,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::Bloom => gr.bloom,
         BoolId::GroundClutter => gr.ground_clutter,
         BoolId::SaberMarks => gr.saber_marks,
+        BoolId::BlasterMarks => gr.blaster_marks,
         BoolId::SaberSmear => gr.saber_smear,
         BoolId::RoundSabers => gr.round_sabers,
         BoolId::HideOpenPhaseWalls => gr.hide_open_phase_walls,
@@ -1268,6 +1270,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
             preset_owned = true;
         }
         BoolId::SaberMarks => s.gameplay.graphics.saber_marks = next,
+        BoolId::BlasterMarks => s.gameplay.graphics.blaster_marks = next,
         BoolId::SaberSmear => s.gameplay.graphics.saber_smear = next,
         BoolId::RoundSabers => s.gameplay.graphics.round_sabers = next,
         BoolId::HideOpenPhaseWalls => {

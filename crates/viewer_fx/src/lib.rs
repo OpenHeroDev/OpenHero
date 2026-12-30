@@ -7,6 +7,7 @@
 
 pub mod accum_trails;
 pub mod blaster;
+pub mod blaster_marks;
 pub mod body_marks;
 pub mod bolt_hits;
 pub mod distortion;
@@ -51,6 +52,7 @@ impl Plugin for FxPlugin {
             .init_resource::<saber_smear::SaberSmears>()
             .init_resource::<body_marks::BodyMarks>()
             .init_resource::<bolt_hits::BoltHits>()
+            .init_resource::<blaster_marks::BlasterMarks>()
             .init_resource::<saber_hits::SaberHits>()
             .init_resource::<viewer_bodies::held_hits::HeldHits>()
             .init_resource::<fx::FxCues>()
@@ -94,6 +96,7 @@ impl Plugin for FxPlugin {
                 (
                     saber_marks::burn_marks,
                     body_marks::mark_bodies,
+                    blaster_marks::mark_bolts,
                     saber_smear::smear_blades,
                 )
                     .after(bevy::transform::TransformSystems::Propagate)

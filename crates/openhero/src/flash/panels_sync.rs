@@ -326,6 +326,7 @@ pub(super) fn build_graphics(
         grass_quality: gr.grass_quality_name().to_string(),
         grass_distance: f64::from(gr.grass_distance()),
         saber_marks: gr.saber_marks,
+        blaster_marks: gr.blaster_marks,
         saber_smear: gr.saber_smear,
         round_sabers: gr.round_sabers,
         hide_open_phase_walls: gr.hide_open_phase_walls,

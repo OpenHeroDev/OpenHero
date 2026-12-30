@@ -14,6 +14,7 @@ use sim::{Event, resolve::Attack};
 use swtor_combat_data::appearance_script::EffResult;
 use swtor_prep::combat::Ms;
 use viewer::Game;
+use viewer::options::Gameplay;
 use viewer_bodies::SkinnedBody;
 use viewer_bodies::driven::Driven;
 use viewer_bodies::fx::{Blow, FxId};
@@ -76,13 +77,20 @@ pub struct BoltHits {
 }
 
 /// Whether anything shows where a bolt meets the skin. The search looks at every
-/// corner of a body's meshes, so it runs only then. An option for scorch marks
-/// belongs here too.
+/// corner of a body's meshes, so it runs only then.
 pub(crate) fn needs_contact(game: &Game) -> bool {
-    game.menu.gameplay.bolt_jolts
+    shows_contact(&game.menu.gameplay)
 }
 
-/// Whether a bolt with this result hits the body.
+/// Whether these options show where a bolt meets the skin. The jolts and the
+/// marks each do, and they share one search.
+fn shows_contact(options: &Gameplay) -> bool {
+    options.bolt_jolts || options.graphics.blaster_marks
+}
+
+/// Whether a bolt with this result hits the body. The fight shows a hit that a
+/// shield generator weakened as a glancing hit, and its bolt still reaches the
+/// body.
 fn hits(result: EffResult) -> bool {
     matches!(
         result,
@@ -213,7 +221,8 @@ pub fn note_results(
     }
 }
 
-/// Finds where this frame's bolts hit, and jolts the bodies there.
+/// Finds where this frame's bolts hit, and jolts the bodies there when the
+/// player wants that. A dead body is not jolted, but it has a contact too.
 ///
 /// The bolts landed at the end of the last frame, and the joints have not moved
 /// since. The search therefore reads the pose in which the bolt was drawn at the
@@ -353,6 +362,41 @@ mod tests {
                 ..bolt(1_400)
             });
             assert_eq!(bolts.take(1_400).len(), hits);
+        }
+    }
+
+    #[test]
+    fn only_a_bolt_that_reaches_the_body_makes_a_contact() {
+        for (result, reaches) in [
+            (EffResult::OK, true),
+            (EffResult::CRIT, true),
+            (EffResult::GLANCE, true),
+            (EffResult::GLANCED_CRIT, true),
+            (EffResult::MISS, false),
+            (EffResult::PARRY, false),
+            (EffResult::DEFLECT, false),
+            (EffResult::DODGE, false),
+            (EffResult::RESISTED, false),
+            (EffResult::IMMUNE, false),
+        ] {
+            let mut bolts = BoltHits::default();
+            bolts.landed.push(Landed {
+                result: Some(result),
+                ..bolt(1_000)
+            });
+            assert_eq!(bolts.take(1_000).len(), usize::from(reaches), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn the_skin_is_searched_for_jolts_or_for_marks() {
+        for (jolts, marks) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut options = Gameplay {
+                bolt_jolts: jolts,
+                ..Gameplay::default()
+            };
+            options.graphics.blaster_marks = marks;
+            assert_eq!(shows_contact(&options), jolts || marks);
         }
     }
 

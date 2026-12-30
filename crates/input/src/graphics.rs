@@ -179,6 +179,9 @@ pub struct Graphics {
     /// When true, a lightsaber blade burns glowing marks into the walls and
     /// floors it touches, and the characters it touches in an attack.
     pub saber_marks: bool,
+    /// When true, a blaster bolt that hits a character leaves a glowing burn on
+    /// the body.
+    pub blaster_marks: bool,
     /// When true, a fast swing of a lightsaber leaves a fan of light.
     pub saber_smear: bool,
     /// When true, a lightsaber's blade is drawn round and not as flat planes.
@@ -229,6 +232,7 @@ impl Default for Graphics {
             dynamic_resolution_fps: 0,
             show_perf_overlay: false,
             saber_marks: true,
+            blaster_marks: true,
             saber_smear: false,
             round_sabers: false,
             hide_open_phase_walls: false,
@@ -488,7 +492,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\nsmooth_shadows {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\ndynamic_resolution {}\ndynamic_resolution_fps {}\nshow_perf_overlay {}\nsaber_marks {}\nsaber_smear {}\nround_sabers {}\nhide_open_phase_walls {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\nsmooth_shadows {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\ndynamic_resolution {}\ndynamic_resolution_fps {}\nshow_perf_overlay {}\nsaber_marks {}\nblaster_marks {}\nsaber_smear {}\nround_sabers {}\nhide_open_phase_walls {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -511,6 +515,7 @@ impl Graphics {
             self.dynamic_resolution_fps().unwrap_or(0),
             u8::from(self.show_perf_overlay),
             u8::from(self.saber_marks),
+            u8::from(self.blaster_marks),
             u8::from(self.saber_smear),
             u8::from(self.round_sabers),
             u8::from(self.hide_open_phase_walls),
@@ -623,6 +628,7 @@ impl Graphics {
             }
             "show_perf_overlay" => self.show_perf_overlay = on,
             "saber_marks" => self.saber_marks = on,
+            "blaster_marks" => self.blaster_marks = on,
             "saber_smear" => self.saber_smear = on,
             "round_sabers" => self.round_sabers = on,
             "hide_open_phase_walls" => self.hide_open_phase_walls = on,
@@ -687,6 +693,7 @@ mod tests {
             dynamic_resolution_fps: 75,
             show_perf_overlay: true,
             saber_marks: false,
+            blaster_marks: false,
             saber_smear: true,
             round_sabers: true,
             hide_open_phase_walls: true,

@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 38] = [
+const IDS: [&str; 39] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -33,6 +33,7 @@ const IDS: [&str; 38] = [
     "openhero_grass_quality",
     "openhero_grass_distance",
     "openhero_saber_marks",
+    "openhero_blaster_marks",
     "openhero_saber_smear",
     "openhero_round_sabers",
     "openhero_hide_open_phase_walls",
@@ -128,13 +129,14 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         return;
     }
     let original = *gp;
-    // Gamma, the lightsaber options, smooth shadow edges, open phase walls,
-    // dismemberment, the colour-blind filter, the upscaler options and the
-    // dynamic resolution options are not part of any preset.
+    // Gamma, the lightsaber options, the blaster marks, smooth shadow edges,
+    // open phase walls, dismemberment, the colour-blind filter, the upscaler
+    // options and the dynamic resolution options are not part of any preset.
     let preset_owned = !matches!(
         id,
         "openhero_gamma"
             | "openhero_saber_marks"
+            | "openhero_blaster_marks"
             | "openhero_saber_smear"
             | "openhero_round_sabers"
             | "openhero_smooth_shadows"
@@ -242,6 +244,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
             }
         }
         "openhero_saber_marks" => g.saber_marks = truthy(val),
+        "openhero_blaster_marks" => g.blaster_marks = truthy(val),
         "openhero_saber_smear" => g.saber_smear = truthy(val),
         "openhero_round_sabers" => g.round_sabers = truthy(val),
         "openhero_hide_open_phase_walls" => g.hide_open_phase_walls = truthy(val),
@@ -309,10 +312,13 @@ mod tests {
         let mut gp = Gameplay::default();
         apply_play(&mut gp, "openhero_gamma", "1.2");
         assert_eq!(gp.graphics.preset_name(), "High");
-        // Nor are the lightsaber marks.
+        // Nor are the lightsaber marks and the blaster marks.
         let mut gp = Gameplay::default();
         apply_play(&mut gp, "openhero_saber_marks", "false");
         assert!(!gp.graphics.saber_marks);
+        assert!(gp.graphics.blaster_marks);
+        apply_play(&mut gp, "openhero_blaster_marks", "false");
+        assert!(!gp.graphics.blaster_marks);
         apply_play(&mut gp, "openhero_dismemberment", "true");
         assert!(gp.graphics.dismemberment);
         apply_play(&mut gp, "openhero_saber_smear", "true");

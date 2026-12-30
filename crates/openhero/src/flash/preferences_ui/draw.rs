@@ -1721,13 +1721,14 @@ fn build_lightsaber_page(
 ) {
     let dismember_on = snap.gameplay.graphics.dismemberment;
 
-    section_card(parent, ctx, "LIGHTSABERS", |card| {
+    section_card(parent, ctx, "LIGHTSABERS AND BLASTERS", |card| {
         checkbox_grid(
             card,
             ctx,
             snap,
             &[
                 ("Lightsaber Marks", BoolId::SaberMarks, true),
+                ("Blaster Marks", BoolId::BlasterMarks, true),
                 ("Lightsaber Smear", BoolId::SaberSmear, true),
                 ("Rounded Lightsaber Blades", BoolId::RoundSabers, true),
             ],

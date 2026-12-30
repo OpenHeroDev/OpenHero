@@ -3,8 +3,9 @@
 This note describes the marks that SWTOR draws on a character who is hit, and what OpenHero draws today.
 It was written on 29 December 2026 from the game's own effect files and ability scripts.
 
-**No code has been changed yet, and nobody has compared these findings with the running game.**
-The player-facing decision in [Proposed change](#proposed-change) is still open.
+**Nobody has compared these findings with the running game.**
+The change to the lightsaber marks in [Proposed change](#proposed-change) is still open, and no code has been written for it.
+On 30 December 2026 OpenHero got marks of its own for blaster hits ([OpenHero's blaster marks](#openheros-blaster-marks)).
 
 Each finding below has one of three labels.
 
@@ -18,6 +19,7 @@ Each finding below has one of three labels.
 - A basic lightsaber strike leaves this mark only on a critical hit. Some abilities have marks of their own.
 - An ordinary blaster hit leaves no mark. It shows sparks and a flash, and plays a sound.
 - OpenHero draws cuts of its own in place of SWTOR's marks. SWTOR's marks most likely never appear.
+- OpenHero also draws a burn of its own where a blaster bolt hits a body.
 
 ## When SWTOR draws a mark
 
@@ -81,7 +83,7 @@ The colour runs through these values and does not depend on the blade's colour.
 - **Checked:** Leg Shot's mark uses `art/fx/texture/damage/fx_impact_mark_01.dds` and lasts 2 seconds. Its box is 2 by 2 by 3 m, so its look on the screen is uncertain.
 - **Reported:** The general effect for a shot that hits the surroundings leaves no mark on a wall.
 
-A blaster burn on an ordinary hit would therefore be OpenHero's own invention. Issue 151 asks for scorch marks from blaster shots as an addon.
+A blaster burn on an ordinary hit is therefore OpenHero's own invention. Issue 151 asked for scorch marks from blaster shots as an addon, and [OpenHero's blaster marks](#openheros-blaster-marks) are the answer to it.
 
 ## Walls and floors
 
@@ -150,7 +152,7 @@ These six files are on the list too, but the second reading did not confirm thei
 
 ## What OpenHero draws today
 
-OpenHero has two effects of its own, which were adapted from KJK. The Lightsaber Marks option on the Lightsaber Effects page of the Addons tab turns both off. It is on by default.
+OpenHero has two lightsaber effects of its own, which were adapted from KJK. The Lightsaber Marks option on the Lightsaber Effects page of the Addons tab turns both off. It is on by default.
 
 | | SWTOR's critical hit mark | OpenHero's cuts on characters |
 |---|---|---|
@@ -172,6 +174,48 @@ OpenHero cannot draw SWTOR's own marks correctly. This comes from reading `crate
 - **A projector that paints characters and is attached to the target**, such as those of Rupture, Hew, Gore and Execute, is drawn over every piece of the body with the body's own texture coordinates. The gash is therefore smeared over the whole body.
 - **A projector that paints characters and is attached to a helper particle**, such as those of Zealous Strike and Leg Shot, looks for a body and finds the helper. It draws nothing.
 
+## OpenHero's blaster marks
+
+A blaster bolt that hits a character leaves a small burn on the body. The Blaster Marks option on the Lightsaber Effects page of the Addons tab turns this off. It is on by default, and it does not depend on the Lightsaber Marks option.
+The code is in `crates/viewer_fx/src/blaster_marks.rs`. It has not been compared with anything in SWTOR, because SWTOR has no such mark. Nobody has looked at it in the running game yet.
+
+### Which bolts leave a mark
+
+- A normal hit, a critical hit and a glancing hit leave a mark.
+- A hit that a shield generator weakens counts as a glancing hit, because its bolt still reaches the body. It leaves a mark.
+- A hit whose damage an absorbing shield takes up leaves a mark too. The fight reports it as an ordinary hit.
+- A bolt that misses leaves no mark, and neither does one that the target blocks, parries, deflects, dodges or resists.
+- A bolt that a wall stops leaves no mark on the target.
+- Damage over time leaves no mark.
+- A dead body still takes marks.
+
+### Look
+
+| Property | Value |
+|---|---|
+| Size | The whole mark is 10 cm wide, and the ring is about 5 cm wide. Each mark is up to 10% larger or smaller. |
+| Shape | A charred hole, an uneven molten ring, soft soot and a few short streaks. There are three variants, and each mark is turned by its own angle. |
+| Colour of the glow | Hot orange for every colour of bolt. It cools through the same colours as a lightsaber cut. |
+| Glow | 3 seconds |
+| Life | 10 seconds. The burn fades over the last 2. |
+| Place | The skin that the bolt met, 4 mm out of it. The mark is held by the body's own joints and bends with the body. |
+
+A bolt that hits within 3 cm of an older mark heats that mark again and makes no new one.
+The mark sits on the corner of the body's mesh that is nearest to the bolt's line. It can therefore be up to 6 cm beside the line, or farther when the bolt passes beside the body.
+
+### Cost
+
+- One body holds at most 12 marks, and all bodies together hold at most 64. The oldest mark goes first. The lightsaber cuts have limits of their own.
+- A mark takes two draws while it glows and one draw after that.
+- All marks share six small textures and at most 147 materials. A mark that cools changes to the next shared material, so nothing is painted for it.
+- One frame makes at most 4 new marks. A hit more than 25 m from the camera makes none.
+- The place of a hit is searched for once per bolt. The Blaster Hit Jolts option uses the same search.
+- A mark has no light and no particles.
+
+### Possible later addition
+
+The marks have no smoke. A thin, pale wisp that rises from a fresh mark for a few seconds could be added later.
+
 ## Proposed change
 
 This is a proposal. None of it is decided or written.
@@ -180,7 +224,7 @@ This is a proposal. None of it is decided or written.
 2. The shell over the whole body should stay only for projectors with the `UVSPACE` shape.
 3. SWTOR's own marks should be the default, because OpenHero shows the original first. OpenHero's cuts should become an option that is off by default, so that the two do not overlap.
 4. The marks on walls and floors can stay as an OpenHero extra.
-5. Ordinary blaster hits should leave no mark in the default game.
+5. This point said that ordinary blaster hits should leave no mark in the default game. It was decided otherwise on 30 December 2026, and OpenHero's blaster marks are on by default.
 
 **Still to check**
 

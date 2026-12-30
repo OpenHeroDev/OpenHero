@@ -483,10 +483,12 @@ impl PreferencesDraft {
             SidebarItem::Game(GameCategory::Graphics) => {
                 let def_gp = Gameplay::default();
                 self.draft.display = Display::default();
-                // The lightsaber effects have a page of their own.
+                // The lightsaber effects have a page of their own, and the
+                // blaster marks are on it.
                 let now = self.draft.gameplay.graphics;
                 self.draft.gameplay.graphics = opts::Graphics {
                     saber_marks: now.saber_marks,
+                    blaster_marks: now.blaster_marks,
                     saber_smear: now.saber_smear,
                     round_sabers: now.round_sabers,
                     dismemberment: now.dismemberment,
@@ -653,6 +655,7 @@ impl PreferencesDraft {
             FeatureCategory::LightsaberEffects => {
                 let (gr, def) = (&mut gp.graphics, def.graphics);
                 gr.saber_marks = def.saber_marks;
+                gr.blaster_marks = def.blaster_marks;
                 gr.saber_smear = def.saber_smear;
                 gr.round_sabers = def.round_sabers;
                 gr.dismemberment = def.dismemberment;
@@ -1324,6 +1327,7 @@ mod tests {
         // page of their own.
         let was = Gameplay::default();
         draft.draft.gameplay.graphics.saber_marks = !was.graphics.saber_marks;
+        draft.draft.gameplay.graphics.blaster_marks = !was.graphics.blaster_marks;
         for (page, reset) in [
             (SidebarItem::Game(GameCategory::Graphics), false),
             (
@@ -1332,8 +1336,9 @@ mod tests {
             ),
         ] {
             draft.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
-            let now = draft.draft.gameplay.graphics.saber_marks;
-            assert_eq!(now == was.graphics.saber_marks, reset);
+            let now = draft.draft.gameplay.graphics;
+            assert_eq!(now.saber_marks == was.graphics.saber_marks, reset);
+            assert_eq!(now.blaster_marks == was.graphics.blaster_marks, reset);
         }
 
         // A page of OpenHero's own features resets only itself.
