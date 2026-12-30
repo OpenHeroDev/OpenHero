@@ -14,6 +14,7 @@ use ruffle_core::Player;
 use ruffle_render::quality::StageQuality;
 use ruffle_render_wgpu::backend::DrawnFrame;
 
+use crate::redraw_cause::RedrawCause;
 use crate::{gpu_blit::GpuBlitter, gpu_clock::GpuClock, hud_quality, hud_renderer};
 
 /// When a movie is drawn with less anti-aliasing: while its picture has kept
@@ -330,6 +331,8 @@ pub(crate) struct DrawQuality {
     /// `None` when the GPU cannot tell how long a draw takes.
     clock: Option<GpuClock>,
     stats: RedrawStats,
+    /// Names what the redraws are for, when that was asked for.
+    pub(crate) cause: RedrawCause,
     /// The movie's share of [`gpu_ms_per_second`].
     cost: Arc<Mutex<GpuCost>>,
 }
@@ -353,6 +356,7 @@ impl DrawQuality {
             motion: MotionQuality::default(),
             clock: blitter.and_then(GpuBlitter::clock),
             stats: RedrawStats::new(Instant::now()),
+            cause: RedrawCause::from_env(),
             cost: GPU_COSTS.add(Instant::now()),
         }
     }
@@ -389,6 +393,7 @@ impl DrawQuality {
                     / (f64::from(size.width) * f64::from(size.height)).max(1.0),
             ),
         });
+        self.cause.drawn(player, frame, [size.width, size.height]);
         // Without a clock the movie plays it safe.
         let slow = self.clock.as_ref().is_none_or(GpuClock::is_slow);
         let lower = may_lower && !self.fixed && self.motion.drawn(Instant::now(), slow);
@@ -429,6 +434,9 @@ impl DrawQuality {
         let now = Instant::now();
         if self.stats.is_due(now) {
             eprintln!("{}", self.stats.report(self.name, self.current, now));
+            if let Some(line) = self.cause.report(self.name) {
+                eprintln!("{line}");
+            }
         }
     }
 }

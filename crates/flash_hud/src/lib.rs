@@ -50,6 +50,7 @@ mod gpu_clock;
 mod import_tests;
 mod open_windows;
 pub mod options;
+mod redraw_cause;
 #[cfg(test)]
 mod redraw_tests;
 #[cfg(test)]
