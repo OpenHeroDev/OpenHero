@@ -906,6 +906,11 @@ pub enum Mouse {
 /// those four ticks used to be.
 const PANEL_FIXUP_PATIENCE: Duration = Duration::from_secs(4);
 
+/// The repairs also run for at least this many ticks, which is 4 seconds of a
+/// 30 fps movie. A long stall or a pause would otherwise use up their time, and
+/// the text in the bar at the bottom right would stay squeezed.
+const PANEL_FIXUP_TICKS: u32 = 120;
+
 /// SWTOR's HUD, playing.
 /// The panels that build a window of their own, and the event that opens each.
 static PANEL_EVENTS: [(&str, &str); 2] = [
@@ -972,6 +977,8 @@ pub struct FlashHud {
     panel_fixup_until: Option<Instant>,
     /// Ticks left before the next fixup sweep while the fixup is armed.
     panel_fixup_cadence: u8,
+    /// The least number of ticks the repairs still run for.
+    panel_fixup_ticks: u32,
     /// Ticks counted to look for the holocom's buttons now and then.
     holocom_cadence: u8,
     /// Which panel was last asked to open, and when, so the wait until its
@@ -1355,6 +1362,7 @@ impl FlashHud {
             left_press: None,
             panel_fixup_until: None,
             panel_fixup_cadence: 0,
+            panel_fixup_ticks: 0,
             holocom_cadence: 0,
             panel_open_at: None,
             warming: None,
@@ -1763,7 +1771,8 @@ impl FlashHud {
             // HUD now ticks at the movie's own 30 fps, where four ticks would
             // be 133 ms instead of the 64 ms they were.
             if let Some(until) = self.panel_fixup_until {
-                if Instant::now() < until {
+                if Instant::now() < until || self.panel_fixup_ticks > 0 {
+                    self.panel_fixup_ticks = self.panel_fixup_ticks.saturating_sub(1);
                     // One sweep every fourth HUD tick, so the longer wait costs
                     // about what four 16 ms ticks used to.
                     let sweep = if self.panel_fixup_cadence == 0 {
@@ -1790,6 +1799,7 @@ impl FlashHud {
                             // A window that just filled can start a nested panel
                             // loading, so give the sweep another stretch of time.
                             self.panel_fixup_until = Some(Instant::now() + PANEL_FIXUP_PATIENCE);
+                            self.panel_fixup_ticks = PANEL_FIXUP_TICKS;
                             if let Some((label, at)) = self.panel_open_at.take() {
                                 eprintln!(
                                     "SWTOR HUD filled the {label} window {:.0} ms after it was asked for",
@@ -3039,6 +3049,7 @@ impl FlashHud {
     /// panel's content has had time to load, and sweep on the next tick.
     fn start_panel_fixup(&mut self) {
         self.panel_fixup_until = Some(Instant::now() + PANEL_FIXUP_PATIENCE);
+        self.panel_fixup_ticks = PANEL_FIXUP_TICKS;
         self.panel_fixup_cadence = 0;
     }
 
