@@ -70,6 +70,14 @@ const MAX_STEP: f32 = 1.5;
 const OFF_PLANE: f32 = 0.1;
 /// How far a mark is drawn off its surface, in metres.
 const LIFT: f32 = 0.006;
+/// Where a mark's burn comes in the order in which see-through things are
+/// drawn, in metres of extra distance. A mark lies on a solid surface, so every
+/// effect that can be seen near it is in front of it. The mark is drawn first,
+/// and the lightsaber's glow then goes over it. The same number also moves the
+/// mark back in depth, by far less than it stands out of the surface.
+pub(crate) const BURN_ORDER: f32 = -200.0;
+/// The same for a mark's glow, which goes over its burn.
+pub(crate) const GLOW_ORDER: f32 = -198.0;
 /// How far in front of and behind a strip triangles are cut, in metres.
 const SLAB: f32 = 0.06;
 /// The length of surface one repeat of the texture covers, in metres.
@@ -667,8 +675,8 @@ fn spawn(
         (entity, mesh)
     };
     Drawn {
-        burn: one(burn_texture(), AlphaMode::Blend, 10.0, "lightsaber burns"),
-        glow: one(glow_texture(), AlphaMode::Add, 12.0, "lightsaber glow"),
+        burn: one(burn_texture(), AlphaMode::Blend, BURN_ORDER, "lightsaber burns"),
+        glow: one(glow_texture(), AlphaMode::Add, GLOW_ORDER, "lightsaber glow"),
     }
 }
 
@@ -768,6 +776,16 @@ fn glow_texture() -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_are_drawn_before_the_effects_near_them() {
+        // The more negative number is drawn first. Lightsaber effects stay
+        // within a metre of 0.
+        assert!(BURN_ORDER < GLOW_ORDER);
+        assert!(GLOW_ORDER < -100.0);
+        // The sky's effects still come before everything else.
+        assert!(BURN_ORDER > viewer::skydome::SKY_FX_SORT_BIAS);
+    }
     use swtor_world::collision::Triangle;
 
     /// A wall on the plane x = 1, 4 m wide and 4 m high, as two triangles.

@@ -44,7 +44,9 @@ use viewer_bodies::driven::{Driven, HIT_DELAY, WeaponFxAnchor};
 use viewer_bodies::fx::{FxId, ability_launches_projectile};
 
 use crate::saber_hits::SaberHits;
-use crate::saber_marks::{BLADE_LENGTH, band, glow_colour, noise, paint};
+use crate::saber_marks::{
+    BLADE_LENGTH, BURN_ORDER, GLOW_ORDER, band, glow_colour, noise, paint,
+};
 
 /// How long a cut lasts, and how much of its end it fades over.
 pub const CUT_SECS: f32 = 10.0;
@@ -1007,8 +1009,8 @@ fn lay(
         on,
         joint: skin.joints[0],
         laid: now,
-        burn: layer(burn, AlphaMode::Blend, 10.0, "lightsaber cut"),
-        glow: layer(glow, AlphaMode::Add, 12.0, "lightsaber cut glow"),
+        burn: layer(burn, AlphaMode::Blend, BURN_ORDER, "lightsaber cut"),
+        glow: layer(glow, AlphaMode::Add, GLOW_ORDER, "lightsaber cut glow"),
         mesh,
     };
     state.cuts.push_back(cut);
