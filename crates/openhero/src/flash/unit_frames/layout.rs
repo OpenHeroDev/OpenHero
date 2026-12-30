@@ -272,23 +272,6 @@ pub(crate) struct Placement {
     pub(crate) alpha: f32,
 }
 
-impl Placement {
-    /// The top left corner and the scale as `Val::Px` needs them. Bevy
-    /// multiplies every `Val::Px` by `UiScale` and by the window's scale
-    /// factor. The Flash HUD does not use `UiScale`, so it is taken out here.
-    ///
-    /// The node also needs `LayoutConfig { use_rounding: false }`, because
-    /// Bevy otherwise moves it to a whole physical pixel.
-    pub(crate) fn node(&self, ui_scale: f32) -> (Vec2, f32) {
-        let ui_scale = f64::from(ui_scale.max(f32::EPSILON));
-        let corner = Vec2::new(
-            (self.left / ui_scale) as f32,
-            (self.top / ui_scale) as f32,
-        );
-        (corner, (self.scale / ui_scale) as f32)
-    }
-}
-
 /// SWTOR's rule for placing a window of `size` interface units on a screen of
 /// `screen` logical pixels.
 ///
@@ -533,11 +516,6 @@ mod tests {
         assert_eq!(scaled.size(), (1920.0, 1080.0));
         let placed = layout.place(WindowId::PlayerCastbar, &scaled).unwrap();
         assert_at(placed, (829.0, 780.0));
-        // Bevy multiplies by `UiScale` again.
-        let (corner, scale) = placed.node(1.5);
-        assert!((corner.x * 1.5 - 829.0).abs() < 0.001);
-        assert!((corner.y * 1.5 - 780.0).abs() < 0.001);
-        assert!((scale * 1.5 - 1.0).abs() < 1e-6);
     }
 
     #[test]
