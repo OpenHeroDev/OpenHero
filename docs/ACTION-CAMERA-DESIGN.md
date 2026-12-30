@@ -131,10 +131,33 @@ Only the first three rows matter today, because every class with energy, energy 
 - Every ability that does damage can be used this way. Leaps, pulls and abilities that do no damage still need a target.
 - An attack along the crosshair strikes an enemy in its path, or nothing. An attack that strikes nothing still costs its resource and starts its cooldown. It builds no Focus, Rage or other resource.
 - A ranged attack follows the crosshair up and down. Its line starts at the character's eyes, and it strikes an enemy within 8 degrees or within 50 cm of that line.
-- A bolt that strikes nobody flies to the wall or the ground under the crosshair. If nothing is there, it disappears at the end of the ability's range.
+- Every shot of a gun flies to the place under the crosshair, whoever the target is (see [Shots and the weapon](#shots-and-the-weapon)). If nothing is there, it disappears after 100 m at most.
 - A melee attack ignores how far up or down the camera looks. It strikes enemies up to 2.5 m higher or lower.
 - An area that needs a target, such as a grenade thrown at an enemy, hurts nobody when no enemy is in its path. This is also so when it lands on the floor beside an enemy.
 - A melee attack aimed this way hits up to three enemies within 45 degrees of its direction. The second and third take 50% of the damage and must be within 4 m.
+
+### Shots and the weapon
+
+The rules and the picture are separate here. SWTOR's rules decide who is hit and how much damage the attack does. The crosshair decides where the shot is drawn. All of this belongs to the action style with its camera.
+
+- Each shot goes to the place under the crosshair at the moment it leaves the gun. The shots of one burst can therefore go to different places.
+- A shot at another body than the target lands on that body. The jolt, the blaster mark and the impact effect show there, on the part that the shot reaches. The target still takes the damage.
+- The target's reaction and the damage number come when the shot has flown as far as the target stands, or when the shot ends, if that is earlier.
+- A miss flies past the place under the crosshair.
+- The crosshair passes over fallen bodies and hidden enemies. It also passes over fences that the camera passes through.
+- A place beside or behind the muzzle cannot be shot at. The shot then ends 30 cm or more ahead of the muzzle.
+- An attack that strikes several enemies sends one shot to the crosshair, which is the shot at the current target. The other shots fly to their own enemies.
+- Beams, lightning, cones without a projectile, attacks at a place on the ground, and grenades thrown from the hand do not follow the crosshair.
+- The character points a raised gun at the crosshair, up to 75 degrees up or down and up to 90 degrees to each side. The chest follows the crosshair even when another enemy is locked.
+
+### Turning while a gun fires
+
+This applies to every combat style.
+
+- SWTOR twists the character's upper body toward the target while the legs face another way. The projectile starts at the muzzle and flies to the target. The game does not check which way the barrel points, and it does not turn the character. A rifle or a pistol seems to have no limit for this twist while it fires, which is inferred. A cannon stops at 45 degrees.
+- OpenHero twists the player's chest up to 90 degrees and turns the drawn body by the rest. The turn of the body is OpenHero's own. It is only drawn, so the character's real facing stays the same.
+- The gun stays on the target for 0.3 seconds after the last shot.
+- Companions and enemies keep the older twist of at most 60 degrees.
 
 ## Waiting times and marks
 

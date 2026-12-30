@@ -85,6 +85,18 @@ pub(super) fn plays(cmd: &PlayFx, fx: &ResolvedFx, start: Start, shot: FreeShot)
     start != Start::Hit && !stands_on_target(fx)
 }
 
+/// Whether a part of the effect sits on the caster or comes from there.
+pub(super) fn uses_caster(fx: &ResolvedFx) -> bool {
+    let from = |p: &Placement| p.attach == NodeRef::Caster || p.start == NodeRef::Caster;
+    reaches_out(fx)
+        || fx.dummies.iter().any(|n| from(&n.place))
+        || fx.emitters.iter().any(|n| from(&n.place))
+        || fx.models.iter().any(|n| from(&n.place))
+        || fx.projectors.iter().any(|n| from(&n.place))
+        || fx.lights.iter().any(|n| from(&n.place))
+        || fx.sounds.iter().any(|n| from(&n.place))
+}
+
 /// Whether an effect goes from the caster to the target, as lightning, a beam
 /// and a thrown object do.
 fn reaches_out(fx: &ResolvedFx) -> bool {

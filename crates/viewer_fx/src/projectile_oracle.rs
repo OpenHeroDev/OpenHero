@@ -23,6 +23,8 @@ use viewer::state::{FreeShot, bevy_to_area};
 use viewer_bodies::fx::Blow;
 use viewer_bodies::held_hits::Arrival;
 
+use crate::skin_hit::AimPoint;
+
 /// How far from its start a projectile flies at most, in metres.
 pub const FARTHEST: f32 = 100.0;
 
@@ -53,6 +55,9 @@ pub enum ProjectileTriggerKind {
     Collide,
     /// The projectile ended without reaching anything.
     Timeout,
+    /// The projectile is drawn past its target, and has now flown as far as the
+    /// target stood (see [`Seen::reaches`]).
+    Passed,
 }
 
 /// Where a projectile is when it raises an event.
@@ -68,6 +73,21 @@ pub enum FlightEnd {
     Wall,
     /// It ended in the air.
     Air,
+}
+
+/// Where a shot along the crosshair is drawn. Whom it strikes in the fight is
+/// another matter.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Seen {
+    /// The body it is drawn to reach. Only pictures use it.
+    pub on: Option<EntityId>,
+    /// The place on that body.
+    pub spot: Option<AimPoint>,
+    /// How far from the start its target stands, in metres, when it is not drawn
+    /// to reach that target. The blow it brings lands after that distance.
+    pub reaches: Option<f32>,
+    /// It is a miss, and flies past the place under the crosshair.
+    pub scattered: bool,
 }
 
 /// What a projectile was launched for.
@@ -94,12 +114,20 @@ pub struct Shot {
     /// The shooter does not see the target. The scripts then see a miss when
     /// this projectile raises an event.
     pub blind: bool,
+    /// Set for a shot along the player's crosshair.
+    pub seen: Option<Seen>,
 }
 
 impl Shot {
     /// The blow that this projectile brings, when it is known.
     pub fn brings(&self) -> Option<Blow> {
         self.blow.filter(|_| !self.on_use)
+    }
+
+    /// Where the shot is drawn, when that is not at its target and it is no
+    /// miss.
+    pub fn elsewhere(&self) -> Option<Seen> {
+        self.seen.filter(|s| s.reaches.is_some() && !s.scattered)
     }
 }
 
@@ -179,6 +207,11 @@ pub struct TrackedProjectile {
     /// launched effect projectile sets its destination itself (see
     /// [`ProjectileOracle::set_destination`]).
     pub track_target: bool,
+    /// Whether the plain bolt's own batch moves the destination instead (see
+    /// [`ProjectileOracle::steer`]).
+    pub steered: bool,
+    /// Whether it has flown as far as its target stood (see [`Seen::reaches`]).
+    pub passed: bool,
     pub shot: Shot,
     /// Set for a shot without a target (see [`ProjectileOracle::mark_free`]).
     pub free: Option<FreeShot>,
@@ -216,6 +249,7 @@ impl TrackedProjectile {
         self.caster == caster
             && self.ability == ability
             && self.free.is_none()
+            && !self.passed
             && !self.shot.returning
             && self.target.is_none_or(|t| targets.contains(&t))
             && match (self.shot.brings(), blow) {
@@ -234,10 +268,16 @@ pub struct ProjectileOracle {
     clock: f32,
     /// The shots that have ended, and when.
     ended: HashMap<u64, f32>,
+    /// The shots drawn past their target that have brought their blow, and when.
+    brought: HashMap<u64, f32>,
     /// Events produced on the most recent frame, drained by FX systems.
     pub pending_events: Vec<ProjectileTriggerEvent>,
-    /// The end of each shot at a target, once per shot, for what waits on it.
+    /// The end of each shot at a target, once per shot, for what waits on it. A
+    /// shot that is drawn past its target is here when it passes the target.
     pub recent_impacts: Vec<ProjectileTriggerEvent>,
+    /// The shots along the crosshair that reached a body other than their
+    /// target, once per shot.
+    pub seen_impacts: Vec<ProjectileTriggerEvent>,
     /// The shots that stopped at a surface, once per shot, for the marks they
     /// burn.
     pub struck: Vec<ProjectileTriggerEvent>,
@@ -291,6 +331,8 @@ impl ProjectileOracle {
                 path: FlightPath::Homing { stops: None },
                 direction: (target_pos - start_pos).normalize_or_zero(),
                 track_target: true,
+                steered: false,
+                passed: false,
                 shot: Shot::default(),
                 free: None,
             },
@@ -339,11 +381,15 @@ impl ProjectileOracle {
     /// Marks a projectile as a shot without a target. It flies to a fixed
     /// point. Its arrival is no hit on a body, so it never reaches
     /// [`Self::recent_impacts`] and lets go of no held hit. Its other events
-    /// carry the mark.
+    /// carry the mark. A shot that is drawn to reach a body (see [`Seen::on`])
+    /// keeps its path.
     pub fn mark_free(&mut self, tx_id: ProjectileTransactionId, shot: FreeShot) {
         if let Some(p) = self.active.get_mut(&tx_id) {
             p.free = Some(shot);
             p.target = None;
+            if p.shot.seen.is_some_and(|s| s.on.is_some()) {
+                return;
+            }
             p.path = FlightPath::Fixed {
                 end: if shot.surface {
                     FlightEnd::Wall
@@ -352,6 +398,30 @@ impl ProjectileOracle {
                 },
             };
         }
+    }
+
+    /// Sends a plain bolt along the crosshair. Whoever launched it then moves its
+    /// destination (see [`Self::set_destination`]).
+    pub fn steer(
+        &mut self,
+        tx_id: ProjectileTransactionId,
+        to: Vec3,
+        path: FlightPath,
+        seen: Seen,
+    ) {
+        if let Some(p) = self.active.get_mut(&tx_id) {
+            p.steered = true;
+            p.target_pos = to;
+            p.path = path;
+            p.direction = (to - p.position).normalize_or_zero();
+            p.timeout_secs = (p.position.distance(to) / p.speed_m + 0.5).min(5.0);
+            p.shot.seen = Some(seen);
+        }
+    }
+
+    /// The name of a projectile's hue.
+    pub fn hue(&self, tx_id: ProjectileTransactionId) -> Option<&str> {
+        self.active.get(&tx_id)?.shot.hue.as_deref()
     }
 
     /// Gives a projectile the name of its hue.
@@ -418,15 +488,26 @@ impl ProjectileOracle {
         self.clock += dt;
         let clock = self.clock;
         self.ended.retain(|_, at| clock - *at <= SHOT_KEPT);
+        self.brought.retain(|_, at| clock - *at <= SHOT_KEPT);
         let mut ends: Vec<ProjectileTriggerEvent> = Vec::new();
+        let mut passed: Vec<ProjectileTriggerEvent> = Vec::new();
         for proj in self.active.values_mut() {
             let left = proj.arrive_at.map(|at| (at - proj.age).max(dt));
             proj.age += dt;
             if proj.track_target
+                && !proj.steered
                 && matches!(proj.path, FlightPath::Homing { .. })
                 && let Some(live) = proj.target.and_then(&mut lookup_target)
             {
                 proj.target_pos = live;
+            }
+            // The blow of a shot that is drawn past its target lands when the
+            // shot has flown as far as the target stands now.
+            if !proj.passed
+                && let Some(reaches) = proj.shot.seen.as_mut().and_then(|s| s.reaches.as_mut())
+                && let Some(live) = proj.target.and_then(&mut lookup_target)
+            {
+                *reaches = proj.start.distance(live);
             }
             let delta = proj.target_pos - proj.position;
             let dist = delta.length();
@@ -490,7 +571,16 @@ impl ProjectileOracle {
                 Some(_) => ProjectileTriggerKind::Collide,
             };
             // A projectile that arrives has come near first.
-            let time_left = proj.target_pos.distance(next) / proj.speed_m;
+            let target_left = match proj.shot.seen {
+                // A miss comes near when it passes the target.
+                Some(Seen {
+                    reaches: Some(reaches),
+                    scattered: true,
+                    ..
+                }) => (reaches - next.distance(proj.start)).max(0.0),
+                _ => proj.target_pos.distance(next),
+            };
+            let time_left = target_left / proj.speed_m;
             if !proj.near_fired
                 && proj.near_secs > 0.0
                 && match kind {
@@ -502,6 +592,18 @@ impl ProjectileOracle {
                 let near = proj.event(ProjectileTriggerKind::Near, FlightEnd::Flying);
                 self.pending_events.push(near);
             }
+            if !proj.passed
+                && proj.free.is_none()
+                && !proj.shot.returning
+                && let Some(reaches) = proj.shot.seen.and_then(|s| s.reaches)
+                && (end.is_some() || reaches - came_from.distance(proj.start) <= step.max(ARRIVES))
+            {
+                proj.passed = true;
+                passed.push(ProjectileTriggerEvent {
+                    came_from,
+                    ..proj.event(ProjectileTriggerKind::Passed, FlightEnd::Flying)
+                });
+            }
             if let Some(end) = end {
                 ends.push(ProjectileTriggerEvent {
                     came_from,
@@ -510,6 +612,16 @@ impl ProjectileOracle {
             }
         }
         // The map has no order, and the blows of a volley go in theirs.
+        passed.sort_by_key(|ev| ev.tx_id.0);
+        for mut ev in passed {
+            ev.first = ev.shot.number == 0 || self.brought.insert(ev.shot.number, clock).is_none();
+            if ev.shot.elsewhere().is_some() {
+                self.script_events.push(ev.clone());
+            }
+            if ev.first {
+                self.recent_impacts.push(ev);
+            }
+        }
         ends.sort_by_key(|ev| ev.tx_id.0);
         for mut ev in ends {
             self.active.remove(&ev.tx_id);
@@ -518,7 +630,15 @@ impl ProjectileOracle {
             if ev.end == FlightEnd::Wall && ev.first && self.struck.len() < MOST_STRUCK {
                 self.struck.push(ev.clone());
             }
-            if ev.free.is_none() && ev.first && !ev.shot.returning {
+            if !ev.first || ev.shot.returning {
+                continue;
+            }
+            if ev.end == FlightEnd::Body && ev.shot.elsewhere().is_some() {
+                self.seen_impacts.push(ev);
+            } else if ev.free.is_none()
+                && ev.shot.seen.is_none_or(|s| s.reaches.is_none())
+                && !self.brought.contains_key(&ev.shot.number)
+            {
                 self.recent_impacts.push(ev);
             }
         }
@@ -540,6 +660,12 @@ impl ProjectileOracle {
     /// reached.
     pub fn drain_impacts(&mut self) -> Vec<ProjectileTriggerEvent> {
         std::mem::take(&mut self.recent_impacts)
+    }
+
+    /// Drains the shots along the crosshair that reached a body other than
+    /// their target.
+    pub fn drain_seen_impacts(&mut self) -> Vec<ProjectileTriggerEvent> {
+        std::mem::take(&mut self.seen_impacts)
     }
 }
 
@@ -872,5 +998,103 @@ mod tests {
         launch(&mut oracle, Vec3::Z * 5.1, path, Shot::default());
         let ends = fly(&mut oracle, &wall_at(5.0));
         assert_eq!(ends.last().unwrap().end, FlightEnd::Place);
+    }
+
+    /// A shot along the crosshair whose target stands 10 m away.
+    fn aside(on: Option<EntityId>, number: u64) -> Shot {
+        Shot {
+            number,
+            seen: Some(Seen {
+                on,
+                reaches: Some(10.0),
+                ..Seen::default()
+            }),
+            ..Shot::default()
+        }
+    }
+
+    const BYSTANDER: EntityId = EntityId(3);
+
+    #[test]
+    fn a_shot_drawn_past_its_target_brings_its_blow_once_and_on_time() {
+        let mut oracle = ProjectileOracle::default();
+        // A bolt and its trail are one shot.
+        for _ in 0..2 {
+            launch(
+                &mut oracle,
+                Vec3::X * 40.0,
+                HOMING,
+                aside(Some(BYSTANDER), 5),
+            );
+        }
+        let (mut brought, mut seen) = (Vec::new(), Vec::new());
+        for i in 1..=100 {
+            oracle.step(DT, |_| None, |_, _| None);
+            let at = i as f32 * DT;
+            brought.extend(oracle.drain_impacts().into_iter().map(|ev| (at, ev)));
+            seen.extend(oracle.drain_seen_impacts().into_iter().map(|ev| (at, ev)));
+        }
+        assert_eq!(brought.len(), 1);
+        let (at, ev) = &brought[0];
+        // 10 m at 40 m a second. A projectile arrives a metre early.
+        assert!((0.2..=0.3).contains(at), "{at}");
+        assert_eq!(ev.kind, ProjectileTriggerKind::Passed);
+        assert_eq!(ev.target, Some(FOE));
+        assert_eq!(seen.len(), 1);
+        let (at, ev) = &seen[0];
+        assert!((0.9..=1.02).contains(at), "{at}");
+        assert_eq!(ev.end, FlightEnd::Body);
+        assert_eq!(ev.shot.elsewhere().unwrap().on, Some(BYSTANDER));
+    }
+
+    #[test]
+    fn a_shot_that_ends_before_its_target_brings_its_blow_there() {
+        let mut oracle = ProjectileOracle::default();
+        let path = FlightPath::Fixed {
+            end: FlightEnd::Wall,
+        };
+        launch(&mut oracle, Vec3::X * 4.0, path, aside(None, 0));
+        let ends = fly(&mut oracle, &Collision::default());
+        assert_eq!(ends.last().unwrap().end, FlightEnd::Wall);
+        let brought = oracle.drain_impacts();
+        assert_eq!(brought.len(), 1);
+        assert_eq!(brought[0].kind, ProjectileTriggerKind::Passed);
+        assert!(oracle.drain_seen_impacts().is_empty());
+    }
+
+    #[test]
+    fn a_shot_along_the_crosshair_at_its_own_target_ends_as_any_other() {
+        let mut oracle = ProjectileOracle::default();
+        let shot = Shot {
+            seen: Some(Seen {
+                on: Some(FOE),
+                ..Seen::default()
+            }),
+            ..Shot::default()
+        };
+        launch(&mut oracle, Vec3::X * 10.0, HOMING, shot);
+        fly(&mut oracle, &Collision::default());
+        let brought = oracle.drain_impacts();
+        assert_eq!(brought.len(), 1);
+        assert_eq!(brought[0].end, FlightEnd::Body);
+        assert!(oracle.drain_seen_impacts().is_empty());
+    }
+
+    #[test]
+    fn a_shot_without_a_target_reaches_a_body_and_brings_nothing() {
+        let mut oracle = ProjectileOracle::default();
+        let mut shot = aside(Some(BYSTANDER), 0);
+        shot.seen.as_mut().unwrap().reaches = Some(f32::INFINITY);
+        let tx = launch(&mut oracle, Vec3::X * 10.0, HOMING, shot);
+        let free = FreeShot {
+            point: Vec3::X * 10.0,
+            surface: false,
+        };
+        oracle.mark_free(tx, free);
+        fly(&mut oracle, &Collision::default());
+        assert!(oracle.drain_impacts().is_empty());
+        let seen = oracle.drain_seen_impacts();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].end, FlightEnd::Body);
     }
 }

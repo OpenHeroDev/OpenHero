@@ -154,6 +154,11 @@ sprinting cost nothing, but you have to wait before you can do them again.
 - **Headshots:** a single-target attack made with the crosshair on the enemy's head
   gets 40% critical chance. Enemies without a head cannot be hit this way.
 
+With a gun in the Action style, your character points the gun at the crosshair, also
+up and down, and every shot flies there. If your crosshair is on somebody other than
+your target, the shot lands on that body, but your target still takes the damage.
+Beams, cones and thrown grenades do not follow the crosshair.
+
 If you already used the Action style before these checkboxes existed, all the
 extras except Headshots stay on for you. If you had only Blocking on, Dodge Rolls,
 Free Aim and the double tap are turned on once.

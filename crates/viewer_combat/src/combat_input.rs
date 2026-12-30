@@ -4627,20 +4627,7 @@ fn shot_point(g: &Game, walk: &Walk, way: [f32; 3], reach: f32) -> FreeShot {
     if dir == Vec3::ZERO {
         return nowhere;
     }
-    // What stands between the camera and the character does not count, so the
-    // ray starts beside the character's head. A wall between the head and
-    // that place would be passed through, so there it starts at the head.
-    let head = feet + Vec3::Y * play::camera::EYE_HEIGHT;
-    let beside = eye + dir * (head - eye).dot(dir).max(0.0);
-    let area = &walk.collision;
-    let start = if area
-        .segment_hit(bevy_to_area(head), bevy_to_area(beside))
-        .is_some()
-    {
-        head
-    } else {
-        beside
-    };
+    let start = shot_start(walk, feet, eye, dir);
     // How far along the ray the ability's reach ends.
     let from_feet = start - feet;
     let half = from_feet.dot(dir);
@@ -4650,20 +4637,40 @@ fn shot_point(g: &Game, walk: &Walk, way: [f32; 3], reach: f32) -> FreeShot {
     } else {
         0.0
     };
+    let hit = surface_on_ray(walk, feet.y, start, dir, length);
+    FreeShot {
+        point: hit.unwrap_or(start + dir * length),
+        surface: hit.is_some(),
+    }
+}
+
+/// Where a shot along the crosshair starts to count: beside the character's
+/// head. `eye` is the camera's place and `dir` the way it looks.
+fn shot_start(walk: &Walk, feet: Vec3, eye: Vec3, dir: Vec3) -> Vec3 {
+    // What stands between the camera and the character does not count, so the
+    // ray starts beside the character's head. A wall between the head and
+    // that place would be passed through, so there it starts at the head.
+    let head = feet + Vec3::Y * play::camera::EYE_HEIGHT;
+    let beside = eye + dir * (head - eye).dot(dir).max(0.0);
+    if walk
+        .collision
+        .shot_hit(bevy_to_area(head), bevy_to_area(beside))
+        .is_some()
+    {
+        head
+    } else {
+        beside
+    }
+}
+
+/// The first wall, object or ground within `length` metres of `start` along
+/// `dir`. `floor` is the height of the character's feet.
+fn surface_on_ray(walk: &Walk, floor: f32, start: Vec3, dir: Vec3, length: f32) -> Option<Vec3> {
+    let area = &walk.collision;
     if area.is_empty() {
         // The practice arena is a flat floor with no collision of its own.
-        let down = (feet.y - start.y) / dir.y;
-        return if dir.y < 0.0 && (0.0..=length).contains(&down) {
-            FreeShot {
-                point: start + dir * down,
-                surface: true,
-            }
-        } else {
-            FreeShot {
-                point: start + dir * length,
-                surface: false,
-            }
-        };
+        let down = (floor - start.y) / dir.y;
+        return (dir.y < 0.0 && (0.0..=length).contains(&down)).then(|| start + dir * down);
     }
     // A piece at a time, so a long ray does not gather the whole area. The
     // pieces overlap a little, so that nothing slips through between two.
@@ -4674,18 +4681,185 @@ fn shot_point(g: &Game, walk: &Walk, way: [f32; 3], reach: f32) -> FreeShot {
         let end = (done + PIECE).min(length);
         let from = start + dir * (done - OVERLAP).max(0.0);
         let to = start + dir * end;
-        if let Some(hit) = area.segment_hit(bevy_to_area(from), bevy_to_area(to)) {
-            return FreeShot {
-                point: area_to_bevy(hit.point),
-                surface: true,
-            };
+        if let Some(hit) = area.shot_hit(bevy_to_area(from), bevy_to_area(to)) {
+            return Some(area_to_bevy(hit.point));
         }
         done = end;
     }
-    FreeShot {
-        point: start + dir * length,
-        surface: false,
+    None
+}
+
+/// The bodies that the crosshair can be on, with how each is animated.
+type AimedBodies<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Body,
+        &'static SkinnedBody,
+        Option<&'static viewer_bodies::driven::Driven>,
+    ),
+>;
+
+/// How thick a body is around its bones, in metres, for a body of the usual
+/// size. OpenHero's own number.
+const BONE_THICKNESS_M: f32 = 0.17;
+/// How tall and how wide a body of the usual size is when nothing is drawn for
+/// it, in metres.
+const BODY_HEIGHT_M: f32 = 1.8;
+const BODY_WIDTH_M: f32 = 0.35;
+
+/// How far along a ray it comes within `radius` of the line from `a` to `b`.
+/// `None` when it never does within `length`. `dir` is one metre long.
+fn ray_meets(
+    start: Vec3,
+    dir: Vec3,
+    length: f32,
+    (a, b): (Vec3, Vec3),
+    radius: f32,
+) -> Option<f32> {
+    let (line, from) = (b - a, start - a);
+    let size = line.length_squared();
+    let (slope, along, across) = (dir.dot(line), dir.dot(from), line.dot(from));
+    // The nearest place on the ray first, then on the line, then on the ray
+    // again, because each has two ends.
+    let turn = size - slope * slope;
+    let first = if turn > 1e-6 {
+        ((slope * across - size * along) / turn).clamp(0.0, length)
+    } else {
+        0.0
+    };
+    let on_line = if size > 1e-8 {
+        ((slope * first + across) / size).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let nearest = (slope * on_line - along).clamp(0.0, length);
+    let off = (start + dir * nearest).distance_squared(a + line * on_line);
+    let deep = radius * radius - off;
+    (deep >= 0.0).then(|| (nearest - deep.sqrt()).max(0.0))
+}
+
+/// How far along a ray it meets a drawn body. The body counts as thick lines
+/// between its joints, so the answer follows its pose. `size` is how much larger
+/// than usual the body is.
+fn ray_meets_bones(
+    body: &SkinnedBody,
+    joints: &Query<&GlobalTransform>,
+    (start, dir, length): (Vec3, Vec3, f32),
+    size: f32,
+) -> Option<f32> {
+    let bones = &body.set.skeleton.skeleton;
+    // The first bone and the hips' own root stand on the ground, and the name
+    // plate floats over the head.
+    let counts = |i: usize| {
+        i != 0
+            && Some(i) != body.set.compiled.bip01
+            && !bones
+                .get(i)
+                .is_some_and(|b| b.name.eq_ignore_ascii_case("nameplate"))
+    };
+    let place = |i: usize| Some(joints.get(body.joint(i)?).ok()?.translation());
+    body.active_joints
+        .iter()
+        .filter(|(i, _)| counts(*i))
+        .filter_map(|(i, joint)| {
+            let at = joints.get(*joint).ok()?.translation();
+            let parent = bones
+                .get(*i)
+                .and_then(|b| b.parent)
+                .map(|p| p as usize)
+                .filter(|p| counts(*p))
+                .and_then(place)
+                .unwrap_or(at);
+            ray_meets(start, dir, length, (parent, at), BONE_THICKNESS_M * size)
+        })
+        .min_by(f32::total_cmp)
+}
+
+/// The nearest standing body on a ray, other than the player's, and how far along
+/// the ray it is. The fight decides a killing shot before the shot leaves the
+/// gun, so a body counts until it is seen to fall. An enemy that hides is left out, so the crosshair does not
+/// give it away.
+fn body_on_ray(
+    g: &Game,
+    walk: &Walk,
+    bodies: &AimedBodies,
+    joints: &Query<&GlobalTransform>,
+    (start, dir, length): (Vec3, Vec3, f32),
+) -> Option<(EntityId, f32)> {
+    let me = g.world.unit(PLAYER);
+    let mut nearest: Option<(EntityId, f32)> = None;
+    for u in &g.world.units {
+        let hides = u.stealthed && me.is_some_and(|me| me.opposes(u));
+        if u.id == PLAYER || hides {
+            continue;
+        }
+        let feet = match walk.foes.get(&u.id) {
+            Some(foe) => area_to_bevy(foe.motion.feet),
+            None => to_bevy(u.position),
+        };
+        let size = u.body_radius.max(0) as f32 / sim::DEFAULT_BODY_RADIUS_CM as f32;
+        let size = size.clamp(0.5, 8.0);
+        // A body far from the ray is passed over without a look at its bones.
+        let around = 3.0 * size.max(1.0);
+        let along = (feet - start).dot(dir).clamp(0.0, length);
+        if feet.distance_squared(start + dir * along) > around * around {
+            continue;
+        }
+        let length = nearest.map_or(length, |(_, at)| at);
+        let drawn = bodies.iter().find(|(body, ..)| body.0 == u.id);
+        let fell = match drawn.and_then(|(.., driven)| driven) {
+            Some(driven) => driven.driver.dead(),
+            None => !u.alive(),
+        };
+        if fell {
+            continue;
+        }
+        let at = match drawn.filter(|(_, skinned, _)| !skinned.active_joints.is_empty()) {
+            Some((_, skinned, _)) => ray_meets_bones(skinned, joints, (start, dir, length), size),
+            None => {
+                let wide = BODY_WIDTH_M * size;
+                let top = (BODY_HEIGHT_M * size - wide).max(wide);
+                let ends = (feet + Vec3::Y * wide, feet + Vec3::Y * top);
+                ray_meets(start, dir, length, ends, wide)
+            }
+        };
+        if let Some(at) = at {
+            nearest = Some((u.id, at));
+        }
     }
+    nearest
+}
+
+/// What lies under the crosshair: the nearest of a surface and a living body, up
+/// to the farthest that a projectile flies. It is `None` outside the Action
+/// combat style and its camera.
+fn under_crosshair(
+    g: &Game,
+    walk: &Walk,
+    bodies: &AimedBodies,
+    joints: &Query<&GlobalTransform>,
+) -> Option<viewer::state::Crosshair> {
+    if !action_camera(g) {
+        return None;
+    }
+    let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+    let (eye, dir) = crosshair_ray(g, walk);
+    if dir == Vec3::ZERO {
+        return None;
+    }
+    let start = shot_start(walk, feet, eye, dir);
+    let farthest = viewer_fx::projectile_oracle::FARTHEST;
+    let body = body_on_ray(g, walk, bodies, joints, (start, dir, farthest));
+    // Nothing behind the body matters.
+    let length = body.map_or(farthest, |(_, at)| at);
+    let wall = surface_on_ray(walk, feet.y, start, dir, length);
+    Some(viewer::state::Crosshair {
+        point: wall.unwrap_or(start + dir * length),
+        way: dir,
+        surface: wall.is_some(),
+        body: body.filter(|_| wall.is_none()).map(|(id, _)| id),
+    })
 }
 
 /// Sets [`Game::free_shot`] after a sim step. A cast or a channel keeps the
@@ -4886,14 +5060,15 @@ fn marked_cover(g: &mut Game, eye: [f32; 3]) -> Option<usize> {
 /// The action camera's reticle picks the target, every frame (2-stage capsule
 /// raycast + magnetism cone with sticky decay). It also marks the cover spot
 /// under the crosshair, and with the headshot rule on it tests the target's
-/// head.
+/// head. In the Action combat style it notes what lies under the crosshair.
 pub fn aim(
     mut game: ResMut<Game>,
     walk: Res<Walk>,
-    (bodies, joints): (Query<(&Body, &SkinnedBody)>, Query<&GlobalTransform>),
+    (bodies, joints): (AimedBodies, Query<&GlobalTransform>),
     mut seen: Local<(u64, usize)>,
 ) {
     let g = &mut *game;
+    g.crosshair = under_crosshair(g, &walk, &bodies, &joints);
     if g.rig.mode != Mode::Action {
         g.cover_mark = None;
         if g.world.rules.headshots {
@@ -4924,8 +5099,8 @@ pub fn aim(
             // A body whose skeleton has no head has no weak point.
             let Some(at) = bodies
                 .iter()
-                .find(|(body, _)| body.0 == *t)
-                .and_then(|(_, skinned)| head_joint(skinned))
+                .find(|(body, ..)| body.0 == *t)
+                .and_then(|(_, skinned, _)| head_joint(skinned))
                 .and_then(|joint| joints.get(joint).ok())
             else {
                 return false;
@@ -10405,6 +10580,84 @@ mod action_control_tests {
         g.world.step(&[(PLAYER, Intent::Use { ability: GUN, aim })]);
         follow_free_shot(&mut g, &walk);
         assert!(g.free_shot.is_none());
+    }
+
+    /// What lies under the crosshair, with nothing drawn.
+    fn crosshair(g: &Game, walk: &Walk) -> Option<viewer::state::Crosshair> {
+        use bevy::ecs::system::SystemState;
+        let mut world = bevy::prelude::World::new();
+        let mut state: SystemState<(AimedBodies, Query<&GlobalTransform>)> =
+            SystemState::new(&mut world);
+        let (bodies, joints) = state.get_mut(&mut world).unwrap();
+        under_crosshair(g, walk, &bodies, &joints)
+    }
+
+    #[test]
+    fn the_crosshair_finds_the_nearest_of_a_wall_and_a_body() {
+        use fmt_swtor::math::V3;
+        use viewer::collision::{Collision, Triangle};
+        let mut g = game(GUN);
+        me(&mut g).position = [0, 0, 0];
+        foe(&mut g).position = [0, 600, 0];
+        g.rig.shoulder = 0.0;
+        let mut walk = Walk::default();
+        let seen = crosshair(&g, &walk).unwrap();
+        assert_eq!((seen.body, seen.surface), (Some(FOE), false));
+        assert!((-6.5..-5.5).contains(&seen.point.z), "{seen:?}");
+
+        let wall = |z: f32| {
+            let (low, high, side) = (-1.0, 40.0, 40.0);
+            let p = |x, y| V3::new(x, y, z);
+            Collision::from_triangles([
+                Triangle::new(p(-side, low), p(side, low), p(side, high)),
+                Triangle::new(p(-side, low), p(side, high), p(-side, high)),
+            ])
+        };
+        walk.collision = std::sync::Arc::new(wall(-10.0));
+        assert_eq!(crosshair(&g, &walk).unwrap().body, Some(FOE));
+        walk.collision = std::sync::Arc::new(wall(-3.0));
+        let seen = crosshair(&g, &walk).unwrap();
+        assert_eq!((seen.body, seen.surface), (None, true));
+        assert!((seen.point.z + 3.0).abs() < 1e-2, "{seen:?}");
+
+        // A dead body and an enemy who hides are passed over.
+        walk.collision = std::sync::Arc::new(wall(-10.0));
+        foe(&mut g).stealthed = true;
+        assert_eq!(crosshair(&g, &walk).unwrap().body, None);
+        foe(&mut g).stealthed = false;
+        foe(&mut g).hp = 0;
+        let seen = crosshair(&g, &walk).unwrap();
+        assert_eq!((seen.body, seen.surface), (None, true));
+        assert!((seen.point.z + 10.0).abs() < 1e-2, "{seen:?}");
+    }
+
+    #[test]
+    fn only_the_action_style_in_its_camera_has_a_crosshair() {
+        let mut g = game(GUN);
+        let walk = Walk::default();
+        assert!(crosshair(&g, &walk).is_some());
+        for style in [CombatStyle::Classic, CombatStyle::Tactical] {
+            g.style = style;
+            assert_eq!(crosshair(&g, &walk), None);
+        }
+        g.style = CombatStyle::Action;
+        g.rig.mode = Mode::Classic;
+        assert_eq!(crosshair(&g, &walk), None);
+    }
+
+    #[test]
+    fn a_ray_meets_a_thick_line_where_it_enters_it() {
+        let line = (Vec3::new(5.0, -1.0, 0.0), Vec3::new(5.0, 1.0, 0.0));
+        let meets = |from, length| ray_meets(from, Vec3::X, length, line, 0.5);
+        assert!((meets(Vec3::ZERO, 10.0).unwrap() - 4.5).abs() < 1e-3);
+        assert_eq!(meets(Vec3::Z * 0.6, 10.0), None);
+        assert_eq!(meets(Vec3::Y * 1.6, 10.0), None);
+        assert_eq!(meets(Vec3::ZERO, 4.0), None);
+        assert_eq!(meets(Vec3::X * 6.0, 10.0), None);
+        // A joint without a parent is a ball.
+        let ball = (Vec3::X * 5.0, Vec3::X * 5.0);
+        let at = ray_meets(Vec3::ZERO, Vec3::X, 10.0, ball, 0.5).unwrap();
+        assert!((at - 4.5).abs() < 1e-3);
     }
 }
 

@@ -1619,6 +1619,17 @@ impl Collision {
     /// lightsaber blade from its hilt to its tip. The normal faces the side
     /// `from` is on, whichever way the model's triangle is wound.
     pub fn segment_hit(&self, from: V3, to: V3) -> Option<SurfaceHit> {
+        self.first_hit(from, to, false)
+    }
+
+    /// The first surface that stops a shot from `from` to `to`. A shot passes
+    /// what the camera passes, such as some fences, as in
+    /// [`Self::segment_blocked`].
+    pub fn shot_hit(&self, from: V3, to: V3) -> Option<SurfaceHit> {
+        self.first_hit(from, to, true)
+    }
+
+    fn first_hit(&self, from: V3, to: V3, for_camera: bool) -> Option<SurfaceHit> {
         let span = to - from;
         let length = span.length();
         if !length.is_finite() || length < 1e-4 {
@@ -1627,7 +1638,7 @@ impl Collision {
         let dir = span * (1.0 / length);
         let query = Aabb3::from_min_max(least(from, to), greatest(from, to));
         let mut best: Option<SurfaceHit> = None;
-        self.visit_tagged_solids(&query, false, &mut |s, surface| {
+        self.visit_tagged_solids(&query, for_camera, &mut |s, surface| {
             if let Some(t) = ray_triangle(from, dir, &s.tri)
                 && t <= length
                 && best.is_none_or(|b| t < b.distance)
@@ -3482,7 +3493,12 @@ mod tests {
             blocked.eye.z < 2.2,
             "solid banner pulls camera in: {blocked:?}"
         );
+        let (near, far) = (V3::new(0.0, 1.7, 0.0), V3::new(0.0, 1.7, 6.0));
+        assert!(world.shot_hit(near, far).is_some());
         world.set_instance_camera_collision(0, false);
+        // A shot passes it too, and a blade still meets it.
+        assert!(world.shot_hit(near, far).is_none());
+        assert!(world.segment_hit(near, far).is_some());
         let clear = world.camera(
             V3::new(0.0, 1.7, 0.0),
             V3::new(0.0, 0.0, -1.0),

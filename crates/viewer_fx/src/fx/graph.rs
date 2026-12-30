@@ -659,6 +659,11 @@ impl FxInstance {
     pub fn target_id(&self) -> Option<EntityId> {
         self.target
     }
+    /// Whether the effect is about to launch a shot along the player's
+    /// crosshair.
+    pub(crate) fn leaves_along_crosshair(&self) -> bool {
+        self.launch.as_ref().is_some_and(|order| order.crosshair)
+    }
     /// Whether the effect's own projectile still flies.
     pub(super) fn flying(&self) -> bool {
         self.carrier_flight.is_some_and(|f| !f.over)
@@ -675,9 +680,13 @@ impl FxInstance {
     /// do the other effects of the run that launched it. A plain bolt has no
     /// run, so every effect of its ability hears it. A projectile that stopped
     /// at a wall matters to its own effect only. A shot without a target that
-    /// ends in the air touches nothing, so nobody hears it.
+    /// ends in the air touches nothing, so nobody hears it. A shot along the
+    /// crosshair that is not drawn at its target matters to its own effect only,
+    /// because the other effects of its run belong on that target.
     fn hears(&self, ev: &ProjectileTriggerEvent) -> Option<FxEvent> {
-        if ev.free.is_some_and(|shot| !shot.surface) && ev.end != FlightEnd::Wall {
+        if ev.free.is_some_and(|shot| !shot.surface)
+            && !matches!(ev.end, FlightEnd::Wall | FlightEnd::Body)
+        {
             return None;
         }
         let own = match self.carrier_flight {
@@ -696,11 +705,15 @@ impl FxInstance {
         if !own && (!same_run || self.launch.is_some()) {
             return None;
         }
+        let seen = ev.shot.elsewhere();
+        if !own && seen.is_some_and(|s| ev.free.is_none() || s.on.is_some()) {
+            return None;
+        }
         let name = ev.projectile_name.clone();
         match (ev.kind, ev.end) {
             (ProjectileTriggerKind::Near, _) => Some(FxEvent::ProjectileNear(name)),
             // An end in the air is no arrival.
-            (ProjectileTriggerKind::Timeout, _) => None,
+            (ProjectileTriggerKind::Timeout | ProjectileTriggerKind::Passed, _) => None,
             (ProjectileTriggerKind::Collide, FlightEnd::Wall) if !own && ev.free.is_none() => None,
             (ProjectileTriggerKind::Collide, _) => Some(FxEvent::TargetComplete(name)),
         }
@@ -1117,13 +1130,14 @@ pub fn materialize_pending_fx_spawns(
 pub fn step_fx_instances(
     mut commands: Commands,
     time: Res<Time>,
-    (install, lighting_tune, walk, game): (
+    (install, lighting_tune, walk, game, sight): (
         Option<Res<SharedInstall>>,
         Option<Res<viewer::tune::Tuned<viewer::tune::Lighting>>>,
         Option<Res<Walk>>,
         Option<Res<Game>>,
+        Option<Res<crate::skin_hit::CrosshairSight>>,
     ),
-    (mut cache, mut budget, mut oracle, _blaster_sys): (
+    (mut cache, mut budget, mut oracle, mut blasters): (
         ResMut<FxTextureCache>,
         ResMut<crate::fx_budget::FxRelevanceBudget>,
         ResMut<crate::projectile_oracle::ProjectileOracle>,
@@ -1254,11 +1268,20 @@ pub fn step_fx_instances(
                 &bodies,
                 &places,
                 &mut oracle,
+                sight.as_ref().and_then(|s| s.0),
                 wall,
             );
             // Without its projectile the effect has no place to be.
             if !launched {
                 inst.max_age = inst.age;
+            } else if let Some(flight) = inst.carrier_flight
+                && crate::blaster::is_scripted_bolt(&inst.spec.name)
+                && super::holds_gun(inst.owner_caster)
+            {
+                let table = install.as_deref().map(|i| super::hue_table(&i.0));
+                // The launch gave a shot without a hue the colour of the weapon.
+                let hue = oracle.hue(flight.tx);
+                blasters.glow_around(flight.tx, hue, table, &oracle);
             }
         }
         inst.age += dt;

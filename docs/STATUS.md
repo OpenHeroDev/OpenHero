@@ -37,6 +37,8 @@ The automated tests pass, but the changes have had little testing in the game. [
 - **Block costs.** A blocked hit costs the class's own resource. Focus and Rage users can borrow up to 3 points.
 - **Dodge rolls.** A roll costs nothing and has a cooldown of 2 seconds. Pressing W, A, S or D twice also rolls. There is no endurance bar any more.
 - **Attacks without a target.** With free aim, attacks go where the crosshair points, also at the sky and the ground. Leaps and pulls need a target.
+- **Shots along the crosshair.** In the action style, the character points a gun at the crosshair and every shot flies there. SWTOR's rules still decide who takes the damage. Beams, cones and thrown grenades do not follow the crosshair yet.
+- **Turning while shooting.** A character who turns while firing a gun keeps the gun on the target, in every combat style.
 - **Crosshair.** The crosshair uses SWTOR's own art and shows only in combat.
 - **Cover spots.** Snipers and Gunslingers roll to the cover spots that SWTOR's areas mark, in every combat style. They use SWTOR's own cover poses, dive rolls, slide sound and dust.
 - **Low cover.** SWTOR's own sight rules apply to a character in cover. An enemy can attack the character when it sees either a high or a low point of their body, so a low wall hides them only when it blocks both.

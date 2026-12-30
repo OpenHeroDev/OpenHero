@@ -33,6 +33,9 @@ const SAME_MOMENT: Ms = 60;
 /// How far before its end the search follows a bolt's line, in metres. A bolt
 /// flies to a bone, so its last step can begin inside the body.
 const LINE: f32 = 2.0;
+/// The same for a bolt that was drawn at a place on the skin. An arm before that
+/// place does not take the jolt.
+const SKIN_LINE: f32 = 0.25;
 
 /// Who used what on whom.
 type Shot = (EntityId, EntityId, AbilityId);
@@ -45,6 +48,9 @@ struct Landed {
     /// The way it flew. Zero for a bolt fired from very close.
     way: Vec3,
     since: Ms,
+    /// The body it reached. It is the target of `shot`, except for a shot along
+    /// the crosshair.
+    on: EntityId,
     /// When it left the gun, on the sim's clock. `None` for an attack that the
     /// sim itself lands on arrival, whose latest results are its own.
     left: Option<Ms>,
@@ -52,6 +58,10 @@ struct Landed {
     result: Option<EffResult>,
     blow: Option<Blow>,
     hue: Option<String>,
+    /// The fight gave the shot no target.
+    free: bool,
+    /// It was drawn at a place on the skin, and not at a bone.
+    on_skin: bool,
 }
 
 /// A bolt that hit, on the skin of the body it hit.
@@ -60,6 +70,8 @@ pub struct BoltContact {
     /// The entity of the body.
     pub body: Entity,
     pub by: EntityId,
+    /// The body the bolt reached. A shot along the crosshair can reach another
+    /// body than the fight's target.
     pub on: EntityId,
     pub ability: AbilityId,
     pub skin: SkinHit,
@@ -98,11 +110,37 @@ fn shows_contact(options: &Gameplay) -> bool {
 /// Whether a bolt with this result hits the body. The fight shows a hit that a
 /// shield generator weakened as a glancing hit, and its bolt still reaches the
 /// body.
-fn hits(result: EffResult) -> bool {
+pub(crate) fn hits(result: EffResult) -> bool {
     matches!(
         result,
         EffResult::OK | EffResult::CRIT | EffResult::GLANCE | EffResult::GLANCED_CRIT
     )
+}
+
+/// Whether a shot of `caster` with `ability` goes where the crosshair points.
+/// Only the player's gun attacks do, while the Action combat style has its
+/// camera. An attack at a place on the ground keeps that place. An attack that
+/// strikes several bodies sends a shot at each. Only the one at the player's own
+/// target follows the crosshair, so that the others still reach their bodies.
+pub(crate) fn follows_crosshair(
+    game: &Game,
+    caster: EntityId,
+    target: Option<EntityId>,
+    ability: AbilityId,
+) -> bool {
+    caster == viewer::PLAYER
+        && game.crosshair.is_some()
+        && crate::fx::holds_gun(caster)
+        && game.world.ability(ability).is_some_and(|def| {
+            matches!(def.attack, Attack::Ranged | Attack::Tech)
+                && viewer_bodies::driven::ability_is_attack(def)
+                && (def.aoe == sim::AoE::None || target.is_none() || target == game.soft.current)
+                && !matches!(
+                    def.target_rule,
+                    sim::TargetRule::GroundAoE | sim::TargetRule::PersistentGround
+                )
+                && !matches!(def.aoe, sim::AoE::GroundCircle { .. })
+        })
 }
 
 impl BoltHits {
@@ -159,7 +197,10 @@ impl BoltHits {
     /// Keeps the blaster bolts among the projectiles that reached a body.
     pub(crate) fn land(&mut self, landed: &[ProjectileTriggerEvent], game: &Game) {
         for ev in landed.iter().filter(|ev| ev.end == FlightEnd::Body) {
-            let Some(target) = ev.target else { continue };
+            let elsewhere = ev.shot.elsewhere().and_then(|seen| seen.on);
+            let Some(target) = ev.target.or(elsewhere) else {
+                continue;
+            };
             let gun = || {
                 crate::fx::holds_gun(ev.caster)
                     && game
@@ -173,6 +214,7 @@ impl BoltHits {
                     at: ev.position,
                     way: ev.direction,
                     since: game.world.now,
+                    on: elsewhere.unwrap_or(target),
                     left: game
                         .world
                         .ability(ev.ability)
@@ -185,6 +227,8 @@ impl BoltHits {
                     result: ev.shot.result.filter(|_| !ev.shot.on_use),
                     blow: ev.shot.brings(),
                     hue: ev.shot.hue.clone(),
+                    free: ev.free.is_some(),
+                    on_skin: ev.shot.seen.is_some_and(|s| s.spot.is_some()),
                 });
             }
         }
@@ -220,6 +264,12 @@ impl BoltHits {
                     if hits(result) {
                         out.push((bolt.clone(), result));
                     }
+                    false
+                }
+                // The fight decides nothing about a body that is not its target,
+                // so a shot drawn there without a result shows a hit.
+                None if bolt.on != bolt.shot.1 || bolt.free => {
+                    out.push((bolt.clone(), EffResult::OK));
                     false
                 }
                 None => now < bolt.since + WAITS,
@@ -289,7 +339,8 @@ pub fn jolt_bodies(
         if !jolts && eye.is_some_and(|eye| eye.distance_squared(bolt.at) > RANGE * RANGE) {
             continue;
         }
-        let (by, on, ability) = bolt.shot;
+        let (by, _, ability) = bolt.shot;
+        let on = bolt.on;
         let Some((entity, _, body)) = skinned.iter().find(|(_, id, _)| id.0 == on) else {
             continue;
         };
@@ -303,7 +354,8 @@ pub fn jolt_bodies(
             (place(on)? - place(by)?).try_normalize()
         });
         let Some(way) = way else { continue };
-        let skin = skin_hit(&bodies.p0(), &meshes, body, bolt.at - way * LINE, bolt.at);
+        let line = if bolt.on_skin { SKIN_LINE } else { LINE };
+        let skin = skin_hit(&bodies.p0(), &meshes, body, bolt.at - way * line, bolt.at);
         if jolts
             && let Ok((_, stands, mut driven)) = bodies.p1().get_mut(entity)
             && !driven.driver.dead()
@@ -344,10 +396,13 @@ mod tests {
             at: Vec3::Y,
             way: Vec3::Y,
             since,
+            on: FOE,
             left: Some(since),
             result: None,
             blow: None,
             hue: None,
+            free: false,
+            on_skin: false,
         }
     }
 
@@ -470,5 +525,33 @@ mod tests {
         bolts.landed.push(bolt(5_000));
         assert!(bolts.take(5_000 + WAITS).is_empty());
         assert!(bolts.landed.is_empty());
+    }
+
+    #[test]
+    fn a_bolt_at_another_body_than_its_target_marks_that_body() {
+        const BYSTANDER: EntityId = EntityId(3);
+        let elsewhere = |result| Landed {
+            on: BYSTANDER,
+            result,
+            ..bolt(1_000)
+        };
+        for (result, reaches) in [
+            (None, true),
+            (Some(EffResult::OK), true),
+            (Some(EffResult::MISS), false),
+        ] {
+            let mut bolts = BoltHits::default();
+            bolts.landed.push(elsewhere(result));
+            let taken = bolts.take(1_000);
+            assert_eq!(taken.len(), usize::from(reaches), "{result:?}");
+            assert!(taken.iter().all(|(bolt, _)| bolt.on == BYSTANDER));
+        }
+        // Without a target the fight never gives a result.
+        let mut bolts = BoltHits::default();
+        bolts.landed.push(Landed {
+            free: true,
+            ..bolt(1_000)
+        });
+        assert_eq!(bolts.take(1_000).len(), 1);
     }
 }

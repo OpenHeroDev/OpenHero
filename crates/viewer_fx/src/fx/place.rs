@@ -24,8 +24,9 @@ use swtor_combat_data::fx::{NodeMover, NodeRef, Placement};
 
 use super::*;
 use crate::projectile_oracle::{
-    FlightEnd, FlightPath, ProjectileOracle, ProjectileTransactionId, Shot,
+    FlightEnd, FlightPath, ProjectileOracle, ProjectileTransactionId, Seen, Shot,
 };
+use crate::skin_hit::{AimPoint, Sight};
 use viewer_bodies::SkinnedBody;
 
 /// What an effect's `CASTER` or `TARGET` stands for.
@@ -683,28 +684,6 @@ pub(super) fn step_mover(
     false
 }
 
-/// A place on a body, as a joint and an offset from it in the joint's own space.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct AimPoint {
-    pub(super) joint: Entity,
-    pub(super) offset: Vec3,
-}
-
-impl AimPoint {
-    fn on(joint: Entity) -> Self {
-        AimPoint {
-            joint,
-            offset: Vec3::ZERO,
-        }
-    }
-
-    /// Where the point is now, or `None` when its joint is gone.
-    pub(super) fn place(&self, places: &Query<&GlobalTransform>) -> Option<Vec3> {
-        let joint = places.get(self.joint).ok()?;
-        Some(joint.transform_point(self.offset))
-    }
-}
-
 /// The flight of an effect's carrier.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CarrierFlight {
@@ -873,8 +852,9 @@ pub(super) struct LaunchOrder {
     pub(super) name: String,
     pub(super) caster_bones: Vec<String>,
     pub(super) target_bones: Vec<String>,
-    /// The place it flies to. It wins over `target_bones`. Nothing sets it yet.
-    pub(super) aim: Option<AimPoint>,
+    /// Whether it goes to the place under the player's crosshair, whoever its
+    /// target is.
+    pub(super) crosshair: bool,
     /// Metres per second.
     pub(super) speed: f32,
     pub(super) constant_time: Option<f32>,
@@ -898,7 +878,9 @@ pub(super) struct LaunchOrder {
 /// starts at the caster's bone and flies toward the target's bone, and the
 /// effect plays with that carrier as both its `CASTER` and its `TARGET`.
 /// Without a shooter or a target nothing is launched, and the answer is false.
-/// `wall` gives the first solid place between two points.
+/// `sight` is the place under the player's crosshair, and `wall` gives the first
+/// solid place between two points.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn launch_carrier(
     commands: &mut Commands,
     inst: &mut FxInstance,
@@ -906,6 +888,7 @@ pub(super) fn launch_carrier(
     bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
     places: &Query<&GlobalTransform>,
     oracle: &mut ProjectileOracle,
+    sight: Option<Sight>,
     mut wall: impl FnMut(Vec3, Vec3) -> Option<Vec3>,
 ) -> bool {
     let failed = |inst: &FxInstance, name: &str, why: &str| {
@@ -925,15 +908,53 @@ pub(super) fn launch_carrier(
         .get(caster)
         .map_or(Vec3::Z, |xf| xf.rotation() * Vec3::Z);
     let target = inst.target.and_then(|t| body(t, bodies));
-    let aim = order
-        .aim
-        .or_else(|| target.map(|t| aim_on(t, &order.target_bones, bodies, places)));
+    let aim = target.map(|t| aim_on(t, &order.target_bones, bodies, places));
     let aimed = aim.and_then(|a| Some((a, a.place(places)?)));
     let fixed = |at: Vec3, end: FlightEnd| (None, at, FlightPath::Fixed { end });
-    let (dest, end, path) = match (order.free, aimed) {
-        (Some(shot), _) => fixed(inst.ground_pos.unwrap_or(shot.point), FlightEnd::Air),
-        (None, Some((_, at))) if order.course == Course::Straight => fixed(at, FlightEnd::Body),
-        (None, Some((_, at))) if order.course == Course::Scatter => {
+    let mut given = order.server_time.filter(|t| t.is_finite() && *t > 0.0);
+    let mut constant = order
+        .constant_time
+        .filter(|t| t.is_finite() && *t > 0.0 && given.is_none() && order.speed <= 0.0);
+    // Where it would go without the crosshair.
+    let usual = match order.free {
+        Some(shot) => Some(inst.ground_pos.unwrap_or(shot.point)),
+        None => aimed
+            .map(|(_, at)| at)
+            .filter(|_| inst.target != Some(inst.owner_caster)),
+    };
+    let sight = sight.filter(|_| order.crosshair);
+    let (dest, end, path) = if let (Some(sight), Some(usual)) = (sight, usual) {
+        let distance = muzzle.distance(usual);
+        // A flight time is the time to the target. The crosshair can be much
+        // farther away, so the projectile keeps the speed that this gives.
+        if let Some(t) = given.or(constant) {
+            order.speed = (distance / t).max(1.0);
+            (given, constant) = (None, None);
+        }
+        let elsewhere = order.free.is_some() || sight.on != inst.target;
+        // A shot that strikes nobody passes beside the body that is there.
+        let missed = elsewhere
+            && sight.on.is_some()
+            && order
+                .shot
+                .result
+                .is_some_and(|r| !crate::bolt_hits::hits(r));
+        let scattered = order.course == Course::Scatter || missed;
+        // A scattered shot flies 1.3 times as far.
+        let speed = order.speed / if scattered { 1.3 } else { 1.0 };
+        let own = sight.on == inst.target;
+        let (spot, at, path) = sight.course(muzzle, speed, own, places);
+        order.shot.seen = Some(Seen {
+            on: sight.on.filter(|_| !scattered),
+            spot: sight.spot.filter(|_| !scattered),
+            reaches: if order.free.is_some() {
+                (!scattered).then_some(f32::INFINITY)
+            } else {
+                elsewhere.then(|| (distance - order.start_offset).max(0.0))
+            },
+            scattered: order.course == Course::Scatter,
+        });
+        if scattered {
             let (at, surface) = scatter(muzzle, at, forward, random, &mut wall);
             let end = if surface {
                 FlightEnd::Wall
@@ -941,48 +962,61 @@ pub(super) fn launch_carrier(
                 FlightEnd::Air
             };
             fixed(at, end)
+        } else if order.course == Course::Straight && sight.on.is_some() {
+            fixed(at, FlightEnd::Body)
+        } else {
+            (spot, at, path)
         }
-        (None, _) if order.course == Course::Ground => {
-            let feet = target.and_then(|t| Some(places.get(t).ok()?.translation()));
-            let Some(at) = inst.ground_pos.or(feet) else {
-                return failed(inst, &order.name, "no place on the ground");
-            };
-            fixed(at, FlightEnd::Place)
-        }
-        (None, Some((mut aim, mut at))) => {
-            // A shot at someone in cover goes for the first part of the body
-            // that shows.
-            if order.in_cover
-                && order.aim.is_none()
-                && let Some(t) = target
-                && let Ok((_, _, Some(skinned), _)) = bodies.get(t)
-                && wall(muzzle, at).is_some()
-                && let Some(seen) = COVER_BONES.into_iter().find_map(|b| {
-                    let aim = AimPoint::on(named_joint(skinned, b)?);
-                    let at = aim.place(places)?;
-                    wall(muzzle, at).is_none().then_some((aim, at))
-                })
-            {
-                (aim, at) = seen;
+    } else {
+        match (order.free, aimed) {
+            (Some(shot), _) => fixed(inst.ground_pos.unwrap_or(shot.point), FlightEnd::Air),
+            (None, Some((_, at))) if order.course == Course::Straight => fixed(at, FlightEnd::Body),
+            (None, Some((_, at))) if order.course == Course::Scatter => {
+                let (at, surface) = scatter(muzzle, at, forward, random, &mut wall);
+                let end = if surface {
+                    FlightEnd::Wall
+                } else {
+                    FlightEnd::Air
+                };
+                fixed(at, end)
             }
-            (Some(aim), at, FlightPath::Homing { stops: None })
+            (None, _) if order.course == Course::Ground => {
+                let feet = target.and_then(|t| Some(places.get(t).ok()?.translation()));
+                let Some(at) = inst.ground_pos.or(feet) else {
+                    return failed(inst, &order.name, "no place on the ground");
+                };
+                fixed(at, FlightEnd::Place)
+            }
+            (None, Some((mut aim, mut at))) => {
+                // A shot at someone in cover goes for the first part of the body
+                // that shows.
+                if order.in_cover
+                    && let Some(t) = target
+                    && let Ok((_, _, Some(skinned), _)) = bodies.get(t)
+                    && wall(muzzle, at).is_some()
+                    && let Some(seen) = COVER_BONES.into_iter().find_map(|b| {
+                        let aim = AimPoint::on(named_joint(skinned, b)?);
+                        let at = aim.place(places)?;
+                        wall(muzzle, at).is_none().then_some((aim, at))
+                    })
+                {
+                    (aim, at) = seen;
+                }
+                (Some(aim), at, FlightPath::Homing { stops: None })
+            }
+            (None, None) => match inst.ground_pos {
+                Some(at) => fixed(at, FlightEnd::Place),
+                None => return failed(inst, &order.name, "no target"),
+            },
         }
-        (None, None) => match inst.ground_pos {
-            Some(at) => fixed(at, FlightEnd::Place),
-            None => return failed(inst, &order.name, "no target"),
-        },
     };
-    let given = order.server_time.filter(|t| t.is_finite() && *t > 0.0);
-    let constant = order
-        .constant_time
-        .filter(|t| t.is_finite() && *t > 0.0 && given.is_none() && order.speed <= 0.0);
-    let (start, vel) = launch(
-        muzzle,
-        end,
-        order.start_offset,
-        order.speed,
-        given.or(constant),
-    );
+    // A shot at a place close to the muzzle does not start past that place.
+    let start_offset = if sight.is_some() {
+        order.start_offset.min(muzzle.distance(end) * 0.5)
+    } else {
+        order.start_offset
+    };
+    let (start, vel) = launch(muzzle, end, start_offset, order.speed, given.or(constant));
     let speed = vel.length().max(0.01);
     let flight = (end - start).length() / speed;
     let timeout = given.or(constant).map_or(5.0, |t| t + 1.0);
@@ -1008,7 +1042,14 @@ pub(super) fn launch_carrier(
         path,
         order.shot,
     );
-    if let Some(shot) = order.free {
+    if let Some(mut shot) = order.free {
+        if order.crosshair && sight.is_some() {
+            shot.point = end;
+            shot.surface = path
+                == FlightPath::Fixed {
+                    end: FlightEnd::Wall,
+                };
+        }
         oracle.mark_free(tx, shot);
     }
     let tf = Transform::from_translation(start).with_rotation(projectile_rotation(vel));
@@ -1028,6 +1069,59 @@ pub(super) fn launch_carrier(
         );
     }
     true
+}
+
+/// Moves the effect `ent` to the place on the body `on` where a shot along the
+/// crosshair landed. The effect was meant for the first of `bones` that the body
+/// has. It keeps that bone's turn and follows the body.
+pub(super) fn put_on_spot(
+    world: &mut World,
+    ent: Entity,
+    on: EntityId,
+    bones: &[String],
+    spot: AimPoint,
+) {
+    let mut bodies = world.query::<(&FxId, &SkinnedBody, &GlobalTransform)>();
+    let found = bodies
+        .iter(world)
+        .find(|(id, ..)| id.0 == on)
+        .map(|(_, skinned, stands)| {
+            let hips = skinned.set.compiled.bip01.and_then(|i| skinned.joint(i));
+            let bone = bones.iter().find_map(|b| named_joint(skinned, b)).or(hips);
+            (bone, hips, stands.to_scale_rotation_translation().0)
+        });
+    let Some((bone, hips, scale)) = found else {
+        return;
+    };
+    let Some(joint) = world.get::<GlobalTransform>(spot.joint).copied() else {
+        return;
+    };
+    let mut rotation = bone
+        .and_then(|b| world.get::<GlobalTransform>(b))
+        .map_or(Quat::IDENTITY, GlobalTransform::rotation);
+    if bone == hips {
+        // `Bip01` faces backwards (see [`is_bip01_joint`]).
+        rotation *= Quat::from_rotation_y(std::f32::consts::PI);
+    }
+    let at = GlobalTransform::from(Transform {
+        translation: joint.transform_point(spot.offset),
+        rotation,
+        scale,
+    });
+    if world.get::<FxInstance>(ent).is_none() {
+        return;
+    }
+    let place = (
+        at.reparented_to(&joint),
+        Visibility::Visible,
+        FxNode,
+        ChildOf(spot.joint),
+    );
+    let point = world.spawn(place).id();
+    if let Some(mut inst) = world.get_mut::<FxInstance>(ent) {
+        inst.owned.push(point);
+        inst.carrier = Some(point);
+    }
 }
 
 /// The world-space start and velocity of a projectile, as the client
@@ -1716,5 +1810,143 @@ mod tests {
         assert_eq!(aim(soldier, "fx_clash"), AimPoint::on(joints[2]));
         let middle = aim(beast, "vfx_head").place(&places).unwrap();
         assert!(middle.distance(Vec3::new(3.0, 0.5, 0.0)) < 1e-4, "{middle}");
+    }
+
+    /// Launches a shot from the origin at body 2, which stands 10 m away, and
+    /// gives its destination and what the oracle knows of it.
+    fn launched(
+        course: Course,
+        result: EffResult,
+        crosshair: bool,
+        sight: Option<Sight>,
+    ) -> (Vec3, crate::projectile_oracle::TrackedProjectile) {
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        for (id, x) in [(1, 0.0), (2, 10.0), (3, 30.0)] {
+            let at = GlobalTransform::from(Transform::from_xyz(x, 0.0, 0.0));
+            world.spawn((at, FxId(EntityId(id))));
+        }
+        let mut state: SystemState<Commands> = SystemState::new(&mut world);
+        super::super::graph::spawn_fx_instance(
+            &mut state.get_mut(&mut world).unwrap(),
+            std::sync::Arc::default(),
+            EntityId(1),
+            Some(EntityId(2)),
+            play::AbilityId(7),
+            Vec3::ZERO,
+            f32::INFINITY,
+        );
+        state.apply(&mut world);
+        let order = LaunchOrder {
+            name: "bolt".into(),
+            caster_bones: Vec::new(),
+            target_bones: Vec::new(),
+            crosshair,
+            speed: 40.0,
+            constant_time: None,
+            server_time: None,
+            start_offset: 0.0,
+            near_secs: 0.05,
+            course,
+            in_cover: false,
+            shot: Shot {
+                result: Some(result),
+                ..Shot::default()
+            },
+            free: None,
+        };
+        let mut oracle = ProjectileOracle::default();
+        #[allow(clippy::type_complexity)]
+        let mut state: SystemState<(
+            Commands,
+            Query<&mut FxInstance>,
+            Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+            Query<&GlobalTransform>,
+        )> = SystemState::new(&mut world);
+        let (mut commands, mut instances, bodies, places) = state.get_mut(&mut world).unwrap();
+        let mut inst = instances.single_mut().unwrap();
+        assert!(launch_carrier(
+            &mut commands,
+            &mut inst,
+            order,
+            &bodies,
+            &places,
+            &mut oracle,
+            sight,
+            |_, _| None,
+        ));
+        let flight = oracle.in_flight().next().unwrap().clone();
+        (flight.target_pos, flight)
+    }
+
+    fn sight_at(on: Option<u32>, at: Vec3) -> Option<Sight> {
+        Some(Sight {
+            on: on.map(EntityId),
+            spot: None,
+            at,
+            way: Vec3::ZERO,
+            surface: on.is_none(),
+        })
+    }
+
+    #[test]
+    fn a_shot_goes_to_the_place_under_the_crosshair() {
+        let at = Vec3::new(20.0, 3.0, 8.0);
+        let (to, flight) = launched(Course::Homing, EffResult::OK, true, sight_at(None, at));
+        assert_eq!(to, at);
+        assert_eq!(
+            flight.path,
+            FlightPath::Fixed {
+                end: FlightEnd::Wall
+            }
+        );
+        // The fight's target stays, and its blow comes after 10 m.
+        assert_eq!(flight.target, Some(EntityId(2)));
+        assert_eq!(flight.shot.seen.unwrap().reaches, Some(10.0));
+
+        // Another body is drawn as the one the shot reaches.
+        let (to, flight) = launched(Course::Homing, EffResult::OK, true, sight_at(Some(3), at));
+        assert_eq!(to, at);
+        assert_eq!(flight.target, Some(EntityId(2)));
+        assert_eq!(flight.shot.elsewhere().unwrap().on, Some(EntityId(3)));
+
+        // On the target itself nothing is brought early.
+        let on = Vec3::new(10.0, 1.5, 0.2);
+        let (to, flight) = launched(Course::Homing, EffResult::OK, true, sight_at(Some(2), on));
+        assert_eq!(to, on);
+        assert!(flight.shot.elsewhere().is_none());
+    }
+
+    #[test]
+    fn a_shot_that_does_not_follow_the_crosshair_flies_to_its_target() {
+        let at = Vec3::new(20.0, 3.0, 8.0);
+        for (crosshair, sight) in [(false, sight_at(None, at)), (true, None)] {
+            let (to, flight) = launched(Course::Homing, EffResult::OK, crosshair, sight);
+            assert_eq!(to, Vec3::X * 10.0);
+            assert_eq!(flight.shot.seen, None);
+            assert_eq!(flight.path, FlightPath::Homing { stops: None });
+        }
+    }
+
+    #[test]
+    fn a_miss_scatters_around_the_crosshair() {
+        let at = Vec3::new(0.0, 0.0, 20.0);
+        for sight in [sight_at(None, at), sight_at(Some(3), at)] {
+            let (to, flight) = launched(Course::Scatter, EffResult::MISS, true, sight);
+            assert!((to.z - 26.0).abs() < 1e-2, "{to}");
+            assert!((to.x.abs() - 0.7 * 1.3).abs() < 1e-2, "{to}");
+            let seen = flight.shot.seen.unwrap();
+            assert_eq!((seen.on, seen.scattered), (None, true));
+        }
+        // A dodged shot does not strike the body under the crosshair either.
+        let (to, flight) = launched(
+            Course::Homing,
+            EffResult::DODGE,
+            true,
+            sight_at(Some(3), at),
+        );
+        assert!((to.x.abs() - 0.7 * 1.3).abs() < 1e-2, "{to}");
+        assert_eq!(flight.shot.seen.unwrap().on, None);
     }
 }

@@ -29,8 +29,10 @@ use viewer_bodies::held_hits::HeldHit;
 use super::free_shot::{self, Landings};
 use super::*;
 use crate::projectile_oracle::{
-    FlightEnd, ProjectileOracle, ProjectileTriggerEvent, ProjectileTriggerKind, Shot,
+    FlightEnd, ProjectileOracle, ProjectileTransactionId, ProjectileTriggerEvent,
+    ProjectileTriggerKind, Seen, Shot,
 };
+use crate::skin_hit::AimPoint;
 
 /// How long a note stays available to a run that starts just after it, in
 /// seconds. A body's animation and the effect cue come from the same fight
@@ -45,6 +47,11 @@ const END_GROUP: f32 = 0.5;
 /// How long the scripts that an event has started are remembered, in seconds.
 /// It outlasts the longest flight. OpenHero's own bound.
 const EVENT_KEPT: f32 = 20.0;
+
+/// How long a shot along the crosshair is remembered after it brought its blow,
+/// in seconds. It outlasts the longest flight and the wait of a blow that comes
+/// after its shot. OpenHero's own bound.
+const SHOT_REMEMBERED: f32 = 8.0;
 
 /// The number of the next shot (see [`Shot::number`]).
 static NEXT_SHOT: AtomicU64 = AtomicU64::new(1);
@@ -100,6 +107,114 @@ struct Started {
     script: String,
     appearance: u64,
     at: f32,
+}
+
+/// A shot along the crosshair that has brought its blow. The hit scripts of that
+/// blow play their impacts where the shot is drawn.
+struct SeenShot {
+    tx: ProjectileTransactionId,
+    caster: EntityId,
+    target: Option<EntityId>,
+    ability: AbilityId,
+    /// The blow it was launched for, when that was known.
+    blow: Option<Blow>,
+    /// The blows it brought.
+    brought: Vec<Blow>,
+    seen: Seen,
+    at: f32,
+    /// How it ended, or `None` while it still flies.
+    end: Option<FlightEnd>,
+    /// The impacts that wait for it to land on another body than its target.
+    waiting: Vec<LateImpact>,
+}
+
+impl SeenShot {
+    /// Whether it is drawn to reach another place than its target.
+    fn elsewhere(&self) -> bool {
+        self.seen.reaches.is_some()
+    }
+}
+
+/// An impact that waits for its shot.
+struct LateImpact {
+    plan: Arc<ScriptPlan>,
+    /// The effect's place in the plan.
+    effect: usize,
+    cue: FxCue,
+    bones: Vec<String>,
+}
+
+/// Where an effect of a hit plays.
+#[derive(Debug, PartialEq)]
+enum Impact {
+    /// Where the script says.
+    Usual,
+    /// Nowhere, because the shot did not land on its target.
+    Nowhere,
+    /// On this body, at this place when it is known.
+    On(EntityId, Option<AimPoint>),
+    /// On the body that the shot with this place in the list is still flying to.
+    Later(usize),
+}
+
+/// Where the effect of `cmd` plays when a shot along the crosshair brought its
+/// blow. `looping` says that the effect shows a state and no impact, and
+/// `named` that the script names a bone for it. `flown` is the event that the
+/// effect answers, and `blow` the blow that it belongs to.
+fn impact_of(
+    cmd: &fmt_swtor::gom::epp::PlayFx,
+    (looping, named): (bool, bool),
+    flown: Option<&ProjectileTriggerEvent>,
+    blow: Option<Blow>,
+    shots: &[SeenShot],
+) -> Impact {
+    use fmt_swtor::gom::epp::{ActorRole, Who};
+    let at_target = free_shot::on_target(cmd.fx_caster_role)
+        || free_shot::on_target(cmd.fx_target_role)
+        || cmd.fx_caster == Some(Who::Target)
+        || cmd.fx_target == Some(Who::Target);
+    if let Some(ev) = flown {
+        let elsewhere = ev.shot.elsewhere().is_some();
+        if ev.kind == ProjectileTriggerKind::Passed {
+            // The shot goes on, so nothing shows an impact on the target.
+            let impact = at_target && !looping || cmd.fx_target_role == Some(ActorRole::World);
+            return if impact {
+                Impact::Nowhere
+            } else {
+                Impact::Usual
+            };
+        }
+        // The run has played everything else when the shot passed its target.
+        if elsewhere
+            && ev.free.is_none()
+            && !at_target
+            && cmd.fx_target_role != Some(ActorRole::World)
+        {
+            return Impact::Nowhere;
+        }
+        let Some(seen) = ev.shot.seen.filter(|s| at_target && !s.scattered) else {
+            return Impact::Usual;
+        };
+        return match (ev.end, seen.on) {
+            (FlightEnd::Body, Some(on)) if !looping => Impact::On(on, seen.spot),
+            _ if elsewhere && ev.free.is_none() => Impact::Nowhere,
+            _ => Impact::Usual,
+        };
+    }
+    let shot = blow
+        .filter(|_| at_target && !looping)
+        .and_then(|b| shots.iter().rposition(|s| s.brought.contains(&b)));
+    let Some(i) = shot else {
+        return Impact::Usual;
+    };
+    let shot = &shots[i];
+    match (shot.elsewhere(), shot.end, shot.seen.on) {
+        (true, None, Some(_)) => Impact::Later(i),
+        (true, Some(FlightEnd::Body), Some(on)) => Impact::On(on, shot.seen.spot),
+        (true, ..) => Impact::Nowhere,
+        (false, Some(FlightEnd::Body), Some(on)) if named => Impact::On(on, shot.seen.spot),
+        (false, ..) => Impact::Usual,
+    }
 }
 
 /// Which hit scripts a cue starts.
@@ -165,6 +280,8 @@ pub struct FxScripts {
     ends_started: Vec<(EntityId, AbilityId, f32)>,
     /// The casts and channels without a target that still run.
     landings: Landings,
+    /// The latest shots along the crosshair that brought a blow.
+    shots: Vec<SeenShot>,
     seed: u32,
 }
 
@@ -228,6 +345,8 @@ struct Effects<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
     shake: &'a mut FxCameraShake,
     game: Option<&'a Game>,
+    /// See [`FxScripts::shots`].
+    shots: &'a mut Vec<SeenShot>,
 }
 
 /// The bone a weapon role launches from when the command names none
@@ -380,6 +499,96 @@ impl FxScripts {
                 }
                 && appearances.may_launch(now, r.appearance)
         })
+    }
+
+    /// Notes the shots along the crosshair among those that brought a blow in
+    /// this frame.
+    pub(crate) fn note_shots(&mut self, now: f32, landed: &[ProjectileTriggerEvent]) {
+        self.shots.retain(|s| now - s.at <= SHOT_REMEMBERED);
+        for ev in landed {
+            // The scripts of a miss play as they always do.
+            let Some(seen) = ev.shot.seen.filter(|s| !s.scattered) else {
+                continue;
+            };
+            self.shots.push(SeenShot {
+                tx: ev.tx_id,
+                caster: ev.caster,
+                target: ev.target,
+                ability: ev.ability,
+                blow: ev.shot.brings(),
+                brought: Vec::new(),
+                seen,
+                at: now,
+                end: (ev.end != FlightEnd::Flying).then_some(ev.end),
+                waiting: Vec::new(),
+            });
+        }
+    }
+
+    /// Finds the shot along the crosshair that brought the blow of `hit`. A use
+    /// can have more blows than shots, and the last shot counts for the rest.
+    pub(crate) fn note_blow(&mut self, now: f32, hit: &HeldHit) {
+        let Some(blow) = hit.blow else {
+            return;
+        };
+        let fits = |s: &SeenShot| {
+            now - s.at <= viewer_bodies::held_hits::ARRIVAL_KEEP
+                && s.caster == hit.by
+                && s.ability == hit.ability
+                && s.target.is_none_or(|t| hit.targets.contains(&t))
+                && s.blow.is_none_or(|b| b.event == blow.event)
+        };
+        let find =
+            |test: &dyn Fn(&SeenShot) -> bool| self.shots.iter().position(|s| fits(s) && test(s));
+        let shot = find(&|s| s.blow == Some(blow))
+            .or_else(|| find(&|s| s.brought.is_empty()))
+            .or_else(|| self.shots.iter().rposition(fits));
+        if let Some(i) = shot {
+            self.shots[i].brought.push(blow);
+        }
+    }
+
+    /// Notes which of those shots have ended, and plays the impacts that waited
+    /// for them.
+    fn end_shots(
+        &mut self,
+        commands: &mut Commands,
+        now: f32,
+        events: &[ProjectileTriggerEvent],
+        appearances: &mut FxAppearances,
+        shake: &mut FxCameraShake,
+        game: Option<&Game>,
+    ) {
+        for ev in events.iter().filter(|ev| ev.end != FlightEnd::Flying) {
+            let Some(shot) = self.shots.iter_mut().find(|s| s.tx == ev.tx_id) else {
+                continue;
+            };
+            shot.end = Some(ev.end);
+            let waiting = std::mem::take(&mut shot.waiting);
+            let Some(on) = shot.seen.on.filter(|_| ev.end == FlightEnd::Body) else {
+                continue;
+            };
+            for late in waiting {
+                let Some(Some(spec)) = late.plan.effects.get(late.effect) else {
+                    continue;
+                };
+                let cue = FxCue {
+                    target: Some(on),
+                    ..late.cue
+                };
+                // The run that asked for it can be over, so it gets an
+                // appearance of its own.
+                let hold = late.plan.effects_hold();
+                let key = appearances.begin_script(now, &cue, hold, None, false);
+                appearances.fresh.push(key);
+                let ent = spawn_cue_effect(commands, spec.clone(), &cue, Some(key), shake, game);
+                override_target_bone(commands, ent, &late.bones);
+                if let Some(spot) = shot.seen.spot {
+                    let cmd = &late.plan.script.effects[late.effect];
+                    move_to_spot(commands, ent, on, (cmd, spec), late.bones, spot);
+                }
+            }
+        }
     }
 
     /// Starts the runs a cue begins, or feeds a hit to the runs of its use.
@@ -732,6 +941,7 @@ impl FxScripts {
                 commands,
                 shake,
                 game,
+                shots: &mut self.shots,
             };
             apply(&mut fx, r, &ctx, out, instances, "start", None);
             if played {
@@ -828,6 +1038,42 @@ impl Hold for ScriptPlan {
     }
 }
 
+/// Lets an effect use the first of `bones` that its target has.
+fn override_target_bone(commands: &mut Commands, ent: Entity, bones: &[String]) {
+    if bones.is_empty() {
+        return;
+    }
+    let bones = bones.join(",");
+    commands.queue(move |world: &mut World| {
+        if let Some(mut inst) = world.get_mut::<FxInstance>(ent) {
+            inst.target_bone_override = Some(bones);
+        }
+    });
+}
+
+/// Moves an impact to the place on the body `on` where its shot landed. An
+/// effect that also has a part on the shooter stays at the bone it was meant
+/// for.
+fn move_to_spot(
+    commands: &mut Commands,
+    ent: Entity,
+    on: EntityId,
+    (cmd, spec): (
+        &fmt_swtor::gom::epp::PlayFx,
+        &swtor_combat_data::fx::ResolvedFx,
+    ),
+    bones: Vec<String>,
+    spot: AimPoint,
+) {
+    let from_target = free_shot::on_target(cmd.fx_caster_role)
+        || cmd.fx_caster == Some(fmt_swtor::gom::epp::Who::Target);
+    if from_target || !free_shot::uses_caster(spec) {
+        commands.queue(move |world: &mut World| {
+            super::place::put_on_spot(world, ent, on, &bones, spot);
+        });
+    }
+}
+
 /// Does what a run's steps asked for. `flown` is the projectile's event that
 /// the steps answer, if any. The answer says whether a projectile was launched
 /// and whether the caster plays an animation.
@@ -879,20 +1125,44 @@ fn apply(
                 let Some(Some(spec)) = r.plan.effects.get(i) else {
                     continue;
                 };
+                let is_projectile = cmd.is_projectile();
+                let impact = if is_projectile {
+                    Impact::Usual
+                } else {
+                    let blow = r.blows.get(begun.blow).copied().flatten();
+                    let kind = (spec.is_looping, begun.target_bone.is_some());
+                    impact_of(cmd, kind, flown, blow, fx.shots)
+                };
+                // An effect on a body that a shot without a target reached plays
+                // there, although the fight knows no target.
                 if let Some(shot) = r.free
+                    && !matches!(impact, Impact::On(..))
                     && !free_shot::plays(cmd, spec, r.plan.start, shot)
                 {
                     continue;
                 }
                 // A looping effect started after its appearance ended would
                 // never be stopped, so the end of a run starts none (inferred).
-                let is_projectile = cmd.is_projectile();
                 if appearance.is_none() && spec.is_looping && !is_projectile {
                     continue;
                 }
                 // The answer to a returned bolt launches nothing, or two
                 // fighters could send one bolt back and forth forever.
                 if is_projectile && flown.is_some_and(|ev| ev.shot.returning) {
+                    continue;
+                }
+                // A shot that is not drawn at its target flies on, so the target
+                // sends nothing back.
+                if returns(cmd) && flown.is_some_and(|ev| ev.shot.elsewhere().is_some()) {
+                    continue;
+                }
+                // A shot that is drawn at another body than its target plays its
+                // impact on the surroundings where it reached that body.
+                if let Some(ev) = flown.filter(|ev| ev.end == FlightEnd::Body && ev.free.is_none())
+                    && ev.shot.elsewhere().is_some()
+                    && cmd.fx_target_role == Some(fmt_swtor::gom::epp::ActorRole::World)
+                {
+                    viewer_bodies::fx::spawn_world_fx(fx.commands, (**spec).clone(), ev.position);
                     continue;
                 }
                 // Nothing on the target plays for a projectile that ended in
@@ -908,6 +1178,30 @@ fn apply(
                         continue;
                     }
                 }
+                let bones = || {
+                    let bone = begun.target_bone.as_deref().unwrap_or("");
+                    swtor_combat_data::fx::bone_list(bone)
+                };
+                let (cue, spot) = match impact {
+                    Impact::Usual => (cue, None),
+                    Impact::Nowhere => continue,
+                    Impact::On(on, spot) => {
+                        let there = FxCue {
+                            target: Some(on),
+                            ..cue
+                        };
+                        (there, spot.map(|spot| (on, bones(), spot)))
+                    }
+                    Impact::Later(shot) => {
+                        fx.shots[shot].waiting.push(LateImpact {
+                            plan: r.plan.clone(),
+                            effect: i,
+                            cue,
+                            bones: bones(),
+                        });
+                        continue;
+                    }
+                };
                 let ent = spawn_cue_effect(
                     fx.commands,
                     spec.clone(),
@@ -916,6 +1210,9 @@ fn apply(
                     fx.shake,
                     fx.game,
                 );
+                if let Some((on, bones, spot)) = spot {
+                    move_to_spot(fx.commands, ent, on, (cmd, spec), bones, spot);
+                }
                 // A projectile command launches a carrier that the effect
                 // rides on. Any other command's bones go into the effect's
                 // caster and target blocks, where they override the nodes'
@@ -1128,16 +1425,33 @@ fn launch_order(
             Some(travel.flight(sim::isqrt(cm)) as f32 / 1000.0)
         });
     let bones = |bone: Option<&str>| swtor_combat_data::fx::bone_list(bone.unwrap_or(""));
+    let caster_bones = bones(
+        begun
+            .caster_bone
+            .as_deref()
+            .or_else(|| weapon_bone(cmd.fx_caster_role)),
+    );
+    // The player's shots go where the crosshair points. A grenade leaves from the
+    // hand, and is no shot.
+    let from_gun = matches!(
+        cmd.fx_caster_role,
+        Some(ActorRole::CasterPrimaryRanged | ActorRole::CasterSecondaryRanged)
+    ) || caster_bones
+        .iter()
+        .any(|b| b.to_ascii_lowercase().contains("muzzle"));
+    let crosshair = from_gun
+        && !returning
+        && !to_shooter
+        && !own_target
+        && course != Course::Ground
+        && cmd.fx_target_role != Some(ActorRole::GroundTarget)
+        && game
+            .is_some_and(|g| crate::bolt_hits::follows_crosshair(g, r.caster, r.target, r.ability));
     LaunchOrder {
         name: cmd.projectile_name.clone().unwrap_or_default(),
-        caster_bones: bones(
-            begun
-                .caster_bone
-                .as_deref()
-                .or_else(|| weapon_bone(cmd.fx_caster_role)),
-        ),
+        caster_bones,
         target_bones: bones(begun.target_bone.as_deref()),
-        aim: None,
+        crosshair,
         speed: cmd.projectile_speed.unwrap_or(0.0) * to_m,
         constant_time: cmd.projectile_constant_time,
         server_time,
@@ -1156,6 +1470,7 @@ fn launch_order(
             hue: r.run.resolve_play_fx_hue(cmd, ctx),
             returning,
             blind,
+            seen: None,
         },
         free: r.free,
     }
@@ -1252,6 +1567,14 @@ pub fn step_scripts(
     scripts.events.retain(|e| now - e.at <= EVENT_KEPT);
     let projectile_events = oracle.drain_script_events();
     end_flown(&mut commands, &projectile_events, &mut instances);
+    scripts.end_shots(
+        &mut commands,
+        now,
+        &projectile_events,
+        &mut appearances,
+        &mut shake,
+        game,
+    );
     for ev in projectile_events
         .iter()
         .filter(|ev| ev.end != FlightEnd::Flying)
@@ -1298,6 +1621,7 @@ pub fn step_scripts(
                 commands: &mut commands,
                 shake: &mut shake,
                 game,
+                shots: &mut scripts.shots,
             };
             let why = format!("note {note:?}");
             let done = apply(&mut fx, r, &ctx, out, &mut instances, &why, None);
@@ -1325,6 +1649,13 @@ pub fn step_scripts(
             if ev.end == FlightEnd::Air && ev.free.is_some() {
                 continue;
             }
+            // A shot that is not drawn at its target brings its blow when it has
+            // flown as far as the target stands. The run then hears it arrive,
+            // and plays everything but the impact.
+            let elsewhere = ev.free.is_none() && ev.shot.elsewhere().is_some();
+            if elsewhere && ev.kind == ProjectileTriggerKind::Near {
+                continue;
+            }
             let mut ctx = scripts.context(game, i);
             // Only the last blow of a volley can be the one that killed.
             if ev.shot.brings().is_some_and(|b| b.index + 1 != b.of) {
@@ -1333,25 +1664,46 @@ pub fn step_scripts(
             let r = &mut scripts.runs[i];
             // For a projectile that its shooter fired blindly, the script sees
             // a miss. The run's own result stays as it is.
-            let real = ev.shot.blind.then(|| {
-                let mut missed = Run::new(&r.plan.script);
-                missed.add_result(EffResult::MISS);
-                missed.start(&r.plan.script, &ctx);
-                std::mem::replace(&mut r.run, missed)
+            //
+            // The run has already heard a shot that is not drawn at its target
+            // arrive. A run beside it finds the impacts for the shot's real end.
+            let impacts_only = elsewhere && ev.kind != ProjectileTriggerKind::Passed;
+            let other = if ev.shot.blind {
+                Some(EffResult::MISS)
+            } else {
+                impacts_only.then(|| ev.shot.result.unwrap_or(r.run.result()))
+            };
+            let real = other.map(|result| {
+                let mut beside = Run::new(&r.plan.script);
+                beside.add_result(result);
+                beside.start(&r.plan.script, &ctx);
+                std::mem::replace(&mut r.run, beside)
             });
             let (s, name) = (&r.plan.script, &ev.projectile_name);
-            let out = match ev.kind {
+            let mut out = match ev.kind {
                 ProjectileTriggerKind::Collide => r.run.projectile_collide(s, &ctx, name),
-                ProjectileTriggerKind::Near => r.run.projectile_near(s, &ctx, name),
+                ProjectileTriggerKind::Near | ProjectileTriggerKind::Passed => {
+                    r.run.projectile_near(s, &ctx, name)
+                }
                 ProjectileTriggerKind::Timeout => r.run.projectile_timeout(s, &ctx, name),
             };
+            if impacts_only {
+                let effects = &r.plan.script.effects;
+                out.retain(|o| matches!(o, Output::Effect(i) if !effects[*i].is_projectile()));
+            }
             let mut fx = Effects {
                 commands: &mut commands,
                 shake: &mut shake,
                 game,
+                shots: &mut scripts.shots,
             };
             let why = "projectile";
             apply(&mut fx, r, &ctx, out, &mut instances, why, Some(ev));
+            if ev.kind == ProjectileTriggerKind::Passed {
+                let s = &r.plan.script;
+                let out = r.run.projectile_collide(s, &ctx, &ev.projectile_name);
+                apply(&mut fx, r, &ctx, out, &mut instances, why, Some(ev));
+            }
             if let Some(real) = real {
                 r.run = real;
             }
@@ -1396,6 +1748,7 @@ pub fn step_scripts(
                 commands: &mut commands,
                 shake: &mut shake,
                 game,
+                shots: &mut scripts.shots,
             };
             let done = apply(&mut fx, r, &ctx, out, &mut instances, "end", None);
             if done.launched
@@ -1902,5 +2255,68 @@ mod tests {
         assert!(!ends_with(event(Near, FlightEnd::Flying, tx)));
         let other = ProjectileTransactionId(6);
         assert!(!ends_with(event(Collide, FlightEnd::Body, other)));
+    }
+
+    #[test]
+    fn an_impact_plays_on_the_body_that_the_shot_reached() {
+        use fmt_swtor::gom::epp::{ActorRole, PlayFx};
+        let blow = Blow {
+            event: 4,
+            index: 0,
+            of: 1,
+        };
+        let (target, other) = (EntityId(2), EntityId(3));
+        let shot = |on: Option<EntityId>, end| SeenShot {
+            tx: ProjectileTransactionId(5),
+            caster: EntityId(1),
+            target: Some(target),
+            ability: AbilityId(100),
+            blow: Some(blow),
+            brought: vec![blow],
+            seen: Seen {
+                on,
+                reaches: (on != Some(target)).then_some(10.0),
+                ..Seen::default()
+            },
+            at: 0.0,
+            end,
+            waiting: Vec::new(),
+        };
+        let impact = PlayFx {
+            fx_target_role: Some(ActorRole::Target),
+            ..bolt(1)
+        };
+        let of = |cmd: &PlayFx, looping, shot| {
+            impact_of(cmd, (looping, true), None, Some(blow), &[shot])
+        };
+        let landed = Some(FlightEnd::Body);
+        assert_eq!(
+            of(&impact, false, shot(Some(other), None)),
+            Impact::Later(0)
+        );
+        assert_eq!(
+            of(&impact, false, shot(Some(other), landed)),
+            Impact::On(other, None)
+        );
+        assert_eq!(
+            of(&impact, false, shot(Some(target), landed)),
+            Impact::On(target, None)
+        );
+        assert_eq!(
+            of(&impact, false, shot(None, Some(FlightEnd::Wall))),
+            Impact::Nowhere
+        );
+        // A lasting effect shows what the fight did, so it stays on the target.
+        assert_eq!(of(&impact, true, shot(Some(other), landed)), Impact::Usual);
+        // What plays on the shooter stays there too.
+        assert_eq!(
+            of(&bolt(1), false, shot(Some(other), landed)),
+            Impact::Usual
+        );
+        // Every other shot plays its impact where the script says.
+        assert_eq!(
+            impact_of(&impact, (false, true), None, Some(blow), &[]),
+            Impact::Usual
+        );
     }
 }
