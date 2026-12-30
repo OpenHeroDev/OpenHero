@@ -158,6 +158,7 @@ This section records what has been learned about the unknowns so far. Each state
 - When an effect plays, the caller passes a set of dynamic-data pairs. A key that starts with `@` is a binding. Every other key is a condition value, which is stored once for the whole effect. If the same key is passed twice, the first value is kept. (Observed.)
 - When a node's start trigger fires, the node checks its condition entries. It skips entries whose key starts with `@`. Each other entry needs a condition value with the same key, and the two values must match exactly, including letter case. If a key is missing or a value differs, the node does not start. (Observed.)
 - A node checks its conditions only when its `_fxCheckDynData` field is true. (Inferred. In the game data, 9,707 nodes with conditions set this field to true, and 168 set it to false.)
+- An entry whose value is empty is never stored, so it sets no condition. (Inferred. The client stores an entry when it reads the value's text, and an empty value has no text. In the data, 32 effects list `WEAPONCOLOR` only with no value, and none of them also holds a colored variant.)
 - A binding entry names a field of the node. The value passed for the `@` key is written into that field. A node also applies bindings only when `_fxCheckDynData` is true. (Inferred.) The written value replaces the field's authored value. (Inferred.)
 
 ### Unknown 2. Where the condition values come from

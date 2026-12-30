@@ -1862,6 +1862,10 @@ pub struct FxSpecXml {
 /// kept. A node with `check_dyn_data` set starts only when every one of its
 /// conditions has a stored value that matches exactly, letter case included.
 /// A node without the flag ignores both its conditions and its bindings.
+///
+/// An entry with an empty value is left out, as in the client, which stores
+/// an entry only when it reads text for the value. SWTOR's standard blaster
+/// bolt lists `WEAPONCOLOR` with no value and starts for every weapon.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StartGate {
     /// `_fxCheckDynData`.
@@ -1893,6 +1897,9 @@ impl StartGate {
                             && let Some(k) = key.take()
                         {
                             let v = kv.text.trim().to_string();
+                            if v.is_empty() {
+                                continue;
+                            }
                             if k.starts_with('@') {
                                 out.bindings.push((k, v));
                             } else {
@@ -3356,12 +3363,14 @@ mod tests {
     }
 
     /// The weapon rig's node tables, as the game writes them: a condition
-    /// list with `ON`, `TRAILS` and `WEAPONHAND`, plus one binding.
+    /// list with `ON`, `TRAILS` and `WEAPONHAND`, plus one binding. The blaster
+    /// bolts' `WEAPONCOLOR` entry has no value and sets no condition.
     #[test]
     fn start_gate_reads_pairs_and_matches_exactly() {
         let xml = "<e><f name='_fxCheckDynData'>true</f>\
             <f name='_fxStartIF'><k>ON</k><e>TRUE</e><k>TRAILS</k><e>TRUE</e>\
-            <k>WEAPONHAND</k><e>RIGHT</e><k>@Color</k><e>_fxDiffuseColor</e></f></e>";
+            <k>WEAPONHAND</k><e>RIGHT</e><k>@Color</k><e>_fxDiffuseColor</e>\
+            <k>WEAPONCOLOR</k><e></e></f></e>";
         let el = crate::mat::read_xml(xml).unwrap();
         let g = StartGate::read(&el);
         assert!(g.check_dyn_data);
