@@ -499,7 +499,7 @@ mod compared {
     use ruffle_render::bitmap::{
         Bitmap, BitmapFormat, BitmapHandle, BitmapSize, BitmapSource, PixelRegion, PixelSnapping,
     };
-    use ruffle_render::commands::{CommandHandler, CommandList, RenderBlendMode};
+    use ruffle_render::commands::{Command, CommandHandler, CommandList, RenderBlendMode};
     use ruffle_render::matrix::Matrix;
     use ruffle_render::quality::StageQuality;
     use ruffle_render::shape_utils::DistilledShape;
@@ -571,12 +571,22 @@ mod compared {
             self.whole
                 .capture_frame_into(&mut self.wanted, true)
                 .unwrap();
-            self.compare(what, width as usize, drawn);
+            let mut corners = Vec::new();
+            if self.quality != StageQuality::Low {
+                outline_corners(commands, &mut corners);
+            }
+            self.compare(what, width as usize, drawn, &corners);
             drawn
         }
 
         #[track_caller]
-        fn compare(&self, what: &str, width: usize, drawn: Option<DrawnFrame>) {
+        fn compare(
+            &self,
+            what: &str,
+            width: usize,
+            drawn: Option<DrawnFrame>,
+            corners: &[(f64, f64)],
+        ) {
             assert_eq!(self.seen.len(), self.wanted.len(), "{what}");
             if self.seen == self.wanted {
                 return;
@@ -590,6 +600,12 @@ mod compared {
                     seen.iter().zip(*wanted).any(|(a, b)| a.abs_diff(*b) > 1)
                 })
                 .map(|(at, _)| at)
+                .filter(|at| {
+                    let (x, y) = ((at % width) as f64, (at / width) as f64);
+                    !corners
+                        .iter()
+                        .any(|corner| (corner.0 - x).abs() <= 1.0 && (corner.1 - y).abs() <= 1.0)
+                })
                 .collect();
             let Some(first) = wrong.first() else {
                 return;
@@ -676,6 +692,31 @@ mod compared {
         pub fn new_shape(&mut self, shape: &swf::Shape, picture: &BitmapHandle) -> ShapeHandle {
             self.part
                 .register_shape(DistilledShape::from(shape), &Fill(picture.clone()))
+        }
+    }
+
+    /// The corners of every line rectangle in the list, at any depth. With more
+    /// than one sample a pixel, the ends of two lines meet there on the edge of
+    /// a sample. The GPU may count that sample or not, depending on the size of
+    /// the target, so these pixels are not compared.
+    fn outline_corners(commands: &CommandList, out: &mut Vec<(f64, f64)>) {
+        for command in &commands.commands {
+            match command {
+                Command::DrawLineRect { matrix, .. } => {
+                    let (x, y) = (matrix.tx.to_pixels(), matrix.ty.to_pixels());
+                    let (right, below) = (x + f64::from(matrix.a), y + f64::from(matrix.d));
+                    out.extend([(x, y), (right, y), (x, below), (right, below)]);
+                }
+                Command::Blend(layer, _) => outline_corners(layer, out),
+                Command::RenderAlphaMask {
+                    maskee_commands,
+                    mask_commands,
+                } => {
+                    outline_corners(maskee_commands, out);
+                    outline_corners(mask_commands, out);
+                }
+                _ => {}
+            }
         }
     }
 
