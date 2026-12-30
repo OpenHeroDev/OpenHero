@@ -1,7 +1,6 @@
 //! Per-frame unit, quickbar, and buff/debuff sync to `HudThread`.
 
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
 use flash_hud::{HudThread, Value};
 
 use super::{
@@ -814,9 +813,6 @@ fn send_unit(thread: &HudThread, id: f64, unit: &Unit, old: Option<&Unit>, clock
                 "updateCharacterCastTime",
                 vec![n(id), Value::Number(delta_secs)],
             );
-            if prev.interruptible != curr.interruptible {
-                thread.set_cast_interruptible(id as u32, curr.interruptible);
-            }
         } else {
             if let Some(c) = old_cast {
                 let outcome = match unit.cast_end_outcome {
@@ -848,7 +844,6 @@ fn send_unit(thread: &HudThread, id: f64, unit: &Unit, old: Option<&Unit>, clock
                     }),
                 );
                 thread.invoke("setCharacterCast", character_cast_args(id, c, shown_ms));
-                thread.set_cast_interruptible(id as u32, c.interruptible);
             }
         }
     }
@@ -997,9 +992,6 @@ const SYSTEM_MESSAGE_COLOR: u32 = 0xff_d7_00;
 
 /// Builds the exact seven arguments for `CharacterDataManager.setCharacterCast`:
 /// `(casterID, abilityID, abilityName, abilityIcon, castTime, timeRemaining, channelled)`.
-///
-/// Interruptibility tinting is dispatched separately via
-/// `HudThread::set_cast_interruptible`.
 fn character_cast_args(id: f64, c: &super::Cast, shown_ms: u64) -> Vec<Value> {
     vec![
         Value::Number(id),
@@ -1200,8 +1192,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn character_cast_args_match_seven_arg_as2_signature_and_tint_maps() {
-        let interruptible = super::super::Cast {
+    fn character_cast_args_match_seven_arg_as2_signature() {
+        let cast = super::super::Cast {
             ability: 42,
             name: "Force Lightning".into(),
             icon: "abl_si_force_lightning".into(),
@@ -1210,7 +1202,7 @@ mod tests {
             channel: true,
             interruptible: true,
         };
-        let args = character_cast_args(1.0, &interruptible, 1500);
+        let args = character_cast_args(1.0, &cast, 1500);
         assert_eq!(args.len(), 7);
         assert_eq!(args[0], Value::Number(1.0));
         assert_eq!(args[1], Value::Number(42.0));
@@ -1219,19 +1211,6 @@ mod tests {
         assert_eq!(args[4], Value::Number(3.0));
         assert_eq!(args[5], Value::Number(1.5));
         assert_eq!(args[6], Value::Bool(true));
-
-        assert_eq!(
-            flash_hud::cast_bar_color(interruptible.interruptible),
-            flash_hud::CAST_BAR_INTERRUPTIBLE_COLOR
-        );
-        let uninterruptible = super::super::Cast {
-            interruptible: false,
-            ..interruptible
-        };
-        assert_eq!(
-            flash_hud::cast_bar_color(uninterruptible.interruptible),
-            flash_hud::CAST_BAR_UNINTERRUPTIBLE_COLOR
-        );
     }
 
     #[test]

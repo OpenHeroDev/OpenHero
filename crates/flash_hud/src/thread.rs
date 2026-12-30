@@ -55,7 +55,6 @@ enum Command {
     Gcd(Option<crate::game::Timer>),
     Effect(u32, Option<crate::game::Effect>),
     CastTimer(u32, Option<crate::game::Timer>),
-    CastInterruptible(u32, bool),
     Mouse(crate::Mouse),
     Key(crate::KeyInput),
     Profile(Option<String>),
@@ -702,12 +701,6 @@ impl HudThread {
         self.try_send_command(Command::CastTimer(unit_id, timer));
     }
 
-    /// Tint unit `unit_id`'s Flash castbar to reflect whether its active cast
-    /// can be interrupted.
-    pub fn set_cast_interruptible(&self, unit_id: u32, interruptible: bool) {
-        self.try_send_command(Command::CastInterruptible(unit_id, interruptible));
-    }
-
     /// Call one of the HUD's own game functions directly (see
     /// [`FlashHud::invoke_function`]).
     pub fn invoke_function(&self, name: &str, args: Vec<Value>) {
@@ -1210,10 +1203,6 @@ fn run(
                 }
                 Ok(Command::CastTimer(unit_id, timer)) => {
                     hud.game().set_cast_timer(unit_id, timer);
-                    discrete_event = true;
-                }
-                Ok(Command::CastInterruptible(unit_id, interruptible)) => {
-                    hud.set_cast_interruptible(unit_id, interruptible);
                     discrete_event = true;
                 }
                 Ok(Command::Mouse(input)) => {

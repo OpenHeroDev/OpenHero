@@ -456,16 +456,8 @@ and its particles come out about two thirds of the picture's size.
 
 ## NPC nameplates
 
-Bevy draws the nameplates now, and [UNIT-FRAMES-SPEC.md](UNIT-FRAMES-SPEC.md)
-describes them. The rest of this section is about the Flash nameplates, which
-appear only with `OPENHERO_FLASH_UNIT_FRAMES=1`.
-
-`sync_nameplates` projects with the player's camera (`MainCamera`); with the
-portrait cameras in the scene a single `Camera3d` was never found and no
-nameplate showed. The name is the NPC record's string (`str.npc`), read for
-each creature spawner with the area's conversations; a placeable gets none.
-`Nameplate.setTextColor(r, g, b, a)` (0 to 1) colours the name and bars: red
-for an enemy, green otherwise.
+Bevy draws the nameplates. [UNIT-FRAMES-SPEC.md](UNIT-FRAMES-SPEC.md) describes
+them.
 
 ## The minimap
 

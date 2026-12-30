@@ -1,5 +1,5 @@
 //! SWTOR's cast bars and nameplates, drawn in Bevy instead of by their Flash
-//! movies. This is a test: the unit frames and effect trays stay in Flash.
+//! movies. The unit frames and effect trays stay in Flash.
 //!
 //! The artwork is read from the game's own movies as clips (`art`), and the
 //! behaviour that SWTOR's scripts add is written here in Rust. See

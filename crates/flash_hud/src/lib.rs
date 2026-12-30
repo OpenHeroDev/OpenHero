@@ -2979,18 +2979,6 @@ impl FlashHud {
         })
     }
 
-    /// Tints a unit's Flash castbar (`BarWithTail.setColor`) to distinguish
-    /// uninterruptible casts (`0x788898`) from interruptible casts (`0xffffff`).
-    pub fn set_cast_interruptible(&mut self, unit_id: u32, interruptible: bool) {
-        let color = cast_bar_color(interruptible);
-        let args = vec![Value::Number(f64::from(color))];
-        for path in cast_bar_paths(unit_id) {
-            if self.call(&path, "setColor", args.clone()).is_some() {
-                break;
-            }
-        }
-    }
-
     /// Set a variable the HUD watches, such as one of `api.vars`. Queued until
     /// `Stage::Ready` when called during loading/settling.
     pub fn set(&mut self, path: &str, name: &str, value: Value) -> bool {
@@ -3323,39 +3311,6 @@ fn hud_quality() -> ruffle_render::quality::StageQuality {
     }
 }
 
-/// Identity white tint for interruptible castbars (`BarWithTail.setColor`).
-pub const CAST_BAR_INTERRUPTIBLE_COLOR: u32 = 0xff_ff_ff;
-
-/// Steel-blue/grey tint for uninterruptible castbars (`BarWithTail.setColor`).
-pub const CAST_BAR_UNINTERRUPTIBLE_COLOR: u32 = 0x78_88_98;
-
-/// Returns the 24-bit RGB `BarWithTail.setColor` tint for an interruptible
-/// (`0xffffff`) or uninterruptible (`0x788898`) castbar.
-pub fn cast_bar_color(interruptible: bool) -> u32 {
-    if interruptible {
-        CAST_BAR_INTERRUPTIBLE_COLOR
-    } else {
-        CAST_BAR_UNINTERRUPTIBLE_COLOR
-    }
-}
-
-/// Returns candidate AVM1 dot paths to `BarWithTail` for `unit_id`'s castbar.
-pub fn cast_bar_paths(unit_id: u32) -> Vec<String> {
-    let mut paths = vec![format!(
-        "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_castBarsMap.{unit_id}.m_castBar.m_castBar"
-    )];
-    match unit_id {
-        1 => paths.push(
-            "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_playerCastBar.m_castBar.m_castBar".to_string(),
-        ),
-        2 => paths.push(
-            "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_targetCastBar.m_castBar.m_castBar".to_string(),
-        ),
-        _ => {}
-    }
-    paths
-}
-
 /// Switches conversations with more than three choices to SWTOR's expanded
 /// scrolling response list (`CNVTYPE_SWTORSTYLE`) so choices beyond three are
 /// shown instead of clamped to the three-slice wheel.
@@ -3434,23 +3389,4 @@ mod dialog_routing_tests {
         );
     }
 
-    #[test]
-    fn cast_bar_color_and_paths_distinguish_uninterruptible_casts() {
-        assert_eq!(cast_bar_color(true), CAST_BAR_INTERRUPTIBLE_COLOR);
-        assert_eq!(cast_bar_color(false), CAST_BAR_UNINTERRUPTIBLE_COLOR);
-        assert_eq!(
-            cast_bar_paths(1),
-            vec![
-                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_castBarsMap.1.m_castBar.m_castBar",
-                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_playerCastBar.m_castBar.m_castBar",
-            ]
-        );
-        assert_eq!(
-            cast_bar_paths(2),
-            vec![
-                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_castBarsMap.2.m_castBar.m_castBar",
-                "as.UI.Managers.CharacterDataManager.m_characterDataManagerInstance.m_targetCastBar.m_castBar.m_castBar",
-            ]
-        );
-    }
 }

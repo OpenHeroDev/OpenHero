@@ -1,6 +1,6 @@
 # Unit frames, cast bars, effect trays and nameplates in Bevy
 
-**Status on 2026-12-30:** only the nameplates and the five cast bars move to Bevy for now, as a test of the look and the frame rate. The other windows in this document stay in Flash. [UNIT-FRAMES-TABLED.md](UNIT-FRAMES-TABLED.md) records everything known about them.
+**Status on 2026-12-30:** only the nameplates and the five cast bars move to Bevy for now. The user approved their look, and the Flash versions are gone. The other windows in this document stay in Flash. [UNIT-FRAMES-TABLED.md](UNIT-FRAMES-TABLED.md) records everything known about them.
 
 OpenHero draws the nameplates and the cast bars itself, in Rust and Bevy, instead of drawing their Flash movies. The same plan covers the unit frames and effect trays later. This document describes how SWTOR's own windows look and behave, and how the Rust version is put together. The goal is the same look and the same behaviour as in SWTOR.
 
@@ -13,7 +13,6 @@ The code is in `crates/openhero/src/flash/unit_frames/`. Each statement about SW
 3. **The Interface Editor stays in Flash.** The five old Flash cast bars stay loaded, but they are neither drawn nor clickable. The editor can therefore still select and move them, and the Bevy cast bars follow every option it changes, at once.
 4. **Drawing order.** From back to front: nameplates, floating combat text, the cast bars of the other four units, the Flash HUD, the player's cast bar. SWTOR puts the player's cast bar above its other windows. It draws the other four cast bars over some of its windows, but here every Flash window covers them.
 5. **The mouse.** The cast bars and nameplates never take the mouse. OpenHero still targets units in the world in its own way.
-6. **Comparison switch.** `OPENHERO_FLASH_UNIT_FRAMES=1` draws the old Flash windows and nameplates instead of the Bevy ones. It is temporary. The Flash nameplate movie starts only with this switch. The scripts of the Flash cast bars run in both cases.
 
 `OPENHERO_LOG_UNIT_FRAMES=1` writes every visible cast bar and nameplate to the log ten times a second.
 

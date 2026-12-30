@@ -74,11 +74,14 @@ mod layout {
     pub const CORNER_CARDS_TOP: f32 = CAPTION + 3.0;
 }
 
+/// The fill of a cast that cannot be interrupted, as 0xRRGGBB.
+const FIXED_CAST_COLOUR: u32 = 0x78_88_98;
+
 /// How far up the screen the cards in the corner reach.
 pub(super) const CORNER_REACH: f32 = layout::CORNER_FROM + layout::CORNER.1 * layout::CORNER_SIZE;
 
 /// How high over its feet the selector stands for a target with no body to
-/// measure, in metres, as SWTOR's name plates do (`sync::sync_nameplates`).
+/// measure, in metres, as the nameplate of such a target does.
 const PLATE_HEIGHT: f32 = 2.45;
 
 /// From the `Head` joint, which is at the top of the neck, to over the top of
@@ -873,13 +876,13 @@ fn outlined(
 }
 
 /// What the target is casting: gold while an interrupt would stop it, and the
-/// grey of SWTOR's own bars when nothing does.
+/// grey when nothing does.
 fn cast_bar(to: &mut Parent, paint: &Paint, casting: &Casting, full: u32) {
     use layout::*;
     let tone = if casting.stops {
         ui_theme::TEXT_HEADER_GOLD
     } else {
-        let [_, r, g, b] = flash_hud::cast_bar_color(false).to_be_bytes();
+        let [_, r, g, b] = FIXED_CAST_COLOUR.to_be_bytes();
         Color::srgb_u8(r, g, b)
     };
     to.spawn((
