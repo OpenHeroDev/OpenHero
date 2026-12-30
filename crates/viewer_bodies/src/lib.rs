@@ -8957,11 +8957,19 @@ pub fn animate_skinned_bodies(
                 .is_some_and(|s| s.contains("lightsaber"))
                 || (body.melee_sound_type.is_none() && body.weapon_color.is_some()));
             for ev_id in notes {
-                if ev_id == fmt_swtor::aam::RIGHT_WEAPON_FIRE && epp_has_fire_sound {
+                // Two pistols name the shots of each hand with their own notes.
+                let hand_shot = d.driver.weapon == swtor_world::clipset::Weapon::DualPistol
+                    && matches!(ev_id, driven::NOTE_FIRE_MAIN | driven::NOTE_FIRE_OFF_HAND);
+                let sound = if hand_shot {
+                    fmt_swtor::aam::RIGHT_WEAPON_FIRE
+                } else {
+                    ev_id
+                };
+                if sound == fmt_swtor::aam::RIGHT_WEAPON_FIRE && epp_has_fire_sound {
                     continue;
                 }
                 if let Some((w_ev, gain)) =
-                    swtor_combat_data::combat_audio::clip_event_sound(ev_id, d.driver.weapon)
+                    swtor_combat_data::combat_audio::clip_event_sound(sound, d.driver.weapon)
                 {
                     let mut ev = driven::CombatSoundEvent::one_shot(w_ev, my_pos, gain);
                     if let Some(id) = id {

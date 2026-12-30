@@ -1787,6 +1787,7 @@ fn trace_7_blaster_combat_pipeline() {
         ("cb_pistol_fire_4", 9),
         ("cb_pistol_fire_5", 7),
         ("cb_rifle_fire_1", 1),
+        ("cb_2pistol_fire_3", 9),
     ] {
         let loaded = bank
             .clip(&env.install, "bfnnew", &set.skeleton, clip)

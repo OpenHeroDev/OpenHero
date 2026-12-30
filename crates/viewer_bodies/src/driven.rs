@@ -36,6 +36,29 @@ pub const NOTE_BEGIN: u32 = 0;
 pub const NOTE_END: u32 = 1;
 /// The built-in animation note when a clip blends out.
 pub const NOTE_BLEND_OUT: u32 = 2;
+/// The note of a main-hand shot in the clips that fire two guns.
+pub const NOTE_FIRE_MAIN: u32 = 49;
+/// The note of an off-hand shot in those clips.
+pub const NOTE_FIRE_OFF_HAND: u32 = 50;
+
+/// When a clip's shots leave the gun, from its events in time order. These
+/// are its `right_weapon_fire` events. A clip without any, such as
+/// `cb_2pistol_fire_3`, gives the shots of both hands instead.
+fn shot_times(events: &[(u32, f32)]) -> Vec<f32> {
+    let times = |ids: &[u32]| -> Vec<f32> {
+        events
+            .iter()
+            .filter(|(id, _)| ids.contains(id))
+            .map(|(_, t)| *t)
+            .collect()
+    };
+    let main = times(&[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
+    if main.is_empty() {
+        times(&[NOTE_FIRE_MAIN, NOTE_FIRE_OFF_HAND])
+    } else {
+        main
+    }
+}
 
 /// A clip loaded for one skeleton, with the joint each of its bones drives.
 pub struct Loaded {
@@ -46,9 +69,9 @@ pub struct Loaded {
     /// and it is `None` for a clip that lands no blow.
     pub strike: Option<f32>,
     /// When the clip's first shot leaves the gun, in seconds from its
-    /// start. This is the clip's first `right_weapon_fire` event.
+    /// start.
     pub fire: Option<f32>,
-    /// Every `right_weapon_fire` timestamp in the clip, in seconds from its
+    /// When each of the clip's shots leaves a gun, in seconds from its
     /// start, sorted ascending.
     pub fires: Vec<f32>,
     /// All discrete clip events from the folder's `.mph` library, as
@@ -119,11 +142,7 @@ impl ClipFacts {
             .map(|e| (e.id, e.start.clamp(0.0, 1.0) * length))
             .collect();
         events.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let fires: Vec<f32> = events
-            .iter()
-            .filter(|(id, _)| *id == fmt_swtor::aam::RIGHT_WEAPON_FIRE)
-            .map(|(_, t)| *t)
-            .collect();
+        let fires = shot_times(&events);
         ClipFacts {
             length,
             strike: library
@@ -1785,6 +1804,15 @@ mod tests {
         ] {
             assert_eq!(network_attack(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn a_clip_without_plain_shots_fires_from_both_hands() {
+        let both = [(48, 0.0), (49, 0.1), (50, 0.2), (49, 0.3), (2, 0.5)];
+        assert_eq!(shot_times(&both), vec![0.1, 0.2, 0.3]);
+        let plain = [(49, 0.1), (7, 0.15), (7, 0.4)];
+        assert_eq!(shot_times(&plain), vec![0.15, 0.4]);
+        assert!(shot_times(&[(12, 0.2)]).is_empty());
     }
 
     #[test]
