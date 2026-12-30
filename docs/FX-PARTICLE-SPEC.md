@@ -114,6 +114,23 @@ Drag, Buoyancy and Motion are read over the particle's life.
 - The blend pair picks the model's blend. `ONE` and `ZERO` draw opaque. `ONE` and `ONE`, or `SRCALPHA` and `ONE`, add. `SRCALPHA` and `INVSRCALPHA` blend by alpha. Any other pair draws opaque.
 - An `FXSPEC` particle starts the effect named in `EmitFXSpec` when it is born, at the emitter's node plus the particle's offset. The effect does not follow the particle. When the particle dies, the effect is stopped.
 
+- Only model particles read `InitialRotation3D`. SWTOR ignores it on a billboard, such as a spark.
+
+### The colour of a weapon
+
+- An emitter with `_fxUseHue` takes the gradient of the weapon's colour from `fxhuecolors.tbl`. The gradient replaces the `ParticleHueColors` of the particle file, even when the file has its own. The bolts and muzzle flashes of blasters have grey colours in their files, so they are white without a weapon colour.
+- The colour comes from the item. The order is the item's own colour, its older colour number, the default colour of its row in the weapon appearance table, and the default colour of its appearance. Most guns come out as `ORANGE`.
+- An appearance script passes the colour to an effect with a weapon binding or a hue parameter. A command without either gets no colour. OpenHero then keeps the colours of the particle file. What SWTOR draws there is not known.
+- OpenHero gives a character one gun colour. The off-hand gun's colour counts only when the main gun has none.
+
+### The sparks of blaster impacts
+
+SWTOR plays the same sparks on every surface and body, and they always fly straight up in the world. OpenHero differs on purpose in two ways.
+
+- **Only metal gives off sparks.** A bolt that hits anything else still shows its flash, plays its sound and leaves its mark. SWTOR's material files do not name a kind of surface, so OpenHero goes by the words in the material's name. A name with a metal in it, such as `metal`, `steel`, `pipe` or `grate`, gives off sparks. A name with a soft or dull thing in it, such as `rug`, `tree`, `rock`, `concrete`, `glass` or `screen`, does not. After that, a name with something usually made of metal, such as `crate`, `door`, `droid` or `scaffold`, does. Every other name and all terrain give off none. The full lists are in `crates/swtor_world/src/sparks.rs`.
+- **A body gives off sparks when it sounds like metal.** This is the rule that picks the sound of the impact. A lightsaber that turns a shot away always gives off sparks. Grenades, darts and missiles keep the sparks of their own effects.
+- **The sparks bounce.** They fly off the surface, lean the way the shot would bounce, and turn up to 35 degrees away from that at random. On a body they fly back towards the shooter with the same spread.
+
 ## 8. Trails
 
 - A particle file with `DoTrail` gives each particle a trail. With `DoSecondaryTrail` it gives a second trail that uses `SecondaryTrailVertex1` and `SecondaryTrailVertex2`.
