@@ -1458,6 +1458,22 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             ],
         );
     });
+    section_card(parent, ctx, "DAMAGE", |card| {
+        note(
+            card,
+            ctx,
+            "These sliders change how much damage attacks deal, from 50% to 500% of the normal amount. Your damage does not include your companion's. Enemy damage includes attacks on your companion.",
+        );
+        control_row(card, ctx, |r| {
+            for (label, id) in [
+                ("Your Weapon Damage", SliderId::WeaponDamage),
+                ("Your Force and Tech Damage", SliderId::PowerDamage),
+                ("Damage From Enemies", SliderId::EnemyDamage),
+            ] {
+                draw_slider(r, ctx, snap, label, id, true);
+            }
+        });
+    });
     section_card(parent, ctx, "ABILITY WHEEL", |card| {
         note(card, ctx, "The ability wheel works in every combat style.");
         described_checkboxes(

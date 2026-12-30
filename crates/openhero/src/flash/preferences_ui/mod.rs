@@ -279,6 +279,9 @@ pub(crate) enum SliderId {
     ShadowDistance,
     GrassDistance,
     DismembermentRate,
+    WeaponDamage,
+    PowerDamage,
+    EnemyDamage,
     AbilityQueueMs,
     MouseSpeed,
     StickSpeed,
@@ -1375,6 +1378,11 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
             opts::DISMEMBERMENT_RATE_MAX as f32,
             1.0,
         ),
+        SliderId::WeaponDamage | SliderId::PowerDamage | SliderId::EnemyDamage => (
+            opts::DAMAGE_SHARE_MIN as f32,
+            opts::DAMAGE_SHARE_MAX as f32,
+            opts::DAMAGE_SHARE_STEP as f32,
+        ),
         SliderId::AbilityQueueMs => (0.0, 1000.0, 250.0),
         SliderId::MouseSpeed => (0.1, 5.0, 0.1),
         SliderId::StickSpeed => (0.5, 8.0, 0.1),
@@ -1416,6 +1424,9 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::ShadowDistance => gp.shadow_distance as f32,
         SliderId::GrassDistance => gr.grass_distance() as f32,
         SliderId::DismembermentRate => gr.dismemberment_rate() as f32,
+        SliderId::WeaponDamage => gp.weapon_damage as f32,
+        SliderId::PowerDamage => gp.power_damage as f32,
+        SliderId::EnemyDamage => gp.enemy_damage as f32,
         SliderId::AbilityQueueMs => gp.ability_queue_ms as f32,
         SliderId::MouseSpeed => s.kb_profile.mouse_speed,
         SliderId::StickSpeed => s.pad_profile.look_speed,
@@ -1457,7 +1468,10 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         }
         SliderId::ShadowCascades => format!("{}", val.round() as usize),
         SliderId::ShadowDistance | SliderId::GrassDistance => format!("{} m", val.round() as u32),
-        SliderId::DismembermentRate => format!("{}%", val.round() as u32),
+        SliderId::DismembermentRate
+        | SliderId::WeaponDamage
+        | SliderId::PowerDamage
+        | SliderId::EnemyDamage => format!("{}%", val.round() as u32),
         SliderId::AbilityQueueMs => format!("{} ms", val.round() as u32),
         SliderId::ActionShoulderOffset
         | SliderId::ActionVerticalOffset
@@ -1508,6 +1522,9 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
             s.gameplay.graphics.dismemberment_rate = (v.round() as u32)
                 .clamp(opts::DISMEMBERMENT_RATE_MIN, opts::DISMEMBERMENT_RATE_MAX);
         }
+        SliderId::WeaponDamage => s.gameplay.weapon_damage = opts::damage_share(v),
+        SliderId::PowerDamage => s.gameplay.power_damage = opts::damage_share(v),
+        SliderId::EnemyDamage => s.gameplay.enemy_damage = opts::damage_share(v),
         SliderId::AbilityQueueMs => {
             s.gameplay.ability_queue_ms = (((v.round() as u32) + 125) / 250 * 250).min(1000);
         }

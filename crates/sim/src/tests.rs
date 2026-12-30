@@ -2277,3 +2277,48 @@ fn threat_drop_reduces_and_wipes_threat() {
     let t2 = w.units[1].brain.as_ref().unwrap().threat[0].1;
     assert_eq!(t2, 0);
 }
+
+#[test]
+fn the_damage_settings_scale_the_player_and_the_enemies_apart() {
+    const FRIEND: EntityId = EntityId(3);
+    let scale = DamageScale {
+        weapon: 200,
+        power: 50,
+        enemies: 300,
+    };
+    let dealt = |by: EntityId, on: EntityId, attack: Attack, scale: DamageScale| {
+        let mut w = world();
+        let mut friend = w.units[0].clone();
+        friend.id = FRIEND;
+        friend.master = Some(ME);
+        w.units.push(friend);
+        w.damage_scale = scale;
+        let mut def = AbilityDef::instant(ability("t.scaled"), 1_000, 3_000);
+        def.attack = attack;
+        w.abilities.push(def.clone());
+        w.land_inner(by, &def, Some(on), true, ShotAim::default());
+        let hit = w.events.iter().find_map(|e| match *e {
+            Event::Hit { by: b, amount, .. } if b == by => Some(amount),
+            _ => None,
+        });
+        hit.expect("a hit")
+    };
+    for (by, on, attack, percent) in [
+        (ME, FOE, Attack::Melee, 200),
+        (ME, FOE, Attack::Ranged, 200),
+        (ME, FOE, Attack::Force, 50),
+        (ME, FOE, Attack::Tech, 50),
+        (FRIEND, FOE, Attack::Melee, 100),
+        (FOE, ME, Attack::Melee, 300),
+        (FOE, ME, Attack::Force, 300),
+        (FOE, FRIEND, Attack::Ranged, 300),
+    ] {
+        let normal = dealt(by, on, attack, DamageScale::default());
+        assert!(normal > 0);
+        assert_eq!(
+            dealt(by, on, attack, scale),
+            normal * percent / 100,
+            "{by:?} on {on:?} with {attack:?}"
+        );
+    }
+}

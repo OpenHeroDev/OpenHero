@@ -819,10 +819,12 @@ impl World {
 
         self.rouse(target_id);
         // Light physical damage.
+        let share = self.damage_share(who, target_id, crate::resolve::Attack::Melee);
+        let damage = BASH_DAMAGE * share / 100;
         let mut died = false;
         if let Some(tu) = self.unit_mut(target_id) {
             if !tu.god_mode {
-                tu.hp = (tu.hp - BASH_DAMAGE).max(0);
+                tu.hp = (tu.hp - damage).max(0);
             }
             died = !tu.alive();
             if died {
@@ -833,12 +835,12 @@ impl World {
             by: who,
             on: target_id,
             ability: BASH_ABILITY_ID,
-            amount: BASH_DAMAGE,
+            amount: damage,
             critical: false,
             shielded: false,
             absorbed: 0,
         });
-        self.record_damage_threat(who, target_id, BASH_DAMAGE, 100);
+        self.record_damage_threat(who, target_id, damage, 100);
 
         let mut interrupted = false;
         if !died {

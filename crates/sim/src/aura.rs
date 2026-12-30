@@ -1767,8 +1767,31 @@ impl World {
         }
     }
 
+    /// The percentage of its damage that an attack of `by` on `on` deals under
+    /// the player's damage settings ([`crate::DamageScale`]).
+    pub(crate) fn damage_share(&self, by: EntityId, on: EntityId, attack: Attack) -> i64 {
+        let scale = self.damage_scale;
+        if by == on || scale == crate::DamageScale::default() {
+            return 100;
+        }
+        if by == crate::demo::PLAYER {
+            return i64::from(if attack.is_weapon() {
+                scale.weapon
+            } else {
+                scale.power
+            });
+        }
+        let ours = |id| self.unit(id).is_some_and(|u| self.is_player_unit(u));
+        if ours(on) && !ours(by) {
+            i64::from(scale.enemies)
+        } else {
+            100
+        }
+    }
+
     /// Damage `by` deals to `on` after both sides' auras: damage done and
-    /// taken, and the target's reduction for the damage type.
+    /// taken, and the target's reduction for the damage type. The player's
+    /// damage settings count here too, because every strike comes through.
     pub(crate) fn aura_scaled_damage(
         &self,
         by: EntityId,
@@ -1795,7 +1818,8 @@ impl World {
             self.aura_stat(on, Stat::Reduction(damage_type))
                 .clamp(0, 1_000),
         );
-        amount * done / 1_000 * taken / 1_000 * kind / 1_000 * (1_000 - cut) / 1_000
+        let amount = amount * done / 1_000 * taken / 1_000 * kind / 1_000 * (1_000 - cut) / 1_000;
+        amount * self.damage_share(by, on, attack) / 100
     }
 
     /// Healing `by` gives `on` after both sides' auras.

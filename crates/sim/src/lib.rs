@@ -360,6 +360,28 @@ impl Rules {
     }
 }
 
+/// How much of its normal damage a kind of attack deals, in percent. These are
+/// the player's settings, not SWTOR's rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DamageScale {
+    /// The player's own weapon attacks.
+    pub weapon: u32,
+    /// The player's own Force and tech attacks.
+    pub power: u32,
+    /// Every attack of an enemy on the player's side.
+    pub enemies: u32,
+}
+
+impl Default for DamageScale {
+    fn default() -> Self {
+        DamageScale {
+            weapon: 100,
+            power: 100,
+            enemies: 100,
+        }
+    }
+}
+
 /// How far above a unit's feet its line of sight runs, in cm. A [`Sight`]
 /// takes positions on the ground and tests the line this far above them.
 pub const SIGHT_EYE_HEIGHT_CM: i32 = 150;
@@ -1724,6 +1746,8 @@ pub fn is_non_lethal_npc_hit(world: &World, attacker: &Unit, target: &Unit) -> b
 #[derive(Debug, Clone, Default)]
 pub struct World {
     pub rules: Rules,
+    /// The player's damage settings.
+    pub damage_scale: DamageScale,
     /// The area's line-of-sight test, when one is installed.
     pub sight: Option<SightHook>,
     /// The area's route finder, when one is installed.
@@ -5943,11 +5967,15 @@ impl World {
                         .map(|r| (a.def.id, r))
                 })
         {
-            let back = (amount * i64::from(r.share) / 1_000).min(if r.cap > 0 {
+            // What goes back is the wearer's damage, so it is scaled as the
+            // wearer's and not as the attacker's.
+            let unscaled = amount * 100 / self.damage_share(by, on, attack).max(1);
+            let back = (unscaled * i64::from(r.share) / 1_000).min(if r.cap > 0 {
                 r.cap
             } else {
                 Centi::MAX
             });
+            let back = back * self.damage_share(on, by, attack) / 100;
             if r.absorb {
                 left = 0;
             }
@@ -6181,6 +6209,16 @@ impl World {
         };
         eat(self.now as i64);
         eat(self.rng.0 as i64);
+        if self.damage_scale != DamageScale::default() {
+            let DamageScale {
+                weapon,
+                power,
+                enemies,
+            } = self.damage_scale;
+            for share in [weapon, power, enemies] {
+                eat(i64::from(share));
+            }
+        }
         for u in &self.units {
             eat(u.id.0 as i64);
             eat(u.hp);

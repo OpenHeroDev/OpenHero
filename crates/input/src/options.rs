@@ -986,6 +986,18 @@ impl ActionPreset {
     }
 }
 
+/// The damage sliders' range, step and default, in percent.
+pub const DAMAGE_SHARE_MIN: u32 = 50;
+pub const DAMAGE_SHARE_MAX: u32 = 500;
+pub const DAMAGE_SHARE_STEP: u32 = 5;
+pub const DEFAULT_DAMAGE_SHARE: u32 = 100;
+
+/// `percent` as the damage sliders allow it.
+pub fn damage_share(percent: f32) -> u32 {
+    let step = DAMAGE_SHARE_STEP as f32;
+    ((percent / step).round() * step).clamp(DAMAGE_SHARE_MIN as f32, DAMAGE_SHARE_MAX as f32) as u32
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gameplay {
     /// Index into [`LOADOUTS`].
@@ -1019,6 +1031,12 @@ pub struct Gameplay {
     /// When true, the swings of a flurry (Strike's three) come in a random
     /// order instead of the game's first, second, third.
     pub random_flurry: bool,
+    /// The damage of the player's weapon attacks, in percent.
+    pub weapon_damage: u32,
+    /// The damage of the player's Force and tech attacks, in percent.
+    pub power_damage: u32,
+    /// The damage enemies deal to the player's side, in percent.
+    pub enemy_damage: u32,
     /// When true, the tactical style goes on with the basic attack while
     /// nothing is lined up.
     pub tactical_auto_attack: bool,
@@ -1128,6 +1146,9 @@ impl Default for Gameplay {
             ability_queue_ms: 500,
             auto_face_target: true,
             random_flurry: false,
+            weapon_damage: DEFAULT_DAMAGE_SHARE,
+            power_damage: DEFAULT_DAMAGE_SHARE,
+            enemy_damage: DEFAULT_DAMAGE_SHARE,
             tactical_auto_attack: true,
             tactical_quickbars: false,
             tactical_swap_corners: false,
@@ -1465,7 +1486,10 @@ impl Gameplay {
             .map(|r| format!("{} {}\n", r.key(), u8::from(self.action_rule(r))))
             .collect();
         rules.push_str(&format!(
-            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\n",
+            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\n",
+            damage_share(self.weapon_damage as f32),
+            damage_share(self.power_damage as f32),
+            damage_share(self.enemy_damage as f32),
             u8::from(self.action_ground_on_target),
             u8::from(self.ability_wheel),
             u8::from(self.ability_wheel_slow),
@@ -1546,6 +1570,18 @@ impl Gameplay {
                 continue;
             }
             match key {
+                "weapon_damage" | "power_damage" | "enemy_damage" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        let share = damage_share(v);
+                        match key {
+                            "weapon_damage" => out.weapon_damage = share,
+                            "power_damage" => out.power_damage = share,
+                            _ => out.enemy_damage = share,
+                        }
+                    }
+                }
                 "ability_wheel" => out.ability_wheel = value == "1" || value == "true",
                 "ability_wheel_slow" => {
                     out.ability_wheel_slow = value == "1" || value == "true";
@@ -3127,6 +3163,9 @@ mod tests {
             autoplay: true,
             unlock_all_appearances: true,
             random_flurry: true,
+            weapon_damage: 500,
+            power_damage: 50,
+            enemy_damage: 155,
             tactical_auto_attack: false,
             tactical_quickbars: true,
             tactical_swap_corners: true,
@@ -3137,6 +3176,11 @@ mod tests {
         assert_eq!(saved.discipline_key(), "tactics");
         assert_eq!(Gameplay::from_text(&saved.to_text()), saved);
         assert_eq!(Gameplay::from_text("loadout nobody\n"), Gameplay::default());
+        let odd = Gameplay::from_text("weapon_damage 9000\npower_damage 1\nenemy_damage NaN\n");
+        assert_eq!(
+            (odd.weapon_damage, odd.power_damage, odd.enemy_damage),
+            (500, 50, 100)
+        );
         assert_eq!(
             Gameplay::from_text("loadout trooper\ndiscipline tactics\n").discipline_key(),
             "tactics"

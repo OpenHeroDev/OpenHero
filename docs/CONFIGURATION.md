@@ -25,8 +25,9 @@ turning the option off brings that look back. The distances and amounts behind e
 OpenHero's own, because the game's numbers are not known.
 
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
-and dismemberment ones are on the Lightsaber Effects page of the Addons tab, and
-the others are on the Graphics page:
+and dismemberment ones are on the Lightsaber Effects page of the Addons tab. The
+damage ones are on the Combat page of the Addons tab, and the others are on the
+Graphics page:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
   DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot
@@ -90,6 +91,16 @@ the others are on the Graphics page:
   0.9 seconds. It is on by default. When it is off, the enemy goes limp at
   once. An enemy that is cut through a leg or the waist always goes limp at
   once.
+
+- **Your Weapon Damage** sets how much damage the player's weapon attacks deal,
+  from 50% to 500% of the normal amount. The default is 100%. `gameplay.txt`
+  saves it as `weapon_damage`.
+- **Your Force and Tech Damage** does the same for the player's Force and tech
+  attacks. `gameplay.txt` saves it as `power_damage`. Neither slider changes the
+  damage of companions.
+- **Damage From Enemies** does the same for every attack of an enemy on the
+  player or the player's companions. `gameplay.txt` saves it as `enemy_damage`.
+  It does not change damage from falls or harmful areas.
 
 ## OpenHero's own options screen
 

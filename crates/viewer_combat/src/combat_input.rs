@@ -5899,6 +5899,12 @@ pub fn step(
     } else if !want_sprint && g.world.auras_on(PLAYER).any(|a| a.def.id == sprint_id) {
         g.world.remove_aura(PLAYER, sprint_id);
     }
+    let play = &g.menu.gameplay;
+    g.world.damage_scale = sim::DamageScale {
+        weapon: play.weapon_damage,
+        power: play.power_damage,
+        enemies: play.enemy_damage,
+    };
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.facing_deg = g.facing.to_degrees().rem_euclid(360.0).round() as i32;
         me.god_mode = g.menu.gameplay.god_mode;

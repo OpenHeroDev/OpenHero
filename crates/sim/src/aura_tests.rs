@@ -1516,6 +1516,19 @@ fn a_reflect_turns_ranged_attacks_back_and_spares_the_wearer() {
     use_(&mut w, FOE, "t.shot");
     assert_eq!(hp(&w, ME), 100_000);
     assert_eq!(100_000 - hp(&w, FOE), 3_000, "capped");
+    // What goes back is the wearer's damage and not the attacker's.
+    w.damage_scale.enemies = 500;
+    run(&mut w, 100);
+    let before = hp(&w, FOE);
+    use_(&mut w, FOE, "t.shot");
+    assert_eq!(before - hp(&w, FOE), 3_000, "not the enemies' share");
+    w.damage_scale.power = 50;
+    w.damage_scale.weapon = 200;
+    run(&mut w, 100);
+    let before = hp(&w, FOE);
+    use_(&mut w, FOE, "t.shot");
+    assert_eq!(before - hp(&w, FOE), 6_000, "the wearer's share");
+    w.damage_scale = Default::default();
     // Melee gets through.
     run(&mut w, 100);
     use_(&mut w, FOE, "t.slash");
