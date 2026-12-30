@@ -551,22 +551,56 @@ pub(crate) enum Relation {
 }
 
 impl Relation {
-    /// The colour, from 0 to 1 for red, green and blue.
-    ///
-    /// SWTOR's own values were not found. Red, yellow, green and dark blue are
-    /// the ones OpenHero's plates already had. The others are guesses.
+    /// The colour, from 0 to 1 for red, green and blue. These are SWTOR's own
+    /// values.
     pub(crate) fn rgb(self) -> [f32; 3] {
         match self {
-            Relation::Red => [1.0, 0.15, 0.15],
-            Relation::Green => [0.15, 1.0, 0.2],
-            Relation::Yellow => [1.0, 0.85, 0.15],
-            Relation::LightBlue => [0.45, 0.8, 1.0],
+            Relation::Red => [1.0, 0.0, 0.0],
+            Relation::Green => [0.0, 1.0, 0.0],
+            Relation::Yellow => [1.0, 1.0, 0.0],
+            Relation::LightBlue => [0.0, 0.79, 1.0],
             Relation::Gray => [0.5, 0.5, 0.5],
             Relation::LightGray => [0.75, 0.75, 0.75],
-            Relation::LightGreen => [0.55, 1.0, 0.55],
-            Relation::DarkBlue => [0.25, 0.5, 1.0],
+            Relation::LightGreen => [0.51, 0.93, 0.54],
+            Relation::DarkBlue => [0.0, 0.6, 1.0],
         }
     }
+}
+
+/// A combat style's badge: its number (`Class_1` to `Class_23`) and its colour
+/// as 0xRRGGBB. These are SWTOR's own order and the defaults of its options.
+/// The numbers left out belong to the base classes.
+const CLASS_BADGES: [(&str, u8, u32); 16] = [
+    ("assassin", 1, 14_564_484),
+    ("sorcerer", 2, 12_396_799),
+    ("shadow", 4, 62_257),
+    ("sage", 5, 16_507_648),
+    ("sentinel", 7, 34_559),
+    ("guardian", 8, 1_114_087),
+    ("marauder", 10, 16_735_011),
+    ("juggernaut", 11, 13_828_096),
+    ("gunslinger", 13, 8_305_589),
+    ("scoundrel", 14, 12_434_002),
+    ("sniper", 16, 11_558_492),
+    ("operative", 17, 10_918_400),
+    ("mercenary", 19, 30_208),
+    ("powertech", 20, 16_765_836),
+    ("commando", 22, 9_421_397),
+    ("vanguard", 23, 16_777_215),
+];
+
+/// The badge and its colour, from 0 to 1, of a combat style by its key.
+/// SWTOR's own records call the Sage `force_wizard` and the Vanguard
+/// `specialist`, so those keys work as well.
+fn class_badge(style: &str) -> Option<(u8, [f32; 3])> {
+    let style = match style {
+        "force_wizard" => "sage",
+        "specialist" => "vanguard",
+        other => other,
+    };
+    let &(_, badge, rgb) = CLASS_BADGES.iter().find(|(key, ..)| *key == style)?;
+    let channel = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;
+    Some((badge, [channel(16), channel(8), channel(0)]))
 }
 
 /// What the colour rule asks about a character.
@@ -946,12 +980,11 @@ pub(crate) struct NameplateView {
     pub(crate) toughness: Toughness,
     pub(crate) resolve: PlateResolve,
     pub(crate) selection: Selection,
-    /// The badge's frame, 0 to 23 (`Class_0` to `Class_23`). Nothing sets it
-    /// yet, because the order of the classes in SWTOR's list was not found.
-    /// SWTOR shows the badge by default and has an option that hides it
-    /// (`Nameplate_AlwaysShowPlayerClass`). OpenHero has no such option.
+    /// The badge's frame (`Class_0` to `Class_23`), for players only. SWTOR
+    /// shows it by default. Simulated players have no badge, because OpenHero
+    /// gives them no combat style.
     pub(crate) class_badge: Option<u8>,
-    /// The badge's colour. Nothing sets it yet. In SWTOR it is an option.
+    /// The badge's colour, from 0 to 1 for red, green and blue.
     pub(crate) class_color: [f32; 3],
     /// The mark for a player who looks for a group. Nothing sets it yet.
     pub(crate) looking_for_group: bool,
@@ -1031,6 +1064,14 @@ impl NameplateView {
             }
         }
         changed |= put(&mut self.resolve, resolve);
+        let badge = (u.id == PLAYER)
+            .then(|| class_badge(options.advanced_key()))
+            .flatten();
+        changed |= put(&mut self.class_badge, badge.map(|(frame, _)| frame));
+        changed |= put(
+            &mut self.class_color,
+            badge.map(|(_, colour)| colour).unwrap_or_default(),
+        );
         let cast = cast_of(game, u).filter(|c| c.length > 0 && c.ends > game.world.now);
         if self.cast.map(|c| c.key.source) != cast.map(|c| c.key.source) {
             self.cast_icon = cast
@@ -1526,5 +1567,24 @@ mod tests {
         assert_eq!(Toughness::from_number(10).plate_frame(), "boss");
         assert_eq!(Toughness::from_number(7).plate_frame(), "default");
         assert_eq!(Toughness::from_number(99), Toughness::None);
+    }
+
+    #[test]
+    fn every_combat_style_has_its_own_badge() {
+        let styles = input::options::DISCIPLINES
+            .iter()
+            .flat_map(|list| list.iter())
+            .map(|d| d.advanced);
+        let mut badges: Vec<u8> = Vec::new();
+        for style in styles {
+            let (badge, _) = class_badge(style).unwrap_or_else(|| panic!("{style} has no badge"));
+            badges.push(badge);
+        }
+        badges.sort_unstable();
+        badges.dedup();
+        assert_eq!(badges.len(), 16);
+        assert_eq!(class_badge("force_wizard"), class_badge("sage"));
+        assert_eq!(class_badge("sage"), Some((5, [251.0 / 255.0, 227.0 / 255.0, 0.0])));
+        assert_eq!(class_badge("rancor"), None);
     }
 }
