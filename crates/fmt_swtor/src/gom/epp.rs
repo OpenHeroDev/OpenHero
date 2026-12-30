@@ -384,6 +384,9 @@ pub struct PlayFx {
     /// The effect's name, such as `abilities/all/all_dynamic_sparks_thin`.
     pub fx: String,
     /// Static parameters as name and value pairs (`effAppParam_DynamicData`, key 31).
+    /// A parameter that reads a rolled variable holds the roll's most likely
+    /// value here. [`Script::rolled_params`] names the variable, and whoever
+    /// runs the script puts the value of the roll in its place.
     pub params: Vec<(String, String)>,
     /// Implicit runtime bindings (`effAppParam_Implicit_DynamicData`, key 64).
     pub implicit_bindings: Vec<(String, ImplicitVar)>,
@@ -489,6 +492,17 @@ pub struct RollCmd {
     pub trigger: Option<u32>,
 }
 
+/// A parameter of an effect that takes its value from a rolled variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RolledParam {
+    /// The effect's index in [`Script::effects`].
+    pub effect: usize,
+    /// The parameter's index in [`PlayFx::params`].
+    pub param: usize,
+    /// The variable that a [`RollCmd`] sets when its step runs.
+    pub var_name: String,
+}
+
 /// A shared counter increment (`COMMAND_KIND = 4`, `INCREMENT_SHARED_VAR`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IncrementVarCmd {
@@ -542,6 +556,8 @@ pub struct Script {
     pub voice_cues: Vec<VoiceCue>,
     /// Weighted random variable rolls (`ROLL`).
     pub rolls: Vec<RollCmd>,
+    /// The effect parameters that read a rolled variable.
+    pub rolled_params: Vec<RolledParam>,
     /// Shared variable increments (`INCREMENT_SHARED_VAR`).
     pub increments: Vec<IncrementVarCmd>,
     /// Dye override commands (`SET_DYE_OVERRIDE`).
@@ -832,6 +848,7 @@ pub fn read(fields: &[Field]) -> Script {
         }
     }
     let mut script_vars: Vec<(String, String)> = Vec::new();
+    let mut rolled_vars: Vec<String> = Vec::new();
     for step in steps {
         let Value::Object(step_fields) = step else {
             continue;
@@ -855,33 +872,11 @@ pub fn read(fields: &[Field]) -> Script {
                 && let Some(Value::Str(k)) = map_get(c, COMMAND_STRINGS, KEY_VAR_NAME)
                 && !k.trim().is_empty()
             {
-                let mut vals = Vec::new();
-                if let Some(Value::List(items)) = map_get(c, COMMAND_STRING_LISTS, KEY_VAR_VALUES) {
-                    for it in items {
-                        if let Value::Str(s) = it
-                            && !s.trim().is_empty()
-                        {
-                            vals.push(s.trim().to_string());
-                        }
-                    }
-                }
-                let mut weights = Vec::new();
-                if let Some(Value::List(items)) = map_get(c, COMMAND_INT_LISTS, KEY_VAR_VALUES) {
-                    for it in items {
-                        if let Some(w) = key(it) {
-                            weights.push(w.max(1));
-                        }
-                    }
-                }
-                if !vals.is_empty() {
-                    let best_idx = weights
-                        .iter()
-                        .enumerate()
-                        .max_by_key(|&(_, w)| *w)
-                        .map(|(i, _)| i)
-                        .unwrap_or(0)
-                        .min(vals.len() - 1);
-                    script_vars.push((k.trim().to_string(), vals[best_idx].clone()));
+                // The roll happens when its step runs. Until then, a reader of
+                // the script sees the most likely value.
+                if let Some((likely, _)) = roll_choices(c).into_iter().max_by_key(|(_, w)| *w) {
+                    script_vars.push((k.trim().to_string(), likely));
+                    rolled_vars.push(k.trim().to_string());
                 }
             } else if kind_pre == Some(INCREMENT_SHARED_VAR)
                 && let Some(Value::Str(k)) = map_get(c, COMMAND_STRINGS, KEY_VAR_NAME)
@@ -932,7 +927,8 @@ pub fn read(fields: &[Field]) -> Script {
                         }
                     });
                     if let Some(fx) = fx {
-                        let (params, implicit_bindings) = fx_params(c, &script_vars);
+                        let (params, implicit_bindings, from_vars) = fx_params(c, &script_vars);
+                        note_rolled(&mut script, &rolled_vars, from_vars);
                         let caster_role = role(KEY_FX_CASTER);
                         let target_role = role(KEY_FX_TARGET);
                         let is_looping = matches!(
@@ -979,7 +975,8 @@ pub fn read(fields: &[Field]) -> Script {
                 Some(LAUNCH_PROJECTILE | PLAY_FF_SHIP_PROJECTILE) => {
                     let fx_name = text(KEY_FX).or_else(|| text(KEY_PROJ_KIND));
                     if let Some(fx) = fx_name {
-                        let (params, implicit_bindings) = fx_params(c, &script_vars);
+                        let (params, implicit_bindings, from_vars) = fx_params(c, &script_vars);
+                        note_rolled(&mut script, &rolled_vars, from_vars);
                         let caster_role = role(KEY_PROJ_CASTER);
                         let target_role = role(KEY_PROJ_TARGET);
                         let speed = match map_get(c, COMMAND_FLOATS, KEY_PROJ_SPEED) {
@@ -1117,33 +1114,7 @@ pub fn read(fields: &[Field]) -> Script {
                 }
                 Some(ROLL) => {
                     if let Some(var_name) = text(KEY_VAR_NAME) {
-                        let mut vals = Vec::new();
-                        if let Some(Value::List(items)) =
-                            map_get(c, COMMAND_STRING_LISTS, KEY_VAR_VALUES)
-                        {
-                            for it in items {
-                                if let Value::Str(s) = it
-                                    && !s.trim().is_empty()
-                                {
-                                    vals.push(s.trim().to_string());
-                                }
-                            }
-                        }
-                        let mut weights = Vec::new();
-                        if let Some(Value::List(items)) =
-                            map_get(c, COMMAND_INT_LISTS, KEY_VAR_VALUES)
-                        {
-                            for it in items {
-                                if let Some(w) = key(it) {
-                                    weights.push(w.max(1));
-                                }
-                            }
-                        }
-                        let choices: Vec<(String, i64)> = vals
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, v)| (v, weights.get(i).copied().unwrap_or(1)))
-                            .collect();
+                        let choices = roll_choices(c);
                         if !choices.is_empty() {
                             script.rolls.push(RollCmd {
                                 var_name,
@@ -1328,13 +1299,60 @@ pub fn read(fields: &[Field]) -> Script {
     script
 }
 
-type FxParamsResult = (Vec<(String, String)>, Vec<(String, ImplicitVar)>);
+/// Notes which parameters of the next effect of `script` read a rolled
+/// variable.
+fn note_rolled(script: &mut Script, rolled_vars: &[String], from_vars: Vec<(usize, String)>) {
+    let effect = script.effects.len();
+    for (param, var_name) in from_vars {
+        if rolled_vars
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&var_name))
+        {
+            script.rolled_params.push(RolledParam {
+                effect,
+                param,
+                var_name,
+            });
+        }
+    }
+}
+
+/// The values a `ROLL` command picks from, each with its weight.
+fn roll_choices(c: &[Field]) -> Vec<(String, i64)> {
+    let list = |id| match map_get(c, id, KEY_VAR_VALUES) {
+        Some(Value::List(items)) => items.as_slice(),
+        _ => &[],
+    };
+    let weights: Vec<i64> = list(COMMAND_INT_LISTS)
+        .iter()
+        .filter_map(key)
+        .map(|w| w.max(1))
+        .collect();
+    list(COMMAND_STRING_LISTS)
+        .iter()
+        .filter_map(|v| match v {
+            Value::Str(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            _ => None,
+        })
+        .enumerate()
+        .map(|(i, v)| (v, weights.get(i).copied().unwrap_or(1)))
+        .collect()
+}
+
+/// The static parameters, the implicit bindings, and the parameters that read
+/// a script variable, each as its index in the first list and the variable.
+type FxParamsResult = (
+    Vec<(String, String)>,
+    Vec<(String, ImplicitVar)>,
+    Vec<(usize, String)>,
+);
 
 /// An effect command's static parameters (`KEY_FX_PARAMS = 31`) and implicit
 /// runtime variable bindings (`KEY_FX_DYN_BIND = 64`, paired with
 /// `effAppImplicitVar_*` IDs).
 fn fx_params(c: &[Field], script_vars: &[(String, String)]) -> FxParamsResult {
     let mut out = Vec::new();
+    let mut from_vars = Vec::new();
     let mut bind_names: Vec<&str> = Vec::new();
     let mut bind_ints: Vec<i64> = Vec::new();
     for f in c {
@@ -1364,6 +1382,7 @@ fn fx_params(c: &[Field], script_vars: &[(String, String)]) -> FxParamsResult {
                         .iter()
                         .find(|(vk, _)| vk.eq_ignore_ascii_case(b))
                     {
+                        from_vars.push((out.len(), b.to_string()));
                         out.push((a.to_string(), val.clone()));
                     }
                 }
@@ -1391,7 +1410,7 @@ fn fx_params(c: &[Field], script_vars: &[(String, String)]) -> FxParamsResult {
             bindings.push((name.to_string(), var));
         }
     }
-    (out, bindings)
+    (out, bindings, from_vars)
 }
 
 fn collect_epp_refs(val: &Value, out: &mut Vec<String>) {
@@ -1723,6 +1742,77 @@ mod tests {
         assert!(!flash.is_projectile());
         assert_eq!(flash.caster_bone_var.as_deref(), Some("varFrom"));
         assert_eq!(flash.target_bone_var.as_deref(), Some("varTo"));
+    }
+
+    #[test]
+    fn a_rolled_parameter_keeps_its_variable_and_every_choice() {
+        let strs = |l: &[&str]| Value::List(l.iter().map(|s| Value::Str((*s).into())).collect());
+        let with = |command: Value, more: Vec<Field>| match command {
+            Value::Object(mut fields) => {
+                fields.extend(more);
+                Value::Object(fields)
+            }
+            other => other,
+        };
+        let lists = |k: i64, l: &[&str]| {
+            f(
+                COMMAND_STRING_LISTS,
+                Value::Map(vec![(Value::Enum(k), strs(l))]),
+            )
+        };
+        let size = command(
+            SET_VAR,
+            vec![(KEY_VAR_NAME, "varSize"), (KEY_VAR_VALUES, "4")],
+            None,
+            None,
+        );
+        let roll = with(
+            command(ROLL, vec![(KEY_VAR_NAME, "varPower")], None, None),
+            vec![
+                lists(KEY_VAR_VALUES, &["1", "2", "3"]),
+                f(
+                    COMMAND_INT_LISTS,
+                    Value::Map(vec![(
+                        Value::Enum(KEY_VAR_VALUES),
+                        Value::List(vec![Value::Int(3), Value::Int(6), Value::Int(1)]),
+                    )]),
+                ),
+            ],
+        );
+        let plain = command(PLAY_FX, vec![(KEY_FX, "233")], None, None);
+        let hit = with(
+            command(PLAY_FX, vec![(KEY_FX, "368")], None, None),
+            vec![lists(
+                KEY_FX_VAR_PARAMS,
+                &["SIZE", "varSize", "POWER", "varpower", "GONE", "varNone"],
+            )],
+        );
+        let s = read(&[f(
+            STEPS,
+            Value::List(vec![step(vec![size]), step(vec![roll, plain, hit])]),
+        )]);
+        let choice = |v: &str, w| (v.to_string(), w);
+        assert_eq!(s.rolls.len(), 1);
+        assert_eq!(s.rolls[0].step, 2);
+        assert_eq!(
+            s.rolls[0].choices,
+            [choice("1", 3), choice("2", 6), choice("3", 1)]
+        );
+        // The most likely value stands in the list for those who only read it.
+        let param = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(
+            s.effects[1].params,
+            [param("SIZE", "4"), param("POWER", "2")]
+        );
+        // A variable that is only set is no roll.
+        assert_eq!(
+            s.rolled_params,
+            [RolledParam {
+                effect: 1,
+                param: 1,
+                var_name: "varpower".into(),
+            }]
+        );
     }
 
     #[test]

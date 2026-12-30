@@ -19,9 +19,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy::prelude::*;
+use fmt_swtor::gom::epp::{PlayFx, Script};
 use play::{AbilityId, EntityId};
 use swtor_combat_data::appearance_script::{Context, EffResult, Output, Run, ScriptPlan, Start};
 use swtor_combat_data::effect_program::{EffectProgram, Play, Site, State};
+use swtor_combat_data::fx::ResolvedFx;
 use viewer::state::{FreeShot, Game, SharedInstall};
 use viewer_bodies::fx::Blow;
 use viewer_bodies::held_hits::HeldHit;
@@ -140,6 +142,8 @@ struct LateImpact {
     plan: Arc<ScriptPlan>,
     /// The effect's place in the plan.
     effect: usize,
+    /// The effect, with the values its script had rolled when it asked for it.
+    spec: Arc<ResolvedFx>,
     cue: FxCue,
     bones: Vec<String>,
 }
@@ -282,6 +286,7 @@ pub struct FxScripts {
     landings: Landings,
     /// The latest shots along the crosshair that brought a blow.
     shots: Vec<SeenShot>,
+    rolled: RolledEffects,
     seed: u32,
 }
 
@@ -347,6 +352,163 @@ struct Effects<'a, 'w, 's> {
     game: Option<&'a Game>,
     /// See [`FxScripts::shots`].
     shots: &'a mut Vec<SeenShot>,
+    rolled: &'a mut RolledEffects,
+}
+
+/// How many effects [`RolledEffects`] keeps.
+const ROLLED_KEPT: usize = 256;
+
+/// The effects that a script's rolls have changed. A plan holds each effect
+/// with the most likely value of every roll. An effect with another value is
+/// made when it first plays, and is kept for the next time.
+#[derive(Default)]
+struct RolledEffects {
+    install: Option<Arc<tor_vfs::Install>>,
+    /// By the address of the plan's effect and the parameters. The plan's
+    /// effect is kept too, so that its address stays its own.
+    made: HashMap<(usize, Vec<(String, String)>), [Arc<ResolvedFx>; 2]>,
+}
+
+impl RolledEffects {
+    /// The effect that the command `effect` of `plan` plays, with the value
+    /// that each rolled variable of `run` has now. `base` is the plan's effect.
+    fn effect(
+        &mut self,
+        plan: &ScriptPlan,
+        effect: usize,
+        base: &Arc<ResolvedFx>,
+        run: &Run,
+    ) -> Arc<ResolvedFx> {
+        let Some(params) = rolled_params(&plan.script, effect, run) else {
+            return base.clone();
+        };
+        if log_on() {
+            println!("script {}: rolled {params:?}", plan.name);
+        }
+        if self.made.len() >= ROLLED_KEPT {
+            self.made.clear();
+        }
+        let install = self.install.as_deref();
+        let key = (Arc::as_ptr(base) as usize, params);
+        if let Some([_, made]) = self.made.get(&key) {
+            return made.clone();
+        }
+        let made = Arc::new(with_params(plan, effect, base, &key.1, install));
+        self.made.insert(key, [base.clone(), made.clone()]);
+        made
+    }
+}
+
+/// The parameters of the command `effect`, with the value that each rolled
+/// variable of `run` has now. `None` when they are those of the plan.
+pub(super) fn rolled_params(
+    script: &Script,
+    effect: usize,
+    run: &Run,
+) -> Option<Vec<(String, String)>> {
+    let own = &script.effects.get(effect)?.params;
+    let mut params: Option<Vec<(String, String)>> = None;
+    for p in script.rolled_params.iter().filter(|p| p.effect == effect) {
+        let (Some(value), Some((_, likely))) = (run.var(&p.var_name), own.get(p.param)) else {
+            continue;
+        };
+        if value != likely {
+            params.get_or_insert_with(|| own.clone())[p.param].1 = value.to_string();
+        }
+    }
+    params
+}
+
+/// The plan's effect `base` with other parameters. A condition value is
+/// changed in place. A parameter whose name starts with `@` goes into the
+/// fields of the effect's file, so the file is read again, and what the plan
+/// adds to an effect is added again.
+pub(super) fn with_params(
+    plan: &ScriptPlan,
+    effect: usize,
+    base: &ResolvedFx,
+    params: &[(String, String)],
+    install: Option<&tor_vfs::Install>,
+) -> ResolvedFx {
+    use fmt_swtor::gom::epp::ProjectileTrajectory;
+    let cmd = &plan.script.effects[effect];
+    let changed: Vec<&str> = cmd
+        .params
+        .iter()
+        .zip(params)
+        .filter(|(old, new)| old != new)
+        .map(|(_, (k, _))| k.trim())
+        .collect();
+    let read_again = changed.iter().any(|k| k.starts_with('@'));
+    let fresh = install.filter(|_| read_again).and_then(|install| {
+        let on_hit = plan.start != Start::Use;
+        let resolve = if swtor_world::sfx::is_sound_dummy(&cmd.fx) {
+            swtor_combat_data::fx::resolve_sound_dummy
+        } else {
+            swtor_combat_data::fx::resolve_with_params
+        };
+        resolve(install, &cmd.fx, on_hit, params)
+    });
+    let Some(mut fx) = fresh else {
+        let mut fx = base.clone();
+        fx.condition_values
+            .retain(|(k, _)| !changed.contains(&k.as_str()));
+        let values: Vec<(String, String)> = params
+            .iter()
+            .filter(|(k, _)| !k.trim().starts_with('@'))
+            .cloned()
+            .collect();
+        fx.apply_params(&values);
+        return fx;
+    };
+    fx.is_looping = base.is_looping;
+    fx.appearance_script = base.appearance_script.clone();
+    fx.appearance_hold = base.appearance_hold;
+    fx.projectile_name = base.projectile_name.clone();
+    fx.is_blaster_bolt = base.is_blaster_bolt;
+    fx.dynamic_travel_speed = base.dynamic_travel_speed;
+    fx.fallback_travel_time = base.fallback_travel_time;
+    fx.implicit_bindings = base.implicit_bindings.clone();
+    fx.caster_override = base.caster_override;
+    fx.target_override = base.target_override;
+    fx.on_world = base.on_world;
+    fx.rolled_target_bones = base.rolled_target_bones.clone();
+    if cmd.projectile_trajectory == ProjectileTrajectory::Straight {
+        let own = fx.models.iter_mut().filter_map(|m| m.arc.as_mut());
+        for arc in fx.arcs.iter_mut().chain(own) {
+            arc.arc_size = 0.0;
+        }
+    }
+    let (caster_bone, target_bone) = plan_bones(cmd);
+    fx.apply_bone_overrides(caster_bone, target_bone);
+    fx
+}
+
+/// The bones that a plan gives the parts of an effect that name none. They are
+/// the command's own, or the usual ones of its two roles. The plans are made in
+/// `viewer_combat::armory`, which uses the same bones.
+fn plan_bones(cmd: &PlayFx) -> (Option<&str>, Option<&str>) {
+    use fmt_swtor::gom::epp::{ActorRole, ProjectileTrajectory};
+    let usual = |role: Option<ActorRole>| -> Option<&'static str> {
+        match role? {
+            ActorRole::CasterPrimaryMelee => Some("fx_saber"),
+            ActorRole::CasterPrimaryRanged => Some("fx_muzzle"),
+            ActorRole::CasterSecondaryMelee | ActorRole::CasterSecondaryRanged => {
+                Some("leftweapon")
+            }
+            ActorRole::TargetPrimaryMelee => Some("fx_clash"),
+            _ => None,
+        }
+    };
+    let from = cmd.caster_bone.as_deref();
+    let to = match cmd.projectile_trajectory {
+        ProjectileTrajectory::Ground => Some("root"),
+        _ => cmd
+            .target_bone
+            .as_deref()
+            .or_else(|| usual(cmd.fx_target_role)),
+    };
+    (from.or_else(|| usual(cmd.fx_caster_role)), to)
 }
 
 /// The bone a weapon role launches from when the command names none
@@ -569,9 +731,7 @@ impl FxScripts {
                 continue;
             };
             for late in waiting {
-                let Some(Some(spec)) = late.plan.effects.get(late.effect) else {
-                    continue;
-                };
+                let spec = &late.spec;
                 let cue = FxCue {
                     target: Some(on),
                     ..late.cue
@@ -942,6 +1102,7 @@ impl FxScripts {
                 shake,
                 game,
                 shots: &mut self.shots,
+                rolled: &mut self.rolled,
             };
             apply(&mut fx, r, &ctx, out, instances, "start", None);
             if played {
@@ -1122,9 +1283,13 @@ fn apply(
                         r.plan.name, cmd.step, cmd.fx
                     );
                 }
-                let Some(Some(spec)) = r.plan.effects.get(i) else {
+                let Some(Some(base)) = r.plan.effects.get(i) else {
                     continue;
                 };
+                // The variables still hold what the step rolled. No script of
+                // the game rolls a variable again in the same event after an
+                // effect has read it.
+                let spec = &fx.rolled.effect(&r.plan, i, base, &r.run);
                 let is_projectile = cmd.is_projectile();
                 let impact = if is_projectile {
                     Impact::Usual
@@ -1199,6 +1364,7 @@ fn apply(
                         fx.shots[shot].waiting.push(LateImpact {
                             plan: r.plan.clone(),
                             effect: i,
+                            spec: spec.clone(),
                             cue,
                             bones: bones(),
                         });
@@ -1213,6 +1379,13 @@ fn apply(
                     fx.shake,
                     fx.game,
                 );
+                // An effect without a bone of its own would roll one by itself.
+                // It takes the bone that its script has rolled.
+                let rolled_bone = r
+                    .run
+                    .var("varTargetBone")
+                    .filter(|_| spot.is_none() && !spec.rolled_target_bones.is_empty())
+                    .map(str::to_string);
                 if let Some((on, bones, spot)) = spot {
                     move_to_spot(fx.commands, ent, on, (cmd, spec), bones, spot);
                 }
@@ -1233,9 +1406,9 @@ fn apply(
                     launch_order(fx.game, r, ctx, cmd, &begun, number)
                 });
                 let (cb, tb) = if is_projectile {
-                    (None, None)
+                    (None, rolled_bone)
                 } else {
-                    (begun.caster_bone, begun.target_bone)
+                    (begun.caster_bone, begun.target_bone.or(rolled_bone))
                 };
                 fx.commands.queue(move |world: &mut World| {
                     if let Some(mut inst) = world.get_mut::<FxInstance>(ent) {
@@ -1470,7 +1643,16 @@ fn launch_order(
             on_use: r.plan.start == Start::Use,
             // Until the fight has given a result, the script only assumes one.
             result: (!r.blows.is_empty()).then_some(begun.result),
-            hue: r.run.resolve_play_fx_hue(cmd, ctx),
+            hue: match rolled_params(&r.plan.script, begun.effect, &r.run) {
+                Some(params) => {
+                    let rolled = PlayFx {
+                        params,
+                        ..cmd.clone()
+                    };
+                    r.run.resolve_play_fx_hue(&rolled, ctx)
+                }
+                None => r.run.resolve_play_fx_hue(cmd, ctx),
+            },
             returning,
             blind,
             seen: None,
@@ -1547,6 +1729,9 @@ pub fn step_scripts(
     let now = time.elapsed_secs();
     let game = game.as_deref();
     let scripts = &mut *scripts;
+    if scripts.rolled.install.is_none() {
+        scripts.rolled.install = install.as_deref().map(|i| i.0.clone());
+    }
     // Notes, stamped with the ability animation each body was playing, and
     // forwarded to live `.fxspec` instances on that body without consuming them.
     for (who, note) in take_body_notes() {
@@ -1625,6 +1810,7 @@ pub fn step_scripts(
                 shake: &mut shake,
                 game,
                 shots: &mut scripts.shots,
+                rolled: &mut scripts.rolled,
             };
             let why = format!("note {note:?}");
             let done = apply(&mut fx, r, &ctx, out, &mut instances, &why, None);
@@ -1699,6 +1885,7 @@ pub fn step_scripts(
                 shake: &mut shake,
                 game,
                 shots: &mut scripts.shots,
+                rolled: &mut scripts.rolled,
             };
             let why = "projectile";
             apply(&mut fx, r, &ctx, out, &mut instances, why, Some(ev));
@@ -1752,6 +1939,7 @@ pub fn step_scripts(
                 shake: &mut shake,
                 game,
                 shots: &mut scripts.shots,
+                rolled: &mut scripts.rolled,
             };
             let done = apply(&mut fx, r, &ctx, out, &mut instances, "end", None);
             if done.launched
@@ -2010,6 +2198,74 @@ mod tests {
             plan.effects = vec![None];
         }
         Arc::new(plan)
+    }
+
+    /// A script that rolls `varPower` each time its step runs, and passes it to
+    /// two effects.
+    fn rolling_plan() -> Arc<ScriptPlan> {
+        use fmt_swtor::gom::epp::{RollCmd, RolledParam};
+        let mut plan = (*dummy_plan("epp.rolls", Start::Hit, false)).clone();
+        let spark = PlayFx {
+            params: vec![("COLOR".into(), "RED".into()), ("POWER".into(), "1".into())],
+            ..bolt(1)
+        };
+        plan.script.steps = 1;
+        plan.script.effects = vec![spark.clone(), spark, bolt(1)];
+        plan.script.triggers_oneshot = vec![(7, vec![1])];
+        plan.script.repeatable_steps = vec![1];
+        plan.script.rolls = vec![RollCmd {
+            var_name: "varPower".into(),
+            choices: vec![("1".into(), 6), ("2".into(), 3), ("3".into(), 1)],
+            step: 1,
+            trigger: Some(7),
+        }];
+        plan.script.rolled_params = (0..2)
+            .map(|effect| RolledParam {
+                effect,
+                param: 1,
+                var_name: "varpower".into(),
+            })
+            .collect();
+        let mut base = ResolvedFx::default();
+        base.apply_params(&plan.script.effects[0].params);
+        plan.effects = vec![Some(Arc::new(base)); 3];
+        Arc::new(plan)
+    }
+
+    #[test]
+    fn each_time_a_step_runs_its_effects_see_one_new_roll() {
+        let plan = rolling_plan();
+        let base = plan.effects[0].as_ref().unwrap();
+        let (mut rolled, ctx) = (RolledEffects::default(), Context::default());
+        let mut run = Run::new(&plan.script);
+        run.start(&plan.script, &ctx);
+        // Before the roll, the plan's own effect stands.
+        assert!(Arc::ptr_eq(&rolled.effect(&plan, 0, base, &run), base));
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for _ in 0..1000 {
+            run.caster_note(&plan.script, &ctx, 7);
+            let power = run.var("varPower").unwrap().to_string();
+            let first = rolled.effect(&plan, 0, base, &run);
+            let color = ("COLOR".to_string(), "RED".to_string());
+            assert_eq!(first.condition_values.len(), 2);
+            assert!(first.condition_values.contains(&color));
+            assert!(
+                first
+                    .condition_values
+                    .contains(&("POWER".into(), power.clone()))
+            );
+            let second = rolled.effect(&plan, 1, base, &run);
+            assert_eq!(second.condition_values, first.condition_values);
+            // An effect that reads no roll never changes.
+            assert!(Arc::ptr_eq(&rolled.effect(&plan, 2, base, &run), base));
+            *seen.entry(power).or_default() += 1;
+        }
+        // The weights are 6, 3 and 1.
+        assert!((500..700).contains(&seen["1"]), "{seen:?}");
+        assert!((220..380).contains(&seen["2"]), "{seen:?}");
+        assert!((50..160).contains(&seen["3"]), "{seen:?}");
+        // Each changed effect is made once.
+        assert_eq!(rolled.made.len(), 2);
     }
 
     fn landing(event: u64, index: u16, of: u16, result: i64, part: HitPart) -> FxCue {
