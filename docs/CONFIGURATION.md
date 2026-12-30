@@ -109,6 +109,11 @@ page of the Addons tab. The others are on the Graphics page:
   option changes only how the hit looks. `gameplay.txt` saves it as `bolt_jolts`,
   which is 0 or 1.
 
+- **Show Loot Beams** shows a beam of light over each body and chest that holds
+  loot. It is on by default, as in SWTOR. When it is off, you can still take the
+  loot. The option is on the Interface page of the Addons tab. `gameplay.txt`
+  saves it as `loot_beams`, which is 0 or 1.
+
 - **Rounded Blaster Bolts** draws each blaster bolt as a round beam. It is off by
   default. SWTOR's standard bolt is one flat strip that spins around its own
   length. OpenHero has a simple bolt of its own, which always faces the camera. It

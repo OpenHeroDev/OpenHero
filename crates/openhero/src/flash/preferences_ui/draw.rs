@@ -1828,6 +1828,14 @@ fn build_interface_page(
             ],
         );
     });
+    section_card(parent, ctx, "LOOT", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[("Show Loot Beams", BoolId::LootBeams, true)],
+        );
+    });
 }
 
 fn build_gamepad_page(

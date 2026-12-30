@@ -1036,6 +1036,8 @@ pub struct Gameplay {
     pub random_flurry: bool,
     /// When true, a blaster bolt jolts the part of the body it hits.
     pub bolt_jolts: bool,
+    /// When true, a body or chest that holds loot shows a beam of light.
+    pub loot_beams: bool,
     /// When true, a blaster bolt is drawn round and not as a flat strip.
     pub round_bolts: bool,
     /// The damage of the player's weapon attacks, in percent.
@@ -1156,6 +1158,7 @@ impl Default for Gameplay {
             auto_face_target: true,
             random_flurry: false,
             bolt_jolts: false,
+            loot_beams: true,
             round_bolts: false,
             weapon_damage: DEFAULT_DAMAGE_SHARE,
             power_damage: DEFAULT_DAMAGE_SHARE,
@@ -1498,8 +1501,9 @@ impl Gameplay {
             .map(|r| format!("{} {}\n", r.key(), u8::from(self.action_rule(r))))
             .collect();
         rules.push_str(&format!(
-            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nbolt_jolts {}\nround_bolts {}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\naction_interact_covers {}\n",
+            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nbolt_jolts {}\nloot_beams {}\nround_bolts {}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\naction_interact_covers {}\n",
             u8::from(self.bolt_jolts),
+            u8::from(self.loot_beams),
             u8::from(self.round_bolts),
             damage_share(self.weapon_damage as f32),
             damage_share(self.power_damage as f32),
@@ -1586,6 +1590,7 @@ impl Gameplay {
             }
             match key {
                 "bolt_jolts" => out.bolt_jolts = value == "1" || value == "true",
+                "loot_beams" => out.loot_beams = value == "1" || value == "true",
                 "round_bolts" => out.round_bolts = value == "1" || value == "true",
                 "weapon_damage" | "power_damage" | "enemy_damage" => {
                     if let Ok(v) = value.parse::<f32>()
@@ -3201,6 +3206,7 @@ mod tests {
             unlock_all_appearances: true,
             random_flurry: true,
             bolt_jolts: true,
+            loot_beams: false,
             round_bolts: true,
             weapon_damage: 500,
             power_damage: 50,

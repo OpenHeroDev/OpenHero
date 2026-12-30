@@ -672,6 +672,7 @@ impl PreferencesDraft {
                 gp.nameplate_always_show = def.nameplate_always_show;
                 gp.nameplate_friendly_health_bar = def.nameplate_friendly_health_bar;
                 gp.nameplate_enemy_health_bar = def.nameplate_enemy_health_bar;
+                gp.loot_beams = def.loot_beams;
             }
             // Its own page puts the icons back.
             FeatureCategory::Menubar => {}
@@ -1703,6 +1704,12 @@ mod tests {
             assert_ne!(now.ability_wheel, was.ability_wheel);
             draft.reset_page(&combat, kind);
             assert_eq!(draft.draft.gameplay, was);
+
+            assert!(was.loot_beams);
+            toggle_bool(&mut draft.draft, &BoolId::LootBeams);
+            assert!(!get_bool(&draft.draft, &BoolId::LootBeams));
+            draft.reset_page(&SidebarItem::Feature(FeatureCategory::Interface), kind);
+            assert!(draft.draft.gameplay.loot_beams);
         });
     }
 

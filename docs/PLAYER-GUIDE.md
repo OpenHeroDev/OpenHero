@@ -299,7 +299,8 @@ installed addons are at the top of its list, and these pages are under them:
 - **Lightsaber Effects:** lightsaber marks, blaster marks, the smear behind a fast
   swing, rounded blades and dismemberment.
 - **Interface:** the size of the floating combat text, where subtitles stand and
-  how large they are, and more choices for nameplates.
+  how large they are, more choices for nameplates, and Show Loot Beams. That
+  option shows or hides the beam of light over bodies and chests that hold loot.
 - **Menubar:** which icons the menu bar shows, and in what order.
 - **Gamepad:** how fast the stick turns the camera, and its dead zone.
 
