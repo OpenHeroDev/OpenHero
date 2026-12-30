@@ -1850,8 +1850,14 @@ fn a_shot_lands_after_its_shooter_fell_and_gives_them_nothing() {
     foe.target = None;
     foe.brain.as_mut().unwrap().threat.clear();
     let events = run(&mut w, 600);
-    assert!(hit_foe(&events));
-    assert_eq!(w.unit(FOE).unwrap().hp, 99_000);
+    // The enemy has nobody left to fight, so it heals again at its post.
+    let hurt = events.iter().find_map(|e| match *e {
+        Event::Hit {
+            on: FOE, amount, ..
+        } => Some(amount),
+        _ => None,
+    });
+    assert_eq!(hurt, Some(1_000));
     let me = w.unit(ME).unwrap();
     assert_eq!((me.hp, me.resource.current), (0, had));
     assert!(me.leaping.is_none());

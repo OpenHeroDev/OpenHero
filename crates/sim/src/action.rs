@@ -13,8 +13,8 @@ use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::{self, CastEvent, Centi, Ms, Pool};
 
 use crate::{
-    AbilityDef, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, Rules, Stats, TICK, TargetRule,
-    Unit, World, isqrt, within,
+    AbilityDef, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, Rules, Stats, TargetRule, Unit,
+    World, isqrt, within,
 };
 
 // --- Constants (whole numbers, deterministic) ----------------------------
