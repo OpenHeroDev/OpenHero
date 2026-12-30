@@ -303,6 +303,7 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_GRASS_PREPASS=0` | Leaves grass out of the depth prepass, to compare. Every layer of grass is then lit. |
 | `OPENHERO_FOLIAGE_PREPASS=0` | Leaves trees and bushes out of the depth prepass, to compare. Every layer of leaves is then lit. |
 | `OPENHERO_SHADOW_CASTER_CULL=0` | Draws every shadow caster that Bevy finds for a cascade, also those whose shadow cannot be seen. Objects that are marked to cast no shadow from the sun, or none from lamps, are still left out. |
+| `OPENHERO_LAMP_SHADOW_CACHE=0` | Draws the shadow maps of all lamps in every frame, to compare. Without it, a map stays as it is while nothing in the lamp's light moves. `OPENHERO_FPS_LOG` prints how many maps were drawn and how many were kept. |
 | `OPENHERO_SPAWN_AT`, `OPENHERO_SPAWN_TURN`, `OPENHERO_TAXI` | Start at `x,y,z[,yaw]` (metres), an initial heading in degrees, or an area's taxi point. |
 | `OPENHERO_NPC_STREAM_ALL`, `OPENHERO_NPC_STREAM_RADIUS`, `OPENHERO_SYNC_MATERIALS` | Opt-in NPC look streaming controls and synchronous material decode fallback. |
 | `OPENHERO_DRAW_DISTANCE` | How far away placed props are drawn, in metres, in place of the View Distance setting. |
