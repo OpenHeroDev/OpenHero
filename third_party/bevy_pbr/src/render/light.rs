@@ -2564,6 +2564,10 @@ pub(crate) fn specialize_shadows(
                     continue;
                 }
                 let Some(mesh) = render_meshes.get(mesh_instance.mesh_asset_id()) else {
+                    // OpenHero change: Bevy forgot the mesh here. It is tried again next frame.
+                    view_pending_shadow_queues
+                        .current_frame
+                        .insert((*render_entity, *visible_entity));
                     continue;
                 };
 
@@ -2748,6 +2752,10 @@ pub fn queue_shadows(
 
             let Some(material_instance) = render_material_instances.instances.get(main_entity)
             else {
+                // OpenHero change: Bevy forgot the mesh here. It is tried again next frame.
+                view_pending_shadow_queues
+                    .current_frame
+                    .insert((*render_entity, *main_entity));
                 continue;
             };
             let Some(material) = render_materials.get(material_instance.asset_id) else {
@@ -2770,6 +2778,10 @@ pub fn queue_shadows(
             };
 
             let Some(mesh_slabs) = mesh_allocator.mesh_slabs(&mesh_instance.mesh_asset_id()) else {
+                // OpenHero change: Bevy forgot the mesh here. It is tried again next frame.
+                view_pending_shadow_queues
+                    .current_frame
+                    .insert((*render_entity, *main_entity));
                 continue;
             };
 
