@@ -551,8 +551,8 @@ fn real_swings_cut_the_grass_of_tython() {
             map.data
                 .as_ref()
                 .unwrap()
-                .chunks_exact(4)
-                .filter(|t| t[2..] != [0, 0])
+                .chunks_exact(8)
+                .filter(|t| t[2..4] != [0, 0])
                 .count()
         };
         assert_eq!(texels(&app), 0);
@@ -595,6 +595,18 @@ fn real_swings_cut_the_grass_of_tython() {
             .map(|at| at.y - area.terrain_y(bevy_to_area(at)).unwrap())
             .collect();
         let low = heights.iter().filter(|h| **h < 0.5 * tall).count();
+        let mut tilts: Vec<f32> = cuts
+            .cut_tilts()
+            .map(|t| t.length().atan().to_degrees())
+            .collect();
+        tilts.sort_by(f32::total_cmp);
+        assert!(tilts.iter().all(|t| *t < 45.1), "{clip}: {tilts:?}");
+        if let (Some(least), Some(most)) = (tilts.first(), tilts.last()) {
+            let half = tilts[tilts.len() / 2];
+            eprintln!(
+                "{clip}: cuts tilt by {least:.0} to {most:.0} degrees, half of them by under {half:.0}"
+            );
+        }
         eprintln!(
             "{clip} ({:.2} s, swings {swings}): fastest {fastest:.1} rad/s, tip as low as {lowest:.2} m, {} cells cut ({low} below half the grass), {thrown} clippings, slowest frame {slowest:?}",
             loaded.clip.length,
