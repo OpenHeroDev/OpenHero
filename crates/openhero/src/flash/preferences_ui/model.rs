@@ -51,7 +51,8 @@ impl PrefsTab {
 }
 
 /// Built-in sidebar categories under the `GAME` tab: the settings SWTOR has
-/// as well, OpenHero's other graphics settings, and the testing tools.
+/// as well, OpenHero's rendering settings, such as upscaling, and the testing
+/// tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum GameCategory {
     #[default]
@@ -89,8 +90,9 @@ impl GameCategory {
 }
 
 /// Sidebar categories under the `ADDONS` tab for OpenHero's own features,
-/// which SWTOR does not have. Its other graphics settings are on the
-/// Graphics page.
+/// which SWTOR does not have. The effects it adds to the look of the world and
+/// the characters are here too. Its rendering settings, such as upscaling and
+/// simplified shaders, are on the Graphics page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FeatureCategory {
     Combat,
@@ -98,18 +100,20 @@ pub(crate) enum FeatureCategory {
     TacticalStyle,
     ActionStyle,
     LightsaberEffects,
+    VisualEffects,
     Interface,
     Menubar,
     Gamepad,
 }
 
 impl FeatureCategory {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Combat,
         Self::Camera,
         Self::TacticalStyle,
         Self::ActionStyle,
         Self::LightsaberEffects,
+        Self::VisualEffects,
         Self::Interface,
         Self::Menubar,
         Self::Gamepad,
@@ -122,6 +126,7 @@ impl FeatureCategory {
             Self::TacticalStyle => "TACTICAL STYLE",
             Self::ActionStyle => "ACTION STYLE",
             Self::LightsaberEffects => "LIGHTSABER EFFECTS",
+            Self::VisualEffects => "VISUAL EFFECTS",
             Self::Interface => "INTERFACE",
             Self::Menubar => "MENUBAR",
             Self::Gamepad => "GAMEPAD",
@@ -219,7 +224,8 @@ impl SidebarItem {
 }
 
 /// Returns the ordered sidebar items for `tab`, appending any registered
-/// `OptionPageProvider` pages matching that tab.
+/// `OptionPageProvider` pages matching that tab. The list of installed addons
+/// comes last on its tab.
 pub(crate) fn sidebar_items(tab: PrefsTab, custom_pages: &[CustomOptionPage]) -> Vec<SidebarItem> {
     let mut items = Vec::new();
     match tab {
@@ -244,7 +250,6 @@ pub(crate) fn sidebar_items(tab: PrefsTab, custom_pages: &[CustomOptionPage]) ->
             }
         }
         PrefsTab::Addons => {
-            items.push(SidebarItem::AddonsInstalled);
             items.extend(FeatureCategory::ALL.map(SidebarItem::Feature));
             for cp in custom_pages {
                 if cp.tab.eq_ignore_ascii_case("Addons") {
@@ -254,6 +259,7 @@ pub(crate) fn sidebar_items(tab: PrefsTab, custom_pages: &[CustomOptionPage]) ->
                     });
                 }
             }
+            items.push(SidebarItem::AddonsInstalled);
         }
     }
     items
@@ -487,8 +493,8 @@ impl PreferencesDraft {
             SidebarItem::Game(GameCategory::Graphics) => {
                 let def_gp = Gameplay::default();
                 self.draft.display = Display::default();
-                // The lightsaber effects have a page of their own, and the
-                // blaster marks are on it.
+                // The lightsaber effects, with the blaster marks, and the
+                // visual effects have pages of their own.
                 let now = self.draft.gameplay.graphics;
                 self.draft.gameplay.graphics = opts::Graphics {
                     saber_marks: now.saber_marks,
@@ -499,6 +505,14 @@ impl PreferencesDraft {
                     decapitation: now.decapitation,
                     animated_deaths: now.animated_deaths,
                     dismemberment_rate: now.dismemberment_rate,
+                    bending_grass: now.bending_grass,
+                    cuttable_grass: now.cuttable_grass,
+                    shoreline_foam: now.shoreline_foam,
+                    more_effect_lights: now.more_effect_lights,
+                    bolt_lights: now.bolt_lights,
+                    hide_open_phase_walls: now.hide_open_phase_walls,
+                    npc_cloth_simulation: now.npc_cloth_simulation,
+                    conversation_cloth_simulation: now.conversation_cloth_simulation,
                     ..def_gp.graphics
                 };
                 self.draft.gameplay.prop_detail = def_gp.prop_detail;
@@ -508,7 +522,6 @@ impl PreferencesDraft {
                 let def_sub = SubtitleStyle::default();
                 self.draft.subtitle.conversation_sharpen = def_sub.conversation_sharpen;
                 self.draft.subtitle.character_upscale_2x = def_sub.character_upscale_2x;
-                self.draft.subtitle.skin_normal_strength = def_sub.skin_normal_strength;
             }
             SidebarItem::Game(GameCategory::ControlsCamera) => {
                 let def_gp = Gameplay::default();
@@ -669,6 +682,18 @@ impl PreferencesDraft {
                 gr.decapitation = def.decapitation;
                 gr.animated_deaths = def.animated_deaths;
                 gr.dismemberment_rate = def.dismemberment_rate;
+            }
+            FeatureCategory::VisualEffects => {
+                let (gr, def) = (&mut gp.graphics, def.graphics);
+                gr.bending_grass = def.bending_grass;
+                gr.cuttable_grass = def.cuttable_grass;
+                gr.shoreline_foam = def.shoreline_foam;
+                gr.more_effect_lights = def.more_effect_lights;
+                gr.bolt_lights = def.bolt_lights;
+                gr.hide_open_phase_walls = def.hide_open_phase_walls;
+                gr.npc_cloth_simulation = def.npc_cloth_simulation;
+                gr.conversation_cloth_simulation = def.conversation_cloth_simulation;
+                sub.skin_normal_strength = def_sub.skin_normal_strength;
             }
             FeatureCategory::Interface => {
                 self.draft.flytext_scale = 1.0;
@@ -1541,9 +1566,9 @@ mod tests {
         assert_eq!(
             headings,
             [
-                Some("ADDONS"),
                 Some("OPENHERO FEATURES"),
-                Some("ADDON SETTINGS")
+                Some("ADDON SETTINGS"),
+                Some("ADDONS")
             ]
         );
         assert!(addons_items.contains(&SidebarItem::CustomPage {
@@ -1822,7 +1847,7 @@ mod tests {
     }
 
     #[test]
-    fn the_five_enhancements_toggle_cancel_and_reset_with_the_graphics_page() {
+    fn the_five_enhancements_toggle_cancel_and_reset_with_the_visual_effects_page() {
         use super::super::{BoolId, get_bool, toggle_bool};
         let ids = [
             BoolId::BendingGrass,
@@ -1851,16 +1876,116 @@ mod tests {
             for id in &ids {
                 toggle_bool(&mut draft.draft, id);
             }
-            // The Lightsaber Effects page leaves them alone.
+            // The other pages leave them alone.
             let kind = KeyBindProfileKind::KeyboardMouse;
-            draft.reset_page(
-                &SidebarItem::Feature(FeatureCategory::LightsaberEffects),
-                kind,
-            );
-            assert!(ids.iter().all(|id| get_bool(&draft.draft, id)));
-            draft.reset_page(&SidebarItem::Game(GameCategory::Graphics), kind);
+            for page in [
+                SidebarItem::Feature(FeatureCategory::LightsaberEffects),
+                SidebarItem::Game(GameCategory::Graphics),
+            ] {
+                draft.reset_page(&page, kind);
+                assert!(ids.iter().all(|id| get_bool(&draft.draft, id)), "{page:?}");
+            }
+            let page = SidebarItem::Feature(FeatureCategory::VisualEffects);
+            draft.reset_page(&page, kind);
             assert!(!ids.iter().any(|id| get_bool(&draft.draft, id)));
         });
+    }
+
+    #[test]
+    fn graphics_and_visual_effects_reset_only_their_own_settings() {
+        use super::super::{BoolId, DropdownId, get_bool, select_dropdown, toggle_bool};
+        let effects = [
+            BoolId::BendingGrass,
+            BoolId::CuttableGrass,
+            BoolId::ShorelineFoam,
+            BoolId::MoreEffectLights,
+            BoolId::BoltLights,
+            BoolId::HideOpenPhaseWalls,
+            BoolId::NpcCloth,
+            BoolId::ConversationCloth,
+        ];
+        let rendering = [
+            BoolId::DynamicResolution,
+            BoolId::SmoothShadows,
+            BoolId::MinspecShaders,
+            BoolId::ShowPerfOverlay,
+            BoolId::CnvSharpen,
+            BoolId::CharUpscale2x,
+            BoolId::GroundClutter,
+            BoolId::ClothPhysics,
+        ];
+        let kind = KeyBindProfileKind::KeyboardMouse;
+        with_settings("visual_effects", |_| {
+            let mut draft = draft_of(&crate::config::new_game(false));
+            let page = SidebarItem::Feature(FeatureCategory::VisualEffects);
+            draft.reset_page(&SidebarItem::Game(GameCategory::Graphics), kind);
+            draft.reset_page(&page, kind);
+            let was = draft.draft.clone();
+            let change = |draft: &mut PreferencesDraft| {
+                for id in effects.iter().chain(&rendering) {
+                    toggle_bool(&mut draft.draft, id);
+                }
+                select_dropdown(&mut draft.draft, &DropdownId::SkinNormalStrength, 1, None);
+            };
+            let is_default = |now: &PreferencesSnapshot, ids: &[BoolId]| {
+                let same = ids
+                    .iter()
+                    .filter(|id| get_bool(now, id) == get_bool(&was, id));
+                (same.count(), ids.len())
+            };
+
+            change(&mut draft);
+            draft.reset_page(&SidebarItem::Game(GameCategory::Graphics), kind);
+            assert_eq!(is_default(&draft.draft, &effects), (0, effects.len()));
+            assert_eq!(draft.draft.subtitle.skin_normal_strength, 1);
+            let (same, all) = is_default(&draft.draft, &rendering);
+            assert_eq!(same, all);
+
+            draft.draft = was.clone();
+            change(&mut draft);
+            draft.reset_page(&page, kind);
+            let (same, all) = is_default(&draft.draft, &effects);
+            assert_eq!(same, all);
+            assert_eq!(
+                draft.draft.subtitle.skin_normal_strength,
+                was.subtitle.skin_normal_strength
+            );
+            assert_eq!(is_default(&draft.draft, &rendering), (0, rendering.len()));
+
+            // A quality preset leaves the effects as they are.
+            draft.draft = was.clone();
+            change(&mut draft);
+            for preset in 0..opts::GRAPHICS_PRESETS.len() {
+                draft.draft.gameplay.apply_graphics_preset(preset);
+                assert_eq!(is_default(&draft.draft, &effects), (0, effects.len()));
+            }
+        });
+    }
+
+    #[test]
+    fn the_installed_addons_come_last_on_the_addons_tab() {
+        let page = |tab: &str, page: &str| CustomOptionPage {
+            tab: tab.to_string(),
+            page: page.to_string(),
+            options: Vec::new(),
+        };
+        let pages = [page("Addons", "Extra"), page("Game", "Elsewhere")];
+        for pages in [&pages[..0], &pages[..]] {
+            let items = sidebar_items(PrefsTab::Addons, pages);
+            assert_eq!(items[0], SidebarItem::Feature(FeatureCategory::Combat));
+            let at = |cat| {
+                let item = SidebarItem::Feature(cat);
+                items.iter().position(|i| *i == item).unwrap()
+            };
+            assert_eq!(
+                at(FeatureCategory::VisualEffects),
+                at(FeatureCategory::LightsaberEffects) + 1
+            );
+            assert_eq!(items.last(), Some(&SidebarItem::AddonsInstalled));
+            // OpenHero's own pages, the one addon page, and the addons.
+            let own = FeatureCategory::ALL.len();
+            assert_eq!(items.len(), own + pages.len().min(1) + 1);
+        }
     }
 
     #[test]

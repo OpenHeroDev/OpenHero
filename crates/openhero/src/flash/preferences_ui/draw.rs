@@ -1035,7 +1035,6 @@ fn build_graphics_page(
     let upscaler_on = gr.upscaler != 0;
     let fsr_on = gr.upscaler() == input::options::UPSCALER_FSR;
     let dynamic_on = gr.dynamic_resolution_active();
-    let cloth_on = snap.gameplay.cloth_physics;
 
     section_card(parent, ctx, "DISPLAY", |card| {
         control_row(card, ctx, |r| {
@@ -1221,76 +1220,17 @@ fn build_graphics_page(
                 ),
             ],
         );
-        described_checkboxes(
-            card,
-            ctx,
-            snap,
-            &[
-                (
-                    "Bending Grass",
-                    BoolId::BendingGrass,
-                    clutter_on,
-                    "Terrain grass leans away from characters near it and straightens after they pass. It needs Ground Clutter. SWTOR does not have this effect.",
-                ),
-                (
-                    "Cuttable Grass",
-                    BoolId::CuttableGrass,
-                    clutter_on,
-                    "Lightsaber swings cut terrain grass, and the clippings fly off. The grass grows back after about a minute. Bushes and flowers that are separate models stay whole. It needs Ground Clutter. SWTOR does not have this effect.",
-                ),
-                (
-                    "Shoreline Foam",
-                    BoolId::ShorelineFoam,
-                    true,
-                    "A thin, pale line of foam follows the edge of the water along land, objects and characters. Lava and water that never moves have no foam. It costs more at the lowest shadow quality. SWTOR does not have this effect.",
-                ),
-                (
-                    "More Effect Lights",
-                    BoolId::MoreEffectLights,
-                    true,
-                    "Up to 24 effect lights, such as those of lightsabers and explosions, light their surroundings at once. While this is off, the limit is 10. SWTOR does not have this option.",
-                ),
-                (
-                    "Blaster Bolt Lights",
-                    BoolId::BoltLights,
-                    true,
-                    "Each visible blaster bolt carries a small light in its own color. Bolt lights count towards the limit on effect lights, and the lights of lightsabers and abilities go first. SWTOR does not have this effect.",
-                ),
-            ],
-        );
     });
-    section_card(parent, ctx, "CHARACTERS & CONVERSATIONS", |card| {
+    section_card(parent, ctx, "IMAGE SHARPNESS", |card| {
         checkbox_grid(
             card,
             ctx,
             snap,
             &[
-                ("Hide Open Phase Walls", BoolId::HideOpenPhaseWalls, true),
-                ("NPC Cloth Physics", BoolId::NpcCloth, cloth_on),
-                (
-                    "Conversation Cloth Physics",
-                    BoolId::ConversationCloth,
-                    cloth_on,
-                ),
                 ("Conversation Sharpen", BoolId::CnvSharpen, true),
                 ("Character 2x Upscale", BoolId::CharUpscale2x, true),
             ],
         );
-        note(
-            card,
-            ctx,
-            "The two cloth settings need Hair & Cloth Physics.",
-        );
-        control_row(card, ctx, |r| {
-            draw_dropdown(
-                r,
-                ctx,
-                snap,
-                "Skin Normal Strength",
-                DropdownId::SkinNormalStrength,
-                true,
-            );
-        });
     });
 
     section_card(
@@ -1465,6 +1405,7 @@ fn build_feature_page(
         FeatureCategory::TacticalStyle => build_tactical_page(parent, ctx, snap),
         FeatureCategory::ActionStyle => build_action_page(parent, ctx, snap),
         FeatureCategory::LightsaberEffects => build_lightsaber_page(parent, ctx, snap),
+        FeatureCategory::VisualEffects => build_visual_effects_page(parent, ctx, snap),
         FeatureCategory::Interface => build_interface_page(parent, ctx, snap),
         FeatureCategory::Gamepad => build_gamepad_page(parent, ctx, snap),
         // The content pane draws the menu bar's own page.
@@ -1801,6 +1742,103 @@ fn build_lightsaber_page(
                 "Dismemberment Rate",
                 SliderId::DismembermentRate,
                 dismember_on,
+            );
+        });
+    });
+}
+
+/// The effects that OpenHero adds to the look of SWTOR's world and characters.
+/// Two of the switches they need, Ground Clutter and Hair & Cloth Physics, are
+/// SWTOR's own and stay on the Graphics page.
+fn build_visual_effects_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    let clutter_on = snap.gameplay.graphics.ground_clutter;
+    let cloth_on = snap.gameplay.cloth_physics;
+
+    section_card(parent, ctx, "WORLD", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "Bending Grass",
+                    BoolId::BendingGrass,
+                    clutter_on,
+                    "Terrain grass leans away from characters near it and straightens after they pass. It needs Ground Clutter, which is on the Graphics page of the Game tab. SWTOR does not have this effect.",
+                ),
+                (
+                    "Cuttable Grass",
+                    BoolId::CuttableGrass,
+                    clutter_on,
+                    "Lightsaber swings cut terrain grass, and the clippings fly off. The grass grows back after about a minute. Bushes and flowers that are separate models stay whole. It needs Ground Clutter, which is on the Graphics page of the Game tab. SWTOR does not have this effect.",
+                ),
+                (
+                    "Shoreline Foam",
+                    BoolId::ShorelineFoam,
+                    true,
+                    "A thin, pale line of foam follows the edge of the water along land, objects and characters. Lava and water that never moves have no foam. It costs more at the lowest shadow quality. SWTOR does not have this effect.",
+                ),
+            ],
+        );
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[("Hide Open Phase Walls", BoolId::HideOpenPhaseWalls, true)],
+        );
+    });
+    section_card(parent, ctx, "EFFECT LIGHTS", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "More Effect Lights",
+                    BoolId::MoreEffectLights,
+                    true,
+                    "Up to 24 effect lights, such as those of lightsabers and explosions, light their surroundings at once. While this is off, the limit is 10. SWTOR does not have this option.",
+                ),
+                (
+                    "Blaster Bolt Lights",
+                    BoolId::BoltLights,
+                    true,
+                    "Each visible blaster bolt carries a small light in its own color. Bolt lights count towards the limit on effect lights, and the lights of lightsabers and abilities go first. SWTOR does not have this effect.",
+                ),
+            ],
+        );
+    });
+    section_card(parent, ctx, "CHARACTERS", |card| {
+        checkbox_grid(
+            card,
+            ctx,
+            snap,
+            &[
+                ("NPC Cloth Physics", BoolId::NpcCloth, cloth_on),
+                (
+                    "Conversation Cloth Physics",
+                    BoolId::ConversationCloth,
+                    cloth_on,
+                ),
+            ],
+        );
+        note(
+            card,
+            ctx,
+            "The two cloth settings need Hair & Cloth Physics, which is on the Graphics page of the Game tab.",
+        );
+        control_row(card, ctx, |r| {
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Skin Normal Strength",
+                DropdownId::SkinNormalStrength,
+                true,
             );
         });
     });

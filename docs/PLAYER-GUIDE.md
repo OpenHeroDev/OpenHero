@@ -305,8 +305,10 @@ settings that SWTOR has as well, and the graphics settings. It also has a
 map picker, which loads any area. The Testing page can also restart the Esseles
 or the Black Talon as if never played.
 
-The other settings for features that SWTOR does not have are on the Addons tab. Your
-installed addons are at the top of its list, and these pages are under them:
+The other settings for features that SWTOR does not have are on the Addons tab.
+Installed Addons, the page with your addons, is the last entry in its list. If an
+addon has settings of its own, their pages are just above that. These pages come
+first:
 
 - **Combat:** the combat style, turning to face your target, the ability wheel,
   and the class trainer.
@@ -319,6 +321,10 @@ installed addons are at the top of its list, and these pages are under them:
   controls and display.
 - **Lightsaber Effects:** lightsaber marks, blaster marks, the smear behind a fast
   swing, rounded blades and dismemberment.
+- **Visual Effects:** grass that bends or can be cut, foam along the shore, more
+  effect lights, lights on blaster bolts, hiding the green walls of open story
+  areas, cloth physics for other characters and in conversations, and the strength
+  of the skin's surface detail.
 - **Interface:** the size of the floating combat text, where subtitles stand and
   how large they are, more choices for nameplates, and Show Loot Beams. That
   option shows or hides the beam of light over bodies and chests that hold loot.
@@ -330,7 +336,8 @@ installed addons are at the top of its list, and these pages are under them:
 The Graphics page has the usual quality options, plus FSR 1.0 and DLSS
 upscaling. DLSS needs an NVIDIA RTX card and the Linux build. Other computers
 use FSR 1.0 instead. Lightsaber effects, blaster marks and dismemberment are on the
-Lightsaber Effects page of the Addons tab. Each option is explained in
+Lightsaber Effects page of the Addons tab. Other effects that SWTOR does not have
+are on its Visual Effects page. Each option is explained in
 [Configuration](CONFIGURATION.md#graphics-settings).
 
 **Blaster marks.** A blaster bolt that hits a character burns a small hole with a

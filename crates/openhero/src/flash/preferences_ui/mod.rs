@@ -52,6 +52,8 @@ pub const PREFERENCES_ID: &str = "openhero_preferences";
 const DESIGN_BODY: Vec2 = Vec2::new(860.0, 520.0);
 const MIN_BODY: Vec2 = Vec2::new(520.0, 340.0);
 const SCROLL_STEP_PX: f32 = 34.0;
+/// A scroll position past the end of any page. The layout stops at the end.
+const SCROLL_END: f32 = 100_000.0;
 
 static ADDONS_TAB_WANTED: AtomicBool = AtomicBool::new(false);
 
@@ -515,7 +517,8 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         env.state.tab = PrefsTab::Addons;
         env.state.sidebar = SidebarItem::AddonsInstalled;
         env.state.scroll_y = 0.0;
-        env.state.sidebar_scroll_y = 0.0;
+        // It is the last entry of the sidebar.
+        env.state.sidebar_scroll_y = SCROLL_END;
         env.state.confirm_default = false;
         env.state.open_dropdown = None;
         env.state.capture = None;
@@ -1074,7 +1077,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             let max_scroll = ((computed.content_size().y - computed.size().y)
                 * computed.inverse_scale_factor())
             .max(0.0);
-            scroll.y = (scroll.y - delta_px).clamp(0.0, max_scroll);
+            scroll.y = (scroll.y.min(max_scroll) - delta_px).clamp(0.0, max_scroll);
             env.state.sidebar_scroll_y = scroll.y;
         } else if let Ok((mut scroll, computed, transform)) = q.scroll_q.single_mut()
             && computed.contains_point(*transform, cursor)
@@ -1082,7 +1085,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             let max_scroll = ((computed.content_size().y - computed.size().y)
                 * computed.inverse_scale_factor())
             .max(0.0);
-            scroll.y = (scroll.y - delta_px).clamp(0.0, max_scroll);
+            scroll.y = (scroll.y.min(max_scroll) - delta_px).clamp(0.0, max_scroll);
             env.state.scroll_y = scroll.y;
         }
     }

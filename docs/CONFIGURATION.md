@@ -26,8 +26,10 @@ OpenHero's own, because the game's numbers are not known.
 
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
 options, the dismemberment options and Blaster Marks are on the Lightsaber Effects
-page of the Addons tab. The damage options and Blaster Hit Jolts are on the Combat
-page of the Addons tab. The others are on the Graphics page:
+page of the Addons tab. The damage options, Blaster Hit Jolts and Rounded Blaster
+Bolts are on its Combat page. Bending Grass, Cuttable Grass, Shoreline Foam, More
+Effect Lights, Blaster Bolt Lights and Hide Open Phase Walls are on its Visual
+Effects page. The upscaling options and Dynamic Resolution are on the Graphics page:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
   DLSS needs an NVIDIA RTX card and the Linux build. A computer that cannot
