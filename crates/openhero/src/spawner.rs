@@ -115,12 +115,13 @@ pub fn keys(
         if input.state != ButtonState::Pressed {
             continue;
         }
-        if let Some(text) = &input.text {
+        // The on-screen keyboard sends these messages too, so Backspace is
+        // read here as well. A held key erases one letter only.
+        if input.key_code == KeyCode::Backspace && !input.repeat {
+            p.erase();
+        } else if let Some(text) = &input.text {
             p.type_text(text);
         }
-    }
-    if keys.just_pressed(KeyCode::Backspace) {
-        p.erase();
     }
     if keys.just_pressed(KeyCode::ArrowUp) {
         p.step(-1);

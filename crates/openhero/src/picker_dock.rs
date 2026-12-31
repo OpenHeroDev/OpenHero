@@ -3,11 +3,17 @@
 
 use std::hash::{Hash, Hasher};
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use viewer::chooser::Picker;
 
-use crate::flash::window_frame::RustWindowFrames;
+use crate::flash::window_frame::{FrameMenus, RustWindowFrames};
 use crate::flash::{GameUiFont, Overlay, docks, ui_theme};
+use crate::menu_focus::{
+    Axis, MenuAct, MenuHand, MenuList, MenuPress, MenuScroll, MenuTarget, ScrollBy, TargetId,
+    WindowTraits,
+};
 use crate::{Game, area_stream, spawner};
 
 pub(crate) const TRAVEL_ID: &str = "openhero_travel";
@@ -28,6 +34,218 @@ struct DockSlot {
     fingerprint: u64,
     was_res_open: bool,
     was_win_open: bool,
+    /// The row that had the gamepad's focus in the last frame.
+    focused: Option<TargetId>,
+}
+
+const LIST: &str = "rows";
+
+/// The rows that a list shows, for the menu focus.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Shown {
+    /// The name of each row shown.
+    ids: Vec<TargetId>,
+    /// The place of the cursor among them.
+    cursor: usize,
+    /// There are rows above the first one shown, and below the last one.
+    before: bool,
+    after: bool,
+}
+
+/// A row is named after its area, enemy or taxi, so it keeps its name while
+/// the list scrolls or is filtered.
+fn shown(p: &Picker) -> Shown {
+    if !p.in_spawn_menu() {
+        let rows = p.window();
+        return Shown {
+            cursor: p.selected.saturating_sub(rows.start),
+            before: rows.start > 0,
+            after: rows.end < p.rows.len(),
+            ids: p.rows[rows]
+                .iter()
+                .map(|area| TargetId::of("row", &area.id))
+                .collect(),
+        };
+    }
+    let Some((area, chosen)) = p.chosen_spawn() else {
+        return Shown::default();
+    };
+    // The taxi list tells only which row is chosen, so a copy walks along it.
+    let mut walk = p.clone();
+    walk.first();
+    let mut all = Vec::new();
+    while let Some((_, point)) = walk.chosen_spawn() {
+        if all.last() == Some(&point) {
+            break;
+        }
+        all.push(point);
+        walk.step(1);
+    }
+    let lines = p.lines();
+    let cursor = lines
+        .iter()
+        .position(|line| line.starts_with("> "))
+        .unwrap_or(0);
+    let at = all.iter().position(|point| *point == chosen).unwrap_or(0);
+    let top = at.saturating_sub(cursor);
+    let name = |point: &Option<swtor_world::areas::TaxiPoint>| match point {
+        // Two taxis of an area can have the same name.
+        Some(t) => format!("{}/{} {:?}", area.id, t.name, t.position),
+        None => format!("{}/arrival", area.id),
+    };
+    Shown {
+        ids: all
+            .iter()
+            .skip(top)
+            .take(lines.len())
+            .map(|point| TargetId::of("row", name(point)))
+            .collect(),
+        cursor,
+        before: top > 0,
+        after: top + lines.len() < all.len(),
+    }
+}
+
+/// What the gamepad asks of a list this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// A on a row.
+    Choose,
+    /// B.
+    Close,
+}
+
+/// The gamepad and the shared menu focus, for both lists.
+#[derive(SystemParam)]
+pub(crate) struct PickerPad<'w, 's> {
+    menus: FrameMenus<'w, 's>,
+    hand: MenuHand<'w, 's>,
+    presses: MessageReader<'w, 's, MenuPress>,
+    scrolls: MessageReader<'w, 's, MenuScroll>,
+    area_play: Option<Res<'w, viewer::AreaPlay>>,
+    install: Option<Res<'w, viewer::SharedInstall>>,
+    drawn: Option<Res<'w, viewer::drawn::DrawnFrames>>,
+}
+
+impl PickerPad<'_, '_> {
+    /// Moves the cursor of a list with the focus, and gives what else the
+    /// gamepad asks. The mouse has no effect on these lists.
+    fn work(
+        &mut self,
+        window: &'static str,
+        (presses, scrolls): (&[MenuPress], &[MenuScroll]),
+        last: &mut Option<TargetId>,
+        p: &mut Mut<Picker>,
+    ) -> Option<Asked> {
+        self.menus.set_traits(
+            window,
+            WindowTraits {
+                has_pages: true,
+                ..default()
+            },
+        );
+        let mut asked = None;
+        let mut turned = false;
+        for press in presses.iter().filter(|m| m.is_for(window)) {
+            match press.act {
+                MenuAct::Close => asked = Some(Asked::Close),
+                MenuAct::Page(by) => {
+                    p.page(by as isize);
+                    turned = true;
+                }
+                _ => {}
+            }
+        }
+        let focused = self.menus.focused(window).cloned();
+        let row = |p: &Picker| {
+            let id = focused.as_ref()?;
+            let shown = shown(p);
+            let at = shown.ids.iter().position(|row| row == id)?;
+            Some(at as isize - shown.cursor as isize)
+        };
+        if turned {
+            let shown = shown(p);
+            if let Some(id) = shown.ids.get(shown.cursor) {
+                self.menus.go_to(window, id.clone());
+            }
+        } else {
+            // Only a focus that has moved takes the cursor along. The arrow
+            // keys can move the cursor away from it.
+            if focused != *last
+                && let Some(by) = row(p).filter(|by| *by != 0)
+            {
+                p.step(by);
+            }
+            for scroll in scrolls.iter().filter(|s| s.window == *window) {
+                if let ScrollBy::Row { dir, .. } = &scroll.by {
+                    p.step(dir.sign() as isize);
+                }
+            }
+        }
+        if self.menus.is_pad()
+            && self.hand.just_pressed(MouseButton::Left)
+            && let Some(by) = row(p)
+        {
+            if by != 0 {
+                p.step(by);
+            }
+            asked = Some(Asked::Choose);
+        }
+        // X on the filter bar.
+        if self.menus.is_pad()
+            && self.hand.just_pressed(MouseButton::Right)
+            && focused == Some(TargetId::from("filter"))
+        {
+            p.clear();
+        }
+        *last = focused;
+        asked
+    }
+
+    /// Opens the area that the cursor is on, or the list of its taxis, as the
+    /// Enter key does in `combat_input::picker`.
+    fn choose_area(&self, commands: &mut Commands, game: &mut Game, p: &mut Picker) {
+        let (area, taxi) = if p.in_spawn_menu() {
+            let Some(chosen) = p.chosen_spawn() else {
+                return;
+            };
+            chosen
+        } else {
+            let Some(area) = p.chosen().cloned() else {
+                return;
+            };
+            let install = self.install.as_deref();
+            let taxis = install
+                .map(|install| swtor_world::areas::taxi_points(&install.0, &area.id))
+                .unwrap_or_default();
+            if !taxis.is_empty() {
+                p.open_spawn_menu(area, taxis);
+                return;
+            }
+            (area, None)
+        };
+        let Some(drawn) = self.drawn.as_deref() else {
+            return;
+        };
+        commands.remove_resource::<Picker>();
+        commands.remove_resource::<openhero_state::Picking>();
+        game.log.push(match &taxi {
+            Some(t) => format!("Opening {} at {}", area.label(), t.name),
+            None => format!("Opening {}", area.label()),
+        });
+        let choice = openhero_state::AreaChoice {
+            id: area.id,
+            spawn: taxi,
+        };
+        let name = area.name;
+        if self.area_play.is_some() {
+            commands.queue(move |world: &mut World| {
+                viewer_area::area_switch::switch_area(world, choice, Some(name));
+            });
+        } else {
+            viewer_area::area_stream::begin_load(commands, drawn, choice, Some(&name));
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -108,6 +326,7 @@ fn populate_pick_list(
     hint: &str,
     font: Option<&Handle<Font>>,
     scale: f32,
+    (window, shown): (&str, &Shown),
 ) {
     let (input_bg, input_border) = ui_theme::input_colors(!filter.is_empty());
     commands
@@ -153,6 +372,10 @@ fn populate_pick_list(
                     },
                     BackgroundColor(input_bg),
                     BorderColor::all(input_border),
+                    MenuTarget::new(window, "filter")
+                        .click("Type")
+                        .text()
+                        .second("Clear filter"),
                 ))
                 .with_children(|bar| {
                     bar.spawn((
@@ -192,9 +415,16 @@ fn populate_pick_list(
                     ui_theme::card_gradient(),
                     BorderColor::all(ui_theme::BORDER_PANEL),
                     ui_theme::card_shadow(),
+                    MenuList {
+                        window: window.into(),
+                        list: LIST.into(),
+                        axis: Axis::Down,
+                        before: shown.before,
+                        after: shown.after,
+                    },
                 ))
                 .with_children(|list| {
-                    for line in rows {
+                    for (at, line) in rows.iter().enumerate() {
                         let picked = line.starts_with("> ");
                         let mut row_cmd = list.spawn((
                             Node {
@@ -215,6 +445,12 @@ fn populate_pick_list(
                                 Color::NONE
                             }),
                         ));
+                        if let Some(id) = shown.ids.get(at) {
+                            let target = MenuTarget::new(window, id.clone())
+                                .in_list(LIST)
+                                .click("Choose");
+                            row_cmd.insert(if picked { target.first() } else { target });
+                        }
                         if picked {
                             row_cmd.insert(ui_theme::selected_row_gradient());
                         }
@@ -252,14 +488,17 @@ pub(crate) fn update_docks(
     mut state: ResMut<PickerDockState>,
     mut overlay: Option<ResMut<Overlay>>,
     mut game: ResMut<Game>,
-    picker: Option<Res<viewer::chooser::Picker>>,
-    enemy_picker: Option<Res<spawner::EnemyPicker>>,
+    mut picker: Option<ResMut<Picker>>,
+    mut enemy_picker: Option<ResMut<spawner::EnemyPicker>>,
     font: Option<Res<GameUiFont>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut rust_frames: ResMut<RustWindowFrames>,
     mut roots: Query<(Entity, &mut Node, &mut Visibility, &mut GlobalZIndex)>,
     ui_scale: Res<UiScale>,
+    mut pad: PickerPad,
 ) {
+    let presses: Vec<MenuPress> = pad.presses.read().cloned().collect();
+    let scrolls: Vec<MenuScroll> = pad.scrolls.read().cloned().collect();
     let Some(overlay) = overlay.as_deref_mut() else {
         return;
     };
@@ -279,7 +518,7 @@ pub(crate) fn update_docks(
         picker.is_some(),
     );
     if close_travel {
-        commands.remove_resource::<viewer::chooser::Picker>();
+        commands.remove_resource::<Picker>();
         commands.remove_resource::<openhero_state::Picking>();
     } else if open_travel {
         commands.insert_resource(area_stream::OpenPickerRequest);
@@ -302,6 +541,44 @@ pub(crate) fn update_docks(
 
     // 3. Layout & populate docked Bevy panels
     let modal_blocked = !overlay.shown || overlay.modal_open();
+
+    // What the gamepad does. The lists have targets only while they are drawn
+    // here, but B closes them all the same.
+    if let Some(areas) = picker.as_mut().filter(|_| !close_travel) {
+        let mut p = areas.reborrow();
+        match pad.work(
+            TRAVEL_ID,
+            (&presses, &scrolls),
+            &mut state.travel.focused,
+            &mut p,
+        ) {
+            Some(Asked::Choose) => pad.choose_area(&mut commands, &mut game, &mut p),
+            // At the start of the program there is no game behind the list,
+            // and only the Escape key leaves the program.
+            Some(Asked::Close) if !p.close_spawn_menu() && pad.area_play.is_some() => {
+                commands.remove_resource::<Picker>();
+                commands.remove_resource::<openhero_state::Picking>();
+            }
+            _ => {}
+        }
+    }
+    if let Some(enemies) = enemy_picker.as_mut().filter(|_| !close_spawner) {
+        let mut p = enemies.reborrow().map_unchanged(|e| &mut e.0);
+        match pad.work(
+            SPAWNER_ID,
+            (&presses, &scrolls),
+            &mut state.spawner.focused,
+            &mut p,
+        ) {
+            Some(Asked::Choose) => {
+                if let Some(record) = p.chosen() {
+                    commands.insert_resource(spawner::SpawnRequest(record.id.clone()));
+                }
+            }
+            Some(Asked::Close) => spawner::close(&mut commands, &mut game),
+            None => {}
+        }
+    }
 
     // Travel dock
     let travel_rect = (!modal_blocked && !close_travel && picker.is_some())
@@ -373,6 +650,7 @@ pub(crate) fn update_docks(
                 hint,
                 font_handle.as_ref(),
                 scale,
+                (TRAVEL_ID, &shown(p)),
             );
         }
     } else if let Some(root) = state.travel.root
@@ -449,11 +727,115 @@ pub(crate) fn update_docks(
                 &pl.hint,
                 font_handle.as_ref(),
                 scale,
+                (SPAWNER_ID, &shown(&ep.0)),
             );
         }
     } else if let Some(root) = state.spawner.root
         && let Ok((_, _, mut vis, _)) = roots.get_mut(root)
     {
         *vis = Visibility::Hidden;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use swtor_world::arealist::Area;
+    use swtor_world::areas::TaxiPoint;
+    use viewer::chooser::ROWS;
+
+    use super::*;
+    use crate::flash::window_frame::pad_tests::{assert_all_reached, laid_out};
+
+    fn picker(count: usize) -> Picker {
+        let areas: Vec<Area> = (0..count)
+            .map(|n| Area {
+                id: format!("{n:03}"),
+                name: format!("area {n:03}"),
+            })
+            .collect();
+        Picker::new(&areas)
+    }
+
+    fn taxi(name: &str, x: f32) -> TaxiPoint {
+        TaxiPoint {
+            name: name.to_string(),
+            position: [x, 0.0, 0.0],
+            rotation: [0.0; 3],
+        }
+    }
+
+    #[test]
+    fn a_row_keeps_its_name_while_the_list_scrolls() {
+        let mut p = picker(40);
+        let top = shown(&p);
+        assert_eq!((top.cursor, top.before, top.after), (0, false, true));
+        assert_eq!(top.ids.len(), ROWS);
+        p.step(20);
+        let middle = shown(&p);
+        assert_eq!((middle.before, middle.after), (true, true));
+        assert_eq!(middle.ids[middle.cursor], TargetId::of("row", "020"));
+        assert_eq!(middle.ids[0], top.ids[5]);
+        p.last();
+        assert_eq!((shown(&p).before, shown(&p).after), (true, false));
+    }
+
+    #[test]
+    fn two_taxis_with_one_name_are_two_rows() {
+        let mut p = picker(1);
+        let mut taxis = vec![taxi("Port", 1.0), taxi("Port", 2.0)];
+        taxis.extend((0..30).map(|n| taxi(&format!("Stop {n}"), 3.0 + n as f32)));
+        p.open_spawn_menu(p.rows[0].clone(), taxis);
+        let top = shown(&p);
+        assert_eq!((top.ids.len(), top.cursor), (ROWS, 0));
+        assert_eq!((top.before, top.after), (false, true));
+        assert_ne!(top.ids[1], top.ids[2]);
+        p.step(20);
+        let middle = shown(&p);
+        assert_eq!((middle.before, middle.after), (true, true));
+        assert_eq!(middle.ids[0], top.ids[5]);
+        p.last();
+        assert!(!shown(&p).after);
+        // The look at the list has not moved it.
+        assert_eq!(p.chosen_spawn().unwrap().1.unwrap().name, "Stop 29");
+    }
+
+    #[test]
+    fn the_dpad_reaches_the_filter_and_every_row() {
+        for (window, size) in [
+            (TRAVEL_ID, TRAVEL_SHELL_SIZE),
+            (SPAWNER_ID, SPAWNER_SHELL_SIZE),
+        ] {
+            let mut p = picker(40);
+            p.step(20);
+            let parts = laid_out(Vec2::from(size).as_uvec2(), |commands| {
+                let root = commands
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(Val::Px(12.0)),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    })
+                    .id();
+                populate_pick_list(
+                    commands,
+                    root,
+                    &p.title(),
+                    p.filter(),
+                    "40 / 40",
+                    &p.lines(),
+                    p.hint(),
+                    None,
+                    1.0,
+                    (window, &shown(&p)),
+                );
+            });
+            // The rows beyond the ones shown need the list to scroll, so the
+            // layout here has only these.
+            assert_eq!(parts.len(), ROWS + 1);
+            let start = assert_all_reached(window, window, &parts);
+            assert_eq!(start, Some(TargetId::of("row", "020")));
+        }
     }
 }

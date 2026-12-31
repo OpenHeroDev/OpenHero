@@ -774,14 +774,17 @@ pub fn picker(
         if input.state != ButtonState::Pressed {
             continue;
         }
-        // A key that carries text has a character to add; Enter and Tab carry
-        // control characters only, which the filter drops.
-        if let Some(text) = &input.text {
+        // The on-screen keyboard of a gamepad sends the same messages, so
+        // Backspace is read here too. A key that carries text has a character
+        // to add. Enter and Tab carry control characters only, which the
+        // filter drops.
+        if input.key_code == KeyCode::Backspace {
+            if !input.repeat {
+                picker.erase();
+            }
+        } else if let Some(text) = &input.text {
             picker.type_text(text);
         }
-    }
-    if keys.just_pressed(KeyCode::Backspace) {
-        picker.erase();
     }
     if keys.just_pressed(KeyCode::ArrowUp) {
         picker.step(-1);
