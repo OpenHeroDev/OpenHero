@@ -938,6 +938,17 @@ pub struct Objective {
     pub count: i64,
 }
 
+/// Encounters that come and go with another one, as (follower, leader).
+///
+/// This is an exception, because the game data names nothing that shows the
+/// followers. Ironfist's two men on the bridge of the Esseles have an encounter
+/// of their own. Its places are the ones that Ironfist's encounter lists beside
+/// Ironfist and leaves empty, and the two men stand on either side of Ironfist.
+const PHASED_WITH: &[(&str, &str)] = &[(
+    "enc.location.flashpoint.republic.act_one.capital.event.rep_bridge.enc_ironfist_guards",
+    "enc.location.flashpoint.republic.act_one.capital.event.rep_bridge.enc_ironfist",
+)];
+
 /// Every mission the install holds, and the records that tick them.
 #[derive(Debug, Default)]
 pub struct Missions {
@@ -1638,7 +1649,13 @@ impl Missions {
     /// Arm Yourself 4 to 7 while his intro one stands. Missions not taken
     /// decide nothing. A record whose default is not known is hidden when
     /// some step anywhere shows it.
+    ///
+    /// A record in [`PHASED_WITH`] gets the answer of the record it belongs to.
     pub fn phase(&self, record: &str, log: &Log) -> Option<bool> {
+        let record = PHASED_WITH
+            .iter()
+            .find(|(follower, _)| *follower == record)
+            .map_or(record, |(_, leader)| leader);
         let missions = self.phased_by_name.get(record)?;
         let id = *self.phase_ids.get(record)?;
         let (mut current, mut hidden) = (None, false);
@@ -4322,6 +4339,43 @@ mod tests {
             "shown last: default"
         );
         assert_eq!(phase_at(&m, solentz, at(4002), &[1]), None, "from branch 1");
+    }
+
+    /// The data names Ironfist's encounter on two steps and never names the one
+    /// that holds Ironfist's two men, so they must follow Ironfist.
+    #[test]
+    fn ironfist_s_men_come_and_go_with_ironfist() {
+        let [(men, ironfist)] = PHASED_WITH else {
+            panic!("one pair is known");
+        };
+        let step = |number: i64, phases: Vec<(u64, bool)>| MissionStep {
+            branch: 4,
+            number,
+            phases,
+            ..Default::default()
+        };
+        let mut missions = Missions::from_list(vec![Mission {
+            id: 10,
+            name: "qst.bridge".into(),
+            steps: vec![
+                step(2, vec![]),
+                step(3, vec![(1, true)]),
+                step(4, vec![(1, true)]),
+                step(5, vec![]),
+            ],
+            ..Default::default()
+        }]);
+        missions.index_phases(&[(1, ironfist)]);
+        let mut log = Log::default();
+        assert_eq!(missions.phase(men, &log), Some(false), "not taken");
+        log.take(10);
+        for (at, shown) in [(4002, false), (4003, true), (4004, true), (4005, false)] {
+            log.set_step(10, at);
+            assert_eq!(missions.phase(men, &log), Some(shown), "step {at}");
+            assert_eq!(missions.phase(ironfist, &log), Some(shown), "step {at}");
+        }
+        // The men Ironfist calls for later wait for a script instead.
+        assert_eq!(missions.phase(&format!("{ironfist}_wave1"), &log), None);
     }
 
     #[test]

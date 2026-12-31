@@ -333,12 +333,12 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 - **Exterior shot in the lounge (244).** The talk with Ambassador Asara has a shot of the ship from outside. OpenHero still places it inside the lounge. SWTOR's rule for placing it is only partly known.
 - **Second hyperspace effect (244).** One effect aims at `fx_target_hyperspace`. No room of the area has an object with that name, so the effect does not play.
 - **Effect pieces of placeables (244).** Some placeables consist only of effects, such as the battle behind the ship. They have no body in scenes.
-- **Second Mandalorian group (246).** The group `enc_ironfist_guards` still stands on the bridge from the start. No script or mission that was read names it.
 
 - **Hard mode boss (245).** The optional boss of Hammer Station exists only for hard mode, at level 55. OpenHero also places it in story mode, where it fights at the player's level.
 
 ### Partly covered
 
+- **Second Mandalorian group (246).** The group `enc_ironfist_guards` holds Ironfist's two men. No script or mission names it. OpenHero now shows the two men exactly while the mission shows Ironfist, on steps 4003 and 4004. This is an inference from where they stand and from the places that Ironfist's own encounter leaves empty. SWTOR's server decides it, and the client's data does not say how.
 - **Animated placeables (247).** Doors, chests, turrets and ships with an animated model are now drawn, in about 3,300 places in 168 areas. They stand still in each state and change from one state to the next at once. The condition that hides an object from some players is only read for these objects. A scene hides every standing copy of an object it draws itself, and not only the nearest one. The effect on the frame rate has not been measured.
 - **Voices (243).** The radio distortion is an approximation. The meaning of some tremolo and flanger settings is inferred. A helmet that is hidden or shown during a line changes the voice from the next line on. A companion's voice does not follow the helmet the player gave them.
 - **Sounds (248).** An interface event's own later stop is not followed. Volume changes that do not go down to silence are not applied.
