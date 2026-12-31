@@ -1,6 +1,8 @@
 //! Area loading, terrain/water/prop chunk streaming, occlusion, and NPC streaming.
 
 pub mod dormant;
+pub mod load_marks;
+pub mod model_work;
 pub mod move_points;
 pub mod object_use;
 pub mod open_rooms;
@@ -1131,11 +1133,12 @@ fn is_see_through(alpha: AlphaMode) -> bool {
 }
 
 /// What each model's file says about its levels of detail, in the order of
-/// `models`, read on every core. Only the start of nearly every file is
+/// `models`, read on `workers` threads. Only the start of nearly every file is
 /// unpacked.
-fn read_model_levels(
+pub(crate) fn read_model_levels(
     install: &tor_vfs::Install,
     models: &[(&fmt_swtor::gr2::Model, &str)],
+    workers: usize,
 ) -> Vec<ModelLevels> {
     let schemas = swtor_world::models::lod_schemas(install);
     if schemas.is_empty() {
@@ -1145,17 +1148,20 @@ fn read_model_levels(
         let detail = swtor_world::models::read_detail(install, path);
         ModelLevels::new(model, detail.as_ref(), &schemas)
     };
-    let workers = std::thread::available_parallelism()
-        .map(|p| p.get())
-        .unwrap_or(4);
     if models.len() <= 32 || workers <= 1 {
         return models.iter().map(read).collect();
     }
     let share = models.len().div_ceil(workers);
+    let prio = tor_vfs::priority::Inherit::here();
     std::thread::scope(|scope| {
         let handles: Vec<_> = models
             .chunks(share)
-            .map(|chunk| scope.spawn(move || chunk.iter().map(read).collect::<Vec<_>>()))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    tor_vfs::priority::inherit(prio);
+                    chunk.iter().map(read).collect::<Vec<_>>()
+                })
+            })
             .collect();
         handles
             .into_iter()
@@ -4349,6 +4355,8 @@ pub fn show_area(
     // What this build adds to `Assets` reaches the renderer a slice a frame.
     let before = crate::uploads::Snapshot::take(&meshes, &images);
     let mut marks = Marks::new();
+    // The same frame in smaller steps, each with the memory in use.
+    let mut steps = load_marks::LoadMarks::new();
     let Some(area_play) = area_play else {
         return;
     };
@@ -4464,6 +4472,7 @@ pub fn show_area(
                     ),
                 };
                 placeable_placements = placements_made;
+                steps.mark("area models and spawners");
                 let infos = match prepared.as_mut().and_then(|g| g.infos.take()) {
                     Some(infos) => infos,
                     None => swtor_story::placeables::placeable_infos(&source, spawners),
@@ -4512,6 +4521,7 @@ pub fn show_area(
                         }
                     }
                 }
+                steps.mark("unlock scripts");
                 // An object that shows its own end is not taken out of the
                 // scene: its record says what is left of it.
                 let changes: std::collections::HashSet<&str> = placeable_placements
@@ -4542,6 +4552,7 @@ pub fn show_area(
                     })
                     .map(|i| i.record.clone())
                     .collect();
+                steps.mark("placeable lists");
                 let class = viewer::run_env::var("OPENHERO_CLASS").ok();
                 let exits =
                     crate::area_exits::read(&install, &catalog, &id, class.as_deref(), &infos);
@@ -4555,6 +4566,7 @@ pub fn show_area(
                     parsed_area.as_deref().map(|p| &*p.0),
                     &infos,
                 );
+                steps.mark("exits and elevators");
                 let panel_indexes: std::collections::HashSet<usize> =
                     panels.iter().map(|(i, _)| *i).collect();
                 let exits: Vec<_> = exits
@@ -4666,6 +4678,7 @@ pub fn show_area(
                     panels,
                     &use_ms,
                 );
+                steps.mark("interactables and loot data");
                 let area_paths = if let Some(parsed) = parsed_area.as_deref()
                     && parsed.0.area_id == id
                 {
@@ -4721,6 +4734,7 @@ pub fn show_area(
                     );
                 }
                 commands.insert_resource(AreaNpcPatrols(area_patrols));
+                steps.mark("platforms and patrols");
                 let npcs_of = |spawner: &swtor_world::spawners::Spawner| {
                     catalog
                         .spawned_records(&install, spawner)
@@ -4737,6 +4751,7 @@ pub fn show_area(
                     println!("area {id}: {} spawner(s) have move points", points.len());
                 }
                 commands.insert_resource(move_points::AreaMovePoints(points));
+                steps.mark("move points");
 
                 for (i, model) in models.iter_mut().enumerate() {
                     let at = Vec3::from(model.position);
@@ -4784,14 +4799,19 @@ pub fn show_area(
                     && w.sky.len() == sky_anchors.len()
                     && w.sky.iter().all(|room| sky_anchors.contains_key(room))
             });
-            let (parts, made_collision) = match worker_walk {
+            let (parts, made_collision, worker_walls) = match worker_walk {
                 Some(made) => (
                     made.parts,
                     Some((made.collision, made.collider_map, made.with_terrain)),
+                    made.walls,
                 ),
-                None => (viewer::model::placed_parts(&*install, &placed), None),
+                None => {
+                    model_work::note_fallback("the parts and the collision");
+                    (viewer::model::placed_parts(&*install, &placed), None, None)
+                }
             };
             marks.mark("area models and parts");
+            steps.mark("parts");
             let parts_ms = parts_started.elapsed().as_secs_f64() * 1000.0;
             let coll_started = std::time::Instant::now();
             let (mut collision, mut collider_map, terrain_collided) = match made_collision {
@@ -5277,6 +5297,7 @@ pub fn show_area(
             commands.insert_resource(AreaDoorUnlockScripts(unlock_targets));
             commands.insert_resource(AreaSwitches(switches));
             marks.mark("collision");
+            steps.mark("collision");
             // Decode and spawn `.hms` terrain tiles (for outdoor planets such
             // as Tython) and add them as O(1) heightfield colliders.
             let terrain_result =
@@ -5389,6 +5410,7 @@ pub fn show_area(
             // Build Bevy submeshes (including MikkTSpace tangents) in parallel
             // across unique `.gr2` models before inserting into `Assets<Mesh>`.
             marks.mark("arrival and texture library");
+            steps.mark("terrain, arrival and texture library");
             let mesh_started = std::time::Instant::now();
             let mut unique_models: Vec<&fmt_swtor::gr2::Model> = Vec::new();
             let mut unique_paths: Vec<(&fmt_swtor::gr2::Model, &str)> = Vec::new();
@@ -5404,11 +5426,24 @@ pub fn show_area(
                     idx
                 });
             }
-            let model_levels = read_model_levels(&install, &unique_paths);
+            // The loading screen's worker read the levels of every model.
+            let model_levels = prepared
+                .as_ref()
+                .and_then(|g| model_work::levels_of(&g.levels, &unique_paths))
+                .unwrap_or_else(|| {
+                    model_work::note_fallback("the levels of detail");
+                    read_model_levels(&install, &unique_paths, tor_vfs::priority::workers())
+                });
+            steps.mark("levels of detail");
             // The designers' occluder shapes. Placeables are left out, since
             // a use or a mission can move or hide them. So is the sky, which
             // is drawn at another scale.
-            let walls = if viewer::occlusion_mode() == viewer::OcclusionMode::Walls {
+            let walls = if viewer::occlusion_mode() != viewer::OcclusionMode::Walls {
+                Default::default()
+            } else if let Some(walls) = worker_walls {
+                walls
+            } else {
+                model_work::note_fallback("the occluder walls");
                 // Models that draw nothing, such as the plain occluder slabs,
                 // are not among the ones above.
                 let mut others: Vec<(&fmt_swtor::gr2::Model, &str)> = Vec::new();
@@ -5426,19 +5461,16 @@ pub fn show_area(
                         });
                     }
                 }
-                let other_levels = read_model_levels(&install, &others);
-                swtor_world::occluder_walls::Walls::of_area(world, |p| {
-                    if sky_anchors.contains_key(&p.room.to_ascii_lowercase()) {
-                        return None;
-                    }
-                    let ptr = std::sync::Arc::as_ptr(&p.model);
-                    match model_index.get(&ptr) {
-                        Some(&at) => model_levels[at].occluder(),
-                        None => other_levels[*other_index.get(&ptr)?].occluder(),
-                    }
-                })
-            } else {
-                Default::default()
+                let other_levels =
+                    read_model_levels(&install, &others, tor_vfs::priority::workers());
+                model_work::area_walls(
+                    world,
+                    |room| sky_anchors.contains_key(room),
+                    |model| match model_index.get(&model) {
+                        Some(&at) => Some(&model_levels[at]),
+                        None => other_index.get(&model).map(|&at| &other_levels[at]),
+                    },
+                )
             };
             if walls.is_empty() {
                 commands.remove_resource::<crate::occluder_walls::OccluderWalls>();
@@ -5450,6 +5482,7 @@ pub fn show_area(
                 ));
                 commands.insert_resource(crate::occluder_walls::OccluderWalls::new(walls));
             }
+            steps.mark("occluder walls");
             let n_models = unique_models.len();
             let workers = std::thread::available_parallelism()
                 .map(|p| p.get())
@@ -5458,7 +5491,7 @@ pub fn show_area(
             // The meshes the loading screen's worker built, when it built
             // every one this area draws; none are built again here then.
             let key = |m: &&fmt_swtor::gr2::Model| *m as *const fmt_swtor::gr2::Model as usize;
-            let prebuilt: Option<Vec<Vec<viewer::model::ModelMesh>>> = prepared
+            let prebuilt: Option<Vec<Vec<model_work::PreparedMesh>>> = prepared
                 .as_mut()
                 .map(|g| &mut g.submeshes)
                 .filter(|made| unique_models.iter().all(|m| made.contains_key(&key(m))))
@@ -5468,18 +5501,21 @@ pub fn show_area(
                         .map(|m| made.remove(&key(m)).unwrap_or_default())
                         .collect()
                 });
+            if prebuilt.is_none() {
+                model_work::note_fallback("the model meshes");
+            }
             let n_models = if prebuilt.is_some() { 0 } else { n_models };
-            let built_submeshes: Vec<Vec<viewer::model::ModelMesh>> =
+            let built_submeshes: Vec<Vec<model_work::PreparedMesh>> =
                 if let Some(prebuilt) = prebuilt {
                     prebuilt
                 } else if workers <= 1 || n_models <= 4 {
                     unique_models
                         .iter()
-                        .map(|m| viewer::model::submeshes(m))
+                        .map(|m| model_work::prepared_meshes(m))
                         .collect()
                 } else {
                     let next = std::sync::atomic::AtomicUsize::new(0);
-                    let mut slots: Vec<Option<Vec<viewer::model::ModelMesh>>> =
+                    let mut slots: Vec<Option<Vec<model_work::PreparedMesh>>> =
                         (0..n_models).map(|_| None).collect();
                     let per_worker = std::thread::scope(|scope| {
                         let mut handles = Vec::with_capacity(workers);
@@ -5491,7 +5527,7 @@ pub fn show_area(
                                     if i >= n_models {
                                         break;
                                     }
-                                    out.push((i, viewer::model::submeshes(unique_models[i])));
+                                    out.push((i, model_work::prepared_meshes(unique_models[i])));
                                 }
                                 out
                             }));
@@ -5506,9 +5542,9 @@ pub fn show_area(
                     }
                     slots.into_iter().map(|s| s.expect("submeshes")).collect()
                 };
+            steps.mark("meshes taken from the worker");
             struct BuiltPartMesh {
                 handle: Handle<Mesh>,
-                cpu: Option<std::sync::Arc<Mesh>>,
                 aabb: Option<bevy::camera::primitives::Aabb>,
                 /// Its level of detail, and the thresholds it is drawn
                 /// between. `None` when it is never drawn.
@@ -5527,23 +5563,15 @@ pub fn show_area(
                     let several = reached.iter().filter(|r| **r).count() > 1;
                     let last = reached.iter().rposition(|r| *r);
                     sub.into_iter()
-                        .map(|mut drawn| {
-                            let aabb =
-                                bevy::camera::primitives::MeshAabb::compute_aabb(&drawn.mesh);
-                            let attr_mask = viewer::model::static_attr_mask(&drawn.mesh);
-                            let cpu = if !several {
-                                Some(std::sync::Arc::new(drawn.mesh.clone()))
-                            } else {
-                                None
-                            };
-                            if aabb.is_some() {
-                                drawn.mesh.asset_usage =
-                                    bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                            }
+                        .map(|made| {
+                            let model_work::PreparedMesh {
+                                drawn,
+                                aabb,
+                                attr_mask,
+                            } = made;
                             let span = levels.span(drawn.source);
                             BuiltPartMesh {
                                 handle: meshes.add(drawn.mesh),
-                                cpu,
                                 aabb,
                                 span,
                                 several,
@@ -5556,6 +5584,7 @@ pub fn show_area(
                 .collect();
             let mesh_ms = mesh_started.elapsed().as_secs_f64() * 1000.0;
             marks.mark("model meshes");
+            steps.mark("mesh handles");
             let use_prop_chunks = manage_props && total > PROP_STREAM_THRESHOLD;
             let mut prop_chunks: std::collections::HashMap<(i32, i32), Vec<PropBlueprint>> =
                 Default::default();
@@ -5581,7 +5610,6 @@ pub fn show_area(
                 light: AssetId<Image>,
             }
             struct MergeCandidate {
-                cpu: Option<std::sync::Arc<Mesh>>,
                 handle: Handle<Mesh>,
                 aabb: Option<bevy::camera::primitives::Aabb>,
                 transform: Transform,
@@ -5702,6 +5730,11 @@ pub fn show_area(
                     viewer_bodies::fx::spawn_room_fx(&mut commands, resolved, fx_id);
                 }
             }
+            steps.mark("sky effects");
+            // Of the time the loop below takes, what goes to reading and
+            // decoding materials in this frame.
+            let mut sky_materials = std::time::Duration::ZERO;
+            let mut own_materials = std::time::Duration::ZERO;
             // Whether each material casts shadows, read once a name.
             let mut casting_materials: std::collections::HashMap<&str, bool> = Default::default();
             let mut sky_lights = sky_light::SkyLights::default();
@@ -5760,7 +5793,9 @@ pub fn show_area(
                     // falling back to an opaque grey material draws a giant
                     // grey wall right in front of the camera.
                     let Some(base_mat) = part.material.as_deref().and_then(|name| {
-                        library.named_sky(&install, name, &mut materials, &mut images)
+                        load_marks::timed(&mut sky_materials, || {
+                            library.named_sky(&install, name, &mut materials, &mut images)
+                        })
                     }) else {
                         continue;
                     };
@@ -5957,7 +5992,11 @@ pub fn show_area(
                     let material = part
                         .material
                         .as_deref()
-                        .and_then(|name| library.named(&install, name, &mut materials, &mut images))
+                        .and_then(|name| {
+                            load_marks::timed(&mut own_materials, || {
+                                library.named(&install, name, &mut materials, &mut images)
+                            })
+                        })
                         .unwrap_or_else(|| grey.clone());
                     let mut ent = commands.spawn((
                         Mesh3d(mesh_handle.clone()),
@@ -5998,7 +6037,11 @@ pub fn show_area(
                     let material = part
                         .material
                         .as_deref()
-                        .and_then(|name| library.named(&install, name, &mut materials, &mut images))
+                        .and_then(|name| {
+                            load_marks::timed(&mut own_materials, || {
+                                library.named(&install, name, &mut materials, &mut images)
+                            })
+                        })
                         .unwrap_or_else(|| grey.clone());
                     let mut ent = commands.spawn((
                         Mesh3d(mesh_handle.clone()),
@@ -6053,7 +6096,11 @@ pub fn show_area(
                     let material = part
                         .material
                         .as_deref()
-                        .and_then(|name| library.named(&install, name, &mut materials, &mut images))
+                        .and_then(|name| {
+                            load_marks::timed(&mut own_materials, || {
+                                library.named(&install, name, &mut materials, &mut images)
+                            })
+                        })
                         .unwrap_or_else(|| grey.clone());
                     let mut ent = commands.spawn((
                         Mesh3d(mesh_handle.clone()),
@@ -6097,7 +6144,11 @@ pub fn show_area(
                     let material = part
                         .material
                         .as_deref()
-                        .and_then(|name| library.named(&install, name, &mut materials, &mut images))
+                        .and_then(|name| {
+                            load_marks::timed(&mut own_materials, || {
+                                library.named(&install, name, &mut materials, &mut images)
+                            })
+                        })
                         .unwrap_or_else(|| grey.clone());
                     let mut ent = commands.spawn((
                         Mesh3d(mesh_handle.clone()),
@@ -6197,7 +6248,6 @@ pub fn show_area(
                         light: prop_ramp.lighting.id(),
                     };
                     merge_batches.entry(key).or_default().push(MergeCandidate {
-                        cpu: built_part.cpu.clone(),
                         handle: mesh_handle.clone(),
                         aabb: *mesh_aabb,
                         transform,
@@ -6274,11 +6324,16 @@ pub fn show_area(
                 commands.insert_resource(area_blends);
             }
             commands.insert_resource(sky_lights.ramps);
+            steps.mark("props sorted and spawned");
+            steps.note("sky materials", sky_materials);
+            steps.note("materials of single placeables", own_materials);
             for (key, group) in merge_batches {
                 const MAX_MERGED_MESH_REPEATS: usize = 3;
                 let (to_merge, mut unmerged) =
                     partition_merge_candidates(group, MAX_MERGED_MESH_REPEATS, |c| c.handle.id());
-                if to_merge.len() >= 2 && to_merge.iter().all(|c| c.cpu.is_some()) {
+                // A mesh made above stays readable in `Assets` until this
+                // system ends, so the merge needs no copy of its own.
+                if to_merge.len() >= 2 && to_merge.iter().all(|c| meshes.contains(&c.handle)) {
                     let mut min_b = [f32::INFINITY; 3];
                     let mut max_b = [f32::NEG_INFINITY; 3];
                     for c in &to_merge {
@@ -6296,8 +6351,8 @@ pub fn show_area(
                     let parts_ref: Vec<(&Mesh, Mat4)> = to_merge
                         .iter()
                         .filter_map(|c| {
-                            c.cpu
-                                .as_deref()
+                            meshes
+                                .get(&c.handle)
                                 .map(|m| (m, inv_center * c.transform.to_matrix()))
                         })
                         .collect();
@@ -6463,11 +6518,15 @@ pub fn show_area(
                 commands.remove_resource::<PropChunks>();
             }
             marks.mark("props placed");
+            steps.mark("props merged and chunked");
             // The NPCs, the player's look, music and stages are made in the
             // next frame ([`show_area_people`]), so neither frame is as long
             // as the two together.
             let stages = prepared.as_mut().and_then(|g| g.stages.take());
             info!("{}", marks.line(&format!("show_area({id}) frame 1")));
+            if let Some(line) = steps.slow_line(&format!("show_area({id}) frame 1")) {
+                info!("{line}");
+            }
             commands.insert_resource(AreaPeople(Some(Box::new(PeopleWork {
                 id: id.clone(),
                 install: install.clone(),

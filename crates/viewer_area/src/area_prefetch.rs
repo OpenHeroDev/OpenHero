@@ -296,6 +296,63 @@ fn each_on_a_core<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + Sync)
     })
 }
 
+/// Runs `first` on a thread of its own and `second` on this one, both at this
+/// thread's priority, and answers once both are done.
+fn beside<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() -> B) -> (A, B) {
+    let prio = tor_vfs::priority::Inherit::here();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(move || {
+            tor_vfs::priority::inherit(prio);
+            first()
+        });
+        let second = second();
+        let first = first
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (first, second)
+    })
+}
+
+/// The first of `spawners` for each look, in their order, with the look's key.
+fn first_of_each_look<'s>(
+    spawners: impl IntoIterator<Item = &'s viewer::model::Spawner>,
+) -> Vec<(String, &'s viewer::model::Spawner)> {
+    let mut seen = std::collections::HashSet::new();
+    spawners
+        .into_iter()
+        .map(|spawner| (crate::area_stream::spawner_look_key(spawner), spawner))
+        .filter(|(key, _)| seen.insert(key.clone()))
+        .collect()
+}
+
+/// Reads the look of each spawner, by its key, with the looks shared between
+/// the cores.
+///
+/// The first look is read alone, because it reads the tables that all looks
+/// share, and every core would otherwise read them at the same time. Looks of
+/// placeables are read one after another in their order. Reading one also
+/// notes which animations its body type plays, and the last one read decides
+/// when two of them share a body type.
+fn read_each_look<R: Send>(
+    wanted: Vec<(String, &viewer::model::Spawner)>,
+    read: impl Fn(&viewer::model::Spawner) -> R + Sync,
+) -> std::collections::HashMap<String, R> {
+    let (placeables, characters): (Vec<_>, Vec<_>) = wanted
+        .into_iter()
+        .partition(|(_, spawner)| spawner.fqn.starts_with("plc."));
+    let mut characters = characters.into_iter();
+    let mut looks: std::collections::HashMap<String, R> = characters
+        .next()
+        .into_iter()
+        .chain(placeables)
+        .map(|(key, spawner)| (key, read(spawner)))
+        .collect();
+    looks.extend(each_on_a_core(characters.collect(), |(key, spawner)| {
+        (key, read(spawner))
+    }));
+    looks
+}
+
 pub fn start_look_prefetch(
     commands: &mut Commands,
     parsed: std::sync::Arc<swtor_world::areas::ParsedArea>,
@@ -312,15 +369,10 @@ pub fn start_look_prefetch(
             .filter(|s| s.kind == viewer::model::SpawnerKind::Creature)
             .filter(|s| Vec3::from(s.position).distance_squared(arrival) <= radius * radius)
             .collect();
-        let mut looks = std::collections::HashMap::new();
-        let mut near_by_key = std::collections::HashMap::new();
-        for spawner in near {
-            let key = crate::area_stream::spawner_look_key(spawner);
-            near_by_key.entry(key.clone()).or_insert(spawner);
-            looks
-                .entry(key)
-                .or_insert_with(|| viewer_bodies::read_area_look(&install, &catalog, spawner));
-        }
+        let mut looks = read_each_look(first_of_each_look(near), |spawner| {
+            viewer_bodies::read_area_look(&install, &catalog, spawner)
+        });
+        let looks_ms = started.elapsed().as_secs_f64() * 1000.0;
         // The animation sets the arrival needs, each on a worker of its own:
         // the player's body type and the nearby NPCs'. Built once for the
         // run, they cost the loading screen rather than the arrival's frame.
@@ -364,38 +416,49 @@ pub fn start_look_prefetch(
         let images = viewer::materials::prebuild_images(&maps);
         let gpu_images =
             viewer::materials::prebuild_gpu_images(libraries.iter().map(|(lib, _)| lib));
-        let player = player_plan
-            .as_mut()
-            .map(|(who, look)| viewer_bodies::prefetch_arriving_player(&install, who, look));
+        let images_ms = started.elapsed().as_secs_f64() * 1000.0;
         let empty_mesh_keys = std::collections::HashSet::new();
-        let player_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let prepared: std::collections::HashMap<_, _> = each_on_a_core(
-            looks
-                .iter_mut()
-                .filter_map(|(key, l)| Some((key, l.as_mut().ok()?)))
-                .collect(),
-            |(key, look)| {
-                viewer_bodies::prefetch_look_models(&install, look);
-                let geo =
-                    viewer_bodies::prepare_npc_geometry(&install, look, &empty_mesh_keys).ok()?;
-                Some((key.clone(), geo))
+        // The player is prepared beside the NPCs' models. The two share only
+        // the animation sets, which either one waits for when it needs them.
+        let ((player, player_ms), prepared) = beside(
+            || {
+                let begun = std::time::Instant::now();
+                let made = player_plan.as_mut().map(|(who, look)| {
+                    viewer_bodies::prefetch_arriving_player(&install, who, look)
+                });
+                (made, begun.elapsed().as_secs_f64() * 1000.0)
             },
-        )
-        .into_iter()
-        .flatten()
-        .collect();
-        drop(near_by_key);
+            || {
+                each_on_a_core(
+                    looks
+                        .iter_mut()
+                        .filter_map(|(key, l)| Some((key, l.as_mut().ok()?)))
+                        .collect(),
+                    |(key, look)| {
+                        viewer_bodies::prefetch_look_models(&install, look);
+                        let geo =
+                            viewer_bodies::prepare_npc_geometry(&install, look, &empty_mesh_keys)
+                                .ok()?;
+                        Some((key.clone(), geo))
+                    },
+                )
+                .into_iter()
+                .flatten()
+                .collect::<std::collections::HashMap<_, _>>()
+            },
+        );
         let all_ms = started.elapsed().as_secs_f64() * 1000.0;
         info!(
             "perf: {} NPC looks ({} prepared) and {} materials read in {all_ms:.0} ms on a worker \
-             (looks and materials {read_ms:.0} ms, skins {:.0} ms, player and images {:.0} ms, \
-             models {:.0} ms)",
+             (looks {looks_ms:.0} ms, materials {:.0} ms, skins {:.0} ms, images {:.0} ms, models \
+             and player {:.0} ms, of which the player {player_ms:.0} ms)",
             looks.len(),
             prepared.len(),
             jobs.len(),
+            read_ms - looks_ms,
             skins_ms - read_ms,
-            player_ms - skins_ms,
-            all_ms - player_ms,
+            images_ms - skins_ms,
+            all_ms - images_ms,
         );
         LookPrefetch {
             area_id: parsed.area_id.clone(),
@@ -446,7 +509,11 @@ pub struct AreaGeometry {
     pub placeables: Option<(Vec<viewer::model::Placed>, Vec<String>)>,
     pub placeable_placements: Option<Vec<swtor_story::placeables::PlaceablePlacement>>,
     /// Each unique model's meshes, by the model's address.
-    pub submeshes: std::collections::HashMap<usize, Vec<viewer::model::ModelMesh>>,
+    pub submeshes:
+        std::collections::HashMap<usize, Vec<crate::area_stream::model_work::PreparedMesh>>,
+    /// What each unique model's file says about its levels of detail, by the
+    /// model's address.
+    pub levels: std::collections::HashMap<usize, swtor_world::models::ModelLevels>,
     /// The area's spawners and its placeables' records, read here so the
     /// arrival's frame does not read them again.
     pub spawners: Option<Vec<viewer::model::Spawner>>,
@@ -488,6 +555,9 @@ pub struct WalkMade {
     pub collider_map: Vec<Option<usize>>,
     /// Whether the terrain's tiles are in the collision too.
     pub with_terrain: bool,
+    /// The designers' occluder shapes among the area's own models. `None`
+    /// when the run does not use them.
+    pub walls: Option<swtor_world::occluder_walls::Walls>,
 }
 
 /// What `swtor_world::terrain::area_tiles_from` reads.
@@ -550,14 +620,14 @@ fn build_area_geometry(
         crate::area_stream::build_terrain_tiles(tiles, (workers / 2).max(1))
     });
     let mut seen = std::collections::HashSet::new();
-    let unique: Vec<std::sync::Arc<fmt_swtor::gr2::Model>> = models
+    let unique: Vec<(std::sync::Arc<fmt_swtor::gr2::Model>, String)> = models
         .as_ref()
         .map(|(_, placed, _)| placed.iter())
         .into_iter()
         .flatten()
         .chain(placeables.0.iter())
         .filter(|p| seen.insert(std::sync::Arc::as_ptr(&p.model) as usize))
-        .map(|p| p.model.clone())
+        .map(|p| (p.model.clone(), p.path.clone()))
         .collect();
     // Half the cores: the spawner walk, the looks and the loading screen
     // itself run beside it, and taking every core made the loading screen's
@@ -576,10 +646,12 @@ fn build_area_geometry(
                     let mut out = Vec::new();
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(model) = unique.get(i) else { break };
+                        let Some((model, _)) = unique.get(i) else {
+                            break;
+                        };
                         out.push((
                             std::sync::Arc::as_ptr(model) as usize,
-                            viewer::model::submeshes(model),
+                            crate::area_stream::model_work::prepared_meshes(model),
                         ));
                     }
                     out
@@ -591,6 +663,17 @@ fn build_area_geometry(
             .flat_map(|h| h.join().unwrap_or_default())
             .collect::<std::collections::HashMap<_, _>>()
     });
+    let paths: Vec<(&fmt_swtor::gr2::Model, &str)> = unique
+        .iter()
+        .map(|(model, path)| (&**model, path.as_str()))
+        .collect();
+    let levels: std::collections::HashMap<usize, swtor_world::models::ModelLevels> = unique
+        .iter()
+        .map(|(model, _)| std::sync::Arc::as_ptr(model) as usize)
+        .zip(crate::area_stream::read_model_levels(
+            install, &paths, workers,
+        ))
+        .collect();
     // The parts and walking collision `show_area` makes from the area's
     // models and then its placeables' (0.15-0.2 s of the arrival's frame).
     // The placeables join the area's placements for a moment, in the order
@@ -612,6 +695,14 @@ fn build_area_geometry(
         }
         let placed = all.len();
         placeables.0 = all.split_off(own);
+        // Placeables are left out, as `show_area` leaves them out.
+        let walls = (viewer::occlusion_mode() == viewer::OcclusionMode::Walls).then(|| {
+            crate::area_stream::model_work::area_walls(
+                all,
+                |room| sky.iter().any(|s| s.as_str() == room),
+                |model| levels.get(&(model as usize)),
+            )
+        });
         WalkMade {
             placed,
             sky: sky.clone(),
@@ -619,6 +710,7 @@ fn build_area_geometry(
             collision,
             collider_map,
             with_terrain,
+            walls,
         }
     });
     info!(
@@ -633,6 +725,7 @@ fn build_area_geometry(
         placeables: Some(placeables),
         placeable_placements: Some(placeable_placements),
         submeshes,
+        levels,
         spawners: Some(spawners),
         infos: Some(infos),
         terrain: Some(terrain),
@@ -671,5 +764,69 @@ pub fn finish_area_geometry(
         commands.insert_resource(done);
         commands.remove_resource::<AreaGeometryBuild>();
         start_pending(&mut commands, pending_looks);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawner(name: &str, fqn: &str) -> viewer::model::Spawner {
+        viewer::model::Spawner {
+            name: name.into(),
+            path: fqn.into(),
+            fqn: fqn.into(),
+            kind: viewer::model::SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            idle: None,
+            position: [0.0; 3],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        }
+    }
+
+    #[test]
+    fn looks_read_on_several_cores_are_the_ones_read_in_a_row() {
+        let mut spawners: Vec<viewer::model::Spawner> = (0..60)
+            .map(|i| spawner(&format!("npc{i}"), &format!("spn.npc{i}")))
+            .collect();
+        spawners.insert(7, spawner("plc_b", "plc.b"));
+        spawners.insert(30, spawner("plc_a", "plc.a"));
+        // The same spawner again gives no second look.
+        spawners.push(spawners[3].clone());
+        let read = |s: &viewer::model::Spawner| format!("look of {}", s.fqn);
+        let mut old = std::collections::HashMap::new();
+        for s in &spawners {
+            old.entry(crate::area_stream::spawner_look_key(s))
+                .or_insert_with(|| read(s));
+        }
+        let order = std::sync::Mutex::new(Vec::new());
+        let new = read_each_look(first_of_each_look(&spawners), |s| {
+            order.lock().unwrap().push(s.fqn.clone());
+            read(s)
+        });
+        assert_eq!(new, old);
+        let order = order.into_inner().unwrap();
+        assert_eq!(order.len(), old.len(), "each look is read once");
+        let placeables: Vec<&String> = order.iter().filter(|f| f.starts_with("plc.")).collect();
+        assert_eq!(placeables, ["plc.b", "plc.a"]);
+        assert!(read_each_look(Vec::new(), read).is_empty());
+    }
+
+    #[test]
+    fn work_done_side_by_side_answers_both_results() {
+        let mut left = 1;
+        let mut right = vec![2];
+        let (a, b) = beside(
+            || {
+                left += 1;
+                left
+            },
+            || {
+                right.push(3);
+                right.len()
+            },
+        );
+        assert_eq!((a, b), (2, 2));
     }
 }
