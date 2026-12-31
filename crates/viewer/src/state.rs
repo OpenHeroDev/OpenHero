@@ -1001,7 +1001,7 @@ pub struct AreaMaterials {
     /// name: the props wait, grey, instead of the frame decoding them.
     pub decoding:
         std::collections::HashMap<String, bevy::tasks::Task<crate::materials::DecodedPropMaterial>>,
-    /// Prop materials whose textures the library now holds.
+    /// Prop materials that a worker has decoded for the library.
     pub decoded: std::collections::HashSet<String>,
 }
 
