@@ -276,7 +276,7 @@ gamepad you use.
 | Button | In a window |
 |---|---|
 | D-pad | Moves the marker to the next button. On a slider, left and right change the value. |
-| A | Clicks. Hold A and use the D-pad to carry an item or ability, and let go of A to drop it. |
+| A | Clicks. To move an item or ability, hold A and press the D-pad to pick it up. Then press A again to put it down, or B to cancel. |
 | X | Does what a right click does, such as equipping, using or selling an item. |
 | Y | Opens a list of everything you can do with the item or ability. |
 | B | Closes the window, or goes one step back. |
