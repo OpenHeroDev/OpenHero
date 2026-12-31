@@ -1464,14 +1464,49 @@ pub fn ability_script_plans(
     name: &str,
     weapon: &str,
 ) -> Vec<swtor_combat_data::appearance_script::ScriptPlan> {
-    use fmt_swtor::gom::epp::{ActorRole, ProjectileTrajectory, Who};
-    use swtor_combat_data::appearance_script::{ScriptPlan, Start};
-    use swtor_combat_data::fx::{AppearanceHold, AttachTarget, ResolvedFx};
     let Ok(fields) = catalog.fields_by_name(install, name) else {
         return Vec::new();
     };
     let ability =
         swtor_combat_data::abilities::Ability::from_record(name, &fields).with_effects(source);
+    ability_script_selection(&fields.fields, &ability, source)
+        .into_iter()
+        .filter_map(|(script_name, start, gate)| {
+            let buff = ability.appearances.iter().any(|a| {
+                a.script.eq_ignore_ascii_case(&script_name)
+                    && matches!(
+                        a.origin,
+                        swtor_combat_data::abilities::AppearanceOrigin::AppearanceList {
+                            on_apply: true,
+                            ..
+                        }
+                    )
+            });
+            let role = (start, gate, buff);
+            appearance_script_plan(install, catalog, table, &script_name, role, weapon)
+        })
+        .collect()
+}
+
+/// One appearance script with every effect it can start resolved. `start` and
+/// `gate` say when an ability plays it, and `buff` that it shows an effect the
+/// ability applied. `weapon` is the action table's weapon value of whoever
+/// plays it. `None` when the install has no such script.
+pub fn appearance_script_plan(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    table: Option<&fmt_swtor::aam::ActionTable>,
+    script_name: &str,
+    (start, gate, buff): (
+        swtor_combat_data::appearance_script::Start,
+        Option<swtor_combat_data::appearance_script::Gate>,
+        bool,
+    ),
+    weapon: &str,
+) -> Option<swtor_combat_data::appearance_script::ScriptPlan> {
+    use fmt_swtor::gom::epp::{ActorRole, ProjectileTrajectory, Who};
+    use swtor_combat_data::appearance_script::{ScriptPlan, Start};
+    use swtor_combat_data::fx::{AppearanceHold, AttachTarget, ResolvedFx};
     let role_default_bone = |role: Option<ActorRole>| -> Option<&'static str> {
         match role? {
             ActorRole::CasterPrimaryMelee => Some("fx_saber"),
@@ -1486,195 +1521,177 @@ pub fn ability_script_plans(
         Who::Caster => AttachTarget::Caster,
         Who::Target => AttachTarget::Target,
     };
-    let wanted = ability_script_selection(&fields.fields, &ability, source);
-    let mut plans = Vec::new();
-    for (script_name, start, gate) in wanted {
-        let Ok(sf) = catalog.fields_by_name(install, &script_name) else {
-            continue;
-        };
-        let script = fmt_swtor::gom::epp::read(&sf.fields);
-        let hold = AppearanceHold {
-            known: true,
-            animation: script
-                .actions
-                .iter()
-                .any(|p| p.who == Who::Caster && !p.overlay),
-            projectile: script.effects.iter().any(|o| {
-                o.projectile_speed.is_some_and(|s| s > 0.01)
-                    || o.projectile_constant_time.is_some_and(|t| t > 0.0)
-            }),
-            buff: ability.appearances.iter().any(|a| {
-                a.script.eq_ignore_ascii_case(&script_name)
-                    && matches!(
-                        a.origin,
-                        swtor_combat_data::abilities::AppearanceOrigin::AppearanceList {
-                            on_apply: true,
-                            ..
-                        }
-                    )
-            }),
-        };
-        let rolled_bones: Vec<(String, i64)> = script
-            .rolls
-            .iter()
-            .filter(|r| r.var_name.eq_ignore_ascii_case("varTargetBone"))
-            .flat_map(|r| r.choices.iter().cloned())
-            .collect();
-        let mut effects = Vec::with_capacity(script.effects.len());
-        for fx in &script.effects {
-            let caster_bone = fx
-                .caster_bone
-                .as_deref()
-                .or_else(|| role_default_bone(fx.fx_caster_role));
-            let target_bone = if fx.projectile_trajectory == ProjectileTrajectory::Ground {
-                Some("root")
-            } else {
-                fx.target_bone
-                    .as_deref()
-                    .or_else(|| role_default_bone(fx.fx_target_role))
-            };
-            // An effect slot the script leaves to the default follows the
-            // body the script starts on (inferred).
-            let default_on_target = start != Start::Use;
-            // A sound dummy has no effect graph of its own; it resolves to an
-            // effect that holds only its sound nodes.
-            let resolved = if swtor_world::sfx::is_sound_dummy(&fx.fx) {
-                swtor_combat_data::fx::resolve_sound_dummy(
-                    install,
-                    &fx.fx,
-                    default_on_target,
-                    &fx.params,
-                )
-            } else {
-                swtor_combat_data::fx::resolve_with_params(
-                    install,
-                    &fx.fx,
-                    default_on_target,
-                    &fx.params,
-                )
-            }
-            .or_else(|| {
-                fx.projectile_speed.map(|spd| {
-                    swtor_combat_data::fx::resolve_projectile_fallback(
-                        &fx.fx,
-                        caster_bone.unwrap_or("fx_muzzle"),
-                        target_bone.unwrap_or("vfx_aim01"),
-                        spd,
-                        fx.projectile_arc.unwrap_or(0.0),
-                    )
-                })
-            });
-            let Some(mut resolved) = resolved else {
-                effects.push(None);
-                continue;
-            };
-            resolved.is_looping = fx.is_looping;
-            resolved.appearance_script = script_name.clone();
-            resolved.appearance_hold = hold;
-            if fx.projectile_name.is_some() {
-                resolved.projectile_name = fx.projectile_name.clone();
-            }
-            let fx_lower = fx.fx.to_ascii_lowercase();
-            if fx_lower.contains("blaster")
-                || resolved.emitters.iter().any(|e| {
-                    let en = e.name.to_ascii_lowercase();
-                    en.contains("blaster_bolt") || en.contains("blasterbolt")
-                })
-            {
-                resolved.is_blaster_bolt = true;
-            }
-            if fx.projectile_trajectory == ProjectileTrajectory::Straight {
-                for arc in &mut resolved.arcs {
-                    arc.arc_size = 0.0;
-                }
-                for m in &mut resolved.models {
-                    if let Some(arc) = &mut m.arc {
-                        arc.arc_size = 0.0;
-                    }
-                }
-            }
-            let speed = fx.projectile_speed.filter(|&s| s > 0.01);
-            resolved.dynamic_travel_speed = speed.map(|s| s * 10.0);
-            resolved.fallback_travel_time = fx
-                .projectile_constant_time
-                .or_else(|| speed.map(|s| (12.0 / (s * 10.0)).clamp(0.12, 1.5)));
-            resolved.implicit_bindings = fx.implicit_bindings.clone();
-            resolved.apply_bone_overrides(caster_bone, target_bone);
-            resolved.caster_override = fx.fx_caster.map(map_who);
-            resolved.target_override = fx.fx_target.map(map_who);
-            resolved.on_world = fx.fx_target_role == Some(ActorRole::World);
-            if fx.fx_target == Some(Who::Target) && target_bone.is_none() {
-                resolved.rolled_target_bones = rolled_bones.clone();
-            }
-            effects.push(Some(std::sync::Arc::new(resolved)));
-        }
-        let actor_role_u8 = |r: Option<ActorRole>| -> u8 {
-            match r {
-                Some(ActorRole::Caster) => 3,
-                Some(ActorRole::Target) => 4,
-                _ => 2,
-            }
-        };
-        let carrier = |label: &str| ResolvedFx {
-            name: format!("{label}:{script_name}"),
-            master_name: label.to_string(),
-            master_timeout: 0.5,
-            appearance_script: script_name.clone(),
-            ..Default::default()
-        };
-        let voices = script
-            .voice_cues
-            .iter()
-            .map(|vc| {
-                let evt = if !vc.is_bark {
-                    grunt_event_name(vc.grunt_event)?.to_string()
-                } else {
-                    let cnv = vc.bark_cnv.as_deref()?.trim();
-                    let line = vc.bark_line?;
-                    if cnv.is_empty() || line <= 0 {
-                        return None;
-                    }
-                    viewer_talk::background::bark_event(cnv, line)
-                };
-                let always_play = vc.always_play_sound || vc.bark_broadcast_filter == Some(1);
-                let mut f = carrier("voice");
-                f.voice_cues
-                    .push((evt, 0.0, actor_role_u8(vc.actor), always_play));
-                Some(std::sync::Arc::new(f))
-            })
-            .collect();
-        let weapons = script
-            .weapon_events
-            .iter()
-            .map(|we| {
-                let mut f = carrier("weapon");
-                f.weapon_events.push((we.kind, 0.0));
-                Some(std::sync::Arc::new(f))
-            })
-            .collect();
-        let action_clips = script
+    let sf = catalog.fields_by_name(install, script_name).ok()?;
+    let script = fmt_swtor::gom::epp::read(&sf.fields);
+    let hold = AppearanceHold {
+        known: true,
+        animation: script
             .actions
             .iter()
-            .map(|a| match table {
-                Some(t) if a.who == Who::Caster && !a.overlay => {
-                    action_choices(t, &a.action, weapon)
-                }
-                _ => Vec::new(),
+            .any(|p| p.who == Who::Caster && !p.overlay),
+        projectile: script.effects.iter().any(|o| {
+            o.projectile_speed.is_some_and(|s| s > 0.01)
+                || o.projectile_constant_time.is_some_and(|t| t > 0.0)
+        }),
+        buff,
+    };
+    let rolled_bones: Vec<(String, i64)> = script
+        .rolls
+        .iter()
+        .filter(|r| r.var_name.eq_ignore_ascii_case("varTargetBone"))
+        .flat_map(|r| r.choices.iter().cloned())
+        .collect();
+    let mut effects = Vec::with_capacity(script.effects.len());
+    for fx in &script.effects {
+        let caster_bone = fx
+            .caster_bone
+            .as_deref()
+            .or_else(|| role_default_bone(fx.fx_caster_role));
+        let target_bone = if fx.projectile_trajectory == ProjectileTrajectory::Ground {
+            Some("root")
+        } else {
+            fx.target_bone
+                .as_deref()
+                .or_else(|| role_default_bone(fx.fx_target_role))
+        };
+        // An effect slot the script leaves to the default follows the
+        // body the script starts on (inferred).
+        let default_on_target = start != Start::Use;
+        // A sound dummy has no effect graph of its own; it resolves to an
+        // effect that holds only its sound nodes.
+        let resolved = if swtor_world::sfx::is_sound_dummy(&fx.fx) {
+            swtor_combat_data::fx::resolve_sound_dummy(
+                install,
+                &fx.fx,
+                default_on_target,
+                &fx.params,
+            )
+        } else {
+            swtor_combat_data::fx::resolve_with_params(
+                install,
+                &fx.fx,
+                default_on_target,
+                &fx.params,
+            )
+        }
+        .or_else(|| {
+            fx.projectile_speed.map(|spd| {
+                swtor_combat_data::fx::resolve_projectile_fallback(
+                    &fx.fx,
+                    caster_bone.unwrap_or("fx_muzzle"),
+                    target_bone.unwrap_or("vfx_aim01"),
+                    spd,
+                    fx.projectile_arc.unwrap_or(0.0),
+                )
             })
-            .collect();
-        plans.push(ScriptPlan {
-            name: script_name.clone(),
-            start,
-            script,
-            effects,
-            voices,
-            weapons,
-            caster_weapons: script_weapon_slots(weapon),
-            gate,
-            action_clips,
         });
+        let Some(mut resolved) = resolved else {
+            effects.push(None);
+            continue;
+        };
+        resolved.is_looping = fx.is_looping;
+        resolved.appearance_script = script_name.to_string();
+        resolved.appearance_hold = hold;
+        if fx.projectile_name.is_some() {
+            resolved.projectile_name = fx.projectile_name.clone();
+        }
+        let fx_lower = fx.fx.to_ascii_lowercase();
+        if fx_lower.contains("blaster")
+            || resolved.emitters.iter().any(|e| {
+                let en = e.name.to_ascii_lowercase();
+                en.contains("blaster_bolt") || en.contains("blasterbolt")
+            })
+        {
+            resolved.is_blaster_bolt = true;
+        }
+        if fx.projectile_trajectory == ProjectileTrajectory::Straight {
+            for arc in &mut resolved.arcs {
+                arc.arc_size = 0.0;
+            }
+            for m in &mut resolved.models {
+                if let Some(arc) = &mut m.arc {
+                    arc.arc_size = 0.0;
+                }
+            }
+        }
+        let speed = fx.projectile_speed.filter(|&s| s > 0.01);
+        resolved.dynamic_travel_speed = speed.map(|s| s * 10.0);
+        resolved.fallback_travel_time = fx
+            .projectile_constant_time
+            .or_else(|| speed.map(|s| (12.0 / (s * 10.0)).clamp(0.12, 1.5)));
+        resolved.implicit_bindings = fx.implicit_bindings.clone();
+        resolved.apply_bone_overrides(caster_bone, target_bone);
+        resolved.caster_override = fx.fx_caster.map(map_who);
+        resolved.target_override = fx.fx_target.map(map_who);
+        resolved.on_world = fx.fx_target_role == Some(ActorRole::World);
+        if fx.fx_target == Some(Who::Target) && target_bone.is_none() {
+            resolved.rolled_target_bones = rolled_bones.clone();
+        }
+        effects.push(Some(std::sync::Arc::new(resolved)));
     }
-    plans
+    let actor_role_u8 = |r: Option<ActorRole>| -> u8 {
+        match r {
+            Some(ActorRole::Caster) => 3,
+            Some(ActorRole::Target) => 4,
+            _ => 2,
+        }
+    };
+    let carrier = |label: &str| ResolvedFx {
+        name: format!("{label}:{script_name}"),
+        master_name: label.to_string(),
+        master_timeout: 0.5,
+        appearance_script: script_name.to_string(),
+        ..Default::default()
+    };
+    let voices = script
+        .voice_cues
+        .iter()
+        .map(|vc| {
+            let evt = if !vc.is_bark {
+                grunt_event_name(vc.grunt_event)?.to_string()
+            } else {
+                let cnv = vc.bark_cnv.as_deref()?.trim();
+                let line = vc.bark_line?;
+                if cnv.is_empty() || line <= 0 {
+                    return None;
+                }
+                viewer_talk::background::bark_event(cnv, line)
+            };
+            let always_play = vc.always_play_sound || vc.bark_broadcast_filter == Some(1);
+            let mut f = carrier("voice");
+            f.voice_cues
+                .push((evt, 0.0, actor_role_u8(vc.actor), always_play));
+            Some(std::sync::Arc::new(f))
+        })
+        .collect();
+    let weapons = script
+        .weapon_events
+        .iter()
+        .map(|we| {
+            let mut f = carrier("weapon");
+            f.weapon_events.push((we.kind, 0.0));
+            Some(std::sync::Arc::new(f))
+        })
+        .collect();
+    let action_clips = script
+        .actions
+        .iter()
+        .map(|a| match table {
+            Some(t) if a.who == Who::Caster && !a.overlay => action_choices(t, &a.action, weapon),
+            _ => Vec::new(),
+        })
+        .collect();
+    Some(ScriptPlan {
+        name: script_name.to_string(),
+        start,
+        script,
+        effects,
+        voices,
+        weapons,
+        caster_weapons: script_weapon_slots(weapon),
+        gate,
+        action_clips,
+    })
 }
 
 /// The clips a caster action can play, in order of preference: the clip the
@@ -4107,28 +4124,32 @@ pub fn spawn_enemy(
             ..Default::default()
         },
     );
-    let dressed =
-        match viewer::appearance::appearance_for_record(install, &builder.catalog, &record) {
-            Ok(appearance) => {
-                step("read the look");
-                dress_unit(
-                    &mut commands,
-                    g,
-                    install,
-                    &builder.catalog,
-                    &mut builder.sets,
-                    &mut builder.clip_names,
-                    &mut builder.library,
-                    &mut meshes,
-                    &mut materials,
-                    &mut images,
-                    &record,
-                    &appearance,
-                    id,
-                )
-            }
-            Err(_) => None,
-        };
+    let dressed = match viewer::appearance::appearance_for_record_seeded(
+        install,
+        &builder.catalog,
+        &record,
+        u64::from(id.0),
+    ) {
+        Ok(appearance) => {
+            step("read the look");
+            dress_unit(
+                &mut commands,
+                g,
+                install,
+                &builder.catalog,
+                &mut builder.sets,
+                &mut builder.clip_names,
+                &mut builder.library,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+                &record,
+                &appearance,
+                id,
+            )
+        }
+        Err(_) => None,
+    };
     step("dress");
     if dressed.is_none() {
         g.world.units.retain(|u| u.id != id);
@@ -4370,6 +4391,9 @@ pub fn arm_area_enemies(
                         fid,
                         spawner.position,
                         &pending.queue,
+                        pending_npcs
+                            .as_deref()
+                            .map_or(&[][..], |npcs| npcs.pending.as_slice()),
                         &game,
                         &mut spawner_factions_cache,
                     )
@@ -4381,7 +4405,29 @@ pub fn arm_area_enemies(
                     &record,
                     &mut combat_hydra_cache,
                 );
-            let fights = attitude.0 || forced || is_mission_foe || has_combat_reason;
+            let stages = swtor_world::catalog::spawner_script_from(&source, &spawner)
+                .filter(|id| crate::staged_show::is_show(install, &armory.catalog, *id));
+            // Whom a mission has the player defeat stays peaceful until then.
+            let names = [
+                spawner.fqn.clone(),
+                spawner
+                    .encounter
+                    .as_ref()
+                    .map_or_else(String::new, |e| e.fqn.clone()),
+                record.clone(),
+            ];
+            let mission_target = index.missions().is_some_and(|missions| {
+                names
+                    .iter()
+                    .any(|n| !n.is_empty() && !missions.kills(n).is_empty())
+            });
+            // A character of a staged scene needs a body in the fight, because
+            // the scene's shots and parries go from body to body.
+            let fights = attitude.0
+                || forced
+                || is_mission_foe
+                || has_combat_reason
+                || (stages.is_some() && !mission_target);
             if fights && known.is_none() {
                 let reader = armory.enemy_reader(install.clone());
                 let (record, key) = (record.clone(), cache_key.clone());
@@ -4437,24 +4483,10 @@ pub fn arm_area_enemies(
             pending.forced.remove(&entity);
             pending.faction_overrides.remove(&entity);
             let spec = known.flatten().filter(|_| fights);
-            if !fights {
-                // A target only by its NPC record, or one whose task hasn't
-                // come up: peaceful (talkable) until it does.
-                let names = [
-                    spawner.fqn.clone(),
-                    spawner
-                        .encounter
-                        .as_ref()
-                        .map_or_else(String::new, |e| e.fqn.clone()),
-                    record.clone(),
-                ];
-                if let Some(missions) = index.missions()
-                    && names
-                        .iter()
-                        .any(|n| !n.is_empty() && !missions.kills(n).is_empty())
-                {
-                    pending.dormant.push((entity, spawner.clone(), names));
-                }
+            // A target only by its NPC record, or one whose task hasn't come up:
+            // peaceful (talkable) until it does.
+            if !fights && mission_target {
+                pending.dormant.push((entity, spawner.clone(), names));
             }
             if spec.is_some() && !attitude.0 {
                 info!("foes: {} fights as a combatant", spawner.fqn);
@@ -4716,6 +4748,7 @@ pub fn arm_area_enemies(
                 );
                 let rules = PostRules::new(values, encounter.refill_ms);
                 let first = ledger.arm(id, &post_key, rules, extra + 1);
+                ledger.place(id, spawner.position, stages);
                 // A full encounter has no room for more. Without a limit or a
                 // world encounter, more would come after everyone was defeated.
                 if first && extra + 1 == values.first_wave() && (values.limit.is_some() || respawns)
@@ -4926,6 +4959,7 @@ fn has_opposing_spawner_within_45m(
     faction_id: i64,
     pos: [f32; 3],
     queue: &[(Entity, viewer::model::Spawner)],
+    streaming: &[viewer::model::Spawner],
     game: &Game,
     spawner_factions_cache: &mut std::collections::HashMap<String, Option<i64>>,
 ) -> bool {
@@ -4956,19 +4990,30 @@ fn has_opposing_spawner_within_45m(
         catalog: &armory.catalog,
         install,
     };
-    queue.iter().any(|(_, other)| {
-        if Vec3::from(other.position).distance_squared(pos_v) > max_dist_sq {
-            return false;
-        }
-        let other_faction = *spawner_factions_cache
-            .entry(other.fqn.clone())
-            .or_insert_with(|| {
-                let rec = swtor_combat_data::encounter::posted_record(&source, other).ok()?;
-                let fields = armory.catalog.fields_by_name(install, &rec).ok()?;
-                fmt_swtor::gom::known::Npc::from_fields(&fields).faction
-            });
-        other_faction.is_some_and(opposes)
-    })
+    // Those who are not shown yet count too, or the first of two sides to be
+    // shown would never fight.
+    queue
+        .iter()
+        .map(|(_, other)| other)
+        .chain(streaming)
+        .any(|other| {
+            if other.kind != viewer::model::SpawnerKind::Creature
+                || Vec3::from(other.position).distance_squared(pos_v) > max_dist_sq
+            {
+                return false;
+            }
+            let other_faction = *spawner_factions_cache
+                .entry(match &other.encounter {
+                    Some(e) => format!("{}|{}", e.fqn, e.slot),
+                    None => other.fqn.clone(),
+                })
+                .or_insert_with(|| {
+                    let rec = swtor_combat_data::encounter::posted_record(&source, other).ok()?;
+                    let fields = armory.catalog.fields_by_name(install, &rec).ok()?;
+                    fmt_swtor::gom::known::Npc::from_fields(&fields).faction
+                });
+            other_faction.is_some_and(opposes)
+        })
 }
 
 fn spawner_has_combat_hydra(
@@ -5051,6 +5096,29 @@ fn keep_enemy_spec(
     }
     if let Ok(mut map) = armory.area_enemies.lock() {
         map.insert(key, spec.clone());
+    }
+}
+
+#[cfg(test)]
+impl Armory {
+    /// An armory that knows the game's records and nothing about a fight.
+    pub fn for_scenes(catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>) -> Self {
+        Self {
+            player: Default::default(),
+            foes: Default::default(),
+            practice: Default::default(),
+            tables: Default::default(),
+            keys: Default::default(),
+            actions: None,
+            catalog,
+            factions: Default::default(),
+            area_enemies: Default::default(),
+            encounter_delays: Default::default(),
+            encounter_music: Default::default(),
+            attitudes: Default::default(),
+            fight_levels: Default::default(),
+            area: Default::default(),
+        }
     }
 }
 

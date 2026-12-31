@@ -850,7 +850,7 @@ fn viewer_bodies_fx_shader_keys_and_wgsl_contracts_match_client() {
 
     let proj_wgsl = include_str!("../../viewer_fx/src/projector_decal.wgsl");
     assert!(proj_wgsl.contains("fn eval_hue_4stop("));
-    assert!(proj_wgsl.contains("let layer0_alpha = out.color.a * geom0 * box;"));
+    assert!(proj_wgsl.contains("let layer0_alpha = out.color.a * geom0;"));
     assert!(proj_wgsl.contains("n_proj_raw / n_proj_len"));
 
     let soft_wgsl = include_str!("../../viewer_fx/src/soft_particle.wgsl");
@@ -872,6 +872,48 @@ fn viewer_bodies_fx_shader_keys_and_wgsl_contracts_match_client() {
     // Ensure ProjectorDecalExt / ProjectorDecalUniform carries 4 stops on both layers.
     assert!(std::mem::size_of::<ProjectorDecalUniform>() >= std::mem::size_of::<Vec4>() * 12);
     let _proj_type_check = std::mem::size_of::<ProjectorDecalExt>();
+}
+
+/// An additive projector adds its colour by its alpha. An alpha-blended one
+/// covers what is behind it. The second was once drawn as the first, which made
+/// thin clouds glare.
+#[test]
+fn projectors_keep_their_blend() {
+    use bevy::pbr::MeshPipelineKey;
+    use bevy::render::render_resource::{
+        BlendFactor, BlendState, ColorTargetState, ColorWrites, FragmentState,
+        RenderPipelineDescriptor, TextureFormat, VertexState,
+    };
+
+    for (mesh_key, before, factors) in [
+        (
+            MeshPipelineKey::BLEND_ALPHA,
+            BlendState::ALPHA_BLENDING,
+            (BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha),
+        ),
+        (
+            MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA,
+            BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            (BlendFactor::SrcAlpha, BlendFactor::One),
+        ),
+    ] {
+        let mut made = RenderPipelineDescriptor {
+            vertex: VertexState::default(),
+            fragment: Some(FragmentState {
+                targets: vec![Some(ColorTargetState {
+                    format: TextureFormat::Rgba16Float,
+                    blend: Some(before),
+                    write_mask: ColorWrites::ALL,
+                })],
+                ..default()
+            }),
+            ..default()
+        };
+        ProjectorDecalExt::specialize_blend(&mut made, mesh_key);
+        let blend = made.fragment.unwrap().targets[0].clone().unwrap().blend;
+        let color = blend.unwrap().color;
+        assert_eq!((color.src_factor, color.dst_factor), factors);
+    }
 }
 
 #[test]

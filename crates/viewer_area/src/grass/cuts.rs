@@ -4,9 +4,10 @@
 //!   followed from its last pose to this one. A blade that is only carried cuts
 //!   nothing.
 //! - Where the blade passes low enough over the terrain, the cells of the
-//!   ground under it are cut at the height it passed at. `grass.wgsl` reads the
-//!   cells from one image and leaves out what is above the cut.
-//! - A cut lasts a minute. The shader works out from its time how far the grass
+//!   ground under it are cut at the height it passed at and with the tilt of
+//!   the swing. `grass.wgsl` reads the cells from one image and leaves out what
+//!   is above the cut.
+//! - A cut lasts about a minute. The shader works out from its time how far the grass
 //!   has grown back, so the image is only written when something is cut or
 //!   forgotten.
 //! - The map repeats over the ground. A cut is therefore forgotten once the
@@ -51,6 +52,12 @@ const STEP: f32 = 0.2;
 const MOST_STEPS: usize = 20;
 /// Where along the blade the grass is cut: this many places.
 const PLACES: usize = 7;
+/// The most a cut rises for each metre. This is 45 degrees.
+const STEEPEST: f32 = 1.0;
+/// A swing that goes almost straight down has no side to tilt to. Below this
+/// share of the upright part of its plane's normal, the cut levels out. This is
+/// a swing within about 15 degrees of straight down.
+const UPRIGHT: f32 = 0.26;
 /// A cell is cut again when the blade passes this much lower, in metres.
 const DEEPER: f32 = 0.03;
 /// A blade that moved farther than this in a frame was put somewhere else.
@@ -93,14 +100,16 @@ pub(super) struct Stalk {
 /// How one cell of the ground is cut.
 #[derive(Debug, Clone, Copy)]
 struct Cut {
-    /// The height of the cut in the world, in metres.
+    /// The height of the cut in the world at the cell's middle, in metres.
     height: f32,
+    /// How far the cut rises for each metre along x and z.
+    tilt: Vec2,
     /// When it was made, in seconds since the start.
     at: f64,
 }
 
 impl Cut {
-    /// How high the grass reaches by now.
+    /// How high the grass reaches by now, where it grows back quickest.
     fn top(self, now: f64) -> f32 {
         self.height + cut_growth((now - self.at) as f32)
     }
@@ -110,12 +119,13 @@ impl Cut {
     }
 }
 
-/// What this frame did to one cell: how high the grass reached before, and how
-/// high it is cut.
+/// What this frame did to one cell: how high the grass reached before, how high
+/// it is cut, and how the cut is tilted.
 #[derive(Debug, Clone, Copy)]
 struct Fresh {
     was: f32,
     height: f32,
+    tilt: Vec2,
 }
 
 /// One lightsaber between frames.
@@ -155,7 +165,7 @@ pub struct GrassCuts {
     /// The entity and the mesh that draw the clippings of each kind.
     drawn: HashMap<usize, (Entity, Handle<Mesh>)>,
     fresh: HashMap<IVec2, Fresh>,
-    dirty: Vec<(IVec2, Option<[u16; 2]>)>,
+    dirty: Vec<(IVec2, Option<[u16; 4]>)>,
     /// Where the camera was and the time when cells were last forgotten.
     tidied: Option<(Vec2, f64)>,
     frame: u64,
@@ -195,6 +205,11 @@ impl GrassCuts {
             let at = middle(*cell);
             Vec3::new(at.x, cut.height, at.y)
         })
+    }
+
+    /// How far each cut rises for each metre along x and z.
+    pub fn cut_tilts(&self) -> impl Iterator<Item = Vec2> + '_ {
+        self.cells.values().map(|cut| cut.tilt)
     }
 
     /// Forgets every cut and takes the clippings away.
@@ -247,11 +262,13 @@ impl GrassCuts {
     ) {
         let moved = from.0.distance(to.0).max(from.1.distance(to.1));
         let steps = ((moved / STEP).ceil() as usize).clamp(1, MOST_STEPS);
+        let (hilt_moved, tip_moved) = (to.0 - from.0, to.1 - from.1);
         for step in 1..=steps {
             let t = step as f32 / steps as f32;
             let (hilt, tip) = (from.0.lerp(to.0, t), from.1.lerp(to.1, t));
             for place in 0..PLACES {
-                let p = hilt.lerp(tip, (place + 1) as f32 / PLACES as f32);
+                let along = (place + 1) as f32 / PLACES as f32;
+                let p = hilt.lerp(tip, along);
                 let Some(ground) = area.terrain_y(bevy_to_area(p)) else {
                     continue;
                 };
@@ -259,15 +276,17 @@ impl GrassCuts {
                 if (-CUT_DEEP..=HIGHEST).contains(&above)
                     && (p.xz() - eye).abs().max_element() < KEPT
                 {
-                    let height = (p.y - BELOW).max(ground + CUT_LOWEST);
-                    self.stamp(p.xz(), height, now);
+                    let tilt = tilt_of(tip - hilt, hilt_moved.lerp(tip_moved, along));
+                    let lowest = ground + CUT_LOWEST;
+                    self.stamp(p.xz(), p.y - BELOW, tilt, lowest, now);
                 }
             }
         }
     }
 
-    /// Cuts the cells within [`REACH`] of `at` down to `height`.
-    fn stamp(&mut self, at: Vec2, height: f32, now: f64) {
+    /// Cuts the cells within [`REACH`] of `at` down to a plane that is `level`
+    /// high there and rises by `tilt`, but not below `lowest`.
+    fn stamp(&mut self, at: Vec2, level: f32, tilt: Vec2, lowest: f32, now: f64) {
         let (low, high) = (cut_cell(at - REACH), cut_cell(at + REACH));
         for y in low.y..=high.y {
             for x in low.x..=high.x {
@@ -275,6 +294,7 @@ impl GrassCuts {
                 if middle(cell).distance_squared(at) > REACH * REACH {
                     continue;
                 }
+                let height = (level + tilt.dot(middle(cell) - at)).max(lowest);
                 let was = match self.cells.get(&cell) {
                     Some(cut) if !cut.over(now) => cut.top(now),
                     _ => f32::INFINITY,
@@ -282,11 +302,10 @@ impl GrassCuts {
                 if height > was - DEEPER {
                     continue;
                 }
-                self.cells.insert(cell, Cut { height, at: now });
-                self.fresh
-                    .entry(cell)
-                    .and_modify(|fresh| fresh.height = height)
-                    .or_insert(Fresh { was, height });
+                let at = now;
+                self.cells.insert(cell, Cut { height, tilt, at });
+                let was = self.fresh.get(&cell).map_or(was, |fresh| fresh.was);
+                self.fresh.insert(cell, Fresh { was, height, tilt });
             }
         }
     }
@@ -360,6 +379,19 @@ impl GrassCuts {
         }
         self.clippings.retain(|c| c.age < CLIPPING_SECS);
     }
+}
+
+/// How far the cut of a blade that points along `blade` and moves along `moved`
+/// rises for each metre along x and z. It lies in the plane of the swing.
+fn tilt_of(blade: Vec3, moved: Vec3) -> Vec2 {
+    let across = blade.normalize_or_zero().cross(moved.normalize_or_zero());
+    // A blade that moves along its own length sweeps no plane.
+    let Some(normal) = across.try_normalize().filter(|_| across.length() > 0.05) else {
+        return Vec2::ZERO;
+    };
+    let up = normal.y.abs();
+    let slope = -normal.xz() * normal.y.signum() / up.max(0.001);
+    slope.clamp_length_max(STEEPEST) * (up / UPRIGHT).min(1.0)
 }
 
 /// The middle of a cell on the ground plane, in metres.
@@ -476,7 +508,7 @@ pub fn cut(
         state.dirty.extend(
             fresh
                 .iter()
-                .map(|(cell, f)| (*cell, Some(cut_texel(f.height, clock)))),
+                .map(|(cell, f)| (*cell, Some(cut_texel(f.height, f.tilt, clock)))),
         );
         let swing = (tip - from.1) / dt;
         let mut added = 0;
@@ -488,14 +520,16 @@ pub fn cut(
             }
             for stalk in stalks {
                 let foot = Vec3::from(stalk.blade.foot.to_array());
-                let Some(hit) = fresh.get(&cut_cell(foot.xz())) else {
+                let cell = cut_cell(foot.xz());
+                let Some(mut hit) = fresh.get(&cell).copied() else {
                     continue;
                 };
+                hit.height += hit.tilt.dot(foot.xz() - middle(cell));
                 if added >= MOST_NEW || state.clippings.len() >= MOST_CLIPPINGS {
                     break 'chunks;
                 }
                 let before = state.clippings.len();
-                state.throw(stalk, &field.kinds[stalk.kind], *hit, swing);
+                state.throw(stalk, &field.kinds[stalk.kind], hit, swing);
                 added += state.clippings.len() - before;
             }
         }
@@ -551,6 +585,7 @@ const _: () = assert!(CUT_RANGE < KEPT);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use viewer::grass::CUT_QUICK_SECS;
 
     /// Flat ground at `height`, 32 m wide.
     fn ground(height: f32) -> Collision {
@@ -582,8 +617,50 @@ mod tests {
             assert!((at.y - level - 0.4).abs() < 0.001, "{at}");
             assert!(at.xz().length() < 1.0 + REACH + 0.01, "{at}");
         }
+        assert!(cuts.cut_tilts().all(|tilt| tilt.length() < 0.001));
         // Behind the hilt nothing is cut.
         assert!(!cuts.cells.contains_key(&cut_cell(Vec2::new(-0.6, -0.6))));
+    }
+
+    #[test]
+    fn a_cut_has_the_tilt_of_the_swing() {
+        // The blade points along z and moves along x, up by `rise` a metre.
+        let swing = |rise: f32| tilt_of(Vec3::Z, Vec3::new(1.0, rise, 0.0));
+        for rise in [0.0, 0.3, -0.3, 0.9] {
+            assert!(swing(rise).abs_diff_eq(Vec2::new(rise, 0.0), 0.001));
+            // The way back lies in the same plane.
+            let back = tilt_of(Vec3::Z, Vec3::new(-1.0, -rise, 0.0));
+            assert!(back.abs_diff_eq(swing(rise), 0.001));
+        }
+        // A blade that points down tilts the cut as much as its path does.
+        let down = tilt_of(Vec3::new(0.0, -0.5, 1.0), Vec3::X);
+        assert!(down.abs_diff_eq(Vec2::new(0.0, -0.5), 0.001), "{down}");
+        // Steep swings stop at 45 degrees, and a straight chop cuts level.
+        // Nothing jumps from one side to the other in between.
+        assert!(swing(2.0).abs_diff_eq(Vec2::X, 0.001));
+        assert!(swing(1000.0).length() < 0.01 && swing(-1000.0).length() < 0.01);
+        assert_eq!(tilt_of(Vec3::Z, Vec3::NEG_Y), Vec2::ZERO);
+        // A stab, and a blade that does not move.
+        assert_eq!(tilt_of(Vec3::Z, Vec3::Z), Vec2::ZERO);
+        assert_eq!(tilt_of(Vec3::Z, Vec3::ZERO), Vec2::ZERO);
+    }
+
+    #[test]
+    fn a_diagonal_swing_leaves_one_slanted_plane() {
+        let area = ground(0.0);
+        let mut cuts = GrassCuts::default();
+        let pose = |x: f32| {
+            let hilt = Vec3::new(x, 1.0 + 0.4 * x, 0.0);
+            (hilt, hilt + Vec3::Z)
+        };
+        cuts.sweep(pose(-0.6), pose(0.6), Vec2::ZERO, 0.0, &area);
+        assert!(cuts.len() > 40);
+        for at in cuts.cut_places() {
+            let plane = 1.0 - BELOW + 0.4 * at.x;
+            assert!((at.y - plane.max(CUT_LOWEST)).abs() < 0.001, "{at}");
+        }
+        let slanted = Vec2::new(0.4, 0.0);
+        assert!(cuts.cut_tilts().all(|t| t.abs_diff_eq(slanted, 0.001)));
     }
 
     #[test]
@@ -616,7 +693,7 @@ mod tests {
         assert_eq!(cuts.fresh.len(), all);
         assert!(cuts.fresh.values().all(|f| (f.was - 0.4).abs() < 0.001));
         // Half grown back it reaches 0.2 + 0.625 m.
-        let later = 2.0 + f64::from(CUT_STAYS_SECS + CUT_GROWS_SECS * 0.5);
+        let later = 2.0 + f64::from(CUT_STAYS_SECS + CUT_QUICK_SECS * 0.5);
         sweep(&mut cuts, 0.9, later, &area);
         assert_eq!(cuts.fresh.len(), all);
         assert!(cuts.fresh.values().all(|f| (f.was - 0.825).abs() < 0.01));
@@ -635,7 +712,10 @@ mod tests {
         assert!(cuts.dirty.iter().all(|(_, texel)| texel.is_none()));
         cuts.dirty.clear();
         sweep(&mut cuts, 0.5, 40.0, &area);
-        cuts.tidy(Vec2::ZERO, 101.0);
+        cuts.tidy(
+            Vec2::ZERO,
+            41.0 + f64::from(CUT_STAYS_SECS + CUT_GROWS_SECS),
+        );
         assert_eq!((cuts.len(), cuts.dirty.len()), (0, all));
     }
 
@@ -656,7 +736,11 @@ mod tests {
                 colour: [10, 20, 30],
             },
         };
-        let fresh = |was, height| Fresh { was, height };
+        let fresh = |was, height| Fresh {
+            was,
+            height,
+            tilt: Vec2::ZERO,
+        };
         // The blade is only 0.7 m tall, and a cut above it throws nothing.
         cuts.throw(&stalk, &kind, fresh(f32::INFINITY, 0.8), Vec3::X);
         assert_eq!(cuts.clippings(), 0);

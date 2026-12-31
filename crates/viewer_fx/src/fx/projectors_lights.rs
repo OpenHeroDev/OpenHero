@@ -30,15 +30,12 @@ fn box_falloff(p: &ResolvedProjector, on_surfaces: bool) -> u32 {
 
 const PLACED_BY_BOX: u32 = 4;
 
-/// The projector's box cuts the picture off at its sides without dimming it
-/// toward them.
-const CUT_BY_BOX: u32 = 8;
-
 /// The feather and picture placement of a projector that paints only its own
 /// effect's models. A planar projector throws its picture along its own axis,
 /// so the picture comes from the surface's place in the projector's box. The
 /// clouds of a sky are painted onto a clear dome this way. The other shapes
-/// keep the model's texture coordinates.
+/// keep the model's texture coordinates. On a weapon, their box only picks the
+/// part that is painted, as the picture is often a sheet for several parts.
 fn fx_model_falloff(projection_shape: &str) -> u32 {
     let is = |shape: &str| projection_shape.eq_ignore_ascii_case(shape);
     if is("CYLINDER") {
@@ -47,17 +44,6 @@ fn fx_model_falloff(projection_shape: &str) -> u32 {
         2 | PLACED_BY_BOX
     } else {
         2
-    }
-}
-
-/// The feather of a projector that paints a weapon. The box of a `UVSPACE`
-/// projector only picks the part of the weapon that is painted. Its picture is
-/// often a sheet for several parts, and only one of them is in the box.
-fn weapon_falloff(projection_shape: &str) -> u32 {
-    if projection_shape.eq_ignore_ascii_case("UVSPACE") {
-        2 | CUT_BY_BOX
-    } else {
-        fx_model_falloff(projection_shape)
     }
 }
 
@@ -147,22 +133,12 @@ pub(super) fn spawn_projector_node(
                     fi.sample_at(0.0, period).clamp(0.0, 2.0)
                 })
                 .unwrap_or(1.0);
-            let base_color = if p.additive {
-                let f = (c0[3] * fade0).clamp(0.0, 2.0);
-                Color::srgba(
-                    (c0[0] * f).max(0.0),
-                    (c0[1] * f).max(0.0),
-                    (c0[2] * f).max(0.0),
-                    1.0,
-                )
-            } else {
-                Color::srgba(
-                    c0[0].max(0.0),
-                    c0[1].max(0.0),
-                    c0[2].max(0.0),
-                    (c0[3] * fade0).clamp(0.0, 1.0),
-                )
-            };
+            let base_color = Color::srgba(
+                c0[0].max(0.0),
+                c0[1].max(0.0),
+                c0[2].max(0.0),
+                (c0[3] * fade0).clamp(0.0, 1.0),
+            );
             let p_scrolling = projector_uv_moves([p.u_scroll, p.v_scroll], [p.u_tile, p.v_tile]);
             let (proj_use_hue, [proj_hue0, proj_hue1, proj_hue2, proj_hue3]) = projector_hue_stops(
                 p.hue_stops.as_ref(),
@@ -700,7 +676,8 @@ pub(super) fn spawn_projector_node(
                 u_tile: p.u_tile,
                 v_tile: p.v_tile,
                 is_opaque: false,
-                additive: p.additive,
+                // The blend state adds by the alpha, so the fade stays in it.
+                additive: false,
                 material: None,
                 anim_vfx_material: None,
                 anim_uv_material: None,
@@ -884,7 +861,8 @@ pub(super) fn spawn_projector_node(
                     u_tile: l1.u_tile,
                     v_tile: l1.v_tile,
                     is_opaque: false,
-                    additive: l1.additive,
+                    // The blend state adds by the alpha, so the fade stays in it.
+                    additive: false,
                     material: None,
                     anim_vfx_material: None,
                     anim_uv_material: None,
@@ -1211,22 +1189,12 @@ fn spawn_fx_model_projector(
             fi.sample_at(0.0, period).clamp(0.0, 2.0)
         })
         .unwrap_or(1.0);
-    let base_color = if p.additive {
-        let f = (c0[3] * fade0).clamp(0.0, 2.0);
-        Color::srgba(
-            (c0[0] * f).max(0.0),
-            (c0[1] * f).max(0.0),
-            (c0[2] * f).max(0.0),
-            1.0,
-        )
-    } else {
-        Color::srgba(
-            c0[0].max(0.0),
-            c0[1].max(0.0),
-            c0[2].max(0.0),
-            (c0[3] * fade0).clamp(0.0, 1.0),
-        )
-    };
+    let base_color = Color::srgba(
+        c0[0].max(0.0),
+        c0[1].max(0.0),
+        c0[2].max(0.0),
+        (c0[3] * fade0).clamp(0.0, 1.0),
+    );
     let (f_edge0, f_face0) = projector_fresnel(
         p.fresnel_edge.as_ref(),
         p.fresnel_facing.as_ref(),
@@ -1311,11 +1279,7 @@ fn spawn_fx_model_projector(
             is_additive: u32::from(p.additive),
             intensity: ci0,
             project_two_sided: u32::from(p.project_two_sided),
-            box_falloff: if weapon.is_some() {
-                weapon_falloff(&p.projection_shape)
-            } else {
-                fx_model_falloff(&p.projection_shape)
-            },
+            box_falloff: fx_model_falloff(&p.projection_shape),
             use_hue_ramp: use_hue,
             has_layer1: u32::from(l1_opt.is_some()),
             hue0: h0,
@@ -1420,7 +1384,8 @@ fn spawn_fx_model_projector(
             u_tile: 1.0,
             v_tile: 1.0,
             is_opaque: true,
-            additive: p.additive,
+            // The blend state adds by the alpha, so the fade stays in it.
+            additive: false,
             material: None,
             anim_vfx_material: None,
             anim_uv_material: None,
@@ -1811,7 +1776,7 @@ mod tests {
         assert_eq!(*layers, RenderLayers::layer(PREVIEW));
         let materials = world.resource::<Assets<ProjectorDecalMaterial>>();
         let look = &materials.get(&material.0).unwrap().extension;
-        assert_eq!(look.box_falloff, 2 | CUT_BY_BOX);
+        assert_eq!(look.box_falloff, 2);
         assert_eq!(look.angle0, Vec4::ZERO);
         // The box is in the right hand.
         let hand = look.world_to_proj.transform_point3(Vec3::X);

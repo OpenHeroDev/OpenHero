@@ -267,6 +267,20 @@ In the retail client, these 40 commands are executed client-side by the Hydra pr
 | `Space Combat VO Line` | VO line key | Plays a voice-over line in space rail-shooter mode. Explicitly out of scope until space combat exists. |
 | `Space Combat Change Spacedust` | Spacedust parameter | Changes starfield dust speed/style in space rail-shooter mode. Explicitly out of scope until space combat exists. |
 
+### 6.1 Staged Scenes of Spawners
+
+A spawner can give its NPC a script. 5,654 spawners of the game have one, and there are 3,833 different scripts. Each row of a spawner names its own script.
+
+OpenHero runs only the groups of these scripts that stage a scene. Such a group uses no commands other than `Set Target`, `Play Appearance`, `Set Callback Timer`, `Wait` and `Clear Actions`, and no condition other than `Is In Combat`. 501 scripts have such groups. The events `On Spawn`, `On Enter Idle` and `On Timer Callback` start them. All other groups of spawner scripts do not run yet.
+
+- Every NPC has its own timers and targets.
+- `Set Target` can name a placed object by the words its author gave it. The script's toolbox links these words to the object's id in the area's room.
+- A target can be a placeable without a body. The shot then flies to its place.
+- Real combat ends the scene. The scene starts over once the fight has ended.
+- Nobody takes damage from a scene.
+
+These points are inferred. A shot at a place aims 1.2 m above the ground. The NPC turns to its target before it plays an appearance. An NPC draws its weapon when the appearance launches a projectile or plays a combat animation. An NPC more than 120 m from the player keeps its timers but plays nothing.
+
 ## 7. State Commands
 
 In the retail game, these commands run on the server and mutate world, quest, NPC, inventory, or player state.

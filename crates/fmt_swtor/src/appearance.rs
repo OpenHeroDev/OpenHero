@@ -103,7 +103,7 @@ pub const SLOT_TYPES: [&str; 22] = [
 /// `appAppearanceSlotType`: the slot a slot entry describes.
 const SLOT_TYPE: u64 = 4611686031694070054;
 /// `appAppearanceSlotModelID`: the model id in a slot.
-const SLOT_MODEL: u64 = 4611686031694070055;
+pub const SLOT_MODEL: u64 = 4611686031694070055;
 /// `appAppearanceSlotMaterialIndex`: the material index in a slot.
 const SLOT_MATERIAL: u64 = 4611686031694070056;
 /// `appAppearanceSlotAttachments`: the attachment indices in a slot.
@@ -160,47 +160,66 @@ pub struct Appearance {
 
 impl Appearance {
     /// Reads an `npp.` record's fields. Slot entries may be embedded
-    /// objects or references `lookup` can resolve.
+    /// objects or references `lookup` can resolve. A slot that lists several
+    /// entries to choose from gives the first one that is not empty.
     pub fn read(fields: &Fields, lookup: &dyn Names) -> Result<Self, String> {
+        Self::read_seeded(fields, lookup, None)
+    }
+
+    /// As [`Appearance::read`], for one character among many that share the
+    /// record. A slot that lists several entries gives one of them, and `seed`
+    /// says which. Every slot chooses on its own, and every entry is as likely
+    /// as the others. An empty entry leaves the slot empty. The same seed
+    /// always gives the same look.
+    pub fn read_seeded(
+        fields: &Fields,
+        lookup: &dyn Names,
+        seed: Option<u64>,
+    ) -> Result<Self, String> {
         let value = field(&fields.fields, BODY_TYPE)
             .ok_or_else(|| "appearance has no body type".to_string())?;
         let body_type = body_type(value, lookup)
             .ok_or_else(|| format!("appearance body type {value:?} is not a name"))?;
+        let read_entry = |key: Option<&Value>, entry: &Value| match entry {
+            Value::Object(fields) => read_slot(fields, key, lookup),
+            Value::Ref(id) | Value::Ref2(id) => read_slot(&referenced(lookup, *id)?, key, lookup),
+            Value::Int(id) | Value::Enum(id) => {
+                let id = u64::try_from(*id).map_err(|_| "negative slot reference")?;
+                read_slot(&referenced(lookup, id)?, key, lookup)
+            }
+            other => Err(format!("appearance slot is {other:?}")),
+        };
+        let mut slots = vec![];
         // A record holds either the slot list or the slot map. The list's
         // entries name their own slot type; the map's keys do.
-        let mut entries: Vec<(Option<&Value>, &Value)> = vec![];
         if let Some(value) = field(&fields.fields, SLOT_LIST) {
             let items =
                 list(value).ok_or_else(|| "appearance slot list is not a list".to_string())?;
-            entries.extend(items.iter().map(|entry| (None, entry)));
+            for entry in items {
+                slots.extend(read_entry(None, entry)?);
+            }
         } else if let Some(Value::Map(map)) = field(&fields.fields, SLOT_MAP) {
-            for (key, value) in map {
+            for (at, (key, value)) in map.iter().enumerate() {
                 // The map also holds a few entries keyed by large numbers
                 // with empty text; they are not slots.
-                let Some(items) = list(value) else {
+                let Some(items) = list(value).filter(|items| !items.is_empty()) else {
                     continue;
                 };
-                entries.extend(items.iter().map(|entry| (Some(key), entry)));
+                if let Some(seed) = seed {
+                    let slot = number(key).map_or(at as u64, |n| n as u64);
+                    let entry = &items[pick(seed, slot, items.len())];
+                    slots.extend(read_entry(Some(key), entry)?);
+                    continue;
+                }
+                for entry in items {
+                    if let Some(slot) = read_entry(Some(key), entry)? {
+                        slots.push(slot);
+                        break;
+                    }
+                }
             }
         } else {
             return Err("appearance has no slot list".to_string());
-        }
-        let mut slots = vec![];
-        for (key, entry) in entries {
-            let slot = match entry {
-                Value::Object(fields) => read_slot(fields, key, lookup)?,
-                Value::Ref(id) | Value::Ref2(id) => {
-                    read_slot(&referenced(lookup, *id)?, key, lookup)?
-                }
-                Value::Int(id) | Value::Enum(id) => {
-                    let id = u64::try_from(*id).map_err(|_| "negative slot reference")?;
-                    read_slot(&referenced(lookup, id)?, key, lookup)?
-                }
-                other => return Err(format!("appearance slot is {other:?}")),
-            };
-            if let Some(slot) = slot {
-                slots.push(slot);
-            }
         }
         Ok(Self { body_type, slots })
     }
@@ -214,6 +233,16 @@ impl Appearance {
     pub fn head(&self) -> Option<&Slot> {
         self.slot("head")
     }
+}
+
+/// Which of `count` choices the character with the number `seed` gets for its
+/// choice number `choice`. Every choice of a character is independent of its
+/// others. `count` must not be 0.
+pub fn pick(seed: u64, choice: u64, count: usize) -> usize {
+    let mut z = seed ^ choice.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) % count as u64) as usize
 }
 
 fn referenced(lookup: &dyn Names, id: u64) -> Result<Vec<Field>, String> {
@@ -2247,6 +2276,61 @@ mod tests {
         assert_eq!(names, ["boot", "head"]);
         assert_eq!(appearance.head().unwrap().model, 1024446);
         assert_eq!(appearance.head().unwrap().material, Some(1583115));
+    }
+
+    /// A record with `heads` to choose from in its head slot, and `hairs` in
+    /// its hair slot. A model of 0 is an empty entry.
+    fn pooled(heads: &[i64], hairs: &[i64]) -> Fields {
+        let entries = |models: &[i64]| {
+            let entry = |m: &i64| Value::Object(vec![field(SLOT_MODEL, Value::Int(*m))]);
+            Value::List(models.iter().map(entry).collect())
+        };
+        Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![
+                field(BODY_TYPE, Value::Str("bmn".into())),
+                field(
+                    SLOT_MAP,
+                    Value::Map(vec![
+                        (Value::Enum(11), entries(hairs)),
+                        (Value::Enum(14), entries(heads)),
+                    ]),
+                ),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_slot_with_a_pool_gives_one_entry() {
+        struct NoNames;
+        impl Names for NoNames {}
+        let record = pooled(&[1, 2, 3], &[0, 7, 8]);
+        // Without a seed it is the first entry that is not empty.
+        let plain = Appearance::read(&record, &NoNames).unwrap();
+        let models: Vec<u32> = plain.slots.iter().map(|s| s.model).collect();
+        assert_eq!(models, [7, 1]);
+        let (mut heads, mut hairs, mut looks) = (
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+        );
+        for seed in 0..200 {
+            let read = || Appearance::read_seeded(&record, &NoNames, Some(seed)).unwrap();
+            let look = read();
+            assert_eq!(look, read());
+            assert_eq!(look.slots.iter().filter(|s| s.slot == "head").count(), 1);
+            assert!(look.slots.iter().filter(|s| s.slot == "hair").count() <= 1);
+            let model = |slot| look.slot(slot).map(|s| s.model);
+            heads.insert(model("head"));
+            hairs.insert(model("hair"));
+            looks.insert((model("head"), model("hair")));
+        }
+        assert_eq!(heads, [Some(1), Some(2), Some(3)].into());
+        // The empty entry is a choice too.
+        assert_eq!(hairs, [None, Some(7), Some(8)].into());
+        // The slots choose on their own, so every pair comes up.
+        assert_eq!(looks.len(), 9);
     }
 
     #[test]

@@ -195,6 +195,8 @@ mod lamp_snapshot;
 mod mission_markers;
 mod perf_overlay;
 mod portrait;
+#[cfg(test)]
+mod sky_render_tests;
 mod spawner;
 mod story;
 use swtor_prep::combat::Refused;
@@ -890,6 +892,16 @@ fn main() {
             .before(bevy::light::SimulationLightSystems::CheckLightVisibility),
     )
     .add_systems(Update, sync.in_set(Stage::World))
+    // The scenes that characters stage, before the bodies and the effects.
+    .init_resource::<viewer_combat::staged_show::StagedShows>()
+    .add_systems(
+        Update,
+        viewer_combat::staged_show::play_shows
+            .before(sync)
+            .in_set(Stage::World)
+            .run_if(not(resource_exists::<AreaLoad>))
+            .run_if(not(resource_exists::<Picking>)),
+    )
     .add_systems(
         Update,
         combat_input::update_interact_target

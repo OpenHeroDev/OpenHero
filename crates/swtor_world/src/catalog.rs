@@ -1423,6 +1423,18 @@ pub fn spawner_fields_from(
     fields_by_spawner_name(source, fqn)
 }
 
+/// The script a spawner gives the NPC it spawns, by its record id. Each row of
+/// the spawner names its own, so this is the one of the row that was chosen
+/// for this place ([`entity_rows`]).
+pub fn spawner_script_from(source: &dyn PrototypeSource, spawner: &Spawner) -> Option<u64> {
+    let fields = spawner_rows_fields_from(source, spawner).ok()?;
+    let rows = entity_rows(&fields, spawner)?;
+    let row = rows.first()?;
+    object_field(row, fmt_swtor::gom::known::SPN_HYDRA_SCRIPT)
+        .and_then(as_id)
+        .filter(|id| *id != 0)
+}
+
 /// The records a spawner's rows spawn, by name, in row order: `npc.`
 /// records for a creature spawner and `plc.` records for a placeable one.
 /// A spawner record itself holds no appearance or conversation; the record

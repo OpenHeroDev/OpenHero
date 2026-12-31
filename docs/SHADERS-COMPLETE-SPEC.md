@@ -964,11 +964,11 @@ The hue ramp is a four-stop piecewise linear ramp driven by the texture luminanc
 
 `Projection_StaticCube_Planar_ADD`, `_ALPHABLEND`, and `_MULT` use a triplanar static cube for layer 0 and a planar layer for layer 1.
 
-`AdditiveProjection` uses one planar layer and adds it to the scene with the additive blend. It writes the alpha to the second output.
+`AdditiveProjection` uses one planar layer and adds it to the scene with the additive blend. The alpha scales the colour it adds.
 
-Each layer carries a colour and an alpha. The alpha is the texture alpha times the layer colour alpha times the layer's geometric weight, which is the edge box, the normal falloff and the angle falloff multiplied. The colour carries that same weight and the layer intensity as well.
+Each layer carries a colour and an alpha. The alpha is the texture alpha times the layer colour alpha times the layer's geometric weight, which is the edge box, the normal falloff and the angle falloff multiplied. The colour carries the layer intensity. In the `_ADD` and `_ALPHABLEND` variants the colour carries the geometric weight as well. In the `_MULT` variants and the single-layer effects only the alpha carries it.
 
-The `_ADD` variants add the two weighted layers and clip when the summed luminance is below `1/128`:
+The `_ADD` variants add the two weighted layers, alpha included, and clip when the summed luminance is below `1/128`:
 
 ```
 out  = layer0 + layer1
@@ -994,7 +994,7 @@ clip  = out.a < 1/128
 
 The discard test therefore belongs to the variant, not to the draw's blend state. Both `_ADD` variants clip on luminance. The other two clip on alpha, and so do the single-layer projection effects, including `AdditiveProjection`.
 
-The draw's blend state comes from the projector's projection type, which is either additive or alpha blend. An additive projector draws with a source factor of one and a destination factor of one, so its shader alpha does not scale its colour and the layer weights are the only fading it gets. An alpha-blend projector draws with a source factor of source alpha and a destination factor of inverse source alpha. The per-layer blend field only chooses which effect variant runs, so the type and the layer blend are two separate settings.
+The draw's blend state comes from the projector's projection type, which is either additive or alpha blend. An additive projector draws with a source factor of source alpha and a destination factor of one, so its shader alpha scales the colour it adds. A two-layer additive projector is therefore weighted twice, once in the colour and once in the alpha. An alpha-blend projector draws with a source factor of source alpha and a destination factor of inverse source alpha. The per-layer blend field only chooses which effect variant runs, so the type and the layer blend are two separate settings.
 
 ## 11. Depth, shadow, and debug effects
 

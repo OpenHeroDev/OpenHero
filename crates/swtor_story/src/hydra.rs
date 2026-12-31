@@ -935,6 +935,28 @@ pub fn read(name: &str, fields: &[Field]) -> Script {
     }
 }
 
+/// The placed objects that a script's toolbox names, by the toolbox's keys. An
+/// action can name one by the words its author gave it, such as `guard north`.
+/// The key is [`fnv1a_64_upper`] of those words. The value is the id that the
+/// object has in the area's room.
+pub fn placed_by_key(fields: &[Field]) -> std::collections::HashMap<i64, u64> {
+    let Some(Value::Map(entries)) = get(fields, TOOLBOX) else {
+        return Default::default();
+    };
+    entries
+        .iter()
+        .filter_map(|(key, entry)| {
+            let (Value::Int(key), Value::Object(entry)) = (key, entry) else {
+                return None;
+            };
+            match get(entry, TOOLBOX_REF) {
+                Some(Value::Ref(id) | Value::Ref2(id)) if *id != 0 => Some((*key, *id)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 impl Script {
     /// A toolbox entry by its full name (a condition's value may name
     /// another variable: `qst.companion.….kira_carsen`).

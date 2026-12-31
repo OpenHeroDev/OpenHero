@@ -907,7 +907,17 @@ impl FxScripts {
             .map(|(id, _)| id);
         let free = game
             .filter(|_| !cue.on_hit && cue.target.is_none())
-            .and_then(|g| viewer_bodies::driven::free_shot(g, cue.caster, cue.ability));
+            .and_then(|g| {
+                viewer_bodies::driven::free_shot(g, cue.caster, cue.ability).or_else(|| {
+                    // A staged scene shoots at a place where nobody stands. Its
+                    // scripts are no abilities of the fight.
+                    let point = cue.ground_pos?;
+                    g.world.ability(cue.ability).is_none().then_some(FreeShot {
+                        point,
+                        surface: false,
+                    })
+                })
+            });
         if cue.on_hit && !matches!(cue.part, HitPart::Effects | HitPart::Looks) {
             // The hit plays the landing itself.
             self.landings.heard_hit(cue.caster, cue.ability);

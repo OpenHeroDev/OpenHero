@@ -520,7 +520,7 @@ pub fn select_groups_with_ctx<'a>(
 
 /// Expands a selected [`hydra::Group`] into `(delay_offset_s, actions)` slices,
 /// preserving per-`ActionBlock` `hydActionTime` offsets and filtering `hydIgnore`.
-fn group_action_slices(group: &hydra::Group) -> Vec<(f32, Vec<Action>)> {
+pub fn group_action_slices(group: &hydra::Group) -> Vec<(f32, Vec<Action>)> {
     if !group.action_blocks.is_empty() {
         return group
             .action_blocks

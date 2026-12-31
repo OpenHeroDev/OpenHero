@@ -15,7 +15,7 @@
 //!
 //! Cuttable Grass, which the game does not have either, works the same way. A
 //! second image ([`CUTS`]) is a map of the ground that says where and when a
-//! lightsaber cut the grass, and how high.
+//! lightsaber cut the grass, how high, and at what tilt.
 
 use std::sync::OnceLock;
 
@@ -162,11 +162,15 @@ pub const CUT_RANGE: f32 = 48.0;
 pub const CUT_LOWEST: f32 = 0.1;
 /// How far below a blade's foot a lightsaber may pass and still cut it.
 pub const CUT_DEEP: f32 = 1.0;
-/// How long a cut blade stays short, how long it then takes to grow back, and
-/// how far it has grown by the end, in seconds and metres.
+/// How long cut grass stays short, how long all of it then takes to grow back,
+/// and how far it has grown by the end, in seconds and metres.
 pub const CUT_STAYS_SECS: f32 = 45.0;
-pub const CUT_GROWS_SECS: f32 = 15.0;
+pub const CUT_GROWS_SECS: f32 = 20.0;
 pub const CUT_GROWS: f32 = 2.5;
+/// The cards of one cut do not grow back together. Each starts up to this many
+/// seconds late, and the quickest takes this many seconds.
+pub const CUT_LATE_SECS: f32 = 6.0;
+pub const CUT_QUICK_SECS: f32 = 10.0;
 /// The batch number of a clipping. The shader draws one where it is put: it
 /// does not sink, sway, bend or get cut.
 pub const LOOSE: u8 = BATCHES as u8;
@@ -179,17 +183,20 @@ pub fn cut_cell(at: Vec2) -> IVec2 {
     (at / CUT_CELL).floor().as_ivec2()
 }
 
-/// How far a cut has grown back `age` seconds after it was made, in metres.
+/// How far the quickest card of a cut has grown back `age` seconds after the
+/// cut was made, in metres.
 pub fn cut_growth(age: f32) -> f32 {
-    let grown = ((age - CUT_STAYS_SECS) / CUT_GROWS_SECS).clamp(0.0, 1.0);
+    let grown = ((age - CUT_STAYS_SECS) / CUT_QUICK_SECS).clamp(0.0, 1.0);
     grown * grown * CUT_GROWS
 }
 
 /// What the shader reads for a cell that was cut at the world height `height`
-/// (metres), `clock` seconds after the shader's clock last started over.
-pub fn cut_texel(height: f32, clock: f32) -> [u16; 2] {
+/// (metres) in its middle, `clock` seconds after the shader's clock last
+/// started over. `tilt` is how far the cut rises for each metre along x and z.
+pub fn cut_texel(height: f32, tilt: Vec2, clock: f32) -> [u16; 4] {
     let height = (height * 100.0).floor() as i32 as u16;
-    [height, (clock * 16.0).floor() as u16 + 1]
+    let [x, z] = (tilt * 1000.0).round().to_array().map(|t| t as i16 as u16);
+    [height, (clock * 16.0).floor() as u16 + 1, x, z]
 }
 
 /// The image for [`CUTS`], with nothing cut.
@@ -201,15 +208,15 @@ pub fn cut_image() -> Image {
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        &[0; 4],
-        TextureFormat::Rg16Uint,
+        &[0; 8],
+        TextureFormat::Rgba16Uint,
         bevy::asset::RenderAssetUsages::default(),
     )
 }
 
 /// Gives the shader the new texels of some cells. `None` is a cell that is
 /// whole. This uploads the image, so call it only when something has changed.
-pub fn write_cuts(images: &mut Assets<Image>, cells: &[(IVec2, Option<[u16; 2]>)]) {
+pub fn write_cuts(images: &mut Assets<Image>, cells: &[(IVec2, Option<[u16; 4]>)]) {
     let Some(mut image) = images.get_mut(&CUTS) else {
         return;
     };
@@ -220,9 +227,9 @@ pub fn write_cuts(images: &mut Assets<Image>, cells: &[(IVec2, Option<[u16; 2]>)
         let at = cell
             .rem_euclid(IVec2::splat(CUT_SIDE as i32))
             .as_usizevec2();
-        let [height, time] = texel.unwrap_or_default().map(u16::to_le_bytes);
-        let start = (at.y * CUT_SIDE + at.x) * 4;
-        data[start..start + 4].copy_from_slice(&[height[0], height[1], time[0], time[1]]);
+        let texel = texel.unwrap_or_default().map(u16::to_le_bytes);
+        let start = (at.y * CUT_SIDE + at.x) * 8;
+        data[start..start + 8].copy_from_slice(texel.as_flattened());
     }
 }
 
@@ -750,12 +757,16 @@ fn swtor_grass_lighting(
             format!("const CUT_STAYS_SECS: f32 = {CUT_STAYS_SECS:?};"),
             format!("const CUT_GROWS_SECS: f32 = {CUT_GROWS_SECS:?};"),
             format!("const CUT_GROWS: f32 = {CUT_GROWS:?};"),
+            format!("const CUT_LATE_SECS: f32 = {CUT_LATE_SECS:?};"),
+            format!("const CUT_QUICK_SECS: f32 = {CUT_QUICK_SECS:?};"),
             format!("const LOOSE: u32 = {LOOSE}u;"),
         ] {
             assert!(shader.contains(&line), "{line}");
         }
         // What shows never repeats inside the range.
         assert!(2.0 * CUT_RANGE < CUT_SIDE as f32 * CUT_CELL);
+        // The last card to start still has time to grow back.
+        assert!(CUT_LATE_SECS + CUT_QUICK_SECS <= CUT_GROWS_SECS);
     }
 
     #[test]
@@ -764,16 +775,21 @@ fn swtor_grass_lighting(
         images.insert(&CUTS, cut_image()).unwrap();
         let cell = cut_cell(Vec2::new(-0.1, 110.0));
         assert_eq!(cell, IVec2::new(-1, 550));
-        let texel = cut_texel(-3.25, 3599.99);
-        assert_eq!(texel, [(65536 - 325) as u16, 57600]);
-        let at = ((550 - 512) * CUT_SIDE + 511) * 4;
+        let texel = cut_texel(-3.25, Vec2::new(0.5, -1.0), 3599.99);
+        assert_eq!(
+            texel,
+            [(65536 - 325) as u16, 57600, 500, (65536 - 1000) as u16]
+        );
+        let at = ((550 - 512) * CUT_SIDE + 511) * 8;
         write_cuts(&mut images, &[(cell, Some(texel))]);
         let read = |images: &Assets<Image>| images.get(&CUTS).unwrap().data.clone().unwrap();
         let data = read(&images);
-        assert_eq!(data[at..at + 2], texel[0].to_le_bytes());
-        assert_eq!(data[at + 2..at + 4], texel[1].to_le_bytes());
+        assert_eq!(
+            data[at..at + 8],
+            *texel.map(u16::to_le_bytes).as_flattened()
+        );
         // The low byte of 57600 is 0.
-        assert_eq!(data.iter().filter(|b| **b != 0).count(), 3);
+        assert_eq!(data.iter().filter(|b| **b != 0).count(), 7);
         write_cuts(&mut images, &[(cell, None)]);
         assert!(read(&images).iter().all(|b| *b == 0));
     }

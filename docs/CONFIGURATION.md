@@ -58,8 +58,10 @@ page of the Addons tab. The others are on the Graphics page:
   SWTOR does not have this option.
 - **Cuttable Grass** lets lightsabers cut terrain grass. Every swing of a lit
   lightsaber within 40 m of the camera cuts the grass where the blade passes. The
-  cut edge glows for about a second, and clippings fly off. The grass stays short
-  for 45 seconds and then grows back over 15 seconds. Bushes, flowers and other
+  cut has the tilt of the swing, up to 45 degrees. A swing that goes almost
+  straight down cuts the grass level. The edge is slightly ragged, and clippings
+  fly off. The grass stays short for 45 seconds and then grows back over 20
+  seconds, some of it sooner than the rest. Bushes, flowers and other
   plants that are separate models stay whole. A cut is forgotten when the camera
   is more than about 50 m away. The option has no effect while Ground Clutter is
   off. It is off by default, and the quality presets do not change it.

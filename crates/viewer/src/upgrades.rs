@@ -93,6 +93,16 @@ pub fn game_alpha_channel_blend(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
+/// Whether a mesh draws with [`AlphaMode::Add`] or [`AlphaMode::Premultiplied`].
+///
+/// The blend modes in a pipeline key are numbers, not flags. Alpha blending is
+/// 3 and premultiplied blending is 1, so `contains` finds the second in the
+/// first.
+pub fn blends_premultiplied(key: bevy::pbr::MeshPipelineKey) -> bool {
+    use bevy::pbr::MeshPipelineKey as Key;
+    key.intersection(Key::BLEND_RESERVED_BITS) == Key::BLEND_PREMULTIPLIED_ALPHA
+}
+
 /// Keeps an effect's opacity out of the frame's alpha.
 ///
 /// The game writes an effect's bloom to a second colour output, and its alpha
@@ -234,6 +244,19 @@ mod tests {
             assert_eq!(made.color, color, "the colour stays");
             assert_eq!(alpha(made.alpha, 0.25, 1.0), left, "{blend:?}");
             assert_eq!(alpha(made.alpha, 1.0, 0.0), 0.0, "{blend:?}");
+        }
+    }
+
+    #[test]
+    fn alpha_blending_is_not_taken_for_adding() {
+        use bevy::pbr::MeshPipelineKey as Key;
+        for (key, added) in [
+            (Key::BLEND_PREMULTIPLIED_ALPHA, true),
+            (Key::BLEND_ALPHA, false),
+            (Key::BLEND_MULTIPLY, false),
+            (Key::BLEND_OPAQUE, false),
+        ] {
+            assert_eq!(blends_premultiplied(key | Key::DEPTH_PREPASS), added);
         }
     }
 

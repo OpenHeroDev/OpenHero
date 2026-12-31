@@ -177,7 +177,9 @@ fn find_vec3(fields: &[Field], id: u64) -> Option<[f32; 3]> {
     })
 }
 
-/// An NPC's appearance, read from the record a spawner's data names.
+/// An NPC's appearance, read from the record a spawner's data names. A record
+/// that lists several looks, or several choices for a slot, gives this
+/// placement one of them ([`Spawner::roll`]).
 pub fn appearance_for_spawner(
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
@@ -186,8 +188,10 @@ pub fn appearance_for_spawner(
     // The spawner's own record holds no appearance. The NPC record its rows
     // spawn does, so each spawned record is tried in row order.
     let mut first_problem = None;
-    for (name, record) in catalog.spawned_records(install, spawner)? {
-        match appearance_of(install, catalog, &record) {
+    let seed = spawner.roll();
+    for (name, mut record) in catalog.spawned_records(install, spawner)? {
+        choose_look(&mut record, seed);
+        match appearance_of(install, catalog, &record, Some(seed)) {
             Ok(appearance) => return Ok(appearance),
             Err(problem) => {
                 first_problem.get_or_insert(format!("{name}: {problem}"));
@@ -197,19 +201,83 @@ pub fn appearance_for_spawner(
     Err(first_problem.unwrap_or_else(|| "spawner spawns no record".to_string()))
 }
 
-/// A record's appearance, by name: `npc.…` or `npp.…`.
+/// A record's appearance, by name: `npc.…` or `npp.…`. Where the record gives
+/// several choices, this is the first of each.
 pub fn appearance_for_record(
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
     name: &str,
 ) -> Result<Appearance, String> {
-    let record = catalog.fields_by_name(install, name)?;
+    record_appearance(install, catalog, name, None)
+}
+
+/// As [`appearance_for_record`], for one character among many that share the
+/// record. `seed` decides which of the record's choices it gets.
+pub fn appearance_for_record_seeded(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    name: &str,
+    seed: u64,
+) -> Result<Appearance, String> {
+    record_appearance(install, catalog, name, Some(seed))
+}
+
+fn record_appearance(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    name: &str,
+    seed: Option<u64>,
+) -> Result<Appearance, String> {
+    let mut record = catalog.fields_by_name(install, name)?;
     if name.starts_with("npp.") {
         let lookup = CatalogLookup { install, catalog };
-        let base = Appearance::read(&record, &lookup)?;
+        let base = Appearance::read_seeded(&record, &lookup, seed)?;
         return Ok(apply_npp_looks(install, name, base));
     }
-    appearance_of(install, catalog, &record)
+    if let Some(seed) = seed {
+        choose_look(&mut record, seed);
+    }
+    appearance_of(install, catalog, &record, seed)
+}
+
+/// The number of the choice between whole looks. The choices of the slots use
+/// the numbers of the slot types, which are small.
+const WHOLE_LOOK: u64 = 0x100;
+
+/// Keeps one of the looks that an `npc.` record lists, and drops the others.
+/// A look is a body, an `npp.` record and weapons. Every look that names an
+/// `npp.` record is as likely as the others. A record with fewer than two of
+/// them stays as it is.
+///
+/// SWTOR's server chooses the look and sends its number, so an even chance is
+/// inferred.
+fn choose_look(record: &mut Fields, seed: u64) {
+    let Some(looks) = record.fields.iter_mut().find_map(|f| match &mut f.value {
+        Value::List(looks) if f.id == NPC_EQUIPMENT => Some(looks),
+        _ => None,
+    }) else {
+        return;
+    };
+    let named: Vec<usize> = looks
+        .iter()
+        .enumerate()
+        .filter(|(_, look)| {
+            matches!(look, Value::Object(fields) if fields.iter().any(|f| {
+                f.id == LOOK_NPP
+                    && match &f.value {
+                        Value::Str(name) => name.starts_with("npp."),
+                        Value::Ref(id) | Value::Ref2(id) => *id != 0,
+                        _ => false,
+                    }
+            }))
+        })
+        .map(|(at, _)| at)
+        .collect();
+    if named.len() < 2 {
+        return;
+    }
+    let chosen = looks.swap_remove(named[appearance::pick(seed, WHOLE_LOOK, named.len())]);
+    *looks = vec![chosen];
 }
 
 /// A record's head, by name: `npc.…` or `npp.…`.
@@ -225,6 +293,8 @@ pub fn head_for_record(
 /// and each entry names a melee item and a ranged item.
 const NPC_EQUIPMENT: u64 = 0x4000_0008_2de6_de61;
 const EQUIP_BODY: u64 = 0x4000_0008_2de6_de58;
+/// The `npp.` record of an entry.
+const LOOK_NPP: u64 = 0x4000_000a_731c_d8bf;
 const EQUIP_MELEE: u64 = 0x4000_0009_f512_9c77;
 const EQUIP_MELEE_OFFHAND: u64 = 0x4000_0009_f512_9c78;
 const EQUIP_RANGED: u64 = 0x4000_0009_f512_9c79;
@@ -378,11 +448,19 @@ pub fn weapon_meshes_for_spawner(
     let Ok(records) = catalog.spawned_records(install, spawner) else {
         return WeaponMeshes::default();
     };
+    let held = |record: &Fields| {
+        let weapons = weapon_meshes_for_record(install, catalog, record, body_type);
+        (weapons.melee.is_some() || weapons.ranged.is_some()).then_some(weapons)
+    };
+    // The weapons belong to the look that `appearance_for_spawner` chose. A
+    // look without any takes those of another look.
+    let seed = spawner.roll();
     records
         .iter()
         .find_map(|(_, record)| {
-            let weapons = weapon_meshes_for_record(install, catalog, record, body_type);
-            (weapons.melee.is_some() || weapons.ranged.is_some()).then_some(weapons)
+            let mut chosen = record.clone();
+            choose_look(&mut chosen, seed);
+            held(&chosen).or_else(|| held(record))
         })
         .unwrap_or_default()
 }
@@ -1700,13 +1778,14 @@ fn appearance_of(
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
     record: &Fields,
+    seed: Option<u64>,
 ) -> Result<Appearance, String> {
     let (name, npp) = npp_record(install, catalog, record)?;
     let lookup = CatalogLookup { install, catalog };
-    let base = Appearance::read(&npp, &lookup).map_err(|e| format!("{name}: {e}"))?;
+    let base = Appearance::read_seeded(&npp, &lookup, seed).map_err(|e| format!("{name}: {e}"))?;
     if let Some(dressed) = dressed_name(&name)
         && let Ok(fields) = catalog.fields_by_name(install, &dressed)
-        && let Ok(appearance) = Appearance::read(&fields, &lookup)
+        && let Ok(appearance) = Appearance::read_seeded(&fields, &lookup, seed)
         && appearance.body_type == base.body_type
     {
         return Ok(apply_npp_looks(install, &dressed, appearance));
@@ -2036,5 +2115,44 @@ mod tests {
         );
         assert_eq!(base_file_of(xml, 7).as_deref(), Some("resources/art/a.dds"));
         assert_eq!(base_file_of(xml, 8), None);
+    }
+
+    #[test]
+    fn a_character_gets_one_of_the_looks_with_a_body() {
+        let look = |name: &str, body: i64| {
+            let field = |id, value| Field { id, kind: 0, value };
+            Value::Object(vec![
+                field(EQUIP_BODY, Value::Int(body)),
+                field(LOOK_NPP, Value::Str(name.into())),
+            ])
+        };
+        let record = |looks: Vec<Value>| Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![Field {
+                id: NPC_EQUIPMENT,
+                kind: 0,
+                value: Value::List(looks),
+            }],
+        };
+        let left = |mut record: Fields, seed| {
+            choose_look(&mut record, seed);
+            let Value::List(looks) = &record.fields[0].value else {
+                panic!("the looks are a list");
+            };
+            looks.clone()
+        };
+        let all = vec![look("npp.a", 1), look("", 2), look("npp.b", 3)];
+        let mut seen = [0, 0];
+        for seed in 0..200 {
+            let kept = left(record(all.clone()), seed);
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept, left(record(all.clone()), seed));
+            seen[usize::from(kept[0] == all[2])] += 1;
+            assert_ne!(kept[0], all[1], "it names no body");
+        }
+        assert!(seen.iter().all(|n| *n > 60), "{seen:?}");
+        // One look stays, along with what else the list holds.
+        assert_eq!(left(record(all[..2].to_vec()), 7), all[..2]);
     }
 }

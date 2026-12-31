@@ -103,10 +103,7 @@ impl MaterialExtension for BlasterBoltExt {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        if !key
-            .mesh_key
-            .contains(MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA)
-        {
+        if !viewer::upgrades::blends_premultiplied(key.mesh_key) {
             viewer::upgrades::effect_alpha_channel_blend(descriptor);
             return Ok(());
         }
