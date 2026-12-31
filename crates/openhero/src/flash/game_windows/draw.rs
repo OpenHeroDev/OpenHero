@@ -20,7 +20,7 @@ use super::{
     Act, Entry, FILTERS, Loose, MENU, OTHER_GROUPS, Page, Part, Pull, Rim, Root, Row, SORTS, Win,
     WindowsState, layout as at, targets,
 };
-use crate::menu_focus::{Axis, MenuList, MenuTarget};
+use crate::menu_focus::{Actions, Axis, MenuList, MenuTarget, symbols};
 use crate::taxi::credits_text;
 
 const WELL: Color = Color::srgba(0.004, 0.012, 0.026, 0.92);
@@ -104,12 +104,53 @@ fn has_junk(inventory: &PlayerInventory) -> bool {
     super::super::vendor::has_junk(inventory)
 }
 
+/// The tooltip of a part. While the gamepad is in use, it names the gamepad's
+/// buttons in place of the mouse's.
 pub(super) fn tip(
     act: Act,
     abilities: &[&Slot],
     vendor: &VendorSession,
     inventory: &PlayerInventory,
 ) -> Option<Tip> {
+    let pad = symbols::pad_in_use();
+    let mut tip = tip_text(act, abilities, vendor, inventory, pad)?;
+    if pad {
+        let lines = pad_lines(act, abilities).into_iter();
+        tip.lines
+            .extend(lines.map(|line| (line, ui_theme::TEXT_HEADER_CYAN)));
+    }
+    Some(tip)
+}
+
+/// What the gamepad's buttons do on a row.
+fn pad_lines(act: Act, abilities: &[&Slot]) -> Vec<String> {
+    let trade = |label: &'static str, drag: bool| Actions {
+        second: Some(label.into()),
+        options: Some("Options".into()),
+        drag,
+        ..default()
+    };
+    let actions = match act {
+        Act::Ability(id) => match abilities.iter().find(|s| s.id == id) {
+            Some(slot) => targets::ability(slot, false).actions,
+            None => return Vec::new(),
+        },
+        Act::Offer(_) => trade("Buy", true),
+        Act::Buyback(_) => trade("Buy back", true),
+        Act::Repair(_) => trade("Repair", false),
+        _ => return Vec::new(),
+    };
+    symbols::tip_lines(&actions)
+}
+
+fn tip_text(
+    act: Act,
+    abilities: &[&Slot],
+    vendor: &VendorSession,
+    inventory: &PlayerInventory,
+    pad: bool,
+) -> Option<Tip> {
+    let mouse = |hint: &'static str| if pad { "" } else { hint };
     Some(match act {
         Act::Ability(id) => {
             let a = &abilities.iter().find(|s| s.id == id)?.ability;
@@ -118,12 +159,14 @@ pub(super) fn tip(
             } else {
                 "Click to use. Drag to a quickbar."
             };
+            let hint = mouse(hint);
             ability_tip(&a.name, &a.description, a.is_passive, a.cooldown, hint)
         }
         Act::Offer(id) => {
             let x = vendor.find_offer(id)?;
             let price = ("Price", i64::from(x.buy_price));
-            let tip = item_tip_with(&x.item, &x.armor_type, None, price, "Right-click to buy");
+            let hint = mouse("Right-click to buy");
+            let tip = item_tip_with(&x.item, &x.armor_type, None, price, hint);
             let mut tip = with_unmet(tip, &inventory.unmet_record(&x.fqn));
             if !x.currency_prices.is_empty() {
                 let line = format!("Also costs {}", prices_text(&x.currency_prices));
@@ -135,7 +178,7 @@ pub(super) fn tip(
             let n = (id & !super::super::vendor::VENDOR_BUYBACK_ID_BASE) as usize;
             let x = vendor.buyback.get(n)?;
             let price = ("Buyback Price", i64::from(x.price));
-            let hint = "Right-click to buy back";
+            let hint = mouse("Right-click to buy back");
             item_tip_with(&x.item, &x.armor_type, None, price, hint)
         }
         Act::Repair(id) => {
@@ -151,7 +194,7 @@ pub(super) fn tip(
                 armour,
                 Some((*now, *most)),
                 price,
-                "Right-click to repair",
+                mouse("Right-click to repair"),
             )
         }
         Act::RepairAll => Tip::plain(

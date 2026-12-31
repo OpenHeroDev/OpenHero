@@ -19,6 +19,7 @@ use super::focus;
 use super::layout as at;
 use super::{Action, Edge, Floating, List, SheetRoot, SheetState, Side, Tab, Typing, Wheel};
 use crate::charselect::{LoadoutState, MAX_LOADOUT_SLOTS, OPEN_LOADOUT_SLOTS};
+use crate::menu_focus::symbols::{self, Role};
 use crate::menu_focus::{Axis, MenuList, MenuTarget, TargetId};
 use crate::portrait::VirtualRoomState;
 use crate::taxi::credits_text;
@@ -2254,8 +2255,41 @@ impl View<'_> {
 
     // --- Over the window ----------------------------------------------------------
 
-    /// What the mouse's place says about itself.
+    /// What the mouse's place, or the gamepad's focus, says about itself.
     pub(super) fn tip(&self, action: Action) -> Option<Tip> {
+        let mut tip = self.tip_text(action)?;
+        if self.pad {
+            let lines = self.pad_lines(action).into_iter();
+            tip.lines
+                .extend(lines.map(|line| (line, ui_theme::TEXT_HEADER_CYAN)));
+        }
+        Some(tip)
+    }
+
+    /// What the gamepad's buttons do here. These lines stand in for the mouse
+    /// hints, which [`View::mouse_hint`] leaves out.
+    fn pad_lines(&self, action: Action) -> Vec<String> {
+        let target = match action {
+            Action::Bag(_) | Action::Gear(_) | Action::Mission(_) => self.slot_target(action),
+            Action::Ability(id) => self
+                .bar
+                .iter()
+                .find(|s| s.id == id)
+                .map(|slot| self.ability_target(slot, false)),
+            Action::OutfitSlot(_) => {
+                let worn = self.slot_target(action);
+                return match worn.and_then(|t| t.actions.second) {
+                    Some(_) => vec![symbols::press_to(Role::Second, "remove this look")],
+                    None => Vec::new(),
+                };
+            }
+            Action::Choice { .. } => return vec![symbols::press_to(Role::Accept, "choose")],
+            _ => None,
+        };
+        target.map_or_else(Vec::new, |t| symbols::tip_lines(&t.actions))
+    }
+
+    fn tip_text(&self, action: Action) -> Option<Tip> {
         let stats = self.sheet;
         let companion = self.state.tab == Tab::Companion;
         let c = &self.companion;
