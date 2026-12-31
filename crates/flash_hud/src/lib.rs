@@ -2451,13 +2451,16 @@ impl FlashHud {
     /// into `MissionsDataProvider` and `MissionTracker`.
     pub fn set_missions(&mut self, owner_id: f64, missions: Vec<panels::MissionEntry>) {
         let prev = self.game.missions();
-        let removed: Vec<Value> = prev
+        let removed: Vec<u32> = prev
             .iter()
-            .filter(|old| !missions.iter().any(|m| m.id == old.id))
-            .flat_map(|old| [Value::Number(f64::from(old.id)), Value::Number(owner_id)])
+            .map(|old| old.id)
+            .filter(|id| !missions.iter().any(|m| m.id == *id))
             .collect();
         if !removed.is_empty() {
-            self.invoke("onRemoveQuests", removed);
+            self.invoke(
+                "onRemoveQuests",
+                panels::build_quest_ids_args(owner_id, removed),
+            );
         }
         let added: Vec<panels::MissionEntry> = missions
             .iter()
@@ -2471,12 +2474,11 @@ impl FlashHud {
                 panels::build_add_quests_args(owner_id, &added),
             );
         }
-        let updated: Vec<Value> = missions
-            .iter()
-            .flat_map(|m| [Value::Number(f64::from(m.id)), Value::Number(owner_id)])
-            .collect();
-        if !updated.is_empty() {
-            self.invoke("onUpdateQuests", updated);
+        if !missions.is_empty() {
+            self.invoke(
+                "onUpdateQuests",
+                panels::build_quest_ids_args(owner_id, missions.iter().map(|m| m.id)),
+            );
         }
         // The tracker keeps its own list: what leaves it is removed, and
         // every tracked mission is sent whole again, which updates the

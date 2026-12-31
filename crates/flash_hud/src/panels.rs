@@ -170,6 +170,15 @@ pub fn build_add_quests_args(owner_id: f64, missions: &[MissionEntry]) -> Vec<Va
     args
 }
 
+/// The arguments of `onRemoveQuests` and `onUpdateQuests`: the missions' owner
+/// once, and then every mission's id.
+pub fn build_quest_ids_args(owner_id: f64, ids: impl IntoIterator<Item = u32>) -> Vec<Value> {
+    std::iter::once(owner_id)
+        .chain(ids.into_iter().map(f64::from))
+        .map(Value::Number)
+        .collect()
+}
+
 /// The quest's icon type, which both lists read as its type: the log's row
 /// (`MissionLogTreeListViewNode.setQuestType`) shows its purple story
 /// highlight for `QUEST_ICON_STORY`, and the tracker picks its icon by it.
@@ -437,6 +446,14 @@ impl CurrencyEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_and_updated_missions_come_after_their_owner() {
+        assert_eq!(
+            build_quest_ids_args(1.0, [70, 71]),
+            [1.0, 70.0, 71.0].map(Value::Number)
+        );
+    }
 
     #[test]
     fn a_tracked_class_mission_reaches_the_tracker_as_parse_tracked_mission_reads_it() {
