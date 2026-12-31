@@ -110,6 +110,15 @@ pub fn read_input(
         if escape && g.flash_prefs_open && !charselect_active && !typing {
             g.flash_prefs_open = false;
         }
+        // The gamepad's menu button closes it too. While the player binds a
+        // button, `typing` is on and the button goes to the binding.
+        if g.flash_prefs_open && !charselect_active && !typing {
+            g.escape |= pads
+                .iter()
+                .flat_map(|pad| pad.digital().get_just_pressed())
+                .filter_map(|b| pad_button(*b))
+                .any(|b| opens_menu(&g.mapper.profiles, b));
+        }
         act(
             g,
             &Frame {
@@ -365,6 +374,17 @@ fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)]) {
             *y *= share;
         }
     }
+}
+
+/// Whether the player's gamepad layout opens the menu with this button alone.
+fn opens_menu(profiles: &[input::Profile], button: input::PadButton) -> bool {
+    let plain = input::Binding {
+        source: Source::Pad(button),
+        when: input::Modifiers::NONE,
+    };
+    profiles
+        .get(input::options::PAD)
+        .is_some_and(|pad| pad.binds.get(&plain) == Some(&Action::Menu))
 }
 
 /// Keys and buttons while the options screen is open: they move through
@@ -11088,6 +11108,23 @@ mod interact_target_tests {
             talker(&mut g, "spn.near", 100);
             cover(&mut g);
             assert_eq!(interact_target(&g, None), None);
+        }
+    }
+
+    #[test]
+    fn only_the_pads_own_menu_button_closes_preferences() {
+        use input::{Modifiers, PadButton, Profile};
+        for pad in [Profile::gamepad(), Profile::gamepad_action()] {
+            let mut profiles = vec![Profile::keyboard_mouse(), pad];
+            assert!(opens_menu(&profiles, PadButton::Start));
+            assert!(!opens_menu(&profiles, PadButton::South));
+            // A player can give the button to something else.
+            profiles[1].bind(
+                Source::Pad(PadButton::Start),
+                Modifiers::NONE,
+                Action::Interact,
+            );
+            assert!(!opens_menu(&profiles, PadButton::Start));
         }
     }
 
