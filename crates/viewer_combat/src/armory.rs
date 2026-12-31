@@ -5996,9 +5996,9 @@ pub fn swap_loadout(
         return;
     }
     // Every built test body carries the old weapon, so all are rebuilt when
-    // next shown; the one on screen is rebuilt now. Despawn the old bodies
-    // after `switch_test_player` so it never queues commands on a despawned
-    // entity.
+    // next shown; the one on screen is rebuilt now. The old bodies
+    // go after `switch_test_player`, so it never queues commands on a despawned
+    // entity. The one on screen stays until its new look can be drawn.
     let mut despawned = Vec::new();
     if let Some(players) = players.as_deref_mut() {
         for slot in &mut players.slots {
@@ -6020,7 +6020,7 @@ pub fn swap_loadout(
         &mut images,
     );
     for old in despawned {
-        commands.entity(old).despawn();
+        viewer::look_swap::let_go(&mut commands, old);
     }
 }
 

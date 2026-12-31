@@ -639,10 +639,11 @@ fn sync_preview_rig(
     }
 
     if !vr.active {
+        // While a new look waits, the body in view is still the old one.
+        for (mut vis, _, _) in &mut rig_query {
+            vis.set_if_neq(Visibility::Hidden);
+        }
         if let Some(rig) = rig_state.entity {
-            if let Ok((mut vis, _, _)) = rig_query.get_mut(rig) {
-                *vis = Visibility::Hidden;
-            }
             if rig_state.weapon_drawn {
                 commands.entity(rig).remove::<DrawnForShow>();
                 rig_state.weapon_drawn = false;

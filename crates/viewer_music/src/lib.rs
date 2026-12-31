@@ -333,6 +333,14 @@ pub fn step_music(
                     }
                     Err(e) => {
                         game.log.push(format!("cutscene music {cue}: {e}"));
+                        // The cue took the place of whatever was being read,
+                        // so the area's music is asked for again.
+                        if music.active.is_none() {
+                            music.in_cutscene_cue = false;
+                            music.cue_name = None;
+                            music.resume_zone =
+                                !music.encounter.holds_music() && !music.zone_tracks.is_empty();
+                        }
                     }
                 },
                 PendingMusicResult::Zone { result } => {
