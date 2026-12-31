@@ -8339,11 +8339,7 @@ pub fn occlude(
         if let Some(al) = area_lighting.as_deref() {
             let no_lists = std::collections::HashMap::new();
             cache.open_rooms = open_rooms::OpenRooms::new(
-                al.zones.iter().map(|z| {
-                    let light = &z.zone.lighting;
-                    let sun = viewer_lighting::has_outdoor_sun(light);
-                    (z.zone.room.as_str(), light.outdoor, sun)
-                }),
+                al.zones.iter().map(|z| open_rooms::RoomLook::of(&z.zone)),
                 &al.portal_quads,
                 room_pvs.as_deref().map_or(&no_lists, |p| &p.visible_rooms),
             );
