@@ -266,6 +266,39 @@ The action bars, the chat, the tooltips and the character frames keep their size
 because a larger HUD would make some of its parts cover each other. The HUD scale
 setting in Preferences changes the size of those parts.
 
+## Windows with a gamepad
+
+A gamepad can use every window. When a window opens, a marker appears on one of its
+buttons, and a bar at the bottom of the screen shows what each button does there.
+The table uses the names of an Xbox gamepad. The game shows the symbols of the
+gamepad you use.
+
+| Button | In a window |
+|---|---|
+| D-pad | Moves the marker to the next button. On a slider, left and right change the value. |
+| A | Clicks. Hold A and use the D-pad to carry an item or ability, and let go of A to drop it. |
+| X | Does what a right click does, such as equipping, using or selling an item. |
+| Y | Opens a list of everything you can do with the item or ability. |
+| B | Closes the window, or goes one step back. |
+| LB and RB | Go to the previous or next tab. |
+| LT and RT | Go to the previous or next page. |
+| Right stick | Scrolls a list, turns a character, or moves and zooms a map. |
+| Right stick click | Turns a free pointer on or off. The right stick then moves it like a mouse. |
+| Start (tap) | Closes all windows. If no window is open, it opens the Escape menu. |
+| Start (hold) | Opens a ring with eight windows. Choose one with the D-pad or the right stick. |
+
+- **Movement.** The left stick keeps moving your character while a window is open.
+  The Preferences window stops all movement.
+- **Combat.** When a fight starts, an open window stays open and the gamepad goes back
+  to your character. Press Start to use the window again. Questions and the defeat
+  window keep the gamepad.
+- **Typing.** Press A on a text field to open an on-screen keyboard. Start keeps the
+  text, and B leaves the field. A gamepad cannot write in the chat.
+- **Mouse.** Move the mouse at any time to use it instead. The marker comes back when
+  you press a button on the gamepad.
+
+The Lightsaber Workbench has its own buttons, which it shows on the screen.
+
 ## Missions and the world
 
 These follow SWTOR, with a few differences.
