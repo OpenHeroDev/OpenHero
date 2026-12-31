@@ -130,6 +130,11 @@ impl IdleTable {
         self.packages.get(&name.trim().to_ascii_lowercase())
     }
 
+    /// The effect scripts the packages name. One can come more than once.
+    pub fn effects(&self) -> impl Iterator<Item = &str> {
+        self.packages.values().filter_map(|p| p.effect.as_deref())
+    }
+
     /// The package the NPC at `spawner` idles with. The choice from a list
     /// follows [`Spawner::roll`], so it is the same in every session.
     pub fn for_spawner(

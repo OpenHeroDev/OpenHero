@@ -7,17 +7,19 @@
 //! rest, and let go when it walks, fights, reacts or is made to act. A body
 //! that has no such clip keeps the plain idle of its body type.
 //!
-//! The effect some packages name (a welding spark, a datapad) and their
-//! weapon mode are not played.
+//! [`crate::idle_effects`] plays the effect some packages name (a welding
+//! spark, a datapad). Their weapon mode is not used.
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use viewer::*;
 
 use crate::driven::{self, Driven};
+use crate::idle_effects::{ClipNotes, IdleEffect, Resting, RestingNpcs};
 use crate::{AnimationSet, Body, GestureClip, NpcLocomotion, SkinnedBody};
 
-/// The action an area NPC loops at rest (`ambient.dg_shutdown_loop`).
+/// The action an area NPC loops at rest (`ambient.dg_shutdown_loop`). It is
+/// empty for an idle that is only an effect ([`IdleEffect`]).
 #[derive(Component, Debug, Clone, PartialEq, Eq)]
 pub struct PlacedIdle(pub String);
 
@@ -32,9 +34,17 @@ const READS_AT_ONCE: usize = 4;
 /// The body type's skeleton, its clip folder and the action.
 type IdleKey = (String, String, String);
 
+/// The clip an action gives a body type, when it has one, and the clip's
+/// animation notes.
+#[derive(Clone, Default)]
+struct ReadIdle {
+    clip: GestureClip,
+    notes: ClipNotes,
+}
+
 enum IdleClip {
-    Reading(Task<GestureClip>),
-    Read(GestureClip),
+    Reading(Task<ReadIdle>),
+    Read(ReadIdle),
 }
 
 /// The idle clips read so far. A clip is read once for each body type.
@@ -43,25 +53,33 @@ pub struct IdleClips {
     clips: std::collections::HashMap<IdleKey, IdleClip>,
 }
 
+fn idle_key(set: &AnimationSet, action: &str) -> IdleKey {
+    (
+        set.rig.clone(),
+        set.folder.clone(),
+        action.to_ascii_lowercase(),
+    )
+}
+
 impl IdleClips {
-    /// The clip, once it is read. The first ask starts reading it on a worker.
+    /// What reading the clip gave, once it is read. The first ask starts
+    /// reading it on a worker.
     fn get(
         &mut self,
         install: &std::sync::Arc<tor_vfs::Install>,
         set: &std::sync::Arc<AnimationSet>,
         action: &str,
-    ) -> GestureClip {
-        let key = (
-            set.rig.clone(),
-            set.folder.clone(),
-            action.to_ascii_lowercase(),
-        );
+    ) -> Option<ReadIdle> {
+        if action.trim().is_empty() {
+            return Some(ReadIdle::default());
+        }
+        let key = idle_key(set, action);
         match self.clips.get_mut(&key) {
-            Some(IdleClip::Read(clip)) => clip.clone(),
+            Some(IdleClip::Read(clip)) => Some(clip.clone()),
             Some(IdleClip::Reading(task)) => {
                 let clip = block_on(future::poll_once(task))?;
                 self.clips.insert(key, IdleClip::Read(clip.clone()));
-                clip
+                Some(clip)
             }
             None => {
                 let reading = self
@@ -96,7 +114,16 @@ fn table_names(action: &str) -> Vec<&str> {
 
 /// Finds the action's clip through the body type's action table, or by its
 /// name when the table has no such action, and reads it.
-fn read_idle(install: &tor_vfs::Install, set: &AnimationSet, action: &str) -> GestureClip {
+fn read_idle(install: &tor_vfs::Install, set: &AnimationSet, action: &str) -> ReadIdle {
+    let read = |name: &str| {
+        let (path, clip) =
+            crate::decode_gesture_clip_at(install, &set.folder, &set.skeleton, name)?;
+        let notes = driven::ClipFacts::with_library(install, &path, clip.0.length).events;
+        Some(ReadIdle {
+            clip: Some(clip),
+            notes: std::sync::Arc::new(notes),
+        })
+    };
     if let (Some(table), Some(path)) = (set.actions.as_deref(), set.anim_path.as_deref()) {
         let mut inputs = driven::caster_inputs(swtor_world::clipset::Weapon::Unarmed, 0.0, 0);
         inputs.set("MoveSpeed", "0.0");
@@ -110,22 +137,16 @@ fn read_idle(install: &tor_vfs::Install, set: &AnimationSet, action: &str) -> Ge
                 &mut |_| 0,
             );
             if let Ok(found) = found
-                && let Some(clip) = crate::decode_gesture_clip_off_thread(
-                    install,
-                    &set.folder,
-                    &set.skeleton,
-                    found.clip.trim_end_matches(".jba"),
-                )
+                && let Some(idle) = read(found.clip.trim_end_matches(".jba"))
             {
-                return Some(clip);
+                return idle;
             }
         }
     }
-    let clip = crate::decode_gesture_clip_off_thread(install, &set.folder, &set.skeleton, action);
-    if clip.is_none() {
+    read(action).unwrap_or_else(|| {
         info!("idle: {} has no clip for {action}", set.folder);
-    }
-    clip
+        ReadIdle::default()
+    })
 }
 
 /// Whether nothing in a fight asks for the unit's body.
@@ -141,13 +162,16 @@ fn unit_rests(unit: &sim::Unit, now: u64) -> bool {
 }
 
 /// Puts each resting NPC in its idle and takes it out again. A posture that
-/// a scene, a seat or a ride set is left alone.
+/// a scene, a seat or a ride set is left alone. The NPCs in their idle that
+/// have an effect for it are listed in [`RestingNpcs`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn play_placed_idles(
     mut commands: Commands,
     game: Res<Game>,
     walk: Option<Res<Walk>>,
     install: Option<Res<SharedInstall>>,
     mut clips: ResMut<IdleClips>,
+    mut resting: ResMut<RestingNpcs>,
     mut bodies: Query<(
         Entity,
         &PlacedIdle,
@@ -157,10 +181,12 @@ pub fn play_placed_idles(
         Option<&NpcLocomotion>,
         Option<&Driven>,
         Has<PlacedIdleShown>,
+        Has<IdleEffect>,
     )>,
 ) {
+    resting.0.clear();
     let Some(install) = install else { return };
-    for (entity, idle, mut body, visibility, sim, loco, driven, shown) in &mut bodies {
+    for (entity, idle, mut body, visibility, sim, loco, driven, shown, has_effect) in &mut bodies {
         let playing = body.cutscene_anim.posture.is_some();
         if playing && !body.cutscene_anim.placed_idle {
             continue;
@@ -182,20 +208,39 @@ pub fn play_placed_idles(
             }
             continue;
         }
+        if matches!(visibility, Visibility::Hidden) {
+            continue;
+        }
         // A scene keeps the idles that are playing and starts none.
-        if playing || game.talk.is_some() || matches!(visibility, Visibility::Hidden) {
+        let may_start = game.talk.is_none();
+        if !has_effect && (playing || !may_start) {
             continue;
         }
         let set = body.set.clone();
-        let Some((clip, bones)) = clips.get(&install.0, &set, &idle.0) else {
+        let Some(read) = clips.get(&install.0, &set, &idle.0) else {
             continue;
         };
-        // Neighbours with one idle do not move in step.
-        let start = (entity.index_u32() % 8) as f32 * 0.125 * clip.length.max(0.0);
-        body.cutscene_anim
-            .set_placed_idle(clip, bones, !shown, start);
-        if !shown {
-            commands.entity(entity).try_insert(PlacedIdleShown);
+        if !playing
+            && may_start
+            && let Some((clip, bones)) = read.clip.clone()
+        {
+            // Neighbours with one idle do not move in step.
+            let start = (entity.index_u32() % 8) as f32 * 0.125 * clip.length.max(0.0);
+            body.cutscene_anim
+                .set_placed_idle(clip, bones, !shown, start);
+            if !shown {
+                commands.entity(entity).try_insert(PlacedIdleShown);
+            }
+        }
+        if has_effect {
+            let posture = body.cutscene_anim.posture.as_ref();
+            resting.0.insert(
+                entity,
+                Resting {
+                    clip: posture.map(|p| (read.notes, p.time)),
+                    may_start,
+                },
+            );
         }
     }
 }

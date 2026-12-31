@@ -105,7 +105,7 @@ impl Loaded {
     }
 }
 
-fn events_between(events: &[(u32, f32)], prev: f32, now: f32, looped: bool) -> Vec<u32> {
+pub(crate) fn events_between(events: &[(u32, f32)], prev: f32, now: f32, looped: bool) -> Vec<u32> {
     let wrapped = looped && now < prev;
     events
         .iter()
@@ -145,7 +145,7 @@ impl ClipFacts {
         Some(Self::with_library(install, path, length))
     }
 
-    fn with_library(install: &tor_vfs::Install, path: &str, length: f32) -> Self {
+    pub(crate) fn with_library(install: &tor_vfs::Install, path: &str, length: f32) -> Self {
         let library = path
             .rsplit_once('/')
             .and_then(|(folder, file)| Some((swtor_world::clips::library(install, folder)?, file)));

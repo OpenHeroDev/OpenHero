@@ -414,19 +414,24 @@ pub fn attach_npc_patrol(
     }
 }
 
-/// Gives an NPC's body the idle its spawner, its room or its record names.
+/// Gives an NPC's body the idle its spawner, its room or its record names,
+/// and the effect that goes with it.
 pub fn attach_placed_idle(
     commands: &mut Commands,
     entity: Entity,
     spawner: &viewer::model::Spawner,
     (install, catalog): (&tor_vfs::Install, &swtor_world::catalog::PrototypeCatalog),
 ) {
-    if let Some(idle) = catalog.idle_for_spawner(install, spawner)
-        && !idle.anim.is_empty()
-    {
-        commands
-            .entity(entity)
-            .insert(viewer_bodies::placed_idle::PlacedIdle(idle.anim));
+    let Some(idle) = catalog.idle_for_spawner(install, spawner) else {
+        return;
+    };
+    if idle.anim.is_empty() && idle.effect.is_none() {
+        return;
+    }
+    let mut npc = commands.entity(entity);
+    npc.insert(viewer_bodies::placed_idle::PlacedIdle(idle.anim));
+    if let Some(effect) = idle.effect {
+        npc.insert(viewer_bodies::idle_effects::IdleEffect(effect));
     }
 }
 

@@ -1,0 +1,538 @@
+//! Plays the effect that goes with an NPC's placed idle: a welder's sparks, a
+//! datapad's screen, a vehicle's running lights.
+//!
+//! Some idle packages name an appearance script (`epp.…`). It starts with the
+//! idle that [`crate::placed_idle`] plays, and hears the notes of the idle's
+//! clip, so a step can wait for the moment the hammer falls. Its effects stop
+//! when the NPC walks, fights, is hidden or taken by a scene, is gone, or is
+//! far from the camera. They start over with the next idle.
+//!
+//! A script can do more than start effects and sounds. Its animations are left
+//! out, because the idle is the animation. Its projectiles, camera shakes,
+//! voice and weapon commands, and the steps it keeps for its end are left out
+//! too. A value the script rolls keeps its most likely choice.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy::ecs::entity::Entities;
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
+use fmt_swtor::gom::epp::{Script, Who};
+use play::EntityId;
+use swtor_combat_data::appearance_script::{Context, Output, Run};
+use swtor_combat_data::fx::{AttachTarget, ResolvedFx};
+use viewer::*;
+
+use crate::Body;
+use crate::driven::NOTE_BEGIN;
+use crate::fx::{FxId, actor_fx_id, push_body_notes, spawn_shared_actor_fx, stop_world_fx};
+
+/// The effects start within this many metres of the camera, and stop beyond
+/// [`STOP_BEYOND`]. OpenHero's own distances.
+const START_WITHIN: f32 = 60.0;
+const STOP_BEYOND: f32 = 70.0;
+
+/// How many scripts may be read at once.
+const READS_AT_ONCE: usize = 4;
+
+/// A clip's animation notes, as the note and its time in seconds, in order.
+pub type ClipNotes = Arc<Vec<(u32, f32)>>;
+
+/// An NPC that is in its idle this frame and has an effect for it.
+#[derive(Debug, Clone)]
+pub struct Resting {
+    /// The clip's notes and the time it has reached, when a clip plays.
+    pub clip: Option<(ClipNotes, f32)>,
+    /// Whether its effect may start now. During a conversation only the
+    /// effects that already play go on.
+    pub may_start: bool,
+}
+
+/// The NPCs in their idle this frame. [`crate::placed_idle`] fills it.
+#[derive(Resource, Default)]
+pub struct RestingNpcs(pub HashMap<Entity, Resting>);
+
+/// The script of an idle's effect, with what it starts resolved once.
+#[derive(Debug, Default)]
+struct IdleScript {
+    script: Script,
+    /// One for each of the script's effects. `None` for one that is not
+    /// played.
+    effects: Vec<Option<Arc<ResolvedFx>>>,
+}
+
+enum Read {
+    Reading(Task<Option<Arc<IdleScript>>>),
+    Done(Option<Arc<IdleScript>>),
+}
+
+/// The scripts read so far, by lower-case name, and the ones that play.
+#[derive(Resource, Default)]
+pub struct IdleEffects {
+    scripts: HashMap<String, Read>,
+    live: HashMap<Entity, LiveIdle>,
+}
+
+/// One NPC's running script.
+struct LiveIdle {
+    /// The id its effects find the NPC by.
+    who: EntityId,
+    script: Arc<IdleScript>,
+    run: Run,
+    /// The clip time up to which the notes are out.
+    told: Option<f32>,
+    /// The effects it started: the place in the script, and the instance.
+    playing: Vec<(usize, Entity)>,
+}
+
+/// Reads a script and resolves its effects on the NPC itself.
+fn read_script(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    name: &str,
+) -> Option<IdleScript> {
+    let record = catalog.fields_by_name(install, name).ok()?;
+    let script = fmt_swtor::gom::epp::read(&record.fields);
+    let side = |who: Who| match who {
+        Who::Caster => AttachTarget::Caster,
+        Who::Target => AttachTarget::Target,
+    };
+    let effects: Vec<_> = script
+        .effects
+        .iter()
+        .map(|cmd| {
+            if cmd.is_projectile() {
+                return None;
+            }
+            let mut fx = if swtor_world::sfx::is_sound_dummy(&cmd.fx) {
+                swtor_combat_data::fx::resolve_sound_dummy(install, &cmd.fx, false, &cmd.params)
+            } else {
+                swtor_combat_data::fx::resolve_with_params(install, &cmd.fx, false, &cmd.params)
+            }?;
+            fx.is_looping = cmd.is_looping;
+            fx.appearance_script = name.to_string();
+            fx.apply_bone_overrides(cmd.caster_bone.as_deref(), cmd.target_bone.as_deref());
+            fx.caster_override = cmd.fx_caster.map(side);
+            fx.target_override = cmd.fx_target.map(side);
+            Some(Arc::new(fx))
+        })
+        .collect();
+    effects
+        .iter()
+        .any(Option::is_some)
+        .then_some(IdleScript { script, effects })
+}
+
+impl IdleEffects {
+    /// The script, once it is read. The first ask starts reading it on a
+    /// worker.
+    fn script(
+        &mut self,
+        install: &Arc<tor_vfs::Install>,
+        catalog: &Arc<swtor_world::catalog::PrototypeCatalog>,
+        name: &str,
+    ) -> Option<Arc<IdleScript>> {
+        let key = name.trim().to_ascii_lowercase();
+        match self.scripts.get_mut(&key) {
+            Some(Read::Done(script)) => script.clone(),
+            Some(Read::Reading(task)) => {
+                let script = block_on(future::poll_once(task))?;
+                self.scripts.insert(key, Read::Done(script.clone()));
+                script
+            }
+            None => {
+                let reading = self
+                    .scripts
+                    .values()
+                    .filter(|r| matches!(r, Read::Reading(_)))
+                    .count();
+                if reading < READS_AT_ONCE {
+                    let (install, catalog) = (install.clone(), catalog.clone());
+                    let name = name.trim().to_string();
+                    let task = AsyncComputeTaskPool::get().spawn(async move {
+                        let script = read_script(&install, &catalog, &name);
+                        if script.is_none() {
+                            info!("idle: {name} has no effect that can be played");
+                        }
+                        script.map(Arc::new)
+                    });
+                    self.scripts.insert(key, Read::Reading(task));
+                }
+                None
+            }
+        }
+    }
+}
+
+impl LiveIdle {
+    fn new(who: EntityId, script: Arc<IdleScript>) -> Self {
+        let run = Run::new(&script.script);
+        LiveIdle {
+            who,
+            script,
+            run,
+            told: None,
+            playing: Vec::new(),
+        }
+    }
+
+    /// Runs the steps that are due. The first call runs the script's start.
+    /// `random` is a number from 0 to 1 for the script's chance checks.
+    fn step(&mut self, commands: &mut Commands, clip: Option<&(ClipNotes, f32)>, random: f32) {
+        let ctx = Context {
+            random,
+            ..Default::default()
+        };
+        let script = self.script.clone();
+        if self.told.is_none() {
+            let out = self.run.start(&script.script, &ctx);
+            self.apply(commands, &script, out);
+            let out = self.run.caster_note(&script.script, &ctx, NOTE_BEGIN);
+            self.apply(commands, &script, out);
+        }
+        let now = clip.map_or(0.0, |(_, at)| *at);
+        if let (Some((notes, _)), Some(told)) = (clip, self.told) {
+            let notes = crate::driven::events_between(notes, told, now, true);
+            // The effects themselves hear the notes too.
+            push_body_notes(self.who, &notes);
+            for note in notes {
+                let out = self.run.caster_note(&script.script, &ctx, note);
+                self.apply(commands, &script, out);
+            }
+        }
+        self.told = Some(now);
+    }
+
+    fn apply(&mut self, commands: &mut Commands, script: &IdleScript, out: Vec<Output>) {
+        for o in out {
+            match o {
+                Output::Effect(i) => {
+                    let Some(Some(fx)) = script.effects.get(i) else {
+                        continue;
+                    };
+                    // A step that runs again at each turn of the clip takes
+                    // over from its last effect, which may have no end.
+                    self.stop_where(commands, |at| at == i);
+                    // The NPC has no target but itself, where the script says.
+                    let own = script.script.effects[i].fx_target == Some(Who::Caster);
+                    let target = own.then_some(self.who);
+                    let effect = spawn_shared_actor_fx(commands, fx.clone(), self.who, target);
+                    self.playing.push((i, effect));
+                }
+                Output::Stop(handle) => self.stop_where(commands, |at| {
+                    script.script.effects[at]
+                        .handle
+                        .as_ref()
+                        .is_some_and(|h| h.eq_ignore_ascii_case(&handle))
+                }),
+                Output::Action(_) | Output::Shake(_) | Output::Weapon(_) | Output::Voice(_) => {}
+            }
+        }
+    }
+
+    fn stop_where(&mut self, commands: &mut Commands, which: impl Fn(usize) -> bool) {
+        self.playing.retain(|&(at, effect)| {
+            let stop = which(at);
+            if stop {
+                stop_world_fx(commands, effect);
+            }
+            !stop
+        });
+    }
+}
+
+/// The NPC's script (`epp.…`), beside its [`crate::placed_idle::PlacedIdle`].
+#[derive(Component, Debug, Clone, PartialEq, Eq)]
+pub struct IdleEffect(pub String);
+
+/// Starts the effect of each NPC in its idle, keeps it in step with the clip,
+/// and stops it when the idle is over.
+#[allow(clippy::too_many_arguments)]
+pub fn play_idle_effects(
+    mut commands: Commands,
+    entities: &Entities,
+    resting: Res<RestingNpcs>,
+    mut effects: ResMut<IdleEffects>,
+    install: Option<Res<SharedInstall>>,
+    catalog: Option<Res<SharedCatalog>>,
+    cameras: Query<(&Camera, &GlobalTransform, Has<MainCamera>)>,
+    npcs: Query<(&IdleEffect, &GlobalTransform, Option<&Body>, Option<&FxId>)>,
+) {
+    if resting.0.is_empty() && effects.live.is_empty() {
+        return;
+    }
+    let camera = cameras
+        .iter()
+        .filter(|(camera, _, _)| camera.is_active)
+        .max_by_key(|(_, _, main)| *main)
+        .map(|(_, at, _)| at.translation());
+    let within = |at: &GlobalTransform, metres: f32| {
+        camera.is_none_or(|c| c.distance_squared(at.translation()) <= metres * metres)
+    };
+    effects.live.retain(|npc, live| {
+        let stays = resting.0.contains_key(npc)
+            && npcs.get(*npc).is_ok_and(|(_, at, body, id)| {
+                // An NPC that joins or leaves the fight gets another id.
+                let who = body.map(|b| b.0).or(id.map(|id| id.0));
+                who == Some(live.who) && within(at, STOP_BEYOND)
+            });
+        if !stays {
+            live.stop_where(&mut commands, |_| true);
+        }
+        stays
+    });
+    for (&npc, rest) in &resting.0 {
+        // A chance check of one NPC does not follow its neighbour's.
+        let random = (npc.index_u32() as f32 * 0.618_034).fract();
+        if !effects.live.contains_key(&npc) {
+            let Ok((effect, at, body, id)) = npcs.get(npc) else {
+                continue;
+            };
+            let (Some(install), Some(catalog)) = (&install, &catalog) else {
+                continue;
+            };
+            if !rest.may_start || !within(at, START_WITHIN) {
+                continue;
+            }
+            let Some(script) = effects.script(&install.0, &catalog.0, &effect.0) else {
+                continue;
+            };
+            let who = match (body, id) {
+                (None, Some(id)) => id.0,
+                _ => actor_fx_id(&mut commands, npc, body),
+            };
+            effects.live.insert(npc, LiveIdle::new(who, script));
+        }
+        if let Some(live) = effects.live.get_mut(&npc) {
+            live.playing
+                .retain(|(_, effect)| entities.contains(*effect));
+            live.step(&mut commands, rest.clip.as_ref(), random);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fx::{FxStopNow, PendingFxSpawn};
+    use fmt_swtor::gom::epp::PlayFx;
+
+    const HAMMER: u32 = 77;
+
+    fn effect(step: usize, handle: Option<&str>) -> PlayFx {
+        PlayFx {
+            fx: format!("fx{step}"),
+            params: Vec::new(),
+            implicit_bindings: Vec::new(),
+            handle: handle.map(str::to_string),
+            is_looping: false,
+            fx_priority: 2,
+            fx_channel: 1,
+            step,
+            trigger: None,
+            fx_caster: None,
+            fx_target: None,
+            fx_caster_role: None,
+            fx_target_role: None,
+            caster_bone: None,
+            target_bone: None,
+            caster_bone_var: None,
+            target_bone_var: None,
+            on_projectile_hit: false,
+            on_appearance_end: false,
+            projectile_speed: None,
+            projectile_arc: None,
+            projectile_near_distance: None,
+            projectile_trajectory: Default::default(),
+            projectile_name: None,
+            projectile_constant_time: None,
+            projectile_start_offset: 0.0,
+            projectile_server_time: false,
+        }
+    }
+
+    /// A glow from the start, and sparks each time the hammer falls.
+    fn welder() -> Arc<IdleScript> {
+        let named = |name: &str| {
+            Some(Arc::new(ResolvedFx {
+                name: name.to_string(),
+                ..Default::default()
+            }))
+        };
+        Arc::new(IdleScript {
+            script: Script {
+                effects: vec![effect(1, None), effect(2, None)],
+                steps: 2,
+                triggers_oneshot: vec![(HAMMER, vec![2])],
+                repeatable_steps: vec![2],
+                ..Default::default()
+            },
+            effects: vec![named("glow"), named("sparks")],
+        })
+    }
+
+    fn app() -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<RestingNpcs>()
+            .init_resource::<IdleEffects>()
+            .add_systems(Update, play_idle_effects);
+        let npc = app
+            .world_mut()
+            .spawn((IdleEffect("epp.test".into()), GlobalTransform::default()))
+            .id();
+        (app, npc)
+    }
+
+    /// Starts the script as if it had been read from the game.
+    fn start(app: &mut App, npc: Entity) {
+        let who = EntityId(900);
+        app.world_mut().entity_mut(npc).insert(FxId(who));
+        app.world_mut()
+            .resource_mut::<IdleEffects>()
+            .live
+            .insert(npc, LiveIdle::new(who, welder()));
+    }
+
+    fn rest(app: &mut App, npc: Entity, at: f32) {
+        let clip = Some((Arc::new(vec![(HAMMER, 1.0)]), at));
+        app.world_mut().resource_mut::<RestingNpcs>().0.insert(
+            npc,
+            Resting {
+                clip,
+                may_start: true,
+            },
+        );
+        app.update();
+    }
+
+    /// The effects that play, by name, without the ones told to stop.
+    fn playing(app: &mut App) -> Vec<String> {
+        let mut names: Vec<String> = app
+            .world_mut()
+            .query_filtered::<&PendingFxSpawn, Without<FxStopNow>>()
+            .iter(app.world())
+            .map(|p| {
+                assert_eq!(p.caster, EntityId(900));
+                p.spec.name.clone()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn started(app: &mut App) -> usize {
+        app.world_mut()
+            .query::<&PendingFxSpawn>()
+            .iter(app.world())
+            .count()
+    }
+
+    #[test]
+    fn an_idles_effects_follow_its_clip_and_stop_with_it() {
+        let (mut app, npc) = app();
+        start(&mut app, npc);
+        rest(&mut app, npc, 0.5);
+        assert_eq!(playing(&mut app), ["glow"]);
+        rest(&mut app, npc, 1.2);
+        assert_eq!(playing(&mut app), ["glow", "sparks"]);
+        rest(&mut app, npc, 1.9);
+        assert_eq!(started(&mut app), 2, "one fall, one burst of sparks");
+        // The clip turns over, and the hammer falls again.
+        rest(&mut app, npc, 0.1);
+        rest(&mut app, npc, 1.1);
+        assert_eq!(started(&mut app), 3);
+        assert_eq!(playing(&mut app), ["glow", "sparks"]);
+        // The NPC walks off.
+        app.world_mut().resource_mut::<RestingNpcs>().0.clear();
+        app.update();
+        assert!(playing(&mut app).is_empty());
+        assert!(app.world().resource::<IdleEffects>().live.is_empty());
+    }
+
+    #[test]
+    fn the_effects_stop_with_an_npc_that_is_gone() {
+        let (mut app, npc) = app();
+        start(&mut app, npc);
+        rest(&mut app, npc, 0.5);
+        assert_eq!(playing(&mut app), ["glow"]);
+        app.world_mut().despawn(npc);
+        app.update();
+        assert!(playing(&mut app).is_empty());
+    }
+
+    #[test]
+    fn the_effects_stop_far_from_the_camera_and_with_a_new_id() {
+        let (mut app, npc) = app();
+        start(&mut app, npc);
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera::default(),
+                GlobalTransform::from_translation(Vec3::X * 65.0),
+            ))
+            .id();
+        rest(&mut app, npc, 0.5);
+        assert_eq!(playing(&mut app), ["glow"]);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_translation(Vec3::X * 71.0));
+        rest(&mut app, npc, 0.6);
+        assert!(playing(&mut app).is_empty());
+
+        app.world_mut().despawn(camera);
+        start(&mut app, npc);
+        rest(&mut app, npc, 0.7);
+        assert_eq!(playing(&mut app), ["glow"]);
+        app.world_mut().entity_mut(npc).insert(Body(EntityId(5)));
+        rest(&mut app, npc, 0.8);
+        assert!(playing(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_stop_command_ends_the_effects_of_its_handle() {
+        use fmt_swtor::gom::epp::StopFx;
+        let mut script = Arc::try_unwrap(welder()).unwrap();
+        script.script.effects[0].handle = Some("Glow".into());
+        script.script.stop_effects = vec![StopFx {
+            handle: "glow".into(),
+            step: 2,
+            trigger: None,
+        }];
+        let (mut app, npc) = app();
+        start(&mut app, npc);
+        app.world_mut()
+            .resource_mut::<IdleEffects>()
+            .live
+            .insert(npc, LiveIdle::new(EntityId(900), Arc::new(script)));
+        rest(&mut app, npc, 0.5);
+        rest(&mut app, npc, 1.2);
+        assert_eq!(playing(&mut app), ["sparks"]);
+    }
+
+    /// Reads the game's own scripts, so it does nothing on a machine without
+    /// the game.
+    #[test]
+    fn the_games_idle_effects_can_be_read() {
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping the live idle effects: no SWTOR install found");
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let table = swtor_world::idles::IdleTable::read(&source);
+        let mut names: Vec<&str> = table.effects().collect();
+        names.sort();
+        names.dedup();
+        let read = names
+            .iter()
+            .filter(|name| read_script(&install, &catalog, name).is_some())
+            .count();
+        println!("{read} of {} idle effects can be played", names.len());
+        assert!(read > 0);
+    }
+}

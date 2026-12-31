@@ -18,6 +18,7 @@ pub mod dismember;
 pub mod driven;
 pub mod fx;
 pub mod held_hits;
+pub mod idle_effects;
 pub mod jolt;
 pub mod placed_idle;
 
@@ -64,6 +65,8 @@ impl Plugin for BodiesPlugin {
             .init_resource::<ClipClock>()
             .init_resource::<GestureCache>()
             .init_resource::<placed_idle::IdleClips>()
+            .init_resource::<idle_effects::RestingNpcs>()
+            .init_resource::<idle_effects::IdleEffects>()
             .add_systems(
                 Update,
                 (
@@ -72,7 +75,12 @@ impl Plugin for BodiesPlugin {
                         .chain()
                         .before(animate_skinned_bodies),
                     attach_drivers.before(animate_skinned_bodies),
-                    placed_idle::play_placed_idles.before(animate_skinned_bodies),
+                    (
+                        placed_idle::play_placed_idles,
+                        idle_effects::play_idle_effects,
+                    )
+                        .chain()
+                        .before(animate_skinned_bodies),
                     attach_test_face
                         .run_if(resource_exists::<TestFaceLine>)
                         .before(animate_skinned_bodies),
@@ -10977,6 +10985,19 @@ pub fn decode_gesture_clip_off_thread(
     skeleton: &fmt_swtor::gr2::Model,
     action: &str,
 ) -> Option<(std::sync::Arc<fmt_swtor::jba::Jba>, Vec<Option<usize>>)> {
+    decode_gesture_clip_at(install, folder, skeleton, action).map(|(_, clip)| clip)
+}
+
+/// As [`decode_gesture_clip_off_thread`], with the path of the clip's file.
+fn decode_gesture_clip_at(
+    install: &tor_vfs::Install,
+    folder: &str,
+    skeleton: &fmt_swtor::gr2::Model,
+    action: &str,
+) -> Option<(
+    String,
+    (std::sync::Arc<fmt_swtor::jba::Jba>, Vec<Option<usize>>),
+)> {
     if folder.is_empty() || action.trim().is_empty() {
         return None;
     }
@@ -11029,7 +11050,7 @@ pub fn decode_gesture_clip_off_thread(
         }
         swap_placeable_rest(install, library.as_deref(), &mut clip, skeleton, &bone_map);
         if bone_map.iter().any(Option::is_some) {
-            return Some((std::sync::Arc::new(clip), bone_map));
+            return Some((path.to_string(), (std::sync::Arc::new(clip), bone_map)));
         }
     }
     None

@@ -466,7 +466,7 @@ OpenHero moves every placeable on an open path that is back and forth or a circu
 
 The platforms' clock starts when the area loads, and stops during a conversation. A player who leaves the area partway up comes back to the place they left, not to the platform.
 
-### 8.2 Idle animations
+### 8.2 Idle animations and effects
 
 `npcIdlePackagePrototype` maps 736 package names to an animation action, and
 sometimes an effect and a weapon mode. The emulator takes an NPC's package from
@@ -479,13 +479,17 @@ the first of these that names one:
 3. `npcIdlePackageSpec` on the NPC record.
 4. `npcIdleAnimationClass` on the NPC record, when a package has that name.
 
-It clears the idle when the NPC enters combat.
+The effect loops beside the animation. The emulator clears the idle when the
+NPC enters combat.
 
 OpenHero follows the same order (`swtor_world::idles`), but its choice from a
 list depends on the spawner's place, so it is the same in every session. The
 action table of the body type turns the action into a clip
-(`viewer_bodies::placed_idle`). The effects and weapon modes are not played.
-Neither the order nor the clips have been compared with the original game.
+(`viewer_bodies::placed_idle`). The package's effect script plays with the clip
+and stops when the idle ends (`viewer_bodies::idle_effects`). The script's
+animations, projectiles, camera shakes, voice and weapon commands are left out,
+and so is the package's weapon mode. The order, the clips and the effects have
+not been compared with the original game.
 
 ## 9. Player systems
 
