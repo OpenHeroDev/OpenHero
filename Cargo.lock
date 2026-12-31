@@ -7262,6 +7262,7 @@ dependencies = [
  "bevy",
  "fmt_swtor",
  "input",
+ "openhero_state",
  "play",
  "sim",
  "swtor_combat_data",
