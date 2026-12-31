@@ -637,7 +637,8 @@ pub(crate) fn sync_phase_visibility(
                 .enumerate()
                 .map(|(idx, item)| (item.id, idx))
                 .collect();
-            for entry in &pp.entries {
+            for (entry_idx, entry) in pp.entries.iter().enumerate() {
+                let spawners = pp.spawners_of(entry_idx);
                 let own_state = swtor_world::placeables::rules::object_state(
                     &overlay.placeable_states,
                     &entry.record,
@@ -662,8 +663,17 @@ pub(crate) fn sync_phase_visibility(
                     player_class: pctx.player_class.as_deref(),
                     unlocked_contacts: &pctx.unlocked_contacts,
                     quest_steps: &quest_step_refs,
-                    missions_phase: missions.phase(&entry.record, &log),
-                    mission_dyn_state: missions.phase_state_object(&entry.record, &log),
+                    missions_phase: swtor_world::phases::placeable_phase(
+                        missions.phase(&entry.record, &log),
+                        spawners,
+                        |name| missions.phase(name, &log),
+                    ),
+                    mission_dyn_state: viewer_area::area_stream::mission_state_of(
+                        missions,
+                        &entry.record,
+                        spawners,
+                        &log,
+                    ),
                     default_visible: true,
                     interactable_id: entry.interactable_id,
                     now_ms,

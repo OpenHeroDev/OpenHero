@@ -1,5 +1,6 @@
 //! Area loading, terrain/water/prop chunk streaming, occlusion, and NPC streaming.
 
+pub mod dormant;
 pub mod move_points;
 pub mod object_use;
 pub mod sky_light;
@@ -3616,6 +3617,51 @@ pub fn reveal_area(
     }
 }
 
+/// A placeable's record and where its spawner stands, in centimetres. Every
+/// piece of one placed object shares it.
+fn placeable_spot(record: &str, at: [f32; 3]) -> (String, [i32; 3]) {
+    (record.to_string(), at.map(|x| (x * 100.0).round() as i32))
+}
+
+/// The state the player's missions put a placeable in, by its own record or by
+/// a spawner that places it.
+pub fn mission_state_of<'a>(
+    missions: &'a swtor_story::quests::Missions,
+    record: &str,
+    spawners: &[Vec<String>],
+    log: &sim::quests::Log,
+) -> Option<&'a str> {
+    missions.phase_state_object(record, log).or_else(|| {
+        spawners
+            .iter()
+            .flatten()
+            .find_map(|name| missions.phase_state_object(name, log))
+    })
+}
+
+/// Keeps a door or barrier that phasing took away out of sight. [`sync`] shows
+/// a door's leaves by whether it is open or closed, and knows nothing of
+/// phasing, so this runs after it.
+pub fn hide_phased_out_doors(
+    game: Res<Game>,
+    mut leaves: Query<(&DynamicPlaceableVisual, &mut Visibility)>,
+) {
+    if !game.interactables.iter().any(|item| item.phased_out) {
+        return;
+    }
+    let away: std::collections::HashSet<u64> = game
+        .interactables
+        .iter()
+        .filter(|item| item.phased_out)
+        .map(|item| item.id)
+        .collect();
+    for (leaf, mut shown) in &mut leaves {
+        if away.contains(&leaf.interactable_id) && *shown != Visibility::Hidden {
+            *shown = Visibility::Hidden;
+        }
+    }
+}
+
 /// Mesh entity of a toggleable dynamic door or barrier part (`ClosedOnly` or `OpenOnly`).
 /// [`sync`] updates its `Visibility` from `Interactable::closed`.
 #[derive(Component, Clone, Copy, Debug)]
@@ -4319,6 +4365,10 @@ pub fn show_area(
             // The interactables that call an elevator.
             let mut elevator_panels: std::collections::HashSet<u64> = Default::default();
             let mut gathering_records: std::collections::HashSet<String> = Default::default();
+            // The spawners that place each placeable, by the names missions
+            // know them by.
+            let mut spawners_at: std::collections::HashMap<(String, [i32; 3]), Vec<Vec<String>>> =
+                Default::default();
             // Objects whose own script sets their state when they are used.
             let mut self_moving_records: std::collections::HashSet<String> = Default::default();
             let mut first_placeable = usize::MAX;
@@ -4469,6 +4519,12 @@ pub fn show_area(
                     .iter()
                     .map(|i| FIRST_PLACEABLE_ID + *i as u64)
                     .collect();
+                for info in &infos {
+                    spawners_at
+                        .entry(placeable_spot(&info.record, info.position))
+                        .or_default()
+                        .push(info.spawned_by.clone());
+                }
                 let use_ms: Vec<Option<u64>> = infos.iter().map(|i| i.use_ms).collect();
                 info!("area exits: {}", exits.len());
                 game.interactables = infos
@@ -4775,9 +4831,63 @@ pub fn show_area(
                     catalog: &catalog,
                     install: &install,
                 };
-                let missions_ref = quest_index.as_deref_mut().and_then(|q| q.loaded());
+                // Which models are drawn on their own depends on the missions,
+                // so this waits for them, still behind the loading screen.
+                let missions_ref = quest_index.as_deref_mut().and_then(|q| q.missions());
                 let quests_log = game.world.quests.clone();
                 let rules = cached_phase_rules();
+                for p in &placeable_placements {
+                    let lists = spawners_at
+                        .entry(placeable_spot(&p.record, p.spawner_position))
+                        .or_default();
+                    if !lists.contains(&p.spawned_by) {
+                        lists.push(p.spawned_by.clone());
+                    }
+                }
+                let spawners_of = |record: &str, at: [f32; 3]| -> &[Vec<String>] {
+                    spawners_at
+                        .get(&placeable_spot(record, at))
+                        .map_or(&[], Vec::as_slice)
+                };
+                // What the missions say of a placeable, by its own record and
+                // by the spawners that place it.
+                let phase_of = |record: &str, spawners: &[Vec<String>]| {
+                    let missions = missions_ref?;
+                    swtor_story::phases::placeable_phase(
+                        missions.phase(record, &quests_log),
+                        spawners,
+                        |name| missions.phase(name, &quests_log),
+                    )
+                };
+                let decide = |record: &str,
+                              meta: &swtor_story::placeables::PlaceableMeta,
+                              interactable_id: Option<u64>,
+                              spawners: &[Vec<String>],
+                              solid: bool| {
+                    let Some(ps) = phase_state.as_deref() else {
+                        return swtor_story::phases::VisibilityDecision {
+                            visible: true,
+                            usable: true,
+                            blocks_collision: solid,
+                            dyn_state: meta.start_state.clone(),
+                        };
+                    };
+                    let input = swtor_story::phases::VisibilityInput {
+                        area_id: &id,
+                        record,
+                        is_event_content: swtor_world::spawners::is_event_content(record),
+                        missions_phase: phase_of(record, spawners),
+                        mission_dyn_state: missions_ref
+                            .and_then(|m| mission_state_of(m, record, spawners, &quests_log)),
+                        default_visible: true,
+                        interactable_id,
+                        always_visible: meta.always_visible,
+                        default_dyn_state: meta.start_state.as_deref(),
+                        blocks_collision: solid,
+                        ..Default::default()
+                    };
+                    swtor_story::phases::resolve_visibility(&input, &ps.0, rules)
+                };
                 let mut meta_cache: std::collections::HashMap<
                     String,
                     swtor_story::placeables::PlaceableMeta,
@@ -4799,6 +4909,8 @@ pub fn show_area(
                 };
                 let mut entry_by_interactable: std::collections::HashMap<u64, usize> =
                     Default::default();
+                let mut entry_by_spot: std::collections::HashMap<(String, [i32; 3]), usize> =
+                    Default::default();
                 for (i, p) in placeable_placements.iter().enumerate() {
                     let placed_idx = first_placeable + i;
                     let Some(item) = game.interactables.iter_mut().find(|item| {
@@ -4815,9 +4927,58 @@ pub fn show_area(
                                 std::sync::Arc::make_mut(&mut walk.collision)
                                     .set_instance_active(col_idx, false);
                             }
+                            continue;
                         }
+                        // A mission can still take it away and bring it back.
+                        // One that no mission names stays as it is.
+                        let spawners = spawners_of(&p.record, p.spawner_position);
+                        if phase_of(&p.record, spawners).is_none() {
+                            continue;
+                        }
+                        let Some(pp) = phased_placeables.as_deref_mut() else {
+                            continue;
+                        };
+                        let meta = meta_cache
+                            .entry(p.record.clone())
+                            .or_insert_with(|| read_meta(&p.record))
+                            .clone();
+                        let decision = decide(&p.record, &meta, None, spawners, true);
+                        let shows = decision.visible
+                            && meta.shows_piece(&p.piece, decision.dyn_state.as_deref());
+                        let entry_idx = *entry_by_spot
+                            .entry(placeable_spot(&p.record, p.spawner_position))
+                            .or_insert_with(|| {
+                                let idx = pp.push(openhero_state::phases::PhasedPlaceableEntry {
+                                    record: p.record.clone(),
+                                    interactable_id: None,
+                                    root_entity: Entity::PLACEHOLDER,
+                                    child_pieces: Default::default(),
+                                    marker_entity: None,
+                                    meta,
+                                    collision_instances: Vec::new(),
+                                    blocks_walking: true,
+                                    door_lock: openhero_state::phases::DoorLock::Unlocked,
+                                });
+                                for names in spawners {
+                                    pp.note_spawner(idx, names);
+                                }
+                                idx
+                            });
+                        if let Some(col_idx) = collider_map.get(placed_idx).copied().flatten() {
+                            if let Some(entry) = pp.entries.get_mut(entry_idx) {
+                                entry.collision_instances.push(col_idx);
+                            }
+                            if !decision.visible {
+                                std::sync::Arc::make_mut(&mut walk.collision)
+                                    .set_instance_active(col_idx, false);
+                            }
+                        }
+                        changing_visuals.insert(placed_idx, shows);
+                        tracked_placeable_visuals
+                            .insert(placed_idx, (entry_idx, p.piece.clone(), decision.visible));
                         continue;
                     };
+                    let spawners = spawners_of(&p.record, p.spawner_position);
                     let meta = meta_cache
                         .entry(item.record.clone())
                         .or_insert_with(|| read_meta(&item.record))
@@ -4825,31 +4986,8 @@ pub fn show_area(
                     if let Some(reach_m) = meta.rules.reach_m {
                         item.reach_m = reach_m;
                     }
-                    let decision = if let Some(ps) = phase_state.as_deref() {
-                        let input = swtor_story::phases::VisibilityInput {
-                            area_id: &id,
-                            record: &item.record,
-                            is_event_content: swtor_world::spawners::is_event_content(&item.record),
-                            missions_phase: missions_ref
-                                .and_then(|m| m.phase(&item.record, &quests_log)),
-                            mission_dyn_state: missions_ref
-                                .and_then(|m| m.phase_state_object(&item.record, &quests_log)),
-                            default_visible: true,
-                            interactable_id: Some(item.id),
-                            always_visible: meta.always_visible,
-                            default_dyn_state: meta.start_state.as_deref(),
-                            blocks_collision: item.closed,
-                            ..Default::default()
-                        };
-                        swtor_story::phases::resolve_visibility(&input, &ps.0, rules)
-                    } else {
-                        swtor_story::phases::VisibilityDecision {
-                            visible: true,
-                            usable: true,
-                            blocks_collision: item.closed,
-                            dyn_state: meta.start_state.clone(),
-                        }
-                    };
+                    let decision =
+                        decide(&item.record, &meta, Some(item.id), spawners, item.closed);
                     if !decision.visible {
                         item.phased_out = true;
                     }
@@ -4885,6 +5023,9 @@ pub fn show_area(
                                 },
                             });
                             entry_by_interactable.insert(item.id, idx);
+                            for names in spawners {
+                                pp.note_spawner(idx, names);
+                            }
                             idx
                         };
                         let shows = decision.visible
@@ -4953,6 +5094,23 @@ pub fn show_area(
                                     .set_instance_active(col_idx, false);
                             }
                         }
+                        // What a mission can take away is drawn on its own. The
+                        // leaves of a door and an object that is used up are
+                        // already.
+                        let leaf = door
+                            && matches!(
+                                p.role,
+                                swtor_story::placeables::VisualRole::ClosedOnly
+                                    | swtor_story::placeables::VisualRole::OpenOnly
+                            );
+                        if !leaf
+                            && !gathered
+                            && spot.is_none()
+                            && !undrawn.contains(&placed_idx)
+                            && phase_of(&item.record, spawners).is_some()
+                        {
+                            changing_visuals.entry(placed_idx).or_insert(shows);
+                        }
                         tracked_placeable_visuals
                             .insert(placed_idx, (entry_idx, p.piece.clone(), decision.visible));
                     }
@@ -4997,7 +5155,10 @@ pub fn show_area(
                         if let Some(reach_m) = meta.rules.reach_m {
                             item.reach_m = reach_m;
                         }
-                        pp.push(openhero_state::phases::PhasedPlaceableEntry {
+                        let spawners = spawners_of(&item.record, item.position);
+                        let decision = decide(&item.record, &meta, Some(item.id), spawners, false);
+                        item.phased_out |= !decision.visible;
+                        let idx = pp.push(openhero_state::phases::PhasedPlaceableEntry {
                             record: item.record.clone(),
                             interactable_id: Some(item.id),
                             root_entity: Entity::PLACEHOLDER,
@@ -5012,6 +5173,9 @@ pub fn show_area(
                                 openhero_state::phases::DoorLock::Unlocked
                             },
                         });
+                        for names in spawners {
+                            pp.note_spawner(idx, names);
+                        }
                     }
                 }
             }
@@ -6449,8 +6613,8 @@ pub fn show_area_people(
         Res<viewer::uber::SwtorRoomRamps>,
         Res<viewer::uber::SwtorRampTexture>,
     ),
-    (phase_state, mut quest_index, area_play): (
-        Option<Res<openhero_state::phases::PhaseState>>,
+    (mut phase_state, mut quest_index, area_play): (
+        Option<ResMut<openhero_state::phases::PhaseState>>,
         Option<ResMut<openhero_state::QuestIndex>>,
         Option<Res<AreaPlay>>,
     ),
@@ -6581,6 +6745,22 @@ pub fn show_area_people(
                 Some(w) if w.screen_names.len() == spawners.len() => w.screen_names.clone(),
                 _ => crate::area_prefetch::screen_names(&catalog, &install, &spawners),
             };
+            // Before any body stands: the groups only a script brings.
+            if let Some(states) = phase_state.as_deref_mut() {
+                let waiting = match (walked, parsed_area.as_deref()) {
+                    (Some(walk), _) => walk.dormant.clone(),
+                    (None, Some(parsed)) if parsed.0.area_id == id => {
+                        dormant::dormant_spawners(&parsed.0, &catalog, &install, &spawners)
+                    }
+                    _ => Default::default(),
+                };
+                if !waiting.is_empty() {
+                    let mut named: Vec<&str> = waiting.iter().map(String::as_str).collect();
+                    named.sort_unstable();
+                    info!("phasing: waiting for a script: {}", named.join(", "));
+                }
+                states.set_dormant(waiting);
+            }
             for (at, spawner) in spawners.iter().enumerate() {
                 let conversation = match walked {
                     Some(w) => w.conversations[at].clone(),

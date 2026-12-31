@@ -875,6 +875,9 @@ fn main() {
                 .before(mission_markers::sync_phase_visibility),
             viewer_area::area_stream::object_use::sync_solid_pieces
                 .after(mission_markers::sync_phase_visibility),
+            viewer_area::area_stream::hide_phased_out_doors
+                .after(sync)
+                .after(mission_markers::sync_phase_visibility),
         ),
     )
     .add_systems(Update, area_triggers::walk_into_triggers.after(sync))

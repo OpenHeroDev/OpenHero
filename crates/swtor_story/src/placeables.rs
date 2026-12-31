@@ -112,6 +112,9 @@ pub const DYN_LAMP_SETTINGS: [(u64, &str); 16] = [
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaceableInfo {
     pub record: String,
+    /// The spawner that places it and that spawner's encounter
+    /// ([`spawner_names`]). Missions show and hide a placeable by these names.
+    pub spawned_by: Vec<String>,
     pub position: [f32; 3],
     pub is_dynamic: bool,
     pub is_door: bool,
@@ -320,6 +323,18 @@ pub fn has_loot_data(source: &dyn PrototypeSource, record_name: &str) -> bool {
         || field(&fields, PLC_LOOT_LEVEL).is_some()
 }
 
+/// The names a mission can show or hide what `spawner` places by: the spawner's
+/// own record and the record of its encounter.
+pub fn spawner_names(spawner: &Spawner) -> Vec<String> {
+    let mut names = vec![spawner.fqn.clone()];
+    if let Some(encounter) = &spawner.encounter
+        && encounter.fqn != spawner.fqn
+    {
+        names.push(encounter.fqn.clone());
+    }
+    names
+}
+
 /// Extracts interactive placeable metadata from area spawners and `plc.` GOM
 /// prototypes (doors, barriers, terminals, consoles, loot chests, mission objects).
 pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Vec<PlaceableInfo> {
@@ -411,6 +426,7 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
         {
             out.push(PlaceableInfo {
                 record: rec_name.clone(),
+                spawned_by: spawner_names(spawner),
                 position: spawner.position,
                 is_dynamic,
                 is_door: is_door || is_barrier,
@@ -1014,6 +1030,9 @@ pub enum VisualRole {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaceablePlacement {
     pub record: String,
+    /// The spawner that places it and that spawner's encounter
+    /// ([`spawner_names`]).
+    pub spawned_by: Vec<String>,
     pub spawner_position: [f32; 3],
     pub role: VisualRole,
     pub initial_closed: bool,
@@ -1375,6 +1394,7 @@ pub fn placeable_models_with_placements(
             });
             placements.push(PlaceablePlacement {
                 record: record_name.clone(),
+                spawned_by: spawner_names(spawner),
                 spawner_position: spawner.position,
                 role,
                 initial_closed,
@@ -1888,6 +1908,19 @@ mod tests {
         }
     }
 
+    /// Missions name the encounter of the force fields on the Esseles, and not
+    /// the spawner in its slot.
+    #[test]
+    fn a_placeable_is_also_known_by_its_encounter() {
+        let mut spawner = lift_spawner([0.0; 3], 0.0);
+        assert_eq!(spawner_names(&spawner), ["spn.lift"]);
+        spawner.encounter = Some(swtor_world::spawners::EncounterSlot {
+            fqn: "enc.lifts".into(),
+            slot: "A".into(),
+        });
+        assert_eq!(spawner_names(&spawner), ["spn.lift", "enc.lifts"]);
+    }
+
     #[test]
     fn a_lift_takes_the_nearest_path_of_its_name_with_its_waits_and_speed() {
         let source = lift_records(Some(3), true);
@@ -2022,6 +2055,7 @@ mod tests {
         };
         let placement = |x: f32, role| PlaceablePlacement {
             record: "plc.lift".into(),
+            spawned_by: Vec::new(),
             spawner_position: [x, 0.0, 0.0],
             role,
             initial_closed: false,

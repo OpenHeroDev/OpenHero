@@ -49,6 +49,10 @@ pub struct PhaseOverlay {
     pub despawned_placeables: HashMap<u64, PlaceableTimer>,
     pub active_world_events: HashSet<String>,
     pub companions_hidden: bool,
+    /// The spawners and encounters of the area that wait for a script. They do
+    /// not start by themselves, and only a script's "Set Active" brings them.
+    /// A mission that names one still decides about it first.
+    pub dormant: HashSet<String>,
     pub dirty_epoch: u64,
 }
 
@@ -67,7 +71,16 @@ impl PhaseOverlay {
         self.placeable_states.clear();
         self.despawned_placeables.clear();
         self.companions_hidden = false;
+        self.dormant.clear();
         self.dirty_epoch += 1;
+    }
+
+    /// Replaces the area's dormant spawners.
+    pub fn set_dormant(&mut self, dormant: HashSet<String>) {
+        if self.dormant != dormant {
+            self.dormant = dormant;
+            self.dirty_epoch += 1;
+        }
     }
 
     /// Records or updates a Hydra visibility override for `record`.
@@ -429,6 +442,39 @@ pub struct VisibilityDecision {
     pub dyn_state: Option<String>,
 }
 
+/// What the missions say of one placeable. `own` is their answer for its own
+/// record, and `phase` gives their answer for any other name. `spawned_by`
+/// holds the names of each spawner that places it
+/// ([`crate::placeables::spawner_names`]). Hidden wins between a spawner, its
+/// encounter and the record. Several spawners can place the same record on one
+/// spot, and then one that shows it is enough. `None` when no mission names it.
+pub fn placeable_phase(
+    own: Option<bool>,
+    spawned_by: &[Vec<String>],
+    phase: impl Fn(&str) -> Option<bool>,
+) -> Option<bool> {
+    let mut spawners: Option<bool> = None;
+    let mut unnamed = false;
+    for names in spawned_by {
+        let answers: Vec<bool> = names.iter().filter_map(|name| phase(name)).collect();
+        if answers.is_empty() {
+            unnamed = true;
+        } else {
+            let shown = answers.iter().all(|shown| *shown);
+            spawners = Some(spawners.unwrap_or(false) || shown);
+        }
+    }
+    // A spawner no mission names goes on placing it.
+    if unnamed && spawners == Some(false) {
+        spawners = None;
+    }
+    match (own, spawners) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
 /// Resolves entity visibility and placeable state using the exact seven-layer
 /// precedence order:
 ///
@@ -438,7 +484,8 @@ pub struct VisibilityDecision {
 /// 4. Layer 2: `spnClientVisibilityConditionalId` veto (`Some(false)` hides; `Some(true)`/`None` falls through)
 /// 5. Layer 3: Declarative `PhaseRule` (`data/quests/phases.txt`)
 /// 6. Layer 4: Mission step phasing (`Missions::phase`)
-/// 7. Layer 5: Spawner/placeable default (`always_visible || default_visible`)
+/// 7. Layer 5: Spawner/placeable default (`always_visible || default_visible`).
+///    A dormant spawner ([`PhaseOverlay::dormant`]) is hidden by default.
 pub fn resolve_visibility(
     input: &VisibilityInput<'_>,
     overlay: &PhaseOverlay,
@@ -503,7 +550,8 @@ pub fn resolve_visibility(
     let layer4 = input.missions_phase;
 
     // Layer 5: Default.
-    let layer5 = input.always_visible || input.default_visible;
+    let layer5 =
+        input.always_visible || (input.default_visible && !overlay.dormant.contains(input.record));
 
     let mut visible = layer1.or(layer2).or(layer3).or(layer4).unwrap_or(layer5);
 
@@ -659,6 +707,64 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A boarding party waits until its script brings it, unless a mission
+    /// already shows it.
+    #[test]
+    fn a_dormant_spawner_waits_for_its_script() {
+        const PARTY: &str = "enc.test.boarders";
+        let shown = |overlay: &PhaseOverlay, record, missions_phase| {
+            let input = VisibilityInput {
+                record,
+                missions_phase,
+                default_visible: true,
+                ..Default::default()
+            };
+            resolve_visibility(&input, overlay, &PhaseRuleTable::default()).visible
+        };
+        let mut overlay = PhaseOverlay::new();
+        assert!(shown(&overlay, PARTY, None));
+        let epoch = overlay.dirty_epoch;
+        overlay.set_dormant(HashSet::from([PARTY.to_string()]));
+        assert!(overlay.dirty_epoch > epoch);
+        assert!(!shown(&overlay, PARTY, None));
+        assert!(shown(&overlay, "enc.test.crew", None));
+        assert!(shown(&overlay, PARTY, Some(true)));
+        overlay.set_hydra_active(PARTY, true, None);
+        assert!(shown(&overlay, PARTY, None));
+        // Without the script's order it waits again.
+        overlay.clear_hydra_for_records([PARTY]);
+        assert!(!shown(&overlay, PARTY, None));
+        overlay.clear_area("elsewhere");
+        assert!(shown(&overlay, PARTY, None));
+    }
+
+    /// The bridge's force field: a mission names its spawner, not its record.
+    #[test]
+    fn a_placeable_goes_by_its_spawner_and_its_encounter() {
+        let phase = |name: &str| match name {
+            "spn.gate" => Some(false),
+            "enc.shown" => Some(true),
+            _ => None,
+        };
+        let by = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let gate = by(&["spn.gate"]);
+        let shown = by(&["enc.shown"]);
+        let unnamed = by(&["spn.crate"]);
+        let ask = |own, spawners: &[Vec<String>]| placeable_phase(own, spawners, phase);
+        assert_eq!(ask(None, &[gate.clone()]), Some(false));
+        assert_eq!(ask(None, &[shown.clone()]), Some(true));
+        // Hidden wins between a spawner and its encounter, and over the record.
+        assert_eq!(ask(None, &[by(&["spn.gate", "enc.shown"])]), Some(false));
+        assert_eq!(ask(Some(true), &[gate.clone()]), Some(false));
+        assert_eq!(ask(Some(false), &[shown.clone()]), Some(false));
+        // Two spawners on one spot: one that shows it is enough.
+        assert_eq!(ask(None, &[gate.clone(), shown]), Some(true));
+        assert_eq!(ask(None, &[gate, unnamed.clone()]), None);
+        // No mission names it, so nothing changes.
+        assert_eq!(ask(None, &[unnamed]), None);
+        assert_eq!(ask(Some(true), &[]), Some(true));
+    }
 
     /// A cage's script switches off the one captive that stands in it.
     #[test]

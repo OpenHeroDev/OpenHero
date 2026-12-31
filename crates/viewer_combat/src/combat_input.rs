@@ -1205,17 +1205,20 @@ pub fn mission_objects_usable(
     }
 }
 
+// A door that a mission took away must not become solid again.
 fn set_door_colliders_active(
     walk: &mut Walk,
     item: &play::interact::Interactable,
     door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
 ) {
     if let Some(col_idx) = item.collider_index {
-        std::sync::Arc::make_mut(&mut walk.collision).set_instance_active(col_idx, item.closed);
+        std::sync::Arc::make_mut(&mut walk.collision)
+            .set_instance_active(col_idx, item.closed && !item.phased_out);
     }
     if let Some(extras) = door_colliders.and_then(|m| m.0.get(&item.id)) {
         for &col_idx in extras {
-            std::sync::Arc::make_mut(&mut walk.collision).set_instance_active(col_idx, item.closed);
+            std::sync::Arc::make_mut(&mut walk.collision)
+                .set_instance_active(col_idx, item.closed && !item.phased_out);
         }
     }
 }
