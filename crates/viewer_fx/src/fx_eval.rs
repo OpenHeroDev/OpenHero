@@ -467,6 +467,21 @@ pub struct TransformerStepResult {
     pub finished: bool,
 }
 
+impl TransformerStepResult {
+    /// Moves a node to where this step has it.
+    pub fn apply(&self, node: &mut Transform) {
+        if let Some(pos) = self.pos {
+            node.translation = pos;
+        }
+        if let Some(rot) = self.rot {
+            node.rotation = rot;
+        }
+        if let Some(scale) = self.scale {
+            node.scale = scale;
+        }
+    }
+}
+
 /// Evaluates a 3D transform fader step, wrapping angular deltas across `+-360`
 /// degrees for shortest-angle interpolation between `start_rotation` and
 /// `target_rotation`.

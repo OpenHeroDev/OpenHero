@@ -525,6 +525,79 @@ pub(super) struct ActiveTransformer {
     pub(super) initialized: bool,
 }
 
+impl ActiveTransformer {
+    /// Remembers where the node is when the transformer first moves it.
+    fn take_base(&mut self, node: &Transform) {
+        if !self.initialized {
+            self.base_pos = node.translation;
+            self.base_rot = node.rotation;
+            self.base_scale = node.scale;
+            self.initialized = true;
+        }
+    }
+
+    fn step(&self) -> crate::fx_eval::TransformerStepResult {
+        let tr = &self.tr;
+        crate::fx_eval::eval_transformer_step(
+            self.age,
+            self.last_cycle,
+            tr.duration,
+            tr.repeat_count,
+            tr.reverse,
+            tr.forward_curve,
+            tr.reverse_curve,
+            tr.pos_curves,
+            tr.rev_pos_curves,
+            tr.rot_curves,
+            tr.rev_rot_curves,
+            tr.scale_curves,
+            tr.rev_scale_curves,
+            self.base_pos,
+            self.base_rot,
+            self.base_scale,
+            tr.ignore_position,
+            tr.use_offset_position,
+            tr.start_position,
+            tr.target_position,
+            tr.offset_position,
+            tr.ignore_rotation,
+            tr.use_offset_rotation,
+            tr.start_rotation,
+            tr.target_rotation,
+            tr.offset_rotation,
+            tr.ignore_scale,
+            tr.use_offset_scale,
+            tr.start_scale,
+            tr.target_scale,
+            tr.offset_scale,
+        )
+    }
+}
+
+/// Puts a node where its new transformer starts, in the frame the transformer
+/// starts. A blade that slides back into its hilt would otherwise be seen in
+/// the hilt for a moment before it comes out and slides.
+fn start_transformer(world: &mut World, effect: Entity, node: Entity) {
+    let Some(mut place) = world.get::<Transform>(node).copied() else {
+        return;
+    };
+    let Some(mut inst) = world.get_mut::<FxInstance>(effect) else {
+        return;
+    };
+    let Some(at) = inst
+        .transformers
+        .iter_mut()
+        .find(|at| at.entity == node && !at.initialized)
+    else {
+        return;
+    };
+    at.take_base(&place);
+    at.step().apply(&mut place);
+    if let Some(mut tf) = world.get_mut::<Transform>(node) {
+        *tf = place;
+    }
+}
+
 pub(super) struct ActiveArc {
     pub(super) entity: Entity,
     pub(super) arc: ResolvedArc,
@@ -1626,46 +1699,9 @@ pub fn step_fx_instances(
             let Ok(mut tf) = node_transforms.get_mut(at.entity) else {
                 return false;
             };
-            if !at.initialized {
-                at.base_pos = tf.translation;
-                at.base_rot = tf.rotation;
-                at.base_scale = tf.scale;
-                at.initialized = true;
-            }
+            at.take_base(&tf);
             at.age += dt;
-            let res = crate::fx_eval::eval_transformer_step(
-                at.age,
-                at.last_cycle,
-                at.tr.duration,
-                at.tr.repeat_count,
-                at.tr.reverse,
-                at.tr.forward_curve,
-                at.tr.reverse_curve,
-                at.tr.pos_curves,
-                at.tr.rev_pos_curves,
-                at.tr.rot_curves,
-                at.tr.rev_rot_curves,
-                at.tr.scale_curves,
-                at.tr.rev_scale_curves,
-                at.base_pos,
-                at.base_rot,
-                at.base_scale,
-                at.tr.ignore_position,
-                at.tr.use_offset_position,
-                at.tr.start_position,
-                at.tr.target_position,
-                at.tr.offset_position,
-                at.tr.ignore_rotation,
-                at.tr.use_offset_rotation,
-                at.tr.start_rotation,
-                at.tr.target_rotation,
-                at.tr.offset_rotation,
-                at.tr.ignore_scale,
-                at.tr.use_offset_scale,
-                at.tr.start_scale,
-                at.tr.target_scale,
-                at.tr.offset_scale,
-            );
+            let res = at.step();
             if res.repeated {
                 at.last_cycle = res.cycle_idx;
                 if !at.tr.name.is_empty() {
@@ -1679,15 +1715,7 @@ pub fn step_fx_instances(
                     }
                 }
             }
-            if let Some(p) = res.pos {
-                tf.translation = p;
-            }
-            if let Some(r) = res.rot {
-                tf.rotation = r;
-            }
-            if let Some(s) = res.scale {
-                tf.scale = s;
-            }
+            res.apply(&mut tf);
             if res.finished && !at.tr.name.is_empty() {
                 scratch.tr_ended.push(at.tr.name.clone());
             }
@@ -2510,6 +2538,9 @@ pub fn step_fx_instances(
                                 base_rot: Quat::IDENTITY,
                                 base_scale: Vec3::ONE,
                                 initialized: false,
+                            });
+                            commands.queue(move |world: &mut World| {
+                                start_transformer(world, inst_entity, entity);
                             });
                         }
                     }
@@ -3385,6 +3416,89 @@ mod timer_tests {
             (shared_spec.transformers[0].duration - 99.0).abs() < 1e-4,
             "shared ResolvedFx was mutated!"
         );
+    }
+
+    #[test]
+    fn a_node_is_where_its_transformer_starts_in_the_same_frame() {
+        use fmt_swtor::fxspec::StartGate;
+        use swtor_combat_data::fx::TransformCurve;
+
+        let mut world = World::new();
+        let effect = world
+            .spawn(viewer_bodies::fx::PendingFxSpawn {
+                spec: Arc::new(ResolvedFx::default()),
+                caster: EntityId(1),
+                target: None,
+                ability: AbilityId(0),
+                ground_pos: None,
+                anchor_override: None,
+                target_entity: None,
+                takes_caster_scale: false,
+                is_weapon: true,
+            })
+            .id();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(materialize_pending_fx_spawns);
+        schedule.run(&mut world);
+        let node = world.spawn(Transform::from_xyz(0.0, 0.0, 0.29)).id();
+        // A blade that is out and slides back into its hilt.
+        let tr = ResolvedTransformer {
+            name: "turn_off".into(),
+            gate: StartGate::default(),
+            owner_name: String::new(),
+            asset_name: "blade".into(),
+            when_to_start: FxTrigger::OnFxStart,
+            start_fx_name: String::new(),
+            start_delay: 0.0,
+            tr_delay: 0.0,
+            duration: 0.25,
+            repeat_count: 1,
+            reverse: false,
+            forward_curve: TransformCurve::Linear,
+            reverse_curve: None,
+            pos_curves: None,
+            rot_curves: None,
+            scale_curves: None,
+            rev_pos_curves: None,
+            rev_rot_curves: None,
+            rev_scale_curves: None,
+            ignore_position: false,
+            use_offset_position: false,
+            start_position: [0.0, 0.0, -0.29],
+            target_position: [0.0; 3],
+            offset_position: [0.0; 3],
+            ignore_rotation: true,
+            use_offset_rotation: false,
+            start_rotation: [0.0; 3],
+            target_rotation: [0.0; 3],
+            offset_rotation: [0.0; 3],
+            ignore_scale: true,
+            use_offset_scale: false,
+            start_scale: [1.0; 3],
+            target_scale: [1.0; 3],
+            offset_scale: [1.0; 3],
+            start_loc: String::new(),
+            start_loc_bone: String::new(),
+            target_loc: String::new(),
+            target_loc_bone: String::new(),
+        };
+        let mut inst = world.get_mut::<FxInstance>(effect).unwrap();
+        inst.transformers.push(ActiveTransformer {
+            entity: node,
+            tr,
+            age: 0.0,
+            last_cycle: 0,
+            base_pos: Vec3::ZERO,
+            base_rot: Quat::IDENTITY,
+            base_scale: Vec3::ONE,
+            initialized: false,
+        });
+        start_transformer(&mut world, effect, node);
+        let at = world.get::<Transform>(node).unwrap().translation;
+        assert!(at.length() < 1e-5, "{at}");
+        // The place the node was put at is still what the slide adds to.
+        let inst = world.get::<FxInstance>(effect).unwrap();
+        assert_eq!(inst.transformers[0].base_pos, Vec3::new(0.0, 0.0, 0.29));
     }
 
     #[test]
