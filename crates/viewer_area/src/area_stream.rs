@@ -415,7 +415,7 @@ pub fn attach_npc_patrol(
 }
 
 /// Gives an NPC's body the idle its spawner, its room or its record names,
-/// and the effect that goes with it.
+/// with the effect and the weapon that go with it.
 pub fn attach_placed_idle(
     commands: &mut Commands,
     entity: Entity,
@@ -430,6 +430,9 @@ pub fn attach_placed_idle(
     }
     let mut npc = commands.entity(entity);
     npc.insert(viewer_bodies::placed_idle::PlacedIdle(idle.anim));
+    if let Some(kind) = idle.weapon {
+        npc.insert(viewer_bodies::placed_idle::IdleWeapon::new(kind));
+    }
     if let Some(effect) = idle.effect {
         npc.insert(viewer_bodies::idle_effects::IdleEffect(effect));
     }

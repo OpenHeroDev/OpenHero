@@ -8,10 +8,13 @@
 //! that has no such clip keeps the plain idle of its body type.
 //!
 //! [`crate::idle_effects`] plays the effect some packages name (a welding
-//! spark, a datapad). Their weapon mode is not used.
+//! spark, a datapad). Some packages also name the weapon the NPC holds, and
+//! [`hold_idle_weapons`] keeps it in hand for as long as the clip plays.
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
+use swtor_world::clipset::Weapon;
+use swtor_world::idles::IdleWeaponKind;
 use viewer::*;
 
 use crate::driven::{self, Driven};
@@ -28,11 +31,41 @@ pub struct PlacedIdle(pub String);
 #[derive(Component)]
 pub struct PlacedIdleShown;
 
+/// The weapon an NPC holds in its idle, beside its [`PlacedIdle`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdleWeapon {
+    kind: IdleWeaponKind,
+    held: bool,
+}
+
+impl IdleWeapon {
+    pub fn new(kind: IdleWeaponKind) -> Self {
+        Self { kind, held: false }
+    }
+
+    /// Whether the idle keeps the weapon in hand now.
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// The weapon the action table is asked for. A body with both kinds
+    /// remembers only its melee weapon, so its gun counts as a rifle.
+    fn table_weapon(&self, body: Option<Weapon>) -> Weapon {
+        let ranged = self.kind == IdleWeaponKind::Ranged;
+        match body {
+            None => Weapon::Unarmed,
+            Some(weapon) if driven::shoots(weapon) == ranged => weapon,
+            Some(_) if ranged => Weapon::Rifle,
+            Some(_) => Weapon::Unarmed,
+        }
+    }
+}
+
 /// How many clips may be read at once.
 const READS_AT_ONCE: usize = 4;
 
-/// The body type's skeleton, its clip folder and the action.
-type IdleKey = (String, String, String);
+/// The body type's skeleton, its clip folder, the action and the weapon.
+type IdleKey = (String, String, String, &'static str);
 
 /// The clip an action gives a body type, when it has one, and the clip's
 /// animation notes.
@@ -53,11 +86,12 @@ pub struct IdleClips {
     clips: std::collections::HashMap<IdleKey, IdleClip>,
 }
 
-fn idle_key(set: &AnimationSet, action: &str) -> IdleKey {
+fn idle_key(set: &AnimationSet, action: &str, weapon: Weapon) -> IdleKey {
     (
         set.rig.clone(),
         set.folder.clone(),
         action.to_ascii_lowercase(),
+        weapon.table_value(),
     )
 }
 
@@ -69,11 +103,12 @@ impl IdleClips {
         install: &std::sync::Arc<tor_vfs::Install>,
         set: &std::sync::Arc<AnimationSet>,
         action: &str,
+        weapon: Weapon,
     ) -> Option<ReadIdle> {
         if action.trim().is_empty() {
             return Some(ReadIdle::default());
         }
-        let key = idle_key(set, action);
+        let key = idle_key(set, action, weapon);
         match self.clips.get_mut(&key) {
             Some(IdleClip::Read(clip)) => Some(clip.clone()),
             Some(IdleClip::Reading(task)) => {
@@ -90,7 +125,7 @@ impl IdleClips {
                 if reading < READS_AT_ONCE {
                     let (install, set, action) = (install.clone(), set.clone(), action.to_string());
                     let task = AsyncComputeTaskPool::get()
-                        .spawn(async move { read_idle(&install, &set, &action) });
+                        .spawn(async move { read_idle(&install, &set, &action, weapon) });
                     self.clips.insert(key, IdleClip::Reading(task));
                 }
                 None
@@ -113,8 +148,14 @@ fn table_names(action: &str) -> Vec<&str> {
 }
 
 /// Finds the action's clip through the body type's action table, or by its
-/// name when the table has no such action, and reads it.
-fn read_idle(install: &tor_vfs::Install, set: &AnimationSet, action: &str) -> ReadIdle {
+/// name when the table has no such action, and reads it. An action the table
+/// lacks for `weapon` is looked up as for bare hands.
+fn read_idle(
+    install: &tor_vfs::Install,
+    set: &AnimationSet,
+    action: &str,
+    weapon: Weapon,
+) -> ReadIdle {
     let read = |name: &str| {
         let (path, clip) =
             crate::decode_gesture_clip_at(install, &set.folder, &set.skeleton, name)?;
@@ -125,21 +166,29 @@ fn read_idle(install: &tor_vfs::Install, set: &AnimationSet, action: &str) -> Re
         })
     };
     if let (Some(table), Some(path)) = (set.actions.as_deref(), set.anim_path.as_deref()) {
-        let mut inputs = driven::caster_inputs(swtor_world::clipset::Weapon::Unarmed, 0.0, 0);
-        inputs.set("MoveSpeed", "0.0");
-        for name in table_names(action) {
-            let found = swtor_combat_data::actions::resolve_action(
-                install,
-                path,
-                table,
-                name,
-                &inputs,
-                &mut |_| 0,
-            );
-            if let Ok(found) = found
-                && let Some(idle) = read(found.clip.trim_end_matches(".jba"))
-            {
-                return idle;
+        let hands = [weapon, Weapon::Unarmed];
+        let hands = if weapon == Weapon::Unarmed {
+            &hands[..1]
+        } else {
+            &hands[..]
+        };
+        for &held in hands {
+            let mut inputs = driven::caster_inputs(held, 0.0, 0);
+            inputs.set("MoveSpeed", "0.0");
+            for name in table_names(action) {
+                let found = swtor_combat_data::actions::resolve_action(
+                    install,
+                    path,
+                    table,
+                    name,
+                    &inputs,
+                    &mut |_| 0,
+                );
+                if let Ok(found) = found
+                    && let Some(idle) = read(found.clip.trim_end_matches(".jba"))
+                {
+                    return idle;
+                }
             }
         }
     }
@@ -182,11 +231,14 @@ pub fn play_placed_idles(
         Option<&Driven>,
         Has<PlacedIdleShown>,
         Has<IdleEffect>,
+        Option<&IdleWeapon>,
     )>,
 ) {
     resting.0.clear();
     let Some(install) = install else { return };
-    for (entity, idle, mut body, visibility, sim, loco, driven, shown, has_effect) in &mut bodies {
+    for (entity, idle, mut body, visibility, sim, loco, driven, shown, has_effect, weapon) in
+        &mut bodies
+    {
         let playing = body.cutscene_anim.posture.is_some();
         if playing && !body.cutscene_anim.placed_idle {
             continue;
@@ -217,7 +269,8 @@ pub fn play_placed_idles(
             continue;
         }
         let set = body.set.clone();
-        let Some(read) = clips.get(&install.0, &set, &idle.0) else {
+        let weapon = weapon.map_or(Weapon::Unarmed, |w| w.table_weapon(body.weapon));
+        let Some(read) = clips.get(&install.0, &set, &idle.0, weapon) else {
             continue;
         };
         if !playing
@@ -241,6 +294,54 @@ pub fn play_placed_idles(
                     may_start,
                 },
             );
+        }
+    }
+}
+
+/// Puts the weapon an idle names in the NPC's hand while the idle's clip
+/// plays, and gives it back when the clip ends. It decides only whether the
+/// weapon is held and which one is seen. [`crate::stow_weapons`] and
+/// [`crate::holster_weapons`] move it, and light a saber.
+///
+/// An NPC without the clip, or without a weapon of that kind, keeps its weapon
+/// put away: its plain standing pose has no hands for it.
+pub fn hold_idle_weapons(
+    mut npcs: Query<(&mut IdleWeapon, &SkinnedBody, &Visibility)>,
+    mut pieces: Query<&mut Visibility, Without<IdleWeapon>>,
+) {
+    for (mut idle, body, visibility) in &mut npcs {
+        let (own, other) = match idle.kind {
+            IdleWeaponKind::Melee => (&body.melee_pieces, &body.ranged_pieces),
+            IdleWeaponKind::Ranged => (&body.ranged_pieces, &body.melee_pieces),
+        };
+        let was = idle.held;
+        let holds = body.cutscene_anim.placed_idle && !own.is_empty();
+        if holds != was {
+            idle.held = holds;
+        }
+        // A scene that drew the weapon has chosen which one shows, and one
+        // that hid the NPC has hidden both.
+        if !(holds || was)
+            || other.is_empty()
+            || body.weapon_drawn
+            || matches!(visibility, Visibility::Hidden)
+        {
+            continue;
+        }
+        // A body with both shows its melee weapon, unless the idle is one with
+        // the gun. The end of a conversation shows the melee weapon again, so
+        // this is set for as long as the idle holds the gun.
+        let gun = holds && idle.kind == IdleWeaponKind::Ranged;
+        for (weapon, shows) in [(&body.ranged_pieces, gun), (&body.melee_pieces, !gun)] {
+            for piece in weapon {
+                if let Ok(mut seen) = pieces.get_mut(*piece) {
+                    seen.set_if_neq(if shows {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    });
+                }
+            }
         }
     }
 }
@@ -269,6 +370,17 @@ mod tests {
         );
         assert_eq!(table_names(" A_Test "), ["A_Test"]);
         assert_eq!(table_names("ambient."), ["ambient."]);
+    }
+
+    #[test]
+    fn an_idles_clip_is_looked_up_for_the_weapon_it_holds() {
+        let ranged = IdleWeapon::new(IdleWeaponKind::Ranged);
+        let melee = IdleWeapon::new(IdleWeaponKind::Melee);
+        assert_eq!(ranged.table_weapon(Some(Weapon::Pistol)), Weapon::Pistol);
+        assert_eq!(ranged.table_weapon(Some(Weapon::Saber)), Weapon::Rifle);
+        assert_eq!(melee.table_weapon(Some(Weapon::Staff)), Weapon::Staff);
+        assert_eq!(melee.table_weapon(Some(Weapon::Rifle)), Weapon::Unarmed);
+        assert_eq!(ranged.table_weapon(None), Weapon::Unarmed);
     }
 
     #[test]

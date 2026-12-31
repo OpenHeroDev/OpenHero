@@ -398,8 +398,9 @@ need:
   to 40. `npcTemplateVisualDataSpecieScale` and `chrNonPlayerCharacterSpec`
   are on every NPC. `npcCombatCreatureType` has three values. The spawners'
   `spnEntryAnimation` picks entrances. (`npcIdleAnimationClass` and
-  `spnIdleAnimationIndices` are read now, by `swtor_world::idles`.) The
-  meaning of `npcIdlePackageWeaponMode`, 2 or 3, is not known.
+  `spnIdleAnimationIndices` are read now, by `swtor_world::idles`. So is
+  `npcIdlePackageWeaponMode`: 2 is a melee weapon in hand and 3 a gun, inferred
+  from the client's combat mode enum.)
 - Sound. `nppMovementSoundsetOverride` names a movement sound set, such as
   "humanoid", "droid_probe" or "droid_huge". `nppSoundPackage` names a voice
   set, and `nppArmorSoundsetOverride` an armour sound.

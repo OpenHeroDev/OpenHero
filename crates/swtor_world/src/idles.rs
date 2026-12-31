@@ -2,7 +2,7 @@
 //! area.
 //!
 //! One record (`npcIdlePackagePrototype`) maps package names to an animation
-//! action, and sometimes an effect and a weapon mode. An NPC's package comes
+//! action, and sometimes an effect and the weapon the NPC holds. An NPC's package comes
 //! from the first of these that names one the map holds:
 //!
 //! 1. The idle list of the spawner row it spawned from. The spawner gives a
@@ -45,9 +45,29 @@ pub struct IdlePackage {
     pub anim: String,
     /// The effect script that plays with it (`epp.…`).
     pub effect: Option<String>,
-    /// How it holds its weapon. The records use 2 and 3, whose meaning is not
-    /// known here.
-    pub weapon_mode: Option<i64>,
+    /// The weapon it holds drawn. An idle without one keeps it put away.
+    pub weapon: Option<IdleWeaponKind>,
+}
+
+/// Which of its weapons an NPC holds while it idles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleWeaponKind {
+    Melee,
+    Ranged,
+}
+
+impl IdleWeaponKind {
+    /// From the client's combat mode (`staCombatMode`: 1 none, 2 melee,
+    /// 3 ranged, 4 unarmed). The idle packages use only 2 and 3. That the
+    /// field holds this enum is inferred: another server project hands its
+    /// value to the client as the combat mode, with the weapon drawn.
+    fn from_mode(mode: i64) -> Option<Self> {
+        match mode {
+            2 => Some(Self::Melee),
+            3 => Some(Self::Ranged),
+            _ => None,
+        }
+    }
 }
 
 /// Every idle package, and the idle lists spawners pick from.
@@ -102,7 +122,9 @@ impl IdleTable {
                     name: name.to_string(),
                     anim: owned(NPC_IDLE_PACKAGE_ANIM).unwrap_or_default(),
                     effect: owned(NPC_IDLE_PACKAGE_EPP),
-                    weapon_mode: object_field(value, NPC_IDLE_PACKAGE_WEAPON_MODE).and_then(int),
+                    weapon: object_field(value, NPC_IDLE_PACKAGE_WEAPON_MODE)
+                        .and_then(int)
+                        .and_then(IdleWeaponKind::from_mode),
                 },
             );
         }
@@ -230,6 +252,24 @@ mod tests {
     fn package(name: &str, anim: &str) -> (Value, Value) {
         let fields = vec![(NPC_IDLE_PACKAGE_ANIM, s(anim))];
         (s(name), Value::Object(list(fields)))
+    }
+
+    #[test]
+    fn a_package_says_which_weapon_is_held() {
+        let held = |mode: Option<i64>| {
+            let mut fields = vec![(NPC_IDLE_PACKAGE_ANIM, s("ambient.guard"))];
+            fields.extend(mode.map(|m| (NPC_IDLE_PACKAGE_WEAPON_MODE, Value::Enum(m))));
+            let mut table = IdleTable::default();
+            table.take_packages(&record(vec![(
+                NPC_IDLE_PACKAGE_MAP,
+                Value::Map(vec![(s("Guard"), Value::Object(list(fields)))]),
+            )]));
+            table.package("guard").unwrap().weapon
+        };
+        assert_eq!(held(Some(2)), Some(IdleWeaponKind::Melee));
+        assert_eq!(held(Some(3)), Some(IdleWeaponKind::Ranged));
+        assert_eq!(held(Some(1)), None);
+        assert_eq!(held(None), None);
     }
 
     /// A spawner of two NPCs whose second row has the idle list 7.
