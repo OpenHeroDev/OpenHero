@@ -123,10 +123,6 @@
 //! - `ring.rs` is the ring of windows.
 //! - `free_pointer.rs` is the pointer that the right stick moves.
 
-// The windows are connected one after another, so parts of this module have
-// no user yet. This line goes when all of them are.
-#![allow(dead_code, unused_imports)]
-
 mod device;
 mod drive;
 #[cfg(feature = "flash_hud")]
