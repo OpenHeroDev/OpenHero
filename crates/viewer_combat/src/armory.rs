@@ -4246,12 +4246,13 @@ pub fn arm_area_enemies(
     mut sounds: ResMut<viewer_music::sfx::AbilitySounds>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut index: ResMut<crate::QuestIndex>,
-    (area_patrols, mut pending_npcs, ledger, generation, shown): (
+    (area_patrols, mut pending_npcs, ledger, generation, shown, bodies): (
         Option<Res<viewer_area::area_stream::AreaNpcPatrols>>,
         Option<ResMut<viewer_area::area_stream::PendingAreaNpcs>>,
         Option<ResMut<SpawnLedger>>,
         Option<Res<openhero_state::AreaGeneration>>,
         Query<&Visibility>,
+        Query<&Body>,
     ),
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
     mut spawner_factions_cache: Local<std::collections::HashMap<String, Option<i64>>>,
@@ -4301,6 +4302,8 @@ pub fn arm_area_enemies(
     let mut processed = 0usize;
     // One turn for each: those whose fight is still being read go back in.
     let mut turns = pending.queue.len();
+    // Those armed in this frame, whose `Body` cannot be read yet.
+    let mut armed_now: std::collections::HashMap<Entity, EntityId> = Default::default();
 
     while turns > 0
         && processed < MAX_PER_FRAME
@@ -4308,6 +4311,20 @@ pub fn arm_area_enemies(
         && let Some((entity, spawner)) = pending.queue.pop()
     {
         turns -= 1;
+        let body = bodies.get(entity).ok().map(|body| body.0);
+        if let Some(id) = armed_now.get(&entity).copied().or(body)
+            && keep_armed(
+                &mut game,
+                pending,
+                &armory.factions,
+                empire_player,
+                entity,
+                id,
+            )
+        {
+            info!("foes: {} has a unit already", spawner.fqn);
+            continue;
+        }
         if ledger.is_held(entity) {
             // Those on their way back keep their places.
             let coming: Vec<EntityId> = ledger.refilling().collect();
@@ -4780,6 +4797,7 @@ pub fn arm_area_enemies(
                         Visibility::Hidden,
                     ));
                 }
+                armed_now.insert(entity, id);
                 pending.armed_count += 1;
             }
         }
@@ -4812,6 +4830,41 @@ fn mission_foe_faction(
         None => None,
         Some(_) => factions.by_name("hostile1").map(|p| p.id),
     }
+}
+
+/// Looks at an NPC in the queue whose body belongs to the unit `id`. If that
+/// unit exists, it gets the side that was asked for and this returns true. A
+/// second unit would take the body over, and the first would fight on unseen.
+fn keep_armed(
+    g: &mut Game,
+    pending: &mut PendingAreaEnemies,
+    factions: &fmt_swtor::gom::known::FactionTable,
+    empire_player: bool,
+    entity: Entity,
+    id: EntityId,
+) -> bool {
+    let Some(unit) = g
+        .world
+        .units
+        .iter_mut()
+        .chain(&mut g.phased_units)
+        .find(|u| u.id == id)
+    else {
+        return false;
+    };
+    let forced = pending.forced.remove(&entity);
+    let faction = pending.faction_overrides.remove(&entity);
+    if forced {
+        let own = faction.or(unit.faction_id);
+        turn_on_player(unit, mission_foe_faction(factions, own, empire_player));
+        if let Some((spawner, _)) = g.foe_spawners.get(&id) {
+            g.npc_attitudes.insert(spawner.clone(), (true, true));
+        }
+    } else if let Some(faction) = faction {
+        let hostile = factions.is_hostile_to(faction, empire_player);
+        crate::script_requests::change_side(g, id, hostile, Some(faction));
+    }
+    true
 }
 
 /// Turns an armed but peaceful unit on the player, once a mission's step has
@@ -7903,6 +7956,39 @@ mod mission_foe_tests {
         let faction = mission_foe_faction(&table, foe.faction_id, true);
         turn_on_player(&mut foe, faction);
         assert!(world.opposes(&foe, &player) && world.opposes(&player, &foe));
+    }
+
+    #[test]
+    fn someone_who_has_a_unit_gets_no_second_one() {
+        let table = FactionTable {
+            packages: [
+                package(1, "friendly", FactionAttitude::Friendly),
+                package(2, "hostile1", FactionAttitude::Hostile),
+            ]
+            .into(),
+        };
+        let mut g = openhero_state::new_game(false);
+        let id = play::EntityId(900);
+        let entity = bevy::prelude::World::new().spawn_empty().id();
+        let mut pending = PendingAreaEnemies::default();
+        pending.forced.insert(entity);
+        // The unit is gone, so the NPC can be armed anew.
+        assert!(!keep_armed(&mut g, &mut pending, &table, true, entity, id));
+        assert!(pending.forced.contains(&entity));
+
+        let mut unit = sim::Unit::new(id, 100, [0; 3], false);
+        unit.faction_id = Some(1);
+        g.world.units.push(unit);
+        assert!(keep_armed(&mut g, &mut pending, &table, true, entity, id));
+        let unit = g.world.unit(id).expect("the unit");
+        assert!(unit.hostile && unit.faction_id == Some(2));
+        assert!(pending.forced.is_empty());
+
+        pending.faction_overrides.insert(entity, 1);
+        assert!(keep_armed(&mut g, &mut pending, &table, true, entity, id));
+        let unit = g.world.unit(id).expect("the unit");
+        assert!(!unit.hostile && unit.faction_id == Some(1));
+        assert!(pending.faction_overrides.is_empty());
     }
 }
 

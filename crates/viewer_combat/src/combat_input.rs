@@ -5969,6 +5969,159 @@ fn roll_motion(collision: &viewer::collision::Collision, here: Vec3) -> viewer::
     }
 }
 
+/// How far a foe's body may be from its unit before it is put at the unit, in
+/// metres. At the start of a tick the two are the same to a centimetre: a step,
+/// a leap, a knockback and a lift all set both.
+const FOE_BODY_APART_M: f32 = 0.5;
+
+/// How often the log may name a body that was not where its unit is, in
+/// milliseconds.
+const STRAY_LOG_MS: u64 = 5_000;
+
+/// A foe whose body was not where its unit is ([`gather_foe_bodies`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StrayBody {
+    who: EntityId,
+    /// Where the body was, in Bevy's metres.
+    body: Vec3,
+    /// Whether the body took part in the walking.
+    active: bool,
+}
+
+/// Puts a foe's body at its unit, standing still. This belongs to every move
+/// that does not go through the body's own step: a respawn, a reset or a jump.
+pub(crate) fn place_foe_body(fw: &mut FoeWalk, unit: &sim::Unit) {
+    // One that keeps the height it was placed at counts as grounded without
+    // ever having stood on the ground, and must not fall now.
+    let keeps_height = fw.motion.grounded && fw.motion.last_ground.is_none();
+    fw.motion = viewer::collision::Motion {
+        feet: bevy_to_area(to_bevy(unit.position)),
+        grounded: keeps_height,
+        ..Default::default()
+    };
+    fw.moving = false;
+    fw.walking = false;
+    fw.facing_yaw = None;
+}
+
+/// Brings the body of every foe in the world back to its unit, if something
+/// moved the unit outside the tick, and has it walk again. Without this the
+/// body would stay behind as a copy that nothing can hit, while its unit fights
+/// on unseen. Returns the ones that were wrong.
+pub(crate) fn gather_foe_bodies(
+    world: &sim::World,
+    foes: &mut std::collections::HashMap<EntityId, FoeWalk>,
+) -> Vec<StrayBody> {
+    let mut strays = Vec::new();
+    for u in &world.units {
+        let Some(fw) = foes.get_mut(&u.id) else {
+            continue;
+        };
+        let body = area_to_bevy(fw.motion.feet);
+        let apart = body.distance(to_bevy(u.position)) > FOE_BODY_APART_M;
+        if fw.active && !apart {
+            continue;
+        }
+        strays.push(StrayBody {
+            who: u.id,
+            body,
+            active: fw.active,
+        });
+        fw.active = true;
+        if apart {
+            place_foe_body(fw, u);
+        }
+    }
+    strays
+}
+
+/// Names the first of `strays` in the log, at most once in [`STRAY_LOG_MS`].
+/// `next_at` is the earliest time for the next line.
+fn log_strays(g: &Game, strays: &[StrayBody], next_at: &mut u64) {
+    let now = g.world.now;
+    let Some(stray) = strays.first() else {
+        return;
+    };
+    // The clock starts over with a new game.
+    if now < *next_at && *next_at <= now + STRAY_LOG_MS {
+        return;
+    }
+    *next_at = now + STRAY_LOG_MS;
+    let Some(unit) = g.world.unit(stray.who) else {
+        return;
+    };
+    let name = g
+        .foe_records
+        .get(&stray.who)
+        .or_else(|| g.foe_names.get(&stray.who))
+        .map_or("no name", String::as_str);
+    warn!(
+        "foes: the body of {name} (#{}) was at {:?} and its unit at {:?} (active {}, health {} of {}); {} in this tick",
+        stray.who.0,
+        stray.body,
+        to_bevy(unit.position),
+        stray.active,
+        unit.hp,
+        unit.max_hp,
+        strays.len()
+    );
+}
+
+/// Takes each placed foe's step through its own capsule, so it walks on the
+/// floor and around walls instead of through them. `before` is where the units
+/// were before the sim's step.
+fn step_foe_bodies(
+    world: &mut sim::World,
+    walk: &mut Walk,
+    before: Vec<(EntityId, [i32; 3])>,
+    dt: f32,
+) {
+    let Walk {
+        collision,
+        body,
+        foes,
+        ..
+    } = walk;
+    for (id, was) in before {
+        let (Some(fw), Some(u)) = (
+            foes.get_mut(&id),
+            world.units.iter_mut().find(|u| u.id == id),
+        ) else {
+            continue;
+        };
+        if !fw.active {
+            fw.moving = false;
+            fw.walking = false;
+            continue;
+        }
+        let delta = to_bevy(u.position) - to_bevy(was);
+        if delta.length() > 2.0 {
+            // A jump within the step: the capsule goes with it.
+            place_foe_body(fw, u);
+        } else if delta.length_squared() < 1e-6 && fw.motion.grounded {
+            // Stationary grounded enemy: skip redundant capsule collision sweep.
+            fw.moving = false;
+            fw.walking = false;
+        } else {
+            collision.step(body, &mut fw.motion, bevy_to_area(delta), dt);
+            fw.moving = Vec3::new(delta.x, 0.0, delta.z).length() > 0.02;
+            if fw.moving {
+                fw.facing_yaw = Some(targeting::face_yaw(
+                    was.map(|v| v as f32),
+                    u.position.map(|v| v as f32),
+                ));
+            }
+            fw.walking = u.target.is_none()
+                && u.brain
+                    .as_ref()
+                    .and_then(|b| b.patrol.as_ref())
+                    .is_some_and(|p| p.walk_speed < sim::ai::PATROL_RUN_SPEED.min(u.speed));
+            let feet = area_to_bevy(fw.motion.feet);
+            u.position = viewer::from_bevy(feet).map(|x| x.round() as i32);
+        }
+    }
+}
+
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
 #[allow(clippy::too_many_arguments)]
 pub fn step(
@@ -6019,6 +6172,7 @@ pub fn step(
         mut carried_buf,
         mut engaged_barks,
         mut guard_busy,
+        mut stray_log_at,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
@@ -6035,6 +6189,7 @@ pub fn step(
         Local<Vec<EntityId>>,
         Local<std::collections::HashSet<EntityId>>,
         Local<bool>,
+        Local<u64>,
     ),
 ) {
     if pending.is_some() || game.tactical.paused {
@@ -6083,7 +6238,13 @@ pub fn step(
     }
     for &id in carried_buf.iter() {
         if let Some(foe) = walk.foes.get(&id)
-            && let Some(unit) = g.world.units.iter_mut().find(|u| u.id == id)
+            // One kept out of the fight rides along too.
+            && let Some(unit) = g
+                .world
+                .units
+                .iter_mut()
+                .chain(&mut g.phased_units)
+                .find(|u| u.id == id)
         {
             unit.position = area_place(foe.motion.feet);
         }
@@ -6097,7 +6258,10 @@ pub fn step(
     {
         me.position = to;
     }
-    // And every foe the area placed, for theirs.
+    // And every foe the area placed, for theirs. What moved one since the last
+    // tick moved only its unit, so its body is brought there first.
+    let strays = gather_foe_bodies(&g.world, &mut walk.foes);
+    log_strays(g, &strays, &mut stray_log_at);
     let foes_before: Vec<(EntityId, [i32; 3])> = walk
         .foes
         .keys()
@@ -6613,60 +6777,7 @@ pub fn step(
             }
         }
     }
-    // Each placed foe's step goes through its own capsule, so it walks on the
-    // floor and around walls instead of through them.
-    {
-        let Walk {
-            collision,
-            body,
-            foes,
-            ..
-        } = &mut *walk;
-        for (id, was) in foes_before {
-            let (Some(fw), Some(u)) = (
-                foes.get_mut(&id),
-                g.world.units.iter_mut().find(|u| u.id == id),
-            ) else {
-                continue;
-            };
-            if !fw.active {
-                fw.moving = false;
-                fw.walking = false;
-                continue;
-            }
-            let delta = to_bevy(u.position) - to_bevy(was);
-            if delta.length() > 2.0 {
-                // A respawn: the capsule goes home with it.
-                fw.motion = viewer::collision::Motion {
-                    feet: bevy_to_area(to_bevy(u.position)),
-                    ..Default::default()
-                };
-                fw.moving = false;
-                fw.walking = false;
-                fw.facing_yaw = None;
-            } else if delta.length_squared() < 1e-6 && fw.motion.grounded {
-                // Stationary grounded enemy: skip redundant capsule collision sweep.
-                fw.moving = false;
-                fw.walking = false;
-            } else {
-                collision.step(body, &mut fw.motion, bevy_to_area(delta), time.delta_secs());
-                fw.moving = Vec3::new(delta.x, 0.0, delta.z).length() > 0.02;
-                if fw.moving {
-                    fw.facing_yaw = Some(targeting::face_yaw(
-                        was.map(|v| v as f32),
-                        u.position.map(|v| v as f32),
-                    ));
-                }
-                fw.walking = u.target.is_none()
-                    && u.brain
-                        .as_ref()
-                        .and_then(|b| b.patrol.as_ref())
-                        .is_some_and(|p| p.walk_speed < sim::ai::PATROL_RUN_SPEED.min(u.speed));
-                let feet = area_to_bevy(fw.motion.feet);
-                u.position = viewer::from_bevy(feet).map(|x| x.round() as i32);
-            }
-        }
-    }
+    step_foe_bodies(&mut g.world, &mut walk, foes_before, time.delta_secs());
     let now = g.world.now;
     held_hits.sim_step(now);
     // A landing carried by a projectile shows when the projectile lands, as
@@ -8058,6 +8169,10 @@ pub fn step(
         now,
     );
     for who in revived {
+        // The body goes home with its unit, before anything draws it.
+        if let (Some(fw), Some(unit)) = (walk.foes.get_mut(&who), g.world.unit(who)) {
+            place_foe_body(fw, unit);
+        }
         if let Some(ledger) = ledger.as_deref_mut() {
             ledger.revived(who);
         }
@@ -8621,6 +8736,84 @@ mod respawn_tests {
         assert_eq!(revived, [FOE]);
         assert!(w.unit(FOE).unwrap().alive());
         assert!(respawn.is_empty() && died_at.is_empty());
+    }
+
+    /// A foe with its post at 5 m, and its body where it stands.
+    fn posted(at: [i32; 3]) -> (World, Walk) {
+        let home = [500, 0, 0];
+        let mut w = World::default();
+        let mut foe = sim::Unit::new(FOE, 60_000, at, true);
+        foe.brain = Some(sim::ai::Brain::swtor(home, vec![], 300, 1_000, None));
+        w.units.push(foe);
+        let mut walk = Walk::default();
+        let mut fw = FoeWalk::default();
+        fw.motion.feet = bevy_to_area(to_bevy(at));
+        fw.motion.grounded = true;
+        fw.motion.last_ground = Some(fw.motion.feet);
+        walk.foes.insert(FOE, fw);
+        (w, walk)
+    }
+
+    /// How far the foe's body is from its unit, in metres.
+    fn apart(w: &World, walk: &Walk) -> f32 {
+        area_to_bevy(walk.foes[&FOE].motion.feet).distance(to_bevy(w.unit(FOE).unwrap().position))
+    }
+
+    /// One tick in which the foe walks `x` centimetres.
+    fn tick(w: &mut World, walk: &mut Walk, x: i32) -> usize {
+        let strays = gather_foe_bodies(w, &mut walk.foes).len();
+        let before = vec![(FOE, w.unit(FOE).unwrap().position)];
+        w.units[0].position[0] += x;
+        step_foe_bodies(w, walk, before, 0.025);
+        strays
+    }
+
+    #[test]
+    fn the_body_of_a_foe_that_came_back_goes_with_it() {
+        // It fell 30 m from its post, and also right beside it.
+        for fell_at in [3_500, 620] {
+            let (mut w, mut walk) = posted([fell_at, 0, 0]);
+            w.units[0].hp = 0;
+            let mut respawn = vec![(FOE, 5_000)];
+            revive_due(&mut w, &[], &mut respawn, &mut Default::default(), 5_000);
+            assert_eq!(w.unit(FOE).unwrap().position, [500, 0, 0]);
+            assert_eq!(tick(&mut w, &mut walk, 0), 1);
+            assert!(apart(&w, &walk) < 0.02);
+            // Its first steps used to pull the unit back to where it fell.
+            assert_eq!(tick(&mut w, &mut walk, 10), 0);
+            assert_eq!(w.unit(FOE).unwrap().position, [510, 0, 0]);
+            assert!(apart(&w, &walk) < 0.02);
+        }
+    }
+
+    #[test]
+    fn a_foe_in_the_world_always_walks() {
+        let (mut w, mut walk) = posted([500, 0, 0]);
+        walk.foes.get_mut(&FOE).unwrap().active = false;
+        assert_eq!(tick(&mut w, &mut walk, 10), 1);
+        assert!(walk.foes[&FOE].active && walk.foes[&FOE].moving);
+        assert!(apart(&w, &walk) < 0.02);
+    }
+
+    #[test]
+    fn a_small_difference_is_no_reason_to_move_a_body() {
+        let (w, mut walk) = posted([500, 0, 0]);
+        walk.foes.get_mut(&FOE).unwrap().motion.feet.y += 0.3;
+        let before = walk.foes[&FOE].motion.feet;
+        assert!(gather_foe_bodies(&w, &mut walk.foes).is_empty());
+        assert_eq!(walk.foes[&FOE].motion.feet, before);
+    }
+
+    #[test]
+    fn a_foe_that_keeps_its_height_does_not_fall_after_it_was_put_back() {
+        let (w, mut walk) = posted([500, 0, 300]);
+        let fw = walk.foes.get_mut(&FOE).unwrap();
+        fw.facing_yaw = Some(1.0);
+        place_foe_body(fw, &w.units[0]);
+        assert!(!fw.motion.grounded && fw.facing_yaw.is_none());
+        fw.motion.grounded = true;
+        place_foe_body(fw, &w.units[0]);
+        assert!(fw.motion.grounded);
     }
 
     #[test]

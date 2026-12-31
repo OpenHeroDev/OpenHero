@@ -143,9 +143,20 @@ fn jump_to_medical_center(g: &mut Game, walk: Option<&mut Walk>) {
 }
 
 /// Puts every unit of `encounter` back at its post at full health, also those
-/// kept out of the world, and starts their spawners' counts over. Returns how
-/// many units there are.
-fn reset_encounter(g: &mut Game, ledger: Option<&mut SpawnLedger>, encounter: &str) -> usize {
+/// kept out of the world, and starts their spawners' counts over. Their bodies
+/// go with them. Returns how many units there are.
+///
+/// Those kept out of the world stay out until phasing has looked at them
+/// again, which this asks for. A mission may still hide them, and a unit that
+/// came back alone would fight without a visible body. Without `phases` nothing
+/// would look, so they come back at once.
+fn reset_encounter(
+    g: &mut Game,
+    ledger: Option<&mut SpawnLedger>,
+    walk: Option<&mut Walk>,
+    phases: Option<&mut openhero_state::phases::PhaseState>,
+    encounter: &str,
+) -> usize {
     let members: Vec<EntityId> = g
         .foe_spawners
         .iter()
@@ -156,6 +167,7 @@ fn reset_encounter(g: &mut Game, ledger: Option<&mut SpawnLedger>, encounter: &s
         .into_iter()
         .partition(|u| members.contains(&u.id));
     g.phased_units = out;
+    let parked: Vec<EntityId> = back.iter().map(|u| u.id).collect();
     for mut u in back {
         let id = u.id;
         u.hp = u.max_hp;
@@ -177,7 +189,99 @@ fn reset_encounter(g: &mut Game, ledger: Option<&mut SpawnLedger>, encounter: &s
     if let Some(ledger) = ledger {
         ledger.reset(&members);
     }
+    if let Some(phases) = phases.filter(|_| !parked.is_empty()) {
+        let (again, units): (Vec<sim::Unit>, Vec<sim::Unit>) = std::mem::take(&mut g.world.units)
+            .into_iter()
+            .partition(|u| parked.contains(&u.id));
+        g.world.units = units;
+        g.phased_units.extend(again);
+        phases.0.dirty_epoch = phases.0.dirty_epoch.saturating_add(1);
+    }
+    if let Some(walk) = walk {
+        for (units, active) in [(&g.world.units, true), (&g.phased_units, false)] {
+            for u in units.iter().filter(|u| members.contains(&u.id)) {
+                if let Some(fw) = walk.foes.get_mut(&u.id) {
+                    place_foe_body(fw, u);
+                    fw.active = active;
+                }
+            }
+        }
+    }
     reset
+}
+
+/// Takes the living and the dead of `encounter` out of the fight, with their
+/// bodies' walking.
+fn park_encounter(g: &mut Game, walk: Option<&mut Walk>, encounter: &str) {
+    let (park, keep): (Vec<sim::Unit>, Vec<sim::Unit>) = std::mem::take(&mut g.world.units)
+        .into_iter()
+        .partition(|u| {
+            u.id != PLAYER
+                && g.foe_spawners
+                    .get(&u.id)
+                    .and_then(|(_, e)| e.as_deref())
+                    .is_some_and(|e| target_matches(e, encounter))
+        });
+    g.world.units = keep;
+    if let Some(walk) = walk {
+        for u in &park {
+            if let Some(fw) = walk.foes.get_mut(&u.id) {
+                fw.active = false;
+                fw.moving = false;
+                fw.walking = false;
+            }
+        }
+    }
+    g.phased_units.extend(park);
+}
+
+/// Puts an NPC who has a unit on another side. Returns false if there is no
+/// such unit.
+pub(crate) fn change_side(g: &mut Game, id: EntityId, hostile: bool, faction: Option<i64>) -> bool {
+    let Some(u) = g
+        .world
+        .units
+        .iter_mut()
+        .chain(&mut g.phased_units)
+        .find(|u| u.id == id)
+    else {
+        return false;
+    };
+    u.hostile = hostile;
+    u.alignment = if hostile {
+        sim::Alignment::Mob
+    } else {
+        sim::Alignment::FriendlyPop
+    };
+    if faction.is_some() {
+        u.faction_id = faction;
+    }
+    if let Some((spawner, _)) = g.foe_spawners.get(&id) {
+        g.npc_attitudes.insert(spawner.clone(), (hostile, hostile));
+    }
+    true
+}
+
+/// Has `entity` armed as a fighter on its new side. One that waits for that
+/// already keeps its place: a second turn would give it a second unit, and the
+/// first would fight on without a body.
+fn queue_to_arm(
+    pending: &mut PendingAreaEnemies,
+    entity: Entity,
+    spawner: viewer::model::Spawner,
+    hostile: bool,
+    faction: Option<i64>,
+) {
+    if hostile {
+        pending.forced.insert(entity);
+    }
+    if let Some(faction) = faction {
+        pending.faction_overrides.insert(entity, faction);
+    }
+    pending.dormant.retain(|(e, ..)| *e != entity);
+    if !pending.queue.iter().any(|(e, _)| *e == entity) {
+        pending.queue.push((entity, spawner));
+    }
 }
 
 fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityId>, Option<Vec3>) {
@@ -236,16 +340,23 @@ pub fn consume_hydra_commands(
     mut music: Option<ResMut<viewer_music::MusicPlayer>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
-    (area_play, parsed_area, placed, mut walk, mut ledger): (
+    (area_play, parsed_area, placed, mut walk, mut ledger, mut phase_state): (
         Option<Res<AreaPlay>>,
         Option<Res<openhero_state::ParsedAreaCache>>,
         Option<Res<viewer::AreaPropSpawners>>,
         Option<ResMut<Walk>>,
         Option<ResMut<SpawnLedger>>,
+        Option<ResMut<openhero_state::phases::PhaseState>>,
     ),
     armory: Option<Res<crate::armory::Armory>>,
     mut pending_enemies: Option<ResMut<PendingAreaEnemies>>,
-    area_npcs: Query<(Entity, &Transform, &Visibility), With<viewer_bodies::AreaNpc>>,
+    (area_npcs, owners): (
+        Query<(Entity, &Transform, &Visibility), With<viewer_bodies::AreaNpc>>,
+        Query<(
+            Option<&viewer_bodies::NpcSpawner>,
+            Option<&viewer_bodies::Body>,
+        )>,
+    ),
     mut active_vfx: Local<std::collections::HashMap<(String, String), Vec<Entity>>>,
     mut active_overlay: Local<Option<String>>,
     mut shake_seed: Local<u32>,
@@ -598,7 +709,13 @@ pub fn consume_hydra_commands(
     for cmd in viewer_area::hydra_runner::take_world_commands() {
         match cmd {
             WorldCommand::ResetEncounter { encounter } => {
-                let restored = reset_encounter(&mut game, ledger.as_deref_mut(), &encounter);
+                let restored = reset_encounter(
+                    &mut game,
+                    ledger.as_deref_mut(),
+                    walk.as_deref_mut(),
+                    phase_state.as_deref_mut(),
+                    &encounter,
+                );
                 viewer_area::hydra_runner::set_encounter_cleared(&encounter, false);
                 if let (Some(install), Some(catalog)) =
                     (shared_install.as_deref(), shared_catalog.as_deref())
@@ -635,24 +752,9 @@ pub fn consume_hydra_commands(
                 info!("hydra_world: Reset Placeable '{placeable}'");
             }
             WorldCommand::DeactivateDispensedEncounter { encounter } => {
-                let mut phased = Vec::new();
-                for (i, u) in game.world.units.iter().enumerate() {
-                    if u.id != PLAYER
-                        && game
-                            .foe_spawners
-                            .get(&u.id)
-                            .and_then(|(_, e)| e.as_deref())
-                            .is_some_and(|e| {
-                                viewer_area::hydra_runner::actors::target_matches(e, &encounter)
-                            })
-                    {
-                        phased.push(i);
-                    }
-                }
-                for i in phased.into_iter().rev() {
-                    let u = game.world.units.swap_remove(i);
-                    game.phased_units.push(u);
-                }
+                // The command also turns its spawners off in `PhaseState`, so
+                // phasing hides the bodies.
+                park_encounter(&mut game, walk.as_deref_mut(), &encounter);
                 info!("hydra_world: Deactivate Dispensed Encounter '{encounter}'");
             }
             WorldCommand::SetAttackWave { encounter, wave } => {
@@ -711,34 +813,7 @@ pub fn consume_hydra_commands(
                 if let (Some(id), _) = resolve_hydra_actor_entity(&game, target.as_deref())
                     && id != PLAYER
                 {
-                    let spn_fqn = game.foe_spawners.get(&id).map(|(s, _)| s.clone());
-                    let mut updated = false;
-                    if let Some(u) = game.world.units.iter_mut().find(|u| u.id == id) {
-                        u.hostile = is_hostile;
-                        u.alignment = if is_hostile {
-                            sim::Alignment::Mob
-                        } else {
-                            sim::Alignment::FriendlyPop
-                        };
-                        if let Some(fid) = faction_id {
-                            u.faction_id = Some(fid);
-                        }
-                        updated = true;
-                    } else if let Some(u) = game.phased_units.iter_mut().find(|u| u.id == id) {
-                        u.hostile = is_hostile;
-                        u.alignment = if is_hostile {
-                            sim::Alignment::Mob
-                        } else {
-                            sim::Alignment::FriendlyPop
-                        };
-                        if let Some(fid) = faction_id {
-                            u.faction_id = Some(fid);
-                        }
-                        updated = true;
-                    }
-                    if updated && let Some(spn) = spn_fqn {
-                        game.npc_attitudes.insert(spn, (is_hostile, is_hostile));
-                    }
+                    change_side(&mut game, id, is_hostile, faction_id);
                 } else if let Some(wanted) =
                     target.as_deref().map(str::trim).filter(|s| !s.is_empty())
                     && let Some(pe) = pending_enemies.as_deref_mut()
@@ -752,49 +827,51 @@ pub fn consume_hydra_commands(
                             })
                     }) {
                         let (ent, spn, _) = pe.dormant.swap_remove(idx);
-                        if is_hostile {
-                            pe.forced.insert(ent);
-                        }
-                        if let Some(fid) = faction_id {
-                            pe.faction_overrides.insert(ent, fid);
-                        }
-                        pe.queue.push((ent, spn));
+                        queue_to_arm(pe, ent, spn, is_hostile, faction_id);
                         promoted = true;
                     }
-                    if !promoted
-                        && let Some(npc) = game.npcs.iter().find(|n| {
+                    let named = game
+                        .npcs
+                        .iter()
+                        .find(|n| {
                             viewer_area::hydra_runner::actors::target_matches(&n.record, wanted)
                                 || viewer_area::hydra_runner::actors::target_matches(
                                     &n.name, wanted,
                                 )
                         })
-                    {
-                        let npc_pos = to_bevy(npc.position);
-                        if let Some((ent, _, _)) =
-                            area_npcs.iter().min_by(|(_, a, _), (_, b, _)| {
-                                a.translation
-                                    .distance_squared(npc_pos)
-                                    .total_cmp(&b.translation.distance_squared(npc_pos))
-                            })
-                        {
-                            let spn = viewer::model::Spawner {
-                                name: npc.name.clone(),
-                                path: String::new(),
-                                fqn: npc.record.clone(),
-                                kind: swtor_world::spawners::SpawnerKind::Creature,
-                                encounter: None,
-                                encounter_instance: None,
-                                idle: None,
-                                position: npc_pos.to_array(),
-                                rotation: fmt_swtor::math::Quat::default(),
-                            };
-                            if is_hostile {
-                                pe.forced.insert(ent);
+                        .filter(|_| !promoted)
+                        .map(|n| (n.name.clone(), n.record.clone(), to_bevy(n.position)));
+                    if let Some((name, record, npc_pos)) = named {
+                        // Their own body if it is there, and the nearest one
+                        // if not. An enemy may have walked over to the post.
+                        let owner = |e: Entity| owners.get(e).unwrap_or((None, None));
+                        let rank = |e: Entity, at: &Transform| {
+                            let other = owner(e).0.is_some_and(|home| home.0 != record);
+                            (other, at.translation.distance_squared(npc_pos))
+                        };
+                        let nearest = area_npcs
+                            .iter()
+                            .map(|(e, at, _)| (e, rank(e, at)))
+                            .min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+                        if let Some((ent, _)) = nearest {
+                            // One who has a unit changes sides with it.
+                            let armed = owner(ent).1.is_some_and(|body| {
+                                change_side(&mut game, body.0, is_hostile, faction_id)
+                            });
+                            if !armed {
+                                let spn = viewer::model::Spawner {
+                                    name,
+                                    path: String::new(),
+                                    fqn: record.clone(),
+                                    kind: swtor_world::spawners::SpawnerKind::Creature,
+                                    encounter: None,
+                                    encounter_instance: None,
+                                    idle: None,
+                                    position: npc_pos.to_array(),
+                                    rotation: fmt_swtor::math::Quat::default(),
+                                };
+                                queue_to_arm(pe, ent, spn, is_hostile, faction_id);
                             }
-                            if let Some(fid) = faction_id {
-                                pe.faction_overrides.insert(ent, fid);
-                            }
-                            pe.queue.push((ent, spn));
                         }
                     }
                 }
@@ -952,7 +1029,7 @@ mod tests {
         g.respawn.push((id, 5_000));
         g.foe_died_at.insert(id, 0);
         assert_eq!(
-            reset_encounter(&mut g, Some(&mut ledger), "enc.test.wave"),
+            reset_encounter(&mut g, Some(&mut ledger), None, None, "enc.test.wave"),
             1
         );
         assert!(g.world.unit(id).expect("the foe").alive());
@@ -962,6 +1039,118 @@ mod tests {
         assert_eq!(ledger.fell(id, false), Fall::Refill(5_000));
         ledger.revived(id);
         assert_eq!(ledger.fell(id, false), Fall::Encounter(None));
+    }
+
+    /// A game with one foe of `enc.test.wave` 30 m from its post, and its body.
+    fn encounter_away() -> (Game, Walk, EntityId) {
+        let mut g = openhero_state::new_game(false);
+        let id = EntityId(900);
+        let mut foe = sim::Unit::new(id, 1_000, [3_500, 0, 0], true);
+        let home = [500, 0, 0];
+        foe.brain = Some(sim::ai::Brain::swtor(home, vec![], 300, 1_000, None));
+        g.world.units.push(foe);
+        g.foe_spawners
+            .insert(id, ("spn.test.wave".into(), Some("enc.test.wave".into())));
+        let mut walk = Walk::default();
+        let mut body = FoeWalk::default();
+        body.motion.feet = bevy_to_area(Vec3::new(35.0, 0.0, 0.0));
+        walk.foes.insert(id, body);
+        (g, walk, id)
+    }
+
+    fn body_at(walk: &Walk, id: EntityId) -> Vec3 {
+        area_to_bevy(walk.foes[&id].motion.feet)
+    }
+
+    #[test]
+    fn a_reset_encounter_takes_its_bodies_along() {
+        let home = Vec3::new(5.0, 0.0, 0.0);
+        let (mut g, mut walk, id) = encounter_away();
+        reset_encounter(&mut g, None, Some(&mut walk), None, "enc.test.wave");
+        assert_eq!(g.world.unit(id).expect("the foe").position, [500, 0, 0]);
+        assert_eq!(body_at(&walk, id), home);
+
+        // One that was out of the world, with nothing that decides about it.
+        let (mut g, mut walk, id) = encounter_away();
+        park_encounter(&mut g, Some(&mut walk), "enc.test.wave");
+        assert!(g.world.unit(id).is_none() && g.phased_units.len() == 1);
+        assert!(!walk.foes[&id].active);
+        reset_encounter(&mut g, None, Some(&mut walk), None, "enc.test.wave");
+        assert!(g.world.unit(id).is_some() && g.phased_units.is_empty());
+        assert!(walk.foes[&id].active);
+        assert_eq!(body_at(&walk, id), home);
+    }
+
+    #[test]
+    fn a_reset_leaves_it_to_phasing_who_comes_back() {
+        let (mut g, mut walk, id) = encounter_away();
+        g.world.units.iter_mut().for_each(|u| {
+            if u.id == id {
+                u.hp = 0;
+            }
+        });
+        park_encounter(&mut g, Some(&mut walk), "enc.test.wave");
+        let mut phases = openhero_state::phases::PhaseState::new();
+        let epoch = phases.0.dirty_epoch;
+        let reset = reset_encounter(
+            &mut g,
+            None,
+            Some(&mut walk),
+            Some(&mut phases),
+            "enc.test.wave",
+        );
+        assert_eq!(reset, 1);
+        assert!(g.world.unit(id).is_none(), "it would fight unseen");
+        let foe = &g.phased_units[0];
+        assert_eq!((foe.hp, foe.position), (foe.max_hp, [500, 0, 0]));
+        assert!(!walk.foes[&id].active);
+        assert_eq!(body_at(&walk, id), Vec3::new(5.0, 0.0, 0.0));
+        assert!(phases.0.dirty_epoch > epoch);
+        // Nobody out of the world means nothing to look at.
+        let (mut g, mut walk, id) = encounter_away();
+        let epoch = phases.0.dirty_epoch;
+        let all = (Some(&mut walk), Some(&mut phases));
+        reset_encounter(&mut g, None, all.0, all.1, "enc.test.wave");
+        assert!(g.world.unit(id).is_some());
+        assert_eq!(phases.0.dirty_epoch, epoch);
+    }
+
+    #[test]
+    fn an_npc_waits_only_once_to_be_armed() {
+        let spawner = viewer::model::Spawner {
+            name: "guard".into(),
+            path: String::new(),
+            fqn: "spn.test.guard".into(),
+            kind: swtor_world::spawners::SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            idle: None,
+            position: [0.0; 3],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        let entity = bevy::prelude::World::new().spawn_empty().id();
+        let mut pending = PendingAreaEnemies::default();
+        let names = [String::new(), String::new(), String::new()];
+        pending.dormant.push((entity, spawner.clone(), names));
+        queue_to_arm(&mut pending, entity, spawner.clone(), false, None);
+        queue_to_arm(&mut pending, entity, spawner, true, Some(7));
+        assert_eq!(pending.queue.len(), 1);
+        assert!(pending.dormant.is_empty() && pending.forced.contains(&entity));
+        assert_eq!(pending.faction_overrides.get(&entity), Some(&7));
+    }
+
+    #[test]
+    fn a_new_side_reaches_a_unit_in_and_out_of_the_world() {
+        let (mut g, _, id) = encounter_away();
+        assert!(change_side(&mut g, id, false, Some(3)));
+        let foe = g.world.unit(id).expect("the foe");
+        assert!(!foe.hostile && foe.faction_id == Some(3));
+        park_encounter(&mut g, None, "enc.test.wave");
+        assert!(change_side(&mut g, id, true, None));
+        let foe = &g.phased_units[0];
+        assert!(foe.hostile && foe.faction_id == Some(3));
+        assert_eq!(g.npc_attitudes.get("spn.test.wave"), Some(&(true, true)));
+        assert!(!change_side(&mut g, EntityId(901), true, None));
     }
 
     #[test]
