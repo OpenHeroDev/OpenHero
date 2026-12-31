@@ -1180,26 +1180,15 @@ pub(super) fn drain_hud_commands(
             }
             ("cmdAbandonQuest", Some(qid)) => {
                 let target_id = qid as u32;
-                let full_id = game
-                    .world
-                    .quests
-                    .iter()
-                    .find(|(id, _)| (*id as u32).max(1) == target_id)
-                    .map(|(id, _)| id);
-                if let Some(id) = full_id {
-                    game.world.quests.abandon(id);
+                if let Some(id) = held_mission(&game.world.quests, target_id) {
+                    abandon_mission(game, id);
                     o.untracked_quests.remove(&target_id);
                     crate::ui_sound::request("play_gui_interface_questabandoned");
                 }
             }
             ("cmdResetQuest", Some(qid)) => {
                 let target_id = qid as u32;
-                let full_id = game
-                    .world
-                    .quests
-                    .iter()
-                    .find(|(id, _)| (*id as u32).max(1) == target_id)
-                    .map(|(id, _)| id);
+                let full_id = held_mission(&game.world.quests, target_id);
                 // Back to the step the mission was handed out at, with no
                 // task done; its empty first step would show no task. A
                 // flashpoint the player is in is built again from its start,
@@ -2297,6 +2286,28 @@ fn grant_starter_companion(o: &mut Overlay, game: &mut crate::Game, ctx: &mut Co
     }
 }
 
+/// The held mission that the mission log knows by `short_id`, the low half of
+/// its record's id. A finished mission is not in the mission log.
+fn held_mission(log: &sim::quests::Log, short_id: u32) -> Option<u64> {
+    log.iter()
+        .find(|(id, at)| {
+            matches!(at, sim::quests::Progress::At(_)) && (*id as u32).max(1) == short_id
+        })
+        .map(|(id, _)| id)
+}
+
+/// Gives up a held mission and saves the mission log at once. The mission
+/// watcher (`story::follow_conversations`) then runs the mission's scripts for
+/// giving it up.
+fn abandon_mission(game: &mut crate::Game, id: u64) {
+    // Left first, or leaving it later would bring the mission back.
+    if game.talk.is_some() {
+        game.close_talk(true);
+    }
+    game.world.quests.abandon(id);
+    crate::story::save_quests(game);
+}
+
 /// Resolves a discipline selection index from either a GOM record lookup
 /// (`by_id`) or a 1-based list position (`n`) within `loadout_len`.
 #[cfg(test)]
@@ -2316,6 +2327,39 @@ mod tests {
     use super::*;
     use crate::flash::vendor::{BuybackEntry, VENDOR_BUYBACK_ID_BASE, VendorSession};
     use flash_hud::panels::ItemEntry;
+
+    #[test]
+    fn only_a_held_mission_answers_to_its_short_id() {
+        let mut log = sim::quests::Log::default();
+        // Both records end in the same half, and the first one is finished.
+        let (done, held) = (0xe000_0001_0000_0042, 0xe000_0002_0000_0042);
+        log.take(done);
+        log.finish(done);
+        assert_eq!(held_mission(&log, 0x42), None);
+        log.take(held);
+        assert_eq!(held_mission(&log, 0x42), Some(held));
+        assert_eq!(held_mission(&log, 0x43), None);
+    }
+
+    #[test]
+    fn an_abandoned_mission_leaves_the_log_and_asks_for_a_save() {
+        let mut game = crate::config::new_game(false);
+        // A held save only notes that the log has to be written, so this test
+        // writes no file.
+        game.scene.intro_waits = true;
+        game.world.quests.take(0x42);
+        game.world.quests.take(0x43);
+        abandon_mission(&mut game, 0x42);
+        assert_eq!(game.world.quests.progress(0x42), None);
+        assert!(game.world.quests.progress(0x43).is_some());
+        assert!(game.scene.quests_unsaved);
+        // The mission can be taken again, from its first step.
+        game.world.quests.take(0x42);
+        assert_eq!(
+            game.world.quests.progress(0x42),
+            Some(sim::quests::Progress::At(1))
+        );
+    }
 
     #[test]
     fn a_rule_option_names_its_rule_and_no_other_option() {
