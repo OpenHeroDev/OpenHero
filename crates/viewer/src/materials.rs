@@ -2801,23 +2801,68 @@ fn into_image_with_usages(
     )
 }
 
-/// The images for `maps` (each with whether it holds numbers), built on the
-/// calling thread, by the key [`Library`] keeps images under: a worker's
-/// share of an NPC's texture work, so the main thread only adds them.
+/// The images for `maps` (each with whether it holds numbers), by the key
+/// [`Library`] keeps images under: a worker's share of an NPC's texture work,
+/// so the main thread only adds them. The images are shared between as many
+/// threads as a loading job may use ([`tor_vfs::priority::workers`]). Maps of
+/// the same content get one image, and the images keep the order of the maps.
 pub fn prebuild_images(maps: &[(Arc<Decoded>, bool)]) -> Vec<((usize, bool), Image)> {
-    maps.iter()
-        .map(|(map, linear)| {
-            let policy = if *linear {
-                MipPolicy::LinearData
-            } else {
-                MipPolicy::WorldColor
-            };
-            (
-                (decoded_key(map), *linear),
-                build_image_with_usages(map, *linear, policy, RenderAssetUsages::RENDER_WORLD),
-            )
-        })
-        .collect()
+    prebuild_images_on(maps, tor_vfs::priority::workers())
+}
+
+fn prebuild_images_on(
+    maps: &[(Arc<Decoded>, bool)],
+    workers: usize,
+) -> Vec<((usize, bool), Image)> {
+    let mut seen = std::collections::HashSet::new();
+    let wanted: Vec<((usize, bool), &Arc<Decoded>)> = maps
+        .iter()
+        .map(|(map, linear)| ((decoded_key(map), *linear), map))
+        .filter(|(key, _)| seen.insert(*key))
+        .collect();
+    let build = |&(key, map): &((usize, bool), &Arc<Decoded>)| {
+        let linear = key.1;
+        let policy = if linear {
+            MipPolicy::LinearData
+        } else {
+            MipPolicy::WorldColor
+        };
+        let image = build_image_with_usages(map, linear, policy, RenderAssetUsages::RENDER_WORLD);
+        (key, image)
+    };
+    let workers = workers.min(wanted.len());
+    if workers <= 1 {
+        return wanted.iter().map(build).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let prio = tor_vfs::priority::Inherit::here();
+    let mut made: Vec<(usize, ((usize, bool), Image))> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    tor_vfs::priority::inherit(prio);
+                    let mut mine = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(map) = wanted.get(at) else {
+                            break mine;
+                        };
+                        mine.push((at, build(map)));
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    made.sort_unstable_by_key(|(at, _)| *at);
+    made.into_iter().map(|(_, image)| image).collect()
 }
 
 /// True when `path` belongs to a weapon, character prop, or equippable item
@@ -3589,6 +3634,53 @@ mod tests {
     #[test]
     fn emissive_uses_unit_scale_not_hdr_boost() {
         assert_eq!(material_emissive_color(), LinearRgba::WHITE);
+    }
+
+    #[test]
+    fn images_built_on_several_threads_are_the_ones_built_on_one() {
+        let map = |side: u32, shade: u8| {
+            let pixels = (0..side * side)
+                .flat_map(|i| [shade, i as u8, (i / side) as u8, 255])
+                .collect();
+            Arc::new(Decoded::new(side, side, pixels))
+        };
+        let mut maps: Vec<(Arc<Decoded>, bool)> = (0..24u8)
+            .map(|i| (map(8 << (i % 4), i), i % 3 == 0))
+            .collect();
+        // The first map again, once under its own use and once under another,
+        // and its content in an allocation of its own.
+        let first = maps[0].clone();
+        maps.push(first.clone());
+        maps.push((first.0, !first.1));
+        maps.push((map(8, 0), maps[0].1));
+        // What the single loop over the maps built before.
+        let mut old: Vec<((usize, bool), Image)> = Vec::new();
+        for (map, linear) in &maps {
+            let policy = if *linear {
+                MipPolicy::LinearData
+            } else {
+                MipPolicy::WorldColor
+            };
+            let key = (decoded_key(map), *linear);
+            if old.iter().all(|(known, _)| *known != key) {
+                old.push((
+                    key,
+                    build_image_with_usages(map, *linear, policy, RenderAssetUsages::RENDER_WORLD),
+                ));
+            }
+        }
+        assert_eq!(old.len(), 25);
+        for workers in [1, 2, 7, 64] {
+            let new = prebuild_images_on(&maps, workers);
+            assert_eq!(new.len(), old.len());
+            for ((key, image), (old_key, old_image)) in new.iter().zip(&old) {
+                assert_eq!(key, old_key);
+                assert_eq!(image.data, old_image.data);
+                assert_eq!(image.texture_descriptor, old_image.texture_descriptor);
+                assert_eq!(image.asset_usage, old_image.asset_usage);
+            }
+        }
+        assert!(prebuild_images_on(&[], 4).is_empty());
     }
 
     #[test]
