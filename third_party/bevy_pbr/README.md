@@ -6,7 +6,7 @@ This folder is a copy of the `bevy_pbr` 0.19.1 crate from [Bevy](https://github.
 
 ## OpenHero's changes
 
-The first change is marked "OpenHero patch" in `src/material_bind_groups.rs`. The other two are marked "OpenHero change" wherever they touch a file.
+The first change is marked "OpenHero patch" in `src/material_bind_groups.rs`. The others are marked "OpenHero change" wherever they touch a file.
 
 - **Freed materials give back their place.** `get_bindless_index_table` searches a sorted list, and its two orderings were swapped. A material that extends `StandardMaterial` has two lists of resources, and the search never found the first one. Every change to such a material therefore kept its old textures and its old place in the material buffer for good. The buffer is uploaded whole after a change, so the frame rate fell for as long as the game ran.
 
@@ -14,4 +14,6 @@ The first change is marked "OpenHero patch" in `src/material_bind_groups.rs`. Th
 
 - **Lamp shadow maps are kept while nothing in them moves.** The application gives a spot light a `SpotLightShadowRevision` and changes its number whenever a caster comes, leaves, moves or changes its mesh. While the number stays the same, the renderer skips the light's shadow pass and the map of an earlier frame stays in the texture. The renderer itself watches the light's projection, its place in the texture, and the materials and pipelines of its casters. Maps that share a layer are drawn together, because a layer is cleared as a whole. The new file is `src/render/spot_shadow_cache.rs`.
 
-Bevy 0.20 has the first fix (pull request 25848). The two shadow changes must be carried over by hand when OpenHero moves to a newer Bevy.
+- **Compressed normal maps cannot make a pixel black.** A normal map with two channels leaves the third one to the shader, which works it out with a square root. A steep normal can come out of the compression a little longer than 1, and the number under the root is then below 0. The change is in `apply_normal_mapping` in `src/render/pbr_functions.wgsl`.
+
+Bevy 0.20 has the first fix (pull request 25848). The other changes must be carried over by hand when OpenHero moves to a newer Bevy.

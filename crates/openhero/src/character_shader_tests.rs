@@ -1585,6 +1585,15 @@ fn wgsl_body<'a>(src: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("the shader has no {name}"))
 }
 
+/// The third channel of a compressed normal map comes from a square root, and
+/// the root of a number below 0 would make the pixel black.
+#[test]
+fn a_steep_normal_from_a_compressed_map_is_still_a_number() {
+    let bevy = include_str!("../../../third_party/bevy_pbr/src/render/pbr_functions.wgsl");
+    let body = wgsl_body(bevy, "apply_normal_mapping");
+    assert!(body.contains("Nt.z = sqrt(max(1.0 - dot(Nt.xy, Nt.xy), 0.0));"));
+}
+
 /// The game adds a world glow at its own strength, in sRGB and after the fog.
 /// Adding it in linear space makes a fixture far too bright.
 #[test]

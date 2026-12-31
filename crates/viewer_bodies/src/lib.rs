@@ -4768,7 +4768,6 @@ pub fn prefetch_arriving_player(
             .into_iter()
             .map(|(lib, _)| lib)
             .collect();
-        let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
         let painted = LookSkins::of(look, &mut cache.skins);
         let skins = if painted.is_empty() {
             vec![]
@@ -4782,7 +4781,7 @@ pub fn prefetch_arriving_player(
         PlayerPrefetch {
             name: who.name.clone(),
             look: Some(look.clone()),
-            images: viewer::materials::prebuild_images(&maps),
+            images: viewer::materials::prebuild_images(&libraries),
             gpu_images: viewer::materials::prebuild_gpu_images(&libraries),
             skins,
             models,
@@ -4905,7 +4904,6 @@ pub fn prefetch_player_beyond(
         .into_iter()
         .map(|(lib, _)| lib)
         .collect();
-    let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
     let start_over = cache.models.len().max(cache.meshes.pieces.len()) > LOOK_CACHE_MODELS;
     if start_over {
         cache.models.clear();
@@ -4932,7 +4930,7 @@ pub fn prefetch_player_beyond(
     PlayerPrefetch {
         name: String::new(),
         look: None,
-        images: viewer::materials::prebuild_images(&maps),
+        images: viewer::materials::prebuild_images(&libraries),
         gpu_images: viewer::materials::prebuild_gpu_images(&libraries),
         skins,
         models,
@@ -5119,11 +5117,10 @@ pub fn prefetch_cast_looks(
                     .into_iter()
                     .map(|(lib, _)| lib)
                     .collect();
-                let maps: Vec<_> = libraries.iter().flat_map(|lib| lib.maps()).collect();
                 let made = PlayerPrefetch {
                     name: record.clone(),
                     look: Some(look.clone()),
-                    images: viewer::materials::prebuild_images(&maps),
+                    images: viewer::materials::prebuild_images(&libraries),
                     gpu_images: viewer::materials::prebuild_gpu_images(&libraries),
                     skins: prepare_look_skins(&install, &look, &libraries, &Default::default()),
                     models: Default::default(),
@@ -15125,8 +15122,7 @@ mod m1_tests {
                     .map(|(l, _)| l)
                     .collect();
             let skins_leg = prepare_look_skins(&install, &look, &[], &Default::default());
-            let maps_leg: Vec<_> = mat_libs_leg.iter().flat_map(|l| l.maps()).collect();
-            let prebuilt_imgs_leg = viewer::materials::prebuild_images(&maps_leg);
+            let prebuilt_imgs_leg = viewer::materials::prebuild_images(&mat_libs_leg);
 
             let mat_libs_prep: Vec<swtor_world::materials::Library> =
                 decode_look_materials(&install, &jobs)
@@ -15134,8 +15130,7 @@ mod m1_tests {
                     .map(|(l, _)| l)
                     .collect();
             let skins_prep = prepare_look_skins(&install, &look, &[], &Default::default());
-            let maps_prep: Vec<_> = mat_libs_prep.iter().flat_map(|l| l.maps()).collect();
-            let prebuilt_imgs_prep = viewer::materials::prebuild_images(&maps_prep);
+            let prebuilt_imgs_prep = viewer::materials::prebuild_images(&mat_libs_prep);
 
             let mut world_leg = World::new();
             world_leg.init_resource::<Assets<Mesh>>();
@@ -15700,8 +15695,7 @@ mod m1_tests {
         library.absorb_gpu_images(viewer::materials::prebuild_gpu_images(
             made.iter().map(|(made, _)| made),
         ));
-        let maps: Vec<_> = made.iter().flat_map(|(made, _)| made.maps()).collect();
-        let images = viewer::materials::prebuild_images(&maps);
+        let images = viewer::materials::prebuild_images(made.iter().map(|(made, _)| made));
         library.absorb_with_images(made.into_iter().map(|(made, _)| made).collect(), images);
         library.add_prepared(painted);
         let read = library.textures_read();

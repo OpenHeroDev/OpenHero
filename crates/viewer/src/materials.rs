@@ -2642,15 +2642,15 @@ pub fn prepare_skin(
     let handed_over = for_gpu.filter(|made| needs_cpu_skin(made, &dress, base.is_some()));
     let images = handed_over.as_ref().map_or_else(Vec::new, |made| {
         let brought = swtor_world::materials::drawn_maps(made);
-        let mut maps = swtor_world::materials::drawn_maps(&resolved);
-        maps.retain(|(map, _)| {
+        let mut maps = maps_to_build(&resolved);
+        maps.retain(|(map, ..)| {
             !brought.iter().any(|(other, _)| Arc::ptr_eq(map, other))
                 && !resolved
                     .diffuse
                     .as_ref()
                     .is_some_and(|d| Arc::ptr_eq(map, d))
         });
-        prebuild_images(&maps)
+        prebuild_images_on(&maps, tor_vfs::priority::workers())
     });
     Some(PreparedSkin {
         resolved: handed_over.map(|_| Arc::clone(&resolved)),
@@ -2854,33 +2854,68 @@ fn into_image_with_usages(
     )
 }
 
-/// The images for `maps` (each with whether it holds numbers), by the key
-/// [`Library`] keeps images under: a worker's share of an NPC's texture work,
-/// so the main thread only adds them. The images are shared between as many
+/// The images for every decoded map `libraries` hold, by the key [`Library`]
+/// keeps images under. This is a worker's share of an NPC's texture work, so
+/// the main thread only adds them. The images are shared between as many
 /// threads as a loading job may use ([`tor_vfs::priority::workers`]). Maps of
-/// the same content get one image, and the images keep the order of the maps.
-pub fn prebuild_images(maps: &[(Arc<Decoded>, bool)]) -> Vec<((usize, bool), Image)> {
-    prebuild_images_on(maps, tor_vfs::priority::workers())
+/// the same content get one image.
+pub fn prebuild_images<'l>(
+    libraries: impl IntoIterator<Item = &'l swtor_world::materials::Library>,
+) -> Vec<((usize, bool), Image)> {
+    let maps: Vec<_> = libraries
+        .into_iter()
+        .flat_map(|library| library.resolved_materials())
+        .flat_map(maps_to_build)
+        .collect();
+    prebuild_images_on(&maps, tor_vfs::priority::workers())
 }
 
-fn prebuild_images_on(
-    maps: &[(Arc<Decoded>, bool)],
-    workers: usize,
-) -> Vec<((usize, bool), Image)> {
+/// A decoded map, whether it holds numbers and not colour, and how its image
+/// is built.
+type MapToBuild = (Arc<Decoded>, bool, MipPolicy);
+
+/// Every decoded map `made` is drawn with, to be built ahead of time.
+///
+/// A normal map is compressed here, as it is when the main thread builds it.
+/// It then takes a quarter of the memory, and a quarter of the time on its way
+/// to the GPU. Every part of a person has a normal map. Most of the other maps
+/// of a part stay as compressed as they are in the game's files.
+///
+/// The other decoded maps are not compressed. A colour map that had to be
+/// decoded, such as one of hair with cut-out strands, would lose some of its
+/// colour if it were compressed again.
+fn maps_to_build(made: &Arc<swtor_world::materials::Resolved>) -> Vec<MapToBuild> {
+    let is_normal = |map: &Arc<Decoded>| {
+        made.normal
+            .as_ref()
+            .is_some_and(|normal| Arc::ptr_eq(normal, map))
+    };
+    swtor_world::materials::drawn_maps(made)
+        .into_iter()
+        .map(|(map, linear)| {
+            let policy = if is_normal(&map) {
+                MipPolicy::Normal
+            } else if linear {
+                MipPolicy::LinearData
+            } else {
+                MipPolicy::WorldColor
+            };
+            (map, linear, policy)
+        })
+        .collect()
+}
+
+/// [`prebuild_images`] for `maps` on `workers` threads. The images keep the
+/// order of the maps.
+fn prebuild_images_on(maps: &[MapToBuild], workers: usize) -> Vec<((usize, bool), Image)> {
     let mut seen = std::collections::HashSet::new();
-    let wanted: Vec<((usize, bool), &Arc<Decoded>)> = maps
+    let wanted: Vec<((usize, bool), &Arc<Decoded>, MipPolicy)> = maps
         .iter()
-        .map(|(map, linear)| ((decoded_key(map), *linear), map))
-        .filter(|(key, _)| seen.insert(*key))
+        .map(|(map, linear, policy)| ((decoded_key(map), *linear), map, *policy))
+        .filter(|(key, ..)| seen.insert(*key))
         .collect();
-    let build = |&(key, map): &((usize, bool), &Arc<Decoded>)| {
-        let linear = key.1;
-        let policy = if linear {
-            MipPolicy::LinearData
-        } else {
-            MipPolicy::WorldColor
-        };
-        let image = build_image_with_usages(map, linear, policy, RenderAssetUsages::RENDER_WORLD);
+    let build = |&(key, map, policy): &((usize, bool), &Arc<Decoded>, MipPolicy)| {
+        let image = build_image_with_usages(map, key.1, policy, RenderAssetUsages::RENDER_WORLD);
         (key, image)
     };
     let workers = workers.min(wanted.len());
@@ -3697,28 +3732,31 @@ mod tests {
                 .collect();
             Arc::new(Decoded::new(side, side, pixels))
         };
-        let mut maps: Vec<(Arc<Decoded>, bool)> = (0..24u8)
-            .map(|i| (map(8 << (i % 4), i), i % 3 == 0))
+        let policies = [
+            (true, MipPolicy::Normal),
+            (false, MipPolicy::WorldColor),
+            (true, MipPolicy::LinearData),
+        ];
+        let mut maps: Vec<MapToBuild> = (0..24u8)
+            .map(|i| {
+                let (linear, policy) = policies[usize::from(i) % 3];
+                (map(8 << (i % 4), i), linear, policy)
+            })
             .collect();
         // The first map again, once under its own use and once under another,
         // and its content in an allocation of its own.
         let first = maps[0].clone();
         maps.push(first.clone());
-        maps.push((first.0, !first.1));
-        maps.push((map(8, 0), maps[0].1));
-        // What the single loop over the maps built before.
+        maps.push((first.0, !first.1, MipPolicy::WorldColor));
+        maps.push((map(8, 0), maps[0].1, maps[0].2));
+        // What a single loop over the maps builds.
         let mut old: Vec<((usize, bool), Image)> = Vec::new();
-        for (map, linear) in &maps {
-            let policy = if *linear {
-                MipPolicy::LinearData
-            } else {
-                MipPolicy::WorldColor
-            };
+        for (map, linear, policy) in &maps {
             let key = (decoded_key(map), *linear);
             if old.iter().all(|(known, _)| *known != key) {
                 old.push((
                     key,
-                    build_image_with_usages(map, *linear, policy, RenderAssetUsages::RENDER_WORLD),
+                    build_image_with_usages(map, *linear, *policy, RenderAssetUsages::RENDER_WORLD),
                 ));
             }
         }
@@ -3734,6 +3772,53 @@ mod tests {
             }
         }
         assert!(prebuild_images_on(&[], 4).is_empty());
+    }
+
+    #[test]
+    fn a_normal_map_built_ahead_is_the_one_the_main_thread_builds() {
+        for derived in ["Garment", "HairC", "SkinB", "Eye", "Creature"] {
+            let mut files = character_files(derived, true);
+            let mat = files.0.get_mut("resources/art/t.mat").unwrap();
+            let text = String::from_utf8(mat.clone()).unwrap();
+            *mat = text
+                .replace(
+                    "</Material>",
+                    "<input><semantic>RotationMap1</semantic><type>texture</type>\
+                     <value>\\art\\c_n</value></input></Material>",
+                )
+                .into_bytes();
+            files
+                .0
+                .insert("resources/art/c_n.dds".to_string(), red_dds(true));
+            let mut worker = swtor_world::materials::Library::default();
+            worker.set_prefer_gpu_textures(true);
+            let made = worker.named(&files, r"\art\t").expect("the material");
+            let normal = made.normal.as_ref().expect(derived);
+            let built = prebuild_images([&worker]);
+            // Every map that the material is drawn with is built ahead.
+            for (map, linear) in swtor_world::materials::drawn_maps(&made) {
+                let key = (decoded_key(&map), linear);
+                assert!(built.iter().any(|(had, _)| *had == key), "{derived}");
+            }
+
+            let mut images = Assets::<Image>::default();
+            let mut picture = |library: &mut Library| {
+                let image =
+                    library.image_with_policy(normal, &mut images, true, MipPolicy::Normal, None);
+                images.get(&image).unwrap().clone()
+            };
+            let on_main = picture(&mut Library::default());
+            let mut library = Library::default();
+            library.absorb_with_images(vec![worker], built);
+            let ahead = picture(&mut library);
+            assert_eq!(
+                ahead.texture_descriptor.format,
+                TextureFormat::Bc5RgUnorm,
+                "{derived}"
+            );
+            assert_eq!(ahead.texture_descriptor, on_main.texture_descriptor);
+            assert_eq!(ahead.data, on_main.data, "{derived}");
+        }
     }
 
     #[test]

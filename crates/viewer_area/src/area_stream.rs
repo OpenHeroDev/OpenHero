@@ -9970,8 +9970,8 @@ pub fn stream_area_npcs(
                             )
                         })
                         .unwrap_or_default();
-                    let maps: Vec<_> = libraries.iter().flat_map(|(lib, _)| lib.maps()).collect();
-                    let images = viewer::materials::prebuild_images(&maps);
+                    let images =
+                        viewer::materials::prebuild_images(libraries.iter().map(|(lib, _)| lib));
                     let gpu_images = viewer::materials::prebuild_gpu_images(
                         libraries.iter().map(|(lib, _)| lib),
                     );
