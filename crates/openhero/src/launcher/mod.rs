@@ -5,6 +5,11 @@
 //! The launcher is an app of its own. It loads no HUD movie and no area. Play
 //! closes it and starts the chosen build as a new program, because Bevy's
 //! event loop cannot run twice in one.
+//!
+//! A gamepad uses it through [`crate::menu_focus`]. The D-pad reaches every
+//! button and every line of the changelog, LB and RB change the tab, and the
+//! right stick scrolls. B and Start do nothing, so they cannot end the
+//! launcher by accident. The frame's close button does that.
 
 mod builds;
 mod sha256;
@@ -15,7 +20,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::MouseScrollUnit;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, RenderCreation, WgpuSettings};
@@ -27,9 +32,13 @@ use crate::flash::preferences_ui::addons_page::format_metadata_line;
 use crate::flash::ui_theme::{self, ButtonKind};
 use crate::flash::window_frame::{
     RustFrameAnchor, RustFrameChrome, RustFrameDragZone, RustFrameSpec, RustWindowFrames,
-    sync_rust_window_frames,
+    scrolled_into_view, sync_rust_window_frames,
 };
 use crate::flash::{GameUiFont, GameUiFontBold, StandaloneFramePlugin};
+use crate::menu_focus::{
+    Closer, Dir, MenuAct, MenuFocus, MenuFocusPlugin, MenuHand, MenuPress, MenuScroll, MenuTarget,
+    MenuTargets, MenuWindows, Neighbour, OpenWindow, ScrollBy, TargetId, TargetKey, WindowTraits,
+};
 use builds::{Builds, Changes, Found, Progress, Release};
 
 /// The argument that opens the launcher.
@@ -45,6 +54,15 @@ const INSET: UiRect = UiRect {
     right: Val::Px(26.0),
     bottom: Val::Px(46.0),
 };
+
+/// How often the launcher looks for changes while it is in front. Bevy does not
+/// wake up for a gamepad, so with one the launcher looks once per picture.
+const WITHOUT_PAD: Duration = Duration::from_millis(100);
+const WITH_PAD: Duration = Duration::from_millis(16);
+
+/// How much of the list shows beyond a line that a gamepad scrolls into view.
+/// An addon's button then comes with its name.
+const SCROLL_ROOM: f32 = 30.0;
 
 /// What Play chose, for `run` to start once the window has closed.
 static PLAY: Mutex<Option<Start>> = Mutex::new(None);
@@ -132,7 +150,11 @@ pub(crate) fn run() {
         }),
         ..default()
     }))
-    .add_plugins((StandaloneFramePlugin, crate::window_brand::WindowBrandPlugin))
+    .add_plugins((
+        StandaloneFramePlugin,
+        crate::window_brand::WindowBrandPlugin,
+        MenuFocusPlugin,
+    ))
     .insert_resource(ClearColor(if see_through {
         Color::NONE
     } else {
@@ -140,7 +162,7 @@ pub(crate) fn run() {
     }))
     // Drawn when something happens, and often enough for the progress bar.
     .insert_resource(WinitSettings {
-        focused_mode: UpdateMode::reactive(Duration::from_millis(100)),
+        focused_mode: UpdateMode::reactive(WITHOUT_PAD),
         unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(250)),
     })
     .add_systems(Startup, start)
@@ -151,6 +173,7 @@ pub(crate) fn run() {
             (
                 look_for_addons,
                 take_answers,
+                use_pad,
                 press,
                 draw,
                 show_progress,
@@ -510,6 +533,62 @@ enum Press {
     ReadAddons,
 }
 
+/// Gives the launcher's window to the menu focus, and changes the tab.
+#[allow(clippy::too_many_arguments)]
+fn use_pad(
+    mut launcher: ResMut<Launcher>,
+    mut windows: ResMut<MenuWindows>,
+    mut targets: ResMut<MenuTargets>,
+    mut focus: ResMut<MenuFocus>,
+    mut presses: MessageReader<MenuPress>,
+    mut updates: ResMut<WinitSettings>,
+    screen: Query<&Window, With<PrimaryWindow>>,
+    pads: Query<(), With<Gamepad>>,
+) {
+    let wait = if pads.is_empty() {
+        WITHOUT_PAD
+    } else {
+        WITH_PAD
+    };
+    let mode = UpdateMode::reactive(wait);
+    if updates.focused_mode != mode {
+        updates.focused_mode = mode;
+    }
+
+    // Gamepads also report to a window in the background. The player's
+    // buttons are meant for another program then.
+    if screen.single().is_ok_and(|w| w.focused) {
+        windows.open(OpenWindow::new(FRAME).closer(Closer::Never));
+        let traits = WindowTraits {
+            has_tabs: shows_addons(launcher.addons.as_ref()),
+            ..default()
+        };
+        targets.set_traits(FRAME, traits);
+    } else {
+        windows.close(FRAME);
+    }
+
+    for press in presses.read().filter(|p| p.is_for(FRAME)) {
+        let MenuAct::Tab(by) = press.act else {
+            continue;
+        };
+        if let Some(tab) = tab_beside(launcher.tab(), by, shows_addons(launcher.addons.as_ref())) {
+            launcher.tab = tab;
+            launcher.dirty = true;
+            focus.go_to(TargetKey {
+                window: FRAME.into(),
+                id: tab_id(tab),
+            });
+        }
+    }
+}
+
+/// The tab that LB (-1) or RB (1) leads to, if there is another one.
+fn tab_beside(shown: Tab, by: i32, has_addons: bool) -> Option<Tab> {
+    let to = if by < 0 { Tab::Changelog } else { Tab::Addons };
+    (has_addons && to != shown).then_some(to)
+}
+
 fn press(
     mut launcher: ResMut<Launcher>,
     install: Option<Res<viewer::SharedInstall>>,
@@ -625,6 +704,119 @@ struct StatusText;
 #[derive(Component)]
 struct Border(Color);
 
+/// What a button does, and what the menu focus knows about it.
+struct Act {
+    press: Press,
+    on: bool,
+    target: MenuTarget,
+}
+
+impl Act {
+    fn new(press: Press) -> Self {
+        let (id, list): (TargetId, &str) = match &press {
+            Press::Play => ("play".into(), "play"),
+            Press::Check => ("check".into(), "update"),
+            Press::Update => ("update".into(), "update"),
+            Press::Choose(tag) => (build_id(tag.as_deref()), "builds"),
+            Press::Show(tab) => (tab_id(*tab), "tabs"),
+            Press::AddonFolder => ("folder".into(), "tabs"),
+            Press::ReadAddons => ("refresh".into(), "tabs"),
+            Press::Addon(id, _) => (addon_id(id), "list"),
+        };
+        Self {
+            press,
+            on: true,
+            target: MenuTarget::new(FRAME, id).in_list(list),
+        }
+    }
+
+    /// Whether the button can be used now. The focus reaches it either way, so
+    /// it stays on "Check again" during the check.
+    fn when(mut self, on: bool) -> Self {
+        self.on = on;
+        self
+    }
+
+    /// Where the D-pad leads. The buttons are far apart, so the search alone
+    /// would miss some.
+    fn to(mut self, dir: Dir, id: TargetId) -> Self {
+        self.target = self.target.neighbour(dir, Neighbour::To(id));
+        self
+    }
+}
+
+fn build_id(tag: Option<&str>) -> TargetId {
+    TargetId::of("builds", tag.unwrap_or("this copy"))
+}
+
+fn tab_id(tab: Tab) -> TargetId {
+    match tab {
+        Tab::Changelog => "tabs/changelog".into(),
+        Tab::Addons => "tabs/addons".into(),
+    }
+}
+
+fn addon_id(id: &str) -> TargetId {
+    TargetId::of("addons", id)
+}
+
+/// A line of text that the focus can go to, so that the list scrolls with the
+/// D-pad.
+fn line_target(id: TargetId) -> MenuTarget {
+    MenuTarget::new(FRAME, id).in_list("list").no_click()
+}
+
+impl Launcher {
+    /// Whether the update card lists the downloaded builds.
+    fn lists_builds(&self) -> bool {
+        self.installing.is_none() && !self.tags.is_empty()
+    }
+
+    /// Where Down leads from the update buttons.
+    fn below_update(&self) -> TargetId {
+        if self.lists_builds() {
+            build_id(self.current.as_deref())
+        } else {
+            tab_id(self.tab())
+        }
+    }
+
+    /// Where Up leads from the tabs.
+    fn above_tabs(&self) -> TargetId {
+        if self.lists_builds() {
+            build_id(self.current.as_deref())
+        } else {
+            "check".into()
+        }
+    }
+
+    /// The first line or button of the list.
+    fn first_row(&self) -> Option<TargetId> {
+        match self.tab() {
+            Tab::Changelog => {
+                let builds = self.changes.as_ref()?.as_ref().ok()?;
+                Some(change_id(&builds.first()?.tag, 0))
+            }
+            Tab::Addons => {
+                let catalog = self.addons.as_ref()?;
+                match catalog.entries.first() {
+                    Some(entry) => Some(addon_id(&entry.id)),
+                    None => unplaced(catalog).next().map(|_| notice_id(0)),
+                }
+            }
+        }
+    }
+}
+
+/// A line of the changelog. The title of a build is its line 0.
+fn change_id(tag: &str, line: usize) -> TargetId {
+    TargetId::of(&format!("changes/{tag}"), line)
+}
+
+fn notice_id(n: usize) -> TargetId {
+    TargetId::of("notices", n)
+}
+
 struct Fonts {
     plain: Option<Handle<Font>>,
     bold: Option<Handle<Font>>,
@@ -647,16 +839,16 @@ impl Fonts {
         )
     }
 
-    /// A button. One with no `press` is dimmed and does nothing.
+    /// A button. One that cannot be used now is dimmed and does nothing.
     fn button(
         &self,
         to: &mut ChildSpawnerCommands,
         label: &str,
         kind: ButtonKind,
         size: f32,
-        press: Option<Press>,
+        act: Act,
     ) {
-        let (fill, border, tone) = ui_theme::button_colors(kind, press.is_some());
+        let (fill, border, tone) = ui_theme::button_colors(kind, act.on);
         let mut button = to.spawn((
             Node {
                 padding: UiRect::axes(Val::Px(size), Val::Px(size * 0.45)),
@@ -670,13 +862,16 @@ impl Fonts {
             BackgroundColor(fill),
             BorderColor::all(border),
         ));
-        if let Some(press) = press {
+        if act.on {
             button.insert((
                 Button,
-                press,
+                act.press,
+                act.target,
                 Border(border),
                 ui_theme::button_gradient(kind),
             ));
+        } else {
+            button.insert(act.target.no_click());
         }
         button.with_child(self.text(label, size, tone));
     }
@@ -746,6 +941,22 @@ fn draw(
     for entity in &old {
         commands.entity(entity).despawn();
     }
+    spawn_page(
+        &mut commands,
+        launcher,
+        &fonts,
+        scrolled,
+        frames.content_z_index(FRAME),
+    );
+}
+
+fn spawn_page(
+    commands: &mut Commands,
+    launcher: &Launcher,
+    fonts: &Fonts,
+    scrolled: ScrollPosition,
+    z: i32,
+) {
     commands
         .spawn((
             Content,
@@ -761,12 +972,12 @@ fn draw(
                 ..default()
             },
             ui_theme::panel_gradient(),
-            GlobalZIndex(frames.content_z_index(FRAME)),
+            GlobalZIndex(z),
         ))
         .with_children(|page| {
-            draw_play(page, launcher, &fonts);
-            draw_update(page, launcher, &fonts);
-            draw_tabs(page, launcher, &fonts, scrolled);
+            draw_play(page, launcher, fonts);
+            draw_update(page, launcher, fonts);
+            draw_tabs(page, launcher, fonts, scrolled);
         });
 }
 
@@ -779,8 +990,13 @@ fn build_name(tag: Option<&str>) -> String {
 
 fn draw_play(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fonts) {
     page.spawn(row(18.0)).with_children(|line| {
-        let press = launcher.installing.is_none().then_some(Press::Play);
-        fonts.button(line, "PLAY", ButtonKind::Gold, 30.0, press);
+        let mut act = Act::new(Press::Play)
+            .when(launcher.installing.is_none())
+            .to(Dir::Up, "close".into())
+            .to(Dir::Right, "check".into())
+            .to(Dir::Down, "check".into());
+        act.target = act.target.first().click("Play");
+        fonts.button(line, "PLAY", ButtonKind::Gold, 30.0, act);
         let text = if launcher.installing.is_some() {
             "You can play when the update is done.".to_string()
         } else {
@@ -801,7 +1017,11 @@ fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fon
                 "Check again",
                 ButtonKind::Ghost,
                 13.0,
-                idle.then_some(Press::Check),
+                Act::new(Press::Check)
+                    .when(idle)
+                    .to(Dir::Up, "play".into())
+                    .to(Dir::Left, "play".into())
+                    .to(Dir::Down, launcher.below_update()),
             );
             if let Some(release) = &launcher.release
                 && !launcher.up_to_date()
@@ -817,7 +1037,10 @@ fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fon
                     &label,
                     ButtonKind::Primary,
                     13.0,
-                    idle.then_some(Press::Update),
+                    Act::new(Press::Update)
+                        .when(idle)
+                        .to(Dir::Up, "play".into())
+                        .to(Dir::Down, launcher.below_update()),
                 );
             }
         });
@@ -854,7 +1077,7 @@ fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fon
                 },
                 BackgroundColor(ui_theme::BORDER_ACCENT),
             ));
-        } else if !launcher.tags.is_empty() {
+        } else if launcher.lists_builds() {
             card.spawn(row(8.0)).with_children(|line| {
                 line.spawn(fonts.text("Play starts", 13.0, ui_theme::TEXT_MUTED));
                 let copies = launcher.tags.iter().map(|t| Some(t.as_str()));
@@ -864,8 +1087,10 @@ fn draw_update(page: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fon
                     } else {
                         ButtonKind::Ghost
                     };
-                    let press = Press::Choose(tag.map(str::to_string));
-                    fonts.button(line, &build_name(tag), kind, 12.5, Some(press));
+                    let act = Act::new(Press::Choose(tag.map(str::to_string)))
+                        .to(Dir::Up, "check".into())
+                        .to(Dir::Down, tab_id(launcher.tab()));
+                    fonts.button(line, &build_name(tag), kind, 12.5, act);
                 }
             });
         }
@@ -880,13 +1105,20 @@ fn draw_tabs(
 ) {
     page.spawn(row(8.0)).with_children(|line| {
         let shown = launcher.tab();
+        let act = |press: Press| {
+            let act = Act::new(press).to(Dir::Up, launcher.above_tabs());
+            match launcher.first_row() {
+                Some(row) => act.to(Dir::Down, row),
+                None => act,
+            }
+        };
         let mut tab = |label: &str, tab: Tab| {
             let kind = if tab == shown {
                 ButtonKind::Primary
             } else {
                 ButtonKind::Ghost
             };
-            fonts.button(line, label, kind, 14.0, Some(Press::Show(tab)));
+            fonts.button(line, label, kind, 14.0, act(Press::Show(tab)));
         };
         tab("CHANGELOG", Tab::Changelog);
         if !shows_addons(launcher.addons.as_ref()) {
@@ -910,9 +1142,9 @@ fn draw_tabs(
             "Open folder",
             ButtonKind::Ghost,
             13.0,
-            Some(Press::AddonFolder),
+            act(Press::AddonFolder),
         );
-        let read = launcher.addons.is_some().then_some(Press::ReadAddons);
+        let read = act(Press::ReadAddons).when(launcher.addons.is_some());
         fonts.button(line, "Refresh", ButtonKind::Ghost, 13.0, read);
     });
     if launcher.tab() == Tab::Addons
@@ -958,8 +1190,11 @@ fn draw_tabs(
             draw_addon(list, entry, fonts);
         }
         // An addon that was left out has no row, so its reason stands here.
-        for notice in unplaced(catalog) {
-            list.spawn(fonts.text(notice, 12.0, ui_theme::TEXT_DANGER));
+        for (n, notice) in unplaced(catalog).enumerate() {
+            list.spawn((
+                fonts.text(notice, 12.0, ui_theme::TEXT_DANGER),
+                line_target(notice_id(n)),
+            ));
         }
     });
 }
@@ -995,9 +1230,15 @@ fn draw_changes(list: &mut ChildSpawnerCommands, launcher: &Launcher, fonts: &Fo
             ..default()
         })
         .with_children(|about| {
-            about.spawn(fonts.heading(title, 14.5, ui_theme::TEXT_HEADER_CYAN));
-            for line in &build.lines {
-                about.spawn(fonts.text(format!("- {line}"), 13.0, ui_theme::TEXT_COUNT));
+            about.spawn((
+                fonts.heading(title, 14.5, ui_theme::TEXT_HEADER_CYAN),
+                line_target(change_id(&build.tag, 0)),
+            ));
+            for (n, line) in build.lines.iter().enumerate() {
+                about.spawn((
+                    fonts.text(format!("- {line}"), 13.0, ui_theme::TEXT_COUNT),
+                    line_target(change_id(&build.tag, n + 1)),
+                ));
             }
         });
     }
@@ -1053,7 +1294,7 @@ fn draw_addon(list: &mut ChildSpawnerCommands, entry: &AddonView, fonts: &Fonts)
             ("OFF", ButtonKind::Ghost)
         };
         let press = Press::Addon(entry.id.clone(), !entry.enabled);
-        fonts.button(line, label, kind, 13.0, Some(press));
+        fonts.button(line, label, kind, 13.0, Act::new(press));
     });
 }
 
@@ -1105,9 +1346,23 @@ fn hover(mut buttons: Query<(&Interaction, &Border, &mut BorderColor), Changed<I
 }
 
 fn scroll(
-    wheel: Res<AccumulatedMouseScroll>,
+    hand: MenuHand,
+    mut asked: MessageReader<MenuScroll>,
     mut lists: Query<(&mut ScrollPosition, &ComputedNode), With<TabList>>,
 ) {
+    for scroll in asked.read().filter(|s| s.window == *FRAME) {
+        let ScrollBy::IntoView { by, .. } = &scroll.by else {
+            continue;
+        };
+        if by.y == 0.0 {
+            continue;
+        }
+        for (mut at, node) in &mut lists {
+            let room = by.y.signum() * SCROLL_ROOM / node.inverse_scale_factor();
+            at.y = scrolled_into_view(at.y, by.y + room, node);
+        }
+    }
+    let wheel = hand.scroll();
     if wheel.delta.y == 0.0 {
         return;
     }
@@ -1218,5 +1473,171 @@ mod tests {
         let start = chosen_program(&launcher()).unwrap();
         assert_eq!(start.program, std::env::current_exe().unwrap());
         assert!(start.folder.is_none());
+    }
+    /// The launcher in its fullest state on one tab.
+    fn full(tab: Tab) -> Launcher {
+        let mut l = launcher();
+        l.release = Some(release("build-22", "0000000000000000"));
+        l.tags = vec!["build-21".into(), "build-20".into()];
+        l.current = Some("build-21".into());
+        let build = |tag: &str| Changes {
+            tag: tag.into(),
+            day: "2026-12-27".into(),
+            commit: "0000000000000000".into(),
+            lines: (0..12).map(|n| format!("Change {n}")).collect(),
+        };
+        l.changes = Some(Ok(vec![build("build-22"), build("build-21")]));
+        let addon = |n: usize| AddonView {
+            id: format!("addon{n}"),
+            name: format!("Addon {n}"),
+            version: "1.0".into(),
+            author: "Someone".into(),
+            description: "It changes something.".into(),
+            format: Default::default(),
+            affects: Default::default(),
+            enabled: n == 0,
+            live_reloadable: false,
+            requires_restart: false,
+            restart_required_pending: false,
+            file_count: 1,
+            node_override_count: 0,
+            wem_override_count: 0,
+            notices: Vec::new(),
+        };
+        l.addons = Some(AddonCatalog {
+            entries: (0..8).map(addon).collect(),
+            notices: vec!["x: addon.txt: no `id` line".into()],
+            ..default()
+        });
+        l.tab = tab;
+        l
+    }
+
+    #[test]
+    fn the_dpad_reaches_every_button_and_line() {
+        use crate::flash::window_frame::pad_tests::{assert_all_reached, laid_out};
+        let mut updating = full(Tab::Changelog);
+        updating.installing = updating.release.clone();
+        let mut from_source = full(Tab::Changelog);
+        from_source.from_source = true;
+        (from_source.tags, from_source.current) = (Vec::new(), None);
+        (from_source.addons, from_source.changes) = (Some(AddonCatalog::default()), None);
+        let mut broken = full(Tab::Addons);
+        broken.addons.as_mut().unwrap().entries.clear();
+        for (name, l) in [
+            ("the changelog", full(Tab::Changelog)),
+            ("the addons", full(Tab::Addons)),
+            ("an update", updating),
+            ("a copy built from source", from_source),
+            ("only a broken addon", broken),
+        ] {
+            let fonts = Fonts {
+                plain: None,
+                bold: None,
+            };
+            let parts = laid_out(SIZE.as_uvec2(), |commands| {
+                spawn_page(commands, &l, &fonts, ScrollPosition::default(), 0);
+            });
+            let start = assert_all_reached(name, FRAME, &parts);
+            assert_eq!(start, Some("play".into()), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_button_that_cannot_be_used_keeps_the_focus_and_does_nothing() {
+        use crate::flash::window_frame::pad_tests::laid_out;
+        let mut l = full(Tab::Changelog);
+        l.checking = true;
+        let fonts = Fonts {
+            plain: None,
+            bold: None,
+        };
+        let parts = laid_out(SIZE.as_uvec2(), |commands| {
+            spawn_page(commands, &l, &fonts, ScrollPosition::default(), 0);
+        });
+        let click = |id: &str| {
+            let id = TargetId::from(id);
+            let part = parts.iter().find(|p| p.target.key.id == id);
+            part.expect("it is there").target.actions.click.is_some()
+        };
+        assert!(click("play") && !click("check"));
+    }
+
+    #[test]
+    fn the_bumpers_change_the_tab() {
+        let to = |shown, by, has| tab_beside(shown, by, has);
+        assert!(to(Tab::Changelog, 1, true) == Some(Tab::Addons));
+        assert!(to(Tab::Addons, -1, true) == Some(Tab::Changelog));
+        assert!(to(Tab::Addons, 1, true).is_none());
+        assert!(to(Tab::Changelog, 1, false).is_none(), "there is one tab");
+    }
+
+    /// The launcher's part of the menu focus, without a screen.
+    fn pad_app() -> (App, Entity) {
+        use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+        let mut app = App::new();
+        app.init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<UiScale>()
+            .insert_resource(WinitSettings::desktop_app())
+            .insert_resource(full(Tab::Changelog))
+            .add_message::<AppExit>()
+            .add_plugins(MenuFocusPlugin)
+            .add_systems(Update, use_pad);
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        app.update();
+        app.update();
+        (app, pad)
+    }
+
+    fn tap(app: &mut App, pad: Entity, button: GamepadButton) {
+        for down in [true, false] {
+            let mut pad = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+            let buttons = pad.digital_mut();
+            buttons.clear();
+            if down {
+                buttons.press(button);
+            } else {
+                buttons.release(button);
+            }
+            app.update();
+        }
+        let mut pad = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+        pad.digital_mut().clear();
+        app.update();
+    }
+
+    /// This also runs every system of the menu focus with no more resources
+    /// than the launcher has.
+    #[test]
+    fn b_and_start_leave_the_launcher_open() {
+        let (mut app, pad) = pad_app();
+        for button in [
+            GamepadButton::Select,
+            GamepadButton::East,
+            GamepadButton::Start,
+            GamepadButton::East,
+        ] {
+            tap(&mut app, pad, button);
+        }
+        assert!(app.world().resource::<MenuWindows>().is_open(FRAME));
+        assert!(app.world().resource::<Messages<AppExit>>().is_empty());
+        tap(&mut app, pad, GamepadButton::RightTrigger);
+        assert!(app.world().resource::<Launcher>().tab == Tab::Addons);
+    }
+
+    #[test]
+    fn a_launcher_in_the_background_ignores_the_gamepad() {
+        let (mut app, pad) = pad_app();
+        let mut windows = app.world_mut().query::<&mut Window>();
+        windows.single_mut(app.world_mut()).unwrap().focused = false;
+        app.update();
+        app.update();
+        assert!(!app.world().resource::<MenuWindows>().is_open(FRAME));
+        tap(&mut app, pad, GamepadButton::RightTrigger);
+        assert!(app.world().resource::<Launcher>().tab == Tab::Changelog);
     }
 }
