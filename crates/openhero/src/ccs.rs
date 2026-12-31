@@ -1619,13 +1619,11 @@ fn species_name_roll() -> Option<String> {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(7, |d| d.as_nanos() as u64);
-    // A name the movie takes (3 to 15 letters); a few tries for one.
+    // A few tries for a name that follows the naming rules. The generator can
+    // end a name with an apostrophe.
     (0..16)
         .filter_map(|i| generator.name(seed.wrapping_add(i * 0x9e37_79b9)))
-        .find(|n| {
-            let c: Vec<char> = n.to_lowercase().chars().collect();
-            (3..=15).contains(&c.len()) && !c.windows(3).any(|w| w[0] == w[1] && w[1] == w[2])
-        })
+        .find(|name| name_fault(name.trim()).is_none())
 }
 
 /// A name in SWTOR's style: two or three syllables, capitalised.
