@@ -214,7 +214,7 @@ pub fn refit(
     let anchors: Vec<Transform> = part
         .pieces
         .iter()
-        .filter(|p| p.weapon_fx.is_some())
+        .filter(|p| p.weapon_fx.as_ref().is_some_and(WeaponFxSpec::on_blade))
         .map(|p| p.transform)
         .collect();
     let hilt = &sized(hilt, own_length(part, &anchors, meshes), catalog)?;
@@ -363,7 +363,8 @@ impl WornSaber {
 
     /// `None` for a weapon without a blade.
     fn of(mut part: OutfitPart, lightsaber: bool, meshes: &Assets<Mesh>) -> Option<WornSaber> {
-        let up = part.pieces.iter().find(|p| p.weapon_fx.is_some())?;
+        let on_blade = |p: &OutfitPiece| p.weapon_fx.as_ref().is_some_and(WeaponFxSpec::on_blade);
+        let up = part.pieces.iter().find(|p| on_blade(p))?;
         let up = up.transform.rotation * Vec3::Y;
         let turn =
             Transform::from_rotation(Quat::from_rotation_arc(up.normalize_or(Vec3::Y), Vec3::Y));
@@ -597,7 +598,9 @@ pub fn light_apart(
     at_once: bool,
 ) {
     let files = Some((install, crate::fx::hue_table(install)));
-    crate::drive_weapon_fx(commands, files, blade, anchor, true, at_once, false, NOBODY);
+    crate::drive_weapon_fx(
+        commands, files, blade, anchor, true, at_once, false, true, NOBODY,
+    );
     for effect in [anchor.active_fx, anchor.tuning_fx].into_iter().flatten() {
         commands.entity(effect).insert(apart.clone());
         commands.queue(move |world: &mut World| {

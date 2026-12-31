@@ -852,6 +852,7 @@ pub struct Asks(pub Vec<(EntityId, Ask, Wait<EntityId>)>);
 
 /// An attachment anchor on a weapon hilt (such as `fx_saber`) that drives
 /// the weapon's `.fxspec` (such as `all_lightsaber_dynamic`) on draw and stow.
+/// A gun, or another weapon without a blade, has one anchor for all of it.
 #[derive(Component, Clone)]
 pub struct WeaponFxAnchor {
     pub fx_spec: String,
@@ -862,7 +863,12 @@ pub struct WeaponFxAnchor {
     /// The effect of a weapon tuning, and the one that plays now.
     pub tuning: Option<String>,
     pub tuning_fx: Option<Entity>,
+    /// Whether the weapon is in the hand and its effect is on.
     pub lit: bool,
+    /// Whether the weapon has had its effect since it was made or last shown.
+    /// A weapon that is put away and has not gets the parts of the effect that
+    /// always show.
+    pub started: bool,
     /// Whether the weapon is not drawn, because its body or the weapon itself
     /// is hidden. The parts of its effects do not hang from the body, so
     /// `viewer_fx` removes every effect on a hidden weapon.
@@ -911,6 +917,7 @@ impl WeaponFxAnchor {
             tuning: None,
             tuning_fx: None,
             lit: false,
+            started: false,
             hidden: false,
             points: Default::default(),
         }
