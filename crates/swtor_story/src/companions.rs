@@ -69,7 +69,8 @@ const CLASS_ROWS: u64 = 0x4000_0010_520a_476a;
 const CLASS_SPECS: u64 = 0x4000_0007_8f6e_ef53;
 /// The contact list's map of NPC record id to contact record id.
 const NPCS_TO_CONTACTS: u64 = 0x4000_004e_0309_bd99;
-/// The contact list's map of contact id to contact record.
+/// The contact list's contacts. The key is the id of the contact's own `nco.*`
+/// record, and the value is true.
 const CONTACTS_BY_ID: u64 = 0x4000_004e_18da_26f8;
 /// Contact field: `cntNpcSpec`.
 const CNT_NPC_SPEC: u64 = 0x4000_004e_0305_9eef;
@@ -477,14 +478,12 @@ pub fn read_contacts(
 
     let mut out = Vec::new();
     for (key, value) in entries(&proto, CONTACTS_BY_ID) {
-        let (Value::Ref(id) | Value::Ref2(id), Value::Ref(nco_id) | Value::Ref2(nco_id)) =
-            (key, value)
-        else {
+        let Some(id) = listed_contact(key, value) else {
             continue;
         };
         let record = catalog
-            .name_by_id(install, *nco_id)
-            .unwrap_or_else(|| format!("{nco_id:#018x}"));
+            .name_by_id(install, id)
+            .unwrap_or_else(|| format!("{id:#018x}"));
         let Ok(fields) = catalog.fields_by_name(install, &record) else {
             continue;
         };
@@ -597,7 +596,7 @@ pub fn read_contacts(
                     })
                     .unwrap_or_else(|| format!("Alert: {name}"));
                 alerts.push(ContactAlertEntry {
-                    id: (*id).wrapping_mul(100).wrapping_add(idx as u64 + 1),
+                    id: alert_id(id, idx),
                     owner_id,
                     quest_id,
                     name: alert_name,
@@ -617,7 +616,7 @@ pub fn read_contacts(
         });
 
         out.push(ContactEntry {
-            id: *id,
+            id,
             record,
             npc_spec,
             name,
@@ -1035,6 +1034,20 @@ fn class_for(
     }
 }
 
+/// The contact's id in one entry of [`CONTACTS_BY_ID`].
+fn listed_contact(key: &Value, value: &Value) -> Option<u64> {
+    match (key, value) {
+        (Value::Ref(id) | Value::Ref2(id), Value::Bool(true)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// A number for one alert of a contact. The game's data has none. The HUD keeps
+/// the alerts by their numbers as text with 15 digits, so this stays below that.
+fn alert_id(contact: u64, place: usize) -> u64 {
+    (contact & 0xff_ffff_ffff) * 16 + (place as u64 & 15)
+}
+
 /// A map field's entries, or nothing when the field is absent or not a map.
 fn entries(fields: &Fields, id: u64) -> &[(Value, Value)] {
     match fields.fields.iter().find(|f| f.id == id).map(|f| &f.value) {
@@ -1408,6 +1421,22 @@ fn display_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listed_contact_is_named_by_its_own_record() {
+        const KIRA: u64 = 0xe000_0021_4052_bddf;
+        let (yes, no) = (Value::Bool(true), Value::Bool(false));
+        assert_eq!(listed_contact(&Value::Ref(KIRA), &yes), Some(KIRA));
+        assert_eq!(listed_contact(&Value::Ref(KIRA), &no), None);
+        assert_eq!(listed_contact(&Value::Int(1), &yes), None);
+    }
+
+    #[test]
+    fn alerts_of_one_contact_keep_their_own_numbers_in_the_hud() {
+        let ids = [0, 1, 15].map(|n| alert_id(u64::MAX, n));
+        assert!(ids.iter().all(|id| *id < 1_000_000_000_000_000));
+        assert!(ids[0] != ids[1] && ids[1] != ids[2]);
+    }
 
     /// The contact T7's own script summons, on the installed game.
     #[test]
