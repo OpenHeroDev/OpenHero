@@ -10,6 +10,7 @@ publish.workspace = true
 bevy.workspace = true
 fmt_swtor.workspace = true
 input.workspace = true
+openhero_state.workspace = true
 play.workspace = true
 sim.workspace = true
 swtor_prep.workspace = true

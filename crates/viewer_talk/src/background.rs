@@ -25,6 +25,8 @@ use viewer::{Game, MainCamera, PLAYER};
 use viewer_bodies::{Body, FacePlayback, NpcSpawner, SkinnedBody};
 use viewer_music::sfx::ScaledAudio;
 
+use crate::voice::{self, Voice, VoiceAudio};
+
 /// A voice is at its full volume up to this many metres from the camera.
 const FULL_VOICE_METRES: f32 = 6.0;
 /// A voice is silent from this many metres on, and no talk starts there.
@@ -175,6 +177,8 @@ struct ReadTalk {
 
 struct ReadLine {
     voice: Option<Vec<u8>>,
+    /// The effect the voice is played with, unless it is clean.
+    effect: Option<Arc<swtor_story::voice_effects::Settings>>,
     face: Option<swtor_world::face::SpokenLine>,
 }
 
@@ -334,6 +338,7 @@ fn read_talk(
 /// droid or a creature has no face to move, and speaks without one.
 fn read_line(
     install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
     lang: &str,
     words: &Words,
     node: i64,
@@ -370,7 +375,26 @@ fn read_line(
     } else {
         None
     };
-    ReadLine { voice, face }
+    let effect = voice.is_some().then(|| {
+        // Nobody here is a hologram of a scene, and a helmet is part of the
+        // look their record names.
+        let line = words.conversation.node(node);
+        let speaker = line
+            .and_then(|n| n.speaker)
+            .and_then(|id| words.speakers.get(&id))
+            .map(|record| Voice::Character(record.clone()))
+            .map(|who| voice::read_styles(install, catalog, &who))
+            .unwrap_or_default();
+        voice::effect(&swtor_story::voice_effects::Speaker {
+            node: line.and_then(|n| n.voice_effect),
+            ..speaker
+        })
+    });
+    ReadLine {
+        voice,
+        effect: effect.flatten(),
+        face,
+    }
 }
 
 fn finished<T>(task: &mut Task<T>) -> Option<T> {
@@ -423,6 +447,7 @@ pub fn speak_in_background(
     mut voices: Query<Option<&mut AudioSink>, With<BackgroundVoice>>,
     mut faces: Query<&mut FacePlayback>,
     mut scaled: ResMut<Assets<ScaledAudio>>,
+    mut effected: ResMut<Assets<VoiceAudio>>,
 ) {
     let now = time.elapsed_secs_f64();
     let asked = take_asked();
@@ -653,21 +678,22 @@ pub fn speak_in_background(
                         .map_or("none".into(), |f| format!("{:.1} s", f.length()))
                 );
                 let gain = loudness(metres).max(LEAST_GAIN);
-                let sound = scaled.add(ScaledAudio {
-                    source: AudioSource {
-                        bytes: voice.into(),
-                    },
-                    gain,
-                });
+                let source = AudioSource {
+                    bytes: voice.into(),
+                };
+                let mut sound = commands.spawn((BackgroundVoice, PlaybackSettings::DESPAWN));
+                match read.effect {
+                    Some(effect) => sound.insert(AudioPlayer(effected.add(VoiceAudio {
+                        source,
+                        effect,
+                        gain,
+                    }))),
+                    None => sound.insert(AudioPlayer(scaled.add(ScaledAudio { source, gain }))),
+                };
+                let sound = sound.id();
                 let mut line = SpokenNow {
                     speaker,
-                    voice: commands
-                        .spawn((
-                            BackgroundVoice,
-                            AudioPlayer(sound),
-                            PlaybackSettings::DESPAWN,
-                        ))
-                        .id(),
+                    voice: sound,
                     limit: read
                         .face
                         .as_ref()
@@ -694,9 +720,12 @@ pub fn speak_in_background(
                 .map(|s| s.body_type.clone())
                 .unwrap_or_default();
             let (install, words, class) = (install.0.clone(), words.clone(), class.clone());
+            let catalog = catalog.0.clone();
             let lang = crate::active_lang();
             let task = AsyncComputeTaskPool::get().spawn(async move {
-                read_line(&install, &lang, &words, node, &body_type, &class, female)
+                read_line(
+                    &install, &catalog, &lang, &words, node, &body_type, &class, female,
+                )
             });
             *coming = Some((node, speaker, task));
         }

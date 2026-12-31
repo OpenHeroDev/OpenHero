@@ -545,6 +545,26 @@ impl CurveShape {
             other => Self::Unknown(other),
         }
     }
+
+    /// How far a segment of this shape has gone from its first value to its
+    /// second, 0 to 1, at `t` of its length.
+    fn shaped(self, t: f32) -> f32 {
+        match self {
+            Self::Constant => 0.0,
+            Self::Linear | Self::Unknown(_) => t,
+            Self::Log1 => (1.0 + 9.0 * t).log10(),
+            Self::Log3 => (1.0 + 99.0 * t).log10() / 2.0,
+            Self::Exp1 => t * t,
+            Self::Exp3 => t * t * t,
+            Self::Sine => (t * std::f32::consts::FRAC_PI_2).sin(),
+            Self::SineRecip => 1.0 - ((1.0 - t) * std::f32::consts::FRAC_PI_2).sin(),
+            Self::SCurve => t * t * (3.0 - 2.0 * t),
+            Self::InvSCurve => {
+                let s = 1.0 - t;
+                1.0 - s * s * (3.0 - 2.0 * s)
+            }
+        }
+    }
 }
 
 /// One control point `(x, y)` on a Wwise RTPC curve.
@@ -585,22 +605,7 @@ impl RtpcCurve {
                     return b.y;
                 }
                 let t = ((x - a.x) / span).clamp(0.0, 1.0);
-                let shaped = match a.shape {
-                    CurveShape::Constant => 0.0,
-                    CurveShape::Linear | CurveShape::Unknown(_) => t,
-                    CurveShape::Log1 => (1.0 + 9.0 * t).log10(),
-                    CurveShape::Log3 => (1.0 + 99.0 * t).log10() / 2.0,
-                    CurveShape::Exp1 => t * t,
-                    CurveShape::Exp3 => t * t * t,
-                    CurveShape::Sine => (t * std::f32::consts::FRAC_PI_2).sin(),
-                    CurveShape::SineRecip => 1.0 - ((1.0 - t) * std::f32::consts::FRAC_PI_2).sin(),
-                    CurveShape::SCurve => t * t * (3.0 - 2.0 * t),
-                    CurveShape::InvSCurve => {
-                        let s = 1.0 - t;
-                        1.0 - s * s * (3.0 - 2.0 * s)
-                    }
-                };
-                return a.y + (b.y - a.y) * shaped;
+                return a.y + (b.y - a.y) * a.shape.shaped(t);
             }
         }
         last.y
@@ -649,6 +654,163 @@ pub fn parse_rtpc_curves(payload: &[u8]) -> Vec<RtpcCurve> {
         });
     }
     curves
+}
+
+/// How a setting's curve stores its values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurveScale {
+    /// The value itself.
+    Plain,
+    /// A gain in decibels, bent so that a straight segment is even in
+    /// loudness.
+    Decibels,
+    /// A frequency from 20 Hz to 20 kHz, bent so that a straight segment is
+    /// even in pitch.
+    Frequency,
+}
+
+impl CurveScale {
+    fn from_raw(raw: u8) -> Self {
+        match raw {
+            2 => Self::Decibels,
+            3 => Self::Frequency,
+            _ => Self::Plain,
+        }
+    }
+
+    /// The setting's value, from the value stored on the curve.
+    fn value(self, stored: f32) -> f32 {
+        /// The stored value of silence.
+        const FLOOR: f32 = 96.3;
+        match self {
+            Self::Plain => stored,
+            Self::Decibels => {
+                let part = stored.abs() / FLOOR;
+                if part >= 0.9999 {
+                    stored
+                } else {
+                    (-20.0 * (1.0 - part).log10()).copysign(stored)
+                }
+            }
+            Self::Frequency => 20.0 * 1000f32.powf((stored - 20.0) / 19_980.0),
+        }
+    }
+}
+
+/// A curve that sets one setting of a sound effect from a game parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectCurve {
+    /// The setting's number, which the kind of effect gives a meaning.
+    pub setting: u32,
+    pub scale: CurveScale,
+    pub points: Vec<RtpcCurvePoint>,
+}
+
+impl EffectCurve {
+    /// The setting's value while the game parameter is `x`. A step takes its
+    /// new value at its own point.
+    pub fn value_at(&self, x: f32) -> f32 {
+        /// Whole numbers on a curve are stored a little off at times.
+        const NEAR: f32 = 1e-4;
+        let Some(first) = self.points.first() else {
+            return 0.0;
+        };
+        let stored = match self.points.iter().rposition(|p| p.x <= x + NEAR) {
+            None => first.y,
+            Some(at) => {
+                let a = self.points[at];
+                match self.points.get(at + 1) {
+                    Some(b) if b.x - a.x > 1e-6 => {
+                        let t = ((x - a.x) / (b.x - a.x)).clamp(0.0, 1.0);
+                        a.y + (b.y - a.y) * a.shape.shaped(t)
+                    }
+                    _ => a.y,
+                }
+            }
+        };
+        self.scale.value(stored)
+    }
+}
+
+/// The curves in an object's bytes that the game parameter `parameter` drives.
+/// Each begins with the parameter's id, the setting's number, the curve's own
+/// id, one byte for the scale and the number of points. The object's other
+/// parts have no fixed length, so the curves are found by the parameter's id.
+pub fn effect_curves(payload: &[u8], parameter: u32) -> Vec<EffectCurve> {
+    const HEAD: usize = 15;
+    const POINT: usize = 12;
+    let word = |at: usize| -> Option<u32> {
+        let bytes = payload.get(at..at + 4)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    };
+    let read = |at: usize| -> Option<(EffectCurve, usize)> {
+        if word(at)? != parameter {
+            return None;
+        }
+        let setting = word(at + 4)?;
+        let scale = CurveScale::from_raw(*payload.get(at + 12)?);
+        let count = payload.get(at + 13..at + HEAD)?;
+        let count = usize::from(u16::from_le_bytes([count[0], count[1]]));
+        let mut points = Vec::with_capacity(count.min(128));
+        for i in 0..count {
+            let p = at + HEAD + i * POINT;
+            let point = RtpcCurvePoint {
+                x: f32::from_bits(word(p)?),
+                y: f32::from_bits(word(p + 4)?),
+                shape: CurveShape::from_raw(word(p + 8)?),
+            };
+            if !point.x.is_finite() || !point.y.is_finite() {
+                return None;
+            }
+            points.push(point);
+        }
+        let curve = EffectCurve {
+            setting,
+            scale,
+            points,
+        };
+        (count > 0).then_some((curve, at + HEAD + count * POINT))
+    };
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + HEAD <= payload.len() {
+        match read(at) {
+            Some((curve, next)) => {
+                out.push(curve);
+                at = next;
+            }
+            None => at += 1,
+        }
+    }
+    out
+}
+
+/// The object kind of a sound effect with settings of its own, which mixers
+/// share.
+pub const KIND_EFFECT: u32 = 18;
+/// The object kind of a mixer that sounds play through.
+pub const KIND_MIXER: u32 = 7;
+
+/// A shared effect's kind and its stored settings, from the bytes after its
+/// id.
+pub fn effect_settings(payload: &[u8]) -> Option<(u32, &[u8])> {
+    let kind = u32::from_le_bytes(payload.get(..4)?.try_into().ok()?);
+    let len = u32::from_le_bytes(payload.get(4..8)?.try_into().ok()?) as usize;
+    Some((kind, payload.get(8..8usize.checked_add(len)?)?))
+}
+
+/// The effects a mixer runs its sound through, in order: each one's place and
+/// the id of its object. `payload` is the mixer's bytes after its id.
+pub fn mixer_effects(payload: &[u8]) -> Vec<(u8, u32)> {
+    const ENTRY: usize = 7;
+    let count = payload.get(1).copied().map_or(0, usize::from);
+    let entries = payload.get(3..3 + count * ENTRY).unwrap_or(&[]);
+    entries
+        .as_chunks::<ENTRY>()
+        .0
+        .iter()
+        .map(|e| (e[0], u32::from_le_bytes([e[1], e[2], e[3], e[4]])))
+        .collect()
 }
 
 /// One switch-to-children entry inside a Wwise `SwitchContainer` (HIRC kind 6).
@@ -908,6 +1070,73 @@ pub fn effective_priority(base: u8, distance: f32, max_distance: f32, offset_at_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A curve as an effect stores it.
+    fn stored_curve(
+        parameter: u32,
+        setting: u32,
+        scale: u8,
+        points: &[(f32, f32, u32)],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(parameter.to_le_bytes());
+        out.extend(setting.to_le_bytes());
+        out.extend(99u32.to_le_bytes());
+        out.push(scale);
+        out.extend((points.len() as u16).to_le_bytes());
+        for (x, y, shape) in points {
+            out.extend(x.to_le_bytes());
+            out.extend(y.to_le_bytes());
+            out.extend(shape.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn an_effects_curves_are_found_among_its_other_bytes() {
+        let mut payload = vec![7u8; 9];
+        payload.extend(stored_curve(
+            5,
+            1,
+            0,
+            &[(0.0, 2.0, 9), (3.0, 8.0, 4), (5.0, 10.0, 4)],
+        ));
+        payload.extend(stored_curve(6, 4, 0, &[(0.0, 1.0, 9)]));
+        payload.extend(stored_curve(5, 2, 2, &[(0.0, 48.035_7, 9)]));
+        payload.extend(stored_curve(5, 3, 3, &[(0.0, 20_000.0, 9), (1.0, 20.0, 9)]));
+        let curves = effect_curves(&payload, 5);
+        let settings: Vec<u32> = curves.iter().map(|c| c.setting).collect();
+        assert_eq!(settings, [1, 2, 3]);
+        // A step holds until the next point and has the new value there.
+        assert_eq!(curves[0].value_at(2.0), 2.0);
+        assert_eq!(curves[0].value_at(3.0), 8.0);
+        assert_eq!(curves[0].value_at(4.0), 9.0);
+        assert_eq!(curves[0].value_at(60.0), 10.0);
+        assert!((curves[1].value_at(1.0) - 6.0).abs() < 0.05);
+        assert!((curves[2].value_at(0.0) - 20_000.0).abs() < 5.0);
+        assert!((curves[2].value_at(1.0) - 20.0).abs() < 1e-3);
+        // A curve cut short is left out, and nothing is read past the end.
+        assert_eq!(effect_curves(&payload[..payload.len() - 1], 5).len(), 2);
+    }
+
+    #[test]
+    fn a_mixer_lists_its_effects_in_order() {
+        let mut payload = vec![0u8, 2, 0];
+        for (at, id) in [(0u8, 11u32), (1, 22)] {
+            payload.push(at);
+            payload.extend(id.to_le_bytes());
+            payload.extend([1, 0]);
+        }
+        payload.extend([0; 6]);
+        assert_eq!(mixer_effects(&payload), [(0, 11), (1, 22)]);
+        assert!(mixer_effects(&[0, 0, 9, 9]).is_empty());
+        assert!(mixer_effects(&[0, 9, 9]).is_empty());
+        let mut effect = 0x0069_0003u32.to_le_bytes().to_vec();
+        effect.extend(2u32.to_le_bytes());
+        effect.extend([4, 5, 6]);
+        assert_eq!(effect_settings(&effect), Some((0x0069_0003, &[4u8, 5][..])));
+        assert_eq!(effect_settings(&effect[..9]), None);
+    }
 
     fn chunk(tag: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut out = tag.to_vec();

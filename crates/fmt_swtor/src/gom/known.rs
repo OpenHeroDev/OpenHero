@@ -2990,6 +2990,9 @@ pub const NPP_SOUND_PACKAGE: u64 = 0x4000_0008_7545_c2fb;
 pub const NPP_MOVEMENT_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec8;
 pub const NPP_ARMOR_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ec9;
 pub const NPP_VOCAL_SOUNDSET_OVERRIDE: u64 = 0x4000_000c_d8c3_6ecc;
+/// The effect the character's voice is played with. It is the 64-bit FNV-1a
+/// hash of the effect's name in capitals.
+pub const NPP_VOICE_EFFECT_OVERRIDE: u64 = 0x4000_000f_2479_eb37;
 pub const SND_SOUNDSET_PACKAGE_SOUNDSETS: u64 = 0x4000_0008_7545_c2f3;
 /// What a blow on the character sounds like: `flesh` or `metal`, in either case.
 pub const SND_SOUNDSET_PACKAGE_IMPACT_CLASS: u64 = 0x4000_0008_7545_c2f4;
@@ -3010,6 +3013,9 @@ pub struct NppSoundsets {
     pub armor_soundset: Option<String>,
     pub movement_soundset: Option<String>,
     pub vocal_soundset_override: Option<String>,
+    /// The voice's effect ([`NPP_VOICE_EFFECT_OVERRIDE`]), when the record
+    /// names one.
+    pub voice_effect: Option<i64>,
 }
 
 impl NppSoundsets {
@@ -3023,6 +3029,9 @@ impl NppSoundsets {
                 }
                 (NPP_MOVEMENT_SOUNDSET_OVERRIDE, Value::Str(s)) => {
                     out.movement_soundset = Some(s.clone())
+                }
+                (NPP_VOICE_EFFECT_OVERRIDE, Value::Int(style)) if *style != 0 => {
+                    out.voice_effect = Some(*style)
                 }
                 (NPP_VOCAL_SOUNDSET_OVERRIDE, Value::Map(entries)) => {
                     const EN_US_KEY: i64 = 7006995385239018265;

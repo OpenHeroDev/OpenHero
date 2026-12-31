@@ -164,8 +164,15 @@ fn filter(
         &worn.colours,
         worn.hide_helmet,
     );
-    if !select && let Ok(mut a) = APPLIED.lock() {
-        *a = Some(worn);
+    if !select {
+        // The helmet that the body shows also changes the player's voice.
+        viewer_talk::voice::set_player_helmet(match &worn.parts[0] {
+            Part::Item(record) if !worn.hide_helmet => Some((record.clone(), class)),
+            _ => None,
+        });
+        if let Ok(mut a) = APPLIED.lock() {
+            *a = Some(worn);
+        }
     }
 }
 

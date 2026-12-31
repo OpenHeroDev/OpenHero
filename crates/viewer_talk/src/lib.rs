@@ -13,7 +13,9 @@
 //! program still draws the conversation panel in its HUD.
 
 pub mod background;
+pub mod voice;
 
+use bevy::audio::AddAudioSource;
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::*;
 use viewer::tune::Tunable;
@@ -35,6 +37,7 @@ impl Plugin for TalkPlugin {
             .init_resource::<CutscenePreloadState>()
             .init_resource::<viewer_bodies::PreloadedFaceLines>()
             .init_resource::<VoiceDecodeState>()
+            .add_audio_source::<voice::VoiceAudio>()
             .init_resource::<background::BackgroundSpeech>()
             .add_systems(Update, (film, scene_shakes).chain().in_set(Stage::Cutscene))
             .add_systems(
@@ -177,6 +180,10 @@ type BankIndexResult = Result<
     (),
 >;
 
+/// A line's sound as Ogg Vorbis, with the voice styles its speaker's records
+/// name.
+type DecodedLine = (Vec<u8>, swtor_story::voice_effects::Speaker);
+
 /// Cached `.acb` voice-bank lookup table and in-flight background WEM->Ogg
 /// decode task for the active conversation.
 #[derive(Resource, Default)]
@@ -190,7 +197,7 @@ pub struct VoiceDecodeState {
     #[allow(clippy::type_complexity)]
     pending_index: Option<((String, usize), bevy::tasks::Task<BankIndexResult>)>,
     #[allow(clippy::type_complexity)]
-    pending: Option<(i64, bevy::tasks::Task<Result<Vec<u8>, String>>)>,
+    pending: Option<(i64, bevy::tasks::Task<Result<DecodedLine, String>>)>,
 }
 
 /// Marker component on an active conversation voice-line audio entity so
@@ -759,13 +766,18 @@ pub fn player_placement(g: &Game) -> swtor_prep::camera::Placement {
 /// conversation's bank, turned into Ogg Vorbis and played. Silent cinematic
 /// beats (nodes with no dialogue line) are skipped quietly. The player's
 /// class (`OPENHERO_CLASS`, else `jedi_knight`) and gender pick among a
-/// line's versions.
+/// line's versions. A line is played with the effect of the speaker's helmet
+/// or hologram ([`voice`]). The effect stays the same until the line ends.
 pub fn speak(
     mut commands: Commands,
     mut game: ResMut<Game>,
     mut sources: ResMut<Assets<AudioSource>>,
+    mut effected: ResMut<Assets<voice::VoiceAudio>>,
     mut voice_decode: ResMut<VoiceDecodeState>,
     install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+    cutscene: Res<CutsceneState>,
+    bodies: Query<(&Body, &SkinnedBody, &Visibility)>,
     voice_lines: Query<(Entity, Option<&AudioSink>), With<VoiceLineAudio>>,
 ) {
     let stop_all = |commands: &mut Commands| {
@@ -821,25 +833,54 @@ pub fn speak(
         commands.queue(viewer_bodies::stop_scene_faces);
     }
     // Poll any background WEM->Ogg decode in flight for the current node.
+    // While the scene is still being read, nobody knows who is a hologram, so
+    // the line waits, as its face does.
+    let scene_unread = cutscene.active && cutscene.loading && cutscene.conversation == t.name;
     let mut just_spawned_voice = false;
-    if let Some((pending_node, mut task)) = voice_decode.pending.take() {
+    if !scene_unread && let Some((pending_node, mut task)) = voice_decode.pending.take() {
         if let Some(result) =
             bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut task))
         {
             if t.walk.at == Some(pending_node) {
                 match result {
-                    Ok(ogg) => {
-                        let msg = format!("voice: node {pending_node}, {} KB", ogg.len() / 1024);
+                    Ok((ogg, styles)) => {
+                        let node = t.walk.node();
+                        let helmet_off = bodies.iter().any(|(who, body, seen)| {
+                            who.0 == PLAYER
+                                && body.helmet_hidden
+                                && !matches!(seen, Visibility::Hidden)
+                        });
+                        let effect = voice::effect(&line_speaker(
+                            styles,
+                            node,
+                            t.director.as_ref(),
+                            helmet_off,
+                        ));
+                        let msg = format!(
+                            "voice: node {pending_node}, {} KB{}",
+                            ogg.len() / 1024,
+                            if effect.is_some() {
+                                ", with an effect"
+                            } else {
+                                ""
+                            }
+                        );
                         println!("{msg}");
                         g.log.push(msg);
-                        let source = sources.add(AudioSource { bytes: ogg.into() });
+                        let source = AudioSource { bytes: ogg.into() };
                         t.voice.playing = true;
                         just_spawned_voice = true;
-                        commands.spawn((
-                            AudioPlayer(source),
-                            PlaybackSettings::DESPAWN,
-                            VoiceLineAudio,
-                        ));
+                        let mut line = commands.spawn((PlaybackSettings::DESPAWN, VoiceLineAudio));
+                        match effect {
+                            Some(effect) => {
+                                line.insert(AudioPlayer(effected.add(voice::VoiceAudio {
+                                    source,
+                                    effect,
+                                    gain: 1.0,
+                                })))
+                            }
+                            None => line.insert(AudioPlayer(sources.add(source))),
+                        };
                     }
                     Err(e) => {
                         let msg = format!("voice: node {pending_node}: {e}");
@@ -906,6 +947,15 @@ pub fn speak(
             t.name.clone(),
             fmt_swtor::cnv::voice_entries(&t.name, node_id, &t.class, t.female),
         ),
+    };
+    // Who says it, for the effect their records give their voice.
+    let who = match node.speaker {
+        None => Some(voice::Voice::Player(voice::player_helmet())),
+        Some(id) => t
+            .speaker_fqns
+            .get(&id)
+            .cloned()
+            .map(voice::Voice::Character),
     };
     let shared = match (shared, &install) {
         (Some((name, _)), Some(install)) => Some((install.0.clone(), name)),
@@ -979,9 +1029,43 @@ pub fn speak(
     let bytes = bank.unwrap_or(&voice_decode.shared_bank);
     let wem = bytes[offset..offset + len].to_vec();
     t.voice.playing = true;
-    let task = bevy::tasks::AsyncComputeTaskPool::get()
-        .spawn(async move { fmt_swtor::wwise::to_ogg(&wem) });
+    let records = install
+        .zip(catalog)
+        .map(|(i, c)| (i.0.clone(), c.0.clone()));
+    let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+        let ogg = fmt_swtor::wwise::to_ogg(&wem)?;
+        let styles = records
+            .zip(who)
+            .map(|((install, catalog), who)| voice::read_styles(&install, &catalog, &who))
+            .unwrap_or_default();
+        Ok((ogg, styles))
+    });
     voice_decode.pending = Some((node_id, task));
+}
+
+/// What decides the effect of the line `node`, once its scene stands.
+/// `styles` is what the speaker's records say. `helmet_off` is whether the
+/// scene took the player's helmet off.
+fn line_speaker(
+    styles: swtor_story::voice_effects::Speaker,
+    node: Option<&fmt_swtor::cnv::Node>,
+    director: Option<&swtor_story::cutscene::Director>,
+    helmet_off: bool,
+) -> swtor_story::voice_effects::Speaker {
+    use swtor_story::cutscene::ActorTarget;
+    let hologram = director.zip(node).is_some_and(|(d, node)| {
+        let who = match node.speaker {
+            None => Some(ActorTarget::Player),
+            Some(id) => d.speaker_of(id),
+        };
+        who.is_some_and(|who| d.holograms.contains(&who))
+    });
+    swtor_story::voice_effects::Speaker {
+        node: node.and_then(|n| n.voice_effect),
+        hologram,
+        helmet: styles.helmet.filter(|_| !helmet_off),
+        look: styles.look,
+    }
 }
 
 /// The cast (lower-case `npc.` names) the nodes reachable from `from` use:

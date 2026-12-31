@@ -35,3 +35,4 @@ pub mod story;
 pub mod talk;
 pub mod taxi;
 pub mod travel;
+pub mod voice_effects;

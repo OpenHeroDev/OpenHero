@@ -190,6 +190,10 @@ pub const SOUND: u64 = 0x4000_0004_7332_dbd6;
 /// Checked on Tython's companion talks: `forge_rem` and `jedi_temp` give the
 /// tags of two of their nodes.
 pub const AMBIENT_TAG: u64 = 0x4000_0011_238b_658a;
+/// The effect a node's voice is played with (`cnvVoiceEffectId`), such as a
+/// radio's or a hologram's. It is the 64-bit FNV-1a hash of the effect's name
+/// in capitals. 0 leaves the choice to how the speaker looks.
+pub const VOICE_EFFECT: u64 = 0x4000_000a_ce00_f95f;
 /// The node's line: a map of one object holding the string id and table.
 pub const LINE: u64 = 0x4000_0013_a787_ee87;
 pub const LINE_STRING: u64 = 0x4000_0011_5ce8_7488;
@@ -739,6 +743,9 @@ pub struct Node {
     pub sound: Option<i64>,
     /// The node's ambient tag ([`AMBIENT_TAG`]), when it has one.
     pub ambient_tag: Option<i64>,
+    /// The effect the node's voice is played with ([`VOICE_EFFECT`]), when
+    /// the node names one itself.
+    pub voice_effect: Option<i64>,
     /// The string table (`str.cnv...`) and the string's id in it.
     pub line: Option<(String, u64)>,
     /// Light Side or Dark Side alignment reward for picking this choice.
@@ -1777,6 +1784,10 @@ fn node(fields: &[Field]) -> Option<Node> {
             Some(Value::Int(tag)) => Some(*tag),
             _ => None,
         },
+        voice_effect: match get(fields, VOICE_EFFECT) {
+            Some(Value::Int(style)) if *style != 0 => Some(*style),
+            _ => None,
+        },
         line,
         posture: match get(fields, POSTURE) {
             Some(Value::Str(s)) if !s.is_empty() => Some(s.clone()),
@@ -2040,6 +2051,21 @@ mod tests {
             node(&fields).unwrap().ambient_tag,
             Some(-6729554921632447809)
         );
+    }
+
+    #[test]
+    fn a_node_names_its_voice_effect_unless_it_is_zero() {
+        let Value::Object(fields) = node_value(1, &[], 100) else {
+            unreachable!()
+        };
+        assert_eq!(node(&fields).unwrap().voice_effect, None);
+        let with = |value: i64| {
+            let mut fields = fields.clone();
+            fields.push(f(VOICE_EFFECT, Value::Int(value)));
+            node(&fields).unwrap().voice_effect
+        };
+        assert_eq!(with(0), None);
+        assert_eq!(with(5120481407138531906), Some(5120481407138531906));
     }
 
     #[test]
