@@ -8338,6 +8338,7 @@ pub fn sync(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut bodies: Query<
         (
+            Entity,
             &Body,
             &Tint,
             &mut Transform,
@@ -8454,10 +8455,14 @@ pub fn sync(
     // In first person the world's camera no longer draws the player, but
     // the character sheet's preview and the portrait still do.
     (openhero_state::hooks().set_player_first_person)(first_person);
-    for (body, tint, mut t, mut vis, animated, skinned, area_npc) in &mut bodies {
+    for (entity, body, tint, mut t, mut vis, animated, skinned, area_npc) in &mut bodies {
         let Some(u) = g.world.unit(body.0) else {
             continue;
         };
+        // A scene places and hides its own cast until it ends.
+        if u.id != PLAYER && cutscene.active && cutscene.saved_npcs.contains_key(&entity) {
+            continue;
+        }
         // A capsule is centred on the body; a skeleton root stands at the
         // feet, where its joint blocks already carry the height. During a
         // cutscene the player stands on the stage's PC mark; otherwise the
