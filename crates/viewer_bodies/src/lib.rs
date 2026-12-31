@@ -7275,7 +7275,13 @@ pub fn lip_sync(
     time: Res<Time>,
     // The node whose face waits for the scene to be read, and for how long.
     mut waited: Local<(Option<i64>, f32)>,
-    bodies: Query<(Entity, &SkinnedBody, Option<&Body>, &Visibility)>,
+    bodies: Query<(
+        Entity,
+        &SkinnedBody,
+        Option<&Body>,
+        &Visibility,
+        Option<&NpcSpawner>,
+    )>,
     mut faces: Query<&mut FacePlayback>,
 ) {
     let mut cut_faces = || {
@@ -7312,7 +7318,7 @@ pub fn lip_sync(
     }
     let player_speaking = node.speaker.is_none();
     let (entity, body_type, label, female) = if player_speaking {
-        let Some((entity, body, _, _)) = bodies.iter().find(|(_, _, sim, vis)| {
+        let Some((entity, body, ..)) = bodies.iter().find(|(_, _, sim, vis, _)| {
             sim.is_some_and(|b| b.0 == PLAYER) && !matches!(**vis, Visibility::Hidden)
         }) else {
             return;
@@ -7330,45 +7336,55 @@ pub fn lip_sync(
         // speaker, which need not be the conversation's NPC. Read from the
         // node itself: the director may not have entered it yet this frame,
         // and its speaker would still be the last line's.
-        let speaker = node
-            .speaker
-            .and_then(|id| t.director.as_ref().and_then(|d| d.speaker_of(id)));
-        let record = t
-            .director
-            .as_ref()
-            .zip(speaker.as_ref())
-            .and_then(|(d, who)| Some((d.record_of(who)?, &d.cast_names)));
-        let cast_body = record.and_then(|(record, cast)| {
-            let shown = bodies
-                .iter()
-                .filter(|(_, _, _, vis)| !matches!(**vis, Visibility::Hidden))
-                .filter_map(|(e, body, _, _)| Some((body.spawner.as_deref()?, e)));
-            let spawned = cutscene.spawned_cast.iter().map(|(s, e)| (s.as_str(), *e));
-            swtor_story::cutscene::body_of(record, cast, shown.chain(spawned))
-                .and_then(|e| bodies.get(e).ok())
-        });
-        // Another cast member's or a companion's line is never put on the
-        // conversation's NPC (Corso Riggs's lines on Skavak): with no body
-        // for that speaker, no face moves.
-        if cast_body.is_none()
-            && let Some((record, _)) = record
-        {
-            println!("face: no body for {record} (node {node_id})");
-            return;
-        }
-        let found = cast_body
-            .or_else(|| cutscene.primary_npc.and_then(|e| bodies.get(e).ok()))
-            .or_else(|| {
-                let npc = t.npc.as_deref()?;
-                let resolved = aliases
-                    .as_deref()
-                    .and_then(|a| a.0.get(npc).map(String::as_str))
-                    .unwrap_or(npc);
-                bodies
-                    .iter()
-                    .find(|(_, body, _, _)| body.spawner.as_deref() == Some(resolved))
+        let director = t.director.as_ref();
+        let speaker = director
+            .zip(node.speaker)
+            .and_then(|(d, id)| Some((d, d.speaker_of(id)?)))
+            .filter(|(_, who)| *who != swtor_story::cutscene::ActorTarget::PrimaryNpc);
+        let found = if let Some((d, who)) = speaker {
+            // Another cast member's or a companion's line is never put on the
+            // conversation's NPC (Corso Riggs's lines on Skavak): with no body
+            // for that speaker, no face moves. The body is the one the
+            // gestures use.
+            let area_bodies = bodies.iter().filter_map(|(e, body, _, _, home)| {
+                Some((body.spawner.as_deref()?, home.map(|h| h.0.as_str()), e))
             });
-        let Some((entity, body, _, _)) = found else {
+            let spawned = cutscene.spawned_cast.iter().map(|(s, e)| (s.as_str(), *e));
+            let body = d.record_of(&who).and_then(|record| {
+                d.area.scene_body(
+                    record,
+                    &d.cast_names,
+                    g.holocall.is_some(),
+                    area_bodies,
+                    spawned,
+                )
+            });
+            body.and_then(|e| bodies.get(e).ok())
+        } else {
+            cutscene
+                .primary_npc
+                .and_then(|e| bodies.get(e).ok())
+                .or_else(|| {
+                    // Without a director nobody knows the speakers, and the
+                    // one spoken to says every line.
+                    let npc = t.npc.as_deref().filter(|_| director.is_none())?;
+                    let resolved = aliases
+                        .as_deref()
+                        .and_then(|a| a.0.get(npc).map(String::as_str))
+                        .unwrap_or(npc);
+                    bodies
+                        .iter()
+                        .find(|(_, body, ..)| body.spawner.as_deref() == Some(resolved))
+                })
+        };
+        let Some((entity, body, ..)) = found else {
+            let who = director
+                .zip(node.speaker)
+                .and_then(|(d, id)| Some(d.log_name(&d.speaker_of(id)?)))
+                .unwrap_or_else(|| "the one spoken to".to_string());
+            let said = format!("face: node {node_id} is said by {who}, who has no body here");
+            println!("{said}");
+            g.log.push(said);
             return;
         };
         let label = body.spawner.clone().unwrap_or_else(|| "npc".to_string());

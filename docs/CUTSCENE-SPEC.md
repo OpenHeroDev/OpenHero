@@ -48,6 +48,14 @@ Conversation depth of field is gated by `Graphics_ConversationDepthOfField` and 
 - **Player option.** OpenHero offers the Conversation Depth of Field option, which is on by default. Conversations, character select and the character creator use it.
 - **Focus visualization.** An optional debug toggle visualizes the in-focus depth band.
 
+## Automatic Cameras
+
+- **Who is filmed.** An `auto.<TYPE>` shot is of the one speaking. When the action names another actor, the shot is of that actor, and the one speaking becomes the partner.
+- **Reactions.** A `reaction.<TYPE>` shot is of the one listening when the stage has a camera of that type for the two marks. Otherwise it is of the one speaking.
+- **Speakers without a record.** A speaker the install has no record of gets their name from the conversation's cast list, because a record's id is a hash of its name. The only speaker still without a name in a conversation is the main NPC, unless the main NPC has lines under its own name.
+- **Missing actors.** OpenHero keeps the shot before when it does not know where the one to be filmed stands. Without a shot to keep, it films the player.
+- **Position overrides.** `overridePositionX`, `Y` and `Z` move a camera along the axes of its stage, in units of ten metres.
+
 ## Camera Interpolation and Easing Curves
 
 Timed cutscene camera transitions support four completion events (`OnCameraMoveToDone`, `OnCameraPanDone`, `OnCameraZoomDone`, and `OnCameraLookAtNextDone`).

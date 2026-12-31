@@ -295,11 +295,13 @@ fn read_talk(
                 ids.sort_unstable();
                 ids.dedup();
                 let names = catalog.objects(install, &ids).names;
+                let mut speakers = ids
+                    .iter()
+                    .filter_map(|id| Some((*id, names.get(id)?.to_string())))
+                    .collect();
+                swtor_story::cutscene::name_from_cast(&conversation, &mut speakers);
                 Words {
-                    speakers: ids
-                        .iter()
-                        .filter_map(|id| Some((*id, names.get(id)?.to_string())))
-                        .collect(),
+                    speakers,
                     name,
                     conversation,
                 }

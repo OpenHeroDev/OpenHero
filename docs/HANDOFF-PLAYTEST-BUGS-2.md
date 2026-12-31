@@ -18,32 +18,36 @@ Status on 2026-12-23. The list has nine bugs. Seven are fixed on `main`, and two
 
 ### Player close-ups that are too tight
 
-No code has changed for this bug, and its cause is not known.
+The cause of the tight shots is not proven. Two faults that left a wrong shot on screen are fixed.
 
 These causes are ruled out:
 
 - **Field of view.** The camera table gives close-ups 23.5 degrees and has no distance values for them. Close-ups already use 23.5 degrees.
 - **Field of view overrides.** They are small changes, from -8 to 10 degrees, and only 56 of 55,415 close-ups have one.
 - **The usual conversation pose.** The head bone is 0.12 to 0.17 m behind the feet in `dl_idle`. Our camera is placed from the feet, so a normal close-up is slightly looser than the table asks for, not tighter.
+- **The place the offsets start from.** The game takes only the height from the head bone and the rest from the feet, as `Director::auto_shot` does. A clip that carries the head forward therefore looks the same in the game.
+- **A player who does not stand on the expected mark.** This is too rare to explain the reports.
 
-These leads are open:
+These faults are fixed:
 
-1. The table's notes say that its offsets start at the head bone. `Director::auto_shot` uses only the height of that bone and takes the rest from the feet. Two recorded close-ups of a player agree with the head bone. This makes a shot too tight when a clip carries the head forward, such as `dl_step_in_01` (0.29 m). It can explain only a few shots. Of 10,331 shots whose clip was measured, 125 have a head at least 0.1 m forward. Clips were not found for the other 31,267 shots, or no clip came before them. Following the table would also bring normal close-ups about 0.13 m nearer.
-2. Camera actions named `reaction.CLOSE_UP` are ignored, so the previous shot stays on screen. Harkun's conversation has 5 on player lines.
-3. `overridePositionX`, `Y` and `Z` are ignored on cameras. Their axes are not known.
-4. Shots from a stage's own camera marks have not been measured for the player. A player who does not stand on the expected mark would be framed wrongly.
+- Camera actions named `reaction.CLOSE_UP`, `reaction.MEDIUM` and `reaction.OVER_THE_SHOULDER` were ignored, so the previous shot stayed on screen. They now show the one who listens. Harkun's conversation has 5 on player lines. On lines 496 and 498 the game shows Harkun as the player answers, and OpenHero kept the shot it had before.
+- `overridePositionX`, `Y` and `Z` were ignored on cameras. They now move the camera along the stage's own axes.
 
-The next step is to learn which conversation and line looked too tight, then print that line's camera and the player's head position.
+One difference remains. In a staged scene the game uses the stage's own close-up cameras, and OpenHero uses the camera table. Following the game would make most close-ups tighter, so this was left alone. Section 13 of [CUTSCENE-AUDIT.md](CUTSCENE-AUDIT.md) has the numbers.
+
+The next step is to play Harkun's lines 496, 498 and 675 and compare them with the game. If a close-up still looks too tight, note its conversation and line, then print that line's camera and the player's head position.
 
 ### Pieces that stay invisible on Windows
 
-No code has changed for this bug. The suspected cause is that Bevy skips a mesh until its shader pipeline has compiled, which can take longer on DirectX 12. This is not proven, and there is no Windows machine to test on.
+The cause on Windows is not proven, and there is no Windows machine to test on. The known ways to lose a piece are closed or named in the log. None of this has been played yet.
 
-The plan has three parts:
+- **Pieces that were never tried again.** Bevy forgot a mesh whose vertex data was not on the graphics card in the frame it looked. The mesh then stayed invisible until it left the view and came back. The same happened to its shadow. `third_party/bevy_pbr` now tries it again in the next frame.
+- **A second check.** `crates/viewer/src/piece_watch.rs` looks once a second at every piece the cameras see. It puts back the pieces that Bevy lost.
+- **Shaders of unseen pieces.** `crates/viewer/src/piece_ready.rs` asks for them behind the loading screen for at most 1.5 seconds. The loading screen's own limit of 10 seconds still holds. It covers the main picture and not the shadows.
+- **Changes of look.** `crates/viewer/src/look_swap.rs` keeps the old body until every piece of the new one can be drawn, for at most 3 seconds. Changes of gear, the character creator, the character window's preview and the player model option use it.
+- **The log.** Lines that start with `invisible pieces:` name a pipeline that failed, a pipeline that is not ready after 5 seconds, and a piece that is left out for 5 seconds. Each line also names the graphics card, the graphics API and the driver. Each problem is logged once.
 
-1. Prepare the character and garment pipelines behind the loading screen, with a time limit. `crates/viewer/src/blit_warmup.rs` does this for the output pipelines.
-2. Keep a body's old look until its new look can be drawn.
-3. Log how long pipelines and textures take, so that a Windows player can send a useful log.
+The next step is a log from a Windows player who sees the fault. If it has no `invisible pieces:` line, the piece was drawn, and the fault is in the mesh, the pose, the material or the visibility of the body instead.
 
 `scripts/windows-build.sh check` confirms that the result compiles.
 

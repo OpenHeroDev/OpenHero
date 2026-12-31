@@ -345,6 +345,14 @@ impl WorldStage {
         Some(ActorPose { position, facing })
     }
 
+    /// Whether an actor at `pose` stands on the actor mark `mark_name`.
+    fn stands_on(&self, mark_name: &str, pose: ActorPose) -> bool {
+        self.actor_pose(mark_name).is_some_and(|m| {
+            (m.position[0] - pose.position[0]).hypot(m.position[2] - pose.position[2])
+                < ON_MARK_METRES
+        })
+    }
+
     /// World-space camera shot for a named camera mark (`CAM1`, `CAM3`, ...).
     ///
     /// Verified against `pc_npccc_i_frame` and `ship_droid_intro`: stage
@@ -405,11 +413,7 @@ pub fn auto_camera_shot(
     partner: ActorPose,
     reverse_side: bool,
 ) -> CameraShot {
-    let preset = preset
-        .trim()
-        .strip_prefix("auto.")
-        .unwrap_or(preset.trim())
-        .to_ascii_uppercase();
+    let preset = shot_type(preset).to_ascii_uppercase();
     let dx = partner.position[0] - subject.position[0];
     let dz = partner.position[2] - subject.position[2];
     let dist = (dx * dx + dz * dz).sqrt();
@@ -545,9 +549,7 @@ const FACE_DEPTH: f32 = 0.1;
 /// The kind of `cam.auto.` template an `auto.<TYPE>` preset stands for: the
 /// last part of the template's name.
 fn auto_template_kind(preset: &str) -> &'static str {
-    let preset = preset.trim();
-    let preset = preset.strip_prefix("auto.").unwrap_or(preset);
-    match preset.to_ascii_uppercase().as_str() {
+    match shot_type(preset).to_ascii_uppercase().as_str() {
         "CLOSE_UP" | "EXTREME_CLOSE_UP" => "close_up",
         "OVER_THE_SHOULDER" => "over_the_shoulder",
         "MEDIUM_WIDE" => "medium_wide",
@@ -620,11 +622,7 @@ pub fn table_camera_shot(
     ots_side_scale: f32,
 ) -> Option<CameraShot> {
     use crate::camera_table::UNIT_METRES;
-    let preset = preset
-        .trim()
-        .strip_prefix("auto.")
-        .unwrap_or(preset.trim())
-        .to_ascii_uppercase();
+    let preset = shot_type(preset).to_ascii_uppercase();
     let rule = table.rule_for_preset(&preset)?;
     let dx = partner.position[0] - subject.position[0];
     let dz = partner.position[2] - subject.position[2];
@@ -1000,6 +998,10 @@ pub fn body_of<'a, T>(
     variant
 }
 
+/// Starts the name of an actor or speaker the install has no record of. The
+/// rest is its id. Nobody plays such an actor.
+const UNKNOWN_ACTOR: &str = "unknown:";
+
 /// The area's own NPCs as the player's missions have them just now. A story
 /// character often stands in an area several times over, a copy for each part
 /// of the story (`ranna_taoven`, `ranna_taoven_alt`, …), with all but one out
@@ -1109,6 +1111,35 @@ impl AreaCast {
         }
         away_exact.or(away_variant)
     }
+
+    /// The body that plays the record `wanted` in a scene. The face, the
+    /// gestures, the camera and the effects all ask here, so they agree.
+    ///
+    /// `area` holds the area's bodies, each with its spawner's name and
+    /// record. A twin's body is left out. `spawned` holds the bodies the
+    /// scene dressed for itself, by record. They come first in a holocom
+    /// call (`call`), where the caller is the projection and not the person
+    /// standing elsewhere.
+    pub fn scene_body<'a, T>(
+        &self,
+        wanted: &str,
+        cast: &HashSet<String>,
+        call: bool,
+        area: impl IntoIterator<Item = (&'a str, Option<&'a str>, T)>,
+        spawned: impl IntoIterator<Item = (&'a str, T)> + Clone,
+    ) -> Option<T> {
+        if wanted.starts_with(UNKNOWN_ACTOR) {
+            return None;
+        }
+        if call && let Some(body) = body_of(wanted, cast, spawned.clone()) {
+            return Some(body);
+        }
+        let area = area
+            .into_iter()
+            .filter(|(_, record, _)| !record.is_some_and(|r| self.twins.contains(r)))
+            .map(|(name, _, body)| (name, body));
+        self.body_of(wanted, cast, area.chain(spawned))
+    }
 }
 
 /// Every actor name a conversation knows, from its cast list and speakers.
@@ -1118,6 +1149,70 @@ pub fn cast_names<'a>(records: impl IntoIterator<Item = &'a String>) -> HashSet<
         .map(|r| actor_name(r))
         .filter(|n| !n.is_empty())
         .collect()
+}
+
+/// The id the game gives the record `name`, made from the name alone: the
+/// 64-bit FNV-1a hash of the upper-case name, with its top 16 bits folded
+/// into the rest. All 79,253 `npc.` and `plc.` records of the install fit.
+pub fn record_id(name: &str) -> u64 {
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte.to_ascii_uppercase())).wrapping_mul(0x0100_0000_01b3)
+    });
+    (0xe000 << 48) | ((hash & 0xffff_ffff_ffff) ^ (hash >> 48))
+}
+
+/// Names the speakers, listeners and stage actors the install has no record
+/// of after the conversation's cast list, which still has the record's name.
+pub fn name_from_cast(conversation: &Conversation, records: &mut HashMap<u64, String>) {
+    let cast: HashMap<u64, &String> = conversation
+        .cast
+        .iter()
+        .filter(|(_, name)| !name.is_empty())
+        .map(|(_, name)| (record_id(name), name))
+        .collect();
+    let said = conversation
+        .nodes
+        .iter()
+        .flat_map(|node| [node.speaker, node.listener])
+        .flatten();
+    let staged = conversation
+        .stage_groups
+        .iter()
+        .flat_map(|group| group.npcs.iter().map(|(npc, _)| *npc));
+    for id in said.chain(staged) {
+        if let Some(name) = cast.get(&id) {
+            records.entry(id).or_insert_with(|| (*name).clone());
+        }
+    }
+}
+
+/// The speaker without a name who is the main NPC, whose record is `main`.
+/// That is the only one without a name to say a line in the whole
+/// conversation, when the main NPC says none under its own name.
+pub fn unnamed_lead(
+    conversation: &Conversation,
+    records: &HashMap<u64, String>,
+    main: Option<&str>,
+) -> Option<u64> {
+    let main = main?;
+    let mut unnamed = None;
+    for node in conversation.nodes.iter().filter(|n| n.line.is_some()) {
+        let Some(id) = node.speaker else { continue };
+        match records.get(&id) {
+            Some(record) if same_actor(record, main) => return None,
+            Some(_) => {}
+            None if *unnamed.get_or_insert(id) != id => return None,
+            None => {}
+        }
+    }
+    unnamed
+}
+
+/// Whether two records are the same character: the same record, or two that
+/// end in the same name.
+fn same_actor(a: &str, b: &str) -> bool {
+    let last = |s: &str| s.rsplit('.').next().unwrap_or(s).replace('_', "");
+    a.eq_ignore_ascii_case(b) || last(a).eq_ignore_ascii_case(&last(b))
 }
 
 /// The records of those who speak in the scene that starts at node `at`,
@@ -1690,6 +1785,31 @@ pub fn personal_holo_stage(body: &str) -> String {
     }
 }
 
+/// Starts the name of a camera shot of the one who listens, such as
+/// `reaction.CLOSE_UP`.
+const REACTION_SHOT: &str = "reaction.";
+
+/// The shot type a camera action's `auto.<TYPE>` or `reaction.<TYPE>` names.
+fn shot_type(preset: &str) -> &str {
+    let preset = preset.trim();
+    preset
+        .strip_prefix("auto.")
+        .or_else(|| preset.strip_prefix(REACTION_SHOT))
+        .unwrap_or(preset)
+}
+
+/// The two actors of an automatic shot, each with where they stand and the
+/// height of their head bone above their feet.
+#[derive(Debug, Clone, Copy)]
+struct AutoPair {
+    /// Who the shot is of.
+    subject: (ActorPose, f32),
+    /// Who they talk to.
+    partner: (ActorPose, f32),
+    /// Whether the camera stands on the other side of the two.
+    reverse: bool,
+}
+
 /// Runs a conversation's timed cutscene script: stages, actor placements,
 /// camera cuts, auto cameras, gestures, and fades.
 #[derive(Debug, Clone)]
@@ -1708,6 +1828,8 @@ pub struct Director {
     /// The record each node's speaker and listener ids name, so a line said
     /// by one of several NPCs is framed, animated and voiced on that NPC.
     pub speaker_names: HashMap<u64, String>,
+    /// The speaker without a name who is the main NPC ([`unnamed_lead`]).
+    pub unnamed_lead: Option<u64>,
     /// Who says the active node's line and who it is said to, when the
     /// conversation names them: the `speaker` and `listener` actor slots.
     pub speaker_target: Option<ActorTarget>,
@@ -1715,6 +1837,12 @@ pub struct Director {
     /// Where each cast NPC other than the primary was last stood, so a shot
     /// of its line frames it.
     pub cast_poses: HashMap<String, ActorPose>,
+    /// Where the area's own body of each named speaker stands, by record. It
+    /// serves for a speaker the scene has not set on a mark.
+    pub standing: HashMap<String, ActorPose>,
+    /// The area's NPCs as the player's missions have them now, for
+    /// [`AreaCast::scene_body`].
+    pub area: Arc<AreaCast>,
     /// Where each companion slot (`1..=4`) was last stood, so a shot of its
     /// line frames it.
     pub companion_poses: HashMap<u8, ActorPose>,
@@ -1901,6 +2029,7 @@ impl Director {
                 director.speaker_names.insert(id, name);
             }
         }
+        director.name_the_unnamed(conversation);
         let named = cast_names(
             director
                 .speaker_names
@@ -1911,40 +2040,78 @@ impl Director {
         director
     }
 
+    /// Names those the install has no record of, from the cast list where it
+    /// has them, and finds out whether the one left over is the main NPC.
+    fn name_the_unnamed(&mut self, conversation: &Conversation) {
+        name_from_cast(conversation, &mut self.speaker_names);
+        for (npc, _) in conversation.stage_groups.iter().flat_map(|g| &g.npcs) {
+            if let Some(name) = self.speaker_names.get(npc) {
+                self.group_npcs.entry(*npc).or_insert_with(|| name.clone());
+            }
+        }
+        self.unnamed_lead = unnamed_lead(
+            conversation,
+            &self.speaker_names,
+            self.primary_npc_fqn.as_deref(),
+        );
+    }
+
     /// The actor a speaker or listener record stands for in this scene:
     /// the primary NPC when it is the conversation's own, else that cast
     /// member.
     pub fn named_target(&self, id: u64) -> Option<ActorTarget> {
+        if self.unnamed_lead == Some(id) {
+            return Some(ActorTarget::PrimaryNpc);
+        }
         let name = self.speaker_names.get(&id)?;
-        let last = |s: &str| s.rsplit('.').next().unwrap_or(s).replace('_', "");
-        let is_primary = self.primary_npc_fqn.as_deref().is_some_and(|primary| {
-            name.eq_ignore_ascii_case(primary) || last(name).eq_ignore_ascii_case(&last(primary))
-        });
+        let is_primary = self
+            .primary_npc_fqn
+            .as_deref()
+            .is_some_and(|primary| same_actor(name, primary));
         if is_primary {
             return Some(ActorTarget::PrimaryNpc);
         }
-        if let Some(slot) = self.companion_fqns.iter().position(|fqn| {
-            fqn.as_deref().is_some_and(|c| {
-                name.eq_ignore_ascii_case(c) || last(name).eq_ignore_ascii_case(&last(c))
-            })
-        }) {
+        if let Some(slot) = self
+            .companion_fqns
+            .iter()
+            .position(|fqn| fqn.as_deref().is_some_and(|c| same_actor(name, c)))
+        {
             return Some(ActorTarget::Companion((slot + 1) as u8));
         }
         Some(ActorTarget::CastNpc(name.clone()))
     }
 
-    /// Who says a line spoken by the record `id`. A record the install does
-    /// not name is the primary NPC, unless the primary speaks under its own
-    /// name in this conversation: then it is someone unknown.
+    /// Who says a line spoken by the record `id`. An id nothing names is
+    /// someone unknown, and nobody speaks for them, unless it can only be the
+    /// main NPC ([`unnamed_lead`]).
     pub fn speaker_of(&self, id: u64) -> Option<ActorTarget> {
-        if let Some(target) = self.named_target(id) {
-            return Some(target);
+        self.named_target(id)
+            .or_else(|| Some(ActorTarget::CastNpc(format!("{UNKNOWN_ACTOR}{id}"))))
+    }
+
+    /// Whether `node` is the one whose timeline is running.
+    pub fn has_entered(&self, node: i64) -> bool {
+        self.active_node == Some(node)
+    }
+
+    /// How the log names an actor.
+    pub fn log_name(&self, target: &ActorTarget) -> String {
+        match target {
+            ActorTarget::Player => "the player".into(),
+            ActorTarget::PrimaryNpc => self
+                .primary_npc_fqn
+                .clone()
+                .unwrap_or_else(|| "the main NPC".into()),
+            ActorTarget::CastNpc(record) => match record.strip_prefix(UNKNOWN_ACTOR) {
+                Some(id) => format!("someone the game files do not name (id {id})"),
+                None => record.clone(),
+            },
+            ActorTarget::Companion(slot) => match self.record_of(target) {
+                Some(record) => record.to_string(),
+                None => format!("the companion in slot {slot}, which is empty"),
+            },
+            ActorTarget::Party(slot) => format!("player {slot}"),
         }
-        let primary = actor_name(self.primary_npc_fqn.as_deref()?);
-        self.speaker_names
-            .values()
-            .any(|name| actor_name(name) == primary)
-            .then(|| ActorTarget::CastNpc(format!("unknown:{id}")))
     }
 
     /// The record of a cast member or companion, to find its body by.
@@ -1964,20 +2131,28 @@ impl Director {
         self.companion_fqns = fqns;
     }
 
-    /// Where an NPC actor stands, as far as the scene has placed it.
-    fn npc_pose_of(&self, target: Option<&ActorTarget>) -> ActorPose {
+    /// Where an actor stands: where the scene has set it, else where its body
+    /// stands in the area. `None` when neither is known.
+    fn pose_of(&self, target: &ActorTarget) -> Option<ActorPose> {
+        let by_record = |record: &str| {
+            self.cast_poses
+                .get(record)
+                .or_else(|| self.standing.get(record))
+                .copied()
+        };
         match target {
-            Some(ActorTarget::CastNpc(name)) => {
-                self.cast_poses.get(name).copied().unwrap_or(self.npc_pose)
-            }
+            ActorTarget::Player => Some(self.player_pose),
+            ActorTarget::PrimaryNpc => Some(self.npc_pose),
+            // A mark an unknown actor was set on has nobody on it.
+            ActorTarget::CastNpc(name) if name.starts_with(UNKNOWN_ACTOR) => None,
+            ActorTarget::CastNpc(name) => by_record(name),
             // A stage group or cast list places a companion by its record.
-            Some(target @ ActorTarget::Companion(slot)) => self
+            ActorTarget::Companion(slot) => self
                 .companion_poses
                 .get(slot)
-                .or_else(|| self.cast_poses.get(self.record_of(target)?))
                 .copied()
-                .unwrap_or(self.npc_pose),
-            _ => self.npc_pose,
+                .or_else(|| by_record(self.record_of(target)?)),
+            ActorTarget::Party(_) => None,
         }
     }
 
@@ -1998,27 +2173,80 @@ impl Director {
         })
     }
 
-    /// Who an automatic shot is of and who they talk to, each with the height
-    /// of their head bone above their feet.
-    fn auto_actors(&self, subject_is_player: bool) -> [(ActorPose, f32); 2] {
-        // The NPC side of the shot is the one saying the line (or hearing
-        // the player's), which in a scene with several NPCs need not be the
-        // conversation's own.
-        let npc = if subject_is_player {
-            self.npc_pose_of(self.listener_target.as_ref())
+    /// The two actors of an automatic shot that names `actor`, and who the
+    /// shot is of. That is the one speaking, or `actor` when it is someone
+    /// else, and then the one speaking is their partner. `None` when nobody
+    /// knows where the one the shot is of stands.
+    ///
+    /// A `reaction.<TYPE>` shot is of the one who listens. The game only
+    /// turns the two around while it looks for one of the stage's own
+    /// cameras. A stage without a fitting camera leaves the shot to the
+    /// camera table, and that shot is of the one speaking.
+    fn auto_pair(&self, actor: &ActorTarget, preset: &str) -> Option<(ActorTarget, AutoPair)> {
+        let speaker = self.resolve_target(ACTOR_SPEAKER);
+        let (mut subject, mut partner) = if *actor == speaker || self.pose_of(actor).is_none() {
+            (speaker, self.resolve_target(ACTOR_LISTENER))
         } else {
-            self.npc_pose_of(self.speaker_target.as_ref())
+            (actor.clone(), speaker)
         };
-        let player = (
-            self.player_pose,
-            self.player_head_height.unwrap_or(DEFAULT_HEAD_HEIGHT),
-        );
-        let npc = (npc, self.npc_head_height.unwrap_or(DEFAULT_HEAD_HEIGHT));
-        if subject_is_player {
-            [player, npc]
-        } else {
-            [npc, player]
+        let mut reacts = false;
+        if let Some(kind) = preset.strip_prefix(REACTION_SHOT)
+            && let (Some(speaks), Some(listens)) = (self.pose_of(&subject), self.pose_of(&partner))
+            && self.stage_films(kind, listens, speaks)
+        {
+            std::mem::swap(&mut subject, &mut partner);
+            reacts = true;
         }
+        let of_player = subject == ActorTarget::Player;
+        let subject_pose = self.pose_of(&subject)?;
+        let partner_pose = self.pose_of(&partner).unwrap_or(if of_player {
+            self.npc_pose
+        } else {
+            self.player_pose
+        });
+        let pair = AutoPair {
+            subject: (subject_pose, self.head_height(&subject)),
+            partner: (partner_pose, self.head_height(&partner)),
+            // The camera stays on one side of the two when it turns from one
+            // NPC to another who listens.
+            reverse: of_player || (reacts && partner != ActorTarget::Player),
+        };
+        Some((subject, pair))
+    }
+
+    /// Whether the active stage has a camera of its own for this kind of shot
+    /// of `subject` talking to `partner`: one placed by hand, or one of its
+    /// `cam.auto.` templates.
+    fn stage_films(&self, kind: &str, subject: ActorPose, partner: ActorPose) -> bool {
+        let Some(stage) = self.active_stage.as_deref().and_then(|s| self.stage(s)) else {
+            return false;
+        };
+        let template = auto_template_kind(kind);
+        let by_hand = stage.stage.cameras().any(|c| {
+            c.shot_type
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case(kind))
+                && matches!(&c.frames[..], [of, with, ..]
+                    if stage.stands_on(of, subject) && stage.stands_on(with, partner))
+        });
+        by_hand
+            || stage.stage.auto_cameras.iter().any(|a| {
+                a.template
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(template))
+                    && stage.stands_on(&a.subject, subject)
+                    && stage.stands_on(&a.other, partner)
+            })
+    }
+
+    /// The height of an actor's head bone above its feet.
+    fn head_height(&self, target: &ActorTarget) -> f32 {
+        match target {
+            ActorTarget::Player => self.player_head_height,
+            _ => self.npc_head_height,
+        }
+        .unwrap_or(DEFAULT_HEAD_HEIGHT)
     }
 
     /// The depth of field values the game holds for an automatic shot of
@@ -2038,11 +2266,6 @@ impl Director {
             .as_deref()
             .and_then(|name| self.stage(name))
             .and_then(|stage| {
-                let on = |mark: &str, pose: ActorPose| {
-                    stage
-                        .actor_pose(mark)
-                        .is_some_and(|m| apart(m, pose) < ON_MARK_METRES)
-                };
                 stage
                     .stage
                     .auto_cameras
@@ -2053,7 +2276,9 @@ impl Director {
                             .next()
                             .is_some_and(|k| k.eq_ignore_ascii_case(kind))
                     })
-                    .find(|a| on(&a.subject, subject) && on(&a.other, partner))
+                    .find(|a| {
+                        stage.stands_on(&a.subject, subject) && stage.stands_on(&a.other, partner)
+                    })
             })
             .and_then(|auto| self.auto_templates.get(&auto.template));
         match named {
@@ -2063,18 +2288,18 @@ impl Director {
     }
 
     /// What `shot`, an automatic shot, has in focus: the face of its subject.
-    fn auto_shot_focus(&self, preset: &str, subject_is_player: bool, shot: &CameraShot) -> Focus {
-        let [(subject, head), (partner, _)] = self.auto_actors(subject_is_player);
+    fn auto_shot_focus(&self, preset: &str, pair: &AutoPair, shot: &CameraShot) -> Focus {
+        let ((subject, head), (partner, _)) = (pair.subject, pair.partner);
         let head = V3::from_array(subject.position) + V3::Y * head;
         auto_focus(self.auto_ranges(preset, subject, partner), shot, head)
     }
 
     /// Frames an `auto.<TYPE>` shot on its subject, from the camera table when
     /// it has a rule for the shot, else with `auto_camera_shot`.
-    fn auto_shot(&self, preset: &str, subject_is_player: bool) -> CameraShot {
-        let [(subject, subject_head), (partner, partner_head)] =
-            self.auto_actors(subject_is_player);
-        let rev = subject_is_player;
+    fn auto_shot(&self, preset: &str, pair: &AutoPair) -> CameraShot {
+        let (subject, subject_head) = pair.subject;
+        let (partner, partner_head) = pair.partner;
+        let rev = pair.reverse;
         // Only an over-the-shoulder shot is measured from below the heads.
         // The close-up and medium shots, placed from the speaker's own head,
         // already framed the face the way the recording does.
@@ -2113,9 +2338,12 @@ impl Director {
             holograms: Vec::new(),
             group_npcs: HashMap::new(),
             speaker_names: HashMap::new(),
+            unnamed_lead: None,
             speaker_target: None,
             listener_target: None,
             cast_poses: HashMap::new(),
+            standing: HashMap::new(),
+            area: Default::default(),
             companion_poses: HashMap::new(),
             companion_fqns: Default::default(),
             props_placed: Default::default(),
@@ -2558,11 +2786,17 @@ impl Director {
             events.push(CutsceneEvent::Camera { shot, label });
         }
 
-        // If a spoken line has no camera cut yet, frame the speaker automatically.
-        if self.shot.is_none() && node.line.is_some() {
+        // If a spoken line has no camera cut yet, frame the speaker
+        // automatically. When the speaker is not here, the player is filmed.
+        if self.shot.is_none()
+            && node.line.is_some()
+            && let Some((_, pair)) = self
+                .auto_pair(&self.resolve_target(ACTOR_SPEAKER), "OVER_THE_SHOULDER")
+                .or_else(|| self.auto_pair(&ActorTarget::Player, "OVER_THE_SHOULDER"))
+        {
             let preset = "OVER_THE_SHOULDER";
-            let shot = self.auto_shot(preset, self.speaker_is_player);
-            let focus = self.auto_shot_focus(preset, self.speaker_is_player, &shot);
+            let shot = self.auto_shot(preset, &pair);
+            let focus = self.auto_shot_focus(preset, &pair, &shot);
             self.shot = Some(shot);
             self.focus_on(Some((focus, 0.0)));
             events.push(CutsceneEvent::Camera {
@@ -2894,7 +3128,7 @@ impl Director {
             }
             return ActorTarget::CastNpc(fqn.clone());
         }
-        ActorTarget::CastNpc(format!("unknown:{actor_id}"))
+        ActorTarget::CastNpc(format!("{UNKNOWN_ACTOR}{actor_id}"))
     }
 
     fn apply_camera_pan(&mut self, shot: CameraShot, pan: CameraPan) {
@@ -3046,7 +3280,23 @@ impl Director {
                         )
                     };
 
-                let apply_overrides = |mut shot: CameraShot| -> CameraShot {
+                // `axes` is the turn of the camera's stage. A position
+                // override is a step along the stage's own axes, in its units
+                // of ten metres.
+                let apply_overrides = |mut shot: CameraShot, axes: Option<Quat>| -> CameraShot {
+                    let step = ["X", "Y", "Z"].map(|axis| {
+                        action
+                            .param_f32(&format!("overridePosition{axis}"))
+                            .unwrap_or(0.0)
+                    });
+                    if let Some(axes) = axes
+                        && step != [0.0; 3]
+                    {
+                        let step = axes.rotate(V3::from_array(step) * GR2_TO_METRES);
+                        shot.eye[0] += step.x;
+                        shot.eye[1] += step.y;
+                        shot.eye[2] += step.z;
+                    }
                     if let Some(dfov) = action.param_f32("overrideFOV") {
                         shot.fov_degrees = (shot.fov_degrees + dfov).clamp(12.0, 75.0);
                     }
@@ -3072,16 +3322,23 @@ impl Director {
                     fov_easing: fov_ease,
                 };
 
-                if action.arg.starts_with("auto.") {
-                    let target = self.resolve_target(action.actor);
-                    let is_player = matches!(target, ActorTarget::Player);
-                    let shot = apply_overrides(self.auto_shot(&action.arg, is_player));
+                if action.arg.starts_with("auto.") || action.arg.starts_with(REACTION_SHOT) {
+                    // A shot of someone who is not here keeps the shot before
+                    // it. No one else is filmed in their place.
+                    let (target, pair) =
+                        self.auto_pair(&self.resolve_target(action.actor), &action.arg)?;
+                    let axes = self
+                        .active_stage
+                        .as_deref()
+                        .and_then(|s| self.stage(s))
+                        .map(|s| s.rotation);
+                    let shot = apply_overrides(self.auto_shot(&action.arg, &pair), axes);
                     let from = self.shot.unwrap_or(shot);
                     self.apply_camera_pan(shot, make_pan(from, shot));
                     // The templates change the focus at once, as a cut does.
                     // When the camera travels to the shot instead, the focus
                     // travels with it.
-                    let focus = self.auto_shot_focus(&action.arg, is_player, &shot);
+                    let focus = self.auto_shot_focus(&action.arg, &pair, &shot);
                     let seconds = self
                         .camera_pan
                         .map_or(0.0, |p| p.move_duration.max(p.rotate_duration));
@@ -3101,7 +3358,8 @@ impl Director {
                         .stage(stage_name)
                         .and_then(|s| Some((s.camera_shot(mark_name)?, s.camera_focus(mark_name))))
                 {
-                    let shot = apply_overrides(raw_shot);
+                    let axes = self.stage(stage_name).map(|s| s.rotation);
+                    let shot = apply_overrides(raw_shot, axes);
                     self.active_stage = Some(stage_name.to_string());
                     let from = self.shot.unwrap_or(shot);
                     self.apply_camera_pan(shot, make_pan(from, shot));
@@ -3125,8 +3383,8 @@ impl Director {
                 // (`keeper_start:NPC1`) faces the agent.
                 if self.holograms.contains(&target)
                     && matches!(target, ActorTarget::PrimaryNpc | ActorTarget::CastNpc(_))
+                    && let Some(before) = self.pose_of(&target)
                 {
-                    let before = self.npc_pose_of(Some(&target));
                     let dx = before.position[0] - pose.position[0];
                     let dz = before.position[2] - pose.position[2];
                     if dx * dx + dz * dz < HOLOGRAM_RESEAT_METRES * HOLOGRAM_RESEAT_METRES {
@@ -3831,6 +4089,7 @@ mod tests {
             },
             None,
         );
+        leads(&mut dir, 10);
         let init = dir.enter_node(&cnv, &node, "jedi_knight", false);
         assert!(init.iter().any(|e| matches!(
             e,
@@ -4015,6 +4274,7 @@ mod tests {
             },
             None,
         );
+        leads(&mut dir, 10);
         let init = dir.enter_node(&cnv, &node, "jedi_knight", false);
         assert!(init.iter().any(|e| matches!(
             e,
@@ -4124,6 +4384,7 @@ mod tests {
             },
             None,
         );
+        leads(&mut dir, 10);
         let events = dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
         assert!(events.iter().any(|e| matches!(
             e,
@@ -4186,6 +4447,7 @@ mod tests {
             },
             None,
         );
+        leads(&mut dir, 10);
         let events = dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
         assert!(events.iter().any(|e| matches!(
             e,
@@ -4453,8 +4715,14 @@ mod tests {
         }
     }
 
+    /// Names the speaker `id` as the scene's main NPC.
+    fn leads(dir: &mut Director, id: u64) {
+        dir.primary_npc_fqn = Some("npc.a.lead".into());
+        dir.speaker_names.insert(id, "npc.a.lead".into());
+    }
+
     fn director_on(fqn: &str, stage: Stage) -> Director {
-        Director::new(
+        let mut dir = Director::new(
             HashMap::from([(
                 fqn.to_string(),
                 WorldStage {
@@ -4474,7 +4742,9 @@ mod tests {
                 facing: [0.0, 0.0, -1.0],
             },
             None,
-        )
+        );
+        leads(&mut dir, 9);
+        dir
     }
 
     #[test]
@@ -4948,6 +5218,7 @@ mod tests {
             },
             None,
         );
+        leads(&mut dir, 1);
         let events = dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
         assert!(events.iter().any(|e| matches!(
             e,
@@ -5440,13 +5711,87 @@ mod tests {
         assert_eq!(dir.record_of(&who), Some(kira));
         assert_eq!(dir.record_of(&ActorTarget::PrimaryNpc), None);
 
-        // Nobody speaks as the main NPC: the unnamed one is taken for them.
-        assert_eq!(dir.speaker_of(9), None);
+        // Nothing says that the unnamed one is the main NPC.
+        let unknown = Some(ActorTarget::CastNpc("unknown:9".into()));
+        assert_eq!(dir.speaker_of(9), unknown);
         dir.speaker_names.insert(2, SATELE.into());
-        assert_eq!(
-            dir.speaker_of(9),
-            Some(ActorTarget::CastNpc("unknown:9".into()))
-        );
+        assert_eq!(dir.speaker_of(9), unknown);
+        let named = dir.log_name(&unknown.unwrap());
+        assert!(named.contains("(id 9)"), "{named}");
+        // An empty companion slot has no record, and the log says so.
+        let empty = ActorTarget::Companion(3);
+        assert_eq!(dir.record_of(&empty), None);
+        assert!(dir.log_name(&empty).contains("slot 3"));
+        assert_eq!(dir.log_name(&who), kira);
+    }
+
+    /// A director led by Satele whose conversation has these lines, each by
+    /// the speaker given, and the names the install has for them.
+    fn unnamed_scene(speakers: &[u64], names: &[(u64, &str)], cast: &[&str]) -> Director {
+        let lines = speakers.iter().zip(1..);
+        let c = Conversation {
+            nodes: lines.map(|(s, id)| says(id, Some(*s), vec![])).collect(),
+            cast: cast
+                .iter()
+                .zip(1..)
+                .map(|(n, i)| (i, n.to_string()))
+                .collect(),
+            ..Default::default()
+        };
+        let mut dir = plain_director(Some(SATELE));
+        dir.speaker_names = names.iter().map(|(id, n)| (*id, n.to_string())).collect();
+        dir.name_the_unnamed(&c);
+        dir
+    }
+
+    #[test]
+    fn the_only_unnamed_speaker_is_the_main_npc() {
+        // Alone, or beside someone else who has a name.
+        for names in [vec![], vec![(3, KIWIIKS)]] {
+            let mut dir = unnamed_scene(&[9, 3, 9][..1 + names.len() * 2], &names, &[]);
+            assert_eq!(dir.speaker_of(9), Some(ActorTarget::PrimaryNpc));
+            let node = says(1, Some(9), vec![]);
+            dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+            assert_eq!(dir.resolve_target(ACTOR_SPEAKER), ActorTarget::PrimaryNpc);
+            assert!(in_frame(&dir.shot.unwrap(), dir.npc_pose));
+        }
+        // With no main NPC there is nobody to say it.
+        let c = Conversation {
+            nodes: vec![says(1, Some(9), vec![])],
+            ..Default::default()
+        };
+        assert_eq!(unnamed_lead(&c, &HashMap::new(), None), None);
+    }
+
+    #[test]
+    fn two_unnamed_speakers_stay_unknown() {
+        let dir = unnamed_scene(&[9, 8, 9], &[], &[]);
+        for id in [8, 9] {
+            let unknown = ActorTarget::CastNpc(format!("unknown:{id}"));
+            assert_eq!(dir.speaker_of(id), Some(unknown));
+        }
+    }
+
+    #[test]
+    fn an_unnamed_speaker_beside_the_main_npcs_own_lines_stays_unknown() {
+        let dir = unnamed_scene(&[2, 9], &[(2, SATELE)], &[]);
+        assert_eq!(dir.speaker_of(2), Some(ActorTarget::PrimaryNpc));
+        let unknown = ActorTarget::CastNpc("unknown:9".into());
+        assert_eq!(dir.speaker_of(9), Some(unknown));
+    }
+
+    #[test]
+    fn the_cast_list_names_a_speaker_the_install_has_no_record_of() {
+        let lana = "npc.exp.season.01.ep_02_zakuul.lana_beniko";
+        let id = 0xe000_b9ae_548d_d9bb;
+        assert_eq!(record_id(lana), id);
+        // She is herself, though she is the only one without a record.
+        let dir = unnamed_scene(&[id, id], &[], &["npc.a.other", lana]);
+        assert_eq!(dir.unnamed_lead, None);
+        assert_eq!(dir.speaker_of(id), Some(ActorTarget::CastNpc(lana.into())));
+        // The one speaker left without a name is then the main NPC.
+        let dir = unnamed_scene(&[id, 9], &[], &[lana]);
+        assert_eq!(dir.speaker_of(9), Some(ActorTarget::PrimaryNpc));
     }
 
     #[test]
@@ -5477,7 +5822,10 @@ mod tests {
         let node = one_node(4, Some(20), vec![]);
         dir.enter_node(&Conversation::default(), &node, "jedi_wizard", false);
         let shot = dir.shot.expect("a line with no camera gets an auto shot");
-        let primary = plain_director(Some("npc.a.primary")).auto_shot("OVER_THE_SHOULDER", false);
+        let (_, pair) = dir
+            .auto_pair(&ActorTarget::PrimaryNpc, "auto.OVER_THE_SHOULDER")
+            .unwrap();
+        let primary = dir.auto_shot("OVER_THE_SHOULDER", &pair);
         assert_ne!(shot.eye, primary.eye, "the shot is of the second NPC");
     }
 
@@ -5924,5 +6272,373 @@ mod tests {
         )));
         assert_eq!(dir.named_target(kira_id), Some(ActorTarget::Companion(1)));
         assert!((dir.companion_poses[&1].position[0] - (-1.5)).abs() < 1e-4);
+    }
+
+    /// Whether `shot` has the head of someone who stands at `pose` in frame.
+    fn in_frame(shot: &CameraShot, pose: ActorPose) -> bool {
+        let head = V3::from_array(pose.position) + V3::Y * DEFAULT_HEAD_HEIGHT;
+        let to_head = (head - V3::from_array(shot.eye)).normalized().unwrap();
+        let ahead = shot.rotation.rotate(-V3::Z).dot(to_head);
+        ahead > (shot.fov_degrees.to_radians() / 2.0).cos()
+    }
+
+    fn camera_labels(events: &[CutsceneEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                CutsceneEvent::Camera { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_unknown_speaker_moves_and_films_no_one_else() {
+        let mut dir = director_on("stg.none", Stage::default());
+        let talk = |id, speaker| {
+            one_node(
+                id,
+                speaker,
+                vec![
+                    act("Play Animation", "dl_talk_1", ACTOR_SPEAKER, ""),
+                    act("Set Camera", "auto.CLOSE_UP", ACTOR_SPEAKER, ""),
+                ],
+            )
+        };
+        let c = Conversation::default();
+        dir.enter_node(&c, &talk(1, Some(9)), "jedi_knight", false);
+        let before = dir.shot.unwrap();
+        assert!(in_frame(&before, dir.npc_pose));
+
+        let events = dir.enter_node(&c, &talk(2, Some(77)), "jedi_knight", false);
+        let unknown = ActorTarget::CastNpc("unknown:77".into());
+        assert!(events.iter().any(|e| matches!(e,
+            CutsceneEvent::PlayGesture { target, .. } if *target == unknown)));
+        assert_eq!(camera_labels(&events), Vec::<String>::new());
+        assert_eq!(dir.shot.unwrap().eye, before.eye, "the shot stays");
+        let body = dir.area.scene_body(
+            dir.record_of(&unknown).unwrap(),
+            &dir.cast_names,
+            false,
+            [("lead", None, 1)],
+            [("npc.a.lead", 2)],
+        );
+        assert_eq!(body, None, "nobody plays them");
+
+        // With no shot to keep, the one who listens is filmed.
+        let mut dir = director_on("stg.none", Stage::default());
+        dir.enter_node(&c, &one_node(1, Some(77), vec![]), "jedi_knight", false);
+        assert!(in_frame(&dir.shot.unwrap(), dir.player_pose));
+    }
+
+    #[test]
+    fn a_speaker_without_a_mark_is_filmed_where_their_body_stands() {
+        let mut dir = director_on("stg.none", Stage::default());
+        dir.speaker_names.insert(20, "npc.a.guard".into());
+        dir.speaker_names.insert(21, "npc.a.guard_captain".into());
+        let at = |x| ActorPose {
+            position: [x, 0.0, 3.0],
+            facing: [0.0, 0.0, -1.0],
+        };
+        dir.standing.insert("npc.a.guard".into(), at(6.0));
+        dir.standing.insert("npc.a.guard_captain".into(), at(-6.0));
+        let cut = |id, speaker| {
+            let close = act("Set Camera", "auto.CLOSE_UP", ACTOR_SPEAKER, "");
+            one_node(id, Some(speaker), vec![close])
+        };
+        let c = Conversation::default();
+        for (id, x) in [(20, 6.0), (21, -6.0)] {
+            dir.enter_node(&c, &cut(id as i64, id), "jedi_knight", false);
+            assert!(in_frame(&dir.shot.unwrap(), at(x)), "speaker {id}");
+            assert!(!in_frame(&dir.shot.unwrap(), at(-x)), "speaker {id}");
+        }
+    }
+
+    #[test]
+    fn a_scene_body_is_never_a_hidden_twin_or_a_namesake() {
+        let area = AreaCast::new([
+            ("guard", "enc.guard", true, true),
+            ("guard", "spn.guard", false, true),
+            ("guard_captain", "spn.guard_captain", false, true),
+        ]);
+        let cast = cast_names(&["npc.a.guard".to_string(), "npc.a.guard_captain".to_string()]);
+        let bodies = [
+            ("guard", Some("enc.guard"), "hidden"),
+            ("guard_captain", Some("spn.guard_captain"), "captain"),
+            ("guard", Some("spn.guard"), "in sight"),
+        ];
+        let find = |who: &str, call| {
+            let spawned = [("npc.a.guard", "projection")];
+            area.scene_body(who, &cast, call, bodies, spawned)
+        };
+        assert_eq!(find("npc.a.guard", false), Some("in sight"));
+        assert_eq!(find("npc.a.guard_captain", false), Some("captain"));
+        assert_eq!(find("npc.a.guard", true), Some("projection"));
+        assert_eq!(find("unknown:4", true), None);
+    }
+
+    /// A stage with the player on `PC1` and the main NPC on `NPC1`, two
+    /// metres apart, that films the player and the NPC by itself.
+    fn stage_for_two(cameras: bool) -> Stage {
+        let auto = |subject: &str, other: &str, kind: &str| stg::AutoCamera {
+            name: "AUTO1".into(),
+            subject: subject.into(),
+            other: other.into(),
+            mirrored: false,
+            template: format!("cam.auto.{kind}.{kind}"),
+        };
+        Stage {
+            marks: vec![
+                mark("PC1", Kind::Actor, [0.0; 3], Some([0.0, 270.0, 0.0]), None),
+                mark(
+                    "NPC1",
+                    Kind::Actor,
+                    [0.0, 0.0, 0.2],
+                    Some([0.0, 90.0, 0.0]),
+                    None,
+                ),
+            ],
+            auto_cameras: if cameras {
+                vec![
+                    auto("NPC1", "PC1", "close_up"),
+                    auto("PC1", "NPC1", "close_up"),
+                ]
+            } else {
+                vec![]
+            },
+            numbers: vec![],
+        }
+    }
+
+    #[test]
+    fn a_reaction_shot_is_of_the_one_who_listens() {
+        let reaction = |id, speaker| {
+            let shot = act("Set Camera", "reaction.CLOSE_UP", ACTOR_SPEAKER, "");
+            one_node(id, speaker, vec![shot])
+        };
+        let c = Conversation::default();
+        let mut dir = director_on("stg.two", stage_for_two(true));
+        dir.active_stage = Some("stg.two".into());
+        let events = dir.enter_node(&c, &reaction(1, None), "jedi_knight", false);
+        assert_eq!(camera_labels(&events), ["reaction.CLOSE_UP (npc)"]);
+        assert!(in_frame(&dir.shot.unwrap(), dir.npc_pose));
+        let events = dir.enter_node(&c, &reaction(2, Some(9)), "jedi_knight", false);
+        assert_eq!(camera_labels(&events), ["reaction.CLOSE_UP (player)"]);
+        assert!(in_frame(&dir.shot.unwrap(), dir.player_pose));
+
+        // The camera table does not turn the two around, so a stage without
+        // a fitting camera shows the one speaking.
+        let mut dir = director_on("stg.two", stage_for_two(false));
+        dir.active_stage = Some("stg.two".into());
+        dir.enter_node(&c, &reaction(1, None), "jedi_knight", false);
+        assert!(in_frame(&dir.shot.unwrap(), dir.player_pose));
+    }
+
+    #[test]
+    fn a_position_override_steps_along_the_stages_own_axes() {
+        let shot_with = |params: &str| {
+            let mut dir = director_on("stg.far", far_stage("cam.auto.close_up.close_up"));
+            // The stage is turned a quarter to the left, so its X is the
+            // world's -Z.
+            let stage = dir.stages.get_mut("stg.far").unwrap();
+            stage.rotation = Quat::from_axis_degrees(V3::Y, 90.0);
+            let cut = act("Set Camera", "stg.far:CAM1", ACTOR_SPEAKER, params);
+            let node = one_node(1, Some(9), vec![cut]);
+            dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+            dir.shot.unwrap()
+        };
+        let plain = shot_with("");
+        let moved = shot_with("overridePositionX=0.1;overridePositionY=-0.02;");
+        let step: Vec<f32> = (0..3).map(|i| moved.eye[i] - plain.eye[i]).collect();
+        for (got, want) in step.iter().zip([0.0, -0.2, -1.0]) {
+            assert!((got - want).abs() < 1e-3, "{step:?}");
+        }
+        assert_eq!(moved.fov_degrees, plain.fov_degrees);
+    }
+
+    fn live_director(name: &str, lead: &str) -> Option<(Conversation, Director)> {
+        let install = tor_vfs::Install::open(&tor_vfs::Install::find()?).ok()?;
+        let catalog = PrototypeCatalog::new(&install);
+        let (_, c) = catalog.find_conversation(&install, name).expect(name);
+        let ground = plain_director(None);
+        let dir = Director::load(
+            &catalog,
+            &install,
+            &c,
+            &[],
+            ground.player_pose,
+            ground.npc_pose,
+            Some(lead.to_string()),
+        );
+        Some((c, dir))
+    }
+
+    /// The install has no record of anyone in this Oricon conversation. Its
+    /// cast list names all eight speakers.
+    #[test]
+    fn live_oricon_speakers_are_named_by_the_cast_list() {
+        let lead = "npc.qtr.oricon.story.republic.sergeant_trila";
+        let name = "cnv.qtr.oricon.republic.sergeant_trila";
+        let Some((c, dir)) = live_director(name, lead) else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let ids: HashSet<u64> = c.nodes.iter().filter_map(|n| n.speaker).collect();
+        assert_eq!(ids.len(), 8);
+        for id in &ids {
+            let who = dir.speaker_of(*id).unwrap();
+            let is_lead = *id == record_id(lead);
+            assert_eq!(who == ActorTarget::PrimaryNpc, is_lead, "{who:?}");
+            assert!(
+                dir.record_of(&who)
+                    .is_none_or(|r| r.starts_with("npc.qtr."))
+            );
+        }
+        assert!(ids.contains(&record_id(lead)));
+    }
+
+    /// The three council scenes of the Jedi Knight's story, which doors
+    /// start. Each line's face, gestures, camera and subtitle must be of the
+    /// one who says it.
+    #[test]
+    fn live_council_lines_go_to_their_own_speakers() {
+        let name = "cnv.location.tython.class.jedi_knight_new.master_orgus_din";
+        let multi = "npc.location.tython.class.jedi_knight.multi_new";
+        for start in [564, 745, 738] {
+            // The one who leads is the first to speak from here, as the
+            // viewer picks them when a door starts the scene.
+            let Some((c, named)) = live_director(name, "npc.none") else {
+                eprintln!("skipping: no SWTOR install found");
+                return;
+            };
+            let speakers = scene_speakers(&c, Some(start), &named.speaker_names);
+            let lead = main_record(&[&speakers[0]], &speakers, &[], |_| false).unwrap();
+            let (c, mut dir) = live_director(name, &lead).unwrap();
+            let t7 = "npc.companion.jedi_knight.t7".to_string();
+            dir.set_companion_fqns([Some(t7), None, None, None]);
+
+            // The area holds every one of them, and a hidden copy of each.
+            let records: Vec<String> = dir.speaker_names.values().cloned().collect();
+            let names: Vec<(String, String)> = records
+                .iter()
+                .map(|r| (r.rsplit('.').next().unwrap().to_string(), r.clone()))
+                .collect();
+            let hidden: Vec<String> = records.iter().map(|r| format!("hidden.{r}")).collect();
+            dir.area = Arc::new(AreaCast::new(
+                names
+                    .iter()
+                    .zip(&hidden)
+                    .map(|((name, _), hidden)| (name.as_str(), hidden.as_str(), true, true))
+                    .chain(
+                        names
+                            .iter()
+                            .map(|(n, r)| (n.as_str(), r.as_str(), false, true)),
+                    ),
+            ));
+            for (i, record) in records.iter().enumerate() {
+                let pose = ActorPose {
+                    position: [4.0 * i as f32 + 4.0, 0.0, 4.0],
+                    facing: [0.0, 0.0, -1.0],
+                };
+                dir.standing.insert(record.clone(), pose);
+            }
+
+            let mut seen = HashSet::new();
+            let mut queue = std::collections::VecDeque::from([start]);
+            let mut said: std::collections::BTreeMap<String, usize> = Default::default();
+            while let Some(id) = queue.pop_front() {
+                let Some(node) = c.resolve(id).filter(|n| seen.insert(n.id)) else {
+                    continue;
+                };
+                queue.extend(node.next.iter().copied());
+                dir.enter_node(&c, node, "jedi_knight", false);
+                let Some(speaker) = node.speaker.filter(|_| node.line.is_some()) else {
+                    continue;
+                };
+                let record = dir.speaker_names.get(&speaker).cloned();
+                let record = record.unwrap_or_else(|| panic!("node {}: no name", node.id));
+                let who = dir.speaker_of(speaker).unwrap();
+                let short = |r: &str| actor_name(r);
+                // Only the one who leads speaks as the main NPC.
+                assert_eq!(
+                    who == ActorTarget::PrimaryNpc,
+                    short(&record) == short(&lead),
+                    "node {}",
+                    node.id
+                );
+                // Gestures and effects take the same actor.
+                assert_eq!(dir.resolve_target(ACTOR_SPEAKER), who, "node {}", node.id);
+                // The camera films the same actor.
+                let (of, _) = dir.auto_pair(&who, "auto.CLOSE_UP").expect("a place");
+                assert_eq!(of, who, "node {}", node.id);
+                // The log names who the subtitle does.
+                assert_eq!(short(&dir.log_name(&who)), short(&record));
+                // The face and the gestures find that one's own body.
+                if let Some(wanted) = dir.record_of(&who) {
+                    let bodies = names
+                        .iter()
+                        .zip(&hidden)
+                        .map(|((name, _), hidden)| (name.as_str(), Some(hidden.as_str()), "hidden"))
+                        .chain(
+                            names
+                                .iter()
+                                .map(|(n, r)| (n.as_str(), Some(r.as_str()), n.as_str())),
+                        );
+                    let body = dir
+                        .area
+                        .scene_body(wanted, &dir.cast_names, false, bodies, []);
+                    assert_eq!(body.map(short), Some(short(&record)), "node {}", node.id);
+                }
+                *said.entry(short(&record)).or_default() += 1;
+            }
+            println!("scene {start}, led by {lead}: {said:?}");
+            assert!(lead.starts_with(multi), "{lead}");
+            assert!(said.len() >= 3, "{start} has several speakers: {said:?}");
+        }
+    }
+
+    /// Lines of Overseer Harkun's trials on which the player speaks and the
+    /// game shows who listens.
+    #[test]
+    fn live_harkun_reaction_shots_show_who_listens() {
+        let name = "cnv.location.korriban.class.sith_sorcerer.overseer_harkun";
+        let harkun = "npc.location.korriban.class.sith_sorcerer.multi.overseer_harkun";
+        let Some((c, dir)) = live_director(name, harkun) else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        for id in [496, 498, 675] {
+            let node = c.resolve(id).expect("the line");
+            assert_eq!(node.speaker, None, "the player says {id}");
+            let mut reactions = 0;
+            for female in [false, true] {
+                let mut dir = dir.clone();
+                let mut events = dir.enter_node(&c, node, "sith_sorcerer", female);
+                loop {
+                    for event in events.drain(..) {
+                        let CutsceneEvent::Camera { shot, label } = event else {
+                            continue;
+                        };
+                        let [player, listener] =
+                            [dir.player_pose, dir.npc_pose].map(|p| in_frame(&shot, p));
+                        println!(
+                            "{id} (female {female}) at {:.2} s: {label}, player in frame \
+                             {player}, listener in frame {listener}",
+                            dir.node_time
+                        );
+                        if label.starts_with(REACTION_SHOT) {
+                            reactions += 1;
+                            assert!(label.ends_with("(npc)"), "{id}: {label}");
+                            assert!(listener, "{id}: {label}");
+                        }
+                    }
+                    if dir.node_duration <= 0.0 || dir.node_finished() {
+                        break;
+                    }
+                    events = dir.advance(0.1);
+                }
+            }
+            assert!(reactions > 0, "{id} has a reaction shot");
+        }
     }
 }

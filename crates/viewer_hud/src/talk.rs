@@ -71,11 +71,9 @@ impl TalkScene for viewer::Talk {
         } else {
             match n.speaker {
                 None => "You".to_string(),
-                Some(id) => self
-                    .speakers
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("{id:016x}")),
+                // The game files do not name every speaker. The line then
+                // stands without a name.
+                Some(id) => self.speakers.get(&id).cloned().unwrap_or_default(),
             }
         };
         let shown_line = if silent { String::new() } else { line(n) };

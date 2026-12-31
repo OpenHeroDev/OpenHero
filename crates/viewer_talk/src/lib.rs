@@ -77,7 +77,7 @@ struct PreloadedAssets {
 
 #[derive(Default)]
 struct CachedAreaCast {
-    cast: swtor_story::cutscene::AreaCast,
+    cast: std::sync::Arc<swtor_story::cutscene::AreaCast>,
     /// Per-NPC `(phased_out as u8) | ((near as u8) << 1)` flags from the last build.
     states: Vec<u8>,
     had_aliases: bool,
@@ -116,7 +116,7 @@ impl CutscenePreloadState {
         &mut self,
         g: &viewer::Game,
         aliases: Option<&Res<SpeakerAliases>>,
-    ) -> &swtor_story::cutscene::AreaCast {
+    ) -> std::sync::Arc<swtor_story::cutscene::AreaCast> {
         let me = g.world.unit(PLAYER).map(|u| u.position);
         const STREAM_RADIUS_SQ: f64 = 6_500.0 * 6_500.0;
         let near = |at: [i32; 3]| {
@@ -143,12 +143,12 @@ impl CutscenePreloadState {
         if !valid {
             let cast = area_cast(g, aliases.map(|a| &**a));
             let cache = self.area_cast.get_or_insert_with(CachedAreaCast::default);
-            cache.cast = cast;
+            cache.cast = std::sync::Arc::new(cast);
             cache.had_aliases = has_aliases;
             cache.states.clear();
             cache.states.extend(g.npcs.iter().map(npc_state));
         }
-        &self.area_cast.as_ref().unwrap().cast
+        std::sync::Arc::clone(&self.area_cast.as_ref().unwrap().cast)
     }
 }
 
@@ -227,6 +227,11 @@ fn conversation_class(game: &Game) -> String {
         Some(c) => c,
         None => conversation_class_for_loadout(active_loadout).into(),
     }
+}
+
+/// Whether the game's own text is shown (`OPENHERO_CNV_TEXT=1`).
+fn shows_text() -> bool {
+    std::env::var("OPENHERO_CNV_TEXT").is_ok_and(|v| v == "1")
 }
 
 /// One string from the install's string tables, by reference.
@@ -574,7 +579,7 @@ pub fn open_conversation_with(
                 .map_or("the player".into(), short);
             game.log
                 .push(format!("  starts at node {id}, spoken by {speaker}"));
-            let show_text = std::env::var("OPENHERO_CNV_TEXT").is_ok_and(|v| v == "1");
+            let show_text = shows_text();
             let (mut lines, wheel_lines) = node_lines(install, &c, show_text);
             // Replies the player says with a shared generic line: the
             // class's wording is the subtitle (unless the reply has its
@@ -615,9 +620,10 @@ pub fn open_conversation_with(
             // On-screen names from the install's string tables when text is
             // shown; the internal name's last part otherwise.
             let mut found = 0;
-            let speaker_fqns: std::collections::HashMap<u64, String> =
+            let mut speaker_fqns: std::collections::HashMap<u64, String> =
                 names.iter().map(|(k, v)| (*k, v.clone())).collect();
-            let mut speakers: std::collections::HashMap<u64, String> = names
+            swtor_story::cutscene::name_from_cast(&c, &mut speaker_fqns);
+            let mut speakers: std::collections::HashMap<u64, String> = speaker_fqns
                 .iter()
                 .map(|(k, v)| (*k, v.rsplit('.').next().unwrap_or(v).to_string()))
                 .collect();
@@ -1221,6 +1227,47 @@ fn area_cast(
     cast
 }
 
+/// Tells the director where the area's own body of each speaker stands, so an
+/// automatic shot can film one whom the scene sets on no mark. A body that is
+/// not shown is left out.
+#[allow(clippy::type_complexity)]
+fn stand_speakers(
+    director: &mut swtor_story::cutscene::Director,
+    actors: &Query<(
+        Entity,
+        &mut SkinnedBody,
+        Option<&Body>,
+        &mut Transform,
+        &mut Visibility,
+    )>,
+    homes: &Query<&NpcSpawner>,
+) {
+    let mut standing = std::collections::HashMap::new();
+    for record in director.speaker_names.values() {
+        let bodies = actors.iter().filter_map(|(e, body, _, at, shown)| {
+            let home = homes.get(e).ok().map(|h| h.0.as_str());
+            Some((body.spawner.as_deref()?, home, (at, shown)))
+        });
+        let found = director
+            .area
+            .scene_body(record, &director.cast_names, false, bodies, []);
+        let Some((at, shown)) = found else { continue };
+        if matches!(*shown, Visibility::Hidden) {
+            continue;
+        }
+        let facing = at.rotation * Vec3::Z;
+        let len = facing.x.hypot(facing.z).max(1e-5);
+        standing.insert(
+            record.clone(),
+            swtor_story::cutscene::ActorPose {
+                position: at.translation.to_array(),
+                facing: [facing.x / len, 0.0, facing.z / len],
+            },
+        );
+    }
+    director.standing = standing;
+}
+
 /// Picks the area actor entity whose spawner name matches, preferring the
 /// entity closest to `near` when multiple encounter slots share one spawner
 /// name (for example `enc_asara_initial` in the Esseles lounge, where
@@ -1523,6 +1570,8 @@ pub fn film(
                 });
                 swtor_story::cutscene::body_of(record, &cast, others).is_some()
             })
+            // One the conversation does not name leads under its own record.
+            .or_else(|| names.first().map(|own| (*own).to_string()))
         });
         // Someone spoken to in person stands there solid; only a stage
         // group's holocall role or a timeline's hologram action makes them
@@ -1608,12 +1657,13 @@ pub fn film(
                 };
                 preload_state.companion_fqns[idx] = Some(fqn.clone());
                 let short = norm(&fqn);
-                let existing = actors
-                    .iter()
-                    .find(|(_, body, _, _, _)| {
-                        body.spawner.as_deref().is_some_and(|s| norm(s) == short)
-                    })
-                    .map(|(e, _, _, _, _)| e);
+                // One of exactly that name, chosen as the face and the
+                // gestures choose, so all of them use the same copy.
+                let named = actors.iter().filter_map(|(e, body, _, _, _)| {
+                    let name = body.spawner.as_deref().filter(|s| norm(s) == short)?;
+                    Some((name, homes.get(e).ok().map(|h| h.0.as_str()), e))
+                });
+                let existing = area_cast.scene_body(&fqn, &cast, false, named, []);
                 if let Some(ent) = existing {
                     preload_state.companion_entities[idx] = Some(ent);
                 } else if let Some(ent) = viewer_bodies::dress_cutscene_actor(
@@ -1846,6 +1896,28 @@ pub fn film(
                 primary_fqn.as_deref().unwrap_or("nobody"),
                 speakers.join(", ")
             );
+            // The main NPC's lines can come under an id nothing names. The
+            // subtitle then has the main NPC's name, as the director has them
+            // speak.
+            if let Some(main) = primary_fqn.as_deref()
+                && let Some(id) = swtor_story::cutscene::unnamed_lead(
+                    &t.walk.conversation,
+                    &t.speaker_fqns,
+                    Some(main),
+                )
+            {
+                let catalog = builder
+                    .as_deref()
+                    .map(|b| &*b.catalog)
+                    .or(shared_catalog.as_deref().map(|c| &*c.0));
+                let record = swtor_story::cutscene::record_id(main);
+                let shown = catalog
+                    .filter(|_| shows_text())
+                    .and_then(|c| c.objects(&area.install, &[record]).display.remove(&record))
+                    .and_then(|(table, sid)| resolve_string(&area.install, &table, sid))
+                    .unwrap_or_else(|| main.rsplit('.').next().unwrap_or(main).to_string());
+                t.speakers.insert(id, shown);
+            }
             // When `SharedCatalog` is present, load `Director` (and any personal
             // holocall stage) asynchronously on `AsyncComputeTaskPool` to avoid
             // main-thread hitches when a conversation opens.
@@ -2398,9 +2470,12 @@ pub fn film(
     // Step the cutscene director and collect timed events for this frame.
     let mut events = Vec::new();
     let mut fallback_log = None;
+    let area_cast = preload.area_cast(g, aliases.as_ref());
     {
         let Some(t) = &mut g.talk else { return };
         if let Some(director) = t.director.as_mut() {
+            // The face looks its speaker up through the director as well.
+            director.area = std::sync::Arc::clone(&area_cast);
             if npc_head.is_some() {
                 director.npc_head_height = npc_head;
             }
@@ -2410,6 +2485,9 @@ pub fn film(
             director.camera_anchor_drop = viewer::tune::Talk::current().camera_anchor_drop;
             director.ots_side_scale = viewer::tune::Talk::current().ots_side_scale;
             if let Some(node) = t.walk.node().cloned() {
+                if !director.has_entered(node.id) {
+                    stand_speakers(director, &actors, &homes);
+                }
                 events.extend(director.enter_node(&t.walk.conversation, &node, &t.class, t.female));
                 events.extend(director.advance(dt));
                 // Automatically advance non-choice nodes (including silent
@@ -2451,6 +2529,7 @@ pub fn film(
                     t.walk.skip_silent_routing(&t.class, t.female);
                     t.selected = 0;
                     if let Some(next_node) = t.walk.node().cloned() {
+                        stand_speakers(director, &actors, &homes);
                         events.extend(director.enter_node(
                             &t.walk.conversation,
                             &next_node,
@@ -2522,8 +2601,6 @@ pub fn film(
         .as_ref()
         .and_then(|t| t.director.as_ref())
         .map_or(&empty_cast, |d| &d.cast_names);
-    preload.area_cast(g, aliases.as_ref());
-    let area_cast = &preload.area_cast.as_ref().unwrap().cast;
     let find_target = |target: &swtor_story::cutscene::ActorTarget,
                        primary: Option<Entity>,
                        spawned_cast: &[(String, Entity)],
@@ -2549,30 +2626,18 @@ pub fn film(
                 .and_then(|idx| companion_entities.get(idx as usize).copied().flatten()),
             swtor_story::cutscene::ActorTarget::Party(_) => None,
             swtor_story::cutscene::ActorTarget::CastNpc(fqn) => {
-                if fqn.starts_with("unknown:") {
-                    return None;
-                }
                 // The actor of exactly that name first: by a name that only
                 // contains it, the Knight intro's `rep_dropship` was as often
                 // `repdropship_hidden` (whichever the query met first), and
                 // the flying ship froze or vanished once the hidden one was
                 // dressed. A name that contains it is the fallback (a stage's
                 // own variant, `overseer_harkun_intro` for `overseer_harkun`).
-                let spawned = || spawned_cast.iter().map(|(s, e)| (s.as_str(), *e));
-                if projection_first
-                    && let Some(ent) = swtor_story::cutscene::body_of(fqn, &scene_cast, spawned())
-                {
-                    return Some(ent);
-                }
-                let area = actors
-                    .iter()
-                    .filter(|(e, ..)| {
-                        !homes
-                            .get(*e)
-                            .is_ok_and(|home| area_cast.twins.contains(&home.0))
-                    })
-                    .filter_map(|(e, body, _, _, _)| Some((body.spawner.as_deref()?, e)));
-                area_cast.body_of(fqn, &scene_cast, area.chain(spawned()))
+                let area = actors.iter().filter_map(|(e, body, _, _, _)| {
+                    let record = homes.get(e).ok().map(|h| h.0.as_str());
+                    Some((body.spawner.as_deref()?, record, e))
+                });
+                let spawned = spawned_cast.iter().map(|(s, e)| (s.as_str(), *e));
+                area_cast.scene_body(fqn, scene_cast, projection_first, area, spawned)
             }
         }
     };

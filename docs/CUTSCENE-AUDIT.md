@@ -113,7 +113,42 @@ name, across 248 distinct ids. `resolve_target` turns each into
 `CastNpc("unknown:<id>")`, and the viewer's `find_target` returns None for a
 name that starts with `unknown:`, so the action is dropped without a log line.
 
-Three of those ids are `PLAYER 2`, `PLAYER 3` and `PLAYER 4`, with 2,729, 2,330
+A line can also have a speaker the install has no record of. 54 conversations
+have such lines, 694 in all. OpenHero finds out who says them in this order:
+
+1. The conversation's cast list still holds the names of most missing records. A
+   record's id is made from its name. It is the FNV-1a 64-bit hash of the name in
+   upper case, with the top 16 bits folded into the lower 48 by an exclusive or,
+   and with `0xe000` as the new top 16 bits. All 79,253 `npc.` and `plc.` records
+   of the install fit this rule. A cast name whose id is the speaker's id
+   therefore names the speaker. This names every missing speaker in 43 of the 54
+   conversations (611 lines), among them all six on Oricon.
+2. In 8 conversations (60 lines) one speaker is still without a name. That
+   speaker is the main NPC, unless the main NPC also has lines under its own
+   name. The face, the gestures, the camera and the subtitle all use the main
+   NPC. This rule is an inference, as the game files do not say it.
+3. In 3 conversations (23 lines) two or three speakers are still without a name.
+   These are `doctor_dal_boral`, `convert_test` and Scorpio's conversation in
+   `vo_holding`. Nobody says these lines for them. No mouth moves, the subtitle
+   shows no name, and the log says that the speaker is missing. The camera keeps
+   the shot it had. If there is no shot yet, it films the player.
+
+A speaker named by the cast list still has no record, so OpenHero cannot build a
+body for them. They are seen only when they are the main NPC or when the area has
+an NPC of the same name.
+
+Most of these conversations are leftovers. Only 15 of the 54 are named by an
+NPC, a placeable or a script in the install's main data archive. None of the six
+on Oricon is among them. The spawners in the area files were not searched.
+
+The game does nearly the same. When a new line picks its own camera and the
+speaker is not there, the game leaves the camera as it is. When a timeline
+asks for an automatic shot of a missing speaker, the game uses the player as
+the speaker. OpenHero keeps the shot in both cases, because the player is often
+the listener as well, and a shot of the player facing themselves has no
+direction to be filmed from.
+
+Three of the 248 actor ids are `PLAYER 2`, `PLAYER 3` and `PLAYER 4`, with 2,729, 2,330
 and 2,221 uses. The three known constants are FNV-1a 64-bit hashes of the slot
 names: `PLAYER 1` gives `ACTOR_PLAYER`, `speaker` gives `ACTOR_SPEAKER`, and
 `listener` gives `ACTOR_LISTENER`. The remaining 245 ids can be named the same
@@ -188,8 +223,63 @@ path, and it mostly feeds that path junk.
 number. `auto_camera_shot` synthesizes every shot from actor positions instead,
 so the game's own framing, and its per-group difference, is not used.
 
+In the game, an automatic shot in a staged scene looks through the stage's own
+cameras first. A camera fits when it has the shot's type and when its two marks
+are the marks of the one speaking and the one listening. The game takes a random
+one if several fit. The conversation camera table only serves when none fits.
+OpenHero uses the camera table for every automatic shot.
+
+This was counted for the 17,497 `auto.CLOSE_UP` actions that film the player,
+from each line's stage and the player's mark:
+
+| What the stage has for the shot | Actions |
+| --- | --- |
+| Only a `cam.auto.close_up` template | 14,651 |
+| Only a camera placed by hand | 1,403 |
+| Both | 567 |
+| Neither, so the game uses the table | 55 |
+| The player's mark is not known | 785 |
+| The stage could not be read | 36 |
+
+The game would therefore film most of these close-ups closer than OpenHero
+does. The camera table's close-up shows about 43 cm of height at the player's
+head. The `cam.auto.close_up` template stands 0.99 m away with a field of view
+of 20 degrees, and shows about 35 cm. The stages hold 1,209 close-up cameras
+placed by hand for a player mark. Half of them show less than 29 cm. 87 percent
+are tighter than the table and 10 percent are looser. Only 48 of the 17,497
+close-ups have hand-placed cameras that are all more than 10 percent looser.
+
+OpenHero has not been changed to follow this, because players already find the
+close-ups too tight. It is a decision for later.
+
 The depth of field of an automatic shot does come from these templates. The
 Conversation Depth of Field section of `CUTSCENE-SPEC.md` describes it.
+
+### Shots of the one who listens
+
+4,700 camera actions are named `reaction.CLOSE_UP`, `reaction.MEDIUM` or
+`reaction.OVER_THE_SHOULDER`. The director used to ignore them, so the shot
+before them stayed. Such a shot is of the one who listens. The game swaps the
+two actors while it looks for one of the stage's own cameras. It does not swap
+them for the camera table, so a stage without a fitting camera shows the one
+speaking. The director now follows both rules, and takes the framing from the
+camera table as it does for the other automatic shots. Of the 3,012 actions
+whose stage and player mark could be followed, 2,966 have a fitting camera.
+
+An automatic shot of an NPC who speaks to another NPC is now framed toward that
+NPC. It was always framed toward the player before.
+
+### Position overrides
+
+4,312 camera actions carry `overridePositionX`, `overridePositionY` or
+`overridePositionZ`. The game adds the numbers to the camera mark's own
+position on the stage, before the stage is placed in the world. They are in the
+stage's axes and in its units of ten metres. The director now does the same. On
+an automatic shot it moves the camera along the axes of the active stage.
+
+The game adds `overrideRotationX`, `Y` and `Z` to the camera mark's own angles.
+The director turns the camera by them after its own turn instead. The two agree
+for one angle at a time on a level camera, and differ a little otherwise.
 
 ## 14. Keyframe timestamps that are missing or negative
 
@@ -326,5 +416,5 @@ class names in conditions use only the eight expected spellings.
 2. Handle `Is Faction` and `Is Weapon Type` track conditions (622).
 3. Check the 5,077 camera marks the named stage lacks (section 11), and the
    `looks_like_mark_name` rule the node camera reader uses (section 12).
-4. Change the automatic camera to use the stage's `cam.auto.*` templates
+4. Decide whether the automatic camera should use the stage's own cameras
    (section 13).
