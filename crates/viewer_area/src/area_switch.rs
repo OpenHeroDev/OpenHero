@@ -258,6 +258,8 @@ pub fn unload_area(world: &mut World) -> usize {
         music.zone_label = None;
         music.resume_zone = false;
         music.pending_cue = None;
+        // A cue still being read belongs to the area too.
+        music.drop_waiting_cue();
         music.in_cutscene_cue = false;
         music.encounter.forget();
     }
