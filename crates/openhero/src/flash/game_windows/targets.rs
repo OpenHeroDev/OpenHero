@@ -130,7 +130,6 @@ pub(super) fn row(page: Page, row: &Row, first: bool) -> MenuTarget {
 
 /// What the list of options (Y) can do with a row.
 // The shared list of options uses this once it exists.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RowOption {
     /// Uses an ability, by its number.
@@ -154,7 +153,6 @@ pub(crate) enum RowOption {
 /// The options of a row of the Abilities window or the vendor window, from
 /// top to bottom. Every other part has none. `bar` is the one of
 /// [`super::Feed`].
-#[allow(dead_code)]
 pub(crate) fn options_for(
     target: &TargetId,
     vendor: &VendorSession,
@@ -203,7 +201,6 @@ fn quickbar_slots(ability: u32, bar: &[Slot]) -> Vec<(Label, RowOption)> {
 /// Does what an option of [`options_for`] says, with the same commands that
 /// the mouse sends. The answer is a list to choose from next. It is empty
 /// when the option is done.
-#[allow(dead_code)]
 pub(crate) fn perform(
     option: &RowOption,
     vendor: &VendorSession,

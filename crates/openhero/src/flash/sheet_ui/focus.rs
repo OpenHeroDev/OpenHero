@@ -863,8 +863,6 @@ pub(crate) fn perform(
 
 /// Everything the shared list of options needs for these windows, as one
 /// system parameter.
-// The shared list is drawn by `menu_focus::hints`, which is still to come.
-#[allow(dead_code)]
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SheetOptions<'w> {
     state: ResMut<'w, SheetState>,
@@ -874,7 +872,6 @@ pub(crate) struct SheetOptions<'w> {
     vendor: Option<Res<'w, VendorSession>>,
 }
 
-#[allow(dead_code)]
 impl SheetOptions<'_> {
     /// The options of a target, or nothing for a target of another window.
     pub(crate) fn of(&self, target: &TargetKey) -> Vec<(Label, RowOption)> {

@@ -145,8 +145,16 @@ mod device;
 mod drive;
 #[cfg(feature = "flash_hud")]
 mod flash;
+#[cfg(feature = "flash_hud")]
+mod free_pointer;
+#[cfg(feature = "flash_hud")]
+mod hints;
 mod nav;
 mod pointer;
+#[cfg(feature = "flash_hud")]
+mod ring;
+#[cfg(feature = "flash_hud")]
+pub(crate) mod symbols;
 mod targets;
 #[cfg(test)]
 mod tests;
@@ -323,7 +331,13 @@ impl Plugin for MenuFocusPlugin {
                 pointer::set_interactions.in_set(MenuFocusSet::Apply),
             );
         #[cfg(feature = "flash_hud")]
-        app.add_plugins(flash::MovieMenusPlugin);
+        app.add_plugins((
+            flash::MovieMenusPlugin,
+            symbols::SymbolsPlugin,
+            hints::HintsPlugin,
+            ring::RingPlugin,
+            free_pointer::FreePointerPlugin,
+        ));
     }
 }
 

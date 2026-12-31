@@ -7,6 +7,9 @@
 //! fills the wheel when it opens, draws it, and uses what the player let go
 //! on. An ability is used as a quickbar press is (`combat_input::press`), and
 //! an item as a click in the bag is (`commands::USE_LINED_UP_ITEM`).
+//!
+//! The ring of windows (`menu_focus::ring`) is drawn here too, with
+//! [`names_view`] and [`Picture`].
 
 use std::cmp::Reverse;
 
@@ -57,11 +60,14 @@ const KINDS: [ConsumableKind; 3] = [
 ];
 
 #[derive(Component)]
-pub(super) struct Root;
+pub(crate) struct Root;
 
 /// The dot that shows where the player points.
 #[derive(Component)]
-pub(super) struct Dot;
+pub(crate) struct Dot;
+
+/// The dots of all rings on the screen, each with the ring it is in.
+pub(crate) type Dots<'w, 's> = Query<'w, 's, (&'static ChildOf, &'static mut Node), With<Dot>>;
 
 /// One entry of the ring.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,11 +113,16 @@ struct Face {
     state: State,
     /// How many frames stand behind it.
     behind: usize,
+    /// What the middle of the wheel says under its name, when nothing keeps it
+    /// from being used.
+    note: Option<&'static str>,
+    /// How large its name is without an icon, as a share of the usual size.
+    words: f32,
 }
 
 /// Everything one drawing shows except the pointer, which moves in place.
 #[derive(Debug, Clone, PartialEq)]
-struct View {
+pub(crate) struct View {
     screen: Vec2,
     /// How many pixels the wheel's unit of length is.
     unit: f32,
@@ -122,15 +133,101 @@ struct View {
     rim: Vec<Face>,
 }
 
+/// A ring on the screen.
+#[derive(Default)]
+pub(crate) struct Picture {
+    view: Option<View>,
+    root: Option<Entity>,
+    pointer: [f32; 2],
+}
+
+impl Picture {
+    /// Draws the ring again if something other than the pointer has changed.
+    /// The pointer moves in place. `fonts` are the interface's font and its
+    /// bold one.
+    pub(crate) fn show(
+        &mut self,
+        commands: &mut Commands,
+        [font, bold]: [Option<Handle<Font>>; 2],
+        view: View,
+        pointer: [f32; 2],
+        dots: &mut Dots,
+    ) {
+        let paint = Paint {
+            scale: view.unit / TALL,
+            font,
+            bold,
+            ..default()
+        };
+        if self.root.is_none() || self.view.as_ref() != Some(&view) {
+            if let Some(root) = self.root.take() {
+                commands.entity(root).despawn();
+            }
+            self.root = Some(draw(commands, &paint, &view, pointer));
+            self.view = Some(view);
+        } else if self.pointer != pointer {
+            let place = dot_node(&paint, view.ring.radius, pointer);
+            for (parent, mut node) in dots {
+                if Some(parent.parent()) == self.root {
+                    (node.left, node.top) = (place.left, place.top);
+                }
+            }
+        }
+        self.pointer = pointer;
+    }
+
+    pub(crate) fn hide(&mut self, commands: &mut Commands) {
+        if let Some(root) = self.root.take() {
+            commands.entity(root).despawn();
+        }
+        self.view = None;
+    }
+}
+
+/// A ring whose entries are only names, each with a note for the middle of the
+/// ring. `scale` is 1 for the ability wheel's own size.
+pub(crate) fn names_view(
+    screen: Vec2,
+    scale: f32,
+    ring: Ring,
+    names: &[(&str, Option<&'static str>)],
+) -> View {
+    let entries = ring.entries.iter().map(|place| {
+        let (name, note) = names[place.index];
+        Face {
+            name: name.to_string(),
+            icon: None,
+            count: None,
+            on: false,
+            state: State::default(),
+            behind: 0,
+            note,
+            // The names of windows are long words that must fit into one line.
+            words: 0.78,
+        }
+    });
+    View {
+        screen,
+        unit: unit_of(screen, scale, ring.radius),
+        entries: entries.collect(),
+        rim: vec![],
+        ring,
+    }
+}
+
+/// How far a ring of this radius reaches from the middle of the screen, in the
+/// units of `screen`.
+pub(crate) fn reach_of(screen: Vec2, scale: f32, radius: f32) -> f32 {
+    unit_of(screen, scale, radius) * (radius + REACH)
+}
+
 #[derive(Default)]
 pub(super) struct Drawn {
     list: Option<List>,
     /// The last known state of each entry. The global cooldown and a cast
     /// hide the others, and the entry keeps its look meanwhile.
     states: Vec<State>,
-    view: Option<View>,
-    root: Option<Entity>,
-    pointer: [f32; 2],
+    picture: Picture,
     icons: Icons,
 }
 
@@ -449,7 +546,7 @@ pub(super) fn update(
     mut images: ResMut<Assets<Image>>,
     fonts: (Res<GameUiFont>, Res<super::render::GameUiFontBold>),
     loading: Query<(), With<crate::LoadingScreen>>,
-    mut dots: Query<&mut Node, With<Dot>>,
+    mut dots: Dots,
     mut drawn: Local<Drawn>,
 ) {
     let wheel = &game.ability_wheel;
@@ -477,10 +574,8 @@ pub(super) fn update(
         }
     }
     if !g.ability_wheel.open {
-        if let Some(root) = drawn.root.take() {
-            commands.entity(root).despawn();
-        }
-        (drawn.list, drawn.view) = (None, None);
+        drawn.picture.hide(&mut commands);
+        drawn.list = None;
         // The next opening starts empty and is filled in its first frame, so
         // it can never choose from an old list.
         g.ability_wheel.set_entries(vec![], vec![]);
@@ -528,6 +623,8 @@ pub(super) fn update(
                     on: is_toggle_on(g, *id),
                     state: *state,
                     behind: 0,
+                    note: None,
+                    words: 1.0,
                 }
             }
             Entry::Items(_, items) => {
@@ -545,6 +642,8 @@ pub(super) fn update(
                     } else {
                         (items.len() - 1).min(STACKED)
                     },
+                    note: None,
+                    words: 1.0,
                 }
             }
         });
@@ -563,6 +662,8 @@ pub(super) fn update(
                     on: false,
                     state: item_state(g, *kind, item.count),
                     behind: 0,
+                    note: None,
+                    words: 1.0,
                 }
             })
             .collect(),
@@ -576,25 +677,10 @@ pub(super) fn update(
         entries,
         rim,
     };
-    let paint = Paint {
-        scale: view.unit / TALL,
-        font: fonts.0.0.clone(),
-        bold: fonts.1.0.clone(),
-        ..default()
-    };
-    if drawn.root.is_none() || drawn.view.as_ref() != Some(&view) {
-        if let Some(root) = drawn.root.take() {
-            commands.entity(root).despawn();
-        }
-        drawn.root = Some(draw(&mut commands, &paint, &view, pointer));
-        drawn.view = Some(view);
-    } else if drawn.pointer != pointer {
-        let place = dot_node(&paint, view.ring.radius, pointer);
-        for mut node in &mut dots {
-            (node.left, node.top) = (place.left, place.top);
-        }
-    }
-    drawn.pointer = pointer;
+    let fonts = [fonts.0.0.clone(), fonts.1.0.clone()];
+    drawn
+        .picture
+        .show(&mut commands, fonts, view, pointer, &mut dots);
 }
 
 /// From the drawing's left top corner to the wheel's middle, in design units.
@@ -695,7 +781,9 @@ fn square(to: &mut Parent, paint: &Paint, c: f32, place: &Place, face: &Face, ma
     ))
     .with_children(|b| {
         let light = if face.state.dim() { 0.38 } else { 1.0 };
-        tactical_ui::slot_face(b, paint, side, &face.name, face.icon.as_ref(), light);
+        // The size counts only for the name of something without an icon.
+        let size = side * face.words;
+        tactical_ui::slot_face(b, paint, size, &face.name, face.icon.as_ref(), light);
         if let Some(count) = face.count {
             tactical_ui::corner(b, paint, count.to_string(), 14.0);
         }
@@ -733,7 +821,7 @@ fn label(v: &View) -> Option<(String, Option<(String, bool)>)> {
         (None, Some(1)) => Some(("Ready in 1 second".into(), false)),
         (None, Some(left)) => Some((format!("Ready in {left} seconds"), false)),
         (None, None) if face.on => Some(("Switched on".into(), false)),
-        (None, None) => None,
+        (None, None) => face.note.map(|note| (note.to_string(), false)),
     };
     Some((name, note))
 }
