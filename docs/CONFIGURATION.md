@@ -24,6 +24,16 @@ shadows evenly and is on by default. SWTOR's own filter leaves grain there, and
 turning the option off brings that look back. The distances and amounts behind each choice are
 OpenHero's own, because the game's numbers are not known.
 
+The first time character select opens, a window asks which look you want.
+**Retail** turns on Rounded Lightsaber Blades and Rounded Blaster Bolts. It turns
+off Bending Grass, Cuttable Grass, Shoreline Foam, More Effect Lights, Blaster Bolt
+Lights, Lightsaber Smear, the lightsaber marks, Blaster Marks, Blaster Hit Jolts and
+Dismemberment. **Enhanced** turns on all twelve of these options, and it can lower
+the frame rate. A player who already has a `gameplay.txt` can also choose "Keep my
+current settings". The window changes no other option. It comes back at every start
+until you choose. `gameplay.txt` then saves the line `look_choice 1`. If you delete
+that line while the game is closed, the window opens again at the next start.
+
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
 options, the dismemberment options and Blaster Marks are on the Lightsaber Effects
 page of the Addons tab. The damage options, Blaster Hit Jolts and Rounded Blaster
@@ -110,7 +120,7 @@ Effects page. The upscaling options and Dynamic Resolution are on the Graphics p
   basic lightsaber attacks leave are not drawn while it is on, because the two
   would overlap.
 - **Rounded Lightsaber Blades** draws each lightsaber blade as a round beam. It
-  is off by default. SWTOR draws a blade as several flat planes that cross, so
+  is on by default. SWTOR draws a blade as several flat planes that cross, so
   the blade looks like a star from its tip. The round blade keeps the
   weapon's own textures, colours and animation.
 - **Hide Open Phase Walls** hides the green wall at the entrance of a story area
@@ -151,7 +161,7 @@ Effects page. The upscaling options and Dynamic Resolution are on the Graphics p
   loot. The option is on the Interface page of the Addons tab. `gameplay.txt`
   saves it as `loot_beams`, which is 0 or 1.
 
-- **Rounded Blaster Bolts** draws each blaster bolt as a round beam. It is off by
+- **Rounded Blaster Bolts** draws each blaster bolt as a round beam. It is on by
   default. SWTOR's standard bolt is one flat strip that spins around its own
   length. OpenHero has a simple bolt of its own, which always faces the camera. It
   flies only when an attack shows none of SWTOR's shots, and it is neon pink for

@@ -2130,4 +2130,19 @@ mod tests {
         let combo = capture_key_binding(KeyCode::Digit1, true, false, true).unwrap();
         assert_eq!(combo.source, Source::Key("Ctrl+Shift+Digit1".to_string()));
     }
+
+    #[test]
+    fn no_default_button_clears_the_answer_about_the_look() {
+        with_settings("look_choice", |_| {
+            let mut game = crate::config::new_game(false);
+            game.menu.gameplay.look_answered();
+            let mut draft = draft_of(&game);
+            for tab in PrefsTab::ALL {
+                for page in sidebar_items(tab, &[]) {
+                    draft.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
+                    assert!(!draft.draft.gameplay.asks_for_look(), "{page:?}");
+                }
+            }
+        });
+    }
 }

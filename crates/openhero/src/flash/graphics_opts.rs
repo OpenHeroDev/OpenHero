@@ -339,8 +339,8 @@ mod tests {
         assert!(gp.graphics.dismemberment);
         apply_play(&mut gp, "openhero_saber_smear", "true");
         assert!(gp.graphics.saber_smear);
-        apply_play(&mut gp, "openhero_round_sabers", "true");
-        assert!(gp.graphics.round_sabers);
+        apply_play(&mut gp, "openhero_round_sabers", "false");
+        assert!(!gp.graphics.round_sabers);
         apply_play(&mut gp, "openhero_hide_open_phase_walls", "true");
         assert!(gp.graphics.hide_open_phase_walls);
         apply_play(&mut gp, "openhero_decapitation", "false");

@@ -164,10 +164,11 @@ pub fn is_open(o: &Overlay) -> bool {
     o.windows.is_open(PREFERENCES_ID)
 }
 
-/// Whether the Preferences window is open on character select. It then has the
-/// mouse and the keys to itself, and the screen behind it gets neither.
+/// Whether the Preferences window, or the question about the look, is open on
+/// character select. It then has the mouse and the keys to itself, and the
+/// screen behind it gets neither.
 pub(super) fn covers_select(game: &Game) -> bool {
-    game.flash_prefs_open && crate::charselect::active()
+    (game.flash_prefs_open || crate::look_choice::is_open()) && crate::charselect::active()
 }
 
 /// Opens or closes the Preferences window through one unified path.

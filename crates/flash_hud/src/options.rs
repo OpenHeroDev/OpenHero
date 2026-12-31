@@ -304,7 +304,7 @@ impl Default for GraphicsOptions {
             saber_marks: true,
             blaster_marks: true,
             saber_smear: false,
-            round_sabers: false,
+            round_sabers: true,
             hide_open_phase_walls: false,
             dismemberment: false,
             decapitation: true,
@@ -677,7 +677,7 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "openhero_round_sabers",
             "Rounded Lightsaber Blades",
             "A lightsaber's blade is drawn as a round beam, so it does not look like a star from its tip. SWTOR draws a blade as several flat planes that cross.",
-            false,
+            true,
             g.round_sabers,
         ),
         record_bool(

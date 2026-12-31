@@ -990,6 +990,23 @@ impl ActionPreset {
     }
 }
 
+/// The question about the look that [`Gameplay::asks_for_look`] asks. A higher
+/// number asks every player once more.
+pub const LOOK_CHOICE: u32 = 1;
+
+/// The line in `gameplay.txt` that says which question about the look the
+/// player has answered. It is missing until then.
+const LOOK_CHOICE_KEY: &str = "look_choice";
+
+/// The two looks that the first visit to character select offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookPreset {
+    /// SWTOR's own look, but with round blades and bolts.
+    Retail,
+    /// All of the optional effects.
+    Enhanced,
+}
+
 /// The damage sliders' range, step and default, in percent.
 pub const DAMAGE_SHARE_MIN: u32 = 50;
 pub const DAMAGE_SHARE_MAX: u32 = 500;
@@ -1137,6 +1154,9 @@ pub struct Gameplay {
     pub nameplate_enemy_health_bar: bool,
     /// Show nameplate health bars only when the unit is below full health.
     pub nameplate_health_only_damaged: bool,
+    /// The last question about the look that the player answered, or 0. No
+    /// Default button changes it. See [`LOOK_CHOICE`].
+    pub look_choice: u32,
     /// The Graphics page's renderer settings.
     pub graphics: Graphics,
 }
@@ -1160,7 +1180,7 @@ impl Default for Gameplay {
             random_flurry: false,
             bolt_jolts: false,
             loot_beams: true,
-            round_bolts: false,
+            round_bolts: true,
             weapon_damage: DEFAULT_DAMAGE_SHARE,
             power_damage: DEFAULT_DAMAGE_SHARE,
             enemy_damage: DEFAULT_DAMAGE_SHARE,
@@ -1209,6 +1229,7 @@ impl Default for Gameplay {
             nameplate_friendly_health_bar: true,
             nameplate_enemy_health_bar: true,
             nameplate_health_only_damaged: false,
+            look_choice: 0,
             graphics: Graphics::default(),
         }
     }
@@ -1352,6 +1373,35 @@ impl Gameplay {
             .shadow_distance
             .clamp(SHADOW_DISTANCE_MIN, SHADOW_DISTANCE_MAX);
         self.prop_detail = v.prop_detail.min(PROP_DETAIL.len() - 1);
+    }
+
+    /// Sets the twelve optional effects of a look. No other setting changes,
+    /// and the graphics quality preset stays as it is.
+    pub fn apply_look_preset(&mut self, look: LookPreset) {
+        self.round_bolts = true;
+        self.graphics.round_sabers = true;
+        let extras = look == LookPreset::Enhanced;
+        self.bolt_jolts = extras;
+        let g = &mut self.graphics;
+        g.bending_grass = extras;
+        g.cuttable_grass = extras;
+        g.shoreline_foam = extras;
+        g.more_effect_lights = extras;
+        g.bolt_lights = extras;
+        g.saber_smear = extras;
+        g.saber_marks = extras;
+        g.blaster_marks = extras;
+        g.dismemberment = extras;
+    }
+
+    /// Whether the player still has to be asked which look they want.
+    pub fn asks_for_look(&self) -> bool {
+        self.look_choice < LOOK_CHOICE
+    }
+
+    /// Notes that the player has answered, so that they are not asked again.
+    pub fn look_answered(&mut self) {
+        self.look_choice = LOOK_CHOICE;
     }
 
     /// Marks the graphics preset "Custom" after the player changed one of
@@ -1514,6 +1564,9 @@ impl Gameplay {
             u8::from(self.ability_wheel_slow),
             u8::from(self.action_interact_covers),
         ));
+        if self.look_choice > 0 {
+            rules.push_str(&format!("{LOOK_CHOICE_KEY} {}\n", self.look_choice));
+        }
         format!(
             "loadout {}\ndiscipline {}\nutilities {}\ncloth_physics {}\nsim_pop {}\nprop_detail {}\nshadow_quality {}\nshadow_distance {}\nfx_quality {}\nfx_limit {}\nsmart_camera {}\nability_queue_ms {}\nauto_face_target {}\nauto_target_closest {}\ngod_mode {}\nautoplay {}\nrandom_flurry {}\ntactical_auto_attack {}\ntactical_quickbars {}\ntactical_swap_corners {}\nunlock_all_appearances {}\naction_shoulder_offset {:.2}\naction_vertical_offset {:.2}\ncamera_side_offset {:.2}\ncamera_vertical_offset {:.2}\naction_shoulder_left {}\naction_dynamic_fov {}\naction_free_orbit_ooc {}\nquick_cast_ground {}\naction_double_tap_dodge {}\naction_hold_repeat_light {}\naction_bar_style {}\naction_reticle_opacity {:.2}\naction_interact_prompt {}\naction_minimal_hud {}\naction_top_compass {}\nnameplate_show_self {}\nnameplate_show_friendly_npcs {}\nnameplate_show_enemy_npcs {}\nnameplate_show_companion {}\nnameplate_always_show {}\nnameplate_scale_with_distance {}\nnameplate_friendly_health_bar {}\nnameplate_enemy_health_bar {}\nnameplate_health_only_damaged {}\n",
             self.loadout_key(),
@@ -1590,6 +1643,11 @@ impl Gameplay {
                 continue;
             }
             match key {
+                LOOK_CHOICE_KEY => {
+                    if let Ok(v) = value.parse::<u32>() {
+                        out.look_choice = v;
+                    }
+                }
                 "bolt_jolts" => out.bolt_jolts = value == "1" || value == "true",
                 "loot_beams" => out.loot_beams = value == "1" || value == "true",
                 "round_bolts" => out.round_bolts = value == "1" || value == "true",
@@ -3208,7 +3266,7 @@ mod tests {
             random_flurry: true,
             bolt_jolts: true,
             loot_beams: false,
-            round_bolts: true,
+            round_bolts: false,
             weapon_damage: 500,
             power_damage: 50,
             enemy_damage: 155,
@@ -3285,6 +3343,103 @@ mod tests {
         assert_eq!(menu.nav(Nav::Select, &mut p), Outcome::AutoplayChanged);
         assert!(menu.gameplay.autoplay);
         assert!(menu.dirty);
+    }
+
+    /// The twelve effects of a look: the two that both looks have, and the
+    /// ten that only Enhanced has.
+    fn look_of(g: &Gameplay) -> ([bool; 2], [bool; 10]) {
+        let gr = &g.graphics;
+        (
+            [gr.round_sabers, g.round_bolts],
+            [
+                gr.bending_grass,
+                gr.cuttable_grass,
+                gr.shoreline_foam,
+                gr.more_effect_lights,
+                gr.bolt_lights,
+                gr.saber_smear,
+                gr.saber_marks,
+                gr.blaster_marks,
+                g.bolt_jolts,
+                gr.dismemberment,
+            ],
+        )
+    }
+
+    #[test]
+    fn a_look_sets_its_twelve_effects_and_nothing_else() {
+        // None of these values is a default.
+        let mut own = Gameplay {
+            cloth_physics: false,
+            loot_beams: false,
+            weapon_damage: 200,
+            ..Gameplay::default()
+        };
+        own.apply_graphics_preset(0);
+        own.graphics.smooth_shadows = false;
+        own.graphics.hide_open_phase_walls = true;
+        own.graphics.decapitation = false;
+        own.graphics.animated_deaths = false;
+        own.graphics.dismemberment_rate = 80;
+        own.graphics.upscaler = UPSCALER_FSR;
+        own.graphics.round_sabers = false;
+        own.round_bolts = false;
+
+        let mut enhanced = own;
+        enhanced.apply_look_preset(LookPreset::Enhanced);
+        assert_eq!(look_of(&enhanced), ([true; 2], [true; 10]));
+        let mut retail = enhanced;
+        retail.apply_look_preset(LookPreset::Retail);
+        assert_eq!(look_of(&retail), ([true; 2], [false; 10]));
+
+        // With the twelve put back, everything is as it was.
+        for mut now in [enhanced, retail] {
+            now.round_bolts = own.round_bolts;
+            now.bolt_jolts = own.bolt_jolts;
+            let (g, was) = (&mut now.graphics, &own.graphics);
+            g.round_sabers = was.round_sabers;
+            g.bending_grass = was.bending_grass;
+            g.cuttable_grass = was.cuttable_grass;
+            g.shoreline_foam = was.shoreline_foam;
+            g.more_effect_lights = was.more_effect_lights;
+            g.bolt_lights = was.bolt_lights;
+            g.saber_smear = was.saber_smear;
+            g.saber_marks = was.saber_marks;
+            g.blaster_marks = was.blaster_marks;
+            g.dismemberment = was.dismemberment;
+            assert_eq!(now, own);
+        }
+    }
+
+    #[test]
+    fn the_look_is_asked_for_until_it_is_answered() {
+        // A new player has no file, and a tester's file has no line.
+        assert!(Gameplay::load(None, false).asks_for_look());
+        let mut g = Gameplay::default();
+        let old = g.to_text();
+        assert!(!old.contains(LOOK_CHOICE_KEY));
+        assert!(Gameplay::load(Some(&old), false).asks_for_look());
+        // A look alone is no answer.
+        g.apply_look_preset(LookPreset::Enhanced);
+        assert!(g.asks_for_look());
+
+        g.look_answered();
+        assert!(!g.asks_for_look());
+        assert!(g.to_text().contains("look_choice 1\n"));
+        let back = Gameplay::load(Some(&g.to_text()), false);
+        assert_eq!(back, g);
+        assert!(!back.asks_for_look());
+        // The answer to a later question also stays.
+        assert_eq!(Gameplay::from_text("look_choice 7\n").look_choice, 7);
+        assert!(Gameplay::from_text("look_choice yes\n").asks_for_look());
+    }
+
+    #[test]
+    fn round_blades_and_bolts_start_on_and_a_saved_choice_stays() {
+        assert_eq!(look_of(&Gameplay::default()).0, [true; 2]);
+        let off = Gameplay::from_text("round_sabers 0\nround_bolts 0\n");
+        assert_eq!(look_of(&off).0, [false; 2]);
+        assert_eq!(look_of(&Gameplay::from_text(&off.to_text())).0, [false; 2]);
     }
 
     #[test]

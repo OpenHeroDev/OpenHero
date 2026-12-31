@@ -52,7 +52,10 @@ pub(crate) fn game_app() -> (App, Handle<Image>) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_secs_f64(1.0 / 120.0),
     ));
-    app.insert_resource(openhero_state::new_game(true));
+    // These tests look at SWTOR's own flat bolts.
+    let mut game = openhero_state::new_game(true);
+    game.menu.gameplay.round_bolts = false;
+    app.insert_resource(game);
     let mut image = Image::new_target_texture(WIDE, TALL, TextureFormat::Rgba8UnormSrgb, None);
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let picture = app.world_mut().resource_mut::<Assets<Image>>().add(image);

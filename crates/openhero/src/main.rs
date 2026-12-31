@@ -219,6 +219,8 @@ mod ccs;
 mod ccs_ui;
 #[cfg(feature = "flash_hud")]
 mod charselect;
+#[cfg(feature = "flash_hud")]
+mod look_choice;
 mod companions;
 mod config;
 mod dynamic_resolution;
@@ -1106,6 +1108,7 @@ fn main() {
     );
     #[cfg(feature = "flash_hud")]
     app.add_plugins(flash::FlashHudPlugin)
+        .add_plugins(look_choice::LookChoicePlugin)
         .configure_sets(Update, flash::FlashSet.in_set(Stage::Hud).after(hud))
         .init_resource::<charselect::CharSelect>()
         .add_systems(
