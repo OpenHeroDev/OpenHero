@@ -1430,6 +1430,9 @@ pub(super) fn spawn_light_node(
         inst.target_entity.is_some() || inst.caster.0 != 0 || inst.owner_caster.0 != 0;
     let priority = if is_player_fx || inst.target_entity.is_some() {
         0
+    } else if inst.overrides.takes_caster_scale {
+        // An effect that stands in a room gives way to those of a fight.
+        2
     } else if is_character_attached {
         1
     } else {
