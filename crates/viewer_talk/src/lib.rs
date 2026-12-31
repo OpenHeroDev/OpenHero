@@ -91,6 +91,10 @@ struct CachedAreaCast {
 pub struct CutscenePreloadState {
     /// Who the scene's sounds belong to, so its endless ones end with it.
     sound_owner: Option<Entity>,
+    /// A marker at each named object of the area that the open scene plays
+    /// effects on, by name, with the id its effects use. `None` stands for a
+    /// name the area does not place, which is reported once.
+    room_nodes: std::collections::HashMap<String, Option<(Entity, play::EntityId)>>,
     conversation: String,
     last_node: Option<i64>,
     pending_director: Option<bevy::tasks::Task<PreloadedDirector>>,
@@ -1119,6 +1123,43 @@ fn release_held_walk(anim: &mut CutsceneAnim) {
     }
 }
 
+/// Whether a cast entry is the name of an object in the area's rooms rather
+/// than a record. Every record name has a dot in it (`npc.…`, `plc.…`).
+fn is_room_node_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.contains(['.', ':'])
+}
+
+/// The effect id of the marker at the area's object `name`. The marker is put
+/// there the first time a scene asks for it.
+fn room_node(
+    commands: &mut Commands,
+    nodes: &mut std::collections::HashMap<String, Option<(Entity, play::EntityId)>>,
+    area: Option<&swtor_world::areas::ParsedArea>,
+    name: &str,
+    near: [f32; 3],
+) -> Option<play::EntityId> {
+    if let Some(known) = nodes.get(name) {
+        return known.map(|(_, id)| id);
+    }
+    let area = area?;
+    let node = swtor_story::cutscene::named_place(area, name, near).map(|place| {
+        let marker = commands
+            .spawn((
+                Transform::from_translation(Vec3::from(place.position))
+                    .with_rotation(viewer::model::bevy_turn(place.rotation)),
+                Visibility::default(),
+            ))
+            .id();
+        let id = viewer_bodies::fx::actor_fx_id(commands, marker, None);
+        (marker, id)
+    });
+    if node.is_none() {
+        println!("cutscene: the area's rooms place nothing named {name}");
+    }
+    nodes.insert(name.to_string(), node);
+    node.map(|(_, id)| id)
+}
+
 /// Restores player and NPC transforms, visibility, and gestures after a
 /// cutscene closes.
 pub fn restore_cutscene(
@@ -1151,6 +1192,9 @@ pub fn restore_cutscene(
                 owner, 0.4,
             ));
         commands.entity(owner).try_despawn();
+    }
+    for (node, _) in preload.room_nodes.drain().filter_map(|(_, node)| node) {
+        commands.entity(node).try_despawn();
     }
     let mut despawned = std::collections::HashSet::new();
     for (_, entity) in cutscene.spawned_cast.drain(..) {
@@ -1362,9 +1406,10 @@ pub fn film(
     walk: Res<Walk>,
     stages: Res<AreaStages>,
     // Bundled: the system is at Bevy's 16-parameter limit.
-    (props, mut fx_sounds): (
+    (props, mut fx_sounds, parsed_area): (
         Option<Res<viewer::AreaPropSpawners>>,
         ResMut<viewer_bodies::fx::FxSoundQueue>,
+        Option<Res<openhero_state::ParsedAreaCache>>,
     ),
     (mut cutscene, mut gestures, mut preload, mut face_preload): (
         ResMut<CutsceneState>,
@@ -2145,15 +2190,16 @@ pub fn film(
                     continue;
                 }
                 let read = |catalog: &viewer::talk::PrototypeCatalog| {
-                    swtor_story::placeables::rig_state_shows(
-                        &swtor_world::catalog::InstallSource {
-                            catalog,
-                            install: &area.install,
-                        },
-                        fqn,
+                    let source = swtor_world::catalog::InstallSource {
+                        catalog,
+                        install: &area.install,
+                    };
+                    (
+                        swtor_story::placeables::rig_state_shows(&source, fqn),
+                        swtor_story::cutscene::rig_piece(&source, fqn),
                     )
                 };
-                let states = if let Some(b) = builder.as_deref() {
+                let (states, rig) = if let Some(b) = builder.as_deref() {
                     read(&b.catalog)
                 } else if let Some(cat) = shared_catalog.as_deref() {
                     read(&cat.0)
@@ -2162,6 +2208,9 @@ pub fn film(
                 };
                 if !states.is_empty() {
                     director.prop_states.insert(fqn.clone(), states);
+                }
+                if let Some(rig) = rig {
+                    director.prop_rigs.insert(fqn.clone(), rig);
                 }
             }
             director.park_idle_props();
@@ -2262,15 +2311,16 @@ pub fn film(
                         continue;
                     }
                     let read = |catalog: &viewer::talk::PrototypeCatalog| {
-                        swtor_story::placeables::rig_state_shows(
-                            &swtor_world::catalog::InstallSource {
-                                catalog,
-                                install: &area.install,
-                            },
-                            fqn,
+                        let source = swtor_world::catalog::InstallSource {
+                            catalog,
+                            install: &area.install,
+                        };
+                        (
+                            swtor_story::placeables::rig_state_shows(&source, fqn),
+                            swtor_story::cutscene::rig_piece(&source, fqn),
                         )
                     };
-                    let states = if let Some(b) = builder.as_deref() {
+                    let (states, rig) = if let Some(b) = builder.as_deref() {
                         read(&b.catalog)
                     } else if let Some(cat) = shared_catalog.as_deref() {
                         read(&cat.0)
@@ -2279,6 +2329,9 @@ pub fn film(
                     };
                     if !states.is_empty() {
                         director.prop_states.insert(fqn.clone(), states);
+                    }
+                    if let Some(rig) = rig {
+                        director.prop_rigs.insert(fqn.clone(), rig);
                     }
                 }
                 director.park_idle_props();
@@ -2876,6 +2929,28 @@ pub fn film(
                     }
                     _ => None,
                 };
+                // A scene also aims effects at objects the area's rooms place
+                // under a name of their own (`vfx_node_hyperspace`). They have
+                // no body, so the effect plays on a marker put there.
+                let node = match &target {
+                    swtor_story::cutscene::ActorTarget::CastNpc(name)
+                        if on.is_none() && at.is_none() && is_room_node_name(name) =>
+                    {
+                        let near = g
+                            .talk
+                            .as_ref()
+                            .and_then(|t| t.director.as_ref())
+                            .map_or([0.0; 3], |d| d.npc_pose.position);
+                        room_node(
+                            &mut commands,
+                            &mut preload.room_nodes,
+                            parsed_area.as_deref().map(|p| &*p.0),
+                            name,
+                            near,
+                        )
+                    }
+                    _ => None,
+                };
                 // An effect starts its own sounds when its nodes start. A
                 // sound dummy (`Cinematics/audio_dummies/…`) has no effect
                 // graph, so it plays as an effect that holds only its sound
@@ -2886,19 +2961,23 @@ pub fn film(
                     swtor_combat_data::fx::resolve(&area.install, &fx, false)
                 };
                 if let Some(spec) = spec {
-                    let effect = match (on, at) {
-                        (Some(id), _) => {
+                    let effect = match (node, on, at) {
+                        (Some(id), _, _) => {
+                            println!("cutscene effect: {fx} on {target:?}");
+                            Some(viewer_bodies::fx::spawn_room_fx(&mut commands, spec, id))
+                        }
+                        (None, Some(id), _) => {
                             println!("cutscene effect: {fx} on {target:?}");
                             Some(viewer_bodies::fx::spawn_actor_fx(&mut commands, spec, id))
                         }
-                        (None, Some(at)) => {
+                        (None, None, Some(at)) => {
                             println!(
                                 "cutscene effect: {fx} at [{:.1}, {:.1}, {:.1}]",
                                 at.x, at.y, at.z
                             );
                             Some(viewer_bodies::fx::spawn_world_fx(&mut commands, spec, at))
                         }
-                        (None, None) if swtor_world::sfx::is_sound_dummy(&fx) => {
+                        (None, None, None) if swtor_world::sfx::is_sound_dummy(&fx) => {
                             println!("cutscene sound dummy: {fx}, with no place");
                             Some(viewer_bodies::fx::spawn_world_fx(
                                 &mut commands,
@@ -2906,7 +2985,7 @@ pub fn film(
                                 Vec3::ZERO,
                             ))
                         }
-                        (None, None) => None,
+                        (None, None, None) => None,
                     };
                     if let Some(effect) = effect {
                         cutscene.effects.push((key, effect));

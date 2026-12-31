@@ -17,7 +17,7 @@ use fmt_swtor::math::{Quat, V3};
 use fmt_swtor::stg;
 
 pub use swtor_prep::camera::{Focus, FocusPull};
-use swtor_world::catalog::PrototypeCatalog;
+use swtor_world::catalog::{PrototypeCatalog, PrototypeSource, as_text, field, object_field, rows};
 use swtor_world::spawners::{GR2_TO_METRES, placement_turn, turn_product, world_transform};
 
 /// One `.stg` instance placed in an area's room `.dat`.
@@ -123,6 +123,90 @@ pub fn nearest_placed<'a>(
         .iter()
         .filter(|s| s.fqn.eq_ignore_ascii_case(fqn))
         .min_by(|a, b| dist2(a.position).total_cmp(&dist2(b.position)))
+}
+
+/// The room property that holds the name a designer gave to a placed object.
+const INSTANCE_NAME: u32 = 0x3980_1eba;
+
+/// Where a named object of an area stands, in Bevy world metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NamedPlace {
+    pub position: [f32; 3],
+    pub rotation: Quat,
+}
+
+/// Finds the object an area's rooms place under the name `name`. A scene's
+/// cast lists such objects by that name alone (`vfx_node_hyperspace`), and
+/// plays effects on them. Two rooms can use the same name, so the object
+/// closest to `near` is the one returned.
+pub fn named_place(
+    parsed: &swtor_world::areas::ParsedArea,
+    name: &str,
+    near: [f32; 3],
+) -> Option<NamedPlace> {
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut best: Option<(f32, NamedPlace)> = None;
+    for (_, instances) in &parsed.rooms {
+        let Some(Ok(instances)) = instances else {
+            continue;
+        };
+        let named = |inst: &fmt_swtor::area::Instance| {
+            inst.props.iter().any(|(id, value)| {
+                *id == INSTANCE_NAME
+                    && matches!(value, fmt_swtor::area::Prop::Str(text)
+                        if text.trim().eq_ignore_ascii_case(name))
+            })
+        };
+        if !instances.iter().any(named) {
+            continue;
+        }
+        let objects: HashMap<u64, &fmt_swtor::area::Instance> =
+            instances.iter().map(|i| (i.id, i)).collect();
+        for inst in instances.iter().filter(|i| named(i)) {
+            let Some((at, rotation)) = world_transform(&objects, inst.id) else {
+                continue;
+            };
+            let position = (at * GR2_TO_METRES).to_array();
+            let distance: f32 = position
+                .iter()
+                .zip(near)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum();
+            if best.is_none_or(|(d, _)| distance < d) {
+                best = Some((distance, NamedPlace { position, rotation }));
+            }
+        }
+    }
+    best.map(|(_, place)| place)
+}
+
+/// The field of a `plc.` record that names its `dyn.` record.
+const PLC_MODEL: u64 = 0x4000_0000_28cf_6280;
+/// The list of pieces in a `dyn.` record, and the file each piece draws.
+const DYN_PIECES: u64 = 0x4000_0004_950f_607a;
+const DYN_PIECE_FILE: u64 = 0x4000_0004_961d_7511;
+
+/// Which piece of a cast placeable is the rig its body is built from, counted
+/// from 1 in the record's own order. The body is the first piece that is a
+/// character spec. A scene shows and hides a placeable's pieces by this
+/// number. `None` when the record has no such piece.
+pub fn rig_piece(source: &dyn PrototypeSource, record: &str) -> Option<usize> {
+    let plc = source.fields_by_name(record).ok()?;
+    let model = field(&plc, PLC_MODEL)
+        .and_then(as_text)
+        .filter(|m| m.starts_with("dyn."))?;
+    let dynamic = source.fields_by_name(model).ok()?;
+    rows(field(&dynamic, DYN_PIECES)?)
+        .into_iter()
+        .position(|piece| {
+            object_field(piece, DYN_PIECE_FILE)
+                .and_then(as_text)
+                .is_some_and(|path| path.to_ascii_lowercase().ends_with(".mag"))
+        })
+        .map(|at| at + 1)
 }
 
 /// An actor's world-space standing pose in Bevy metres (Y up).
@@ -1861,6 +1945,10 @@ pub struct Director {
     /// `dyn.` record names (lower case, as `Idle_Hover` is `idle_hover`), by
     /// record: a scene's state change shows or hides the placeable by it.
     pub prop_states: HashMap<String, HashMap<String, bool>>,
+    /// Which piece of each cast placeable its body draws ([`rig_piece`]), by
+    /// record. A placeable that is not listed here is taken to be its first
+    /// piece.
+    pub prop_rigs: HashMap<String, usize>,
     /// Placements to make on the first step: cast placeables no action ever
     /// moves, standing at their spawner ([`Self::park_idle_props`]).
     pub parked: Vec<CutsceneEvent>,
@@ -2350,6 +2438,7 @@ impl Director {
             props_stated: Default::default(),
             prop_anchors: HashMap::new(),
             prop_states: HashMap::new(),
+            prop_rigs: HashMap::new(),
             parked: Vec::new(),
 
             node_stage: None,
@@ -2952,9 +3041,14 @@ impl Director {
                     | "Transition to State"
                     | "Set Dyn Group Visible"
                     | "Set Dyn Group Invisible"
+                    | "Set Dyn Piece Visible"
+                    | "Set Dyn Piece Invisible"
                     | "Set Visible"
                     | "Start Character Foley"
                     | "Stop Character Foley" => {
+                        // A placeable that a skipped action shows for the
+                        // first time still needs its place.
+                        events.extend(self.place_prop(action));
                         if let Some(ev) = self.apply_action(action) {
                             let state = self.placeable_state_effects(&ev);
                             events.push(ev);
@@ -3509,10 +3603,18 @@ impl Director {
                 target: self.resolve_target(action.actor),
                 script: action.arg.trim().to_string(),
             }),
-            // A cast placeable's first piece is the whole of it here.
-            "Set Dyn Piece Visible" | "Set Dyn Piece Invisible" if action.arg.trim() == "1" => {
-                Some(CutsceneEvent::HideActor {
-                    target: self.resolve_target(action.actor),
+            // A cast placeable's body is one piece of its record. Only that
+            // piece's number shows or hides the body. The other pieces are not
+            // drawn, so their numbers change nothing.
+            "Set Dyn Piece Visible" | "Set Dyn Piece Invisible" => {
+                let target = self.resolve_target(action.actor);
+                let rig = match &target {
+                    ActorTarget::CastNpc(record) => self.prop_rigs.get(record).copied(),
+                    _ => None,
+                };
+                let piece = action.arg.trim().parse::<usize>().ok()?;
+                (piece == rig.unwrap_or(1)).then(|| CutsceneEvent::HideActor {
+                    target,
                     hidden: action.kind == "Set Dyn Piece Invisible",
                 })
             }
@@ -3817,6 +3919,180 @@ mod tests {
                 .placeable_state_effects(&change("Idle_Landed", true))
                 .is_empty()
         );
+    }
+
+    /// A `plc.` record whose `dyn.` record lists the given files in order.
+    struct Pieces(&'static [&'static str]);
+
+    impl PrototypeSource for Pieces {
+        fn fields_by_name(&self, name: &str) -> Result<fmt_swtor::gom::fields::Fields, String> {
+            use fmt_swtor::gom::fields::{Field, Fields, Value};
+            let one = |id, value| Field { id, kind: 0, value };
+            let fields = match name {
+                "plc.x.ship" => vec![one(PLC_MODEL, Value::Str("dyn.x.ship".into()))],
+                "dyn.x.ship" => vec![one(
+                    DYN_PIECES,
+                    Value::List(
+                        self.0
+                            .iter()
+                            .map(|file| {
+                                Value::Object(vec![one(
+                                    DYN_PIECE_FILE,
+                                    Value::Str(file.to_string()),
+                                )])
+                            })
+                            .collect(),
+                    ),
+                )],
+                _ => return Err(name.into()),
+            };
+            Ok(Fields {
+                header_ids: vec![],
+                class: 0,
+                fields,
+            })
+        }
+        fn fields_and_name_by_id(
+            &self,
+            id: u64,
+        ) -> Result<(String, fmt_swtor::gom::fields::Fields), String> {
+            Err(format!("{id:#x}"))
+        }
+    }
+
+    #[test]
+    fn a_placeables_body_is_its_first_character_spec() {
+        let ship = Pieces(&["fx/bolt.fxspec", "fx/bolt.fxspec", "ships/mag_ship.MAG"]);
+        assert_eq!(rig_piece(&ship, "plc.x.ship"), Some(3));
+        assert_eq!(
+            rig_piece(&Pieces(&["ships/mag_ship.mag"]), "plc.x.ship"),
+            Some(1)
+        );
+        assert_eq!(rig_piece(&Pieces(&["door.gr2"]), "plc.x.ship"), None);
+        assert_eq!(rig_piece(&ship, "plc.x.other"), None);
+    }
+
+    /// A director whose cast has a ship as actor 7, built from piece `rig`.
+    fn with_ship(rig: Option<usize>) -> Director {
+        let pose = ActorPose {
+            position: [0.0; 3],
+            facing: [0.0, 0.0, 1.0],
+        };
+        let mut dir = Director::new(
+            HashMap::new(),
+            vec![(7, "plc.x.ship".into())],
+            pose,
+            pose,
+            None,
+        );
+        if let Some(rig) = rig {
+            dir.prop_rigs.insert("plc.x.ship".into(), rig);
+        }
+        dir
+    }
+
+    fn piece_action(show: bool, piece: &str) -> TimelineAction {
+        TimelineAction {
+            kind: if show {
+                "Set Dyn Piece Visible".into()
+            } else {
+                "Set Dyn Piece Invisible".into()
+            },
+            arg: piece.into(),
+            actor: 7,
+            params: String::new(),
+            flag: None,
+        }
+    }
+
+    #[test]
+    fn only_the_rigs_own_piece_shows_or_hides_a_placeable() {
+        let hidden =
+            |dir: &mut Director, show, piece| match dir.apply_action(&piece_action(show, piece)) {
+                Some(CutsceneEvent::HideActor { hidden, .. }) => Some(hidden),
+                _ => None,
+            };
+        // The Destroyer's hull is piece 17. Pieces 1 to 16 are its blaster
+        // bolts.
+        let mut dir = with_ship(Some(17));
+        assert_eq!(hidden(&mut dir, false, "1"), None);
+        assert_eq!(hidden(&mut dir, false, "16"), None);
+        assert_eq!(hidden(&mut dir, false, "17"), Some(true));
+        assert_eq!(hidden(&mut dir, true, "17"), Some(false));
+        // A placeable whose body is piece 1 answers to piece 1, and so does
+        // one whose record was not read.
+        for rig in [Some(1), None] {
+            let mut dir = with_ship(rig);
+            assert_eq!(hidden(&mut dir, false, "1"), Some(true));
+            assert_eq!(hidden(&mut dir, false, "2"), None);
+        }
+    }
+
+    #[test]
+    fn skipping_a_node_still_hides_the_piece_it_would_have_hidden() {
+        let mut dir = with_ship(Some(17));
+        dir.active_keyframes = vec![Keyframe {
+            time: 5.0,
+            actions: vec![piece_action(false, "17")],
+        }];
+        assert!(
+            dir.flush_remaining_state()
+                .iter()
+                .any(|e| matches!(e, CutsceneEvent::HideActor { hidden: true, .. }))
+        );
+    }
+
+    #[test]
+    fn a_named_place_is_the_nearest_object_of_that_name() {
+        use fmt_swtor::area::{Area, Instance, PARENT, POSITION, Prop};
+        let object = |id, name: &str, at: [f32; 3], parent: Option<u64>| {
+            let mut props = vec![
+                (POSITION, Prop::Vec3(at)),
+                (INSTANCE_NAME, Prop::Str(name.into())),
+            ];
+            if let Some(parent) = parent {
+                props.push((PARENT, Prop::Long(parent)));
+            }
+            Instance {
+                id,
+                asset: 1,
+                props,
+            }
+        };
+        let area = swtor_world::areas::ParsedArea {
+            area_id: String::new(),
+            area_bytes: vec![],
+            area: Area {
+                rooms: vec!["bridge".into(), "hall".into()],
+                assets: vec![],
+                paths: vec![],
+                name: String::new(),
+                id: 0,
+            },
+            rooms: vec![
+                (
+                    "bridge".into(),
+                    Some(Ok(vec![
+                        object(1, "frame", [1.0, 0.0, 0.0], None),
+                        object(2, "vfx_node_hyperspace", [0.0, 0.0, 2.0], Some(1)),
+                    ])),
+                ),
+                (
+                    "hall".into(),
+                    Some(Ok(vec![object(3, "VFX_node_hyperspace", [50.0; 3], None)])),
+                ),
+            ],
+            room_schemes: vec![None, None],
+        };
+        // Positions are in metres, ten to a game unit, and follow the parent.
+        let near = named_place(&area, "vfx_node_hyperspace", [0.0; 3]).unwrap();
+        for (a, b) in near.position.iter().zip([10.0, 0.0, 20.0]) {
+            assert!((a - b).abs() < 1e-3, "{near:?}");
+        }
+        let far = named_place(&area, "vfx_node_hyperspace", [490.0; 3]).unwrap();
+        assert!((far.position[0] - 500.0).abs() < 1e-3);
+        assert_eq!(named_place(&area, "fx_target_hyperspace", [0.0; 3]), None);
+        assert_eq!(named_place(&area, "", [0.0; 3]), None);
     }
 
     fn mark(
