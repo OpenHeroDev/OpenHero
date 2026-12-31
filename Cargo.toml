@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # Ruffle is its own small workspace; see third_party/ruffle/README.md.
-# bevy_pbr is a patched copy of the published crate.
+# bevy_pbr and cpal are patched copies of the published crates.
 exclude = ["third_party"]
 
 [workspace.package]
@@ -105,6 +105,7 @@ memmap2 = "0.9"
 # rate falls while the game runs. Bevy 0.20 has the fix; see the folder's README.
 [patch.crates-io]
 bevy_pbr = { path = "third_party/bevy_pbr" }
+cpal = { path = "third_party/cpal" }
 
 # Bevy is unusably slow unoptimised; our own crates stay quick to build.
 [profile.dev.package."*"]

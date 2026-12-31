@@ -71,6 +71,12 @@ either the MIT licence or the Apache License 2.0, at the user's choice. The
 full texts are in `third_party/bevy_pbr/LICENSE-MIT` and
 `third_party/bevy_pbr/LICENSE-APACHE`.
 
+## cpal (folder `third_party/cpal`), used to play sound
+
+OpenHero carries a copy of the `cpal` 0.17.3 crate with a few fixes.
+`third_party/cpal/OPENHERO.md` describes them. cpal is available under the
+Apache License 2.0. The full text is in `third_party/cpal/LICENSE`.
+
 ## Ruffle (folder `third_party/ruffle`), used to run SWTOR's own interface movies
 
 OpenHero carries a trimmed copy of Ruffle, the open-source Flash Player
