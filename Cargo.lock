@@ -5127,6 +5127,7 @@ name = "openhero"
 version = "0.2.0"
 dependencies = [
  "bevy",
+ "bevy_input_focus",
  "console",
  "flash_hud",
  "fmt_swtor",

@@ -1609,6 +1609,7 @@ pub(crate) fn cursor(
     game: Res<Game>,
     mut windows: Query<(Entity, &mut CursorOptions), With<PrimaryWindow>>,
     mut cursors: Option<ResMut<crate::cursor_art::SwtorCursors>>,
+    menu_pointer: Option<Res<crate::menu_focus::MenuPointer>>,
     mut close_requests: MessageReader<bevy::window::WindowCloseRequested>,
     mut app_exit: MessageReader<AppExit>,
 ) {
@@ -1654,7 +1655,9 @@ pub(crate) fn cursor(
     let (mode, visible) = if grab {
         (CursorGrabMode::Locked, false)
     } else {
-        (CursorGrabMode::None, true)
+        // The gamepad's focus takes the place of the mouse cursor.
+        let hidden = menu_pointer.is_some_and(|p| p.hides_mouse());
+        (CursorGrabMode::None, !hidden)
     };
     if c.grab_mode != mode {
         c.grab_mode = mode;

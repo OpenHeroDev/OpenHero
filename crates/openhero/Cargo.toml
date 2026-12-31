@@ -13,6 +13,9 @@ path = "src/main.rs"
 [dependencies]
 movie.workspace = true
 bevy.workspace = true
+# The search for the next button in a direction. Bevy's UI already compiles
+# this crate. An extra feature here would rebuild Bevy.
+bevy_input_focus = { version = "0.19.1", default-features = false }
 console.workspace = true
 input.workspace = true
 play.workspace = true

@@ -808,6 +808,11 @@ impl WindowRegistry {
             || self.warzone_invite
     }
 
+    /// Whether the movie's warzone invitation is up.
+    pub(crate) fn warzone_invite_open(&self) -> bool {
+        self.warzone_invite
+    }
+
     /// Whether a dialog of the movie is up or about to be.
     pub(crate) fn dialog_open(&self) -> bool {
         self.movie.dialog || self.leaving.open()
@@ -1255,6 +1260,7 @@ impl Plugin for FlashHudPlugin {
                 PreUpdate,
                 (input::pointer, input::forward_keyboard)
                     .after(bevy::input::InputSystems)
+                    .after(crate::menu_focus::MenuFocusSet::Read)
                     .run_if(resource_exists::<Overlay>),
             )
             .add_systems(

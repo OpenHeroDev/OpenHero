@@ -232,6 +232,7 @@ mod hud_toggle;
 #[cfg(feature = "flash_hud")]
 mod launcher;
 mod map_givers;
+mod menu_focus;
 mod object_scripts;
 mod perf;
 #[cfg(feature = "flash_hud")]
@@ -573,6 +574,7 @@ fn main() {
     .insert_resource(player_run)
     .insert_resource(display_cfg)
     .add_plugins(window_brand::WindowBrandPlugin)
+    .add_plugins(menu_focus::MenuFocusPlugin)
     .add_plugins(viewer::crash::DeviceLostPlugin)
     .add_plugins(stall_probe::StallProbePlugin)
     .add_plugins(viewer::blit_warmup::BlitWarmupPlugin)
