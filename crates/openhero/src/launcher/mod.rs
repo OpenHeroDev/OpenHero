@@ -36,8 +36,9 @@ use crate::flash::window_frame::{
 };
 use crate::flash::{GameUiFont, GameUiFontBold, StandaloneFramePlugin};
 use crate::menu_focus::{
-    Closer, Dir, MenuAct, MenuFocus, MenuFocusPlugin, MenuHand, MenuPress, MenuScroll, MenuTarget,
-    MenuTargets, MenuWindows, Neighbour, OpenWindow, ScrollBy, TargetId, TargetKey, WindowTraits,
+    Closer, Dir, MenuAct, MenuFocus, MenuFocusPlugin, MenuFocusSettings, MenuHand, MenuPress,
+    MenuScroll, MenuTarget, MenuTargets, MenuWindows, Neighbour, OpenWindow, ScrollBy, TargetId,
+    TargetKey, WindowTraits,
 };
 use builds::{Builds, Changes, Found, Progress, Release};
 
@@ -115,6 +116,15 @@ fn shows_addons(addons: Option<&AddonCatalog>) -> bool {
     addons.is_none_or(|a| !a.entries.is_empty() || !a.notices.is_empty())
 }
 
+/// The player's settings for menus on a gamepad. The launcher always works
+/// with one, because it is not part of the game that the switch is about.
+fn pad_settings(saved: &input::options::GamepadMenus) -> MenuFocusSettings {
+    MenuFocusSettings {
+        enabled: true,
+        ..crate::flash::preferences_ui::menu_focus_settings(saved)
+    }
+}
+
 /// Shows the launcher, then starts the game if Play was pressed.
 pub(crate) fn run() {
     let see_through = see_through();
@@ -150,6 +160,7 @@ pub(crate) fn run() {
         }),
         ..default()
     }))
+    .insert_resource(pad_settings(&crate::config::load_gameplay().gamepad_menus))
     .add_plugins((
         StandaloneFramePlugin,
         crate::window_brand::WindowBrandPlugin,
@@ -1561,6 +1572,19 @@ mod tests {
             part.expect("it is there").target.actions.click.is_some()
         };
         assert!(click("play") && !click("check"));
+    }
+
+    #[test]
+    fn the_launcher_has_the_saved_gamepad_settings() {
+        let saved = input::options::GamepadMenus {
+            enabled: false,
+            swap_a_and_b: true,
+            repeat_speed: 20.0,
+            ..Default::default()
+        };
+        let used = pad_settings(&saved);
+        assert!(used.enabled && used.swap_a_and_b);
+        assert_eq!(used.repeat_speed, 20.0);
     }
 
     #[test]
