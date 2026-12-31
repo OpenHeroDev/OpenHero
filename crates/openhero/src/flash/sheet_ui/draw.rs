@@ -15,9 +15,11 @@ use super::super::kit::{Left, Middle, Paint, Parent, Right, Tip};
 use super::super::outfitter::{OUTFIT_TO_GEAR, Outfits};
 use super::super::ui_theme::{self, ButtonKind};
 use super::data::{self, Detail};
+use super::focus;
 use super::layout as at;
 use super::{Action, Edge, Floating, List, SheetRoot, SheetState, Side, Tab, Typing, Wheel};
 use crate::charselect::{LoadoutState, MAX_LOADOUT_SLOTS, OPEN_LOADOUT_SLOTS};
+use crate::menu_focus::{Axis, MenuList, MenuTarget, TargetId};
 use crate::portrait::VirtualRoomState;
 use crate::taxi::credits_text;
 
@@ -54,6 +56,10 @@ pub(super) struct View<'a> {
     pub standing: Option<(Standing, i64, i64)>,
     pub loadouts: LoadoutState,
     pub companion: CompanionHudState,
+    /// A vendor is open, so a right click sells what is in the bag.
+    pub vendor: bool,
+    /// The gamepad has the pointer, so a tooltip names no mouse button.
+    pub pad: bool,
     pub paint: Paint,
 }
 
@@ -188,6 +194,8 @@ impl View<'_> {
             self.loadouts,
             self.companion
         );
+        // The names of what the gamepad's buttons do are part of the drawing.
+        let _ = write!(h, "{}{}", s.land_side, self.vendor);
         let _ = write!(
             h,
             "{:?}{:?}{}{}",
@@ -255,6 +263,13 @@ impl View<'_> {
         ));
     }
 
+    /// Makes a part that is already there a target of the menu focus.
+    fn aim(&self, to: &mut Parent, part: Entity, target: Option<MenuTarget>) {
+        if let Some(target) = target {
+            to.commands_mut().entity(part).insert(target);
+        }
+    }
+
     /// A small square button with a picture, its middle at `x`, `y`.
     fn icon_button(
         &self,
@@ -273,7 +288,7 @@ impl View<'_> {
         } else {
             ui_theme::BORDER_PANEL
         };
-        to.spawn((
+        let mut made = to.spawn((
             action,
             Edge(edge),
             Node {
@@ -285,8 +300,11 @@ impl View<'_> {
             },
             BackgroundColor(if on { ui_theme::PILL_ACTIVE_BG } else { WELL }),
             BorderColor::all(edge),
-        ))
-        .with_children(|b| {
+        ));
+        if let Some(target) = self.icon_target(action) {
+            made.insert(target);
+        }
+        made.with_children(|b| {
             if !label.is_empty() {
                 b.spawn((
                     Text::new(label),
@@ -333,6 +351,9 @@ impl View<'_> {
         ));
         if on {
             made.insert((Edge(border), ui_theme::button_gradient(kind)));
+            if let Some(target) = self.button_target(action) {
+                made.insert(target);
+            }
         }
         made.with_children(|b| {
             b.spawn((
@@ -371,8 +392,8 @@ impl View<'_> {
         alpha: f32,
         count: Option<u32>,
         action: Action,
-    ) {
-        to.spawn((
+    ) -> Entity {
+        let mut made = to.spawn((
             action,
             Edge(ring),
             Node {
@@ -382,8 +403,11 @@ impl View<'_> {
             },
             BackgroundColor(WELL),
             BorderColor::all(ring),
-        ))
-        .with_children(|s| {
+        ));
+        if let Some(target) = self.slot_target(action) {
+            made.insert(target);
+        }
+        made.with_children(|s| {
             if let Some(Some(picture)) = self.state.icons.get(icon) {
                 s.spawn((
                     ImageNode::new(picture.clone()).with_color(Color::srgba(1.0, 1.0, 1.0, alpha)),
@@ -412,6 +436,7 @@ impl View<'_> {
                 ));
             }
         });
+        made.id()
     }
 
     fn item_slot(&self, to: &mut Parent, place: (f32, f32), item: &ItemEntry, action: Action) {
@@ -437,8 +462,16 @@ impl View<'_> {
         rows: usize,
     ) {
         let last = len.saturating_sub(rows);
+        let first = self.state.first(list).min(last);
         to.spawn((
             Wheel(list, last),
+            MenuList {
+                window: self.window().into(),
+                list: list.name().into(),
+                axis: Axis::Down,
+                before: first > 0,
+                after: first < last,
+            },
             self.place(area.0, area.1, area.2, area.3),
         ));
         if last == 0 {
@@ -446,6 +479,8 @@ impl View<'_> {
         }
         to.spawn((
             Action::Track(list),
+            // The D-pad and the right stick already scroll the list.
+            MenuTarget::new(self.window(), TargetId::of("track", list.name())).ignored(),
             Node {
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::MAX,
@@ -456,7 +491,7 @@ impl View<'_> {
         ))
         .with_children(|t| {
             let size = rows as f32 / len as f32;
-            let first = self.state.first(list).min(last) as f32 / last as f32;
+            let first = first as f32 / last as f32;
             t.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -486,7 +521,7 @@ impl View<'_> {
         action: Action,
     ) {
         let (bg, border) = ui_theme::input_colors(on);
-        to.spawn((
+        let mut made = to.spawn((
             action,
             Node {
                 border: UiRect::all(Val::Px(1.0)),
@@ -496,6 +531,9 @@ impl View<'_> {
             BackgroundColor(bg),
             BorderColor::all(border),
         ));
+        if let Some(target) = self.target(action) {
+            made.insert(target);
+        }
         let shown = if on {
             format!("{text}|")
         } else {
@@ -514,7 +552,7 @@ impl View<'_> {
 
     fn check(&self, to: &mut Parent, y: f32, lines: &[&str], on: bool, action: Action) {
         let missing = matches!(action, Action::Missing(_));
-        to.spawn((
+        let mut made = to.spawn((
             action,
             Edge(ui_theme::BORDER_PANEL),
             Node {
@@ -524,8 +562,11 @@ impl View<'_> {
             },
             BackgroundColor(WELL),
             BorderColor::all(ui_theme::BORDER_PANEL),
-        ))
-        .with_children(|c| {
+        ));
+        if let Some(target) = self.target(action) {
+            made.insert(target);
+        }
+        made.with_children(|c| {
             if on {
                 c.spawn((
                     Node {
@@ -599,10 +640,7 @@ impl View<'_> {
         } else {
             self.side(root);
         }
-        if self.state.which == super::Which::Character
-            && self.state.details
-            && matches!(self.state.tab, Tab::Gear)
-        {
+        if self.shows_details() {
             self.details(root);
         }
     }
@@ -653,6 +691,9 @@ impl View<'_> {
             made.insert(ui_theme::pill_active_gradient());
         } else if !off {
             made.insert(Edge(border));
+        }
+        if let Some(target) = self.target(action) {
+            made.insert(target);
         }
         made.with_children(|b| {
             let (font, size) = if big {
@@ -740,8 +781,15 @@ impl View<'_> {
 
     fn preview(&self, to: &mut Parent) {
         let [x, y, w, h] = at::PREVIEW;
+        let target = MenuTarget::new(self.window(), "preview").no_click();
         to.spawn((
             Action::Preview,
+            // The Details list lies over its middle.
+            if self.shows_details() {
+                target.ignored()
+            } else {
+                target
+            },
             Node {
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
@@ -798,6 +846,7 @@ impl View<'_> {
         {
             to.spawn((
                 Action::Number(i as u8),
+                self.number_target(i as u8),
                 self.place(x - 85.0, y - 14.0, 170.0, 50.0),
             ));
             self.write(
@@ -829,6 +878,7 @@ impl View<'_> {
         let centre = Vec2::new(at::STATS_MIDDLE, 682.0);
         to.spawn((
             Action::Alignment,
+            MenuTarget::new(self.window(), "alignment").no_click(),
             self.place(centre.x - 66.0, 616.0, 132.0, 156.0),
         ));
         let tier = standing.tier_id;
@@ -884,15 +934,17 @@ impl View<'_> {
     fn gear_slot(&self, to: &mut Parent, (slot, x, y): (u8, f32, f32)) {
         match &self.inventory.equipped[usize::from(slot) - 1] {
             Some(item) => self.item_slot(to, (x, y), item, Action::Gear(slot)),
-            None => self.slot(
-                to,
-                (x, y),
-                empty_slot(slot),
-                SLOT_EDGE,
-                0.8,
-                None,
-                Action::Gear(slot),
-            ),
+            None => {
+                self.slot(
+                    to,
+                    (x, y),
+                    empty_slot(slot),
+                    SLOT_EDGE,
+                    0.8,
+                    None,
+                    Action::Gear(slot),
+                );
+            }
         }
     }
 
@@ -958,6 +1010,7 @@ impl View<'_> {
         let x = at::GEAR_MIDDLE;
         to.spawn((
             Action::Number(3),
+            self.number_target(3),
             Node {
                 border: UiRect::vertical(Val::Px(1.0)),
                 border_radius: BorderRadius::MAX,
@@ -1027,9 +1080,11 @@ impl View<'_> {
                     self.slot(to, (x, y), &s.icon, ring, 1.0, None, action);
                 }
                 // The gear shows through an empty slot of the outfit.
-                (None, Some(i)) => self.slot(to, (x, y), &i.icon, SLOT_EDGE, DIM, None, action),
+                (None, Some(i)) => {
+                    self.slot(to, (x, y), &i.icon, SLOT_EDGE, DIM, None, action);
+                }
                 (None, None) => {
-                    self.slot(to, (x, y), empty_slot(gear), SLOT_EDGE, 0.8, None, action)
+                    self.slot(to, (x, y), empty_slot(gear), SLOT_EDGE, 0.8, None, action);
                 }
             }
         }
@@ -1134,7 +1189,8 @@ impl View<'_> {
             let id = place as u32 + 1;
             let active = outfits.active == id;
             let locked = id > outfits.unlocked;
-            to.spawn((
+            let typing = self.state.typing == Typing::Outfit(id);
+            let row = to.spawn((
                 if locked {
                     Action::AddOutfit
                 } else {
@@ -1151,6 +1207,11 @@ impl View<'_> {
                 }),
                 BorderColor::all(ui_theme::BORDER_SUBTLE),
             ));
+            let row = row.id();
+            // The text box covers the row's middle and stands for it.
+            if !typing {
+                self.aim(to, row, Some(self.outfit_target(id, locked)));
+            }
             if locked {
                 self.write(
                     to,
@@ -1168,10 +1229,12 @@ impl View<'_> {
             let star = if outfit.favorite { "star.on" } else { "star" };
             to.spawn((
                 Action::OutfitStar(id),
+                self.button_in("outfit_star", id, "Favorite")
+                    .in_list("outfit_stars"),
                 self.place(24.0, y - 11.0, 22.0, 22.0),
             ));
             self.sprite(to, star, (35.0, y, 18.0, 18.0), 1.0);
-            if self.state.typing == Typing::Outfit(id) {
+            if typing {
                 self.input(
                     to,
                     (50.0, y, 186.0),
@@ -1192,13 +1255,18 @@ impl View<'_> {
                 self.write(to, (52.0, y, 186.0), Left, name, 14.0, tone, false);
             }
             if active {
-                to.spawn((
+                let pencil = to.spawn((
                     Action::OutfitName(id),
                     self.place(241.0, y - 11.0, 20.0, 22.0),
                 ));
+                let pencil = pencil.id();
+                if !typing {
+                    self.aim(to, pencil, self.target(Action::OutfitName(id)));
+                }
                 self.sprite(to, "pencil", (251.0, y, 17.0, 17.0), 1.0);
                 to.spawn((
                     Action::OutfitCopy(id),
+                    self.button_in("outfit_copy", id, "Copy look here"),
                     self.place(263.0, y - 11.0, 21.0, 22.0),
                 ));
                 self.sprite(to, "copy", (274.0, y, 15.0, 15.0), 1.0);
@@ -1232,7 +1300,11 @@ impl View<'_> {
                 Action::Style(style.id)
             };
             self.radio(to, 755.0, y, style.active, action);
-            to.spawn((action, self.place(775.0, y - 17.0, 230.0, 34.0)));
+            to.spawn((
+                action,
+                self.style_target(style.id, style.active),
+                self.place(775.0, y - 17.0, 230.0, 34.0),
+            ));
             let name = style.name.to_uppercase();
             self.text(to, 785.0, y, name, 15.5, ui_theme::TEXT_PRIMARY);
             y += 46.0;
@@ -1293,7 +1365,11 @@ impl View<'_> {
             } else {
                 Action::Discipline(d.id)
             };
-            to.spawn((action, self.place(775.0, y - 32.0, 235.0, 64.0)));
+            to.spawn((
+                action,
+                self.discipline_target(d.id, d.active),
+                self.place(775.0, y - 32.0, 235.0, 64.0),
+            ));
             self.radio(to, 755.0, y, d.active, action);
             self.sprite(to, role_sprite(d.role), (791.0, y, 36.0, 36.0), alpha);
             let tone = ui_theme::TEXT_PRIMARY.with_alpha(alpha);
@@ -1339,6 +1415,7 @@ impl View<'_> {
         action: Action,
         picked: bool,
         reached: bool,
+        target: MenuTarget,
     ) {
         let icon = self
             .state
@@ -1355,7 +1432,9 @@ impl View<'_> {
             (true, false) => 0.55,
             (true, true) => 1.0,
         };
-        self.slot(to, (x, y - at::SLOT * 0.5), icon, ring, alpha, None, action);
+        let place = (x, y - at::SLOT * 0.5);
+        let slot = self.slot(to, place, icon, ring, alpha, None, action);
+        self.aim(to, slot, Some(target));
     }
 
     fn tree(&self, to: &mut Parent) {
@@ -1365,6 +1444,9 @@ impl View<'_> {
         let rows = &styles.sheet.tree;
         let pitch = at::tree_pitch(rows.len());
         let middle = |row: usize| at::TREE_TOP + pitch * row as f32;
+        let all: Vec<data::TreePlaces> = (0..rows.len())
+            .map(|n| data::tree_places(styles, n))
+            .collect();
         for (n, row) in rows.iter().enumerate() {
             let y = middle(n);
             let reached = i64::from(self.level) >= row.level;
@@ -1390,7 +1472,7 @@ impl View<'_> {
                 },
                 BorderColor::all(FAINT),
             ));
-            let places = data::tree_places(styles, n);
+            let places = all[n];
             // A choice changes the ability its row is tied to, under it.
             if let Some(tied) = tied_to(styles, n) {
                 let (x, column) = (1380.5, tied.1);
@@ -1410,8 +1492,10 @@ impl View<'_> {
             for (column, id) in places.columns.iter().enumerate() {
                 let Some(id) = *id else { continue };
                 let x = at::TREE_CHOICES[column];
+                let target = |choice| self.tree_target(&all, (n, column), choice);
                 if row.choices.is_empty() {
-                    self.tree_slot(to, x, y, id, Action::TreeAbility(id), true, reached);
+                    let action = Action::TreeAbility(id);
+                    self.tree_slot(to, x, y, id, action, true, reached, target(false));
                 } else {
                     let action = if reached {
                         Action::Choice {
@@ -1421,7 +1505,8 @@ impl View<'_> {
                     } else {
                         Action::TreeAbility(id)
                     };
-                    self.tree_slot(to, x, y, id, action, row.picked == column, reached);
+                    let picked = row.picked == column;
+                    self.tree_slot(to, x, y, id, action, picked, reached, target(reached));
                 }
             }
             if let Some(id) = places.right {
@@ -1434,6 +1519,7 @@ impl View<'_> {
                     Action::TreeAbility(id),
                     true,
                     reached,
+                    self.tree_target(&all, (n, focus::TREE_RIGHT), false),
                 );
             }
         }
@@ -1505,7 +1591,11 @@ impl View<'_> {
             let y = 122.0 + 60.0 * n as f32;
             let a = &slot.ability;
             let action = Action::Ability(slot.id);
-            to.spawn((action, self.place(1062.0, y, 450.0, at::SLOT)));
+            to.spawn((
+                action,
+                self.ability_target(slot, n == 0),
+                self.place(1062.0, y, 450.0, at::SLOT),
+            ));
             self.slot(
                 to,
                 (1062.0, y),
@@ -1586,6 +1676,9 @@ impl View<'_> {
                     action,
                     true,
                     reached,
+                    MenuTarget::new(self.window(), TargetId::of("pick", n))
+                        .in_list("picks")
+                        .no_click(),
                 );
             }
         }
@@ -1622,7 +1715,8 @@ impl View<'_> {
             } else {
                 ui_theme::BORDER_SUBTLE
             };
-            to.spawn((
+            let typing = self.state.typing == Typing::Loadout(n);
+            let row = to.spawn((
                 match (saved, open) {
                     (Some(_), _) => Action::Loadout(n),
                     (None, true) => Action::NewLoadout,
@@ -1641,6 +1735,10 @@ impl View<'_> {
                 }),
                 BorderColor::all(edge),
             ));
+            let row = row.id();
+            if !typing {
+                self.aim(to, row, Some(self.loadout_target(n, saved.is_some(), open)));
+            }
             let Some(saved) = saved else {
                 let (text, tone) = if open {
                     ("+  NEW LOADOUT", ui_theme::TEXT_COUNT)
@@ -1650,7 +1748,7 @@ impl View<'_> {
                 self.text(to, 720.0, y, text, 14.0, tone);
                 continue;
             };
-            if self.state.typing == Typing::Loadout(n) {
+            if typing {
                 self.input(
                     to,
                     (712.0, y - 9.0, 230.0),
@@ -1682,14 +1780,19 @@ impl View<'_> {
                 ui_theme::TEXT_COUNT,
                 false,
             );
-            to.spawn((
+            let pencil = to.spawn((
                 Action::LoadoutName(n),
                 self.place(955.0, y - 12.0, 24.0, 24.0),
             ));
+            let pencil = pencil.id();
+            if !typing {
+                self.aim(to, pencil, self.target(Action::LoadoutName(n)));
+            }
             self.sprite(to, "pencil", (967.0, y, 18.0, 18.0), 1.0);
             if !active {
                 to.spawn((
                     Action::LoadoutCopy(n),
+                    self.button_in("loadout_copy", n, "Copy active loadout here"),
                     self.place(983.0, y - 12.0, 24.0, 24.0),
                 ));
                 self.sprite(to, "copy", (995.0, y, 16.0, 16.0), 1.0);
@@ -1747,15 +1850,12 @@ impl View<'_> {
             let (icon, ring) = item.map_or((empty_slot(slot), SLOT_EDGE), |i| {
                 (i.icon.as_str(), data::quality_colour(i.quality))
             });
-            self.slot(
-                to,
-                (x, y),
-                icon,
-                ring,
-                0.8,
-                None,
-                Action::Missing("Companion gear"),
-            );
+            let action = Action::Missing("Companion gear");
+            let part = self.slot(to, (x, y), icon, ring, 0.8, None, action);
+            let target = MenuTarget::new(self.window(), TargetId::of("companion_gear", slot))
+                .in_list(focus::gear_list(slot))
+                .no_click();
+            self.aim(to, part, Some(target));
         }
         self.heading(to, x, 500.0, "ROLE");
         for (role, label, x) in [(2, "HEAL", 725.0), (3, "TANK", 807.0), (4, "DAMAGE", 889.0)] {
@@ -1863,15 +1963,17 @@ impl View<'_> {
                 let action = Action::Bag(place as u32 + 1);
                 match &bag.bag[place] {
                     Some(item) => self.item_slot(to, (p.x, p.y), item, action),
-                    None => self.slot(
-                        to,
-                        (p.x, p.y),
-                        "",
-                        SLOT_EDGE.with_alpha(0.4),
-                        1.0,
-                        None,
-                        action,
-                    ),
+                    None => {
+                        self.slot(
+                            to,
+                            (p.x, p.y),
+                            "",
+                            SLOT_EDGE.with_alpha(0.4),
+                            1.0,
+                            None,
+                            action,
+                        );
+                    }
                 }
             },
         );
@@ -1897,7 +1999,11 @@ impl View<'_> {
             ("bag.packs", "Packs", 1224.0),
         ] {
             let action = Action::Missing(label);
-            to.spawn((action, self.place(x - 15.0, 57.0, 30.0, 30.0)));
+            to.spawn((
+                action,
+                self.missing_target(label),
+                self.place(x - 15.0, 57.0, 30.0, 30.0),
+            ));
             self.sprite(to, sprite, (x, 72.0, 27.0, 27.0), DIM);
         }
         self.sort(to);
@@ -1908,6 +2014,7 @@ impl View<'_> {
         let open = self.state.sort_menu;
         to.spawn((
             Action::SortMenu,
+            MenuTarget::new(self.window(), "sort_by").click("Sort"),
             Edge(ui_theme::BORDER_PANEL),
             Node {
                 border: UiRect::all(Val::Px(1.0)),
@@ -1961,6 +2068,7 @@ impl View<'_> {
             let y = 88.0 + h * n as f32;
             to.spawn((
                 Action::Sort(order),
+                focus::sort_target(order),
                 Edge(ui_theme::BORDER_SUBTLE),
                 Node {
                     border: UiRect::bottom(Val::Px(1.0)),
@@ -2019,6 +2127,10 @@ impl View<'_> {
         self.scroll(to, List::Currency, bar, area, list.len(), at::CURRENCY_ROWS);
         for (n, c) in list.iter().skip(first).take(at::CURRENCY_ROWS).enumerate() {
             let y = 60.0 + 72.0 * n as f32;
+            to.spawn((
+                self.row_target("currency", c.id, n == 0),
+                self.place(1062.0, y, 456.0, 61.0),
+            ));
             self.slot(
                 to,
                 (1062.0, y),
@@ -2114,6 +2226,10 @@ impl View<'_> {
         self.scroll(to, List::Details, bar, area, rows.len(), at::DETAIL_ROWS);
         for (n, row) in rows.iter().skip(first).take(at::DETAIL_ROWS).enumerate() {
             let y = y + 57.0 + 30.0 * n as f32;
+            to.spawn((
+                self.detail_target(first + n),
+                self.place(x + 10.0, y - 14.0, w - 40.0, 28.0),
+            ));
             match row {
                 Detail::Heading(name) => {
                     self.text(to, x + 14.0, y, *name, 14.5, ui_theme::TEXT_HEADER_GOLD);
@@ -2151,10 +2267,17 @@ impl View<'_> {
                     (None, true) => "Right-click to use",
                     _ => "",
                 };
-                data::item_tip(item, self.inventory, hint)
+                let mut tip = data::item_tip(item, self.inventory, self.mouse_hint(hint));
+                if self.state.compare == Some(item.id) {
+                    tip.lines.extend(focus::worn_lines(item, self.inventory));
+                }
+                tip
             }
             Action::Gear(slot) => match &self.inventory.equipped[usize::from(slot) - 1] {
-                Some(item) => data::item_tip(item, self.inventory, "Right-click to unequip"),
+                Some(item) => {
+                    let hint = self.mouse_hint("Right-click to unequip");
+                    data::item_tip(item, self.inventory, hint)
+                }
                 None => Tip::plain(flash_hud::ext::gets_item::slot_display_name(slot), ""),
             },
             Action::Mission(id) => {
@@ -2172,7 +2295,14 @@ impl View<'_> {
                 {
                     Some(s) => Tip {
                         colour: data::quality_colour(s.quality),
-                        ..Tip::plain(s.name, format!("{name}. Right-click to remove this look."))
+                        ..Tip::plain(
+                            s.name,
+                            format!(
+                                "{name}. {}",
+                                self.mouse_hint("Right-click to remove this look.")
+                            )
+                            .trim_end(),
+                        )
                     },
                     None => Tip::plain(name, "Drag an item here to wear its look."),
                 }
@@ -2207,6 +2337,7 @@ impl View<'_> {
                     _ => "",
                 };
                 let cooldown = f64::from(a.cooldown);
+                let hint = self.mouse_hint(hint);
                 data::ability_tip(&a.name, &a.description, a.passive, cooldown, hint)
             }
             Action::Ability(id) => {
@@ -2216,6 +2347,7 @@ impl View<'_> {
                 } else {
                     "Drag to a quickbar"
                 };
+                let hint = self.mouse_hint(hint);
                 data::ability_tip(&a.name, &a.description, a.is_passive, a.cooldown, hint)
             }
             Action::AddOutfit => {

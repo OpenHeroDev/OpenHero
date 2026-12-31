@@ -52,7 +52,7 @@ pub mod preferences_ui;
 mod render;
 pub(crate) mod saber_bench;
 mod script_items;
-mod sheet_ui;
+pub(crate) mod sheet_ui;
 mod sync;
 mod tactical_layout;
 mod tactical_picker;

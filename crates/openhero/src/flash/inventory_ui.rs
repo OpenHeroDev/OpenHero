@@ -83,7 +83,7 @@ pub(crate) enum UseItemOutcome {
     },
 }
 
-fn slot_matches(item_slot: u8, target_slot: u8) -> bool {
+pub(super) fn slot_matches(item_slot: u8, target_slot: u8) -> bool {
     use flash_hud::hsl_enums as e;
     if item_slot == target_slot {
         return true;

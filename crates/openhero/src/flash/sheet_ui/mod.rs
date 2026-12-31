@@ -8,6 +8,7 @@
 
 pub(super) mod data;
 mod draw;
+mod focus;
 mod layout;
 
 use std::collections::HashMap;
@@ -15,7 +16,6 @@ use std::time::{Duration, Instant};
 
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, ComputedStackIndex, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
@@ -28,8 +28,11 @@ use super::kit::{self, Paint, Tip};
 use super::outfitter::Outfits;
 use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{Feed, Overlay, game_windows, ui_theme};
+use crate::menu_focus::{MenuAct, MenuHand, ScrollBy, TargetId, WindowTraits};
 use crate::portrait::VirtualRoomState;
 use data::{Styles, StylesKey};
+#[allow(unused_imports)]
+pub(crate) use focus::{QUICKBAR_ID, RowOption, SheetOptions, options_for, perform};
 pub(crate) use layout::STRIP_INSETS;
 
 /// The frames' custom menu ids.
@@ -282,6 +285,12 @@ pub(crate) struct SheetState {
     /// Where the button went down on an icon.
     pressed: Option<(Drag, Vec2)>,
     drag: Option<Drag>,
+    /// The drag began with the gamepad.
+    pad_drag: bool,
+    /// The panel on the right was turned last, so the menu focus starts there.
+    land_side: bool,
+    /// The bag item whose tooltip also shows what is worn in its place.
+    compare: Option<u32>,
     dropped_on_hud: Option<Instant>,
     /// The bag slot under the mouse, for a drag that began in another window.
     pub(super) bag_slot: Option<u32>,
@@ -390,9 +399,9 @@ pub(crate) struct Nodes<'w, 's> {
 /// What the player's hands do this frame.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Hands<'w, 's> {
-    mouse: Res<'w, ButtonInput<MouseButton>>,
+    /// The mouse, or the gamepad's pointer.
+    hand: MenuHand<'w, 's>,
     keys: Res<'w, ButtonInput<KeyCode>>,
-    wheel: Res<'w, AccumulatedMouseScroll>,
     typed: MessageReader<'w, 's, KeyboardInput>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
 }
@@ -405,6 +414,7 @@ pub(crate) struct Facts<'w> {
     install: Option<Res<'w, viewer::SharedInstall>>,
     catalog: Option<Res<'w, viewer::SharedCatalog>>,
     ui_scale: Res<'w, UiScale>,
+    vendor: Option<Res<'w, super::vendor::VendorSession>>,
     font: Option<Res<'w, super::GameUiFont>>,
     bold: Option<Res<'w, super::render::GameUiFontBold>>,
 }
@@ -424,6 +434,7 @@ pub(super) fn update(
     facts: Facts,
     mut nodes: Nodes,
     mut hands: Hands,
+    mut menus: focus::Menus,
     mut rust_frames: ResMut<RustWindowFrames>,
     mut last_hot: Local<Option<Action>>,
 ) {
@@ -480,9 +491,13 @@ pub(super) fn update(
         state.search.clear();
         state.first.clear();
         state.bag_slot = None;
+        state.compare = None;
     }
     if !open {
         hands.typed.clear();
+        menus.presses.clear();
+        menus.scrolls.clear();
+        menus.show_sort_list(false);
         return;
     }
     let (Some(install), Ok(window)) = (facts.install.as_deref(), hands.windows.single()) else {
@@ -497,6 +512,7 @@ pub(super) fn update(
         state.drawn = 0;
         state.tab = Tab::Gear;
         state.side = Side::Bag;
+        state.land_side = which == Which::Inventory;
     }
     if std::mem::take(&mut o.sheet_styles_wanted) {
         state.tab = Tab::Styles;
@@ -521,6 +537,9 @@ pub(super) fn update(
         }
         state.let_go(&mut commands, o);
         hands.typed.clear();
+        menus.presses.clear();
+        menus.scrolls.clear();
+        menus.show_sort_list(false);
         return;
     };
     if let Ok((mut node, mut shown, mut z)) = nodes.root.get_mut(root) {
@@ -564,24 +583,89 @@ pub(super) fn update(
     }
 
     // --- What the player does ---
-    let cursor = window.physical_cursor_position();
+    // What the bumpers, the triggers and B ask for on the gamepad.
+    for press in menus.presses.read() {
+        if press.is_for(focus::SORT_ID) && press.act == MenuAct::Close {
+            state.sort_menu = false;
+        }
+        if !press.is_for(which.id()) {
+            continue;
+        }
+        let action = match press.act {
+            MenuAct::LeaveText => {
+                state.typing = Typing::Nothing;
+                None
+            }
+            MenuAct::TargetCancel if state.details => {
+                if let Some(focus) = menus.focus.as_deref_mut() {
+                    focus.go_to(crate::menu_focus::TargetKey {
+                        window: which.id().into(),
+                        id: "details_button".into(),
+                    });
+                }
+                Some(Action::Details)
+            }
+            turn => focus::turn(state, turn, o.thread.companion_state().active),
+        };
+        if let Some(action) = action {
+            // As a click beside the text box does.
+            state.typing = Typing::Nothing;
+            act(
+                action,
+                state,
+                o,
+                &mut game,
+                &outfits,
+                &inventory,
+                room.as_deref_mut(),
+            );
+        }
+    }
+    let cursor = hands.hand.cursor_physical();
+    let left = MouseButton::Left;
+    let left_pressed = hands.hand.just_pressed(left);
+    let left_down = hands.hand.pressed(left);
     let over = |node: &ComputedNode, at: &UiGlobalTransform| {
         cursor.is_some_and(|c| node.contains_point(*at, c))
     };
     // The window on top there, of those that are not Flash.
-    let top = game_windows::cursor_part(window)
-        .and_then(|at| game_windows::on_top(o, &rust_frames, stage, at));
+    let part = (hands.hand.cursor_logical()).map(|at| game_windows::part_at(window, at));
+    let on_top = |o: &Overlay, frames: &RustWindowFrames| {
+        part.and_then(|at| game_windows::on_top(o, frames, stage, at))
+    };
+    let mut top = on_top(o, &rust_frames);
+    if menus.is_in(which) && top.is_some_and(|id| id != which.id()) {
+        // The focus went to a part that another window hides.
+        o.windows.set_focused(which.id(), true);
+        rust_frames.bring_to_front(which.id());
+        top = on_top(o, &rust_frames);
+    }
+    let elsewhere = menus.is_elsewhere(which);
     let hovered = nodes
         .actions
         .iter()
-        .filter(|(_, node, at, _, _)| top == Some(which.id()) && over(node, at))
+        .filter(|(_, node, at, _, _)| !elsewhere && top == Some(which.id()) && over(node, at))
         .max_by_key(|(_, _, _, stack, _)| stack.0)
-        .map(|(entity, _, _, _, action)| (entity, *action));
+        .map(|(entity, node, at, _, action)| {
+            let place = Rect::from_center_size(at.translation, node.size());
+            (entity, *action, place)
+        });
     let hot = hovered.map(|h| h.1);
     if hot.is_some() && hot != *last_hot && !matches!(hot, Some(Action::Block)) {
         crate::ui_sound::request("play_gui_interface_rollover");
     }
     *last_hot = hot;
+    // Compare ends when the player looks at something else.
+    if !elsewhere
+        && let Some(action) = hot
+        && let Some(id) = state.compare
+    {
+        let looks = matches!(action, Action::Bag(slot)
+            if bag_item(&inventory, slot).is_some_and(|i| i.id == id));
+        if !looks {
+            state.compare = None;
+        }
+    }
     state.bag_slot = match hot {
         Some(Action::Bag(slot)) => Some(slot),
         _ => None,
@@ -595,8 +679,7 @@ pub(super) fn update(
         }));
     }
 
-    let left = MouseButton::Left;
-    if hands.mouse.just_pressed(left) {
+    if left_pressed {
         let named = hot.is_some_and(|a| {
             matches!(
                 a,
@@ -630,9 +713,18 @@ pub(super) fn update(
                 &inventory,
                 room.as_deref_mut(),
             );
+            if action == Action::Details {
+                // Into the list, or back to its button.
+                let id = if state.details {
+                    TargetId::of(List::Details.name(), state.first(List::Details))
+                } else {
+                    "details_button".into()
+                };
+                menus.go_to(which, id);
+            }
         }
     }
-    if hands.mouse.just_pressed(MouseButton::Right)
+    if hands.hand.just_pressed(MouseButton::Right)
         && state.drag.is_none()
         && let Some(action) = hot
     {
@@ -660,7 +752,7 @@ pub(super) fn update(
     // An icon comes along once the mouse has moved.
     if let (Some((drag, from)), Some(at)) = (&state.pressed, cursor)
         && state.drag.is_none()
-        && from.distance(at) > DRAG_START
+        && (from.distance(at) > DRAG_START || menus.is_carrying())
     {
         let drag = drag.clone();
         send(
@@ -669,14 +761,25 @@ pub(super) fn update(
             vec![number(drag.id), number(drag.from)],
         );
         state.drag = Some(drag);
+        state.pad_drag = menus.is_pad();
     }
-    if !hands.mouse.pressed(left) {
+    if !left_down {
         state.pressed = None;
         state.turning = None;
         state.tracking = None;
         state.held = None;
         if let Some(drag) = state.drag.take() {
-            drop_icon(&drag, hot, top, state, o);
+            match menus.landing(state.pad_drag) {
+                focus::Landing::Here { world } => drop_icon(&drag, hot, top, world, state, o),
+                focus::Landing::Quickbar(slot) if drag.from == con::CON_DRAGGER_ABILITY_PANEL => {
+                    send(
+                        o,
+                        "cmdDragIconEnd",
+                        vec![number(slot), number(con::CON_DRAGGER_QUICKBAR)],
+                    );
+                }
+                _ => send(o, "cmdDragIconClear", vec![]),
+            }
         }
     }
     o.sheet_drag = state.drag.is_some() || state.turning.is_some();
@@ -695,7 +798,29 @@ pub(super) fn update(
             state.held = Some((action, Instant::now() + HOLD_EVERY));
         }
     }
-    let notches = hands.wheel.delta.y;
+    let over_list = nodes.wheels.iter().any(|(n, at, w)| w.1 > 0 && over(n, at));
+    let has_preview = which == Which::Character && state.tab.has_preview();
+    if has_preview
+        && menus.is_in(which)
+        && let Some(action) = menus.view_moves()
+        && let Some(room) = room.as_deref_mut()
+        // Up and down scroll a list while the focus is in one.
+        && (matches!(action, Action::Turn(_)) || !over_list)
+    {
+        view_by(action, room);
+    }
+    for scroll in menus.scrolls.read() {
+        if let ScrollBy::Row { list, dir } = &scroll.by
+            && scroll.window == *which.id()
+            && let Some(list) = List::named(list)
+            && let Some((_, _, Wheel(_, last))) = nodes.wheels.iter().find(|(_, _, w)| w.0 == list)
+        {
+            let now = state.first(list).min(*last);
+            let next = now.saturating_add_signed(dir.sign() as isize);
+            state.first.insert(list, next.min(*last));
+        }
+    }
+    let notches = hands.hand.scroll().delta.y;
     if notches != 0.0 {
         let list = nodes.wheels.iter().find(|(n, at, _)| over(n, at));
         if let Some((_, _, Wheel(list, last))) = list {
@@ -781,6 +906,8 @@ pub(super) fn update(
         standing,
         loadouts,
         companion,
+        vendor: facts.vendor.as_deref().is_some_and(|v| v.open),
+        pad: menus.is_pad(),
         paint: Paint {
             scale,
             left: if which == Which::Character {
@@ -794,7 +921,7 @@ pub(super) fn update(
         },
     };
     let now = view.fingerprint();
-    let tip = (view.state.drag.is_none() && !hands.mouse.pressed(left))
+    let tip = (view.state.drag.is_none() && !left_down)
         .then(|| hot.and_then(|a| view.tip(a)))
         .flatten();
     let redraw = now != view.state.drawn;
@@ -815,17 +942,39 @@ pub(super) fn update(
             .with_children(|root| view.draw(root));
     }
 
-    // The tooltip and the dragged icon follow the mouse.
-    let at = cursor.map(|c| c / window.scale_factor() / ui);
+    // The page the focus is on, in the same frame that draws it.
+    let sort_list = view.state.sort_menu
+        && view.state.side == Side::Bag
+        && !(which == Which::Character && view.state.tab == Tab::Styles);
+    menus.show_sort_list(sort_list);
+    let traits = WindowTraits {
+        page: Some(focus::page(view.state).as_str().into()),
+        own_stick: has_preview && !over_list,
+        has_tabs: true,
+        has_pages: which == Which::Character,
+    };
+    menus.set_traits(which, traits);
+
+    // The tooltip and the dragged icon follow the mouse. For the gamepad the
+    // tooltip stands at a corner of the target.
+    let pixels = window.scale_factor() * ui;
+    let at = cursor.map(|c| c / pixels);
+    let tip_at = match hovered {
+        Some((_, _, place)) if menus.is_on_target() => {
+            let place = Rect::from_corners(place.min / pixels, place.max / pixels);
+            Some(focus::tip_point(place, logical))
+        }
+        _ => at,
+    };
     if view.state.tip.as_ref().map(|t| &t.0) != tip.as_ref() {
         if let Some((_, entity)) = view.state.tip.take() {
             commands.entity(entity).despawn();
         }
-        if let (Some(tip), Some(at)) = (tip, at) {
+        if let (Some(tip), Some(at)) = (tip, tip_at) {
             let entity = view.spawn_tip(&mut commands, Floating, &tip, at, logical);
             view.state.tip = Some((tip, entity));
         }
-    } else if let (Some((_, entity)), Some(at)) = (&view.state.tip, at)
+    } else if let (Some((_, entity)), Some(at)) = (&view.state.tip, tip_at)
         && let Ok(mut node) = nodes.floating.get_mut(*entity)
     {
         kit::place_tip(&mut node, at, logical);
@@ -907,11 +1056,13 @@ fn target(from: u32, hot: Option<Action>) -> Option<(u32, u32)> {
     }
 }
 
-/// The button came up with an icon in hand.
+/// The button came up with an icon in hand. Without `world`, a place outside
+/// every window is not the world, and the icon goes back.
 fn drop_icon(
     drag: &Drag,
     hot: Option<Action>,
     top: Option<&str>,
+    world: bool,
     state: &mut SheetState,
     o: &mut Overlay,
 ) {
@@ -924,7 +1075,7 @@ fn drop_icon(
             "cmdDragIconEnd",
             vec![number(-1.0), number(con::CON_DRAGGER_VENDOR_SALE)],
         );
-    } else if hot.is_some() || top.is_some() {
+    } else if hot.is_some() || top.is_some() || !world {
         send(o, "cmdDragIconClear", vec![]);
     } else if o.thread.cursor_over() {
         // The HUD's own dragger drops it on what is under the mouse.
@@ -995,9 +1146,16 @@ fn act(
         Action::Tab(tab) => {
             state.tab = tab;
             state.details = false;
+            state.land_side = false;
         }
-        Action::Side(side) => state.side = side,
-        Action::AbilityList(on) => state.ability_list = on,
+        Action::Side(side) => {
+            state.side = side;
+            state.land_side = true;
+        }
+        Action::AbilityList(on) => {
+            state.ability_list = on;
+            state.land_side = true;
+        }
         Action::SortMenu => state.sort_menu = !state.sort_menu,
         Action::Sort(order) => {
             state.sort_menu = false;
