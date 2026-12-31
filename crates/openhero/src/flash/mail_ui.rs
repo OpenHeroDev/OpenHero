@@ -321,9 +321,10 @@ pub(super) fn take_command(
             shown(|s| s.window = true);
             push_headers(&o.thread);
         }
-        // The inbox is tab 0. The others are for writing a letter.
+        // The inbox is tab 0, and the window names it 3 when the player turns
+        // back to it. The others are for writing a letter.
         "cmdViewingMailTab" => {
-            if letter == Some(0) {
+            if matches!(letter, Some(0 | 3)) {
                 push_headers(&o.thread);
             }
         }
