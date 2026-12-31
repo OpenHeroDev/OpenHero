@@ -1262,7 +1262,7 @@ impl PrototypeCatalog {
             install,
         };
         let spawner_fields = spawner_rows_fields_from(&source, spawner).ok()?;
-        let rows = entity_rows(&spawner_fields, spawner)?;
+        let rows = entity_rows(&source, &spawner_fields, spawner)?;
         rows.into_iter().find_map(|row| {
             let record_name = object_field(row, SPAWNED_FQN)
                 .and_then(as_text)
@@ -1379,14 +1379,114 @@ fn spawner_rows_fields_from(
 /// others follow in case the chosen one cannot be read. The roll comes from
 /// the spawner's place ([`Spawner::roll`]), so it is the same in every
 /// session and for every player. A placeable keeps its rows in order.
-pub fn entity_rows<'a>(fields: &'a [Field], spawner: &Spawner) -> Option<Vec<&'a Value>> {
+///
+/// In a flashpoint the chances choose among the rows of the story mode only
+/// ([`story_mode_rows`]), and the rows of the other modes come last.
+pub fn entity_rows<'a>(
+    source: &dyn PrototypeSource,
+    fields: &'a [Field],
+    spawner: &Spawner,
+) -> Option<Vec<&'a Value>> {
     let mut list = rows(field_in(fields, SPAWNER_ROWS)?);
-    if spawner.kind == SpawnerKind::Creature && list.len() > 1 {
-        const SOLO: i64 = 1;
-        let chosen = SpawnChances::from_fields(fields).choose(spawner.roll(), list.len(), SOLO);
-        list[..=chosen].rotate_right(1);
+    if spawner.kind != SpawnerKind::Creature || list.len() < 2 {
+        return Some(list);
     }
-    Some(list)
+    const SOLO: i64 = 1;
+    let mut chances = SpawnChances::from_fields(fields);
+    let Some(story) = story_mode_rows(source, &list, spawner) else {
+        let chosen = chances.choose(spawner.roll(), list.len(), SOLO);
+        list[..=chosen].rotate_right(1);
+        return Some(list);
+    };
+    // The rows of the other modes lose their weight, so the roll falls on the
+    // rest as their own weights share it.
+    let is_story = |at: usize| story.get(at).copied().unwrap_or(false);
+    drop_weights(&mut chances.weights, &[], is_story);
+    for set in &mut chances.sets {
+        drop_weights(&mut set.weights, &set.entities, is_story);
+    }
+    let chosen = Some(chances.choose(spawner.roll(), list.len(), SOLO))
+        .filter(|at| is_story(*at))
+        .or_else(|| story.iter().position(|story| *story))?;
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by_key(|at| (*at != chosen, !is_story(*at)));
+    Some(order.into_iter().map(|at| list[at]).collect())
+}
+
+/// Sets the weights of the entities that are not to be `kept` to 0. A weight
+/// belongs to the entity whose number, from 1, stands at the same place in
+/// `entities`, or to the entity at its own place when there is no number.
+fn drop_weights(weights: &mut [i64], entities: &[i64], kept: impl Fn(usize) -> bool) {
+    for (at, weight) in weights.iter_mut().enumerate() {
+        let entity = match entities.get(at) {
+            Some(number) => usize::try_from(*number)
+                .ok()
+                .and_then(|number| number.checked_sub(1)),
+            None => Some(at),
+        };
+        if !entity.is_some_and(&kept) {
+            *weight = 0;
+        }
+    }
+}
+
+/// Whether a spawner belongs to a flashpoint, by the `flashpoint` part of its
+/// record's name or of its encounter's. OpenHero plays every flashpoint in
+/// its story mode (`swtor_combat_data::level_sync::mode_of`).
+///
+/// The name is used because it goes wherever the spawner goes, so no reader
+/// can ask with the wrong area. In the install, every spawner placed in a
+/// flashpoint whose rows have NPCs of different levels has such a name.
+fn is_flashpoint_spawner(spawner: &Spawner) -> bool {
+    let named = |name: &str| {
+        name.split('.')
+            .any(|part| part.eq_ignore_ascii_case("flashpoint"))
+    };
+    named(&spawner.fqn) || spawner.encounter.as_ref().is_some_and(|e| named(&e.fqn))
+}
+
+/// Which of a flashpoint spawner's rows are for its story mode. `None` when
+/// the rows do not tell the modes apart, or outside flashpoints.
+///
+/// A flashpoint's spawner can list an NPC for each mode, and no field of a
+/// row says which mode it is for. The modes differ in the NPCs' levels, so
+/// the rows with the lowest level are taken for the story mode (inferred). A
+/// row whose NPC cannot be read, or has no level, is not compared.
+fn story_mode_rows(
+    source: &dyn PrototypeSource,
+    list: &[&Value],
+    spawner: &Spawner,
+) -> Option<Vec<bool>> {
+    if !is_flashpoint_spawner(spawner) {
+        return None;
+    }
+    let levels: Vec<Option<i64>> = list.iter().map(|row| row_level(source, row)).collect();
+    let lowest = levels.iter().flatten().min().copied()?;
+    let differ = levels.iter().flatten().any(|level| *level != lowest);
+    differ.then(|| levels.iter().map(|level| *level == Some(lowest)).collect())
+}
+
+/// The level the NPC a spawner's row names fights at: the highest its record
+/// gives, or the lowest when it gives no highest.
+fn row_level(source: &dyn PrototypeSource, row: &Value) -> Option<i64> {
+    use fmt_swtor::gom::known::{NPC_MAX_LEVEL, NPC_MIN_LEVEL};
+    const WANTED: [u64; 2] = [NPC_MAX_LEVEL, NPC_MIN_LEVEL];
+    let name = object_field(row, SPAWNED_FQN)
+        .and_then(as_text)
+        .filter(|name| name.starts_with("npc."))?;
+    let record = match object_field(row, SPAWNED_ID).and_then(as_id) {
+        Some(id) if id != 0 => source
+            .find_fields_by_id(id, &WANTED)
+            .or_else(|_| source.find_fields_by_name(name, &WANTED)),
+        _ => source.find_fields_by_name(name, &WANTED),
+    }
+    .ok()?;
+    WANTED
+        .into_iter()
+        .find_map(|id| match field_in(&record, id)? {
+            Value::Int(level) | Value::Enum(level) => Some(*level).filter(|level| *level > 0),
+            _ => None,
+        })
 }
 
 pub fn spawner_fields_from(
@@ -1428,7 +1528,7 @@ pub fn spawner_fields_from(
 /// for this place ([`entity_rows`]).
 pub fn spawner_script_from(source: &dyn PrototypeSource, spawner: &Spawner) -> Option<u64> {
     let fields = spawner_rows_fields_from(source, spawner).ok()?;
-    let rows = entity_rows(&fields, spawner)?;
+    let rows = entity_rows(source, &fields, spawner)?;
     let row = rows.first()?;
     object_field(row, fmt_swtor::gom::known::SPN_HYDRA_SCRIPT)
         .and_then(as_id)
@@ -1455,7 +1555,7 @@ pub fn spawned_records_from(
         )]);
     }
     let spawner_fields = spawner_rows_fields_from(source, spawner)?;
-    let rows = entity_rows(&spawner_fields, spawner)
+    let rows = entity_rows(source, &spawner_fields, spawner)
         .ok_or_else(|| "spawner has no spawn rows".to_string())?;
     let prefix = match spawner.kind {
         SpawnerKind::Creature => "npc.",
@@ -1640,7 +1740,7 @@ pub fn conversation_spec_for_spawner_from(
     spawner: &Spawner,
 ) -> Result<String, String> {
     let spawner_fields = spawner_rows_fields_from(source, spawner)?;
-    let rows = entity_rows(&spawner_fields, spawner)
+    let rows = entity_rows(source, &spawner_fields, spawner)
         .ok_or_else(|| "spawner has no spawn rows".to_string())?;
     let prefix = match spawner.kind {
         SpawnerKind::Creature => "npc.",
@@ -2031,6 +2131,146 @@ mod tests {
             seen.insert(name);
         }
         assert_eq!(seen.len(), 2);
+    }
+
+    /// A spawner `fqn` whose rows name NPCs of `levels`, with a weight each.
+    /// An NPC without a level has no record.
+    fn levels_source(fqn: &str, levels: &[(&str, Option<i64>, i64)]) -> MockSource {
+        use fmt_swtor::gom::known::NPC_MAX_LEVEL;
+        use fmt_swtor::gom::spawner::SPN_CHANCE_WEIGHTS;
+        let mut source = MockSource {
+            by_name: HashMap::new(),
+            by_id: HashMap::new(),
+        };
+        let (mut rows, mut weights) = (vec![], vec![]);
+        for (name, level, weight) in levels {
+            rows.push(Value::Object(vec![Field {
+                id: SPAWNED_FQN,
+                kind: 0,
+                value: Value::Str((*name).into()),
+            }]));
+            weights.push(Value::Int(*weight));
+            if let Some(level) = level {
+                let record = mk_fields(vec![(NPC_MAX_LEVEL, Value::Int(*level))]);
+                source.by_name.insert((*name).into(), record);
+            }
+        }
+        source.by_name.insert(
+            fqn.into(),
+            mk_fields(vec![
+                (SPAWNER_ROWS, Value::List(rows)),
+                (SPN_CHANCE_WEIGHTS, Value::List(weights)),
+            ]),
+        );
+        source
+    }
+
+    /// The NPCs that stand first at 40 places of the spawner.
+    fn stand_there(source: &MockSource, spawner: &Spawner) -> Vec<String> {
+        let mut spawner = spawner.clone();
+        (0..40)
+            .map(|x| {
+                spawner.position = [x as f32, 0.0, 0.0];
+                spawned_records_from(source, &spawner).unwrap()[0].0.clone()
+            })
+            .collect()
+    }
+
+    const IN_FLASHPOINT: &str = "spn.location.flashpoint.test.guard";
+    const ON_PLANET: &str = "spn.location.test.guard";
+
+    #[test]
+    fn a_flashpoint_posts_its_story_mode_enemies() {
+        let high = ("npc.high", Some(50), 99);
+        let low = ("npc.low", Some(10), 1);
+        for rows in [[high, low], [low, high]] {
+            let source = levels_source(IN_FLASHPOINT, &rows);
+            let spawner = mk_spawner(IN_FLASHPOINT, SpawnerKind::Creature, None);
+            assert!(
+                stand_there(&source, &spawner)
+                    .iter()
+                    .all(|n| n == "npc.low")
+            );
+            // The other mode's row still follows.
+            let records = spawned_records_from(&source, &spawner).unwrap();
+            assert_eq!(records.len(), 2);
+
+            // Elsewhere the chances choose, and nearly always the first.
+            let source = levels_source(ON_PLANET, &rows);
+            let spawner = mk_spawner(ON_PLANET, SpawnerKind::Creature, None);
+            let high = stand_there(&source, &spawner);
+            assert!(high.iter().filter(|n| *n == "npc.high").count() > 30);
+        }
+    }
+
+    #[test]
+    fn an_encounter_of_a_flashpoint_posts_its_story_mode_enemies() {
+        const ENCOUNTER: &str = "enc.location.flashpoint.test.group";
+        let rows = [("npc.high", Some(50), 99), ("npc.low", Some(10), 1)];
+        // The slot's own record need not name the flashpoint.
+        let mut source = levels_source(ON_PLANET, &rows);
+        let slots = Value::Map(vec![(Value::Str("A".into()), Value::Str(ON_PLANET.into()))]);
+        source.by_name.insert(
+            ENCOUNTER.into(),
+            mk_fields(vec![(ENCOUNTER_SPAWNERS, slots)]),
+        );
+        let slot = EncounterSlot {
+            fqn: ENCOUNTER.into(),
+            slot: "A".into(),
+        };
+        let spawner = mk_spawner(ENCOUNTER, SpawnerKind::Creature, Some(slot));
+        assert!(
+            stand_there(&source, &spawner)
+                .iter()
+                .all(|n| n == "npc.low")
+        );
+    }
+
+    #[test]
+    fn story_mode_enemies_of_one_level_share_the_roll() {
+        let spawner = mk_spawner(IN_FLASHPOINT, SpawnerKind::Creature, None);
+        // Equal levels: the same roll as anywhere else.
+        let even = [("npc.a", Some(10), 1), ("npc.b", Some(10), 1)];
+        let here = stand_there(&levels_source(IN_FLASHPOINT, &even), &spawner);
+        let chances = SpawnChances {
+            weights: vec![1, 1],
+            ..Default::default()
+        };
+        for (x, name) in here.iter().enumerate() {
+            let mut placed = spawner.clone();
+            placed.position = [x as f32, 0.0, 0.0];
+            let chosen = chances.choose(placed.roll(), 2, 1);
+            assert_eq!(name, even[chosen].0);
+        }
+        assert!(here.contains(&"npc.a".to_string()) && here.contains(&"npc.b".to_string()));
+
+        // Two of the lowest level: the chances choose between those.
+        let three = [
+            ("npc.a", Some(10), 1),
+            ("npc.high", Some(50), 98),
+            ("npc.b", Some(10), 1),
+        ];
+        let here = stand_there(&levels_source(IN_FLASHPOINT, &three), &spawner);
+        assert!(here.contains(&"npc.a".to_string()) && here.contains(&"npc.b".to_string()));
+        assert!(!here.contains(&"npc.high".to_string()));
+    }
+
+    #[test]
+    fn a_flashpoint_row_without_a_level_is_not_compared() {
+        let spawner = mk_spawner(IN_FLASHPOINT, SpawnerKind::Creature, None);
+        let all = |rows: &[(&str, Option<i64>, i64)], name: &str| {
+            let there = stand_there(&levels_source(IN_FLASHPOINT, rows), &spawner);
+            there.iter().all(|n| n == name)
+        };
+        let missing = ("npc.missing", None, 98);
+        let (high, low) = (("npc.high", Some(50), 1), ("npc.low", Some(10), 1));
+        assert!(all(&[missing, high, low], "npc.low"));
+        // One readable row is all there is, whatever its level.
+        assert!(all(&[missing, high], "npc.high"));
+        assert!(all(&[high], "npc.high"));
+        // Rows of no weight: the first of the lowest level.
+        let zero = [("npc.high", Some(50), 5), ("npc.low", Some(10), 0)];
+        assert!(all(&zero, "npc.low"));
     }
 
     #[test]

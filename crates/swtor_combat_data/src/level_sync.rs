@@ -24,7 +24,9 @@ use swtor_world::catalog::PrototypeSource;
 
 /// The mode the area `area_id` is played in, or `None` where there are no
 /// modes. OpenHero is played alone, so every flashpoint and uprising runs in
-/// its story mode. This is the one place that chooses.
+/// its story mode. This is the one place that chooses, but the choice of a
+/// flashpoint's enemies (`swtor_world::catalog::entity_rows`) counts on it: it
+/// always takes the story mode's.
 pub fn mode_of(area_id: u64) -> Option<PhaseMode> {
     (Place::of(area_id) == Some(Place::Flashpoint)).then_some(PhaseMode::Story)
 }

@@ -21,6 +21,7 @@ Automated tests cover these changes, and several of the tests read the real game
 - **Story area entrances.** The walls follow the player's mission choices. The scene at an entrance plays when the player goes in. A raid that asks for level 85 opens at level 80, the highest level in OpenHero.
 - **Hazards.** Exhaustion zones, drowning, deadly cold and deadly falls hurt the player, with the timing and damage from the game data.
 - **Flashpoint levels.** A flashpoint in story mode raises a character who is under its level and holds back one who is over it. The character gets their own level back on leaving.
+- **Flashpoint enemies.** A flashpoint in story mode uses the enemies made for that mode, and not those of the harder modes. Each enemy fights at the player's level, but never above its own.
 - **Objects and doors.** Objects can ask for a level or a faction, give codex entries, and play the changes in their records when they are used.
 - **Enemies and NPCs.** Defeating some enemies and talking to some NPCs gives a codex entry. Enemies that are immune to knockback stay on their feet. NPCs at rest loop the idle animation the game's records give them, where their body type has the clip, with the effect and the drawn weapon that go with it. This has not been checked in the running game yet.
 - **Conversation replies.** A reply without a voice of its own no longer opens a second menu with one entry. The voiced line now follows at once.

@@ -218,10 +218,9 @@ pub struct Armory {
     /// Authoritative NPC faction attitude table from `chrFactionPackagesPrototype`.
     pub factions: fmt_swtor::gom::known::FactionTable,
     /// Cached combat specs for live area enemies, keyed by
-    /// `(npc_fqn, empire_player, story_mode_flashpoint)`.
-    /// `None` means the record could not be read.
+    /// [`area_enemy_cache_key`]. `None` means the record could not be read.
     pub area_enemies: std::sync::Mutex<
-        std::collections::HashMap<(String, bool, bool), Option<std::sync::Arc<AreaEnemySpec>>>,
+        std::collections::HashMap<EnemyKey, Option<std::sync::Arc<AreaEnemySpec>>>,
     >,
     /// Cached encounter facts, keyed by `enc.*` FQN.
     pub encounter_delays: std::sync::Mutex<std::collections::HashMap<String, EncounterFacts>>,
@@ -4218,15 +4217,25 @@ pub fn is_story_mode_flashpoint(area_id: &str) -> bool {
     id.and_then(swtor_combat_data::level_sync::mode_of) == Some(PhaseMode::Story)
 }
 
+/// What an enemy kind's fight data depends on: its `npc.` record, whether the
+/// player is on the Empire's side, and in a story mode flashpoint the level
+/// the player fights at.
+pub type EnemyKey = (String, bool, Option<u8>);
+
+/// The key of an enemy kind's fight data in the area `area_id`, for a player
+/// who fights at `player_level` there. The level counts only in a story mode
+/// flashpoint, where the enemies follow it. Those armed after the player
+/// gained a level get the new one, and those armed before keep theirs.
 pub fn area_enemy_cache_key(
     record: &str,
     empire_player: bool,
     area_id: &str,
-) -> (String, bool, bool) {
+    player_level: u8,
+) -> EnemyKey {
     (
         record.to_string(),
         empire_player,
-        is_story_mode_flashpoint(area_id),
+        is_story_mode_flashpoint(area_id).then_some(player_level),
     )
 }
 
@@ -4257,7 +4266,7 @@ pub fn arm_area_enemies(
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
     mut spawner_factions_cache: Local<std::collections::HashMap<String, Option<i64>>>,
     mut combat_hydra_cache: Local<std::collections::HashMap<String, bool>>,
-    mut reading: Local<std::collections::HashMap<(String, bool, bool), EnemySpecTask>>,
+    mut reading: Local<std::collections::HashMap<EnemyKey, EnemySpecTask>>,
 ) {
     let Some(pending) = pending.as_deref_mut() else {
         return;
@@ -4294,7 +4303,11 @@ pub fn arm_area_enemies(
         install,
     };
     let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
-    let solo_flashpoint = is_story_mode_flashpoint(area_id);
+    // Asked of the area itself rather than of the game's own limits, which may
+    // still be those of the area before.
+    let player_level = armory
+        .fight_levels(install, Some(area_id))
+        .at(game.player_level);
 
     const MAX_PER_FRAME: usize = 16;
     const BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
@@ -4355,7 +4368,7 @@ pub fn arm_area_enemies(
             // Every placed NPC's nameplate colour, fighter or not.
             let attitude = record_attitude(&armory, install, &record, empire_player);
             game.npc_attitudes.insert(spawner.fqn.clone(), attitude);
-            let cache_key = area_enemy_cache_key(&record, empire_player, area_id);
+            let cache_key = area_enemy_cache_key(&record, empire_player, area_id, player_level);
             let mut known = armory
                 .area_enemies
                 .lock()
@@ -4448,6 +4461,7 @@ pub fn arm_area_enemies(
             if fights && known.is_none() {
                 let reader = armory.enemy_reader(install.clone());
                 let (record, key) = (record.clone(), cache_key.clone());
+                let story_level = key.2;
                 if tor_vfs::priority::playing() {
                     // Reading a new kind of enemy takes 50 to 150 ms, so it
                     // is done beside the frame, two kinds at a time.
@@ -4456,14 +4470,14 @@ pub fn arm_area_enemies(
                     if reading.values().filter(|t| !t.is_finished()).count() < 2 {
                         let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                             tor_vfs::priority::background();
-                            reader.read(&record, solo_flashpoint)
+                            reader.read(&record, story_level)
                         });
                         reading.insert(key, task);
                     }
                     pending.queue.insert(0, (entity, spawner));
                     continue;
                 }
-                let spec = reader.read(&record, solo_flashpoint);
+                let spec = reader.read(&record, story_level);
                 keep_enemy_spec(
                     &armory,
                     key,
@@ -5136,7 +5150,7 @@ type EnemySpecTask = bevy::tasks::Task<Option<std::sync::Arc<AreaEnemySpec>>>;
 #[allow(clippy::too_many_arguments)]
 fn keep_enemy_spec(
     armory: &Armory,
-    key: (String, bool, bool),
+    key: EnemyKey,
     spec: &Option<std::sync::Arc<AreaEnemySpec>>,
     install: &std::sync::Arc<tor_vfs::Install>,
     source: &swtor_world::catalog::InstallSource,
@@ -5200,7 +5214,9 @@ struct EnemyReader {
 }
 
 impl EnemyReader {
-    fn read(&self, record: &str, solo_flashpoint: bool) -> Option<std::sync::Arc<AreaEnemySpec>> {
+    /// Reads the enemy kind `record`. `story_level` is the level the player
+    /// fights at in a story mode flashpoint, and `None` anywhere else.
+    fn read(&self, record: &str, story_level: Option<u8>) -> Option<std::sync::Arc<AreaEnemySpec>> {
         let (install, armory) = (&self.install, self);
         let source = &swtor_world::catalog::InstallSource {
             catalog: &self.catalog,
@@ -5209,14 +5225,13 @@ impl EnemyReader {
         let fields = armory.catalog.fields_by_name(install, record).ok()?;
         let npc = fmt_swtor::gom::known::Npc::from_fields(&fields);
         debug!("foes: {record} fights");
-        let mut fight = swtor_combat_data::arsenal::npc_fight_scaled(
-            source,
-            &armory.tables,
-            &armory.keys,
-            &fields,
-            &armory.practice,
-            solo_flashpoint,
-        );
+        let (tables, keys, practice) = (&armory.tables, &armory.keys, &armory.practice);
+        let mut fight = match story_level {
+            Some(level) => swtor_combat_data::arsenal::npc_fight_in_story(
+                source, tables, keys, &fields, practice, level,
+            ),
+            None => swtor_combat_data::arsenal::npc_fight(source, tables, keys, &fields, practice),
+        };
         let extra = read_foe_extra(source, record);
         let combat_end =
             add_combat_end_ability(&extra, source, &armory.tables, &armory.keys, &mut fight);
@@ -6166,12 +6181,17 @@ mod event_pair_tests {
         assert!(!super::is_story_mode_flashpoint("4611686019047870293")); // Coruscant
         assert!(!super::is_story_mode_flashpoint(""));
 
-        let open_key = super::area_enemy_cache_key("npc.shared.boss", false, "4611686019047870293");
-        let fp_key = super::area_enemy_cache_key("npc.shared.boss", false, "4611686033507370314");
+        let key = |area, level| super::area_enemy_cache_key("npc.shared.boss", false, area, level);
+        let (coruscant, esseles) = ("4611686019047870293", "4611686033507370314");
+        let open_key = key(coruscant, 10);
+        let fp_key = key(esseles, 10);
         assert_ne!(open_key, fp_key);
+        // Only a flashpoint's enemies follow the player's level.
+        assert_eq!(open_key, key(coruscant, 4));
+        assert_ne!(fp_key, key(esseles, 4));
 
         let mut cache: std::collections::HashMap<
-            (String, bool, bool),
+            super::EnemyKey,
             std::sync::Arc<super::AreaEnemySpec>,
         > = std::collections::HashMap::new();
         let make_spec = |hp| {

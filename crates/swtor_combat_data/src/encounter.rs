@@ -120,7 +120,7 @@ pub fn arrival_position(area: &Area) -> Option<[i32; 3]> {
 /// rows name several, it is the one [`entity_rows`] chooses.
 pub fn posted_record(source: &dyn PrototypeSource, spawner: &Spawner) -> Result<String, String> {
     let fields = spawner_fields_from(source, spawner)?;
-    let list = entity_rows(&fields.fields, spawner)
+    let list = entity_rows(source, &fields.fields, spawner)
         .ok_or_else(|| "its spawner record has no rows".to_string())?;
     for row in list {
         if let Some(record) = object_field(row, SPAWNED_FQN)

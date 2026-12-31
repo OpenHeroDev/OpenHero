@@ -1593,6 +1593,23 @@ pub fn npc_fight_scaled(
     fight
 }
 
+/// An enemy's fight in a flashpoint's story mode. It fights at the level the
+/// player fights at, `player_level`, and never above its own record's level.
+/// Its Champion and Boss health is scaled for one player as well
+/// ([`scale_story_mode_hp`]).
+pub fn npc_fight_in_story(
+    source: &dyn PrototypeSource,
+    tables: &Tables,
+    keys: &Keys,
+    npc: &Fields,
+    practice: &Practice,
+    player_level: u8,
+) -> NpcFight {
+    let mut fight = npc_fight_up_to(source, tables, keys, npc, practice, player_level);
+    fight.max_hp = scale_story_mode_hp(fight.max_hp, fight.toughness, true);
+    fight
+}
+
 /// An enemy's fight from its `npc.…` record: its package's striking
 /// abilities, highest priority first, read for its rank and at its own
 /// level, with the health its level and rank give it.
@@ -1603,10 +1620,23 @@ pub fn npc_fight(
     npc: &Fields,
     practice: &Practice,
 ) -> NpcFight {
+    npc_fight_up_to(source, tables, keys, npc, practice, MAX_LEVEL)
+}
+
+/// As [`npc_fight`], at `highest` when the enemy's own level is over it. Its
+/// health, armour and abilities are all read at that level.
+fn npc_fight_up_to(
+    source: &dyn PrototypeSource,
+    tables: &Tables,
+    keys: &Keys,
+    npc: &Fields,
+    practice: &Practice,
+    highest: u8,
+) -> NpcFight {
     let mut out = Kit::default();
     let record = known::Npc::from_fields(npc);
     let rank = rank_of_toughness(record.toughness);
-    let level = npc_level(&record, practice);
+    let level = npc_level(&record, practice).min(highest.max(1));
     let caster = Caster {
         off_hand: None,
         attacker: Attacker::Toughness(record.toughness.unwrap_or(3)),
@@ -3040,6 +3070,18 @@ mod tests {
         let open_elite = npc_fight(&src, &tables, &keys, &elite, &practice);
         let story_elite = npc_fight_scaled(&src, &tables, &keys, &elite, &practice, true);
         assert_eq!(story_elite.max_hp, open_elite.max_hp);
+
+        // In the story mode the enemy, of level 10, follows the player down
+        // and not up, and its health is that of the level it fights at.
+        for (npc, toughness) in [(&boss, 11), (&elite, 5)] {
+            for (player, level) in [(4, 4), (10, 10), (30, 10), (0, 1)] {
+                let fight = npc_fight_in_story(&src, &tables, &keys, npc, &practice, player);
+                assert_eq!(fight.level, level, "a level {player} player");
+                let health = npc_health(&tables, &keys, &practice, level, fight.rank);
+                assert_eq!(fight.max_hp, scale_story_mode_hp(health, toughness, true));
+            }
+        }
+        assert_eq!(open_world.level, 10);
     }
 
     #[test]
