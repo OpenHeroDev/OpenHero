@@ -221,7 +221,7 @@ pub fn follow_projector_boxes(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
     use std::time::Duration;
@@ -241,7 +241,7 @@ mod tests {
     const HALF: f32 = 1.0;
 
     /// A square projector 2 m wide that looks down on the floor.
-    fn projector(place: Placement) -> ResolvedProjector {
+    pub(in crate::fx) fn projector(place: Placement) -> ResolvedProjector {
         ResolvedProjector {
             place,
             gate: StartGate::default(),

@@ -29,6 +29,10 @@ fn box_falloff(p: &ResolvedProjector, on_surfaces: bool) -> u32 {
 
 const PLACED_BY_BOX: u32 = 4;
 
+/// The projector's box cuts the picture off at its sides without dimming it
+/// toward them.
+const CUT_BY_BOX: u32 = 8;
+
 /// The feather and picture placement of a projector that paints only its own
 /// effect's models. A planar projector throws its picture along its own axis,
 /// so the picture comes from the surface's place in the projector's box. The
@@ -42,6 +46,17 @@ fn fx_model_falloff(projection_shape: &str) -> u32 {
         2 | PLACED_BY_BOX
     } else {
         2
+    }
+}
+
+/// The feather of a projector that paints a weapon. The box of a `UVSPACE`
+/// projector only picks the part of the weapon that is painted. Its picture is
+/// often a sheet for several parts, and only one of them is in the box.
+fn weapon_falloff(projection_shape: &str) -> u32 {
+    if projection_shape.eq_ignore_ascii_case("UVSPACE") {
+        2 | CUT_BY_BOX
+    } else {
+        fx_model_falloff(projection_shape)
     }
 }
 
@@ -72,6 +87,7 @@ pub(super) fn spawn_projector_node(
             commands,
             inst,
             p,
+            None,
             install,
             cache,
             decal_materials,
@@ -89,7 +105,29 @@ pub(super) fn spawn_projector_node(
         && !p.project_on_objects
         && !p.project_on_heightmaps
         && !p.project_on_models_in_fx_only;
-    if p.projection_shape.eq_ignore_ascii_case("UVSPACE") || character_only {
+    let on_meshes = p.projection_shape.eq_ignore_ascii_case("UVSPACE") || character_only;
+    // Only a weapon's effect has an entity of its own as its target. Its
+    // projectors paint the weapon, whichever point or node they hang from. One
+    // on the character that holds the weapon paints the character.
+    if on_meshes
+        && let Some(weapon) = inst.target_entity
+        && p.place.attach != swtor_combat_data::fx::NodeRef::Caster
+    {
+        spawn_fx_model_projector(
+            commands,
+            inst,
+            p,
+            Some(weapon),
+            install,
+            cache,
+            decal_materials,
+            images,
+            bodies,
+            places,
+        );
+        return;
+    }
+    if on_meshes {
         let placed =
             super::place::spawn_placed(commands, inst, &p.name, &p.place, (), bodies, places);
         let controller_ent = placed.entity;
@@ -1006,7 +1044,6 @@ pub(super) fn queue_fx_model_overlays(
             }
         }
         let mut spawned = Vec::new();
-        let layers = bevy::camera::visibility::RenderLayers::from_layers(&[0, 2]);
         for e in targets {
             let Some(mesh) = world.get::<Mesh3d>(e).cloned() else {
                 continue;
@@ -1024,10 +1061,12 @@ pub(super) fn queue_fx_model_overlays(
                     Visibility::Visible,
                     NotShadowCaster,
                     FxNode,
-                    layers.clone(),
                     FxDecalOverlay(controller),
                 ))
                 .id();
+            if let Some(layers) = overlay_layers(world, e) {
+                world.entity_mut(overlay).insert(layers);
+            }
             if let Some(parent) = parent
                 && let Ok(mut pm) = world.get_entity_mut(parent)
             {
@@ -1041,13 +1080,100 @@ pub(super) fn queue_fx_model_overlays(
     });
 }
 
-/// Paints a `_fxProjectOnModelsInFxOnly` projector onto all active model nodes
-/// in the same effect, clipped by the projector's box.
+/// The render layers of a picture that is painted on `painted`. A weapon in a
+/// preview is only on the preview's layer, and its glow must be too. A mesh
+/// without layers of its own gives none, and the preview then marks the picture
+/// as it marks the mesh.
+fn overlay_layers(world: &World, painted: Entity) -> Option<RenderLayers> {
+    let layers = world.get::<RenderLayers>(painted)?;
+    Some(if layers.intersects(&RenderLayers::layer(0)) {
+        RenderLayers::from_layers(&[0, 2])
+    } else {
+        layers.clone()
+    })
+}
+
+/// The meshes of the weapon that `anchor` is a point of. A character can hold
+/// a weapon in each hand and carry a gun as well, so only the pieces of the
+/// same kind that hang from the same joint belong to it.
+fn weapon_meshes(world: &World, anchor: Entity) -> Vec<Entity> {
+    let parent = |e: Entity| world.get::<ChildOf>(e).map(ChildOf::parent);
+    let Some(joint) = parent(anchor) else {
+        return Vec::new();
+    };
+    let Some(body) = std::iter::successors(Some(joint), |e| parent(*e))
+        .find_map(|e| world.get::<SkinnedBody>(e))
+    else {
+        return Vec::new();
+    };
+    [&body.melee_pieces, &body.ranged_pieces]
+        .into_iter()
+        .find(|pieces| pieces.contains(&anchor))
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|e| world.get::<Mesh3d>(*e).is_some() && parent(*e) == Some(joint))
+        .collect()
+}
+
+/// Lays a projector's picture on the meshes of the weapon that `anchor` is a
+/// point of. The pictures hang from the pieces themselves, so they go to the
+/// holster and are hidden with them. A projector that is on no part of the
+/// weapon paints nothing.
+fn queue_weapon_overlays(
+    commands: &mut Commands,
+    controller: Entity,
+    mat: Handle<ProjectorDecalMaterial>,
+    anchor: Entity,
+) {
+    commands.queue(move |world: &mut World| {
+        if world.get_entity(controller).is_err() {
+            return;
+        }
+        let parent = |e: Entity| world.get::<ChildOf>(e).map(ChildOf::parent);
+        let joint = parent(anchor);
+        if joint.is_none()
+            || !std::iter::successors(Some(controller), |e| parent(*e)).any(|e| parent(e) == joint)
+        {
+            return;
+        }
+        let mut spawned = Vec::new();
+        for piece in weapon_meshes(world, anchor) {
+            let Some(mesh) = world.get::<Mesh3d>(piece).cloned() else {
+                continue;
+            };
+            let layers = overlay_layers(world, piece);
+            let mut overlay = world.spawn((
+                mesh,
+                MeshMaterial3d(mat.clone()),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                NotShadowCaster,
+                FxNode,
+                FxDecalOverlay(controller),
+                ChildOf(piece),
+            ));
+            if let Some(layers) = layers {
+                overlay.insert(layers);
+            }
+            spawned.push(overlay.id());
+        }
+        if let Some(mut shell) = world.get_mut::<FxDecalShell>(controller) {
+            shell.overlays.extend(spawned);
+        }
+    });
+}
+
+/// Paints a projector onto the models of its own effect, clipped by the
+/// projector's box. A `_fxProjectOnModelsInFxOnly` projector paints nothing
+/// else. One on a weapon paints the weapon at `weapon` too, and the effect's
+/// models only when it paints objects.
 #[allow(clippy::too_many_arguments)]
 fn spawn_fx_model_projector(
     commands: &mut Commands,
     inst: &mut FxInstance,
     p: &ResolvedProjector,
+    weapon: Option<Entity>,
     install: Option<&SharedInstall>,
     cache: &mut FxTextureCache,
     decal_materials: &mut Assets<ProjectorDecalMaterial>,
@@ -1103,6 +1229,18 @@ fn spawn_fx_model_projector(
             || (p.use_external_hue && p.hue_stops.is_some()),
     );
     let l1_opt = resolve_layer1(p, cache, install, images);
+    // The surface's angle does not weaken a picture that a weapon's own
+    // texture coordinates place.
+    let any_angle = weapon.is_some() && p.projection_shape.eq_ignore_ascii_case("UVSPACE");
+    let angle = |curve: Option<&Curve<f32>>| match curve {
+        Some(curve) if !any_angle => curve.clone(),
+        _ => Curve::constant(180.0),
+    };
+    let angles0 = [&p.falloff_angle_start, &p.falloff_angle_stop].map(|c| angle(Some(c)));
+    let angles1 = [
+        angle(p.layer1.as_ref().map(|l| &l.falloff_angle_start)),
+        angle(p.layer1.as_ref().map(|l| &l.falloff_angle_stop)),
+    ];
     let unit_factor = Vec3::new(
         if p.place.scale[0].abs() > 1e-4 {
             p.scale[0].abs() / p.place.scale[0].abs()
@@ -1161,7 +1299,11 @@ fn spawn_fx_model_projector(
             is_additive: u32::from(p.additive),
             intensity: ci0,
             project_two_sided: u32::from(p.project_two_sided),
-            box_falloff: fx_model_falloff(&p.projection_shape),
+            box_falloff: if weapon.is_some() {
+                weapon_falloff(&p.projection_shape)
+            } else {
+                fx_model_falloff(&p.projection_shape)
+            },
             use_hue_ramp: use_hue,
             has_layer1: u32::from(l1_opt.is_some()),
             hue0: h0,
@@ -1189,22 +1331,18 @@ fn spawn_fx_model_projector(
                 .map(|l| Vec4::new(l.edge, l.facing, 0.0, 0.0))
                 .unwrap_or(Vec4::new(1.0, 1.0, 0.0, 0.0)),
             angle0: super::materials::angle_vec(
-                p.falloff_angle_start.sample_at(0.0, p.duration),
-                p.falloff_angle_stop.sample_at(0.0, p.duration),
+                angles0[0].sample_at(0.0, p.duration),
+                angles0[1].sample_at(0.0, p.duration),
             ),
             angle1: super::materials::angle_vec(
-                p.layer1
-                    .as_ref()
-                    .map(|l| l.falloff_angle_start.sample_at(0.0, p.duration))
-                    .unwrap_or(180.0),
-                p.layer1
-                    .as_ref()
-                    .map(|l| l.falloff_angle_stop.sample_at(0.0, p.duration))
-                    .unwrap_or(180.0),
+                angles1[0].sample_at(0.0, p.duration),
+                angles1[1].sample_at(0.0, p.duration),
             ),
             layer1_texture: l1_opt.as_ref().map(|l| l.tex.clone()),
         }),
     });
+    let [angle_start0, angle_stop0] = angles0;
+    let [angle_start1, angle_stop1] = angles1;
     commands.entity(controller).insert((
         FxDecalShell {
             age: 0.0,
@@ -1234,21 +1372,13 @@ fn spawn_fx_model_projector(
             edge0: p.fresnel_edge.clone(),
             facing0: p.fresnel_facing.clone(),
             intensity0: Some(p.color_intensity.clone()),
-            angle_start0: p.falloff_angle_start.clone(),
-            angle_stop0: p.falloff_angle_stop.clone(),
+            angle_start0,
+            angle_stop0,
             edge1: p.layer1.as_ref().and_then(|l| l.fresnel_edge.clone()),
             facing1: p.layer1.as_ref().and_then(|l| l.fresnel_facing.clone()),
             intensity1: p.layer1.as_ref().map(|l| l.color_intensity.clone()),
-            angle_start1: p
-                .layer1
-                .as_ref()
-                .map(|l| l.falloff_angle_start.clone())
-                .unwrap_or_else(|| Curve::constant(180.0)),
-            angle_stop1: p
-                .layer1
-                .as_ref()
-                .map(|l| l.falloff_angle_stop.clone())
-                .unwrap_or_else(|| Curve::constant(180.0)),
+            angle_start1,
+            angle_stop1,
             color1: p.layer1.as_ref().map(|l| l.color.clone()),
             world_matrix: Some((controller, half_mult)),
             material: mat.clone(),
@@ -1286,8 +1416,15 @@ fn spawn_fx_model_projector(
             decal_material: None,
         },
     ));
-    inst.fx_model_projectors.push((controller, mat.clone()));
-    queue_fx_model_overlays(commands, controller, mat, inst.fx_model_nodes.clone());
+    // An effect that was made for another hilt has nothing to paint on this one.
+    let own_hilt = inst.weapon_points.as_ref().is_none_or(|w| !w.other_hilt);
+    if let Some(weapon) = weapon.filter(|_| own_hilt) {
+        queue_weapon_overlays(commands, controller, mat.clone(), weapon);
+    }
+    if weapon.is_none() || p.project_on_objects {
+        inst.fx_model_projectors.push((controller, mat.clone()));
+        queue_fx_model_overlays(commands, controller, mat, inst.fx_model_nodes.clone());
+    }
 }
 
 pub(super) fn spawn_light_node(
@@ -1489,6 +1626,231 @@ mod tests {
         assert_eq!(fx_model_falloff("CYLINDER"), 3);
         for shape in ["CUBE", "STATICCUBE", "STATICCUBE_PLANAR", "UVSPACE"] {
             assert_eq!(fx_model_falloff(shape), 2, "{shape}");
+        }
+    }
+
+    /// The layer of a preview's own camera.
+    const PREVIEW: usize = 5;
+
+    /// A character with a sword in each hand and a gun, and an effect on the
+    /// right sword with one projector.
+    struct Armed {
+        world: World,
+        schedule: Schedule,
+        effect: Entity,
+        torso: Entity,
+        right: Entity,
+    }
+
+    impl Armed {
+        fn new(change: impl FnOnce(&mut ResolvedProjector), other_hilt: bool) -> Armed {
+            use play::{AbilityId, EntityId};
+            use swtor_combat_data::fx::{FxTrigger, NodeRef, Placement, ResolvedFx};
+            use viewer_bodies::fx::{PendingFxSpawn, WeaponPoints};
+
+            let mut world = World::new();
+            world.insert_resource(Time::<()>::default());
+            world.insert_resource(bevy::transform::StaticTransformOptimizations::default());
+            world.insert_resource(FxTextureCache::default());
+            world.insert_resource(crate::fx_budget::FxRelevanceBudget::default());
+            world.insert_resource(crate::projectile_oracle::ProjectileOracle::default());
+            world.insert_resource(crate::blaster::BlasterBatchSystem::default());
+            world.insert_resource(Assets::<Mesh>::default());
+            world.insert_resource(Assets::<StandardMaterial>::default());
+            world.insert_resource(Assets::<SoftParticleMaterial>::default());
+            world.insert_resource(Assets::<ProjectorDecalMaterial>::default());
+            world.insert_resource(Assets::<crate::distortion::DistortionMaterial>::default());
+            world.insert_resource(FxSoundQueue::default());
+            world.insert_resource(Assets::<Image>::default());
+            let picture = world.resource_mut::<Assets<Image>>().add(Image::default());
+            world.resource_mut::<FxTextureCache>().by_key.insert(
+                ("/resources/art/fx/test_ground.dds".to_string(), 0),
+                Some(picture),
+            );
+
+            let who = EntityId(30);
+            let root = world.spawn((FxId(who), Transform::IDENTITY)).id();
+            let [right_hand, left_hand] = [1.0, -1.0].map(|x| {
+                let at = Transform::from_xyz(x, 0.0, 0.0);
+                world.spawn((at, ChildOf(root))).id()
+            });
+            let mut piece = |parent: Entity| {
+                let mesh = world
+                    .resource_mut::<Assets<Mesh>>()
+                    .add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)));
+                let layers = RenderLayers::layer(PREVIEW);
+                world
+                    .spawn((Mesh3d(mesh), Transform::IDENTITY, layers, ChildOf(parent)))
+                    .id()
+            };
+            let torso = piece(root);
+            let right = piece(right_hand);
+            let left = piece(left_hand);
+            let gun = piece(right_hand);
+            let [anchor, other] = [right_hand, left_hand]
+                .map(|hand| world.spawn((Transform::IDENTITY, ChildOf(hand))).id());
+            let set = super::super::place::tests::test_animation_set(&["Root", "Right", "Left"]);
+            let mut body = super::super::place::tests::test_skinned_body(
+                set,
+                vec![root, right_hand, left_hand],
+                None,
+            );
+            body.pieces = vec![torso];
+            body.melee_pieces = vec![right, anchor, left, other];
+            body.ranged_pieces = vec![gun];
+            world.entity_mut(root).insert(body);
+
+            let mut painter = super::super::projector_follow::tests::projector(Placement {
+                attach: NodeRef::Target,
+                attach_bones: vec!["fx_saber".into()],
+                ..default()
+            });
+            painter.projection_shape = "UVSPACE".into();
+            painter.falloff_angle_start = Curve::constant(20.0);
+            painter.falloff_angle_stop = Curve::constant(60.0);
+            painter.when_to_stop = FxTrigger::OnFxStop;
+            painter.stop_fx_name = "grp".into();
+            change(&mut painter);
+            let effect = world
+                .spawn((
+                    PendingFxSpawn {
+                        spec: std::sync::Arc::new(ResolvedFx {
+                            name: "test_glow".into(),
+                            master_name: "grp".into(),
+                            master_critical: true,
+                            projectors: vec![painter],
+                            ..default()
+                        }),
+                        caster: who,
+                        target: Some(who),
+                        ability: AbilityId(0),
+                        ground_pos: None,
+                        anchor_override: None,
+                        target_entity: Some(anchor),
+                        takes_caster_scale: false,
+                        is_weapon: true,
+                    },
+                    WeaponPoints {
+                        own: "fx_saber".into(),
+                        blades: vec!["fx_saber".to_string()].into(),
+                        points: Vec::new().into(),
+                        other_hilt,
+                    },
+                ))
+                .id();
+            let mut schedule = Schedule::default();
+            schedule.add_systems(
+                (
+                    bevy::transform::systems::mark_dirty_trees,
+                    bevy::transform::systems::sync_simple_transforms,
+                    bevy::transform::systems::propagate_parent_transforms,
+                    materialize_pending_fx_spawns,
+                    step_fx_instances,
+                    step_decal_shells,
+                    step_projector_fresnel,
+                )
+                    .chain(),
+            );
+            Armed {
+                world,
+                schedule,
+                effect,
+                torso,
+                right,
+            }
+        }
+
+        fn run(&mut self, frames: usize) {
+            for _ in 0..frames {
+                self.world
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_secs_f32(0.02));
+                self.schedule.run(&mut self.world);
+            }
+        }
+
+        /// The mesh and the parent of every picture.
+        fn painted(&mut self) -> Vec<(Handle<Mesh>, Entity)> {
+            self.world
+                .query_filtered::<(&Mesh3d, &ChildOf), With<FxDecalOverlay>>()
+                .iter(&self.world)
+                .map(|(mesh, parent)| (mesh.0.clone(), parent.parent()))
+                .collect()
+        }
+
+        fn mesh(&self, of: Entity) -> Handle<Mesh> {
+            self.world.get::<Mesh3d>(of).unwrap().0.clone()
+        }
+    }
+
+    #[test]
+    fn a_projector_on_a_weapon_paints_that_weapon_alone() {
+        let mut armed = Armed::new(|_| (), false);
+        armed.run(3);
+        let right = armed.right;
+        assert_eq!(armed.painted(), [(armed.mesh(right), right)]);
+        let world = &mut armed.world;
+        let mut pictures = world.query_filtered::<(
+            &RenderLayers,
+            &MeshMaterial3d<ProjectorDecalMaterial>,
+        ), With<FxDecalOverlay>>();
+        let (layers, material) = pictures.single(world).unwrap();
+        // A preview's weapon glows in the preview.
+        assert_eq!(*layers, RenderLayers::layer(PREVIEW));
+        let materials = world.resource::<Assets<ProjectorDecalMaterial>>();
+        let look = &materials.get(&material.0).unwrap().extension;
+        assert_eq!(look.box_falloff, 2 | CUT_BY_BOX);
+        assert_eq!(look.angle0, Vec4::ZERO);
+        // The box is in the right hand.
+        let hand = look.world_to_proj.transform_point3(Vec3::X);
+        assert!(hand.length() < 1e-3, "{hand}");
+
+        let effect = armed.effect;
+        let world = &mut armed.world;
+        world
+            .entity_mut(effect)
+            .insert(viewer_bodies::fx::FxStopNow);
+        armed.run(5);
+        assert!(armed.painted().is_empty());
+    }
+
+    #[test]
+    fn a_projector_on_the_holder_of_a_weapon_paints_the_holder() {
+        let caster = swtor_combat_data::fx::NodeRef::Caster;
+        let mut armed = Armed::new(|p| p.place.attach = caster, false);
+        armed.run(3);
+        let meshes: Vec<_> = armed.painted().into_iter().map(|(mesh, _)| mesh).collect();
+        assert_eq!(meshes, [armed.mesh(armed.torso)]);
+    }
+
+    #[test]
+    fn a_projector_made_for_another_hilt_paints_nothing_on_this_one() {
+        let mut armed = Armed::new(|_| (), true);
+        armed.run(3);
+        assert!(armed.painted().is_empty());
+    }
+
+    #[test]
+    fn a_projector_on_a_weapon_paints_the_moving_parts_of_the_effect() {
+        for objects in [true, false] {
+            let mut armed = Armed::new(|p| p.project_on_objects = objects, false);
+            let world = &mut armed.world;
+            let mesh = world
+                .resource_mut::<Assets<Mesh>>()
+                .add(Mesh::from(Cuboid::new(1.0, 1.0, 1.0)));
+            let part = world.spawn((Transform::IDENTITY, FxNode)).id();
+            world.spawn((Mesh3d(mesh.clone()), Transform::IDENTITY, ChildOf(part)));
+            // The effect starts, and has the part before its projector starts.
+            let mut start = Schedule::default();
+            start.add_systems(materialize_pending_fx_spawns);
+            start.run(world);
+            let mut live = world.get_mut::<FxInstance>(armed.effect).unwrap();
+            live.fx_model_nodes.push(part);
+            armed.run(3);
+            let on_part = armed.painted().iter().any(|(m, _)| *m == mesh);
+            assert_eq!(on_part, objects);
+            let right = armed.right;
+            assert!(armed.painted().contains(&(armed.mesh(right), right)));
         }
     }
 }

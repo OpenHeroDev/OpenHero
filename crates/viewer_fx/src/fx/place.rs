@@ -1167,7 +1167,7 @@ pub(super) fn projectile_rotation(v: Vec3) -> Quat {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -1249,7 +1249,9 @@ mod tests {
         assert!(((tf2.rotation * Vec3::Z) - Vec3::X).length() < 1e-4);
     }
 
-    fn test_animation_set(bone_names: &[&str]) -> std::sync::Arc<viewer_bodies::AnimationSet> {
+    pub(in crate::fx) fn test_animation_set(
+        bone_names: &[&str],
+    ) -> std::sync::Arc<viewer_bodies::AnimationSet> {
         use fmt_swtor::gr2::{Bone, Kind, Mat4, Model};
         use fmt_swtor::jba::{Jba, RootMotion};
         use std::sync::Arc;
@@ -1312,7 +1314,7 @@ mod tests {
         })
     }
 
-    fn test_skinned_body(
+    pub(in crate::fx) fn test_skinned_body(
         set: std::sync::Arc<viewer_bodies::AnimationSet>,
         joints: Vec<Entity>,
         helper_joint: Option<Entity>,

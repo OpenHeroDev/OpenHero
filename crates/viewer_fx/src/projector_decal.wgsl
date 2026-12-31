@@ -42,6 +42,8 @@
 //   - `box_falloff & 4u`: the mesh is the area's own surfaces, so the picture's
 //     place comes from the surface's position in the projector's box. A
 //     cylinder then stands along the box's Z axis, as in the effect data.
+//   - `box_falloff & 8u`: the box weakens the alpha only. The discard test then
+//     cuts an additive picture off at the box's sides at full strength.
 // - Optional 4-stop GPU hue ramp
 // - Dual-layer compositing (`Projection_Dual_Planar_ADD`, `ALPHABLEND`, `MULT`)
 // - Luminance / alpha discard threshold (1/128)
@@ -215,15 +217,18 @@ fn fragment(
         box = edge_r * edge_y;
     }
 
+    // How much of the box's feather the colour takes.
+    let box_color = select(box, 1.0, (proj_ext.box_falloff & 8u) != 0u);
+
     // Layer 0.
     let fres0 = clamp(ndv * (proj_ext.fresnel_facing - proj_ext.fresnel_edge) + proj_ext.fresnel_edge, 0.0, 1.0);
     var layer0 = out.color.rgb;
     if proj_ext.use_hue_ramp != 0u {
         layer0 = eval_hue_4stop(layer0, proj_ext.hue0, proj_ext.hue1, proj_ext.hue2, proj_ext.hue3);
     }
-    let geom0 = fres0 * box * angle_term(proj_ext.angle0, nz);
-    layer0 = layer0 * geom0 * proj_ext.intensity;
-    let layer0_alpha = out.color.a * geom0;
+    let geom0 = fres0 * angle_term(proj_ext.angle0, nz);
+    layer0 = layer0 * geom0 * box_color * proj_ext.intensity;
+    let layer0_alpha = out.color.a * geom0 * box;
 
     // Layer 1.
     var layer1 = vec3<f32>(0.0);
@@ -252,9 +257,9 @@ fn fragment(
         // Single-material static-cube planar layer 1 reads layer 0's transformed
         // projector normal (`nz`) for `angle1`; dual-planar shells run separate passes
         // with their own `world_to_proj` and `angle0`.
-        let geom1 = fres1 * box * angle_term(proj_ext.angle1, nz);
-        layer1 = s1.rgb * proj_ext.layer1_color.rgb * geom1 * proj_ext.layer1_intensity;
-        layer1_alpha = s1.a * proj_ext.layer1_color.a * geom1;
+        let geom1 = fres1 * angle_term(proj_ext.angle1, nz);
+        layer1 = s1.rgb * proj_ext.layer1_color.rgb * geom1 * box_color * proj_ext.layer1_intensity;
+        layer1_alpha = s1.a * proj_ext.layer1_color.a * geom1 * box;
     }
 
     // The three client permutations differ only in this step and in the

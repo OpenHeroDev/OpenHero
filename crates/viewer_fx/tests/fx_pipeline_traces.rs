@@ -4785,3 +4785,408 @@ fn trace_20_no_blade_stays_in_the_air() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Gives a body its weapons: the slot, the model's file name and the effect.
+fn arm(app: &mut App, set: &Arc<AnimationSet>, body: Entity, weapons: &[(&str, &str, &str)]) {
+    use viewer_bodies::{OutfitAssets, attach_outfit};
+    let env = live_env();
+    let mut library = viewer::materials::Library::default();
+    let parts = app
+        .world_mut()
+        .resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                let mut images = world.resource_mut::<Assets<Image>>();
+                weapons
+                    .iter()
+                    .map(|(slot, model, spec)| {
+                        weapon_assets(
+                            &env.install,
+                            &format!("/resources/art/dynamic/weapon/model/{model}.gr2"),
+                            slot,
+                            Some((*spec, Some("RED"), "red")),
+                            &mut library,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                        )
+                        .expect(model)
+                    })
+                    .collect()
+            })
+        });
+    let outfit = OutfitAssets {
+        parts,
+        notes: Vec::new(),
+        cloth: Vec::new(),
+        cloth_inverse_binds: Vec::new(),
+    };
+    attach_outfit(
+        &mut app.world_mut().commands(),
+        set,
+        body,
+        outfit,
+        false,
+        ("bfnnew", None),
+    );
+    app.world_mut().flush();
+}
+
+/// Plays the effect of one blade's anchor, as the weapon system does.
+fn play_weapon_fx(
+    app: &mut App,
+    who: EntityId,
+    anchor: Entity,
+    params: &[(String, String)],
+) -> Entity {
+    use viewer_bodies::driven::WeaponFxAnchor;
+    let env = live_env();
+    let look = app.world().get::<WeaponFxAnchor>(anchor).unwrap().clone();
+    let fx = spawn_weapon_fx(
+        &mut app.world_mut().commands(),
+        &env.install,
+        hue_table(&env.install),
+        &look.fx_spec,
+        Some("RED"),
+        params,
+        who,
+        anchor,
+    )
+    .expect("the weapon's effect");
+    app.world_mut().flush();
+    app.world_mut().entity_mut(fx).insert(look.points);
+    fx
+}
+
+/// The corners of an entity's mesh in the world.
+fn mesh_corners(world: &World, entity: Entity) -> Vec<Vec3> {
+    let place = world.get::<GlobalTransform>(entity).unwrap();
+    let mesh = &world.get::<Mesh3d>(entity).unwrap().0;
+    let mesh = world.resource::<Assets<Mesh>>().get(mesh);
+    mesh.and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3())
+        .unwrap_or_default()
+        .iter()
+        .map(|p| place.transform_point((*p).into()))
+        .collect()
+}
+
+/// The glow that a weapon's projectors lay on its own metal is on that weapon,
+/// inside the projector's box, and on no other. It goes to the holster with
+/// the weapon and ends with the effect.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_21_weapon_projectors_paint_their_own_weapon() {
+    use viewer_bodies::SkinnedBody;
+    use viewer_bodies::driven::WeaponFxAnchor;
+    use viewer_fx::fx::stop_world_fx;
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let set = Arc::new(
+        body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew").expect("bfnnew set"),
+    );
+    // The model, its effect, and whether the picture's box is on the hilt and
+    // on the effect's moving parts.
+    let cases = [
+        (
+            "vibroblade_mtx03_a01_v01",
+            "mtx/vibroblade_mtx03_a01_v01",
+            true,
+            false,
+        ),
+        (
+            "electroblade_mtx21_a01_v01",
+            "mtx/mtx_electroblade_mtx21_a01_v01",
+            true,
+            false,
+        ),
+        (
+            "electroblade_mtx31_a01_v01",
+            "electroblade_mtx31_a01_v01",
+            true,
+            false,
+        ),
+        (
+            "electroblade_mtx54_a01_v01",
+            "mtx/mtx_electroblade_mtx54_a01_v01",
+            false,
+            true,
+        ),
+        (
+            "electroblade_mtx56_a01_v01",
+            "mtx/electroblade_mtx56_a01_v01",
+            true,
+            true,
+        ),
+        (
+            "electroblade_mtx57_a01_v01",
+            "mtx/electroblade_mtx57_a01_v01",
+            true,
+            false,
+        ),
+        (
+            "electrostaff_mtx22_a01_v01",
+            "mtx/mtx_electrostaff_mtx22_a01_v01",
+            false,
+            true,
+        ),
+        (
+            "electrostaff_mtx30_a01_v01",
+            "mtx/electrostaff_tarnux_a01_v01",
+            true,
+            true,
+        ),
+        (
+            "electrostaff_mtx31_a01_v01",
+            "mtx/mtx_electrostaff_mtx31_a01_v01",
+            true,
+            false,
+        ),
+        (
+            "electrostaff_mtx56_a01_v01",
+            "mtx/electrostaff_mtx56_a01_v01",
+            true,
+            true,
+        ),
+        (
+            "electrostaff_mtx57_a01_v01",
+            "mtx/electrostaff_mtx57_a01_v01",
+            true,
+            false,
+        ),
+        (
+            "saber_mtx55_a01_v01",
+            "mtx/mtx_saber_mtx55_a01_v01",
+            true,
+            false,
+        ),
+        (
+            "dualsaber_mtx55_a01_v01",
+            "mtx/mtx_dualsaber_mtx55_a01_v01",
+            true,
+            false,
+        ),
+    ];
+    let (share, shares) = trace_part();
+    let mut wrong = Vec::new();
+    for (model, spec, on_hilt, on_parts) in cases.into_iter().skip(share).step_by(shares) {
+        let mut app = build_fx_app(env.install.clone());
+        let at = Vec3::new(210.0, -9.0, 45.0);
+        spawn_camera(&mut app, at + Vec3::new(3.0, 1.5, 4.0));
+        let who = EntityId(2601);
+        let body = spawn_actor(&mut app, who, at);
+        let double = model.starts_with("electrostaff") || model.starts_with("dualsaber");
+        let both = [("mainhand", model, spec), ("offhand", model, spec)];
+        arm(
+            &mut app,
+            &set,
+            body,
+            if double { &both[..1] } else { &both },
+        );
+        step_app(&mut app, 1.0 / 30.0);
+
+        // Only the weapon in the main hand is lit.
+        let world = app.world_mut();
+        let anchors: Vec<Entity> = world
+            .query::<(Entity, &WeaponFxAnchor)>()
+            .iter(world)
+            .filter(|(_, a)| a.hand == "RIGHT")
+            .map(|(e, _)| e)
+            .collect();
+        assert!(!anchors.is_empty(), "{model}");
+        let hand = world.get::<ChildOf>(anchors[0]).unwrap().parent();
+        let own: Vec<Entity> = world
+            .get::<SkinnedBody>(body)
+            .unwrap()
+            .melee_pieces
+            .iter()
+            .copied()
+            .filter(|e| world.get::<ChildOf>(*e).is_some_and(|c| c.parent() == hand))
+            .collect();
+        let lit: Vec<Entity> = anchors
+            .iter()
+            .map(|anchor| {
+                let params = viewer_bodies::weapon_on_params(false, "RIGHT");
+                play_weapon_fx(&mut app, who, *anchor, &params)
+            })
+            .collect();
+
+        // The most corners in a box: on the hilt, on the parts, elsewhere.
+        let painted = |app: &mut App| {
+            let world = app.world_mut();
+            let all: Vec<(Entity, Entity, Handle<ProjectorDecalMaterial>)> = world
+                .query_filtered::<(Entity, &ChildOf, &MeshMaterial3d<ProjectorDecalMaterial>), With<FxDecalOverlay>>()
+                .iter(world)
+                .map(|(e, on, look)| (e, on.parent(), look.0.clone()))
+                .collect();
+            let looks = world.resource::<Assets<ProjectorDecalMaterial>>();
+            let mut most = [0usize; 3];
+            for (entity, on, look) in &all {
+                let to_box = looks.get(look).unwrap().extension.world_to_proj;
+                let inside = mesh_corners(world, *entity)
+                    .into_iter()
+                    .filter(|p| to_box.transform_point3(*p).abs().max_element() <= 1.0)
+                    .count();
+                let kind = if own.contains(on) {
+                    0
+                } else if world.get::<FxNode>(*on).is_some() {
+                    1
+                } else {
+                    2
+                };
+                // A picture anywhere else is wrong wherever its box is.
+                most[kind] = most[kind].max(if kind == 2 { 1 } else { inside });
+            }
+            (all.len(), most)
+        };
+        let mut most = [0usize; 3];
+        for _ in 0..150 {
+            step_app(&mut app, 1.0 / 30.0);
+            let (_, now) = painted(&mut app);
+            for (most, now) in most.iter_mut().zip(now) {
+                *most = (*most).max(now);
+            }
+        }
+        // The weapon goes to its socket. Its glow and the boxes go with it.
+        let world = app.world_mut();
+        let homes = world.get::<SkinnedBody>(body).unwrap().weapon_homes.clone();
+        for (piece, _, socket) in homes {
+            world.entity_mut(socket).add_child(piece);
+        }
+        // Some boxes grow from nothing again and again, for 3 seconds each.
+        let (mut count, mut stowed) = (0, [0usize; 3]);
+        for frame in 0..100 {
+            step_app(&mut app, 1.0 / 30.0);
+            if frame < 3 {
+                continue;
+            }
+            let (pictures, now) = painted(&mut app);
+            count = pictures;
+            for (most, now) in stowed.iter_mut().zip(now) {
+                *most = (*most).max(now);
+            }
+        }
+        for fx in lit {
+            stop_world_fx(&mut app.world_mut().commands(), fx);
+        }
+        // A stopped effect is gone after 5 seconds at the latest.
+        for _ in 0..200 {
+            step_app(&mut app, 1.0 / 30.0);
+        }
+        let (left, _) = painted(&mut app);
+        eprintln!(
+            "[trace 21] {model}: corners in the box {most:?}, at the socket {stowed:?} of {count} pictures, {left} left"
+        );
+        if (on_hilt && most[0] == 0) || (on_parts && most[1] == 0) {
+            wrong.push(format!("{model}: not painted, {most:?}"));
+        }
+        if most[2] > 0 || stowed[2] > 0 {
+            wrong.push(format!("{model}: something else is painted"));
+        }
+        if stowed[0] + stowed[1] == 0 {
+            wrong.push(format!("{model}: the glow is lost at the socket"));
+        }
+        if left > 0 {
+            wrong.push(format!("{model}: {left} pictures are left"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The Classic Vibrosword's blade is a part of its effect. It slides 0.29 m out
+/// of the hilt when the weapon is drawn and back when it is put away.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_22_the_classic_vibrosword_deploys() {
+    use viewer_bodies::driven::WeaponFxAnchor;
+    use viewer_fx::fx::stop_world_fx;
+    const DT: f32 = 1.0 / 60.0;
+    /// How far the tip is up the weapon with the blade in and out, in metres.
+    const IN: f32 = 0.857;
+    const OUT: f32 = 1.147;
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let set = Arc::new(
+        body_type_set(&env.install, cached_clip_names(&env.install), "bfnnew").expect("bfnnew set"),
+    );
+    let mut app = build_fx_app(env.install.clone());
+    let at = Vec3::new(210.0, -9.0, 45.0);
+    spawn_camera(&mut app, at + Vec3::new(3.0, 1.5, 4.0));
+    let who = EntityId(2701);
+    let body = spawn_actor(&mut app, who, at);
+    let model = "electroblade_mtx01_a01_v01";
+    let spec = "mtx/mtx_electroblade_mtx01_a01_v01";
+    arm(&mut app, &set, body, &[("mainhand", model, spec)]);
+    step_app(&mut app, DT);
+    let world = app.world_mut();
+    let (anchor, points) = world
+        .query::<(Entity, &WeaponFxAnchor)>()
+        .iter(world)
+        .map(|(e, a)| (e, a.points.clone()))
+        .next()
+        .expect("the weapon's anchor");
+    let (_, whole) = points
+        .points
+        .iter()
+        .find(|(name, _)| name.is_empty())
+        .expect("the weapon itself");
+    // The reach of each blade up the weapon, and how far it is from its middle.
+    let blades = |app: &mut App| -> Vec<(f32, f32)> {
+        let world = app.world_mut();
+        let meshes: Vec<Entity> = world
+            .query_filtered::<Entity, (
+                With<Mesh3d>,
+                Without<FxDecalOverlay>,
+                Without<MeshMaterial3d<SoftParticleMaterial>>,
+            )>()
+            .iter(world)
+            .collect();
+        let world: &World = world;
+        let up = |of: Entity| {
+            std::iter::successors(Some(of), move |e| {
+                world.get::<ChildOf>(*e).map(|c| c.parent())
+            })
+        };
+        let weapon = world.get::<GlobalTransform>(*whole).unwrap().affine();
+        let to_weapon = weapon.inverse();
+        meshes
+            .into_iter()
+            // A new node has its place a frame later.
+            .filter(|e| up(*e).skip(1).any(|e| world.get::<FxNode>(e).is_some()))
+            .filter(|e| *world.get::<GlobalTransform>(*e).unwrap() != GlobalTransform::IDENTITY)
+            .map(|e| {
+                let corners = mesh_corners(world, e);
+                let corners = corners.into_iter().map(|p| to_weapon.transform_point3(p));
+                corners.fold((0.0f32, 0.0f32), |(reach, aside), p| {
+                    (reach.max(-p.z), aside.max(p.truncate().length()))
+                })
+            })
+            .collect()
+    };
+    let run = |app: &mut App, secs: f32| {
+        for _ in 0..(secs / DT) as usize {
+            step_app(app, DT);
+        }
+    };
+    let check = |app: &mut App, when: &str, want: f32| {
+        let now = blades(app);
+        eprintln!("[trace 22] {when}: {now:.3?}");
+        assert!(!now.is_empty(), "{when}: there is no blade");
+        for (reach, aside) in now {
+            assert!((reach - want).abs() < 0.01, "{when}: the tip is at {reach}");
+            assert!(aside < 0.15, "{when}: the blade is {aside} m aside");
+        }
+    };
+
+    let on = viewer_bodies::weapon_on_params(false, "RIGHT");
+    let lit = play_weapon_fx(&mut app, who, anchor, &on);
+    run(&mut app, 0.4);
+    check(&mut app, "before it slides", IN);
+    run(&mut app, 1.1);
+    check(&mut app, "drawn", OUT);
+
+    stop_world_fx(&mut app.world_mut().commands(), lit);
+    let off: [(String, String); 2] =
+        [("OFF", "TRUE"), ("WEAPONHAND", "RIGHT")].map(|(k, v)| (k.into(), v.into()));
+    play_weapon_fx(&mut app, who, anchor, &off);
+    run(&mut app, 1.5);
+    check(&mut app, "put away", IN);
+}
