@@ -6583,7 +6583,7 @@ pub fn step(
                     && u.brain
                         .as_ref()
                         .and_then(|b| b.patrol.as_ref())
-                        .is_some_and(|p| p.walk_speed < u.speed);
+                        .is_some_and(|p| p.walk_speed < sim::ai::PATROL_RUN_SPEED.min(u.speed));
                 let feet = area_to_bevy(fw.motion.feet);
                 u.position = viewer::from_bevy(feet).map(|x| x.round() as i32);
             }

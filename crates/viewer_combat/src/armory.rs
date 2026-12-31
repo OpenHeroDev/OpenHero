@@ -4081,7 +4081,7 @@ pub fn spawn_enemy(
     unit.dual_wielding = weapons.dual_wielding();
     unit.blade = blade_of_meshes(&weapons);
     unit.body_radius = body_radius_cm(&source, &fields);
-    unit.speed = 12;
+    unit.speed = sim::ai::NPC_RUN_SPEED;
     let mut brain = sim::ai::Brain::swtor(
         sim_at,
         kit.bar.clone(),
@@ -4506,7 +4506,7 @@ pub fn arm_area_enemies(
                     spec.fight.toughness.max(0) as u8,
                     spec.fight.armour,
                 );
-                unit.speed = 12;
+                unit.speed = sim::ai::NPC_RUN_SPEED;
                 let aggro_group = pending.group_for(spawner.encounter_instance);
                 let mut brain = sim::ai::Brain::swtor(
                     sim_at,
@@ -4556,7 +4556,7 @@ pub fn arm_area_enemies(
                     let walk_speed = match route.speed {
                         fmt_swtor::gom::known::PathSpeed::Slow => 5,
                         fmt_swtor::gom::known::PathSpeed::Normal => 8,
-                        fmt_swtor::gom::known::PathSpeed::Fast => 12,
+                        fmt_swtor::gom::known::PathSpeed::Fast => sim::ai::PATROL_RUN_SPEED,
                     };
                     let waypoints: Vec<sim::ai::PatrolWaypoint> = route
                         .waypoints

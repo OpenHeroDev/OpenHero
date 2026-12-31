@@ -1017,7 +1017,7 @@ mod tests {
             let id = EntityId(FIRST_ENEMY + slot as u32);
             let pos = sim_position(spawner.position);
             let mut unit = sim::Unit::new(id, fight.max_hp, pos, true);
-            unit.speed = 12;
+            unit.speed = sim::ai::NPC_RUN_SPEED;
             let aggro_m = npc
                 .aggro_package
                 .as_deref()
