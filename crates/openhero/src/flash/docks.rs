@@ -23,17 +23,20 @@ pub(super) struct CharSelectPlayBtnLabel;
 
 /// Expands `btnPlay`'s single-button bounds into the full inner area of the
 /// cyan left tab on Character Select (`[left, top, right, bottom]` in HUD px).
-pub(super) fn char_select_play_dock_rect(raw: [f32; 4], hud_size: (u32, u32)) -> [f32; 4] {
+///
+/// `None` when the button is off the screen. The bounds can belong to another
+/// HUD size than `hud_size` for a moment, while the HUD takes the window's size.
+pub(super) fn char_select_play_dock_rect(raw: [f32; 4], hud_size: (u32, u32)) -> Option<[f32; 4]> {
     let hud_w = hud_size.0.max(1) as f32;
     let hud_h = hud_size.1.max(1) as f32;
     let [x0, y0, x1, y1] = raw;
     let w = (x1 - x0).max(1.0);
     let h = (y1 - y0).max(1.0);
-    let left = (x0 - w * 0.16).clamp(0.0, hud_w);
-    let right = (x1 - w * 0.04).clamp(left + 1.0, hud_w);
-    let top = (y0 - h * 0.28).clamp(0.0, hud_h);
-    let bottom = (y1 + h * 0.28).clamp(top + 1.0, hud_h);
-    [left, top, right, bottom]
+    let left = (x0 - w * 0.16).max(0.0);
+    let right = (x1 - w * 0.04).min(hud_w);
+    let top = (y0 - h * 0.28).max(0.0);
+    let bottom = (y1 + h * 0.28).min(hud_h);
+    (right - left >= 1.0 && bottom - top >= 1.0).then_some([left, top, right, bottom])
 }
 
 /// Spawns the docked Character Select `RESUME` + `LOAD` button stack over
@@ -148,15 +151,15 @@ pub(super) fn char_select_play_dock(
     };
     let rect = (crate::charselect::active() && overlay.shown && !overlay.modal_open())
         .then_some(dock.char_select_play_rect)
-        .flatten();
-    let Some(raw) = rect else {
+        .flatten()
+        .and_then(|raw| Some((raw, char_select_play_dock_rect(raw, hud_size)?)));
+    let Some((raw, [x0, y0, x1, y1])) = rect else {
         if *vis != Visibility::Hidden {
             *vis = Visibility::Hidden;
         }
         return;
     };
 
-    let [x0, y0, x1, y1] = char_select_play_dock_rect(raw, hud_size);
     let win_sf = windows.single().map(|w| w.scale_factor()).unwrap_or(1.0);
     let btn_h_logical = ((y1 - y0) * 0.5) / win_sf.max(0.1) / ui_scale.0.max(0.1);
     let font_px = (btn_h_logical * 0.44).clamp(9.0, 14.0);
@@ -375,6 +378,30 @@ pub(super) fn step_aside(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_play_dock_is_left_out_while_its_button_is_off_the_screen() {
+        let small = (2240, 1260);
+        // Where the button is on a 3840 by 2027 HUD, against the HUD's first size.
+        let raw = [3300.0, 1800.0, 3600.0, 1880.0];
+        assert_eq!(char_select_play_dock_rect(raw, small), None);
+        assert_eq!(
+            char_select_play_dock_rect(raw, (3840, 2027)),
+            Some([3252.0, 1777.6, 3588.0, 1902.4])
+        );
+        // Off each of the other sides, and with only its edge on the screen.
+        for raw in [
+            [100.0, 1400.0, 300.0, 1450.0],
+            [-400.0, 100.0, -200.0, 150.0],
+            [100.0, -200.0, 300.0, -150.0],
+            [2272.0, 100.0, 2472.0, 150.0],
+        ] {
+            assert_eq!(char_select_play_dock_rect(raw, small), None, "{raw:?}");
+        }
+        let [left, _, right, _] =
+            char_select_play_dock_rect([2100.0, 100.0, 2300.0, 150.0], small).unwrap();
+        assert!(left < right && right <= 2240.0);
+    }
 
     #[test]
     fn panels_fit_the_stage_and_follow_the_hud_scale() {

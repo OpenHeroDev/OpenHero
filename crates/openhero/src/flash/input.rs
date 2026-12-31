@@ -300,10 +300,12 @@ pub(super) fn pointer(
     let modal_open = o.modal_open();
     let in_char_select_play_dock = !modal_open
         && crate::charselect::active()
-        && dock.char_select_play_rect.is_some_and(|raw| {
-            let [x0, y0, x1, y1] = super::docks::char_select_play_dock_rect(raw, o.size);
-            x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
-        });
+        && dock
+            .char_select_play_rect
+            .and_then(|raw| super::docks::char_select_play_dock_rect(raw, o.size))
+            .is_some_and(|[x0, y0, x1, y1]| {
+                x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
+            });
     let cursor_logical = window
         .cursor_position()
         .filter(|_| cursor.visible && o.shown);
