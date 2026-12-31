@@ -1035,6 +1035,9 @@ pub struct RampSyncState {
     /// The running cloud scroll of each scheme with scrolling clouds, by
     /// lower-case room name. The area-wide scheme uses the empty name.
     clouds: std::collections::HashMap<String, swtor_world::lighting::CloudScroll>,
+    /// The schemes of the area whose clouds scroll. `None` until they are
+    /// looked up, which happens again when the area's lighting changes.
+    cloud_schemes: Option<Vec<CloudScheme>>,
     /// Pre-indexed `lowercase_room_name -> zone_idx` rebuilt on area load.
     room_zone_index: std::collections::HashMap<String, usize>,
     /// What each room's lighting buffer was last given, so a room whose
@@ -1046,7 +1049,41 @@ pub struct RampSyncState {
     last_shadow_tier: Option<u32>,
     /// The environment region share the images were last written with.
     last_region: Option<(usize, u16)>,
-    stepped: std::collections::HashSet<String>,
+}
+
+/// One scheme with scrolling clouds.
+#[derive(Debug, PartialEq)]
+struct CloudScheme {
+    /// Its key in [`RampSyncState::clouds`].
+    key: String,
+    /// The place of its room in [`AreaLighting::zones`]. `None` is the
+    /// area-wide scheme.
+    zone: Option<usize>,
+}
+
+/// The schemes of an area whose clouds scroll. Each room name is in the list
+/// once, so a room listed twice is stepped once.
+fn cloud_schemes(area: &AreaLighting) -> Vec<CloudScheme> {
+    let mut found: Vec<CloudScheme> = Vec::new();
+    if area.lighting.scrolling.enabled {
+        found.push(CloudScheme {
+            key: String::new(),
+            zone: None,
+        });
+    }
+    for (index, zone) in area.zones.iter().enumerate() {
+        if !zone.zone.lighting.scrolling.enabled {
+            continue;
+        }
+        let key = zone.zone.room.to_ascii_lowercase();
+        if !found.iter().any(|known| known.key == key) {
+            found.push(CloudScheme {
+                key,
+                zone: Some(index),
+            });
+        }
+    }
+    found
 }
 
 /// Writes the 18 `Vec4` fields (288 bytes) of `u` directly into `image.data`
@@ -1163,6 +1200,7 @@ pub fn sync_swtor_ramp(
     if !in_studio && area_lighting.is_none() {
         sync_state.last_state = None;
         sync_state.room_zone_index.clear();
+        sync_state.cloud_schemes = None;
         sync_state.settled = true;
         return;
     }
@@ -1196,6 +1234,7 @@ pub fn sync_swtor_ramp(
     // frame it is seen, as the game does when a scheme becomes active.
     if area_changed || area_lighting.is_none() {
         sync_state.clouds.clear();
+        sync_state.cloud_schemes = None;
         sync_state.room_zone_index.clear();
         sync_state.room_written.clear();
         sync_state.last_outdoor_written = None;
@@ -1216,32 +1255,30 @@ pub fn sync_swtor_ramp(
     if let Some(al) = area_lighting.as_deref() {
         let now = time.elapsed_secs_f64();
         let dt = time.delta_secs_f64();
-        let schemes = std::iter::once((String::new(), &al.lighting.scrolling)).chain(
-            al.zones
-                .iter()
-                .map(|z| (z.zone.room.to_ascii_lowercase(), &z.zone.lighting.scrolling)),
-        );
-        sync_state.stepped.clear();
-        for (key, scrolling) in schemes {
-            // A room listed twice is stepped once.
-            if scrolling.enabled && sync_state.stepped.insert(key.clone()) {
-                any_scrolling = true;
-                sync_state
-                    .clouds
-                    .entry(key)
-                    .or_default()
-                    .advance(scrolling, now, dt);
+        let RampSyncState {
+            cloud_schemes: schemes,
+            clouds,
+            ..
+        } = &mut *sync_state;
+        for scheme in schemes.get_or_insert_with(|| cloud_schemes(al)) {
+            let lighting = scheme
+                .zone
+                .and_then(|index| al.zones.get(index))
+                .map_or(&al.lighting, |zone| &zone.zone.lighting);
+            any_scrolling = true;
+            if !clouds.contains_key(&scheme.key) {
+                clouds.insert(scheme.key.clone(), Default::default());
+            }
+            if let Some(scroll) = clouds.get_mut(&scheme.key) {
+                scroll.advance(&lighting.scrolling, now, dt);
             }
         }
     }
-    let active_key = if in_studio {
-        String::new()
-    } else {
-        active_zone
-            .and_then(|idx| area_lighting.as_deref()?.zones.get(idx))
-            .map(|z| z.zone.room.clone())
-            .unwrap_or_default()
-    };
+    // The area-wide scheme has the empty name.
+    let active_room = active_zone
+        .filter(|_| !in_studio)
+        .and_then(|idx| area_lighting.as_deref()?.zones.get(idx))
+        .map_or("", |z| z.zone.room.as_str());
 
     if area_changed || sync_state.last_state != Some(state) {
         if in_studio {
@@ -1389,7 +1426,16 @@ pub fn sync_swtor_ramp(
     if (cine_changed || any_scrolling || tier_changed || ramps_changed || region_changed)
         && let Some(ramps) = room_ramps.as_deref()
     {
+        let only_clouds = !(cine_changed || tier_changed || ramps_changed || region_changed);
         for (room_key, handle) in &ramps.by_room {
+            // When only the clouds moved, a room without them keeps the values
+            // it was last given.
+            if only_clouds
+                && !sync_state.clouds.contains_key(room_key)
+                && sync_state.room_written.contains_key(&handle.lighting.id())
+            {
+                continue;
+            }
             if let Some(base_u) = ramps.by_room_uniform.get(room_key)
                 && images.contains(&handle.lighting)
             {
@@ -1439,7 +1485,7 @@ pub fn sync_swtor_ramp(
 
     let active_cloud = active_scrolling
         .map(|(s, _, _)| {
-            let scroll = sync_state.clouds.get(&active_key.to_ascii_lowercase());
+            let scroll = sync_state.clouds.get(&active_room.to_ascii_lowercase());
             cloud_params_for(s, scroll)
         })
         .unwrap_or_default();
@@ -5885,6 +5931,99 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    fn with_clouds(
+        mut lighting: swtor_world::lighting::Lighting,
+        u_speed: f32,
+    ) -> swtor_world::lighting::Lighting {
+        lighting.scrolling = swtor_world::lighting::ScrollingLight {
+            enabled: true,
+            u_speed,
+            ..Default::default()
+        };
+        lighting
+    }
+
+    #[test]
+    fn each_scheme_with_clouds_is_listed_once_under_its_lower_case_name() {
+        let plain = || make_test_lighting(true, true, 135.0);
+        let zone = |room, lighting| make_test_zone(room, [-1.0; 3], [1.0; 3], lighting);
+        let mut area = make_test_area(vec![
+            zone("Plaza", plain()),
+            zone("PLAZA", with_clouds(plain(), 0.5)),
+            zone("plaza", with_clouds(plain(), 2.0)),
+            zone("Cave", plain()),
+        ]);
+        area.lighting.scrolling.enabled = false;
+        let plaza = || CloudScheme {
+            key: "plaza".to_string(),
+            zone: Some(1),
+        };
+        assert_eq!(cloud_schemes(&area), [plaza()]);
+        area.lighting = with_clouds(plain(), 1.0);
+        let whole_area = CloudScheme {
+            key: String::new(),
+            zone: None,
+        };
+        assert_eq!(cloud_schemes(&area), [whole_area, plaza()]);
+    }
+
+    #[test]
+    fn clouds_move_in_their_own_room_and_the_other_rooms_keep_their_values() {
+        let plain = || make_test_lighting(true, true, 135.0);
+        let zone = |room, lighting| make_test_zone(room, [-1.0; 3], [1.0; 3], lighting);
+        let mut area = make_test_area(vec![
+            zone("Plaza", with_clouds(plain(), 0.5)),
+            zone("Cave", plain()),
+        ]);
+        area.lighting.scrolling.enabled = false;
+        let mut images = Assets::<Image>::default();
+        let ramps = build_room_ramps(&area, &mut images);
+        let rooms = ["plaza", "cave"].map(|room| ramps.by_room[room].lighting.clone());
+        let shared = viewer::uber::SwtorRampTexture {
+            handle: images.add(viewer::uber::default_ramp_image()),
+            lighting: images.add(viewer::uber::SwtorLightingUniform::default().to_image()),
+            cloud_texture: images.add(viewer::uber::default_cloud_image()),
+            cloud_mask_texture: images.add(viewer::uber::default_cloud_image()),
+            local_lights: Handle::default(),
+            gobo_atlas: Handle::default(),
+            falloff_ramp_atlas: Handle::default(),
+        };
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ))
+            .insert_resource(images)
+            .insert_resource(area)
+            .insert_resource(ramps)
+            .insert_resource(shared)
+            .insert_resource(RoomTransition {
+                active_zone: Some(1),
+                active_sky: None,
+                lut_blend: 0.0,
+                active_rim: 0.0,
+            })
+            .add_systems(Update, sync_swtor_ramp);
+        let bytes = |app: &mut App| {
+            app.update();
+            let images = app.world().resource::<Assets<Image>>();
+            rooms
+                .clone()
+                .map(|room| images.get(&room).unwrap().data.clone().unwrap())
+        };
+        // The first frames set everything up.
+        bytes(&mut app);
+        let [plaza, cave] = bytes(&mut app);
+        let [plaza_later, cave_later] = bytes(&mut app);
+        assert!(plaza != plaza_later, "the clouds of the plaza move");
+        assert!(cave == cave_later, "the cave has no clouds");
+
+        // A setting that every room takes still reaches the cave.
+        app.insert_resource(ShadowQualityTier(2));
+        let [_, cave_other] = bytes(&mut app);
+        assert!(cave_other != cave, "the cave takes the shadow quality");
     }
 
     #[test]
