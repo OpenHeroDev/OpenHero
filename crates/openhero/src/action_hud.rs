@@ -2097,7 +2097,8 @@ fn update_minimal_hud(
             if let Some(act) = tu.caster.activating
                 && let Some(def) = g.world.abilities.get(act.ability as usize)
             {
-                *cvis = Visibility::Visible;
+                // Inherited, so the cast bar hides with the target bar.
+                *cvis = Visibility::Inherited;
                 let total = act.ends.saturating_sub(act.started).max(1);
                 let elapsed = g.world.now.saturating_sub(act.started).min(total);
                 let pct = (elapsed as f32 / total as f32) * 100.0;
@@ -2165,7 +2166,8 @@ fn update_compass(
         let (_, bearing) = CARDINALS[c.0];
         if let Some(frac) = compass_x_fraction(bearing, cam_yaw) {
             node.left = Val::Percent(frac * 100.0);
-            *vis = Visibility::Visible;
+            // A child set to Visible would show even while the bar is hidden.
+            *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
         }
@@ -2214,7 +2216,7 @@ fn update_compass(
             node.left = Val::Percent(frac * 100.0);
             txt.0 = glyph.into();
             col.0 = color;
-            *vis = Visibility::Visible;
+            *vis = Visibility::Inherited;
         } else {
             *vis = Visibility::Hidden;
         }
@@ -2773,6 +2775,69 @@ mod tests {
             .rotate_y(std::f32::consts::PI);
         app.update();
         assert_eq!(key(&mut app).0, Visibility::Hidden);
+    }
+
+    /// How many of these marks would be drawn: they and every parent of
+    /// theirs must allow it, as Bevy works it out.
+    fn drawn<C: Component>(app: &mut App) -> usize {
+        let world = app.world_mut();
+        let mut marks = world.query_filtered::<Entity, With<C>>();
+        let found: Vec<Entity> = marks.iter(world).collect();
+        found
+            .into_iter()
+            .filter(|mark| {
+                let mut at = Some(*mark);
+                while let Some(e) = at {
+                    match world.get::<Visibility>(e) {
+                        Some(Visibility::Visible) => return true,
+                        Some(Visibility::Hidden) => return false,
+                        _ => at = world.get::<ChildOf>(e).map(|c| c.parent()),
+                    }
+                }
+                true
+            })
+            .count()
+    }
+
+    #[test]
+    fn the_whole_compass_hides_with_its_option_and_comes_back() {
+        let mut g = fight();
+        g.menu.gameplay.action_top_compass = true;
+        // The target is straight ahead, and nobody else is near.
+        g.rig.yaw = 0.0;
+        g.npcs.clear();
+        let mut app = App::new();
+        app.insert_resource(g);
+        app.add_systems(Startup, setup_action_hud);
+        app.add_systems(Update, update_compass);
+        app.update();
+        assert!(drawn::<CompassCardinal>(&mut app) > 0);
+        assert_eq!(drawn::<CompassMarker>(&mut app), 1, "the target's mark");
+
+        app.world_mut()
+            .resource_mut::<Game>()
+            .menu
+            .gameplay
+            .action_top_compass = false;
+        app.update();
+        assert_eq!(drawn::<CompassRoot>(&mut app), 0);
+        assert_eq!(drawn::<CompassCardinal>(&mut app), 0);
+        assert_eq!(drawn::<CompassMarker>(&mut app), 0);
+
+        app.world_mut()
+            .resource_mut::<Game>()
+            .menu
+            .gameplay
+            .action_top_compass = true;
+        app.update();
+        assert!(drawn::<CompassCardinal>(&mut app) > 0);
+        assert_eq!(drawn::<CompassMarker>(&mut app), 1);
+
+        // The classic camera hides it too.
+        app.world_mut().resource_mut::<Game>().rig.mode = Mode::Classic;
+        app.update();
+        assert_eq!(drawn::<CompassCardinal>(&mut app), 0);
+        assert_eq!(drawn::<CompassMarker>(&mut app), 0);
     }
 
     #[test]
