@@ -510,6 +510,32 @@ pub(super) fn window_open(
     }
 }
 
+/// Clears the target for Escape. Answers whether there was one to clear, and
+/// if so the press is used up.
+///
+/// In the action camera the crosshair picks the target again every frame, so
+/// only a locked target counts there. The character last talked to is still
+/// let go, but that does not use up the press, because the player did not
+/// target them.
+fn clear_target(g: &mut crate::Game) -> bool {
+    let targeted = if g.rig.mode == play::camera::Mode::Action {
+        g.soft.locked && g.soft.current.is_some()
+    } else {
+        g.soft.current.is_some()
+            || g.picked_npc.is_some()
+            || g.world
+                .unit(sim::demo::PLAYER)
+                .is_some_and(|u| u.target.is_some())
+    };
+    g.picked_npc = None;
+    if targeted {
+        g.soft.current = None;
+        g.soft.locked = false;
+        g.queued.push(play::Intent::SetTarget(None));
+    }
+    targeted
+}
+
 /// SWTOR's Escape, in its order: it closes only the topmost open window on
 /// the Escape stack (covering both shipped game windows and custom menus with
 /// `close_on_escape: true`), then clears the target, and only with nothing
@@ -635,16 +661,7 @@ pub(super) fn escape(
         return;
     }
 
-    let targeted = g.soft.current.is_some()
-        || g.picked_npc.is_some()
-        || g.world
-            .unit(sim::demo::PLAYER)
-            .is_some_and(|u| u.target.is_some());
-    if targeted {
-        g.soft.current = None;
-        g.soft.locked = false;
-        g.picked_npc = None;
-        g.queued.push(play::Intent::SetTarget(None));
+    if clear_target(g) {
         return;
     }
     if crate::charselect::active() || g.creating {
@@ -958,7 +975,9 @@ fn bevy_key_to_ruffle(key: KeyCode) -> Option<flash_hud::KeyDescriptor> {
 #[cfg(test)]
 mod tests {
     use super::super::WindowRegistry;
-    use super::{WindowPresses, interface_needs_mouse, key_is_free, take_window_presses};
+    use super::{
+        WindowPresses, clear_target, interface_needs_mouse, key_is_free, take_window_presses,
+    };
     use flash_hud::MovieWindows;
     use std::time::Instant;
 
@@ -1011,6 +1030,36 @@ mod tests {
         );
         assert!(!key_is_free(&keys, "KeyB"));
         assert!(!key_is_free(&input::Profile::keyboard_action(), "KeyB"));
+    }
+
+    #[test]
+    fn escape_clears_a_target_the_player_chose_and_no_other() {
+        use play::camera::Mode;
+        let foe = play::EntityId(77);
+        let mut g = crate::config::new_game(false);
+
+        // The classic camera, which the tactical style uses too.
+        g.rig.mode = Mode::Classic;
+        g.soft.current = Some(foe);
+        assert!(clear_target(&mut g));
+        assert_eq!(g.soft.current, None);
+        g.picked_npc = Some(0);
+        assert!(clear_target(&mut g));
+        assert_eq!(g.picked_npc, None);
+
+        // The action camera: what the crosshair picked does not count.
+        g.rig.mode = Mode::Action;
+        g.queued.clear();
+        g.soft.current = Some(foe);
+        g.picked_npc = Some(0);
+        assert!(!clear_target(&mut g));
+        assert_eq!(g.soft.current, Some(foe));
+        assert_eq!(g.picked_npc, None);
+        assert!(g.queued.is_empty());
+        // A lock does, once.
+        g.soft.lock_on(foe);
+        assert!(clear_target(&mut g));
+        assert!(!g.soft.locked && !clear_target(&mut g));
     }
 
     fn needs(windows: &WindowRegistry) -> bool {
