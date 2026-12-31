@@ -5,6 +5,7 @@ mod font_like;
 mod font_renderer;
 mod font_set;
 mod glyph;
+mod small_text;
 mod text_render_settings;
 
 pub use atlas::{FontAtlas, FontAtlasGlyph, FontAtlases};
@@ -15,6 +16,7 @@ pub use font_renderer::FontRenderer;
 pub use font_renderer::FontRendererGlyphSource;
 pub use font_set::FontSet;
 pub use glyph::Glyph;
+pub use small_text::{Heights, SmallText};
 pub use text_render_settings::TextRenderSettings;
 
 use crate::font::glyph::GlyphRef;
@@ -358,6 +360,10 @@ impl<'gc> Font<'gc> {
             (0, 0, 0)
         };
 
+        let heights = Heights::of(
+            (tag.glyphs.iter())
+                .map(|glyph| (char::from_u32(glyph.code.into()).unwrap_or_default(), glyph)),
+        );
         let glyphs: Vec<Glyph> = tag
             .glyphs
             .into_iter()
@@ -369,7 +375,7 @@ impl<'gc> Font<'gc> {
                 let character = char::from_u32(code as u32).unwrap_or(char::REPLACEMENT_CHARACTER);
                 code_point_to_glyph.insert(code, index);
 
-                let glyph = Glyph::from_swf(character, swf_glyph);
+                let glyph = Glyph::from_swf(character, swf_glyph).with_heights(heights);
 
                 // Eager-load ASCII characters.
                 if code < 128 {
@@ -540,12 +546,13 @@ impl<'gc> Font<'gc> {
         cached: &CachedSwfFont,
         font_type: FontType,
     ) -> Font<'gc> {
+        let heights = Heights::of(cached.glyphs.iter().map(|(c, glyph)| (*c, glyph)));
         let glyphs: Vec<Glyph> = cached
             .glyphs
             .iter()
             .map(|(character, swf_glyph)| {
                 let code = swf_glyph.code;
-                let glyph = Glyph::from_swf(*character, swf_glyph.clone());
+                let glyph = Glyph::from_swf(*character, swf_glyph.clone()).with_heights(heights);
                 if code < 128 {
                     glyph.glyph_render_data(renderer);
                 }

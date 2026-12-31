@@ -458,6 +458,10 @@ pub struct Library<'gc> {
     /// These should be checked before any Movie-specific library's own fonts.
     global_fonts: FontMap<'gc>,
 
+    /// The pictures small text is drawn with. (OpenHero patch.)
+    #[collect(require_static)]
+    small_text: crate::font::SmallText,
+
     /// A set of which fonts we've asked from the backend already, to help with negative caching.
     /// If we've asked for a specific font, record it here and don't ask again.
     font_lookup_cache: FnvHashSet<FontQuery>,
@@ -491,6 +495,7 @@ impl<'gc> Library<'gc> {
             first_exporters: Avm1PropertyMap::new(),
             device_fonts: Default::default(),
             global_fonts: Default::default(),
+            small_text: Default::default(),
             font_lookup_cache: Default::default(),
             font_sort_cache: Default::default(),
             default_font_names: Default::default(),
@@ -499,6 +504,11 @@ impl<'gc> Library<'gc> {
             in_progress_imports: Vec::new(),
             import_cache: ImportCache::default(),
         }
+    }
+
+    /// The pictures small text is drawn with. (OpenHero patch.)
+    pub fn small_text(&self) -> &crate::font::SmallText {
+        &self.small_text
     }
 
     /// Marks `url_key` as actively importing. Returns `false` if it is already
@@ -895,6 +905,7 @@ impl<'gc> Library<'gc> {
     /// Evicts cached font resources that haven't been used, across all device
     /// fonts. Meant to be called once per rendered frame.
     pub fn sweep_font_caches(&self) {
+        self.small_text.next_frame();
         for font in self.device_fonts.iter_all() {
             font.sweep_caches();
         }

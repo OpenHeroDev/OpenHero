@@ -142,6 +142,15 @@ impl FontAtlasGlyph {
         self.0.atlas_region.atlas().handle(renderer)
     }
 
+    /// The handle without the latest glyphs in it: the atlas's pages have to be
+    /// brought up to date before the frame is drawn. (OpenHero patch.)
+    pub fn atlas_handle_before_update(
+        &self,
+        renderer: &mut dyn RenderBackend,
+    ) -> Option<BitmapHandle> {
+        self.0.atlas_region.atlas().handle_before_update(renderer)
+    }
+
     /// The glyph's own pixels within the atlas, excluding the margin reserved
     /// around them.
     pub fn atlas_region(&self) -> PixelRegion {
