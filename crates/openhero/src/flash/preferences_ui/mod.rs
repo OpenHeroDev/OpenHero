@@ -225,6 +225,7 @@ pub(super) enum BoolId {
     DynamicResolution,
     ConversationDepthOfField,
     BendingGrass,
+    CuttableGrass,
     ShorelineFoam,
     MoreEffectLights,
     BoltLights,
@@ -1205,6 +1206,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::DynamicResolution => gr.dynamic_resolution,
         BoolId::ConversationDepthOfField => gr.conversation_depth_of_field,
         BoolId::BendingGrass => gr.bending_grass,
+        BoolId::CuttableGrass => gr.cuttable_grass,
         BoolId::ShorelineFoam => gr.shoreline_foam,
         BoolId::MoreEffectLights => gr.more_effect_lights,
         BoolId::BoltLights => gr.bolt_lights,
@@ -1310,6 +1312,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
             s.gameplay.graphics.conversation_depth_of_field = next;
         }
         BoolId::BendingGrass => s.gameplay.graphics.bending_grass = next,
+        BoolId::CuttableGrass => s.gameplay.graphics.cuttable_grass = next,
         BoolId::ShorelineFoam => s.gameplay.graphics.shoreline_foam = next,
         BoolId::MoreEffectLights => s.gameplay.graphics.more_effect_lights = next,
         BoolId::BoltLights => s.gameplay.graphics.bolt_lights = next,

@@ -13,7 +13,7 @@ use input::options::{self as o, Gameplay};
 use viewer::display::{Display, DisplayMode};
 
 /// The option ids this module handles.
-const IDS: [&str; 43] = [
+const IDS: [&str; 44] = [
     "openhero_graphics_preset",
     "openhero_window_mode",
     "openhero_resolution",
@@ -54,6 +54,7 @@ const IDS: [&str; 43] = [
     "openhero_conversation_cloth_simulation",
     "openhero_conversation_depth_of_field",
     "openhero_bending_grass",
+    "openhero_cuttable_grass",
     "openhero_shoreline_foam",
     "openhero_more_effect_lights",
     "openhero_bolt_lights",
@@ -135,8 +136,8 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
     let original = *gp;
     // Gamma, the lightsaber options, the blaster marks, smooth shadow edges,
     // open phase walls, dismemberment, the colour-blind filter, the upscaler
-    // options, the dynamic resolution options, bending grass, shoreline foam,
-    // more effect lights and blaster bolt lights are not part of any preset.
+    // options, the dynamic resolution options, bending grass, cuttable grass,
+    // shoreline foam, more effect lights and blaster bolt lights are not part of any preset.
     let preset_owned = !matches!(
         id,
         "openhero_gamma"
@@ -160,6 +161,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
             | "openhero_conversation_cloth_simulation"
             | "openhero_conversation_depth_of_field"
             | "openhero_bending_grass"
+            | "openhero_cuttable_grass"
             | "openhero_shoreline_foam"
             | "openhero_more_effect_lights"
             | "openhero_bolt_lights"
@@ -285,6 +287,7 @@ fn apply_play(gp: &mut Gameplay, id: &str, val: &str) {
         "openhero_conversation_cloth_simulation" => g.conversation_cloth_simulation = truthy(val),
         "openhero_conversation_depth_of_field" => g.conversation_depth_of_field = truthy(val),
         "openhero_bending_grass" => g.bending_grass = truthy(val),
+        "openhero_cuttable_grass" => g.cuttable_grass = truthy(val),
         "openhero_shoreline_foam" => g.shoreline_foam = truthy(val),
         "openhero_more_effect_lights" => g.more_effect_lights = truthy(val),
         "openhero_bolt_lights" => g.bolt_lights = truthy(val),
@@ -407,11 +410,12 @@ mod tests {
     }
 
     #[test]
-    fn the_four_enhancements_apply_and_keep_the_preset() {
+    fn the_five_enhancements_apply_and_keep_the_preset() {
         let all = |gp: &Gameplay| {
             let g = gp.graphics;
             [
                 g.bending_grass,
+                g.cuttable_grass,
                 g.shoreline_foam,
                 g.more_effect_lights,
                 g.bolt_lights,
@@ -420,6 +424,7 @@ mod tests {
         let mut gp = Gameplay::default();
         for (at, id) in [
             "openhero_bending_grass",
+            "openhero_cuttable_grass",
             "openhero_shoreline_foam",
             "openhero_more_effect_lights",
             "openhero_bolt_lights",
@@ -428,7 +433,7 @@ mod tests {
         .enumerate()
         {
             assert!(is_graphics_option(id), "{id}");
-            let mut want = [false; 4];
+            let mut want = [false; 5];
             want[at] = true;
             apply_play(&mut gp, id, "true");
             assert_eq!(all(&gp), want, "{id}");
@@ -441,7 +446,7 @@ mod tests {
         apply_play(&mut gp, "openhero_bolt_lights", "true");
         for preset in ["Low", "Ultra", "High"] {
             apply_play(&mut gp, "openhero_graphics_preset", preset);
-            assert_eq!(all(&gp), [true, false, false, true], "{preset}");
+            assert_eq!(all(&gp), [true, false, false, false, true], "{preset}");
             assert_eq!(gp.graphics.preset_name(), preset);
         }
     }

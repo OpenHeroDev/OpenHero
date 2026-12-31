@@ -13,6 +13,11 @@
 //
 // With Bending Grass on, the upper corners also lean away from the characters
 // near the blade (`blade_bend`). The game's own grass does not do this.
+//
+// With Cuttable Grass on, a lightsaber cuts blades off at the height it passed
+// at (`blade_cut`). The pixels above the cut are left out. The game's own grass
+// does not do this either. The clippings that fly off are cards too, whose
+// batch is `LOOSE`. They stay where the viewer puts them.
 
 #import bevy_pbr::{
     mesh_view_bindings::view,
@@ -75,6 +80,13 @@ var diffuse_sampler: sampler;
 // character, and how strong the bend is.
 @group(#{MATERIAL_BIND_GROUP}) @binding(9)
 var bends: texture_2d<f32>;
+// Where the grass is cut (`grass::cut_texel`), for square cells on the ground.
+// The first number is the height of the cut in the world, in centimetres. The
+// second is when it was cut, in sixteenths of a second and one more, or 0 for a
+// cell that is not cut. Both start over at the end of their range, and the map
+// repeats over the ground.
+@group(#{MATERIAL_BIND_GROUP}) @binding(10)
+var cuts: texture_2d<u32>;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(3)
 var ramp_texture: texture_2d<f32>;
@@ -165,9 +177,67 @@ fn blade_bend(foot: vec3<f32>, height: f32) -> vec3<f32> {
     return vec3<f32>(side.x, stands - 1.0, side.y) * height;
 }
 
+// How many cells the map of cuts has on a side, and how wide one is in metres.
+const CUT_SIDE: i32 = 512;
+const CUT_CELL: f32 = 0.2;
+// How far from the camera a cut shows along each axis, in metres. The map
+// repeats farther out, so this is less than half its width.
+const CUT_RANGE: f32 = 48.0;
+// The least that is left of a blade, in metres.
+const CUT_LOWEST: f32 = 0.1;
+// A lightsaber that passed farther below a blade's foot than this was under the
+// ground there and cut nothing, in metres.
+const CUT_DEEP: f32 = 1.0;
+// A cut blade stays short for the first number of seconds and grows back over
+// the second. By then it has grown by `CUT_GROWS` metres.
+const CUT_STAYS_SECS: f32 = 45.0;
+const CUT_GROWS_SECS: f32 = 15.0;
+const CUT_GROWS: f32 = 2.5;
+// How long the cut edge glows, in seconds, and how wide the glow is in metres.
+const CUT_GLOW_SECS: f32 = 1.2;
+const CUT_GLOW_WIDTH: f32 = 0.05;
+// The batch of a clipping.
+const LOOSE: u32 = 5u;
+
+// How high above its foot a blade is cut off, and how strongly the edge glows.
+fn blade_cut(foot: vec3<f32>) -> vec2<f32> {
+    let whole = vec2<f32>(1000.0, 0.0);
+    let away = abs(foot.xz - view.world_position.xz);
+    if max(away.x, away.y) > CUT_RANGE {
+        return whole;
+    }
+    let cell = vec2<i32>(floor(foot.xz / CUT_CELL)) & vec2<i32>(CUT_SIDE - 1);
+    let cut = textureLoad(cuts, cell, 0).xy;
+    if cut.y == 0u {
+        return whole;
+    }
+    var age = globals.time - f32(cut.y - 1u) / 16.0;
+    // The clock starts over every hour.
+    if age < -1.0 {
+        age += 3600.0;
+    }
+    if age >= CUT_STAYS_SECS + CUT_GROWS_SECS {
+        return whole;
+    }
+    var above = (i32(cut.x) - i32(floor(foot.y * 100.0))) & 0xffff;
+    if above >= 0x8000 {
+        above -= 0x10000;
+    }
+    let height = f32(above) * 0.01;
+    if height < -CUT_DEEP {
+        return whole;
+    }
+    let grown = clamp((age - CUT_STAYS_SECS) / CUT_GROWS_SECS, 0.0, 1.0);
+    let glow = 1.0 - smoothstep(0.0, CUT_GLOW_SECS, age);
+    return vec2<f32>(max(height, CUT_LOWEST) + grown * grown * CUT_GROWS, glow);
+}
+
 struct BladePosition {
     world: vec3<f32>,
     clip: vec4<f32>,
+    // How far the corner is above the cut, in metres, and how strongly the cut
+    // edge glows.
+    cut: vec2<f32>,
 }
 
 fn blade_position(vertex: Vertex) -> BladePosition {
@@ -176,11 +246,15 @@ fn blade_position(vertex: Vertex) -> BladePosition {
     let to_camera = view.world_position.xz - vertex.foot.xz;
     let far = length(to_camera);
     let batch = u32(vertex.tint.a * 255.0 + 0.5);
+    let loose = batch >= LOOSE;
     var sink = grass.last_batch.xy;
     if batch < 4u {
         sink = vec2<f32>(grass.sink_start[batch], grass.sink_end[batch]);
     }
-    let stands = 1.0 - clamp((far - sink.x) / (sink.y - sink.x), 0.0, 1.0);
+    var stands = 1.0 - clamp((far - sink.x) / (sink.y - sink.x), 0.0, 1.0);
+    if loose {
+        stands = 1.0;
+    }
 
     let facing = select(vec2<f32>(0.0, 1.0), to_camera / max(far, 0.001), far > 0.001);
     let right = vec2<f32>(facing.y, -facing.x);
@@ -190,13 +264,19 @@ fn blade_position(vertex: Vertex) -> BladePosition {
         vertex.foot.z + right.y * vertex.corner.x,
     );
 
+    out.cut = vec2<f32>(-1.0, 0.0);
+    if !loose {
+        let cut = blade_cut(vertex.foot);
+        out.cut = vec2<f32>(vertex.corner.y * stands - cut.x, cut.y);
+    }
+
     // Only the upper corners sway.
     let p1 = grass.wind1;
     let p2 = grass.wind2;
     let game = corner * 0.1;
     let s = (game.x + game.y + game.z) * p1.w;
     let t = globals.time * p1.z;
-    let weight = select(0.0, stands, vertex.corner.y > 0.0) * p1.y;
+    let weight = select(0.0, stands, vertex.corner.y > 0.0 && !loose) * p1.y;
     let wind = vec3<f32>(
         sin(s + t),
         sin(t - s - 0.5) + sin(s + 0.5 + 1.73 * t),
@@ -205,7 +285,7 @@ fn blade_position(vertex: Vertex) -> BladePosition {
     // The wind counts in thousandths of a game unit, which is 10 m.
     out.world = corner + wind * 0.01;
     // Only the upper corners bend, too.
-    if vertex.corner.y > 0.0 && stands > 0.0 {
+    if vertex.corner.y > 0.0 && stands > 0.0 && !loose {
         out.world += blade_bend(vertex.foot, vertex.corner.y * stands);
     }
 
@@ -235,6 +315,7 @@ struct VertexOutput {
 #ifdef MOTION_VECTOR_PREPASS
     @location(2) world_position: vec3<f32>,
 #endif
+    @location(3) cut: f32,
 }
 
 @vertex
@@ -243,6 +324,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
     out.position = blade.clip;
     out.uv = vertex.uv;
+    out.cut = blade.cut.x;
 #ifdef NORMAL_PREPASS
     out.normal = vertex.ground.xyz;
 #endif
@@ -264,7 +346,7 @@ struct FragmentOutput {
 
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
-    if blade_texel(in.uv).a < grass.last_batch.z {
+    if in.cut > 0.0 || blade_texel(in.uv).a < grass.last_batch.z {
         discard;
     }
     var out: FragmentOutput;
@@ -284,7 +366,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
 #else
 @fragment
 fn fragment(in: VertexOutput) {
-    if blade_texel(in.uv).a < grass.last_batch.z {
+    if in.cut > 0.0 || blade_texel(in.uv).a < grass.last_batch.z {
         discard;
     }
 }
@@ -303,6 +385,8 @@ struct VertexOutput {
     @location(3) tint: vec4<f32>,
     // The fog's colour, and how much of it covers the blade.
     @location(4) fog: vec4<f32>,
+    // How far above the cut this is, and how strongly the cut edge glows.
+    @location(5) cut: vec2<f32>,
 }
 
 // The clouds and the fog hardly change over a card of about a metre, so they
@@ -313,6 +397,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
     out.position = blade.clip;
     out.uv = vertex.uv;
+    out.cut = blade.cut;
     out.normal = vertex.ground.xyz;
     let view_z = dot(vec4<f32>(
         view.view_from_world[0].z,
@@ -346,7 +431,7 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let texel = blade_texel(in.uv);
 #ifndef GRASS_DEPTH_DRAWN
-    if texel.a < grass.last_batch.z {
+    if in.cut.x > 0.0 || texel.a < grass.last_batch.z {
         discard;
     }
 #endif
@@ -365,6 +450,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             ramp_sampler,
         );
     }
+    let edge = in.cut.y * smoothstep(-CUT_GLOW_WIDTH, 0.0, in.cut.x);
+    lit = mix(lit, vec3<f32>(1.0, 0.45, 0.1), edge);
     let fogged = mix(lit, in.fog.rgb, in.fog.a);
     let shown = clamp(fogged + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0));
 

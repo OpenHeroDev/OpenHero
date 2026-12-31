@@ -20,10 +20,15 @@
 //! shader which characters the blades lean away from. Scattered models stay as
 //! they are.
 //!
+//! With Cuttable Grass on, which the game does not have either, lightsabers cut
+//! the blades ([`cuts`]).
+//!
 //! The Graphics page sets the blade count (Ground Clutter and Grass Quality)
 //! and the reach (Grass Render Distance), live. `OPENHERO_GRASS_DENSITY`
 //! (1 is the game's own count, 0 turns grass off for the run) and
 //! `OPENHERO_GRASS_DISTANCE` (metres) override them when set.
+
+pub mod cuts;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -145,6 +150,7 @@ type ChunkKey = (usize, usize, usize);
 struct ChunkMeshes {
     meshes: Vec<BladeMesh>,
     models: Vec<(usize, Vec<ScatteredModel>)>,
+    stalks: Vec<cuts::Stalk>,
 }
 
 /// Some batches of one kind's blades in one chunk.
@@ -241,6 +247,8 @@ pub struct GrassField {
     ramp: viewer::uber::SwtorRoomHandle,
     /// Chunks that turned out to hold no grass at all.
     empty: HashSet<ChunkKey>,
+    /// Some blades of each loaded chunk, which clippings are cut from.
+    stalks: HashMap<ChunkKey, Vec<cuts::Stalk>>,
     /// The density the loaded and pending chunks were built with.
     built_density: f32,
 }
@@ -327,6 +335,7 @@ pub fn setup(
         pending: HashMap::new(),
         ramp: outdoor_ramp,
         empty: HashSet::new(),
+        stalks: HashMap::new(),
         built_density: density(graphics),
     });
     Some(line)
@@ -361,6 +370,7 @@ pub fn stream(
         field.pending.clear();
         field.waiting.clear();
         field.empty.clear();
+        field.stalks.clear();
         field.built_density = wanted_density;
         scratch.last_eye = None;
         density_changed = true;
@@ -464,6 +474,7 @@ pub fn stream(
         if dist_sq > far_sq {
             continue;
         }
+        field.stalks.insert(key, built.stalks);
         let mut entities = Vec::new();
         for blades in built.meshes {
             let entity = commands.spawn((
@@ -516,6 +527,7 @@ pub fn stream(
         }
     }
     for key in scratch.gone.drain(..) {
+        field.stalks.remove(&key);
         if let Some(entities) = field.loaded.remove(&key) {
             for e in entities {
                 commands.entity(e).despawn();
@@ -801,11 +813,21 @@ fn build_chunk(
     let xs = cx * CHUNK_CELLS..(cx + 1) * CHUNK_CELLS;
     let ys = cy * CHUNK_CELLS..(cy + 1) * CHUNK_CELLS;
     let mut out = Vec::new();
+    let mut stalks = Vec::new();
     for (k, kind) in kinds.iter().enumerate() {
         let blades = scatter(tile, &kind.detail, xs.clone(), ys.clone(), density);
         if blades.is_empty() {
             continue;
         }
+        stalks.extend(
+            blades
+                .iter()
+                .step_by(cuts::STALK_OF)
+                .map(|blade| cuts::Stalk {
+                    kind: k,
+                    blade: *blade,
+                }),
+        );
         let mut first = 0;
         for last_batch in LAST_BATCHES {
             let batches = first..=last_batch;
@@ -828,6 +850,7 @@ fn build_chunk(
     ChunkMeshes {
         meshes: out,
         models: Vec::new(),
+        stalks,
     }
 }
 
@@ -1093,6 +1116,42 @@ fn blade_mesh<'a>(
     if feet.is_empty() {
         return None;
     }
+    let mesh = card_mesh(
+        Cards {
+            feet,
+            corners,
+            sheet,
+            ground,
+            tints,
+            indices,
+        },
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    let aabb = bevy::camera::primitives::Aabb::from_min_max(min_pt, max_pt);
+    Some((mesh, aabb))
+}
+
+/// What the corners of some cards hold, as `grass.wgsl` reads it.
+#[derive(Default)]
+struct Cards {
+    feet: Vec<[f32; 3]>,
+    corners: Vec<[f32; 2]>,
+    sheet: Vec<[u16; 2]>,
+    ground: Vec<[i8; 4]>,
+    tints: Vec<[u8; 4]>,
+    indices: Vec<u32>,
+}
+
+/// The mesh of some cards.
+fn card_mesh(cards: Cards, usages: bevy::asset::RenderAssetUsages) -> Mesh {
+    let Cards {
+        feet,
+        corners,
+        sheet,
+        ground,
+        tints,
+        indices,
+    } = cards;
     let indices = if feet.len() <= usize::from(u16::MAX) {
         bevy::mesh::Indices::U16(indices.into_iter().map(|i| i as u16).collect())
     } else {
@@ -1100,7 +1159,7 @@ fn blade_mesh<'a>(
     };
     let mut mesh = Mesh::new(
         bevy::render::render_resource::PrimitiveTopology::TriangleList,
-        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        usages,
     );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, feet);
     mesh.insert_attribute(viewer::grass::ATTRIBUTE_CORNER, corners);
@@ -1117,8 +1176,7 @@ fn blade_mesh<'a>(
         VertexAttributeValues::Unorm8x4(tints),
     );
     mesh.insert_indices(indices);
-    let aabb = bevy::camera::primitives::Aabb::from_min_max(min_pt, max_pt);
-    Some((mesh, aabb))
+    mesh
 }
 
 #[cfg(test)]
@@ -1135,7 +1193,8 @@ mod tests {
         size_variation: 0.0,
     };
 
-    fn test_field() -> (GrassField, ChunkKey) {
+    /// Level ground 32 m wide with grass everywhere.
+    pub(super) fn flat_tile(height: f32) -> PlacedTile {
         let width = 17;
         let depth = 17;
         let tile = Tile {
@@ -1150,14 +1209,14 @@ mod tests {
                 width,
                 depth,
                 holes: None,
-                heights: vec![0.0; width * depth],
+                heights: vec![height; width * depth],
                 layers: Vec::new(),
                 weights: Vec::new(),
                 colours: None,
                 detail: vec![(1, vec![255; width * depth])],
             }),
         };
-        let placed = PlacedTile {
+        PlacedTile {
             room: String::new(),
             instance: 0,
             asset: String::new(),
@@ -1165,8 +1224,11 @@ mod tests {
             turn: swtor_world::spawners::placement_turn([0.0, 0.0, 0.0]),
             scale: [1.0, 1.0, 1.0],
             tile,
-        };
-        let kind = Kind {
+        }
+    }
+
+    pub(super) fn test_kind() -> Kind {
+        Kind {
             detail: BillboardKind {
                 id: 1,
                 name: "test".to_string(),
@@ -1182,7 +1244,11 @@ mod tests {
                 vegetation_params: ([0.5, 100.0, 1.0, 0.3], [1.0, 1.0, 1.0, 0.0]),
             },
             texture: Handle::default(),
-        };
+        }
+    }
+
+    fn test_field() -> (GrassField, ChunkKey) {
+        let (placed, kind) = (flat_tile(0.0), test_kind());
         let key: ChunkKey = (0, 0, 0);
         let centre = Vec2::new(8.0, 8.0);
         let mut centres_map = HashMap::new();
@@ -1201,6 +1267,7 @@ mod tests {
             pending: HashMap::new(),
             ramp: viewer::uber::SwtorRoomHandle::default(),
             empty: HashSet::new(),
+            stalks: HashMap::new(),
             built_density: 1.0,
         };
         (field, key)
@@ -1645,6 +1712,7 @@ mod tests {
         field.waiting.push((
             key,
             ChunkMeshes {
+                stalks: Vec::new(),
                 meshes: Vec::new(),
                 models: vec![(0, placed)],
             },

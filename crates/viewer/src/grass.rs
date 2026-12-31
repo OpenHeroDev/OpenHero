@@ -12,6 +12,10 @@
 //! Bending Grass, which the game does not have, leans the blades away from
 //! characters. One small image holds what bends them ([`write_bends`]). Every
 //! kind's material holds that image, so no material changes with it.
+//!
+//! Cuttable Grass, which the game does not have either, works the same way. A
+//! second image ([`CUTS`]) is a map of the ground that says where and when a
+//! lightsaber cut the grass, and how high.
 
 use std::sync::OnceLock;
 
@@ -20,8 +24,8 @@ use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MeshPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, CompareFunction, RenderPipelineDescriptor, ShaderType,
-    SpecializedMeshPipelineError,
+    AsBindGroup, CompareFunction, Extent3d, RenderPipelineDescriptor, ShaderType,
+    SpecializedMeshPipelineError, TextureDimension, TextureFormat,
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
@@ -148,6 +152,80 @@ pub fn write_bends(images: &mut Assets<Image>, texels: &[Vec4]) {
     }
 }
 
+/// How many cells the map of cuts has on a side, and how wide a cell is in
+/// metres. The map repeats over the ground every 102.4 m.
+pub const CUT_SIDE: usize = 512;
+pub const CUT_CELL: f32 = 0.2;
+/// How far from the camera a cut shows along each axis, in metres.
+pub const CUT_RANGE: f32 = 48.0;
+/// The least that is left of a cut blade, in metres.
+pub const CUT_LOWEST: f32 = 0.1;
+/// How far below a blade's foot a lightsaber may pass and still cut it.
+pub const CUT_DEEP: f32 = 1.0;
+/// How long a cut blade stays short, how long it then takes to grow back, and
+/// how far it has grown by the end, in seconds and metres.
+pub const CUT_STAYS_SECS: f32 = 45.0;
+pub const CUT_GROWS_SECS: f32 = 15.0;
+pub const CUT_GROWS: f32 = 2.5;
+/// The batch number of a clipping. The shader draws one where it is put: it
+/// does not sink, sway, bend or get cut.
+pub const LOOSE: u8 = BATCHES as u8;
+/// The image with the cuts, which every [`GrassMaterial`] holds. As with
+/// [`BENDS`], its size never changes.
+pub const CUTS: Handle<Image> = uuid_handle!("8c1f0a57-6d2e-4b93-a4c8-35e97b10d2f6");
+
+/// The cell of the ground that `at` (x and z, in metres) lies in.
+pub fn cut_cell(at: Vec2) -> IVec2 {
+    (at / CUT_CELL).floor().as_ivec2()
+}
+
+/// How far a cut has grown back `age` seconds after it was made, in metres.
+pub fn cut_growth(age: f32) -> f32 {
+    let grown = ((age - CUT_STAYS_SECS) / CUT_GROWS_SECS).clamp(0.0, 1.0);
+    grown * grown * CUT_GROWS
+}
+
+/// What the shader reads for a cell that was cut at the world height `height`
+/// (metres), `clock` seconds after the shader's clock last started over.
+pub fn cut_texel(height: f32, clock: f32) -> [u16; 2] {
+    let height = (height * 100.0).floor() as i32 as u16;
+    [height, (clock * 16.0).floor() as u16 + 1]
+}
+
+/// The image for [`CUTS`], with nothing cut.
+pub fn cut_image() -> Image {
+    Image::new_fill(
+        Extent3d {
+            width: CUT_SIDE as u32,
+            height: CUT_SIDE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[0; 4],
+        TextureFormat::Rg16Uint,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+}
+
+/// Gives the shader the new texels of some cells. `None` is a cell that is
+/// whole. This uploads the image, so call it only when something has changed.
+pub fn write_cuts(images: &mut Assets<Image>, cells: &[(IVec2, Option<[u16; 2]>)]) {
+    let Some(mut image) = images.get_mut(&CUTS) else {
+        return;
+    };
+    let Some(data) = image.data.as_mut() else {
+        return;
+    };
+    for (cell, texel) in cells {
+        let at = cell
+            .rem_euclid(IVec2::splat(CUT_SIDE as i32))
+            .as_usizevec2();
+        let [height, time] = texel.unwrap_or_default().map(u16::to_le_bytes);
+        let start = (at.y * CUT_SIDE + at.x) * 4;
+        data[start..start + 4].copy_from_slice(&[height[0], height[1], time[0], time[1]]);
+    }
+}
+
 /// The numbers of a grass kind that its shader reads.
 #[derive(ShaderType, Debug, Clone, Copy, PartialEq)]
 pub struct GrassUniform {
@@ -201,6 +279,9 @@ pub struct GrassMaterial {
     /// What bends the grass, the same image for every kind.
     #[texture(9, filterable = false)]
     bends: Handle<Image>,
+    /// Where the grass is cut, the same image for every kind.
+    #[texture(10, sample_type = "u_int")]
+    cuts: Handle<Image>,
 }
 
 impl GrassMaterial {
@@ -216,6 +297,7 @@ impl GrassMaterial {
             cloud: room.cloud_texture.clone(),
             cloud_mask: room.cloud_mask_texture.clone(),
             bends: BENDS,
+            cuts: CUTS,
         }
     }
 
@@ -331,6 +413,10 @@ impl Plugin for GrassPlugin {
             .resource_mut::<Assets<Image>>()
             .insert(&BENDS, bend_image())
             .expect("an asset with a fixed id can always be added");
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&CUTS, cut_image())
+            .expect("an asset with a fixed id can always be added");
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default());
     }
 }
@@ -341,7 +427,7 @@ mod tests {
     use bevy::asset::uuid::Uuid;
     use bevy::mesh::VertexAttributeValues;
     use bevy::render::render_resource::{
-        DepthStencilState, DownlevelFlags, FragmentState, TextureFormat, VertexState,
+        DepthStencilState, DownlevelFlags, FragmentState, VertexState,
     };
     use bevy::shader::{Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ValidateShader};
 
@@ -649,6 +735,47 @@ fn swtor_grass_lighting(
                 panic!("grass.wgsl with {names:?}: {err:?}");
             }
         }
+    }
+
+    /// The map of cuts is read by the shader's own numbers.
+    #[test]
+    fn the_shader_and_the_map_of_cuts_agree() {
+        let shader = include_str!("grass.wgsl");
+        for line in [
+            format!("const CUT_SIDE: i32 = {CUT_SIDE};"),
+            format!("const CUT_CELL: f32 = {CUT_CELL:?};"),
+            format!("const CUT_RANGE: f32 = {CUT_RANGE:?};"),
+            format!("const CUT_LOWEST: f32 = {CUT_LOWEST:?};"),
+            format!("const CUT_DEEP: f32 = {CUT_DEEP:?};"),
+            format!("const CUT_STAYS_SECS: f32 = {CUT_STAYS_SECS:?};"),
+            format!("const CUT_GROWS_SECS: f32 = {CUT_GROWS_SECS:?};"),
+            format!("const CUT_GROWS: f32 = {CUT_GROWS:?};"),
+            format!("const LOOSE: u32 = {LOOSE}u;"),
+        ] {
+            assert!(shader.contains(&line), "{line}");
+        }
+        // What shows never repeats inside the range.
+        assert!(2.0 * CUT_RANGE < CUT_SIDE as f32 * CUT_CELL);
+    }
+
+    #[test]
+    fn a_cut_lands_in_its_own_cell_and_goes_again() {
+        let mut images = Assets::<Image>::default();
+        images.insert(&CUTS, cut_image()).unwrap();
+        let cell = cut_cell(Vec2::new(-0.1, 110.0));
+        assert_eq!(cell, IVec2::new(-1, 550));
+        let texel = cut_texel(-3.25, 3599.99);
+        assert_eq!(texel, [(65536 - 325) as u16, 57600]);
+        let at = ((550 - 512) * CUT_SIDE + 511) * 4;
+        write_cuts(&mut images, &[(cell, Some(texel))]);
+        let read = |images: &Assets<Image>| images.get(&CUTS).unwrap().data.clone().unwrap();
+        let data = read(&images);
+        assert_eq!(data[at..at + 2], texel[0].to_le_bytes());
+        assert_eq!(data[at + 2..at + 4], texel[1].to_le_bytes());
+        // The low byte of 57600 is 0.
+        assert_eq!(data.iter().filter(|b| **b != 0).count(), 3);
+        write_cuts(&mut images, &[(cell, None)]);
+        assert!(read(&images).iter().all(|b| *b == 0));
     }
 
     /// The depth test only works when both passes work out the very same

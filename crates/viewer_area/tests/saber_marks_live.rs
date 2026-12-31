@@ -387,3 +387,229 @@ fn real_swings_smear_and_carried_blades_do_not() {
         assert_eq!(dark, name.starts_with("BLK"));
     }
 }
+
+/// Real attacks cut the real grass of Tython, and a carried blade cuts none.
+/// The field is built from the game's own tiles by the same systems the game
+/// runs.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn real_swings_cut_the_grass_of_tython() {
+    use bevy::ecs::system::RunSystemOnce;
+    use viewer_area::Game;
+    use viewer_area::grass::{self, GrassField, cuts::GrassCuts};
+    const TYTHON: &str = "4611686019869492753";
+
+    let root = Install::find().expect("the SWTOR install");
+    let install = Arc::new(Install::open(&root).expect("open the install"));
+    let parsed = swtor_world::areas::ParsedArea::read(&install, TYTHON).expect("Tython");
+    let (_, tiles, _) = swtor_world::terrain::area_tiles_from(&parsed).expect("its tiles");
+    let mut area = Collision::default();
+    area.add_terrain_tiles(&tiles);
+    let area = Arc::new(area);
+
+    // The tuft of grass with the most others within 3 m, on a few tiles.
+    let kinds = swtor_world::detail::area_billboards(&install, &parsed.area_bytes);
+    let mut best: (usize, Vec3, f32) = (0, Vec3::ZERO, 0.0);
+    for tile in &tiles {
+        let blades: Vec<_> = kinds
+            .iter()
+            .flat_map(|kind| swtor_world::detail::scatter(tile, kind, 24..32, 24..32, 1.0))
+            .collect();
+        for blade in blades.iter().step_by(97) {
+            let foot = area_to_bevy(blade.foot);
+            let near = blades
+                .iter()
+                .filter(|b| area_to_bevy(b.foot).distance(foot) < 3.0);
+            let count = near.clone().count();
+            if count > best.0 {
+                best = (
+                    count,
+                    foot,
+                    near.map(|b| b.height).sum::<f32>() / count as f32,
+                );
+            }
+        }
+    }
+    let (count, feet, tall) = best;
+    eprintln!("{count} cards within 3 m of {feet:.1}, {tall:.2} m tall on average");
+    assert!(count > 50);
+
+    let (anchor_at, _) = blade_anchor(&install);
+    let set = body_type_set(&install, cached_clip_names(&install), "bmnnew").expect("the body");
+    let hand = set.compiled.right_weapon.expect("the right weapon bone");
+    let catalog = PrototypeCatalog::with_abilities(&install);
+    let mut bank = ClipBank::default();
+    let mut clips: Vec<(String, bool)> = Vec::new();
+    for ability in [
+        "abl.jedi_knight.slash",
+        "abl.jedi_knight.blade_storm",
+        "abl.jedi_knight.cyclone_slash",
+        "abl.jedi_knight.zealous_strike",
+        "abl.jedi_knight.sundering_strike",
+    ] {
+        let named = clips_of(&install, &catalog, &set, &mut bank, ability);
+        let one = named.iter().find(|c| c.contains("_saber_"));
+        clips.push((one.or(named.first()).expect(ability).clone(), true));
+    }
+    let have = bank.folder_clips(&install, &set.folder);
+    // Some other idle clips twirl the lightsaber as fast as an attack, and cut.
+    for clip in [
+        "mv_saber_run_forward_03",
+        "mv_saber_ready_run_enter",
+        "po_saber_ready_idle",
+        "cb_saber_idle_consular_02",
+        "cb_saber_idle_warrior_04",
+    ] {
+        assert!(have.contains(clip), "{clip}");
+        clips.push((clip.to_string(), false));
+    }
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            DT,
+        )))
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<Image>()
+        .init_asset::<viewer::grass::GrassMaterial>()
+        .init_resource::<GrassCuts>()
+        .insert_resource(Walk {
+            collision: area.clone(),
+            ..default()
+        });
+    app.world_mut()
+        .resource_mut::<Assets<Image>>()
+        .insert(&viewer::grass::CUTS, viewer::grass::cut_image())
+        .unwrap();
+    let mut game = viewer_area::config::new_game(true);
+    game.menu.gameplay.graphics.cuttable_grass = true;
+    let graphics = game.menu.gameplay.graphics;
+    app.insert_resource(game);
+    let eye = Transform::from_translation(feet + Vec3::new(0.0, 2.0, 5.0));
+    app.world_mut()
+        .spawn((viewer::MainCamera, eye, GlobalTransform::from(eye)));
+    let shared = install.clone();
+    let line = app
+        .world_mut()
+        .run_system_once(
+            move |mut commands: Commands, mut images: ResMut<Assets<Image>>| {
+                grass::setup(
+                    &mut commands,
+                    &shared,
+                    &parsed.area_bytes,
+                    &tiles,
+                    viewer::uber::SwtorRoomHandle::default(),
+                    &mut images,
+                    |_, images| Some(images.add(Image::default())),
+                    &graphics,
+                )
+            },
+        )
+        .unwrap();
+    eprintln!("{line:?}");
+    app.add_systems(Update, grass::stream)
+        .add_systems(PostUpdate, grass::cuts::cut);
+    let started = std::time::Instant::now();
+    while app.world().resource::<GrassField>().loaded_near(feet) == 0 {
+        app.update();
+        assert!(started.elapsed() < Duration::from_secs(20), "no grass");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let mut anchor = WeaponFxAnchor::new(
+        "all_lightsaber_dynamic".into(),
+        None,
+        "purple".into(),
+        "RIGHT",
+    );
+    anchor.lit = true;
+    let body = Transform::from_translation(feet);
+    let mut failures = Vec::new();
+    for (clip, swings) in &clips {
+        let loaded = bank
+            .clip(&install, &set.folder, &set.skeleton, clip)
+            .expect("the clip loads");
+        // Everything grows back between two clips.
+        app.world_mut()
+            .resource_mut::<Game>()
+            .menu
+            .gameplay
+            .graphics
+            .cuttable_grass = false;
+        app.update();
+        app.world_mut()
+            .resource_mut::<Game>()
+            .menu
+            .gameplay
+            .graphics
+            .cuttable_grass = true;
+        assert!(app.world().resource::<GrassCuts>().is_empty());
+        let texels = |app: &App| {
+            let images = app.world().resource::<Assets<Image>>();
+            let map = images.get(&viewer::grass::CUTS).unwrap();
+            map.data
+                .as_ref()
+                .unwrap()
+                .chunks_exact(4)
+                .filter(|t| t[2..] != [0, 0])
+                .count()
+        };
+        assert_eq!(texels(&app), 0);
+        let blade = app
+            .world_mut()
+            .spawn((anchor.clone(), GlobalTransform::default()))
+            .id();
+        let hold = 20;
+        let (mut fastest, mut lowest, mut thrown) = (0.0f32, f32::MAX, 0);
+        let mut slowest = Duration::ZERO;
+        for frame in 0..hold + (loaded.clip.length / DT).ceil() as usize {
+            let seconds = frame.saturating_sub(hold) as f32 * DT;
+            let local =
+                viewer::model::sample_local(&set.skeleton, &loaded.clip, &loaded.bones, seconds);
+            let world = viewer::model::world_from_local(&set.skeleton, &local);
+            let joints = viewer::model::joint_transforms(&world);
+            let place = GlobalTransform::from(body * joints[hand] * anchor_at);
+            let tip = place.transform_point(Vec3::Y * BLADE_LENGTH);
+            lowest = lowest.min(tip.y - area.terrain_y(bevy_to_area(tip)).unwrap_or(0.0));
+            *app.world_mut().get_mut::<GlobalTransform>(blade).unwrap() = place;
+            let before = std::time::Instant::now();
+            app.update();
+            slowest = slowest.max(before.elapsed());
+            let cuts = app.world().resource::<GrassCuts>();
+            if frame > hold {
+                fastest = fastest.max(cuts.fastest);
+            }
+            thrown = thrown.max(cuts.clippings());
+        }
+        app.world_mut().despawn(blade);
+        let cuts = app.world().resource::<GrassCuts>();
+        assert_eq!(texels(&app), cuts.len(), "{clip}: the shader's map");
+        for at in cuts.cut_places() {
+            let ground = area.terrain_y(bevy_to_area(at)).expect("terrain");
+            assert!((-0.6..1.8).contains(&(at.y - ground)), "{clip}: {at}");
+            assert!(at.xz().distance(feet.xz()) < 4.0, "{clip}: {at}");
+        }
+        let heights: Vec<f32> = cuts
+            .cut_places()
+            .map(|at| at.y - area.terrain_y(bevy_to_area(at)).unwrap())
+            .collect();
+        let low = heights.iter().filter(|h| **h < 0.5 * tall).count();
+        eprintln!(
+            "{clip} ({:.2} s, swings {swings}): fastest {fastest:.1} rad/s, tip as low as {lowest:.2} m, {} cells cut ({low} below half the grass), {thrown} clippings, slowest frame {slowest:?}",
+            loaded.clip.length,
+            heights.len(),
+        );
+        // The fast part of Blade Storm passes over grass as short as this.
+        let over = clip == "cb_saber_crit_attack_right_1";
+        let right = if *swings {
+            over || (low > 20 && thrown > 0)
+        } else {
+            heights.is_empty() && thrown == 0
+        };
+        if !right {
+            failures.push(clip.clone());
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}

@@ -930,6 +930,14 @@ fn main() {
         Update,
         grass::bend.after(Stage::World).before(Stage::Lighting),
     )
+    .init_resource::<grass::cuts::GrassCuts>()
+    // The lightsabers are where this frame draws them by then.
+    .add_systems(
+        PostUpdate,
+        grass::cuts::cut
+            .after(bevy::transform::TransformSystems::Propagate)
+            .before(bevy::asset::AssetEventSystems),
+    )
     .add_systems(Last, log_hitches.run_if(viewer_bodies::hitch_log))
     .add_systems(Last, perf::record_frame_times.run_if(perf::frame_log_path_set));
 

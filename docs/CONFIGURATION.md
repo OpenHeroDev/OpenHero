@@ -56,6 +56,15 @@ page of the Addons tab. The others are on the Graphics page:
   because no grass is drawn then. It is off by default, and the quality presets do
   not change it. `gameplay.txt` saves it as `bending_grass`, which is 0 or 1.
   SWTOR does not have this option.
+- **Cuttable Grass** lets lightsabers cut terrain grass. Every swing of a lit
+  lightsaber within 40 m of the camera cuts the grass where the blade passes. The
+  cut edge glows for about a second, and clippings fly off. The grass stays short
+  for 45 seconds and then grows back over 15 seconds. Bushes, flowers and other
+  plants that are separate models stay whole. A cut is forgotten when the camera
+  is more than about 50 m away. The option has no effect while Ground Clutter is
+  off. It is off by default, and the quality presets do not change it.
+  `gameplay.txt` saves it as `cuttable_grass`, which is 0 or 1. SWTOR does not
+  have this option.
 - **Shoreline Foam** draws a thin, pale line of foam along the edge of the water,
   where it meets land, objects and characters. Lava and water that never moves
   have no foam. The foam needs the depth prepass, which the lowest shadow quality

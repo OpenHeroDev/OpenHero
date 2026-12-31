@@ -8,8 +8,8 @@
 //! table). The values each choice stands for are OpenHero's: the game's own
 //! numbers for most of these choices are not known. The game has no
 //! upscaler or dynamic resolution options; those five are OpenHero's own.
-//! Bending grass, shoreline foam, more effect lights and blaster bolt lights
-//! are OpenHero's own too.
+//! Bending grass, cuttable grass, shoreline foam, more effect lights and blaster
+//! bolt lights are OpenHero's own too.
 //!
 //! Window mode, resolution, vertical sync and the frame rate limit live in
 //! the viewer's `display.txt` instead, because they must be read before the
@@ -209,6 +209,8 @@ pub struct Graphics {
     pub conversation_depth_of_field: bool,
     /// When true, terrain grass leans away from characters near it.
     pub bending_grass: bool,
+    /// When true, lightsaber swings cut terrain grass, which grows back.
+    pub cuttable_grass: bool,
     /// When true, a thin line of foam follows the edge of the water along land,
     /// objects and characters.
     pub shoreline_foam: bool,
@@ -257,6 +259,7 @@ impl Default for Graphics {
             conversation_cloth_simulation: true,
             conversation_depth_of_field: true,
             bending_grass: false,
+            cuttable_grass: false,
             shoreline_foam: false,
             more_effect_lights: false,
             bolt_lights: false,
@@ -508,7 +511,7 @@ impl Graphics {
     /// One line per setting, appended to `gameplay.txt`.
     pub fn to_text(self) -> String {
         format!(
-            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\nsmooth_shadows {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\ndynamic_resolution {}\ndynamic_resolution_fps {}\nshow_perf_overlay {}\nsaber_marks {}\nblaster_marks {}\nsaber_smear {}\nround_sabers {}\nhide_open_phase_walls {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\nbending_grass {}\nshoreline_foam {}\nmore_effect_lights {}\nbolt_lights {}\n",
+            "graphics_preset {}\nshadows {}\nanti_aliasing {}\nanisotropy {}\nshadow_map_size {}\nshadow_cascades {}\nbloom {}\nambient_occlusion {}\nsmooth_shadows {}\ngamma {:.2}\nview_distance {}\nground_clutter {}\ngrass_quality {}\ngrass_distance {}\ncolorblind {}\nupscaler {}\nupscale_quality {}\nupscale_sharpness {:.2}\ndynamic_resolution {}\ndynamic_resolution_fps {}\nshow_perf_overlay {}\nsaber_marks {}\nblaster_marks {}\nsaber_smear {}\nround_sabers {}\nhide_open_phase_walls {}\ndismemberment {}\ndecapitation {}\nanimated_deaths {}\ndismemberment_rate {}\nminspec_shaders {}\nnpc_cloth_simulation {}\nconversation_cloth_simulation {}\nconversation_depth_of_field {}\nbending_grass {}\ncuttable_grass {}\nshoreline_foam {}\nmore_effect_lights {}\nbolt_lights {}\n",
             key(self.preset_name()),
             u8::from(self.shadows),
             key(self.anti_aliasing_name()),
@@ -544,6 +547,7 @@ impl Graphics {
             u8::from(self.conversation_cloth_simulation),
             u8::from(self.conversation_depth_of_field),
             u8::from(self.bending_grass),
+            u8::from(self.cuttable_grass),
             u8::from(self.shoreline_foam),
             u8::from(self.more_effect_lights),
             u8::from(self.bolt_lights),
@@ -668,6 +672,7 @@ impl Graphics {
             "conversation_cloth_simulation" => self.conversation_cloth_simulation = on,
             "conversation_depth_of_field" => self.conversation_depth_of_field = on,
             "bending_grass" => self.bending_grass = on,
+            "cuttable_grass" => self.cuttable_grass = on,
             "shoreline_foam" => self.shoreline_foam = on,
             "more_effect_lights" => self.more_effect_lights = on,
             "bolt_lights" => self.bolt_lights = on,
@@ -730,6 +735,7 @@ mod tests {
             conversation_cloth_simulation: false,
             conversation_depth_of_field: false,
             bending_grass: true,
+            cuttable_grass: true,
             shoreline_foam: true,
             more_effect_lights: true,
             bolt_lights: true,
@@ -743,24 +749,26 @@ mod tests {
     }
 
     #[test]
-    fn the_four_enhancements_start_off_and_ignore_the_presets() {
+    fn the_five_enhancements_start_off_and_ignore_the_presets() {
         use crate::options::Gameplay;
         let all = |g: Graphics| {
             [
                 g.bending_grass,
+                g.cuttable_grass,
                 g.shoreline_foam,
                 g.more_effect_lights,
                 g.bolt_lights,
             ]
         };
-        assert_eq!(all(Graphics::default()), [false; 4]);
+        assert_eq!(all(Graphics::default()), [false; 5]);
         // A file from before the options has none of their keys.
         let old = Gameplay::from_text("graphics_preset ultra\nbloom 1\n");
-        assert_eq!(all(old.graphics), [false; 4]);
+        assert_eq!(all(old.graphics), [false; 5]);
 
         // Each key sets its own option and no other.
         for (at, name) in [
             "bending_grass",
+            "cuttable_grass",
             "shoreline_foam",
             "more_effect_lights",
             "bolt_lights",
@@ -770,7 +778,7 @@ mod tests {
         {
             let mut g = Graphics::default();
             assert!(g.read_line(name, "1"));
-            let mut want = [false; 4];
+            let mut want = [false; 5];
             want[at] = true;
             assert_eq!(all(g), want, "{name}");
             assert!(g.read_line(name, "0"));
@@ -780,12 +788,13 @@ mod tests {
         for on in [false, true] {
             let mut gp = Gameplay::default();
             gp.graphics.bending_grass = on;
+            gp.graphics.cuttable_grass = on;
             gp.graphics.shoreline_foam = on;
             gp.graphics.more_effect_lights = on;
             gp.graphics.bolt_lights = on;
             for preset in 0..GRAPHICS_PRESETS.len() {
                 gp.apply_graphics_preset(preset);
-                assert_eq!(all(gp.graphics), [on; 4], "preset {preset}");
+                assert_eq!(all(gp.graphics), [on; 5], "preset {preset}");
                 assert_eq!(gp.graphics.preset, preset);
             }
         }

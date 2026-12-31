@@ -342,6 +342,7 @@ pub(super) fn build_graphics(
         conversation_cloth_simulation: gr.conversation_cloth_simulation,
         conversation_depth_of_field: gr.conversation_depth_of_field,
         bending_grass: gr.bending_grass,
+        cuttable_grass: gr.cuttable_grass,
         shoreline_foam: gr.shoreline_foam,
         more_effect_lights: gr.more_effect_lights,
         bolt_lights: gr.bolt_lights,

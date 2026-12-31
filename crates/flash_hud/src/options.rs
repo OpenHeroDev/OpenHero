@@ -259,6 +259,8 @@ pub struct GraphicsOptions {
     pub conversation_depth_of_field: bool,
     /// Terrain grass leans away from characters near it.
     pub bending_grass: bool,
+    /// Lightsaber swings cut terrain grass.
+    pub cuttable_grass: bool,
     /// A thin line of foam follows the edge of the water.
     pub shoreline_foam: bool,
     /// Up to 24 effect lights shine at once instead of 10.
@@ -315,6 +317,7 @@ impl Default for GraphicsOptions {
             conversation_cloth_simulation: true,
             conversation_depth_of_field: true,
             bending_grass: false,
+            cuttable_grass: false,
             shoreline_foam: false,
             more_effect_lights: false,
             bolt_lights: false,
@@ -763,6 +766,13 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "Terrain grass leans away from characters near it and straightens after they pass. It applies only while Ground Clutter is on. SWTOR does not have this effect. The quality presets do not change it.",
             false,
             g.bending_grass,
+        ),
+        record_bool(
+            "openhero_cuttable_grass",
+            "Cuttable Grass",
+            "Lightsaber swings cut terrain grass, and the clippings fly off. The grass grows back after about a minute. Bushes and flowers that are separate models stay whole. It applies only while Ground Clutter is on. SWTOR does not have this effect. The quality presets do not change it.",
+            false,
+            g.cuttable_grass,
         ),
         record_bool(
             "openhero_shoreline_foam",
@@ -1636,6 +1646,7 @@ mod tests {
             ("openhero_conversation_cloth_simulation", true, false),
             ("openhero_conversation_depth_of_field", true, false),
             ("openhero_bending_grass", false, true),
+            ("openhero_cuttable_grass", false, false),
             ("openhero_shoreline_foam", false, false),
             ("openhero_more_effect_lights", false, true),
             ("openhero_bolt_lights", false, false),

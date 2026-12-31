@@ -1757,10 +1757,11 @@ mod tests {
     }
 
     #[test]
-    fn the_four_enhancements_toggle_cancel_and_reset_with_the_graphics_page() {
+    fn the_five_enhancements_toggle_cancel_and_reset_with_the_graphics_page() {
         use super::super::{BoolId, get_bool, toggle_bool};
         let ids = [
             BoolId::BendingGrass,
+            BoolId::CuttableGrass,
             BoolId::ShorelineFoam,
             BoolId::MoreEffectLights,
             BoolId::BoltLights,

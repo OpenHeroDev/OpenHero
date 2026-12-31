@@ -1233,6 +1233,12 @@ fn build_graphics_page(
                     "Terrain grass leans away from characters near it and straightens after they pass. It needs Ground Clutter. SWTOR does not have this effect.",
                 ),
                 (
+                    "Cuttable Grass",
+                    BoolId::CuttableGrass,
+                    clutter_on,
+                    "Lightsaber swings cut terrain grass, and the clippings fly off. The grass grows back after about a minute. Bushes and flowers that are separate models stay whole. It needs Ground Clutter. SWTOR does not have this effect.",
+                ),
+                (
                     "Shoreline Foam",
                     BoolId::ShorelineFoam,
                     true,
