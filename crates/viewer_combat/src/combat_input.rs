@@ -3121,7 +3121,11 @@ fn ease_shoulder(g: &mut Game, dt: f32) {
     g.rig.plain_shoulder = g.menu.gameplay.camera_side_offset;
     g.rig.plain_vertical = g.menu.gameplay.camera_vertical_offset;
     g.rig.shoulder_swap_rate = viewer::tune::ActionMode::current().shoulder_swap_rate;
+    // The aim zoom moves the camera on top of that ([`ease_aim_zoom`]).
+    let side = g.aim_zoom.side;
+    g.rig.shoulder -= side;
     g.rig.update_shoulder(dt);
+    g.rig.shoulder += side;
 }
 
 /// Rolls the way the player moves, or backwards when they stand still.
@@ -3967,17 +3971,60 @@ pub fn steer(g: &mut Game, f: &Frame, dt: f32) {
 }
 
 /// Zooms in while a ranged character aims in the action camera, and out again
-/// after. The distance the player chose (`g.zoom_target`) stays as it is.
-fn ease_aim_zoom(g: &mut Game, dt: f32) {
+/// after. The distance the player chose (`g.zoom_target`) stays as it is. The
+/// field of view does most of the zoom ([`sync`] sets it), and the crosshair
+/// stays on the same place all the while.
+fn ease_aim_zoom(g: &mut Game, walk: &Walk, dt: f32) {
     let feel = g.weapon_feel.values();
     let aiming = action_camera(g)
         && g.talk.is_none()
         && g.world.unit(PLAYER).is_some_and(|u| u.aiming && u.alive());
     let unzoomed = g.rig.distance / g.aim_zoom.applied.unwrap_or(1.0);
+    let before = g.aim_zoom.amount;
     g.aim_zoom.step(aiming, dt);
-    let scale = g.aim_zoom.boom_scale(&feel);
+    let scale = g.aim_zoom.boom_scale(&feel, unzoomed);
     g.aim_zoom.applied = Some(scale);
     g.rig.distance = unzoomed * scale;
+
+    let own = g.rig.shoulder - g.aim_zoom.side;
+    let side = if action_camera(g) {
+        g.aim_zoom.side_for(g.rig.shoulder_offset, own)
+    } else if before > 0.0 {
+        // The player left the action camera, so the rest only fades.
+        g.aim_zoom.side * (g.aim_zoom.amount / before).min(1.0)
+    } else {
+        0.0
+    };
+    if side != g.aim_zoom.side {
+        g.aim_zoom.side = side;
+        slide_camera(g, walk, own + side);
+    }
+}
+
+// Any closer, [`camera_view`] would draw the camera in behind the character, and
+// the crosshair would leave what it was on.
+const _: () = assert!(play::camera::AIM_BOOM_MIN >= SHOULDER_COMPRESS_START);
+
+/// Moves the camera sideways to `to` metres. In the action camera it turns as
+/// far as the place under the crosshair needs to stay there, so the shots still
+/// go to that place.
+fn slide_camera(g: &mut Game, walk: &Walk, to: f32) {
+    let Some(seen) = g.crosshair.filter(|_| action_camera(g)) else {
+        g.rig.shoulder = to;
+        return;
+    };
+    let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+    let focus = feet + Vec3::Y * (play::camera::EYE_HEIGHT + g.rig.vertical_offset);
+    let forward = dir_to_bevy(g.rig.forward());
+    let (eye, _, head) = camera_view(&g.rig, feet, &walk.collision);
+    let boom = if head {
+        0.0
+    } else {
+        (focus - eye).dot(forward)
+    };
+    let share = compressed_shoulder(1.0, boom, SHOULDER_COMPRESS_START, SHOULDER_COMPRESS_END);
+    let ahead = (seen.point - focus).dot(forward);
+    g.rig.slide_shoulder(to, share, ahead);
 }
 
 /// The most that shots open the crosshair (`Game::reticle_bloom`).
@@ -8206,7 +8253,7 @@ pub fn sync(
 ) {
     let g = &mut *game;
     let dt = time.delta_secs();
-    ease_aim_zoom(g, dt);
+    ease_aim_zoom(g, &walk, dt);
     let recover = g.weapon_feel.values().bloom_recover_per_sec;
     g.reticle_bloom = (g.reticle_bloom - recover * dt).max(0.0);
     g.action_reticle_pulse = (g.action_reticle_pulse - dt * 5.0).max(0.0);
@@ -10053,18 +10100,72 @@ mod action_control_tests {
         g.weapon_feel = WeaponFeel::Sniper;
         // No rule has to be on.
         g.world.set_rules(sim::Rules::default());
+        let walk = Walk::default();
         let (distance, chosen) = (g.rig.distance, g.zoom_target);
+        let zoomed = distance * g.weapon_feel.values().aim_boom_scale;
         me(&mut g).aiming = true;
         for _ in 0..120 {
-            ease_aim_zoom(&mut g, 1.0 / 60.0);
+            ease_aim_zoom(&mut g, &walk, 1.0 / 60.0);
         }
-        assert!(g.rig.distance < distance * 0.5);
+        assert!(zoomed < distance && (g.rig.distance - zoomed).abs() < 1e-2);
         assert_eq!(g.zoom_target, chosen);
         me(&mut g).aiming = false;
         for _ in 0..120 {
-            ease_aim_zoom(&mut g, 1.0 / 60.0);
+            ease_aim_zoom(&mut g, &walk, 1.0 / 60.0);
         }
         assert!((g.rig.distance - distance).abs() < 1e-2);
+    }
+
+    #[test]
+    fn the_zoom_keeps_the_crosshair_and_the_shots_on_the_same_place() {
+        const DT: f32 = 1.0 / 60.0;
+        let walk = Walk::default();
+        for (chosen, offset, left) in [
+            (6.5, 0.55, false),
+            // The sniper's zoom used to go into the character from here.
+            (3.0, 0.55, false),
+            (1.5, 0.55, true),
+            (6.5, 0.2, true),
+            (3.0, 0.0, false),
+        ] {
+            let mut g = game(GUN);
+            g.weapon_feel = WeaponFeel::Sniper;
+            g.world.units.retain(|u| u.id == PLAYER);
+            me(&mut g).position = [0, 0, 0];
+            g.menu.gameplay.action_shoulder_offset = offset;
+            g.menu.gameplay.action_shoulder_left = left;
+            (g.rig.yaw, g.rig.pitch) = (0.4, -0.1);
+            (g.rig.distance, g.zoom_target) = (chosen, chosen);
+            for _ in 0..200 {
+                ease_shoulder(&mut g, DT);
+            }
+            let shoulder = g.rig.shoulder;
+            let case = format!("{chosen} m, {offset} m to the side");
+            // The floor of the practice arena, some way ahead.
+            let place = crosshair(&g, &walk).expect("the crosshair").point;
+            assert!(place.y.abs() < 1e-3 && place.length() > 10.0, "{place:?}");
+            for aiming in [true, false] {
+                me(&mut g).aiming = aiming;
+                for _ in 0..120 {
+                    ease_shoulder(&mut g, DT);
+                    g.crosshair = crosshair(&g, &walk);
+                    ease_aim_zoom(&mut g, &walk, DT);
+                    let (eye, dir) = crosshair_ray(&g, &walk);
+                    let to = place - eye;
+                    let off = (to - dir * to.dot(dir)).length();
+                    assert!(off < 0.02, "{case}: {off} m off");
+                    let shot = shot_point(&g, &walk, g.rig.forward(), 100.0);
+                    // The floor is seen at a flat angle, so this is less exact.
+                    assert!(shot.point.distance(place) < 0.3, "{case}: {shot:?}");
+                }
+                if aiming {
+                    let side = g.rig.shoulder.abs();
+                    assert!(side > play::camera::AIM_SHOULDER - 1e-3, "{case}: {side}");
+                }
+            }
+            assert!((g.rig.shoulder - shoulder).abs() < 1e-3, "{case}");
+            assert!((g.rig.distance - chosen).abs() < 1e-3, "{case}");
+        }
     }
 
     #[test]

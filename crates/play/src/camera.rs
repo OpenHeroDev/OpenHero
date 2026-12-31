@@ -33,6 +33,13 @@ pub const DODGE_FOV_KICK_DEG: f32 = 5.0;
 /// Easing rate (per second) of the aim zoom, in and out. It covers 95% of
 /// the way in a quarter of a second.
 pub const AIM_ZOOM_RATE: f32 = 12.0;
+/// The aim zoom never brings the camera closer to the character than this, in
+/// metres. Any closer, the camera goes behind the character's back and into
+/// their head, and the crosshair would leave what it was on.
+pub const AIM_BOOM_MIN: f32 = 2.0;
+/// How far to the side of the character the camera is at least while the
+/// player aims, in metres. The character does not cover the crosshair then.
+pub const AIM_SHOULDER: f32 = DEFAULT_SHOULDER_OFFSET;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Rig {
@@ -275,6 +282,40 @@ impl Rig {
         self.shoulder
     }
 
+    /// Moves the camera sideways to `to` metres and turns it so that the
+    /// crosshair stays on the same place. That place is `ahead` metres past the
+    /// character along the camera's direction. `share` is how much of the
+    /// shoulder offset the camera really has, which is less than 1 with a wall
+    /// close behind it.
+    pub fn slide_shoulder(&mut self, to: f32, share: f32, ahead: f32) {
+        // A place this close would turn the camera too far.
+        const NEAREST: f32 = 1.0;
+        let (was, now) = (self.shoulder * share, to * share);
+        self.shoulder = to;
+        if was == now || ahead < NEAREST {
+            return;
+        }
+        let forward = self.forward();
+        let (sy, cy) = self.yaw.sin_cos();
+        // The place, seen from the point that the camera orbits.
+        let place = [
+            forward[0] * ahead + cy * was,
+            forward[1] * ahead - sy * was,
+            forward[2] * ahead,
+        ];
+        // The new direction, the new offset to its right and the line to the
+        // place form a triangle with a right angle.
+        let along = place.iter().map(|v| v * v).sum::<f32>() - now * now;
+        let flat = along - place[2] * place[2];
+        if flat <= 0.0 {
+            return;
+        }
+        let pitch = (place[2] / along.sqrt()).clamp(-1.0, 1.0).asin();
+        self.pitch = pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        self.yaw =
+            (place[0].atan2(place[1]) - now.atan2(flat.sqrt())).rem_euclid(std::f32::consts::TAU);
+    }
+
     /// Applies a frame's look. In classic mode the mouse only looks while
     /// `orbit_held`; a gamepad's stick always looks, in either mode.
     pub fn look(&mut self, dx: f32, dy: f32, orbit_held: bool, from_pad: bool) {
@@ -346,6 +387,8 @@ pub struct AimZoom {
     /// it. The weapon can change while the player aims, so the scale that was
     /// used is kept and not worked out again.
     pub applied: Option<f32>,
+    /// How far the zoom has moved the camera sideways now, in metres right.
+    pub side: f32,
 }
 
 impl AimZoom {
@@ -366,9 +409,28 @@ impl AimZoom {
         self.amount * f.aim_fov_offset_deg
     }
 
-    /// What to multiply the camera's distance by.
-    pub fn boom_scale(&self, f: &FeelValues) -> f32 {
-        1.0 + (f.aim_boom_scale - 1.0) * self.amount
+    /// What to multiply the camera's distance by. `chosen` is the distance
+    /// without the zoom, in metres.
+    pub fn boom_scale(&self, f: &FeelValues, chosen: f32) -> f32 {
+        let scale = 1.0 + (f.aim_boom_scale - 1.0) * self.amount;
+        scale.max((AIM_BOOM_MIN / chosen.max(0.01)).min(1.0))
+    }
+
+    /// How far to move the camera sideways, in metres right, so that it is at
+    /// least [`AIM_SHOULDER`] to the side at full zoom. `chosen` is the offset
+    /// that the player set, and `shoulder` is where the camera is on its way
+    /// there without the zoom. A camera in the middle goes to the right.
+    pub fn side_for(&self, chosen: f32, shoulder: f32) -> f32 {
+        let size = chosen.abs();
+        let missing = (AIM_SHOULDER - size).max(0.0);
+        // While the camera changes shoulders, this goes through the middle
+        // with it.
+        let way = if size > 0.01 {
+            (shoulder / size).clamp(-1.0, 1.0)
+        } else {
+            1.0
+        };
+        self.amount * missing * way
     }
 }
 
@@ -536,15 +598,75 @@ mod tests {
     fn the_aim_zoom_ends_exactly_and_uses_the_weapon() {
         let f = WeaponFeel::Sniper.values();
         let mut z = AimZoom::default();
-        assert_eq!((z.fov_offset(&f), z.boom_scale(&f)), (0.0, 1.0));
+        assert_eq!((z.fov_offset(&f), z.boom_scale(&f, 6.5)), (0.0, 1.0));
         z.step(true, 0.0);
         assert_eq!(z.amount, 0.0, "no time, no zoom");
         z.step(true, 5.0);
         assert_eq!(z.amount, 1.0);
         assert_eq!(z.fov_offset(&f), f.aim_fov_offset_deg);
-        assert!((z.boom_scale(&f) - f.aim_boom_scale).abs() < 1e-6);
+        assert!((z.boom_scale(&f, 6.5) - f.aim_boom_scale).abs() < 1e-6);
         z.step(false, 5.0);
         assert_eq!(z.amount, 0.0);
+    }
+
+    #[test]
+    fn the_aim_zoom_stays_out_of_the_character() {
+        let f = WeaponFeel::Sniper.values();
+        let mut z = AimZoom::default();
+        z.step(true, 5.0);
+        for chosen in [2.0, 2.1, 3.0, 12.0] {
+            let zoomed = chosen * z.boom_scale(&f, chosen);
+            assert!(zoomed > AIM_BOOM_MIN - 1e-4, "{chosen}: {zoomed}");
+        }
+        // A camera that is closer already stays where it is.
+        assert_eq!(z.boom_scale(&f, 1.5), 1.0);
+    }
+
+    #[test]
+    fn the_aim_zoom_keeps_the_character_off_the_crosshair() {
+        let mut z = AimZoom::default();
+        assert_eq!(z.side_for(0.2, 0.2), 0.0);
+        z.step(true, 5.0);
+        for chosen in [0.2, -0.2, 0.55, -1.0] {
+            let there = chosen + z.side_for(chosen, chosen);
+            assert!(there.abs() > AIM_SHOULDER - 1e-5, "{chosen}: {there}");
+            assert_eq!(there > 0.0, chosen > 0.0);
+        }
+        assert_eq!(z.side_for(0.0, 0.0), AIM_SHOULDER);
+        // Changing shoulders starts where the camera is.
+        assert_eq!(z.side_for(0.2, 0.2), z.side_for(-0.2, 0.2));
+    }
+
+    #[test]
+    fn a_sideways_move_leaves_the_crosshair_where_it_was() {
+        for (yaw, pitch, share, ahead) in [
+            (0.0, 0.0, 1.0, 20.0),
+            (2.5, -0.6, 1.0, 5.0),
+            (6.2, 0.9, 0.4, 2.0),
+        ] {
+            let mut r = Rig {
+                yaw,
+                pitch,
+                shoulder: 0.1,
+                ..Rig::default()
+            };
+            r.toggle();
+            // The line of sight of a camera that has `share` of its offset.
+            let sight = |r: &Rig| {
+                let shoulder = r.shoulder * share;
+                orbit(&Rig { shoulder, ..*r }, [1.0, 2.0, 3.0]).0
+            };
+            let (eye, way) = (sight(&r), r.forward());
+            let far = r.distance + ahead;
+            let place = [0, 1, 2].map(|i| eye[i] + way[i] * far);
+            r.slide_shoulder(0.55, share, ahead);
+            assert_eq!(r.shoulder, 0.55);
+            let (eye, way) = (sight(&r), r.forward());
+            let to = [0, 1, 2].map(|i| place[i] - eye[i]);
+            let along: f32 = (0..3).map(|i| to[i] * way[i]).sum();
+            let off: f32 = (0..3).map(|i| (to[i] - way[i] * along).powi(2)).sum();
+            assert!(along > 0.0 && off.sqrt() < 1e-3, "{yaw}: {off}");
+        }
     }
 
     #[test]

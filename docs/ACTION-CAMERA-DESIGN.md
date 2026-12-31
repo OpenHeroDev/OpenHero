@@ -254,7 +254,7 @@ SWTOR's option that picks the closest enemy by itself does nothing in the action
 A character is ranged when their basic attack reaches past melee range.
 The block button makes a ranged character aim.
 
-- Aiming zooms the camera in. The zoom depends on the weapon.
+- Aiming zooms in on the place under the crosshair, and that place stays under the crosshair. Most of the zoom is a narrower field of view. The camera moves only a little closer, and the zoom never brings it closer than 2 m to the character. While the player aims, the camera is at least 0.55 m to the side of the character. The zoom depends on the weapon.
 - The character raises the weapon and follows the camera up and down.
 - Aiming works with every switch off. It then changes no result and no speed.
 - The Aiming bonus switch adds 5% accuracy and 10% critical chance to the damage of Ranged and Tech attacks made while aiming. It also halves movement speed. Force attacks, heals, damage over time and ground areas after their first hit get nothing.
@@ -282,12 +282,12 @@ Recoil and crosshair spread are only for show and never change what an attack hi
 | Weapon | Cone (radians) | Crosshair size | Zoom (degrees) | Camera distance while aiming | Recoil (degrees) | Spread per shot | Spread lost per second |
 |---|---|---|---|---|---|---|---|
 | Melee | 0.22 | 1.0 | 0 | 100% | 0 | 0 | 1.0 |
-| Pistol, one or two | 0.20 | 1.0 | 8 | 75% | 0.3 | 0.12 | 1.2 |
-| Rifle | 0.18 | 1.0 | 12 | 65% | 0.25 | 0.10 | 1.0 |
-| Sniper rifle | 0.07 | 0.55 | 24 | 45% | 1.4 | 0.60 | 0.8 |
-| Assault cannon | 0.25 | 1.5 | 6 | 80% | 0.4 | 0.08 | 0.6 |
-| Shotgun | 0.24 | 1.4 | 6 | 80% | 1.0 | 0.40 | 1.0 |
-| Force or tech at range | 0.18 | 1.0 | 12 | 65% | 0 | 0.10 | 1.0 |
+| Pistol, one or two | 0.20 | 1.0 | 10 | 94% | 0.3 | 0.12 | 1.2 |
+| Rifle | 0.18 | 1.0 | 15 | 91% | 0.25 | 0.10 | 1.0 |
+| Sniper rifle | 0.07 | 0.55 | 27 | 86% | 1.4 | 0.60 | 0.8 |
+| Assault cannon | 0.25 | 1.5 | 8 | 95% | 0.4 | 0.08 | 0.6 |
+| Shotgun | 0.24 | 1.4 | 8 | 95% | 1.0 | 0.40 | 1.0 |
+| Force or tech at range | 0.18 | 1.0 | 15 | 91% | 0 | 0.10 | 1.0 |
 
 - The crosshair is the ring of SWTOR's own macrobinoculars view, read from the player's game files. OpenHero tints it by what it points at. A plain dot marks the middle.
 - The crosshair shows only while the player is in combat. A stealthed character sees the stealth eye in its place, also out of combat.
