@@ -435,6 +435,8 @@ impl PrototypeCatalog {
                             // starter items).
                             || node.name.starts_with("itm.gen.quest.starting_items.")
                             || node.name.starts_with("itm.custom.vanity.origin_story.")
+                            // The lightsaber workbench's colours.
+                            || node.name.starts_with("itm.mod.color_crystal.")
                             // Random gear and grey junk: estimated drops.
                             || node.name.starts_with("itm.eq.random.")
                             || node.name.starts_with("itm.loot.global.junk.")))

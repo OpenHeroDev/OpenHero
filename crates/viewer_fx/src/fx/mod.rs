@@ -32,7 +32,7 @@ mod step;
 pub use action_fx::{
     ActionFxQueue, ActionFxTrigger, ActionTelegraphKind, push_action_fx_events, step_action_fx,
 };
-pub use apart::keep_apart;
+pub use apart::{clear_apart, keep_apart};
 pub use appearance::{
     FxAppearances, caster_action_finished, caster_action_playing, caster_action_started,
     end_appearances, watch_activations,

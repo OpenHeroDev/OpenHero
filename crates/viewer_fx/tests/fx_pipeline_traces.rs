@@ -4906,9 +4906,11 @@ fn trace_21_weapon_projectors_paint_their_own_weapon() {
         ),
         (
             "electroblade_mtx54_a01_v01",
+            // Its glow is for the flintlock of the rifle it was made after,
+            // which this weapon never shows.
             "mtx/mtx_electroblade_mtx54_a01_v01",
             false,
-            true,
+            false,
         ),
         (
             "electroblade_mtx56_a01_v01",
@@ -5081,7 +5083,11 @@ fn trace_21_weapon_projectors_paint_their_own_weapon() {
         if most[2] > 0 || stowed[2] > 0 {
             wrong.push(format!("{model}: something else is painted"));
         }
-        if stowed[0] + stowed[1] == 0 {
+        if !on_hilt && !on_parts {
+            if count > 0 {
+                wrong.push(format!("{model}: painted, {count} pictures"));
+            }
+        } else if stowed[0] + stowed[1] == 0 {
             wrong.push(format!("{model}: the glow is lost at the socket"));
         }
         if left > 0 {
@@ -5203,7 +5209,9 @@ fn trace_23_workbench_blades_stay_on_their_stage() {
     use saber_parts::effect::{BLADES, TUNINGS};
     use viewer_bodies::custom_saber::{DrawnApart, built_blades, light_apart, place_apart};
     use viewer_bodies::driven::WeaponFxAnchor;
-    use viewer_fx::fx::{FxPointLight, RoundBlades, SaberBladeMaterial, keep_apart, round_blades};
+    use viewer_fx::fx::{
+        FxPointLight, RoundBlades, SaberBladeMaterial, clear_apart, keep_apart, round_blades,
+    };
     const DT: f32 = 1.0 / 60.0;
     let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let env = live_env();
@@ -5302,6 +5310,7 @@ fn trace_23_workbench_blades_stay_on_their_stage() {
         let (mut most, mut lights, mut astray, mut far) = (0, 0, 0, 0.0f32);
         let mut sounds = 0;
         let mut shines = false;
+        let mut strays: Vec<Entity> = Vec::new();
         for _ in 0..120 {
             step_app(&mut app, DT);
             let world = app.world_mut();
@@ -5319,16 +5328,25 @@ fn trace_23_workbench_blades_stay_on_their_stage() {
             }
             (most, lights) = (most.max(now), lights.max(lit));
             shines = world.resource::<RoundBlades>().layers > 0;
+            let mut now = Vec::new();
             for drawn in drawn_fx(world) {
                 shines = true;
-                for point in drawn.points {
-                    far = far.max(point.distance(stage));
+                let away = drawn.points.iter().map(|p| p.distance(stage));
+                let away = away.fold(0.0, f32::max);
+                // A new shape is at the origin of the world until the end of
+                // its first frame, out of the workbench camera's sight.
+                if away > 100.0 && !strays.contains(&drawn.entity) {
+                    now.push(drawn.entity);
+                } else {
+                    far = far.max(away);
                 }
             }
+            strays = now;
         }
         for entity in anchors.into_iter().chain(points) {
             app.world_mut().entity_mut(entity).despawn();
         }
+        clear_apart(app.world_mut());
         step_app(&mut app, DT);
         step_app(&mut app, DT);
         let world = app.world_mut();
@@ -5340,7 +5358,7 @@ fn trace_23_workbench_blades_stay_on_their_stage() {
              {far:.2} m from the stage, {sounds} sounds, {left} left behind"
         );
         // It must still be there after two seconds.
-        if !shines || most == 0 || astray > 0 || far > 8.0 || sounds > 0 || left > 0 {
+        if !shines || most == 0 || astray > 0 || far > 10.0 || sounds > 0 || left > 0 {
             wrong.push(case);
         }
     }

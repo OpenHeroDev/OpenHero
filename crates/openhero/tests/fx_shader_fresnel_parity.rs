@@ -850,7 +850,7 @@ fn viewer_bodies_fx_shader_keys_and_wgsl_contracts_match_client() {
 
     let proj_wgsl = include_str!("../../viewer_fx/src/projector_decal.wgsl");
     assert!(proj_wgsl.contains("fn eval_hue_4stop("));
-    assert!(proj_wgsl.contains("let layer0_alpha = out.color.a * geom0;"));
+    assert!(proj_wgsl.contains("let layer0_alpha = out.color.a * geom0 * box;"));
     assert!(proj_wgsl.contains("n_proj_raw / n_proj_len"));
 
     let soft_wgsl = include_str!("../../viewer_fx/src/soft_particle.wgsl");

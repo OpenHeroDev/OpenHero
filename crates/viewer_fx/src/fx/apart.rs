@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use viewer_bodies::custom_saber::DrawnApart;
 
 use super::particle_sim::{FxModelParticleRoot, FxParticleEffect};
-use super::{FxInstance, FxParticleSystem};
+use super::{FxDecalOverlay, FxInstance, FxNode, FxParticleSystem};
 
 /// Passes the marks on. It runs after the effects' nodes have started, and
 /// again after the particles have, so nothing is drawn before it has its
@@ -85,6 +85,30 @@ pub fn keep_apart(
     }
 }
 
+/// Removes all effects that are drawn apart from the world, at once, with all
+/// they draw. An effect that a blade's particles started would otherwise fade
+/// out for up to five seconds after the blade is gone.
+pub fn clear_apart(world: &mut World) {
+    let mut effects = world.query_filtered::<&FxInstance, With<DrawnApart>>();
+    let mut found: Vec<Entity> = effects
+        .iter(world)
+        .flat_map(|effect| effect.owned.iter().chain(effect.nodes.values()).copied())
+        .collect();
+    let mut parts = world.query_filtered::<Entity, (
+        With<DrawnApart>,
+        Or<(With<FxInstance>, With<FxParticleSystem>, With<FxNode>)>,
+    )>();
+    found.extend(parts.iter(world));
+    // The glow on a hilt hangs from the hilt and has no mark.
+    let mut glows = world.query::<(Entity, &FxDecalOverlay)>();
+    let of_found =
+        |(entity, glow): (Entity, &FxDecalOverlay)| found.contains(&glow.0).then_some(entity);
+    let glows: Vec<Entity> = glows.iter(world).filter_map(of_found).collect();
+    for entity in found.into_iter().chain(glows) {
+        let _ = world.try_despawn(entity);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use bevy::camera::visibility::RenderLayers;
@@ -139,5 +163,14 @@ mod tests {
             assert!(world.get::<RenderLayers>(part).is_none());
             assert!(world.get::<DrawnApart>(part).is_none());
         }
+        // The hilt on the stage is marked as well, and is not an effect.
+        let mark = world.get::<DrawnApart>(marked).unwrap().clone();
+        let hilt = world.spawn(mark).id();
+        let glow = world.spawn((FxDecalOverlay(node), ChildOf(hilt))).id();
+        clear_apart(&mut world);
+        for gone in [marked, node, child, glow] {
+            assert!(world.get_entity(gone).is_err());
+        }
+        assert!(world.get_entity(hilt).is_ok() && world.get_entity(others[0]).is_ok());
     }
 }

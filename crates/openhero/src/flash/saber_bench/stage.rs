@@ -224,6 +224,7 @@ impl Stage {
             for entity in lit.anchors.into_iter().chain(lit.points) {
                 commands.entity(entity).despawn();
             }
+            commands.queue(viewer_fx::fx::clear_apart);
         }
     }
 

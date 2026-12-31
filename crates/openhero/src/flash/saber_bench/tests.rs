@@ -220,8 +220,8 @@ fn a_built_blade_is_lit_in_the_picked_colour() {
     // With both hands picked, both would get the colour.
     let hands = state.hands.as_mut().unwrap();
     hands.pick(&state.catalog, Side::Main);
+    // The tab lights the blade.
     act(&mut state, Act::Tab(Tab::Blade));
-    act(&mut state, Act::Blade);
     // Before one is picked it is the equipped saber's own.
     assert_eq!(shown(&state).1.as_deref(), Some("RED"));
     act(&mut state, Act::Colour(Some(3)));

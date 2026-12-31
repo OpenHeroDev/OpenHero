@@ -1900,21 +1900,26 @@ mod tests {
         };
         let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
         let catalog = PrototypeCatalog::with_abilities(&install);
-        let item = |name: &str| catalog.id_by_name(&install, name).expect(name);
-        for (name, hue) in [
-            ("itm.npc.saber.high10.v01_cyan", "LTBLUE"),
-            ("itm.npc.saber.high10.v02_black", "BLACK"),
+        // The catalog holds these by their ids only.
+        let [cyan, black, invisible] = [
+            0xe000_e2c8_a61a_6790,
+            0xe000_04fc_1ac2_be71,
+            0xe000_8b86_a148_1b54,
+        ];
+        for (item, name, hue) in [
+            (cyan, "itm.npc.saber.high10.v01_cyan", "LTBLUE"),
+            (black, "itm.npc.saber.high10.v02_black", "BLACK"),
         ] {
-            let (_, colour, _) = weapon_fx_from_item(&install, &catalog, item(name), true);
+            let (_, colour, _) = weapon_fx_from_item(&install, &catalog, item, true);
             assert_eq!(colour.as_deref(), Some(hue), "{name}");
             assert!(
-                saber_blade_colour(&install, &catalog, item(name)).is_some(),
+                saber_blade_colour(&install, &catalog, item).is_some(),
                 "{name}"
             );
         }
-        let unseen = |name: &str| weapon_is_unseen(&install, &catalog, item(name));
-        assert!(unseen("itm.npc.invisible.saber_blue_offhand"));
-        assert!(!unseen("itm.npc.saber.high10.v01_cyan"));
+        // This one is `itm.npc.invisible.saber_blue_offhand`.
+        assert!(weapon_is_unseen(&install, &catalog, invisible));
+        assert!(!weapon_is_unseen(&install, &catalog, cyan));
     }
 
     #[test]
