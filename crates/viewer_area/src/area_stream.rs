@@ -3,6 +3,7 @@
 pub mod dormant;
 pub mod move_points;
 pub mod object_use;
+pub mod open_rooms;
 pub mod sky_light;
 
 use super::*;
@@ -3617,6 +3618,13 @@ pub fn reveal_area(
     }
 }
 
+/// Whether a room name is one of those the placeables' models carry
+/// ([`swtor_story::placeables::PLACEABLE_ROOM`] and the names that start with
+/// it) instead of a room of the area.
+fn is_placeable_room(room: &str) -> bool {
+    room.starts_with(swtor_story::placeables::PLACEABLE_ROOM)
+}
+
 /// A placeable's record and where its spawner stands, in centimetres. Every
 /// piece of one placed object shares it.
 fn placeable_spot(record: &str, at: [f32; 3]) -> (String, [i32; 3]) {
@@ -5482,6 +5490,9 @@ pub fn show_area(
                 small_caster: bool,
                 detail_bucket: u8,
                 attr_mask: u8,
+                // Placeables share a room name but not the room they are lit
+                // by.
+                light: AssetId<Image>,
             }
             struct MergeCandidate {
                 cpu: Option<std::sync::Arc<Mesh>>,
@@ -5613,6 +5624,11 @@ pub fn show_area(
             let mut sky_blend_ids: std::collections::HashMap<(u32, String), u32> =
                 Default::default();
             let mut sky_blends = false;
+            // The light of the room each placeable stands in, by its place.
+            let mut placeable_lights: std::collections::HashMap<
+                [i32; 3],
+                viewer::uber::SwtorRoomHandle,
+            > = Default::default();
             for (part_idx, part) in parts.iter().enumerate() {
                 if consumed_lod_parts[part_idx] {
                     continue;
@@ -5625,6 +5641,26 @@ pub fn show_area(
                         let anchor = sky_anchors.get(&lower).copied();
                         (lower, anchor, room_ramps.for_room(&placement.room))
                     });
+                // A placeable belongs to no room file, so its light goes by
+                // where its spawner stands. All its pieces share it.
+                let room_ramp = match part.placement.checked_sub(first_placeable) {
+                    Some(i) => {
+                        let at = placeable_placements
+                            .get(i)
+                            .map_or(placement.position, |p| p.spawner_position);
+                        &*placeable_lights
+                            .entry(at.map(|x| (x * 100.0).round() as i32))
+                            .or_insert_with(|| {
+                                viewer_lighting::resolve_placeable_room_handle(
+                                    None,
+                                    Vec3::from(at),
+                                    area_lighting.as_deref(),
+                                    &room_ramps,
+                                )
+                            })
+                    }
+                    None => &*room_ramp,
+                };
                 if let Some(anchor) = *sky_anchor {
                     // The sky always shows its finest level.
                     if !hs[part.index]
@@ -5847,7 +5883,11 @@ pub fn show_area(
                         ent.insert(mover);
                     }
                     if !moves {
-                        ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
+                        ent.insert((
+                            detail,
+                            bevy::camera::visibility::RenderLayers::layer(0),
+                            viewer::uber::RoomLighting(room_ramp.clone()),
+                        ));
                     }
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -5977,16 +6017,14 @@ pub fn show_area(
                         Mesh3d(mesh_handle.clone()),
                         MeshMaterial3d(material),
                         transform,
+                        viewer::uber::RoomLighting(room_ramp.clone()),
                     ));
                     if let Some(shows) = changing {
-                        ent.insert((
-                            if shows {
-                                Visibility::Inherited
-                            } else {
-                                Visibility::Hidden
-                            },
-                            viewer::uber::RoomLighting(room_ramp.clone()),
-                        ));
+                        ent.insert(if shows {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        });
                     }
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -6070,6 +6108,7 @@ pub fn show_area(
                         small_caster: diag_sq < SMALL_CASTER_DIAG * SMALL_CASTER_DIAG,
                         detail_bucket: detail_bucket(detail.end),
                         attr_mask: built_part.attr_mask,
+                        light: prop_ramp.lighting.id(),
                     };
                     merge_batches.entry(key).or_default().push(MergeCandidate {
                         cpu: built_part.cpu.clone(),
@@ -8051,7 +8090,7 @@ pub struct PropOcclusionCache {
     pub last_occluder_count: usize,
     pub grid_buf: Option<Occlusion>,
     pub last_draw_setting: Option<f32>,
-    pub cached_outdoor_rooms: std::collections::HashSet<String>,
+    pub open_rooms: open_rooms::OpenRooms,
     pub cached_outdoor_built: bool,
     /// The lamps that cast shadows now: where each one is and how far in
     /// metres it reaches.
@@ -8277,21 +8316,26 @@ pub fn occlude(
         }
     }
 
-    if area_lighting.as_ref().is_some_and(|al| al.is_changed()) || !cache.cached_outdoor_built {
-        let known = cache.cached_outdoor_rooms.len();
-        cache.cached_outdoor_rooms.clear();
+    if area_lighting.as_ref().is_some_and(|al| al.is_changed())
+        || room_pvs.as_ref().is_some_and(|pvs| pvs.is_changed())
+        || !cache.cached_outdoor_built
+    {
+        let known = std::mem::take(&mut cache.open_rooms);
         if let Some(al) = area_lighting.as_deref() {
-            for z in &al.zones {
-                if z.zone.lighting.outdoor {
-                    cache
-                        .cached_outdoor_rooms
-                        .insert(z.zone.room.to_ascii_lowercase());
-                }
-            }
+            let no_lists = std::collections::HashMap::new();
+            cache.open_rooms = open_rooms::OpenRooms::new(
+                al.zones.iter().map(|z| {
+                    let light = &z.zone.lighting;
+                    let sun = viewer_lighting::has_outdoor_sun(light);
+                    (z.zone.room.as_str(), light.outdoor, sun)
+                }),
+                &al.portal_quads,
+                room_pvs.as_deref().map_or(&no_lists, |p| &p.visible_rooms),
+            );
             cache.cached_outdoor_built = true;
         }
         // The walls' rooms go by this list, also while the camera is still.
-        if walls.is_some() && cache.cached_outdoor_rooms.len() != known {
+        if walls.is_some() && cache.open_rooms != known {
             cache.last_view = None;
         }
     }
@@ -8497,7 +8541,11 @@ pub fn occlude(
                 ));
                 cache.shadow_dist_suppressed.push(dist_suppressed);
                 let rid = match prop_room {
-                    Some(PropRoom(r)) if !swtor_world::lighting::is_global_room(r) => {
+                    // A placeable's room name is made up. No room lists it, so
+                    // no room hides it.
+                    Some(PropRoom(r))
+                        if !swtor_world::lighting::is_global_room(r) && !is_placeable_room(r) =>
+                    {
                         let lower = r.to_ascii_lowercase();
                         if let Some(&id) = cache.room_lookup.get(&lower) {
                             id
@@ -8560,12 +8608,12 @@ pub fn occlude(
             let cam_outside = viewer_lighting::open_ground_at(
                 walk.as_deref(),
                 floor_rooms.as_deref(),
-                &cache.cached_outdoor_rooms,
+                &cache.open_rooms.outdoor,
                 at,
             );
             let floor_zone =
                 viewer_lighting::floor_room_at(walk.as_deref(), floor_rooms.as_deref(), at)
-                    .filter(|room| !cache.cached_outdoor_rooms.contains(*room))
+                    .filter(|room| !cache.open_rooms.outdoor.contains(*room))
                     .and_then(|room| {
                         al.zones
                             .iter()
@@ -8583,13 +8631,16 @@ pub fn occlude(
                 && let Some(p_zone) = al.zones.get(p_idx)
             {
                 let p_room = p_zone.zone.room.to_ascii_lowercase();
-                let p_outdoor =
-                    p_zone.zone.lighting.outdoor || cache.cached_outdoor_rooms.contains(&p_room);
+                // A room that calls itself outdoor without a sun only has a
+                // window, and tells what is seen from it.
+                let p_outdoor = cache.open_rooms.outdoor.contains(&p_room);
                 let s_outdoor = secondary_idx
                     .and_then(|idx| al.zones.get(idx))
                     .is_some_and(|z| {
-                        let r = z.zone.room.to_ascii_lowercase();
-                        z.zone.lighting.outdoor || cache.cached_outdoor_rooms.contains(&r)
+                        cache
+                            .open_rooms
+                            .outdoor
+                            .contains(&z.zone.room.to_ascii_lowercase())
                     });
                 if cam_outside || p_outdoor || s_outdoor {
                     None
@@ -8604,10 +8655,11 @@ pub fn occlude(
                         .as_deref()
                         .map(|p| &p.visible_rooms)
                         .unwrap_or_else(|| EMPTY_PVS.get_or_init(std::collections::HashMap::new));
+                    let none = std::collections::HashSet::new();
                     let mut vis = swtor_world::lighting::visible_rooms_with_pvs(
                         &p_room,
                         false,
-                        &cache.cached_outdoor_rooms,
+                        cache.open_rooms.seen_from(&p_room, &none),
                         eye,
                         view_proj,
                         &al.portal_quads,
@@ -8621,7 +8673,7 @@ pub fn occlude(
                         match swtor_world::lighting::visible_rooms_with_pvs(
                             &s_room,
                             false,
-                            &cache.cached_outdoor_rooms,
+                            cache.open_rooms.seen_from(&s_room, &none),
                             eye,
                             view_proj,
                             &al.portal_quads,
@@ -8651,7 +8703,7 @@ pub fn occlude(
             !set.iter().any(|room| {
                 swtor_world::lighting::leads_outdoors(
                     room,
-                    &cache.cached_outdoor_rooms,
+                    &cache.open_rooms.outdoor,
                     portals,
                     listed,
                 )
@@ -8666,7 +8718,7 @@ pub fn occlude(
             walls.choose_rooms(
                 transform.translation,
                 visible_rooms_set.as_ref(),
-                &cache.cached_outdoor_rooms,
+                &cache.open_rooms.outdoor,
             );
         }
         cache.room_visible_mask.clear();
@@ -14552,6 +14604,26 @@ mod terrain_slice_tests {
         );
         field.colours = None;
         assert!(tile_paint(&field).colours.is_none());
+    }
+}
+
+#[cfg(test)]
+mod placeable_room_tests {
+    use super::is_placeable_room;
+    use swtor_story::placeables;
+
+    #[test]
+    fn only_the_made_up_rooms_belong_to_placeables() {
+        for room in [
+            placeables::PLACEABLE_ROOM,
+            placeables::FIXED_PLACEABLE_ROOM,
+            placeables::TOGGLEABLE_PLACEABLE_ROOM,
+            placeables::SOLID_PLACEABLE_ROOM,
+            placeables::ALT_PLACEABLE_ROOM,
+        ] {
+            assert!(is_placeable_room(room), "{room}");
+        }
+        assert!(!is_placeable_room("rep_command_bridge"));
     }
 }
 
