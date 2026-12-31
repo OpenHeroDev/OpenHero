@@ -694,19 +694,25 @@ pub fn cloud_params_for(
 }
 
 /// Packs a single room's 2D ramp samples into the 64x4 RGBA8 ramp curve buffer
-/// consumed by `swtor_lighting.wgsl`.
+/// consumed by `swtor_lighting.wgsl`. Only a `textured` room is shaded by the
+/// samples of the ramp it names. The game makes the ramp of every other room
+/// from the room's colours.
 pub fn build_zone_ramp_pixels(
     lighting: &swtor_world::lighting::Lighting,
     shadow_samples: Option<&[[f32; 3]]>,
     lit_samples: Option<&[[f32; 3]]>,
 ) -> Vec<u8> {
-    let mut pixels = viewer::uber::build_ramp_curve_pixels(
-        shadow_samples,
-        lit_samples,
-        lighting.front,
-        lighting.side,
-        lighting.back,
-    );
+    let mut pixels = if lighting.takes_ramp() {
+        viewer::uber::build_ramp_curve_pixels(
+            shadow_samples,
+            lit_samples,
+            lighting.front,
+            lighting.side,
+            lighting.back,
+        )
+    } else {
+        viewer::uber::build_three_colour_ramp_pixels(lighting.front, lighting.side, lighting.back)
+    };
     // The world shaders read their room parameters, diffuse tint and fog from
     // row 3 of this ramp, so it is packed with the same values and scaling the
     // git branch used. Characters read the full-precision copies in
@@ -733,11 +739,25 @@ pub fn build_zone_ramp_pixels(
     pixels
 }
 
-/// The room whose scheme lights the surfaces that belong to no room.
+/// The room whose scheme lights the surfaces that belong to no room: the
+/// first one with a sun, or else the area as a whole.
+///
+/// A room without a scheme of its own, such as one that only holds sounds, is
+/// lit by the area's scheme. It never stands for the area. The zone that
+/// spans the whole area does, when there is one.
 fn outdoor_zone(area_lighting: &AreaLighting) -> Option<&LoadedZone> {
-    area_lighting.zones.iter().find(|zone| {
-        has_outdoor_sun(&zone.zone.lighting) || zone.zone.room.eq_ignore_ascii_case("area")
-    })
+    let zones = &area_lighting.zones;
+    let whole_area = zones
+        .iter()
+        .find(|zone| zone.zone.room.eq_ignore_ascii_case("area"));
+    match zones
+        .iter()
+        .find(|zone| has_outdoor_sun(&zone.zone.lighting))
+    {
+        Some(sunlit) if sunlit.zone.lighting.is_area_scheme() => whole_area.or(Some(sunlit)),
+        Some(sunlit) => Some(sunlit),
+        None => whole_area,
+    }
 }
 
 /// The scheme that lights the surfaces that belong to no room.
@@ -859,6 +879,47 @@ pub fn resolve_npc_room_handle(
         return room_ramps.for_room(&zone.zone.room);
     }
     room_ramps.outdoor.clone()
+}
+
+/// The lighting of the room a placed object stands in, such as a console or a
+/// chest. `room_hint` is the room whose file places it, when that is known.
+///
+/// An object is often placed by a room that only holds spawners and is lit by
+/// the area's scheme because it names none. Such a room says nothing about
+/// the light where the object stands, so a room with a scheme of its own
+/// whose bounds hold the object comes first. Without one, the answer is
+/// [`resolve_npc_room_handle`]'s.
+pub fn resolve_placeable_room_handle(
+    room_hint: Option<&str>,
+    world_pos: Vec3,
+    area_lighting: Option<&AreaLighting>,
+    room_ramps: &viewer::uber::SwtorRoomRamps,
+) -> viewer::uber::SwtorRoomHandle {
+    /// How far outside a room's bounds an object on its floor or wall can
+    /// be, in metres. The bounds go by where the room's models stand.
+    const EDGE: f32 = 0.5;
+    if let Some(area) = area_lighting {
+        let own: Vec<&swtor_world::lighting::RoomZone> = area
+            .zones
+            .iter()
+            .map(|zone| &zone.zone)
+            .filter(|zone| !zone.lighting.is_area_scheme())
+            .collect();
+        if let Some(room) = room_hint
+            && let Some(zone) = own.iter().find(|zone| zone.room.eq_ignore_ascii_case(room))
+        {
+            return room_ramps.for_room(&zone.room);
+        }
+        let point = world_pos.to_array();
+        let around: Vec<&swtor_world::lighting::RoomZone> = own
+            .into_iter()
+            .filter(|zone| zone.distance(point) <= EDGE)
+            .collect();
+        if let Some(index) = swtor_world::lighting::zone_at_iter(around.iter().copied(), point) {
+            return room_ramps.for_room(&around[index].room);
+        }
+    }
+    resolve_npc_room_handle(room_hint, world_pos, area_lighting, room_ramps)
 }
 
 /// Resolves the active CSS/cinematic lighting parameters from studio mode,
@@ -3911,7 +3972,10 @@ pub fn room_light(
         ]
     };
     let colour = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]);
-    let fill = mix(lighting.front, lighting.side, 0.5);
+    let ramp = ramp.filter(|_| lighting.takes_ramp());
+    // An ambient and a diffuse colour can add up to more than white.
+    let front = lighting.front.map(|channel| channel.min(1.0));
+    let fill = mix(front, lighting.side, 0.5);
     // The ambient's colour carries the room's tint; its strength carries the
     // brightness, so a grey side light does not dim the tint as well.
     let brightest = fill[0].max(fill[1]).max(fill[2]).max(0.001);
@@ -3926,13 +3990,13 @@ pub fn room_light(
     let (primary_dir, primary_shadows) = primary_light_dir_and_shadows(lighting);
     if lighting.three_point() {
         lights.push(OneLight {
-            colour: colour(lighting.front),
-            illuminance: tune.key_light * lighting.intensity * luma(lighting.front),
+            colour: colour(front),
+            illuminance: tune.key_light * lighting.intensity * luma(front),
             toward: primary_dir,
             shadows: primary_shadows,
         });
     } else if has_outdoor_sun(lighting) {
-        let (_low, high) = ramp_ends(ramp, lighting.front);
+        let (_low, high) = ramp_ends(ramp, front);
         lights.push(OneLight {
             colour: colour(high),
             illuminance: tune.outdoor_sun * lighting.intensity,
@@ -3940,7 +4004,7 @@ pub fn room_light(
             shadows: primary_shadows,
         });
     } else {
-        let (_low, high) = ramp_ends(ramp, lighting.front);
+        let (_low, high) = ramp_ends(ramp, front);
         lights.push(OneLight {
             colour: colour(high),
             illuminance: tune.ramp_high_light * lighting.intensity * ramp_light(),
@@ -5661,6 +5725,94 @@ mod tests {
         let data = images.get(ramp).and_then(|i| i.data.as_ref()).unwrap();
         let texel = (3 * viewer::uber::RAMP_WIDTH + 8) * 4;
         u32::from(u16::from_le_bytes([data[texel], data[texel + 1]]))
+    }
+
+    /// A scheme that names a red ramp, with the given name and light model.
+    fn red_ramp_lighting(name: &str, model: &str) -> swtor_world::lighting::Lighting {
+        let blob = format!(
+            "~0|7|10|is_outdoor|4|true|24|cast_directional_shadows|4|true|18|static_light_model|{}|{model}|11|light_polar|3|179|16|illumination_map|22|/art/lights/red_ramp_d|18|static_light_front|8|#1,1,1,1|17|static_light_side|17|#0.15,0.15,0.15,1|",
+            model.len()
+        );
+        swtor_world::lighting::Lighting::of(
+            &swtor_world::lighting::Profile::read(name, &blob).expect("profile"),
+        )
+    }
+
+    #[test]
+    fn a_three_point_room_leaves_the_ramp_it_names_alone() {
+        let red = [[1.0, 0.0, 0.0]; 64];
+        let lit_end = (2 * viewer::uber::RAMP_WIDTH + viewer::uber::RAMP_WIDTH - 1) * 4;
+        let end_of = |model: &str| {
+            let lighting = red_ramp_lighting("Area", model);
+            let pixels = build_zone_ramp_pixels(&lighting, Some(&red), Some(&red));
+            [pixels[lit_end], pixels[lit_end + 1], pixels[lit_end + 2]]
+        };
+        assert_eq!(end_of("textured"), [255, 0, 0]);
+        let [r, g, b] = end_of("three_point");
+        assert!(r == g && g == b, "the colours are grey: {r} {g} {b}");
+        // Halfway between the side colour and the front colour.
+        assert!((i32::from(g) - 147).abs() <= 2, "{g}");
+    }
+
+    #[test]
+    fn a_room_lit_by_the_areas_scheme_does_not_stand_for_the_area() {
+        let area = red_ramp_lighting("Area", "three_point");
+        let bridge = make_test_lighting(false, false, 175.0);
+        let zone = |room: &str, lighting: &swtor_world::lighting::Lighting| {
+            make_test_zone(room, [-500.0; 3], [500.0; 3], lighting.clone())
+        };
+        let picked = |zones: Vec<LoadedZone>| {
+            let area = make_test_area(zones);
+            outdoor_zone(&area).map(|zone| zone.zone.room.clone())
+        };
+        assert_eq!(
+            picked(vec![
+                zone("bridge", &bridge),
+                zone("audio_regions", &area),
+                zone("Area", &area),
+            ])
+            .as_deref(),
+            Some("Area")
+        );
+        // A room with a sun of its own comes first, and an area without any
+        // sun is lit by its own scheme.
+        let sunny = make_test_lighting(true, true, 135.0);
+        assert_eq!(
+            picked(vec![zone("plaza", &sunny), zone("Area", &area)]).as_deref(),
+            Some("plaza")
+        );
+        assert_eq!(
+            picked(vec![zone("bridge", &bridge), zone("Area", &bridge)]).as_deref(),
+            Some("Area")
+        );
+    }
+
+    #[test]
+    fn a_console_takes_the_light_of_the_room_it_stands_in() {
+        let area = red_ramp_lighting("Area", "three_point");
+        let deck = make_test_lighting(false, false, 175.0);
+        assert!(!deck.is_area_scheme());
+        let lighting = make_test_area(vec![
+            make_test_zone("spawners", [-5.0; 3], [5.0; 3], area.clone()),
+            make_test_zone("bridge", [-30.0; 3], [30.0; 3], deck),
+            make_test_zone("Area", [-500.0; 3], [500.0; 3], area),
+        ]);
+        let mut images = Assets::<Image>::default();
+        let ramps = build_room_ramps(&lighting, &mut images);
+        let at = |hint: Option<&str>, x: f32| {
+            resolve_placeable_room_handle(hint, Vec3::new(x, 0.0, 0.0), Some(&lighting), &ramps)
+                .ramp
+                .id()
+        };
+        let bridge = ramps.for_room("bridge").ramp.id();
+        // The room that places the console has no light of its own.
+        assert_eq!(at(Some("spawners"), 1.0), bridge);
+        assert_eq!(at(None, 1.0), bridge);
+        // A console just past the edge still belongs to the room.
+        assert_eq!(at(None, 30.3), bridge);
+        // A room that names a scheme keeps what it places.
+        assert_eq!(at(Some("bridge"), 200.0), bridge);
+        assert_eq!(at(None, 200.0), ramps.for_room("Area").ramp.id());
     }
 
     #[test]

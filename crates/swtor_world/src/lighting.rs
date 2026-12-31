@@ -15,9 +15,12 @@
 //!
 //! A room's `static_light_model` says how the game lights it. `three_point`
 //! rooms are lit by the three colour entries below, with the key light at
-//! `light_azimuth` and `light_polar`. `textured` rooms are shaded by the
-//! baked ramp their `illumination_map` names, and their polar points past the
-//! horizon because no sun stands in the room. Nothing here guesses a light:
+//! `light_azimuth` and `light_polar`. `ambient_diffuse` rooms are lit by
+//! `static_light_ambient` and `static_light_diffuse`. `textured` rooms are
+//! shaded by the baked ramp their `illumination_map` names, and their polar
+//! points past the horizon because no sun stands in the room. A profile of
+//! another model can still name a ramp, and the game leaves it alone (see
+//! [`Lighting::takes_ramp`]). Nothing here guesses a light:
 //! a profile with no entry answers `None` and leaves the choice to the
 //! caller.
 
@@ -250,12 +253,15 @@ pub fn rooms_to_profiles_with_schemes(
     out
 }
 
+/// The static light model of a room lit by an ambient and a diffuse colour.
+const AMBIENT_DIFFUSE: &str = "ambient_diffuse";
+
 /// What one room's profile says lights it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lighting {
     pub profile: String,
-    /// `three_point` for a room lit by the colours below, `textured` for one
-    /// shaded by its baked illumination ramp.
+    /// `three_point` or `ambient_diffuse` for a room lit by the colours below,
+    /// `textured` for one shaded by its baked illumination ramp.
     pub model: String,
     pub front: [f32; 3],
     pub side: [f32; 3],
@@ -487,15 +493,28 @@ impl Lighting {
     /// silent: a white front light, a half-white side, no back light and a
     /// strength of one.
     pub fn of(profile: &Profile) -> Lighting {
+        let model = profile.text("static_light_model").unwrap_or("textured");
+        let [front, side, back] = if model.eq_ignore_ascii_case(AMBIENT_DIFFUSE) {
+            // The game lights such a room as it lights a `three_point` one.
+            // The ambient colour is the side and the back light, and the
+            // diffuse colour is added to it for the front light.
+            let ambient = profile.colour("static_light_ambient").unwrap_or([1.0; 3]);
+            let diffuse = profile.colour("static_light_diffuse").unwrap_or([1.0; 3]);
+            let front = std::array::from_fn(|i| ambient[i] + diffuse[i]);
+            [front, ambient, ambient]
+        } else {
+            [
+                profile.colour("static_light_front").unwrap_or([1.0; 3]),
+                profile.colour("static_light_side").unwrap_or([0.5; 3]),
+                profile.colour("static_light_back").unwrap_or([0.0; 3]),
+            ]
+        };
         Lighting {
             profile: profile.name.clone(),
-            model: profile
-                .text("static_light_model")
-                .unwrap_or("textured")
-                .to_string(),
-            front: profile.colour("static_light_front").unwrap_or([1.0; 3]),
-            side: profile.colour("static_light_side").unwrap_or([0.5; 3]),
-            back: profile.colour("static_light_back").unwrap_or([0.0; 3]),
+            model: model.to_string(),
+            front,
+            side,
+            back,
             intensity: profile.number("static_light_intensity").unwrap_or(1.0),
             // The game's own default when a scheme leaves it out is 2.
             rim: profile.number("rimlight_intensity").unwrap_or(2.0),
@@ -598,6 +617,20 @@ impl Lighting {
     /// ramp.
     pub fn three_point(&self) -> bool {
         self.model.eq_ignore_ascii_case("three_point")
+    }
+
+    /// Whether the game shades the room with the ramp its `illumination_map`
+    /// names. For the `three_point` and `ambient_diffuse` models it makes a
+    /// ramp from the room's colours instead, even when the profile still
+    /// names a file.
+    pub fn takes_ramp(&self) -> bool {
+        !self.three_point() && !self.model.eq_ignore_ascii_case(AMBIENT_DIFFUSE)
+    }
+
+    /// Whether this is the area's own scheme. A room that names no scheme, or
+    /// one the area does not hold, is lit by it too.
+    pub fn is_area_scheme(&self) -> bool {
+        self.profile.eq_ignore_ascii_case("area")
     }
 
     /// The direction towards the key light, in the game's axes (x right, y
@@ -2887,6 +2920,26 @@ mod tests {
         assert!(lighting.toward()[2] < -0.99, "{:?}", lighting.toward());
         assert!(lighting.illumination_map.is_some());
         assert!(lighting.environment_map.is_none(), "an empty path is none");
+    }
+
+    #[test]
+    fn only_a_textured_room_takes_the_ramp_it_names() {
+        let of = |model: &str| {
+            let blob = format!(
+                "~0|4|18|static_light_model|{}|{model}|16|illumination_map|17|/art/lights/a_red|20|static_light_ambient|14|#0.1,0.2,0.3,1|20|static_light_diffuse|14|#0.5,0.5,0.5,1|",
+                model.len()
+            );
+            Lighting::of(&Profile::read("Area", &blob).unwrap())
+        };
+        assert!(of("textured").takes_ramp());
+        let three = of("three_point");
+        assert!(!three.takes_ramp() && three.illumination_map.is_some());
+        assert_eq!((three.front, three.side), ([1.0; 3], [0.5; 3]));
+        let ambient = of("ambient_diffuse");
+        assert!(!ambient.takes_ramp());
+        assert_eq!(ambient.side, [0.1, 0.2, 0.3]);
+        assert_eq!(ambient.back, ambient.side);
+        assert!((ambient.front[2] - 0.8).abs() < 1e-6);
     }
 
     #[test]

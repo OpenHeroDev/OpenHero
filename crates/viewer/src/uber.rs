@@ -792,6 +792,58 @@ pub fn build_ramp_curve_pixels(
     pixels
 }
 
+/// The ramp of a room that is lit by three colours and not by a baked ramp,
+/// in the layout of [`build_ramp_curve_pixels`].
+///
+/// The game makes a small picture from the colours and samples it as it does
+/// a baked ramp. Across the picture runs the angle between the surface and
+/// the light, in equal steps, from the back colour over the side colour in
+/// the middle to the front colour. Down the picture runs the shadow, and no
+/// texel is brighter than its row allows. A fully lit surface therefore gets
+/// at most the middle between the side and the front colour.
+pub fn build_three_colour_ramp_pixels(front: [f32; 3], side: [f32; 3], back: [f32; 3]) -> Vec<u8> {
+    const COLUMNS: usize = 32;
+    const ROWS: usize = 8;
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+    };
+    let texel = |column: usize, row: usize| {
+        let across = (column as f32 + 0.5) / COLUMNS as f32;
+        let turned = 1.0 - (across * 2.0 - 1.0).acos() / std::f32::consts::PI;
+        let at = turned.min((row as f32 + 0.5) / ROWS as f32);
+        if at >= 0.5 {
+            mix(side, front, at * 2.0 - 1.0)
+        } else {
+            mix(back, side, at * 2.0)
+        }
+    };
+    // The two texels a linear filter mixes at `at`, and how much of the
+    // second it takes.
+    let between = |at: f32, count: usize| {
+        let place = (at * count as f32 - 0.5).clamp(0.0, (count - 1) as f32);
+        let low = place.floor() as usize;
+        (low, (low + 1).min(count - 1), place - low as f32)
+    };
+    let mut pixels = vec![0u8; RAMP_WIDTH * RAMP_HEIGHT * 4];
+    for (row, shadow) in [0.25f32, 0.5, 0.75].into_iter().enumerate() {
+        let (top, bottom, down) = between(shadow, ROWS);
+        for x in 0..RAMP_WIDTH {
+            let (left, right, along) = between((x as f32 + 0.5) / RAMP_WIDTH as f32, COLUMNS);
+            let colour = mix(
+                mix(texel(left, top), texel(right, top), along),
+                mix(texel(left, bottom), texel(right, bottom), along),
+                down,
+            );
+            let at = (row * RAMP_WIDTH + x) * 4;
+            for (channel, value) in colour.into_iter().enumerate() {
+                pixels[at + channel] = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            pixels[at + 3] = 255;
+        }
+    }
+    pixels
+}
+
 /// Builds a 64x4 RGBA8 [`Image`] with linear clamp-to-edge sampling from packed
 /// ramp + fog pixels produced by [`build_ramp_pixels`].
 ///
@@ -1535,6 +1587,28 @@ mod tests {
         assert_eq!(key.kind, SurfaceKind::Scrolling);
         assert_eq!(ext.surface.z, 0.5);
         assert_eq!(base.alpha_mode, AlphaMode::Blend);
+    }
+
+    #[test]
+    fn a_three_colour_ramp_runs_from_back_to_front_and_stops_at_its_shadow() {
+        let pixels = build_three_colour_ramp_pixels([1.0; 3], [0.5; 3], [0.0; 3]);
+        assert_eq!(pixels.len(), RAMP_WIDTH * RAMP_HEIGHT * 4);
+        let at = |row: usize, x: usize| pixels[(row * RAMP_WIDTH + x) * 4];
+        let near = |value: u8, wanted: f32| (f32::from(value) - wanted * 255.0).abs() < 2.0;
+        // The colours of a grey ramp are the angle itself, so a lit surface
+        // stops at three quarters and a shadowed one at one quarter.
+        assert!(near(at(2, RAMP_WIDTH - 1), 0.75));
+        assert!(near(at(1, RAMP_WIDTH - 1), 0.5));
+        assert!(near(at(0, RAMP_WIDTH - 1), 0.25));
+        // A surface that faces away is dark in all of them.
+        for row in 0..3 {
+            assert!(at(row, 0) < 24, "{}", at(row, 0));
+        }
+        // Side on, the light is the side colour.
+        assert!((i32::from(at(2, RAMP_WIDTH / 2)) - 128).abs() < 4);
+        for x in 1..RAMP_WIDTH {
+            assert!(at(2, x) >= at(2, x - 1));
+        }
     }
 
     #[test]
