@@ -736,6 +736,8 @@ pub(crate) struct TaxiRide {
     started: bool,
     /// How far back the camera rides for this taxi, once its model is in.
     chase: f32,
+    /// Which way the camera looks from there.
+    look: Lookout,
     /// How far out the player had the camera before the ride.
     zoom_before: f32,
     /// Seconds of getting in left (unknown until the clip is loaded), and,
@@ -1422,6 +1424,7 @@ fn start_ride(
         turn: Quat::IDENTITY,
         started: false,
         chase: 0.0,
+        look: Lookout::default(),
         zoom_before,
         board: f32::INFINITY,
         alight: None,
@@ -1446,6 +1449,32 @@ pub(crate) fn credits_text(n: i64) -> String {
         out.push(c);
     }
     if n < 0 { format!("-{out}") } else { out }
+}
+
+/// Where the camera looks during a ride. It comes round behind the taxi and
+/// turns with it. Once the player turns it, by mouse or by stick, it stays that
+/// far round and still turns with the taxi.
+#[derive(Default)]
+struct Lookout {
+    /// How far the player has it turned from behind the taxi.
+    turned: f32,
+    /// The yaw that the ride gave the camera last.
+    last: Option<f32>,
+}
+
+impl Lookout {
+    /// The camera's next yaw, for a taxi that faces `facing`. `held` is while
+    /// the player holds the camera with the mouse.
+    fn follow(&mut self, yaw: f32, facing: f32, held: bool, dt: f32) -> f32 {
+        let moved = self.last.is_some_and(|last| wrap(yaw - last).abs() > 1e-4);
+        if held || moved {
+            self.turned = wrap(yaw - facing);
+        }
+        let k = 1.0 - (-2.5 * dt).exp();
+        let next = yaw + wrap(facing + self.turned - yaw) * k;
+        self.last = Some(next);
+        next
+    }
 }
 
 /// Flies the player along the ride's line after the sim has moved them, so
@@ -1544,13 +1573,10 @@ pub(crate) fn fly(
     game.facing = nose.x.atan2(-nose.z).rem_euclid(std::f32::consts::TAU);
     game.body_yaw = game.facing;
     game.loco_bearing = 0.0;
-    // The camera swings round behind the speeder unless the player is
-    // holding it.
-    if !game.orbit {
-        let k = 1.0 - (-2.5 * dt).exp();
-        game.rig.yaw =
-            (game.rig.yaw + wrap(game.facing - game.rig.yaw) * k).rem_euclid(std::f32::consts::TAU);
-    }
+    game.rig.yaw = ride
+        .look
+        .follow(game.rig.yaw, game.facing, game.orbit, dt)
+        .rem_euclid(std::f32::consts::TAU);
     if let Some(me) = game
         .world
         .units
@@ -2088,6 +2114,58 @@ mod credit_tests {
     fn credits_text_formats_thousands() {
         assert_eq!(credits_text(10_000), "10,000");
         assert_eq!(credits_text(12_345), "12,345");
+    }
+}
+
+#[cfg(test)]
+mod lookout_tests {
+    use super::*;
+
+    const DT: f32 = 1.0 / 30.0;
+
+    /// The camera after two seconds of a taxi that faces `facing`.
+    fn after(look: &mut Lookout, mut yaw: f32, facing: f32) -> f32 {
+        for _ in 0..60 {
+            yaw = look
+                .follow(yaw, facing, false, DT)
+                .rem_euclid(std::f32::consts::TAU);
+        }
+        yaw
+    }
+
+    #[test]
+    fn the_camera_comes_round_behind_the_taxi_and_turns_with_it() {
+        let mut look = Lookout::default();
+        let yaw = after(&mut look, 0.2, 3.0);
+        assert!((yaw - 3.0).abs() < 0.03, "{yaw}");
+        let yaw = after(&mut look, yaw, 6.2);
+        assert!(wrap(yaw - 6.2).abs() < 0.03, "{yaw}");
+    }
+
+    #[test]
+    fn a_camera_that_the_player_turned_stays_there() {
+        let mut look = Lookout::default();
+        let mut yaw = after(&mut look, 1.0, 1.0);
+        // The stick turns it a little at a time, to the right.
+        for _ in 0..30 {
+            yaw = look.follow(yaw + 0.05, 1.0, false, DT);
+        }
+        assert!((yaw - 2.5).abs() < 0.03, "{yaw}");
+        let let_go = after(&mut look, yaw, 1.0);
+        assert!((let_go - yaw).abs() < 0.01, "{let_go}");
+        // The taxi turns, and the view goes round with it.
+        let turned = after(&mut look, let_go, 2.0);
+        assert!((turned - let_go - 1.0).abs() < 0.03, "{turned}");
+    }
+
+    #[test]
+    fn a_camera_that_is_held_does_not_move() {
+        let mut look = Lookout::default();
+        let mut yaw = after(&mut look, 1.0, 1.0);
+        for i in 0..30 {
+            yaw = look.follow(yaw, 1.0 + i as f32 * 0.05, true, DT);
+        }
+        assert!((yaw - 1.0).abs() < 0.03, "{yaw}");
     }
 }
 
