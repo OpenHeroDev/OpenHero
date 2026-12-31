@@ -702,6 +702,22 @@ pub struct ResolvedModelMaterial {
     pub anim_layers: Option<fmt_swtor::mat::AnimLayers>,
     pub anim_flipbook: Option<fmt_swtor::mat::AnimFlipbook>,
     pub hue_stops: Option<[[f32; 4]; 4]>,
+    /// The material is a solid surface of an ordinary world shader, such as a
+    /// ship's hull. It is drawn as the area's props are, with all its maps.
+    pub world_surface: bool,
+    /// The game never draws the surface.
+    pub hidden: bool,
+}
+
+/// Whether `mat` is a solid surface of one of the lit world shaders, and not
+/// an effect shader. See-through surfaces stay with the effects, because the
+/// effects fade them.
+fn is_world_surface(mat: &fmt_swtor::mat::Material) -> bool {
+    mat.is(&["Uber", "UberEnvBlend", "UberScrolling", "Rock"])
+        && matches!(
+            mat.alpha_mode,
+            fmt_swtor::mat::AlphaMode::None | fmt_swtor::mat::AlphaMode::Test
+        )
 }
 
 impl Default for ResolvedModelMaterial {
@@ -717,6 +733,8 @@ impl Default for ResolvedModelMaterial {
             anim_layers: None,
             anim_flipbook: None,
             hue_stops: None,
+            world_surface: false,
+            hidden: false,
         }
     }
 }
@@ -2423,6 +2441,8 @@ where
                 anim_layers,
                 anim_flipbook,
                 hue_stops: None,
+                world_surface: is_world_surface(&mat),
+                hidden: mat.hidden,
             });
         } else {
             out.push(ResolvedModelMaterial {
@@ -3229,24 +3249,28 @@ where
             default_target,
         );
         let duration = f32::INFINITY;
-        let materials = model_materials_info(&resource, read_file);
-        let mut primary = materials
-            .iter()
-            .find(|mm| mm.diffuse_texture.is_some())
-            .cloned()
-            .unwrap_or_default();
+        let mut materials = model_materials_info(&resource, read_file);
         let use_ambient_color = matches!(
             m.ambient_type.trim().to_ascii_uppercase().as_str(),
             "CUSTOM" | "COLOR" | "VALUE" | "SPECIFIED" | "STATIC" | "CONSTANT"
         );
-        if use_ambient_color && let Some(amb) = m.ambient_color {
-            primary.tint = [
-                primary.tint[0] * amb[0],
-                primary.tint[1] * amb[1],
-                primary.tint[2] * amb[2],
-                primary.tint[3] * amb[3],
-            ];
+        // The colour is the whole model's, so every one of its materials
+        // takes it.
+        let ambient = m
+            .ambient_color
+            .filter(|_| use_ambient_color)
+            .unwrap_or([1.0; 4]);
+        for material in &mut materials {
+            material.tint = std::array::from_fn(|i| material.tint[i] * ambient[i]);
         }
+        let primary = materials
+            .iter()
+            .find(|mm| mm.diffuse_texture.is_some())
+            .cloned()
+            .unwrap_or_else(|| ResolvedModelMaterial {
+                tint: ambient,
+                ..Default::default()
+            });
         let transformer = find_transformer(&m.name, &m.attach_to, &anchors, &transformers_by_asset);
         let arc = arcs_by_asset
             .get(m.name.as_str())
@@ -4471,6 +4495,33 @@ mod tests {
             found_anim_vfx,
             "expected at least one AnimatedVFXAlphaBlend material"
         );
+    }
+
+    #[test]
+    fn only_solid_lit_world_shaders_are_world_surfaces() {
+        let made = |shader: &str, alpha: &str| {
+            fmt_swtor::mat::Material::read(&format!(
+                "<Material><Derived>{shader}</Derived><AlphaMode>{alpha}</AlphaMode></Material>"
+            ))
+            .expect("the material reads")
+        };
+        for (shader, alpha, world) in [
+            ("Uber", "None", true),
+            ("Uber", "Test", true),
+            ("UberScrolling", "None", true),
+            // The effects fade what is see-through.
+            ("Uber", "Blend", false),
+            ("Uber", "Add", false),
+            ("AnimatedUV", "None", false),
+            ("AnimatedVFXAlphaBlend", "None", false),
+            ("EmissiveOnly", "None", false),
+        ] {
+            assert_eq!(
+                is_world_surface(&made(shader, alpha)),
+                world,
+                "{shader} {alpha}"
+            );
+        }
     }
 
     #[test]

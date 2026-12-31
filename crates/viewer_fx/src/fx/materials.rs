@@ -34,7 +34,17 @@ pub struct FxTextureCache {
     /// The lighting ramp of the room the camera is in, for lit particles.
     /// The image keeps its handle while its contents follow the room.
     pub(super) room_ramp: Option<Handle<Image>>,
+    /// The solid world materials of effect models, such as a ship's hull,
+    /// made as the area's props make theirs.
+    pub(super) world: viewer::materials::Library,
+    /// The same materials in the colour an effect gives its model, by the
+    /// material's name and the colour's bits.
+    pub(super) world_tinted: HashMap<(String, [u32; 3]), Handle<StandardMaterial>>,
 }
+
+/// How many decoded texels the effects' world materials keep in system memory
+/// before they are dropped. The GPU keeps its own copy.
+const WORLD_TEXELS_KEPT: usize = 32 * 1024 * 1024;
 
 /// Gives the effect cache the room ramp that lit particles sample.
 pub fn follow_room_ramp(
@@ -72,11 +82,15 @@ enum PrewarmJob {
     Model {
         path: String,
     },
+    WorldSurface {
+        name: String,
+    },
 }
 
 enum PrewarmedAsset {
     Texture((String, u64), Option<Image>),
     Model(String, Option<Vec<(String, Mesh)>>),
+    WorldSurface(Box<viewer::materials::DecodedPropMaterial>),
 }
 
 #[derive(Default)]
@@ -84,6 +98,7 @@ struct PrewarmInner {
     install: Option<Arc<tor_vfs::Install>>,
     seen_tex: HashSet<(String, u64)>,
     seen_models: HashSet<String>,
+    seen_surfaces: HashSet<String>,
     pending: VecDeque<PrewarmJob>,
     completed: Vec<PrewarmedAsset>,
     worker_spawned: bool,
@@ -167,6 +182,9 @@ fn spawn_prewarm_worker_locked(inner: &mut PrewarmInner) {
                             .and_then(|bytes| build_model_meshes(&bytes));
                         PrewarmedAsset::Model(path, meshes)
                     }
+                    PrewarmJob::WorldSurface { name } => PrewarmedAsset::WorldSurface(Box::new(
+                        viewer::materials::decode_named_maps_with_images(&install, &name),
+                    )),
                 };
                 let mut guard = state.inner.lock().unwrap();
                 guard.completed.push(asset);
@@ -260,6 +278,15 @@ fn push_model(inner: &mut PrewarmInner, path: &str) {
     }
 }
 
+/// Queues a world material that an effect's model wears.
+fn push_world_surface(inner: &mut PrewarmInner, name: &str) {
+    if inner.seen_surfaces.insert(name.to_ascii_lowercase()) {
+        inner.pending.push_back(PrewarmJob::WorldSurface {
+            name: name.to_string(),
+        });
+    }
+}
+
 fn push_anim_vfx_textures(inner: &mut PrewarmInner, vfx: Option<&fmt_swtor::mat::AnimVfx>) {
     let Some(vfx) = vfx else {
         return;
@@ -349,17 +376,28 @@ fn collect_fx_prewarm_jobs(inner: &mut PrewarmInner, fx: &ResolvedFx, depth: usi
     }
     for m in &fx.models {
         push_model(inner, &m.resource);
-        push_tex_masked(
-            inner,
-            m.diffuse_texture.as_deref(),
-            m.mask_texture.as_deref(),
-        );
+        // A model whose main material is a world surface never draws the
+        // colour map by itself.
+        if !main_material(m).is_some_and(|slot| slot.world_surface) {
+            push_tex_masked(
+                inner,
+                m.diffuse_texture.as_deref(),
+                m.mask_texture.as_deref(),
+            );
+        }
         if m.diffuse_texture.is_some() && m.mask_texture.is_some() {
             // Distortion models request diffuse and mask separately as well.
             push_tex_opt(inner, m.diffuse_texture.as_deref().unwrap_or(""));
             push_tex_opt(inner, m.mask_texture.as_deref().unwrap_or(""));
         }
         for slot in &m.materials {
+            if slot.hidden {
+                continue;
+            }
+            if slot.world_surface {
+                push_world_surface(inner, &slot.material_name);
+                continue;
+            }
             push_tex_masked(
                 inner,
                 slot.diffuse_texture.as_deref(),
@@ -674,13 +712,40 @@ fn build_masked_image(bytes: &[u8], mask_dds: Option<&fmt_swtor::dds::Decoded>) 
     Some(rgba_to_compressed_image(dds.width, dds.height, dds.rgba))
 }
 
+/// The material an effect model is drawn with where a mesh names none of the
+/// model's own: the first one with a colour map.
+pub(super) fn main_material(
+    m: &swtor_combat_data::fx::ResolvedModel,
+) -> Option<&swtor_combat_data::fx::ResolvedModelMaterial> {
+    m.materials
+        .iter()
+        .find(|slot| slot.diffuse_texture.is_some())
+}
+
+/// The meshes of an effect's model, each with the name of its material.
 fn build_model_meshes(bytes: &[u8]) -> Option<Vec<(String, Mesh)>> {
     let model = fmt_swtor::gr2::read(bytes).ok()?;
-    let mut list = viewer::model::meshes(&model);
-    for (_, mesh) in &mut list {
-        keep_readable(mesh);
-    }
+    let list = meshes_by_material(viewer::model::submeshes(&model));
     if list.is_empty() { None } else { Some(list) }
+}
+
+/// Pairs each mesh with its material's name, which is what a model's
+/// materials are looked up by. Only the finest level of detail is kept,
+/// because an effect draws every mesh it is given.
+fn meshes_by_material(parts: Vec<viewer::model::ModelMesh>) -> Vec<(String, Mesh)> {
+    let finest = parts
+        .iter()
+        .filter_map(|part| part.lod.map(|(level, _)| level))
+        .min();
+    parts
+        .into_iter()
+        .filter(|part| part.lod.is_none_or(|(level, _)| Some(level) == finest))
+        .map(|mut part| {
+            keep_readable(&mut part.mesh);
+            let material = part.material.unwrap_or_default();
+            (material.trim().to_string(), part.mesh)
+        })
+        .collect()
 }
 
 /// Keeps a copy of the mesh in the main world after it goes to the GPU. Model
@@ -729,10 +794,13 @@ impl FxTextureCache {
         self.by_key.clear();
         self.models.clear();
         self.billboard_materials.clear();
+        self.world = viewer::materials::Library::default();
+        self.world_tinted.clear();
         let state = prewarm_state();
         if let Ok(mut guard) = state.inner.lock() {
             guard.seen_tex.clear();
             guard.seen_models.clear();
+            guard.seen_surfaces.clear();
             guard.pending.clear();
             guard.completed.clear();
         }
@@ -791,6 +859,12 @@ impl FxTextureCache {
                                 .collect()
                         })
                     });
+                }
+                PrewarmedAsset::WorldSurface(made) => {
+                    let made = *made;
+                    self.world
+                        .absorb_with_images(vec![made.library], made.images);
+                    self.world.absorb_gpu_images(made.gpu_images);
                 }
             }
         }
@@ -916,6 +990,31 @@ impl FxTextureCache {
         decoded
     }
 
+    /// The world material `name` in the colour an effect gives its model. It
+    /// carries every map of the `.mat`, and the world shader takes it from
+    /// there as it takes a prop's. Every model that wears it in one colour
+    /// shares it.
+    pub(super) fn world_surface(
+        &mut self,
+        name: &str,
+        tint: [f32; 3],
+        install: Option<&SharedInstall>,
+        materials: &mut Assets<StandardMaterial>,
+        images: &mut Assets<Image>,
+    ) -> Option<Handle<StandardMaterial>> {
+        let key = (name.to_ascii_lowercase(), tint.map(f32::to_bits));
+        if let Some(made) = self.world_tinted.get(&key) {
+            return Some(made.clone());
+        }
+        let shared = self.world.named(&install?.0, name, materials, images)?;
+        if self.world.texels() > WORLD_TEXELS_KEPT {
+            self.world.release_decoded();
+        }
+        let made = tinted_surface(&shared, tint, materials)?;
+        self.world_tinted.insert(key, made.clone());
+        Some(made)
+    }
+
     pub(super) fn model_meshes(
         &mut self,
         path: &str,
@@ -938,6 +1037,31 @@ impl FxTextureCache {
         self.models.insert(path.to_string(), loaded.clone());
         loaded
     }
+}
+
+/// `shared` in another colour, with the maps the world shader reads recorded
+/// for the copy too. White gives `shared` itself.
+fn tinted_surface(
+    shared: &Handle<StandardMaterial>,
+    tint: [f32; 3],
+    materials: &mut Assets<StandardMaterial>,
+) -> Option<Handle<StandardMaterial>> {
+    if tint == [1.0; 3] {
+        return Some(shared.clone());
+    }
+    let mut copy = materials.get(shared)?.clone();
+    let base = copy.base_color.to_srgba();
+    copy.base_color = Color::srgba(
+        base.red * tint[0],
+        base.green * tint[1],
+        base.blue * tint[2],
+        base.alpha,
+    );
+    let made = materials.add(copy);
+    if let Some(surface) = viewer::world_surface::surface(shared.id()) {
+        viewer::world_surface::register(made.id(), surface);
+    }
+    Some(made)
 }
 
 /// Packs HeroEngine's `bloomMaterialParams` (`GetBloomMaterialParams`) for all
@@ -1769,6 +1893,64 @@ mod tests {
             mesh.asset_usage
                 .contains(bevy::asset::RenderAssetUsages::RENDER_WORLD)
         );
+    }
+
+    #[test]
+    fn effect_model_meshes_are_named_by_their_material() {
+        let part = |name: &str, material: Option<&str>, lod| viewer::model::ModelMesh {
+            name: name.into(),
+            material: material.map(str::to_string),
+            bounds: swtor_world::occlusion::Box3::new([0.0; 3], [1.0; 3]),
+            mesh: Mesh::from(Cuboid::new(1.0, 1.0, 1.0)),
+            lod,
+            source: 0,
+        };
+        let names: Vec<String> = meshes_by_material(vec![
+            part("hull", Some("ship_hull "), Some((0, 1))),
+            part("hull.1", Some("ship_engine"), None),
+            part("hull_lod1", Some("ship_far"), Some((1, 1))),
+            part("bare", None, None),
+        ])
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+        assert_eq!(names, ["ship_hull", "ship_engine", ""]);
+    }
+
+    #[test]
+    fn a_coloured_world_surface_keeps_the_maps_of_its_material() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let gloss = images.add(Image::default());
+        let shared = materials.add(StandardMaterial {
+            normal_map_texture: Some(images.add(Image::default())),
+            alpha_mode: AlphaMode::Mask(0.5),
+            ..default()
+        });
+        viewer::world_surface::register(
+            shared.id(),
+            viewer::world_surface::WorldSurface {
+                gloss: Some(gloss.clone()),
+                reflection: Vec4::new(1.5, 1.0, 0.0, 1.0),
+                ..default()
+            },
+        );
+        // White needs no copy.
+        assert_eq!(
+            tinted_surface(&shared, [1.0; 3], &mut materials).as_ref(),
+            Some(&shared)
+        );
+        let red = tinted_surface(&shared, [1.0, 0.5, 0.25], &mut materials).unwrap();
+        assert_ne!(red, shared);
+        let copy = materials.get(&red).unwrap();
+        assert_eq!(copy.alpha_mode, AlphaMode::Mask(0.5));
+        assert!(copy.normal_map_texture.is_some());
+        assert!((copy.base_color.to_srgba().green - 0.5).abs() < 1e-6);
+        let surface = viewer::world_surface::surface(red.id()).unwrap();
+        assert_eq!(surface.gloss, Some(gloss));
+        assert_eq!(surface.reflection.x, 1.5);
+        // The shared material is another model's too.
+        assert_eq!(materials.get(&shared).unwrap().base_color, Color::WHITE);
     }
 
     #[test]

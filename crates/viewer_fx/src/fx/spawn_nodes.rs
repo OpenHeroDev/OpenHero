@@ -24,6 +24,8 @@ pub(super) enum BuiltSlotMaterial {
     AnimVfx(Handle<viewer::animated_vfx::AnimatedVfxMaterial>),
     AnimUv(Handle<viewer::animated_uv::AnimatedUvMaterial>),
     AnimFlipbook(Handle<viewer::animated_flipbook::AnimatedFlipbookMaterial>),
+    /// A solid world surface. Effects share it, so none of them changes it.
+    World(Handle<StandardMaterial>),
 }
 
 impl BuiltSlotMaterial {
@@ -75,11 +77,7 @@ pub(super) fn spawn_dummy_node(
 /// Turns a bare node by its own file's rate from now on. The flat strip of the
 /// standard blaster bolt hangs from such a node, which spins it around the
 /// bolt's length so fast that it looks round.
-fn start_spin(
-    inst: &mut FxInstance,
-    node: Entity,
-    rate: Option<&fmt_swtor::fxparam::VectorParam>,
-) {
+fn start_spin(inst: &mut FxInstance, node: Entity, rate: Option<&fmt_swtor::fxparam::VectorParam>) {
     let Some(rate) = rate else { return };
     let mut seed = node.to_bits() as u32;
     let rate = Vec3::from_array(rate.read_ranged(0.0, 0.0, 0.0, &mut seed, 0.0));
@@ -364,6 +362,18 @@ pub(super) fn spawn_model_node(
                          blend: ModelBlend,
                          slot: Option<&swtor_combat_data::fx::ResolvedModelMaterial>|
      -> Option<(BuiltSlotMaterial, bool, bool)> {
+        if let Some(slot) = slot
+            && slot.world_surface
+            && let Some(handle) = cache.world_surface(
+                &slot.material_name,
+                [c0[0] * tint[0], c0[1] * tint[1], c0[2] * tint[2]],
+                install,
+                materials,
+                images,
+            )
+        {
+            return Some((BuiltSlotMaterial::World(handle), true, false));
+        }
         let tex = cache.texture_masked(diffuse, mask, install, images);
         if tex.is_none() && blend != ModelBlend::Opaque {
             return None;
@@ -446,6 +456,9 @@ pub(super) fn spawn_model_node(
         .materials
         .iter()
         .map(|slot| {
+            if slot.hidden {
+                return (slot.material_name.to_ascii_lowercase(), None);
+            }
             let built = build_mat(
                 slot.diffuse_texture.as_deref(),
                 slot.mask_texture.as_deref(),
@@ -463,7 +476,11 @@ pub(super) fn spawn_model_node(
         m.mask_texture.as_deref(),
         m.tint,
         m.blend,
-        m.materials.first(),
+        // A main material that is a world surface is drawn as one. Any other
+        // takes the effect shader of the first material.
+        super::materials::main_material(m)
+            .filter(|slot| slot.world_surface)
+            .or_else(|| m.materials.first().filter(|slot| !slot.world_surface)),
     )
     .or_else(|| {
         slot_mats
@@ -599,6 +616,18 @@ pub(super) fn spawn_model_node(
             continue;
         }
         let mat_key = mat_name.trim().to_ascii_lowercase();
+        if m.materials
+            .iter()
+            .any(|slot| slot.hidden && slot.material_name.eq_ignore_ascii_case(&mat_key))
+        {
+            // The game never draws this surface, but a projector can still
+            // aim at it.
+            let child = commands
+                .spawn((mesh_bundle_hidden(mesh.clone()), Transform::IDENTITY))
+                .id();
+            try_add_child(commands, root, child);
+            continue;
+        }
         let chosen = slot_mats
             .iter()
             .find(|(k, _)| *k == mat_key)
@@ -607,7 +636,7 @@ pub(super) fn spawn_model_node(
             .map(|(h, _, _, _, _)| h.clone())
             .unwrap_or_else(|| primary_mat.clone());
         let mut child_cmd = match &child_mat {
-            BuiltSlotMaterial::Standard(h) => commands.spawn((
+            BuiltSlotMaterial::Standard(h) | BuiltSlotMaterial::World(h) => commands.spawn((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(h.clone()),
                 Transform::IDENTITY,
@@ -635,7 +664,8 @@ pub(super) fn spawn_model_node(
             let clock = viewer::animated_uv::instance_clock_offset(child_cmd.id());
             child_cmd.insert(clock);
         }
-        if !(m.cast_shadows && primary_opaque) {
+        let solid = chosen.map_or(primary_opaque, |(_, _, _, solid, _)| *solid);
+        if !(m.cast_shadows && solid) {
             child_cmd.insert(NotShadowCaster);
         }
         if let Some((_, tint, uv_scroll, is_opaque, additive)) = chosen

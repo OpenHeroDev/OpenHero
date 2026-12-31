@@ -2426,7 +2426,7 @@ fn build_tree_template(
                 let info = e
                     .particle_model_materials
                     .iter()
-                    .find(|m| m.material_name.eq_ignore_ascii_case(&slot))
+                    .find(|m| m.material_name.trim().eq_ignore_ascii_case(&slot))
                     .or_else(|| e.particle_model_materials.first());
                 let tex = cache.texture_masked(
                     info.and_then(|m| m.diffuse_texture.as_deref()),
