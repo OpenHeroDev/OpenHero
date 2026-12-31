@@ -69,6 +69,9 @@ pub struct Model {
     pub normal: Option<Picture>,
 }
 
+/// Vertices, and three of their numbers for each triangle.
+type Shape = (Vec<[f32; 3]>, Vec<u32>);
+
 struct Chunks<'a> {
     json: Value,
     bin: &'a [u8],
@@ -172,6 +175,31 @@ impl Chunks<'_> {
         Ok(out)
     }
 
+    /// The mesh's vertices and its triangles.
+    fn shape(&self) -> Result<Shape, String> {
+        let mesh = &self.json["meshes"][0]["primitives"][0];
+        let positions = self.floats::<3>(&mesh["attributes"]["POSITION"], "VEC3")?;
+        let (kind, bytes) = self.accessor(&mesh["indices"], "SCALAR", 1)?;
+        let indices: Vec<u32> = match kind {
+            5123 => bytes
+                .chunks_exact(2)
+                .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])))
+                .collect(),
+            5125 => bytes
+                .chunks_exact(4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect(),
+            _ => return Err("the triangle list must be whole numbers".into()),
+        };
+        if indices.is_empty() || !indices.len().is_multiple_of(3) {
+            return Err("the triangle list is not made of triangles".into());
+        }
+        if indices.iter().any(|&i| i as usize >= positions.len()) {
+            return Err("a triangle uses a vertex that is not there".into());
+        }
+        Ok((positions, indices))
+    }
+
     fn texture(&self, texture: &Value) -> Result<Option<Picture>, String> {
         if texture.is_null() {
             return Ok(None);
@@ -194,33 +222,81 @@ pub fn header(bytes: &[u8]) -> Result<Header, String> {
     header_of(&chunks(bytes)?.json)
 }
 
+/// Where the blade leaves an emitter: a height in metres above the part's lower
+/// joint. `None` when the model does not say. See [`opening_of`].
+pub fn opening(bytes: &[u8]) -> Result<Option<f32>, String> {
+    let file = chunks(bytes)?;
+    let header = header_of(&file.json)?;
+    let (positions, indices) = file.shape()?;
+    Ok(opening_of(&positions, &indices, header.length))
+}
+
+/// Just outside the bore of an emitter, in metres. A blade tube is one inch
+/// wide, so this circle runs along the rim the blade comes out of. Prongs and
+/// claws stand further out.
+const RIM: f32 = 0.0135;
+/// In how many directions the rim is measured.
+const RIM_STEPS: usize = 72;
+/// The rim may be cut away on one side, or have slits. The blade starts low
+/// enough to leave no gap there, but not further than this below the middle
+/// height of the rim, in metres.
+const DEEPEST: f32 = 0.025;
+/// How far inside the opening the blade starts, in metres.
+const INSIDE: f32 = 0.002;
+
+/// Measures the opening of an emitter as it looks from above, along the
+/// circle [`RIM`]. A blade starts a little below the low parts of that circle.
+/// What is inside it, such as the floor of a hollow bore, does not count.
+fn opening_of(positions: &[[f32; 3]], indices: &[u32], length: f32) -> Option<f32> {
+    let around: Vec<[f32; 2]> = (0..RIM_STEPS)
+        .map(|i| {
+            let turn = std::f32::consts::TAU * (i as f32 + 0.5) / RIM_STEPS as f32;
+            [turn.cos() * RIM, turn.sin() * RIM]
+        })
+        .collect();
+    let mut tops = vec![f32::NEG_INFINITY; RIM_STEPS];
+    for t in indices.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| positions[i as usize]);
+        // Most triangles are wholly to one side of the circle.
+        let outside = |i: usize| a[i].min(b[i]).min(c[i]) > RIM || a[i].max(b[i]).max(c[i]) < -RIM;
+        if outside(0) || outside(2) {
+            continue;
+        }
+        let (u, v) = ([b[0] - a[0], b[2] - a[2]], [c[0] - a[0], c[2] - a[2]]);
+        let area = u[0] * v[1] - v[0] * u[1];
+        // A wall that stands upright cannot be seen from above.
+        if area.abs() < 1e-12 {
+            continue;
+        }
+        for (at, top) in around.iter().zip(&mut tops) {
+            let p = [at[0] - a[0], at[1] - a[2]];
+            let along_u = (p[0] * v[1] - v[0] * p[1]) / area;
+            let along_v = (u[0] * p[1] - p[0] * u[1]) / area;
+            if along_u >= -1e-5 && along_v >= -1e-5 && along_u + along_v <= 1.0 + 1e-5 {
+                *top = top.max(a[1] + along_u * (b[1] - a[1]) + along_v * (c[1] - a[1]));
+            }
+        }
+    }
+    tops.retain(|top| top.is_finite());
+    if tops.len() < RIM_STEPS / 2 {
+        return None;
+    }
+    // A guard may reach past the height the part ends at.
+    tops.iter_mut().for_each(|top| *top = top.min(length));
+    tops.sort_by(f32::total_cmp);
+    let (low, middle) = (tops[tops.len() / 10], tops[tops.len() / 2]);
+    Some((low.max(middle - DEEPEST) - INSIDE).clamp(0.0, length))
+}
+
 pub fn read(bytes: &[u8]) -> Result<Model, String> {
     let file = chunks(bytes)?;
     let header = header_of(&file.json)?;
+    let (positions, indices) = file.shape()?;
     let mesh = &file.json["meshes"][0]["primitives"][0];
-    let positions = file.floats::<3>(&mesh["attributes"]["POSITION"], "VEC3")?;
     let normals = file.floats::<3>(&mesh["attributes"]["NORMAL"], "VEC3")?;
     let uvs = file.floats::<2>(&mesh["attributes"]["TEXCOORD_0"], "VEC2")?;
     if normals.len() != positions.len() || uvs.len() != positions.len() {
         return Err("the vertex lists differ in length".into());
-    }
-    let (kind, bytes) = file.accessor(&mesh["indices"], "SCALAR", 1)?;
-    let indices: Vec<u32> = match kind {
-        5123 => bytes
-            .chunks_exact(2)
-            .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])))
-            .collect(),
-        5125 => bytes
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect(),
-        _ => return Err("the triangle list must be whole numbers".into()),
-    };
-    if indices.is_empty() || !indices.len().is_multiple_of(3) {
-        return Err("the triangle list is not made of triangles".into());
-    }
-    if indices.iter().any(|&i| i as usize >= positions.len()) {
-        return Err("a triangle uses a vertex that is not there".into());
     }
     let material = &file.json["materials"][0];
     let surface = &material["pbrMetallicRoughness"];
@@ -302,6 +378,70 @@ mod tests {
         assert!(model.normal.is_none());
     }
 
+    /// Adds a flat ring from `inner` to `outer` at `height`, over `steps` of
+    /// 36 directions.
+    fn ring(
+        shape: &mut Shape,
+        (inner, outer): (f32, f32),
+        height: f32,
+        steps: std::ops::Range<u32>,
+    ) {
+        let at = |radius: f32, step: u32| {
+            let turn = std::f32::consts::TAU * step as f32 / 36.0;
+            [turn.cos() * radius, height, turn.sin() * radius]
+        };
+        for step in steps {
+            let first = shape.0.len() as u32;
+            let (a, b) = (at(inner, step), at(inner, step + 1));
+            shape.0.extend([a, b, at(outer, step), at(outer, step + 1)]);
+            shape
+                .1
+                .extend([0, 1, 2, 1, 3, 2].map(|corner| first + corner));
+        }
+    }
+
+    fn opens_at(shape: &Shape, height: f32) {
+        let found = opening_of(&shape.0, &shape.1, 0.1).expect("an opening");
+        assert!((found - height).abs() < 1e-5, "{found} is not {height}");
+    }
+
+    #[test]
+    fn a_blade_starts_in_the_opening_and_not_at_the_top_of_the_prongs() {
+        // A plain tube with a floor 3 cm down: the rim counts, not the floor.
+        let mut tube = Shape::default();
+        ring(&mut tube, (0.0, 0.0127), 0.07, 0..36);
+        ring(&mut tube, (0.0127, 0.017), 0.1, 0..36);
+        opens_at(&tube, 0.098);
+        // Prongs around a rim further down.
+        let mut pronged = Shape::default();
+        ring(&mut pronged, (0.0127, 0.0178), 0.06, 0..36);
+        for start in [0, 12, 24] {
+            ring(&mut pronged, (0.0155, 0.02), 0.1, start..start + 4);
+        }
+        opens_at(&pronged, 0.058);
+        // One narrow prong that reaches in over the rim changes nothing.
+        ring(&mut pronged, (0.0127, 0.02), 0.1, 6..8);
+        opens_at(&pronged, 0.058);
+    }
+
+    #[test]
+    fn a_rim_with_a_low_side_is_followed_but_not_down_a_deep_slit() {
+        let mut cut = Shape::default();
+        ring(&mut cut, (0.0127, 0.0178), 0.1, 0..24);
+        ring(&mut cut, (0.0127, 0.0178), 0.08, 24..36);
+        opens_at(&cut, 0.078);
+        let mut slit = Shape::default();
+        ring(&mut slit, (0.0127, 0.0178), 0.1, 0..30);
+        ring(&mut slit, (0.0127, 0.0178), 0.02, 30..36);
+        opens_at(&slit, 0.1 - DEEPEST - INSIDE);
+    }
+
+    #[test]
+    fn a_model_without_a_rim_has_no_measured_opening() {
+        assert_eq!(opening(&sample("emitter", 0.1)), Ok(None));
+        assert!(opening(b"not a model").is_err());
+    }
+
     #[test]
     fn a_broken_file_is_refused_and_never_panics() {
         let whole = sample("emitter", 0.1);
@@ -314,6 +454,7 @@ mod tests {
                 let mut bad = whole.clone();
                 bad[at] = to;
                 let _ = read(&bad);
+                let _ = opening(&bad);
             }
         }
         assert!(read(&sample("blade", 0.1)).is_err());

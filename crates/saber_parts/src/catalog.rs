@@ -12,7 +12,10 @@
 //! name hex_shroud Hex Grip       # what the player reads (optional)
 //! both-ends sentinel_shroud      # a shroud a blade can go on either end of
 //! crossguard oath_emitter        # an emitter with a guard to its sides
+//! blade bane_emitter 60          # where its blade starts, in mm (optional)
 //! ```
+//!
+//! Without a `blade` line, an emitter's opening is measured on its model.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -75,6 +78,10 @@ pub struct Part {
     /// Whether an emitter has a crossguard. Its model has the guard along X,
     /// and it is drawn a quarter turn round, along Z.
     pub crossguard: bool,
+    /// Where the blade starts on an emitter: a height in metres above its
+    /// lower joint. Prongs and claws can reach past it. Other parts have no
+    /// blade, and this is their length.
+    pub blade: f32,
     pub credit: Credit,
     /// `None` for the plain sections.
     file: Option<PathBuf>,
@@ -113,6 +120,8 @@ struct Notes {
     names: BTreeMap<String, String>,
     both_ends: Vec<String>,
     crossguards: Vec<String>,
+    /// In metres.
+    blades: BTreeMap<String, f32>,
 }
 
 impl Notes {
@@ -140,6 +149,17 @@ impl Notes {
                     let (id, name) = value.split_once(' ').unwrap_or_default();
                     out.names
                         .insert(id.to_ascii_lowercase(), name.trim().to_string());
+                }
+                "blade" => {
+                    let (id, height) = value.split_once(char::is_whitespace).unwrap_or_default();
+                    let height = height.trim().parse::<f32>().ok();
+                    let Some(height) = height.filter(|mm| (0.0..=1000.0).contains(mm)) else {
+                        return Err(format!(
+                            "line {}: \"blade\" needs a part and a height in millimetres",
+                            at + 1
+                        ));
+                    };
+                    out.blades.insert(id.to_ascii_lowercase(), height / 1000.0);
                 }
                 _ => return Err(format!("line {}: cannot read \"{line}\"", at + 1)),
             }
@@ -186,6 +206,7 @@ fn plain(id: &str, kind: Kind, length: f32) -> Part {
         header: Header { kind, length },
         both_ends: true,
         crossguard: false,
+        blade: length,
         credit: Credit::default(),
         file: None,
     }
@@ -236,7 +257,18 @@ impl Catalog {
             }
             match read_start(&file).and_then(|bytes| glb::header(&bytes)) {
                 Ok(header) => {
+                    // A model that cannot be read is reported when it is
+                    // loaded.
+                    let measured = || {
+                        let bytes = read_capped(&file).ok()?;
+                        glb::opening(&bytes).ok().flatten()
+                    };
+                    let blade = match header.kind {
+                        Kind::Emitter => notes.blades.get(&id).copied().or_else(measured),
+                        _ => None,
+                    };
                     let part = Part {
+                        blade: blade.map_or(header.length, |b| b.min(header.length)),
                         name: notes.names.get(&id).cloned().unwrap_or_else(|| title(&id)),
                         both_ends: notes.both_ends.contains(&id),
                         crossguard: notes.crossguards.contains(&id),
@@ -276,7 +308,11 @@ impl Catalog {
     /// [`crate::hilt::layout`] with these parts.
     pub fn layout(&self, hilt: &Hilt) -> Result<crate::hilt::Layout, String> {
         crate::hilt::layout(hilt, |id| {
-            self.get(id).map(|p| (p.header.kind, p.header.length))
+            self.get(id).map(|p| crate::hilt::Measures {
+                kind: p.header.kind,
+                length: p.header.length,
+                blade: p.blade,
+            })
         })
     }
 
@@ -431,6 +467,38 @@ mod tests {
         assert!(c.problems[0].contains("broken.glb"));
         // Found by its lower-case name, loaded from the file as it is named.
         c.load("bane_emitter").unwrap();
+    }
+
+    #[test]
+    fn a_blade_height_in_the_notes_wins_and_moves_only_the_blade() {
+        let f = Folder::new("blade");
+        f.put("a.glb", sample("emitter", 0.1))
+            .put("b.glb", sample("emitter", 0.1))
+            .put("c.glb", sample("emitter", 0.1))
+            .put("s.glb", sample("shroud", 0.13))
+            .put("p.glb", sample("pommel", 0.04))
+            .put("parts.txt", "blade A 62.5\nblade c 400\nblade s 10\n");
+        let c = Catalog::read([&f.0]);
+        assert!(c.problems.is_empty(), "{:?}", c.problems);
+        let blade = |id: &str| c.get(id).unwrap().blade;
+        assert!((blade("a") - 0.0625).abs() < 1e-6);
+        // This model has no rim to measure, so its blade starts at its top.
+        assert_eq!(blade("b"), 0.1);
+        // A blade starts no higher than its part.
+        assert_eq!(blade("c"), 0.1);
+        assert_eq!(blade("s"), 0.13);
+        let of = |emitter: &str| c.layout(&Hilt::single(emitter, "s", "p")).unwrap();
+        assert_eq!(of("a").length, of("b").length);
+        assert!((of("b").blades[0].height - of("a").blades[0].height - 0.0375).abs() < 1e-6);
+        for bad in [
+            "blade",
+            "blade a",
+            "blade a high",
+            "blade a -3",
+            "blade a NaN",
+        ] {
+            assert!(Notes::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

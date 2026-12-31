@@ -126,8 +126,9 @@ struct Fit {
 
 /// Fits a hilt to a weapon. The hilt's blade leaves from the same point and
 /// in the same direction as the weapon's own, so the hand, which the weapon
-/// has at its origin, stays as far below the blade as the game puts it. A
-/// hilt too short to reach the hand that way moves down until it does. A
+/// has at its origin, stays as far below the blade as the game puts it. Prongs
+/// reach past the blade's start. A hilt too short to reach the hand that way
+/// moves down until it does, with the hand still below the blade's start. A
 /// double-bladed one is centred between the weapon's two blades.
 fn fit(layout: &saber_parts::hilt::Layout, blades: &[Transform]) -> Result<Fit, String> {
     let counted = |n: usize| if n == 1 { "1 blade" } else { "2 blades" };
@@ -142,21 +143,23 @@ fn fit(layout: &saber_parts::hilt::Layout, blades: &[Transform]) -> Result<Fit, 
         ));
     }
     let up = blades[0].rotation * Vec3::Y;
-    let top = match blades {
+    let foot = match blades {
         [one] => {
-            // How far below the blade's start the hand is.
+            // How far below the blade's start the hand is, and then how far
+            // above the hilt's lower end.
             let hand = one.translation.dot(up);
-            let low = GRIP.min(layout.length * 0.5);
-            one.translation - up * (hand - hand.clamp(low, layout.length - low))
+            let start = layout.blades[0].height;
+            let low = GRIP.min(start * 0.5);
+            let held = (start - hand).clamp(low, start - low);
+            one.translation - up * (hand + held)
         }
         _ => {
             if up.dot(blades[1].rotation * Vec3::Y) > -0.95 {
                 return Err("the equipped weapon's blades are not in one line".into());
             }
-            blades[0].translation.midpoint(blades[1].translation) + up * (layout.length * 0.5)
+            blades[0].translation.midpoint(blades[1].translation) - up * (layout.length * 0.5)
         }
     };
-    let foot = top - up * layout.length;
     Ok(Fit {
         hilt: Transform {
             translation: foot,
@@ -887,6 +890,31 @@ mod tests {
     }
 
     #[test]
+    fn prongs_reach_past_the_blade_and_the_hand_stays_below_it() {
+        // The opening is 5 cm below the hilt's top.
+        let mut pronged = layout(0.30, false);
+        pronged.blades[0].height = 0.25;
+        let own = blade(Vec3::Y * 0.12, Vec3::Y);
+        let at = fit(&pronged, &[own]).unwrap();
+        near(at.blades[0], own.translation);
+        near(at.hilt.translation, Vec3::Y * -0.13);
+        // A hand close to the blade is not put on the prongs.
+        let at = fit(&pronged, &[blade(Vec3::Y * 0.01, Vec3::Y)]).unwrap();
+        near(at.blades[0], Vec3::Y * GRIP);
+        // Both ends of a double-bladed hilt have them.
+        let mut double = layout(0.5, true);
+        (double.blades[0].height, double.blades[1].height) = (0.45, 0.05);
+        let own = [
+            blade(Vec3::Y * 0.2, Vec3::Y),
+            blade(Vec3::Y * -0.2, Vec3::NEG_Y),
+        ];
+        let at = fit(&double, &own).unwrap();
+        near(at.hilt.translation, Vec3::Y * -0.25);
+        near(at.blades[0], Vec3::Y * 0.2);
+        near(at.blades[1], Vec3::Y * -0.2);
+    }
+
+    #[test]
     fn a_double_bladed_hilt_is_centred_on_the_weapons_own() {
         let own = [
             blade(Vec3::Y * 0.3, Vec3::Y),
@@ -1224,16 +1252,22 @@ mod tests {
             let after = places(&part);
             let now = own_length(&part, &after, &assets.0).expect("its length");
             println!("{model}: its own hilt {own:.3} m, the built one {now:.3} m");
-            // Short parts reach only as far as they may be scaled.
-            let most = catalog.layout(&hilt).unwrap().length * SCALES.end();
-            let short = (own - most).max(0.0);
+            // Short parts reach only as far as they may be scaled. The hilt as
+            // a whole is as long as the saber's own, and its prongs are the
+            // part of it past the blade's start.
+            let plain = catalog.layout(&hilt).unwrap();
+            let short = (own - plain.length * SCALES.end()).max(0.0);
+            let low = plain.blades.get(1).map_or(0.0, |b| b.height);
+            let between = (plain.blades[0].height - low) / plain.length;
+            let prongs = (own - short) * (1.0 - between);
+            assert!(prongs > 0.02, "{model}: these emitters have long prongs");
             assert!(
-                (own - short - now).abs() < 0.006,
+                (own - short - prongs - now).abs() < 0.006,
                 "{model}: {own} m, now {now} m"
             );
             for (a, b) in before.iter().zip(&after) {
                 assert!(
-                    a.translation.distance(b.translation) < short + 0.006,
+                    a.translation.distance(b.translation) < short + prongs + 0.006,
                     "{model}"
                 );
             }

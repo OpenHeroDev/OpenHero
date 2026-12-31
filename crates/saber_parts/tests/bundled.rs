@@ -21,6 +21,24 @@ fn the_bundled_parts_load_and_fit() {
             panic!("{e}");
         }
     }
+    for part in catalog.of_kind(Kind::Emitter) {
+        // Prongs and claws are up to 6 cm long, and every opening is well
+        // above the part's own joint.
+        let past = part.header.length - part.blade;
+        assert!((0.0019..0.06).contains(&past), "{}: {past}", part.id);
+        assert!(part.blade > 0.05, "{}: {}", part.id, part.blade);
+    }
+    // One with a plain rim, and those with the longest prongs, in millimetres.
+    for (id, blade) in [
+        ("basic_emitter", 79.3),
+        ("bane_emitter", 60.2),
+        ("fear_emitter", 53.2),
+        ("survivor_emitter", 79.2),
+        ("wraith_emitter", 78.9),
+    ] {
+        let found = catalog.get(id).expect(id).blade * 1000.0;
+        assert!((found - blade).abs() < 0.5, "{id}: {found} mm");
+    }
     for seed in 0..500 {
         for double in [false, true] {
             let hilt = catalog.random(seed, double).expect("enough parts");
