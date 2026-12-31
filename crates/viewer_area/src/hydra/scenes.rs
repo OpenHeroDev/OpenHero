@@ -426,7 +426,8 @@ pub fn undo_left_scene(world: &mut World, here: &str) {
         *now = phases;
     }
     if let Some(mut placed) = world.get_resource_mut::<PhasedPlaceables>()
-        && placed.entries.len() == before.locks.len()
+        // The effects of the rooms can add entries at the end meanwhile.
+        && placed.entries.len() >= before.locks.len()
     {
         for (entry, lock) in placed.entries.iter_mut().zip(before.locks) {
             entry.door_lock = lock;
