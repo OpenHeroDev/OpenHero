@@ -13,6 +13,7 @@
 //! program still draws the conversation panel in its HUD.
 
 pub mod background;
+mod piece_effects;
 pub mod voice;
 
 use bevy::audio::AddAudioSource;
@@ -39,7 +40,18 @@ impl Plugin for TalkPlugin {
             .init_resource::<VoiceDecodeState>()
             .add_audio_source::<voice::VoiceAudio>()
             .init_resource::<background::BackgroundSpeech>()
-            .add_systems(Update, (film, scene_shakes).chain().in_set(Stage::Cutscene))
+            .init_resource::<piece_effects::PieceEffects>()
+            .add_systems(
+                Update,
+                (
+                    piece_effects::follow_area,
+                    film,
+                    piece_effects::run,
+                    scene_shakes,
+                )
+                    .chain()
+                    .in_set(Stage::Cutscene),
+            )
             .add_systems(
                 Update,
                 speak.in_set(Stage::Audio).before(MusicSet).before(lip_sync),
@@ -106,6 +118,15 @@ pub struct CutscenePreloadState {
     /// effects on, by name, with the id its effects use. `None` stands for a
     /// name the area does not place, which is reported once.
     room_nodes: std::collections::HashMap<String, Option<(Entity, play::EntityId)>>,
+    /// Where the open scene last stood each cast member, by record, with the
+    /// way they face. An effect on someone who has no body plays there.
+    mark_poses: std::collections::HashMap<String, swtor_story::cutscene::ActorPose>,
+    /// The markers such effects play on.
+    mark_nodes: Vec<Entity>,
+    /// The pieces of placeables that the rest of the current node would still
+    /// change, and the number of the scene. They are for a player who skips
+    /// the last node.
+    pieces_left: (Option<u64>, Vec<swtor_story::cutscene::CutsceneEvent>),
     conversation: String,
     last_node: Option<i64>,
     pending_director: Option<bevy::tasks::Task<PreloadedDirector>>,
@@ -1255,6 +1276,37 @@ fn room_node(
     node.map(|(_, id)| id)
 }
 
+/// Where an effect plays that is meant for someone who stands at `pose` and
+/// has no body: turned the way the body would be.
+fn mark_place(pose: &swtor_story::cutscene::ActorPose) -> Transform {
+    Transform::from_translation(Vec3::from(pose.position))
+        .with_rotation(Quat::from_rotation_y(pose.model_yaw()))
+}
+
+/// Applies what the last node of a scene would still have changed among the
+/// placeables' pieces, when the player skipped past it. A scene the player
+/// left part way changes nothing.
+fn finish_pieces(
+    g: &Game,
+    preload: &mut CutscenePreloadState,
+    effects: &mut piece_effects::PieceEffects,
+) {
+    let (scene, left) = std::mem::take(&mut preload.pieces_left);
+    if scene.is_none() || g.scene.cancelled().map(|c| c.from) == scene {
+        return;
+    }
+    for event in left {
+        if let swtor_story::cutscene::CutsceneEvent::PlaceablePiece {
+            record,
+            piece,
+            shown,
+        } = event
+        {
+            effects.set(scene, record, piece, shown);
+        }
+    }
+}
+
 /// Restores player and NPC transforms, visibility, and gestures after a
 /// cutscene closes.
 pub fn restore_cutscene(
@@ -1291,6 +1343,10 @@ pub fn restore_cutscene(
     for (node, _) in preload.room_nodes.drain().filter_map(|(_, node)| node) {
         commands.entity(node).try_despawn();
     }
+    for node in preload.mark_nodes.drain(..) {
+        commands.entity(node).try_despawn();
+    }
+    preload.mark_poses.clear();
     let borrowed = std::mem::take(&mut preload.borrowed);
     let mut despawned = std::collections::HashSet::new();
     for (_, entity) in cutscene.spawned_cast.drain(..) {
@@ -1636,10 +1692,11 @@ pub fn film(
     walk: Res<Walk>,
     stages: Res<AreaStages>,
     // Bundled: the system is at Bevy's 16-parameter limit.
-    (props, mut fx_sounds, parsed_area): (
+    (props, mut fx_sounds, parsed_area, mut piece_effects): (
         Option<Res<viewer::AreaPropSpawners>>,
         ResMut<viewer_bodies::fx::FxSoundQueue>,
         Option<Res<openhero_state::ParsedAreaCache>>,
+        ResMut<piece_effects::PieceEffects>,
     ),
     (mut cutscene, mut gestures, mut preload, mut face_preload): (
         ResMut<CutsceneState>,
@@ -1681,6 +1738,7 @@ pub fn film(
         cutscene.clock += dt;
     }
     if g.talk.is_none() {
+        finish_pieces(g, &mut preload, &mut piece_effects);
         if cutscene.active {
             restore_cutscene(
                 &mut commands,
@@ -1760,6 +1818,7 @@ pub fn film(
     // Check if a new conversation opened (or replaced a previous one).
     let talk_name = g.talk.as_ref().map(|t| t.name.clone()).unwrap_or_default();
     if !cutscene.active || cutscene.conversation != talk_name {
+        finish_pieces(g, &mut preload, &mut piece_effects);
         if cutscene.active {
             restore_cutscene(
                 &mut commands,
@@ -2974,6 +3033,7 @@ pub fn film(
                     }
                 }
             }
+            preload.pieces_left = (g.scene.open(), director.piece_changes_left());
         } else if t.framed != t.walk.at && t.film.is_some() {
             t.framed = t.walk.at;
             if let Some(node) = t.walk.node() {
@@ -3265,14 +3325,10 @@ pub fn film(
                     }),
                 };
                 let at = match &target {
-                    swtor_story::cutscene::ActorTarget::CastNpc(fqn) => cutscene
-                        .marks
-                        .iter()
-                        .find(|(k, _)| k == fqn)
-                        .map(|(_, at)| *at),
-                    swtor_story::cutscene::ActorTarget::Player => {
-                        cutscene.player_pose.map(|p| Vec3::from(p.position))
+                    swtor_story::cutscene::ActorTarget::CastNpc(fqn) => {
+                        preload.mark_poses.get(fqn).copied()
                     }
+                    swtor_story::cutscene::ActorTarget::Player => cutscene.player_pose,
                     _ => None,
                 };
                 // A scene also aims effects at objects the area's rooms place
@@ -3319,9 +3375,14 @@ pub fn film(
                         (None, None, Some(at)) => {
                             println!(
                                 "cutscene effect: {fx} at [{:.1}, {:.1}, {:.1}]",
-                                at.x, at.y, at.z
+                                at.position[0], at.position[1], at.position[2]
                             );
-                            Some(viewer_bodies::fx::spawn_world_fx(&mut commands, spec, at))
+                            let marker = commands
+                                .spawn((mark_place(&at), Visibility::default()))
+                                .id();
+                            preload.mark_nodes.push(marker);
+                            let id = viewer_bodies::fx::actor_fx_id(&mut commands, marker, None);
+                            Some(viewer_bodies::fx::spawn_actor_fx(&mut commands, spec, id))
                         }
                         (None, None, None) if swtor_world::sfx::is_sound_dummy(&fx) => {
                             println!("cutscene sound dummy: {fx}, with no place");
@@ -3359,10 +3420,7 @@ pub fn film(
                 }
                 other => {
                     if let swtor_story::cutscene::ActorTarget::CastNpc(fqn) = &other {
-                        cutscene.marks.retain(|(k, _)| k != fqn);
-                        cutscene
-                            .marks
-                            .push((fqn.clone(), Vec3::from(pose.position)));
+                        preload.mark_poses.insert(fqn.clone(), pose);
                     }
                     let entity = find_target(
                         &other,
@@ -4094,6 +4152,11 @@ pub fn film(
                 cutscene.placeable_states.retain(|(w, _)| *w != who);
                 cutscene.placeable_states.push((who, state));
             }
+            swtor_story::cutscene::CutsceneEvent::PlaceablePiece {
+                record,
+                piece,
+                shown,
+            } => piece_effects.set(g.scene.open(), record, piece, shown),
             swtor_story::cutscene::CutsceneEvent::DynGroupVisible {
                 target,
                 group,
@@ -4294,7 +4357,7 @@ fn start_late(play: &mut swtor_story::cutscene::Playback, late: f32) {
 #[cfg(test)]
 mod tests {
     use super::{
-        EncounterPerson, VOICE_OVERRUN_LIMIT_S, encounter_body, pick_spawner_entity,
+        EncounterPerson, VOICE_OVERRUN_LIMIT_S, encounter_body, mark_place, pick_spawner_entity,
         reachable_cast, scene_sound, start_late, voice_holds_line,
     };
     use bevy::prelude::{Entity, Vec3};
@@ -4326,6 +4389,18 @@ mod tests {
             pick_spawner_entity(candidates.iter().copied(), None),
             Some(passenger_b)
         );
+    }
+
+    #[test]
+    fn an_effect_on_someone_without_a_body_faces_as_their_mark_does() {
+        let pose = swtor_story::cutscene::ActorPose {
+            position: [1.0, 2.0, 3.0],
+            facing: [1.0, 0.0, 0.0],
+        };
+        let place = mark_place(&pose);
+        assert_eq!(place.translation, Vec3::new(1.0, 2.0, 3.0));
+        // A model faces +Z before it is turned.
+        assert!((place.rotation * Vec3::Z - Vec3::X).length() < 1e-5);
     }
 
     /// The bridge of the Esseles as First Officer Haken's first scene finds

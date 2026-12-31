@@ -1713,6 +1713,17 @@ pub enum CutsceneEvent {
         /// Queued after the current state rather than at once.
         queued: bool,
     },
+    /// One piece of a cast placeable shown or hidden (`Set Dyn Piece Visible`,
+    /// `Set Dyn Piece Invisible`). This is for pieces that are effects, such as
+    /// smoke in a hallway. The placeable's body is shown and hidden by
+    /// [`CutsceneEvent::HideActor`], which the same action can also give.
+    PlaceablePiece {
+        /// The placeable's `plc.` record.
+        record: String,
+        /// The piece's place in the record's list, from 1.
+        piece: usize,
+        shown: bool,
+    },
     /// A group of placeables shown or hidden (`Set Dyn Group Visible`, `Set
     /// Dyn Group Invisible`, `Set Visible`): the arg names the group, or is
     /// `1` for the actor's own group.
@@ -2969,6 +2980,14 @@ impl Director {
         }
         self.end_camera_move();
         let events = self.fire_due_keyframes();
+        // The callers have no use for the events. A piece stays as the scene
+        // left it, so its change is also given by the next `advance`.
+        self.parked.extend(
+            events
+                .iter()
+                .filter(|event| matches!(event, CutsceneEvent::PlaceablePiece { .. }))
+                .cloned(),
+        );
         self.end_camera_move();
         self.fade.alpha = self.fade.target;
         events
@@ -3049,6 +3068,7 @@ impl Director {
                         // A placeable that a skipped action shows for the
                         // first time still needs its place.
                         events.extend(self.place_prop(action));
+                        events.extend(self.piece_change(action));
                         if let Some(ev) = self.apply_action(action) {
                             let state = self.placeable_state_effects(&ev);
                             events.push(ev);
@@ -3081,6 +3101,7 @@ impl Director {
                 if let Some(ev) = self.place_prop(action) {
                     events.push(ev);
                 }
+                events.extend(self.piece_change(action));
                 if let Some(ev) = self.apply_action(action) {
                     let sized = self.hologram_mark_size(action, &ev);
                     let state = self.placeable_state_effects(&ev);
@@ -3091,6 +3112,42 @@ impl Director {
             }
         }
         events
+    }
+
+    /// The piece of a cast placeable that `action` shows or hides.
+    fn piece_change(&self, action: &TimelineAction) -> Option<CutsceneEvent> {
+        // An action the game leaves out changes nothing (see `apply_action`).
+        if action.flag == Some(true) {
+            return None;
+        }
+        let shown = match action.kind.as_str() {
+            "Set Dyn Piece Visible" => true,
+            "Set Dyn Piece Invisible" => false,
+            _ => return None,
+        };
+        let piece = action.arg.trim().parse().ok()?;
+        match self.resolve_target(action.actor) {
+            ActorTarget::CastNpc(record) if record.starts_with("plc.") => {
+                Some(CutsceneEvent::PlaceablePiece {
+                    record,
+                    piece,
+                    shown,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The pieces that the rest of the active node would still show or hide.
+    /// A scene that the player skips to its end enters no further node, so
+    /// nothing else gives these.
+    pub fn piece_changes_left(&self) -> Vec<CutsceneEvent> {
+        self.active_keyframes
+            .iter()
+            .skip(self.next_keyframe)
+            .flat_map(|keyframe| &keyframe.actions)
+            .filter_map(|action| self.piece_change(action))
+            .collect()
     }
 
     /// A cast placeable has no mark: the first time an action shows or
@@ -3604,8 +3661,8 @@ impl Director {
                 script: action.arg.trim().to_string(),
             }),
             // A cast placeable's body is one piece of its record. Only that
-            // piece's number shows or hides the body. The other pieces are not
-            // drawn, so their numbers change nothing.
+            // piece's number shows or hides the body. `piece_change` gives the
+            // pieces that are effects.
             "Set Dyn Piece Visible" | "Set Dyn Piece Invisible" => {
                 let target = self.resolve_target(action.actor);
                 let rig = match &target {
@@ -4040,6 +4097,61 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, CutsceneEvent::HideActor { hidden: true, .. }))
         );
+    }
+
+    /// The pieces that `events` show or hide.
+    fn piece_changes(events: &[CutsceneEvent]) -> Vec<(&str, usize, bool)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                CutsceneEvent::PlaceablePiece {
+                    record,
+                    piece,
+                    shown,
+                } => Some((record.as_str(), *piece, *shown)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_piece_a_scene_shows_or_hides_is_told_once() {
+        let mut ignored = piece_action(true, "4");
+        ignored.flag = Some(true);
+        let mut on_a_person = piece_action(true, "5");
+        on_a_person.actor = ACTOR_SPEAKER;
+        let actions = vec![
+            piece_action(true, "1"),
+            piece_action(false, "2"),
+            piece_action(true, "door"),
+            ignored,
+            on_a_person,
+        ];
+        let want = [("plc.x.ship", 1, true), ("plc.x.ship", 2, false)];
+        let waiting = |time| {
+            let mut dir = with_ship(None);
+            dir.node_duration = 6.0;
+            dir.active_keyframes = vec![Keyframe {
+                time,
+                actions: actions.clone(),
+            }];
+            dir
+        };
+        assert_eq!(piece_changes(&waiting(0.0).fire_due_keyframes()), want);
+
+        // Skipping to the next node gives them early.
+        let mut dir = waiting(5.0);
+        assert!(piece_changes(&dir.fire_due_keyframes()).is_empty());
+        assert_eq!(piece_changes(&dir.piece_changes_left()), want);
+        assert_eq!(piece_changes(&dir.flush_remaining_state()), want);
+        assert!(dir.piece_changes_left().is_empty());
+
+        // Skipping to the end of a line gives them with the next step, even
+        // when the caller drops what the skip itself answered.
+        let mut dir = waiting(5.0);
+        dir.skip_to_end();
+        assert_eq!(piece_changes(&dir.advance(0.0)), want);
+        assert!(piece_changes(&dir.advance(0.0)).is_empty());
     }
 
     #[test]
@@ -6747,6 +6859,111 @@ mod tests {
             Some(lead.to_string()),
         );
         Some((c, dir))
+    }
+
+    /// The first scenes of the Esseles: the effects they turn on and off, and
+    /// the shot of the ship from outside.
+    #[test]
+    fn live_esseles_scenes_change_their_effect_pieces_and_film_the_ship() {
+        let talk = |who: &str| {
+            let name = format!("cnv.location.republic_transition.world_arc.republic.{who}");
+            live_director(&name, "npc.none")
+        };
+        let Some((c, mut dir)) = talk("ambassador_asara_disguise") else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let class = "jedi_knight";
+        // One change as the last part of the record, the piece and whether it
+        // is shown.
+        let told = |events: &[CutsceneEvent]| {
+            let mut told: Vec<(String, usize, bool)> = piece_changes(events)
+                .into_iter()
+                .map(|(r, p, s)| (r.rsplit('.').next().unwrap().to_string(), p, s))
+                .collect();
+            told.sort();
+            told.dedup();
+            told
+        };
+        let node = c.nodes.iter().find(|n| n.id == 253).unwrap();
+        let events = dir.enter_node(&c, node, class, false);
+        let told_now = told(&events);
+        for (record, piece, shown) in [
+            ("ship_background_battle_off", 1, true),
+            ("vfx_damaged_hallway", 1, true),
+            ("vfx_damaged_hallway", 5, true),
+            ("vfx_damaged_hallway", 6, true),
+            ("rep_speaker_on", 2, false),
+        ] {
+            let change = (record.to_string(), piece, shown);
+            assert!(told_now.contains(&change), "{change:?} in {told_now:?}");
+        }
+
+        // The battle's sound ends late in this node, also when it is skipped.
+        let battle_off = [("ship_background_battle_off".to_string(), 1, false)];
+        let (c, mut dir) = talk("first_officer_haken").unwrap();
+        let node = c.nodes.iter().find(|n| n.id == 377).unwrap();
+        let events = dir.enter_node(&c, node, class, false);
+        assert!(!told(&events).contains(&battle_off[0]));
+        assert!(told(&dir.piece_changes_left()).contains(&battle_off[0]));
+        let events = dir.advance(7.5);
+        assert!(told(&events).contains(&battle_off[0]));
+
+        // The game leaves out the effect aimed at `fx_target_hyperspace`.
+        let (c, mut dir) = talk("transport_droid").unwrap();
+        for id in [5, 7] {
+            let node = c.nodes.iter().find(|n| n.id == id).unwrap();
+            let mut events = dir.enter_node(&c, node, class, false);
+            events.extend(dir.advance(20.0));
+            let aimed: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    CutsceneEvent::Effect { target, fx, .. } => Some((target, fx)),
+                    _ => None,
+                })
+                .collect();
+            assert!(!aimed.is_empty());
+            for (target, fx) in aimed {
+                assert!(
+                    !matches!(target, ActorTarget::CastNpc(n) if n == "fx_target_hyperspace"),
+                    "{fx}"
+                );
+            }
+        }
+
+        // The shot from outside stands on the stage that the area places
+        // there, and not at the ambassador in the lounge.
+        let install = tor_vfs::Install::open(&tor_vfs::Install::find().unwrap()).unwrap();
+        let catalog = PrototypeCatalog::new(&install);
+        let name = "cnv.location.republic_transition.world_arc.republic.ambassador_asara_disguise";
+        let (_, c) = catalog.find_conversation(&install, name).unwrap();
+        let stages = area_stages(&install, "4611686033507370314").unwrap();
+        let lounge = ActorPose {
+            position: [-84.6, -49.9, 120.5],
+            facing: [0.0, 0.0, 1.0],
+        };
+        let mut dir = Director::load(&catalog, &install, &c, &stages, lounge, lounge, None);
+        let node = c.nodes.iter().find(|n| n.id == 249).unwrap();
+        let near = |got: [f32; 3], want: [f32; 3]| {
+            for (a, b) in got.iter().zip(want) {
+                assert!((a - b).abs() < 0.1, "{got:?}, not {want:?}");
+            }
+        };
+        let events = dir.enter_node(&c, node, class, false);
+        let first = events.iter().find_map(|event| match event {
+            CutsceneEvent::Camera { shot, .. } => Some(shot.eye),
+            _ => None,
+        });
+        near(first.unwrap(), [-222.86, -325.63, 41.32]);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            CutsceneEvent::Effect { target: ActorTarget::CastNpc(on), stop: false, .. }
+                if on.ends_with("cinematic_utility_03")
+        )));
+        // The camera goes to its last mark 2.9 s into the shot.
+        dir.advance(3.0);
+        dir.advance(2.0);
+        near(dir.shot.unwrap().eye, [-224.80, -326.63, 41.20]);
     }
 
     /// The install has no record of anyone in this Oricon conversation. Its

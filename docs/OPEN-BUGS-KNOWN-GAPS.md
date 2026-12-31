@@ -330,18 +330,26 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 
 ### Not fixed
 
-- **Exterior shot in the lounge (244).** The talk with Ambassador Asara has a shot of the ship from outside. OpenHero still places it inside the lounge. SWTOR's rule for placing it is only partly known.
-- **Second hyperspace effect (244).** One effect aims at `fx_target_hyperspace`. No room of the area has an object with that name, so the effect does not play.
-- **Effect pieces of placeables (244).** Some placeables consist only of effects, such as the battle behind the ship. They have no body in scenes.
+- **Light of the exterior shot (244).** The talk with Ambassador Asara has a shot of the ship from outside. The area places the stage of this shot outside the ship, and OpenHero films it there. The room of the stage, `cine_soundstage_ship_exterior`, has its own lighting. OpenHero lights the shot with the lighting of the whole area instead. The floor of the room is about 31 m below the camera, and the search for a room looks down only 25 m. This was traced in the code and has not been seen in the game.
+- **Effects of placeables outside scenes (244).** Ordinary rooms do not draw the effects that the area places directly in them. They also do not draw the effect pieces of placeables that are on from the start. Only sky rooms draw both kinds. An effect piece appears in an ordinary room only after a scene has shown it.
 
 - **Hard mode boss (245).** The optional boss of Hammer Station exists only for hard mode, at level 55. OpenHero also places it in story mode, where it fights at the player's level.
 
 ### Partly covered
 
+- **Unseen enemies (237).** It is not proven which cause the player met. These causes are closed:
+  - The body of an enemy stayed behind when the enemy moved.
+  - Only the weapon of an enemy could be drawn. The enemy now gets the stand-in figure.
+  - The body of an NPC was removed before the NPC joined the fight. The NPC no longer joins.
+  - A script turned an actor hostile whom a conversation had made. The conversation removes that body when it ends, so the actor now keeps its side.
+  - An enemy fell through a hole in the floor. It now goes back to where it last stood. If it never stood anywhere, it goes back to its post and keeps the height of its post.
+  - A helper character that is meant to be invisible fought as an enemy. The game data places 287 of them with a hostile faction. They now fight only when a mission, a script or a staged scene asks for it. Boss attacks that need such a helper as a fighter may be missing.
+- **Log line for unseen enemies (237).** The log names an enemy that stays unseen for 6 seconds while it fights or stands within 40 m of the player. The line gives its number, its record, its spawner and the reason. The check does not notice a body that is drawn fully see-through. It does not notice a practice enemy or a companion of which only the weapon is drawn. Stealth stays see-through on purpose.
 - **Second Mandalorian group (246).** The group `enc_ironfist_guards` holds Ironfist's two men. No script or mission names it. OpenHero now shows the two men exactly while the mission shows Ironfist, on steps 4003 and 4004. This is an inference from where they stand and from the places that Ironfist's own encounter leaves empty. SWTOR's server decides it, and the client's data does not say how.
 - **Animated placeables (247).** Doors, chests, turrets and ships with an animated model are now drawn, in about 3,300 places in 168 areas. They stand still in each state and change from one state to the next at once. The condition that hides an object from some players is only read for these objects. A scene hides every standing copy of an object it draws itself, and not only the nearest one. The effect on the frame rate has not been measured.
 - **Voices (243).** The radio distortion is an approximation. The meaning of some tremolo and flanger settings is inferred. A helmet that is hidden or shown during a line changes the voice from the next line on. A companion's voice does not follow the helmet the player gave them.
 - **Sounds (248).** An interface event's own later stop is not followed. Volume changes that do not go down to silence are not applied.
+- **Effect pieces of placeables (244).** A scene can now show and hide the pieces of a placeable that are effects, such as the fire in the damaged hallway of the Esseles and the noise of the battle outside. The change lasts until another scene reverses it or the player leaves the area. It is not saved. An effect with something to see runs while the camera is within 50 m, and it stops at 60 m. These distances are chosen and not read from the data. An effect with a time limit, such as the steam in the hallway with 4 seconds, plays once.
 - **Ships in effects (244).** Only the finest model is drawn. A model whose color changes as it plays keeps the simple material. See-through materials and model particles keep the old path as well.
 - **Move points (238).** Characters that can fight do not walk to them. The Padawans run at 5.5 m per second, which is inferred. They have 5 seconds and disappear after about 27 m, before they reach their points.
 - **Hidden enemy groups (246).** A group that only a mission or conversation script brings is shown from the start. The choice of the 14 events that count as something the player does is inferred.
@@ -351,6 +359,7 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 
 ### Inferred rules
 
+- The effect that aims at `fx_target_hyperspace` in the talk with the transport droid is not missing (244). The game's data marks this action as left out, and OpenHero leaves out every action with that mark.
 - The enemies with the lowest level in a flashpoint's spawner are the ones for story mode (245).
 - The Imperial cruiser stands outside the bridge window of the Esseles until the player plots the course at the navigation terminal (247). A player confirmed from SWTOR that it is there on arrival. The game data names nothing that makes it arrive, so `data/quests/phases.txt` holds this as an exception. The ship `brentaal_star` on the Black Talon follows the same pattern and has the same kind of exception, up to step 3 of either ending. A player remembers that it is there on arrival.
 - A room only has a window when it calls itself outdoor, has no sun, has a doorway, lists visible rooms and is at most 200 m across (247). The 200 m limit is chosen and not read from the data.

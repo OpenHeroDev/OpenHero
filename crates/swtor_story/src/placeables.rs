@@ -1664,6 +1664,99 @@ pub fn placeable_effects_from(
         .collect()
 }
 
+/// The effect that piece `piece` of the placeable `record` is, once for every
+/// spawner of the area that places the record. Pieces count from 1, in the
+/// order the record's model lists them, as a cutscene numbers them. The
+/// starting state does not matter here, because a scene shows a piece whatever
+/// state the placeable is in. A piece that is not an effect gives nothing.
+///
+/// This reads the record of every placeable spawner of the area, so it does
+/// not belong on the main thread.
+pub fn piece_effects_from(
+    parsed: &swtor_world::areas::ParsedArea,
+    source: &dyn PrototypeSource,
+    record: &str,
+    piece: usize,
+) -> Vec<swtor_world::lighting::PlacedEffect> {
+    // Most pieces a scene names are doors and other models. Those are told
+    // apart here, before any spawner is read.
+    let Some(object) = source
+        .fields_by_name(record)
+        .ok()
+        .filter(|_| event_content_on(record))
+        .and_then(|fields| dynamic_of(source, &fields))
+        .and_then(|dynamic| {
+            let list = field(&dynamic, DYN_OBJECT_LIST)?;
+            rows(list)
+                .into_iter()
+                .nth(piece.checked_sub(1)?)
+                .filter(|object| effect_of(object).is_some())
+                .cloned()
+        })
+    else {
+        return vec![];
+    };
+    let assets = parsed.area.asset_map();
+    parsed
+        .rooms
+        .iter()
+        .filter_map(|(_, instances)| instances.as_ref()?.as_ref().ok())
+        .flat_map(|instances| {
+            swtor_world::spawners::spawners_in_room_with_assets(&assets, instances)
+        })
+        .filter(|spawner| spawner.kind == SpawnerKind::Placeable)
+        .filter(|spawner| {
+            // The first row stands for all of them, as for the models.
+            spawned_records_from(source, spawner).is_ok_and(|records| {
+                records
+                    .first()
+                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case(record))
+            })
+        })
+        .filter_map(|spawner| placed_effect(&spawner, &object))
+        .collect()
+}
+
+/// Whether the game event a record belongs to is on. A record of no event is
+/// always on.
+fn event_content_on(record: &str) -> bool {
+    let events = swtor_world::spawners::active_events_from_env();
+    let events: Vec<&str> = events.iter().map(String::as_str).collect();
+    swtor_world::spawners::event_content_active(record, &events)
+}
+
+/// The `dyn.` record that lists the pieces of a placeable.
+fn dynamic_of(source: &dyn PrototypeSource, record: &Fields) -> Option<Fields> {
+    field(record, PLC_MODEL)
+        .and_then(as_text)
+        .filter(|model| model.starts_with("dyn."))
+        .and_then(|model| source.fields_by_name(model).ok())
+}
+
+/// The effect file one row of a `dyn.` record names, when it is an effect.
+fn effect_of(object: &Value) -> Option<&str> {
+    let spec = object_field(object, DYN_VISUAL).and_then(as_text)?.trim();
+    spec.to_ascii_lowercase()
+        .ends_with(".fxspec")
+        .then_some(spec)
+}
+
+/// The effect of one row of a `dyn.` record, where `spawner` places it.
+fn placed_effect(spawner: &Spawner, object: &Value) -> Option<swtor_world::lighting::PlacedEffect> {
+    let spec = effect_of(object)?;
+    let offset = vec3(object, DYN_POSITION).unwrap_or([0.0; 3]);
+    let turn = vec3(object, DYN_ROTATION).unwrap_or([0.0; 3]);
+    let offset = spawner
+        .rotation
+        .rotate(V3::from_array(offset.map(|x| x * GR2_TO_METRES)));
+    Some(swtor_world::lighting::PlacedEffect {
+        spec: spec.to_string(),
+        position: (V3::from_array(spawner.position) + offset).to_array(),
+        rotation: placement_angles(spawner.rotation * placement_turn(turn)),
+        scale: vec3(object, DYN_SCALE).unwrap_or([1.0; 3]),
+    })
+}
+
 /// The effects one placeable spawner shows in its starting state.
 fn spawner_effects(
     source: &dyn PrototypeSource,
@@ -1676,16 +1769,10 @@ fn spawner_effects(
     let Some((name, record)) = records.first() else {
         return vec![];
     };
-    let events = swtor_world::spawners::active_events_from_env();
-    let event_refs: Vec<&str> = events.iter().map(String::as_str).collect();
-    if !swtor_world::spawners::event_content_active(name, &event_refs) {
+    if !event_content_on(name) {
         return vec![];
     }
-    let Some(dynamic) = field(record, PLC_MODEL)
-        .and_then(as_text)
-        .filter(|model| model.starts_with("dyn."))
-        .and_then(|model| source.fields_by_name(model).ok())
-    else {
+    let Some(dynamic) = dynamic_of(source, record) else {
         return vec![];
     };
     let state = non_empty_text(field(record, PLC_START_STATE))
@@ -1694,27 +1781,10 @@ fn spawner_effects(
     let Some(list) = field(&dynamic, DYN_OBJECT_LIST) else {
         return vec![];
     };
-    let at = V3::from_array(spawner.position);
     rows(list)
         .into_iter()
         .filter(|object| shows_in(object, state.as_deref()))
-        .filter_map(|object| {
-            let spec = object_field(object, DYN_VISUAL).and_then(as_text)?.trim();
-            spec.to_ascii_lowercase()
-                .ends_with(".fxspec")
-                .then_some(())?;
-            let offset = vec3(object, DYN_POSITION).unwrap_or([0.0; 3]);
-            let turn = vec3(object, DYN_ROTATION).unwrap_or([0.0; 3]);
-            let offset = spawner
-                .rotation
-                .rotate(V3::from_array(offset.map(|x| x * GR2_TO_METRES)));
-            Some(swtor_world::lighting::PlacedEffect {
-                spec: spec.to_string(),
-                position: (at + offset).to_array(),
-                rotation: placement_angles(spawner.rotation * placement_turn(turn)),
-                scale: vec3(object, DYN_SCALE).unwrap_or([1.0; 3]),
-            })
-        })
+        .filter_map(|object| placed_effect(spawner, object))
         .collect()
 }
 
@@ -2083,6 +2153,145 @@ mod tests {
         assert_eq!(effects[0].spec, "environments/sky_calm.fxspec");
         assert_eq!(effects[0].position, [0.0, -1700.0, 0.0]);
         assert_eq!(effects[0].scale, [1.0; 3]);
+    }
+
+    /// An area with the placeable `plc.smoke` in two rooms, and another
+    /// placeable. The effect is the second piece of the record.
+    fn smoke_area() -> (swtor_world::areas::ParsedArea, Records) {
+        use fmt_swtor::area::{Area, Instance, POSITION, Prop};
+        let at = |id, asset, position| Instance {
+            id,
+            asset,
+            props: vec![(POSITION, Prop::Vec3(position))],
+        };
+        let area = swtor_world::areas::ParsedArea {
+            area_id: String::new(),
+            area_bytes: vec![],
+            area: Area {
+                rooms: vec!["hall".into(), "bridge".into()],
+                assets: vec![
+                    (1, "\\spn\\smoke.spn_p".into()),
+                    (2, "\\spn\\door.spn_p".into()),
+                ],
+                paths: vec![],
+                name: String::new(),
+                id: 0,
+            },
+            rooms: vec![
+                (
+                    "hall".into(),
+                    Some(Ok(vec![
+                        at(1, 1, [1.0, 0.0, 0.0]),
+                        at(2, 2, [2.0, 0.0, 0.0]),
+                    ])),
+                ),
+                ("bridge".into(), Some(Ok(vec![at(3, 1, [0.0, 0.0, 5.0])]))),
+            ],
+            room_schemes: vec![None, None],
+        };
+        let spawns = |what: &str| {
+            use swtor_world::catalog::SPAWNED_FQN;
+            let row = object(vec![(SPAWNED_FQN, Value::Str(what.into()))]);
+            record(vec![(SPAWNER_ROWS, Value::List(vec![row]))])
+        };
+        let piece = |visual: &str, up: f32| {
+            object(vec![
+                (DYN_VISUAL, Value::Str(visual.into())),
+                (DYN_POSITION, Value::Vec3([0.0, up, 0.0])),
+            ])
+        };
+        let model = |name: &str| record(vec![(PLC_MODEL, Value::Str(name.into()))]);
+        let pieces = |list| record(vec![(DYN_OBJECT_LIST, Value::List(list))]);
+        let source = Records(HashMap::from([
+            ("spn.smoke".to_string(), spawns("plc.smoke")),
+            ("spn.door".to_string(), spawns("plc.door")),
+            ("plc.smoke".to_string(), model("dyn.smoke")),
+            ("plc.door".to_string(), model("dyn.door")),
+            (
+                "dyn.smoke".to_string(),
+                pieces(vec![
+                    piece("/art/pipe.gr2", 0.0),
+                    piece("environments/smoke.fxspec", 0.3),
+                ]),
+            ),
+            (
+                "dyn.door".to_string(),
+                pieces(vec![piece("/art/door.gr2", 0.0)]),
+            ),
+        ]));
+        (area, source)
+    }
+
+    #[test]
+    fn a_piece_that_is_an_effect_is_found_at_every_spawner_of_its_record() {
+        let (area, source) = smoke_area();
+        let mut found = piece_effects_from(&area, &source, "plc.smoke", 2);
+        found.sort_by(|a, b| a.position[0].total_cmp(&b.position[0]));
+        assert_eq!(found.len(), 2);
+        for (effect, want) in found.iter().zip([[0.0, 3.0, 50.0], [10.0, 3.0, 0.0]]) {
+            assert_eq!(effect.spec, "environments/smoke.fxspec");
+            for (a, b) in effect.position.iter().zip(want) {
+                assert!((a - b).abs() < 1e-3, "{effect:?}");
+            }
+        }
+        // A model, a piece the record does not have, and an unknown record.
+        assert!(piece_effects_from(&area, &source, "plc.smoke", 1).is_empty());
+        assert!(piece_effects_from(&area, &source, "plc.smoke", 0).is_empty());
+        assert!(piece_effects_from(&area, &source, "plc.smoke", 3).is_empty());
+        assert!(piece_effects_from(&area, &source, "plc.door", 1).is_empty());
+        assert!(piece_effects_from(&area, &source, "plc.none", 1).is_empty());
+    }
+
+    /// The effects the first Esseles scene turns on, read from the game's own
+    /// data and compared with where the records place them.
+    #[test]
+    fn live_esseles_effect_pieces_stand_where_the_records_place_them() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            eprintln!("skipped: no game install");
+            return;
+        };
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let area = swtor_world::areas::ParsedArea::read(&install, "4611686033507370314")
+            .expect("the Esseles");
+        let check = |record: &str, piece: usize, spec: &str, want: &[[f32; 3]], scale: f32| {
+            let mut found = piece_effects_from(&area, &source, record, piece);
+            found.sort_by(|a, b| b.position[0].total_cmp(&a.position[0]));
+            assert_eq!(found.len(), want.len(), "{record} {piece}: {found:?}");
+            for (effect, want) in found.iter().zip(want) {
+                assert!(effect.spec.contains(spec), "{effect:?}");
+                assert!((effect.scale[0] - scale).abs() < 0.01, "{effect:?}");
+                for (a, b) in effect.position.iter().zip(want) {
+                    assert!((a - b).abs() < 0.05, "{record} {piece}: {effect:?}");
+                }
+            }
+        };
+        let hallway = "plc.location.flashpoint.republic.act_one.capital.event.rep_lounge.\
+                       vfx_damaged_hallway";
+        let steam = "env_all_pipe_steam";
+        let fire = "env_ald_damage_fire_02";
+        check(hallway, 1, steam, &[[-61.78, -49.55, 109.44]], 1.142);
+        check(hallway, 5, fire, &[[-38.77, -49.93, 115.34]], 2.306);
+        check(hallway, 6, fire, &[[-60.73, -49.60, 130.51]], 2.306);
+        check(
+            "plc.location.flashpoint.generic.sfx.republic.ship_background_battle_off",
+            1,
+            "republic_ambient_battle",
+            &[[-3.60, -15.57, 211.63]],
+            0.767,
+        );
+        check(
+            "plc.location.flashpoint.generic.env.ambient.rep_speaker_on",
+            2,
+            "cantina_music_test",
+            &[[-70.99, -48.11, 124.06], [-130.52, -48.05, 92.82]],
+            0.767,
+        );
     }
 
     #[test]
