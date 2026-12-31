@@ -555,6 +555,13 @@ pub fn step_npc_patrols(
             loco.moving = false;
             continue;
         }
+        let current_pos = area_to_bevy(patrol.motion.feet);
+        if current_pos.distance_squared(origin) > ACTIVE_RADIUS_SQ {
+            loco.moving = false;
+            continue;
+        }
+        // The record is read once the NPC is near enough to walk, because
+        // nothing asks for the scripts before that.
         if patrol.waypoint_scripts.is_none()
             && let (Some(install), Some(catalog)) =
                 (shared_install.as_deref(), shared_catalog.as_deref())
@@ -566,11 +573,6 @@ pub fn step_npc_patrols(
                 patrol.waypoints.len(),
             );
             patrol.waypoint_scripts = Some(scripts);
-        }
-        let current_pos = area_to_bevy(patrol.motion.feet);
-        if current_pos.distance_squared(origin) > ACTIVE_RADIUS_SQ {
-            loco.moving = false;
-            continue;
         }
         if patrol.pause_remaining > 0.0 {
             patrol.pause_remaining = (patrol.pause_remaining - dt).max(0.0);
@@ -4137,6 +4139,21 @@ pub fn build_player_phase_context(
     }
 }
 
+/// What `cache` holds for `name`, or what `read` answers, which is then kept.
+/// The name is copied only when it is new to the cache.
+fn remembered(
+    cache: &mut std::collections::HashMap<String, Option<u64>>,
+    name: &str,
+    read: impl FnOnce() -> Option<u64>,
+) -> Option<u64> {
+    if let Some(known) = cache.get(name) {
+        return *known;
+    }
+    let made = read();
+    cache.insert(name.to_string(), made);
+    made
+}
+
 pub fn eval_spawner_client_visibility(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
@@ -4144,20 +4161,17 @@ pub fn eval_spawner_client_visibility(
     cond_ctx: &swtor_combat_data::conditions::PlayerContext,
     cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
 ) -> Option<bool> {
-    let cnd_id = *cnd_id_cache
-        .entry(spawner_fqn.to_string())
-        .or_insert_with(|| {
-            let fields = catalog.fields_by_name(install, spawner_fqn).ok()?;
-            fields.fields.iter().find_map(|f| {
-                (f.id == 0x4000_0042_9b5d_2c09)
-                    .then_some(match f.value {
-                        fmt_swtor::gom::fields::Value::Ref(id) => Some(id),
-                        _ => None,
-                    })
-                    .flatten()
-            })
-        });
-    let cid = cnd_id?;
+    let cid = remembered(cnd_id_cache, spawner_fqn, || {
+        let fields = catalog.fields_by_name(install, spawner_fqn).ok()?;
+        fields.fields.iter().find_map(|f| {
+            (f.id == 0x4000_0042_9b5d_2c09)
+                .then_some(match f.value {
+                    fmt_swtor::gom::fields::Value::Ref(id) => Some(id),
+                    _ => None,
+                })
+                .flatten()
+        })
+    })?;
     swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, cond_ctx)
 }
 
@@ -9674,7 +9688,9 @@ pub fn stream_area_npcs(
     steps.mark("taking finished reads");
     // The nearest NPCs whose look or geometry is not prepared yet: start their workers.
     if *looks_enabled && !sync_materials() {
-        let cached_mesh_keys = mesh_cache.mesh_keys();
+        // Listed for the first worker of the frame, and not at all in a frame
+        // that starts none.
+        let mut cached_mesh_keys: Option<std::collections::HashSet<(String, String)>> = None;
         for (idx, _) in ready_indices.iter().take(8) {
             let spawner = &list[*idx];
             let key = spawner_look_key(spawner);
@@ -9690,7 +9706,9 @@ pub fn stream_area_npcs(
                 }
                 let install = install.clone();
                 let mut look_clone = existing_look.clone();
-                let cached_keys = cached_mesh_keys.clone();
+                let cached_keys = cached_mesh_keys
+                    .get_or_insert_with(|| mesh_cache.mesh_keys())
+                    .clone();
                 let pre_set = sets
                     .get(&look_clone.outfit.body_type)
                     .and_then(|s| s.as_ref())
@@ -9745,7 +9763,9 @@ pub fn stream_area_npcs(
             let known_keys: std::collections::HashSet<String> = sets.keys().cloned().collect();
             let names = shared_clip_names.clone();
             let built_skins = look_library.built_skins();
-            let cached_keys = cached_mesh_keys.clone();
+            let cached_keys = cached_mesh_keys
+                .get_or_insert_with(|| mesh_cache.mesh_keys())
+                .clone();
             reading.insert(
                 key,
                 bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
@@ -10623,6 +10643,84 @@ mod m4_tests {
             occluders.push(occ);
         }
         (boxes, occluders)
+    }
+
+    #[test]
+    fn a_condition_is_read_once_for_each_spawner() {
+        let mut cache = std::collections::HashMap::new();
+        let mut reads = 0;
+        for (name, answer) in [("a", Some(5)), ("b", None), ("a", Some(5)), ("b", None)] {
+            let got = remembered(&mut cache, name, || {
+                reads += 1;
+                answer
+            });
+            assert_eq!(got, answer);
+        }
+        assert_eq!(reads, 2, "an answer of nothing is kept too");
+        assert_eq!(cache.len(), 2);
+    }
+
+    /// Two props and what a release of the area's textures leaves of them.
+    /// The first has its material. The second was decoded ahead, and nothing
+    /// has asked for it yet.
+    #[test]
+    fn releasing_prop_textures_keeps_what_was_decoded_ahead() {
+        let (tmp, install) = make_temp_install("release-props");
+        let material = |name: &str| {
+            format!(
+                r#"<Material><Derived>Uber</Derived><AlphaMode>None</AlphaMode>
+                <input><semantic>DiffuseMap</semantic><type>texture</type><value>\art\{name}_d</value></input>
+                </Material>"#
+            )
+        };
+        let files = MemFiles::new()
+            .file("resources/art/worn.mat", material("worn"))
+            .file("resources/art/ahead.mat", material("ahead"))
+            .file(
+                "resources/art/worn_d.dds",
+                make_dds_rgba(16, 16, |x, _| [x as u8, 150, 100, 255]),
+            )
+            .file(
+                "resources/art/ahead_d.dds",
+                make_dds_rgba(8, 8, |_, y| [40, y as u8, 9, 255]),
+            );
+        let build = |release: bool| {
+            let mut decoded = SwLibrary::with_budget(TEXEL_BUDGET);
+            for path in ["resources/art/worn.mat", "resources/art/ahead.mat"] {
+                assert!(
+                    decoded
+                        .capped_maps_dyed(&files, path, PROP_MAX_SIDE, Maps::All, None)
+                        .is_some()
+                );
+            }
+            let mut materials = Assets::<StandardMaterial>::default();
+            let mut images = Assets::<Image>::default();
+            let mut library = viewer::materials::Library::with_budget(TEXEL_BUDGET);
+            let built = prebuild_prop_images(&decoded);
+            library.absorb_with_images(vec![decoded], built);
+            let worn = library.named(&install, r"\art\worn", &mut materials, &mut images);
+            assert!(worn.is_some());
+            let texels = library.texels();
+            if release {
+                assert!(library.release_built().bytes >= 16 * 16 * 4);
+                assert_eq!(library.texels(), texels);
+                assert_eq!(library.release_built().bytes, 0, "nothing is left to free");
+            }
+            // The install holds no files, so both come from the library.
+            let again = library.named(&install, r"\art\worn", &mut materials, &mut images);
+            assert_eq!(again, worn, "the prop keeps its material");
+            let ahead = library
+                .named(&install, r"\art\ahead", &mut materials, &mut images)
+                .expect("decoded ahead");
+            let texture = materials
+                .get(&ahead)
+                .and_then(|m| m.base_color_texture.clone())
+                .expect("a diffuse");
+            let pixels = images.get(&texture).and_then(|image| image.data.clone());
+            (pixels.expect("pixels"), images.len())
+        };
+        assert_eq!(build(true), build(false));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
