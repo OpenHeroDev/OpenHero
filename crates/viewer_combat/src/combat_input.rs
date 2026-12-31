@@ -105,19 +105,18 @@ pub fn read_input(
         let_go(g);
         g.mapper.release_all();
         let released = g.mapper.finish(0.0);
-        // Escape closes the preferences window, as SWTOR's does.
-        let escape = keys.just_pressed(KeyCode::Escape) || released.pressed.contains(&Action::Menu);
-        if escape && g.flash_prefs_open && !charselect_active && !typing {
-            g.flash_prefs_open = false;
-        }
-        // The gamepad's menu button closes it too. While the player binds a
-        // button, `typing` is on and the button goes to the binding.
-        if g.flash_prefs_open && !charselect_active && !typing {
-            g.escape |= pads
-                .iter()
-                .flat_map(|pad| pad.digital().get_just_pressed())
-                .filter_map(|b| pad_button(*b))
-                .any(|b| opens_menu(&g.mapper.profiles, b));
+        // Escape closes the preferences window, as SWTOR's does, and so does
+        // the gamepad's menu button. Both work on character select too. While
+        // the player binds a key or a button, `typing` is on and the press goes
+        // to the binding.
+        if g.flash_prefs_open && !typing {
+            g.escape |= keys.just_pressed(KeyCode::Escape)
+                || released.pressed.contains(&Action::Menu)
+                || pads
+                    .iter()
+                    .flat_map(|pad| pad.digital().get_just_pressed())
+                    .filter_map(|b| pad_button(*b))
+                    .any(|b| opens_menu(&g.mapper.profiles, b));
         }
         act(
             g,
@@ -10153,6 +10152,36 @@ mod action_control_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn escape_and_start_close_preferences_on_character_select_too() {
+        let asks = |charselect_active, typing, open, start| {
+            let mut g = with_keys(game(GUN), input::Profile::keyboard_action());
+            g.flash_prefs_open = open;
+            let mut app = input_app(g);
+            app.insert_resource(openhero_state::FlashInputState {
+                typing,
+                charselect_active,
+            });
+            if start {
+                let mut pad = Gamepad::default();
+                pad.digital_mut().press(GamepadButton::Start);
+                app.world_mut().spawn(pad);
+                input_frame(&mut app, 16, &[]);
+            } else {
+                input_frame(&mut app, 16, &[KeyCode::Escape]);
+            }
+            app.world().resource::<Game>().escape
+        };
+        for start in [false, true] {
+            for charselect_active in [false, true] {
+                assert!(asks(charselect_active, false, true, start));
+                // A key or a button is being bound.
+                assert!(!asks(charselect_active, true, true, start));
+            }
+            assert!(!asks(true, false, false, start), "nothing is open");
+        }
     }
 
     #[test]

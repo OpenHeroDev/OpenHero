@@ -101,10 +101,20 @@ pub fn is_open(o: &Overlay) -> bool {
     o.windows.is_open(PREFERENCES_ID)
 }
 
+/// Whether the Preferences window is open on character select. It then has the
+/// mouse and the keys to itself, and the screen behind it gets neither.
+pub(super) fn covers_select(game: &Game) -> bool {
+    game.flash_prefs_open && crate::charselect::active()
+}
+
 /// Opens or closes the Preferences window through one unified path.
 pub fn set_open(o: &mut Overlay, game: &mut Game, want_open: bool) {
     let was_open = is_open(o);
     if want_open {
+        if crate::charselect::active() {
+            // The two windows of this screen are not open together.
+            o.windows.set_open(super::custom_menus::LOAD_GAME_ID, false);
+        }
         super::custom_menus::register_builtins(o);
         super::custom_menus::open_builtin_menu(o, PREFERENCES_ID);
     } else if was_open {
@@ -357,6 +367,14 @@ pub(super) enum TestingAction {
     StoryClass(&'static str),
 }
 
+impl TestingAction {
+    /// Whether the tool works on a character in the world, so character select
+    /// greys it out.
+    pub(super) fn needs_character(self) -> bool {
+        !matches!(self, Self::ResetControls | Self::ReportIssue)
+    }
+}
+
 #[derive(Component, Clone)]
 pub(super) enum PrefAction {
     SelectTab(PrefsTab),
@@ -472,6 +490,18 @@ pub(super) struct PrefsQueries<'w, 's> {
     pub rescan_writer: MessageWriter<'w, AddonRescanRequest>,
 }
 
+/// Whether an open window has to close: the interface is hidden, one of the
+/// `scenes` that have no room for the window is on, or the player has left the
+/// screen it was opened on (`opened_at_select` is `None` on its first frame).
+fn has_to_close(
+    shown: bool,
+    opened_at_select: Option<bool>,
+    at_select: bool,
+    scenes: &[bool],
+) -> bool {
+    !shown || scenes.contains(&true) || opened_at_select.is_some_and(|was| was != at_select)
+}
+
 /// Bevy system that synchronizes Preferences state, handles all UI interactions,
 /// and rebuilds the docked Preferences panel only when state or layout changes.
 pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQueries) {
@@ -492,12 +522,18 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     }
 
     let mut open_now = is_open(&overlay);
+    let at_select = crate::charselect::active();
     if open_now
-        && (!overlay.shown
-            || env.game.talk.is_some()
-            || env.game.creating
-            || crate::ccs::active()
-            || crate::charselect::active())
+        && has_to_close(
+            overlay.shown,
+            env.state.draft.as_ref().map(|d| d.at_select),
+            at_select,
+            &[
+                env.game.talk.is_some(),
+                env.game.creating,
+                crate::ccs::active(),
+            ],
+        )
     {
         set_open(&mut overlay, &mut env.game, false);
         open_now = false;
@@ -936,6 +972,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                     force_rebuild = true;
                 }
             }
+            PrefAction::Testing(act) if at_select && act.needs_character() => {}
             PrefAction::Testing(act) => {
                 handle_testing_action(act, &mut overlay, &mut env.game, env.state.draft.as_mut());
                 force_rebuild = true;
@@ -2026,6 +2063,52 @@ fn select_dropdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_stays_open_on_character_select_until_the_player_leaves_it() {
+        let quiet = [false; 3];
+        // On its first frame, and on the ones after it.
+        assert!(!has_to_close(true, None, true, &quiet));
+        assert!(!has_to_close(true, Some(true), true, &quiet));
+        // Play and a loaded save lead into the world, and Log Out back.
+        assert!(has_to_close(true, Some(true), false, &quiet));
+        assert!(has_to_close(true, Some(false), true, &quiet));
+        assert!(!has_to_close(true, Some(false), false, &quiet));
+        // Conversations and the character creator still close it.
+        for scene in 0..3 {
+            let mut scenes = quiet;
+            scenes[scene] = true;
+            for at_select in [false, true] {
+                assert!(has_to_close(true, Some(at_select), at_select, &scenes));
+            }
+        }
+        assert!(
+            has_to_close(false, Some(true), true, &quiet),
+            "no interface"
+        );
+    }
+
+    #[test]
+    fn only_two_test_tools_work_without_a_character() {
+        for act in [TestingAction::ResetControls, TestingAction::ReportIssue] {
+            assert!(!act.needs_character(), "{act:?}");
+        }
+        for act in [
+            TestingAction::CharacterCreator,
+            TestingAction::SpawnEnemy,
+            TestingAction::RemoveEnemies,
+            TestingAction::MapPicker,
+            TestingAction::TestArea,
+            TestingAction::GrantStarterCompanion,
+            TestingAction::RestartEsseles,
+            TestingAction::RestartBlackTalon,
+            TestingAction::RestartTython,
+            TestingAction::WipeFlashpoints,
+            TestingAction::StoryClass("Jedi Knight"),
+        ] {
+            assert!(act.needs_character(), "{act:?}");
+        }
+    }
 
     #[test]
     fn frame_size_scales_with_hud_scale_and_fits_every_stage() {

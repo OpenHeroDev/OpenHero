@@ -981,6 +981,9 @@ pub struct FlashHud {
     queued: VecDeque<QueuedCommand>,
     /// Options that hold for now, whatever the player's layout says.
     layout_overrides: Vec<game::ProfileOption>,
+    /// The layout to start with in place of the install's current one:
+    /// `Some(None)` is SWTOR's default layout.
+    starting_profile: Option<Option<String>>,
     /// Options the host has not taken yet. It outlives a change of root movie.
     layout_changes: LayoutChanges,
     /// The host draws the [`HOST_DRAWN_WINDOWS`], so the movie must not.
@@ -1008,6 +1011,9 @@ pub struct FlashHud {
     warming: Option<&'static str>,
     /// Whether `_root.onCustomFunctionsReady()` has already been invoked.
     custom_functions_ready: bool,
+    /// Character select's settings button still has the movie's own handler.
+    /// Always false for the other movies.
+    select_preferences_due: bool,
     /// The mission tracker was sent missions while it slept and must
     /// rebuild its list once it is awake again.
     tracker_stale: bool,
@@ -1371,6 +1377,7 @@ impl FlashHud {
             stage: Stage::Loading,
             queued: VecDeque::new(),
             layout_overrides: Vec::new(),
+            starting_profile: None,
             layout_changes: LayoutChanges::default(),
             host_draws_windows: false,
             pending_dialog: None,
@@ -1389,6 +1396,7 @@ impl FlashHud {
             panel_open_at: None,
             warming: None,
             custom_functions_ready,
+            select_preferences_due: root_name == CHARACTER_SELECT_ROOT,
             tracker_stale: false,
             poison_error: None,
             draw_quality,
@@ -1731,6 +1739,14 @@ impl FlashHud {
                 self.custom_functions_ready = true;
             }
         }
+        // The button opens the host's window from its first click on, as the
+        // movie draws nothing before its classes are there.
+        if self.select_preferences_due
+            && let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error)
+        {
+            self.select_preferences_due = !player
+                .mutate_with_update_context(ruffle_core::external::install_char_select_preferences);
+        }
         self.stage = match self.stage {
             Stage::Loading if self.bridge.borrow().all_loaded() => Stage::Settling(0),
             // One tick is one frame of a 30 fps movie, so this waits five
@@ -1749,7 +1765,8 @@ impl FlashHud {
                     self.custom_functions_ready = ready_now;
                 }
                 self.apply_profile("default");
-                if let Some(xml) = initial_profile_xml(&self.game) {
+                let chosen = self.starting_profile.take();
+                if let Some(xml) = chosen.unwrap_or_else(|| initial_profile_xml(&self.game)) {
                     self.apply_profile_xml(&xml);
                 }
                 self.enable_movable_windows();

@@ -1,5 +1,6 @@
 //! Pointer hit-testing, hotkeys, and keyboard forwarding for the Flash HUD.
 
+use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
@@ -268,6 +269,19 @@ pub(super) fn pointer(
     let Ok((window, cursor)) = windows.single() else {
         return;
     };
+    if super::preferences_ui::covers_select(&game) {
+        // The window has the mouse, and what is beside it gets nothing.
+        for up in ups_outside(o.held, &mouse) {
+            o.thread.mouse(up);
+        }
+        if o.cursor.take().is_some() {
+            o.thread.mouse(flash_hud::Mouse::Leave);
+        }
+        o.held = false;
+        o.press_at = None;
+        game.hud_pointer = true;
+        return;
+    }
     let sx = f64::from(o.size.0) / f64::from(window.width().max(1.0));
     let sy = f64::from(o.size.1) / f64::from(window.height().max(1.0));
     let at = window
@@ -425,6 +439,27 @@ pub(super) fn pointer(
     }
 }
 
+/// What ends a press the movie still holds when the mouse is taken from it:
+/// the button comes up off the stage, so nothing counts as clicked.
+fn ups_outside(held: bool, mouse: &ButtonInput<MouseButton>) -> Vec<flash_hud::Mouse> {
+    let (x, y) = (-1.0, -1.0);
+    [
+        (
+            MouseButton::Left,
+            flash_hud::Mouse::Up { x, y, right: false },
+        ),
+        (
+            MouseButton::Right,
+            flash_hud::Mouse::Up { x, y, right: true },
+        ),
+        (MouseButton::Middle, flash_hud::Mouse::MiddleUp { x, y }),
+    ]
+    .into_iter()
+    .filter(|(button, _)| held && (mouse.pressed(*button) || mouse.just_released(*button)))
+    .map(|(_, up)| up)
+    .collect()
+}
+
 /// Reconciles shipped game window booleans with `WindowRegistry`'s ordered Escape stack.
 pub(super) fn reconcile_shipped_windows(
     o: &mut Overlay,
@@ -556,6 +591,14 @@ pub(super) fn escape(
     if !std::mem::take(&mut game.escape) {
         return;
     }
+    if super::preferences_ui::covers_select(&game) {
+        // The movie behind the window does not get the key, so a dialog it has
+        // open waits. While a binding is made the press belongs to that.
+        if !overlay.prefs_typing {
+            super::preferences_ui::close(&mut overlay, &mut game);
+        }
+        return;
+    }
     let _ = &mut save_menu;
     // Map picker and enemy spawner handle Escape themselves (clearing search
     // filter first, then closing the picker, which hides the Flash shell).
@@ -670,6 +713,30 @@ pub(super) fn escape(
     super::game_windows::set_open(o, super::game_windows::Win::Escape, true);
 }
 
+/// Whether the movie hears of a key that went down or up. None reaches it
+/// while a window `covers` it, and `kept` holds the keys pressed meanwhile, so
+/// that the movie does not hear them come up after the window has closed.
+fn movie_hears(
+    covers: bool,
+    kept: &mut HashSet<KeyCode>,
+    ev: &bevy::input::keyboard::KeyboardInput,
+) -> bool {
+    let pressed = ev.state == bevy::input::ButtonState::Pressed;
+    if covers {
+        if pressed {
+            kept.insert(ev.key_code);
+        } else {
+            kept.remove(&ev.key_code);
+        }
+        return false;
+    }
+    if pressed && ev.repeat {
+        return !kept.contains(&ev.key_code);
+    }
+    // A new press is the movie's, whatever became of the last one's release.
+    !kept.remove(&ev.key_code) || pressed
+}
+
 /// Forward keyboard, character (`CharEvent`), and clipboard (`Ctrl+V`/`C`/`X`/`A`)
 /// input to the Scaleform HUD movie (`SF_GFx_GUIControl` key/char slots).
 pub(super) fn forward_keyboard(
@@ -681,7 +748,14 @@ pub(super) fn forward_keyboard(
     // The enemy spawner's list while it is open (`EnemyList`, every enemy
     // record, is there from an area's load on and took the keys for good).
     enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
+    mut kept: Local<HashSet<KeyCode>>,
 ) {
+    if super::preferences_ui::covers_select(&game) {
+        for ev in events.read() {
+            movie_hears(true, &mut kept, ev);
+        }
+        return;
+    }
     if !overlay.shown
         || overlay.wardrobe_typing
         || overlay.prefs_typing
@@ -696,6 +770,9 @@ pub(super) fn forward_keyboard(
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     for ev in events.read() {
         let pressed = ev.state == bevy::input::ButtonState::Pressed;
+        if !movie_hears(false, &mut kept, ev) {
+            continue;
+        }
         if pressed && ctrl {
             match ev.key_code {
                 KeyCode::KeyV => {
@@ -976,8 +1053,10 @@ fn bevy_key_to_ruffle(key: KeyCode) -> Option<flash_hud::KeyDescriptor> {
 mod tests {
     use super::super::WindowRegistry;
     use super::{
-        WindowPresses, clear_target, interface_needs_mouse, key_is_free, take_window_presses,
+        WindowPresses, clear_target, interface_needs_mouse, key_is_free, movie_hears,
+        take_window_presses, ups_outside,
     };
+    use bevy::prelude::{ButtonInput, KeyCode, MouseButton};
     use flash_hud::MovieWindows;
     use std::time::Instant;
 
@@ -1016,6 +1095,58 @@ mod tests {
         assert!(plain.inventory && !plain.map);
         let chord = pad_press(action, &[PadButton::LeftBumper, PadButton::Select]);
         assert!(chord.map && !chord.inventory);
+    }
+
+    #[test]
+    fn no_key_reaches_character_select_behind_the_preferences() {
+        use bevy::input::ButtonState::{Pressed, Released};
+        let mut kept = Default::default();
+        let mut hears = |covers, key_code, state, repeat| {
+            let ev = bevy::input::keyboard::KeyboardInput {
+                key_code,
+                logical_key: bevy::input::keyboard::Key::Enter,
+                state,
+                text: None,
+                repeat,
+                window: bevy::prelude::Entity::PLACEHOLDER,
+            };
+            movie_hears(covers, &mut kept, &ev)
+        };
+        assert!(hears(false, KeyCode::Tab, Pressed, false));
+        assert!(hears(false, KeyCode::Tab, Released, false));
+        // Enter would start the game. It is bound to something and let go.
+        assert!(!hears(true, KeyCode::Enter, Pressed, false));
+        assert!(!hears(true, KeyCode::Enter, Released, false));
+        // Escape closes the window while it is still held.
+        assert!(!hears(true, KeyCode::Escape, Pressed, false));
+        assert!(!hears(false, KeyCode::Escape, Pressed, true));
+        assert!(!hears(false, KeyCode::Escape, Released, false));
+        // The next presses are the movie's again.
+        for key in [KeyCode::Escape, KeyCode::Enter] {
+            assert!(hears(false, key, Pressed, false));
+            assert!(hears(false, key, Released, false));
+        }
+        // So is one after a release that never came.
+        assert!(!hears(true, KeyCode::Enter, Pressed, false));
+        assert!(hears(false, KeyCode::Enter, Pressed, false));
+        assert!(hears(false, KeyCode::Enter, Released, false));
+    }
+
+    #[test]
+    fn a_press_the_window_interrupts_clicks_nothing() {
+        use flash_hud::Mouse;
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        assert!(ups_outside(true, &mouse).is_empty());
+        mouse.press(MouseButton::Left);
+        assert!(
+            ups_outside(false, &mouse).is_empty(),
+            "not the movie's press"
+        );
+        let ups = ups_outside(true, &mouse);
+        assert!(matches!(
+            ups[..],
+            [Mouse::Up { x, y, right: false }] if x < 0.0 && y < 0.0
+        ));
     }
 
     #[test]

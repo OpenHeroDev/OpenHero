@@ -1820,6 +1820,9 @@ pub(super) fn drain_hud_commands(
                 };
                 let open = number(1) == 1;
                 match number(0) {
+                    // Character select's button opens the host's window
+                    // itself, and the movie's stays shut there.
+                    2 if crate::charselect::active() => {}
                     2 => super::preferences_ui::set_open(o, game, open),
                     // The warzone invitation. `HudThread::movie_windows`
                     // follows the movie's other windows and its dialogs.
@@ -1968,6 +1971,11 @@ pub(super) fn drain_hud_commands(
                             "asInvokeOnToggleEditMode",
                             vec![Value::Bool(o.layout_editor_open)],
                         );
+                    }
+                    // The button cannot be reached while the window is open,
+                    // so a second press is a double click.
+                    "preferences" if crate::charselect::active() => {
+                        super::preferences_ui::open(o, game);
                     }
                     "preferences" => {
                         super::preferences_ui::toggle(o, game);

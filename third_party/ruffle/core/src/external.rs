@@ -2017,6 +2017,62 @@ pub fn bind_root_host_functions(context: &mut UpdateContext<'_>) -> bool {
     true
 }
 
+/// The settings button of SWTOR's character select, in place of the movie's
+/// own handler: it closes the bar's two open lists, as that one does, and asks
+/// the host for its Preferences window instead of waking the movie's.
+fn char_select_preferences<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    this: Avm1Object<'gc>,
+    _args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    let visible = AvmString::new_utf8(activation.gc(), "visible");
+    for list in ["lstCredits", "lstCine"] {
+        let list = AvmString::new_utf8(activation.gc(), list);
+        if let Some(list) = this.get(list, activation)?.as_object(activation) {
+            list.set(visible, Avm1Value::Bool(false), activation)?;
+        }
+    }
+    // The keys belong to the host's window now, not to a text field here.
+    let focus = activation.context.focus_tracker;
+    focus.reset_focus(activation.context);
+    ExternalInterface::call_method(
+        activation.context,
+        "cmdOpenHeroMenubarSelect",
+        &[Value::String("preferences".to_string())],
+    );
+    Ok(Avm1Value::Undefined)
+}
+
+/// Point character select's settings button at the host. Returns whether the
+/// movie has its button bar's class by now.
+pub fn install_char_select_preferences(context: &mut UpdateContext<'_>) -> bool {
+    let Some(base_clip) = context.stage.root_clip() else {
+        return false;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[InstallCharSelectPreferences]"),
+        base_clip,
+    );
+    let Some(bar) = avm1_object_at_path(&mut activation, "as.CharacterSelect.ButtonBar.prototype")
+    else {
+        return false;
+    };
+    let key = AvmString::new_utf8(activation.gc(), "onReleasePreferences");
+    // The class is there before its methods are.
+    if !bar.has_own_property(&mut activation, key) {
+        return false;
+    }
+    let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+    let fn_proto = activation.resolve_prototype([fn_key]);
+    let cb = crate::avm1::FunctionObject::native(char_select_preferences).build(
+        activation.strings(),
+        fn_proto,
+        None,
+    );
+    bar.set(key, Avm1Value::Object(cb), &mut activation).is_ok()
+}
+
 /// Invoke `_root.onCustomFunctionsReady()` if ActionScript has defined it.
 /// Returns `true` when the callback existed and was invoked.
 pub fn invoke_custom_functions_ready(context: &mut UpdateContext<'_>) -> bool {

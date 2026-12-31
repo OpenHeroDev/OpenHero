@@ -520,6 +520,12 @@ edge, divided by the zoom) is still an estimate.
   are never hidden by a map filter. Service icons (taxis, vendors, trainers and
   the rest) hide when their kind's bit is off in the container's filter.
 
+## Preferences on character select
+
+The settings button of `bwaui_character_select` wakes the movie's own Preferences window. The host replaces its handler, `onReleasePreferences` of `as.CharacterSelect.ButtonBar`, each time that movie loads. The new handler closes the bar's two lists and calls `cmdOpenHeroMenubarSelect("preferences")`, which opens OpenHero's window. While that window is open on this screen, the movie gets no click, wheel or key.
+
+A layout profile chosen there is kept until the in-game HUD starts, because character select has no layout of its own to show.
+
 ## Interface sounds
 
 Every interface movie plays its sounds through one shared class, `as.UI.Utility.GUISoundEvents`. That class maps 162 constants, such as `GUI_INTERFACE_SOUND_BUTTONCLICK`, to Wwise event names, such as `play_gui_interface_buttonclick`. A component asks for a sound with `playSound`, `dispatchSound`, `dispatchEventAndSound`, `m_openSoundId` or `m_closeSoundId`. All of these end in one call, `ExternalInterface.call("cmdPlaySound", eventName)`.

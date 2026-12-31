@@ -1096,6 +1096,8 @@ fn run(
     let mut dialog_state = crate::dialog::DialogState::default();
     let mut queued_cmd: Option<Command> = None;
     let mut global_scale: Option<f64> = None;
+    // The layout chosen in the front end: `Some(None)` is SWTOR's default.
+    let mut front_end_profile: Option<Option<String>> = None;
     let mut dock_state = crate::PrefsDockState::default();
     let mut input_to_draw = Duration::ZERO;
     let mut probe_at = Instant::now();
@@ -1279,6 +1281,10 @@ fn run(
                     discrete_event = true;
                 }
                 Ok(Command::Profile(xml)) => {
+                    // The front end has no layout to show. The in-game HUD
+                    // starts with the one chosen there.
+                    front_end_profile =
+                        (crate::front_end::chosen_root() != crate::HUD_ROOT).then(|| xml.clone());
                     hud.apply_profile("default");
                     if let Some(xml) = xml {
                         hud.apply_profile_xml(&xml);
@@ -1413,6 +1419,9 @@ fn run(
                             }
                             if let Some(scale) = global_scale {
                                 hud.set_global_scale(scale);
+                            }
+                            if root == crate::HUD_ROOT {
+                                hud.starting_profile = front_end_profile.take();
                             }
                             pending_menubar = last_menubar.clone();
                             dialog_state = crate::dialog::DialogState::default();

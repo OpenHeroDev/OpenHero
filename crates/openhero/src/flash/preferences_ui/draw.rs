@@ -1932,11 +1932,26 @@ fn build_testing_page(
     ctx: &DrawCtx,
     snap: &PreferencesSnapshot,
 ) {
+    let played = !ctx.state.draft.as_ref().is_some_and(|d| d.at_select);
     section_card(parent, ctx, "CHARACTER & SIMULATION", |card| {
+        if !played {
+            note(
+                card,
+                ctx,
+                "The dimmed options and tools on this page need a character in the world. Play a character to use them.",
+            );
+        }
         control_row(card, ctx, |r| {
-            draw_dropdown(r, ctx, snap, "Class Loadout", DropdownId::Loadout, true);
-            draw_dropdown(r, ctx, snap, "Discipline", DropdownId::Discipline, true);
-            draw_dropdown(r, ctx, snap, "Player Model", DropdownId::PlayerModel, true);
+            draw_dropdown(r, ctx, snap, "Class Loadout", DropdownId::Loadout, played);
+            draw_dropdown(r, ctx, snap, "Discipline", DropdownId::Discipline, played);
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Player Model",
+                DropdownId::PlayerModel,
+                played,
+            );
             draw_dropdown(
                 r,
                 ctx,
@@ -1960,8 +1975,8 @@ fn build_testing_page(
             ctx,
             snap,
             &[
-                ("God Mode", BoolId::GodMode, true),
-                ("Autoplay AI", BoolId::Autoplay, true),
+                ("God Mode", BoolId::GodMode, played),
+                ("Autoplay AI", BoolId::Autoplay, played),
                 ("Unlock All Appearances", BoolId::UnlockAllAppearances, true),
             ],
         );
@@ -2078,27 +2093,32 @@ fn spawn_action_btn(
     kind: ButtonKind,
     action: TestingAction,
 ) {
-    let (bg, border, text) = ui_theme::button_colors(kind, true);
-    parent
-        .spawn((
+    let at_select = ctx.state.draft.as_ref().is_some_and(|d| d.at_select);
+    let enabled = !(at_select && action.needs_character());
+    let (bg, border, text) = ui_theme::button_colors(kind, enabled);
+    let mut btn = parent.spawn((
+        Node {
+            width: Val::Percent(100.0),
+            min_width: Val::Px(0.0),
+            padding: UiRect::axes(ctx.px(8.0), ctx.px(5.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(bg),
+        BorderColor::all(border),
+    ));
+    if enabled {
+        btn.insert((
             Button,
             PrefAction::Testing(action),
-            Node {
-                width: Val::Percent(100.0),
-                min_width: Val::Px(0.0),
-                padding: UiRect::axes(ctx.px(8.0), ctx.px(5.0)),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                flex_shrink: 0.0,
-                ..default()
-            },
-            BackgroundColor(bg),
             ui_theme::button_gradient(kind),
-            BorderColor::all(border),
-        ))
-        .with_child((Text::new(label), ctx.tf(11.0), TextColor(text)));
+        ));
+    }
+    btn.with_child((Text::new(label), ctx.tf(11.0), TextColor(text)));
 }
 
 fn build_keybinds_page(

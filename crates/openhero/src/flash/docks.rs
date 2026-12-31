@@ -56,7 +56,8 @@ pub(super) fn setup_char_select_dock(commands: &mut Commands, font: Option<&Hand
                 padding: UiRect::ZERO,
                 ..default()
             },
-            GlobalZIndex(20),
+            // Under every window, whose frames start at 9.
+            GlobalZIndex(8),
             Visibility::Hidden,
         ))
         .with_children(|root| {
@@ -119,6 +120,7 @@ pub(super) fn setup_char_select_dock(commands: &mut Commands, font: Option<&Hand
 pub(super) fn char_select_play_dock(
     mut commands: Commands,
     mut overlay: ResMut<Overlay>,
+    game: Res<crate::Game>,
     mut save_menu: Option<ResMut<crate::save_menu::SaveMenuState>>,
     gpu_bridge: Res<SharedHudGpuBridge>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -175,6 +177,11 @@ pub(super) fn char_select_play_dock(
         *vis = Visibility::Visible;
     }
 
+    // A press beside the Preferences window, or through a gap in it, is not
+    // for these buttons.
+    if super::preferences_ui::covers_select(&game) {
+        return;
+    }
     if resume_q.iter().any(|i| *i == Interaction::Pressed) {
         crate::ui_sound::request("play_gui_interface_buttonclick");
         if let Some(toon) = crate::charselect::selected_toon() {
@@ -345,7 +352,9 @@ pub(super) fn step_aside(
     // custom Flash shell, keep the HUD visible so the shell draws.
     let picker_fullscreen =
         picker.is_some() && !overlay.windows.is_open(super::custom_menus::TRAVEL_ID);
-    let want = if !game.flash_prefs_open
+    // Character select's own loading screens stay in front of the interface.
+    let preferences = game.flash_prefs_open && !crate::charselect::active();
+    let want = if !preferences
         && (creating.is_some()
             || crate::ccs::active()
             || picker_fullscreen

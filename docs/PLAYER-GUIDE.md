@@ -286,7 +286,12 @@ The game does not save during a conversation or a cutscene. It saves when the sc
 
 ## Settings
 
-Press Esc (Menu on a gamepad) and open Preferences. The Game tab has the
+Press Esc (Menu on a gamepad) and open Preferences. On the character select
+screen, the settings button and the F10 key open the same window. There, the
+Testing page dims the options that need a character in the world: the class
+loadout, the discipline, the player model, god mode, autoplay, and every test
+tool except Reset Controls and Report Issue. Press Esc, the Menu button or the
+close button to go back to your characters. The Game tab has the
 settings that SWTOR has as well, and the graphics settings. It also has a
 **Testing** page, with the class loadout, god mode, the enemy spawner and the
 map picker, which loads any area. The Testing page can also restart the Esseles

@@ -408,6 +408,9 @@ pub(crate) struct PreferencesDraft {
     pub original: PreferencesSnapshot,
     pub draft: PreferencesSnapshot,
     pub dirty: bool,
+    /// The window was opened on character select, where nobody is played yet.
+    /// What belongs to a played character stays as it is there.
+    pub at_select: bool,
 }
 
 impl PreferencesDraft {
@@ -464,6 +467,7 @@ impl PreferencesDraft {
             original: snapshot.clone(),
             draft: snapshot,
             dirty: false,
+            at_select: crate::charselect::active(),
         }
     }
 
@@ -536,11 +540,13 @@ impl PreferencesDraft {
             }
             SidebarItem::Game(GameCategory::Testing) => {
                 let def_gp = Gameplay::default();
-                self.draft.gameplay.loadout = def_gp.loadout;
-                self.draft.gameplay.discipline = def_gp.discipline;
-                self.draft.player_model = 0;
-                self.draft.gameplay.god_mode = def_gp.god_mode;
-                self.draft.gameplay.autoplay = def_gp.autoplay;
+                if !self.at_select {
+                    self.draft.gameplay.loadout = def_gp.loadout;
+                    self.draft.gameplay.discipline = def_gp.discipline;
+                    self.draft.player_model = 0;
+                    self.draft.gameplay.god_mode = def_gp.god_mode;
+                    self.draft.gameplay.autoplay = def_gp.autoplay;
+                }
                 self.draft.gameplay.unlock_all_appearances = def_gp.unlock_all_appearances;
                 self.draft.gameplay.sim_pop = def_gp.sim_pop;
                 self.draft.gameplay.fx_quality = def_gp.fx_quality;
@@ -684,6 +690,19 @@ impl PreferencesDraft {
         }
     }
 
+    /// Puts back what belongs to a played character, as `game` has it now.
+    fn keep_character(&mut self, game: &crate::Game) {
+        let live = &game.menu.gameplay;
+        let gp = &mut self.draft.gameplay;
+        gp.loadout = live.loadout;
+        gp.discipline = live.discipline;
+        gp.utilities = live.utilities;
+        gp.god_mode = live.god_mode;
+        gp.autoplay = live.autoplay;
+        self.original.player_model = game.menu.player;
+        self.draft.player_model = game.menu.player;
+    }
+
     /// Commits `draft` to live engine state and persists all settings files.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply(
@@ -696,6 +715,9 @@ impl PreferencesDraft {
         profiles: Option<&SavedProfiles>,
         inventory: &mut inventory_ui::PlayerInventory,
     ) {
+        if self.at_select {
+            self.keep_character(game);
+        }
         if self.draft.display != *display {
             self.draft.display.save();
             *display = self.draft.display.clone();
@@ -1539,6 +1561,49 @@ mod tests {
         );
         assert!(ok);
         assert!(provider.flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn character_select_leaves_the_characters_own_settings_alone() {
+        with_settings("select", |_| {
+            let mut game = crate::config::new_game(false);
+            game.menu.gameplay.loadout = 1;
+            game.menu.gameplay.discipline = 1;
+            game.menu.gameplay.god_mode = true;
+            game.menu.player = 2;
+            let mut d = draft_of(&game);
+            d.at_select = true;
+            d.draft.gameplay.fx_quality = 3;
+            let testing = SidebarItem::Game(GameCategory::Testing);
+            d.reset_page(&testing, KeyBindProfileKind::KeyboardMouse);
+            let kept = (d.draft.gameplay.loadout, d.draft.gameplay.discipline);
+            assert_eq!(kept, (1, 1));
+            assert!(d.draft.gameplay.god_mode);
+            assert_eq!(d.draft.player_model, 2);
+            assert_eq!(
+                d.draft.gameplay.fx_quality,
+                Gameplay::default().fx_quality,
+                "the other settings still reset"
+            );
+
+            // Even a change that got into the draft is not applied.
+            d.draft.gameplay.loadout = 0;
+            d.draft.gameplay.autoplay = true;
+            d.draft.player_model = 0;
+            d.draft.gameplay.loot_beams = !game.menu.gameplay.loot_beams;
+            let wanted = d.draft.gameplay.loot_beams;
+            d.keep_character(&game);
+            assert_eq!(d.draft.gameplay.loadout, 1);
+            assert!(!d.draft.gameplay.autoplay);
+            assert_eq!(d.draft.player_model, d.original.player_model);
+            assert_eq!(d.draft.gameplay.loot_beams, wanted);
+
+            // In the world the page resets them.
+            d.at_select = false;
+            d.reset_page(&testing, KeyBindProfileKind::KeyboardMouse);
+            assert_eq!(d.draft.gameplay.loadout, Gameplay::default().loadout);
+            assert!(!d.draft.gameplay.god_mode);
+        });
     }
 
     #[test]
