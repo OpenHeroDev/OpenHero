@@ -218,6 +218,20 @@ impl EmitterSim {
         !self.parts.is_empty() || !self.trails.is_empty()
     }
 
+    /// Ends every particle that lives in the emitter's own space. A particle of
+    /// an emitter without `LinkChildren` lives in the world and stays.
+    fn end_linked(&mut self, clock: f64) {
+        if !self.emitter().link_children {
+            return;
+        }
+        for t in &mut self.trails {
+            if t.owner.is_some() {
+                t.detach(clock);
+            }
+        }
+        self.died.extend(self.parts.drain(..).map(|p| p.id));
+    }
+
     /// Hands over the births and deaths since the last call.
     pub fn take_events(&mut self) -> (Vec<(u64, Vec3)>, Vec<u64>) {
         (
@@ -3330,6 +3344,12 @@ pub fn step_particle_systems(
                 Ok(g) => Frame::from_world(g),
                 Err(_) => {
                     sys.stopped = true;
+                    // Some blades grow on a node that is removed when the blade
+                    // is lit. A plane that hung from it has no place, turn or
+                    // size any more, and would stay in the air at full size.
+                    if sys.weapon.is_some() {
+                        sys.sim.end_linked(clock);
+                    }
                     Frame {
                         pos: sys.sim.last_pos,
                         rot: Quat::IDENTITY,
@@ -6614,6 +6634,52 @@ mod tests {
         let mut square = drawn;
         square[1][0] = 0.5;
         assert!(BladeQuad::read(&square, Some(&anchor)).is_none());
+    }
+
+    #[test]
+    fn a_weapons_linked_particles_go_with_their_node() {
+        let places = [Vec3::X, Vec3::X * 2.0, Vec3::X * 3.0];
+        let (mut world, mut schedule, emitters) = billboard_world("D3DBLEND_ONE", &places, false);
+        let [linked, loose, no_weapon] = emitters[..] else {
+            panic!("three emitters");
+        };
+        let link = tree(
+            &[
+                ("NumberToEmit", "1"),
+                ("EmitFrequency", "0.05"),
+                ("LinkChildren", "true"),
+            ],
+            &[
+                ("ParticleType", "BILLBOARD_POINT"),
+                ("LifeSpan", "2.0"),
+                ("Size2D", "0.1"),
+                ("Buoyancy", "1.0"),
+            ],
+        );
+        let anchor = world.spawn(GlobalTransform::default()).id();
+        for (emitter, links, weapon) in [
+            (linked, true, Some(anchor)),
+            (loose, false, Some(anchor)),
+            (no_weapon, true, None),
+        ] {
+            let mut sys = world.get_mut::<FxParticleSystem>(emitter).unwrap();
+            if links {
+                sys.sim.tree = link.clone();
+            }
+            sys.weapon = weapon;
+            assert!(sys.particle_count() > 0);
+            let node = sys.node;
+            world.despawn(node);
+        }
+        step_billboards(&mut world, &mut schedule);
+        assert!(
+            world.get_entity(linked).is_err(),
+            "it would hang in the air"
+        );
+        for kept in [loose, no_weapon] {
+            let sys = world.get::<FxParticleSystem>(kept).expect("it lives on");
+            assert!(sys.stopped && sys.particle_count() > 0);
+        }
     }
 
     #[test]

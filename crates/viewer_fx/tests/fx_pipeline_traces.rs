@@ -4388,12 +4388,7 @@ fn trace_19_workbench_effects_and_tunings_are_drawn() {
     // so they can run side by side. `OPENHERO_TRACE_PART=0/4` does the first of
     // every four cases, for `scripts/test-changed.py`.
     let only = std::env::var("OPENHERO_TRACE_SABER").ok();
-    let (share, shares) = std::env::var("OPENHERO_TRACE_PART").map_or((0, 1), |text| {
-        let (part, parts) = text.split_once('/').expect("a part and a count");
-        let read = |n: &str| n.parse::<usize>().expect("a number");
-        (read(part), read(parts))
-    });
-    assert!(share < shares, "part {share} of {shares}");
+    let (share, shares) = trace_part();
     let cases = BLADES
         .iter()
         .map(|e| (e, true))
@@ -4631,6 +4626,162 @@ fn trace_19_workbench_effects_and_tunings_are_drawn() {
             .filter_map(|d| Some(world.get::<Name>(d.entity)?.to_string()))
             .collect();
         eprintln!("[trace 19]     when it is out: {left:?}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The share of a long trace to do, from `OPENHERO_TRACE_PART`: `0/4` is the
+/// first of every four cases.
+fn trace_part() -> (usize, usize) {
+    let (share, shares) = std::env::var("OPENHERO_TRACE_PART").map_or((0, 1), |text| {
+        let (part, parts) = text.split_once('/').expect("a part and a count");
+        let read = |n: &str| n.parse::<usize>().expect("a number");
+        (read(part), read(parts))
+    });
+    assert!(share < shares, "part {share} of {shares}");
+    (share, shares)
+}
+
+/// Every blade effect of the workbench is lit, swung by a walking character
+/// and put out, in each hand, with flat and with round blades. Every plane of
+/// a blade moves with the hilt. The Unstable Arbiter's blade grows on a node
+/// that is removed when the blade is lit, and its planes stayed in the air.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_20_no_blade_stays_in_the_air() {
+    use saber_parts::effect::BLADES;
+    use viewer_fx::fx::{BladeQuad, RoundBlades, SaberBladeMaterial, round_blades, stop_world_fx};
+    const DT: f32 = 1.0 / 60.0;
+    /// The frame in which the blade is put out. The longest ignition takes 0.8
+    /// seconds.
+    const OUT: usize = 120;
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let only = std::env::var("OPENHERO_TRACE_SABER").ok();
+    let (share, shares) = trace_part();
+    let mut wrong = Vec::new();
+    for (effect, double, round) in BLADES
+        .iter()
+        .flat_map(|e| [(e, false), (e, true)])
+        .flat_map(|(e, double)| [(e, double, false), (e, double, true)])
+        .skip(share)
+        .step_by(shares)
+    {
+        if only
+            .as_deref()
+            .is_some_and(|ids| !ids.split(',').any(|id| id == effect.id))
+        {
+            continue;
+        }
+        let case = format!("{} double {double} round {round}", effect.id);
+        let mut app = build_fx_app(env.install.clone());
+        app.init_resource::<RoundBlades>()
+            .init_resource::<Assets<SaberBladeMaterial>>()
+            .add_systems(PostUpdate, round_blades.after(step_particle_systems));
+        app.world_mut().resource_mut::<RoundBlades>().without_game = round;
+        let at = Vec3::new(210.0, -9.0, 45.0);
+        spawn_camera(&mut app, at + Vec3::new(3.0, 1.5, 9.0));
+        let who = EntityId(2501);
+        let body = spawn_actor(&mut app, who, at);
+        let hands = [("RIGHT", 0.4), ("LEFT", -0.4)].map(|(hand, x)| {
+            let anchor = app
+                .world_mut()
+                .spawn((
+                    Transform::from_xyz(x, 1.0, 0.0),
+                    GlobalTransform::default(),
+                    Visibility::Visible,
+                    ChildOf(body),
+                ))
+                .id();
+            (hand, anchor)
+        });
+        step_app(&mut app, DT);
+        let play = |app: &mut App, params: &dyn Fn(&str) -> Vec<(String, String)>| {
+            hands.map(|(hand, anchor)| {
+                let fx = spawn_weapon_fx(
+                    &mut app.world_mut().commands(),
+                    &env.install,
+                    hue_table(&env.install),
+                    effect.file(double),
+                    Some("RED"),
+                    &params(hand),
+                    who,
+                    anchor,
+                )
+                .expect("the blade's effect");
+                app.world_mut().flush();
+                fx
+            })
+        };
+        let lit = play(&mut app, &|hand| {
+            viewer_bodies::weapon_on_params(false, hand)
+        });
+
+        let mut before: std::collections::HashMap<Entity, BladeQuad> = Default::default();
+        let (mut moved, mut stuck, mut far) = (0, 0, 0.0f32);
+        let mut layers = 0;
+        for frame in 0..OUT + 330 {
+            if frame == OUT {
+                // As the weapon system puts a blade out.
+                for fx in lit {
+                    stop_world_fx(&mut app.world_mut().commands(), fx);
+                }
+                play(&mut app, &|hand| {
+                    vec![
+                        ("OFF".to_string(), "TRUE".to_string()),
+                        ("WEAPONHAND".to_string(), hand.to_string()),
+                    ]
+                });
+            }
+            // The character walks at 3 m/s and turns, so the hilts swing.
+            let time = frame as f32 * DT;
+            *app.world_mut().get_mut::<Transform>(body).unwrap() =
+                Transform::from_translation(at + Vec3::X * 3.0 * time)
+                    .with_rotation(Quat::from_rotation_z((time * 9.0).sin()));
+            step_app(&mut app, DT);
+
+            let hilts = hands.map(|(_, anchor)| {
+                let place = app.world().get::<GlobalTransform>(anchor).unwrap();
+                place.translation()
+            });
+            let near = |p: Vec3| hilts.iter().map(|h| h.distance(p)).fold(f32::MAX, f32::min);
+            let world = app.world_mut();
+            let now: std::collections::HashMap<Entity, BladeQuad> = world
+                .query::<(Entity, &FxParticleSystem)>()
+                .iter(world)
+                .filter_map(|(e, sys)| Some((e, sys.blade_quad()?.0)))
+                .filter(|(_, q)| q.base.distance(q.tip) > 0.8)
+                .collect();
+            for (entity, q) in &now {
+                far = far.max(near(q.base).min(near(q.tip)));
+                if let Some(old) = before.get(entity) {
+                    let still = old.base.distance(q.base) < 1e-3 && old.tip.distance(q.tip) < 1e-3;
+                    if still {
+                        stuck += 1;
+                    } else {
+                        moved += 1;
+                    }
+                }
+            }
+            before = now;
+            layers = layers.max(world.resource::<RoundBlades>().layers);
+        }
+        let left = before.len();
+        let round_left = app.world().resource::<RoundBlades>().layers;
+        eprintln!(
+            "[trace 20] {case}: {moved} planes moved, {stuck} stood still, at most {far:.2} m from a hilt, {layers} round layers, {left} planes and {round_left} layers left"
+        );
+        if moved == 0 || (round && layers == 0) {
+            wrong.push(format!("{case}: no blade is drawn"));
+        }
+        if stuck > 0 || far > 1.0 {
+            wrong.push(format!(
+                "{case}: {stuck} still planes, {far:.2} m from a hilt"
+            ));
+        }
+        if left > 0 {
+            wrong.push(format!("{case}: {left} planes are left when it is out"));
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -34,7 +34,10 @@ LOGS = ROOT / "target-box/test-logs"
 BOX = "kjk-dev"
 TRACES = "fx_pipeline_traces"
 # Traces with many cases. Each part does some of them, by OPENHERO_TRACE_PART.
-SPLIT = {"trace_19_workbench_effects_and_tunings_are_drawn": 4}
+SPLIT = {
+    "trace_19_workbench_effects_and_tunings_are_drawn": 4,
+    "trace_20_no_blade_stays_in_the_air": 4,
+}
 # They take very long to compile, and a quick build never needs to.
 OUTSIDE = re.compile(r"^\s*Compiling (bevy|wgpu|naga|ruffle)\S* v[^(]*$")
 IN_BOX = Path("/run/.containerenv").exists() or bool(os.environ.get("CONTAINER_ID"))
