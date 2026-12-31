@@ -14926,6 +14926,76 @@ mod placeable_room_tests {
 }
 
 #[cfg(test)]
+mod open_room_cache_tests {
+    use super::{Color, Handle, PropOcclusionCache};
+    use swtor_world::lighting::{Lighting, Profile, RoomZone};
+    use viewer_lighting::{AreaLighting, LoadedZone, RoomLight};
+
+    /// An area with one outdoor room.
+    fn area(room: &str) -> AreaLighting {
+        let profile = Profile::read("test", "~0|1|1|a|1|b|").unwrap();
+        let lighting = Lighting {
+            outdoor: true,
+            ..Lighting::of(&profile)
+        };
+        AreaLighting {
+            lighting: Lighting::of(&profile),
+            lamps: vec![],
+            fx_lights: vec![],
+            ramp: None,
+            ramp_shadow: None,
+            environment: None,
+            color_cube: None,
+            identity_lut: Handle::default(),
+            cloud_texture: None,
+            cloud_mask_texture: None,
+            zones: vec![LoadedZone {
+                zone: RoomZone {
+                    room: room.into(),
+                    min: [-50.0; 3],
+                    max: [50.0; 3],
+                    lighting,
+                },
+                room: RoomLight {
+                    ambient: Color::WHITE,
+                    brightness: 1.0,
+                    lights: vec![],
+                },
+                ramp: None,
+                ramp_shadow: None,
+                lamps: vec![],
+                environment: None,
+                color_cube: None,
+                cloud_texture: None,
+                cloud_mask_texture: None,
+            }],
+            portals: Default::default(),
+            portal_quads: vec![],
+            sky_anchors: Default::default(),
+        }
+    }
+
+    /// The ground of Tython vanished because the list of open rooms stayed
+    /// empty, or stayed that of the area before.
+    #[test]
+    fn a_new_area_gets_its_own_open_rooms() {
+        let mut cache = PropOcclusionCache::default();
+        let open = |cache: &PropOcclusionCache, room: &str| cache.open_rooms.outdoor.contains(room);
+        assert!(cache.read_open_rooms(Some(&area("Gnarls")), None, true));
+        assert!(open(&cache, "gnarls"));
+        assert!(!cache.read_open_rooms(Some(&area("Gnarls")), None, false));
+
+        // The old area is gone, and the light of the next one comes later.
+        assert!(cache.read_open_rooms(None, None, true));
+        assert!(!open(&cache, "gnarls"));
+        assert!(!cache.read_open_rooms(None, None, false));
+        assert!(cache.read_open_rooms(Some(&area("Kalikori")), None, false));
+        assert!(open(&cache, "kalikori"));
+        assert!(!open(&cache, "gnarls"));
+    }
+}
+
+#[cfg(test)]
 mod sky_order_tests {
     use super::{AlphaMode, is_see_through};
 
