@@ -615,7 +615,7 @@ fn fragment(
             let rdotv = clamp(dot(R, V), 0.0, 1.0);
             let spec_pow = pow(rdotv, gloss.a * 64.0 + 1.0);
             let phong_spec = (spec_shadow * spec_gloss) * spec_pow * clamp(ndotl * 6.0, 0.0, 1.0);
-            spec_bloom = swtor_spec_bloom(eff_light, spec_gloss, shadow_raw, spec_pow, swtor_lighting.bloom_params.zw);
+            spec_bloom = swtor_spec_bloom(vec3<f32>(1.0), spec_gloss, shadow_raw, spec_pow, swtor_lighting.bloom_params.zw);
 
             var hair_spec = phong_spec;
             let hair_tint = normalize(diffuse_srgb + vec3<f32>(0.05));

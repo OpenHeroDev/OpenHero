@@ -452,7 +452,7 @@ fn fragment(
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
         let spec_term = pow(rdotv, gloss.a * 64.0 + 1.0);
         let phong_spec = (spec_shadow * gloss.rgb * spec_tint) * spec_term * clamp(ndotl * 6.0, 0.0, 1.0);
-        spec_bloom = swtor_spec_bloom(eff_light, gloss.rgb, shadow_term, spec_term, swtor_lighting.bloom_params.zw);
+        spec_bloom = swtor_spec_bloom(vec3<f32>(1.0), gloss.rgb, shadow_term, spec_term, swtor_lighting.bloom_params.zw);
 
         let aniso_weight = select(0.0, palette_mask_b, has_dir_map);
         let spec_total = mix(phong_spec, aniso_spec, aniso_weight);

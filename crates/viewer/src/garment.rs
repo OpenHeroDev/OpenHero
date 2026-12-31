@@ -337,6 +337,30 @@ mod tests {
     use super::*;
     use bevy::render::render_resource::ShaderType;
 
+    /// The bloom pass multiplies the mask by the lit colour, so a character
+    /// shader that weighs the mask by the light too would count it twice.
+    #[test]
+    fn character_highlights_bloom_by_their_gloss_alone() {
+        for (name, shader) in [
+            ("atlas_char", include_str!("atlas_char.wgsl")),
+            ("creature", include_str!("creature.wgsl")),
+            ("eye", include_str!("eye.wgsl")),
+            ("garment", include_str!("garment.wgsl")),
+            ("garment_scrolling", include_str!("garment_scrolling.wgsl")),
+            ("hair", include_str!("hair.wgsl")),
+            ("skin", include_str!("skin.wgsl")),
+        ] {
+            let calls: Vec<&str> = shader.split("swtor_spec_bloom(").skip(1).collect();
+            assert!(!calls.is_empty(), "{name} has no bloom mask");
+            for call in calls {
+                assert!(
+                    call.trim_start().starts_with("vec3<f32>(1.0),"),
+                    "{name} weighs its bloom mask by the light"
+                );
+            }
+        }
+    }
+
     #[test]
     fn prepass_dissolve_uniform_sizes_match_rust_structs() {
         assert_eq!(GarmentMaterialUniform::min_size().get(), 208);

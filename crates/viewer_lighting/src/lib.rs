@@ -1452,16 +1452,20 @@ const ENVIRONMENT_SETTLE_FRAMES: u32 = 5;
 /// (about 1 ms of the render thread, plus its GPU passes). Once the renderer
 /// has drawn a few complete frames with the filter running, the generator is
 /// taken off the camera and the [`bevy::light::EnvironmentMapLight`] it
-/// filtered into stays. A new cubemap (a room change, a new area) puts a
+/// filtered into stays. Its reflections then come from the room's own cubemap,
+/// whose smaller levels the artists blurred, as in the game. Bevy's own
+/// filter mixes texels in linear light and makes those levels up to 30%
+/// brighter, which made rough metal shine too much. The diffuse light stays
+/// the filtered one. A new cubemap (a room change, a new area) puts a
 /// generator back on and is settled again the same way.
 #[allow(clippy::type_complexity)]
 pub fn settle_environment_map(
     mut commands: Commands,
-    camera: Query<
+    mut camera: Query<
         (
             Entity,
             Ref<bevy::light::GeneratedEnvironmentMapLight>,
-            Option<&bevy::light::EnvironmentMapLight>,
+            Option<&mut bevy::light::EnvironmentMapLight>,
         ),
         With<MainCamera>,
     >,
@@ -1472,16 +1476,20 @@ pub fn settle_environment_map(
     let Some(drawn) = drawn else {
         return;
     };
-    let Ok((entity, generated, light)) = camera.single() else {
+    let Ok((entity, generated, light)) = camera.single_mut() else {
         *since = None;
         return;
     };
     // Every image the filter reads and writes is in `Assets`, so it reaches
     // the renderer this frame; drawn frames are counted from then on.
-    let ready = light.is_some_and(|light| {
+    let ready = light.filter(|light| {
         images.contains(&light.diffuse_map) && images.contains(&light.specular_map)
-    }) && images.contains(&generated.environment_map);
-    if !ready || generated.is_changed() {
+    });
+    let (Some(mut light), Some(own)) = (ready, images.get(&generated.environment_map)) else {
+        *since = None;
+        return;
+    };
+    if generated.is_changed() {
         *since = None;
         return;
     }
@@ -1490,7 +1498,20 @@ pub fn settle_environment_map(
         commands
             .entity(entity)
             .remove::<bevy::light::GeneratedEnvironmentMapLight>();
+        reflect_own_levels(&mut light, &generated.environment_map, own);
         *since = None;
+    }
+}
+
+/// Makes `light` reflect the room's own cubemap, `own`, with the levels its
+/// file stores. A cubemap without smaller levels keeps the filtered ones.
+fn reflect_own_levels(
+    light: &mut bevy::light::EnvironmentMapLight,
+    handle: &Handle<Image>,
+    own: &Image,
+) {
+    if own.texture_descriptor.mip_level_count > 1 {
+        light.specular_map = handle.clone();
     }
 }
 
@@ -1508,8 +1529,14 @@ pub fn mean_radiance(size: u32, faces: &[u8]) -> f32 {
     let side = size as usize;
     let mut sum = 0.0f64;
     let mut count = 0.0f64;
-    for face in faces.chunks_exact(side * side * 4) {
-        for texel in face.as_chunks::<4>().0.iter().step_by(4) {
+    // Each face's smaller levels follow its first one, which is the one read.
+    let first = side * side * 4;
+    let face_bytes = match swtor_world::lighting::environment_levels(size, faces) {
+        1 => first,
+        _ => faces.len() / 6,
+    };
+    for face in faces.chunks_exact(face_bytes) {
+        for texel in face[..first].as_chunks::<4>().0.iter().step_by(4) {
             let red = linear(texel[0]);
             let green = linear(texel[1]);
             let blue = linear(texel[2]);
@@ -1520,19 +1547,20 @@ pub fn mean_radiance(size: u32, faces: &[u8]) -> f32 {
     (sum / count.max(1.0)) as f32
 }
 
-/// A cubemap image from its six faces, in the order a cubemap is addressed.
+/// A cubemap image from the six faces and their levels that
+/// [`swtor_world::lighting::environment_faces`] reads.
 pub fn cube_image(size: u32, faces: Vec<u8>) -> Image {
     use bevy::render::render_resource::{
         Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
     };
-    let mut image = Image::new(
+    let levels = swtor_world::lighting::environment_levels(size, &faces);
+    let mut image = Image::new_uninit(
         Extent3d {
             width: size,
             height: size,
             depth_or_array_layers: 6,
         },
         TextureDimension::D2,
-        faces,
         // The art is sRGB; a sampler turns it into linear light, which is
         // what an environment light is meant to be. Keep the main-world asset
         // because Bevy's `generate_environment_map_light` reads its descriptor
@@ -1540,6 +1568,9 @@ pub fn cube_image(size: u32, faces: Vec<u8>) -> Image {
         TextureFormat::Rgba8UnormSrgb,
         bevy::asset::RenderAssetUsages::default(),
     );
+    image.texture_descriptor.mip_level_count = levels;
+    // Every face's levels are together, which is Bevy's own order.
+    image.data = Some(faces);
     image.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::Cube),
         ..default()
@@ -6186,6 +6217,45 @@ mod tests {
                 .unwrap()
                 .shadow_maps_enabled
         );
+    }
+
+    /// Six faces of 2 by 2 bright texels, each with a dark smaller level.
+    fn faces_with_a_level() -> Vec<u8> {
+        let face = [[200u8, 200, 200, 255]; 4]
+            .into_iter()
+            .chain([[10, 10, 10, 255]])
+            .flatten();
+        let face: Vec<u8> = face.collect();
+        face.repeat(6)
+    }
+
+    #[test]
+    fn a_rooms_cubemap_is_reflected_with_the_levels_its_file_stores() {
+        let faces = faces_with_a_level();
+        // The smaller levels do not count towards the light it holds.
+        let plain = mean_radiance(2, &[200u8, 200, 200, 255].repeat(24));
+        assert!((mean_radiance(2, &faces) - plain).abs() < 1e-6);
+        let own = cube_image(2, faces.clone());
+        assert_eq!(own.texture_descriptor.mip_level_count, 2);
+        assert_eq!(own.data.as_ref(), Some(&faces));
+
+        let mut images = Assets::<Image>::default();
+        let filtered = images.add(Image::default());
+        let mut light = bevy::light::EnvironmentMapLight {
+            diffuse_map: filtered.clone(),
+            specular_map: filtered.clone(),
+            intensity: 3.0,
+            ..default()
+        };
+        // Without levels of its own it keeps what Bevy filtered.
+        let single = cube_image(2, vec![128u8; 6 * 2 * 2 * 4]);
+        let single_handle = images.add(single.clone());
+        reflect_own_levels(&mut light, &single_handle, &single);
+        assert_eq!(light.specular_map, filtered);
+        let handle = images.add(own.clone());
+        reflect_own_levels(&mut light, &handle, &own);
+        assert_eq!(light.specular_map, handle);
+        assert_eq!((light.diffuse_map, light.intensity), (filtered, 3.0));
     }
 
     #[test]

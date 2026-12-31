@@ -392,7 +392,7 @@ fn fragment(
     let final_srgb = clamp(fogged.rgb + SWTOR_MIN_RETURN_COLOR, vec3<f32>(0.0), vec3<f32>(1.0))
         + emissive_srgb * emissive_atten;
     let spec_bloom = swtor_spec_bloom(
-        spec_light,
+        vec3<f32>(1.0),
         gloss_rgb,
         shadow_term,
         clamp(cornea_glint, 0.0, 1.0),

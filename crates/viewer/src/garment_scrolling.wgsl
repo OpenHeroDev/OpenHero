@@ -476,7 +476,7 @@ fn fragment(
         let rdotv = clamp(dot(R, V), 0.0, 1.0);
         let spec_term = pow(rdotv, gloss.a * 64.0 + 1.0);
         let spec = (spec_shadow * gloss.rgb) * spec_term * clamp(ndotl * 6.0, 0.0, 1.0);
-        spec_bloom = swtor_spec_bloom(eff_light, gloss.rgb, shadow_term, spec_term, swtor_lighting.bloom_params.zw);
+        spec_bloom = swtor_spec_bloom(vec3<f32>(1.0), gloss.rgb, shadow_term, spec_term, swtor_lighting.bloom_params.zw);
 
         let eff_ambient = select(ambient_srgb * ao, vec3<f32>(0.0), room_params.w > 0.5) + css.amb_rgb * css_ao;
         lit_srgb = clamp((shaded_diffuse + spec) * eff_light + shaded_diffuse * eff_ambient, vec3<f32>(0.0), vec3<f32>(1.0));

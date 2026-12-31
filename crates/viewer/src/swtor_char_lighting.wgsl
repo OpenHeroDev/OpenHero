@@ -426,11 +426,98 @@ fn swtor_sample_ssao(frag_coord_xy: vec2<f32>) -> f32 {
 #endif
 }
 
-/// Samples Bevy's environment cubemap (`#envmap`) using SWTOR's mip LOD
-/// `(1.0 - saturate(G.a) * gloss_mip_scale) * 7.0` and grazing Fresnel curve.
-/// Returns `vec4(env_refl_srgb, diffuse_attenuation)`.
-/// Samples Bevy's room reflection probe cubemap using SWTOR's `#envmap`
-/// reflection equation (`Eye#firstPass#envmap`, `HairC#firstPass#envmap`,
+#ifdef ENVIRONMENT_MAP
+/// How many levels the room's reflection cubemap has.
+fn swtor_environment_levels() -> u32 {
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+    let cube_idx = view_bindings::light_probes.view_cubemap_index;
+    return max(textureNumLevels(view_bindings::specular_environment_maps[cube_idx]), 1u);
+#else
+    return view_bindings::light_probes.smallest_specular_mip_level_for_view + 1u;
+#endif
+}
+
+/// One texel of the room's reflection cubemap in display (sRGB) values. `dir`
+/// points at the texel's centre on `level`.
+fn swtor_environment_texel(dir: vec3<f32>, level: f32) -> vec3<f32> {
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+    let cube_idx = view_bindings::light_probes.view_cubemap_index;
+    let linear_rgb = textureSampleLevel(
+        view_bindings::specular_environment_maps[cube_idx],
+        view_bindings::environment_map_sampler,
+        dir,
+        level,
+    ).rgb;
+#else
+    let linear_rgb = textureSampleLevel(
+        view_bindings::specular_environment_map,
+        view_bindings::environment_map_sampler,
+        dir,
+        level,
+    ).rgb;
+#endif
+    return swtor_linear_to_srgb(clamp(linear_rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+}
+
+/// One level of the room's reflection cubemap at `dir`. The four nearest
+/// texels are mixed as the display values the art stores, within one face, as
+/// the game's sampler does. The hardware would mix them in linear light, which
+/// comes out brighter wherever light and dark texels meet.
+fn swtor_environment_level(dir: vec3<f32>, level: f32) -> vec3<f32> {
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+    let cube_idx = view_bindings::light_probes.view_cubemap_index;
+    let side = f32(textureDimensions(view_bindings::specular_environment_maps[cube_idx], u32(level)).x);
+#else
+    let side = f32(textureDimensions(view_bindings::specular_environment_map, u32(level)).x);
+#endif
+    // The largest axis picks the face. The other two run across it, from -1
+    // to 1.
+    let size = abs(dir);
+    let largest = max(size.x, max(size.y, size.z));
+    let at = dir / max(largest, 1e-6);
+    var across = vec3<f32>(1.0, 0.0, 0.0);
+    var down = vec3<f32>(0.0, 1.0, 0.0);
+    if size.x >= largest {
+        across = vec3<f32>(0.0, 0.0, 1.0);
+    } else if size.y >= largest {
+        down = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let face = at * (vec3<f32>(1.0) - across - down);
+    let texel = (vec2<f32>(dot(at, across), dot(at, down)) * 0.5 + 0.5) * side - 0.5;
+    let first = floor(texel);
+    let part = texel - first;
+    let edge = vec2<f32>(side - 1.0);
+    let low = (clamp(first, vec2<f32>(0.0), edge) + 0.5) / side * 2.0 - 1.0;
+    let high = (clamp(first + 1.0, vec2<f32>(0.0), edge) + 0.5) / side * 2.0 - 1.0;
+    let top = mix(
+        swtor_environment_texel(face + across * low.x + down * low.y, level),
+        swtor_environment_texel(face + across * high.x + down * low.y, level),
+        part.x,
+    );
+    let bottom = mix(
+        swtor_environment_texel(face + across * low.x + down * high.y, level),
+        swtor_environment_texel(face + across * high.x + down * high.y, level),
+        part.x,
+    );
+    return mix(top, bottom, part.y);
+}
+
+/// The room's reflection cubemap in display values at the game's level of
+/// detail, clamped to the levels the cubemap has.
+fn swtor_character_environment(dir: vec3<f32>, raw_lod: f32) -> vec3<f32> {
+    let last = f32(swtor_environment_levels() - 1u);
+    let lod = clamp(raw_lod, 0.0, last);
+    let level = floor(lod);
+    return mix(
+        swtor_environment_level(dir, level),
+        swtor_environment_level(dir, min(level + 1.0, last)),
+        lod - level,
+    );
+}
+#endif
+
+/// Samples the room's reflection cubemap, which holds the blurred levels the
+/// game's artists stored in it, using SWTOR's `#envmap` reflection equation (`Eye#firstPass#envmap`, `HairC#firstPass#envmap`,
 /// `Garment#firstPass#envmap`).
 ///
 /// `refl_params` carries the four clamped `[0, 1]` material parameters:
@@ -458,27 +545,7 @@ fn swtor_sample_envmap_reflection(
     sample_dir.z = -sample_dir.z;
 
     let raw_lod = (1.0 - clamp(gloss.a, 0.0, 1.0) * blur) * 7.0;
-#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
-    let cube_idx = view_bindings::light_probes.view_cubemap_index;
-    let max_mip = f32(max(textureNumLevels(view_bindings::specular_environment_maps[cube_idx]), 1u) - 1u);
-    let lod = clamp(raw_lod, 0.0, max_mip);
-    let env_lin = textureSampleLevel(
-        view_bindings::specular_environment_maps[cube_idx],
-        view_bindings::environment_map_sampler,
-        sample_dir,
-        lod,
-    ).rgb;
-#else
-    let max_mip = f32(view_bindings::light_probes.smallest_specular_mip_level_for_view);
-    let lod = clamp(raw_lod, 0.0, max_mip);
-    let env_lin = textureSampleLevel(
-        view_bindings::specular_environment_map,
-        view_bindings::environment_map_sampler,
-        sample_dir,
-        lod,
-    ).rgb;
-#endif
-    let env_srgb = swtor_linear_to_srgb(clamp(env_lin, vec3<f32>(0.0), vec3<f32>(1.0)));
+    let env_srgb = swtor_character_environment(sample_dir, raw_lod);
 
     // Contrast curve: `c_luma = saturate((1 + c * (luma - 1) - c) / (1.0001 - c))`,
     // `env_col = lerp(env_srgb, c_luma, c)`.
@@ -2026,10 +2093,13 @@ fn swtor_eval_eye_local_light_one(
 // ---------------------------------------------------------------------------
 
 /// Computes SWTOR's per-material specular bloom contribution:
-/// `max(0.0, dot(vec3(0.333333), eff_light * gloss_rgb) * (shadow * spec_term - bloomParams1.z) * bloomParams1.w)`.
+/// `max(0.0, dot(vec3(0.333333), light * gloss_rgb) * (shadow * spec_term - bloomParams1.z) * bloomParams1.w)`.
+/// The game's character shaders take the gloss colour alone, so they pass a
+/// `light` of 1. The bloom pass multiplies this mask by the lit colour. Only
+/// `UberHueable` weighs the gloss by the light, as the world's shaders do.
 /// The `MINSPEC` tier writes no specular bloom.
 fn swtor_spec_bloom(
-    eff_light: vec3<f32>,
+    light: vec3<f32>,
     gloss_rgb: vec3<f32>,
     shadow: f32,
     spec_term: f32,
@@ -2038,7 +2108,7 @@ fn swtor_spec_bloom(
 #ifdef MINSPEC
     return 0.0;
 #else
-    let spec_lum = dot(vec3<f32>(0.333333, 0.333333, 0.333333), eff_light * gloss_rgb);
+    let spec_lum = dot(vec3<f32>(0.333333, 0.333333, 0.333333), light * gloss_rgb);
     return max(0.0, spec_lum * (shadow * spec_term - bloom_params_zw.x) * bloom_params_zw.y);
 #endif
 }

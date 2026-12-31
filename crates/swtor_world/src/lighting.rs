@@ -1257,9 +1257,11 @@ pub fn falloff_1d(files: &dyn Files, name: &str) -> Result<Vec<[f32; 3]>, String
         .collect())
 }
 
-/// The six faces of the cubemap a room's `environment_map` names, its first
-/// mip each, packed as one buffer in the order a cubemap is addressed
-/// (+x, -x, +y, -y, +z, -z), with the size of one face.
+/// The six faces of the cubemap a room's `environment_map` names, packed as
+/// one buffer in the order a cubemap is addressed (+x, -x, +y, -y, +z, -z),
+/// with the size of one face. Each face holds its own smaller levels right
+/// after its first one, as [`environment_levels`] counts them. The artists
+/// blurred those levels for rough surfaces to reflect.
 pub fn environment_faces(files: &dyn Files, name: &str) -> Result<(u32, Vec<u8>), String> {
     let path = art_texture(name);
     let bytes = files
@@ -1268,7 +1270,7 @@ pub fn environment_faces(files: &dyn Files, name: &str) -> Result<(u32, Vec<u8>)
     if fmt_swtor::dds::faces(&bytes)? != 6 {
         return Err(format!("{path}: not a cubemap"));
     }
-    let mut out = Vec::new();
+    let mut images = Vec::with_capacity(6);
     let mut size = 0;
     for face in 0..6 {
         let image = fmt_swtor::dds::read_face(&bytes, face)?;
@@ -1280,9 +1282,42 @@ pub fn environment_faces(files: &dyn Files, name: &str) -> Result<(u32, Vec<u8>)
         } else if size != image.width {
             return Err(format!("{path}: its faces differ in size"));
         }
+        images.push(image);
+    }
+    // A chain that stops early in one face is cut there in all of them.
+    let whole = |image: &fmt_swtor::dds::Decoded| {
+        let fits = |(i, level): &(usize, &Vec<u8>)| {
+            level.len() == level_bytes(size, *i as u32 + 1) && size >> (i + 1) > 0
+        };
+        image.mips.iter().enumerate().take_while(fits).count()
+    };
+    let lower = images.iter().map(whole).min().unwrap_or(0);
+    let mut out = Vec::with_capacity(images.len() * chain_bytes(size, lower as u32 + 1));
+    for image in &images {
         out.extend_from_slice(&image.rgba);
+        for level in &image.mips[..lower] {
+            out.extend_from_slice(level);
+        }
     }
     Ok((size, out))
+}
+
+/// The bytes of one level of a square RGBA8 face `size` texels a side.
+fn level_bytes(size: u32, level: u32) -> usize {
+    let side = (size >> level).max(1) as usize;
+    side * side * 4
+}
+
+/// The bytes of a face's first `levels` levels.
+fn chain_bytes(size: u32, levels: u32) -> usize {
+    (0..levels).map(|level| level_bytes(size, level)).sum()
+}
+
+/// How many levels each face of [`environment_faces`] holds: at least 1.
+pub fn environment_levels(size: u32, faces: &[u8]) -> u32 {
+    (1..=size.max(1).ilog2() + 1)
+        .find(|&levels| 6 * chain_bytes(size, levels) == faces.len())
+        .unwrap_or(1)
 }
 
 /// Reads a cubic 3D colour-grading LUT (`color_lookup_table`) as `(size, rgba)`
@@ -3077,9 +3112,29 @@ mod tests {
         for face in 0..6usize {
             assert_eq!(data[face * 16], face as u8 * 10, "face {face} is its own");
         }
+        assert_eq!(environment_levels(size, &data), 1);
         // A plain image is not a cubemap.
         let plain = Map::new().file("/resources/art/plain.dds", dds(2, 2, &pixels[..4], 1, 1));
         assert!(environment_faces(&plain, "art/plain").is_err());
+    }
+
+    #[test]
+    fn a_cubemap_keeps_the_levels_its_file_stores() {
+        // Each face stores its four texels and then a single darker one.
+        let mut pixels = Vec::new();
+        for face in 0..6u8 {
+            pixels.extend([[100 + face, 0, 0, 255]; 4]);
+            pixels.push([10 + face, 0, 0, 255]);
+        }
+        let files = Map::new().file("/resources/art/env.dds", dds(2, 2, &pixels, 6, 2));
+        let (size, data) = environment_faces(&files, "art/env").unwrap();
+        assert_eq!((size, data.len()), (2, 6 * 5 * 4));
+        assert_eq!(environment_levels(size, &data), 2);
+        for face in 0..6usize {
+            let own = &data[face * 20..][..20];
+            assert_eq!((own[0], own[16]), (100 + face as u8, 10 + face as u8));
+        }
+        assert_eq!(environment_levels(256, &[0; 6 * 256 * 256 * 4]), 1);
     }
 
     /// The ship's real lamps, ramp and environment map, when the install is
@@ -3115,10 +3170,13 @@ mod tests {
         let name = lighting.environment_map.as_deref().unwrap();
         let (size, faces) = environment_faces(&install, name)?;
         assert_eq!(size, 256, "the ship's cubemap is 256 texels a side");
-        assert_eq!(faces.len(), 6 * 256 * 256 * 4, "six faces, packed");
+        // Its nine levels go down to a single texel.
+        assert_eq!(environment_levels(size, &faces), 9);
+        let face = faces.len() / 6;
+        assert_eq!(face, 4 * 87_381, "six faces with their levels, packed");
         // The six faces really are different images.
-        let first = &faces[..256 * 256 * 4];
-        let second = &faces[256 * 256 * 4..2 * 256 * 256 * 4];
+        let first = &faces[..face];
+        let second = &faces[face..2 * face];
         assert_ne!(first, second, "two faces of a cubemap are not the same");
         Ok(())
     }
