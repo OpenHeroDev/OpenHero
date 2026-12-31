@@ -116,6 +116,7 @@ Record `chrFactionPackagesPrototype` (`e000e0cb7de8de3a`) defines every faction 
      2. It is a mission kill target (`mission_foe`, matching `spawner.fqn`, `encounter.fqn`, or `npc.fqn`).
      3. Its faction has a non-empty `opposing_factions` or `defended_factions` set and another opposing spawner exists within `45 m` in the area (for example, `gnarls_guard`, `mannett_point_battler`, or wildlife packs).
      4. Its spawner or encounter attaches a Hydra script that executes `Set Target`, `Use Ability`, `Execute Ability`, or `Set Faction`.
+     5. Its spawner's script stages a scene (see section 6.1 of `HYDRA-PARITY-SPEC.md`), and no mission has the player defeat it.
    - Friendly non-combatants (vendors, static quest givers, ambient citizens with no opposing factions nearby and no combat Hydra script) remain lightweight `AreaNpc` entities without `sim::Unit` overhead.
    - If `fight.kit.bar.is_empty()` for a forced or combat-eligible NPC, synthesize a fallback basic strike ability (`Melee` or `Blaster Shot` based on weapon slot) instead of returning `None`.
 2. **Fix look deduplication for combat spawners (`crates/viewer_area/src/area_stream.rs` and `crates/viewer_bodies/src/lib.rs`)**:

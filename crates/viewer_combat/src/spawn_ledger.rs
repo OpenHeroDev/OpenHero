@@ -99,6 +99,9 @@ pub enum Hold {
 pub struct SpawnLedger {
     generation: Option<u32>,
     records: HashMap<(String, String), std::sync::Arc<SpawnerRecord>>,
+    /// Where the room puts each foe, in metres, and the script of the scene
+    /// that it stages there.
+    places: HashMap<EntityId, ([f32; 3], Option<u64>)>,
     posts: HashMap<String, Post>,
     foes: HashMap<EntityId, (String, u32)>,
     /// The further ones of a spawner that keeps several alive, each with the
@@ -140,6 +143,33 @@ impl SpawnLedger {
                 )
             })
             .clone()
+    }
+
+    /// Notes where the room puts foe `who`, and the scene it stages there.
+    pub fn place(&mut self, who: EntityId, at: [f32; 3], show: Option<u64>) {
+        // Someone who was made anew takes the place over.
+        self.places.retain(|_, (place, _)| *place != at);
+        self.places.insert(who, (at, show));
+    }
+
+    /// The foe that the room puts at `at`.
+    pub fn placed_at(&self, at: [f32; 3]) -> Option<EntityId> {
+        self.places
+            .iter()
+            .find(|(_, (place, _))| *place == at)
+            .map(|(who, _)| *who)
+    }
+
+    /// Every foe that stages a scene, with the id of its script.
+    pub fn shows(&self) -> impl Iterator<Item = (EntityId, u64)> + '_ {
+        self.places
+            .iter()
+            .filter_map(|(who, (_, show))| Some((*who, (*show)?)))
+    }
+
+    /// The area the counts are for.
+    pub fn generation(&self) -> Option<u32> {
+        self.generation
     }
 
     pub fn is_copy(&self, key: &str) -> bool {

@@ -1057,6 +1057,11 @@ pub fn set_body_weapon(who: EntityId, weapon: Weapon) {
     }
 }
 
+/// The weapon `who`'s body holds, once the body has reported one.
+pub fn body_weapon(who: EntityId) -> Option<Weapon> {
+    BODY_WEAPONS.lock().ok()?.as_ref()?.get(&who).copied()
+}
+
 /// The hue of each body's weapon in `fxhuecolors.tbl`, as the bodies last saw
 /// it. The effects of a gun's shots take it.
 static BODY_HUES: std::sync::Mutex<Option<HashMap<EntityId, String>>> = std::sync::Mutex::new(None);
