@@ -68,6 +68,7 @@ pub mod spawn_ledger;
 pub mod staged_show;
 pub mod tactical;
 pub mod target_ring;
+pub mod unseen;
 
 use armory::*;
 use combat_input::*;

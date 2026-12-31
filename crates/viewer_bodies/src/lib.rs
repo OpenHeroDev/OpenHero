@@ -599,6 +599,32 @@ pub const SKIN_SLOTS: [&str; 2] = ["head", "hand"];
 /// equipment list names, which also hangs from the right hand.
 pub const WEAPON_SLOTS: [&str; 3] = ["mainhand", "offhand", "ranged"];
 
+/// Whether there is more to draw than the weapons a character holds. A
+/// character without any other mesh would be a weapon in the air.
+fn has_body(parts: &[OutfitPart]) -> bool {
+    parts.iter().any(|part| {
+        !WEAPON_SLOTS.contains(&part.slot.as_str())
+            && part.pieces.iter().any(|piece| piece.mesh.is_some())
+    })
+}
+
+/// Notes in the log that the look of `spawner` gives no body, with the slots
+/// that could not be read.
+fn note_no_body(
+    game: &mut Game,
+    spawner: &viewer::model::Spawner,
+    outfit: &viewer::appearance::Outfit,
+) {
+    let line = format!("look {}: no part of the body could be drawn", spawner.name);
+    bevy::log::warn!(
+        "{line} ({}, body {}, not found: {:?})",
+        spawner.fqn,
+        outfit.body_type,
+        outfit.unresolved
+    );
+    game.log.push(line);
+}
+
 /// A whole look read from the install, and the slots that could not be
 /// read, named rather than dropped.
 pub struct OutfitAssets {
@@ -3797,9 +3823,8 @@ pub fn dress_area_npc_cached(
             assets.parts.push(part);
         }
     }
-    if assets.parts.is_empty() {
-        game.log
-            .push(format!("look {}: no part could be drawn", spawner.name));
+    if !has_body(&assets.parts) {
+        note_no_body(game, spawner, outfit);
         return DressAreaOutcome::Failed;
     }
     let asset_hashes = collect_outfit_hashes(
@@ -4189,9 +4214,8 @@ pub fn dress_area_npc_prepared(
         }
     }
 
-    if outfit_parts.is_empty() {
-        game.log
-            .push(format!("look {}: no part could be drawn", spawner.name));
+    if !has_body(&outfit_parts) {
+        note_no_body(game, spawner, outfit);
         return DressAreaOutcome::Failed;
     }
 
@@ -5752,6 +5776,9 @@ fn dress_unit_with_inner(
     if assets.parts.is_empty() {
         say(game, format!("{who} {name}: no part could be drawn"));
         return None;
+    }
+    if !has_body(&assets.parts) {
+        say(game, format!("{who} {name}: only its weapons can be drawn"));
     }
     let parts = assets.parts.len();
     // The root only carries the sim's body id and the state tint; its own
@@ -14484,6 +14511,60 @@ mod m1_tests {
             prepared_cached.parts[1].pieces[0],
             PreparedPiece::Cached { npc_head: true, .. }
         ));
+
+        // A look of which only the weapon can be drawn is no body.
+        let mut held_only = look.clone();
+        held_only.outfit.parts.clear();
+        let only_weapon =
+            prepare_npc_geometry_with_set(&install, &held_only, set.clone(), &empty_keys);
+        assert!(!only_weapon.parts.is_empty(), "the weapon itself is there");
+        let placed_before = placed_prep.len();
+        let outcomes = world_prep.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            world.resource_scope(|world, mut materials: Mut<Assets<StandardMaterial>>| {
+                world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
+                    let mut commands = world.commands();
+                    [
+                        dress_area_npc_prepared(
+                            &mut commands,
+                            &mut game_prep,
+                            &install,
+                            &spawner_a,
+                            &held_only,
+                            only_weapon,
+                            &mut sets_prep,
+                            &mut placed_prep,
+                            &mut aliases_prep,
+                            &mut lib_prep,
+                            &mut cache_prep,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                            false,
+                        ),
+                        dress_area_npc_cached(
+                            &mut commands,
+                            &mut game_prep,
+                            &install,
+                            &viewer::talk::PrototypeCatalog::default(),
+                            &spawner_a,
+                            Some(&held_only),
+                            &mut sets_prep,
+                            &mut clip_names,
+                            &mut placed_prep,
+                            &mut aliases_prep,
+                            &mut lib_prep,
+                            &mut cache_prep,
+                            &mut meshes,
+                            &mut materials,
+                            &mut images,
+                            false,
+                        ),
+                    ]
+                })
+            })
+        });
+        assert_eq!(outcomes, [DressAreaOutcome::Failed; 2]);
+        assert_eq!(placed_prep.len(), placed_before);
 
         // 4. Verify OutfitMeshCache caches BoundCloth on synchronous calls.
         let mut sync_cache = OutfitMeshCache::default();

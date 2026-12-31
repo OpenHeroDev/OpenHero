@@ -6077,18 +6077,26 @@ pub(crate) fn gather_foe_bodies(
     strays
 }
 
+/// Whether the log may have another line of its kind at the time `now`.
+/// `next_at` is the earliest time for the next one.
+fn log_is_due(now: u64, next_at: &mut u64) -> bool {
+    // The clock starts over with a new game.
+    if now < *next_at && *next_at <= now + STRAY_LOG_MS {
+        return false;
+    }
+    *next_at = now + STRAY_LOG_MS;
+    true
+}
+
 /// Names the first of `strays` in the log, at most once in [`STRAY_LOG_MS`].
 /// `next_at` is the earliest time for the next line.
 fn log_strays(g: &Game, strays: &[StrayBody], next_at: &mut u64) {
-    let now = g.world.now;
     let Some(stray) = strays.first() else {
         return;
     };
-    // The clock starts over with a new game.
-    if now < *next_at && *next_at <= now + STRAY_LOG_MS {
+    if !log_is_due(g.world.now, next_at) {
         return;
     }
-    *next_at = now + STRAY_LOG_MS;
     let Some(unit) = g.world.unit(stray.who) else {
         return;
     };
@@ -6109,15 +6117,75 @@ fn log_strays(g: &Game, strays: &[StrayBody], next_at: &mut u64) {
     );
 }
 
+/// A foe that fell out of the area's geometry and was put back, with both
+/// places in Bevy's metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FallenFoe {
+    who: EntityId,
+    from: Vec3,
+    to: Vec3,
+}
+
+/// Puts a foe back that fell out of the area's geometry. Nothing is left below
+/// it to land on, so it would fall for ever and its unit would fight on out of
+/// sight. It goes back to where it last stood. One that never stood anywhere
+/// goes back to its post, and keeps the height that the area gave it there,
+/// because the floor under the post is what is missing.
+fn put_foe_back(
+    collision: &viewer::collision::Collision,
+    body: &viewer::collision::Body,
+    fw: &mut FoeWalk,
+    unit: &mut sim::Unit,
+) -> Option<FallenFoe> {
+    let feet = fw.motion.feet;
+    if fw.motion.grounded
+        || fw.motion.fall_distance < VOID_FALL_M
+        || !collision.nothing_below(body, feet)
+    {
+        return None;
+    }
+    let ground = fw.motion.last_ground;
+    unit.position = match ground {
+        Some(ground) => area_place(ground),
+        None => unit.brain.as_ref()?.home,
+    };
+    place_foe_body(fw, unit);
+    fw.motion.grounded = ground.is_none();
+    Some(FallenFoe {
+        who: unit.id,
+        from: area_to_bevy(feet),
+        to: to_bevy(unit.position),
+    })
+}
+
+/// Names the first of `fallen` in the log, at most once in [`STRAY_LOG_MS`].
+fn log_fallen(g: &Game, fallen: &[FallenFoe], next_at: &mut u64) {
+    let Some(foe) = fallen.first() else {
+        return;
+    };
+    if !log_is_due(g.world.now, next_at) {
+        return;
+    }
+    let name = g
+        .foe_records
+        .get(&foe.who)
+        .map_or("no name", String::as_str);
+    warn!(
+        "foes: {name} (#{}) fell out of the world at {:?} and was put back at {:?}",
+        foe.who.0, foe.from, foe.to
+    );
+}
+
 /// Takes each placed foe's step through its own capsule, so it walks on the
 /// floor and around walls instead of through them. `before` is where the units
-/// were before the sim's step.
+/// were before the sim's step. Returns those that fell out of the world.
 fn step_foe_bodies(
     world: &mut sim::World,
     walk: &mut Walk,
     before: Vec<(EntityId, [i32; 3])>,
     dt: f32,
-) {
+) -> Vec<FallenFoe> {
+    let mut fallen = Vec::new();
     let Walk {
         collision,
         body,
@@ -6160,8 +6228,10 @@ fn step_foe_bodies(
                     .is_some_and(|p| p.walk_speed < sim::ai::PATROL_RUN_SPEED.min(u.speed));
             let feet = area_to_bevy(fw.motion.feet);
             u.position = viewer::from_bevy(feet).map(|x| x.round() as i32);
+            fallen.extend(put_foe_back(collision, body, fw, u));
         }
     }
+    fallen
 }
 
 /// One sim tick: queued intents, movement, hold-to-attack, respawns.
@@ -6215,6 +6285,7 @@ pub fn step(
         mut engaged_barks,
         mut guard_busy,
         mut stray_log_at,
+        mut fallen_log_at,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
@@ -6231,6 +6302,7 @@ pub fn step(
         Local<Vec<EntityId>>,
         Local<std::collections::HashSet<EntityId>>,
         Local<bool>,
+        Local<u64>,
         Local<u64>,
     ),
 ) {
@@ -6825,7 +6897,8 @@ pub fn step(
             }
         }
     }
-    step_foe_bodies(&mut g.world, &mut walk, foes_before, time.delta_secs());
+    let fallen = step_foe_bodies(&mut g.world, &mut walk, foes_before, time.delta_secs());
+    log_fallen(g, &fallen, &mut fallen_log_at);
     let now = g.world.now;
     held_hits.sim_step(now);
     // A landing carried by a projectile shows when the projectile lands, as
@@ -8414,6 +8487,7 @@ pub fn sync(
             Without<PlaceableMarker>,
         ),
     >,
+    mut unseen: crate::unseen::UnseenCheck,
 ) {
     let g = &mut *game;
     let dt = time.delta_secs();
@@ -8587,6 +8661,13 @@ pub fn sync(
         if *vis != wanted_vis {
             *vis = wanted_vis;
         }
+    }
+    // A scene hides and moves its cast on purpose.
+    if g.talk.is_none() && !cutscene.active && creating.is_none() {
+        unseen.run(g, time.elapsed_secs(), |id| {
+            let mut all = bodies.iter();
+            all.find(|body| body.1.0 == id).map(|body| body.0)
+        });
     }
     let mut fov = 0.0;
     if let Some(screen) = creating.as_deref() {
@@ -8837,6 +8918,65 @@ mod respawn_tests {
             assert_eq!(w.unit(FOE).unwrap().position, [510, 0, 0]);
             assert!(apart(&w, &walk) < 0.02);
         }
+    }
+
+    /// A floor of 20 m by 20 m around the origin, at height 0.
+    fn floor() -> std::sync::Arc<viewer::collision::Collision> {
+        let corner = |x: f32, z: f32| fmt_swtor::math::V3::new(x, 0.0, z);
+        let (a, b) = (corner(-10.0, -10.0), corner(10.0, -10.0));
+        let (c, d) = (corner(10.0, 10.0), corner(-10.0, 10.0));
+        std::sync::Arc::new(viewer::collision::Collision::from_triangles([
+            viewer::collision::Triangle::new(a, d, c),
+            viewer::collision::Triangle::new(a, c, b),
+        ]))
+    }
+
+    /// Ticks until the foe was put back, with the number of times.
+    fn fall(w: &mut World, walk: &mut Walk, ticks: usize) -> usize {
+        (0..ticks)
+            .map(|_| {
+                let before = vec![(FOE, w.unit(FOE).unwrap().position)];
+                step_foe_bodies(w, walk, before, 0.025).len()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_foe_with_no_floor_at_its_post_stays_at_its_post() {
+        let (mut w, mut walk) = posted([5_000, 0, 300]);
+        walk.collision = floor();
+        w.units[0].brain.as_mut().unwrap().home = [5_000, 0, 300];
+        walk.foes.get_mut(&FOE).unwrap().motion = viewer::collision::Motion {
+            feet: bevy_to_area(to_bevy([5_000, 0, 300])),
+            ..Default::default()
+        };
+        // It is put back once, and does not fall again.
+        assert_eq!(fall(&mut w, &mut walk, 800), 1);
+        assert_eq!(w.unit(FOE).unwrap().position, [5_000, 0, 300]);
+        assert!(apart(&w, &walk) < 0.02);
+    }
+
+    #[test]
+    fn a_foe_that_left_the_floor_goes_back_to_where_it_stood() {
+        let (mut w, mut walk) = posted([5_000, 0, 0]);
+        walk.collision = floor();
+        let motion = &mut walk.foes.get_mut(&FOE).unwrap().motion;
+        motion.grounded = false;
+        motion.last_ground = Some(bevy_to_area(to_bevy([500, 0, 0])));
+        assert_eq!(fall(&mut w, &mut walk, 800), 1);
+        let at = w.unit(FOE).unwrap().position;
+        assert_eq!([at[0], at[1]], [500, 0]);
+        assert!(at[2].abs() <= 5, "it stands on the floor, not at {at:?}");
+        assert!(walk.foes[&FOE].motion.grounded);
+    }
+
+    #[test]
+    fn a_foe_that_falls_onto_a_floor_is_left_alone() {
+        let (mut w, mut walk) = posted([500, 0, 4_000]);
+        walk.collision = floor();
+        walk.foes.get_mut(&FOE).unwrap().motion.grounded = false;
+        assert_eq!(fall(&mut w, &mut walk, 800), 0);
+        assert!(w.unit(FOE).unwrap().position[2].abs() <= 5);
     }
 
     #[test]

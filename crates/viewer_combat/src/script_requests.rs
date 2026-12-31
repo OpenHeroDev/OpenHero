@@ -262,6 +262,11 @@ pub(crate) fn change_side(g: &mut Game, id: EntityId, hostile: bool, faction: Op
     true
 }
 
+/// Whether `entity` is a body in the cast of the conversation that plays.
+fn is_scene_body(scene: &viewer::state::CutsceneState, entity: Entity) -> bool {
+    scene.spawned_cast.iter().any(|(_, body)| *body == entity)
+}
+
 /// Has `entity` armed as a fighter on its new side. One that waits for that
 /// already keeps its place: a second turn would give it a second unit, and the
 /// first would fight on without a body.
@@ -350,12 +355,13 @@ pub fn consume_hydra_commands(
     ),
     armory: Option<Res<crate::armory::Armory>>,
     mut pending_enemies: Option<ResMut<PendingAreaEnemies>>,
-    (area_npcs, owners): (
+    (area_npcs, owners, cutscene): (
         Query<(Entity, &Transform, &Visibility), With<viewer_bodies::AreaNpc>>,
         Query<(
             Option<&viewer_bodies::NpcSpawner>,
             Option<&viewer_bodies::Body>,
         )>,
+        Option<Res<viewer::state::CutsceneState>>,
     ),
     mut active_vfx: Local<std::collections::HashMap<(String, String), Vec<Entity>>>,
     mut active_overlay: Local<Option<String>>,
@@ -853,7 +859,18 @@ pub fn consume_hydra_commands(
                             .iter()
                             .map(|(e, at, _)| (e, rank(e, at)))
                             .min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-                        if let Some((ent, _)) = nearest {
+                        // The scene takes the bodies it made itself away when
+                        // it ends, and a unit would fight on without one.
+                        let of_scene = nearest.is_some_and(|(e, _)| {
+                            owner(e).0.is_none()
+                                && cutscene
+                                    .as_deref()
+                                    .is_some_and(|scene| is_scene_body(scene, e))
+                        });
+                        if of_scene {
+                            warn!("foes: {record} has only a scene's body, so it changes no side");
+                        }
+                        if let Some((ent, _)) = nearest.filter(|_| !of_scene) {
                             // One who has a unit changes sides with it.
                             let armed = owner(ent).1.is_some_and(|body| {
                                 change_side(&mut game, body.0, is_hostile, faction_id)
@@ -941,6 +958,16 @@ pub fn consume_hydra_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_that_a_scene_made_is_known() {
+        let mut world = bevy::prelude::World::new();
+        let (own, scene_body) = (world.spawn_empty().id(), world.spawn_empty().id());
+        let mut scene = viewer::state::CutsceneState::default();
+        scene.spawned_cast.push(("npc.a".into(), scene_body));
+        assert!(is_scene_body(&scene, scene_body));
+        assert!(!is_scene_body(&scene, own));
+    }
 
     #[test]
     fn a_closed_medical_center_is_out_until_it_opens() {

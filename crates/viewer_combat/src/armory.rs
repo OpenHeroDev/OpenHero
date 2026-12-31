@@ -4350,6 +4350,9 @@ pub fn arm_area_enemies(
         && let Some((entity, spawner)) = pending.queue.pop()
     {
         turns -= 1;
+        if forget_despawned(&mut commands, pending, entity, &spawner.fqn) {
+            continue;
+        }
         let body = bodies.get(entity).ok().map(|body| body.0);
         if let Some(id) = armed_now.get(&entity).copied().or(body)
             && keep_armed(
@@ -4485,6 +4488,12 @@ pub fn arm_area_enemies(
                 || is_mission_foe
                 || has_combat_reason
                 || (stages.is_some() && !mission_target);
+            // A character that is never to be seen would be an enemy that the
+            // player cannot find. It fights only if a mission, a script or a
+            // staged scene asks for it.
+            let asked_for =
+                forced || is_mission_foe || faction_override.is_some() || stages.is_some();
+            let fights = fights && (asked_for || !is_never_seen(&armory, install, &record));
             if fights && known.is_none() {
                 let reader = armory.enemy_reader(install.clone());
                 let (record, key) = (record.clone(), cache_key.clone());
@@ -4878,6 +4887,39 @@ fn mission_foe_faction(
         None => None,
         Some(_) => factions.by_name("hostile1").map(|p| p.id),
     }
+}
+
+/// Takes an NPC off the list when its body was despawned while it waited there.
+/// A unit made for it would fight on without anything to see. A body that was
+/// made in this frame is not spawned yet, but it counts as there.
+fn forget_despawned(
+    commands: &mut Commands,
+    pending: &mut PendingAreaEnemies,
+    entity: Entity,
+    spawner: &str,
+) -> bool {
+    if commands.get_entity(entity).is_ok() {
+        return false;
+    }
+    pending.forced.remove(&entity);
+    pending.faction_overrides.remove(&entity);
+    warn!("foes: the body of {spawner} is gone, so it does not join the fight");
+    true
+}
+
+/// Whether the appearance of the character `record` is meant to be invisible.
+/// The game uses such characters as helpers, for example as the target of a
+/// boss's beam.
+fn is_never_seen(armory: &Armory, install: &tor_vfs::Install, record: &str) -> bool {
+    let appearance = armory.catalog.npp_fields_for_npc(install, record);
+    appearance.is_some_and(|fields| marks_never_seen(&fields))
+}
+
+fn marks_never_seen(appearance: &fmt_swtor::gom::fields::Fields) -> bool {
+    appearance.fields.iter().any(|field| {
+        field.id == swtor_world::catalog::NPP_IS_INVISIBLE_APPEARANCE
+            && field.value == fmt_swtor::gom::fields::Value::Bool(true)
+    })
 }
 
 /// Looks at an NPC in the queue whose body belongs to the unit `id`. If that
@@ -8010,6 +8052,48 @@ mod mission_foe_tests {
         let faction = mission_foe_faction(&table, foe.faction_id, true);
         turn_on_player(&mut foe, faction);
         assert!(world.opposes(&foe, &player) && world.opposes(&player, &foe));
+    }
+
+    #[test]
+    fn an_npc_whose_body_is_gone_is_not_armed() {
+        let mut world = bevy::prelude::World::new();
+        let stays = world.spawn_empty().id();
+        let gone = world.spawn_empty().id();
+        world.despawn(gone);
+        let mut pending = PendingAreaEnemies::default();
+        for entity in [stays, gone] {
+            pending.forced.insert(entity);
+            pending.faction_overrides.insert(entity, 1);
+        }
+        let mut commands = world.commands();
+        // One that is made in this very frame counts as there.
+        let new = commands.spawn_empty().id();
+        for entity in [stays, new] {
+            assert!(!forget_despawned(&mut commands, &mut pending, entity, "a"));
+        }
+        assert!(forget_despawned(&mut commands, &mut pending, gone, "a"));
+        assert!(pending.forced.contains(&stays) && !pending.forced.contains(&gone));
+        assert!(!pending.faction_overrides.contains_key(&gone));
+    }
+
+    #[test]
+    fn only_an_appearance_with_the_mark_is_never_seen() {
+        use fmt_swtor::gom::fields::{Field, Fields, Value};
+        let appearance = |value: Option<Value>| Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: value
+                .into_iter()
+                .map(|value| Field {
+                    id: swtor_world::catalog::NPP_IS_INVISIBLE_APPEARANCE,
+                    kind: 3,
+                    value,
+                })
+                .collect(),
+        };
+        assert!(marks_never_seen(&appearance(Some(Value::Bool(true)))));
+        assert!(!marks_never_seen(&appearance(Some(Value::Bool(false)))));
+        assert!(!marks_never_seen(&appearance(None)));
     }
 
     #[test]
