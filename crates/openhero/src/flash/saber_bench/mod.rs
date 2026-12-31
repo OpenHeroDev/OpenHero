@@ -18,10 +18,11 @@ mod tests;
 
 use std::sync::Arc;
 
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
+use openhero_state::MenuPadGate;
 use saber_parts::bench::{Act, Bench, Look, Tab};
 use saber_parts::catalog::{self, Catalog};
 use saber_parts::design::Design;
@@ -32,6 +33,7 @@ use viewer_bodies::custom_saber::{self, Blades, WornSaber};
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{GameUiFont, Overlay, built_saber, ui_theme};
+use crate::menu_focus::MenuHand;
 
 /// The window's menu ID, which is also its entry in the menu bar.
 pub(crate) const ID: &str = "openhero_saber_bench";
@@ -390,12 +392,22 @@ fn arrow(at: At, x: i32, y: i32) -> Option<Press> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Controls<'w, 's> {
     keys: Res<'w, ButtonInput<KeyCode>>,
-    mouse: Res<'w, ButtonInput<MouseButton>>,
+    hand: MenuHand<'w, 's>,
     motion: Res<'w, AccumulatedMouseMotion>,
-    wheel: Res<'w, AccumulatedMouseScroll>,
     pads: Query<'w, 's, &'static Gamepad>,
+    /// Tells when a question or another menu has the gamepad.
+    gate: Option<Res<'w, MenuPadGate>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     time: Res<'w, Time>,
+}
+
+impl Controls<'_, '_> {
+    /// The gamepads, while no menu has their presses. The window reads them
+    /// with its own code, because it has a button for every main action.
+    fn own_pads(&self) -> impl Iterator<Item = &Gamepad> {
+        let taken = self.gate.as_deref().is_some_and(|g| g.menus_had_presses());
+        self.pads.iter().filter(move |_| !taken)
+    }
 }
 
 type Pressed<'w, 's> = Query<'w, 's, (&'static Interaction, &'static Press), Changed<Interaction>>;
@@ -576,7 +588,7 @@ pub(super) fn update(
                 state.pad = false;
             }
         }
-        for pad in &controls.pads {
+        for pad in controls.own_pads() {
             for button in pad.digital().get_just_pressed() {
                 if let Some(press) = pad_press(at, *button) {
                     presses.push(press);
@@ -585,7 +597,7 @@ pub(super) fn update(
             }
         }
     }
-    if controls.mouse.just_pressed(MouseButton::Left) {
+    if controls.hand.just_pressed(MouseButton::Left) {
         state.pad = false;
     }
     let over = |cursor: Vec2| {
@@ -594,25 +606,25 @@ pub(super) fn update(
             .single()
             .is_ok_and(|(node, at)| node.contains_point(*at, cursor))
     };
-    let over_stage = window.physical_cursor_position().is_some_and(over);
-    if controls.mouse.just_pressed(MouseButton::Left) && over_stage && !clicked {
+    let over_stage = controls.hand.cursor_physical().is_some_and(over);
+    if controls.hand.just_pressed(MouseButton::Left) && over_stage && !clicked {
         state.turning = true;
     }
-    if !controls.mouse.pressed(MouseButton::Left) {
+    if !controls.hand.pressed(MouseButton::Left) {
         state.turning = false;
     }
     let mut turn = Vec2::ZERO;
     if state.turning {
         turn += controls.motion.delta * 0.01;
     }
-    for pad in &controls.pads {
+    for pad in controls.own_pads() {
         let stick = pad.right_stick();
         if stick.length() > 0.2 {
             turn += Vec2::new(stick.x, -stick.y) * 2.5 * controls.time.delta_secs();
         }
     }
     state.stage.turn(apart, turn);
-    let notch = controls.wheel.delta.y;
+    let notch = controls.hand.scroll().delta.y;
     if over_stage && notch != 0.0 {
         if apart {
             let by = if notch > 0.0 { -1 } else { 1 };
