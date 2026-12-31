@@ -6598,30 +6598,34 @@ pub fn show_area_people(
                         FOE_LOOKS_MELEE[(melee_at - 1) % FOE_LOOKS_MELEE.len()]
                     }
                 };
-                let dressed =
-                    match viewer::appearance::appearance_for_record(&install, &catalog, record) {
-                        Ok(appearance) => dress_unit(
-                            &mut commands,
-                            &mut game,
-                            &install,
-                            &catalog,
-                            &mut sets,
-                            &mut clip_names,
-                            &mut look_library,
-                            &mut meshes,
-                            &mut materials,
-                            &mut images,
-                            record,
-                            &appearance,
-                            id,
-                        ),
-                        Err(e) => {
-                            let line = format!("foe #{}: {record}: {e}", id.0);
-                            println!("{line}");
-                            game.log.push(line);
-                            None
-                        }
-                    };
+                let dressed = match viewer::appearance::appearance_for_record_seeded(
+                    &install,
+                    &catalog,
+                    record,
+                    u64::from(id.0),
+                ) {
+                    Ok(appearance) => dress_unit(
+                        &mut commands,
+                        &mut game,
+                        &install,
+                        &catalog,
+                        &mut sets,
+                        &mut clip_names,
+                        &mut look_library,
+                        &mut meshes,
+                        &mut materials,
+                        &mut images,
+                        record,
+                        &appearance,
+                        id,
+                    ),
+                    Err(e) => {
+                        let line = format!("foe #{}: {record}: {e}", id.0);
+                        println!("{line}");
+                        game.log.push(line);
+                        None
+                    }
+                };
                 if dressed.is_some() {
                     game.foe_names.insert(id, foe_label(record));
                 } else {

@@ -4107,28 +4107,32 @@ pub fn spawn_enemy(
             ..Default::default()
         },
     );
-    let dressed =
-        match viewer::appearance::appearance_for_record(install, &builder.catalog, &record) {
-            Ok(appearance) => {
-                step("read the look");
-                dress_unit(
-                    &mut commands,
-                    g,
-                    install,
-                    &builder.catalog,
-                    &mut builder.sets,
-                    &mut builder.clip_names,
-                    &mut builder.library,
-                    &mut meshes,
-                    &mut materials,
-                    &mut images,
-                    &record,
-                    &appearance,
-                    id,
-                )
-            }
-            Err(_) => None,
-        };
+    let dressed = match viewer::appearance::appearance_for_record_seeded(
+        install,
+        &builder.catalog,
+        &record,
+        u64::from(id.0),
+    ) {
+        Ok(appearance) => {
+            step("read the look");
+            dress_unit(
+                &mut commands,
+                g,
+                install,
+                &builder.catalog,
+                &mut builder.sets,
+                &mut builder.clip_names,
+                &mut builder.library,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+                &record,
+                &appearance,
+                id,
+            )
+        }
+        Err(_) => None,
+    };
     step("dress");
     if dressed.is_none() {
         g.world.units.retain(|u| u.id != id);
