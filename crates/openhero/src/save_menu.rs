@@ -15,6 +15,12 @@ use swtor_world::save::{
 use swtor_world::travel::load_travel_state;
 
 use crate::Game;
+#[cfg(feature = "flash_hud")]
+use crate::menu_focus::{MenuAct, MenuTarget, OpenWindow, TargetId};
+
+/// How many slots the window lists.
+#[cfg(feature = "flash_hud")]
+const SHOWN_SLOTS: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SaveModalMode {
@@ -34,6 +40,11 @@ pub(crate) struct SaveMenuState {
     pub drawn_scale: f32,
     pub target_char_id: Option<String>,
     pub from_char_select: bool,
+    /// What the player pressed on a gamepad and has to confirm. A click with
+    /// the mouse needs no question.
+    pub(crate) asking: Option<SaveModalBtn>,
+    /// How far the list of slots is scrolled.
+    pub(crate) scroll_y: f32,
 }
 
 impl SaveMenuState {
@@ -58,6 +69,29 @@ impl SaveMenuState {
         self.status = None;
         self.modal = Some(SaveModalMode::Load);
         self.dirty = true;
+    }
+
+    /// What a pressed button leads to. On a gamepad the buttons that overwrite
+    /// and delete ask first, because the focus stands close to them.
+    #[cfg(feature = "flash_hud")]
+    fn press(&mut self, btn: SaveModalBtn, pad: bool) -> Option<SaveModalBtn> {
+        match btn {
+            SaveModalBtn::Cancel => {
+                self.asking = None;
+                self.dirty = true;
+                None
+            }
+            SaveModalBtn::Confirm => {
+                self.dirty = true;
+                self.asking.take()
+            }
+            SaveModalBtn::Overwrite(_) | SaveModalBtn::Delete(_) if pad => {
+                self.asking = Some(btn);
+                self.dirty = true;
+                None
+            }
+            btn => Some(btn),
+        }
     }
 
     #[allow(dead_code)]
@@ -85,12 +119,61 @@ impl SaveMenuState {
 #[derive(Component)]
 pub(crate) struct SaveModalRoot;
 
-#[derive(Component, Clone)]
+#[derive(Component, Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SaveModalBtn {
     NewSave,
     Overwrite(String),
     Load(String),
     Delete(String),
+    /// Does what the question asks about.
+    Confirm,
+    /// Leaves the question, and nothing happens.
+    Cancel,
+}
+
+#[cfg(feature = "flash_hud")]
+impl SaveModalBtn {
+    fn verb(&self) -> &'static str {
+        match self {
+            Self::NewSave => "New save",
+            Self::Overwrite(_) => "Overwrite",
+            Self::Load(_) => "Load",
+            Self::Delete(_) => "Delete",
+            Self::Confirm => "Yes",
+            Self::Cancel => "Cancel",
+        }
+    }
+
+    /// The button for the menu focus. `window` is the window it is in, or the
+    /// question.
+    fn target(&self, window: &str) -> MenuTarget {
+        let (id, list) = match self {
+            Self::NewSave => (TargetId::from("new_save"), "new_save"),
+            Self::Overwrite(slot) => (TargetId::of("overwrite", slot), "slots"),
+            Self::Load(slot) => (TargetId::of("load", slot), "slots"),
+            Self::Delete(slot) => (TargetId::of("delete", slot), "delete"),
+            Self::Confirm => (TargetId::from("confirm"), "answers"),
+            Self::Cancel => (TargetId::from("cancel"), "answers"),
+        };
+        MenuTarget::new(window, id).in_list(list).click(self.verb())
+    }
+}
+
+/// What the player is asked before a gamepad overwrites or deletes a save.
+#[cfg(feature = "flash_hud")]
+fn question_text(asking: &SaveModalBtn, slots: &[SaveSlotMeta]) -> String {
+    let (SaveModalBtn::Overwrite(id) | SaveModalBtn::Delete(id)) = asking else {
+        return String::new();
+    };
+    let label = slots.iter().find(|s| s.slot_id == *id);
+    let label = label.map_or("this save", |s| s.label.as_str());
+    if matches!(asking, SaveModalBtn::Delete(_)) {
+        format!("Do you want to delete \"{label}\"? You cannot bring a deleted save back.")
+    } else {
+        format!(
+            "Do you want to overwrite \"{label}\"? The game as it is now takes the place of the old save, and you cannot bring the old save back."
+        )
+    }
 }
 
 fn active_char_id() -> String {
@@ -235,6 +318,7 @@ pub(crate) fn update_ui(
     font: Option<Res<crate::flash::GameUiFont>>,
     mut rust_frames: ResMut<crate::flash::window_frame::RustWindowFrames>,
     ui_scale: Res<UiScale>,
+    mut pad: SaveMenuPad,
 ) {
     use crate::flash::custom_menus::{LOAD_GAME_ID, SAVE_GAME_ID, SAVE_MENU_SIZE};
     use crate::flash::docks::{modern_window_dock_frac, panel_content_scale};
@@ -272,6 +356,10 @@ pub(crate) fn update_ui(
             state.was_open = false;
             state.dirty = false;
         }
+        state.asking = None;
+        pad.menus.set_above(SAVE_GAME_ID, None);
+        pad.menus.set_above(LOAD_GAME_ID, None);
+        pad.menus.clear();
         for (_, _, mut vis, _) in &mut modal_q {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
@@ -303,6 +391,8 @@ pub(crate) fn update_ui(
         }
         state.status = None;
         state.modal = Some(mode);
+        state.asking = None;
+        state.scroll_y = 0.0;
         state.was_open = true;
         state.dirty = true;
     }
@@ -318,6 +408,9 @@ pub(crate) fn update_ui(
         .flatten();
     let Some(place) = dock else {
         state.modal_rect = None;
+        state.asking = None;
+        pad.menus.set_above(menu_id, None);
+        pad.menus.clear();
         for (_, _, mut vis, _) in &mut modal_q {
             if *vis != Visibility::Hidden {
                 *vis = Visibility::Hidden;
@@ -326,14 +419,32 @@ pub(crate) fn update_ui(
         return;
     };
 
+    // B at the question is its Cancel button.
+    for press in pad.menus.presses(menu_id) {
+        if press.act == MenuAct::Close && !press.is_for(menu_id) {
+            state.press(SaveModalBtn::Cancel, true);
+        }
+    }
+    for (_, by) in pad.menus.into_view(menu_id) {
+        if let Ok((mut scroll, node)) = pad.list.single_mut() {
+            scroll.y = crate::flash::window_frame::scrolled_into_view(scroll.y, by.y, node);
+            state.scroll_y = scroll.y;
+        }
+    }
+
     // Handle modal button clicks
     let mut close_all = false;
+    let mut presses = Vec::new();
     for (interaction, btn) in &modal_btns {
-        if *interaction != Interaction::Pressed {
-            continue;
+        if *interaction == Interaction::Pressed {
+            crate::ui_sound::request("play_gui_interface_buttonclick");
+            presses.extend(state.press(btn.clone(), pad.menus.is_pad()));
         }
-        crate::ui_sound::request("play_gui_interface_buttonclick");
+    }
+    for btn in &presses {
         match btn {
+            // These two are about the question itself.
+            SaveModalBtn::Confirm | SaveModalBtn::Cancel => {}
             SaveModalBtn::NewSave => {
                 let now = now_unix_secs();
                 let slot_id = format!("slot_{now}");
@@ -510,31 +621,53 @@ pub(crate) fn update_ui(
         let was_hidden = *vis == Visibility::Hidden;
         *vis = Visibility::Visible;
         if was_hidden || state.dirty {
-            rebuild_modal_ui(
-                &mut commands,
-                modal_entity,
-                mode,
-                &state.slots,
-                state.status.as_deref(),
-                ui_font,
-                scale,
-            );
+            rebuild_modal_ui(&mut commands, modal_entity, mode, &state, ui_font, scale);
             state.dirty = false;
         }
     }
+    let question = question_id(menu_id);
+    let question = state
+        .asking
+        .as_ref()
+        .map(|_| OpenWindow::question(&question));
+    pad.menus.set_above(menu_id, question);
 }
+
+/// The name of the question above the Save Game or the Load Game window.
+#[cfg(feature = "flash_hud")]
+fn question_id(menu_id: &str) -> String {
+    format!("{menu_id}/question")
+}
+
+/// The slot list and the shared menu focus.
+#[cfg(feature = "flash_hud")]
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct SaveMenuPad<'w, 's> {
+    menus: crate::flash::window_frame::FrameMenus<'w, 's>,
+    list: Query<'w, 's, (&'static mut ScrollPosition, &'static ComputedNode), With<SaveSlotList>>,
+}
+
+#[cfg(feature = "flash_hud")]
+#[derive(Component)]
+pub(crate) struct SaveSlotList;
 
 #[cfg(feature = "flash_hud")]
 fn rebuild_modal_ui(
     commands: &mut Commands,
     root: Entity,
     mode: SaveModalMode,
-    slots: &[SaveSlotMeta],
-    status: Option<&str>,
+    state: &SaveMenuState,
     font: Option<Handle<Font>>,
     scale: f32,
 ) {
+    use crate::flash::custom_menus::{LOAD_GAME_ID, SAVE_GAME_ID};
     use crate::flash::ui_theme::{self, ButtonKind};
+
+    let slots = state.slots.as_slice();
+    let menu_id = match mode {
+        SaveModalMode::Save => SAVE_GAME_ID,
+        SaveModalMode::Load => LOAD_GAME_ID,
+    };
 
     let (primary_bg, primary_border, primary_text) =
         ui_theme::button_colors(ButtonKind::Primary, true);
@@ -542,7 +675,7 @@ fn rebuild_modal_ui(
 
     commands.entity(root).despawn_children();
     commands.entity(root).with_children(|parent| {
-        if let Some(msg) = status {
+        if let Some(msg) = state.status.as_deref() {
             let status_color = if msg.contains("failed") {
                 ui_theme::TEXT_DANGER
             } else if msg.starts_with("Saved") || msg.starts_with("Overwrote") {
@@ -582,15 +715,19 @@ fn rebuild_modal_ui(
 
         // Slot list
         parent
-            .spawn(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(5.0 * scale),
-                width: Val::Percent(100.0),
-                flex_grow: 1.0,
-                min_height: Val::Px(0.0),
-                overflow: Overflow::scroll_y(),
-                ..default()
-            })
+            .spawn((
+                SaveSlotList,
+                ScrollPosition(Vec2::new(0.0, state.scroll_y)),
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(5.0 * scale),
+                    width: Val::Percent(100.0),
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+            ))
             .with_children(|list| {
                 if slots.is_empty() {
                     list.spawn((
@@ -600,7 +737,7 @@ fn rebuild_modal_ui(
                     ));
                     return;
                 }
-                for slot in slots.iter().take(12) {
+                for (n, slot) in slots.iter().take(SHOWN_SLOTS).enumerate() {
                     list.spawn((
                         Node {
                             flex_direction: FlexDirection::Row,
@@ -652,8 +789,14 @@ fn rebuild_modal_ui(
                                 ("Load", SaveModalBtn::Load(slot.slot_id.clone()))
                             }
                         };
+                        let target = primary_action.target(menu_id);
                         row.spawn((
                             Button,
+                            if n == 0 && mode == SaveModalMode::Load {
+                                target.first()
+                            } else {
+                                target
+                            },
                             primary_action,
                             Node {
                                 padding: UiRect::axes(Val::Px(9.0 * scale), Val::Px(4.0 * scale)),
@@ -673,9 +816,11 @@ fn rebuild_modal_ui(
                             ));
                         });
 
+                        let delete = SaveModalBtn::Delete(slot.slot_id.clone());
                         row.spawn((
                             Button,
-                            SaveModalBtn::Delete(slot.slot_id.clone()),
+                            delete.target(menu_id),
+                            delete,
                             Node {
                                 padding: UiRect::axes(Val::Px(7.0 * scale), Val::Px(4.0 * scale)),
                                 border: UiRect::all(Val::Px(1.0)),
@@ -702,6 +847,7 @@ fn rebuild_modal_ui(
                 .spawn((
                     Button,
                     SaveModalBtn::NewSave,
+                    SaveModalBtn::NewSave.target(menu_id).first(),
                     Node {
                         width: Val::Percent(100.0),
                         justify_content: JustifyContent::Center,
@@ -723,6 +869,78 @@ fn rebuild_modal_ui(
                         ui_theme::text_font(font.as_ref(), 13.0 * scale),
                         TextColor(primary_text),
                     ));
+                });
+        }
+
+        if let Some(asking) = &state.asking {
+            let question = question_id(menu_id);
+            // It covers the whole window, so that nothing behind it is pressed.
+            parent
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(14.0 * scale),
+                        padding: UiRect::all(Val::Px(20.0 * scale)),
+                        ..default()
+                    },
+                    Interaction::default(),
+                    bevy::ui::FocusPolicy::Block,
+                    BackgroundColor(ui_theme::PANEL_BG.with_alpha(0.97)),
+                ))
+                .with_children(|ask| {
+                    ask.spawn((
+                        Text::new(question_text(asking, slots)),
+                        ui_theme::text_font(font.as_ref(), 12.5 * scale),
+                        TextColor(ui_theme::TEXT_HEADER_GOLD),
+                    ));
+                    ask.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(12.0 * scale),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        // Cancel is the safe answer, so the focus starts there.
+                        for (btn, label, kind) in [
+                            (SaveModalBtn::Cancel, "Cancel", ButtonKind::Secondary),
+                            (SaveModalBtn::Confirm, asking.verb(), ButtonKind::Danger),
+                        ] {
+                            let (bg, border, text) = ui_theme::button_colors(kind, true);
+                            let target = btn.target(&question).click(label);
+                            row.spawn((
+                                Button,
+                                if btn == SaveModalBtn::Cancel {
+                                    target.first()
+                                } else {
+                                    target
+                                },
+                                btn,
+                                Node {
+                                    padding: UiRect::axes(
+                                        Val::Px(14.0 * scale),
+                                        Val::Px(6.0 * scale),
+                                    ),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: ui_theme::radius(ui_theme::RADIUS_SM * scale),
+                                    ..default()
+                                },
+                                BackgroundColor(bg),
+                                ui_theme::button_gradient(kind),
+                                BorderColor::all(border),
+                            ))
+                            .with_child((
+                                Text::new(label),
+                                ui_theme::text_font(font.as_ref(), 12.0 * scale),
+                                TextColor(text),
+                            ));
+                        }
+                    });
                 });
         }
     });
@@ -943,5 +1161,83 @@ mod tests {
         assert!(s.close_modal());
         assert!(s.modal.is_none());
         assert!(!s.pointer_over(0.45, 0.45));
+    }
+
+    #[cfg(feature = "flash_hud")]
+    fn slot(id: &str) -> SaveSlotMeta {
+        SaveSlotMeta {
+            slot_id: id.to_string(),
+            label: format!("Save {id}"),
+            saved_at: 1_700_000_100,
+            area_id: "1".to_string(),
+            area_name: "Tython".to_string(),
+            pos: [0.0; 3],
+            yaw: 0.0,
+            level: 10,
+            xp: 0,
+            credits: 0,
+        }
+    }
+
+    #[cfg(feature = "flash_hud")]
+    #[test]
+    fn a_gamepad_is_asked_before_a_save_is_lost() {
+        let mut s = SaveMenuState::default();
+        let delete = SaveModalBtn::Delete("a".into());
+        // The mouse has never been asked.
+        assert_eq!(s.press(delete.clone(), false), Some(delete.clone()));
+        assert_eq!(s.press(delete.clone(), true), None);
+        assert_eq!(s.asking, Some(delete.clone()));
+        assert_eq!(s.press(SaveModalBtn::Cancel, true), None);
+        assert_eq!(s.asking, None);
+        // Nothing is left to confirm.
+        assert_eq!(s.press(SaveModalBtn::Confirm, true), None);
+        let overwrite = SaveModalBtn::Overwrite("a".into());
+        assert_eq!(s.press(overwrite.clone(), true), None);
+        assert_eq!(s.press(SaveModalBtn::Confirm, true), Some(overwrite));
+        assert_eq!(s.asking, None);
+        let load = SaveModalBtn::Load("a".into());
+        assert_eq!(s.press(load.clone(), true), Some(load));
+    }
+
+    #[cfg(feature = "flash_hud")]
+    #[test]
+    fn the_dpad_reaches_every_save_and_the_question_starts_on_cancel() {
+        use crate::flash::custom_menus::{LOAD_GAME_ID, SAVE_GAME_ID};
+        use crate::flash::window_frame::pad_tests::{assert_all_reached, laid_out};
+
+        for (mode, window, first) in [
+            (SaveModalMode::Save, SAVE_GAME_ID, "new_save"),
+            (SaveModalMode::Load, LOAD_GAME_ID, "load/0"),
+        ] {
+            for asking in [None, Some(SaveModalBtn::Delete("1".into()))] {
+                let state = SaveMenuState {
+                    modal: Some(mode),
+                    slots: (0..9).map(|n| slot(&n.to_string())).collect(),
+                    asking: asking.clone(),
+                    ..default()
+                };
+                let parts = laid_out(UVec2::new(700, 460), |commands| {
+                    let root = commands
+                        .spawn(Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(8.0),
+                            padding: UiRect::all(Val::Px(12.0)),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        })
+                        .id();
+                    rebuild_modal_ui(commands, root, mode, &state, None, 1.0);
+                });
+                let (window, first) = match asking {
+                    None => (window.to_string(), first),
+                    Some(_) => (question_id(window), "cancel"),
+                };
+                let start = assert_all_reached(&window, &window, &parts);
+                assert_eq!(start, Some(TargetId::from(first)));
+            }
+        }
     }
 }
