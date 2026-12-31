@@ -526,6 +526,14 @@ The settings button of `bwaui_character_select` wakes the movie's own Preference
 
 A layout profile chosen there is kept until the in-game HUD starts, because character select has no layout of its own to show.
 
+## Windows on a small screen
+
+SWTOR draws an interface unit at `min(width / 1920, height / 1080)` pixels, and never at more than 1. That is 0.667 on a 1280 by 800 screen. At the player's normal interface scale, the host raises windows that the player opens and closes to 0.8 where they fit. These are the panel windows, such as the mission log, and the windows that `LayoutManager` lists as movable.
+
+The host wraps `scaleWindow` of the edge, centre, and left or right window managers. After the movie's own function has run, the host gives the window a scale of its own with `setWindowScale`. That scale is `0.8 / shrink`, but no more than what keeps the window's measured size on the screen, and never less than 1. `window_raise` holds the rule. On a 1280 by 800 screen, the mission log (985 units high) reaches 0.8 and the quick travel window (1080 units high) reaches 0.74. A display scale above 1 counts as part of the shrink, because it already enlarges the text.
+
+The profile's `GlobalScale` stays as the player set it. Raising it to give 0.8 for the whole HUD would leave a 1280 by 800 screen 1600 units of width, and the default place of the target's cast bar would then reach into the minimap. The galaxy map, the macrobinoculars and SWTOR's own Preferences window work out their size from the screen, so they are left alone. The list of an open drop-down is drawn at the interface scale, so it is slightly smaller than the raised window it belongs to.
+
 ## Interface sounds
 
 Every interface movie plays its sounds through one shared class, `as.UI.Utility.GUISoundEvents`. That class maps 162 constants, such as `GUI_INTERFACE_SOUND_BUTTONCLICK`, to Wwise event names, such as `play_gui_interface_buttonclick`. A component asks for a sound with `playSound`, `dispatchSound`, `dispatchEventAndSound`, `m_openSoundId` or `m_closeSoundId`. All of these end in one call, `ExternalInterface.call("cmdPlaySound", eventName)`.

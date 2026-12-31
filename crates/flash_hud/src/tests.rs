@@ -9,6 +9,94 @@ fn counts_are_grouped_by_thousands() {
     assert_eq!(group_thousands(-1234567.0), "-1,234,567");
 }
 
+/// SWTOR's own shrink for a stage, and a window's size in pixels there.
+fn shrunk(stage: (f64, f64), units: (f64, f64)) -> (f64, (f64, f64)) {
+    let shrink = (stage.0 / 1920.0).min(stage.1 / 1080.0).min(1.0);
+    (shrink, (units.0 * shrink, units.1 * shrink))
+}
+
+#[test]
+fn windows_stay_readable_on_a_steam_deck() {
+    use ruffle_core::external::window_raise;
+    let deck = (1280.0, 800.0);
+    // The mission log and the codex reach four fifths of SWTOR's full size.
+    for units in [(1387.0, 985.0), (1430.0, 894.0), (510.0, 790.0)] {
+        let (shrink, window) = shrunk(deck, units);
+        let total = shrink * window_raise(deck, 1.0, window);
+        assert!((total - 0.8).abs() < 1e-9, "{units:?} at {total}");
+    }
+    // Quick travel and the taxi map are as tall as the screen allows.
+    let (shrink, window) = shrunk(deck, (1058.0, 1080.0));
+    let total = shrink * window_raise(deck, 1.0, window);
+    assert!((total - 800.0 / 1080.0).abs() < 1e-9, "{total}");
+}
+
+#[test]
+fn a_raised_window_never_leaves_the_screen() {
+    use ruffle_core::external::window_raise;
+    for stage in [(1280.0, 720.0), (1280.0, 800.0), (1366.0, 768.0)] {
+        // The player's own interface scale, up to its largest setting.
+        for player in [0.5, 1.0, 1.5] {
+            for units in [(1387.0, 985.0), (1580.0, 1045.0), (743.0, 1198.0)] {
+                let (_, (w, h)) = shrunk(stage, (units.0 * player, units.1 * player));
+                let raise = window_raise(stage, 1.0, (w, h));
+                assert!(raise >= 1.0);
+                let fits = w * raise <= stage.0 + 1e-6 && h * raise <= stage.1 + 1e-6;
+                assert!(fits || raise == 1.0, "{units:?} on {stage:?} at {player}");
+            }
+        }
+    }
+}
+
+#[test]
+fn windows_keep_their_size_on_larger_screens() {
+    use ruffle_core::external::window_raise;
+    let log = (1387.0, 985.0);
+    for stage in [(1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1440.0)] {
+        assert_eq!(window_raise(stage, 1.0, shrunk(stage, log).1), 1.0);
+    }
+    // 2560 by 1600 pixels at twice the size has the Deck's room, but not its
+    // small text.
+    let dense = (1280.0, 800.0);
+    assert_eq!(window_raise(dense, 2.0, shrunk(dense, log).1), 1.0);
+    // Nothing is known of a window that has not loaded.
+    for size in [(0.0, 0.0), (f64::NAN, 300.0)] {
+        assert_eq!(window_raise(dense, 1.0, size), 1.0);
+    }
+}
+
+/// The mission log is raised in the movie itself, and the player's own
+/// interface scale stays as it was.
+#[test]
+#[ignore]
+fn live_the_mission_log_is_raised_on_a_steam_deck() {
+    let root = tor_vfs::Install::find().expect("no SWTOR install found");
+    let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+    let mut hud = FlashHud::new(install, 1280, 800).expect("boot FlashHud");
+    let dt = std::time::Duration::from_secs_f64(1.0 / 30.0);
+    for _ in 0..200 {
+        hud.tick(dt);
+        if matches!(hud.stage(), Stage::Ready) {
+            break;
+        }
+    }
+    let utility = "_global.as.UI.Utility.ScreenLayoutUtility";
+    let scale = hud.get(utility, "m_globalUIScale");
+    hud.invoke("onChangedMissionLogEnabled", vec![Value::Bool(true)]);
+    for _ in 0..120 {
+        hud.tick(dt);
+        std::thread::sleep(dt);
+    }
+    let log = "_global.as.Loader.MainHudLoader.m_mainHudInstance._newWindows.LogWindow";
+    let raised = hud.get(log, "_ohRaised");
+    println!(
+        "raised {raised:?}, window scale {:?}, interface scale {scale:?}",
+        hud.get(log, "m_windowScale")
+    );
+    assert!(raised.is_some_and(|r| r.contains("true")));
+    assert_eq!(hud.get(utility, "m_globalUIScale"), scale);
+}
+
 #[test]
 #[ignore]
 fn dump_prefs_tree() {

@@ -1758,6 +1758,7 @@ impl FlashHud {
                     let mut ready_now = already_ready;
                     player.mutate_with_update_context(|ctx| {
                         ruffle_core::external::install_localize_with_tokens(ctx);
+                        ruffle_core::external::install_readable_windows(ctx);
                         if ruffle_core::external::bind_root_host_functions(ctx) && !already_ready {
                             ready_now = ruffle_core::external::invoke_custom_functions_ready(ctx);
                         }

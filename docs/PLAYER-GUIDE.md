@@ -258,6 +258,14 @@ game's controller settings in Steam and set one of them to Left Mouse Click. A
 tap on the screen should also work as a left click, but this has not been tried
 on a Steam Deck yet.
 
+The game shrinks its interface to fit a small screen. On a Steam Deck that made
+the text of windows hard to read. Windows that you open and close, such as the
+mission log, the map and a vendor's window, are now drawn up to 20% larger there.
+A window never grows past the edges of the screen, so the tallest ones grow less.
+The action bars, the chat, the tooltips and the character frames keep their size,
+because a larger HUD would make some of its parts cover each other. The HUD scale
+setting in Preferences changes the size of those parts.
+
 ## Missions and the world
 
 These follow SWTOR, with a few differences.

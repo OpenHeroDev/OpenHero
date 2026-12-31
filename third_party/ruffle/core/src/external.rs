@@ -2073,6 +2073,170 @@ pub fn install_char_select_preferences(context: &mut UpdateContext<'_>) -> bool 
     bar.set(key, Avm1Value::Object(cb), &mut activation).is_ok()
 }
 
+/// The least size, in screen pixels for each interface unit, at which the text
+/// of SWTOR's windows stays easy to read.
+const READABLE_SCALE: f64 = 0.8;
+
+/// How much larger than SWTOR's own size a window is drawn, so that its text
+/// can be read on a small screen.
+///
+/// SWTOR shrinks its interface by the screen's size compared with 1920 by
+/// 1080. This gives back what the shrink takes below [`READABLE_SCALE`], but
+/// never more than keeps the whole window on the screen. It is 1 on every
+/// screen of 1536 by 864 pixels or more.
+///
+/// `stage` is the screen and `window` is the window at SWTOR's own size, both
+/// in logical pixels. `scale_factor` is the display's pixels for each of those.
+pub fn window_raise(stage: (f64, f64), scale_factor: f64, window: (f64, f64)) -> f64 {
+    // The comparisons are false for a number that is not one.
+    let sized = |(w, h): (f64, f64)| w > 0.0 && h > 0.0;
+    if !sized(stage) || !sized(window) {
+        return 1.0;
+    }
+    let shrink = (stage.0 / 1920.0).min(stage.1 / 1080.0).min(1.0) * scale_factor.max(1.0);
+    let fits = (stage.0 / window.0).min(stage.1 / window.1);
+    (READABLE_SCALE / shrink).min(fits).max(1.0)
+}
+
+/// Movable windows that work out their own size from the screen.
+const SCREEN_SIZED_WINDOWS: [&str; 3] = [
+    "GalaxyMapWindow",
+    "MacrobinocularsWindow",
+    "PreferencesWindow",
+];
+
+/// Whether this is one of the windows a player opens and closes, such as the
+/// mission log or a vendor's. The parts of the HUD are not.
+fn is_opened_window<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    window: Avm1Object<'gc>,
+) -> bool {
+    let panel_key = AvmString::new_utf8(activation.gc(), "_ohWindowKey");
+    if matches!(window.get(panel_key, activation), Ok(Avm1Value::String(_))) {
+        return true;
+    }
+    let Some(layouts) = avm1_object_at_path(
+        activation,
+        "as.UI.Window.LayoutManager.LayoutManager.m_layoutManager.m_movableWindowLayouts",
+    ) else {
+        return false;
+    };
+    for key in layouts.get_keys(activation, false) {
+        let Some(layout) = layouts
+            .get(key, activation)
+            .ok()
+            .and_then(|v| v.as_object(activation))
+        else {
+            continue;
+        };
+        if avm1_get_obj(activation, layout, "m_window")
+            .is_some_and(|w| Avm1Object::ptr_eq(w, window))
+        {
+            let name = key.to_utf8_lossy();
+            return !SCREEN_SIZED_WINDOWS.contains(&name.as_ref());
+        }
+    }
+    false
+}
+
+/// `scaleWindow` of SWTOR's window managers, which they call each time they lay
+/// a window out. It runs the movie's own function, then sets the window's own
+/// scale to [`window_raise`]. The player's interface scale is not touched.
+fn scale_window_readably<'gc>(
+    activation: &mut Avm1Activation<'_, 'gc>,
+    this: Avm1Object<'gc>,
+    args: &[Avm1Value<'gc>],
+) -> Result<Avm1Value<'gc>, Avm1Error<'gc>> {
+    let special = crate::avm1::ExecutionReason::Special;
+    let original = AvmString::new_utf8(activation.gc(), "_ohScaleWindow");
+    let result = this.call_method(original, args, activation, special)?;
+    // The manager of the centred windows has one window and passes none.
+    let window = match args.first().and_then(|v| v.as_object(activation)) {
+        Some(window) => window,
+        None => match avm1_get_obj(activation, this, "m_openWindow") {
+            Some(window) => window,
+            None => return Ok(result),
+        },
+    };
+    let (width, height) = activation.context.stage.stage_size();
+    let stage = (f64::from(width), f64::from(height));
+    let scale_factor = activation
+        .context
+        .renderer
+        .viewport_dimensions()
+        .scale_factor;
+    let raised_key = AvmString::new_utf8(activation.gc(), "_ohRaised");
+    let raised = matches!(
+        window.get(raised_key, activation),
+        Ok(Avm1Value::Bool(true))
+    );
+    // The smallest window there is tells whether this screen needs any of it.
+    let small_screen = window_raise(stage, scale_factor, (1.0, 1.0)) > 1.0;
+    if !raised && (!small_screen || !is_opened_window(activation, window)) {
+        return Ok(result);
+    }
+    let set_scale = AvmString::new_utf8(activation.gc(), "setWindowScale");
+    window.call_method(set_scale, &[Avm1Value::Number(1.0)], activation, special)?;
+    // A docked window already takes the scale of the one it hangs from.
+    let docked = avm1_get_obj(activation, window, "m_windowDockedTo").is_some();
+    let raise = if small_screen && !docked {
+        let mut size = [0.0; 2];
+        for (side, name) in size.iter_mut().zip(["getWidth", "getHeight"]) {
+            let name = AvmString::new_utf8(activation.gc(), name);
+            *side = window
+                .call_method(name, &[], activation, special)?
+                .coerce_to_f64(activation)?;
+        }
+        window_raise(stage, scale_factor, (size[0], size[1]))
+    } else {
+        1.0
+    };
+    if raise > 1.0 {
+        window.call_method(set_scale, &[Avm1Value::Number(raise)], activation, special)?;
+    }
+    window.set(raised_key, Avm1Value::Bool(raise > 1.0), activation)?;
+    Ok(result)
+}
+
+/// Have SWTOR's window managers keep windows readable on a small screen.
+/// Calling it again changes nothing.
+pub fn install_readable_windows(context: &mut UpdateContext<'_>) {
+    let Some(base_clip) = context.stage.root_clip() else {
+        return;
+    };
+    let mut activation = Avm1Activation::from_nothing(
+        context,
+        Avm1ActivationIdentifier::root("[InstallReadableWindows]"),
+        base_clip,
+    );
+    let scale_key = AvmString::new_utf8(activation.gc(), "scaleWindow");
+    let original_key = AvmString::new_utf8(activation.gc(), "_ohScaleWindow");
+    let fn_key = AvmString::new_utf8(activation.gc(), "Function");
+    let fn_proto = activation.resolve_prototype([fn_key]);
+    for manager in ["EdgeAnchor", "CenterAnchor", "LeftOrRightAnchor"] {
+        let path = format!("as.UI.Window.WindowManager.WindowManager{manager}.prototype");
+        let Some(proto) = avm1_object_at_path(&mut activation, &path) else {
+            continue;
+        };
+        if proto.has_own_property(&mut activation, original_key)
+            || !proto.has_own_property(&mut activation, scale_key)
+        {
+            continue;
+        }
+        let Ok(original) = proto.get(scale_key, &mut activation) else {
+            continue;
+        };
+        let cb = crate::avm1::FunctionObject::native(scale_window_readably).build(
+            activation.strings(),
+            fn_proto,
+            None,
+        );
+        if proto.set(original_key, original, &mut activation).is_ok() {
+            let _ = proto.set(scale_key, Avm1Value::Object(cb), &mut activation);
+        }
+    }
+}
+
 /// Invoke `_root.onCustomFunctionsReady()` if ActionScript has defined it.
 /// Returns `true` when the callback existed and was invoked.
 pub fn invoke_custom_functions_ready(context: &mut UpdateContext<'_>) -> bool {
