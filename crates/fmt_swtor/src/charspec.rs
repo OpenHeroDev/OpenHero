@@ -1,5 +1,9 @@
 //! Character specification files (`! Character Specification for <name>`).
 //!
+//! The specifications of doors, ships and other objects can say `Mag
+//! Specification` instead. Some have no such line and start with a section
+//! that has no name (`[]`).
+//!
 //! These text files name a body's `.dyc` model, animation folder, animation
 //! metadata XMLs, Morpheme library (`.mph`), cue list (`.amx`), and the four
 //! movement speeds.
@@ -13,6 +17,8 @@ pub use crate::rules::{DynamicCharacterSpec, parse_dyc_spec};
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CharacterSpec {
     /// Skeleton or spec name from the `! Character Specification for ...` header.
+    /// A file without that line has the skeleton of its model: `lift.dyc` goes
+    /// with `lift_skeleton`, as in every file that has the line.
     pub skeleton: String,
     pub model: Option<String>,
     pub behavior: Option<String>,
@@ -156,30 +162,38 @@ pub fn read(bytes: &[u8]) -> Result<CharacterSpec, String> {
 
 /// Parses a character specification from text.
 pub fn parse(text: &str) -> Result<CharacterSpec, String> {
-    let mut lines = text.lines();
-    let mut skeleton = None;
-    for raw in lines.by_ref() {
-        let line = raw.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('!') {
-            if let Some(name) = rest.trim().strip_prefix("Character Specification for") {
-                skeleton = Some(name.trim().to_string());
-                break;
-            }
-            continue;
-        }
-        break;
-    }
-    let skeleton = skeleton.ok_or_else(|| "not a character specification".to_string())?;
+    const TITLES: [&str; 2] = ["Character Specification for", "Mag Specification for"];
+    let title = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map_while(|line| line.strip_prefix('!'))
+        .find_map(|rest| {
+            let rest = rest.trim();
+            TITLES.iter().find_map(|title| rest.strip_prefix(title))
+        });
+    let untitled = || {
+        let first = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+        let model = text.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "Model").then(|| value.trim())
+        })?;
+        let name = model.rsplit(['/', '\\']).next()?;
+        let (stem, kind) = name.rsplit_once('.')?;
+        (first == "[]" && !stem.is_empty() && kind.eq_ignore_ascii_case("dyc"))
+            .then(|| format!("{stem}_skeleton"))
+    };
+    let skeleton = title
+        .map(|name| name.trim().to_string())
+        .or_else(untitled)
+        .ok_or_else(|| "not a character specification".to_string())?;
 
     let mut spec = CharacterSpec {
         skeleton,
         ..Default::default()
     };
 
-    for raw in lines {
+    for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('!') || line.starts_with('[') {
             continue;
@@ -293,6 +307,28 @@ Version=2
         );
         assert_eq!(s.is_female(), None);
         assert!(!s.is_humanoid());
+    }
+
+    #[test]
+    fn an_object_s_specification_can_have_another_title_or_none() {
+        let titled = "!\r\n! Mag Specification for gate_skeleton\r\n!\r\n  Model=gate.dyc\r\n  \
+                      Mesh=art\\dynamic\\mags\\gate.gr2\r\n";
+        let spec = parse(titled).unwrap();
+        assert_eq!(spec.skeleton, "gate_skeleton");
+        assert_eq!(spec.model.as_deref(), Some("gate.dyc"));
+        assert_eq!(spec.parts["Mesh"], "art\\dynamic\\mags\\gate.gr2");
+
+        let untitled = "[]\r\nVersion=1\r\n[PARTS]\r\nModel=smalldoor.dyc\r\nAnimNetworkPrefix=placeable_openclose\r\n";
+        let spec = parse(untitled).unwrap();
+        assert_eq!(spec.skeleton, "smalldoor_skeleton");
+        assert_eq!(
+            spec.anim_network_prefix.as_deref(),
+            Some("placeable_openclose")
+        );
+
+        for other in ["", "[]\nVersion=1\n", "Model=a.dyc\n", "[]\nModel=a.gr2\n"] {
+            assert!(parse(other).is_err(), "{other:?}");
+        }
     }
 
     #[test]
