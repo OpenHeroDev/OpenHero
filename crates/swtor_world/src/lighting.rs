@@ -2027,7 +2027,7 @@ const FX_PAUSED: u32 = 0x4c77_7864;
 
 fn effect_rules(inst: &area::Instance) -> EffectRules {
     let base = EffectRules::default();
-    let number = |id| crate::spawners::f32_prop(inst, id).filter(|v| v.is_finite());
+    let number = |id| f32_prop(inst, id).filter(|v| v.is_finite());
     let on = |id| matches!(prop(inst, id), Some(area::Prop::Bool(true)));
     EffectRules {
         again_s: number(FX_AGAIN).map_or(base.again_s, |v| v.max(0.0)),

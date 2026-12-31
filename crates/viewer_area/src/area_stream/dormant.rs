@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use fmt_swtor::gom::fields::{Fields, Value};
+use fmt_swtor::gom::fields::Fields;
 use fmt_swtor::gom::known::SPN_HYDRA_SCRIPT;
 use swtor_story::hydra::{self, Action, Script, SearchScope};
 use swtor_world::areas::ParsedArea;
