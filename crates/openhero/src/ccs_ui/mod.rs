@@ -61,10 +61,11 @@ pub(crate) struct CcsUiPanel;
 #[derive(Component)]
 pub(crate) struct CcsBodyViewport;
 
-/// Bottom-center camera rotation button.
+/// Bottom-center camera rotation button. It turns the character while it is
+/// held, at `speed` radians a second.
 #[derive(Component, Clone, Copy)]
 pub(crate) struct CameraRotateBtn {
-    pub(crate) delta: f32,
+    pub(crate) speed: f32,
 }
 
 /// Bottom-center camera zoom toggle button.
@@ -75,11 +76,10 @@ pub(crate) struct CameraZoomBtn;
 #[derive(Component)]
 pub(crate) struct CameraZoomText;
 
-const BUTTON_ROTATE_STEP: f32 = 0.3;
 const DRAG_ROTATE_SENSITIVITY: f32 = 0.012;
-/// How far the right stick turns the character in a second, in radians. It is
-/// the older creator's speed.
-const STICK_TURN_SPEED: f32 = 2.5;
+/// How far the right stick or a turn button turns the character in a second,
+/// in radians. It is the older creator's speed.
+const TURN_SPEED: f32 = 2.5;
 /// How far the right stick is tilted up or down before the camera zooms. There
 /// are only two distances, so a small tilt must not switch between them.
 const STICK_ZOOM_TILT: f32 = 0.6;
@@ -170,7 +170,7 @@ enum StickAsks {
 /// The larger tilt counts, so a turn does not zoom as well.
 fn stick_asks(stick: Vec2, seconds: f32) -> StickAsks {
     if stick.x.abs() > stick.y.abs() {
-        StickAsks::Turn(stick.x * STICK_TURN_SPEED * seconds)
+        StickAsks::Turn(stick.x * TURN_SPEED * seconds)
     } else if stick.y.abs() >= STICK_ZOOM_TILT {
         StickAsks::Zoom(stick.y > 0.0)
     } else {
@@ -556,7 +556,7 @@ fn spawn_bottom_bar(
                 .with_children(|cam| {
                     spawn_camera_rotate_btn(
                         cam,
-                        -BUTTON_ROTATE_STEP,
+                        -TURN_SPEED,
                         "<",
                         part("bar/turn_left".into(), "Turn"),
                         bold.or(font),
@@ -592,7 +592,7 @@ fn spawn_bottom_bar(
 
                     spawn_camera_rotate_btn(
                         cam,
-                        BUTTON_ROTATE_STEP,
+                        TURN_SPEED,
                         ">",
                         part("bar/turn_right".into(), "Turn"),
                         bold.or(font),
@@ -630,7 +630,7 @@ fn spawn_bottom_bar(
 
 fn spawn_camera_rotate_btn(
     parent: &mut ChildSpawnerCommands,
-    delta: f32,
+    speed: f32,
     label: &str,
     target: MenuTarget,
     font: Option<&Handle<Font>>,
@@ -638,7 +638,7 @@ fn spawn_camera_rotate_btn(
     let (bg, border, text_color) = ui_theme::button_colors(ui_theme::ButtonKind::Ghost, true);
     parent
         .spawn((
-            CameraRotateBtn { delta },
+            CameraRotateBtn { speed },
             Button,
             target,
             Node {
@@ -693,7 +693,9 @@ pub(crate) fn handle_input(
 ) {
     // They are read in every frame, so that none acts later.
     let presses = menus.presses(ids::CHARACTER_CREATOR);
-    if !ccs::active() {
+    // The opening crawl covers the creator, and the new character already
+    // exists. Escape and Enter are not for the creator then.
+    if !ccs::active() || ccs::crawling() {
         ui_state.dragging_viewport = false;
         ui_state.last_cursor_x = None;
         return;
@@ -723,10 +725,12 @@ pub(crate) fn handle_input(
 
     let show_character = ccs::show_character();
     let zoomed = ccs::zoomed();
+    // A long frame must not turn the character far at once.
+    let seconds = time.delta_secs().min(0.1);
     if show_character {
         for (inter, btn) in &cam.rotate_q {
             if *inter == Interaction::Pressed {
-                ccs::push_action(CcsAction::Rotate(btn.delta));
+                ccs::push_action(CcsAction::Rotate(btn.speed * seconds));
             }
         }
 
@@ -788,7 +792,7 @@ pub(crate) fn handle_input(
         // The right stick belongs to the free pointer while that is on.
         let free = cam.pointer.as_deref().is_some_and(|p| p.free().is_some());
         if !free && menus.focused(ids::CHARACTER_CREATOR).is_some() {
-            match stick_asks(cam.hand.stick(), time.delta_secs().min(0.1)) {
+            match stick_asks(cam.hand.stick(), seconds) {
                 StickAsks::Turn(by) => ccs::push_action(CcsAction::Rotate(by)),
                 StickAsks::Zoom(zoom_in) => zoom_to(zoom_in),
                 StickAsks::Nothing => {}

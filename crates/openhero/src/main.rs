@@ -1140,7 +1140,9 @@ fn main() {
         )
         .add_systems(Update, ccs::film.before(sync))
         .add_systems(Update, ccs::preview.before(sync))
-        .add_systems(Update, ccs::crawl)
+        // The creator's keys come first. The Escape that ends the crawl then
+        // finds the crawl still running there, and does not leave the creator.
+        .add_systems(Update, ccs::crawl.after(ccs_ui::sync_ui))
         .init_resource::<taxi::Taxis>()
         .init_resource::<travel::QuickTravel>()
         .init_resource::<save_menu::SaveMenuState>()

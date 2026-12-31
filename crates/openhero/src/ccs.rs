@@ -2466,6 +2466,12 @@ impl TurnCell {
 }
 static TURN: TurnCell = TurnCell(std::sync::atomic::AtomicU32::new(0));
 
+/// How far the player has turned the character, in radians.
+#[cfg(test)]
+pub(crate) fn turn() -> f32 {
+    TURN.load_f32()
+}
+
 /// One of the creator's voice lines (`cnv.misc.system.ccs_lines`: five per
 /// class, for a man and a woman), as Ogg, picked at random.
 fn voice_sample(p: &Picks) -> Option<(String, Vec<u8>)> {
@@ -3130,6 +3136,11 @@ static CRAWLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Whether an opening crawl is playing: the front end's theme waits.
 pub(crate) fn crawling() -> bool {
     CRAWLING.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(crate) fn set_crawling(on: bool) {
+    CRAWLING.store(on, Ordering::Relaxed);
 }
 
 /// The crawl each origin opens with (`Movies/en-us/<x>_intro.bik`).

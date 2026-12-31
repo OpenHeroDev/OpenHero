@@ -1199,7 +1199,7 @@ fn b_and_the_bumpers_turn_the_steps() {
 fn the_right_stick_turns_or_zooms() {
     let asks = |x, y| stick_asks(Vec2::new(x, y), 0.1);
     assert_eq!(asks(0.0, 0.0), StickAsks::Nothing);
-    assert_eq!(asks(1.0, 0.7), StickAsks::Turn(STICK_TURN_SPEED * 0.1));
+    assert_eq!(asks(1.0, 0.7), StickAsks::Turn(TURN_SPEED * 0.1));
     assert!(matches!(asks(-0.5, 0.0), StickAsks::Turn(by) if by < 0.0));
     assert_eq!(asks(0.2, 0.9), StickAsks::Zoom(true));
     assert_eq!(asks(0.0, -0.9), StickAsks::Zoom(false));
@@ -1255,4 +1255,58 @@ fn a_slider_row_belongs_to_its_slot() {
     // Another species has no such row, and another button is no slider.
     assert!(sliders::slider_of(&list[..2], &target.key.id).is_none());
     assert!(sliders::slider_of(&list, &"name/field".into()).is_none());
+}
+
+/// The least that `handle_input` needs.
+fn input_world() -> World {
+    let mut world = World::new();
+    world.init_resource::<ButtonInput<KeyCode>>();
+    world.init_resource::<ButtonInput<MouseButton>>();
+    world.init_resource::<bevy::input::mouse::AccumulatedMouseScroll>();
+    world.init_resource::<Time>();
+    world.init_resource::<CcsUiState>();
+    world.init_resource::<Messages<crate::menu_focus::MenuPress>>();
+    world.init_resource::<Messages<crate::menu_focus::MenuScroll>>();
+    world
+}
+
+#[test]
+fn the_keys_do_nothing_in_the_creator_during_the_crawl() {
+    use bevy::ecs::system::RunSystemOnce;
+    let _guard = CreatorState::hold();
+    reset_ccs();
+    let mut world = input_world();
+    let start = ccs::step();
+    let mut enter = |crawling| {
+        ccs::set_crawling(crawling);
+        let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::Enter);
+        world.run_system_once(handle_input).unwrap();
+        ccs::step()
+    };
+    assert_eq!(enter(true), start);
+    assert_ne!(enter(false), start);
+}
+
+#[test]
+fn a_turn_button_turns_as_far_at_any_frame_rate() {
+    use bevy::ecs::system::RunSystemOnce;
+    use std::time::Duration;
+    let _guard = CreatorState::hold();
+    let turned = |frames: u32| {
+        reset_ccs();
+        ccs::push_action(CcsAction::SetStep(CcsStep::Customize));
+        let mut world = input_world();
+        world.spawn((Interaction::Pressed, CameraRotateBtn { speed: TURN_SPEED }));
+        let frame = Duration::from_secs_f32(0.5) / frames;
+        for _ in 0..frames {
+            world.resource_mut::<Time>().advance_by(frame);
+            world.run_system_once(handle_input).unwrap();
+        }
+        ccs::turn()
+    };
+    let (slow, fast) = (turned(15), turned(120));
+    assert!((slow - TURN_SPEED * 0.5).abs() < 1e-3, "{slow}");
+    assert!((slow - fast).abs() < 1e-3, "{slow} {fast}");
 }
