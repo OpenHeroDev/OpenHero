@@ -1221,6 +1221,37 @@ fn build_graphics_page(
                 ),
             ],
         );
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "Bending Grass",
+                    BoolId::BendingGrass,
+                    clutter_on,
+                    "Terrain grass leans away from characters near it and straightens after they pass. It needs Ground Clutter. SWTOR does not have this effect.",
+                ),
+                (
+                    "Shoreline Foam",
+                    BoolId::ShorelineFoam,
+                    true,
+                    "A thin, pale line of foam follows the edge of the water along land, objects and characters. Lava and water that never moves have no foam. It costs more at the lowest shadow quality. SWTOR does not have this effect.",
+                ),
+                (
+                    "More Effect Lights",
+                    BoolId::MoreEffectLights,
+                    true,
+                    "Up to 24 effect lights, such as those of lightsabers and explosions, light their surroundings at once. While this is off, the limit is 10. SWTOR does not have this option.",
+                ),
+                (
+                    "Blaster Bolt Lights",
+                    BoolId::BoltLights,
+                    true,
+                    "Each visible blaster bolt carries a small light in its own color. Bolt lights count towards the limit on effect lights, and the lights of lightsabers and abilities go first. SWTOR does not have this effect.",
+                ),
+            ],
+        );
     });
     section_card(parent, ctx, "CHARACTERS & CONVERSATIONS", |card| {
         checkbox_grid(

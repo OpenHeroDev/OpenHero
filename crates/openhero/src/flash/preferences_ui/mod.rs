@@ -224,6 +224,10 @@ pub(super) enum BoolId {
     SmoothShadows,
     DynamicResolution,
     ConversationDepthOfField,
+    BendingGrass,
+    ShorelineFoam,
+    MoreEffectLights,
+    BoltLights,
     MinspecShaders,
     ClothPhysics,
     NpcCloth,
@@ -1200,6 +1204,10 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::SmoothShadows => gr.smooth_shadows,
         BoolId::DynamicResolution => gr.dynamic_resolution,
         BoolId::ConversationDepthOfField => gr.conversation_depth_of_field,
+        BoolId::BendingGrass => gr.bending_grass,
+        BoolId::ShorelineFoam => gr.shoreline_foam,
+        BoolId::MoreEffectLights => gr.more_effect_lights,
+        BoolId::BoltLights => gr.bolt_lights,
         BoolId::MinspecShaders => gr.minspec_shaders,
         BoolId::ClothPhysics => gp.cloth_physics,
         BoolId::NpcCloth => gr.npc_cloth_simulation,
@@ -1301,6 +1309,10 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::ConversationDepthOfField => {
             s.gameplay.graphics.conversation_depth_of_field = next;
         }
+        BoolId::BendingGrass => s.gameplay.graphics.bending_grass = next,
+        BoolId::ShorelineFoam => s.gameplay.graphics.shoreline_foam = next,
+        BoolId::MoreEffectLights => s.gameplay.graphics.more_effect_lights = next,
+        BoolId::BoltLights => s.gameplay.graphics.bolt_lights = next,
         BoolId::ShowPerfOverlay => s.gameplay.graphics.show_perf_overlay = next,
         BoolId::CnvSharpen => s.subtitle.conversation_sharpen = next,
         BoolId::CharUpscale2x => s.subtitle.character_upscale_2x = next,

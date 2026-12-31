@@ -257,6 +257,14 @@ pub struct GraphicsOptions {
     pub npc_cloth_simulation: bool,
     pub conversation_cloth_simulation: bool,
     pub conversation_depth_of_field: bool,
+    /// Terrain grass leans away from characters near it.
+    pub bending_grass: bool,
+    /// A thin line of foam follows the edge of the water.
+    pub shoreline_foam: bool,
+    /// Up to 24 effect lights shine at once instead of 10.
+    pub more_effect_lights: bool,
+    /// Each visible blaster bolt carries a small light in its own colour.
+    pub bolt_lights: bool,
     pub colorblind: String,
     /// The upscaler's name, such as "FSR 1.0".
     pub upscaler: String,
@@ -306,6 +314,10 @@ impl Default for GraphicsOptions {
             npc_cloth_simulation: true,
             conversation_cloth_simulation: true,
             conversation_depth_of_field: true,
+            bending_grass: false,
+            shoreline_foam: false,
+            more_effect_lights: false,
+            bolt_lights: false,
             colorblind: "Off".to_string(),
             upscaler: "Off".to_string(),
             upscale_quality: "Quality".to_string(),
@@ -744,6 +756,34 @@ pub(crate) fn graphics_records(opts: &OpenHeroOptions) -> Vec<Vec<Value>> {
             "Blurs what the camera has out of focus during conversations, in the character creator and at character select. The quality presets do not change it.",
             true,
             g.conversation_depth_of_field,
+        ),
+        record_bool(
+            "openhero_bending_grass",
+            "Bending Grass",
+            "Terrain grass leans away from characters near it and straightens after they pass. It applies only while Ground Clutter is on. SWTOR does not have this effect. The quality presets do not change it.",
+            false,
+            g.bending_grass,
+        ),
+        record_bool(
+            "openhero_shoreline_foam",
+            "Shoreline Foam",
+            "A thin, pale line of foam follows the edge of the water along land, objects and characters. Lava and water that never moves have no foam. It costs more at the lowest shadow quality. SWTOR does not have this effect. The quality presets do not change it.",
+            false,
+            g.shoreline_foam,
+        ),
+        record_bool(
+            "openhero_more_effect_lights",
+            "More Effect Lights",
+            "Up to 24 effect lights, such as those of lightsabers and explosions, light their surroundings at once. While this is off, the limit is 10. SWTOR does not have this option. The quality presets do not change it.",
+            false,
+            g.more_effect_lights,
+        ),
+        record_bool(
+            "openhero_bolt_lights",
+            "Blaster Bolt Lights",
+            "Each visible blaster bolt carries a small light in its own color. Bolt lights count towards the limit on effect lights, and the lights of lightsabers and abilities go first. SWTOR does not have this effect. The quality presets do not change it.",
+            false,
+            g.bolt_lights,
         ),
         record_enum(
             "openhero_colorblind",
@@ -1585,6 +1625,8 @@ mod tests {
         opts.graphics.minspec_shaders = true;
         opts.graphics.conversation_cloth_simulation = false;
         opts.graphics.conversation_depth_of_field = false;
+        opts.graphics.bending_grass = true;
+        opts.graphics.more_effect_lights = true;
         let records = graphics_records(&opts);
         for (id, default_val, current) in [
             ("openhero_minspec_shaders", false, true),
@@ -1593,6 +1635,10 @@ mod tests {
             ("openhero_npc_cloth_simulation", true, true),
             ("openhero_conversation_cloth_simulation", true, false),
             ("openhero_conversation_depth_of_field", true, false),
+            ("openhero_bending_grass", false, true),
+            ("openhero_shoreline_foam", false, false),
+            ("openhero_more_effect_lights", false, true),
+            ("openhero_bolt_lights", false, false),
         ] {
             let record = records
                 .iter()

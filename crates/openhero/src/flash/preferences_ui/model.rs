@@ -1757,6 +1757,47 @@ mod tests {
     }
 
     #[test]
+    fn the_four_enhancements_toggle_cancel_and_reset_with_the_graphics_page() {
+        use super::super::{BoolId, get_bool, toggle_bool};
+        let ids = [
+            BoolId::BendingGrass,
+            BoolId::ShorelineFoam,
+            BoolId::MoreEffectLights,
+            BoolId::BoltLights,
+        ];
+        with_settings("enhancements", |_| {
+            let mut draft = draft_of(&crate::config::new_game(false));
+            let was = draft.draft.gameplay;
+            for id in &ids {
+                assert!(!get_bool(&draft.draft, id), "{id:?}");
+                toggle_bool(&mut draft.draft, id);
+                draft.recompute_dirty();
+                assert!(draft.dirty, "{id:?}");
+                for other in &ids {
+                    assert_eq!(get_bool(&draft.draft, other), other == id, "{id:?}");
+                }
+                assert_eq!(draft.draft.gameplay.graphics.preset, was.graphics.preset);
+                draft.cancel();
+                assert!(!draft.dirty, "{id:?}");
+                assert!(!get_bool(&draft.draft, id), "{id:?}");
+            }
+
+            for id in &ids {
+                toggle_bool(&mut draft.draft, id);
+            }
+            // The Lightsaber Effects page leaves them alone.
+            let kind = KeyBindProfileKind::KeyboardMouse;
+            draft.reset_page(
+                &SidebarItem::Feature(FeatureCategory::LightsaberEffects),
+                kind,
+            );
+            assert!(ids.iter().all(|id| get_bool(&draft.draft, id)));
+            draft.reset_page(&SidebarItem::Game(GameCategory::Graphics), kind);
+            assert!(!ids.iter().any(|id| get_bool(&draft.draft, id)));
+        });
+    }
+
+    #[test]
     fn off_balance_needs_a_heavy_attack_and_a_way_to_cause_it() {
         use super::super::draw::off_balance_works;
         let mut g = Gameplay::default();

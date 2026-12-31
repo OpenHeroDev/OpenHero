@@ -51,6 +51,30 @@ page of the Addons tab. The others are on the Graphics page:
   Mailbox setting of Vertical Sync has no such cap for a target you choose.
   `gameplay.txt` saves the target as `dynamic_resolution_fps`, and 0 means Auto.
   OpenHero reads a value from 1 to 9 as 0 and a value from 10 to 19 as 20.
+- **Bending Grass** makes terrain grass lean away from characters near it. The
+  grass straightens after they pass. It has no effect while Ground Clutter is off,
+  because no grass is drawn then. It is off by default, and the quality presets do
+  not change it. `gameplay.txt` saves it as `bending_grass`, which is 0 or 1.
+  SWTOR does not have this option.
+- **Shoreline Foam** draws a thin, pale line of foam along the edge of the water,
+  where it meets land, objects and characters. Lava and water that never moves
+  have no foam. The foam needs the depth prepass, which the lowest shadow quality
+  can leave out. The option turns it on there, which costs some frame time and also
+  softens the edges of water and particles. `OPENHERO_DEPTH_PREPASS=0` can
+  therefore hide the foam. The option is off by default, and the quality presets do not change it.
+  `gameplay.txt` saves it as `shoreline_foam`, which is 0 or 1. SWTOR does not
+  have this option.
+- **More Effect Lights** lets up to 24 effect lights light their surroundings at
+  once. Effect lights are the lights of effects such as lightsabers and
+  explosions. While the option is off, the limit is 10. It is off by default, and
+  the quality presets do not change it. `gameplay.txt` saves it as
+  `more_effect_lights`, which is 0 or 1. SWTOR does not have this option.
+- **Blaster Bolt Lights** gives each visible blaster bolt a small light in its own
+  colour. Bolt lights count towards the effect light limit, which More Effect
+  Lights raises. The lights of lightsabers and abilities go first when there are
+  more lights than the limit allows. It is off by default, and the quality presets
+  do not change it. `gameplay.txt` saves it as `bolt_lights`, which is 0 or 1.
+  SWTOR does not have this option.
 - **Lightsaber Marks** turns the marks on walls and floors and the cuts on
   characters on or off. It is on by default. Marks and cuts disappear after
   10 seconds. A blade makes a quiet sound while it burns a wall or the floor,
