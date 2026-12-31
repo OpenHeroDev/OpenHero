@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
+use bevy::input::gamepad::{
+    RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
+};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use input::{Action, Frame};
@@ -23,6 +26,7 @@ use viewer_hud::TalkScene as _;
 
 #[cfg(feature = "flash_hud")]
 use crate::flash;
+use crate::menu_focus::{LiveTarget, MenuDevice, MenuFocus, MenuTargets, MenuWindows, OpenWindow};
 use crate::{AreaLoad, Game, Picking, QuestIndex, Walk, act, name_of, spawner};
 
 /// Resolve the control socket path from `--control-socket <path>` or
@@ -111,6 +115,16 @@ enum ActiveTask {
         deadline: Instant,
         reply: SyncSender<Value>,
     },
+    Pad {
+        /// When `after` goes to the gamepad.
+        until: Instant,
+        /// The end of the press, or nothing when it goes on.
+        after: Vec<RawGamepadEvent>,
+        /// The frames the menus still get before the answer.
+        settle: u8,
+        answer: Value,
+        reply: SyncSender<Value>,
+    },
     #[cfg(feature = "flash_hud")]
     UiDrag {
         from_x: f64,
@@ -153,6 +167,8 @@ struct ControlBridge {
     socket_path: PathBuf,
     rx: std::sync::Mutex<Receiver<PendingRequest>>,
     active: Option<ActiveTask>,
+    /// The made-up gamepad, from the first command that uses it on.
+    pad: Option<Entity>,
 }
 
 impl Drop for ControlBridge {
@@ -188,6 +204,7 @@ impl ControlBridge {
             socket_path,
             rx: std::sync::Mutex::new(rx),
             active: None,
+            pad: None,
         })
     }
 }
@@ -282,6 +299,16 @@ fn parse_action(name: &str, slot: Option<u8>) -> Option<Action> {
         "menu" => Some(Action::Menu),
         "map" => Some(Action::Map),
         "inventory" => Some(Action::Inventory),
+        "character_sheet" => Some(Action::CharacterSheet),
+        "abilities" => Some(Action::Abilities),
+        "mission_log" => Some(Action::MissionLog),
+        "companions" => Some(Action::Companions),
+        "mail" => Some(Action::Mail),
+        "codex" => Some(Action::Codex),
+        "collections" => Some(Action::Collections),
+        "crew_skills" => Some(Action::CrewSkills),
+        "preferences" => Some(Action::Preferences),
+        "window_ring" => Some(Action::WindowRing),
         s if s.starts_with("slot_") || s.starts_with("slot") => {
             let digits = s.trim_start_matches("slot").trim_start_matches('_');
             let n: u8 = digits.parse().ok()?;
@@ -296,6 +323,201 @@ fn parse_action(name: &str, slot: Option<u8>) -> Option<Action> {
         }
         _ => None,
     }
+}
+
+/// Whether an action opens a window. The interface takes these out of
+/// `Game::frame` at the start of the next frame, and `act` ignores them.
+fn opens_window(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Map
+            | Action::Inventory
+            | Action::CharacterSheet
+            | Action::Abilities
+            | Action::MissionLog
+            | Action::Companions
+            | Action::Mail
+            | Action::Codex
+            | Action::Collections
+            | Action::CrewSkills
+            | Action::Preferences
+            | Action::WindowRing
+    )
+}
+
+/// How many frames pass between the last input of a gamepad command and its
+/// answer. The gamepad hears of the input in the next frame and the windows
+/// act on it. What they changed is in the menu focus after that.
+const PAD_SETTLE_FRAMES: u8 = 4;
+
+/// The longest press in milliseconds. A client waits 30 seconds for an answer.
+const PAD_HOLD_LIMIT: u64 = 25_000;
+
+/// A gamepad button by its Xbox name, or by its place on the gamepad.
+fn parse_pad_button(name: &str) -> Option<GamepadButton> {
+    use GamepadButton as B;
+    let name = name.trim().to_ascii_lowercase().replace('-', "_");
+    Some(match name.as_str() {
+        "a" | "south" => B::South,
+        "b" | "east" => B::East,
+        "x" | "west" => B::West,
+        "y" | "north" => B::North,
+        "lb" | "left_bumper" => B::LeftTrigger,
+        "rb" | "right_bumper" => B::RightTrigger,
+        "lt" | "left_trigger" => B::LeftTrigger2,
+        "rt" | "right_trigger" => B::RightTrigger2,
+        "select" | "view" => B::Select,
+        "start" | "menu" => B::Start,
+        "ls" | "left_stick" => B::LeftThumb,
+        "rs" | "right_stick" => B::RightThumb,
+        "up" | "dpad_up" => B::DPadUp,
+        "down" | "dpad_down" => B::DPadDown,
+        "left" | "dpad_left" => B::DPadLeft,
+        "right" | "dpad_right" => B::DPadRight,
+        _ => return None,
+    })
+}
+
+/// What a gamepad command does: `now` at once, and `after` when `hold` is
+/// over.
+#[derive(Debug, Clone, PartialEq)]
+struct PadOrder {
+    now: Vec<RawGamepadEvent>,
+    after: Vec<RawGamepadEvent>,
+    hold: Duration,
+}
+
+/// Reads `pad_press`, `pad_down`, `pad_up` and `pad_stick`.
+fn parse_pad_order(cmd: &str, payload: &Value, pad: Entity) -> Result<PadOrder, String> {
+    let hold = match payload.get("hold_ms") {
+        None | Some(Value::Null) => None,
+        Some(ms) => Some(ms.as_u64().ok_or("hold_ms has to be a whole number")?),
+    };
+    let time = Duration::from_millis(hold.unwrap_or(0).min(PAD_HOLD_LIMIT));
+    if cmd == "pad_stick" {
+        let axes = match payload.get("stick").and_then(Value::as_str) {
+            Some("left") => [GamepadAxis::LeftStickX, GamepadAxis::LeftStickY],
+            Some("right") => [GamepadAxis::RightStickX, GamepadAxis::RightStickY],
+            _ => return Err("pad_stick requires stick 'left' or 'right'".to_string()),
+        };
+        let part = |name: &str| payload.get(name).and_then(Value::as_f64);
+        let (Some(x), Some(y)) = (part("x"), part("y")) else {
+            return Err("pad_stick requires numeric x and y".to_string());
+        };
+        let tilt = |x: f64, y: f64| -> Vec<RawGamepadEvent> {
+            axes.into_iter()
+                .zip([x, y])
+                .map(|(axis, v)| {
+                    let v = v.clamp(-1.0, 1.0) as f32;
+                    RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(pad, axis, v))
+                })
+                .collect()
+        };
+        return Ok(PadOrder {
+            now: tilt(x, y),
+            // Without a time the stick stays where it is.
+            after: hold.map_or(Vec::new(), |_| tilt(0.0, 0.0)),
+            hold: time,
+        });
+    }
+    let name = payload.get("button").and_then(Value::as_str).unwrap_or("");
+    let button = parse_pad_button(name).ok_or_else(|| format!("unknown button '{name}'"))?;
+    let travel = |v: f32| {
+        vec![RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
+            pad, button, v,
+        ))]
+    };
+    let (now, after) = match cmd {
+        "pad_press" => (travel(1.0), travel(0.0)),
+        "pad_down" => (travel(1.0), Vec::new()),
+        "pad_up" => (travel(0.0), Vec::new()),
+        _ => return Err(format!("unknown cmd '{cmd}'")),
+    };
+    let hold = if after.is_empty() {
+        Duration::ZERO
+    } else {
+        time
+    };
+    Ok(PadOrder { now, after, hold })
+}
+
+/// The gamepad commands' way to the gamepad, and what the menus make of it.
+/// The gamepad is an entity with Bevy's own component, and Bevy itself turns
+/// the raw events into its buttons. Everything after that is as with a real
+/// one.
+#[derive(bevy::ecs::system::SystemParam)]
+struct PadControl<'w> {
+    raw: MessageWriter<'w, RawGamepadEvent>,
+    focus: Res<'w, MenuFocus>,
+    windows: Res<'w, MenuWindows>,
+    targets: Res<'w, MenuTargets>,
+}
+
+/// A place in physical pixels.
+fn rect_json(rect: Rect) -> Value {
+    json!({
+        "x": rect.min.x,
+        "y": rect.min.y,
+        "width": rect.width(),
+        "height": rect.height(),
+        "center": [rect.center().x, rect.center().y],
+    })
+}
+
+fn target_json(target: &LiveTarget) -> Value {
+    json!({
+        "id": target.key.id.as_str(),
+        "list": target.list.as_deref(),
+        "rect": rect_json(target.rect),
+        "shown": target.is_shown(),
+        "ignored": target.marks.ignored,
+        "drop_only": target.marks.drop_only,
+        "click": target.actions.click.as_deref(),
+        "second": target.actions.second.as_deref(),
+        "options": target.actions.options.as_deref(),
+        "drag": target.actions.drag,
+        "text": target.actions.text,
+        "adjust": target.actions.adjust.is_some(),
+    })
+}
+
+fn window_json(window: &OpenWindow) -> Value {
+    json!({
+        "id": window.id.as_str(),
+        "layer": format!("{:?}", window.layer).to_ascii_lowercase(),
+        "modal": window.layer.is_modal(),
+        "rect": window.rect.map(rect_json),
+    })
+}
+
+/// The state of the menu focus. The highest window comes first.
+fn menu_focus_json(focus: &MenuFocus, windows: &MenuWindows, targets: &MenuTargets) -> Value {
+    let open: Vec<Value> = windows.iter().rev().map(window_json).collect();
+    let top = windows.top();
+    let of_top: Vec<Value> = targets
+        .live()
+        .iter()
+        .filter(|t| top.is_some_and(|w| w.id == t.key.window))
+        .map(target_json)
+        .collect();
+    json!({
+        "ok": true,
+        "device": match focus.device() {
+            MenuDevice::Mouse => "mouse",
+            MenuDevice::Pad => "gamepad",
+        },
+        "has_pad": focus.has_pad(),
+        "shown": focus.is_shown(),
+        "waits_for_start": focus.waits_for_start(),
+        "focus": {
+            "window": focus.window().map(|w| w.as_str()),
+            "target": focus.target().map(|t| t.id.as_str()),
+            "rect": focus.rect().map(rect_json),
+        },
+        "windows": open,
+        "top": top.map(|w| w.id.as_str()),
+        "targets": of_top,
+    })
 }
 
 fn player_feet(game: &Game, walk: &Walk) -> Vec3 {
@@ -521,6 +743,7 @@ fn poll_control(
     area_load: Option<Res<AreaLoad>>,
     picking: Option<Res<Picking>>,
     fx_inspect: FxInspect,
+    mut pads: PadControl,
     mut exit: MessageWriter<AppExit>,
 ) {
     let loading = area_load.is_some() || picking.is_some();
@@ -610,6 +833,23 @@ fn poll_control(
             ActiveTask::Screenshot { path, deadline, .. } => {
                 let ready = std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
                 if ready || Instant::now() >= *deadline {
+                    finished = true;
+                }
+            }
+            ActiveTask::Pad {
+                until,
+                after,
+                settle,
+                ..
+            } => {
+                if !after.is_empty() {
+                    // The press is at least one frame old here.
+                    if Instant::now() >= *until {
+                        pads.raw.write_batch(std::mem::take(after));
+                    }
+                } else if *settle > 0 {
+                    *settle -= 1;
+                } else {
                     finished = true;
                 }
             }
@@ -711,6 +951,9 @@ fn poll_control(
                     "path": path.display().to_string(),
                     "error": if saved { Value::Null } else { Value::String("screenshot timed out".into()) },
                 }));
+            }
+            ActiveTask::Pad { answer, reply, .. } => {
+                let _ = reply.send(answer);
             }
             #[cfg(feature = "flash_hud")]
             ActiveTask::UiDrag {
@@ -1178,6 +1421,38 @@ fn poll_control(
                     }));
                 }
             }
+            "pad_press" | "pad_down" | "pad_up" | "pad_stick" => {
+                let pad = match bridge.pad {
+                    Some(pad) => pad,
+                    None => {
+                        // It exists from the next frame on, when Bevy reads
+                        // the events below.
+                        let name = Name::new("OpenHero control bridge");
+                        let pad = commands.spawn((name, Gamepad::default())).id();
+                        bridge.pad = Some(pad);
+                        pad
+                    }
+                };
+                match parse_pad_order(cmd, &req.payload, pad) {
+                    Ok(order) => {
+                        pads.raw.write_batch(order.now);
+                        bridge.active = Some(ActiveTask::Pad {
+                            until: Instant::now() + order.hold,
+                            after: order.after,
+                            settle: PAD_SETTLE_FRAMES,
+                            answer: json!({ "ok": true }),
+                            reply: req.reply,
+                        });
+                    }
+                    Err(error) => {
+                        let _ = req.reply.send(json!({ "ok": false, "error": error }));
+                    }
+                }
+            }
+            "menu_focus" => {
+                let state = menu_focus_json(&pads.focus, &pads.windows, &pads.targets);
+                let _ = req.reply.send(state);
+            }
             "ui_panel" => {
                 #[cfg(feature = "flash_hud")]
                 {
@@ -1332,6 +1607,9 @@ fn poll_control(
                             ..default()
                         },
                     );
+                    if opens_window(action) {
+                        game.frame.pressed.push(action);
+                    }
                     let _ = req.reply.send(json!({ "ok": true }));
                 } else {
                     let _ = req.reply.send(json!({
@@ -1655,6 +1933,24 @@ mod tests {
             ("toggle_hud", Action::ToggleHud),
         ] {
             assert_eq!(parse_action(name, None), Some(action), "{name}");
+            assert!(!opens_window(action), "{name}");
+        }
+        for (name, action) in [
+            ("map", Action::Map),
+            ("inventory", Action::Inventory),
+            ("character_sheet", Action::CharacterSheet),
+            ("abilities", Action::Abilities),
+            ("mission_log", Action::MissionLog),
+            ("companions", Action::Companions),
+            ("mail", Action::Mail),
+            ("codex", Action::Codex),
+            ("collections", Action::Collections),
+            ("crew_skills", Action::CrewSkills),
+            ("preferences", Action::Preferences),
+            ("window_ring", Action::WindowRing),
+        ] {
+            assert_eq!(parse_action(name, None), Some(action), "{name}");
+            assert!(opens_window(action), "{name}");
         }
         assert_eq!(parse_action("", Some(13)), None);
         assert_eq!(parse_action("nonsense", None), None);
@@ -1672,6 +1968,167 @@ mod tests {
             Some(WaitCondition::OutOfCombat)
         );
         assert_eq!(WaitCondition::parse("nope"), None);
+    }
+
+    fn button(pad: Entity, button: GamepadButton, value: f32) -> RawGamepadEvent {
+        RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(pad, button, value))
+    }
+
+    fn axis(pad: Entity, axis: GamepadAxis, value: f32) -> RawGamepadEvent {
+        RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(pad, axis, value))
+    }
+
+    #[test]
+    fn parses_every_button_of_a_gamepad() {
+        for (names, button) in [
+            (["a", "south"], GamepadButton::South),
+            (["b", "east"], GamepadButton::East),
+            (["x", "west"], GamepadButton::West),
+            (["y", "north"], GamepadButton::North),
+            (["lb", "left_bumper"], GamepadButton::LeftTrigger),
+            (["rb", "right_bumper"], GamepadButton::RightTrigger),
+            (["lt", "left_trigger"], GamepadButton::LeftTrigger2),
+            (["rt", "right_trigger"], GamepadButton::RightTrigger2),
+            (["select", "view"], GamepadButton::Select),
+            (["start", "menu"], GamepadButton::Start),
+            (["ls", "left_stick"], GamepadButton::LeftThumb),
+            (["rs", "Right-Stick"], GamepadButton::RightThumb),
+            (["up", "dpad_up"], GamepadButton::DPadUp),
+            (["down", "dpad_down"], GamepadButton::DPadDown),
+            (["left", "dpad_left"], GamepadButton::DPadLeft),
+            (["right", "DPad-Right"], GamepadButton::DPadRight),
+        ] {
+            for name in names {
+                assert_eq!(parse_pad_button(name), Some(button), "{name}");
+            }
+        }
+        assert_eq!(parse_pad_button("home"), None);
+    }
+
+    #[test]
+    fn parses_gamepad_commands() {
+        let pad = Entity::PLACEHOLDER;
+        let south = |value| vec![button(pad, GamepadButton::South, value)];
+        let order = |cmd, payload| parse_pad_order(cmd, &payload, pad);
+        let press = order("pad_press", json!({ "button": "a", "hold_ms": 400 })).unwrap();
+        assert_eq!((press.now, press.after), (south(1.0), south(0.0)));
+        assert_eq!(press.hold, Duration::from_millis(400));
+        // A tap has no time, and a very long press is cut short.
+        let tap = order("pad_press", json!({ "button": "a" })).unwrap();
+        assert_eq!((tap.after, tap.hold), (south(0.0), Duration::ZERO));
+        let long = order("pad_press", json!({ "button": "a", "hold_ms": 9_000_000 })).unwrap();
+        assert_eq!(long.hold, Duration::from_millis(PAD_HOLD_LIMIT));
+        // These two do one thing each.
+        let down = order("pad_down", json!({ "button": "a" })).unwrap();
+        assert_eq!((down.now, down.after), (south(1.0), Vec::new()));
+        let up = order("pad_up", json!({ "button": "a" })).unwrap();
+        assert_eq!((up.now, up.after), (south(0.0), Vec::new()));
+
+        let right = |x, y| {
+            vec![
+                axis(pad, GamepadAxis::RightStickX, x),
+                axis(pad, GamepadAxis::RightStickY, y),
+            ]
+        };
+        let tilt = json!({ "stick": "right", "x": 0.5, "y": -7.0 });
+        let stays = order("pad_stick", tilt).unwrap();
+        assert_eq!((stays.now, stays.after), (right(0.5, -1.0), Vec::new()));
+        let tilt = json!({ "stick": "right", "x": 0.0, "y": 1.0, "hold_ms": 100 });
+        let back = order("pad_stick", tilt).unwrap();
+        assert_eq!((back.now, back.after), (right(0.0, 1.0), right(0.0, 0.0)));
+
+        for (cmd, payload) in [
+            ("pad_press", json!({})),
+            ("pad_press", json!({ "button": "home" })),
+            ("pad_press", json!({ "button": "a", "hold_ms": -1 })),
+            ("pad_stick", json!({ "x": 0.0, "y": 1.0 })),
+            ("pad_stick", json!({ "stick": "left", "x": 0.0 })),
+        ] {
+            assert!(order(cmd, payload.clone()).is_err(), "{cmd} {payload}");
+        }
+    }
+
+    /// Bevy's own systems turn the commands into buttons and sticks, without a
+    /// real gamepad.
+    #[test]
+    fn bevy_reads_the_made_up_gamepad() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin));
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        let mut send = |events: Vec<RawGamepadEvent>| {
+            app.world_mut().write_message_batch(events);
+            app.update();
+            let state = app.world().entity(pad).get::<Gamepad>().unwrap();
+            (
+                state.just_pressed(GamepadButton::South),
+                state.pressed(GamepadButton::South),
+                state.just_released(GamepadButton::South),
+                state.left_stick(),
+            )
+        };
+        let order = |cmd, payload| parse_pad_order(cmd, &payload, pad).unwrap();
+        let press = order("pad_press", json!({ "button": "a", "hold_ms": 100 }));
+        assert_eq!(send(press.now), (true, true, false, Vec2::ZERO));
+        assert_eq!(send(Vec::new()), (false, true, false, Vec2::ZERO));
+        assert_eq!(send(press.after), (false, false, true, Vec2::ZERO));
+        let tilt = json!({ "stick": "left", "x": 0.0, "y": 1.0, "hold_ms": 100 });
+        let tilt = order("pad_stick", tilt);
+        assert_eq!(send(tilt.now), (false, false, false, Vec2::Y));
+        assert_eq!(send(tilt.after), (false, false, false, Vec2::ZERO));
+    }
+
+    #[test]
+    fn the_menu_focus_is_given_as_json() {
+        use crate::menu_focus::{Actions, Layer, Marks, TargetId, TargetKey};
+        let state = menu_focus_json(
+            &MenuFocus::default(),
+            &MenuWindows::default(),
+            &MenuTargets::default(),
+        );
+        assert_eq!(state["ok"], true);
+        assert_eq!(state["device"], "mouse");
+        assert_eq!(state["has_pad"], false);
+        assert_eq!(state["focus"]["target"], Value::Null);
+        assert_eq!(state["top"], Value::Null);
+        assert_eq!(state["windows"], json!([]));
+        assert_eq!(state["targets"], json!([]));
+
+        let rect = Rect::new(10.0, 40.0, 110.0, 70.0);
+        let window = window_json(
+            &OpenWindow::new("bag")
+                .layer(Layer::Question)
+                .rect(Some(rect)),
+        );
+        assert_eq!(window["id"], "bag");
+        assert_eq!(window["layer"], "question");
+        assert_eq!(window["modal"], true);
+        assert_eq!(window["rect"]["center"], json!([60.0, 55.0]));
+
+        let target = target_json(&LiveTarget {
+            key: TargetKey {
+                window: "bag".into(),
+                id: TargetId::of("slots", 3),
+            },
+            list: Some("slots".into()),
+            rect,
+            clip: None,
+            actions: Actions {
+                click: Some("Choose".into()),
+                drag: true,
+                ..default()
+            },
+            marks: Marks::default(),
+            aim: Vec2::splat(0.5),
+            entity: None,
+            interacts: false,
+        });
+        assert_eq!(target["id"], "slots/3");
+        assert_eq!(target["list"], "slots");
+        assert_eq!(target["click"], "Choose");
+        assert_eq!(target["second"], Value::Null);
+        assert_eq!(target["drag"], true);
+        assert_eq!(target["shown"], true);
+        assert_eq!(target["rect"]["width"], 100.0);
     }
 
     #[test]

@@ -10,6 +10,14 @@ Then issue commands:
     scripts/openhero-ctl.py press interact
     scripts/openhero-ctl.py talk-choose 1
     scripts/openhero-ctl.py screenshot /tmp/shot.png
+    scripts/openhero-ctl.py pad-press a
+    scripts/openhero-ctl.py pad-press start --hold-ms 500
+    scripts/openhero-ctl.py pad-stick right 0 -1 --hold-ms 300
+    scripts/openhero-ctl.py menu-focus
+
+The pad commands use a made-up gamepad, so no real one has to be connected.
+Buttons have their Xbox names: a, b, x, y, lb, rb, lt, rt, select, start, ls, rs,
+up, down, left and right.
 """
 
 import argparse
@@ -135,6 +143,29 @@ def main() -> int:
     p_menu = sub.add_parser("ui-menu")
     p_menu.add_argument("action", nargs="?", default="toggle")
 
+    p_pad = sub.add_parser("pad-press", help="press a gamepad button and let it go")
+    p_pad.add_argument("button")
+    p_pad.add_argument("--hold-ms", type=int, default=0)
+
+    p_pad_down = sub.add_parser("pad-down", help="press a gamepad button and keep it down")
+    p_pad_down.add_argument("button")
+
+    p_pad_up = sub.add_parser("pad-up", help="let a gamepad button go")
+    p_pad_up.add_argument("button")
+
+    p_stick = sub.add_parser("pad-stick", help="tilt a stick, where y is positive for up")
+    p_stick.add_argument("stick", choices=["left", "right"])
+    p_stick.add_argument("x", type=float)
+    p_stick.add_argument("y", type=float)
+    p_stick.add_argument(
+        "--hold-ms",
+        type=int,
+        default=None,
+        help="centre the stick after this time; without it the stick stays tilted",
+    )
+
+    sub.add_parser("menu-focus", help="show which window and button the gamepad is on")
+
     p_raw = sub.add_parser("raw")
     p_raw.add_argument("json_str")
 
@@ -243,6 +274,18 @@ def main() -> int:
         payload = {"cmd": "ui_panel", "panel": args.panel, "open": not args.close}
     elif args.cmd == "ui-menu":
         payload = {"cmd": "ui_menu", "action": args.action}
+    elif args.cmd == "pad-press":
+        payload = {"cmd": "pad_press", "button": args.button, "hold_ms": args.hold_ms}
+    elif args.cmd == "pad-down":
+        payload = {"cmd": "pad_down", "button": args.button}
+    elif args.cmd == "pad-up":
+        payload = {"cmd": "pad_up", "button": args.button}
+    elif args.cmd == "pad-stick":
+        payload = {"cmd": "pad_stick", "stick": args.stick, "x": args.x, "y": args.y}
+        if args.hold_ms is not None:
+            payload["hold_ms"] = args.hold_ms
+    elif args.cmd == "menu-focus":
+        payload = {"cmd": "menu_focus"}
     else:
         payload = {"cmd": args.cmd}
 
