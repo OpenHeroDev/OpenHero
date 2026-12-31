@@ -3,6 +3,7 @@
 //! every click, key or host call. The answer is what is open now, so a lost
 //! message cannot leave a window counted as open.
 
+use crate::focus_parts::{clip_at, string};
 use crate::{FlashHud, Stage, Value};
 
 const DIALOGS: &str = "_global.as.UI.Window.Dialog.DialogManager.m_dialogManagerInstance";
@@ -11,8 +12,31 @@ const WINDOW_STACK: &str =
 const CONTEXT_MENU: &str = "_global.as.UI.Component.TreeContextMenu.TreeContextMenuManager\
 .m_treeContextMenuManager.m_currentMenu";
 
+/// The dialog manager's list of dialogs. A closed dialog leaves a hole in it.
+const DIALOG_STACK: &str =
+    "_global.as.UI.Window.Dialog.DialogManager.m_dialogManagerInstance.m_dialogStack";
+
 /// More windows than the movie ever has open at once.
 const MOST_WINDOWS: usize = 32;
+
+/// Windows that Escape does not close. The movie's list of open windows holds
+/// only those it does, so these are asked one by one.
+const LONE_WINDOWS: &[(&str, &str)] = &[
+    (
+        "LootWindow",
+        "_global.as.UI.Window.LootWindow.LootWindow.m_lootwindow",
+    ),
+    (
+        "DeathWindow",
+        "_global.as.UI.Window.DeathWindow.DeathWindow.m_deathWindowInstance",
+    ),
+];
+
+/// The mission log is in the movie's list of open windows and the player
+/// clicks in it. `MovieWindows` has never counted it, and what it answers
+/// decides when the mouse is free, so the log is named here instead of in
+/// [`CLICKED_WINDOWS`].
+const MISSION_LOG: &str = "LogWindow";
 
 /// The ids of the movie's windows that a player clicks in. The movie's list
 /// of open windows also holds things that only pass by, such as a
@@ -165,7 +189,150 @@ fn read(mut call: impl FnMut(&str, &str) -> Option<Value>) -> MovieWindows {
     }
 }
 
+/// What an [`OpenWindow`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OpenKind {
+    Window,
+    /// A question or a message of the movie's dialog manager.
+    Dialog,
+    /// The menu a right click opens.
+    ContextMenu,
+    /// The whole screen of character select or creation. It is never in the
+    /// list of open windows; only the focus parts use it.
+    Screen,
+}
+
+/// One thing the movie has open.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OpenWindow {
+    /// The movie's own id for a window, such as `Mail`. A dialog has the id it
+    /// was opened with, or `Dialog` without one. The menu is `ContextMenu`.
+    pub id: String,
+    pub kind: OpenKind,
+    /// The path of its clip. Empty when the movie does not say.
+    pub path: String,
+    /// The player clicks in it. False for a window that only passes by, such
+    /// as a conversation's title card.
+    pub clicked: bool,
+}
+
+/// One question to the movie's script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask<'a> {
+    Call(&'a str),
+    Get(&'a str),
+}
+
+/// Reads everything that is open through `ask(path, question)`. The answer has
+/// the windows first, then the dialogs and then the menu, each kind from the
+/// bottom up.
+fn read_open(mut ask: impl FnMut(&str, Ask<'_>) -> Option<Value>) -> Vec<OpenWindow> {
+    let mut open = Vec::new();
+    for i in 0..MOST_WINDOWS {
+        let path = format!("{WINDOW_STACK}.{i}");
+        let Some(Value::String(id)) = ask(&path, Ask::Call("getId")) else {
+            break;
+        };
+        // A lone window is asked for below, so it is never listed twice.
+        if LONE_WINDOWS.iter().any(|(lone, _)| *lone == id) {
+            continue;
+        }
+        if let Some(path) = shown_clip(&path, &mut ask) {
+            open.push(OpenWindow {
+                clicked: id == MISSION_LOG || CLICKED_WINDOWS.contains(&id.as_str()),
+                id,
+                kind: OpenKind::Window,
+                path,
+            });
+        }
+    }
+    for (id, path) in LONE_WINDOWS {
+        if let Some(path) = shown_clip(path, &mut ask) {
+            open.push(OpenWindow {
+                id: (*id).to_string(),
+                kind: OpenKind::Window,
+                path,
+                clicked: true,
+            });
+        }
+    }
+    if matches!(
+        ask(DIALOGS, Ask::Call("hasDialogsUp")),
+        Some(Value::Bool(true))
+    ) {
+        for i in 0..MOST_WINDOWS {
+            let script = format!("{DIALOG_STACK}.{i}");
+            let Some(path) = shown_clip(&script, &mut ask) else {
+                continue;
+            };
+            let id = match ask(&script, Ask::Get("dialogId")) {
+                Some(Value::String(id)) if !id.is_empty() => id,
+                _ => "Dialog".to_string(),
+            };
+            open.push(OpenWindow {
+                id,
+                kind: OpenKind::Dialog,
+                path,
+                clicked: true,
+            });
+        }
+    }
+    if let Some(path) = shown_clip(CONTEXT_MENU, &mut ask) {
+        open.push(OpenWindow {
+            id: "ContextMenu".to_string(),
+            kind: OpenKind::ContextMenu,
+            path,
+            clicked: true,
+        });
+    }
+    open
+}
+
+/// The path of the clip of the window whose script is at `path`, when the
+/// window is shown. It is empty when the movie does not say it.
+fn shown_clip(path: &str, ask: &mut impl FnMut(&str, Ask<'_>) -> Option<Value>) -> Option<String> {
+    if !matches!(ask(path, Ask::Call("isVisible")), Some(Value::Bool(true))) {
+        return None;
+    }
+    match ask(path, Ask::Call("getMovieClip")) {
+        Some(Value::String(clip)) => Some(clip),
+        _ => Some(String::new()),
+    }
+}
+
 impl FlashHud {
+    /// Everything the movie has open, from the bottom of the screen up, so the
+    /// last one is on top. A window whose place is unknown counts as on top.
+    pub fn open_windows(&mut self) -> Vec<OpenWindow> {
+        if self.stage() != Stage::Ready {
+            return Vec::new();
+        }
+        let open = read_open(|path, question| match question {
+            Ask::Call(method) => self.call(path, method, Vec::new()),
+            Ask::Get(name) => self
+                .get(path, name)
+                .and_then(|text| string(Some(&text)))
+                .map(Value::String),
+        });
+        if open.len() < 2 {
+            return open;
+        }
+        let Ok(mut player) = self.player.lock() else {
+            return open;
+        };
+        player.mutate_with_update_context(|ctx| {
+            let mut placed: Vec<_> = open
+                .into_iter()
+                .map(|w| {
+                    let order = clip_at(ctx, &w.path).map(|(_, order)| order);
+                    (order.unwrap_or_else(|| vec![usize::MAX]), w)
+                })
+                .collect();
+            placed.sort_by(|(a, _), (b, _)| a.cmp(b));
+            placed.into_iter().map(|(_, w)| w).collect()
+        })
+    }
+
     /// What the movie has open now. Nothing is open until the movie is ready.
     pub fn movie_windows(&mut self) -> MovieWindows {
         if self.stage() != Stage::Ready {
@@ -227,6 +394,67 @@ mod tests {
         let open = read(|path, _| (path == CONTEXT_MENU).then_some(Value::Bool(true)));
         assert!(open.context_menu && open.any());
         assert!(!open.dialog && !open.window);
+    }
+
+    /// A movie where the scripts at these paths are shown, as (path, id).
+    fn open_with(shown: &[(&str, &str)]) -> Vec<(String, OpenKind, bool)> {
+        read_open(|path, question| {
+            let (_, id) = shown.iter().find(|(at, _)| *at == path)?;
+            match question {
+                Ask::Call("isVisible" | "hasDialogsUp") => Some(Value::Bool(true)),
+                Ask::Call("getMovieClip") => Some(Value::String(format!("_level0.{id}"))),
+                Ask::Call("getId") | Ask::Get("dialogId") => Some(Value::String((*id).to_string())),
+                _ => None,
+            }
+        })
+        .into_iter()
+        .map(|w| (w.id, w.kind, w.clicked))
+        .collect()
+    }
+
+    #[test]
+    fn the_open_list_has_the_windows_the_stack_leaves_out() {
+        let (first, second) = (format!("{WINDOW_STACK}.0"), format!("{WINDOW_STACK}.1"));
+        let open = open_with(&[
+            (first.as_str(), "ConversationTitleCardManager"),
+            (second.as_str(), "LogWindow"),
+            (LONE_WINDOWS[0].1, "LootWindow"),
+            (LONE_WINDOWS[1].1, "DeathWindow"),
+            (CONTEXT_MENU, "menu"),
+        ]);
+        let expected = [
+            ("ConversationTitleCardManager", OpenKind::Window, false),
+            ("LogWindow", OpenKind::Window, true),
+            ("LootWindow", OpenKind::Window, true),
+            ("DeathWindow", OpenKind::Window, true),
+            ("ContextMenu", OpenKind::ContextMenu, true),
+        ];
+        assert_eq!(open, expected.map(|(id, k, c)| (id.to_string(), k, c)));
+    }
+
+    #[test]
+    fn a_hole_in_the_dialogs_does_not_hide_the_next_one() {
+        let (first, third) = (format!("{DIALOG_STACK}.0"), format!("{DIALOG_STACK}.2"));
+        let open = open_with(&[
+            (DIALOGS, ""),
+            (first.as_str(), "Quit"),
+            (third.as_str(), ""),
+        ]);
+        assert_eq!(
+            open,
+            [
+                ("Quit".to_string(), OpenKind::Dialog, true),
+                ("Dialog".to_string(), OpenKind::Dialog, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_mission_log_loot_and_defeat_do_not_change_the_old_answer() {
+        for id in [MISSION_LOG, "LootWindow", "DeathWindow"] {
+            assert!(!CLICKED_WINDOWS.contains(&id));
+            assert!(!with(None, &[(id, true)]).any());
+        }
     }
 
     #[test]

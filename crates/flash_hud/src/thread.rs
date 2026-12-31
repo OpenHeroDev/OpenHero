@@ -71,6 +71,8 @@ enum Command {
         Option<String>,
         std::sync::mpsc::SyncSender<Vec<crate::UiElement>>,
     ),
+    /// List the parts of this window now and keep the list current, or stop.
+    Parts(Option<crate::PartsTarget>),
     /// The root movie, and the count of root changes it makes.
     ChangeRoot(&'static str, u64),
     Call(String, String, Vec<Value>),
@@ -114,6 +116,8 @@ pub struct HudThread {
     text_focus: Arc<AtomicBool>,
     /// What the movie has open (`MovieWindows::to_bits`).
     movie_windows: Arc<AtomicU64>,
+    /// The open windows and the parts of the one the host asked about.
+    focus: FocusSlots,
     text_release: Mutex<Option<Instant>>,
     prefs_dock: Arc<Mutex<crate::PrefsDockState>>,
     /// Commands the HUD sent for the host, oldest first.
@@ -144,6 +148,54 @@ pub struct HudThread {
     paused: Arc<(Mutex<bool>, Condvar)>,
     shutdown: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Where the HUD thread leaves what a gamepad's focus needs.
+#[derive(Clone, Default)]
+struct FocusSlots {
+    open: Arc<Mutex<Arc<Vec<crate::OpenWindow>>>>,
+    parts: Arc<Mutex<Arc<crate::FlashParts>>>,
+    /// The generation of `parts`, so the host can look without a lock.
+    generation: Arc<AtomicU64>,
+}
+
+impl FocusSlots {
+    fn publish_open(&self, open: &Arc<Vec<crate::OpenWindow>>) {
+        if let Ok(mut slot) = self.open.lock() {
+            *slot = open.clone();
+        }
+    }
+
+    /// Puts `next` out under a new generation. A list that says the same as
+    /// the last one is dropped, unless the host waits for an answer.
+    fn publish_parts(&self, mut next: crate::FlashParts, asked: bool) {
+        let Ok(mut slot) = self.parts.lock() else {
+            return;
+        };
+        if !asked && slot.same_content(&next) {
+            return;
+        }
+        next.generation = self.generation.load(Ordering::Relaxed) + 1;
+        let generation = next.generation;
+        *slot = Arc::new(next);
+        self.generation.store(generation, Ordering::Release);
+    }
+}
+
+/// The shortest gap between two looks for a change in the watched window.
+const PARTS_LOOK_GAP: Duration = Duration::from_millis(100);
+/// The longest the list of parts goes without being made again, for a change
+/// the look misses, such as a button that is disabled but looks the same.
+const PARTS_REFRESH: Duration = Duration::from_secs(1);
+
+/// The window whose parts the host wants, and when they were last listed.
+struct PartsWatch {
+    target: crate::PartsTarget,
+    /// The host waits for an answer, even if nothing changed.
+    asked: bool,
+    looked_at: Instant,
+    listed_at: Instant,
+    mark: u64,
 }
 
 /// Where the host publishes its live pictures for the HUD thread.
@@ -287,6 +339,8 @@ impl HudThread {
         let text_focus = Arc::new(AtomicBool::new(false));
         let movie_windows = Arc::new(AtomicU64::new(0));
         let hud_movie_windows = movie_windows.clone();
+        let focus = FocusSlots::default();
+        let hud_focus = focus.clone();
         let prefs_dock = Arc::new(Mutex::new(crate::PrefsDockState::default()));
         let outbox = Arc::new(Mutex::new(Vec::new()));
         let layout_changes = crate::LayoutChanges::default();
@@ -393,6 +447,7 @@ impl HudThread {
                             rects_slot,
                             focus_flag,
                             hud_movie_windows,
+                            hud_focus,
                             dock_slot,
                             mail,
                             fs_mail,
@@ -431,6 +486,7 @@ impl HudThread {
             hit_rects,
             text_focus,
             movie_windows,
+            focus,
             text_release: Mutex::new(None),
             prefs_dock,
             outbox,
@@ -558,6 +614,46 @@ impl HudThread {
     /// asked it. Nothing is open while a movie loads.
     pub fn movie_windows(&self) -> crate::MovieWindows {
         crate::MovieWindows::from_bits(self.movie_windows.load(Ordering::Acquire))
+    }
+
+    /// Everything the movie has open, from the bottom up, so the last one is
+    /// on top. It is as fresh as [`HudThread::movie_windows`], and it also
+    /// has the loot window, the defeat window and the mission log.
+    pub fn open_windows(&self) -> Arc<Vec<crate::OpenWindow>> {
+        self.focus
+            .open
+            .lock()
+            .map(|open| open.clone())
+            .unwrap_or_default()
+    }
+
+    /// Ask for the parts of one Flash window. The call returns at once and the
+    /// answer arrives in [`HudThread::parts`] under a new generation, also
+    /// when the window is not open. The HUD thread then keeps the list current
+    /// while the window changes, so one request is enough until the host wants
+    /// another window. A paused HUD answers after it resumes, and a change of
+    /// root movie ends the request.
+    pub fn request_parts(&self, target: crate::PartsTarget) {
+        self.try_send_command(Command::Parts(Some(target)));
+    }
+
+    /// Stop keeping the list of parts current. The last list becomes empty.
+    pub fn stop_parts(&self) {
+        self.try_send_command(Command::Parts(None));
+    }
+
+    /// The newest list of parts. Its `target` says which request it answers.
+    pub fn parts(&self) -> Arc<crate::FlashParts> {
+        self.focus
+            .parts
+            .lock()
+            .map(|parts| parts.clone())
+            .unwrap_or_default()
+    }
+
+    /// The generation of the newest list of parts, read without a lock.
+    pub fn parts_generation(&self) -> u64 {
+        self.focus.generation.load(Ordering::Acquire)
     }
 
     /// Whether the last mouse position hit a visible Flash HUD element.
@@ -1060,6 +1156,7 @@ fn run(
     hit_rects: Arc<Mutex<Arc<Vec<WindowHitRect>>>>,
     text_focus: Arc<AtomicBool>,
     movie_windows: Arc<AtomicU64>,
+    focus: FocusSlots,
     prefs_dock: Arc<Mutex<crate::PrefsDockState>>,
     outbox: Outbox,
     fs_outbox: Arc<Mutex<Vec<(String, String)>>>,
@@ -1087,6 +1184,8 @@ fn run(
     let mut window_start = Instant::now();
     let mut last_dock_poll = Instant::now() - Duration::from_secs(1);
     let mut last_windows_poll = last_dock_poll;
+    let mut open_windows: Arc<Vec<crate::OpenWindow>> = Arc::default();
+    let mut parts_watch: Option<PartsWatch> = None;
     let mut pending_menubar: Option<crate::menubar::MenubarConfig> = None;
     // The last menubar layout the game sent. A new root movie starts with
     // the default menubar, so this is applied again after a root change.
@@ -1436,6 +1535,10 @@ fn run(
                             }
                             cursor_present = false;
                             movie_windows.store(0, Ordering::Release);
+                            open_windows = Arc::default();
+                            focus.publish_open(&open_windows);
+                            parts_watch = None;
+                            focus.publish_parts(crate::FlashParts::default(), false);
                             if let Ok(mut o) = outbox.lock() {
                                 o.clear();
                             }
@@ -1457,6 +1560,19 @@ fn run(
                             }
                         }
                     }
+                    discrete_event = true;
+                }
+                Ok(Command::Parts(target)) => {
+                    if target.is_none() {
+                        focus.publish_parts(crate::FlashParts::default(), false);
+                    }
+                    parts_watch = target.map(|target| PartsWatch {
+                        target,
+                        asked: true,
+                        looked_at: Instant::now(),
+                        listed_at: Instant::now(),
+                        mark: 0,
+                    });
                     discrete_event = true;
                 }
                 Ok(Command::Draw) => draw_requested = true,
@@ -1577,6 +1693,26 @@ fn run(
             if discrete_event || last_windows_poll.elapsed() >= Duration::from_millis(100) {
                 last_windows_poll = now;
                 movie_windows.store(hud.movie_windows().to_bits(), Ordering::Release);
+                let open = hud.open_windows();
+                if *open_windows != open {
+                    open_windows = Arc::new(open);
+                    focus.publish_open(&open_windows);
+                }
+            }
+            // A request waits for a movie that still loads.
+            if let Some(watch) = &mut parts_watch
+                && hud.stage() == Stage::Ready
+                && (watch.asked || watch.looked_at.elapsed() >= PARTS_LOOK_GAP)
+            {
+                watch.looked_at = Instant::now();
+                let mark = hud.parts_mark(&watch.target, &open_windows);
+                if watch.asked || mark != watch.mark || watch.listed_at.elapsed() >= PARTS_REFRESH {
+                    let parts = hud.focus_parts(&watch.target, &open_windows);
+                    focus.publish_parts(parts, watch.asked);
+                    watch.asked = false;
+                    watch.mark = mark;
+                    watch.listed_at = Instant::now();
+                }
             }
             if let Some(err) = hud.take_poison_error()
                 && let Ok(mut s) = status.lock()
@@ -1827,6 +1963,34 @@ mod vendor_tests {
             outbox.last().unwrap().widget_id,
             format!("w_{}", MAX_CUSTOM_EVENTS_OUTBOX + 11)
         );
+    }
+}
+
+#[cfg(test)]
+mod focus_slot_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_list_or_an_asked_one_gets_a_new_generation() {
+        let slots = FocusSlots::default();
+        let list = |target| crate::FlashParts {
+            target: Some(target),
+            ..Default::default()
+        };
+        let now = || {
+            let generation = slots.parts.lock().unwrap().generation;
+            assert_eq!(generation, slots.generation.load(Ordering::Acquire));
+            generation
+        };
+        assert_eq!(now(), 0);
+        slots.publish_parts(list(crate::PartsTarget::Top), false);
+        assert_eq!(now(), 1);
+        slots.publish_parts(list(crate::PartsTarget::Top), false);
+        assert_eq!(now(), 1);
+        slots.publish_parts(list(crate::PartsTarget::Top), true);
+        assert_eq!(now(), 2);
+        slots.publish_parts(list(crate::PartsTarget::Dialog), false);
+        assert_eq!(now(), 3);
     }
 }
 

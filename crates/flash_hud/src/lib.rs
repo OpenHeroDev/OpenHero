@@ -44,6 +44,7 @@ mod backends;
 mod bridge;
 mod census;
 mod draw_quality;
+mod focus_parts;
 mod gpu_clock;
 #[cfg(test)]
 mod import_tests;
@@ -92,12 +93,15 @@ use ruffle_render_wgpu::target::TextureTarget;
 pub use bridge::{
     FORWARDED, decode_hyperlink_aux, decode_hyperlink_format, decode_hyperlink_payload,
 };
+pub use focus_parts::{
+    FlashList, FlashPart, FlashParts, PartKind, PartRect, PartView, PartsTarget,
+};
 pub use front_end::{
     CHARACTER_CREATE_ROOT, CHARACTER_SELECT_ROOT, FrontEnd, HUD_ROOT, Typing, clear_answerer,
     multiply_tint, set_answer, set_answerer, set_answers_batch, set_front_end, use_root,
 };
 pub use game::{FONT_LIBRARY, GameData, OptionValue, ProfileOption};
-pub use open_windows::MovieWindows;
+pub use open_windows::{MovieWindows, OpenKind, OpenWindow};
 pub use options::{
     CustomOptionDef, CustomOptionPage, GraphicsOptions, OpenHeroOptions, OptionControlKind,
     OptionPageProvider, OptionPageRegistry, register_option_page_provider,
