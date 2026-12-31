@@ -925,6 +925,11 @@ fn main() {
             .after(sync)
             .in_set(Stage::World),
     )
+    // The characters and the camera stand where this frame draws them by then.
+    .add_systems(
+        Update,
+        grass::bend.after(Stage::World).before(Stage::Lighting),
+    )
     .add_systems(Last, log_hitches.run_if(viewer_bodies::hitch_log))
     .add_systems(Last, perf::record_frame_times.run_if(perf::frame_log_path_set));
 

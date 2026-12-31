@@ -16,6 +16,10 @@
 //! Neither blades nor scattered models cast shadows, as in the game.
 //! `OPENHERO_GRASS_SHADOWS=1` lets the scattered models cast them, to compare.
 //!
+//! With Bending Grass on, which the game does not have, [`bend`] tells the
+//! shader which characters the blades lean away from. Scattered models stay as
+//! they are.
+//!
 //! The Graphics page sets the blade count (Ground Clutter and Grass Quality)
 //! and the reach (Grass Render Distance), live. `OPENHERO_GRASS_DENSITY`
 //! (1 is the game's own count, 0 turns grass off for the run) and
@@ -32,7 +36,10 @@ use swtor_world::detail::{
     BillboardKind, Blade, ModelKind, ScatteredModel, scatter, scatter_models,
 };
 use swtor_world::terrain::PlacedTile;
-use viewer::grass::{BATCHES, GrassMaterial, GrassMesh, batch_reaches, sinks_between};
+use viewer::grass::{
+    BATCHES, GrassBend, GrassMaterial, GrassMesh, MAX_BENDS, batch_reaches, bend_texels,
+    sinks_between, write_bends,
+};
 
 /// Grid cells a chunk spans on a side (a tile has 63): 32 m.
 const CHUNK_CELLS: usize = 16;
@@ -48,6 +55,27 @@ const LAST_BATCHES: [usize; 3] = [1, 3, BATCHES - 1];
 const MODELS_PER_CHUNK: usize = 1024;
 /// Scattered models added in one frame before the next finished chunk waits.
 const MODELS_PER_FRAME: usize = 1024;
+
+/// How many characters bend the grass at once. The shader takes twice as many
+/// bends, so there is room for the ones that are fading out.
+const BENDERS: usize = MAX_BENDS / 2;
+/// How far from the camera a character can be and still bend grass, in metres.
+const BENDER_RANGE: f32 = 40.0;
+/// How far a character bends the grass around it, as a factor on its body's
+/// radius. Most bodies have a radius of 1 m.
+const BENDER_REACH: f32 = 1.1;
+/// The least and the greatest distance a character bends grass at, in metres.
+const BENDER_REACHES: (f32, f32) = (0.6, 5.0);
+/// How many seconds a bend takes to grow, and to go once its character is gone.
+const BEND_GROWS_SECS: f32 = 0.2;
+const BEND_GOES_SECS: f32 = 0.8;
+/// How far the end of a character's path is behind it, in seconds.
+const TRAIL_SECS: f32 = 0.5;
+/// The longest path behind a character, in metres.
+const TRAIL_MAX: f32 = 6.0;
+/// A character that moves farther than this in one frame was put somewhere
+/// else, in metres. Its old bend fades where it is and a new one grows.
+const JUMP: f32 = 4.0;
 
 /// `OPENHERO_GRASS_DENSITY`, when set.
 fn density_override() -> Option<f32> {
@@ -570,6 +598,195 @@ pub fn hide_faded(
         let gap = (Vec3::from(aabb.center) - cam.translation).abs() - Vec3::from(aabb.half_extents);
         let distance = Vec2::new(gap.x, gap.z).max(Vec2::ZERO).length();
         visibility.set_if_neq(shown(distance <= gone[mesh.last_batch]));
+    }
+}
+
+/// A character that can bend the grass this frame.
+#[derive(Clone, Copy, Debug)]
+struct Walker {
+    who: Entity,
+    feet: Vec3,
+    /// How far it bends the grass, in metres.
+    radius: f32,
+    /// How far it is from the camera, in metres.
+    away: f32,
+}
+
+/// One bend in the grass, which grows and goes over time.
+#[derive(Clone, Copy, Debug)]
+struct Bender {
+    /// Its character. `None` once that is gone, and the bend only fades.
+    who: Option<Entity>,
+    feet: Vec3,
+    /// From the end of the path behind the character to its feet.
+    path: Vec3,
+    radius: f32,
+    /// From 0 to 1, in even steps over time.
+    grown: f32,
+}
+
+/// The bends in the grass, for [`bend`].
+#[derive(Default)]
+pub struct Benders {
+    walkers: Vec<Walker>,
+    list: Vec<Bender>,
+    /// The texels the shader has. Empty while it has no bends.
+    written: Vec<Vec4>,
+}
+
+/// The path behind a character that has moved by `step` in `dt` seconds. Its
+/// end follows the feet and closes in on them once they stop. The length is
+/// the same at any frame rate.
+fn follow(path: Vec3, step: Vec3, dt: f32) -> Vec3 {
+    if dt <= 0.0 {
+        return (path + step).clamp_length_max(TRAIL_MAX);
+    }
+    let kept = (-dt / TRAIL_SECS).exp();
+    let path = path * kept + step * (TRAIL_SECS / dt * (1.0 - kept));
+    if path.length_squared() < 1e-6 {
+        return Vec3::ZERO;
+    }
+    path.clamp_length_max(TRAIL_MAX)
+}
+
+impl Benders {
+    /// Moves every bend `dt` seconds on. The nearest [`BENDERS`] walkers in
+    /// range bend the grass. Another one is followed while its bend fades, so
+    /// nothing jumps when the choice changes.
+    fn update(&mut self, dt: f32) {
+        self.walkers
+            .sort_unstable_by(|a, b| a.away.total_cmp(&b.away).then(a.who.cmp(&b.who)));
+        let chosen = self
+            .walkers
+            .iter()
+            .take(BENDERS)
+            .take_while(|w| w.away <= BENDER_RANGE)
+            .count();
+        for bender in &mut self.list {
+            let found = bender
+                .who
+                .and_then(|who| self.walkers.iter().position(|w| w.who == who))
+                .filter(|&at| self.walkers[at].feet.distance(bender.feet) <= JUMP);
+            let mut step = Vec3::ZERO;
+            if let Some(at) = found {
+                let walker = &self.walkers[at];
+                step = walker.feet - bender.feet;
+                bender.feet = walker.feet;
+                // The radius changes when an NPC becomes an enemy.
+                bender.radius +=
+                    (walker.radius - bender.radius) * (1.0 - (-dt / BEND_GROWS_SECS).exp());
+            } else {
+                bender.who = None;
+            }
+            bender.path = follow(bender.path, step, dt);
+            bender.grown = if found.is_some_and(|at| at < chosen) {
+                (bender.grown + dt / BEND_GROWS_SECS).min(1.0)
+            } else {
+                bender.grown - dt / BEND_GOES_SECS
+            };
+        }
+        self.list.retain(|b| b.grown > 0.0);
+        // A new bend waits for a free place, so no bend is ever cut off.
+        for walker in &self.walkers[..chosen] {
+            if self.list.len() >= MAX_BENDS {
+                break;
+            }
+            if dt > 0.0 && !self.list.iter().any(|b| b.who == Some(walker.who)) {
+                self.list.push(Bender {
+                    who: Some(walker.who),
+                    feet: walker.feet,
+                    path: Vec3::ZERO,
+                    radius: walker.radius,
+                    grown: (dt / BEND_GROWS_SECS).min(1.0),
+                });
+            }
+        }
+    }
+
+    /// The bends as the shader takes them.
+    fn bends(&self) -> Vec<GrassBend> {
+        self.list
+            .iter()
+            .map(|b| GrassBend {
+                feet: b.feet,
+                radius: b.radius,
+                trail: b.feet - b.path,
+                strength: b.grown * b.grown * (3.0 - 2.0 * b.grown),
+            })
+            .collect()
+    }
+
+    /// Forgets every bend. Returns whether the shader still has some.
+    fn clear(&mut self) -> bool {
+        self.list.clear();
+        !std::mem::take(&mut self.written).is_empty()
+    }
+}
+
+/// Tells the grass shader which characters the blades lean away from, while
+/// Bending Grass is on. Runs after the bodies and the camera have moved and
+/// after [`stream`].
+///
+/// The player, companions and enemies have a [`viewer_bodies::Body`]. The
+/// other NPCs have only a [`viewer_bodies::AreaNpc`]. The character sheet's
+/// copy of the player has neither.
+pub fn bend(
+    field: Option<Res<GrassField>>,
+    camera: Query<&Transform, With<viewer::MainCamera>>,
+    bodies: Query<
+        (
+            Entity,
+            &Transform,
+            &InheritedVisibility,
+            Option<&viewer_bodies::Body>,
+        ),
+        Or<(With<viewer_bodies::Body>, With<viewer_bodies::AreaNpc>)>,
+    >,
+    game: Res<crate::Game>,
+    time: Res<Time>,
+    mut images: ResMut<Assets<Image>>,
+    mut benders: Local<Benders>,
+) {
+    let benders = &mut *benders;
+    let on = game.menu.gameplay.graphics.bending_grass;
+    // A new area has a new field, and the old area's bends are not in it.
+    let grows = field.is_some_and(|f| !f.is_added() && !f.loaded.is_empty());
+    let (true, true, Ok(cam)) = (on, grows, camera.single()) else {
+        if benders.clear() {
+            write_bends(&mut images, &bend_texels(&[]));
+        }
+        return;
+    };
+    let _slow = crate::SlowSystem::new("grass::bend");
+    benders.walkers.clear();
+    for (who, at, shown, body) in &bodies {
+        let away = at.translation.distance(cam.translation);
+        // A character is followed a little past the range while its bend fades.
+        if !shown.get() || away > BENDER_RANGE + 10.0 {
+            continue;
+        }
+        let body_radius = body
+            .and_then(|body| game.world.unit(body.0))
+            .map_or(1.0, |unit| unit.body_radius as f32 * 0.01);
+        benders.walkers.push(Walker {
+            who,
+            feet: at.translation,
+            radius: (body_radius.max(at.scale.x) * BENDER_REACH)
+                .clamp(BENDER_REACHES.0, BENDER_REACHES.1),
+            away,
+        });
+    }
+    benders.update(time.delta_secs());
+    if benders.list.is_empty() {
+        if benders.clear() {
+            write_bends(&mut images, &bend_texels(&[]));
+        }
+        return;
+    }
+    let texels = bend_texels(&benders.bends());
+    if texels != benders.written {
+        write_bends(&mut images, &texels);
+        benders.written = texels;
     }
 }
 
@@ -1198,6 +1415,195 @@ mod tests {
         let after = look(&app);
         assert_eq!(before.0, after.0);
         assert_ne!(before.1, after.1);
+    }
+
+    fn walker(n: u32, x: f32) -> Walker {
+        Walker {
+            who: Entity::from_raw_u32(n).unwrap(),
+            feet: Vec3::new(x, 0.0, 0.0),
+            radius: 1.0,
+            away: x.abs(),
+        }
+    }
+
+    fn step(benders: &mut Benders, walkers: &[Walker], dt: f32) {
+        benders.walkers = walkers.to_vec();
+        benders.update(dt);
+    }
+
+    #[test]
+    fn the_nearest_characters_bend_the_grass() {
+        let mut benders = Benders::default();
+        // The nearest come last, and a few are out of range.
+        let mut walkers: Vec<_> = (1..=60).rev().map(|n| walker(n, n as f32)).collect();
+        for _ in 0..60 {
+            step(&mut benders, &walkers, 0.05);
+        }
+        let mut near: Vec<_> = benders.list.iter().map(|b| b.feet.x as usize).collect();
+        near.sort_unstable();
+        assert_eq!(near, (1..=BENDERS).collect::<Vec<_>>());
+        assert!(benders.list.iter().all(|b| b.grown == 1.0));
+        // The ones out of range bend nothing, even with places left.
+        walkers.retain(|w| w.away > BENDER_RANGE);
+        for _ in 0..60 {
+            step(&mut benders, &walkers, 0.05);
+        }
+        assert!(benders.list.is_empty());
+    }
+
+    #[test]
+    fn no_bend_appears_or_goes_at_once() {
+        let mut benders = Benders::default();
+        let dt = 1.0 / 60.0;
+        let group = |from: u32, x: f32| -> Vec<Walker> {
+            (0..BENDERS as u32).map(|n| walker(from + n, x)).collect()
+        };
+        let first = group(1, 5.0);
+        let all = [first.clone(), group(100, 1.0)].concat();
+        let moved = group(1, 30.0);
+        // Others take the places, then everyone is gone, then the first ones
+        // are back, and then they are put somewhere else.
+        let phases: [&[Walker]; 6] = [&first, &all, &[], &first, &moved, &[]];
+        let most = dt / BEND_GROWS_SECS + 1e-4;
+        let grown_at = |list: &[Bender], feet: Vec3| {
+            let there = list.iter().filter(|b| b.feet == feet);
+            there.map(|b| b.grown).fold(0.0, f32::max)
+        };
+        let mut before: Vec<Bender> = Vec::new();
+        for walkers in phases {
+            for _ in 0..90 {
+                step(&mut benders, walkers, dt);
+                assert!(benders.list.len() <= MAX_BENDS);
+                for x in [1.0, 5.0, 30.0] {
+                    let feet = Vec3::X * x;
+                    let change = grown_at(&benders.list, feet) - grown_at(&before, feet);
+                    assert!(change.abs() <= most, "{change} at {x}");
+                }
+                before.clone_from(&benders.list);
+            }
+        }
+        assert!(benders.list.is_empty());
+    }
+
+    #[test]
+    fn a_path_is_as_long_at_every_frame_rate() {
+        // Two seconds at 6 m/s, and then about a quarter of a second at rest.
+        let run = |fps: usize| {
+            let mut benders = Benders::default();
+            let dt = 1.0 / fps as f32;
+            let mut moving = 0.0;
+            for n in 0..fps * 9 / 4 {
+                let x = n.min(fps * 2) as f32 * dt * 6.0;
+                step(&mut benders, &[walker(1, x)], dt);
+                if n == fps * 2 {
+                    moving = benders.list[0].path.x;
+                }
+            }
+            (moving, benders.list[0].path.x)
+        };
+        let (moving, resting) = run(240);
+        assert!((moving - 6.0 * TRAIL_SECS).abs() < 0.1, "{moving}");
+        assert!(resting > 0.5 && resting < moving * 0.7, "{resting}");
+        for fps in [20, 60, 144] {
+            let (m, r) = run(fps);
+            assert!((m - moving).abs() < 0.05, "{fps}: {m}");
+            // The last frame ends up to 50 ms earlier.
+            assert!((r - resting).abs() < 0.25, "{fps}: {r}");
+        }
+        // A pause keeps the path, and a character at rest loses it.
+        let mut path = Vec3::X * moving;
+        assert_eq!(follow(path, Vec3::ZERO, 0.0), path);
+        for _ in 0..600 {
+            path = follow(path, Vec3::ZERO, 1.0 / 60.0);
+        }
+        assert_eq!(path, Vec3::ZERO);
+        let long = follow(Vec3::X * TRAIL_MAX, Vec3::X * JUMP, 0.01);
+        assert!(long.length() <= TRAIL_MAX + 1e-3);
+    }
+
+    /// How often an image has been written.
+    #[derive(Resource, Default)]
+    struct Writes(usize);
+
+    fn count_writes(mut events: MessageReader<AssetEvent<Image>>, mut writes: ResMut<Writes>) {
+        let written = |e: &&AssetEvent<Image>| matches!(e, AssetEvent::Modified { .. });
+        writes.0 += events.read().filter(written).count();
+    }
+
+    /// Lets `frames` frames of 50 ms pass. Returns how many bends the shader
+    /// has then, and how often its image was written in that time.
+    fn frames_pass(app: &mut App, frames: usize) -> (f32, usize) {
+        app.world_mut().resource_mut::<Writes>().0 = 0;
+        for _ in 0..frames {
+            app.update();
+        }
+        let images = app.world().resource::<Assets<Image>>();
+        let data = images.get(&viewer::grass::BENDS).unwrap().data.as_ref();
+        let count = f32::from_le_bytes(data.unwrap()[..4].try_into().unwrap());
+        (count, app.world().resource::<Writes>().0)
+    }
+
+    fn set_bending(app: &mut App, on: bool) {
+        let mut game = app.world_mut().resource_mut::<crate::Game>();
+        game.menu.gameplay.graphics.bending_grass = on;
+    }
+
+    #[test]
+    fn only_shown_characters_bend_the_grass_and_only_while_it_is_on() {
+        let (mut field, key) = test_field();
+        field.loaded.insert(key, Vec::new());
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<Image>();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(50),
+        ));
+        app.insert_resource(crate::config::new_game(true));
+        app.insert_resource(field);
+        app.init_resource::<Writes>();
+        app.add_systems(Update, bend);
+        app.add_systems(Last, count_writes);
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&viewer::grass::BENDS, viewer::grass::bend_image())
+            .unwrap();
+        app.world_mut()
+            .spawn((viewer::MainCamera, Transform::default()));
+        let npc = app
+            .world_mut()
+            .spawn((
+                viewer_bodies::AreaNpc,
+                Transform::from_xyz(3.0, 0.0, 0.0),
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+        // The setting is off to begin with, and nothing is uploaded.
+        assert!(!input::options::Graphics::default().bending_grass);
+        set_bending(&mut app, false);
+        assert_eq!(frames_pass(&mut app, 5), (0.0, 0));
+        set_bending(&mut app, true);
+        assert_eq!(frames_pass(&mut app, 10).0, 1.0);
+        // A character that stands still needs no more uploads.
+        assert_eq!(frames_pass(&mut app, 5), (1.0, 0));
+        // Hidden, it bends nothing once the grass has straightened.
+        app.world_mut()
+            .entity_mut(npc)
+            .insert(InheritedVisibility::HIDDEN);
+        assert_eq!(frames_pass(&mut app, 3).0, 1.0);
+        assert_eq!(frames_pass(&mut app, 20).0, 0.0);
+        assert_eq!(frames_pass(&mut app, 5), (0.0, 0));
+        app.world_mut()
+            .entity_mut(npc)
+            .insert(InheritedVisibility::VISIBLE);
+        assert_eq!(frames_pass(&mut app, 5).0, 1.0);
+        // Turning it off straightens everything with one last upload.
+        set_bending(&mut app, false);
+        assert_eq!(frames_pass(&mut app, 5), (0.0, 1));
+        set_bending(&mut app, true);
+        assert_eq!(frames_pass(&mut app, 5).0, 1.0);
+        // So does leaving the area.
+        app.world_mut().remove_resource::<GrassField>();
+        assert_eq!(frames_pass(&mut app, 5), (0.0, 1));
     }
 
     #[test]

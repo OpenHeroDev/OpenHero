@@ -10,6 +10,9 @@
 // the wind as a plant does (see `vegetation_vertex.wgsl`), with its lower
 // corners held still. It sinks into the ground as the camera gets as far away
 // as its batch reaches: its height goes to nothing and its width stays.
+//
+// With Bending Grass on, the upper corners also lean away from the characters
+// near the blade (`blade_bend`). The game's own grass does not do this.
 
 #import bevy_pbr::{
     mesh_view_bindings::view,
@@ -64,6 +67,14 @@ var<uniform> grass: GrassUniform;
 var diffuse_texture: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2)
 var diffuse_sampler: sampler;
+// What bends the grass (`grass::bend_texels`). Both passes read it, because
+// both work out the position. The first texel holds how many bends there are
+// and the circle on the ground around them all: its centre and its radius.
+// Each bend then has two texels. The first holds the character's feet and how
+// far the bend reaches. The second holds the end of the path behind the
+// character, and how strong the bend is.
+@group(#{MATERIAL_BIND_GROUP}) @binding(9)
+var bends: texture_2d<f32>;
 #ifndef PREPASS_PIPELINE
 @group(#{MATERIAL_BIND_GROUP}) @binding(3)
 var ramp_texture: texture_2d<f32>;
@@ -90,6 +101,68 @@ struct Vertex {
     // The blade's colour in display space, and the number of its batch as a
     // byte in the alpha.
     @location(4) tint: vec4<f32>,
+}
+
+// How far a blade leans at most, in radians.
+const BEND_LEAN: f32 = 0.9;
+// Which part of its height a blade loses under a character's feet.
+const BEND_PRESS: f32 = 0.25;
+// How far a blade's foot may be above or below the character's feet, in
+// metres. The bend is whole up to the first number and gone at the second.
+const BEND_RISE: vec2<f32> = vec2<f32>(0.6, 1.6);
+
+// How far the characters nearby move the upper corners of a blade that stands
+// `height` metres tall. Nothing at all while the list is empty.
+//
+// The bend depends on the blade's foot and not on the corner, so both upper
+// corners move alike and the card keeps its width.
+fn blade_bend(foot: vec3<f32>, height: f32) -> vec3<f32> {
+    let around = textureLoad(bends, vec2<i32>(0, 0), 0);
+    let count = i32(around.x);
+    let to_foot = foot.xz - around.yz;
+    if count <= 0 || dot(to_foot, to_foot) >= around.w * around.w {
+        return vec3<f32>(0.0);
+    }
+    var lean = vec2<f32>(0.0);
+    var total = 0.0;
+    var pressed = 0.0;
+    for (var i = 0; i < count; i++) {
+        let feet = textureLoad(bends, vec2<i32>(1 + 2 * i, 0), 0);
+        let trail = textureLoad(bends, vec2<i32>(2 + 2 * i, 0), 0);
+        let path = trail.xyz - feet.xyz;
+        let path_sq = dot(path.xz, path.xz);
+        // The nearest place on the path, from 0 at the feet to 1 at its end.
+        let along = clamp(dot(foot.xz - feet.xz, path.xz) / max(path_sq, 0.000001), 0.0, 1.0);
+        let away = (foot.xz - feet.xz - path.xz * along) / feet.w;
+        let gap = length(away);
+        if gap >= 1.0 {
+            continue;
+        }
+        let rise = abs(foot.y - feet.y - path.y * along);
+        // The bend fades along the path. A character that stands still has no
+        // path, and bends the grass alike on every side.
+        let behind = along * smoothstep(0.0, feet.w, sqrt(path_sq));
+        let weight = trail.w
+            * (1.0 - behind)
+            * (1.0 - smoothstep(0.0, 1.0, gap))
+            * (1.0 - smoothstep(BEND_RISE.x, BEND_RISE.y, rise));
+        // `away` is nothing right under the character, so a blade there is
+        // pressed down but leans nowhere, and never flips from one side to the
+        // other. The lean is greatest at about 0.4 of the reach, where the
+        // factor brings it to 1.
+        let share = weight * weight;
+        lean += away * (3.85 * weight * share);
+        total += share;
+        pressed = max(pressed, weight);
+    }
+    // The strong bends count most in the mean, and one that starts or ends at
+    // nothing changes nothing.
+    lean /= max(total, 0.000001);
+    let amount = length(lean);
+    let angle = min(amount, 1.0) * BEND_LEAN;
+    let side = lean * (sin(angle) / max(amount, 0.0001));
+    let stands = cos(angle) * (1.0 - BEND_PRESS * pressed);
+    return vec3<f32>(side.x, stands - 1.0, side.y) * height;
 }
 
 struct BladePosition {
@@ -131,6 +204,10 @@ fn blade_position(vertex: Vertex) -> BladePosition {
     ) * weight * vec3<f32>(p2.x, p2.y, p2.x);
     // The wind counts in thousandths of a game unit, which is 10 m.
     out.world = corner + wind * 0.01;
+    // Only the upper corners bend, too.
+    if vertex.corner.y > 0.0 && stands > 0.0 {
+        out.world += blade_bend(vertex.foot, vertex.corner.y * stands);
+    }
 
     if stands <= 0.0 {
         // A blade that is gone puts all its corners on one point outside the
@@ -195,8 +272,9 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     out.normal = vec4<f32>(normalize(in.normal) * 0.5 + vec3<f32>(0.5), 1.0);
 #endif
 #ifdef MOTION_VECTOR_PREPASS
-    // The camera's movement alone. The sway and the turn of a card between two
-    // frames are left out.
+    // The camera's movement alone. The sway, the bend and the turn of a card
+    // between two frames are left out. Both places come from where the corner
+    // is now, so a blade that stays bent moves with the ground.
     let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
     let before = previous_view_uniforms.clip_from_world * vec4<f32>(in.world_position, 1.0);
     out.motion_vector = (now.xy / now.w - before.xy / before.w) * vec2<f32>(0.5, -0.5);

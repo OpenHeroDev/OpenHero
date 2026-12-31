@@ -8,10 +8,14 @@
 //! Every blade belongs to one of five batches, each with a reach of its own.
 //! A blade sinks into the ground as the camera gets as far away as its batch
 //! reaches, so a field thins out with distance and has no edge.
+//!
+//! Bending Grass, which the game does not have, leans the blades away from
+//! characters. One small image holds what bends them ([`write_bends`]). Every
+//! kind's material holds that image, so no material changes with it.
 
 use std::sync::OnceLock;
 
-use bevy::asset::embedded_asset;
+use bevy::asset::{embedded_asset, uuid_handle};
 use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MeshPipelineKey};
 use bevy::prelude::*;
@@ -82,6 +86,68 @@ pub fn sinks_between(reach: f32) -> (f32, f32) {
     (reach - 16.0 * short, reach - 6.0 * short)
 }
 
+/// The most bends the shader gets at once.
+pub const MAX_BENDS: usize = 32;
+/// One texel for the whole list, and two for each bend.
+const BEND_TEXELS: usize = 1 + 2 * MAX_BENDS;
+/// The image with the bends, which every [`GrassMaterial`] holds. Its size
+/// never changes, so Bevy writes new numbers into the same GPU texture and the
+/// materials' bind groups stay as they are.
+pub const BENDS: Handle<Image> = uuid_handle!("2b7e64d0-93f1-4c1d-8a57-e1c0d4f6b932");
+
+/// Something that bends the grass: a character, and the path it has just
+/// walked, along which the grass straightens again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GrassBend {
+    /// The character's feet, in metres.
+    pub feet: Vec3,
+    /// How far from the character or its path the grass bends, in metres.
+    pub radius: f32,
+    /// The end of the path behind the character, where the grass is straight
+    /// again. It is at the feet while the character stands still.
+    pub trail: Vec3,
+    /// From 0 for nothing to 1 for the whole bend.
+    pub strength: f32,
+}
+
+/// What `grass.wgsl` reads for `bends`: how many there are with the circle on
+/// the ground around them all, and then two texels for each. The rest stays 0.
+/// Bends past [`MAX_BENDS`] are left out.
+pub fn bend_texels(bends: &[GrassBend]) -> Vec<Vec4> {
+    let mut texels = vec![Vec4::ZERO; BEND_TEXELS];
+    let bends = &bends[..bends.len().min(MAX_BENDS)];
+    if bends.is_empty() {
+        return texels;
+    }
+    let mut min = Vec2::INFINITY;
+    let mut max = Vec2::NEG_INFINITY;
+    for (bend, pair) in bends.iter().zip(texels[1..].chunks_exact_mut(2)) {
+        for end in [bend.feet.xz(), bend.trail.xz()] {
+            min = min.min(end - bend.radius);
+            max = max.max(end + bend.radius);
+        }
+        pair[0] = bend.feet.extend(bend.radius);
+        pair[1] = bend.trail.extend(bend.strength);
+    }
+    let centre = (min + max) * 0.5;
+    let reach = (max - min).length() * 0.5;
+    texels[0] = Vec4::new(bends.len() as f32, centre.x, centre.y, reach);
+    texels
+}
+
+/// The image for [`BENDS`], with no bends in it.
+pub fn bend_image() -> Image {
+    crate::bindless::number_image(BEND_TEXELS, &bend_texels(&[]))
+}
+
+/// Gives the shader new texels from [`bend_texels`]. This uploads the image,
+/// so call it only when they have changed.
+pub fn write_bends(images: &mut Assets<Image>, texels: &[Vec4]) {
+    if let Some(mut image) = images.get_mut(&BENDS) {
+        image.data = Some(crate::bindless::number_bytes(texels));
+    }
+}
+
 /// The numbers of a grass kind that its shader reads.
 #[derive(ShaderType, Debug, Clone, Copy, PartialEq)]
 pub struct GrassUniform {
@@ -132,6 +198,9 @@ pub struct GrassMaterial {
     cloud: Handle<Image>,
     #[texture(8)]
     cloud_mask: Handle<Image>,
+    /// What bends the grass, the same image for every kind.
+    #[texture(9, filterable = false)]
+    bends: Handle<Image>,
 }
 
 impl GrassMaterial {
@@ -146,6 +215,7 @@ impl GrassMaterial {
             lighting: room.lighting.clone(),
             cloud: room.cloud_texture.clone(),
             cloud_mask: room.cloud_mask_texture.clone(),
+            bends: BENDS,
         }
     }
 
@@ -257,6 +327,10 @@ pub struct GrassPlugin;
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "grass.wgsl");
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&BENDS, bend_image())
+            .expect("an asset with a fixed id can always be added");
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default());
     }
 }
@@ -305,6 +379,73 @@ mod tests {
         let mut material = GrassMaterial::new(default(), &default(), 60.0, 0.75);
         material.set_reach(150.0);
         assert_eq!(material.blades, blades);
+    }
+
+    fn bend(x: f32, trail_x: f32) -> GrassBend {
+        GrassBend {
+            feet: Vec3::new(x, 2.0, 5.0),
+            radius: 1.0,
+            trail: Vec3::new(trail_x, 2.0, 5.0),
+            strength: 0.5,
+        }
+    }
+
+    #[test]
+    fn the_circle_around_the_bends_holds_them_all() {
+        let bends = [bend(10.0, 7.0), bend(-4.0, -4.0), bend(0.0, 3.0)];
+        let texels = bend_texels(&bends);
+        assert_eq!(texels.len(), BEND_TEXELS);
+        assert_eq!(texels[0].x, 3.0);
+        let centre = Vec2::new(texels[0].y, texels[0].z);
+        for (n, bend) in bends.iter().enumerate() {
+            assert_eq!(texels[1 + 2 * n], bend.feet.extend(bend.radius));
+            assert_eq!(texels[2 + 2 * n], bend.trail.extend(bend.strength));
+            for end in [bend.feet.xz(), bend.trail.xz()] {
+                assert!(end.distance(centre) + bend.radius <= texels[0].w + 1e-4);
+            }
+        }
+        assert!(texels[7..].iter().all(|t| *t == Vec4::ZERO));
+        // No bends are all zeros, and too many are cut off.
+        assert!(bend_texels(&[]).iter().all(|t| *t == Vec4::ZERO));
+        let many = bend_texels(&[bend(1.0, 1.0); MAX_BENDS + 5]);
+        assert_eq!((many.len(), many[0].x), (BEND_TEXELS, MAX_BENDS as f32));
+    }
+
+    /// Bevy reuses the GPU texture only while the image's description stays
+    /// the same, and the materials would keep an old texture otherwise.
+    #[test]
+    fn new_bends_keep_the_images_size() {
+        let mut images = Assets::<Image>::default();
+        let empty = bend_image();
+        let before = empty.texture_descriptor.clone();
+        images.insert(&BENDS, empty).unwrap();
+        write_bends(&mut images, &bend_texels(&[bend(1.0, 0.0)]));
+        let image = images.get(&BENDS).unwrap();
+        assert_eq!(image.texture_descriptor, before);
+        let data = image.data.as_ref().unwrap();
+        assert_eq!(data.len(), BEND_TEXELS * 16);
+        assert_eq!(data[..4], 1.0f32.to_le_bytes());
+        // Every kind holds the one image.
+        let material = GrassMaterial::new(default(), &default(), 60.0, 1.0);
+        assert_eq!(material.bends, BENDS);
+    }
+
+    /// The prepass has the bend only if the image is bound there too.
+    #[test]
+    fn both_passes_bend_the_grass_alike() {
+        let shader = include_str!("grass.wgsl");
+        let bound = shader.find("var bends: texture_2d<f32>;").unwrap();
+        let main_only = shader.find("#ifndef PREPASS_PIPELINE").unwrap();
+        assert!(bound < main_only);
+        assert_eq!(shader.matches("fn blade_bend(").count(), 1);
+        assert_eq!(shader.matches("blade_bend(vertex.foot").count(), 1);
+        let position = shader
+            .split("fn blade_position(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap();
+        assert!(position.contains("blade_bend(vertex.foot"));
+        assert!(!position.contains("#if"));
     }
 
     fn card() -> MeshVertexBufferLayoutRef {
