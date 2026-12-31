@@ -330,14 +330,16 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 
 ### Not fixed
 
-- **Cruiser at the bridge window (247).** The ship that belongs outside the bridge window of the Esseles is not drawn. Its start state is "departed", and no script, conversation or mission that was searched makes it arrive. The window should show only stars.
 - **Exterior shot in the lounge (244).** The talk with Ambassador Asara has a shot of the ship from outside. OpenHero still places it inside the lounge. SWTOR's rule for placing it is only partly known.
 - **Second hyperspace effect (244).** One effect aims at `fx_target_hyperspace`. No room of the area has an object with that name, so the effect does not play.
 - **Effect pieces of placeables (244).** Some placeables consist only of effects, such as the battle behind the ship. They have no body in scenes.
 - **Second Mandalorian group (246).** The group `enc_ironfist_guards` still stands on the bridge from the start. No script or mission that was read names it.
 
+- **Hard mode boss (245).** The optional boss of Hammer Station exists only for hard mode, at level 55. OpenHero also places it in story mode, where it fights at the player's level.
+
 ### Partly covered
 
+- **Animated placeables (247).** Doors, chests, turrets and ships with an animated model are now drawn, in about 3,300 places in 168 areas. They stand still in each state and change from one state to the next at once. The condition that hides an object from some players is only read for these objects. A scene hides every standing copy of an object it draws itself, and not only the nearest one. The effect on the frame rate has not been measured.
 - **Voices (243).** The radio distortion is an approximation. The meaning of some tremolo and flanger settings is inferred. A helmet that is hidden or shown during a line changes the voice from the next line on. A companion's voice does not follow the helmet the player gave them.
 - **Sounds (248).** An interface event's own later stop is not followed. Volume changes that do not go down to silence are not applied.
 - **Ships in effects (244).** Only the finest model is drawn. A model whose color changes as it plays keeps the simple material. See-through materials and model particles keep the old path as well.
@@ -350,7 +352,9 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 ### Inferred rules
 
 - The enemies with the lowest level in a flashpoint's spawner are the ones for story mode (245).
-- A room that calls itself outdoor, has no sun and has a doorway or a list of visible rooms only has a window (247).
+- The Imperial cruiser stands outside the bridge window of the Esseles until the player plots the course at the navigation terminal (247). A player confirmed from SWTOR that it is there on arrival. The game data names nothing that makes it arrive, so `data/quests/phases.txt` holds this as an exception. The ship `brentaal_star` on the Black Talon follows the same pattern and has the same kind of exception, up to step 3 of either ending. A player remembers that it is there on arrival.
+- A room only has a window when it calls itself outdoor, has no sun, has a doorway, lists visible rooms and is at most 200 m across (247). The 200 m limit is chosen and not read from the data.
+- An animated placeable that stands still is turned by half a turn from the way its file stores it (247). The collision models of three ships agree with this.
 - A room lighting scheme with three colors ignores its ramp texture (247). 156 schemes change with this, and most get darker. The lit side goes from 1.0 to 0.75.
 - The zoom values for each weapon come from a calculation (241).
 - The place where a blade starts is measured on a circle of 13.5 mm (240).
