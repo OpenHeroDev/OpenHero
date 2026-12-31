@@ -599,6 +599,24 @@ impl VendorSession {
         Some(item)
     }
 
+    /// A name for the entry at this place of the buyback list. It comes from
+    /// the item's own id, so it stays when entries before it come and go,
+    /// which the id for the HUD does not. An id that is there twice gets a
+    /// number too, counted from the oldest entry.
+    pub(crate) fn buyback_key(&self, place: usize) -> Option<String> {
+        let id = self.buyback.get(place)?.item.id;
+        let older = &self.buyback[place + 1..];
+        Some(match older.iter().filter(|x| x.item.id == id).count() {
+            0 => id.to_string(),
+            n => format!("{id}.{n}"),
+        })
+    }
+
+    /// The place of the entry with this [`Self::buyback_key`].
+    pub(crate) fn buyback_place(&self, key: &str) -> Option<usize> {
+        (0..self.buyback.len()).find(|n| self.buyback_key(*n).as_deref() == Some(key))
+    }
+
     /// Tells the HUD of the items to buy back, which it draws while one is
     /// dragged.
     fn sync_buyback_hud(&self, thread: Option<&HudThread>) {
@@ -1332,6 +1350,34 @@ mod tests {
         assert_eq!(session.buyback.len(), MAX_BUYBACK - 1);
         assert_eq!(inv.bag[0].as_ref().unwrap().name, "Looted Item 13");
         assert_eq!(inv.bag[0].as_ref().unwrap().stack_count, 3);
+    }
+
+    #[test]
+    fn a_buyback_entry_keeps_its_name_when_others_come_and_go() {
+        let entry = |id: u32| BuybackEntry {
+            item: ItemEntry {
+                id,
+                ..Default::default()
+            },
+            record: None,
+            price: 1,
+            sell_value: 1,
+            armor_type: String::new(),
+        };
+        let mut session = open_session(Vec::new());
+        session.buyback = vec![entry(5), entry(9), entry(5)];
+        let key = |s: &VendorSession, n| s.buyback_key(n).unwrap();
+        assert_eq!(key(&session, 0), "5.1");
+        assert_eq!(key(&session, 1), "9");
+        assert_eq!(key(&session, 2), "5");
+        assert!(session.buyback_key(3).is_none());
+        // A sale puts a new entry first, and a purchase takes one out.
+        session.buyback.insert(0, entry(7));
+        assert_eq!(session.buyback_place("9"), Some(2));
+        session.buyback.remove(1);
+        assert_eq!(session.buyback_place("9"), Some(1));
+        assert_eq!(session.buyback_place("5"), Some(2));
+        assert_eq!(session.buyback_place("5.1"), None);
     }
 
     #[test]

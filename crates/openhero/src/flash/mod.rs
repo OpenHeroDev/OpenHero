@@ -1298,7 +1298,8 @@ impl Plugin for FlashHudPlugin {
                     preferences_ui::update,
                     saber_bench::update,
                     sheet_ui::update,
-                    game_windows::update,
+                    // A drop on the bag needs the slot that the sheet found.
+                    game_windows::update.after(sheet_ui::update),
                     outfitter::sync,
                     worn_look::redress.after(outfitter::sync),
                 )

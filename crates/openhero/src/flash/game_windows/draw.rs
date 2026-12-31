@@ -18,8 +18,9 @@ use super::super::ui_theme::{self, ButtonKind};
 use super::super::vendor::VendorSession;
 use super::{
     Act, Entry, FILTERS, Loose, MENU, OTHER_GROUPS, Page, Part, Pull, Rim, Root, Row, SORTS, Win,
-    WindowsState, layout as at,
+    WindowsState, layout as at, targets,
 };
+use crate::menu_focus::{Axis, MenuList, MenuTarget};
 use crate::taxi::credits_text;
 
 const WELL: Color = Color::srgba(0.004, 0.012, 0.026, 0.92);
@@ -90,6 +91,13 @@ pub(super) fn spawn_ghost(
         ghost.insert(ImageNode::new(picture).with_color(Color::srgba(1.0, 1.0, 1.0, 0.85)));
     }
     ghost.id()
+}
+
+/// Lets a gamepad reach a part.
+fn reach(part: &mut EntityCommands, target: Option<MenuTarget>) {
+    if let Some(target) = target {
+        part.insert(target);
+    }
 }
 
 fn has_junk(inventory: &PlayerInventory) -> bool {
@@ -268,6 +276,7 @@ impl View<'_> {
                 ui_theme::button_gradient(ButtonKind::Secondary),
             ));
         }
+        reach(&mut made, targets::part(part));
         made.with_children(|b| {
             b.spawn((
                 Text::new(label),
@@ -296,6 +305,7 @@ impl View<'_> {
         if on {
             made.insert(Rim(border));
         }
+        reach(&mut made, targets::part(part));
         let tone = ui_theme::TEXT_HEADER_CYAN.with_alpha(if on { 1.0 } else { DIM });
         let mid = y + 14.0;
         self.write(
@@ -326,6 +336,7 @@ impl View<'_> {
         &self,
         to: &mut Parent,
         (x, y, w): (f32, f32, f32),
+        (pull, chosen): (Pull, usize),
         entries: impl Iterator<Item = (String, Part)>,
     ) {
         for (n, (label, part)) in entries.enumerate() {
@@ -333,6 +344,7 @@ impl View<'_> {
             let on = !matches!(part.1, Act::Missing(_));
             to.spawn((
                 part,
+                targets::choice(pull, n, part.1, n == chosen),
                 Rim(ui_theme::BORDER_PANEL),
                 Node {
                     border: UiRect::all(Val::Px(1.0)),
@@ -400,9 +412,20 @@ impl View<'_> {
             return;
         }
         let size = rows as f32 / len as f32;
-        let first = self.state.first(win, len, rows) as f32 / (len - rows) as f32;
-        to.spawn((
-            Part(win, Act::Track),
+        let top = self.state.first(win, len, rows);
+        let first = top as f32 / (len - rows) as f32;
+        let part = Part(win, Act::Track);
+        let mut track = to.spawn((
+            part,
+            // The rows out of view are not drawn, so a gamepad has to know
+            // that the list goes on.
+            MenuList {
+                window: win.id().into(),
+                list: targets::row_list(win, self.state.page).into(),
+                axis: Axis::Down,
+                before: top > 0,
+                after: top + rows < len,
+            },
             Node {
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::MAX,
@@ -410,8 +433,9 @@ impl View<'_> {
             },
             BackgroundColor(WELL),
             BorderColor::all(ui_theme::BORDER_PANEL),
-        ))
-        .with_children(|t| {
+        ));
+        reach(&mut track, targets::part(part));
+        track.with_children(|t| {
             t.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -486,8 +510,9 @@ impl View<'_> {
         self.card(to, (0.0, 0.0, size.x, size.y));
         let typing = self.state.typing;
         let (bg, border) = ui_theme::input_colors(typing);
-        to.spawn((
-            Part(WIN, Act::Search),
+        let search = Part(WIN, Act::Search);
+        let mut field = to.spawn((
+            search,
             Rim(border),
             Node {
                 border: UiRect::all(Val::Px(1.0)),
@@ -497,6 +522,7 @@ impl View<'_> {
             BackgroundColor(bg),
             BorderColor::all(border),
         ));
+        reach(&mut field, targets::part(search));
         let (shown, tone) = match (typing, self.state.search.as_str()) {
             (true, text) => (format!("{text}|"), ui_theme::TEXT_PRIMARY),
             (false, "") => ("Search".to_string(), ui_theme::TEXT_MUTED),
@@ -532,7 +558,11 @@ impl View<'_> {
             let y = at::ABILITY_TOP + at::ABILITY_PITCH * n as f32;
             let a = &slot.ability;
             let part = Part(WIN, Act::Ability(slot.id));
-            to.spawn((part, self.place(12.0, y, 466.0, 56.0)));
+            to.spawn((
+                part,
+                targets::ability(slot, n == 0),
+                self.place(12.0, y, 466.0, 56.0),
+            ));
             let wait = self.waits.get(&slot.id);
             let light = if wait.is_some() || !slot.in_range {
                 DIM
@@ -585,7 +615,7 @@ impl View<'_> {
             let others = OTHER_GROUPS
                 .into_iter()
                 .map(|g| (g.to_string(), Part(WIN, Act::Missing(g))));
-            self.pulled(to, group, own.chain(others));
+            self.pulled(to, group, (Pull::Category, 0), own.chain(others));
         }
     }
 
@@ -616,7 +646,7 @@ impl View<'_> {
         let first = s.first(WIN, len, at::VENDOR_ROWS);
         for n in 0..at::VENDOR_ROWS {
             let y = at::VENDOR_TOP + at::VENDOR_PITCH * n as f32;
-            self.vendor_row(to, y, self.rows.get(first + n));
+            self.vendor_row(to, y, self.rows.get(first + n), n == 0);
         }
         let tall = at::VENDOR_PITCH * at::VENDOR_ROWS as f32 - 2.0;
         self.scroll(to, WIN, (518.0, at::VENDOR_TOP, tall), len, at::VENDOR_ROWS);
@@ -638,7 +668,7 @@ impl View<'_> {
         let all = part(repair, Act::RepairAll);
         self.button(to, (2.0, y, 112.0, 26.0), "Repair All", all, repair);
         let guild = Part(WIN, Act::Missing("Guild Repair Funds"));
-        to.spawn((
+        let mut funds = to.spawn((
             guild,
             Node {
                 border: UiRect::all(Val::Px(1.5)),
@@ -648,6 +678,7 @@ impl View<'_> {
             BackgroundColor(WELL),
             BorderColor::all(ui_theme::BORDER_SUBTLE),
         ));
+        reach(&mut funds, targets::part(guild));
         let faint = ui_theme::TEXT_HEADER_CYAN.with_alpha(DIM);
         self.text(to, 152.0, y + 13.0, "Guild Repair Funds", 14.0, faint);
         let junk = has_junk(self.inventory);
@@ -667,16 +698,16 @@ impl View<'_> {
         self.credits(to, (530.0, mid, 146.0), true, self.credits, GREEN);
 
         let list = match s.pull {
-            Some(Pull::Filter) => Some((filter, &FILTERS[..], Pull::Filter)),
-            Some(Pull::Sort) => Some((sort, &SORTS[..], Pull::Sort)),
+            Some(Pull::Filter) => Some((filter, &FILTERS[..], Pull::Filter, s.filter)),
+            Some(Pull::Sort) => Some((sort, &SORTS[..], Pull::Sort, s.sort)),
             _ => None,
         };
-        if let Some((place, labels, pull)) = list {
+        if let Some((place, labels, pull, chosen)) = list {
             let entries = labels
                 .iter()
                 .enumerate()
                 .map(|(n, l)| (l.to_string(), Part(WIN, Act::Pick(pull, n))));
-            self.pulled(to, place, entries);
+            self.pulled(to, place, (pull, chosen), entries);
         }
     }
 
@@ -691,8 +722,9 @@ impl View<'_> {
         let open = self.state.page == page;
         let (bg, border, tone) = ui_theme::pill_colors(open);
         let act = if on { Act::Page(page) } else { Act::Block };
+        let part = Part(Win::Vendor, act);
         let mut made = to.spawn((
-            Part(Win::Vendor, act),
+            part,
             Node {
                 border: UiRect::all(Val::Px(1.0)),
                 border_radius: BorderRadius::bottom(Val::Px(ui_theme::RADIUS_MD)),
@@ -706,6 +738,7 @@ impl View<'_> {
         if open {
             made.insert(ui_theme::pill_active_gradient());
         }
+        reach(&mut made, targets::part(part));
         if on {
             made.insert(Rim(border));
         }
@@ -720,7 +753,7 @@ impl View<'_> {
     }
 
     /// One row. Bought back items stand the other way round, as in SWTOR.
-    fn vendor_row(&self, to: &mut Parent, y: f32, row: Option<&Row>) {
+    fn vendor_row(&self, to: &mut Parent, y: f32, row: Option<&Row>, first: bool) {
         const WIN: Win = Win::Vendor;
         let back = self.state.page == Page::Buyback;
         let (icon, card) = if back { (458.0, 6.0) } else { (6.0, 62.0) };
@@ -736,7 +769,10 @@ impl View<'_> {
             BorderColor::all(ui_theme::BORDER_PANEL),
         ));
         let Some(row) = row else { return };
-        made.insert(Rim(ui_theme::BORDER_PANEL));
+        made.insert((
+            Rim(ui_theme::BORDER_PANEL),
+            targets::row(self.state.page, row, first),
+        ));
         let tone = quality_colour(row.quality);
         self.icon(to, (icon, y + 2.0), &row.icon, tone, 1.0, Part(WIN, act));
         let price = if row.affordable {

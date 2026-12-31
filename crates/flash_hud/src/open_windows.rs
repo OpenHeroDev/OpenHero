@@ -452,7 +452,11 @@ mod tests {
 
     #[test]
     fn the_windows_only_the_open_list_counts_do_not_change_the_old_answer() {
-        for id in ALSO_CLICKED.iter().copied().chain(["LootWindow", "DeathWindow"]) {
+        for id in ALSO_CLICKED
+            .iter()
+            .copied()
+            .chain(["LootWindow", "DeathWindow"])
+        {
             assert!(!CLICKED_WINDOWS.contains(&id));
             assert!(!with(None, &[(id, true)]).any());
         }

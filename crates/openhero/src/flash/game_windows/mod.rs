@@ -7,13 +7,13 @@
 
 mod draw;
 mod layout;
+mod targets;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, ComputedStackIndex, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
@@ -29,6 +29,13 @@ use super::sheet_ui::{self, SheetState};
 use super::vendor::VendorSession;
 use super::window_frame::{RustFrameAnchor, RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{Feed, Overlay, Slot, custom_menus, ui_theme};
+use crate::menu_focus::{
+    Layer, MenuAct, MenuFocus, MenuHand, MenuPointer, MenuPress, MenuScroll, MenuTargets,
+    MenuWindows, OpenWindow, ScrollBy, TargetId, TargetKey, WindowTraits, ids,
+};
+// For the shared list of options.
+#[allow(unused_imports)]
+pub(crate) use targets::{RowOption, options_for, perform};
 
 /// The frames' custom menu ids.
 pub(crate) const ESCAPE_ID: &str = "openhero_escape";
@@ -64,6 +71,15 @@ impl Win {
 
     pub(crate) fn id(self) -> &'static str {
         IDS[self as usize]
+    }
+
+    /// How many rows its list shows.
+    fn rows(self) -> usize {
+        match self {
+            Win::Escape => MENU.len(),
+            Win::Abilities => layout::ABILITY_ROWS,
+            Win::Vendor => layout::VENDOR_ROWS,
+        }
     }
 
     /// A vendor's window has the vendor's name instead.
@@ -148,10 +164,10 @@ pub(super) fn on_top(
         .max_by_key(|id| rust_frames.content_z_index(id))
 }
 
-/// The mouse as a part of the screen, as the frames' places are given.
-pub(super) fn cursor_part(window: &Window) -> Option<Vec2> {
-    let size = Vec2::new(window.width().max(1.0), window.height().max(1.0));
-    window.cursor_position().map(|c| c / size)
+/// A place in logical pixels as a part of the screen, as the frames' places
+/// are given.
+pub(super) fn part_at(window: &Window, at: Vec2) -> Vec2 {
+    at / Vec2::new(window.width().max(1.0), window.height().max(1.0))
 }
 
 /// The buttons of the Escape menu, from top to bottom.
@@ -166,6 +182,32 @@ pub(super) enum Entry {
     Addons,
     Logout,
     Quit,
+}
+
+impl Entry {
+    /// What a gamepad's focus knows the button by.
+    fn name(self) -> &'static str {
+        match self {
+            Entry::Update => "update",
+            Entry::Tutorials => "tutorials",
+            Entry::Preferences => "preferences",
+            Entry::Editor => "editor",
+            Entry::Save => "save",
+            Entry::Load => "load",
+            Entry::Addons => "addons",
+            Entry::Logout => "logout",
+            Entry::Quit => "quit",
+        }
+    }
+
+    /// What A does there.
+    fn label(self) -> &'static str {
+        match self {
+            Entry::Logout => "Exit to main menu",
+            Entry::Quit => "Quit game",
+            _ => "Open",
+        }
+    }
 }
 
 const MENU: [(Entry, &str); 9] = [
@@ -188,11 +230,63 @@ pub(super) enum Page {
     Repair,
 }
 
+impl Page {
+    fn name(self) -> &'static str {
+        match self {
+            Page::Sale => "sale",
+            Page::Buyback => "buyback",
+            Page::Repair => "repair",
+        }
+    }
+
+    /// The page to the left (-1) or right (1) of this one. Only a vendor who
+    /// repairs has the last one.
+    fn beside(self, by: i32, can_repair: bool) -> Option<Page> {
+        let to = match (self, by.signum()) {
+            (Page::Sale, 1) | (Page::Repair, -1) => Page::Buyback,
+            (Page::Buyback, 1) => Page::Repair,
+            (Page::Buyback, -1) => Page::Sale,
+            _ => return None,
+        };
+        (to != Page::Repair || can_repair).then_some(to)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pull {
     Category,
     Filter,
     Sort,
+}
+
+impl Pull {
+    const ALL: [Pull; 3] = [Pull::Category, Pull::Filter, Pull::Sort];
+
+    fn name(self) -> &'static str {
+        match self {
+            Pull::Category => "category",
+            Pull::Filter => "filter",
+            Pull::Sort => "sort",
+        }
+    }
+
+    /// The window it is in.
+    fn win(self) -> Win {
+        match self {
+            Pull::Category => Win::Abilities,
+            Pull::Filter | Pull::Sort => Win::Vendor,
+        }
+    }
+
+    /// The open list's own name among the windows of the menu focus. It
+    /// begins with the name of the window it is in.
+    fn window_id(self) -> &'static str {
+        match self {
+            Pull::Category => "openhero_abilities/category",
+            Pull::Filter => "openhero_vendor/filter",
+            Pull::Sort => "openhero_vendor/sort",
+        }
+    }
 }
 
 const FILTERS: [&str; 2] = ["Show All", "Affordable"];
@@ -273,6 +367,16 @@ impl WindowsState {
         let first = self.first.get(&win).map_or(0, |f| f.0);
         first.min(len.saturating_sub(rows))
     }
+
+    /// Scrolls a window's list by rows. Answers false when it stays where it
+    /// is.
+    fn scroll(&mut self, win: Win, by: i64) -> bool {
+        let Some((first, last)) = self.first.get_mut(&win) else {
+            return false;
+        };
+        let next = (*first as i64 + by).clamp(0, *last as i64) as usize;
+        std::mem::replace(first, next) != next
+    }
 }
 
 /// Sends a command as SWTOR's movies do.
@@ -288,6 +392,9 @@ fn number(n: impl Into<f64>) -> Value {
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
     act: Act,
+    /// Tells it from the page's other rows. It comes from the item, so it
+    /// stays when rows before it go.
+    key: String,
     icon: String,
     name: String,
     quality: u32,
@@ -306,6 +413,7 @@ fn vendor_rows(
 ) -> Vec<Row> {
     let row = |act, item: &flash_hud::panels::ItemEntry, price: u32| Row {
         act,
+        key: item.id.to_string(),
         icon: item.icon.clone(),
         name: item.name.clone(),
         quality: item.quality,
@@ -330,7 +438,10 @@ fn vendor_rows(
             .enumerate()
             .map(|(n, x)| {
                 let id = super::vendor::VENDOR_BUYBACK_ID_BASE | n as u32;
-                row(Act::Buyback(id), &x.item, x.price)
+                Row {
+                    key: vendor.buyback_key(n).unwrap_or_default(),
+                    ..row(Act::Buyback(id), &x.item, x.price)
+                }
             })
             .collect(),
         Page::Repair if vendor.can_repair => inventory
@@ -398,11 +509,96 @@ pub(crate) struct Nodes<'w, 's> {
 /// What the player's hands do this frame.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Hands<'w, 's> {
-    mouse: Res<'w, ButtonInput<MouseButton>>,
+    /// The mouse, or the pointer that a gamepad moves.
+    hand: MenuHand<'w, 's>,
     keys: Res<'w, ButtonInput<KeyCode>>,
-    wheel: Res<'w, AccumulatedMouseScroll>,
     typed: MessageReader<'w, 's, KeyboardInput>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+}
+
+/// The shared menu focus, as these windows use it.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Menus<'w, 's> {
+    windows: Option<ResMut<'w, MenuWindows>>,
+    targets: Option<ResMut<'w, MenuTargets>>,
+    focus: Option<ResMut<'w, MenuFocus>>,
+    pointer: Option<Res<'w, MenuPointer>>,
+    presses: MessageReader<'w, 's, MenuPress>,
+    scrolls: MessageReader<'w, 's, MenuScroll>,
+}
+
+impl Menus<'_, '_> {
+    /// Reports the open pulldown as a window of its own, so that B closes it
+    /// first, and takes the closed ones back.
+    fn pulled(&mut self, open: Option<Pull>) {
+        let Some(windows) = self.windows.as_deref_mut() else {
+            return;
+        };
+        for pull in Pull::ALL {
+            if open == Some(pull) {
+                windows.open(OpenWindow::new(pull.window_id()).layer(Layer::List));
+            } else {
+                windows.close(pull.window_id());
+            }
+        }
+    }
+
+    fn go_to(&mut self, key: TargetKey) {
+        if let Some(focus) = self.focus.as_deref_mut() {
+            focus.go_to(key);
+        }
+    }
+
+    fn set_traits(&mut self, win: Win, traits: WindowTraits) {
+        if let Some(targets) = self.targets.as_deref_mut() {
+            targets.set_traits(win.id(), traits);
+        }
+    }
+
+    /// Whether the pointer is over something above this window that is not
+    /// one of the rebuilt windows, such as the list of options. A gamepad's
+    /// press also belongs to the window with the focus and to no other.
+    fn covers(&self, win: Win, cursor: Option<Vec2>) -> bool {
+        let above = self.windows.as_deref().is_some_and(|windows| {
+            windows.iter().any(|w| {
+                w.layer >= Layer::List
+                    && w.id != ids::CONTEXT_MENU
+                    && !GAME_KEY_IDS.iter().any(|id| w.id.as_str().starts_with(id))
+                    && cursor.zip(w.rect).is_some_and(|(at, r)| r.contains(at))
+            })
+        });
+        let pad = self
+            .pointer
+            .as_deref()
+            .is_some_and(|p| p.is_pad() && p.free().is_none());
+        let focused = self.focus.as_deref().and_then(MenuFocus::window);
+        above || (pad && focused.is_some_and(|f| !f.as_str().starts_with(win.id())))
+    }
+
+    /// Whether the on-screen keyboard is up. Its clicks must not end the
+    /// typing they are for.
+    fn keyboard_open(&self) -> bool {
+        let top = self.windows.as_deref().and_then(MenuWindows::top);
+        top.is_some_and(|w| w.layer == Layer::Keyboard)
+    }
+
+    /// Whether a gamepad carries an icon, and whether B has just put it back.
+    fn carry(&self) -> (bool, bool) {
+        let pointer = self.pointer.as_deref();
+        pointer.map_or((false, false), |p| (p.is_carrying(), p.was_cancelled()))
+    }
+
+    /// The slot of the quickbar that has the gamepad's focus, counted from 1.
+    fn quickbar_slot(&self) -> Option<u32> {
+        self.pointer
+            .as_deref()
+            .filter(|p| p.is_pad() && p.free().is_none())?;
+        let target = self.focus.as_deref()?.target()?;
+        if target.window != "quickbar" {
+            return None;
+        }
+        target.id.as_str().strip_prefix("bar/")?.parse().ok()
+    }
 }
 
 /// What the windows read and do not change.
@@ -455,10 +651,14 @@ pub(super) fn update(
     facts: Facts,
     mut nodes: Nodes,
     mut hands: Hands,
+    mut menus: Menus,
     mut rust_frames: ResMut<RustWindowFrames>,
     mut last_hot: Local<Option<Act>>,
 ) {
-    let Some(mut overlay) = overlay else { return };
+    let Some(mut overlay) = overlay else {
+        menus.pulled(None);
+        return;
+    };
     let o = &mut *overlay;
     let state = &mut *state;
     if is_open(o, Win::Abilities)
@@ -488,6 +688,9 @@ pub(super) fn update(
             shown.set_if_neq(Visibility::Hidden);
         }
         hands.typed.clear();
+        menus.presses.clear();
+        menus.scrolls.clear();
+        menus.pulled(None);
         if state.drag.take().is_some() {
             send(o, "cmdDragIconClear", vec![]);
         }
@@ -531,6 +734,10 @@ pub(super) fn update(
             stage,
             game.menu.hud_scale_value(),
         );
+        // The focus would go back to the last entry, which may be Quit Game.
+        if win == Win::Escape && !state.roots.contains_key(&win) {
+            menus.go_to(targets::escape_start());
+        }
         let root = state
             .roots
             .entry(win)
@@ -563,8 +770,8 @@ pub(super) fn update(
     }
 
     // --- What the player does ---
-    let cursor = window.physical_cursor_position();
-    let part = cursor_part(window);
+    let cursor = hands.hand.cursor_physical();
+    let part = hands.hand.cursor_logical().map(|at| part_at(window, at));
     let top = part.and_then(|at| on_top(o, &rust_frames, stage, at));
     let hovered = nodes
         .parts
@@ -572,7 +779,8 @@ pub(super) fn update(
         .filter(|(_, _, _, _, p)| top == Some(p.0.id()) && scales.contains_key(&p.0))
         .filter(|(_, node, at, _, _)| cursor.is_some_and(|c| node.contains_point(**at, c)))
         .max_by_key(|(_, _, _, stack, _)| stack.0)
-        .map(|(entity, _, _, _, part)| (entity, *part));
+        .map(|(entity, _, _, _, part)| (entity, *part))
+        .filter(|(_, part)| !menus.covers(part.0, cursor));
     let hot = hovered.map(|h| h.1.1);
     if hot.is_some() && hot != *last_hot && !matches!(hot, Some(Act::Block)) {
         crate::ui_sound::request("play_gui_interface_rollover");
@@ -588,7 +796,7 @@ pub(super) fn update(
     }
 
     let left = MouseButton::Left;
-    if hands.mouse.just_pressed(left) {
+    if hands.hand.just_pressed(left) && !menus.keyboard_open() {
         state.typing = hot == Some(Act::Search);
         if !matches!(hot, Some(Act::Open(_) | Act::Pick(..))) {
             state.pull = None;
@@ -613,7 +821,7 @@ pub(super) fn update(
             click(act, state, o, &mut game);
         }
     }
-    if hands.mouse.just_pressed(MouseButton::Right)
+    if hands.hand.just_pressed(MouseButton::Right)
         && state.drag.is_none()
         && let Some(act) = hot
     {
@@ -622,25 +830,34 @@ pub(super) fn update(
             .any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
         use_row(act, alt, o);
     }
-    // An icon comes along once the mouse has moved.
+    // An icon comes along once the mouse has moved. With a gamepad it also
+    // does where the D-pad leads nowhere, so that letting go is no click.
+    let (carrying, cancelled) = menus.carry();
     if let (Some((drag, from)), Some(at)) = (&state.pressed, cursor)
         && state.drag.is_none()
-        && from.distance(at) > DRAG_START
+        && (carrying || from.distance(at) > DRAG_START)
     {
         let drag = drag.clone();
         begin_drag(drag.act, o, &vendor);
         state.drag = Some(drag);
     }
-    if !hands.mouse.pressed(left) {
+    if !hands.hand.pressed(left) {
         state.tracking = None;
         let pressed = state.pressed.take();
         if let Some(drag) = state.drag.take() {
-            let end = match (drag.act, sheet.bag_slot, top) {
-                (Act::Offer(_) | Act::Buyback(_), Some(slot), _) => Drop::Bag(slot),
-                (Act::Ability(_), _, None) if o.thread.cursor_over() => Drop::Hud,
-                _ => Drop::Nowhere,
+            // After B, the bag may still name the slot of the frame before.
+            let end = if cancelled {
+                Drop::Nowhere
+            } else {
+                let over_hud = top.is_none() && o.thread.cursor_over();
+                dropped(drag.act, sheet.bag_slot, menus.quickbar_slot(), over_hud)
             };
             match end {
+                Drop::Quickbar(slot) => send(
+                    o,
+                    "cmdDragIconEnd",
+                    vec![number(slot), number(con::CON_DRAGGER_QUICKBAR)],
+                ),
                 Drop::Bag(slot) => send(
                     o,
                     "cmdDragIconEnd",
@@ -657,17 +874,17 @@ pub(super) fn update(
             _,
         )) = pressed
             && hot == Some(act)
+            && !cancelled
         {
             use_row(act, false, o);
         }
     }
     o.panel_drag = state.drag.is_some();
+    let wheel = hands.hand.scroll().delta.y;
     if let Some((_, Part(win, _))) = hovered
-        && hands.wheel.delta.y != 0.0
-        && let Some((first, last)) = state.first.get_mut(&win)
+        && wheel != 0.0
     {
-        let next = *first as f32 - hands.wheel.delta.y.signum();
-        *first = next.clamp(0.0, *last as f32) as usize;
+        state.scroll(win, -wheel.signum() as i64);
     }
     if let (Some(win), Some(at)) = (state.tracking, cursor)
         && let Some((_, node, place, _, _)) = nodes
@@ -679,6 +896,46 @@ pub(super) fn update(
     {
         *first = ((p.y + 0.5).clamp(0.0, 1.0) * *last as f32).round() as usize;
     }
+    // What a gamepad asks for beside its clicks.
+    let mut end_of_list = None;
+    for press in menus.presses.read() {
+        let pull = Pull::ALL.into_iter().find(|p| press.is_for(p.window_id()));
+        if let Some(pull) = pull {
+            if press.act == MenuAct::Close && state.pull == Some(pull) {
+                click(Act::Open(pull), state, o, &mut game);
+            }
+            continue;
+        }
+        let Some(win) = Win::ALL.into_iter().find(|w| press.is_for(w.id())) else {
+            continue;
+        };
+        match press.act {
+            MenuAct::LeaveText => state.typing = false,
+            MenuAct::Tab(by) if win == Win::Vendor => {
+                if let Some(page) = state.page.beside(by, vendor.can_repair) {
+                    click(Act::Page(page), state, o, &mut game);
+                }
+            }
+            MenuAct::Page(by) => {
+                if !state.scroll(win, i64::from(by) * win.rows() as i64) {
+                    end_of_list = Some((win, by > 0));
+                }
+            }
+            // Only the bar beside a list has a value.
+            MenuAct::Adjust(dir) => {
+                state.scroll(win, i64::from(dir.sign()));
+            }
+            _ => {}
+        }
+    }
+    for scroll in menus.scrolls.read() {
+        if let ScrollBy::Row { dir, .. } = &scroll.by
+            && let Some(win) = Win::ALL.into_iter().find(|w| scroll.window == *w.id())
+        {
+            state.scroll(win, i64::from(dir.sign()));
+        }
+    }
+    menus.pulled(state.pull.filter(|p| shows(o, p.win())));
     write(state, hands.typed.read());
     o.panel_typing = state.typing;
 
@@ -718,6 +975,32 @@ pub(super) fn update(
         let last = len.saturating_sub(shown);
         let first = state.first.entry(win).or_default();
         *first = (first.0.min(last), last);
+    }
+    // LT and RT at the end of a list go to its first or last row.
+    if let Some((win, last)) = end_of_list
+        && let Some(id) = end_row(win, last, state.page, &rows, &abilities)
+    {
+        menus.go_to(TargetKey {
+            window: win.id().into(),
+            id,
+        });
+    }
+    if scales.contains_key(&Win::Vendor) {
+        let traits = WindowTraits {
+            page: Some(state.page.name().into()),
+            has_tabs: true,
+            has_pages: rows.len() > layout::VENDOR_ROWS,
+            ..default()
+        };
+        menus.set_traits(Win::Vendor, traits);
+    }
+    if scales.contains_key(&Win::Abilities) {
+        // The other groups do nothing yet, so LB and RB have none to open.
+        let traits = WindowTraits {
+            has_pages: abilities.len() > layout::ABILITY_ROWS,
+            ..default()
+        };
+        menus.set_traits(Win::Abilities, traits);
     }
     let paint = |scale| Paint {
         scale,
@@ -761,7 +1044,7 @@ pub(super) fn update(
         .and_then(|(_, p)| scales.get(&p.0))
         .copied()
         .unwrap_or(1.0);
-    let tip = (state.drag.is_none() && !hands.mouse.pressed(left))
+    let tip = (state.drag.is_none() && !hands.hand.pressed(left))
         .then(|| hot.and_then(|act| draw::tip(act, &abilities, &vendor, &facts.inventory)))
         .flatten();
     if state.tip.as_ref().map(|t| &t.0) != tip.as_ref() {
@@ -795,11 +1078,43 @@ pub(super) fn update(
     }
 }
 
+/// The first or the last row of a window's list.
+fn end_row(
+    win: Win,
+    last: bool,
+    page: Page,
+    rows: &[Row],
+    abilities: &[&Slot],
+) -> Option<TargetId> {
+    fn end<T>(list: &[T], last: bool) -> Option<&T> {
+        if last { list.last() } else { list.first() }
+    }
+    match win {
+        Win::Escape => None,
+        Win::Abilities => end(abilities, last).map(|s| targets::ability_id(s)),
+        Win::Vendor => end(rows, last).map(|r| targets::row_id(page, r)),
+    }
+}
+
 /// Where a dragged icon was let go.
+#[derive(Debug, PartialEq)]
 enum Drop {
     Bag(u32),
+    /// A slot of the quickbar that a gamepad stands on.
+    Quickbar(u32),
     Hud,
     Nowhere,
+}
+
+/// What a drop does. On the windows themselves, and so on the place where the
+/// drag began, it does nothing.
+fn dropped(act: Act, bag_slot: Option<u32>, bar_slot: Option<u32>, over_hud: bool) -> Drop {
+    match (act, bag_slot, bar_slot) {
+        (Act::Offer(_) | Act::Buyback(_), Some(slot), _) => Drop::Bag(slot),
+        (Act::Ability(_), _, Some(slot)) => Drop::Quickbar(slot),
+        (Act::Ability(_), _, None) if over_hud => Drop::Hud,
+        _ => Drop::Nowhere,
+    }
 }
 
 /// The icon a part gives to a drag. A passive ability has no place on a bar.

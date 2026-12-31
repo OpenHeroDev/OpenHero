@@ -2,6 +2,10 @@ use super::*;
 use crate::flash::vendor::{
     BuybackEntry, VENDOR_BUYBACK_ID_BASE, VENDOR_OFFER_ID_BASE, VendorOffer,
 };
+use crate::menu_focus::{MenuList, MenuTarget, Reported};
+use bevy::input::gamepad::{Gamepad, GamepadButton};
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::time::Real;
 use flash_hud::panels::ItemEntry;
 
 fn item(id: u32, name: &str, quality: u32) -> ItemEntry {
@@ -163,10 +167,26 @@ fn drawn(
     slots: &[Slot],
 ) -> Vec<(Rect, Option<Act>)> {
     let inventory = PlayerInventory::default();
+    let (world, nodes) = drawn_nodes(win, state, vendor, slots, &inventory);
+    nodes
+        .into_iter()
+        .map(|(e, at)| (at, world.get::<Part>(e).map(|p| p.1)))
+        .collect()
+}
+
+/// Draws a window into a world of its own, and gives its nodes with their
+/// places in design units.
+fn drawn_nodes(
+    win: Win,
+    state: &WindowsState,
+    vendor: &VendorSession,
+    slots: &[Slot],
+    inventory: &PlayerInventory,
+) -> (World, Vec<(Entity, Rect)>) {
     let abilities = found(slots, &state.search);
     let rows = vendor_rows(
         vendor,
-        &inventory,
+        inventory,
         (500, &Purse::default()),
         (state.page, state.filter, state.sort),
     );
@@ -178,7 +198,7 @@ fn drawn(
         style: "Guardian",
         rows: &rows,
         vendor,
-        inventory: &inventory,
+        inventory,
         credits: 500,
         paint: Paint {
             scale: 1.0,
@@ -198,16 +218,16 @@ fn drawn(
         other => panic!("a part is placed by {other:?}"),
     };
     let children: Vec<Entity> = world.get::<Children>(root).unwrap().iter().collect();
-    children
+    let nodes = children
         .into_iter()
         .map(|e| {
             let node = world.get::<Node>(e).unwrap();
             let min = Vec2::new(px(node.left), px(node.top));
             let size = Vec2::new(px(node.width), px(node.height));
-            let act = world.get::<Part>(e).map(|p| p.1);
-            (Rect::from_corners(min, min + size), act)
+            (e, Rect::from_corners(min, min + size))
         })
-        .collect()
+        .collect();
+    (world, nodes)
 }
 
 #[test]
@@ -313,4 +333,378 @@ fn real_vendors_fill_the_window() {
         let state = WindowsState::default();
         assert!(!drawn(Win::Vendor, &state, &vendor, &[]).is_empty());
     }
+}
+
+/// The shared menu focus with a gamepad, and the windows as they are drawn.
+struct Pad {
+    app: App,
+    pad: Entity,
+    /// The targets shown last, with their windows.
+    shown: Vec<TargetKey>,
+}
+
+impl Pad {
+    fn new() -> Self {
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_plugins(crate::menu_focus::MenuFocusPlugin);
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        Self {
+            app,
+            pad,
+            shown: Vec::new(),
+        }
+    }
+
+    /// Opens the window, and its pulldown if one is down, and reports what
+    /// the real drawing code makes targets.
+    fn show(
+        &mut self,
+        win: Win,
+        state: &WindowsState,
+        vendor: &VendorSession,
+        slots: &[Slot],
+        inventory: &PlayerInventory,
+    ) {
+        let (drawn, nodes) = drawn_nodes(win, state, vendor, slots, inventory);
+        let world = self.app.world_mut();
+        let mut windows = world.resource_mut::<MenuWindows>();
+        windows.open(OpenWindow::new(win.id()));
+        for pull in Pull::ALL {
+            if state.pull == Some(pull) {
+                windows.open(OpenWindow::new(pull.window_id()).layer(Layer::List));
+            } else {
+                windows.close(pull.window_id());
+            }
+        }
+        let mut parts: HashMap<String, Vec<Reported>> = HashMap::new();
+        let mut lists = Vec::new();
+        self.shown.clear();
+        for (entity, rect) in nodes {
+            lists.extend(drawn.get::<MenuList>(entity).cloned());
+            if let Some(target) = drawn.get::<MenuTarget>(entity) {
+                self.shown.push(target.key.clone());
+                let window = target.key.window.as_str().to_string();
+                parts.entry(window).or_default().push(Reported {
+                    target: target.clone(),
+                    rect,
+                    clip: None,
+                });
+            }
+        }
+        let mut targets = world.resource_mut::<MenuTargets>();
+        let traits = WindowTraits {
+            page: (win == Win::Vendor).then(|| state.page.name().into()),
+            ..default()
+        };
+        targets.set_traits(win.id(), traits);
+        targets.report_lists(win.id(), lists);
+        for (window, parts) in parts {
+            targets.report(window.as_str(), parts);
+        }
+    }
+
+    fn frame(&mut self, down: Option<GamepadButton>, up: Option<GamepadButton>) {
+        let world = self.app.world_mut();
+        let mut pad = world.get_mut::<Gamepad>(self.pad).unwrap();
+        let buttons = pad.digital_mut();
+        buttons.clear();
+        if let Some(button) = down {
+            buttons.press(button);
+        }
+        if let Some(button) = up {
+            buttons.release(button);
+        }
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_millis(16));
+        self.app.update();
+    }
+
+    fn idle(&mut self) {
+        for _ in 0..5 {
+            self.frame(None, None);
+        }
+    }
+
+    fn tap(&mut self, button: GamepadButton) {
+        self.frame(Some(button), None);
+        self.frame(None, Some(button));
+        self.idle();
+    }
+
+    fn at(&self) -> TargetKey {
+        let focus = self.app.world().resource::<MenuFocus>();
+        focus.target().expect("a target").clone()
+    }
+
+    fn go_to(&mut self, key: &TargetKey) {
+        self.app
+            .world_mut()
+            .resource_mut::<MenuFocus>()
+            .go_to(key.clone());
+        self.idle();
+        assert_eq!(self.at(), *key);
+    }
+}
+
+const DPAD: [GamepadButton; 4] = [
+    GamepadButton::DPadUp,
+    GamepadButton::DPadDown,
+    GamepadButton::DPadLeft,
+    GamepadButton::DPadRight,
+];
+
+fn sold(id: u32, name: &str) -> BuybackEntry {
+    BuybackEntry {
+        item: item(id, name, 1),
+        record: None,
+        price: 5,
+        sell_value: 5,
+        armor_type: String::new(),
+    }
+}
+
+/// Gear with damage, so that the repair page has rows.
+fn worn_out() -> PlayerInventory {
+    use crate::flash::inventory_ui::{SLOT_CHEST, SLOT_MAIN_HAND};
+    let mut inventory = PlayerInventory::default();
+    for (id, slot) in [(9001, SLOT_CHEST), (9002, SLOT_MAIN_HAND)] {
+        inventory.equipped[slot as usize - 1] = Some(ItemEntry {
+            item_rating: 20,
+            equip_slot: Some(slot),
+            ..item(id, "Worn Gear", 3)
+        });
+    }
+    inventory.damage_equipped_on_defeat(10);
+    inventory
+}
+
+/// Every window with every page, and every pulldown open and closed.
+fn all_states() -> Vec<(Win, WindowsState)> {
+    let mut states = vec![(Win::Escape, WindowsState::default())];
+    for pull in [None, Some(Pull::Category)] {
+        states.push((Win::Abilities, WindowsState { pull, ..default() }));
+    }
+    for page in [Page::Sale, Page::Buyback, Page::Repair] {
+        for pull in [None, Some(Pull::Filter), Some(Pull::Sort)] {
+            let state = WindowsState {
+                page,
+                pull,
+                ..default()
+            };
+            states.push((Win::Vendor, state));
+        }
+    }
+    states
+}
+
+fn busy_vendor(offers: u32) -> VendorSession {
+    let mut vendor = trade((1..=offers).map(|n| offer(n, "Thing", 1, n)).collect());
+    // The same number twice must still give two names.
+    vendor.buyback = vec![sold(7, "Old Vest"), sold(8, "Boots"), sold(7, "Old Vest")];
+    vendor
+}
+
+#[test]
+fn the_dpad_reaches_every_part_of_every_page() {
+    let names: Vec<(u32, &str, u32)> = (1..=30).map(|n| (n, "Strike", n)).collect();
+    let slots = bar(&names);
+    let inventory = worn_out();
+    for (rows, slots) in [(24, &slots[..]), (3, &slots[..2]), (0, &[][..])] {
+        let vendor = busy_vendor(rows);
+        for (win, state) in all_states() {
+            let mut pad = Pad::new();
+            pad.show(win, &state, &vendor, slots, &inventory);
+            let unique: std::collections::HashSet<_> = pad.shown.iter().cloned().collect();
+            assert_eq!(unique.len(), pad.shown.len(), "{win:?} {:?}", pad.shown);
+            pad.tap(GamepadButton::DPadUp);
+
+            // An open pulldown keeps the focus inside.
+            let window = state.pull.map_or(win.id(), Pull::window_id);
+            let start = pad.at();
+            assert_eq!(start.window, window);
+            let mut seen = std::collections::HashSet::new();
+            let mut open = vec![start];
+            while let Some(key) = open.pop() {
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                for button in DPAD {
+                    pad.go_to(&key);
+                    pad.tap(button);
+                    open.push(pad.at());
+                }
+            }
+            let all = pad.shown.iter().filter(|k| k.window == window).count();
+            assert_eq!(seen.len(), all, "{win:?} {:?} {:?}", state.page, state.pull);
+        }
+    }
+}
+
+#[test]
+fn the_dpad_goes_through_a_long_list_to_its_end() {
+    let names: Vec<(u32, &str, u32)> = (1..=30).map(|n| (n, "Strike", n)).collect();
+    let slots = bar(&names);
+    let vendor = busy_vendor(0);
+    let inventory = PlayerInventory::default();
+    let mut state = WindowsState::default();
+    let last = slots.len() - layout::ABILITY_ROWS;
+    state.first.insert(Win::Abilities, (0, last));
+    let mut pad = Pad::new();
+    pad.show(Win::Abilities, &state, &vendor, &slots, &inventory);
+    // The first press only shows the focus.
+    pad.tap(GamepadButton::DPadUp);
+    // The highest level comes first.
+    assert_eq!(pad.at().id, TargetId::of("abilities", 30));
+    let mut scrolls = pad
+        .app
+        .world()
+        .resource::<Messages<MenuScroll>>()
+        .get_cursor();
+    for _ in 1..slots.len() {
+        pad.frame(Some(GamepadButton::DPadDown), None);
+        let messages = pad.app.world().resource::<Messages<MenuScroll>>();
+        let asked: Vec<MenuScroll> = scrolls.read(messages).cloned().collect();
+        for scroll in asked {
+            let ScrollBy::Row { dir, .. } = scroll.by else {
+                panic!("{scroll:?}");
+            };
+            assert!(state.scroll(Win::Abilities, i64::from(dir.sign())));
+            pad.show(Win::Abilities, &state, &vendor, &slots, &inventory);
+        }
+        pad.frame(None, Some(GamepadButton::DPadDown));
+        pad.idle();
+    }
+    assert_eq!(pad.at().id, TargetId::of("abilities", 1));
+    assert_eq!(state.first[&Win::Abilities], (last, last));
+}
+
+#[test]
+fn a_purchase_keeps_the_focus_on_the_row_or_the_next_one() {
+    let inventory = PlayerInventory::default();
+    let mut vendor = trade(vec![offer(1, "Alpha", 1, 5), offer(2, "Beta", 1, 5)]);
+    vendor.buyback = vec![sold(21, "Alpha"), sold(23, "Gamma"), sold(22, "Beta")];
+    let mut state = WindowsState::default();
+    let mut pad = Pad::new();
+    pad.show(Win::Vendor, &state, &vendor, &[], &inventory);
+    pad.tap(GamepadButton::DPadUp);
+    let key = |list: &str, id: u32| TargetKey {
+        window: VENDOR_ID.into(),
+        id: TargetId::of(list, id),
+    };
+    // An offer stays after it is bought.
+    let beta = key("offers", VENDOR_OFFER_ID_BASE | 2);
+    pad.go_to(&beta);
+    pad.show(Win::Vendor, &state, &vendor, &[], &inventory);
+    pad.idle();
+    assert_eq!(pad.at(), beta);
+
+    state.page = Page::Buyback;
+    pad.show(Win::Vendor, &state, &vendor, &[], &inventory);
+    pad.idle();
+    assert_eq!(pad.at(), key("buyback", 21));
+    // The next row takes the place of the one bought back.
+    vendor.buyback.remove(0);
+    pad.show(Win::Vendor, &state, &vendor, &[], &inventory);
+    pad.idle();
+    assert_eq!(pad.at(), key("buyback", 22));
+    // A sale from the bag puts a row before it, and the focus stays.
+    vendor.buyback.insert(0, sold(30, "Aardvark"));
+    pad.show(Win::Vendor, &state, &vendor, &[], &inventory);
+    pad.idle();
+    assert_eq!(pad.at(), key("buyback", 22));
+    // With no row left, it is on another part of the window.
+    vendor.buyback.clear();
+    pad.show(Win::Vendor, &state, &vendor, &[], &inventory);
+    pad.idle();
+    assert!(pad.shown.contains(&pad.at()));
+}
+
+#[test]
+fn the_escape_menu_always_opens_on_a_harmless_entry() {
+    let (state, vendor) = (WindowsState::default(), trade(Vec::new()));
+    let inventory = PlayerInventory::default();
+    let start = targets::escape_start();
+    let mut pad = Pad::new();
+    pad.show(Win::Escape, &state, &vendor, &[], &inventory);
+    pad.tap(GamepadButton::DPadUp);
+    assert_eq!(pad.at(), start);
+    pad.go_to(&TargetKey {
+        window: ESCAPE_ID.into(),
+        id: TargetId::of("menu", Entry::Quit.name()),
+    });
+    let world = pad.app.world_mut();
+    world.resource_mut::<MenuWindows>().close(ESCAPE_ID);
+    pad.idle();
+    // What `update` does when the menu opens again.
+    let world = pad.app.world_mut();
+    world.resource_mut::<MenuFocus>().go_to(start.clone());
+    pad.show(Win::Escape, &state, &vendor, &[], &inventory);
+    pad.idle();
+    assert_eq!(pad.at(), start);
+}
+
+#[test]
+fn a_drop_goes_to_the_bag_or_the_quickbar_and_nowhere_else() {
+    let (sale, back, strike) = (Act::Offer(1), Act::Buyback(1), Act::Ability(1));
+    assert_eq!(dropped(sale, Some(4), None, false), Drop::Bag(4));
+    assert_eq!(dropped(back, Some(4), None, true), Drop::Bag(4));
+    assert_eq!(dropped(sale, None, Some(2), true), Drop::Nowhere);
+    assert_eq!(dropped(strike, None, Some(2), false), Drop::Quickbar(2));
+    assert_eq!(dropped(strike, None, None, true), Drop::Hud);
+    assert_eq!(dropped(strike, Some(4), None, false), Drop::Nowhere);
+    // The windows themselves, and so the place where it began.
+    assert_eq!(dropped(sale, None, None, false), Drop::Nowhere);
+    assert_eq!(dropped(strike, None, None, false), Drop::Nowhere);
+}
+
+#[test]
+fn the_pages_end_at_both_sides() {
+    assert_eq!(Page::Sale.beside(1, false), Some(Page::Buyback));
+    assert_eq!(Page::Buyback.beside(1, false), None);
+    assert_eq!(Page::Buyback.beside(1, true), Some(Page::Repair));
+    assert_eq!(Page::Repair.beside(1, true), None);
+    assert_eq!(Page::Repair.beside(-1, true), Some(Page::Buyback));
+    assert_eq!(Page::Sale.beside(-1, true), None);
+}
+
+#[test]
+fn a_pulldown_is_named_after_its_window() {
+    for pull in Pull::ALL {
+        let start = format!("{}/", pull.win().id());
+        assert!(pull.window_id().starts_with(&start), "{pull:?}");
+    }
+}
+
+#[test]
+fn rows_have_the_options_that_work() {
+    let mut slots = bar(&[(1, "Strike", 1), (2, "Focus", 2)]);
+    std::sync::Arc::make_mut(&mut slots[1].ability).is_passive = true;
+    let vendor = busy_vendor(2);
+    let options = |list: &str, key: &str| -> Vec<(String, RowOption)> {
+        options_for(&TargetId::of(list, key), &vendor, &slots)
+            .into_iter()
+            .map(|(label, option)| (label.to_string(), option))
+            .collect()
+    };
+    assert_eq!(
+        options("abilities", "1"),
+        [
+            ("Use".to_string(), RowOption::Use(1)),
+            ("Put on quickbar".to_string(), RowOption::PutOnQuickbar(1)),
+        ]
+    );
+    assert!(options("abilities", "2").is_empty());
+    let id = VENDOR_OFFER_ID_BASE | 2;
+    let buy = ("Buy".to_string(), RowOption::Buy(id));
+    assert_eq!(options("offers", &id.to_string()), [buy]);
+    let back = RowOption::BuyBack("7.1".into());
+    assert_eq!(options("buyback", "7.1"), [("Buy back".to_string(), back)]);
+    assert!(options("buyback", "99").is_empty());
+    assert_eq!(options("repair", "9001").len(), 2);
+    assert!(options("page", "sale").is_empty());
 }
