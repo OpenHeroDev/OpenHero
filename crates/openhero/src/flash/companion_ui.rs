@@ -30,6 +30,37 @@ pub(super) fn swtor_role_to_sim(role_num: u32) -> Option<CompanionRole> {
     }
 }
 
+/// The companion that a role chosen in the HUD is for. The companions window
+/// names a contact, and the character sheet and the companion's own frame mean
+/// the companion who is there.
+pub(super) fn role_target(
+    command: &str,
+    who: Option<&Value>,
+    contacts: &[ContactEntry],
+    roster: &CompanionRoster,
+) -> Option<u64> {
+    if command == "cmdSelectCompanionRole" {
+        return contact_of(contacts, who)?.npc_spec;
+    }
+    match who {
+        Some(Value::Number(n)) if n.is_finite() && *n > 0.0 => Some(*n as u64),
+        _ => None,
+    }
+    .filter(|&id| roster.get(id).is_some())
+    .or_else(|| roster.summoned_id())
+}
+
+/// The contact that the companions window means.
+pub(super) fn contact_of<'a>(
+    contacts: &'a [ContactEntry],
+    who: Option<&Value>,
+) -> Option<&'a ContactEntry> {
+    let who = who?;
+    contacts
+        .iter()
+        .find(|c| flash_hud::ext::alliance::is_contact(c.id, who))
+}
+
 /// Maps [`CompanionRole`] to SWTOR's `CHARACTERROLE_*` enum value.
 pub(super) fn sim_role_to_swtor(role: CompanionRole) -> u8 {
     match role {
@@ -728,8 +759,10 @@ pub(super) fn sync_alliance(
     };
     o.last_alliance_key = Some(dirty_key);
     if o.thread.alliance_state() != next_state {
+        // The movie drops every contact that these arguments leave out.
+        let contacts = next_state.flat_contacts();
         o.thread.set_alliance_state(next_state);
-        o.thread.invoke("onAllianceContactsUpdated", Vec::new());
+        o.thread.invoke("onAllianceContactsUpdated", contacts);
     }
 }
 
@@ -882,6 +915,27 @@ mod tests {
         regain(&contacts, &mut roster, &mut told, |id| Ok(id == CONDITION));
         assert!(roster.is_unlocked(SPEC));
         assert_eq!(roster.get(SPEC).unwrap().influence, 5_000);
+    }
+
+    #[test]
+    fn the_companions_window_sets_the_role_of_the_chosen_contact() {
+        const OTHER: u64 = 0xe000_0195_d006_fb9e;
+        let mut roster = CompanionRoster::default();
+        roster.grant(SPEC);
+        roster.grant(OTHER);
+        roster.summon(OTHER);
+        let mut chosen = contact();
+        chosen.id = 0xe000_0021_4052_bddf;
+        let who = Value::Number(chosen.id as f64);
+        let contacts = [chosen];
+        let target = |command, who| role_target(command, Some(who), &contacts, &roster);
+        assert_eq!(target("cmdSelectCompanionRole", &who), Some(SPEC));
+        // An unknown contact changes nobody.
+        let nobody = Value::Number(7.0);
+        assert_eq!(target("cmdSelectCompanionRole", &nobody), None);
+        // The character sheet means the companion who is there.
+        let here = Value::Number(0.0);
+        assert_eq!(target("cmdSetCompanionRole", &here), Some(OTHER));
     }
 
     #[test]

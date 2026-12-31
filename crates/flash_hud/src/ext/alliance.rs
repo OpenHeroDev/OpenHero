@@ -111,6 +111,29 @@ pub struct AllianceHudState {
     pub active_contact_fqn: String,
 }
 
+impl AllianceHudState {
+    /// All contacts one after another, as `getsAllianceContacts` answers them
+    /// and `onAllianceContactsUpdated` takes them.
+    pub fn flat_contacts(&self) -> Vec<Value> {
+        let mut out = Vec::with_capacity(self.contacts.len() * 27);
+        for c in &self.contacts {
+            c.push_alliance_data(&mut out);
+        }
+        out
+    }
+}
+
+/// Whether the HUD means this contact. The game's contact numbers have 64
+/// bits, and the HUD keeps only the first 15 or 16 digits of them.
+pub fn is_contact(id: u64, arg: &Value) -> bool {
+    let sent = match arg {
+        Value::Number(n) => *n,
+        Value::String(s) => s.trim().parse().unwrap_or(f64::NAN),
+        _ => return false,
+    };
+    (id as f64 - sent).abs() <= id as f64 * 1e-14
+}
+
 fn arg_u64(v: &Value) -> Option<u64> {
     match v {
         Value::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as u64),
@@ -123,13 +146,7 @@ fn arg_u64(v: &Value) -> Option<u64> {
 pub fn handle_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value> {
     let s = game.alliance_state();
     let val = match name {
-        "getsAllianceContacts" => {
-            let mut out = Vec::with_capacity(s.contacts.len() * 27);
-            for c in &s.contacts {
-                c.push_alliance_data(&mut out);
-            }
-            Value::List(out)
-        }
+        "getsAllianceContacts" => Value::List(s.flat_contacts()),
         "getsAllianceAlerts" => {
             let mut out = Vec::with_capacity(s.alerts.len() * 6);
             for a in &s.alerts {
@@ -139,12 +156,10 @@ pub fn handle_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value
         }
         "getsExtendedAlertData" => {
             let alert_id = args.first().and_then(arg_u64);
-            let contact_id = args.get(1).and_then(arg_u64);
-            if let Some(a) = s
-                .alerts
-                .iter()
-                .find(|a| Some(a.id) == alert_id || Some(a.contact_id) == contact_id)
-            {
+            let of_contact =
+                |a: &&AllianceAlertEntry| args.get(1).is_some_and(|c| is_contact(a.contact_id, c));
+            let named = s.alerts.iter().find(|a| Some(a.id) == alert_id);
+            if let Some(a) = named.or_else(|| s.alerts.iter().find(of_contact)) {
                 Value::List(vec![
                     Value::String(a.category_name.clone()),
                     Value::String(a.description.clone()),
@@ -157,9 +172,9 @@ pub fn handle_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value
             }
         }
         "getsCanTravelToContact" => {
-            let cid = args.first().and_then(arg_u64);
-            let can = cid
-                .and_then(|id| s.contacts.iter().find(|c| c.id == id))
+            let can = args
+                .first()
+                .and_then(|id| s.contacts.iter().find(|c| is_contact(c.id, id)))
                 .is_some_and(|c| c.can_travel);
             Value::Bool(can)
         }
@@ -171,9 +186,9 @@ pub fn handle_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value
             Value::Bool(!fqn.is_empty() && fqn.eq_ignore_ascii_case(&s.active_contact_fqn))
         }
         "getsInfluenceLevelTooltip" => {
-            let cid = args.first().and_then(arg_u64);
-            let tip = cid
-                .and_then(|id| s.contacts.iter().find(|c| c.id == id))
+            let tip = args
+                .first()
+                .and_then(|id| s.contacts.iter().find(|c| is_contact(c.id, id)))
                 .map_or_else(String::new, |c| {
                     let mut text = format!(
                         "Influence Rank {}/{} ({}/{})",
@@ -198,6 +213,22 @@ pub fn handle_query(game: &GameData, name: &str, args: &[Value]) -> Option<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_contact_is_found_by_the_rounded_number_the_hud_sends() {
+        let (kira, other) = (0xe000_0021_4052_bddf_u64, 0xe000_0195_d006_fb9e_u64);
+        let sent = Value::Number(kira as f64);
+        assert!(is_contact(kira, &sent));
+        assert!(!is_contact(other, &sent));
+        // ActionScript writes a number with 15 digits.
+        let text = Value::String(format!("{:.14e}", kira as f64));
+        assert!(is_contact(kira, &text));
+        assert!(!is_contact(other, &text));
+        assert!(is_contact(1001, &Value::Number(1001.0)));
+        assert!(!is_contact(1001, &Value::Number(1002.0)));
+        assert!(!is_contact(1001, &Value::Number(f64::NAN)));
+        assert!(!is_contact(1001, &Value::Null));
+    }
 
     #[test]
     fn alliance_contact_and_alert_serialization_matches_as2_layout() {

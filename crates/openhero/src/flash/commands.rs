@@ -2031,19 +2031,17 @@ pub(super) fn drain_hud_commands(
                     }
                 }
             }
-            ("cmdSetCompanionRole" | "cmdSelectCompanionRole", _) => {
+            (command @ ("cmdSetCompanionRole" | "cmdSelectCompanionRole"), _) => {
                 // `cmdSetCompanionRole(companionID, role)` / `cmdSelectCompanionRole(contactID, role)`
                 if let Some(role_num) = args.get(1).and_then(arg_u32)
                     && let Some(new_role) = super::companion_ui::swtor_role_to_sim(role_num)
                 {
-                    let target_spec = args
-                        .first()
-                        .and_then(|v| match v {
-                            Value::Number(n) if n.is_finite() && *n > 0.0 => Some(*n as u64),
-                            _ => None,
-                        })
-                        .filter(|&id| game.world.companions().get(id).is_some())
-                        .or_else(|| game.world.companions().summoned_id());
+                    let target_spec = super::companion_ui::role_target(
+                        command,
+                        args.first(),
+                        &o.alliance_contacts,
+                        game.world.companions(),
+                    );
                     if let Some(spec) = target_spec {
                         game.world.companions_mut().set_role(spec, new_role);
                     }
@@ -2100,14 +2098,9 @@ pub(super) fn drain_hud_commands(
                 }
             }
             ("cmdChangeActiveContact", _) => {
-                if let Some(cid) = args.first().and_then(|v| match v {
-                    Value::Number(n) if n.is_finite() && *n > 0.0 => Some(*n as u64),
-                    _ => None,
-                }) && let Some(spec) = o
-                    .alliance_contacts
-                    .iter()
-                    .find(|c| c.id == cid)
-                    .and_then(|c| c.npc_spec)
+                if let Some(spec) =
+                    super::companion_ui::contact_of(&o.alliance_contacts, args.first())
+                        .and_then(|c| c.npc_spec)
                 {
                     game.world.companions_mut().summon(spec);
                 }
@@ -2128,13 +2121,12 @@ pub(super) fn drain_hud_commands(
                     Value::Number(n) if n.is_finite() => Some(*n as u64),
                     _ => None,
                 });
-                let contact_id = args.get(1).and_then(|v| match v {
-                    Value::Number(n) if n.is_finite() => Some(*n as u64),
-                    _ => None,
-                });
-                if let Some(contact) = o.alliance_contacts.iter().find(|c| {
-                    Some(c.id) == contact_id || c.alerts.iter().any(|a| Some(a.id) == alert_id)
-                }) {
+                let has_alert = |c: &&swtor_world::companions::ContactEntry| {
+                    c.alerts.iter().any(|a| Some(a.id) == alert_id)
+                };
+                let contact = super::companion_ui::contact_of(&o.alliance_contacts, args.get(1))
+                    .or_else(|| o.alliance_contacts.iter().find(has_alert));
+                if let Some(contact) = contact {
                     if let Some(quest_id) = contact
                         .alerts
                         .iter()
@@ -2157,7 +2149,8 @@ pub(super) fn drain_hud_commands(
                 }) {
                     o.thread
                         .invoke("asAllianceViewContact", vec![Value::Number(cid as f64)]);
-                    if let Some(contact) = o.alliance_contacts.iter().find(|c| c.id == cid)
+                    if let Some(contact) =
+                        super::companion_ui::contact_of(&o.alliance_contacts, args.first())
                         && let Some(area_id) = contact.area_id
                         && contact.area_available
                     {
