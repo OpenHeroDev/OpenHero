@@ -159,7 +159,8 @@ pub fn unload_area(world: &mut World) -> usize {
             entity.despawn();
         }
     }
-    // `FxInstance` controller entities have no `GlobalTransform`, so despawn them and their owned children explicitly.
+    // `FxInstance` controller entities have no `GlobalTransform`, so despawn
+    // them and their owned children explicitly.
     let fx_entities: Vec<Entity> = world
         .query::<(Entity, &viewer_fx::fx::FxInstance)>()
         .iter(world)

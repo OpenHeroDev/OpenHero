@@ -1762,7 +1762,6 @@ pub fn piece_effects_from(
             }
         }
     }
-    drop(read_pieces);
     (out, metas)
 }
 

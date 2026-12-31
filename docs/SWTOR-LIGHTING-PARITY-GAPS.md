@@ -103,9 +103,6 @@ Temple on Tython, and approved it. That was before the branch was merged with
   missing, except where its colour is above 1. This affects glass, waterfalls,
   holograms, stealthed bodies and see-through signs. An effect holds its bloom in
   its own colour.
-- See-through surfaces drawn by the flat shader still write the bloom amount. A
-  blended one adds the square of its opacity, and an additive one adds its whole
-  alpha. SWTOR writes nothing there.
 - The far mountains of the sky take neither the fog nor the light of the sky's
   own scheme when they are see-through.
 - Highlights do not bloom where the fog hides the surface completely.
