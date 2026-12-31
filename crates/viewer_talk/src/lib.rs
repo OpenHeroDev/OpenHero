@@ -1269,6 +1269,7 @@ fn npc_names(
             kind: swtor_world::spawners::SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [0.0; 3],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };
@@ -2598,7 +2599,7 @@ pub fn film(
             let Ok((_, mut body, _, _, _)) = actors.get_mut(entity) else {
                 continue;
             };
-            if body.cutscene_anim.posture.is_some() {
+            if body.cutscene_anim.has_own_posture() {
                 continue;
             }
             let folder = body.set.folder.clone();

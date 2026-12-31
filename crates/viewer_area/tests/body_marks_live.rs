@@ -256,6 +256,7 @@ fn stage(
             kind: viewer::model::SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: to_bevy(at).to_array(),
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };

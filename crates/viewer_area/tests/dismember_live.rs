@@ -169,6 +169,7 @@ fn stage(record: &str) -> (App, Entity) {
         kind: viewer::model::SpawnerKind::Creature,
         encounter: None,
         encounter_instance: None,
+        idle: None,
         position: to_bevy([0, 150, 0]).to_array(),
         rotation: fmt_swtor::math::Quat::IDENTITY,
     };

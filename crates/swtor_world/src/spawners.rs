@@ -38,6 +38,9 @@ pub struct Spawner {
     /// Parent encounter instance id in the room file when `encounter` is set,
     /// distinguishing multiple placed instances of the same `enc.*` prototype.
     pub encounter_instance: Option<u64>,
+    /// The idle package the room file gives this placement
+    /// ([`crate::idles`]).
+    pub idle: Option<String>,
     pub position: [f32; 3],
     pub rotation: Quat,
 }
@@ -242,6 +245,7 @@ pub(crate) fn spawners_in_room_with_assets_and_events(
             kind,
             encounter,
             encounter_instance,
+            idle: inst.idle().map(str::to_string),
             position: (at * GR2_TO_METRES).to_array(),
             rotation: turn,
         });
@@ -674,6 +678,7 @@ mod tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: Some(4),
+            idle: None,
             position: [10.0, 2.0, 5.0],
             rotation: Quat::IDENTITY,
         };

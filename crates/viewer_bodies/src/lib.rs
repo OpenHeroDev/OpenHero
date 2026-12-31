@@ -19,6 +19,7 @@ pub mod driven;
 pub mod fx;
 pub mod held_hits;
 pub mod jolt;
+pub mod placed_idle;
 
 use bevy::prelude::*;
 use play::EntityId;
@@ -62,6 +63,7 @@ impl Plugin for BodiesPlugin {
             .init_resource::<fx::ActionFxQueue>()
             .init_resource::<ClipClock>()
             .init_resource::<GestureCache>()
+            .init_resource::<placed_idle::IdleClips>()
             .add_systems(
                 Update,
                 (
@@ -70,6 +72,7 @@ impl Plugin for BodiesPlugin {
                         .chain()
                         .before(animate_skinned_bodies),
                     attach_drivers.before(animate_skinned_bodies),
+                    placed_idle::play_placed_idles.before(animate_skinned_bodies),
                     attach_test_face
                         .run_if(resource_exists::<TestFaceLine>)
                         .before(animate_skinned_bodies),
@@ -6266,6 +6269,9 @@ impl ActiveGesture {
 #[derive(Default)]
 pub struct CutsceneAnim {
     pub posture: Option<ActiveGesture>,
+    /// The posture is the idle the area gives the NPC ([`placed_idle`]). A
+    /// scene may replace it, and a fight ends it.
+    pub placed_idle: bool,
     pub gesture: Option<ActiveGesture>,
     pub outgoing: Option<ActiveGesture>,
     pub queue: std::collections::VecDeque<ActiveGesture>,
@@ -6355,6 +6361,7 @@ impl CutsceneAnim {
     pub fn clear(&mut self) {
         self.controls.clear();
         self.posture = None;
+        self.placed_idle = false;
         self.gesture = None;
         self.outgoing = None;
         self.queue.clear();
@@ -6377,11 +6384,35 @@ impl CutsceneAnim {
             next.weight = 1.0;
         }
         self.posture = Some(next);
+        self.placed_idle = false;
+    }
+
+    /// Loops the area's idle for the NPC from `start` seconds into the clip,
+    /// as a posture that scenes may replace.
+    pub fn set_placed_idle(
+        &mut self,
+        clip: std::sync::Arc<fmt_swtor::jba::Jba>,
+        bone_map: Vec<Option<usize>>,
+        snap: bool,
+        start: f32,
+    ) {
+        let play = swtor_story::cutscene::Playback {
+            start,
+            ..Default::default()
+        };
+        self.set_posture(clip, bone_map, snap, &play);
+        self.placed_idle = true;
+    }
+
+    /// Whether a scene, a seat or a ride holds the posture.
+    pub fn has_own_posture(&self) -> bool {
+        self.posture.is_some() && !self.placed_idle
     }
 
     /// Returns the body to its own standing pose, fading the held posture out
     /// over the snapshot so the actor does not pop upright.
     pub fn clear_posture(&mut self) {
+        self.placed_idle = false;
         if self.posture.take().is_some() {
             self.capture = true;
         }
@@ -13820,6 +13851,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [0.0, 0.0, 0.0],
             rotation: JQuat::IDENTITY,
         };
@@ -13830,6 +13862,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [10.0, 0.0, 0.0],
             rotation: JQuat::IDENTITY,
         };
@@ -14403,6 +14436,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [0.0, 0.0, 0.0],
             rotation: JQuat::IDENTITY,
         };
@@ -14589,6 +14623,7 @@ mod m1_tests {
                 kind: SpawnerKind::Creature,
                 encounter: None,
                 encounter_instance: None,
+                idle: None,
                 position: [0.0, 0.0, 0.0],
                 rotation: JQuat::IDENTITY,
             };
@@ -17401,6 +17436,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: encounter.clone(),
             encounter_instance: Some(1),
+            idle: None,
             position: [0.0, 0.0, 0.0],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };
@@ -17429,6 +17465,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [10.0, 0.0, 0.0],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };

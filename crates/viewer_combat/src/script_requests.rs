@@ -784,6 +784,7 @@ pub fn consume_hydra_commands(
                                 kind: swtor_world::spawners::SpawnerKind::Creature,
                                 encounter: None,
                                 encounter_instance: None,
+                                idle: None,
                                 position: npc_pos.to_array(),
                                 rotation: fmt_swtor::math::Quat::default(),
                             };

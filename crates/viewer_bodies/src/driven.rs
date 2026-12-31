@@ -2520,6 +2520,21 @@ impl Driven {
             })
     }
 
+    /// Whether the body fights, acts, reacts or is down, so that it cannot
+    /// keep an idle the area gave it.
+    pub fn is_acting(&self) -> bool {
+        self.activating
+            || self.action.is_active()
+            || self.overlay.is_some()
+            || self.driver.dead()
+            || self.driver.stunned()
+            || matches!(self.driver.stance(), Stance::Combat(_))
+            || self
+                .pose
+                .as_ref()
+                .is_some_and(|p| p.full.is_some() || p.upper.is_some() || p.ragdoll.is_some())
+    }
+
     /// Starts loading the clips of the abilities in `bar`. It does the work
     /// only when the bar, the weapon or the known ability scripts changed.
     pub fn prewarm_abilities(

@@ -468,6 +468,7 @@ mod tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: pos,
             rotation: Quat::IDENTITY,
         }

@@ -85,6 +85,7 @@ pub fn queue(
             kind: viewer::model::SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [feet.x + spread, feet.y - WAIT_BELOW, feet.z],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         });

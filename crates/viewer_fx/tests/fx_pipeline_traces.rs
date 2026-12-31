@@ -3778,6 +3778,7 @@ fn dress_foe(app: &mut App, env: &LiveEnv, game: &mut Game, record: &str, id: En
         kind: viewer::model::SpawnerKind::Creature,
         encounter: None,
         encounter_instance: None,
+        idle: None,
         position: at.to_array(),
         rotation: fmt_swtor::math::Quat::IDENTITY,
     };

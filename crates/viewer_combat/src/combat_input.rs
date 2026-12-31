@@ -8679,6 +8679,7 @@ mod respawn_tests {
                 slot: "B".into(),
             }),
             encounter_instance: Some(900),
+            idle: None,
             position: [80.0, 0.0, 0.0],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };
@@ -8696,6 +8697,7 @@ mod respawn_tests {
         pe.encounter_groups.insert(800, 7);
         let other_instance = viewer::model::Spawner {
             encounter_instance: Some(901),
+            idle: None,
             ..pending_spawner.clone()
         };
         assert!(!encounter_has_remaining_members(

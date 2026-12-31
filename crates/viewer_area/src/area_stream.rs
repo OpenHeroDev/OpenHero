@@ -414,6 +414,22 @@ pub fn attach_npc_patrol(
     }
 }
 
+/// Gives an NPC's body the idle its spawner, its room or its record names.
+pub fn attach_placed_idle(
+    commands: &mut Commands,
+    entity: Entity,
+    spawner: &viewer::model::Spawner,
+    (install, catalog): (&tor_vfs::Install, &swtor_world::catalog::PrototypeCatalog),
+) {
+    if let Some(idle) = catalog.idle_for_spawner(install, spawner)
+        && !idle.anim.is_empty()
+    {
+        commands
+            .entity(entity)
+            .insert(viewer_bodies::placed_idle::PlacedIdle(idle.anim));
+    }
+}
+
 /// Marks a character whose record says it ignores the ground, such as one that
 /// hovers. It keeps the height it was placed at while it walks its route.
 #[derive(Component, Debug, Clone, Copy)]
@@ -6831,6 +6847,12 @@ pub fn show_area_people(
                                 area_patrols_now,
                                 (&install, &catalog),
                             );
+                            attach_placed_idle(
+                                &mut commands,
+                                entity,
+                                spawner,
+                                (&install, &catalog),
+                            );
                             pending_area_enemies.push((entity, (*spawner).clone()));
                             continue;
                         }
@@ -9464,6 +9486,7 @@ pub fn stream_area_npcs(
             if let Some(ap) = area_patrols.as_deref() {
                 attach_npc_patrol(&mut commands, entity, spawner, &ap.0, (install, catalog));
             }
+            attach_placed_idle(&mut commands, entity, spawner, (install, catalog));
             if let Some(enemies) = pending_enemies.as_deref_mut() {
                 enemies.queue.push((entity, spawner.clone()));
             } else {
@@ -11310,6 +11333,7 @@ mod m4_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [0.0, 0.0, -5.0],
             rotation: JQuat::IDENTITY,
         };
@@ -11320,6 +11344,7 @@ mod m4_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [10.0, 0.0, -5.0],
             rotation: JQuat::IDENTITY,
         };
@@ -11513,6 +11538,7 @@ mod m4_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [x, 0.0, 0.0],
             rotation: JQuat::IDENTITY,
         };
@@ -12039,6 +12065,7 @@ mod m4_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [0.0, 0.0, -5.0],
             rotation: JQuat::IDENTITY,
         };
@@ -12049,6 +12076,7 @@ mod m4_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [12.0, 0.0, -5.0],
             rotation: JQuat::IDENTITY,
         };
@@ -12190,6 +12218,7 @@ mod m4_tests {
                 slot: slot.into(),
             }),
             encounter_instance: Some(12345),
+            idle: None,
             position: pos,
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };
@@ -14300,6 +14329,7 @@ mod med_center_tests {
             kind: viewer::model::SpawnerKind::Placeable,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: pos,
             rotation: fmt_swtor::math::Quat::IDENTITY,
         }

@@ -18,6 +18,7 @@ pub mod designer_catalog;
 pub mod detail;
 pub mod elevators;
 pub mod face;
+pub mod idles;
 pub mod lighting;
 pub mod lights;
 pub mod loading;

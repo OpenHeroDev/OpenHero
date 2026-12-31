@@ -595,6 +595,7 @@ mod tests {
             kind,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position,
             rotation: Quat::IDENTITY,
         }

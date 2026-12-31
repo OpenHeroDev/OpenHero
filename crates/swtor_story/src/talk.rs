@@ -1415,6 +1415,7 @@ mod tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [0.0; 3],
             rotation: Quat::IDENTITY,
         };
@@ -1435,6 +1436,7 @@ mod tests {
                 slot: slot.into(),
             }),
             encounter_instance: None,
+            idle: None,
             position: [0.0; 3],
             rotation: Quat::IDENTITY,
         }
@@ -1524,6 +1526,7 @@ mod tests {
             kind: SpawnerKind::Placeable,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [0.0; 3],
             rotation: Quat::IDENTITY,
         };
