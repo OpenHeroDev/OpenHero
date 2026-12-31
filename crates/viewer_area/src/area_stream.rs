@@ -8181,6 +8181,33 @@ pub struct PropOcclusionCache {
     pub casting_lamps: Vec<(Entity, Vec3, f32)>,
 }
 
+impl PropOcclusionCache {
+    /// Sorts the area's rooms into open ground and the rest when the area or
+    /// its lists are new, and forgets those of an area that is gone. Says
+    /// whether the result differs from the one before.
+    fn read_open_rooms(
+        &mut self,
+        lighting: Option<&viewer_lighting::AreaLighting>,
+        pvs: Option<&RoomPvs>,
+        changed: bool,
+    ) -> bool {
+        if lighting.is_some() && self.cached_outdoor_built && !changed {
+            return false;
+        }
+        let rooms = lighting.map(|al| {
+            let no_lists = std::collections::HashMap::new();
+            open_rooms::OpenRooms::new(
+                al.zones.iter().map(|z| open_rooms::RoomLook::of(&z.zone)),
+                &al.portal_quads,
+                pvs.map_or(&no_lists, |p| &p.visible_rooms),
+            )
+        });
+        self.cached_outdoor_built = rooms.is_some();
+        let known = std::mem::replace(&mut self.open_rooms, rooms.unwrap_or_default());
+        self.open_rooms != known
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_SUPPORT_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -8328,6 +8355,16 @@ pub fn occlude(
             ms.unlink_entity(gone);
         }
     }
+    // The light of a new area arrives a few frames before its materials, and
+    // says only once that it is new. So this comes before the return below.
+    let rooms_changed = area_lighting.as_ref().is_some_and(|al| al.is_changed())
+        || room_pvs.as_ref().is_some_and(|pvs| pvs.is_changed());
+    if cache.read_open_rooms(area_lighting.as_deref(), room_pvs.as_deref(), rooms_changed)
+        && walls.is_some()
+    {
+        // The walls' rooms go by this list, also while the camera is still.
+        cache.last_view = None;
+    }
     let (Ok((transform, projection, view_camera)), Some(area)) = (camera.single(), area.as_mut())
     else {
         return;
@@ -8400,25 +8437,6 @@ pub fn occlude(
         }
     }
 
-    if area_lighting.as_ref().is_some_and(|al| al.is_changed())
-        || room_pvs.as_ref().is_some_and(|pvs| pvs.is_changed())
-        || !cache.cached_outdoor_built
-    {
-        let known = std::mem::take(&mut cache.open_rooms);
-        if let Some(al) = area_lighting.as_deref() {
-            let no_lists = std::collections::HashMap::new();
-            cache.open_rooms = open_rooms::OpenRooms::new(
-                al.zones.iter().map(|z| open_rooms::RoomLook::of(&z.zone)),
-                &al.portal_quads,
-                room_pvs.as_deref().map_or(&no_lists, |p| &p.visible_rooms),
-            );
-            cache.cached_outdoor_built = true;
-        }
-        // The walls' rooms go by this list, also while the camera is still.
-        if walls.is_some() && cache.open_rooms != known {
-            cache.last_view = None;
-        }
-    }
     if walls.as_ref().is_some_and(|w| !w.rooms_chosen()) {
         cache.last_view = None;
     }
