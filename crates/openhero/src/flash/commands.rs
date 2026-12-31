@@ -267,6 +267,10 @@ pub(super) fn drain_hud_commands(
     // `cmdUseAbility`, so the press is made once, after the commands.
     let mut companion_press = None;
     for (name, args) in sent {
+        // A mission is only abandoned with a gamepad after a question.
+        let Some((name, args)) = super::input::settle_quest_command(&o.thread, name, args) else {
+            continue;
+        };
         // Character select's own (`cssSelect`, `login`, ...) and the
         // creator's go to them.
         if crate::charselect::take_command(&name, &args)
@@ -1946,16 +1950,7 @@ pub(super) fn drain_hud_commands(
                     "abilities" => {
                         super::game_windows::toggle(o, super::game_windows::Win::Abilities);
                     }
-                    "mission_log" => {
-                        o.mission_log_open = !o.mission_log_open;
-                        o.open_panel(
-                            "onChangedMissionLogEnabled",
-                            vec![Value::Bool(o.mission_log_open)],
-                        );
-                        if o.mission_log_open {
-                            o.schedule_panel_sync();
-                        }
-                    }
+                    "mission_log" => super::input::toggle_mission_log(o),
                     "world_map" => {
                         o.map_open = !o.map_open;
                         o.open_panel("showWorldMap", vec![Value::Bool(o.map_open)]);

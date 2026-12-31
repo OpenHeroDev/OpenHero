@@ -143,6 +143,8 @@
 
 mod device;
 mod drive;
+#[cfg(feature = "flash_hud")]
+mod flash;
 mod nav;
 mod pointer;
 mod targets;
@@ -320,6 +322,8 @@ impl Plugin for MenuFocusPlugin {
                 PreUpdate,
                 pointer::set_interactions.in_set(MenuFocusSet::Apply),
             );
+        #[cfg(feature = "flash_hud")]
+        app.add_plugins(flash::MovieMenusPlugin);
     }
 }
 

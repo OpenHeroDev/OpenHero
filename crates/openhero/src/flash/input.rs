@@ -20,6 +20,15 @@ fn scripted(key: KeyCode) -> bool {
 struct WindowPresses {
     map: bool,
     inventory: bool,
+    character_sheet: bool,
+    abilities: bool,
+    mission_log: bool,
+    companions: bool,
+    mail: bool,
+    codex: bool,
+    collections: bool,
+    crew_skills: bool,
+    preferences: bool,
 }
 
 /// Takes the presses that open windows out of the game's own input. The mapper
@@ -36,6 +45,15 @@ fn take_window_presses(frame: &mut input::Frame) -> WindowPresses {
     WindowPresses {
         map: take(input::Action::Map),
         inventory: take(input::Action::Inventory),
+        character_sheet: take(input::Action::CharacterSheet),
+        abilities: take(input::Action::Abilities),
+        mission_log: take(input::Action::MissionLog),
+        companions: take(input::Action::Companions),
+        mail: take(input::Action::Mail),
+        codex: take(input::Action::Codex),
+        collections: take(input::Action::Collections),
+        crew_skills: take(input::Action::CrewSkills),
+        preferences: take(input::Action::Preferences),
     }
 }
 
@@ -46,9 +64,438 @@ fn key_is_free(profile: &input::Profile, key: &str) -> bool {
     )
 }
 
+/// Whether `key` still opens a window by itself. It does not once the player
+/// has bound it to that same window. The binding's press comes a frame later
+/// than the key's own, so counting both would open the window and close it
+/// again.
+fn opens_by_itself(profile: &input::Profile, key: &str, action: input::Action) -> bool {
+    !profile.binds.iter().any(|(b, a)| {
+        *a == action
+            && matches!(&b.source, input::Source::Key(name) if name.rsplit('+').next() == Some(key))
+    })
+}
+
+/// Whether the gamepad's focus is on a part of the movie, such as a button of
+/// the mailbox or a slot of the quickbar. `menu_focus::flash` keeps it up to
+/// date. The HUD thread says a moment late what lies under the pointer, so a
+/// press on such a part does not wait for its answer.
+#[derive(Resource, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PadOnMovie(pub(crate) bool);
+
+/// The mouse, or the gamepad's pointer while that has the place of the mouse.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Hand<'w> {
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    wheel: Res<'w, bevy::input::mouse::AccumulatedMouseScroll>,
+    pointer: Option<Res<'w, MenuPointer>>,
+    on_movie: Option<Res<'w, PadOnMovie>>,
+}
+
+impl Hand<'_> {
+    fn is_pad(&self) -> bool {
+        self.pointer.as_deref().is_some_and(MenuPointer::is_pad)
+    }
+
+    /// In logical pixels.
+    fn cursor(&self, window: &Window) -> Option<Vec2> {
+        match self.pointer.as_deref() {
+            Some(pointer) => pointer.cursor_logical(window),
+            None => window.cursor_position(),
+        }
+    }
+
+    fn buttons(&self) -> ButtonInput<MouseButton> {
+        let Some(pointer) = self.pointer.as_deref().filter(|p| p.is_pad()) else {
+            return self.mouse.clone();
+        };
+        pad_buttons([MouseButton::Left, MouseButton::Right].map(|button| {
+            let edge = Edge {
+                down: pointer.pressed(&self.mouse, button),
+                pressed: pointer.just_pressed(&self.mouse, button),
+                released: pointer.just_released(&self.mouse, button),
+            };
+            (button, edge)
+        }))
+    }
+
+    fn scroll(&self) -> bevy::input::mouse::AccumulatedMouseScroll {
+        match self.pointer.as_deref() {
+            Some(pointer) => pointer.scroll(&self.wheel),
+            None => *self.wheel,
+        }
+    }
+
+    fn on_movie_part(&self) -> bool {
+        self.is_pad() && self.on_movie.as_deref().is_some_and(|on| on.0)
+    }
+
+    /// B put a carried icon back this frame.
+    fn was_cancelled(&self) -> bool {
+        self.pointer
+            .as_deref()
+            .is_some_and(|p| p.is_pad() && p.was_cancelled())
+    }
+}
+
+/// The gamepad's two buttons in the form of the mouse's.
+fn pad_buttons(edges: [(MouseButton, Edge); 2]) -> ButtonInput<MouseButton> {
+    let mut buttons = ButtonInput::default();
+    for (button, edge) in edges {
+        if edge.released || (edge.down && !edge.pressed) {
+            buttons.press(button);
+        }
+    }
+    // What was down before this frame did not go down in it.
+    buttons.clear();
+    for (button, edge) in edges {
+        if edge.pressed {
+            buttons.press(button);
+        }
+        if edge.released {
+            buttons.release(button);
+        }
+    }
+    buttons
+}
+
+/// Turns the wheel by `lines`, up positive, over a point of the movie in
+/// physical pixels. The pointer goes back to its own place in the next frame.
+pub(crate) fn wheel_at(o: &mut Overlay, (x, y): (f64, f64), lines: f64) {
+    if o.held {
+        return;
+    }
+    o.thread.mouse(flash_hud::Mouse::Move { x, y });
+    o.thread.mouse(flash_hud::Mouse::Wheel(lines));
+    o.cursor = None;
+}
+
+/// Clicks a point of the movie, in physical pixels, that the focus is not on.
+/// False while a button is down, because the movie knows only one press.
+pub(crate) fn click_at(o: &mut Overlay, (x, y): (f64, f64)) -> bool {
+    if o.held {
+        return false;
+    }
+    for step in click_steps((x, y)) {
+        o.thread.mouse(step);
+    }
+    o.cursor = None;
+    true
+}
+
+/// A left click. The movie has to hear of the place before the press.
+fn click_steps((x, y): (f64, f64)) -> [flash_hud::Mouse; 3] {
+    let right = false;
+    [
+        flash_hud::Mouse::Move { x, y },
+        flash_hud::Mouse::Down { x, y, right },
+        flash_hud::Mouse::Up { x, y, right },
+    ]
+}
+
+/// Whether the movie shows its first two quickbars. The tactical style puts
+/// them away, and then the first bar on the screen is not the first bar.
+pub(crate) fn shows_main_bars(o: &Overlay) -> bool {
+    !o.tactical_layout.bars_away()
+}
+
+/// A key of the on-screen keyboard that writes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldKey {
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    End,
+    SelectAll,
+}
+
+impl FieldKey {
+    fn code(self) -> flash_hud::TextControlCode {
+        use flash_hud::TextControlCode as Code;
+        match self {
+            Self::Backspace => Code::Backspace,
+            Self::Delete => Code::Delete,
+            Self::Left => Code::MoveLeft,
+            Self::Right => Code::MoveRight,
+            Self::Home => Code::MoveLeftLine,
+            Self::End => Code::MoveRightLine,
+            Self::SelectAll => Code::SelectAll,
+        }
+    }
+}
+
+/// Writes `text` at the cursor of the movie's text field, as the real
+/// keyboard does. False when no field of the movie has the keys.
+pub(crate) fn type_in_field(o: &Overlay, text: &str) -> bool {
+    if !o.thread.text_focused() {
+        return false;
+    }
+    for ch in text.chars().filter(|ch| !ch.is_control()) {
+        o.thread.key(flash_hud::KeyInput::Text(ch));
+    }
+    true
+}
+
+/// Presses a key that edits the movie's text field.
+pub(crate) fn press_field_key(o: &Overlay, key: FieldKey) -> bool {
+    let focused = o.thread.text_focused();
+    if focused {
+        o.thread.key(flash_hud::KeyInput::Control(key.code()));
+    }
+    focused
+}
+
+/// Presses Enter in the movie's text field. That starts a search or sends a
+/// line of chat, and ends the typing.
+pub(crate) fn accept_field(o: &Overlay) -> bool {
+    let focused = o.thread.text_focused();
+    if focused && let Some(enter) = bevy_key_to_ruffle(KeyCode::Enter) {
+        o.thread.key(flash_hud::KeyInput::Down(enter));
+        o.thread.key(flash_hud::KeyInput::Up(enter));
+    }
+    focused
+}
+
+/// Takes the keys from the movie's text field and keeps what it holds. The
+/// movie only hears Escape come up. If it heard the key go down, it could
+/// close the window around the field too.
+pub(crate) fn leave_field(o: &Overlay) -> bool {
+    let focused = o.thread.text_focused();
+    if focused && let Some(escape) = bevy_key_to_ruffle(KeyCode::Escape) {
+        o.thread.key(flash_hud::KeyInput::Up(escape));
+    }
+    focused
+}
+
+/// What the Yes of the question about a mission calls.
+const CONFIRM_QUEST: &str = "cmdOpenHeroConfirmMissionCommand";
+/// What its No calls.
+const CANCEL_QUEST: &str = "cmdOpenHeroCancelMissionCommand";
+/// How long after a press of the gamepad a command still comes from it.
+const PAD_PRESS_LASTS: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Abandoning or resetting a mission, asked for with a gamepad.
+struct QuestAsk {
+    /// When the gamepad last pressed something in the movie.
+    pad_press: Option<std::time::Instant>,
+    /// The command that waits for a Yes.
+    waiting: Option<(String, Vec<Value>)>,
+}
+
+static QUEST_ASK: std::sync::Mutex<QuestAsk> = std::sync::Mutex::new(QuestAsk {
+    pad_press: None,
+    waiting: None,
+});
+
+/// What becomes of a command of the movie.
+#[derive(Debug, PartialEq)]
+enum Settled {
+    Run(String, Vec<Value>),
+    /// The player has to answer this first. It is a title and a message.
+    Ask([&'static str; 2]),
+    Nothing,
+}
+
+impl QuestAsk {
+    fn settle(&mut self, name: String, args: Vec<Value>, now: std::time::Instant) -> Settled {
+        let question = match name.as_str() {
+            CONFIRM_QUEST => {
+                return match self.waiting.take() {
+                    Some((name, args)) => Settled::Run(name, args),
+                    None => Settled::Nothing,
+                };
+            }
+            CANCEL_QUEST => {
+                self.waiting = None;
+                return Settled::Nothing;
+            }
+            "cmdAbandonQuest" => [
+                "Abandon Mission",
+                "Do you want to abandon this mission? You will lose your progress in it.",
+            ],
+            "cmdResetQuest" => [
+                "Reset Mission",
+                "Do you want to reset this mission? It will start again from its first step.",
+            ],
+            _ => return Settled::Run(name, args),
+        };
+        let by_pad = self
+            .pad_press
+            .is_some_and(|at| now.saturating_duration_since(at) < PAD_PRESS_LASTS);
+        if !by_pad {
+            return Settled::Run(name, args);
+        }
+        self.waiting = Some((name, args));
+        Settled::Ask(question)
+    }
+}
+
+/// Asks before a mission is abandoned or reset with a gamepad, where one
+/// wrong press is enough. The mouse acts at once, as before. Every command of
+/// the movie goes through here, and what comes back has to be carried out.
+pub(super) fn settle_quest_command(
+    thread: &flash_hud::HudThread,
+    name: String,
+    args: Vec<Value>,
+) -> Option<(String, Vec<Value>)> {
+    let settled = QUEST_ASK.lock().unwrap_or_else(|e| e.into_inner()).settle(
+        name,
+        args,
+        std::time::Instant::now(),
+    );
+    match settled {
+        Settled::Run(name, args) => Some((name, args)),
+        Settled::Nothing => None,
+        Settled::Ask([title, message]) => {
+            let text = |t: &str| Value::String(t.to_string());
+            thread.invoke_function(
+                "displayDialog",
+                vec![
+                    text(title),
+                    text(message),
+                    text("Yes"),
+                    text(CONFIRM_QUEST),
+                    Value::Number(0.0),
+                    text("No"),
+                    text(CANCEL_QUEST),
+                    Value::Number(0.0),
+                    Value::Bool(true),
+                ],
+            );
+            None
+        }
+    }
+}
+
+/// A page of the mission log's window that a key or a button opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogPage {
+    Missions,
+    Codex,
+}
+
+/// The page asked for last.
+static LOG_PAGE: std::sync::Mutex<LogPage> = std::sync::Mutex::new(LogPage::Missions);
+
+/// The option that says which page the window shows, set to `page`. The movie
+/// follows the option only when it changes, and a click on a tab does not
+/// change it. So it is set to the other page first.
+fn log_page_option(page: LogPage) -> Vec<Value> {
+    let (other, wanted) = match page {
+        LogPage::Missions => (4.0, 0.0),
+        LogPage::Codex => (0.0, 4.0),
+    };
+    let name = || Value::String("GUI_LogWindowSelectedTab".to_string());
+    vec![Value::List(vec![
+        name(),
+        Value::Number(other),
+        name(),
+        Value::Number(wanted),
+    ])]
+}
+
+/// The page that shows, from the parts of the window. `None` when they do not
+/// say, as while the mouse is in use and nobody asked for the parts.
+fn log_page_of<'a>(mut paths: impl Iterator<Item = &'a str>) -> Option<LogPage> {
+    paths.find_map(|path| {
+        if path.contains("mc_contCodexTreeView") || path.contains("mc_journalView") {
+            Some(LogPage::Codex)
+        } else if path.contains("pnlMissions") {
+            Some(LogPage::Missions)
+        } else {
+            None
+        }
+    })
+}
+
+/// Opens the mission log's window at `page`, turns to that page, or closes
+/// the window when the page shows already.
+fn toggle_log(o: &mut Overlay, page: LogPage) {
+    let parts = o.thread.parts();
+    let in_log = parts.window.as_ref().is_some_and(|w| w.id == "LogWindow");
+    let seen = in_log.then(|| log_page_of(parts.parts.iter().map(|p| p.path.as_str())));
+    let mut asked = LOG_PAGE.lock().unwrap_or_else(|e| e.into_inner());
+    if o.mission_log_open && seen.flatten().unwrap_or(*asked) == page {
+        o.mission_log_open = false;
+        o.open_panel("onChangedMissionLogEnabled", vec![Value::Bool(false)]);
+        return;
+    }
+    *asked = page;
+    o.mission_log_open = true;
+    o.open_panel("onChangedGUIOptions", log_page_option(page));
+    let event = match page {
+        LogPage::Missions => "onChangedMissionLogEnabled",
+        LogPage::Codex => "onShowCodexWindow",
+    };
+    o.open_panel(event, vec![Value::Bool(true)]);
+    o.schedule_panel_sync();
+}
+
+/// Opens the mission log at the missions, or closes it when they show.
+pub(super) fn toggle_mission_log(o: &mut Overlay) {
+    toggle_log(o, LogPage::Missions);
+}
+
+/// Whether the movie has this window open. It says so with a short delay.
+fn movie_shows(o: &Overlay, id: &str) -> bool {
+    o.thread.open_windows().iter().any(|w| w.id == id)
+}
+
+/// Closes the companions window.
+pub(crate) fn close_companions(o: &mut Overlay) {
+    o.alliance_open = false;
+    let event = "onChangedAllianceWindowEnabled";
+    o.open_panel(event, vec![Value::Bool(false)]);
+}
+
+/// Keeps `alliance_open` right when the movie opens or closes the companions
+/// window by itself, as its X button does. `shown` is what it showed before.
+pub(crate) fn follow_companions(o: &mut Overlay, shown: &mut bool) {
+    let shows = movie_shows(o, "AllianceWindow");
+    if shows != *shown {
+        o.alliance_open = shows;
+        *shown = shows;
+    }
+}
+
+/// Opens or closes the windows of the movie that have a binding and no fixed
+/// key.
+fn toggle_bound_windows(o: &mut Overlay, asked: WindowPresses) {
+    if asked.companions {
+        o.alliance_open = !movie_shows(o, "AllianceWindow");
+        let open = o.alliance_open;
+        o.open_panel("onChangedAllianceWindowEnabled", vec![Value::Bool(open)]);
+        if open {
+            o.schedule_panel_sync();
+        }
+    }
+    if asked.mail {
+        let open = !movie_shows(o, "Mail");
+        o.thread
+            .invoke("setShowMailWindow", vec![Value::Bool(open)]);
+    }
+    if asked.collections {
+        let open = !movie_shows(o, "CollectionsWindow");
+        o.thread.invoke(
+            "onChangedGuiCollectionsWindowEnabled",
+            vec![Value::Bool(open)],
+        );
+    }
+    if asked.crew_skills {
+        o.crew_skills_open = !o.crew_skills_open;
+        let open = Value::Bool(o.crew_skills_open);
+        o.thread.invoke("onChangedGuiCrewSkillsEnabled", vec![open]);
+    }
+    if asked.codex {
+        toggle_log(o, LogPage::Codex);
+    }
+}
+
 use super::panels_sync::{build_dialog, build_hotkeys, build_options, options_fingerprint};
 use super::render::{SOLID_ALPHA, SharedHudGpuBridge};
 use super::{Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui};
+use crate::menu_focus::{Edge, MenuPointer};
 
 /// tells the viewer's own mouse handling to leave them alone. The HUD
 /// always gets the cursor's moves, so its buttons can light up and go dark.
@@ -60,8 +507,7 @@ pub(super) fn pointer(
     mut game: ResMut<crate::Game>,
     images: Res<Assets<Image>>,
     keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
+    hand: Hand,
     windows: Query<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>,
     profiles: Option<Res<SavedProfiles>>,
     picker: Option<Res<viewer::chooser::Picker>>,
@@ -75,6 +521,9 @@ pub(super) fn pointer(
     rust_frames: Option<Res<super::window_frame::RustWindowFrames>>,
 ) {
     let asked = take_window_presses(&mut game.frame);
+    let (mouse, wheel) = (hand.buttons(), hand.scroll());
+    let pad = hand.is_pad();
+    let on_part = hand.on_movie_part();
     if crate::ccs::active() && !game.flash_prefs_open {
         return;
     }
@@ -194,7 +643,15 @@ pub(super) fn pointer(
         let schedule_sync = |overlay: &mut Overlay| {
             overlay.schedule_panel_sync();
         };
-        if keys.just_pressed(KeyCode::KeyC) || scripted(KeyCode::KeyC) {
+        // A window that is bound to its own fixed key as well comes only
+        // from the binding, so that one press never opens and closes it.
+        let fixed = |key: KeyCode, name: &str, action: input::Action| {
+            keys.just_pressed(key) && opens_by_itself(kb_profile, name, action)
+        };
+        if asked.character_sheet
+            || fixed(KeyCode::KeyC, "KeyC", input::Action::CharacterSheet)
+            || scripted(KeyCode::KeyC)
+        {
             super::sheet_ui::toggle(&mut overlay, super::sheet_ui::Which::Character);
         }
         // B also opens the inventory and M the map, unless the key scheme
@@ -206,13 +663,11 @@ pub(super) fn pointer(
         {
             super::sheet_ui::toggle(&mut overlay, super::sheet_ui::Which::Inventory);
         }
-        if keys.just_pressed(KeyCode::KeyL) || scripted(KeyCode::KeyL) {
-            overlay.mission_log_open = !overlay.mission_log_open;
-            let open = overlay.mission_log_open;
-            overlay.open_panel("onChangedMissionLogEnabled", vec![Value::Bool(open)]);
-            if overlay.mission_log_open {
-                schedule_sync(&mut overlay);
-            }
+        if asked.mission_log
+            || fixed(KeyCode::KeyL, "KeyL", input::Action::MissionLog)
+            || scripted(KeyCode::KeyL)
+        {
+            toggle_mission_log(&mut overlay);
         }
         if asked.map
             || (keys.just_pressed(KeyCode::KeyM) && key_is_free(kb_profile, "KeyM"))
@@ -225,9 +680,10 @@ pub(super) fn pointer(
                 schedule_sync(&mut overlay);
             }
         }
-        if keys.just_pressed(KeyCode::KeyP) {
+        if asked.abilities || fixed(KeyCode::KeyP, "KeyP", input::Action::Abilities) {
             super::game_windows::toggle(&mut overlay, super::game_windows::Win::Abilities);
         }
+        toggle_bound_windows(&mut overlay, asked);
         if keys.just_pressed(KeyCode::F9) {
             overlay.layout_editor_open = !overlay.layout_editor_open;
             super::tactical_layout::sync(&mut overlay);
@@ -237,7 +693,9 @@ pub(super) fn pointer(
             );
         }
     }
-    if !overlay.typing() && keys.just_pressed(KeyCode::F10) {
+    let prefs_key = keys.just_pressed(KeyCode::F10)
+        && opens_by_itself(kb_profile, "F10", input::Action::Preferences);
+    if !overlay.typing() && (asked.preferences || prefs_key) {
         super::preferences_ui::toggle(&mut overlay, &mut game);
     }
     let o = &mut *overlay;
@@ -284,9 +742,11 @@ pub(super) fn pointer(
     }
     let sx = f64::from(o.size.0) / f64::from(window.width().max(1.0));
     let sy = f64::from(o.size.1) / f64::from(window.height().max(1.0));
-    let at = window
-        .cursor_position()
-        .filter(|_| cursor.visible && o.shown && !game.hud_out_of_sight())
+    // The gamepad's focus hides the mouse cursor and takes its place.
+    let has_cursor = cursor.visible || pad;
+    let at = hand
+        .cursor(window)
+        .filter(|_| has_cursor && o.shown && !game.hud_out_of_sight())
         .map(|p| (f64::from(p.x) * sx, f64::from(p.y) * sy));
     let Some((x, y)) = at else {
         if o.cursor.take().is_some() {
@@ -306,9 +766,7 @@ pub(super) fn pointer(
             .is_some_and(|[x0, y0, x1, y1]| {
                 x >= f64::from(x0) && x <= f64::from(x1) && y >= f64::from(y0) && y <= f64::from(y1)
             });
-    let cursor_logical = window
-        .cursor_position()
-        .filter(|_| cursor.visible && o.shown);
+    let cursor_logical = hand.cursor(window).filter(|_| has_cursor && o.shown);
     let pressing_any = mouse.just_pressed(MouseButton::Left)
         || mouse.just_pressed(MouseButton::Right)
         || mouse.just_pressed(MouseButton::Middle);
@@ -339,7 +797,9 @@ pub(super) fn pointer(
         return;
     }
     let cursor_moved = o.cursor != Some((x, y));
-    if cursor_moved {
+    // The gamepad's pointer jumps to a part and presses it in one frame, so
+    // the movie always hears of the place before the press.
+    if cursor_moved || (pad && pressing_any) {
         o.thread.mouse(flash_hud::Mouse::Move { x, y });
         o.cursor = Some((x, y));
     }
@@ -369,7 +829,7 @@ pub(super) fn pointer(
         && (mouse.pressed(MouseButton::Left)
             || mouse.pressed(MouseButton::Right)
             || mouse.pressed(MouseButton::Middle));
-    let mut over = if world_drag { false } else { solid || o.held };
+    let mut over = !world_drag && (solid || o.held || on_part);
     // A press or wheel scroll is decided non-blockingly by the lock-free
     // Z-ordered hit-test rect list (`WindowHitRect`s) and cached `solid` state.
     if pressing && !o.held {
@@ -384,6 +844,9 @@ pub(super) fn pointer(
         if o.thread.hit_test_rects(lx, ly) {
             over = true;
         }
+    }
+    if pressing_any && let Ok(mut ask) = QUEST_ASK.lock() {
+        ask.pad_press = (pad && over).then(std::time::Instant::now);
     }
     // A click in the world while the HUD listens for them: SWTOR's
     // `onGameClick` (an icon carried by the dragger is let go on nothing).
@@ -412,12 +875,20 @@ pub(super) fn pointer(
                 && o.drag_source.is_some()
                 && o.drag_begun_at.is_some_and(|t| t >= pressed_at)
                 && !solid
+                && !on_part
                 && (x - px).hypot(y - py) > 4.0
             {
                 o.world_drop_due =
                     Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
             }
         }
+    }
+    // B took the icon back to where it came from. The movie counts that as an
+    // icon picked up with one click, which would stay on the pointer.
+    if hand.was_cancelled() && o.drag_source.take().is_some() {
+        o.world_drop_due = None;
+        o.thread.invoke("setDragger", vec![Value::Null]);
+        o.thread.invoke("onGameClick", vec![]);
     }
     if over && mouse.just_pressed(MouseButton::Middle) {
         o.thread.mouse(flash_hud::Mouse::MiddleDown { x, y });
@@ -706,6 +1177,13 @@ pub(super) fn escape(
         return;
     }
 
+    // The loot window is not in the order above, because the movie does not
+    // count it among the windows that Escape closes.
+    if o.loot_open {
+        o.loot_commands
+            .push(("cmdCloseLootWindow".to_string(), None));
+        return;
+    }
     if clear_target(g) {
         return;
     }
@@ -1055,8 +1533,10 @@ fn bevy_key_to_ruffle(key: KeyCode) -> Option<flash_hud::KeyDescriptor> {
 mod tests {
     use super::super::WindowRegistry;
     use super::{
-        WindowPresses, clear_target, interface_needs_mouse, key_is_free, movie_hears,
-        take_window_presses, ups_outside,
+        CANCEL_QUEST, CONFIRM_QUEST, Edge, LogPage, PAD_PRESS_LASTS, QuestAsk, Settled,
+        WindowPresses, clear_target, click_steps, interface_needs_mouse, key_is_free, log_page_of,
+        log_page_option, movie_hears, opens_by_itself, pad_buttons, take_window_presses,
+        ups_outside,
     };
     use bevy::prelude::{ButtonInput, KeyCode, MouseButton};
     use flash_hud::MovieWindows;
@@ -1085,7 +1565,8 @@ mod tests {
             mapper.release(Source::Pad(PadButton::Select));
             assert!(!take_window_presses(&mut mapper.finish(0.016)).map);
         }
-        // The action layout has neither until the player binds them.
+        // The action layout has the inventory on LB and Select. This player
+        // has moved it to Select alone and put the map in its place.
         let mut action = Profile::gamepad_action();
         action.bind(
             Source::Pad(PadButton::Select),
@@ -1097,6 +1578,131 @@ mod tests {
         assert!(plain.inventory && !plain.map);
         let chord = pad_press(action, &[PadButton::LeftBumper, PadButton::Select]);
         assert!(chord.map && !chord.inventory);
+    }
+
+    #[test]
+    fn every_window_with_a_binding_opens_once_for_a_press() {
+        use input::Action;
+        let read: [(Action, fn(&WindowPresses) -> bool); 9] = [
+            (Action::CharacterSheet, |p| p.character_sheet),
+            (Action::Abilities, |p| p.abilities),
+            (Action::MissionLog, |p| p.mission_log),
+            (Action::Companions, |p| p.companions),
+            (Action::Mail, |p| p.mail),
+            (Action::Codex, |p| p.codex),
+            (Action::Collections, |p| p.collections),
+            (Action::CrewSkills, |p| p.crew_skills),
+            (Action::Preferences, |p| p.preferences),
+        ];
+        for (action, asked) in read {
+            let mut frame = input::Frame {
+                pressed: vec![Action::WindowRing, action],
+                ..Default::default()
+            };
+            assert!(asked(&take_window_presses(&mut frame)), "{action:?}");
+            assert_eq!(take_window_presses(&mut frame), WindowPresses::default());
+            // The ring of windows is not opened here.
+            assert_eq!(frame.pressed, [Action::WindowRing]);
+        }
+    }
+
+    #[test]
+    fn a_key_bound_to_its_own_window_does_not_open_it_twice() {
+        use input::{Action, Modifiers, Source};
+        let mut keys = input::Profile::keyboard_mouse();
+        keys.binds.clear();
+        assert!(opens_by_itself(&keys, "KeyC", Action::CharacterSheet));
+        // Another use of the key leaves the window on it, as before.
+        keys.bind(Source::Key("KeyC".into()), Modifiers::NONE, Action::Map);
+        assert!(opens_by_itself(&keys, "KeyC", Action::CharacterSheet));
+        keys.bind(
+            Source::Key("Shift+KeyC".into()),
+            Modifiers::NONE,
+            Action::CharacterSheet,
+        );
+        assert!(!opens_by_itself(&keys, "KeyC", Action::CharacterSheet));
+        assert!(opens_by_itself(&keys, "KeyL", Action::MissionLog));
+    }
+
+    #[test]
+    fn the_gamepad_presses_as_the_mouse_does() {
+        let edge = |down, pressed, released| Edge {
+            down,
+            pressed,
+            released,
+        };
+        let (left, right) = (MouseButton::Left, MouseButton::Right);
+        let none = Edge::default();
+        let press = pad_buttons([(left, edge(true, true, false)), (right, none)]);
+        assert!(press.pressed(left) && press.just_pressed(left));
+        assert!(!press.pressed(right) && !press.just_released(left));
+        let hold = pad_buttons([(left, edge(true, false, false)), (right, none)]);
+        assert!(hold.pressed(left) && !hold.just_pressed(left));
+        let up = pad_buttons([(left, none), (right, edge(false, false, true))]);
+        assert!(up.just_released(right) && !up.pressed(right));
+        assert!(!up.just_pressed(right) && !up.just_released(left));
+    }
+
+    #[test]
+    fn the_pointer_moves_before_it_presses() {
+        use flash_hud::Mouse;
+        assert!(matches!(
+            click_steps((3.0, 4.0)),
+            [
+                Mouse::Move { .. },
+                Mouse::Down { right: false, .. },
+                Mouse::Up { right: false, .. },
+            ]
+        ));
+    }
+
+    #[test]
+    fn the_codex_is_a_page_of_the_mission_log() {
+        use flash_hud::Value;
+        let last = |page| match &log_page_option(page)[..] {
+            [Value::List(pairs)] => pairs.last().cloned(),
+            _ => None,
+        };
+        assert_eq!(last(LogPage::Codex), Some(Value::Number(4.0)));
+        assert_eq!(last(LogPage::Missions), Some(Value::Number(0.0)));
+        let page = |paths: &[&str]| log_page_of(paths.iter().copied());
+        let codex = "_level0.w.pnlGroup.p.mc_contCodexTreeView.mc_treeView.r1";
+        assert_eq!(page(&["_level0.w.btnClose", codex]), Some(LogPage::Codex));
+        let missions = "_level0.w.pnlGroup.pnlMissions.btnBar.b0";
+        assert_eq!(page(&[missions]), Some(LogPage::Missions));
+        assert_eq!(page(&["_level0.w.btnClose"]), None);
+    }
+
+    #[test]
+    fn a_gamepad_is_asked_before_a_mission_is_abandoned() {
+        use flash_hud::Value;
+        let now = Instant::now();
+        let mut ask = QuestAsk {
+            pad_press: None,
+            waiting: None,
+        };
+        let id = || vec![Value::Number(7.0)];
+        let abandon = || "cmdAbandonQuest".to_string();
+        let run = || Settled::Run(abandon(), id());
+        // The mouse abandons at once.
+        assert_eq!(ask.settle(abandon(), id(), now), run());
+        ask.pad_press = Some(now);
+        let asks = |s| matches!(s, Settled::Ask(_));
+        assert!(asks(ask.settle(abandon(), id(), now)));
+        assert_eq!(ask.settle(CONFIRM_QUEST.into(), vec![], now), run());
+        // One Yes abandons one mission.
+        let again = ask.settle(CONFIRM_QUEST.into(), vec![], now);
+        assert_eq!(again, Settled::Nothing);
+        // After the question was closed without an answer, it is asked again.
+        assert!(asks(ask.settle(abandon(), id(), now)));
+        assert!(asks(ask.settle(abandon(), id(), now)));
+        ask.settle(CANCEL_QUEST.into(), vec![], now);
+        let after_no = ask.settle(CONFIRM_QUEST.into(), vec![], now);
+        assert_eq!(after_no, Settled::Nothing);
+        // A press long ago does not count, and other commands pass.
+        assert_eq!(ask.settle(abandon(), id(), now + PAD_PRESS_LASTS), run());
+        let chat = ask.settle("cmdSendChat".into(), vec![], now);
+        assert_eq!(chat, Settled::Run("cmdSendChat".into(), vec![]));
     }
 
     #[test]

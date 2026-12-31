@@ -229,6 +229,14 @@ pub(super) fn sync(
                 .collect(),
             ("cmdLootTakeAll", _) if !master_looter => (0..window.slots.len()).collect(),
             ("cmdCloseLootWindow", _) => {
+                // The movie sends this when its own X closed the window. It
+                // also comes from Escape and from a gamepad's B, and then the
+                // movie still shows the window. The answer to this finds no
+                // corpse and ends above.
+                o.thread.invoke(
+                    "showLootWindow",
+                    vec![Value::Bool(false), Value::Bool(false)],
+                );
                 *window = Window::default();
                 o.loot_window_items.clear();
                 continue;
