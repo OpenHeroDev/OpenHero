@@ -4,7 +4,6 @@
 #![allow(clippy::type_complexity)]
 
 use bevy::camera::Projection;
-use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::input::{ButtonState, keyboard::KeyboardInput};
 use bevy::prelude::*;

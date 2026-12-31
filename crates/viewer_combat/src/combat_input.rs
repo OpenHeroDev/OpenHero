@@ -27,7 +27,12 @@ pub fn read_input(
         Res<AccumulatedMouseMotion>,
         Res<bevy::input::mouse::AccumulatedMouseScroll>,
     ),
-    (pads, time, real): (Query<&Gamepad>, Res<Time>, Res<Time<Real>>),
+    (pads, mut gate, time, real): (
+        Query<(Entity, &Gamepad)>,
+        ResMut<openhero_state::MenuPadGate>,
+        Res<Time>,
+        Res<Time<Real>>,
+    ),
     (flash_input, windows, mut cover_hold): (
         Option<Res<openhero_state::FlashInputState>>,
         Query<&Window, With<PrimaryWindow>>,
@@ -66,6 +71,41 @@ pub fn read_input(
             tuned.camera_zoom_max.max(tuned.camera_zoom_min),
         );
     }
+    // Character select shows the character but does not play it: no keys
+    // walk or steer it, as with the HUD's preferences window open.
+    // A HUD text field with the focus (a search box, a rename box, chat)
+    // takes every key: none of them is a keybind until Enter/Escape end it.
+    let (typing, charselect_active) = flash_input
+        .as_deref()
+        .map_or((false, false), |f| (f.typing, f.charselect_active));
+    let held_back = g.flash_prefs_open || charselect_active || typing;
+    // A scene whose conversation has yet to open, because the screen fades
+    // first, is left the same way as a conversation.
+    let leaves_scene = g.scene.open().is_some() && keys.just_pressed(KeyCode::Escape);
+    // The gate hears about the gamepad in every frame, also in one that
+    // returns early below. A button that is down when such a screen closes
+    // means nothing to the game until it was let go.
+    let game_reads = !(g.creating
+        || g.menu.open
+        || picker.is_some()
+        || held_back
+        || g.talk.is_some()
+        || leaves_scene);
+    let pad = gate.read(&pads, game_reads);
+    if pad.lost {
+        lose_pad(g);
+        if !game_reads && !held_back {
+            // The frame ends early, so what was let go is passed on now.
+            let released = g.mapper.finish(0.0).released;
+            act(
+                g,
+                &Frame {
+                    released,
+                    ..default()
+                },
+            );
+        }
+    }
     if g.creating {
         // The creator reads its own keys ([`creator::update`]).
         return;
@@ -75,7 +115,7 @@ pub fn read_input(
             g,
             &keys,
             &mouse,
-            &pads,
+            &pad,
             &mut commands,
             players.as_deref_mut(),
             builder.as_deref_mut(),
@@ -93,14 +133,7 @@ pub fn read_input(
         // that reads "carrick" must not also walk the arena's placeholder.
         return;
     }
-    // Character select shows the character but does not play it: no keys
-    // walk or steer it, as with the HUD's preferences window open.
-    // A HUD text field with the focus (a search box, a rename box, chat)
-    // takes every key: none of them is a keybind until Enter/Escape end it.
-    let (typing, charselect_active) = flash_input
-        .as_deref()
-        .map_or((false, false), |f| (f.typing, f.charselect_active));
-    if g.flash_prefs_open || charselect_active || typing {
+    if held_back {
         g.ability_wheel.cancel();
         let_go(g);
         g.mapper.release_all();
@@ -108,15 +141,15 @@ pub fn read_input(
         // Escape closes the preferences window, as SWTOR's does, and so does
         // the gamepad's menu button. Both work on character select too. While
         // the player binds a key or a button, `typing` is on and the press goes
-        // to the binding.
+        // to the binding. While a menu has the gamepad, `pad.screen` is empty
+        // and `menu_focus` closes the window.
         if g.flash_prefs_open && !typing {
             g.escape |= keys.just_pressed(KeyCode::Escape)
                 || released.pressed.contains(&Action::Menu)
-                || pads
+                || pad
+                    .screen
                     .iter()
-                    .flat_map(|pad| pad.digital().get_just_pressed())
-                    .filter_map(|b| pad_button(*b))
-                    .any(|b| opens_menu(&g.mapper.profiles, b));
+                    .any(|b| opens_menu(&g.mapper.profiles, *b));
         }
         act(
             g,
@@ -134,7 +167,7 @@ pub fn read_input(
         return;
     }
     if let Some(t) = &mut g.talk {
-        let closed = talk_input(t, &keys, &pads);
+        let closed = talk_input(t, &keys, &pad.screen);
         // A conversation that has reached its end closes on its own, as
         // Escape would, and hands the camera and keys back to the player.
         // Played to its end it counts as spoken to (the "speak to" task);
@@ -145,9 +178,7 @@ pub fn read_input(
         }
         return;
     }
-    // A scene whose conversation has yet to open, because the screen fades
-    // first, is left the same way.
-    if g.scene.open().is_some() && !g.menu.open && keys.just_pressed(KeyCode::Escape) {
+    if leaves_scene {
         g.close_talk(true);
         return;
     }
@@ -178,34 +209,31 @@ pub fn read_input(
     if motion.delta != Vec2::ZERO {
         g.mapper.mouse_motion(motion.delta.x, motion.delta.y);
     }
-    for pad in &pads {
-        for b in pad.digital().get_just_pressed() {
-            if let Some(p) = pad_button(*b) {
-                g.mapper.press(Source::Pad(p));
-            }
+    // The gate has already taken out what belongs to a menu.
+    for (button, down) in &pad.changes {
+        if *down {
+            g.mapper.press(Source::Pad(*button));
+        } else {
+            g.mapper.release(Source::Pad(*button));
         }
-        for b in pad.digital().get_just_released() {
-            if let Some(p) = pad_button(*b) {
-                g.mapper.release(Source::Pad(p));
-            }
-        }
-        let get = |a: GamepadAxis| pad.get(a).unwrap_or(0.0);
-        g.mapper.axis(PadAxis::LeftX, get(GamepadAxis::LeftStickX));
-        g.mapper.axis(PadAxis::LeftY, get(GamepadAxis::LeftStickY));
-        g.mapper
-            .axis(PadAxis::RightX, get(GamepadAxis::RightStickX));
-        // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
-        g.mapper
-            .axis(PadAxis::RightY, -get(GamepadAxis::RightStickY));
-        g.mapper.axis(
-            PadAxis::LeftTrigger,
-            pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
-        );
-        g.mapper.axis(
-            PadAxis::RightTrigger,
-            pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
-        );
     }
+    for (axis, travel) in [
+        (PadAxis::LeftX, pad.left_stick.x),
+        (PadAxis::LeftY, pad.left_stick.y),
+        (PadAxis::RightX, pad.right_stick.x),
+        // Stick up looks up; the rig's pitch takes "down" as positive, as the mouse gives it.
+        (PadAxis::RightY, -pad.right_stick.y),
+        (PadAxis::LeftTrigger, pad.triggers[0]),
+        (PadAxis::RightTrigger, pad.triggers[1]),
+    ] {
+        g.mapper.axis(axis, travel);
+    }
+    if pad.menu_used {
+        g.mapper.saw_gamepad();
+    }
+    // The menu button's hold goes by the real clock. The ability wheel can
+    // slow the game's, and a tactical pause stops it.
+    g.mapper.pass_hold_time(real.delta_secs());
     let axis =
         |a: KeyCode, b: KeyCode| keys.pressed(b) as i32 as f32 - keys.pressed(a) as i32 as f32;
     // The strafe and turn keys are bindings. The action style's defaults have
@@ -375,6 +403,20 @@ fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)]) {
     }
 }
 
+/// Something else takes the gamepad while the game holds a button of it.
+/// Everything the gamepad holds is let go, and nothing comes of it: no charged
+/// attack, no ability from the wheel and none on the ground. The keyboard and
+/// the mouse keep the actions they hold in the mapper.
+fn lose_pad(g: &mut Game) {
+    g.ability_wheel.cancel();
+    if g.action_ground_held.take().is_some() {
+        g.ground_aim = None;
+        g.ground_point = None;
+    }
+    let_go(g);
+    g.mapper.release_pad();
+}
+
 /// Whether the player's gamepad layout opens the menu with this button alone.
 fn opens_menu(profiles: &[input::Profile], button: input::PadButton) -> bool {
     let plain = input::Binding {
@@ -387,13 +429,14 @@ fn opens_menu(profiles: &[input::Profile], button: input::PadButton) -> bool {
 }
 
 /// Keys and buttons while the options screen is open: they move through
-/// it, or (rebinding) become the new binding. None reach the game.
+/// it, or (rebinding) become the new binding. None reach the game. `pad` has
+/// no presses while a menu above this screen has the gamepad.
 #[allow(clippy::too_many_arguments)]
 pub fn menu_input(
     g: &mut Game,
     keys: &ButtonInput<KeyCode>,
     mouse: &ButtonInput<MouseButton>,
-    pads: &Query<&Gamepad>,
+    pad: &openhero_state::PadFrame,
     commands: &mut Commands,
     mut players: Option<&mut TestPlayers>,
     mut builder: Option<&mut TestBodyBuilder>,
@@ -437,40 +480,33 @@ pub fn menu_input(
             }
         }
     }
-    for pad in pads {
-        let lt = pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0) > 0.5;
-        let rt = pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0) > 0.5;
-        // Bevy calls the bumpers "triggers" and the triggers "triggers 2".
-        // `Menu::capture` keeps only the modifiers the pad's profile uses.
-        let lb = pad.pressed(GamepadButton::LeftTrigger);
-        let rb = pad.pressed(GamepadButton::RightTrigger);
-        for b in pad.digital().get_just_pressed() {
-            let nav = match b {
-                GamepadButton::DPadUp => Some(Nav::Up),
-                GamepadButton::DPadDown => Some(Nav::Down),
-                GamepadButton::DPadLeft => Some(Nav::Left),
-                GamepadButton::DPadRight => Some(Nav::Right),
-                GamepadButton::South => Some(Nav::Select),
-                GamepadButton::East => Some(Nav::Back),
-                GamepadButton::Start => Some(Nav::Back),
+    for b in &pad.screen {
+        use input::PadButton as P;
+        if !awaiting {
+            navs.extend(match b {
+                P::DPadUp => Some(Nav::Up),
+                P::DPadDown => Some(Nav::Down),
+                P::DPadLeft => Some(Nav::Left),
+                P::DPadRight => Some(Nav::Right),
+                P::South => Some(Nav::Select),
+                P::East | P::Start => Some(Nav::Back),
                 _ => None,
-            };
-            if awaiting {
-                // Start cancels a rebind; every other button can be bound.
-                if *b == GamepadButton::Start {
-                    navs.push(Nav::Back);
-                } else if let Some(p) = pad_button(*b) {
-                    captured = captured.or(Some((Source::Pad(p), Modifiers { lt, rt, lb, rb })));
-                } else if *b == GamepadButton::RightTrigger2 {
-                    captured = captured.or(Some((
-                        Source::Pad(input::PadButton::RightTrigger),
-                        Modifiers::default(),
-                    )));
-                }
-            } else {
-                navs.extend(nav);
-            }
+            });
+            continue;
         }
+        // Start cancels a rebind. Every other button can be bound, except the
+        // left trigger. `Menu::capture` keeps only the modifiers the pad's
+        // profile uses.
+        let held = match b {
+            P::Start => {
+                navs.push(Nav::Back);
+                continue;
+            }
+            P::LeftTrigger => continue,
+            P::RightTrigger => Modifiers::default(),
+            _ => pad.held,
+        };
+        captured = captured.or(Some((Source::Pad(*b), held)));
     }
     if let Some((source, held)) = captured {
         g.menu.capture(source, held, &mut g.mapper.profiles);
@@ -10430,8 +10466,156 @@ mod action_control_tests {
             .init_resource::<bevy::input::mouse::AccumulatedMouseScroll>()
             .init_resource::<Time>()
             .init_resource::<Time<Real>>()
+            .init_resource::<openhero_state::MenuPadGate>()
             .add_message::<AppExit>();
         app
+    }
+
+    /// One frame of input in which the gamepad's buttons in `down` go down
+    /// and those in `up` go up.
+    fn pad_frame(app: &mut App, ms: u64, down: &[GamepadButton], up: &[GamepadButton]) {
+        let world = app.world_mut();
+        let mut pads = world.query::<&mut Gamepad>();
+        if pads.iter(world).next().is_none() {
+            world.spawn(Gamepad::default());
+        }
+        for mut pad in pads.iter_mut(world) {
+            let buttons = pad.digital_mut();
+            buttons.clear();
+            for b in down {
+                buttons.press(*b);
+            }
+            for b in up {
+                buttons.release(*b);
+            }
+        }
+        input_frame(app, ms, &[]);
+    }
+
+    /// The travel of the gamepad's analog parts from the next frame on.
+    fn pad_travel(app: &mut App, input: impl Into<bevy::input::gamepad::GamepadInput>, to: f32) {
+        let input = input.into();
+        let world = app.world_mut();
+        let mut pads = world.query::<&mut Gamepad>();
+        for mut pad in pads.iter_mut(world) {
+            pad.analog_mut().set(input, to);
+        }
+    }
+
+    fn menu_owns_pad(app: &mut App, owns: bool) {
+        app.world_mut()
+            .resource_mut::<openhero_state::MenuPadGate>()
+            .owns_pad = owns;
+    }
+
+    fn input_game(app: &App) -> &Game {
+        app.world().resource::<Game>()
+    }
+
+    #[test]
+    fn no_menu_press_reaches_combat_not_even_the_one_that_closes() {
+        use GamepadButton as B;
+        let mut app = input_app(with_keys(game(BLADE), input::Profile::keyboard_action()));
+        pad_frame(&mut app, 16, &[], &[]);
+        menu_owns_pad(&mut app, true);
+        pad_travel(&mut app, GamepadAxis::LeftStickY, 1.0);
+        pad_travel(&mut app, GamepadAxis::RightStickX, 1.0);
+        pad_travel(&mut app, B::RightTrigger2, 1.0);
+        let all = [B::South, B::East, B::West, B::North, B::LeftTrigger];
+        let more = [B::RightTrigger, B::DPadUp, B::DPadDown, B::Select, B::Start];
+        for down in [all, more] {
+            pad_frame(&mut app, 500, &down, &[]);
+            let f = &input_game(&app).frame;
+            assert!(f.pressed.is_empty() && f.held.is_empty());
+            assert_eq!((f.look, f.modifiers), ((0.0, 0.0), Modifiers::NONE));
+            assert!(f.movement.1 > 0.9, "the left stick still walks");
+            assert_eq!(f.last_device, Device::Gamepad);
+        }
+        menu_owns_pad(&mut app, false);
+        pad_travel(&mut app, B::RightTrigger2, 0.0);
+        pad_frame(&mut app, 500, &[], &[]);
+        pad_frame(&mut app, 500, &[], &all);
+        pad_frame(&mut app, 500, &[], &more);
+        let g = input_game(&app);
+        assert!(g.frame.pressed.is_empty() && !g.escape);
+        assert!(!g.queued.iter().any(|i| matches!(i, Intent::Use { .. })));
+        pad_frame(&mut app, 16, &[B::West], &[]);
+        assert_eq!(
+            input_game(&app).frame.pressed,
+            [Action::Slot { bar: 0, slot: 0 }]
+        );
+    }
+
+    #[test]
+    fn a_menu_that_takes_the_gamepad_drops_what_it_held() {
+        use GamepadButton as B;
+        let mut app = input_app(with_keys(game(BLADE), input::Profile::keyboard_action()));
+        pad_frame(&mut app, 16, &[B::LeftTrigger], &[]);
+        pad_travel(&mut app, B::RightTrigger2, 1.0);
+        pad_frame(&mut app, 16, &[], &[]);
+        let f = &input_game(&app).frame;
+        assert!(f.held.contains(&Action::Attack) && f.modifiers.lb);
+        app.world_mut().resource_mut::<Game>().queued.clear();
+        menu_owns_pad(&mut app, true);
+        pad_frame(&mut app, 16, &[], &[]);
+        let g = input_game(&app);
+        assert!(g.frame.held.is_empty() && !g.frame.modifiers.lb);
+        // The attack that was charging does not fire.
+        assert!(
+            !g.queued
+                .iter()
+                .any(|i| matches!(i, Intent::LightAttack { .. } | Intent::HeavyAttack { .. }))
+        );
+        // Both are still down when the menu closes, and mean nothing.
+        menu_owns_pad(&mut app, false);
+        for _ in 0..3 {
+            pad_frame(&mut app, 16, &[], &[]);
+            let f = &input_game(&app).frame;
+            assert!(f.held.is_empty() && !f.modifiers.lb);
+        }
+    }
+
+    #[test]
+    fn a_tap_of_start_opens_the_menu_and_a_hold_the_window_ring() {
+        let start = [GamepadButton::Start];
+        let mut g = with_keys(game(BLADE), input::Profile::keyboard_action());
+        g.flash_hud = true;
+        g.escape = false;
+        let mut app = input_app(g);
+        pad_frame(&mut app, 16, &start, &[]);
+        assert!(!input_game(&app).escape);
+        pad_frame(&mut app, 100, &[], &start);
+        assert!(input_game(&app).escape);
+        app.world_mut().resource_mut::<Game>().escape = false;
+
+        pad_frame(&mut app, 16, &start, &[]);
+        pad_frame(&mut app, 200, &[], &[]);
+        assert!(input_game(&app).frame.pressed.is_empty());
+        pad_frame(&mut app, 200, &[], &[]);
+        assert_eq!(input_game(&app).frame.pressed, [Action::WindowRing]);
+        pad_frame(&mut app, 200, &[], &[]);
+        pad_frame(&mut app, 16, &[], &start);
+        assert!(input_game(&app).frame.pressed.is_empty() && !input_game(&app).escape);
+
+        // The older options screen closes on the press, and the release does
+        // not open the menu again.
+        app.world_mut().resource_mut::<Game>().menu.open = true;
+        pad_frame(&mut app, 16, &start, &[]);
+        assert!(!input_game(&app).menu.open);
+        pad_frame(&mut app, 100, &[], &start);
+        pad_frame(&mut app, 100, &[], &[]);
+        assert!(!input_game(&app).menu.open && !input_game(&app).escape);
+    }
+
+    #[test]
+    fn a_menu_above_preferences_keeps_start_to_itself() {
+        let mut g = with_keys(game(GUN), input::Profile::keyboard_action());
+        g.flash_prefs_open = true;
+        g.escape = false;
+        let mut app = input_app(g);
+        menu_owns_pad(&mut app, true);
+        pad_frame(&mut app, 16, &[GamepadButton::Start], &[]);
+        assert!(!input_game(&app).escape, "menu_focus closes the window");
     }
 
     /// One frame of input, `ms` after the last, in which `keys` go down.

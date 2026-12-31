@@ -16,8 +16,8 @@ pub mod background;
 pub mod voice;
 
 use bevy::audio::AddAudioSource;
-use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::prelude::*;
+use input::PadButton;
 use viewer::tune::Tunable;
 use viewer::*;
 use viewer_bodies::*;
@@ -4194,8 +4194,10 @@ pub fn film(
 
 /// Keys and pad buttons while a conversation is open: 1-9 pick directly,
 /// arrows or the D-pad move the focus, Enter/Space/A pick it, and B/Menu
-/// closes. Space also skips a line with no choices.
-pub fn talk_input(t: &mut Talk, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamepad>) -> bool {
+/// closes. Space also skips a line with no choices. `pad` holds the gamepad
+/// presses that belong to the conversation (`openhero_state::PadFrame`). It is
+/// empty while a menu above the conversation has the gamepad.
+pub fn talk_input(t: &mut Talk, keys: &ButtonInput<KeyCode>, pad: &[PadButton]) -> bool {
     const DIGITS: [KeyCode; 9] = [
         KeyCode::Digit1,
         KeyCode::Digit2,
@@ -4224,15 +4226,13 @@ pub fn talk_input(t: &mut Talk, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamep
         {
             pick = pick.or(Some(t.selected));
         }
-        for pad in pads {
-            for b in pad.digital().get_just_pressed() {
-                match b {
-                    GamepadButton::DPadUp | GamepadButton::DPadLeft => step -= 1,
-                    GamepadButton::DPadDown | GamepadButton::DPadRight => step += 1,
-                    GamepadButton::South => pick = pick.or(Some(t.selected)),
-                    GamepadButton::East | GamepadButton::Start => closed = true,
-                    _ => {}
-                }
+        for b in pad {
+            match b {
+                PadButton::DPadUp | PadButton::DPadLeft => step -= 1,
+                PadButton::DPadDown | PadButton::DPadRight => step += 1,
+                PadButton::South => pick = pick.or(Some(t.selected)),
+                PadButton::East | PadButton::Start => closed = true,
+                _ => {}
             }
         }
         if count > 0 {
@@ -4246,13 +4246,11 @@ pub fn talk_input(t: &mut Talk, keys: &ButtonInput<KeyCode>, pads: &Query<&Gamep
         }
     } else {
         let mut next = keys.just_pressed(KeyCode::Space);
-        for pad in pads {
-            for b in pad.digital().get_just_pressed() {
-                match b {
-                    GamepadButton::South => next = true,
-                    GamepadButton::East | GamepadButton::Start => closed = true,
-                    _ => {}
-                }
+        for b in pad {
+            match b {
+                PadButton::South => next = true,
+                PadButton::East | PadButton::Start => closed = true,
+                _ => {}
             }
         }
         if next && !t.walk.ended() {

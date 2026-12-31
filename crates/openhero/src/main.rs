@@ -626,6 +626,7 @@ fn main() {
         light_focus.in_set(Stage::Lighting).before(LightingSet),
     )
     .add_systems(Startup, viewer::crash::refuse_software_adapter)
+    .init_resource::<openhero_state::MenuPadGate>()
     .init_resource::<ui_sound::UiSounds>()
     .add_systems(Startup, ui_sound::start_ui_banks)
     .add_systems(Update, ui_sound::finish_ui_banks)
