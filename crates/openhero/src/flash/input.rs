@@ -14,6 +14,37 @@ fn scripted(key: KeyCode) -> bool {
     SCRIPTED_KEYS.lock().is_ok_and(|mut k| k.remove(&key))
 }
 
+/// The windows a bound key or button asked for since the last frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WindowPresses {
+    map: bool,
+    inventory: bool,
+}
+
+/// Takes the presses that open windows out of the game's own input. The mapper
+/// has already read every device there and worked out the gamepad's modifiers,
+/// so a chord never counts as its plain button. The presses are taken because
+/// the frame stays as it was while a menu or a text field has the input, and
+/// an old press must not count again afterwards.
+fn take_window_presses(frame: &mut input::Frame) -> WindowPresses {
+    let mut take = |action: input::Action| {
+        let before = frame.pressed.len();
+        frame.pressed.retain(|a| *a != action);
+        frame.pressed.len() != before
+    };
+    WindowPresses {
+        map: take(input::Action::Map),
+        inventory: take(input::Action::Inventory),
+    }
+}
+
+/// Whether no binding uses `key`, alone or with Ctrl, Alt or Shift.
+fn key_is_free(profile: &input::Profile, key: &str) -> bool {
+    !profile.binds.keys().any(
+        |b| matches!(&b.source, input::Source::Key(name) if name.rsplit('+').next() == Some(key)),
+    )
+}
+
 use super::panels_sync::{build_dialog, build_hotkeys, build_options, options_fingerprint};
 use super::render::{SOLID_ALPHA, SharedHudGpuBridge};
 use super::{Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui};
@@ -42,6 +73,7 @@ pub(super) fn pointer(
     mut cmd_ctx: hud_commands::CommandContext,
     rust_frames: Option<Res<super::window_frame::RustWindowFrames>>,
 ) {
+    let asked = take_window_presses(&mut game.frame);
     if crate::ccs::active() && !game.flash_prefs_open {
         return;
     }
@@ -157,17 +189,6 @@ pub(super) fn pointer(
         k.clear();
     }
     let kb_profile = &game.mapper.profiles[input::options::KEYBOARD];
-    let action_just_pressed = |action: input::Action| -> bool {
-        kb_profile.binds.iter().any(|(binding, &act)| {
-            if act != action {
-                return false;
-            }
-            let input::Source::Key(ref name) = binding.source else {
-                return false;
-            };
-            keys.get_just_pressed().any(|k| format!("{k:?}") == *name)
-        })
-    };
     if free_keys {
         let schedule_sync = |overlay: &mut Overlay| {
             overlay.schedule_panel_sync();
@@ -175,14 +196,11 @@ pub(super) fn pointer(
         if keys.just_pressed(KeyCode::KeyC) || scripted(KeyCode::KeyC) {
             super::sheet_ui::toggle(&mut overlay, super::sheet_ui::Which::Character);
         }
-        // B also opens the inventory, unless the key scheme gives B to
-        // another action (the action scheme frees the cursor with it).
-        let b_taken = kb_profile.binds.iter().any(|(binding, &act)| {
-            act != input::Action::Inventory
-                && matches!(&binding.source, input::Source::Key(name) if name == "KeyB")
-        });
-        if action_just_pressed(input::Action::Inventory)
-            || (!b_taken && keys.just_pressed(KeyCode::KeyB))
+        // B also opens the inventory and M the map, unless the key scheme
+        // uses the key (the action scheme frees the cursor with B). A bound
+        // key is in `asked`, and counting it here too would toggle twice.
+        if asked.inventory
+            || (keys.just_pressed(KeyCode::KeyB) && key_is_free(kb_profile, "KeyB"))
             || scripted(KeyCode::KeyB)
         {
             super::sheet_ui::toggle(&mut overlay, super::sheet_ui::Which::Inventory);
@@ -195,8 +213,8 @@ pub(super) fn pointer(
                 schedule_sync(&mut overlay);
             }
         }
-        if action_just_pressed(input::Action::Map)
-            || keys.just_pressed(KeyCode::KeyM)
+        if asked.map
+            || (keys.just_pressed(KeyCode::KeyM) && key_is_free(kb_profile, "KeyM"))
             || scripted(KeyCode::KeyM)
         {
             overlay.map_open = !overlay.map_open;
@@ -940,9 +958,60 @@ fn bevy_key_to_ruffle(key: KeyCode) -> Option<flash_hud::KeyDescriptor> {
 #[cfg(test)]
 mod tests {
     use super::super::WindowRegistry;
-    use super::interface_needs_mouse;
+    use super::{WindowPresses, interface_needs_mouse, key_is_free, take_window_presses};
     use flash_hud::MovieWindows;
     use std::time::Instant;
+
+    /// What one press of `buttons`, held down in this order, asks for.
+    fn pad_press(profile: input::Profile, buttons: &[input::PadButton]) -> WindowPresses {
+        let mut mapper = input::Mapper::new(vec![input::Profile::keyboard_mouse(), profile]);
+        for b in buttons {
+            mapper.press(input::Source::Pad(*b));
+        }
+        take_window_presses(&mut mapper.finish(0.016))
+    }
+
+    #[test]
+    fn a_gamepad_button_opens_and_closes_the_windows_it_is_bound_to() {
+        use input::{Action, Modifiers, PadButton, Profile, Source};
+        // The classic layout has the map on Select.
+        let mut mapper = input::Mapper::new(vec![Profile::keyboard_mouse(), Profile::gamepad()]);
+        for _ in 0..2 {
+            mapper.press(Source::Pad(PadButton::Select));
+            let mut frame = mapper.finish(0.016);
+            assert!(take_window_presses(&mut frame).map);
+            // A press counts once, also while the frame stays as it was.
+            assert_eq!(take_window_presses(&mut frame), WindowPresses::default());
+            mapper.release(Source::Pad(PadButton::Select));
+            assert!(!take_window_presses(&mut mapper.finish(0.016)).map);
+        }
+        // The action layout has neither until the player binds them.
+        let mut action = Profile::gamepad_action();
+        action.bind(
+            Source::Pad(PadButton::Select),
+            Modifiers::NONE,
+            Action::Inventory,
+        );
+        action.bind(Source::Pad(PadButton::Select), Modifiers::LB, Action::Map);
+        let plain = pad_press(action.clone(), &[PadButton::Select]);
+        assert!(plain.inventory && !plain.map);
+        let chord = pad_press(action, &[PadButton::LeftBumper, PadButton::Select]);
+        assert!(chord.map && !chord.inventory);
+    }
+
+    #[test]
+    fn a_window_key_in_use_is_not_free() {
+        let mut keys = input::Profile::keyboard_mouse();
+        assert!(!key_is_free(&keys, "KeyM"));
+        assert!(key_is_free(&keys, "KeyB"));
+        keys.bind(
+            input::Source::Key("Alt+KeyB".into()),
+            input::Modifiers::NONE,
+            input::Action::Inventory,
+        );
+        assert!(!key_is_free(&keys, "KeyB"));
+        assert!(!key_is_free(&input::Profile::keyboard_action(), "KeyB"));
+    }
 
     fn needs(windows: &WindowRegistry) -> bool {
         interface_needs_mouse(false, false, windows, &[false; 7])
