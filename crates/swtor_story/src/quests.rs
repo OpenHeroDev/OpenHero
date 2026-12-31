@@ -4474,10 +4474,10 @@ mod tests {
             id: 10,
             name: "qst.bridge".into(),
             steps: vec![
-                step(2, vec![]),
-                step(3, vec![(1, true)]),
-                step(4, vec![(1, true)]),
-                step(5, vec![]),
+                step(4002, vec![]),
+                step(4003, vec![(1, true)]),
+                step(4004, vec![(1, true)]),
+                step(4005, vec![]),
             ],
             ..Default::default()
         }]);
