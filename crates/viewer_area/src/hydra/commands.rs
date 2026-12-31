@@ -4,8 +4,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
-use swtor_story::hydra::{Action, Script};
+use swtor_story::hydra::{Action, Script, SearchScope};
 use swtor_story::script_unlocks::UnlockKind;
+
+use swtor_story::phases::copy_key;
+use swtor_story::placeables::rules::object_key;
 
 use super::actors::{self, resolve_actor, resolve_actor_with_key, target_matches};
 use super::character_requests::{self, CharacterRequest};
@@ -361,6 +364,101 @@ pub fn apply_active_state(world: &mut World, target: &str, active: bool) {
 /// Like [`apply_active_state`], also storing an optional owner `EntityId` on
 /// the resulting [`swtor_story::phases::HydraOverride`].
 pub fn apply_active_state_owned(world: &mut World, target: &str, active: bool, owner: Option<u64>) {
+    switch_active(world, target, active, owner, None);
+}
+
+/// The place an action's search starts from, when it means only the nearest of
+/// several placed copies. The script's toolbox gives the subject the search
+/// scope "nearest" (`hydObjectSearchScope` 2), and the script belongs to an
+/// object or a character of the area. A volume's script, an encounter's and a
+/// mission's reach every copy.
+pub fn nearest_to(action: &Action, ctx: &ActorContext) -> Option<[f32; 3]> {
+    if action.subject.as_ref()?.search_scope != Some(SearchScope::TagNearest) {
+        return None;
+    }
+    let host = ctx.object_self.as_deref()?.to_ascii_lowercase();
+    ["plc.", "dyn.", "npc.", "spn."]
+        .iter()
+        .any(|kind| host.starts_with(kind))
+        .then_some(ctx.self_pos)?
+}
+
+/// The key of the placed copy of `target` nearest to `host`, when the area
+/// places `target` more than once. The distance is measured to where the area
+/// data puts each copy, so one that has walked away or is already hidden still
+/// belongs to its own object. Fighting characters are kept by their record
+/// alone, so `None` is the answer for them.
+fn nearest_copy(game: &Game, target: &str, host: [f32; 3]) -> Option<String> {
+    let host = Vec3::from(host);
+    let fights = game.foe_spawners.iter().any(|(id, (spawner, enc))| {
+        target_matches(spawner, target)
+            || enc.as_deref().is_some_and(|e| target_matches(e, target))
+            || game
+                .foe_records
+                .get(id)
+                .is_some_and(|record| target_matches(record, target))
+    });
+    if fights {
+        return None;
+    }
+    let npcs = game
+        .npcs
+        .iter()
+        .filter(|npc| target_matches(&npc.record, target) || target_matches(&npc.name, target))
+        .map(|npc| {
+            let away = crate::to_bevy(npc.position).distance_squared(host);
+            (&npc.record, away, copy_key(&npc.record, npc.position))
+        });
+    let objects = game
+        .interactables
+        .iter()
+        .filter(|item| target_matches(&item.record, target) || target_matches(&item.name, target))
+        .map(|item| {
+            let away = Vec3::from(item.position).distance_squared(host);
+            (&item.record, away, object_key(&item.record, item.id))
+        });
+    let mut copies: Vec<(&String, f32, String)> = npcs.chain(objects).collect();
+    // A short name can belong to another record too.
+    if copies
+        .iter()
+        .any(|(record, ..)| record.eq_ignore_ascii_case(target))
+    {
+        copies.retain(|(record, ..)| record.eq_ignore_ascii_case(target));
+    }
+    if copies.len() < 2 {
+        return None;
+    }
+    copies
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(_, _, key)| key)
+}
+
+/// Like [`apply_active_state_owned`]. With `near`, only the copy of `target`
+/// nearest to that place is switched ([`nearest_to`]).
+pub fn switch_active(
+    world: &mut World,
+    target: &str,
+    active: bool,
+    owner: Option<u64>,
+    near: Option<[f32; 3]>,
+) {
+    if let Some(host) = near
+        && let Some((key, object)) = world.get_resource::<Game>().and_then(|game| {
+            let object = game
+                .interactables
+                .iter()
+                .find(|item| Vec3::from(item.position).distance_squared(Vec3::from(host)) < 1e-4)
+                .map(|item| item.id);
+            Some((nearest_copy(game, target, host)?, object))
+        })
+    {
+        info!("hydra_runner: set active={active} on {key}, the copy nearest to {host:.1?}");
+        world
+            .get_resource_or_insert_with(openhero_state::phases::PhaseState::default)
+            .set_hydra_copy_active(key, active, owner, object);
+        return;
+    }
     let mut records: Vec<String> = Vec::new();
     if let Some(game) = world.get_resource::<Game>() {
         for npc in &game.npcs {
@@ -518,6 +616,7 @@ pub fn dispatch_command(
         "use move point" => {
             queues::push_movement(MovementCommand::UseMovePoint {
                 target: resolved_subj,
+                near: nearest_to(action, ctx),
                 point: if arg.is_empty() {
                     "1".to_string()
                 } else {
@@ -665,7 +764,7 @@ pub fn dispatch_command(
                 if let Some(owner) = owner.as_deref() {
                     actors::set_actor_owner(target, owner);
                 }
-                apply_active_state_owned(world, target, true, owner_id);
+                switch_active(world, target, true, owner_id, nearest_to(action, ctx));
                 queues::push_world(WorldCommand::SetActiveAndOwned {
                     target: target.to_string(),
                     owner,
@@ -1044,7 +1143,7 @@ pub fn dispatch_command(
                 let visible = !arg.eq_ignore_ascii_case("false")
                     && !arg.eq_ignore_ascii_case("off")
                     && arg != "0";
-                apply_active_state(world, &target, visible);
+                switch_active(world, &target, visible, None, nearest_to(action, ctx));
             }
             true
         }
@@ -1853,6 +1952,105 @@ mod tests {
             ),
             "{name} has no handler"
         );
+    }
+
+    /// A world with three captives of one record, each in a cage of its own.
+    fn captives(world: &mut World) -> [[f32; 3]; 3] {
+        let cages = [[10.0, 0.0, 0.0], [50.0, 0.0, 0.0], [90.0, 0.0, 0.0]];
+        let mut game = crate::config::new_game(false);
+        game.npcs = cages
+            .iter()
+            .map(|at| viewer::Npc {
+                name: "captive".into(),
+                record: "spn.test.captive".into(),
+                position: viewer::from_bevy(Vec3::from(*at) + Vec3::X * 0.3)
+                    .map(|x| x.round() as i32),
+                conversation: None,
+                screen_name: None,
+                phased_out: false,
+                vendor_packages: vec![],
+                vendor_repair: false,
+            })
+            .collect();
+        world.insert_resource(game);
+        cages
+    }
+
+    /// The action a script takes on every captive the scope lets it reach.
+    fn free(scope: SearchScope) -> Action {
+        Action {
+            name: "Set Active".into(),
+            arg: "false".into(),
+            subject: Some(Term {
+                name: "spn.test.captive".into(),
+                search_scope: Some(scope),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn cage_at(at: [f32; 3]) -> ActorContext {
+        ActorContext {
+            object_self: Some("plc.test.cage".into()),
+            self_pos: Some(at),
+            ..Default::default()
+        }
+    }
+
+    fn freed(world: &World) -> Vec<bool> {
+        let overlay = &world.resource::<openhero_state::phases::PhaseState>().0;
+        world
+            .resource::<Game>()
+            .npcs
+            .iter()
+            .map(|npc| {
+                let input = swtor_story::phases::VisibilityInput {
+                    record: &npc.record,
+                    place: Some(npc.position),
+                    default_visible: true,
+                    ..Default::default()
+                };
+                let rules = swtor_story::phases::PhaseRuleTable::default();
+                !swtor_story::phases::resolve_visibility(&input, overlay, &rules).visible
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_cage_frees_the_captive_that_stands_in_it() {
+        let mut world = World::new();
+        let cages = captives(&mut world);
+        let action = free(SearchScope::TagNearest);
+        let open = |world: &mut World, at| {
+            let near = nearest_to(&action, &cage_at(at));
+            assert_eq!(near, Some(at));
+            switch_active(world, "spn.test.captive", false, None, near);
+        };
+        open(&mut world, cages[1]);
+        assert_eq!(freed(&world), [false, true, false]);
+        // The next one frees its own, and using a cage twice changes nothing.
+        open(&mut world, cages[0]);
+        open(&mut world, cages[1]);
+        assert_eq!(freed(&world), [true, true, false]);
+    }
+
+    #[test]
+    fn a_script_for_the_whole_group_reaches_every_copy() {
+        let mut world = World::new();
+        let cages = captives(&mut world);
+        // The toolbox asks for all of them.
+        let all = nearest_to(&free(SearchScope::TagAll), &cage_at(cages[0]));
+        assert_eq!(all, None);
+        // A volume's script has a place too, but it is no object's own script.
+        let volume = ActorContext {
+            object_self: Some("hyd.test.trigger".into()),
+            self_pos: Some(cages[0]),
+            ..Default::default()
+        };
+        assert_eq!(nearest_to(&free(SearchScope::TagNearest), &volume), None);
+        switch_active(&mut world, "spn.test.captive", false, None, all);
+        assert_eq!(freed(&world), [true, true, true]);
     }
 
     #[test]

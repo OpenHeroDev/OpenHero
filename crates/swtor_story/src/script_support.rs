@@ -106,6 +106,7 @@ pub const COMMANDS: &[(&str, Support)] = &[
     ("pause walk path", Working),
     ("resume walk path", Working),
     ("clear walk path", Working),
+    // A character that can fight does not go to its move point yet.
     ("use move point", Working),
     ("walk to", Working),
     ("run to", Working),

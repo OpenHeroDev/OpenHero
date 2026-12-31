@@ -1058,7 +1058,10 @@ fn line_speaker(
             None => Some(ActorTarget::Player),
             Some(id) => d.speaker_of(id),
         };
-        who.is_some_and(|who| d.holograms.contains(&who))
+        // The caller of a personal holocall is one for the whole call.
+        who.is_some_and(|who| {
+            d.holograms.contains(&who) || d.holocall.as_ref().is_some_and(|h| h.caller == who)
+        })
     });
     swtor_story::voice_effects::Speaker {
         node: node.and_then(|n| n.voice_effect),

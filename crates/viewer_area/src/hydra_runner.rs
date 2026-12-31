@@ -1327,14 +1327,16 @@ pub fn run(world: &mut World) {
                     } else {
                         true
                     };
-                    commands::apply_active_state(world, target, active);
+                    let near = commands::nearest_to(&action, &thread.ctx);
+                    commands::switch_active(world, target, active, None, near);
                 }
                 "deactivate" | "despawn" => {
                     let target = resolved_subj
                         .as_deref()
                         .or(raw_subj)
                         .unwrap_or(action.arg.trim());
-                    commands::apply_active_state(world, target, false);
+                    let near = commands::nearest_to(&action, &thread.ctx);
+                    commands::switch_active(world, target, false, None, near);
                 }
                 "transition to state"
                     if object_use::request_transition(

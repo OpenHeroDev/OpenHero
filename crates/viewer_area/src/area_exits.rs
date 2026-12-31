@@ -1417,6 +1417,7 @@ mod tests {
     fn info(record: &str, ability: Option<&str>) -> swtor_story::placeables::PlaceableInfo {
         swtor_story::placeables::PlaceableInfo {
             record: record.into(),
+            spawned_by: Vec::new(),
             position: [0.0; 3],
             is_dynamic: false,
             is_door: false,

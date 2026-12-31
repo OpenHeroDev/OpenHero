@@ -23,7 +23,7 @@ use swtor_combat_data::effect_program::{EffectProgram, Phase};
 use swtor_combat_data::fx::{AppearanceHold, AttachTarget, ParticleTree, ResolvedFx};
 use swtor_world::catalog::{InstallSource, PrototypeCatalog};
 use swtor_world::clipset::{Role, Weapon};
-use swtor_world::sfx::{Repeat, SoundBanks};
+use swtor_world::sfx::SoundBanks;
 use tor_vfs::Install;
 use viewer::MainCamera;
 use viewer::animated_flipbook::AnimatedFlipbookMaterial;
@@ -482,10 +482,7 @@ fn spawn_actor(app: &mut App, id: EntityId, pos: Vec3) -> Entity {
 
 fn has_repeat_forever(banks: &SoundBanks, event_name: &str) -> bool {
     let layers = banks.event_layers(event_name);
-    !layers.is_empty()
-        && layers
-            .iter()
-            .any(|layer| matches!(layer.repeat, Repeat::Forever { .. }))
+    !layers.is_empty() && layers.iter().any(|layer| layer.repeat.loops())
 }
 
 fn has_any_sound_layer(banks: &SoundBanks, event_name: &str) -> bool {

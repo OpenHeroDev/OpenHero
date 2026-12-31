@@ -1244,17 +1244,20 @@ pub fn mission_objects_usable(
     }
 }
 
+// A door that a mission took away must not become solid again.
 fn set_door_colliders_active(
     walk: &mut Walk,
     item: &play::interact::Interactable,
     door_colliders: Option<&viewer_area::area_stream::DynamicDoorColliders>,
 ) {
     if let Some(col_idx) = item.collider_index {
-        std::sync::Arc::make_mut(&mut walk.collision).set_instance_active(col_idx, item.closed);
+        std::sync::Arc::make_mut(&mut walk.collision)
+            .set_instance_active(col_idx, item.closed && !item.phased_out);
     }
     if let Some(extras) = door_colliders.and_then(|m| m.0.get(&item.id)) {
         for &col_idx in extras {
-            std::sync::Arc::make_mut(&mut walk.collision).set_instance_active(col_idx, item.closed);
+            std::sync::Arc::make_mut(&mut walk.collision)
+                .set_instance_active(col_idx, item.closed && !item.phased_out);
         }
     }
 }
@@ -6768,7 +6771,13 @@ pub fn step(
                 ) {
                     (Some(missions), Some(install), Some(catalog)) => (openhero_state::hooks()
                         .run_on_use)(
-                        g, &record, area_id, missions, &install.0, &catalog.0,
+                        g,
+                        &record,
+                        area_id,
+                        missions,
+                        &install.0,
+                        &catalog.0,
+                        Some(at),
                     ),
                     _ => false,
                 };
@@ -8368,6 +8377,7 @@ pub fn sync(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut bodies: Query<
         (
+            Entity,
             &Body,
             &Tint,
             &mut Transform,
@@ -8484,10 +8494,14 @@ pub fn sync(
     // In first person the world's camera no longer draws the player, but
     // the character sheet's preview and the portrait still do.
     (openhero_state::hooks().set_player_first_person)(first_person);
-    for (body, tint, mut t, mut vis, animated, skinned, area_npc) in &mut bodies {
+    for (entity, body, tint, mut t, mut vis, animated, skinned, area_npc) in &mut bodies {
         let Some(u) = g.world.unit(body.0) else {
             continue;
         };
+        // A scene places and hides its own cast until it ends.
+        if u.id != PLAYER && cutscene.active && cutscene.saved_npcs.contains_key(&entity) {
+            continue;
+        }
         // A capsule is centred on the body; a skeleton root stands at the
         // feet, where its joint blocks already carry the height. During a
         // cutscene the player stands on the stage's PC mark; otherwise the

@@ -175,6 +175,8 @@ pub enum MovementCommand {
     },
     UseMovePoint {
         target: Option<String>,
+        /// Only the copy of the target nearest to this place walks.
+        near: Option<[f32; 3]>,
         point: String,
     },
 }

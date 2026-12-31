@@ -512,6 +512,7 @@ pub struct OpenHeroHooks {
         &swtor_story::quests::Missions,
         &tor_vfs::Install,
         &swtor_world::catalog::PrototypeCatalog,
+        Option<[f32; 3]>,
     ) -> bool,
     pub use_taxi_pad: fn([f32; 3]),
     pub complete_mission_reward:
@@ -555,7 +556,7 @@ impl Default for OpenHeroHooks {
             inventory_items: |_| (Vec::new(), Vec::new()),
             begin_story: |_, _| {},
             run_on_interact: |_, _, _, _, _| {},
-            run_on_use: |_, _, _, _, _, _| false,
+            run_on_use: |_, _, _, _, _, _, _| false,
             use_taxi_pad: |_| {},
             complete_mission_reward: |_, _, _, _| {},
             grant_for_kill: |_, _, _| {},

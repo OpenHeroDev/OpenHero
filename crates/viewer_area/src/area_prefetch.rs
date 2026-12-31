@@ -16,6 +16,9 @@ pub struct SpawnerWalk {
     pub vendor_packages: Vec<Vec<String>>,
     /// Whether each spawner offers equipment repair (`npcVendorRepair`), in the same order.
     pub vendor_repair: Vec<bool>,
+    /// The spawners and encounters that wait for a script
+    /// ([`crate::area_stream::dormant`]).
+    pub dormant: std::collections::HashSet<String>,
     /// The creature spawners' heads, resolved on the worker too.
     pub heads: std::sync::Arc<viewer::appearance::Heads>,
     /// The music bank and the area's zone music (by the area's name), read
@@ -184,6 +187,8 @@ pub fn start_spawner_walk(
             vendor_packages.push(pkgs);
             vendor_repair.push(repair);
         }
+        let dormant =
+            crate::area_stream::dormant::dormant_spawners(&parsed, &catalog, &install, &spawners);
         let head_index = viewer::appearance::head_index(&install);
         let heads = std::sync::Arc::new(viewer::appearance::creature_heads(
             &install,
@@ -215,6 +220,7 @@ pub fn start_spawner_walk(
             screen_names,
             vendor_packages,
             vendor_repair,
+            dormant,
             heads,
             music: std::sync::Mutex::new(music),
         }

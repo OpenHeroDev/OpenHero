@@ -204,6 +204,8 @@ pub fn unload_area(world: &mut World) -> usize {
         crate::occluder_walls::OccluderWalls,
         crate::area_stream::RoomPvs,
         crate::area_stream::AreaNpcPatrols,
+        crate::area_stream::move_points::AreaMovePoints,
+        crate::area_stream::sky_light::SkyRamps,
         crate::area_stream::PendingAreaNpcs,
         crate::pop::SimPopArea,
         openhero_state::PendingAreaEnemies,
@@ -256,6 +258,8 @@ pub fn unload_area(world: &mut World) -> usize {
         music.zone_label = None;
         music.resume_zone = false;
         music.pending_cue = None;
+        // A cue still being read belongs to the area too.
+        music.drop_waiting_cue();
         music.in_cutscene_cue = false;
         music.encounter.forget();
     }

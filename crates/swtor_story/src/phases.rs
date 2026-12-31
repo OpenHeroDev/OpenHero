@@ -12,6 +12,18 @@ pub struct HydraOverride {
     pub visible: bool,
     pub owner: Option<u64>,
     pub set_at_epoch: u64,
+    /// The object of the area (`Interactable::id`) whose script switched this
+    /// one copy. `None` when a script switched the whole record.
+    pub switched_by: Option<u64>,
+}
+
+/// The key of one placed copy of `record` in [`PhaseOverlay::hydra_active`].
+/// `place` is where the area data puts the copy, in centimetres, so a copy that
+/// walks away keeps its key. The key has the form of an object's own key, so
+/// `is_object_of` knows it too.
+pub fn copy_key(record: &str, place: [i32; 3]) -> String {
+    let [x, y, z] = place;
+    format!("{record}#{x},{y},{z}")
 }
 
 /// Active lifecycle timer for a placeable after interaction (`plcDespawnOnUse`
@@ -37,6 +49,10 @@ pub struct PhaseOverlay {
     pub despawned_placeables: HashMap<u64, PlaceableTimer>,
     pub active_world_events: HashSet<String>,
     pub companions_hidden: bool,
+    /// The spawners and encounters of the area that wait for a script. They do
+    /// not start by themselves, and only a script's "Set Active" brings them.
+    /// A mission that names one still decides about it first.
+    pub dormant: HashSet<String>,
     pub dirty_epoch: u64,
 }
 
@@ -55,7 +71,16 @@ impl PhaseOverlay {
         self.placeable_states.clear();
         self.despawned_placeables.clear();
         self.companions_hidden = false;
+        self.dormant.clear();
         self.dirty_epoch += 1;
+    }
+
+    /// Replaces the area's dormant spawners.
+    pub fn set_dormant(&mut self, dormant: HashSet<String>) {
+        if self.dormant != dormant {
+            self.dormant = dormant;
+            self.dirty_epoch += 1;
+        }
     }
 
     /// Records or updates a Hydra visibility override for `record`.
@@ -67,14 +92,52 @@ impl PhaseOverlay {
     ) {
         self.dirty_epoch += 1;
         let epoch = self.dirty_epoch;
+        let record = record.into();
+        // An override of the whole record replaces those of its single copies.
+        self.hydra_active
+            .retain(|known, _| !crate::placeables::rules::is_object_of(known, &record));
         self.hydra_active.insert(
-            record.into(),
+            record,
             HydraOverride {
                 visible,
                 owner,
                 set_at_epoch: epoch,
+                switched_by: None,
             },
         );
+    }
+
+    /// Records an override for one placed copy of a record. `key` comes from
+    /// [`copy_key`] or from an object's own key. `switched_by` is the object
+    /// whose script asked for it.
+    pub fn set_hydra_copy_active(
+        &mut self,
+        key: impl Into<String>,
+        visible: bool,
+        owner: Option<u64>,
+        switched_by: Option<u64>,
+    ) {
+        self.dirty_epoch += 1;
+        self.hydra_active.insert(
+            key.into(),
+            HydraOverride {
+                visible,
+                owner,
+                set_at_epoch: self.dirty_epoch,
+                switched_by,
+            },
+        );
+    }
+
+    /// Removes the overrides of the single copies that the object `id`
+    /// switched. An object that comes back unused brings them back with it.
+    pub fn clear_copies_switched_by(&mut self, id: u64) {
+        let before = self.hydra_active.len();
+        self.hydra_active
+            .retain(|_, known| known.switched_by != Some(id));
+        if self.hydra_active.len() != before {
+            self.dirty_epoch += 1;
+        }
     }
 
     /// Removes `hydra_active` entries only for the named `records`, leaving
@@ -82,9 +145,11 @@ impl PhaseOverlay {
     pub fn clear_hydra_for_records<'a>(&mut self, records: impl IntoIterator<Item = &'a str>) {
         let mut removed = false;
         for record in records {
-            if self.hydra_active.remove(record).is_some() {
-                removed = true;
-            }
+            let before = self.hydra_active.len();
+            self.hydra_active.retain(|known, _| {
+                known != record && !crate::placeables::rules::is_object_of(known, record)
+            });
+            removed |= self.hydra_active.len() != before;
         }
         if removed {
             self.dirty_epoch += 1;
@@ -119,7 +184,9 @@ impl PhaseOverlay {
 
     /// Resets Hydra overrides, `dyn.*` state, and piece overrides for `placeable_key`.
     pub fn reset_placeable(&mut self, placeable_key: &str) {
-        self.hydra_active.remove(placeable_key);
+        self.hydra_active.retain(|known, _| {
+            known != placeable_key && !crate::placeables::rules::is_object_of(known, placeable_key)
+        });
         self.placeable_states.remove(placeable_key);
         self.placeable_states
             .retain(|known, _| !crate::placeables::rules::is_object_of(known, placeable_key));
@@ -234,10 +301,23 @@ impl PhaseRule {
     }
 }
 
+/// One rule of `data/quests/phases.txt` that names the state a placeable is in
+/// while the rule's conditions hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateRule {
+    /// Which record, and when. Its `visible_when_matched` means nothing here.
+    pub when: PhaseRule,
+    /// The state of the record's `dyn.` model.
+    pub state: String,
+}
+
 /// Collection of [`PhaseRule`] entries parsed from `data/quests/phases.txt`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PhaseRuleTable {
     pub rules: Vec<PhaseRule>,
+    /// The rules that name a placeable's state. They never show or hide the
+    /// placeable's spawner.
+    pub states: Vec<StateRule>,
 }
 
 impl PhaseRuleTable {
@@ -253,8 +333,12 @@ impl PhaseRuleTable {
     ///
     /// Format:
     /// `area_id | record_pattern | required_class | required_contact | quest_name | min_step | max_step | visible_when_matched`
+    ///
+    /// The last column can also be `state:` and the name of a state, which
+    /// makes the line a [`StateRule`].
     pub fn parse(text: &str) -> Self {
         let mut rules = Vec::new();
+        let mut states = Vec::new();
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -264,9 +348,14 @@ impl PhaseRuleTable {
             if parts.len() < 8 {
                 continue;
             }
+            let state = parts[7]
+                .split_once(':')
+                .filter(|(kind, _)| kind.trim().eq_ignore_ascii_case("state"))
+                .map(|(_, name)| name.trim());
             let visible_when_matched = match parts[7].to_ascii_lowercase().as_str() {
                 "true" | "1" | "yes" | "show" => true,
                 "false" | "0" | "no" | "hide" => false,
+                _ if state.is_some_and(|name| !name.is_empty()) => true,
                 _ => continue,
             };
             let min_step = parse_opt_i64(parts[5]);
@@ -279,7 +368,7 @@ impl PhaseRuleTable {
             {
                 continue;
             }
-            rules.push(PhaseRule {
+            let rule = PhaseRule {
                 area_id: parts[0].to_string(),
                 record_pattern: parts[1].to_string(),
                 required_class: parse_opt_str(parts[2]),
@@ -288,9 +377,37 @@ impl PhaseRuleTable {
                 min_step,
                 max_step,
                 visible_when_matched,
-            });
+            };
+            match state {
+                Some(state) => states.push(StateRule {
+                    when: rule,
+                    state: state.to_string(),
+                }),
+                None => rules.push(rule),
+            }
         }
-        Self { rules }
+        Self { rules, states }
+    }
+
+    /// The state the first matching [`StateRule`] puts `record` in. `None` when
+    /// no rule applies.
+    pub fn state_of(
+        &self,
+        area_id: &str,
+        record: &str,
+        player_class: Option<&str>,
+        unlocked_contacts: &[String],
+        quest_steps: &[(&str, i64)],
+    ) -> Option<&str> {
+        self.states
+            .iter()
+            .find(|rule| {
+                rule.when.targets(area_id, record)
+                    && rule
+                        .when
+                        .requirements_met(player_class, unlocked_contacts, quest_steps)
+            })
+            .map(|rule| rule.state.as_str())
     }
 
     /// Evaluates Layer 3 rules for `(area_id, record)`.
@@ -355,6 +472,9 @@ pub struct VisibilityInput<'a> {
     pub mission_dyn_state: Option<&'a str>,
     pub default_visible: bool,
     pub interactable_id: Option<u64>,
+    /// Where the area data puts this copy of the record, in centimetres
+    /// ([`copy_key`]). `None` when only the record is known.
+    pub place: Option<[i32; 3]>,
     pub now_ms: u64,
     pub always_visible: bool,
     pub default_dyn_state: Option<&'a str>,
@@ -372,6 +492,39 @@ pub struct VisibilityDecision {
     pub dyn_state: Option<String>,
 }
 
+/// What the missions say of one placeable. `own` is their answer for its own
+/// record, and `phase` gives their answer for any other name. `spawned_by`
+/// holds the names of each spawner that places it
+/// ([`crate::placeables::spawner_names`]). Hidden wins between a spawner, its
+/// encounter and the record. Several spawners can place the same record on one
+/// spot, and then one that shows it is enough. `None` when no mission names it.
+pub fn placeable_phase(
+    own: Option<bool>,
+    spawned_by: &[Vec<String>],
+    phase: impl Fn(&str) -> Option<bool>,
+) -> Option<bool> {
+    let mut spawners: Option<bool> = None;
+    let mut unnamed = false;
+    for names in spawned_by {
+        let answers: Vec<bool> = names.iter().filter_map(|name| phase(name)).collect();
+        if answers.is_empty() {
+            unnamed = true;
+        } else {
+            let shown = answers.iter().all(|shown| *shown);
+            spawners = Some(spawners.unwrap_or(false) || shown);
+        }
+    }
+    // A spawner no mission names goes on placing it.
+    if unnamed && spawners == Some(false) {
+        spawners = None;
+    }
+    match (own, spawners) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
 /// Resolves entity visibility and placeable state using the exact seven-layer
 /// precedence order:
 ///
@@ -381,7 +534,11 @@ pub struct VisibilityDecision {
 /// 4. Layer 2: `spnClientVisibilityConditionalId` veto (`Some(false)` hides; `Some(true)`/`None` falls through)
 /// 5. Layer 3: Declarative `PhaseRule` (`data/quests/phases.txt`)
 /// 6. Layer 4: Mission step phasing (`Missions::phase`)
-/// 7. Layer 5: Spawner/placeable default (`always_visible || default_visible`)
+/// 7. Layer 5: Spawner/placeable default (`always_visible || default_visible`).
+///    A dormant spawner ([`PhaseOverlay::dormant`]) is hidden by default.
+///
+/// A placeable's state comes from a script first, then from the missions, then
+/// from a [`StateRule`], and last from the state its record starts in.
 pub fn resolve_visibility(
     input: &VisibilityInput<'_>,
     overlay: &PhaseOverlay,
@@ -394,6 +551,17 @@ pub fn resolve_visibility(
     )
     .cloned()
     .or_else(|| input.mission_dyn_state.map(str::to_string))
+    .or_else(|| {
+        rules
+            .state_of(
+                input.area_id,
+                input.record,
+                input.player_class,
+                input.unlocked_contacts,
+                input.quest_steps,
+            )
+            .map(str::to_string)
+    })
     .or_else(|| input.default_dyn_state.map(str::to_string));
 
     // Hard gate 0: invisible utility appearance.
@@ -420,7 +588,9 @@ pub fn resolve_visibility(
     let layer1 = if overlay.companions_hidden && input.is_companion_spawner {
         Some(false)
     } else {
-        overlay.hydra_active.get(input.record).map(|ov| ov.visible)
+        copy_override(input, overlay)
+            .or_else(|| overlay.hydra_active.get(input.record))
+            .map(|ov| ov.visible)
     };
 
     // Layer 2: spnClientVisibilityConditionalId veto gate.
@@ -444,7 +614,8 @@ pub fn resolve_visibility(
     let layer4 = input.missions_phase;
 
     // Layer 5: Default.
-    let layer5 = input.always_visible || input.default_visible;
+    let layer5 =
+        input.always_visible || (input.default_visible && !overlay.dormant.contains(input.record));
 
     let mut visible = layer1.or(layer2).or(layer3).or(layer4).unwrap_or(layer5);
 
@@ -480,6 +651,21 @@ pub fn resolve_visibility(
         blocks_collision: visible && input.blocks_collision,
         dyn_state,
     }
+}
+
+/// The override a script gave this one copy of the record. It is always newer
+/// than the record's own, which would have replaced it.
+fn copy_override<'a>(
+    input: &VisibilityInput<'_>,
+    overlay: &'a PhaseOverlay,
+) -> Option<&'a HydraOverride> {
+    let by_place = input
+        .place
+        .and_then(|place| overlay.hydra_active.get(&copy_key(input.record, place)));
+    by_place.or_else(|| {
+        let key = crate::placeables::rules::object_key(input.record, input.interactable_id?);
+        overlay.hydra_active.get(&key)
+    })
 }
 
 fn lazy_layer3(
@@ -585,6 +771,103 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A boarding party waits until its script brings it, unless a mission
+    /// already shows it.
+    #[test]
+    fn a_dormant_spawner_waits_for_its_script() {
+        const PARTY: &str = "enc.test.boarders";
+        let shown = |overlay: &PhaseOverlay, record, missions_phase| {
+            let input = VisibilityInput {
+                record,
+                missions_phase,
+                default_visible: true,
+                ..Default::default()
+            };
+            resolve_visibility(&input, overlay, &PhaseRuleTable::default()).visible
+        };
+        let mut overlay = PhaseOverlay::new();
+        assert!(shown(&overlay, PARTY, None));
+        let epoch = overlay.dirty_epoch;
+        overlay.set_dormant(HashSet::from([PARTY.to_string()]));
+        assert!(overlay.dirty_epoch > epoch);
+        assert!(!shown(&overlay, PARTY, None));
+        assert!(shown(&overlay, "enc.test.crew", None));
+        assert!(shown(&overlay, PARTY, Some(true)));
+        overlay.set_hydra_active(PARTY, true, None);
+        assert!(shown(&overlay, PARTY, None));
+        // Without the script's order it waits again.
+        overlay.clear_hydra_for_records([PARTY]);
+        assert!(!shown(&overlay, PARTY, None));
+        overlay.clear_area("elsewhere");
+        assert!(shown(&overlay, PARTY, None));
+    }
+
+    /// The bridge's force field: a mission names its spawner, not its record.
+    #[test]
+    fn a_placeable_goes_by_its_spawner_and_its_encounter() {
+        let phase = |name: &str| match name {
+            "spn.gate" => Some(false),
+            "enc.shown" => Some(true),
+            _ => None,
+        };
+        let by = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let gate = by(&["spn.gate"]);
+        let shown = by(&["enc.shown"]);
+        let unnamed = by(&["spn.crate"]);
+        let ask = |own, spawners: &[Vec<String>]| placeable_phase(own, spawners, phase);
+        assert_eq!(ask(None, &[gate.clone()]), Some(false));
+        assert_eq!(ask(None, &[shown.clone()]), Some(true));
+        // Hidden wins between a spawner and its encounter, and over the record.
+        assert_eq!(ask(None, &[by(&["spn.gate", "enc.shown"])]), Some(false));
+        assert_eq!(ask(Some(true), &[gate.clone()]), Some(false));
+        assert_eq!(ask(Some(false), &[shown.clone()]), Some(false));
+        // Two spawners on one spot: one that shows it is enough.
+        assert_eq!(ask(None, &[gate.clone(), shown]), Some(true));
+        assert_eq!(ask(None, &[gate, unnamed.clone()]), None);
+        // No mission names it, so nothing changes.
+        assert_eq!(ask(None, &[unnamed]), None);
+        assert_eq!(ask(Some(true), &[]), Some(true));
+    }
+
+    /// A cage's script switches off the one captive that stands in it.
+    #[test]
+    fn an_override_of_one_copy_leaves_the_others_shown() {
+        const CAPTIVE: &str = "spn.test.captive";
+        let shown = |overlay: &PhaseOverlay, place| {
+            let input = VisibilityInput {
+                record: CAPTIVE,
+                place: Some(place),
+                default_visible: true,
+                ..Default::default()
+            };
+            resolve_visibility(&input, overlay, &PhaseRuleTable::default()).visible
+        };
+        let (first, second) = ([100, 0, -200], [900, 0, -200]);
+        let mut overlay = PhaseOverlay::new();
+        overlay.set_hydra_copy_active(copy_key(CAPTIVE, first), false, None, Some(7));
+        assert!(!shown(&overlay, first));
+        assert!(shown(&overlay, second));
+
+        // The second cage's captive does not bring the first one back.
+        overlay.set_hydra_copy_active(copy_key(CAPTIVE, second), false, None, Some(8));
+        assert!(!shown(&overlay, first) && !shown(&overlay, second));
+
+        // The first cage closes again, and its captive is back in it.
+        overlay.clear_copies_switched_by(7);
+        assert!(shown(&overlay, first) && !shown(&overlay, second));
+
+        // A script that means the whole record reaches every copy.
+        overlay.set_hydra_active(CAPTIVE, true, None);
+        assert!(shown(&overlay, first) && shown(&overlay, second));
+        overlay.set_hydra_active(CAPTIVE, false, None);
+        assert!(!shown(&overlay, first) && !shown(&overlay, second));
+
+        // A mission step that names the record clears its copies as well.
+        overlay.set_hydra_copy_active(copy_key(CAPTIVE, first), false, None, Some(7));
+        overlay.clear_hydra_for_records([CAPTIVE]);
+        assert!(overlay.hydra_active.is_empty());
+    }
 
     const SAMPLE_RULES: &str = "\
 # Ship companion rules
@@ -803,6 +1086,88 @@ tython | spn.location.tython.* | * | * | qst.location.tython.the_forge | 2 | 4 |
         plc.now_ms = 2000;
         let d_disabled = resolve_visibility(&plc, &overlay, &rules);
         assert!(d_disabled.visible && !d_disabled.usable && d_disabled.blocks_collision);
+    }
+
+    /// The cruiser outside the bridge of the Esseles is there until the player
+    /// plots the ship's course, and its record starts it in `Departed`.
+    #[test]
+    fn the_cruiser_stands_outside_the_bridge_until_the_course_is_plotted() {
+        const RECORD: &str =
+            "plc.location.flashpoint.republic.act_one.capital.event.rep_bridge.emperors_glory";
+        const MISSION: &str =
+            "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc";
+        let table = PhaseRuleTable::parse(include_str!("../../../data/quests/phases.txt"));
+        let state = |steps: &[(&str, i64)], overlay: &PhaseOverlay| {
+            let input = VisibilityInput {
+                area_id: "4611686033507370314",
+                record: RECORD,
+                quest_steps: steps,
+                missions_phase: Some(true),
+                default_visible: true,
+                default_dyn_state: Some("Departed"),
+                ..Default::default()
+            };
+            let decision = resolve_visibility(&input, overlay, &table);
+            assert!(decision.visible, "a state rule leaves the spawner alone");
+            decision.dyn_state.unwrap()
+        };
+        let mut overlay = PhaseOverlay::new();
+        // On arrival, on the way through the ship, and on the last step before
+        // the course is plotted.
+        for step in [1003, 2003, 4014] {
+            assert_eq!(state(&[(MISSION, step)], &overlay), "Arrived", "{step}");
+        }
+        // From the step whose script sends it away, and once all is done. A
+        // save loaded there finds it gone without the script.
+        for step in [4015, 5001, i64::MAX] {
+            assert_eq!(state(&[(MISSION, step)], &overlay), "Departed", "{step}");
+        }
+        assert_eq!(state(&[], &overlay), "Departed", "without the mission");
+        // A script's state counts before the rule.
+        overlay.set_placeable_state(RECORD, "Departed");
+        assert_eq!(state(&[(MISSION, 4014)], &overlay), "Departed");
+    }
+
+    /// The ship at the Black Talon's window goes on step 3 of either ending.
+    #[test]
+    fn the_ship_at_the_black_talon_s_window_goes_in_both_endings() {
+        let table = PhaseRuleTable::parse(include_str!("../../../data/quests/phases.txt"));
+        let state = |step: i64| {
+            table.state_of(
+                "4611686027378771320",
+                "plc.location.flashpoint.imperial.act_one.capital.event.bridge.brentaal_star",
+                None,
+                &[],
+                &[(
+                    "qst.location.flashpoint.imperial.act_one.capital.imperial_transition_arc",
+                    step,
+                )],
+            )
+        };
+        for step in [1003, 2002, 4008, 5002, 6002] {
+            assert_eq!(state(step), Some("Arrived"), "{step}");
+        }
+        for step in [5003, 5004, 6003, 6004, i64::MAX] {
+            assert_eq!(state(step), None, "{step}");
+        }
+        // These two ships are the only exceptions of their kind.
+        assert_eq!(table.states.len(), 3);
+    }
+
+    #[test]
+    fn a_state_rule_needs_a_state() {
+        let line = |last: &str| format!("a | plc.x | * | * | * | * | * | {last}");
+        let named = PhaseRuleTable::parse(&line("state: Arrived"));
+        assert!(named.rules.is_empty());
+        assert_eq!(
+            named.state_of("a", "plc.x", None, &[], &[]),
+            Some("Arrived")
+        );
+        assert_eq!(named.state_of("b", "plc.x", None, &[], &[]), None);
+        assert_eq!(named.evaluate("a", "plc.x", None, &[], &[]), None);
+        for empty in ["state:", "state", "Arrived"] {
+            assert_eq!(PhaseRuleTable::parse(&line(empty)), Default::default());
+        }
     }
 
     #[test]

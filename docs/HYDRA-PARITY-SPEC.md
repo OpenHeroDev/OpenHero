@@ -306,7 +306,7 @@ In the retail game, these commands run on the server and mutate world, quest, NP
 | `Use Ability`, `Execute Ability`, `Area Cast` | `abl.*` FQN | Casts the named ability from the target actor onto its `Set Target` target (or `instigator`). Positive threat provokes the target NPC into combat. |
 | `Set Facing` | `CURRENT`, `OBJECT SELF`, `SELF`, `INSTIGATOR`, or NPC/slot name | Turns the target NPC to face the resolved target position. `CURRENT` leaves the heading unchanged. |
 | `Set Faction` | Faction token (`Republic`, `Empire`, `hostile1`, `friendly`, `neutral`, etc.) | Overrides the target NPC's combat faction and attitude. |
-| `Use Move Point` | 1-based point index (default 1) | Moves each member NPC of the target spawner or encounter to its Nth child `\engine\move_point.spn_mov`. |
+| `Use Move Point` | The move point's own number (default 1) | Moves each member NPC of the target spawner or encounter to its own child `\engine\move_point.spn_mov` that carries this number. |
 | `Use Walk Path` | `pth.*` prototype FQN | Starts the target NPC walking the nearest area path matching the prototype at pace `0.7`, firing `On Arrive Instant`, `On Arrive`, `On Depart`, and owner wait events at scripted waypoints. |
 | `Pause Walk Path` | (empty) | Pauses the target NPC's active walk path at its current position. |
 | `Resume Walk Path` | (empty) | Resumes a paused walk path toward its next waypoint. |

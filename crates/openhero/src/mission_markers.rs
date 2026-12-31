@@ -272,6 +272,17 @@ fn dyn_piece_visible(
     {
         return forced;
     }
+    // A script names a rig by its row. Hiding it hides every pose, and showing
+    // it shows the pose of the state it is in.
+    let row = swtor_world::placeables::rigs::row_name(piece_name);
+    if row != piece_name
+        && overlay
+            .hydra_dyn_piece
+            .get(&(entry.record.clone(), row.to_string()))
+            == Some(&false)
+    {
+        return false;
+    }
     let Some(state) = dyn_state else {
         return true;
     };
@@ -284,6 +295,40 @@ fn dyn_piece_visible(
         return piece.shows_in_state(state);
     }
     true
+}
+
+/// The parts of every rig whose record a scene has in its cast.
+fn rigs_drawn_by_scene(
+    placeables: &openhero_state::phases::PhasedPlaceables,
+    in_cast: impl Fn(&str) -> bool,
+) -> Vec<Entity> {
+    placeables
+        .entries
+        .iter()
+        .filter(|entry| in_cast(&entry.record))
+        .flat_map(|entry| &entry.child_pieces)
+        .filter(|(piece, _)| {
+            swtor_world::placeables::rigs::row_name(piece.as_str()) != piece.as_str()
+        })
+        .flat_map(|(_, parts)| parts.iter().copied())
+        .collect()
+}
+
+/// The [`swtor_world::phases::copy_key`]s of the characters out of sight while
+/// another placed copy of their record is in sight. Neither their name nor
+/// their record tells their bodies apart. `drawn_for_another` holds the names
+/// whose body also stands for someone in sight.
+fn hidden_copies(npcs: &[viewer::Npc], drawn_for_another: &HashSet<String>) -> HashSet<String> {
+    let in_sight: HashSet<&str> = npcs
+        .iter()
+        .filter(|n| !n.phased_out)
+        .map(|n| n.record.as_str())
+        .collect();
+    npcs.iter()
+        .filter(|n| n.phased_out && in_sight.contains(n.record.as_str()))
+        .filter(|n| !drawn_for_another.contains(&n.name))
+        .map(|n| swtor_world::phases::copy_key(&n.record, n.position))
+        .collect()
 }
 
 /// Unified phasing and visibility sync across NPCs, foes, and tracked
@@ -309,6 +354,8 @@ pub(crate) fn sync_phase_visibility(
             Option<&viewer_bodies::SkinnedBody>,
             Option<&viewer_bodies::Body>,
             Option<&viewer_bodies::NpcSpawner>,
+            Option<&viewer_area::area_stream::move_points::NpcPlace>,
+            Has<viewer_area::area_stream::HiddenAtSpawn>,
             &mut Visibility,
         ),
         Or<(With<viewer_bodies::SkinnedBody>, With<viewer_bodies::Body>)>,
@@ -333,7 +380,10 @@ pub(crate) fn sync_phase_visibility(
         HashSet<String>,
         Option<(u64, u64)>,
         bool,
+        HashSet<String>,
+        bool,
     )>,
+    mut commands: Commands,
 ) {
     let (
         hidden,
@@ -345,6 +395,8 @@ pub(crate) fn sync_phase_visibility(
         twins,
         level_and_effects,
         effects_matter,
+        lone_copies,
+        rigs_in_scene,
     ) = &mut *scratch;
     let Some(missions) = index.loaded() else {
         return;
@@ -383,6 +435,8 @@ pub(crate) fn sync_phase_visibility(
             && *epoch == dirty_epoch
             && *cfp == comp_fp
     });
+    // The rigs a scene took over come back in the state they are in by then.
+    let same = same && !(g.talk.is_none() && std::mem::take(rigs_in_scene));
     if same && g.talk.is_none() && !*was_talking {
         return;
     }
@@ -452,6 +506,7 @@ pub(crate) fn sync_phase_visibility(
                 quest_steps: &quest_step_refs,
                 missions_phase: missions.phase(&npc.record, &log),
                 default_visible: true,
+                place: Some(npc.position),
                 now_ms,
                 ..Default::default()
             };
@@ -509,6 +564,8 @@ pub(crate) fn sync_phase_visibility(
                 .map(|n| (n.name.as_str(), n.record.as_str(), n.phased_out, false)),
         )
         .twins;
+
+        *lone_copies = hidden_copies(&g.npcs, &drawn_for_another);
 
         let mut foe_out = |id: &play::EntityId| {
             g.foe_spawners.get(id).is_some_and(|(spawner, encounter)| {
@@ -612,7 +669,8 @@ pub(crate) fn sync_phase_visibility(
                 .enumerate()
                 .map(|(idx, item)| (item.id, idx))
                 .collect();
-            for entry in &pp.entries {
+            for (entry_idx, entry) in pp.entries.iter().enumerate() {
+                let spawners = pp.spawners_of(entry_idx);
                 let own_state = swtor_world::placeables::rules::object_state(
                     &overlay.placeable_states,
                     &entry.record,
@@ -630,15 +688,36 @@ pub(crate) fn sync_phase_visibility(
                     .or(entry.meta.start_state.as_ref())
                     .filter(|state| used || entry.meta.lists_state(state))
                     .and_then(|state| entry.meta.usable_in(state));
+                let client_condition_result =
+                    install_ref.zip(catalog_ref).and_then(|(inst, cat)| {
+                        viewer_area::area_stream::rig_client_visibility(
+                            inst,
+                            cat,
+                            &entry.meta,
+                            spawners,
+                            &pctx.cond_ctx,
+                            cnd_id_cache,
+                        )
+                    });
                 let input = swtor_world::phases::VisibilityInput {
                     area_id,
                     record: &entry.record,
                     is_event_content: swtor_world::spawners::is_event_content(&entry.record),
+                    client_condition_result,
                     player_class: pctx.player_class.as_deref(),
                     unlocked_contacts: &pctx.unlocked_contacts,
                     quest_steps: &quest_step_refs,
-                    missions_phase: missions.phase(&entry.record, &log),
-                    mission_dyn_state: missions.phase_state_object(&entry.record, &log),
+                    missions_phase: swtor_world::phases::placeable_phase(
+                        missions.phase(&entry.record, &log),
+                        spawners,
+                        |name| missions.phase(name, &log),
+                    ),
+                    mission_dyn_state: viewer_area::area_stream::mission_state_of(
+                        missions,
+                        &entry.record,
+                        spawners,
+                        &log,
+                    ),
                     default_visible: true,
                     interactable_id: entry.interactable_id,
                     now_ms,
@@ -750,6 +829,22 @@ pub(crate) fn sync_phase_visibility(
         ));
     }
 
+    // A scene draws the rigs in its cast itself and plays their clips, so the
+    // ones that stand in the area are out of sight until it closes.
+    if let Some(staged) = g.talk.as_ref().and_then(|talk| talk.director.as_ref())
+        && !staged.prop_anchors.is_empty()
+        && let Some(pp) = phased_placeables.as_deref()
+    {
+        for ent in rigs_drawn_by_scene(pp, |record| staged.prop_anchors.contains_key(record)) {
+            *rigs_in_scene = true;
+            if let Ok(mut v) = piece_vis.get_mut(ent)
+                && *v != Visibility::Hidden
+            {
+                *v = Visibility::Hidden;
+            }
+        }
+    }
+
     // Narrow cutscene freeze: only freeze entities belonging to the active
     // conversation cast (`Talk::npc` and `Talk::speaker_fqns`).
     *was_talking = g.talk.is_some();
@@ -764,8 +859,13 @@ pub(crate) fn sync_phase_visibility(
         }
         &last_cast.as_ref().expect("just populated").2
     });
-    for (entity, skinned, unit, home, mut shown) in &mut bodies {
-        let twin = home.is_some_and(|home| twins.contains(&home.0));
+    for (entity, skinned, unit, home, place, hidden_at_spawn, mut shown) in &mut bodies {
+        // One of several placed copies is told by its record and its place.
+        let copy = !lone_copies.is_empty()
+            && home.zip(place).is_some_and(|(home, place)| {
+                lone_copies.contains(&swtor_world::phases::copy_key(&home.0, place.0))
+            });
+        let twin = copy || home.is_some_and(|home| twins.contains(&home.0));
         // A scene decides itself whether the bodies it has placed are seen.
         // The inquisitor's opening uses the area's own apprentices, which the
         // mission otherwise hides.
@@ -792,8 +892,13 @@ pub(crate) fn sync_phase_visibility(
                 *shown = Visibility::Hidden;
             }
             ours.insert(entity);
-        } else if ours.remove(&entity) {
+        } else if ours.remove(&entity) || hidden_at_spawn {
             *shown = Visibility::Inherited;
+        }
+        if hidden_at_spawn {
+            commands
+                .entity(entity)
+                .try_remove::<viewer_area::area_stream::HiddenAtSpawn>();
         }
     }
 }
@@ -881,6 +986,29 @@ pub(crate) fn face_mission_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Of three captives of one record, the freed one goes out of sight. The
+    /// others keep their bodies.
+    #[test]
+    fn only_the_freed_copy_loses_its_body() {
+        let captive = |x: i32, phased_out| viewer::Npc {
+            name: "captive".into(),
+            record: "spn.test.captive".into(),
+            position: [x, 0, 0],
+            conversation: None,
+            screen_name: None,
+            phased_out,
+            vendor_packages: vec![],
+            vendor_repair: false,
+        };
+        let key = |x| swtor_world::phases::copy_key("spn.test.captive", [x, 0, 0]);
+        let none = HashSet::new();
+        let npcs = [captive(0, false), captive(500, true), captive(900, false)];
+        assert_eq!(hidden_copies(&npcs, &none), HashSet::from([key(500)]));
+        // With all of them out of sight, their name alone hides them.
+        let npcs = [captive(0, true), captive(500, true)];
+        assert!(hidden_copies(&npcs, &none).is_empty());
+    }
 
     fn mission(id: u64, class: bool) -> Mission {
         Mission {
@@ -1016,5 +1144,53 @@ mod tests {
             Some("Open"),
             &overlay
         ));
+    }
+
+    #[test]
+    fn a_scene_and_a_script_take_a_rig_by_its_record() {
+        let rig = "/art/dynamic/spec/ship.mag";
+        let hover = format!("{rig}@snaphover");
+        let [part, light] = [1, 2].map(|n| Entity::from_raw_u32(n).expect("an entity"));
+        let mut placeables = openhero_state::phases::PhasedPlaceables::default();
+        placeables.push(openhero_state::phases::PhasedPlaceableEntry {
+            record: "plc.test.ship".into(),
+            interactable_id: None,
+            root_entity: Entity::PLACEHOLDER,
+            child_pieces: [
+                (hover.clone(), vec![part]),
+                ("/art/lamp.gr2".to_string(), vec![light]),
+            ]
+            .into_iter()
+            .collect(),
+            marker_entity: None,
+            meta: swtor_world::placeables::PlaceableMeta {
+                piece_states: vec![swtor_world::placeables::DynPieceState {
+                    visual: Some(hover.clone()),
+                    states: [("arrived".to_string(), true), ("gone".to_string(), false)]
+                        .into_iter()
+                        .collect(),
+                }],
+                ..Default::default()
+            },
+            collision_instances: Vec::new(),
+            blocks_walking: true,
+            door_lock: openhero_state::phases::DoorLock::Unlocked,
+        });
+        // Only the ship itself is the scene's to draw.
+        assert_eq!(
+            rigs_drawn_by_scene(&placeables, |record| record == "plc.test.ship"),
+            [part]
+        );
+        assert!(rigs_drawn_by_scene(&placeables, |_| false).is_empty());
+
+        let entry = &placeables.entries[0];
+        let mut overlay = swtor_world::phases::PhaseOverlay::default();
+        assert!(dyn_piece_visible(&hover, entry, Some("Arrived"), &overlay));
+        assert!(!dyn_piece_visible(&hover, entry, Some("Gone"), &overlay));
+        // A script shows a rig in the pose of its state, and hides it in all.
+        overlay.set_hydra_dyn_piece("plc.test.ship", rig, true);
+        assert!(!dyn_piece_visible(&hover, entry, Some("Gone"), &overlay));
+        overlay.set_hydra_dyn_piece("plc.test.ship", rig, false);
+        assert!(!dyn_piece_visible(&hover, entry, Some("Arrived"), &overlay));
     }
 }

@@ -4372,6 +4372,7 @@ pub fn arm_area_enemies(
                 game.world
                     .units
                     .iter()
+                    .chain(&game.phased_units)
                     .filter(|u| u.alive())
                     .chain(refilling)
                     .filter(|u| u.brain.as_ref().and_then(|b| b.aggro_group) == Some(group))
@@ -4688,10 +4689,17 @@ pub fn arm_area_enemies(
                 if let (Some(group), Some(cap)) = (aggro_group, encounter.max_alive)
                     && cap > 0
                 {
+                    // Those of a group that is still out of sight count too.
+                    // Without a refill the one left out is switched off for
+                    // good by the group's own name, which must not happen to a
+                    // group that is yet to come.
+                    let holds = encounter.refill_ms.is_some() && !respawns;
+                    let hidden = g.phased_units.iter().filter(|_| holds);
                     let living = g
                         .world
                         .units
                         .iter()
+                        .chain(hidden)
                         .filter(|u| {
                             u.alive() && u.brain.as_ref().and_then(|b| b.aggro_group) == Some(group)
                         })

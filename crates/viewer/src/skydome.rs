@@ -39,6 +39,8 @@ pub struct SkydomeMaterialExt {
     pub bloom_scale: f32,
     /// The fog colour laid over the sky and the share of the sky it covers.
     pub fog_tint: Vec4,
+    /// Whether the material is a `Skydome` one, whose bright parts bloom.
+    pub blooms: bool,
 }
 
 impl Default for SkydomeMaterialExt {
@@ -47,6 +49,7 @@ impl Default for SkydomeMaterialExt {
             bloom_threshold: 0.65,
             bloom_scale: 0.85,
             fog_tint: Vec4::ZERO,
+            blooms: true,
         }
     }
 }
@@ -55,7 +58,7 @@ impl From<&SkydomeMaterialExt> for SkydomeMaterialUniform {
     fn from(ext: &SkydomeMaterialExt) -> Self {
         Self {
             bloom_threshold: ext.bloom_threshold,
-            bloom_scale: ext.bloom_scale,
+            bloom_scale: if ext.blooms { ext.bloom_scale } else { 0.0 },
             _pad0: 0.0,
             _pad1: 0.0,
             fog_tint: ext.fog_tint,
@@ -103,6 +106,12 @@ impl MaterialExtension for SkydomeMaterialExt {
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct SkydomeMesh;
+
+/// Marks a [`SkydomeMesh`] whose material is not a `Skydome` one. It is drawn
+/// flat like the sky, but it does not bloom. Only the `Skydome` shader of the
+/// game writes the sky's bloom mask.
+#[derive(Component, Clone, Copy, Default)]
+pub struct NoSkyBloom;
 
 /// The sort bias, in metres, of a sky's see-through models. The renderer
 /// orders see-through draws by the middle of their box, and a sky's middle is
@@ -289,13 +298,13 @@ fn sync_skydome_bloom(
 
 fn upgrade_skydome_materials(
     mut commands: Commands,
-    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<SkydomeMesh>>,
+    query: Query<(Entity, &MeshMaterial3d<StandardMaterial>, Has<NoSkyBloom>), Added<SkydomeMesh>>,
     standard: Res<Assets<StandardMaterial>>,
     mut skydomes: ResMut<Assets<SkydomeMaterial>>,
     mut cache: ResMut<UpgradedSkydomes>,
     bloom_params: Res<SkydomeBloomParams>,
 ) {
-    for (entity, mat) in &query {
+    for (entity, mat, no_bloom) in &query {
         let id = mat.0.id();
         let handle = if let Some(cached) = cache.0.get(&id) {
             cached.clone()
@@ -308,6 +317,7 @@ fn upgrade_skydome_materials(
                     bloom_threshold: bloom_params.bloom_threshold,
                     bloom_scale: bloom_params.bloom_scale,
                     fog_tint: bloom_params.fog_tint.into(),
+                    blooms: !no_bloom,
                 }),
             });
             cache.0.insert(id, h.clone());
@@ -358,6 +368,51 @@ mod tests {
             extension: Bindless(SkydomeMaterialExt::default()),
         };
         assert_eq!(Material::depth_bias(&sky), SKY_SORT_BIAS);
+    }
+
+    /// The glow is on for a painted sky and off for a mountain, also after the
+    /// room's bloom numbers have changed.
+    #[test]
+    fn only_a_skydome_material_blooms() {
+        let mut app = App::new();
+        app.init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<SkydomeMaterial>>()
+            .init_resource::<UpgradedSkydomes>()
+            .init_resource::<SkydomeBloomParams>()
+            .add_systems(
+                Update,
+                (upgrade_skydome_materials, sync_skydome_bloom).chain(),
+            );
+        let mut add = || {
+            app.world_mut()
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial::default())
+        };
+        let [dome, mountain] = [add(), add()];
+        let dome = app
+            .world_mut()
+            .spawn((MeshMaterial3d(dome), SkydomeMesh))
+            .id();
+        let mountain = app
+            .world_mut()
+            .spawn((MeshMaterial3d(mountain), SkydomeMesh, NoSkyBloom))
+            .id();
+        app.update();
+        app.world_mut()
+            .resource_mut::<SkydomeBloomParams>()
+            .bloom_scale = 2.0;
+        app.update();
+        let scale = |entity| {
+            let world = app.world();
+            let handle = world
+                .get::<MeshMaterial3d<SkydomeMaterial>>(entity)
+                .expect("the sky's shader");
+            let made = world.resource::<Assets<SkydomeMaterial>>();
+            let made = made.get(&handle.0).expect("a material");
+            SkydomeMaterialUniform::from(&made.extension.0).bloom_scale
+        };
+        assert_eq!(scale(dome), 2.0);
+        assert_eq!(scale(mountain), 0.0);
     }
 
     #[test]

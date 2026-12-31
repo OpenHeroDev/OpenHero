@@ -356,6 +356,14 @@ pub(super) fn spawn_model_node(
         None
     };
 
+    // Models share their world materials, so one whose colour changes as it
+    // plays keeps a material of its own.
+    let changes_colour = m.color.as_ref().is_some_and(|c| {
+        c.keys
+            .windows(2)
+            .any(|k| k[0].value[..3] != k[1].value[..3])
+    });
+
     let mut build_mat = |diffuse: Option<&str>,
                          mask: Option<&str>,
                          tint: [f32; 4],
@@ -364,6 +372,7 @@ pub(super) fn spawn_model_node(
      -> Option<(BuiltSlotMaterial, bool, bool)> {
         if let Some(slot) = slot
             && slot.world_surface
+            && !changes_colour
             && let Some(handle) = cache.world_surface(
                 &slot.material_name,
                 [c0[0] * tint[0], c0[1] * tint[1], c0[2] * tint[2]],

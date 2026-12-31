@@ -629,6 +629,12 @@ fn main() {
         Update,
         light_focus.in_set(Stage::Lighting).before(LightingSet),
     )
+    .add_systems(
+        Update,
+        area_stream::sky_light::tint_sky_ramps
+            .in_set(Stage::Lighting)
+            .after(LightingSet),
+    )
     .add_systems(Startup, viewer::crash::refuse_software_adapter)
     .init_resource::<openhero_state::MenuPadGate>()
     .init_resource::<ui_sound::UiSounds>()
@@ -748,6 +754,7 @@ fn main() {
             elevators::run,
             viewer_combat::script_requests::consume_hydra_commands,
             area_stream::consume_hydra_movement_and_visibility,
+            area_stream::move_points::return_hidden_to_places,
         )
             .chain(),
     )
@@ -872,6 +879,9 @@ fn main() {
                 .after(combat_input::tick_placeable_timers)
                 .before(mission_markers::sync_phase_visibility),
             viewer_area::area_stream::object_use::sync_solid_pieces
+                .after(mission_markers::sync_phase_visibility),
+            viewer_area::area_stream::hide_phased_out_doors
+                .after(sync)
                 .after(mission_markers::sync_phase_visibility),
         ),
     )

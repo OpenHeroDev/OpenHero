@@ -34,6 +34,18 @@ impl PhaseState {
         self.0.set_hydra_active(record, visible, owner);
     }
 
+    /// Delegates to [`PhaseOverlay::set_hydra_copy_active`].
+    pub fn set_hydra_copy_active(
+        &mut self,
+        key: impl Into<String>,
+        visible: bool,
+        owner: Option<u64>,
+        switched_by: Option<u64>,
+    ) {
+        self.0
+            .set_hydra_copy_active(key, visible, owner, switched_by);
+    }
+
     /// Delegates to [`PhaseOverlay::clear_hydra_for_records`].
     pub fn clear_hydra_for_records<'a>(&mut self, records: impl IntoIterator<Item = &'a str>) {
         self.0.clear_hydra_for_records(records);
@@ -67,6 +79,11 @@ impl PhaseState {
     /// Delegates to [`PhaseOverlay::set_companions_hidden`].
     pub fn set_companions_hidden(&mut self, hidden: bool) {
         self.0.set_companions_hidden(hidden);
+    }
+
+    /// Delegates to [`PhaseOverlay::set_dormant`].
+    pub fn set_dormant(&mut self, dormant: std::collections::HashSet<String>) {
+        self.0.set_dormant(dormant);
     }
 
     /// Delegates to [`PhaseOverlay::start_world_event`].
@@ -114,6 +131,9 @@ pub struct PhasedPlaceables {
     pub entries: Vec<PhasedPlaceableEntry>,
     pub by_interactable_id: HashMap<u64, usize>,
     pub by_record: HashMap<String, Vec<usize>>,
+    /// The names missions show and hide an entry by besides its own record, by
+    /// the entry's index: one list for each spawner that places it.
+    pub spawned_by: HashMap<usize, Vec<Vec<String>>>,
 }
 
 impl PhasedPlaceables {
@@ -129,6 +149,20 @@ impl PhasedPlaceables {
             .push(idx);
         self.entries.push(entry);
         idx
+    }
+
+    /// Notes a spawner that places the entry `idx`, by the names missions know
+    /// it by. A name list already noted is not added again.
+    pub fn note_spawner(&mut self, idx: usize, names: &[String]) {
+        let known = self.spawned_by.entry(idx).or_default();
+        if !names.is_empty() && !known.iter().any(|list| list == names) {
+            known.push(names.to_vec());
+        }
+    }
+
+    /// The name lists noted for the entry `idx`.
+    pub fn spawners_of(&self, idx: usize) -> &[Vec<String>] {
+        self.spawned_by.get(&idx).map_or(&[], Vec::as_slice)
     }
 
     /// Returns the entry associated with `interactable_id`, if any.
@@ -154,6 +188,7 @@ impl PhasedPlaceables {
         self.entries.clear();
         self.by_interactable_id.clear();
         self.by_record.clear();
+        self.spawned_by.clear();
     }
 }
 

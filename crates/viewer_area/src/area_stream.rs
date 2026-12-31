@@ -1,6 +1,10 @@
 //! Area loading, terrain/water/prop chunk streaming, occlusion, and NPC streaming.
 
+pub mod dormant;
+pub mod move_points;
 pub mod object_use;
+pub mod open_rooms;
+pub mod sky_light;
 
 use super::*;
 use fmt_swtor::lod_schema::{LEVELS, distance_scale};
@@ -800,6 +804,8 @@ pub fn consume_hydra_movement_and_visibility(
     mut commands: Commands,
     mut game: ResMut<Game>,
     area_patrols: Option<Res<AreaNpcPatrols>>,
+    area_points: Option<Res<move_points::AreaMovePoints>>,
+    movable: Query<move_points::Movable>,
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
     mut patrols: Query<(Entity, &mut NpcPatrol, &mut Transform)>,
     mut skinned: Query<
@@ -960,20 +966,23 @@ pub fn consume_hydra_movement_and_visibility(
                     }
                 }
             }
-            MovementCommand::UseMovePoint { target, point } => {
-                if let Some(dest_pos) = resolve_world_dest(&game, &point) {
-                    let needle = target.as_deref().unwrap_or("");
-                    for (_, mut patrol, tf) in &mut patrols {
-                        if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
-                            *patrol = NpcPatrol::single_destination(
-                                patrol.spawner_fqn.clone(),
-                                tf.translation.to_array(),
-                                dest_pos,
-                                true,
-                            );
-                        }
-                    }
-                }
+            MovementCommand::UseMovePoint {
+                target,
+                near,
+                point,
+            } => {
+                let request = move_points::ToPoint {
+                    target: target.as_deref().unwrap_or(""),
+                    point: &point,
+                    near,
+                };
+                move_points::send_to_points(
+                    &mut commands,
+                    &game,
+                    area_points.as_deref(),
+                    &request,
+                    movable.iter(),
+                );
             }
         }
     }
@@ -3609,6 +3618,58 @@ pub fn reveal_area(
     }
 }
 
+/// Whether a room name is one of those the placeables' models carry
+/// ([`swtor_story::placeables::PLACEABLE_ROOM`] and the names that start with
+/// it) instead of a room of the area.
+fn is_placeable_room(room: &str) -> bool {
+    room.starts_with(swtor_story::placeables::PLACEABLE_ROOM)
+}
+
+/// A placeable's record and where its spawner stands, in centimetres. Every
+/// piece of one placed object shares it.
+fn placeable_spot(record: &str, at: [f32; 3]) -> (String, [i32; 3]) {
+    (record.to_string(), at.map(|x| (x * 100.0).round() as i32))
+}
+
+/// The state the player's missions put a placeable in, by its own record or by
+/// a spawner that places it.
+pub fn mission_state_of<'a>(
+    missions: &'a swtor_story::quests::Missions,
+    record: &str,
+    spawners: &[Vec<String>],
+    log: &sim::quests::Log,
+) -> Option<&'a str> {
+    missions.phase_state_object(record, log).or_else(|| {
+        spawners
+            .iter()
+            .flatten()
+            .find_map(|name| missions.phase_state_object(name, log))
+    })
+}
+
+/// Keeps a door or barrier that phasing took away out of sight. [`sync`] shows
+/// a door's leaves by whether it is open or closed, and knows nothing of
+/// phasing, so this runs after it.
+pub fn hide_phased_out_doors(
+    game: Res<Game>,
+    mut leaves: Query<(&DynamicPlaceableVisual, &mut Visibility)>,
+) {
+    if !game.interactables.iter().any(|item| item.phased_out) {
+        return;
+    }
+    let away: std::collections::HashSet<u64> = game
+        .interactables
+        .iter()
+        .filter(|item| item.phased_out)
+        .map(|item| item.id)
+        .collect();
+    for (leaf, mut shown) in &mut leaves {
+        if away.contains(&leaf.interactable_id) && *shown != Visibility::Hidden {
+            *shown = Visibility::Hidden;
+        }
+    }
+}
+
 /// Mesh entity of a toggleable dynamic door or barrier part (`ClosedOnly` or `OpenOnly`).
 /// [`sync`] updates its `Visibility` from `Interactable::closed`.
 #[derive(Component, Clone, Copy, Debug)]
@@ -4100,6 +4161,70 @@ pub fn eval_spawner_client_visibility(
     swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, cond_ctx)
 }
 
+/// What the condition on the spawners of a rig says of the player:
+/// `Some(false)` when every spawner that places the object is kept from them.
+/// The shuttles of both factions stand in one place this way. Only an object
+/// with a rig is asked about. The condition of other objects is not read yet.
+pub fn rig_client_visibility(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    meta: &swtor_story::placeables::PlaceableMeta,
+    spawners: &[Vec<String>],
+    cond_ctx: &swtor_combat_data::conditions::PlayerContext,
+    cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
+) -> Option<bool> {
+    if spawners.is_empty() || !meta.has_rig() {
+        return None;
+    }
+    let kept_away = spawners.iter().all(|names| {
+        names.first().is_some_and(|spawner| {
+            eval_spawner_client_visibility(install, catalog, spawner, cond_ctx, cnd_id_cache)
+                == Some(false)
+        })
+    });
+    kept_away.then_some(false)
+}
+
+/// Marks a body that the area made while its spawner was out of sight. The
+/// phasing sync takes the mark away when it shows the body.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct HiddenAtSpawn;
+
+/// Hides the body of a `spawner` that is out of sight. A character that is
+/// never to be seen gets no [`HiddenAtSpawn`], so nothing shows it later.
+fn hide_at_spawn(
+    commands: &mut Commands,
+    entity: Entity,
+    spawner: &viewer::model::Spawner,
+    (install, catalog): (&tor_vfs::Install, &swtor_world::catalog::PrototypeCatalog),
+) {
+    let mut body = commands.entity(entity);
+    body.try_insert(Visibility::Hidden);
+    let never_seen = catalog
+        .spawner_visibility_meta(install, spawner)
+        .is_ok_and(|meta| meta.invisible_appearance);
+    if !never_seen {
+        body.try_insert(HiddenAtSpawn);
+    }
+}
+
+/// Notes that the characters of a hidden `spawner` are out of sight. When a
+/// script hid only this one copy, the other copies of its record stay.
+fn phase_out_npcs(
+    game: &mut Game,
+    spawner: &viewer::model::Spawner,
+    phase_state: Option<&openhero_state::phases::PhaseState>,
+) {
+    let place = move_points::NpcPlace::of(spawner).0;
+    let key = swtor_story::phases::copy_key(&spawner.fqn, place);
+    let alone = phase_state.is_some_and(|ps| ps.0.hydra_active.contains_key(&key));
+    for npc in &mut game.npcs {
+        if npc.record == spawner.fqn && (!alone || npc.position == place) {
+            npc.phased_out = true;
+        }
+    }
+}
+
 fn eval_spawner_visibility_at_spawn(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
@@ -4153,6 +4278,7 @@ fn eval_spawner_visibility_at_spawn(
         quest_steps: quest_step_refs,
         missions_phase,
         default_visible: true,
+        place: Some(move_points::NpcPlace::of(spawner).0),
         ..Default::default()
     };
     swtor_story::phases::resolve_visibility(&input, &ps.0, cached_phase_rules()).visible
@@ -4271,6 +4397,10 @@ pub fn show_area(
             // The interactables that call an elevator.
             let mut elevator_panels: std::collections::HashSet<u64> = Default::default();
             let mut gathering_records: std::collections::HashSet<String> = Default::default();
+            // The spawners that place each placeable, by the names missions
+            // know them by.
+            let mut spawners_at: std::collections::HashMap<(String, [i32; 3]), Vec<Vec<String>>> =
+                Default::default();
             // Objects whose own script sets their state when they are used.
             let mut self_moving_records: std::collections::HashSet<String> = Default::default();
             let mut first_placeable = usize::MAX;
@@ -4421,6 +4551,12 @@ pub fn show_area(
                     .iter()
                     .map(|i| FIRST_PLACEABLE_ID + *i as u64)
                     .collect();
+                for info in &infos {
+                    spawners_at
+                        .entry(placeable_spot(&info.record, info.position))
+                        .or_default()
+                        .push(info.spawned_by.clone());
+                }
                 let use_ms: Vec<Option<u64>> = infos.iter().map(|i| i.use_ms).collect();
                 info!("area exits: {}", exits.len());
                 game.interactables = infos
@@ -4571,6 +4707,22 @@ pub fn show_area(
                     );
                 }
                 commands.insert_resource(AreaNpcPatrols(area_patrols));
+                let npcs_of = |spawner: &swtor_world::spawners::Spawner| {
+                    catalog
+                        .spawned_records(&install, spawner)
+                        .map(|records| records.into_iter().map(|(npc, _)| npc).collect())
+                        .unwrap_or_default()
+                };
+                let points = match parsed_area.as_deref().filter(|p| p.0.area_id == id) {
+                    Some(parsed) => move_points::area_move_points(&parsed.0, spawners, npcs_of),
+                    None => swtor_world::areas::ParsedArea::read(&install, &id)
+                        .map(|parsed| move_points::area_move_points(&parsed, spawners, npcs_of))
+                        .unwrap_or_default(),
+                };
+                if !points.is_empty() {
+                    println!("area {id}: {} spawner(s) have move points", points.len());
+                }
+                commands.insert_resource(move_points::AreaMovePoints(points));
 
                 for (i, model) in models.iter_mut().enumerate() {
                     let at = Vec3::from(model.position);
@@ -4711,9 +4863,84 @@ pub fn show_area(
                     catalog: &catalog,
                     install: &install,
                 };
-                let missions_ref = quest_index.as_deref_mut().and_then(|q| q.loaded());
+                // Which models are drawn on their own depends on the missions,
+                // so this waits for them, still behind the loading screen.
+                let missions_ref = quest_index.as_deref_mut().and_then(|q| q.missions());
                 let quests_log = game.world.quests.clone();
                 let rules = cached_phase_rules();
+                for p in &placeable_placements {
+                    let lists = spawners_at
+                        .entry(placeable_spot(&p.record, p.spawner_position))
+                        .or_default();
+                    if !lists.contains(&p.spawned_by) {
+                        lists.push(p.spawned_by.clone());
+                    }
+                }
+                let spawners_of = |record: &str, at: [f32; 3]| -> &[Vec<String>] {
+                    spawners_at
+                        .get(&placeable_spot(record, at))
+                        .map_or(&[], Vec::as_slice)
+                };
+                // What the missions say of a placeable, by its own record and
+                // by the spawners that place it.
+                let phase_of = |record: &str, spawners: &[Vec<String>]| {
+                    let missions = missions_ref?;
+                    swtor_story::phases::placeable_phase(
+                        missions.phase(record, &quests_log),
+                        spawners,
+                        |name| missions.phase(name, &quests_log),
+                    )
+                };
+                let pctx = build_player_phase_context(
+                    &game,
+                    &id,
+                    missions_ref,
+                    Some(&install),
+                    Some(&catalog),
+                    phase_state.as_deref(),
+                );
+                let quest_step_refs = pctx.quest_step_refs();
+                let condition_ids = std::cell::RefCell::new(std::collections::HashMap::new());
+                let decide = |record: &str,
+                              meta: &swtor_story::placeables::PlaceableMeta,
+                              interactable_id: Option<u64>,
+                              spawners: &[Vec<String>],
+                              solid: bool| {
+                    let Some(ps) = phase_state.as_deref() else {
+                        return swtor_story::phases::VisibilityDecision {
+                            visible: true,
+                            usable: true,
+                            blocks_collision: solid,
+                            dyn_state: meta.start_state.clone(),
+                        };
+                    };
+                    let input = swtor_story::phases::VisibilityInput {
+                        area_id: &id,
+                        record,
+                        is_event_content: swtor_world::spawners::is_event_content(record),
+                        client_condition_result: rig_client_visibility(
+                            &install,
+                            &catalog,
+                            meta,
+                            spawners,
+                            &pctx.cond_ctx,
+                            &mut condition_ids.borrow_mut(),
+                        ),
+                        player_class: pctx.player_class.as_deref(),
+                        unlocked_contacts: &pctx.unlocked_contacts,
+                        quest_steps: &quest_step_refs,
+                        missions_phase: phase_of(record, spawners),
+                        mission_dyn_state: missions_ref
+                            .and_then(|m| mission_state_of(m, record, spawners, &quests_log)),
+                        default_visible: true,
+                        interactable_id,
+                        always_visible: meta.always_visible,
+                        default_dyn_state: meta.start_state.as_deref(),
+                        blocks_collision: solid,
+                        ..Default::default()
+                    };
+                    swtor_story::phases::resolve_visibility(&input, &ps.0, rules)
+                };
                 let mut meta_cache: std::collections::HashMap<
                     String,
                     swtor_story::placeables::PlaceableMeta,
@@ -4735,6 +4962,8 @@ pub fn show_area(
                 };
                 let mut entry_by_interactable: std::collections::HashMap<u64, usize> =
                     Default::default();
+                let mut entry_by_spot: std::collections::HashMap<(String, [i32; 3]), usize> =
+                    Default::default();
                 for (i, p) in placeable_placements.iter().enumerate() {
                     let placed_idx = first_placeable + i;
                     let Some(item) = game.interactables.iter_mut().find(|item| {
@@ -4744,16 +4973,88 @@ pub fn show_area(
                                 < 1e-4
                     }) else {
                         // Nothing changes an object that cannot be used, so
-                        // the models of its other states are not needed.
-                        if !p.shown {
+                        // the models of its other states are not needed. A
+                        // rig is the exception. Scripts and missions bring
+                        // ships in and send them away, and a scene plays them
+                        // itself, so a rig is always drawn on its own.
+                        let rig = p.rig && phased_placeables.is_some();
+                        if !p.shown && !rig {
                             undrawn.insert(placed_idx);
                             if let Some(col_idx) = collider_map.get(placed_idx).copied().flatten() {
                                 std::sync::Arc::make_mut(&mut walk.collision)
                                     .set_instance_active(col_idx, false);
                             }
+                            continue;
                         }
+                        // A mission can still take it away and bring it back.
+                        // One that no mission names stays as it is.
+                        let spawners = spawners_of(&p.record, p.spawner_position);
+                        if !rig && phase_of(&p.record, spawners).is_none() {
+                            continue;
+                        }
+                        let Some(pp) = phased_placeables.as_deref_mut() else {
+                            continue;
+                        };
+                        let meta = meta_cache
+                            .entry(p.record.clone())
+                            .or_insert_with(|| read_meta(&p.record))
+                            .clone();
+                        let decision = decide(&p.record, &meta, None, spawners, true);
+                        let shows = decision.visible
+                            && meta.shows_piece(&p.piece, decision.dyn_state.as_deref());
+                        let entry_idx = *entry_by_spot
+                            .entry(placeable_spot(&p.record, p.spawner_position))
+                            .or_insert_with(|| {
+                                let idx = pp.push(openhero_state::phases::PhasedPlaceableEntry {
+                                    record: p.record.clone(),
+                                    interactable_id: None,
+                                    root_entity: Entity::PLACEHOLDER,
+                                    child_pieces: Default::default(),
+                                    marker_entity: None,
+                                    meta,
+                                    collision_instances: Vec::new(),
+                                    blocks_walking: true,
+                                    door_lock: openhero_state::phases::DoorLock::Unlocked,
+                                });
+                                for names in spawners {
+                                    pp.note_spawner(idx, names);
+                                }
+                                idx
+                            });
+                        if let Some(col_idx) = collider_map.get(placed_idx).copied().flatten() {
+                            if rig {
+                                // The collider comes and goes with the pose.
+                                let stand_in = commands.spawn((
+                                    Transform::default(),
+                                    if shows {
+                                        Visibility::Inherited
+                                    } else {
+                                        Visibility::Hidden
+                                    },
+                                    object_use::SolidPiece(col_idx),
+                                ));
+                                let stand_in = stand_in.id();
+                                if let Some(entry) = pp.entries.get_mut(entry_idx) {
+                                    entry
+                                        .child_pieces
+                                        .entry(p.piece.clone())
+                                        .or_default()
+                                        .push(stand_in);
+                                }
+                            } else if let Some(entry) = pp.entries.get_mut(entry_idx) {
+                                entry.collision_instances.push(col_idx);
+                            }
+                            if !decision.visible || (rig && !shows) {
+                                std::sync::Arc::make_mut(&mut walk.collision)
+                                    .set_instance_active(col_idx, false);
+                            }
+                        }
+                        changing_visuals.insert(placed_idx, shows);
+                        tracked_placeable_visuals
+                            .insert(placed_idx, (entry_idx, p.piece.clone(), decision.visible));
                         continue;
                     };
+                    let spawners = spawners_of(&p.record, p.spawner_position);
                     let meta = meta_cache
                         .entry(item.record.clone())
                         .or_insert_with(|| read_meta(&item.record))
@@ -4761,34 +5062,14 @@ pub fn show_area(
                     if let Some(reach_m) = meta.rules.reach_m {
                         item.reach_m = reach_m;
                     }
-                    let decision = if let Some(ps) = phase_state.as_deref() {
-                        let input = swtor_story::phases::VisibilityInput {
-                            area_id: &id,
-                            record: &item.record,
-                            is_event_content: swtor_world::spawners::is_event_content(&item.record),
-                            missions_phase: missions_ref
-                                .and_then(|m| m.phase(&item.record, &quests_log)),
-                            mission_dyn_state: missions_ref
-                                .and_then(|m| m.phase_state_object(&item.record, &quests_log)),
-                            default_visible: true,
-                            interactable_id: Some(item.id),
-                            always_visible: meta.always_visible,
-                            default_dyn_state: meta.start_state.as_deref(),
-                            blocks_collision: item.closed,
-                            ..Default::default()
-                        };
-                        swtor_story::phases::resolve_visibility(&input, &ps.0, rules)
-                    } else {
-                        swtor_story::phases::VisibilityDecision {
-                            visible: true,
-                            usable: true,
-                            blocks_collision: item.closed,
-                            dyn_state: meta.start_state.clone(),
-                        }
-                    };
+                    let decision =
+                        decide(&item.record, &meta, Some(item.id), spawners, item.closed);
                     if !decision.visible {
                         item.phased_out = true;
                     }
+                    // Being out of sight is no lock of the object's own. A
+                    // mission can bring it back.
+                    let locked = item.restricted || (decision.visible && !decision.usable);
                     if !decision.usable {
                         item.restricted = true;
                     }
@@ -4811,9 +5092,9 @@ pub fn show_area(
                                 // that stay solid are listed here.
                                 blocks_walking: is_platform
                                     || item.kind != play::interact::InteractableKind::Door
-                                    || decision.blocks_collision,
+                                    || item.closed,
                                 door_lock: if item.kind == play::interact::InteractableKind::Door
-                                    && item.restricted
+                                    && locked
                                 {
                                     openhero_state::phases::DoorLock::LockedHydra
                                 } else {
@@ -4821,6 +5102,9 @@ pub fn show_area(
                                 },
                             });
                             entry_by_interactable.insert(item.id, idx);
+                            for names in spawners {
+                                pp.note_spawner(idx, names);
+                            }
                             idx
                         };
                         let shows = decision.visible
@@ -4889,6 +5173,24 @@ pub fn show_area(
                                     .set_instance_active(col_idx, false);
                             }
                         }
+                        // What a mission can take away is drawn on its own. The
+                        // leaves of a door and an object that is used up are
+                        // already. So is every rig, because a scene can take
+                        // its place.
+                        let leaf = door
+                            && matches!(
+                                p.role,
+                                swtor_story::placeables::VisualRole::ClosedOnly
+                                    | swtor_story::placeables::VisualRole::OpenOnly
+                            );
+                        if !leaf
+                            && !gathered
+                            && spot.is_none()
+                            && !undrawn.contains(&placed_idx)
+                            && (p.rig || phase_of(&item.record, spawners).is_some())
+                        {
+                            changing_visuals.entry(placed_idx).or_insert(shows);
+                        }
                         tracked_placeable_visuals
                             .insert(placed_idx, (entry_idx, p.piece.clone(), decision.visible));
                     }
@@ -4933,7 +5235,10 @@ pub fn show_area(
                         if let Some(reach_m) = meta.rules.reach_m {
                             item.reach_m = reach_m;
                         }
-                        pp.push(openhero_state::phases::PhasedPlaceableEntry {
+                        let spawners = spawners_of(&item.record, item.position);
+                        let decision = decide(&item.record, &meta, Some(item.id), spawners, false);
+                        item.phased_out |= !decision.visible;
+                        let idx = pp.push(openhero_state::phases::PhasedPlaceableEntry {
                             record: item.record.clone(),
                             interactable_id: Some(item.id),
                             root_entity: Entity::PLACEHOLDER,
@@ -4948,6 +5253,9 @@ pub fn show_area(
                                 openhero_state::phases::DoorLock::Unlocked
                             },
                         });
+                        for names in spawners {
+                            pp.note_spawner(idx, names);
+                        }
                     }
                 }
             }
@@ -5025,6 +5333,7 @@ pub fn show_area(
             // The area's environment blends (moss, sand, snow, grime), which
             // `UberEnvBlend` materials lay over themselves. Only the blends
             // some placed model names are loaded.
+            let mut area_blends = viewer::uber::AreaEnvBlends::default();
             {
                 let wanted: std::collections::HashSet<u32> =
                     placed.iter().filter_map(|p| p.env_blend).collect();
@@ -5060,7 +5369,8 @@ pub fn show_area(
                         wanted.len()
                     ));
                 }
-                commands.insert_resource(viewer::uber::AreaEnvBlends(layers));
+                area_blends.0 = layers;
+                commands.insert_resource(area_blends.clone());
             }
             // Build Bevy submeshes (including MikkTSpace tangents) in parallel
             // across unique `.gr2` models before inserting into `Assets<Mesh>`.
@@ -5252,6 +5562,9 @@ pub fn show_area(
                 small_caster: bool,
                 detail_bucket: u8,
                 attr_mask: u8,
+                // Placeables share a room name but not the room they are lit
+                // by.
+                light: AssetId<Image>,
             }
             struct MergeCandidate {
                 cpu: Option<std::sync::Arc<Mesh>>,
@@ -5377,6 +5690,17 @@ pub fn show_area(
             }
             // Whether each material casts shadows, read once a name.
             let mut casting_materials: std::collections::HashMap<&str, bool> = Default::default();
+            let mut sky_lights = sky_light::SkyLights::default();
+            // The environment blends of the lit sky models, by the area's id
+            // for the blend and the sky room.
+            let mut sky_blend_ids: std::collections::HashMap<(u32, String), u32> =
+                Default::default();
+            let mut sky_blends = false;
+            // The light of the room each placeable stands in, by its place.
+            let mut placeable_lights: std::collections::HashMap<
+                [i32; 3],
+                viewer::uber::SwtorRoomHandle,
+            > = Default::default();
             for (part_idx, part) in parts.iter().enumerate() {
                 if consumed_lod_parts[part_idx] {
                     continue;
@@ -5389,6 +5713,26 @@ pub fn show_area(
                         let anchor = sky_anchors.get(&lower).copied();
                         (lower, anchor, room_ramps.for_room(&placement.room))
                     });
+                // A placeable belongs to no room file, so its light goes by
+                // where its spawner stands. All its pieces share it.
+                let room_ramp = match part.placement.checked_sub(first_placeable) {
+                    Some(i) => {
+                        let at = placeable_placements
+                            .get(i)
+                            .map_or(placement.position, |p| p.spawner_position);
+                        &*placeable_lights
+                            .entry(at.map(|x| (x * 100.0).round() as i32))
+                            .or_insert_with(|| {
+                                viewer_lighting::resolve_placeable_room_handle(
+                                    None,
+                                    Vec3::from(at),
+                                    area_lighting.as_deref(),
+                                    &room_ramps,
+                                )
+                            })
+                    }
+                    None => &*room_ramp,
+                };
                 if let Some(anchor) = *sky_anchor {
                     // The sky always shows its finest level.
                     if !hs[part.index]
@@ -5406,16 +5750,39 @@ pub fn show_area(
                     }) else {
                         continue;
                     };
-                    // Skyboxes in SWTOR are pre-lit painted domes/clouds/moons
-                    // and must not be washed out by directional sunlight or
-                    // DistanceFog. A `Skydome` material is unlit and free of
-                    // fog already, so only a see-through one needs a copy,
-                    // for the bias that draws it behind the world.
-                    let needs_copy = !library.is_skydome(&base_mat)
+                    let painted = library.is_skydome(&base_mat);
+                    let raw_offset = Vec3::from(placement.position) - anchor;
+                    let sky_scale = sky_scales.get(&room_lower).copied().unwrap_or(1.0);
+                    // The sky room's own scheme lights its mountains and
+                    // planets. A room without a scheme keeps them flat.
+                    let light = parsed_area
+                        .as_deref()
+                        .filter(|parsed| parsed.0.area_id == id)
+                        .filter(|_| {
+                            materials.get(&base_mat).is_some_and(|mat| {
+                                sky_light::takes_sky_light(&library, &base_mat, mat)
+                            })
+                        })
+                        .and_then(|parsed| {
+                            sky_lights.light(
+                                &parsed.0,
+                                &*install,
+                                &room_lower,
+                                sky_light::model_distance(anchor, part.bounds.min, part.bounds.max),
+                                &room_ramps.outdoor,
+                                &mut images,
+                            )
+                        });
+                    // A painted dome, cloud or moon must not be washed out by
+                    // directional sunlight or fog. A `Skydome` material is
+                    // unlit and free of fog already, so only a see-through one
+                    // needs a copy, for the bias that draws it behind the
+                    // world.
+                    let needs_copy = !painted
                         || materials
                             .get(&base_mat)
                             .is_some_and(|mat| is_see_through(mat.alpha_mode));
-                    let material = if !needs_copy {
+                    let material = if light.is_some() || !needs_copy {
                         base_mat
                     } else {
                         let base_id = base_mat.id();
@@ -5433,8 +5800,22 @@ pub fn show_area(
                             base_mat
                         }
                     };
-                    let raw_offset = Vec3::from(placement.position) - anchor;
-                    let sky_scale = sky_scales.get(&room_lower).copied().unwrap_or(1.0);
+                    // A blend is tiled by the size its model has in the world.
+                    // The sky is drawn enlarged, so it gets the blend with that
+                    // taken out.
+                    let blend = placement.env_blend.filter(|_| light.is_some()).map(|own| {
+                        let next = sky_light::SKY_BLEND_IDS + sky_blend_ids.len() as u32;
+                        *sky_blend_ids
+                            .entry((own, room_lower.clone()))
+                            .or_insert_with(|| {
+                                if let Some(mut layer) = area_blends.0.get(&own).cloned() {
+                                    layer.params2.y /= sky_scale;
+                                    area_blends.0.insert(next, layer);
+                                    sky_blends = true;
+                                }
+                                next
+                            })
+                    });
                     let local_offset = raw_offset * sky_scale;
                     let visible = active_sky.as_deref() == Some(room_lower.as_str());
                     let BuiltPartMesh {
@@ -5457,10 +5838,21 @@ pub fn show_area(
                             room: room_lower,
                             local_offset,
                         },
-                        viewer::skydome::SkydomeMesh,
                         bevy::light::NotShadowCaster,
                         bevy::light::NotShadowReceiver,
                     ));
+                    if let Some(light) = light {
+                        sky_ent.insert(viewer::uber::RoomLighting(light));
+                        if let Some(blend) = blend {
+                            sky_ent.insert(viewer::uber::EnvBlendLayer(blend));
+                        }
+                    } else {
+                        sky_ent.insert(viewer::skydome::SkydomeMesh);
+                        // Only a painted sky blooms by its brightness.
+                        if !painted {
+                            sky_ent.insert(viewer::skydome::NoSkyBloom);
+                        }
+                    }
                     if let Some(aabb) = *mesh_aabb {
                         sky_ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
@@ -5563,7 +5955,11 @@ pub fn show_area(
                         ent.insert(mover);
                     }
                     if !moves {
-                        ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
+                        ent.insert((
+                            detail,
+                            bevy::camera::visibility::RenderLayers::layer(0),
+                            viewer::uber::RoomLighting(room_ramp.clone()),
+                        ));
                     }
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -5693,16 +6089,14 @@ pub fn show_area(
                         Mesh3d(mesh_handle.clone()),
                         MeshMaterial3d(material),
                         transform,
+                        viewer::uber::RoomLighting(room_ramp.clone()),
                     ));
                     if let Some(shows) = changing {
-                        ent.insert((
-                            if shows {
-                                Visibility::Inherited
-                            } else {
-                                Visibility::Hidden
-                            },
-                            viewer::uber::RoomLighting(room_ramp.clone()),
-                        ));
+                        ent.insert(if shows {
+                            Visibility::Inherited
+                        } else {
+                            Visibility::Hidden
+                        });
                     }
                     if let Some(aabb) = *mesh_aabb {
                         ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
@@ -5786,6 +6180,7 @@ pub fn show_area(
                         small_caster: diag_sq < SMALL_CASTER_DIAG * SMALL_CASTER_DIAG,
                         detail_bucket: detail_bucket(detail.end),
                         attr_mask: built_part.attr_mask,
+                        light: prop_ramp.lighting.id(),
                     };
                     merge_batches.entry(key).or_default().push(MergeCandidate {
                         cpu: built_part.cpu.clone(),
@@ -5861,6 +6256,10 @@ pub fn show_area(
                     spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
                 }
             }
+            if sky_blends {
+                commands.insert_resource(area_blends);
+            }
+            commands.insert_resource(sky_lights.ramps);
             for (key, group) in merge_batches {
                 const MAX_MERGED_MESH_REPEATS: usize = 3;
                 let (to_merge, mut unmerged) =
@@ -6325,8 +6724,8 @@ pub fn show_area_people(
         Res<viewer::uber::SwtorRoomRamps>,
         Res<viewer::uber::SwtorRampTexture>,
     ),
-    (phase_state, mut quest_index, area_play): (
-        Option<Res<openhero_state::phases::PhaseState>>,
+    (mut phase_state, mut quest_index, area_play): (
+        Option<ResMut<openhero_state::phases::PhaseState>>,
         Option<ResMut<openhero_state::QuestIndex>>,
         Option<Res<AreaPlay>>,
     ),
@@ -6457,6 +6856,34 @@ pub fn show_area_people(
                 Some(w) if w.screen_names.len() == spawners.len() => w.screen_names.clone(),
                 _ => crate::area_prefetch::screen_names(&catalog, &install, &spawners),
             };
+            // Before any body stands: the groups only a script brings.
+            if let Some(states) = phase_state.as_deref_mut() {
+                let mut waiting = match (walked, parsed_area.as_deref()) {
+                    (Some(walk), _) => walk.dormant.clone(),
+                    (None, Some(parsed)) if parsed.0.area_id == id => {
+                        dormant::dormant_spawners(&parsed.0, &catalog, &install, &spawners)
+                    }
+                    _ => Default::default(),
+                };
+                // What scripts did is not saved. A group that the player is
+                // on a mission to defeat or to meet may have been brought
+                // before the game was saved, so it does not wait again.
+                if !waiting.is_empty()
+                    && let Some(missions) = quest_index.as_deref_mut().and_then(|q| q.missions())
+                {
+                    let log = &game.world.quests;
+                    waiting.retain(|name| {
+                        !missions.current_kill_target(log, name)
+                            && !missions.current_use_target(log, name)
+                    });
+                }
+                if !waiting.is_empty() {
+                    let mut named: Vec<&str> = waiting.iter().map(String::as_str).collect();
+                    named.sort_unstable();
+                    info!("phasing: waiting for a script: {}", named.join(", "));
+                }
+                states.set_dormant(waiting);
+            }
             for (at, spawner) in spawners.iter().enumerate() {
                 let conversation = match walked {
                     Some(w) => w.conversations[at].clone(),
@@ -6833,6 +7260,9 @@ pub fn show_area_people(
                         viewer_bodies::DressAreaOutcome::Spawned(entity) => {
                             dressed += 1;
                             heads += 1;
+                            commands
+                                .entity(entity)
+                                .insert(move_points::NpcPlace::of(spawner));
                             let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
                             if !eval_spawner_visibility_at_spawn(
                                 &install,
@@ -6845,12 +7275,8 @@ pub fn show_area_people(
                                 &pctx,
                                 &quest_step_refs,
                             ) {
-                                commands.entity(entity).try_insert(Visibility::Hidden);
-                                for npc in &mut game.npcs {
-                                    if npc.record == spawner.fqn {
-                                        npc.phased_out = true;
-                                    }
-                                }
+                                hide_at_spawn(&mut commands, entity, spawner, (&install, &catalog));
+                                phase_out_npcs(&mut game, spawner, phase_state.as_deref());
                             }
                             attach_npc_patrol(
                                 &mut commands,
@@ -7748,7 +8174,7 @@ pub struct PropOcclusionCache {
     pub last_occluder_count: usize,
     pub grid_buf: Option<Occlusion>,
     pub last_draw_setting: Option<f32>,
-    pub cached_outdoor_rooms: std::collections::HashSet<String>,
+    pub open_rooms: open_rooms::OpenRooms,
     pub cached_outdoor_built: bool,
     /// The lamps that cast shadows now: where each one is and how far in
     /// metres it reaches.
@@ -7974,21 +8400,22 @@ pub fn occlude(
         }
     }
 
-    if area_lighting.as_ref().is_some_and(|al| al.is_changed()) || !cache.cached_outdoor_built {
-        let known = cache.cached_outdoor_rooms.len();
-        cache.cached_outdoor_rooms.clear();
+    if area_lighting.as_ref().is_some_and(|al| al.is_changed())
+        || room_pvs.as_ref().is_some_and(|pvs| pvs.is_changed())
+        || !cache.cached_outdoor_built
+    {
+        let known = std::mem::take(&mut cache.open_rooms);
         if let Some(al) = area_lighting.as_deref() {
-            for z in &al.zones {
-                if z.zone.lighting.outdoor {
-                    cache
-                        .cached_outdoor_rooms
-                        .insert(z.zone.room.to_ascii_lowercase());
-                }
-            }
+            let no_lists = std::collections::HashMap::new();
+            cache.open_rooms = open_rooms::OpenRooms::new(
+                al.zones.iter().map(|z| open_rooms::RoomLook::of(&z.zone)),
+                &al.portal_quads,
+                room_pvs.as_deref().map_or(&no_lists, |p| &p.visible_rooms),
+            );
             cache.cached_outdoor_built = true;
         }
         // The walls' rooms go by this list, also while the camera is still.
-        if walls.is_some() && cache.cached_outdoor_rooms.len() != known {
+        if walls.is_some() && cache.open_rooms != known {
             cache.last_view = None;
         }
     }
@@ -8194,7 +8621,11 @@ pub fn occlude(
                 ));
                 cache.shadow_dist_suppressed.push(dist_suppressed);
                 let rid = match prop_room {
-                    Some(PropRoom(r)) if !swtor_world::lighting::is_global_room(r) => {
+                    // A placeable's room name is made up. No room lists it, so
+                    // no room hides it.
+                    Some(PropRoom(r))
+                        if !swtor_world::lighting::is_global_room(r) && !is_placeable_room(r) =>
+                    {
                         let lower = r.to_ascii_lowercase();
                         if let Some(&id) = cache.room_lookup.get(&lower) {
                             id
@@ -8257,12 +8688,12 @@ pub fn occlude(
             let cam_outside = viewer_lighting::open_ground_at(
                 walk.as_deref(),
                 floor_rooms.as_deref(),
-                &cache.cached_outdoor_rooms,
+                &cache.open_rooms.outdoor,
                 at,
             );
             let floor_zone =
                 viewer_lighting::floor_room_at(walk.as_deref(), floor_rooms.as_deref(), at)
-                    .filter(|room| !cache.cached_outdoor_rooms.contains(*room))
+                    .filter(|room| !cache.open_rooms.outdoor.contains(*room))
                     .and_then(|room| {
                         al.zones
                             .iter()
@@ -8280,13 +8711,16 @@ pub fn occlude(
                 && let Some(p_zone) = al.zones.get(p_idx)
             {
                 let p_room = p_zone.zone.room.to_ascii_lowercase();
-                let p_outdoor =
-                    p_zone.zone.lighting.outdoor || cache.cached_outdoor_rooms.contains(&p_room);
+                // A room that calls itself outdoor without a sun only has a
+                // window, and tells what is seen from it.
+                let p_outdoor = cache.open_rooms.outdoor.contains(&p_room);
                 let s_outdoor = secondary_idx
                     .and_then(|idx| al.zones.get(idx))
                     .is_some_and(|z| {
-                        let r = z.zone.room.to_ascii_lowercase();
-                        z.zone.lighting.outdoor || cache.cached_outdoor_rooms.contains(&r)
+                        cache
+                            .open_rooms
+                            .outdoor
+                            .contains(&z.zone.room.to_ascii_lowercase())
                     });
                 if cam_outside || p_outdoor || s_outdoor {
                     None
@@ -8301,10 +8735,11 @@ pub fn occlude(
                         .as_deref()
                         .map(|p| &p.visible_rooms)
                         .unwrap_or_else(|| EMPTY_PVS.get_or_init(std::collections::HashMap::new));
+                    let none = std::collections::HashSet::new();
                     let mut vis = swtor_world::lighting::visible_rooms_with_pvs(
                         &p_room,
                         false,
-                        &cache.cached_outdoor_rooms,
+                        cache.open_rooms.seen_from(&p_room, &none),
                         eye,
                         view_proj,
                         &al.portal_quads,
@@ -8318,7 +8753,7 @@ pub fn occlude(
                         match swtor_world::lighting::visible_rooms_with_pvs(
                             &s_room,
                             false,
-                            &cache.cached_outdoor_rooms,
+                            cache.open_rooms.seen_from(&s_room, &none),
                             eye,
                             view_proj,
                             &al.portal_quads,
@@ -8348,7 +8783,7 @@ pub fn occlude(
             !set.iter().any(|room| {
                 swtor_world::lighting::leads_outdoors(
                     room,
-                    &cache.cached_outdoor_rooms,
+                    &cache.open_rooms.outdoor,
                     portals,
                     listed,
                 )
@@ -8363,7 +8798,7 @@ pub fn occlude(
             walls.choose_rooms(
                 transform.translation,
                 visible_rooms_set.as_ref(),
-                &cache.cached_outdoor_rooms,
+                &cache.open_rooms.outdoor,
             );
         }
         cache.room_visible_mask.clear();
@@ -9455,6 +9890,9 @@ pub fn stream_area_npcs(
             }
         };
         if let Some(entity) = spawned_entity {
+            commands
+                .entity(entity)
+                .insert(move_points::NpcPlace::of(spawner));
             let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
             let pctx = build_player_phase_context(
                 &game,
@@ -9477,12 +9915,8 @@ pub fn stream_area_npcs(
                 &pctx,
                 &quest_step_refs,
             ) {
-                commands.entity(entity).try_insert(Visibility::Hidden);
-                for npc in &mut game.npcs {
-                    if npc.record == spawner.fqn {
-                        npc.phased_out = true;
-                    }
-                }
+                hide_at_spawn(&mut commands, entity, spawner, (install, catalog));
+                phase_out_npcs(&mut game, spawner, phase_state.as_deref());
             }
             steps.mark("whether it shows");
             if let Some(ramps) = room_ramps.as_deref() {
@@ -14250,6 +14684,26 @@ mod terrain_slice_tests {
         );
         field.colours = None;
         assert!(tile_paint(&field).colours.is_none());
+    }
+}
+
+#[cfg(test)]
+mod placeable_room_tests {
+    use super::is_placeable_room;
+    use swtor_story::placeables;
+
+    #[test]
+    fn only_the_made_up_rooms_belong_to_placeables() {
+        for room in [
+            placeables::PLACEABLE_ROOM,
+            placeables::FIXED_PLACEABLE_ROOM,
+            placeables::TOGGLEABLE_PLACEABLE_ROOM,
+            placeables::SOLID_PLACEABLE_ROOM,
+            placeables::ALT_PLACEABLE_ROOM,
+        ] {
+            assert!(is_placeable_room(room), "{room}");
+        }
+        assert!(!is_placeable_room("rep_command_bridge"));
     }
 }
 
