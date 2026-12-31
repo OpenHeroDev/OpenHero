@@ -4,7 +4,10 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use flash_hud::menubar::{MenubarCategory, MenubarConfig, find_item};
 
+use super::preferences_ui::PREFERENCES_ID;
 use super::ui_theme::{self, ButtonKind};
+use super::window_frame::FrameMenus;
+use crate::menu_focus::{MenuHand, MenuTarget, TargetId};
 
 #[derive(Resource)]
 pub struct MenubarState {
@@ -56,6 +59,23 @@ pub struct ItemHideBtn(pub String);
 
 #[derive(Component)]
 pub struct ResetBtn;
+
+/// A part of the page for the menu focus. `list` is the column it is in.
+fn target(id: TargetId, list: &str) -> MenuTarget {
+    MenuTarget::new(PREFERENCES_ID, id).in_list(&format!("menubar/{list}"))
+}
+
+/// An icon can be carried. X hides one that is in a column. The small "x" on
+/// it is therefore no target of its own.
+fn item_target(id: &str, category: Option<MenubarCategory>) -> MenuTarget {
+    let list = category.map_or("hidden", MenubarCategory::key);
+    let target = target(TargetId::of("item", id), list).no_click().drag();
+    if category.is_some() {
+        target.second("Hide")
+    } else {
+        target
+    }
+}
 
 /// URL for the OpenHero GitHub issue reporter opened from the Testing page.
 pub const ISSUE_REPORTER_URL: &str = "https://github.com/Thisguyherenow/OpenHero/issues/new";
@@ -148,6 +168,7 @@ pub(crate) fn build_embedded_page(
             hdr.spawn((
                 ResetBtn,
                 Button,
+                target("menubar_reset".into(), "top").click("Reset the menu bar"),
                 Node {
                     padding: UiRect::axes(px(9.0), px(4.0)),
                     border: UiRect::all(Val::Px(1.0)),
@@ -214,9 +235,12 @@ pub(crate) fn build_embedded_page(
                 col_entity.with_children(|col| {
                     // Category toggle header
                     let (t_bg, t_border, _) = ui_theme::pill_colors(enabled);
+                    let header = target(TargetId::of("category", cat.key()), cat.key());
+                    let header = header.click(if enabled { "Turn off" } else { "Turn on" });
                     let mut toggle = col.spawn((
                         CategoryToggle(cat),
                         Button,
+                        header,
                         Node {
                             width: Val::Percent(100.0),
                             padding: UiRect::axes(px(6.0), px(3.5)),
@@ -277,6 +301,7 @@ pub(crate) fn build_embedded_page(
                                 index: Some(idx),
                             },
                             Button,
+                            item_target(&def.id, Some(cat)),
                             Node {
                                 width: Val::Percent(100.0),
                                 flex_direction: FlexDirection::Row,
@@ -376,6 +401,7 @@ pub(crate) fn build_embedded_page(
                                 index: None,
                             },
                             Button,
+                            item_target(&def.id, None),
                             Node {
                                 width: Val::Percent(100.0),
                                 padding: UiRect::axes(px(6.0), px(3.0)),
@@ -444,10 +470,11 @@ pub(crate) fn clear_drag<F: bevy::ecs::query::QueryFilter>(
 pub(crate) fn update_embedded<F: bevy::ecs::query::QueryFilter>(
     commands: &mut Commands,
     state: &mut MenubarState,
-    mouse: &ButtonInput<MouseButton>,
+    hand: &MenuHand,
+    menus: &FrameMenus,
     windows: &Query<&Window, With<PrimaryWindow>>,
     ghost_q: &mut Query<(&mut Node, &mut Visibility), F>,
-    toggles: &Query<(&Interaction, &CategoryToggle), Changed<Interaction>>,
+    toggles: &Query<(Ref<Interaction>, &CategoryToggle)>,
     hide_btns: &Query<(&Interaction, &ItemHideBtn), Changed<Interaction>>,
     resets: &Query<&Interaction, (With<ResetBtn>, Changed<Interaction>)>,
     rows: &Query<(&Interaction, &ItemRow)>,
@@ -458,7 +485,7 @@ pub(crate) fn update_embedded<F: bevy::ecs::query::QueryFilter>(
     let mut changed = false;
 
     for (inter, toggle) in toggles {
-        if *inter == Interaction::Pressed {
+        if inter.is_changed() && *inter == Interaction::Pressed {
             crate::ui_sound::request("play_gui_interface_buttonclick");
             let next = !state.config.is_enabled(toggle.0.key());
             state.config.set_enabled(toggle.0.key(), next);
@@ -484,7 +511,24 @@ pub(crate) fn update_embedded<F: bevy::ecs::query::QueryFilter>(
         }
     }
 
-    if mouse.just_pressed(MouseButton::Left) && !changed {
+    // X on a gamepad. The right mouse button does nothing here.
+    if menus.is_pad() && hand.just_pressed(MouseButton::Right) && !changed {
+        let under = rows
+            .iter()
+            .find(|(inter, row)| **inter != Interaction::None && row.category.is_some());
+        if let Some((_, row)) = under {
+            crate::ui_sound::request("play_gui_interface_buttonclick");
+            state.config.hide_item(&row.id);
+            state.dragging = None;
+            changed = true;
+        }
+    }
+
+    if menus.was_cancelled() {
+        state.dragging = None;
+    }
+
+    if hand.just_pressed(MouseButton::Left) && !changed {
         for (inter, row) in rows {
             if *inter == Interaction::Pressed {
                 state.dragging = Some(row.id.clone());
@@ -493,7 +537,7 @@ pub(crate) fn update_embedded<F: bevy::ecs::query::QueryFilter>(
         }
     }
 
-    if mouse.just_released(MouseButton::Left)
+    if hand.just_released(MouseButton::Left)
         && let Some(dragged_id) = state.dragging.take()
     {
         let mut dropped = false;
@@ -507,6 +551,16 @@ pub(crate) fn update_embedded<F: bevy::ecs::query::QueryFilter>(
                 changed = true;
                 break;
             }
+        }
+        // The mouse is over the column behind the header too. A gamepad is only
+        // on the header.
+        if !dropped
+            && menus.is_pad()
+            && let Some((_, header)) = toggles.iter().find(|(i, _)| **i != Interaction::None)
+        {
+            state.config.move_item(&dragged_id, header.0.key(), None);
+            dropped = true;
+            changed = true;
         }
         if !dropped {
             for (inter, col) in cols {
@@ -522,7 +576,7 @@ pub(crate) fn update_embedded<F: bevy::ecs::query::QueryFilter>(
     if let Some(id) = state.dragging.clone() {
         let ghost_entity = ensure_ghost(commands, state);
         if let Ok(win) = windows.single()
-            && let Some(pos) = win.cursor_position()
+            && let Some(pos) = hand.cursor_logical()
             && let Ok((mut g_node, mut g_vis)) = ghost_q.get_mut(ghost_entity)
         {
             g_node.left = Val::Percent((pos.x + 12.0) / win.width().max(1.0) * 100.0);

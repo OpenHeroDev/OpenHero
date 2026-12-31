@@ -14,6 +14,8 @@ use tor_vfs::package::{AddonFormat, Affects};
 use crate::addon_runtime::{AddonCatalog, AddonRescanRequest, AddonToggleRequest, AddonView};
 
 use super::super::ui_theme::{self, ButtonKind};
+use super::page_target;
+use crate::menu_focus::TargetId;
 
 const MAX_SEARCH_CHARS: usize = 64;
 
@@ -194,6 +196,7 @@ pub(crate) fn build_page(
                     row1.spawn((
                         Button,
                         AddonAction::FocusSearch,
+                        page_target("addon_search".into()).click("Type").text(),
                         Node {
                             flex_grow: 1.0,
                             min_width: Val::Px(0.0),
@@ -233,6 +236,7 @@ pub(crate) fn build_page(
                     row1.spawn((
                         Button,
                         AddonAction::Rescan,
+                        page_target("addon_rescan".into()).click("Rescan"),
                         Node {
                             padding: UiRect::axes(px(10.0), px(5.0)),
                             border: UiRect::all(Val::Px(1.0)),
@@ -269,6 +273,8 @@ pub(crate) fn build_page(
                         let mut pill = row2.spawn((
                             Button,
                             AddonAction::Filter(filter),
+                            page_target(TargetId::of("addon_filter", filter.label()))
+                                .click("Filter"),
                             Node {
                                 padding: UiRect::axes(px(9.0), px(4.5)),
                                 border: UiRect::all(Val::Px(1.0)),
@@ -568,6 +574,9 @@ pub(crate) fn build_page(
                                 id: entry.id.clone(),
                                 enabled: !entry.enabled,
                             },
+                            page_target(TargetId::of("addon", &entry.id)).click(
+                                if entry.enabled { "Turn off" } else { "Turn on" },
+                            ),
                             Node {
                                 min_width: px(60.0),
                                 padding: UiRect::axes(px(12.0), px(6.0)),

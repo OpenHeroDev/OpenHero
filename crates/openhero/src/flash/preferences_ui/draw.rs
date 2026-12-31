@@ -21,10 +21,14 @@ use super::model::{
     PrefsTab, SidebarItem, action_slots, format_binding, keybind_rows, sidebar_items,
 };
 use super::{
-    BoolId, DropdownId, PrefAction, PreferencesState, PrefsContentScroll, PrefsRoot,
-    PrefsSidebarScroll, SliderId, SliderTrack, TestingAction, dropdown_options, format_slider,
-    get_bool, get_slider, slider_spec,
+    BoolId, DropdownId, PREFERENCES_ID, PrefAction, PreferencesState, PrefsContentScroll,
+    PrefsRoot, PrefsSidebarScroll, SliderId, SliderTrack, TestingAction, default_question,
+    dropdown_options, dropdown_window, format_slider, get_bool, get_slider, page_target,
+    sidebar_target_id, slider_spec, slider_target_id, tab_target_id,
 };
+use crate::menu_focus::{Axis, Dir, MenuTarget, Neighbour, TargetId};
+
+const FOOTER: &str = "footer";
 
 struct DrawCtx<'a> {
     state: &'a PreferencesState,
@@ -123,6 +127,27 @@ pub(super) fn rebuild(
     });
 }
 
+/// The focus starts on the page that is open.
+fn sidebar_target(item: &SidebarItem, active: bool) -> MenuTarget {
+    let target = MenuTarget::new(PREFERENCES_ID, sidebar_target_id(item))
+        .in_list("sidebar")
+        .click("Open page");
+    if active { target.first() } else { target }
+}
+
+/// A button of the footer. The rows of a page that are scrolled out of view
+/// lie behind the footer and the tabs, so the way down is given by name.
+fn footer_target(ctx: &DrawCtx, label: &str) -> MenuTarget {
+    MenuTarget::new(PREFERENCES_ID, TargetId::of(FOOTER, label))
+        .in_list(FOOTER)
+        .neighbour(Dir::Down, Neighbour::To(tab_target_id(ctx.state.tab)))
+}
+
+/// An answer to the question whether the page should be reset.
+fn answer_target(label: &str) -> MenuTarget {
+    MenuTarget::new(default_question().as_str(), TargetId::of("answers", label)).in_list("answers")
+}
+
 fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[SidebarItem]) {
     parent
         .spawn((
@@ -176,6 +201,7 @@ fn build_sidebar(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, items: &[Side
                 let active = ctx.state.sidebar == *item;
                 let mut row = side.spawn((
                     Button,
+                    sidebar_target(item, active),
                     PrefAction::SelectSidebar(item.clone()),
                     Node {
                         width: Val::Percent(100.0),
@@ -346,6 +372,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                                 ButtonKind::Gold,
                                 true,
                                 PrefAction::FooterConfirmDefaultYes,
+                                answer_target("yes").click("Reset the page"),
                             );
                             spawn_footer_btn(
                                 btns,
@@ -354,6 +381,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                                 ButtonKind::Secondary,
                                 true,
                                 PrefAction::FooterConfirmDefaultNo,
+                                answer_target("no").click("Cancel").first(),
                             );
                         });
                     });
@@ -375,6 +403,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                         ButtonKind::Secondary,
                         true,
                         PrefAction::FooterCancel,
+                        footer_target(ctx, "cancel").click("Cancel"),
                     );
                     if !immediate {
                         spawn_footer_btn(
@@ -384,6 +413,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                             ButtonKind::Secondary,
                             true,
                             PrefAction::FooterDefault,
+                            footer_target(ctx, "default").click("Reset the page"),
                         );
                     }
                 });
@@ -403,6 +433,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                         ButtonKind::Primary,
                         true,
                         PrefAction::FooterOk,
+                        footer_target(ctx, "ok").click("Save and close"),
                     );
                     if !immediate {
                         spawn_footer_btn(
@@ -412,6 +443,7 @@ fn build_footer(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, dirty: bool) {
                             ButtonKind::Gold,
                             dirty,
                             PrefAction::FooterApply,
+                            footer_target(ctx, "apply").click("Save"),
                         );
                     }
                 });
@@ -425,11 +457,13 @@ fn spawn_footer_btn(
     kind: ButtonKind,
     enabled: bool,
     action: PrefAction,
+    target: MenuTarget,
 ) {
     let (bg, border, text) = ui_theme::button_colors(kind, enabled);
     let mut btn = parent.spawn((
         Button,
         action,
+        target,
         Node {
             min_width: ctx.px(76.0),
             padding: UiRect::axes(ctx.px(12.0), ctx.px(5.0)),
@@ -467,6 +501,10 @@ fn build_tab_strip(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx) {
                 let mut btn = strip.spawn((
                     Button,
                     PrefAction::SelectTab(tab),
+                    MenuTarget::new(PREFERENCES_ID, tab_target_id(tab))
+                        .in_list("tabs")
+                        .click("Open tab")
+                        .neighbour(Dir::Up, Neighbour::To(TargetId::of(FOOTER, "cancel"))),
                     Node {
                         padding: UiRect::axes(ctx.px(14.0), ctx.px(5.0)),
                         border: UiRect::all(Val::Px(1.0)),
@@ -574,7 +612,9 @@ fn draw_checkbox(
         ..default()
     },));
     if enabled {
-        row.insert((Button, PrefAction::ToggleBool(id)));
+        let target = page_target(TargetId::of("switch", format!("{id:?}")));
+        let target = target.click(if checked { "Turn off" } else { "Turn on" });
+        row.insert((Button, target, PrefAction::ToggleBool(id)));
     }
     row.with_children(|r| {
         let box_border = if !enabled {
@@ -770,6 +810,7 @@ fn draw_slider(
                 if enabled {
                     track.insert((
                         Interaction::None,
+                        page_target(slider_target_id(&id)).adjust(Axis::Across),
                         SliderTrack {
                             id: id.clone(),
                             min,
@@ -882,7 +923,12 @@ fn draw_dropdown(
                 }),
             ));
             if enabled {
-                btn.insert((Button, PrefAction::ToggleDropdown(id.clone())));
+                let target = page_target(TargetId::of("list", format!("{id:?}")));
+                btn.insert((
+                    Button,
+                    target.click("Open list"),
+                    PrefAction::ToggleDropdown(id.clone()),
+                ));
             }
             btn.with_children(|b| {
                 b.spawn((Text::new(cur_label), ctx.tf(11.5), TextColor(text)));
@@ -929,7 +975,17 @@ fn draw_dropdown(
                             }),
                         ));
                         if item_enabled {
-                            row.insert((Button, PrefAction::SelectDropdown(id.clone(), idx)));
+                            let target = MenuTarget::new(
+                                dropdown_window(&id).as_str(),
+                                TargetId::of("choices", idx),
+                            )
+                            .in_list("choices")
+                            .click("Choose");
+                            row.insert((
+                                Button,
+                                if selected { target.first() } else { target },
+                                PrefAction::SelectDropdown(id.clone(), idx),
+                            ));
                         }
                         row.with_child((
                             Text::new(item.clone()),
@@ -2152,6 +2208,7 @@ fn spawn_action_btn(
     if enabled {
         btn.insert((
             Button,
+            page_target(TargetId::of("tool", format!("{action:?}"))),
             PrefAction::Testing(action),
             ui_theme::button_gradient(kind),
         ));
@@ -2190,6 +2247,7 @@ fn build_keybinds_page(
                     let (bg, border, text) = ui_theme::pill_colors(active);
                     let mut pill = pills.spawn((
                         Button,
+                        page_target(TargetId::of("profile", kind.label())).click("Show bindings"),
                         PrefAction::SelectKeyBindProfile(kind),
                         Node {
                             padding: UiRect::axes(ctx.px(10.0), ctx.px(5.0)),
@@ -2211,7 +2269,9 @@ fn build_keybinds_page(
             });
 
             bar.spawn((
-                Text::new("Click Key 1 or Key 2 to bind. Press Escape to cancel."),
+                Text::new(
+                    "Click Key 1 or Key 2 to bind. Press Escape, or Start on a gamepad, to cancel.",
+                ),
                 ctx.tf(11.5),
                 TextColor(ui_theme::TEXT_MUTED),
             ));
@@ -2303,6 +2363,8 @@ fn build_keybinds_page(
                         };
                         keys.spawn((
                             Button,
+                            page_target(TargetId::of("bind", format!("{}/{slot}", row_def.label)))
+                                .click("Bind"),
                             PrefAction::BeginKeyBindCapture { action, slot },
                             Node {
                                 min_width: ctx.px(92.0),
@@ -2328,6 +2390,11 @@ fn build_keybinds_page(
                                 ui_theme::button_colors(ButtonKind::Ghost, true);
                             keys.spawn((
                                 Button,
+                                page_target(TargetId::of(
+                                    "unbind",
+                                    format!("{}/{slot}", row_def.label),
+                                ))
+                                .click("Clear binding"),
                                 PrefAction::ClearKeyBindSlot { action, slot },
                                 Node {
                                     padding: UiRect::axes(ctx.px(5.0), ctx.px(3.5)),
@@ -2357,6 +2424,7 @@ fn build_keybinds_page(
                 let (r_bg, r_border, r_text) = ui_theme::button_colors(ButtonKind::Ghost, true);
                 row.spawn((
                     Button,
+                    page_target(TargetId::of("reset", row_def.label)).click("Reset binding"),
                     PrefAction::ResetKeyBindRow(action),
                     Node {
                         padding: UiRect::axes(ctx.px(7.0), ctx.px(3.5)),
@@ -2437,4 +2505,172 @@ fn build_custom_page(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::window_frame::pad_tests::{assert_all_reached, laid_out};
+    use super::super::model::{KeyBindCapture, PreferencesDraft, start_cancels};
+    use super::super::{above, focus_after_turn, neighbour};
+    use super::*;
+    use crate::addon_runtime::AddonView;
+    use crate::menu_focus::Reported;
+    use tor_vfs::package::{AddonFormat, Affects};
+
+    fn addon(id: &str, enabled: bool) -> AddonView {
+        AddonView {
+            id: id.to_string(),
+            name: format!("Addon {id}"),
+            version: "1".to_string(),
+            author: "Nobody".to_string(),
+            description: "It does nothing.".to_string(),
+            format: AddonFormat::OpenHero,
+            affects: Affects::Cosmetic,
+            enabled,
+            live_reloadable: true,
+            requires_restart: false,
+            restart_required_pending: false,
+            file_count: 1,
+            node_override_count: 0,
+            wem_override_count: 0,
+            notices: Vec::new(),
+        }
+    }
+
+    /// Runs a test with a fresh draft and a settings folder of its own.
+    fn with_state(test: impl FnOnce(&mut PreferencesState)) {
+        let _guard = crate::flash::LIVE_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let name = format!("openhero_prefs_pad_{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::create_dir_all(&dir);
+        let before = std::env::var_os("OPENHERO_SETTINGS");
+        unsafe { std::env::set_var("OPENHERO_SETTINGS", &dir) };
+        let mut state = PreferencesState {
+            draft: Some(PreferencesDraft::capture(
+                &crate::config::new_game(false),
+                &Default::default(),
+                &Default::default(),
+                None,
+            )),
+            ..default()
+        };
+        test(&mut state);
+        match before {
+            Some(v) => unsafe { std::env::set_var("OPENHERO_SETTINGS", v) },
+            None => unsafe { std::env::remove_var("OPENHERO_SETTINGS") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window's inside at its design size.
+    fn drawn(state: &PreferencesState) -> Vec<Reported> {
+        let catalog = AddonCatalog {
+            entries: vec![addon("a", true), addon("b", false), addon("c", true)],
+            ..default()
+        };
+        let size = super::super::DESIGN_BODY;
+        laid_out(size.as_uvec2(), |commands| {
+            let root = spawn_root(commands);
+            commands.entity(root).insert(Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                padding: UiRect::all(Val::Px(8.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            });
+            let menubar = MenubarConfig::default();
+            rebuild(
+                commands,
+                root,
+                state,
+                Some(&catalog),
+                &menubar,
+                None,
+                None,
+                1.0,
+            );
+        })
+    }
+
+    #[test]
+    fn the_dpad_reaches_every_part_of_every_page() {
+        with_state(|state| {
+            for tab in PrefsTab::ALL {
+                let pages = &state.draft.as_ref().unwrap().draft.custom_pages;
+                for item in sidebar_items(tab, pages) {
+                    for kind in KeyBindProfileKind::ALL {
+                        let binds = matches!(item, SidebarItem::KeyBind(_));
+                        if !binds && kind != KeyBindProfileKind::ALL[0] {
+                            continue;
+                        }
+                        (state.tab, state.sidebar) = (tab, item.clone());
+                        state.kb_profile = kind;
+                        let name = format!("{item:?} {kind:?}");
+                        let parts = drawn(state);
+                        let start = assert_all_reached(&name, PREFERENCES_ID, &parts);
+                        assert_eq!(start, Some(sidebar_target_id(&item)), "{name}");
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn an_open_list_and_the_question_are_windows_of_their_own() {
+        with_state(|state| {
+            state.open_dropdown = Some(DropdownId::WindowMode);
+            let window = above(state).unwrap();
+            let parts = drawn(state);
+            let start = assert_all_reached("the list", window.id.as_str(), &parts).unwrap();
+            let snap = &state.draft.as_ref().unwrap().draft;
+            let (chosen, _) = dropdown_options(snap, &DropdownId::WindowMode, None);
+            assert_eq!(start, TargetId::of("choices", chosen));
+
+            state.open_dropdown = None;
+            state.confirm_default = true;
+            let window = above(state).unwrap();
+            assert!(window.keeps_pad);
+            let parts = drawn(state);
+            let start = assert_all_reached("the question", window.id.as_str(), &parts);
+            // The safe answer.
+            assert_eq!(start, Some(TargetId::of("answers", "no")));
+        });
+    }
+
+    #[test]
+    fn start_leaves_a_capture_except_on_the_row_it_belongs_to() {
+        use KeyBindProfileKind::{Gamepad, KeyboardMouse};
+        for (profile, action, cancels) in [
+            (Gamepad, input::Action::Jump, true),
+            (Gamepad, input::Action::Menu, false),
+            (KeyboardMouse, input::Action::Jump, true),
+            (KeyboardMouse, input::Action::Menu, true),
+        ] {
+            let capture = KeyBindCapture {
+                profile,
+                action,
+                slot: 0,
+            };
+            assert_eq!(start_cancels(&capture), cancels, "{profile:?} {action:?}");
+        }
+    }
+
+    #[test]
+    fn the_bumpers_stop_at_the_ends_and_keep_the_focus_in_its_part() {
+        let tabs = PrefsTab::ALL;
+        assert_eq!(neighbour(&tabs, &tabs[0], 1), Some(tabs[1]));
+        assert_eq!(neighbour(&tabs, &tabs[0], -1), None);
+        assert_eq!(neighbour(&tabs, &tabs[2], 1), None);
+        let page = SidebarItem::Game(GameCategory::Sound);
+        let after = |id: &TargetId| focus_after_turn(id.as_str(), tabs[0], &page);
+        let old = sidebar_target_id(&SidebarItem::Game(GameCategory::Graphics));
+        assert_eq!(after(&old), Some(sidebar_target_id(&page)));
+        assert_eq!(after(&tab_target_id(tabs[1])), Some(tab_target_id(tabs[0])));
+        assert_eq!(after(&TargetId::of("switch", "Bloom")), None);
+    }
 }

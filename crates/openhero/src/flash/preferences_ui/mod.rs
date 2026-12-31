@@ -19,7 +19,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::input::ButtonState;
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::input::mouse::MouseScrollUnit;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use flash_hud::Value;
@@ -30,20 +30,23 @@ use viewer::display::Display;
 
 use crate::Game;
 use crate::addon_runtime::{AddonCatalog, AddonRescanRequest, AddonToggleRequest};
+use crate::menu_focus::{Layer, MenuAct, MenuHand, MenuTarget, OpenWindow, TargetId, WindowTraits};
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::flytext_ui::FlytextState;
 use super::menubar_ui::{self, MenubarState};
 use super::render::GameUiFont;
-use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
+use super::window_frame::{
+    FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, scrolled_into_view,
+};
 use super::{Overlay, SavedProfiles, inventory_ui, sheet_ui};
 use addons_page::{AddonAction, AddonsPageState};
 use model::{
     FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PreferencesDraft,
     PreferencesSnapshot, PrefsTab, SidebarItem, assign_keybind, build_resolution_choices,
     capture_key_binding, capture_mouse_binding, capture_pad_chord, clear_keybind_slot,
-    dispatch_custom_option_change, reset_action_to_default, sidebar_items, window_mode_from_name,
-    window_mode_name,
+    dispatch_custom_option_change, reset_action_to_default, sidebar_items, start_cancels,
+    window_mode_from_name, window_mode_name,
 };
 
 /// Custom Flash menu ID for the Preferences window.
@@ -54,6 +57,64 @@ const MIN_BODY: Vec2 = Vec2::new(520.0, 340.0);
 const SCROLL_STEP_PX: f32 = 34.0;
 /// A scroll position past the end of any page. The layout stops at the end.
 const SCROLL_END: f32 = 100_000.0;
+
+// ---------------------------------------------------------------------------
+// The parts of the window for the shared menu focus
+// ---------------------------------------------------------------------------
+
+/// A control of the open page. All of them are in one list, so the D-pad goes
+/// through the whole page, also the rows out of view, before it leaves it.
+pub(super) fn page_target(id: TargetId) -> MenuTarget {
+    MenuTarget::new(PREFERENCES_ID, id).in_list("page")
+}
+
+pub(super) fn sidebar_target_id(item: &SidebarItem) -> TargetId {
+    TargetId::of("sidebar", format!("{item:?}"))
+}
+
+pub(super) fn tab_target_id(tab: PrefsTab) -> TargetId {
+    TargetId::of("tabs", tab.label())
+}
+
+pub(super) fn slider_target_id(id: &SliderId) -> TargetId {
+    TargetId::of("slider", format!("{id:?}"))
+}
+
+/// An open drop-down list is a window of its own.
+pub(super) fn dropdown_window(id: &DropdownId) -> String {
+    format!("{PREFERENCES_ID}/{id:?}")
+}
+
+/// So is the question whether the page should be reset.
+pub(super) fn default_question() -> String {
+    format!("{PREFERENCES_ID}/default")
+}
+
+/// What is open above the page. Only one of the two can be open.
+fn above(state: &PreferencesState) -> Option<OpenWindow> {
+    if state.confirm_default {
+        return Some(OpenWindow::question(&default_question()));
+    }
+    let id = state.open_dropdown.as_ref()?;
+    Some(OpenWindow::new(&dropdown_window(id)).layer(Layer::List))
+}
+
+/// The entry `by` places after `now`, or `None` at the end of the list.
+fn neighbour<T: PartialEq + Clone>(all: &[T], now: &T, by: i32) -> Option<T> {
+    let at = all.iter().position(|x| x == now)?;
+    all.get(at.checked_add_signed(by as isize)?).cloned()
+}
+
+/// Where the focus goes when another page opens. A focus in the sidebar or on
+/// the tabs stays there, on the entry that is open now. In the page itself the
+/// focus goes to where it was on that page before.
+fn focus_after_turn(focused: &str, tab: PrefsTab, sidebar: &SidebarItem) -> Option<TargetId> {
+    match focused.split_once('/')?.0 {
+        "sidebar" => Some(sidebar_target_id(sidebar)),
+        "tabs" => Some(tab_target_id(tab)),
+        _ => None,
+    }
+}
 
 static ADDONS_TAB_WANTED: AtomicBool = AtomicBool::new(false);
 
@@ -413,9 +474,12 @@ pub(super) struct PrefsEnv<'w, 's> {
     pub font: Option<Res<'w, GameUiFont>>,
     pub bold: Option<Res<'w, super::render::GameUiFontBold>>,
     pub keys: Res<'w, ButtonInput<KeyCode>>,
+    /// The real mouse, for a capture of its buttons only.
     pub mouse: Res<'w, ButtonInput<MouseButton>>,
-    pub wheel: Res<'w, AccumulatedMouseScroll>,
+    pub hand: MenuHand<'w, 's>,
+    pub menus: FrameMenus<'w, 's>,
     pub windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    /// The gamepads themselves, for a capture of their buttons only.
     pub gamepads: Query<'w, 's, &'static Gamepad>,
     pub rust_frames: ResMut<'w, RustWindowFrames>,
 }
@@ -475,8 +539,10 @@ pub(super) struct PrefsQueries<'w, 's> {
     pub mb_toggles: Query<
         'w,
         's,
-        (&'static Interaction, &'static menubar_ui::CategoryToggle),
-        Changed<Interaction>,
+        (
+            Ref<'static, Interaction>,
+            &'static menubar_ui::CategoryToggle,
+        ),
     >,
     pub mb_hide_btns: Query<
         'w,
@@ -549,6 +615,8 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         overlay.prefs_open = false;
         env.game.flash_prefs_open = false;
         q.typed.clear();
+        env.menus.set_above(PREFERENCES_ID, None);
+        env.menus.clear();
         if let Some(root) = env.state.root.take() {
             commands.entity(root).despawn();
             env.state.last_place_scale = None;
@@ -616,6 +684,8 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         env.state.was_hidden = true;
         overlay.prefs_typing = false;
         q.typed.clear();
+        env.menus.set_above(PREFERENCES_ID, None);
+        env.menus.clear();
         return;
     };
 
@@ -677,6 +747,10 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                 break;
             }
         }
+
+        // A gamepad has no Escape key, so its Start button leaves the capture.
+        let start = |pad: &Gamepad| pad.just_pressed(GamepadButton::Start);
+        cancelled |= start_cancels(&capture) && env.gamepads.iter().any(start);
 
         if !cancelled
             && captured_binding.is_none()
@@ -747,12 +821,52 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         q.typed.clear();
     }
 
+    // The gamepad's buttons that are not clicks. None arrive during a capture.
+    let mut pref_actions = Vec::new();
+    for press in env.menus.presses(PREFERENCES_ID) {
+        let in_page = press.is_for(PREFERENCES_ID);
+        match press.act {
+            // The list or the question. The window itself closes as with the
+            // Escape key.
+            MenuAct::Close if !in_page => {
+                env.state.open_dropdown = None;
+                env.state.confirm_default = false;
+                force_rebuild = true;
+            }
+            MenuAct::LeaveText => {
+                env.state.addons.typing = false;
+                force_rebuild = true;
+            }
+            MenuAct::Tab(by) if in_page => {
+                let pages = env.state.draft.as_ref().map(|d| &d.draft.custom_pages);
+                let items = sidebar_items(env.state.tab, pages.map_or(&[][..], |p| p));
+                let next = neighbour(&items, &env.state.sidebar, by);
+                pref_actions.extend(next.map(PrefAction::SelectSidebar));
+            }
+            MenuAct::Page(by) if in_page => {
+                let next = neighbour(&PrefsTab::ALL, &env.state.tab, by);
+                pref_actions.extend(next.map(PrefAction::SelectTab));
+            }
+            MenuAct::Adjust(dir) => {
+                let track = q
+                    .slider_tracks
+                    .iter()
+                    .find(|(_, track, ..)| Some(slider_target_id(&track.id)) == press.target);
+                pref_actions.extend(
+                    track.map(|(_, t, ..)| PrefAction::StepSlider(t.id.clone(), dir.sign() as f32)),
+                );
+            }
+            _ => {}
+        }
+    }
+
     // 2. Embedded Menubar Customizer interactions.
     if env.state.sidebar == SidebarItem::Feature(FeatureCategory::Menubar) {
         if menubar_ui::update_embedded(
             &mut commands,
             &mut env.menubar,
-            &env.mouse,
+            &env.hand,
+            &env.menus,
             &env.windows,
             &mut q.ghost_q,
             &q.mb_toggles,
@@ -780,7 +894,10 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     let focus_search_clicked = addon_actions
         .iter()
         .any(|a| matches!(a, AddonAction::FocusSearch));
-    if env.mouse.just_pressed(MouseButton::Left) && !focus_search_clicked {
+    if env.hand.just_pressed(MouseButton::Left)
+        && !focus_search_clicked
+        && !env.menus.keyboard_open()
+    {
         env.state.addons.typing = false;
     }
     for action in addon_actions {
@@ -797,10 +914,10 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     }
 
     // 4. Slider track drag / click.
-    if !env.mouse.pressed(MouseButton::Left) {
+    if !env.hand.pressed(MouseButton::Left) {
         env.state.active_slider = None;
     }
-    if env.mouse.just_pressed(MouseButton::Left) {
+    if env.hand.just_pressed(MouseButton::Left) {
         for (inter, track, _, _) in &q.slider_tracks {
             if *inter == Interaction::Pressed {
                 env.state.active_slider = Some(track.id.clone());
@@ -809,8 +926,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         }
     }
     if let Some(active_id) = env.state.active_slider.clone()
-        && let Ok(win) = env.windows.single()
-        && let Some(cursor) = win.physical_cursor_position()
+        && let Some(cursor) = env.hand.cursor_physical()
     {
         for (_, track, computed, transform) in &q.slider_tracks {
             if track.id != active_id {
@@ -841,13 +957,15 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     }
 
     // 5. Preferences buttons & controls.
-    let mut pref_actions = Vec::new();
     for (inter, action) in &q.pref_btns {
         if *inter == Interaction::Pressed {
             pref_actions.push(action.clone());
         }
     }
 
+    let focused = env.menus.focused(PREFERENCES_ID);
+    let focused = focused.map(|id| id.as_str().to_string());
+    let page_before = (env.state.tab, env.state.sidebar.clone());
     for action in pref_actions {
         let sound = match &action {
             PrefAction::SelectTab(_) | PrefAction::SelectSidebar(_) => {
@@ -1062,16 +1180,31 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
 
     overlay.prefs_typing = env.state.addons.typing || env.state.capture.is_some();
 
-    // 6. Scroll wheel on hovered scroll container (sidebar or right content pane).
-    if env.wheel.delta.y != 0.0
-        && let Ok(win) = env.windows.single()
-        && let Some(cursor) = win.physical_cursor_position()
+    if page_before != (env.state.tab, env.state.sidebar.clone())
+        && let Some(id) =
+            focused.and_then(|id| focus_after_turn(&id, env.state.tab, &env.state.sidebar))
     {
-        let delta_px = match env.wheel.unit {
-            MouseScrollUnit::Pixel => env.wheel.delta.y / ui,
-            MouseScrollUnit::Line => env.wheel.delta.y * SCROLL_STEP_PX * scale,
+        env.menus.go_to(PREFERENCES_ID, id);
+    }
+
+    // 6. Scroll wheel on hovered scroll container (sidebar or right content pane).
+    let wheel = env.hand.scroll();
+    if wheel.delta.y != 0.0
+        && let Some(cursor) = env.hand.cursor_physical()
+    {
+        let delta_px = match wheel.unit {
+            MouseScrollUnit::Pixel => wheel.delta.y / ui,
+            MouseScrollUnit::Line => wheel.delta.y * SCROLL_STEP_PX * scale,
         };
-        if let Ok((mut scroll, computed, transform)) = q.sidebar_scroll_q.single_mut()
+        // Some pages have only text. The right stick scrolls those while the
+        // focus is in a sidebar that has nothing to scroll.
+        let fits = |node: &ComputedNode| node.content_size().y <= node.size().y;
+        let from_sidebar = env.menus.is_pad()
+            && q.sidebar_scroll_q
+                .single()
+                .is_ok_and(|(_, node, at)| node.contains_point(*at, cursor) && fits(node));
+        if !from_sidebar
+            && let Ok((mut scroll, computed, transform)) = q.sidebar_scroll_q.single_mut()
             && computed.contains_point(*transform, cursor)
         {
             let max_scroll = ((computed.content_size().y - computed.size().y)
@@ -1080,7 +1213,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             scroll.y = (scroll.y.min(max_scroll) - delta_px).clamp(0.0, max_scroll);
             env.state.sidebar_scroll_y = scroll.y;
         } else if let Ok((mut scroll, computed, transform)) = q.scroll_q.single_mut()
-            && computed.contains_point(*transform, cursor)
+            && (from_sidebar || computed.contains_point(*transform, cursor))
         {
             let max_scroll = ((computed.content_size().y - computed.size().y)
                 * computed.inverse_scale_factor())
@@ -1089,6 +1222,27 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
             env.state.scroll_y = scroll.y;
         }
     }
+
+    for (target, by) in env.menus.into_view(PREFERENCES_ID) {
+        if target.as_str().starts_with("sidebar/") {
+            if let Ok((mut scroll, node, _)) = q.sidebar_scroll_q.single_mut() {
+                scroll.y = scrolled_into_view(scroll.y, by.y, node);
+                env.state.sidebar_scroll_y = scroll.y;
+            }
+        } else if let Ok((mut scroll, node, _)) = q.scroll_q.single_mut() {
+            scroll.y = scrolled_into_view(scroll.y, by.y, node);
+            env.state.scroll_y = scroll.y;
+        }
+    }
+
+    env.menus.set_above(PREFERENCES_ID, above(&env.state));
+    let traits = WindowTraits {
+        page: Some(format!("{:?}", env.state.sidebar).into()),
+        own_stick: false,
+        has_tabs: true,
+        has_pages: true,
+    };
+    env.menus.set_traits(PREFERENCES_ID, traits);
 
     // 7. Rebuild UI only when state, layout, or catalog changes.
     let fp = compute_fingerprint(

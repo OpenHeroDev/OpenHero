@@ -1015,6 +1015,16 @@ const TARGETING_INTERFACE_ROWS: &[KeyBindRowDef] = &[
     kb_row("World Map", Action::Map),
     kb_row("Inventory", Action::Inventory),
     kb_row("Hide / Show HUD", Action::ToggleHud),
+    kb_row("Character Sheet", Action::CharacterSheet),
+    kb_row("Abilities", Action::Abilities),
+    kb_row("Mission Log", Action::MissionLog),
+    kb_row("Companions", Action::Companions),
+    kb_row("Mail", Action::Mail),
+    kb_row("Codex", Action::Codex),
+    kb_row("Collections", Action::Collections),
+    kb_row("Crew Skills", Action::CrewSkills),
+    kb_row("Preferences", Action::Preferences),
+    kb_row("Window Ring", Action::WindowRing),
 ];
 
 pub(crate) fn keybind_rows(cat: KeyBindCategory) -> &'static [KeyBindRowDef] {
@@ -1227,6 +1237,12 @@ pub(crate) fn capture_pad_binding(button: GamepadButton, when: Modifiers) -> Opt
         source: Source::Pad(pad),
         when,
     })
+}
+
+/// Whether the Start button leaves this capture. On the gamepad's Game Menu row
+/// it is bound instead, because that is the row it belongs to.
+pub(crate) fn start_cancels(capture: &KeyBindCapture) -> bool {
+    capture.profile == KeyBindProfileKind::KeyboardMouse || capture.action != Action::Menu
 }
 
 /// Converts a gamepad press into a binding of `profile`. `held` is every

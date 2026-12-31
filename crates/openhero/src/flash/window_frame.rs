@@ -18,6 +18,10 @@ use bevy::ui::FocusPolicy;
 use bevy::window::PrimaryWindow;
 
 use super::GameUiFontBold;
+use crate::menu_focus::{
+    Layer, MenuFocus, MenuHand, MenuPointer, MenuPress, MenuScroll, MenuTarget, MenuTargets,
+    MenuWindows, OpenWindow, ScrollBy, TargetId, TargetKey, WindowTraits,
+};
 
 // ---------------------------------------------------------------------------
 // Archive paths and embedded SWF bitmap IDs
@@ -613,6 +617,134 @@ pub(crate) fn bevy_button_rollover_sound(
     }
 }
 
+/// The close button of a frame, for the menu focus. The title bar beside it is
+/// no target, because only the mouse moves a window.
+fn close_target(id: &str) -> MenuTarget {
+    MenuTarget::new(id, "close")
+        .in_list("frame")
+        .click("Close window")
+}
+
+/// The shared menu focus, as a window inside one of these frames uses it. A
+/// drop-down list or a question of the window is a window of its own, and its
+/// name begins with the window's name and a slash.
+#[derive(SystemParam)]
+pub(crate) struct FrameMenus<'w, 's> {
+    windows: Option<ResMut<'w, MenuWindows>>,
+    targets: Option<ResMut<'w, MenuTargets>>,
+    focus: Option<ResMut<'w, MenuFocus>>,
+    pointer: Option<Res<'w, MenuPointer>>,
+    presses: MessageReader<'w, 's, MenuPress>,
+    scrolls: MessageReader<'w, 's, MenuScroll>,
+    /// The list or question that each window has open.
+    above: Local<'s, HashMap<&'static str, String>>,
+}
+
+/// Whether `name` is `window` or a list or question of it.
+fn belongs_to(name: &str, window: &str) -> bool {
+    name.strip_prefix(window)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+impl FrameMenus<'_, '_> {
+    /// Reports the one list or question that is open above `window`, and takes
+    /// back the one before it.
+    pub(crate) fn set_above(&mut self, window: &'static str, now: Option<OpenWindow>) {
+        let Some(windows) = self.windows.as_deref_mut() else {
+            return;
+        };
+        let name = now.as_ref().map(|w| w.id.as_str().to_string());
+        if self.above.get(window) != name.as_ref()
+            && let Some(old) = self.above.remove(window)
+        {
+            windows.close(&old);
+        }
+        if let (Some(now), Some(name)) = (now, name) {
+            windows.open(now);
+            self.above.insert(window, name);
+        }
+    }
+
+    /// The presses of this frame for `window` and what is open above it.
+    pub(crate) fn presses(&mut self, window: &str) -> Vec<MenuPress> {
+        let mine = |p: &&MenuPress| {
+            let name = p.window.as_ref().map(|w| w.as_str());
+            name.is_some_and(|name| belongs_to(name, window))
+        };
+        self.presses.read().filter(mine).cloned().collect()
+    }
+
+    /// How far the content of `window` has to move for a target to be in
+    /// view, in physical pixels. A positive `y` lowers the scroll position.
+    pub(crate) fn into_view(&mut self, window: &str) -> Vec<(TargetId, Vec2)> {
+        self.scrolls
+            .read()
+            .filter(|s| belongs_to(s.window.as_str(), window))
+            .filter_map(|s| match &s.by {
+                ScrollBy::IntoView { target, by } => Some((target.clone(), *by)),
+                ScrollBy::Row { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Forgets what arrived for a window that is not open.
+    pub(crate) fn clear(&mut self) {
+        self.presses.clear();
+        self.scrolls.clear();
+    }
+
+    /// Whether the gamepad has the pointer.
+    pub(crate) fn is_pad(&self) -> bool {
+        self.pointer.as_deref().is_some_and(MenuPointer::is_pad)
+    }
+
+    /// Whether B has just put a carried item back.
+    pub(crate) fn was_cancelled(&self) -> bool {
+        self.pointer
+            .as_deref()
+            .is_some_and(MenuPointer::was_cancelled)
+    }
+
+    /// Whether the on-screen keyboard is up. Its clicks must not end the
+    /// typing they are for.
+    pub(crate) fn keyboard_open(&self) -> bool {
+        let top = self.windows.as_deref().and_then(MenuWindows::top);
+        top.is_some_and(|w| w.layer == Layer::Keyboard)
+    }
+
+    /// The target of `window` that has the focus of a gamepad.
+    pub(crate) fn focused(&self, window: &str) -> Option<&TargetId> {
+        let target = self.focus.as_deref().filter(|_| self.is_pad())?.target()?;
+        (target.window == *window).then_some(&target.id)
+    }
+
+    /// Moves the focus of a gamepad to a target of `window`.
+    pub(crate) fn go_to(&mut self, window: &str, id: TargetId) {
+        if self.is_pad()
+            && let Some(focus) = self.focus.as_deref_mut()
+        {
+            focus.go_to(TargetKey {
+                window: window.into(),
+                id,
+            });
+        }
+    }
+
+    pub(crate) fn set_traits(&mut self, window: &str, traits: WindowTraits) {
+        if let Some(targets) = self.targets.as_deref_mut() {
+            targets.set_traits(window, traits);
+        }
+    }
+}
+
+/// Where a scrolled node has to stand for a target to be in view. `by` is the
+/// distance of [`FrameMenus::into_view`].
+pub(crate) fn scrolled_into_view(now: f32, by: f32, node: &ComputedNode) -> f32 {
+    let scale = node.inverse_scale_factor();
+    let most = ((node.content_size().y - node.size().y) * scale).max(0.0);
+    (now.min(most) - by * scale).clamp(0.0, most)
+}
+
 /// Spawns, updates, and despawns pure-Rust window frame entities, and handles
 /// close-button interactions, header dragging, focus-on-click, and stage clamping.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -626,7 +758,7 @@ pub(crate) fn sync_rust_window_frames(
     font: Option<Res<GameUiFontBold>>,
     ui_scale: Res<UiScale>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    hand: MenuHand,
     mut roots: Query<(
         Entity,
         &RustFrameRoot,
@@ -655,7 +787,7 @@ pub(crate) fn sync_rust_window_frames(
         .single()
         .map(|w| Vec2::new(w.width().max(1.0), w.height().max(1.0)))
         .unwrap_or(Vec2::new(1920.0, 1080.0));
-    let cursor = windows.single().ok().and_then(|w| w.cursor_position());
+    let cursor = hand.cursor_logical();
     let hud_hidden = overlay.as_ref().is_some_and(|o| !o.shown);
     let modal_open = overlay.as_ref().is_some_and(|o| o.modal_open());
     let is_visible_id = |id: &str| !hud_hidden && (!modal_open || id == "openhero_escape");
@@ -695,7 +827,7 @@ pub(crate) fn sync_rust_window_frames(
 
     // Handle active header drag.
     if let Some(drag) = frames.dragging.clone() {
-        if mouse.pressed(MouseButton::Left) {
+        if hand.pressed(MouseButton::Left) {
             if let Some(cur) = cursor {
                 let target = cur - drag.grab_offset;
                 frames.set_position(&drag.id, target.x, target.y, stage);
@@ -711,14 +843,14 @@ pub(crate) fn sync_rust_window_frames(
     // Handle focus-on-click (including clicks on Bevy content widgets) and drag-start.
     let mut focus_target: Option<String> = None;
     if !hud_hidden {
-        if mouse.just_pressed(MouseButton::Left)
+        if hand.just_pressed(MouseButton::Left)
             && let Some(cur) = cursor
             && let Some(top_id) = frames.topmost_at_visible(cur, modal_open).map(str::to_string)
             && is_visible_id(&top_id)
         {
             focus_target = Some(top_id);
         }
-        if frames.dragging.is_none() && mouse.just_pressed(MouseButton::Left) {
+        if frames.dragging.is_none() && hand.just_pressed(MouseButton::Left) {
             for (_, dz, _, interaction) in &drag_zones {
                 if *interaction == Interaction::Pressed
                     && is_visible_id(&dz.id)
@@ -757,7 +889,7 @@ pub(crate) fn sync_rust_window_frames(
         }
         let clicked = *interaction == Interaction::Hovered
             && btn.prev == Interaction::Pressed
-            && !mouse.pressed(MouseButton::Left);
+            && !hand.pressed(MouseButton::Left);
         let pressed_now =
             *interaction == Interaction::Pressed && btn.prev != Interaction::Pressed;
         if pressed_now {
@@ -1092,6 +1224,7 @@ fn spawn_frame(
                 },
                 FocusPolicy::Block,
                 Interaction::default(),
+                close_target(&spec.id),
             ))
             .with_children(|bp| {
                 let frame_off = (36.0 - 26.7) * 0.5 * inv_ui;
@@ -1640,6 +1773,209 @@ fn inflate_zlib(zlib: &[u8], limit: usize) -> Result<Vec<u8>, String> {
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
+
+/// Tests of a window with a gamepad, on the layout that Bevy makes of its
+/// nodes.
+#[cfg(test)]
+pub(crate) mod pad_tests {
+    use std::collections::HashSet;
+
+    use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+    use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+    use bevy::ui::{CalculatedClip, IsDefaultUiCamera, UiGlobalTransform};
+
+    use super::*;
+    use crate::menu_focus::{Dir, MenuFocusPlugin, Reported};
+
+    /// Lays the nodes out that `draw` spawns, on a screen of `size` pixels,
+    /// and gives the targets among them.
+    pub(crate) fn laid_out(size: UVec2, draw: impl FnOnce(&mut Commands)) -> Vec<Reported> {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            bevy::input::InputPlugin,
+            ImagePlugin::default(),
+            bevy::image::TextureAtlasPlugin,
+            bevy::text::TextPlugin,
+            bevy::ui::UiPlugin,
+        ));
+        app.world_mut().spawn((
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: size,
+                        scale_factor: 1.0,
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+            IsDefaultUiCamera,
+        ));
+        // The font arrives as an asset, so the text has its size a little
+        // later than its node.
+        app.update();
+        draw(&mut app.world_mut().commands());
+        app.world_mut().flush();
+        for _ in 0..4 {
+            app.update();
+        }
+        let world = app.world_mut();
+        world
+            .query::<(
+                &MenuTarget,
+                &ComputedNode,
+                &UiGlobalTransform,
+                Option<&CalculatedClip>,
+            )>()
+            .iter(world)
+            .map(|(target, node, at, clip)| Reported {
+                target: target.clone(),
+                rect: Rect::from_center_size(at.translation, node.size()),
+                clip: clip.map(|c| c.clip),
+            })
+            .collect()
+    }
+
+    /// The parts of one window. Each has a name of its own and a size.
+    pub(crate) fn parts_of(parts: &[Reported], window: &str) -> Vec<Reported> {
+        let mine = |p: &&Reported| p.target.key.window == *window;
+        let mine: Vec<Reported> = parts.iter().filter(mine).cloned().collect();
+        let mut seen = HashSet::new();
+        for part in &mine {
+            let key = &part.target.key;
+            assert!(seen.insert(key.clone()), "there are two of {key:?}");
+            assert!(part.rect.size().min_element() > 0.0, "{key:?} has no size");
+        }
+        mine
+    }
+
+    /// The menu focus with one gamepad and one window.
+    pub(crate) struct Pad {
+        app: App,
+        pad: Entity,
+        window: String,
+    }
+
+    impl Pad {
+        pub(crate) fn new(window: &str, parts: Vec<Reported>) -> Self {
+            let mut app = App::new();
+            app.init_resource::<AccumulatedMouseMotion>()
+                .init_resource::<AccumulatedMouseScroll>()
+                .init_resource::<ButtonInput<MouseButton>>()
+                .init_resource::<Time<Real>>()
+                .add_plugins(MenuFocusPlugin);
+            let pad = app.world_mut().spawn(Gamepad::default()).id();
+            let world = app.world_mut();
+            world
+                .resource_mut::<MenuWindows>()
+                .open(OpenWindow::new(window));
+            world.resource_mut::<MenuTargets>().report(window, parts);
+            let window = window.to_string();
+            let mut pad = Self { app, pad, window };
+            // The first press only wakes the focus. This button does nothing.
+            pad.tap(GamepadButton::Select);
+            pad
+        }
+
+        pub(crate) fn tap(&mut self, button: GamepadButton) {
+            for down in [true, false] {
+                let mut pad = self.app.world_mut().get_mut::<Gamepad>(self.pad).unwrap();
+                let buttons = pad.digital_mut();
+                buttons.clear();
+                if down {
+                    buttons.press(button);
+                } else {
+                    buttons.release(button);
+                }
+                self.app.update();
+            }
+            let mut pad = self.app.world_mut().get_mut::<Gamepad>(self.pad).unwrap();
+            pad.digital_mut().clear();
+        }
+
+        pub(crate) fn at(&self) -> Option<TargetId> {
+            let focus = self.app.world().resource::<MenuFocus>();
+            focus.target().map(|t| t.id.clone())
+        }
+
+        /// Where a direction leads from a target.
+        pub(crate) fn go(&mut self, id: &TargetId, dir: Dir) -> Option<TargetId> {
+            let key = TargetKey {
+                window: self.window.as_str().into(),
+                id: id.clone(),
+            };
+            self.app.world_mut().resource_mut::<MenuFocus>().go_to(key);
+            self.tap(match dir {
+                Dir::Up => GamepadButton::DPadUp,
+                Dir::Down => GamepadButton::DPadDown,
+                Dir::Left => GamepadButton::DPadLeft,
+                Dir::Right => GamepadButton::DPadRight,
+            });
+            self.at()
+        }
+    }
+
+    /// Fails unless the D-pad reaches every part of a window from the place
+    /// where the focus starts. Gives that place.
+    pub(crate) fn assert_all_reached(
+        name: &str,
+        window: &str,
+        parts: &[Reported],
+    ) -> Option<TargetId> {
+        let mine = parts_of(parts, window);
+        let all: HashSet<TargetId> = mine.iter().map(|p| p.target.key.id.clone()).collect();
+        let mut pad = Pad::new(window, mine);
+        let start = pad.at();
+        let mut seen: HashSet<TargetId> = start.iter().cloned().collect();
+        let mut open: Vec<TargetId> = start.iter().cloned().collect();
+        while let Some(id) = open.pop() {
+            for dir in Dir::ALL {
+                if let Some(next) = pad.go(&id, dir)
+                    && seen.insert(next.clone())
+                {
+                    open.push(next);
+                }
+            }
+        }
+        let missed: Vec<&TargetId> = all.difference(&seen).collect();
+        assert!(missed.is_empty(), "{name}: the D-pad misses {missed:?}");
+        start
+    }
+
+    #[test]
+    fn a_list_or_question_belongs_to_its_window() {
+        assert!(belongs_to("openhero_preferences", "openhero_preferences"));
+        assert!(belongs_to(
+            "openhero_preferences/Resolution",
+            "openhero_preferences"
+        ));
+        assert!(!belongs_to(
+            "openhero_preferences_2",
+            "openhero_preferences"
+        ));
+        assert!(!belongs_to("openhero_load_game", "openhero_save_game"));
+    }
+
+    #[test]
+    fn a_frame_has_a_target_on_its_close_button() {
+        let spec = RustFrameSpec {
+            width: 600.0,
+            height: 400.0,
+            ..crate::flash::preferences_ui::frame_spec(None)
+        };
+        let parts = laid_out(UVec2::new(1280, 720), |commands| {
+            let art = RustWindowArt::default();
+            let seen = Visibility::Inherited;
+            spawn_frame(commands, &spec, [100.0, 50.0], 1, seen, &art, None, 1.0);
+        });
+        let parts = parts_of(&parts, &spec.id);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].target.key.id, TargetId::from("close"));
+        assert_eq!(parts[0].rect.size(), Vec2::splat(36.0));
+    }
+}
 
 #[cfg(test)]
 mod tests {
