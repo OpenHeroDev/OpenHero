@@ -323,3 +323,34 @@ This document lists what is still missing, unproven or unchecked after the fixes
 `itm.npc.invisible.saber_red` (ranged main hand, 1 records):
 
 - `npc.alliance.legacy_reborn.story.darth_jadus`
+
+## Issues 237 to 249
+
+These are the gaps that remain after the fixes of 31 December 2026. Nobody has checked the fixes in the game yet.
+
+### Not fixed
+
+- **Cruiser at the bridge window (247).** The ship that belongs outside the bridge window of the Esseles is not drawn. Its start state is "departed", and no script, conversation or mission that was searched makes it arrive. The window should show only stars.
+- **Exterior shot in the lounge (244).** The talk with Ambassador Asara has a shot of the ship from outside. OpenHero still places it inside the lounge. SWTOR's rule for placing it is only partly known.
+- **Second hyperspace effect (244).** One effect aims at `fx_target_hyperspace`. No room of the area has an object with that name, so the effect does not play.
+- **Effect pieces of placeables (244).** Some placeables consist only of effects, such as the battle behind the ship. They have no body in scenes.
+- **Second Mandalorian group (246).** The group `enc_ironfist_guards` still stands on the bridge from the start. No script or mission that was read names it.
+
+### Partly covered
+
+- **Voices (243).** The radio distortion is an approximation. The meaning of some tremolo and flanger settings is inferred. A helmet that is hidden or shown during a line changes the voice from the next line on. A companion's voice does not follow the helmet the player gave them.
+- **Sounds (248).** An interface event's own later stop is not followed. Volume changes that do not go down to silence are not applied.
+- **Ships in effects (244).** Only the finest model is drawn. A model whose color changes as it plays keeps the simple material. See-through materials and model particles keep the old path as well.
+- **Move points (238).** Characters that can fight do not walk to them. The Padawans run at 5.5 m per second, which is inferred. They have 5 seconds and disappear after about 27 m, before they reach their points.
+- **Hidden enemy groups (246).** A group that only a mission or conversation script brings is shown from the start. The choice of the 14 events that count as something the player does is inferred.
+- **Hidden placeables (246).** Their lamps stay lit. A script that names a placeable's spawner does not reach the placeable.
+- **Room light (247).** Lifts and other moving placeables have no room light of their own.
+- **Sky models (239).** See-through, unlit and `Rock` models stay flat.
+
+### Inferred rules
+
+- The enemies with the lowest level in a flashpoint's spawner are the ones for story mode (245).
+- A room that calls itself outdoor, has no sun and has a doorway or a list of visible rooms only has a window (247).
+- A room lighting scheme with three colors ignores its ramp texture (247). 156 schemes change with this, and most get darker. The lit side goes from 1.0 to 0.75.
+- The zoom values for each weapon come from a calculation (241).
+- The place where a blade starts is measured on a circle of 13.5 mm (240).
