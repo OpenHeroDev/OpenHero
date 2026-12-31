@@ -163,6 +163,20 @@ fn is_covered(target: &LiveTarget, windows: &[OpenWindow]) -> bool {
         .any(|r| r.contains(target.point()))
 }
 
+/// Whether an OpenHero window hides a part of the movie. The movie is always
+/// drawn below those windows, so its part cannot be clicked there. A target of
+/// an OpenHero window is no such part, because its window can come to the
+/// front. Only OpenHero's windows have a `rect`.
+pub(super) fn is_buried(target: &LiveTarget, windows: &[OpenWindow]) -> bool {
+    let own = windows.iter().find(|w| w.id == target.key.window);
+    own.is_some_and(|w| w.rect.is_none())
+        && target.entity.is_none()
+        && windows
+            .iter()
+            .filter_map(|w| w.rect)
+            .any(|r| r.contains(target.point()))
+}
+
 /// The windows the focus may go to.
 fn reachable<'a>(windows: &'a [OpenWindow], carrying: bool) -> Vec<&'a WindowId> {
     let floor = modal_floor(windows);
@@ -184,7 +198,10 @@ pub(super) fn next(from: &Origin, dir: Dir, scope: &Scope) -> Step {
     let targets = scope.targets;
     let own_window = |t: &LiveTarget| t.key.window == from.key.window;
     let free = |t: &LiveTarget| {
-        t.key != *from.key && !t.marks.ignored && (scope.carrying || !t.marks.drop_only)
+        t.key != *from.key
+            && !t.marks.ignored
+            && (scope.carrying || !t.marks.drop_only)
+            && !is_buried(t, scope.windows)
     };
     match &from.neighbour {
         Neighbour::Stop => return Step::Stay,

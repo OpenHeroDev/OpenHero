@@ -129,7 +129,6 @@ pub(super) fn row(page: Page, row: &Row, first: bool) -> MenuTarget {
 }
 
 /// What the list of options (Y) can do with a row.
-// The shared list of options uses this once it exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RowOption {
     /// Uses an ability, by its number.

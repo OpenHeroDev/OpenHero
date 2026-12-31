@@ -651,11 +651,6 @@ impl HudThread {
             .unwrap_or_default()
     }
 
-    /// The generation of the newest list of parts, read without a lock.
-    pub fn parts_generation(&self) -> u64 {
-        self.focus.generation.load(Ordering::Acquire)
-    }
-
     /// Whether the last mouse position hit a visible Flash HUD element.
     pub fn cursor_over(&self) -> bool {
         self.cursor_over.load(Ordering::Relaxed)

@@ -208,7 +208,7 @@ impl MenuFocus {
             (pointer.pad, pointer.at) = (false, None);
         }
         (pointer.node, pointer.free) = (None, None);
-        (pointer.stick, pointer.carrying) = (Vec2::ZERO, false);
+        (pointer.stick, pointer.carrying, pointer.on_movie) = (Vec2::ZERO, false, false);
         self.grip = Grip::Open;
         (self.left_due, self.right_due) = (None, false);
         (self.queued, self.scrolling) = (None, None);
@@ -246,11 +246,18 @@ impl MenuFocus {
         }
 
         // Combat takes the gamepad from the windows until Start is pressed or
-        // the player opens another window. Questions keep it.
+        // the player opens another window. Questions keep it. A window that
+        // opens by itself must not take the gamepad in a fight.
+        let by_player = f
+            .windows
+            .iter()
+            .any(|w| !w.is_passive() && !w.opens_itself && f.windows.opened().contains(&w.id));
         if f.context.in_combat && !was_in_combat {
             self.suspended = true;
-        } else if has_opened {
+        } else if by_player {
             self.suspended = false;
+        } else if has_opened && f.context.in_combat && self.window.is_none() {
+            self.suspended = true;
         }
         if self.suspended && !top.keeps_pad {
             self.let_go(pointer);
@@ -366,6 +373,7 @@ impl MenuFocus {
         } else {
             (self.place.as_ref().map(|p| p.rect.center()), None)
         };
+        pointer.on_movie = pointer.free.is_none() && live.is_some_and(|t| t.entity.is_none());
         pointer.carrying = self.is_carrying();
         out
     }
@@ -498,7 +506,14 @@ impl MenuFocus {
             self.missing += 1;
             return;
         }
-        let all = || inside.iter().copied();
+        // The first focus is not on a part that another window hides, unless
+        // there is nothing else.
+        let list = f.windows.list();
+        let any_seen = inside.iter().any(|t| !nav::is_buried(t, list));
+        let all = || {
+            let seen = |t: &&LiveTarget| !any_seen || !nav::is_buried(t, list);
+            inside.iter().copied().filter(seen)
+        };
         let last = self
             .memory
             .get(&(window.clone(), self.page.clone()))

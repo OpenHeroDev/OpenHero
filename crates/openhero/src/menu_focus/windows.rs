@@ -145,6 +145,9 @@ pub(crate) struct OpenWindow {
     /// It reads the gamepad with its own code, as the Lightsaber Workbench
     /// does. The focus stays away while no modal window is above it.
     pub reads_pad: bool,
+    /// It can open without the player, as a mission's reward does. It does
+    /// not take the gamepad during a fight.
+    pub opens_itself: bool,
 }
 
 impl OpenWindow {
@@ -156,6 +159,7 @@ impl OpenWindow {
             rect: None,
             keeps_pad: false,
             reads_pad: false,
+            opens_itself: false,
         }
     }
 
@@ -486,7 +490,9 @@ impl Hud<'_, '_> {
         ] {
             if open {
                 in_movie_list = true;
-                found.push(OpenWindow::new(id).closer(Closer::Shipped(shipped)));
+                let mut window = OpenWindow::new(id).closer(Closer::Shipped(shipped));
+                window.opens_itself = id == ids::REWARDS;
+                found.push(window);
             }
         }
         if o.mission_log_open {
@@ -544,13 +550,16 @@ pub(super) struct Closing {
     pub one: Option<WindowId>,
     /// Every window, one after another.
     pub all: bool,
-    /// The window whose closing is awaited, and for how long already.
-    waits_for: Option<(WindowId, f32)>,
+    /// The window whose closing is awaited, for how long already, and how
+    /// often it was asked.
+    waits_for: Option<(WindowId, f32, u8)>,
 }
 
-/// How long a window may take to close before the others are left open, in
-/// seconds.
+/// How long a window may take to close before it is asked again, in seconds.
 const CLOSE_LIMIT: f32 = 0.5;
+/// How often a window is asked before it and the others are left open. A
+/// window with pages, such as the galaxy map, goes back one page each time.
+const CLOSE_TRIES: u8 = 4;
 
 impl Closing {
     /// The window to close this frame.
@@ -569,11 +578,18 @@ impl Closing {
             self.all = false;
             return None;
         };
-        if let Some((id, waited)) = &mut self.waits_for {
+        if let Some((id, waited, tries)) = &mut self.waits_for {
             if *id == top.id {
                 *waited += seconds;
-                self.all = *waited <= CLOSE_LIMIT;
-                return None;
+                if *waited <= CLOSE_LIMIT {
+                    return None;
+                }
+                if *tries >= CLOSE_TRIES {
+                    self.all = false;
+                    return None;
+                }
+                (*waited, *tries) = (0.0, *tries + 1);
+                return Some(top.id.clone());
             }
             // Closing one window opened another.
             if windows.opened().contains(&top.id) {
@@ -581,7 +597,7 @@ impl Closing {
                 return None;
             }
         }
-        self.waits_for = Some((top.id.clone(), 0.0));
+        self.waits_for = Some((top.id.clone(), 0.0, 1));
         Some(top.id.clone())
     }
 }

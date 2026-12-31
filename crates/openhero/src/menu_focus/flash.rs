@@ -812,6 +812,8 @@ fn report(
     let seconds = time.delta_secs().min(0.25);
     let open = o.thread.open_windows();
     let mut named = named_windows(&open);
+    // A window opens at its first tab again.
+    state.tabs.retain(|id, _| windows.is_open(id.as_str()));
 
     // An icon may go to the quickbar, whose slots are only looked up then.
     // Meanwhile the windows keep the targets they have.
@@ -917,6 +919,11 @@ fn show(targets: &mut MenuTargets, parts: &FlashParts, owner: &WindowId, state: 
             // starts anew on a new page, and so on the selected row.
             page: if is_select {
                 Some(SELECT_LIST.into())
+            } else if *owner == *ids::DIALOG {
+                // The next question may come up before the last one is gone.
+                // Its focus must start on the safe answer as well.
+                let question = parts.window.as_ref();
+                question.map(|w| Name::from(format!("question/{}", w.id)))
             } else {
                 has_tabs.then(|| Name::from(format!("tab/{}", open_tab(parts, last))))
             },
@@ -1135,6 +1142,7 @@ fn act(
     let on_map = window.as_ref().is_some_and(|w| *w == *ids::GALAXY_MAP);
     if on_map
         && current
+        && pointer.free().is_none()
         && let Some(lines) = zoom_step(pointer.stick().y, seconds, state)
     {
         turn_map(o, &mut targets, &parts, lines, state);

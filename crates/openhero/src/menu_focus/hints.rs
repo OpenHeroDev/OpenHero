@@ -24,7 +24,7 @@ use super::ring::RING_ID;
 use super::symbols::{self, Family, PadSymbols, Role, Symbol};
 use super::windows::Closing;
 use super::{
-    Axis, Closer, Label, Layer, LiveTarget, MenuAct, MenuContext, MenuDevice, MenuFocus,
+    Closer, Label, Layer, LiveTarget, MenuAct, MenuContext, MenuDevice, MenuFocus,
     MenuFocusSettings, MenuPointer, MenuPress, MenuTarget, MenuTargets, MenuWindows, Name,
     OpenWindow, TargetId, TargetKey, WindowId, WindowTraits, ids,
 };
@@ -332,7 +332,8 @@ impl Scene<'_> {
 
     fn stick(&self) -> &'static str {
         match self.window.map(|w| w.id.as_str()) {
-            Some(ids::MAP | ids::GALAXY_MAP) => "Move the map",
+            Some(ids::MAP) => "Move the map",
+            Some(ids::GALAXY_MAP) => "Zoom the map",
             Some(ids::CHARACTER_SELECT) => "Turn the character",
             _ => "Turn the view",
         }
@@ -972,6 +973,7 @@ fn draw_list(
 mod tests {
     use super::*;
     use crate::menu_focus::Actions;
+    use crate::menu_focus::Axis;
     use input::PadButton as P;
 
     fn live(target: MenuTarget) -> LiveTarget {

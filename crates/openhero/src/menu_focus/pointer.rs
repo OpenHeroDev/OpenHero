@@ -60,6 +60,9 @@ pub(crate) struct MenuPointer {
     pub(super) node: Option<Entity>,
     /// Where the free pointer is, in physical pixels, while it is on.
     pub(super) free: Option<Vec2>,
+    /// The focus is on a part of the movie. No button of Bevy is meant, even
+    /// if one lies over that part.
+    pub(super) on_movie: bool,
 }
 
 impl MenuPointer {
@@ -325,7 +328,9 @@ pub(super) fn set_interactions(
     let kept = &mut *kept;
     let hovered = match (pointer.node, pointer.at, stack.as_deref()) {
         (Some(node), _, _) => vec![node],
-        (None, Some(at), Some(stack)) => under(at, stack, &places, &clips, &parents),
+        (None, Some(at), Some(stack)) if !pointer.on_movie => {
+            under(at, stack, &places, &clips, &parents)
+        }
         _ => Vec::new(),
     };
     if pointer.left.pressed {

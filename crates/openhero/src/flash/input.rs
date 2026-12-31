@@ -218,12 +218,8 @@ pub(crate) fn shows_main_bars(o: &Overlay) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FieldKey {
     Backspace,
-    Delete,
     Left,
     Right,
-    Home,
-    End,
-    SelectAll,
 }
 
 impl FieldKey {
@@ -231,12 +227,8 @@ impl FieldKey {
         use flash_hud::TextControlCode as Code;
         match self {
             Self::Backspace => Code::Backspace,
-            Self::Delete => Code::Delete,
             Self::Left => Code::MoveLeft,
             Self::Right => Code::MoveRight,
-            Self::Home => Code::MoveLeftLine,
-            Self::End => Code::MoveRightLine,
-            Self::SelectAll => Code::SelectAll,
         }
     }
 }
@@ -1065,6 +1057,7 @@ fn clear_target(g: &mut crate::Game) -> bool {
 /// the Escape stack (covering both shipped game windows and custom menus with
 /// `close_on_escape: true`), then clears the target, and only with nothing
 /// open or targeted opens the game options (Quit Game, Logout, Preferences, ...).
+/// Start on a gamepad leaves the target alone and opens the options at once.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn escape(
     mut overlay: ResMut<Overlay>,
@@ -1077,6 +1070,7 @@ pub(super) fn escape(
     enemy_list: Option<Res<crate::spawner::EnemyPicker>>,
     mut rust_frames: Option<ResMut<super::window_frame::RustWindowFrames>>,
     keys: Res<ButtonInput<KeyCode>>,
+    focus: Option<Res<crate::menu_focus::MenuFocus>>,
 ) {
     if !std::mem::take(&mut game.escape) {
         return;
@@ -1201,7 +1195,10 @@ pub(super) fn escape(
             .push(("cmdCloseLootWindow".to_string(), None));
         return;
     }
-    if clear_target(g) {
+    // Start on a gamepad always opens the menu when no window is open.
+    let by_pad = !keys.just_pressed(KeyCode::Escape)
+        && focus.is_some_and(|f| f.device() == crate::menu_focus::MenuDevice::Pad);
+    if !by_pad && clear_target(g) {
         return;
     }
     if crate::charselect::active() || g.creating {

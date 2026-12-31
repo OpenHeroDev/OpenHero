@@ -33,8 +33,6 @@ use crate::menu_focus::{
     Layer, MenuAct, MenuFocus, MenuHand, MenuPointer, MenuPress, MenuScroll, MenuTargets,
     MenuWindows, OpenWindow, ScrollBy, TargetId, TargetKey, WindowTraits, ids,
 };
-// For the shared list of options.
-#[allow(unused_imports)]
 pub(crate) use targets::{RowOption, options_for, perform};
 
 /// The frames' custom menu ids.
@@ -575,6 +573,15 @@ impl Menus<'_, '_> {
         above || (pad && focused.is_some_and(|f| !f.as_str().starts_with(win.id())))
     }
 
+    /// Whether the gamepad's focus is on a part of this window.
+    fn is_in(&self, win: Win) -> bool {
+        let pointer = self.pointer.as_deref();
+        let on_target =
+            pointer.is_some_and(|p| p.is_pad() && p.free().is_none() && !p.is_carrying());
+        let target = self.focus.as_deref().and_then(MenuFocus::target);
+        on_target && target.is_some_and(|t| t.window == *win.id())
+    }
+
     /// Whether the on-screen keyboard is up. Its clicks must not end the
     /// typing they are for.
     fn keyboard_open(&self) -> bool {
@@ -772,7 +779,15 @@ pub(super) fn update(
     // --- What the player does ---
     let cursor = hands.hand.cursor_physical();
     let part = hands.hand.cursor_logical().map(|at| part_at(window, at));
-    let top = part.and_then(|at| on_top(o, &rust_frames, stage, at));
+    let mut top = part.and_then(|at| on_top(o, &rust_frames, stage, at));
+    if let Some(win) = Win::ALL.into_iter().find(|w| menus.is_in(*w))
+        && top.is_some_and(|id| id != win.id())
+    {
+        // The focus went to a part that another window hides.
+        o.windows.set_focused(win.id(), true);
+        rust_frames.bring_to_front(win.id());
+        top = part.and_then(|at| on_top(o, &rust_frames, stage, at));
+    }
     let hovered = nodes
         .parts
         .iter()

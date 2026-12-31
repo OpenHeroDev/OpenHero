@@ -571,6 +571,50 @@ fn combat_takes_the_gamepad_until_start() {
 }
 
 #[test]
+fn a_reward_that_comes_up_in_a_fight_does_not_take_the_gamepad() {
+    let reward = || {
+        let mut window = OpenWindow::new("reward");
+        window.opens_itself = true;
+        window
+    };
+    for bag_is_open in [true, false] {
+        let mut sim = if bag_is_open {
+            open_bag(5)
+        } else {
+            Sim::default()
+        };
+        sim.context.in_combat = true;
+        sim.idle();
+        sim.windows.open(reward());
+        sim.idle();
+        assert!(!sim.idle().owns_pad);
+        assert!(sim.frame(&[Role::Start], &[]).owns_pad);
+    }
+    // Without a fight it has the gamepad at once.
+    let mut sim = Sim::default();
+    sim.windows.open(reward());
+    sim.idle();
+    assert!(sim.idle().owns_pad);
+}
+
+#[test]
+fn the_focus_passes_over_a_movie_part_that_a_frame_hides() {
+    let mut sim = Sim::with(&["mail"]);
+    let column = ["a", "b", "c"].into_iter().enumerate();
+    let parts = column.map(|(i, id)| button("mail", id, 0.0, i as f32 * 50.0));
+    sim.show("mail", parts.collect());
+    sim.wake();
+    assert_eq!(sim.at(), "a");
+    // The frame covers only "b". Nothing in it can have the focus.
+    let hidden = Rect::new(0.0, 45.0, 200.0, 95.0);
+    let frame = OpenWindow::new("frame").layer(Layer::Passive);
+    sim.windows.open(frame.rect(Some(hidden)));
+    sim.idle();
+    assert_eq!(sim.go(Dir::Down), "c");
+    assert!(sim.pointer.on_movie);
+}
+
+#[test]
 fn a_question_keeps_the_gamepad_in_combat() {
     let mut sim = open_bag(5);
     sim.windows.open(OpenWindow::question("ask"));
@@ -682,6 +726,22 @@ fn start_closes_every_window_but_a_question() {
     windows.open(OpenWindow::question("ask"));
     windows.update(Vec::new());
     assert_eq!(closing.step(&windows, FRAME), None);
+    assert!(!closing.all);
+}
+
+#[test]
+fn start_asks_a_window_with_pages_again_until_it_gives_up() {
+    let mut windows = MenuWindows::default();
+    windows.open(OpenWindow::new("galaxy"));
+    windows.update(Vec::new());
+    windows.update(Vec::new());
+    let mut closing = Closing::default();
+    closing.all = true;
+    let mut asked = 0;
+    for _ in 0..600 {
+        asked += usize::from(closing.step(&windows, FRAME).is_some());
+    }
+    assert_eq!(asked, 4);
     assert!(!closing.all);
 }
 

@@ -155,9 +155,11 @@ pub(crate) use device::MenuDevice;
 pub(crate) use drive::MenuFocus;
 pub(crate) use nav::Dir;
 pub(crate) use pointer::{Edge, MenuHand, MenuPointer};
+#[cfg(test)]
+pub(crate) use targets::Marks;
 pub(crate) use targets::{
-    Actions, Axis, Label, LiveTarget, Marks, MenuList, MenuTarget, MenuTargets, Name, Neighbour,
-    Reported, TargetId, TargetKey, WindowTraits,
+    Actions, Axis, Label, LiveTarget, MenuList, MenuTarget, MenuTargets, Name, Neighbour, Reported,
+    TargetId, TargetKey, WindowTraits,
 };
 pub(crate) use windows::{Closer, Layer, MenuContext, MenuWindows, OpenWindow, WindowId, ids};
 
