@@ -345,6 +345,8 @@ impl BlasterVisualConfig {
 /// One blaster bolt waiting to leave a weapon muzzle or actively flying.
 #[derive(Debug, Clone)]
 pub struct ActiveBlasterBolt {
+    /// Its own number among the bolts of this program run.
+    id: u64,
     pub config_id: u64,
     pub muzzle: Option<Entity>,
     pub from: Vec3,
@@ -369,6 +371,39 @@ pub struct ActiveBlasterBolt {
 }
 
 impl ActiveBlasterBolt {
+    /// Whether it has left the gun and is drawn.
+    fn is_drawn(&self) -> bool {
+        self.launched && !self.unseen
+    }
+
+    /// Where it is drawn now.
+    fn streak(&self) -> Streak {
+        let total = self.from.distance(self.to).max(0.001);
+        let way = (self.to - self.from) / total;
+        Streak {
+            at: self.from + way * self.travelled,
+            way,
+            behind: self.travelled,
+            before: (total - self.travelled).max(0.05),
+        }
+    }
+
+    /// Where [`BlasterBatchSystem::step`] draws it next, when that step comes
+    /// `dt` seconds after the last one. `None` when the step will take it away.
+    /// The oracle must have flown the bolt already in this frame.
+    fn ahead(&self, oracle: &ProjectileOracle, dt: f32) -> Option<Vec3> {
+        let (to, travelled) = match self.tx_id {
+            Some(tx) => {
+                let (at, to) = oracle.flight(tx)?;
+                let travelled = self.from.distance(at) + self.speed_m * dt;
+                (to, travelled.min(self.from.distance(to)))
+            }
+            None => (self.to, self.travelled + self.speed_m * dt),
+        };
+        let lands = self.tx_id.is_none() && travelled >= self.from.distance(to);
+        (!lands).then(|| self.from + (to - self.from).normalize_or_zero() * travelled)
+    }
+
     /// Sends the bolt, which has just left the gun, to the place under the
     /// crosshair.
     fn send(
@@ -454,6 +489,8 @@ pub struct BlasterBatchSystem {
     configs: HashMap<u64, BlasterVisualConfig>,
     batches: HashMap<u64, BlasterBatch>,
     bolts: Vec<ActiveBlasterBolt>,
+    /// How many bolts have been fired. It numbers them.
+    fired: u64,
     pub debug: BlasterDebugFlags,
     /// Where the camera is. Every bolt faces it.
     pub eye: Option<Vec3>,
@@ -603,7 +640,9 @@ impl BlasterBatchSystem {
         } else {
             None
         };
+        self.fired += 1;
         self.bolts.push(ActiveBlasterBolt {
+            id: self.fired,
             config_id,
             muzzle,
             from: fallback_from,
@@ -658,17 +697,34 @@ impl BlasterBatchSystem {
     fn streaks(&self) -> impl Iterator<Item = (u64, Streak)> + '_ {
         self.bolts
             .iter()
-            .filter(|b| b.launched && !b.unseen)
-            .map(|bolt| {
-                let total = bolt.from.distance(bolt.to).max(0.001);
-                let way = (bolt.to - bolt.from) / total;
-                let streak = Streak {
-                    at: bolt.from + way * bolt.travelled,
-                    way,
-                    behind: bolt.travelled,
-                    before: (total - bolt.travelled).max(0.05),
+            .filter(|b| b.is_drawn())
+            .map(|bolt| (bolt.config_id, bolt.streak()))
+    }
+
+    /// Every bolt that is drawn now and in the next frame: its number, the place
+    /// of its middle in the next frame and the colour of its body. The next frame
+    /// is taken to last `dt` seconds. Each bolt keeps its number for as long as it
+    /// flies.
+    pub(crate) fn bolts_ahead(
+        &self,
+        oracle: &ProjectileOracle,
+        dt: f32,
+    ) -> impl Iterator<Item = (u64, Vec3, Vec3)> {
+        self.bolts
+            .iter()
+            .filter(|b| b.is_drawn())
+            .filter_map(move |bolt| {
+                // A paused bolt stays where it is.
+                let at = if self.debug.pause {
+                    bolt.streak().at
+                } else {
+                    bolt.ahead(oracle, dt)?
                 };
-                (bolt.config_id, streak)
+                let [_, body, _] = self.configs.get(&bolt.config_id).map_or_else(
+                    || BlasterVisualConfig::red_default().drawn_hues(),
+                    BlasterVisualConfig::drawn_hues,
+                );
+                Some((bolt.id, at, body.truncate()))
             })
     }
 
@@ -1292,9 +1348,43 @@ mod tests {
         for _ in 0..20 {
             frame(&mut world, &mut sys, &mut oracle, 0.02);
             assert_eq!(sys.streaks().count(), 0);
+            assert_eq!(sys.bolts_ahead(&oracle, 0.02).count(), 0);
         }
         assert!(sys.batches.is_empty());
         assert_eq!(oracle.drain_impacts().len(), 1);
+    }
+
+    #[test]
+    fn a_drawn_bolt_tells_its_next_place_and_its_own_colour() {
+        // The oracle flies the first bolt, and the batch flies the second one.
+        let shot = (EntityId(1), Some(EntityId(2)), AbilityId(7), 0.0);
+        for meta in [Some(shot), None] {
+            let mut world = World::new();
+            let mut sys = BlasterBatchSystem::default();
+            let mut oracle = ProjectileOracle::default();
+            let green = sys.config_for_crystal(Some("GREEN"), None, None, None);
+            // The second bolt still waits for its moment.
+            for (id, wait) in [(green, 0.0), (DEFAULT_BLASTER_CONFIG_ID, 9.0)] {
+                let (to, speed) = (Vec3::X * 20.0, Some(40.0));
+                let oracle = Some(&mut oracle);
+                sys.fire_bolt(id, None, Vec3::ZERO, to, wait, speed, meta, oracle);
+            }
+            let mut ahead: Vec<(u64, Vec3, Vec3)> = Vec::new();
+            for step in 0..30 {
+                frame(&mut world, &mut sys, &mut oracle, 0.02);
+                let drawn: Vec<Vec3> = sys.streaks().map(|(_, s)| s.at).collect();
+                if step > 0 {
+                    assert_eq!(drawn.len(), ahead.len(), "step {step}");
+                }
+                for (at, (number, told, colour)) in drawn.iter().zip(&ahead) {
+                    assert!(at.distance(*told) < 1e-3, "step {step}: {at} {told}");
+                    assert_eq!(*number, sys.bolts[0].id, "a bolt keeps its number");
+                    assert_eq!(*colour, sys.configs[&green].drawn_hues()[1].truncate());
+                }
+                ahead = sys.bolts_ahead(&oracle, 0.02).collect();
+            }
+            assert!(ahead.is_empty(), "the bolt has landed");
+        }
     }
 
     #[test]

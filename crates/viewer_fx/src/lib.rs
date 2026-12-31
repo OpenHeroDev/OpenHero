@@ -10,6 +10,7 @@ pub mod blaster;
 pub mod blaster_marks;
 pub mod body_marks;
 pub mod bolt_hits;
+pub mod bolt_lights;
 pub mod distortion;
 pub mod fx;
 pub mod fx_batches;
@@ -54,6 +55,8 @@ impl Plugin for FxPlugin {
             .init_resource::<saber_smear::SaberSmears>()
             .init_resource::<body_marks::BodyMarks>()
             .init_resource::<bolt_hits::BoltHits>()
+            .init_resource::<bolt_lights::EffectLightBudget>()
+            .init_resource::<bolt_lights::BoltLights>()
             .init_resource::<skin_hit::CrosshairSight>()
             .init_resource::<blaster_marks::BlasterMarks>()
             .init_resource::<saber_hits::SaberHits>()
@@ -132,6 +135,7 @@ impl Plugin for FxPlugin {
                     )
                         .chain(),
                     fx::follow_projector_boxes.after(fx::step_fx),
+                    bolt_lights::light_bolts.after(fx::step_fx),
                     (fx::step_decal_shells, fx::step_projector_fresnel)
                         .chain()
                         .after(fx::step_fx),

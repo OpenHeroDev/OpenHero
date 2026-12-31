@@ -1,10 +1,67 @@
 use bevy::prelude::*;
+use swtor_combat_data::fx::ResolvedFx;
 
 use super::*;
+use crate::bolt_lights::{EffectBolt, EffectLightBudget};
 
 /// Maximum number of active FX lights (including lightsaber blade lights)
 /// allowed to cast light at once, keeping the nearest lights to the camera.
 pub const MAX_ACTIVE_FX_LIGHTS: usize = 10;
+
+/// The same limit while the More Effect Lights option is on. The number is
+/// OpenHero's own.
+const MORE_ACTIVE_FX_LIGHTS: usize = 24;
+
+/// How many effect lights can shine at once. `more` is the More Effect Lights
+/// option.
+fn fx_light_limit(more: bool) -> usize {
+    if more {
+        MORE_ACTIVE_FX_LIGHTS
+    } else {
+        MAX_ACTIVE_FX_LIGHTS
+    }
+}
+
+impl FxInstance {
+    /// The bolt that this effect draws while its own projectile flies. `None`
+    /// for an effect that draws nothing, such as the unseen carrier of a laser,
+    /// and for one whose file has a light of its own.
+    pub(crate) fn flying_bolt(&self) -> Option<EffectBolt> {
+        if !self.flying() || !self.spec.lights.is_empty() {
+            return None;
+        }
+        Some(EffectBolt {
+            flight: self.carrier_flight?.tx,
+            carrier: self.carrier?,
+            colour: bolt_colour(&self.spec)?,
+        })
+    }
+}
+
+/// The colour of a projectile effect: that of its first particles that have a
+/// hue, or else of its first particles. The hue is read as the effect lights of
+/// the same hue read it. `None` when the effect draws no particles.
+fn bolt_colour(spec: &ResolvedFx) -> Option<Vec3> {
+    let mut drawn = spec
+        .emitters
+        .iter()
+        .filter(|e| e.tree.is_some() || e.texture.is_some());
+    let first = drawn.clone().next()?;
+    let hued = drawn.find_map(|e| {
+        // An emitter can hold a ramp that it does not draw with.
+        if e.emitter_use_hue
+            && let Some(ramp) = &e.hue_ramp
+        {
+            return Some(swtor_combat_data::fx_hue::gradient_light_rgb(ramp));
+        }
+        let [_, _, [r, g, b, _], _] = e.particle_hues;
+        e.use_particle_hueing.then_some([r, g, b])
+    });
+    Some(Vec3::from(hued.unwrap_or_else(|| {
+        let [r, g, b, _] = first.color.sample(0.5);
+        [r, g, b]
+    })))
+}
 
 struct PendingLightUpdate {
     entity: Entity,
@@ -58,7 +115,9 @@ fn select_nearest_fx_lights(
     out
 }
 
-/// Advances timed meshes, point lights and lightning beams.
+/// Advances timed meshes, point lights and lightning beams. It also tells
+/// [`EffectLightBudget`] how many effect lights shine, so that the lights of
+/// blaster bolts can take the places that are left.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn step_fx(
     mut commands: Commands,
@@ -84,7 +143,11 @@ pub fn step_fx(
         Option<&FxProjectorLayer1Scroll>,
         Option<&ViewVisibility>,
     )>,
-    skip_unseen: Option<Res<super::SkipUnseenFx>>,
+    (skip_unseen, game, budget): (
+        Option<Res<super::SkipUnseenFx>>,
+        Option<Res<viewer::Game>>,
+        Option<ResMut<EffectLightBudget>>,
+    ),
     mut lights: Query<(
         Entity,
         &mut FxPointLight,
@@ -364,13 +427,23 @@ pub fn step_fx(
         });
     }
 
-    let cap_active = light_scratch.candidates.len() > MAX_ACTIVE_FX_LIGHTS && cam_pos.is_some();
+    let more = match &game {
+        Some(game) => game.menu.gameplay.graphics.more_effect_lights,
+        None => budget.as_ref().is_some_and(|b| b.more_without_game),
+    };
+    let limit = fx_light_limit(more);
+    let cap_active = light_scratch.candidates.len() > limit && cam_pos.is_some();
     if cap_active {
         fill_nearest_fx_lights(
             &mut light_scratch.candidates,
-            MAX_ACTIVE_FX_LIGHTS,
+            limit,
             &mut light_scratch.allowed,
         );
+    }
+    if let Some(mut budget) = budget {
+        budget.limit = limit;
+        // The selection above leaves only the lights that shine in the list.
+        budget.lit = light_scratch.candidates.len();
     }
 
     for upd in light_scratch.pending.drain(..) {
@@ -475,6 +548,7 @@ pub fn step_fx(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fmt_swtor::fxspec::Curve;
 
     #[test]
     fn select_nearest_fx_lights_keeps_closest_entities() {
@@ -493,6 +567,88 @@ mod tests {
         assert!(kept.contains(&entities[5].0)); // d=4.0
         assert!(!kept.contains(&entities[0].0)); // d=15.0
         assert!(!kept.contains(&entities[4].0)); // d=25.0
+    }
+
+    /// Runs [`step_fx`] once on effect lights 1 m apart, and counts those that
+    /// shine. The world keeps its lights for the next run.
+    fn lit_after_step(world: &mut World, more: bool) -> usize {
+        use bevy::ecs::system::RunSystemOnce;
+        world.resource_mut::<EffectLightBudget>().more_without_game = more;
+        world.run_system_once(step_fx).expect("step_fx runs");
+        let mut lights = world.query::<&viewer::swtor_lights::SwtorLocalLightSource>();
+        lights.iter(world).filter(|l| l.fade > 0.0).count()
+    }
+
+    fn world_with_lights(count: usize) -> World {
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<EffectLightBudget>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<ProjectorDecalMaterial>>();
+        world.spawn((Camera3d::default(), GlobalTransform::IDENTITY));
+        for i in 0..count {
+            world.spawn((
+                FxPointLight {
+                    age: 0.0,
+                    delay: 0.0,
+                    duration: f32::INFINITY,
+                    base_intensity: 1.0,
+                    base_swtor_intensity: 1.0,
+                    zero_intensity_curve: false,
+                    priority: 1,
+                    intensity_curve: Curve::constant(1.0),
+                    color_curve: Curve::constant([1.0; 4]),
+                    fade_in: None,
+                    fade_out: None,
+                    fade_out_secs: 0.2,
+                    how_to_stop: String::new(),
+                    stopping: false,
+                    stop_age: 0.0,
+                },
+                crate::bolt_lights::source(Vec3::ONE, 1.0),
+                GlobalTransform::from_xyz(i as f32, 0.0, 0.0),
+            ));
+        }
+        world
+    }
+
+    #[test]
+    fn the_light_limit_follows_the_option_live() {
+        let mut world = world_with_lights(30);
+        for (more, limit) in [(false, 10), (true, 24), (false, 10)] {
+            assert_eq!(lit_after_step(&mut world, more), limit);
+            let budget = world.resource::<EffectLightBudget>();
+            assert_eq!((budget.limit, budget.lit, budget.free()), (limit, limit, 0));
+        }
+        assert_eq!(MAX_ACTIVE_FX_LIGHTS, 10, "the default limit stays");
+    }
+
+    #[test]
+    fn the_places_that_effect_lights_leave_are_free() {
+        let mut world = world_with_lights(7);
+        assert_eq!(lit_after_step(&mut world, false), 7);
+        assert_eq!(world.resource::<EffectLightBudget>().free(), 3);
+        assert_eq!(lit_after_step(&mut world, true), 7);
+        assert_eq!(world.resource::<EffectLightBudget>().free(), 17);
+    }
+
+    #[test]
+    fn a_projectile_effect_tells_the_colour_it_draws() {
+        use swtor_combat_data::fx::{STAND_IN_COLOR, resolve_projectile_fallback};
+        let resolve = |kind| resolve_projectile_fallback(kind, "fx_muzzle", "vfx_aim01", 4.0, 0.0);
+        // A laser's carrier is not drawn.
+        assert_eq!(bolt_colour(&resolve("blaster_bolt")), None);
+        let mut fx = resolve("ice_shard");
+        let [r, g, b, _] = STAND_IN_COLOR;
+        assert_eq!(bolt_colour(&fx), Some(Vec3::new(r, g, b)));
+        // The gun's hue wins, as it does in what is drawn.
+        fx.emitters[0].emitter_use_hue = true;
+        fx.apply_hue(&Curve::constant([0.1, 0.9, 0.2, 1.0]));
+        assert_eq!(bolt_colour(&fx), Some(Vec3::new(0.1, 0.9, 0.2)));
+        // A ramp that the effect does not draw with gives no colour.
+        fx.emitters[0].emitter_use_hue = false;
+        assert_eq!(bolt_colour(&fx), Some(Vec3::new(r, g, b)));
     }
 
     #[test]

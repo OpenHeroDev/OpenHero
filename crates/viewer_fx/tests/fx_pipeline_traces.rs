@@ -34,6 +34,7 @@ use viewer_bodies::driven::{Ask, Asks, Bolts, ClipBank, CombatSoundQueue, Driven
 use viewer_bodies::held_hits::HeldHits;
 use viewer_bodies::{AnimationSet, body_type_set, cached_clip_names, weapon_assets};
 use viewer_fx::blaster::BlasterBatchSystem;
+use viewer_fx::bolt_lights::{BoltLight, BoltLights, EffectLightBudget, light_bolts};
 use viewer_fx::distortion::DistortionMaterial;
 use viewer_fx::fx::{
     FxAppearances, FxAreaWind, FxBeam, FxBillboardBatchPool, FxCameraShake, FxCue, FxCues,
@@ -112,7 +113,9 @@ fn build_fx_app(install: Arc<Install>) -> App {
         .init_resource::<FxAreaWind>()
         .init_resource::<FxSoundQueue>()
         .init_resource::<FxTextureCache>()
-        .init_resource::<FxBillboardBatchPool>();
+        .init_resource::<FxBillboardBatchPool>()
+        .init_resource::<EffectLightBudget>()
+        .init_resource::<BoltLights>();
 
     app.add_systems(
         Update,
@@ -125,6 +128,7 @@ fn build_fx_app(install: Arc<Install>) -> App {
             materialize_pending_fx_spawns,
             step_fx_instances,
             step_fx,
+            light_bolts,
             step_particle_systems,
             follow_projector_boxes,
             step_decal_shells,
@@ -3078,7 +3082,19 @@ fn trace_11_lightsaber_local_light_chain() {
             "only the {} nearest blade lights should cast light",
             viewer_fx::fx::MAX_ACTIVE_FX_LIGHTS
         );
+        assert_eq!(world.resource::<EffectLightBudget>().free(), 0);
     }
+    // With More Effect Lights every blade shines, and bolts have 12 places left.
+    app.world_mut()
+        .resource_mut::<EffectLightBudget>()
+        .more_without_game = true;
+    step_app(&mut app, 1.0 / 60.0);
+    let world = app.world_mut();
+    let mut q = world.query::<(&viewer::swtor_lights::SwtorLocalLightSource, &FxPointLight)>();
+    let lit = q.iter(world).filter(|(light, _)| light.fade > 0.5).count();
+    assert_eq!(lit, 12, "all 12 blades shine");
+    let budget = world.resource::<EffectLightBudget>();
+    assert_eq!((budget.limit, budget.lit, budget.free()), (24, 12, 12));
 }
 
 /// A live effect file, named by the hash of its path in the archives.
@@ -4161,7 +4177,7 @@ fn drawn_quads(world: &mut World) -> Vec<(Vec3, Vec3, Vec3, Vec4, Handle<SoftPar
 #[test]
 #[ignore = "needs the SWTOR install"]
 fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
-    use viewer_bodies::driven::set_body_weapon;
+    use viewer_bodies::driven::{set_body_hue, set_body_weapon};
     use viewer_bodies::fx::Blow;
     const DT: f32 = 1.0 / 60.0;
     const FOE: EntityId = EntityId(1802);
@@ -4187,8 +4203,10 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
         }
         set_ability_scripts(abl, plans);
         set_body_weapon(viewer::PLAYER, weapon.1);
+        set_body_hue(viewer::PLAYER, Some("RED".into()));
         let mut app = build_fx_app(env.install.clone());
         let mut game = empty_game();
+        game.menu.gameplay.graphics.bolt_lights = true;
         let mut me = sim::Unit::new(viewer::PLAYER, 100_000, [0; 3], false);
         me.target = Some(FOE);
         game.world.units.push(me);
@@ -4231,6 +4249,10 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
         let mut turns: Vec<f32> = Vec::new();
         // Whether the flash of the shot shows at the gun.
         let mut flash = false;
+        // Where the lights of flying bolts stood after the last frame, how
+        // many of them were checked, and how far the worst was off.
+        let mut lights: Vec<Vec3> = Vec::new();
+        let (mut lit, mut worst) = (0, 0.0f32);
         for frame in 0..90 {
             if [2, 12, 22].contains(&frame) {
                 push_body_notes(viewer::PLAYER, &[fmt_swtor::aam::RIGHT_WEAPON_FIRE]);
@@ -4251,6 +4273,40 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
                 }
             }
             let quads = drawn_quads(app.world_mut());
+            // The list of lights is made before the effects of a frame are
+            // stepped, and the quads are read after that. So a light reaches
+            // the screen together with the quads of the next frame, and it has
+            // to stand where its bolt's strip is then.
+            for light in lights.drain(..) {
+                let off = quads
+                    .iter()
+                    .filter(|(_, r, u, ..)| (u.length() - 0.6).abs() < 0.05 && r.length() < 0.3)
+                    .map(|(mid, ..)| mid.distance(light))
+                    .fold(f32::INFINITY, f32::min);
+                eprintln!(
+                    "[trace 18] {name} f{frame}: light at {light:.2}, {off:.3} m off its bolt"
+                );
+                worst = worst.max(off);
+                lit += 1;
+            }
+            let world = app.world_mut();
+            let mut q = world.query_filtered::<(
+                &GlobalTransform,
+                &viewer::swtor_lights::SwtorLocalLightSource,
+            ), With<BoltLight>>();
+            for (at, light) in q.iter(world) {
+                // A light that fades belongs to a bolt that has ended.
+                if light.fade == 0.0 || light.intensity < 0.599 {
+                    continue;
+                }
+                // The gun is red.
+                assert!(
+                    light.color[0] == 1.0 && light.color[1] < 0.5 && light.color[2] < 0.5,
+                    "{name}: the light has the gun's colour, not {:?}",
+                    light.color
+                );
+                lights.push(at.translation());
+            }
             flash |= quads.iter().any(|(c, r, u, ..)| {
                 let long = r.length().max(u.length()) > 2.0 * r.length().min(u.length());
                 !long && c.distance(muzzle) < 0.6
@@ -4291,12 +4347,21 @@ fn trace_18_the_bolts_of_a_hit_script_are_drawn() {
         );
         assert!(shots.len() >= 3, "{name}: every shot flies");
         assert!(flash, "{name}: the gun flashes");
+        eprintln!("[trace 18] {name}: {lit} lights checked, the worst {worst:.3} m off");
+        assert!(lit >= 3, "{name}: the bolts carry lights");
+        assert!(worst < 0.3, "{name}: a light is {worst} m off its bolt");
+        assert_eq!(
+            app.world().resource::<BoltLights>().shining(),
+            0,
+            "{name}: every light goes out with its bolt"
+        );
         assert_eq!(shots, seen, "{name}: every projectile is drawn");
         // SWTOR spins the flat strip, so it is not edge-on all the way.
         let flat = turns.iter().filter(|t| **t < 0.7).count();
         assert!(flat * 4 > turns.len(), "{name}: {flat} of {}", turns.len());
         caster_action_finished(viewer::PLAYER, true);
         set_ability_scripts(abl, Vec::new());
+        set_body_hue(viewer::PLAYER, None);
     }
 }
 
