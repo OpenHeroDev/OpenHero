@@ -4999,6 +4999,9 @@ pub fn show_area(
                     if !decision.visible {
                         item.phased_out = true;
                     }
+                    // Being out of sight is no lock of the object's own. A
+                    // mission can bring it back.
+                    let locked = item.restricted || (decision.visible && !decision.usable);
                     if !decision.usable {
                         item.restricted = true;
                     }
@@ -5021,9 +5024,9 @@ pub fn show_area(
                                 // that stay solid are listed here.
                                 blocks_walking: is_platform
                                     || item.kind != play::interact::InteractableKind::Door
-                                    || decision.blocks_collision,
+                                    || item.closed,
                                 door_lock: if item.kind == play::interact::InteractableKind::Door
-                                    && item.restricted
+                                    && locked
                                 {
                                     openhero_state::phases::DoorLock::LockedHydra
                                 } else {
@@ -6786,13 +6789,25 @@ pub fn show_area_people(
             };
             // Before any body stands: the groups only a script brings.
             if let Some(states) = phase_state.as_deref_mut() {
-                let waiting = match (walked, parsed_area.as_deref()) {
+                let mut waiting = match (walked, parsed_area.as_deref()) {
                     (Some(walk), _) => walk.dormant.clone(),
                     (None, Some(parsed)) if parsed.0.area_id == id => {
                         dormant::dormant_spawners(&parsed.0, &catalog, &install, &spawners)
                     }
                     _ => Default::default(),
                 };
+                // What scripts did is not saved. A group that the player is
+                // on a mission to defeat or to meet may have been brought
+                // before the game was saved, so it does not wait again.
+                if !waiting.is_empty()
+                    && let Some(missions) = quest_index.as_deref_mut().and_then(|q| q.missions())
+                {
+                    let log = &game.world.quests;
+                    waiting.retain(|name| {
+                        !missions.current_kill_target(log, name)
+                            && !missions.current_use_target(log, name)
+                    });
+                }
                 if !waiting.is_empty() {
                     let mut named: Vec<&str> = waiting.iter().map(String::as_str).collect();
                     named.sort_unstable();
