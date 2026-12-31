@@ -290,7 +290,17 @@ pub(crate) struct Controls<'w, 's> {
     mouse: Res<'w, ButtonInput<MouseButton>>,
     motion: Res<'w, AccumulatedMouseMotion>,
     scroll: Res<'w, AccumulatedMouseScroll>,
+    gate: Option<Res<'w, openhero_state::MenuPadGate>>,
     pads: Query<'w, 's, &'static Gamepad>,
+}
+
+impl Controls<'_, '_> {
+    /// The gamepads, or none in a frame whose presses went to a menu above
+    /// the creator. One press would act twice otherwise.
+    fn pads(&self) -> impl Iterator<Item = &Gamepad> {
+        let taken = self.gate.as_ref().is_some_and(|g| g.menus_had_presses());
+        self.pads.iter().filter(move |_| !taken)
+    }
 }
 
 /// Opens the creator when it was asked for, takes its input, dresses the
@@ -597,7 +607,7 @@ fn moves(controls: &Controls) -> Vec<Move> {
             _ => None,
         });
     }
-    for pad in &controls.pads {
+    for pad in controls.pads() {
         for b in pad.digital().get_just_pressed() {
             out.extend(match b {
                 GamepadButton::DPadUp => Some(Move::Up),
@@ -624,7 +634,7 @@ fn turn_and_zoom(g: &mut Game, screen: &mut CreatorScreen, controls: &Controls, 
     turn +=
         (keys.pressed(KeyCode::KeyE) as i32 - keys.pressed(KeyCode::KeyQ) as i32) as f32 * 2.0 * dt;
     let mut zoom = -controls.scroll.delta.y * 0.08;
-    for pad in &controls.pads {
+    for pad in controls.pads() {
         let x = pad.get(GamepadAxis::RightStickX).unwrap_or(0.0);
         if x.abs() > 0.2 {
             turn += x * 2.5 * dt;
@@ -853,4 +863,37 @@ fn save(
     };
     players.active = Some(index);
     g.menu.player = index;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use openhero_state::MenuPadGate;
+
+    #[test]
+    fn a_press_that_a_menu_had_does_nothing_here() {
+        let mut world = World::new();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<AccumulatedMouseMotion>();
+        world.init_resource::<AccumulatedMouseScroll>();
+        world.init_resource::<MenuPadGate>();
+        let mut pad = Gamepad::default();
+        pad.digital_mut().press(GamepadButton::East);
+        world.spawn(pad);
+        let read = |controls: Controls| moves(&controls);
+        assert_eq!(world.run_system_once(read).unwrap(), [Move::Back]);
+
+        // The window above the creator closes with this press of B.
+        let mut gate = world.resource_mut::<MenuPadGate>();
+        gate.owns_pad = true;
+        gate.read(std::iter::empty(), false);
+        assert!(world.run_system_once(read).unwrap().is_empty());
+        // The keyboard goes on working.
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowDown);
+        assert_eq!(world.run_system_once(read).unwrap(), [Move::Down]);
+    }
 }

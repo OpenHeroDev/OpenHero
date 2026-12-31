@@ -9,7 +9,6 @@
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
 
 use crate::ccs::{self, BackgroundInfo, CcsAction, CcsSnapshot, CcsStep};
 use crate::flash::ui_theme::{
@@ -18,6 +17,8 @@ use crate::flash::ui_theme::{
     button_gradient, card_gradient, card_shadow, gold_glow, input_colors, panel_gradient,
     pill_colors, radius, text_font,
 };
+use crate::flash::window_frame::FrameMenus;
+use crate::menu_focus::{MenuHand, TargetId, ids};
 use crate::ui_sound;
 
 use super::CcsUiState;
@@ -27,6 +28,11 @@ use super::sliders::spawn_slider_list;
 const MALE_GENDER: u32 = 1;
 const FEMALE_GENDER: u32 = 2;
 const MAX_NAME_CHARS: usize = 21;
+
+/// The name field, for the menu focus.
+fn name_id() -> TargetId {
+    "name/field".into()
+}
 
 #[derive(Component)]
 pub(crate) struct CustomizeRoot;
@@ -248,6 +254,7 @@ pub(super) fn spawn_customize(
                         .spawn((
                             PlayVoiceBtn,
                             Button,
+                            super::target("identity/voice", "identity").click("Listen"),
                             Node {
                                 width: Val::Percent(100.0),
                                 height: Val::Px(30.0),
@@ -322,6 +329,7 @@ pub(super) fn spawn_customize(
                         hdr.spawn((
                             RandomNameBtn,
                             Button,
+                            super::target("name/random", "name").click("Random name"),
                             Node {
                                 padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
                                 border: UiRect::all(Val::Px(1.0)),
@@ -348,6 +356,7 @@ pub(super) fn spawn_customize(
                     .spawn((
                         NameInputBox,
                         Button,
+                        super::target(name_id(), "name").click("Type").text(),
                         Node {
                             width: Val::Percent(100.0),
                             height: Val::Px(32.0),
@@ -412,6 +421,7 @@ pub(super) fn spawn_customize(
                     .spawn((
                         RandomizeBtn,
                         Button,
+                        super::target("name/randomize", "name").click("Randomize"),
                         Node {
                             width: Val::Percent(100.0),
                             height: Val::Px(30.0),
@@ -453,6 +463,10 @@ fn spawn_species_tile(
 ) {
     let icon_handle = icons.load_larger(&bg.image, install, images);
     let border = species_tile_border(selected);
+    let mut target = super::target(TargetId::of("species", bg.id), "species");
+    if selected {
+        target = target.first();
+    }
 
     let mut entity = grid.spawn((
         SpeciesTile {
@@ -460,6 +474,7 @@ fn spawn_species_tile(
             label: bg.label.clone(),
         },
         Button,
+        target,
         Node {
             width: Val::Px(58.0),
             height: Val::Px(58.0),
@@ -509,6 +524,7 @@ fn spawn_gender_button(
     row.spawn((
         GenderBtn { gender },
         Button,
+        super::target(TargetId::of("identity", gender), "identity"),
         Node {
             flex_grow: 1.0,
             height: Val::Px(30.0),
@@ -534,9 +550,9 @@ fn spawn_gender_button(
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct CustomizeInput<'w, 's> {
     time: Res<'w, Time>,
-    mouse: Res<'w, ButtonInput<MouseButton>>,
+    hand: MenuHand<'w, 's>,
     typed: MessageReader<'w, 's, KeyboardInput>,
-    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    menus: FrameMenus<'w, 's>,
 }
 
 /// Click queries for [`update_customize`].
@@ -643,11 +659,7 @@ pub(crate) fn update_customize(
 
     let mut snap_cache: Option<crate::ccs::CcsSnapshot> = None;
 
-    let cursor = input
-        .windows
-        .single()
-        .ok()
-        .and_then(|w| w.physical_cursor_position());
+    let cursor = input.hand.cursor_physical();
 
     // Species tile hover tooltip & click selection (fires once per press).
     let mut hovered_species: Option<String> = None;
@@ -702,8 +714,10 @@ pub(crate) fn update_customize(
         ui_sound::request("play_gui_interface_buttonclick");
     }
 
-    // Name input focus management.
-    if input.mouse.just_pressed(MouseButton::Left) {
+    // Name input focus management. A press on the on-screen keyboard is
+    // beside the name box, but it is for the name.
+    let on_keyboard = input.menus.keyboard_open();
+    if input.hand.just_pressed(MouseButton::Left) && !on_keyboard {
         let clicked_name_box = cursor.is_some_and(|pos| {
             nodes
                 .name_box_q
@@ -717,6 +731,17 @@ pub(crate) fn update_customize(
         } else if ui_state.name_focused {
             ui_state.name_focused = false;
         }
+    }
+    // The D-pad went on to another button. The typing does not end when the
+    // on-screen keyboard closes: its Enter key comes one frame later and does
+    // that. Without the typing, that key would go to the next step.
+    if !on_keyboard
+        && input
+            .menus
+            .focused(ids::CHARACTER_CREATOR)
+            .is_some_and(|id| *id != name_id())
+    {
+        ui_state.name_focused = false;
     }
 
     // Name keyboard typing (`maxChars = 21`).

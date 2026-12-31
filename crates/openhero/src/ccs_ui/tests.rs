@@ -1121,3 +1121,138 @@ fn live_tor_near_human_and_alien_species_and_body_filtering() {
         all_alien_heads.len()
     );
 }
+
+// --- The gamepad ----------------------------------------------------------
+
+/// Twelve sliders, more than fit on a small screen.
+fn many_sliders() -> Vec<ccs::SliderInfo> {
+    let slider = |index: usize| ccs::SliderInfo {
+        index,
+        slot: format!("slot{index}"),
+        label: format!("SLOT {index}"),
+        value: 2,
+        count: 5,
+        locked: index == 3,
+    };
+    (0..12).map(slider).collect()
+}
+
+#[test]
+fn the_dpad_reaches_every_part_of_every_step() {
+    use crate::flash::window_frame::pad_tests::{assert_all_reached, laid_out};
+    let _guard = CreatorState::hold();
+    reset_ccs();
+    for size in [UVec2::new(1280, 800), UVec2::new(1920, 1080)] {
+        for (step, _) in STEPS {
+            ccs::push_action(CcsAction::SetStep(step));
+            let mut snap = ccs::snapshot();
+            snap.sliders = many_sliders();
+            let (mut icons, mut images) = (CcsIconCache::default(), Assets::<Image>::default());
+            let parts = laid_out(size, |commands| {
+                spawn_step(
+                    commands,
+                    &snap,
+                    Visibility::Inherited,
+                    &mut icons,
+                    &mut images,
+                    None,
+                    None,
+                    None,
+                );
+            });
+            let name = format!("{step:?} at {size}");
+            let start = assert_all_reached(&name, ids::CHARACTER_CREATOR, &parts);
+            let first = match step {
+                CcsStep::GameMode => mode_id(CAMPAIGN),
+                CcsStep::Allegiance => faction_id(snap.faction),
+                CcsStep::Origin => origin_id(snap.origin),
+                CcsStep::Customize => TargetId::of("species", snap.background_id),
+            };
+            assert_eq!(start, Some(first), "{name}");
+            // B must reach the creator from everywhere.
+            assert!(
+                parts.iter().all(|p| p.target.marks.own_cancel),
+                "{name}: B does nothing on some part"
+            );
+        }
+    }
+}
+
+#[test]
+fn b_and_the_bumpers_turn_the_steps() {
+    use CcsStep::*;
+    let back = |step| pad_action(MenuAct::TargetCancel, step);
+    for step in [GameMode, Allegiance, Origin, Customize] {
+        assert!(matches!(back(step), Some(CcsAction::StepBack)));
+    }
+    let tab = |by, step| pad_action(MenuAct::Tab(by), step);
+    assert!(matches!(tab(1, GameMode), Some(CcsAction::StepForward)));
+    assert!(matches!(tab(1, Origin), Some(CcsAction::StepForward)));
+    assert!(matches!(tab(-1, Customize), Some(CcsAction::StepBack)));
+    // The bumpers neither leave the creator nor make the character.
+    assert!(tab(-1, GameMode).is_none());
+    assert!(tab(1, Customize).is_none());
+    assert!(pad_action(MenuAct::Page(1), Origin).is_none());
+}
+
+#[test]
+fn the_right_stick_turns_or_zooms() {
+    let asks = |x, y| stick_asks(Vec2::new(x, y), 0.1);
+    assert_eq!(asks(0.0, 0.0), StickAsks::Nothing);
+    assert_eq!(asks(1.0, 0.7), StickAsks::Turn(STICK_TURN_SPEED * 0.1));
+    assert!(matches!(asks(-0.5, 0.0), StickAsks::Turn(by) if by < 0.0));
+    assert_eq!(asks(0.2, 0.9), StickAsks::Zoom(true));
+    assert_eq!(asks(0.0, -0.9), StickAsks::Zoom(false));
+    assert_eq!(asks(0.0, 0.3), StickAsks::Nothing);
+}
+
+#[test]
+fn the_creator_reports_itself_and_waits_behind_a_loading_screen() {
+    let _guard = CreatorState::hold();
+    #[derive(Resource)]
+    struct Step(Option<CcsStep>);
+    let mut app = App::new();
+    app.init_resource::<bevy::input::mouse::AccumulatedMouseMotion>()
+        .init_resource::<bevy::input::mouse::AccumulatedMouseScroll>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<Time<Real>>()
+        .add_plugins(crate::menu_focus::MenuFocusPlugin)
+        .insert_resource(Step(Some(CcsStep::Origin)))
+        .add_systems(Update, |mut window: CreatorWindow, step: Res<Step>| {
+            window.report(step.0);
+        });
+    // What is reported in one frame counts from the next one.
+    let look = |app: &mut App| {
+        app.update();
+        app.update();
+        let windows = app.world().resource::<MenuWindows>();
+        windows.get(ids::CHARACTER_CREATOR).cloned()
+    };
+    let window = look(&mut app).expect("the creator is open");
+    assert_eq!((window.closer, window.reads_pad), (Closer::Never, false));
+    let targets = app.world().resource::<MenuTargets>();
+    let traits = targets.traits(&ids::CHARACTER_CREATOR.into()).unwrap();
+    assert_eq!(traits.page.as_deref(), Some("origin"));
+    assert!(traits.own_stick && traits.has_tabs);
+
+    let screen = app.world_mut().spawn(crate::LoadingScreen).id();
+    assert!(look(&mut app).unwrap().reads_pad);
+    app.world_mut().despawn(screen);
+    assert!(!look(&mut app).unwrap().reads_pad);
+    app.insert_resource(Step(None));
+    assert!(look(&mut app).is_none());
+}
+
+#[test]
+fn a_slider_row_belongs_to_its_slot() {
+    use crate::menu_focus::Axis;
+    let list = many_sliders();
+    let target = sliders::row_target("slot4");
+    assert_eq!(target.actions.adjust, Some(Axis::Across));
+    assert!(target.actions.click.is_none() && target.actions.second.is_some());
+    let found = sliders::slider_of(&list, &target.key.id).map(|s| s.index);
+    assert_eq!(found, Some(4));
+    // Another species has no such row, and another button is no slider.
+    assert!(sliders::slider_of(&list[..2], &target.key.id).is_none());
+    assert!(sliders::slider_of(&list, &"name/field".into()).is_none());
+}

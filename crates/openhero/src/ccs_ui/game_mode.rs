@@ -8,6 +8,7 @@ use bevy::prelude::*;
 
 use crate::ccs::{self, CcsAction, CcsSnapshot};
 use crate::flash::ui_theme;
+use crate::menu_focus::{Dir, MenuTarget, Neighbour};
 
 use super::icons::CcsIconCache;
 
@@ -54,6 +55,23 @@ const VENTURE_MODES: [ModeEntry; 2] = [
         enabled: false,
     },
 ];
+
+/// A card for the menu focus. The focus also reaches a locked one, but A does
+/// nothing there.
+fn card_target(entry: &ModeEntry, selected: bool) -> MenuTarget {
+    let mut target = super::target(super::mode_id(entry.id), "modes");
+    if selected {
+        target = target.first();
+    }
+    if !entry.enabled {
+        target = target.no_click();
+    }
+    let last_row = VENTURE_MODES.iter().any(|m| m.id == entry.id);
+    if last_row {
+        target = target.neighbour(Dir::Down, Neighbour::To(super::next_id()));
+    }
+    target
+}
 
 /// Spawns the Game Mode selection layout inside the middle content container.
 pub(super) fn spawn_game_mode(
@@ -233,6 +251,7 @@ fn spawn_section(
                                 mode_id: entry.id,
                                 enabled: entry.enabled,
                             },
+                            card_target(entry, selected),
                             Node {
                                 width: Val::Px(122.0),
                                 flex_direction: FlexDirection::Column,

@@ -10,6 +10,7 @@ use bevy::prelude::*;
 
 use crate::ccs::{self, CcsAction, CcsSnapshot};
 use crate::flash::ui_theme;
+use crate::menu_focus::MenuTarget;
 
 use super::icons::CcsIconCache;
 
@@ -94,9 +95,13 @@ pub(super) fn spawn_origin(
                     for origin in &origins {
                         let selected = origin.index == snap.origin;
                         let tex = icons.load_character(origin.icon, install, images);
+                        let mut target = super::target(super::origin_id(origin.index), "origins");
+                        if selected {
+                            target = target.first();
+                        }
                         spawn_choice_tile(
                             grid,
-                            OriginTileButton(origin.index),
+                            (OriginTileButton(origin.index), target),
                             &origin.name,
                             tex,
                             selected,
@@ -127,7 +132,10 @@ pub(super) fn spawn_origin(
                         let tex = icons.load_character(style.icon, install, images);
                         spawn_choice_tile(
                             grid,
-                            StyleTileButton(style.index),
+                            (
+                                StyleTileButton(style.index),
+                                super::target(super::style_id(style.index), "styles"),
+                            ),
                             &style.name,
                             tex,
                             selected,
@@ -279,9 +287,9 @@ pub(super) fn spawn_origin(
         });
 }
 
-fn spawn_choice_tile<M: Component>(
+fn spawn_choice_tile(
     parent: &mut ChildSpawnerCommands,
-    marker: M,
+    marker: (impl Component, MenuTarget),
     label: &str,
     texture: Option<Handle<Image>>,
     selected: bool,

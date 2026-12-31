@@ -5,17 +5,20 @@
 //! value, padlock toggle, `<` auto-repeat decrement arrow, interactive tick
 //! track with draggable thumb, `>` auto-repeat increment arrow, and a vertical
 //! scrollbar synced with `ScrollPosition`.
+//!
+//! For a gamepad each row is one target. Left and right change its value, and
+//! A or X locks it.
 
-use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
 
 use crate::ccs::{self, CcsAction, CcsStep, SliderInfo};
 use crate::flash::ui_theme::{
     BORDER_ACCENT, BORDER_GOLD, BORDER_PANEL, BORDER_SUBTLE, ButtonKind, INPUT_BG, RADIUS_SM,
     TEXT_COUNT, TEXT_HEADER_GOLD, TEXT_MUTED, TEXT_PRIMARY, button_colors, radius, text_font,
 };
+use crate::flash::window_frame::{FrameMenus, scrolled_into_view};
 use crate::flash::{GameUiFont, GameUiFontBold};
+use crate::menu_focus::{Axis, MenuAct, MenuHand, MenuTarget, TargetId, ids};
 use crate::ui_sound;
 
 const ARROW_REPEAT_DELAY: f32 = 0.35;
@@ -96,6 +99,23 @@ pub(crate) fn slider_tick_fraction(value: usize, count: usize) -> f32 {
     }
     let clamped = value.clamp(1, count);
     ((clamped - 1) as f32 / (count - 1) as f32).clamp(0.0, 1.0)
+}
+
+/// The list of the menu focus that the rows are in.
+const LIST: &str = "sliders";
+
+/// A row for the menu focus. Its name comes from the slot, so the focus stays
+/// on the hair colour when another species has more or fewer rows.
+pub(super) fn row_target(slot: &str) -> MenuTarget {
+    super::target(TargetId::of(LIST, slot), LIST)
+        .adjust(Axis::Across)
+        .second("Lock or unlock")
+}
+
+/// The slider that a target stands for.
+pub(super) fn slider_of<'a>(sliders: &'a [SliderInfo], id: &TargetId) -> Option<&'a SliderInfo> {
+    let slot = id.as_str().strip_prefix(LIST)?.strip_prefix('/')?;
+    sliders.iter().find(|s| s.slot == slot)
 }
 
 fn is_color_slot(slot: &str) -> bool {
@@ -222,6 +242,7 @@ fn spawn_slider_rows(
 
         list.spawn((
             SliderRow,
+            row_target(&sl.slot),
             Node {
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(3.0),
@@ -564,9 +585,8 @@ pub(crate) struct SliderQueries<'w, 's> {
 pub(crate) fn update_sliders(
     mut commands: Commands,
     time: Res<Time>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    wheel: Res<AccumulatedMouseScroll>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    hand: MenuHand,
+    mut menus: FrameMenus,
     font: Option<Res<GameUiFont>>,
     bold: Option<Res<GameUiFontBold>>,
     mut state: Local<SliderInputState>,
@@ -582,6 +602,9 @@ pub(crate) fn update_sliders(
     >,
     mut q: SliderQueries,
 ) {
+    // They are read in every frame, so that none acts later.
+    let presses = menus.presses(ids::CHARACTER_CREATOR);
+    let into_view = menus.into_view(ids::CHARACTER_CREATOR);
     if !ccs::active() {
         *state = SliderInputState::default();
         return;
@@ -603,10 +626,8 @@ pub(crate) fn update_sliders(
         return;
     };
 
-    let cursor = windows
-        .single()
-        .ok()
-        .and_then(|w| w.physical_cursor_position());
+    let cursor = hand.cursor_physical();
+    let notches = hand.scroll().delta.y;
 
     let content_h = list_node.content_size().y.max(1.0);
     let view_h = list_node.size().y.max(1.0);
@@ -626,23 +647,22 @@ pub(crate) fn update_sliders(
 
         if needs_scroll {
             // Mouse wheel scroll when cursor is over the slider list.
-            if wheel.delta.y != 0.0
+            if notches != 0.0
                 && let Some(pos) = cursor
                 && list_node.contains_point(*list_at, pos)
             {
-                scroll_pos.y =
-                    (scroll_pos.y - wheel.delta.y * WHEEL_SCROLL_STEP).clamp(0.0, max_scroll);
+                scroll_pos.y = (scroll_pos.y - notches * WHEEL_SCROLL_STEP).clamp(0.0, max_scroll);
             }
 
             // Vertical scrollbar click & drag.
-            if mouse.just_pressed(MouseButton::Left)
+            if hand.just_pressed(MouseButton::Left)
                 && let Some(pos) = cursor
                 && sb_node.contains_point(*sb_at, pos)
             {
                 state.dragging_scrollbar = true;
             }
             if state.dragging_scrollbar {
-                if mouse.pressed(MouseButton::Left) {
+                if hand.pressed(MouseButton::Left) {
                     if let Some(pos) = cursor
                         && let Some(norm) = sb_node.normalize_point(*sb_at, pos)
                     {
@@ -656,6 +676,13 @@ pub(crate) fn update_sliders(
         } else {
             state.dragging_scrollbar = false;
             scroll_pos.y = 0.0;
+        }
+    }
+
+    // The row with the focus of a gamepad comes into view.
+    for (id, by) in into_view {
+        if id.as_str().starts_with(LIST) {
+            scroll_pos.y = scrolled_into_view(scroll_pos.y, by.y, list_node);
         }
     }
 
@@ -678,6 +705,24 @@ pub(crate) fn update_sliders(
         }
     } else {
         state.last_thumb = None;
+    }
+
+    // The gamepad on a row. The right mouse button does nothing here.
+    let locks = menus.is_pad() && hand.just_pressed(MouseButton::Right);
+    if let Some(id) = menus.focused(ids::CHARACTER_CREATOR).filter(|_| locks) {
+        let snap = snap_cache.get_or_insert_with(ccs::snapshot);
+        if let Some(sl) = slider_of(&snap.sliders, id) {
+            ccs::push_action(CcsAction::ToggleSliderLock(sl.index));
+            ui_sound::request("play_gui_interface_buttonclick");
+        }
+    }
+    for press in &presses {
+        if let (MenuAct::Adjust(dir), Some(id)) = (press.act, &press.target) {
+            let snap = snap_cache.get_or_insert_with(ccs::snapshot);
+            if let Some(sl) = slider_of(&snap.sliders, id) {
+                step_slider_value(sl, dir.sign());
+            }
+        }
     }
 
     // Padlock toggles.
@@ -726,7 +771,7 @@ pub(crate) fn update_sliders(
     }
 
     // Track click & drag on the inner rail.
-    if mouse.just_pressed(MouseButton::Left)
+    if hand.just_pressed(MouseButton::Left)
         && !state.dragging_scrollbar
         && let Some(pos) = cursor
         && let Some((track, _, _)) = q
@@ -747,7 +792,7 @@ pub(crate) fn update_sliders(
     }
 
     if let Some(drag_idx) = state.dragging {
-        if mouse.pressed(MouseButton::Left) {
+        if hand.pressed(MouseButton::Left) {
             if let Some(pos) = cursor
                 && let Some((_, node, at)) = q.tracks.iter().find(|(t, _, _)| t.index == drag_idx)
                 && let Some(norm) = node.normalize_point(*at, pos)

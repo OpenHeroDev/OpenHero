@@ -8,6 +8,7 @@ use bevy::prelude::*;
 
 use crate::ccs::{self, CcsAction, CcsSnapshot};
 use crate::flash::ui_theme;
+use crate::menu_focus::{Dir, Neighbour};
 
 use super::CcsUiState;
 use super::icons::CcsIconCache;
@@ -116,10 +117,17 @@ fn spawn_faction_card(
         Color::srgba(0.015, 0.032, 0.060, 0.42)
     };
 
+    let mut target = super::target(super::faction_id(faction), "factions")
+        .neighbour(Dir::Down, Neighbour::To(super::next_id()));
+    if selected {
+        target = target.first();
+    }
+
     parent
         .spawn((
             Button,
             FactionButton(faction),
+            target,
             Node {
                 width: Val::Px(196.0),
                 height: Val::Px(196.0),

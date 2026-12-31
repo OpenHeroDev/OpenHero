@@ -2622,6 +2622,19 @@ mod tests {
     }
 
     #[test]
+    fn start_and_b_skip_the_crawl() {
+        use GamepadButton as B;
+        let skips = |button, swap| {
+            let mut pad = Gamepad::default();
+            pad.digital_mut().press(button);
+            pad_skips(&pad, swap)
+        };
+        assert!(skips(B::Start, false) && skips(B::Start, true));
+        assert!(skips(B::East, false) && !skips(B::South, false));
+        assert!(skips(B::South, true) && !skips(B::East, true));
+    }
+
+    #[test]
     fn a_dragged_character_never_turns_back() {
         use std::f32::consts::{PI, TAU};
         for fps in [30.0, 60.0, 144.0, 400.0_f32] {
@@ -3149,8 +3162,20 @@ pub(crate) struct Crawl {
     last_frame: f32,
 }
 
+/// Whether a gamepad skips the crawl this frame: Start and B do what the
+/// Escape key does. A does nothing, because the player may still press it
+/// from the Play button.
+fn pad_skips(pad: &Gamepad, swap_a_and_b: bool) -> bool {
+    let back = if swap_a_and_b {
+        GamepadButton::South
+    } else {
+        GamepadButton::East
+    };
+    pad.just_pressed(GamepadButton::Start) || pad.just_pressed(back)
+}
+
 /// Plays a new character's class crawl full screen, then starts their
-/// game. Escape skips it; with no `ffmpeg`, or no movie, the game
+/// game. Escape, Start and B skip it; with no `ffmpeg`, or no movie, the game
 /// starts at once.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn crawl(
@@ -3162,6 +3187,8 @@ pub(crate) fn crawl(
     mut playing: Local<Option<Crawl>>,
     sounding: Query<Entity, With<AudioPlayer>>,
     mut music: ResMut<viewer_music::MusicPlayer>,
+    pads: Query<&Gamepad>,
+    menus: Option<Res<crate::menu_focus::MenuFocusSettings>>,
 ) {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     let now = time.elapsed_secs();
@@ -3319,9 +3346,13 @@ pub(crate) fn crawl(
     }
     // Only Escape skips, as in SWTOR (a click or Space does not), once the
     // crawl has shown a moment (a window gaining focus can report a press).
-    let skipped = now - started > 1.0 && keys.just_pressed(KeyCode::Escape);
+    // A gamepad has two buttons for it. No menu reads them meanwhile, because
+    // `ccs_ui` reports that the crawl does.
+    let swap = menus.is_some_and(|m| m.swap_a_and_b);
+    let by_pad = pads.iter().any(|pad| pad_skips(pad, swap));
+    let skipped = now - started > 1.0 && (keys.just_pressed(KeyCode::Escape) || by_pad);
     if skipped {
-        eprintln!("character creator: crawl skip by Escape");
+        eprintln!("character creator: crawl skipped by the player");
     }
     let ended = c.shown > 0 && now - c.last_frame > 2.0;
     if skipped || ended {
