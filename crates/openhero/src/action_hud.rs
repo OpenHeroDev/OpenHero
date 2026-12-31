@@ -1458,6 +1458,22 @@ fn setup_cover_marker(
     commands.insert_resource(assets);
 }
 
+/// Changes one part of a component, and only when it differs. Bevy works out
+/// the layout again for a `Node` that was written to, even when the value
+/// stayed the same.
+fn set_part<C, V: PartialEq>(item: &mut Mut<'_, C>, part: fn(&mut C) -> &mut V, value: V) {
+    if *part(item.bypass_change_detection()) != value {
+        *part(&mut **item) = value;
+    }
+}
+
+/// Changes the words of a text, and only when they differ.
+fn set_words(text: &mut Mut<'_, Text>, words: &str) {
+    if text.0 != words {
+        text.0 = words.to_string();
+    }
+}
+
 /// The headshot mark, and the time that every short mark has left.
 fn update_event_marks(
     game: Res<Game>,
@@ -1472,12 +1488,12 @@ fn update_event_marks(
 
     // The marks are inside the crosshair and hide with it.
     for (mut color, mut vis) in &mut marks {
-        color.0 = headshot_color(anim.headshot);
-        *vis = if anim.headshot > 0.0 {
+        color.set_if_neq(BackgroundColor(headshot_color(anim.headshot)));
+        vis.set_if_neq(if anim.headshot > 0.0 {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
 }
 
@@ -1509,7 +1525,9 @@ fn update_block_marks(
         vis.set_if_neq(shown(on));
         if on {
             // The words stay clear for the first half and then fade.
-            color.0 = block_broken_color((anim.block_broken * 2.0).min(1.0));
+            color.set_if_neq(TextColor(block_broken_color(
+                (anim.block_broken * 2.0).min(1.0),
+            )));
         }
     }
 }
@@ -1550,7 +1568,9 @@ fn update_cover_marker(
     if let Ok((mut at, mut material, mut vis)) = ground.single_mut() {
         if let Some(m) = marker.filter(|_| !g.hud_out_of_sight()) {
             // A little above the ground, so the floor does not cut it.
-            *at = Transform::from_translation(m.place + Vec3::Y * 0.04).with_rotation(m.turn);
+            at.set_if_neq(
+                Transform::from_translation(m.place + Vec3::Y * 0.04).with_rotation(m.turn),
+            );
             let look = if m.cooling {
                 &assets.cooling
             } else {
@@ -1559,9 +1579,9 @@ fn update_cover_marker(
             if material.0 != *look {
                 material.0 = look.clone();
             }
-            *vis = Visibility::Visible;
+            vis.set_if_neq(Visibility::Visible);
         } else {
-            *vis = Visibility::Hidden;
+            vis.set_if_neq(Visibility::Hidden);
         }
     }
     let Ok((mut node, mut vis)) = cap.single_mut() else {
@@ -1578,18 +1598,26 @@ fn update_cover_marker(
         vis.set_if_neq(Visibility::Hidden);
         return;
     };
-    node.left = Val::Px(spot.x - KEY_MARKER_WIDTH * 0.5);
-    node.top = Val::Px(spot.y - KEY_MARKER_GAP - KEY_MARKER_HEIGHT);
+    set_part(
+        &mut node,
+        |n| &mut n.left,
+        Val::Px(spot.x - KEY_MARKER_WIDTH * 0.5),
+    );
+    set_part(
+        &mut node,
+        |n| &mut n.top,
+        Val::Px(spot.y - KEY_MARKER_GAP - KEY_MARKER_HEIGHT),
+    );
     vis.set_if_neq(Visibility::Visible);
     if let Ok((mut text, mut color)) = text.single_mut() {
         if text.0 != key {
             text.0 = key;
         }
-        color.0 = if m.cooling {
+        color.set_if_neq(TextColor(if m.cooling {
             Color::srgb(0.62, 0.62, 0.66)
         } else {
             KEY_COLOR
-        };
+        }));
     }
 }
 
@@ -1643,47 +1671,47 @@ fn update_reticle(
         if let Ok((mut node, mut bg, mut vis)) = vis_set.p1().single_mut() {
             // The dot grows while the crosshair is on the target's head.
             let size = if rs.head_aim { 7.0 } else { 4.0 };
-            node.width = Val::Px(size);
-            node.height = Val::Px(size);
-            node.left = Val::Px(-size * 0.5);
-            node.top = Val::Px(-size * 0.5);
-            bg.0 = col;
-            *vis = if stealthed {
+            set_part(&mut node, |n| &mut n.width, Val::Px(size));
+            set_part(&mut node, |n| &mut n.height, Val::Px(size));
+            set_part(&mut node, |n| &mut n.left, Val::Px(-size * 0.5));
+            set_part(&mut node, |n| &mut n.top, Val::Px(-size * 0.5));
+            bg.set_if_neq(BackgroundColor(col));
+            vis.set_if_neq(if stealthed {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited
-            };
+            });
         }
         let spread = 6.0 * rs.scale + rs.light_pulse * 7.0;
         let tick_len = (7.0 * rs.scale).clamp(4.0, 10.0);
         for (tick, mut node, mut bg, mut vis) in &mut vis_set.p2() {
-            bg.0 = col;
-            *vis = if stealthed || art {
+            bg.set_if_neq(BackgroundColor(col));
+            vis.set_if_neq(if stealthed || art {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited
-            };
+            });
             if tick.0 < 2 {
-                node.height = Val::Px(tick_len);
+                set_part(&mut node, |n| &mut n.height, Val::Px(tick_len));
             } else {
-                node.width = Val::Px(tick_len);
+                set_part(&mut node, |n| &mut n.width, Val::Px(tick_len));
             }
             match tick.0 {
                 0 => {
-                    node.left = Val::Px(-1.0);
-                    node.top = Val::Px(-spread - tick_len);
+                    set_part(&mut node, |n| &mut n.left, Val::Px(-1.0));
+                    set_part(&mut node, |n| &mut n.top, Val::Px(-spread - tick_len));
                 }
                 1 => {
-                    node.left = Val::Px(-1.0);
-                    node.top = Val::Px(spread);
+                    set_part(&mut node, |n| &mut n.left, Val::Px(-1.0));
+                    set_part(&mut node, |n| &mut n.top, Val::Px(spread));
                 }
                 2 => {
-                    node.left = Val::Px(-spread - tick_len);
-                    node.top = Val::Px(-1.0);
+                    set_part(&mut node, |n| &mut n.left, Val::Px(-spread - tick_len));
+                    set_part(&mut node, |n| &mut n.top, Val::Px(-1.0));
                 }
                 _ => {
-                    node.left = Val::Px(spread);
-                    node.top = Val::Px(-1.0);
+                    set_part(&mut node, |n| &mut n.left, Val::Px(spread));
+                    set_part(&mut node, |n| &mut n.top, Val::Px(-1.0));
                 }
             }
         }
@@ -1695,55 +1723,55 @@ fn update_reticle(
             col
         };
         for (br, mut node, mut border, mut vis) in &mut vis_set.p3() {
-            *border = BorderColor::all(b_col);
-            *vis = if rs.soft_targeted && !stealthed && !art {
+            border.set_if_neq(BorderColor::all(b_col));
+            vis.set_if_neq(if rs.soft_targeted && !stealthed && !art {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            };
+            });
             match br.0 {
                 0 => {
-                    node.left = Val::Px(-b_off - 7.0);
-                    node.top = Val::Px(-b_off - 7.0);
+                    set_part(&mut node, |n| &mut n.left, Val::Px(-b_off - 7.0));
+                    set_part(&mut node, |n| &mut n.top, Val::Px(-b_off - 7.0));
                 }
                 1 => {
-                    node.left = Val::Px(b_off);
-                    node.top = Val::Px(-b_off - 7.0);
+                    set_part(&mut node, |n| &mut n.left, Val::Px(b_off));
+                    set_part(&mut node, |n| &mut n.top, Val::Px(-b_off - 7.0));
                 }
                 2 => {
-                    node.left = Val::Px(-b_off - 7.0);
-                    node.top = Val::Px(b_off);
+                    set_part(&mut node, |n| &mut n.left, Val::Px(-b_off - 7.0));
+                    set_part(&mut node, |n| &mut n.top, Val::Px(b_off));
                 }
                 _ => {
-                    node.left = Val::Px(b_off);
-                    node.top = Val::Px(b_off);
+                    set_part(&mut node, |n| &mut n.left, Val::Px(b_off));
+                    set_part(&mut node, |n| &mut n.top, Val::Px(b_off));
                 }
             }
         }
         if let Ok((mut node, mut vis)) = vis_set.p4().single_mut() {
-            node.top = Val::Px(-b_off - 15.0);
-            *vis = if rs.locked && !stealthed && !art {
+            set_part(&mut node, |n| &mut n.top, Val::Px(-b_off - 15.0));
+            vis.set_if_neq(if rs.locked && !stealthed && !art {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            };
+            });
         }
         if let Ok((mut node, mut border, mut vis)) = vis_set.p5().single_mut() {
             if let Some(p) = rs.heavy_charge {
                 let size = 56.0 - 42.0 * p.clamp(0.0, 1.0);
                 let half = size * 0.5;
-                node.width = Val::Px(size);
-                node.height = Val::Px(size);
-                node.left = Val::Px(-half);
-                node.top = Val::Px(-half);
-                *border = BorderColor::all(if p >= 0.99 {
+                set_part(&mut node, |n| &mut n.width, Val::Px(size));
+                set_part(&mut node, |n| &mut n.height, Val::Px(size));
+                set_part(&mut node, |n| &mut n.left, Val::Px(-half));
+                set_part(&mut node, |n| &mut n.top, Val::Px(-half));
+                border.set_if_neq(BorderColor::all(if p >= 0.99 {
                     Color::srgba(1.0, 0.95, 0.35, rs.opacity)
                 } else {
                     Color::srgba(1.0, 0.72, 0.20, rs.opacity * 0.9)
-                });
-                *vis = Visibility::Inherited;
+                }));
+                vis.set_if_neq(Visibility::Inherited);
             } else {
-                *vis = Visibility::Hidden;
+                vis.set_if_neq(Visibility::Hidden);
             }
         }
         if let Ok((mut node, mut border, mut vis)) = vis_set.p6().single_mut() {
@@ -1759,16 +1787,16 @@ fn update_reticle(
                         (22.0, Color::srgba(1.0, 0.22, 0.18, rs.opacity), "< (O) >")
                     }
                 };
-                node.height = Val::Px(h);
-                node.top = Val::Px(-h * 0.5);
-                *border = BorderColor::all(col);
-                *vis = Visibility::Inherited;
+                set_part(&mut node, |n| &mut n.height, Val::Px(h));
+                set_part(&mut node, |n| &mut n.top, Val::Px(-h * 0.5));
+                border.set_if_neq(BorderColor::all(col));
+                vis.set_if_neq(Visibility::Inherited);
                 if let Ok((mut txt, mut tc)) = stealth_text.single_mut() {
-                    txt.0 = glyph.into();
-                    tc.0 = col;
+                    set_words(&mut txt, glyph);
+                    tc.set_if_neq(TextColor(col));
                 }
             } else {
-                *vis = Visibility::Hidden;
+                vis.set_if_neq(Visibility::Hidden);
             }
         }
     }
@@ -1967,11 +1995,11 @@ fn update_minimal_hud(
     let show_minimal = action_view(g) && loading.is_empty() && g.menu.gameplay.action_minimal_hud;
 
     if let Ok(mut vis) = roots.p0().single_mut() {
-        *vis = if show_minimal {
+        vis.set_if_neq(if show_minimal {
             Visibility::Visible
         } else {
             Visibility::Hidden
-        };
+        });
     }
 
     if show_minimal && let Some(me) = g.world.unit(PLAYER) {
@@ -2001,18 +2029,19 @@ fn update_minimal_hud(
             0.0
         };
         if let Ok((mut node, mut bg)) = fills.p0().single_mut() {
-            node.width = Val::Percent(hp_pct);
-            bg.0 = Color::srgba(0.84, 0.18, 0.16, 0.95 * a);
+            set_part(&mut node, |n| &mut n.width, Val::Percent(hp_pct));
+            bg.set_if_neq(BackgroundColor(Color::srgba(0.84, 0.18, 0.16, 0.95 * a)));
         }
         if let Ok((mut node, mut bg)) = fills.p1().single_mut() {
-            node.width = Val::Percent(res_pct);
-            bg.0 = Color::srgba(0.22, 0.52, 0.95, 0.92 * a);
+            set_part(&mut node, |n| &mut n.width, Val::Percent(res_pct));
+            bg.set_if_neq(BackgroundColor(Color::srgba(0.22, 0.52, 0.95, 0.92 * a)));
         }
         if let Ok(mut side) = texts.p0().single_mut() {
-            side.0 = match g.action_bars.active {
-                play::bar::BarSide::Front => "[F]".into(),
-                play::bar::BarSide::Back => "[B]".into(),
+            let words = match g.action_bars.active {
+                play::bar::BarSide::Front => "[F]",
+                play::bar::BarSide::Back => "[B]",
             };
+            set_words(&mut side, words);
         }
         let active_slots = g.action_bars.active_slots();
         for (slot_tag, mut txt) in &mut texts.p1() {
@@ -2041,11 +2070,11 @@ fn update_minimal_hud(
     let target_unit = shown_target(g);
     let show_target = show_minimal && target_unit.is_some();
     if let Ok(mut vis) = roots.p1().single_mut() {
-        *vis = if show_target {
+        vis.set_if_neq(if show_target {
             Visibility::Visible
         } else {
             Visibility::Hidden
-        };
+        });
     }
     if show_target && let Some(tu) = target_unit {
         let name = unit_name(tu, &g.foe_names);
@@ -2071,7 +2100,7 @@ fn update_minimal_hud(
             0.0
         };
         if let Ok(mut node) = fills.p2().single_mut() {
-            node.width = Val::Percent(hp_pct);
+            set_part(&mut node, |n| &mut n.width, Val::Percent(hp_pct));
         }
         let mut debuffs = Vec::new();
         if g.world.rules.off_balance && tu.off_balance_until > g.world.now {
@@ -2098,25 +2127,26 @@ fn update_minimal_hud(
                 && let Some(def) = g.world.abilities.get(act.ability as usize)
             {
                 // Inherited, so the cast bar hides with the target bar.
-                *cvis = Visibility::Inherited;
+                cvis.set_if_neq(Visibility::Inherited);
                 let total = act.ends.saturating_sub(act.started).max(1);
                 let elapsed = g.world.now.saturating_sub(act.started).min(total);
                 let pct = (elapsed as f32 / total as f32) * 100.0;
                 if let Ok((mut node, mut bg)) = fills.p3().single_mut() {
-                    node.width = Val::Percent(pct);
-                    bg.0 = if def.interruptible {
+                    set_part(&mut node, |n| &mut n.width, Val::Percent(pct));
+                    let color = if def.interruptible {
                         Color::srgba(1.0, 0.28, 0.16, 0.85)
                     } else if def.defence == sim::Defence::Staggers {
                         Color::srgba(1.0, 0.82, 0.15, 0.85)
                     } else {
                         Color::srgba(0.85, 0.25, 0.65, 0.80)
                     };
+                    bg.set_if_neq(BackgroundColor(color));
                 }
                 if let Ok(mut txt) = texts.p4().single_mut() {
-                    txt.0 = short_name(&crate::armory::name_of(def.id));
+                    set_words(&mut txt, &short_name(&crate::armory::name_of(def.id)));
                 }
             } else {
-                *cvis = Visibility::Hidden;
+                cvis.set_if_neq(Visibility::Hidden);
             }
         }
     }
@@ -2152,11 +2182,11 @@ fn update_compass(
     let g = &*game;
     let show_compass = action_view(g) && loading.is_empty() && g.menu.gameplay.action_top_compass;
     if let Ok(mut vis) = compass_root.single_mut() {
-        *vis = if show_compass {
+        vis.set_if_neq(if show_compass {
             Visibility::Visible
         } else {
             Visibility::Hidden
-        };
+        });
     }
     if !show_compass {
         return;
@@ -2165,21 +2195,19 @@ fn update_compass(
     for (c, mut node, mut vis) in &mut cardinals {
         let (_, bearing) = CARDINALS[c.0];
         if let Some(frac) = compass_x_fraction(bearing, cam_yaw) {
-            node.left = Val::Percent(frac * 100.0);
+            set_part(&mut node, |n| &mut n.left, Val::Percent(frac * 100.0));
             // A child set to Visible would show even while the bar is hidden.
-            *vis = Visibility::Inherited;
+            vis.set_if_neq(Visibility::Inherited);
         } else {
-            *vis = Visibility::Hidden;
+            vis.set_if_neq(Visibility::Hidden);
         }
     }
     let me_pos = g.world.unit(PLAYER).map_or([0, 0, 0], |u| u.position);
     let mut pts: Vec<(f32, &'static str, Color)> = Vec::new();
-    let posts = crate::combat_input::fought_posts(g);
-    for npc in g.npcs.iter().filter(|n| {
-        !n.phased_out
-            && !crate::combat_input::is_fought(&posts, n)
-            && !crate::combat_input::is_unarmed_foe(g, n)
-    }) {
+    // The enemies' posts take a map of their own, so they are only gathered
+    // once an NPC is near enough and in view.
+    let posts = std::cell::OnceCell::new();
+    for npc in g.npcs.iter().filter(|n| !n.phased_out) {
         let dx = (npc.position[0] - me_pos[0]) as f32;
         let dy = (npc.position[1] - me_pos[1]) as f32;
         let dist_m = (dx * dx + dy * dy).sqrt() / 100.0;
@@ -2188,6 +2216,12 @@ fn update_compass(
         }
         let bearing = dx.atan2(dy);
         if let Some(frac) = compass_x_fraction(bearing, cam_yaw) {
+            let posts = posts.get_or_init(|| crate::combat_input::fought_posts(g));
+            if crate::combat_input::is_fought(posts, npc)
+                || crate::combat_input::is_unarmed_foe(g, npc)
+            {
+                continue;
+            }
             let (glyph, col) = if crate::combat_input::is_taxi_droid(npc) {
                 ("T", Color::srgb(0.35, 0.85, 1.0))
             } else if !npc.vendor_packages.is_empty() {
@@ -2213,12 +2247,12 @@ fn update_compass(
     }
     for (m, mut node, mut txt, mut col, mut vis) in &mut markers {
         if let Some(&(frac, glyph, color)) = pts.get(m.0) {
-            node.left = Val::Percent(frac * 100.0);
-            txt.0 = glyph.into();
-            col.0 = color;
-            *vis = Visibility::Inherited;
+            set_part(&mut node, |n| &mut n.left, Val::Percent(frac * 100.0));
+            set_words(&mut txt, glyph);
+            col.set_if_neq(TextColor(color));
+            vis.set_if_neq(Visibility::Inherited);
         } else {
-            *vis = Visibility::Hidden;
+            vis.set_if_neq(Visibility::Hidden);
         }
     }
 }
@@ -2838,6 +2872,78 @@ mod tests {
         app.update();
         assert_eq!(drawn::<CompassCardinal>(&mut app), 0);
         assert_eq!(drawn::<CompassMarker>(&mut app), 0);
+    }
+
+    /// How many parts of the interface the last frame wrote to.
+    #[derive(Resource, Default)]
+    struct Written(usize);
+
+    #[allow(clippy::type_complexity)]
+    fn count_written(
+        written: Query<
+            (),
+            Or<(
+                Changed<Node>,
+                Changed<Visibility>,
+                Changed<Text>,
+                Changed<TextColor>,
+                Changed<BackgroundColor>,
+                Changed<BorderColor>,
+            )>,
+        >,
+        mut count: ResMut<Written>,
+    ) {
+        count.0 = written.iter().count();
+    }
+
+    #[test]
+    fn a_frame_in_which_nothing_moves_writes_to_no_part_of_the_hud() {
+        let mut g = fight();
+        g.menu.gameplay.action_top_compass = true;
+        g.menu.gameplay.action_minimal_hud = true;
+        g.rig.cursor_free = false;
+        g.rig.yaw = 0.0;
+        g.npcs.clear();
+        g.world.units[0].in_combat = true;
+        let mut app = App::new();
+        app.insert_resource(g)
+            .insert_resource(Time::<()>::default())
+            .init_resource::<ActionHudAnim>()
+            .init_resource::<ReticlePictures>()
+            .init_resource::<Written>()
+            .add_systems(Startup, setup_action_hud)
+            .add_systems(
+                Update,
+                (
+                    update_reticle,
+                    update_reticle_art,
+                    update_minimal_hud,
+                    update_compass,
+                    update_event_marks,
+                    update_block_marks,
+                    count_written,
+                )
+                    .chain(),
+            );
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Written>().0, 0);
+
+        // The compass still follows the camera.
+        let mark = |app: &mut App| {
+            let world = app.world_mut();
+            let mut marks = world.query::<(&CompassMarker, &Node)>();
+            marks
+                .iter(world)
+                .find(|(mark, _)| mark.0 == 0)
+                .map(|(_, node)| node.left)
+                .unwrap()
+        };
+        let before = mark(&mut app);
+        app.world_mut().resource_mut::<Game>().rig.yaw = 0.2;
+        app.update();
+        assert!(app.world().resource::<Written>().0 > 0);
+        assert_ne!(mark(&mut app), before);
     }
 
     #[test]
