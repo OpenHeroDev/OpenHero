@@ -331,6 +331,36 @@ fn hidden_copies(npcs: &[viewer::Npc], drawn_for_another: &HashSet<String>) -> H
         .collect()
 }
 
+/// What the log last said about phasing.
+#[derive(Default)]
+pub(crate) struct PhasingReport {
+    hidden: Vec<String>,
+    parked: usize,
+}
+
+impl PhasingReport {
+    /// The line for the log, when it would say something new. Phasing is worked
+    /// out again for every foe that comes in, mostly with the same result.
+    fn line(&mut self, hidden: &HashSet<String>, parked: usize) -> Option<String> {
+        let mut names: Vec<String> = hidden.iter().cloned().collect();
+        names.sort_unstable();
+        if names == self.hidden && parked == self.parked {
+            return None;
+        }
+        self.hidden = names;
+        self.parked = parked;
+        if self.hidden.is_empty() && parked == 0 {
+            return None;
+        }
+        let some = &self.hidden[..self.hidden.len().min(6)];
+        Some(format!(
+            "phasing: {} hidden, {parked} foes parked by the player's missions ({}, …)",
+            self.hidden.len(),
+            some.join(", ")
+        ))
+    }
+}
+
 /// Unified phasing and visibility sync across NPCs, foes, and tracked
 /// placeables (`PhasedPlaceables`) using [`swtor_story::phases::resolve_visibility`].
 /// Re-evaluates when the quest log, the companions, the player's level, the
@@ -382,6 +412,7 @@ pub(crate) fn sync_phase_visibility(
         bool,
         HashSet<String>,
         bool,
+        PhasingReport,
     )>,
     mut commands: Commands,
 ) {
@@ -397,6 +428,7 @@ pub(crate) fn sync_phase_visibility(
         effects_matter,
         lone_copies,
         rigs_in_scene,
+        reported,
     ) = &mut *scratch;
     let Some(missions) = index.loaded() else {
         return;
@@ -441,6 +473,20 @@ pub(crate) fn sync_phase_visibility(
         return;
     }
     if !same {
+        let started = std::time::Instant::now();
+        let why = last.as_ref().map(|(log, npcs, foes, others, epoch, rest)| {
+            [
+                (*log != g.world.quests, "the quest log"),
+                (*npcs != g.npcs.len(), "the number of NPCs"),
+                (*foes != g.foe_spawners.len(), "the number of foes"),
+                (*others != aliased, "the NPCs drawn as another"),
+                (*epoch != dirty_epoch, "a script or an object"),
+                (
+                    *rest != comp_fp,
+                    "the companions, the objects, the level or the effects",
+                ),
+            ]
+        });
         // Only the conditions tested below are to count.
         viewer_area::area_stream::take_asked_about_effects();
         // Clear Hydra overrides only for records explicitly named on any newly
@@ -796,25 +842,37 @@ pub(crate) fn sync_phase_visibility(
                     && let Ok(mut v) = piece_vis.get_mut(marker_ent)
                 {
                     let show_marker = decision.visible && usable;
-                    *v = if show_marker {
+                    v.set_if_neq(if show_marker {
                         Visibility::Inherited
                     } else {
                         Visibility::Hidden
-                    };
+                    });
                 }
             }
         }
 
-        if !hidden.is_empty() || !parked_set.is_empty() {
-            let mut some: Vec<&str> = hidden.iter().map(String::as_str).take(6).collect();
-            some.sort_unstable();
-            info!(
-                "phasing: {} hidden, {} foes parked by the player's missions ({}, …)",
-                hidden.len(),
-                parked_set.len(),
-                some.join(", ")
-            );
+        if let Some(line) = reported.line(hidden, parked_set.len()) {
+            info!("{line}");
         }
+        debug!(
+            "phasing: worked out again in {:.2} ms because of {}",
+            started.elapsed().as_secs_f64() * 1000.0,
+            why.map_or_else(
+                || "the first look at the area".to_string(),
+                |why| {
+                    let changed: Vec<&str> = why
+                        .iter()
+                        .filter(|(new, _)| *new)
+                        .map(|(_, name)| *name)
+                        .collect();
+                    if changed.is_empty() {
+                        "a scene that ended".to_string()
+                    } else {
+                        changed.join(", ")
+                    }
+                }
+            )
+        );
         let updated_epoch = phase_state
             .as_deref()
             .map_or(dirty_epoch, |p| p.0.dirty_epoch);
@@ -967,7 +1025,7 @@ pub(crate) fn face_mission_markers(
     let hidden = game.hud_out_of_sight();
     for (quad, mut at, mut shown) in &mut quads {
         let Some(over) = places.get(quad.over).ok().filter(|_| !hidden) else {
-            *shown = Visibility::Hidden;
+            shown.set_if_neq(Visibility::Hidden);
             continue;
         };
         let (scale, _, feet) = over.to_scale_rotation_translation();
@@ -977,9 +1035,11 @@ pub(crate) fn face_mission_markers(
                 * scale.y;
         // Square on to the camera, tilting with it, as SWTOR's billboard
         // particle (`OrientationAxis=XYZ`) does.
-        *at = Transform::from_translation(centre)
-            .looking_at(centre - (eye.translation() - centre), Vec3::Y);
-        *shown = Visibility::Inherited;
+        at.set_if_neq(
+            Transform::from_translation(centre)
+                .looking_at(centre - (eye.translation() - centre), Vec3::Y),
+        );
+        shown.set_if_neq(Visibility::Inherited);
     }
 }
 
@@ -1098,6 +1158,23 @@ mod tests {
         let duels = [duel];
         let at = |i: usize| duels.get(i);
         assert_eq!(marker_for(&[talk(0, 4)], &[], at, &log), None);
+    }
+
+    #[test]
+    fn the_phasing_line_is_written_only_when_it_says_something_new() {
+        let names = |names: &[&str]| -> HashSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+        let mut report = PhasingReport::default();
+        assert_eq!(report.line(&names(&[]), 0), None);
+        let line = report.line(&names(&["b", "a"]), 0).unwrap();
+        assert!(line.contains("2 hidden, 0 foes") && line.contains("(a, b, "));
+        assert_eq!(report.line(&names(&["a", "b"]), 0), None);
+        // The same number of others, or another foe out of the fight, is news.
+        assert!(report.line(&names(&["a", "c"]), 0).is_some());
+        assert!(report.line(&names(&["a", "c"]), 1).is_some());
+        assert_eq!(report.line(&names(&[]), 0), None);
+        assert!(report.line(&names(&["a", "c"]), 1).is_some());
     }
 
     #[test]
