@@ -1664,57 +1664,159 @@ pub fn placeable_effects_from(
         .collect()
 }
 
-/// The effect that piece `piece` of the placeable `record` is, once for every
-/// spawner of the area that places the record. Pieces count from 1, in the
-/// order the record's model lists them, as a cutscene numbers them. The
-/// starting state does not matter here, because a scene shows a piece whatever
-/// state the placeable is in. A piece that is not an effect gives nothing.
+/// An effect that is one piece of a placeable, for one spawner that places
+/// the record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PieceEffect {
+    /// The spawner's room, in lower case.
+    pub room: String,
+    /// The placeable's `plc.` record.
+    pub record: String,
+    pub spawner_position: [f32; 3],
+    /// The names missions know the spawner by ([`spawner_names`]).
+    pub spawned_by: Vec<String>,
+    /// The piece's number, from 1, in the order the record's model lists them.
+    /// Cutscenes name a piece by it.
+    pub number: usize,
+    /// The piece's name in [`PlaceableMeta::piece_states`].
+    pub piece: String,
+    pub effect: swtor_world::lighting::PlacedEffect,
+    pub rules: swtor_world::lighting::EffectRules,
+}
+
+/// Every effect among the pieces of the area's placeables, whatever state it
+/// shows in, and what the records say of the states. A record of a game event
+/// that is off gives nothing, and neither does one that cannot be read.
 ///
 /// This reads the record of every placeable spawner of the area, so it does
 /// not belong on the main thread.
 pub fn piece_effects_from(
     parsed: &swtor_world::areas::ParsedArea,
     source: &dyn PrototypeSource,
-    record: &str,
-    piece: usize,
-) -> Vec<swtor_world::lighting::PlacedEffect> {
-    // Most pieces a scene names are doors and other models. Those are told
-    // apart here, before any spawner is read.
-    let Some(object) = source
-        .fields_by_name(record)
-        .ok()
-        .filter(|_| event_content_on(record))
-        .and_then(|fields| dynamic_of(source, &fields))
-        .and_then(|dynamic| {
-            let list = field(&dynamic, DYN_OBJECT_LIST)?;
-            rows(list)
-                .into_iter()
-                .nth(piece.checked_sub(1)?)
-                .filter(|object| effect_of(object).is_some())
-                .cloned()
-        })
-    else {
-        return vec![];
+) -> (Vec<PieceEffect>, HashMap<String, PlaceableMeta>) {
+    // Many spawners place the same record, so what one gives is kept.
+    type Pieces = Option<(String, Arc<Vec<(usize, String, Value)>>)>;
+    let mut read: HashMap<(String, Option<(String, String)>), Pieces> = HashMap::new();
+    let mut metas: HashMap<String, PlaceableMeta> = HashMap::new();
+    let mut read_pieces = |spawner: &Spawner| -> Pieces {
+        // The first row stands for all of them, as for the models.
+        let (record, fields) = spawned_records_from(source, spawner)
+            .ok()?
+            .into_iter()
+            .next()?;
+        if !event_content_on(&record) {
+            return None;
+        }
+        let dynamic = dynamic_of(source, &fields)?;
+        let pieces: Vec<_> = rows(field(&dynamic, DYN_OBJECT_LIST)?)
+            .into_iter()
+            .zip(piece_states(&dynamic))
+            .enumerate()
+            .filter(|(_, (object, _))| effect_of(object).is_some())
+            .filter_map(|(index, (object, state))| Some((index + 1, state.visual?, object.clone())))
+            .collect();
+        if pieces.is_empty() {
+            return None;
+        }
+        metas
+            .entry(record.clone())
+            .or_insert_with(|| placeable_meta(source, &fields));
+        Some((record, Arc::new(pieces)))
     };
     let assets = parsed.area.asset_map();
-    parsed
-        .rooms
-        .iter()
-        .filter_map(|(_, instances)| instances.as_ref()?.as_ref().ok())
-        .flat_map(|instances| {
-            swtor_world::spawners::spawners_in_room_with_assets(&assets, instances)
+    let mut out = vec![];
+    for (room, instances) in &parsed.rooms {
+        let Some(Ok(instances)) = instances else {
+            continue;
+        };
+        for spawner in swtor_world::spawners::spawners_in_room_with_assets(&assets, instances) {
+            if spawner.kind != SpawnerKind::Placeable {
+                continue;
+            }
+            let encounter = spawner.encounter.as_ref();
+            let key = (
+                spawner.fqn.clone(),
+                encounter.map(|e| (e.fqn.clone(), e.slot.clone())),
+            );
+            let Some((record, pieces)) = read
+                .entry(key)
+                .or_insert_with(|| read_pieces(&spawner))
+                .clone()
+            else {
+                continue;
+            };
+            for (number, piece, object) in pieces.iter() {
+                let Some(effect) = placed_effect(&spawner, object) else {
+                    continue;
+                };
+                out.push(PieceEffect {
+                    room: room.to_ascii_lowercase(),
+                    record: record.clone(),
+                    spawner_position: spawner.position,
+                    spawned_by: spawner_names(&spawner),
+                    number: *number,
+                    piece: piece.clone(),
+                    effect,
+                    rules: effect_rules(object),
+                });
+            }
+        }
+    }
+    drop(read_pieces);
+    (out, metas)
+}
+
+/// The keys of an effect row's settings, each a hash of the setting's name.
+const DYN_FX_AGAIN: u64 = 0x3b7c_e6ae_68fb_620c;
+const DYN_FX_AGAIN_RANDOM: u64 = 0x6da7_fcda_839c_83c3;
+const DYN_FX_SPREAD: u64 = 0x0526_708d_c124_11a8;
+const DYN_FX_LIFETIME: u64 = 0xbe53_81c9_87ad_1ecd;
+const DYN_FX_MIN_DISTANCE: u64 = 0xc4c4_127e_4600_deb3;
+const DYN_FX_MAX_DISTANCE: u64 = 0xfc0e_aded_06f2_2c85;
+const DYN_FX_OFFSCREEN: u64 = 0xb60f_20ac_a119_abe3;
+const DYN_FX_MUTE: u64 = 0xebf6_0f81_8ef0_8641;
+
+/// One setting of a `dyn.` row by its key, from any of its setting maps.
+fn row_setting(object: &Value, key: u64) -> Option<&Value> {
+    DYN_SETTING_MAPS.iter().find_map(|&map| {
+        let Some(Value::Map(entries)) = object_field(object, map) else {
+            return None;
+        };
+        entries.iter().find_map(|(k, value)| match k {
+            Value::Int(k) if *k as u64 == key => Some(value),
+            _ => None,
         })
-        .filter(|spawner| spawner.kind == SpawnerKind::Placeable)
-        .filter(|spawner| {
-            // The first row stands for all of them, as for the models.
-            spawned_records_from(source, spawner).is_ok_and(|records| {
-                records
-                    .first()
-                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case(record))
-            })
-        })
-        .filter_map(|spawner| placed_effect(&spawner, &object))
-        .collect()
+    })
+}
+
+/// When the effect of one row starts. The game reads a row's distances only
+/// when the row also says how the effect ends.
+fn effect_rules(object: &Value) -> swtor_world::lighting::EffectRules {
+    let base = swtor_world::lighting::EffectRules::default();
+    let number = |key| match row_setting(object, key) {
+        Some(Value::Float(v)) if v.is_finite() => Some(v.max(0.0)),
+        _ => None,
+    };
+    let on = |key| matches!(row_setting(object, key), Some(Value::Bool(true)));
+    let ends = row_setting(object, DYN_FX_LIFETIME)
+        .and_then(as_text)
+        .is_some_and(|text| !text.is_empty());
+    swtor_world::lighting::EffectRules {
+        again_s: number(DYN_FX_AGAIN).unwrap_or(base.again_s),
+        again_random_s: number(DYN_FX_AGAIN_RANDOM).unwrap_or(0.0),
+        spread: match row_setting(object, DYN_FX_SPREAD) {
+            Some(Value::Vec3(v)) if v.iter().all(|x| x.is_finite()) => v.map(|x| x * GR2_TO_METRES),
+            _ => base.spread,
+        },
+        min_m: number(DYN_FX_MIN_DISTANCE)
+            .filter(|_| ends)
+            .map_or(0.0, |v| v * GR2_TO_METRES),
+        max_m: number(DYN_FX_MAX_DISTANCE)
+            .filter(|_| ends)
+            .map(|v| v * GR2_TO_METRES),
+        mute: on(DYN_FX_MUTE),
+        offscreen: ends && on(DYN_FX_OFFSCREEN),
+    }
 }
 
 /// Whether the game event a record belongs to is on. A record of no event is
@@ -2225,21 +2327,56 @@ mod tests {
     #[test]
     fn a_piece_that_is_an_effect_is_found_at_every_spawner_of_its_record() {
         let (area, source) = smoke_area();
-        let mut found = piece_effects_from(&area, &source, "plc.smoke", 2);
-        found.sort_by(|a, b| a.position[0].total_cmp(&b.position[0]));
+        let (mut found, metas) = piece_effects_from(&area, &source);
+        found.sort_by(|a, b| a.effect.position[0].total_cmp(&b.effect.position[0]));
         assert_eq!(found.len(), 2);
-        for (effect, want) in found.iter().zip([[0.0, 3.0, 50.0], [10.0, 3.0, 0.0]]) {
-            assert_eq!(effect.spec, "environments/smoke.fxspec");
-            for (a, b) in effect.position.iter().zip(want) {
-                assert!((a - b).abs() < 1e-3, "{effect:?}");
+        for (piece, (room, want)) in found
+            .iter()
+            .zip([("bridge", [0.0, 3.0, 50.0]), ("hall", [10.0, 3.0, 0.0])])
+        {
+            assert_eq!((piece.room.as_str(), piece.number), (room, 2));
+            assert_eq!(piece.record, "plc.smoke");
+            assert_eq!(piece.piece, "environments/smoke.fxspec");
+            assert_eq!(piece.effect.spec, "environments/smoke.fxspec");
+            for (a, b) in piece.effect.position.iter().zip(want) {
+                assert!((a - b).abs() < 1e-3, "{piece:?}");
             }
         }
-        // A model, a piece the record does not have, and an unknown record.
-        assert!(piece_effects_from(&area, &source, "plc.smoke", 1).is_empty());
-        assert!(piece_effects_from(&area, &source, "plc.smoke", 0).is_empty());
-        assert!(piece_effects_from(&area, &source, "plc.smoke", 3).is_empty());
-        assert!(piece_effects_from(&area, &source, "plc.door", 1).is_empty());
-        assert!(piece_effects_from(&area, &source, "plc.none", 1).is_empty());
+        // Only records with an effect are described.
+        assert_eq!(metas.keys().collect::<Vec<_>>(), ["plc.smoke"]);
+    }
+
+    #[test]
+    fn a_row_states_its_distances_only_with_the_way_its_effect_ends() {
+        let row = |lifetime: &str| {
+            let map = |id: usize, key: u64, value| {
+                (
+                    DYN_SETTING_MAPS[id],
+                    Value::Map(vec![(Value::Int(key as i64), value)]),
+                )
+            };
+            object(vec![
+                map(0, DYN_FX_LIFETIME, Value::Str(lifetime.into())),
+                (
+                    DYN_SETTING_MAPS[2],
+                    Value::Map(vec![
+                        (Value::Int(DYN_FX_AGAIN as i64), Value::Float(0.0)),
+                        (Value::Int(DYN_FX_MAX_DISTANCE as i64), Value::Float(2.0)),
+                    ]),
+                ),
+                map(3, DYN_FX_SPREAD, Value::Vec3([0.1, 0.0, 0.0])),
+                map(4, DYN_FX_MUTE, Value::Bool(true)),
+            ])
+        };
+        let rules = effect_rules(&row("1"));
+        assert_eq!(
+            (rules.again_s, rules.max_m, rules.mute),
+            (0.0, Some(20.0), true)
+        );
+        assert!((rules.spread[0] - 1.0).abs() < 1e-6);
+        assert_eq!(effect_rules(&row("")).max_m, None);
+        // A row with no settings has the game's.
+        assert_eq!(effect_rules(&object(vec![])).again_s, 5.0);
     }
 
     /// The effects the first Esseles scene turns on, read from the game's own
@@ -2259,29 +2396,46 @@ mod tests {
         };
         let area = swtor_world::areas::ParsedArea::read(&install, "4611686033507370314")
             .expect("the Esseles");
-        let check = |record: &str, piece: usize, spec: &str, want: &[[f32; 3]], scale: f32| {
-            let mut found = piece_effects_from(&area, &source, record, piece);
-            found.sort_by(|a, b| b.position[0].total_cmp(&a.position[0]));
-            assert_eq!(found.len(), want.len(), "{record} {piece}: {found:?}");
-            for (effect, want) in found.iter().zip(want) {
-                assert!(effect.spec.contains(spec), "{effect:?}");
-                assert!((effect.scale[0] - scale).abs() < 0.01, "{effect:?}");
-                for (a, b) in effect.position.iter().zip(want) {
-                    assert!((a - b).abs() < 0.05, "{record} {piece}: {effect:?}");
+        let (all, metas) = piece_effects_from(&area, &source);
+        // Whether the piece shows at first, and the places it stands at.
+        let check = |record: &str,
+                     number: usize,
+                     spec: &str,
+                     shows: bool,
+                     want: &[[f32; 3]],
+                     scale: f32| {
+            let mut found: Vec<_> = all
+                .iter()
+                .filter(|p| p.record == record && p.number == number)
+                .collect();
+            found.sort_by(|a, b| b.effect.position[0].total_cmp(&a.effect.position[0]));
+            assert_eq!(found.len(), want.len(), "{record} {number}: {found:?}");
+            for (piece, want) in found.iter().zip(want) {
+                assert!(piece.effect.spec.contains(spec), "{piece:?}");
+                assert!((piece.effect.scale[0] - scale).abs() < 0.01, "{piece:?}");
+                for (a, b) in piece.effect.position.iter().zip(want) {
+                    assert!((a - b).abs() < 0.05, "{record} {number}: {piece:?}");
                 }
+                let meta = &metas[record];
+                assert_eq!(
+                    meta.shows_piece(&piece.piece, meta.start_state.as_deref()),
+                    shows,
+                    "{record} {number}"
+                );
             }
         };
         let hallway = "plc.location.flashpoint.republic.act_one.capital.event.rep_lounge.\
                        vfx_damaged_hallway";
         let steam = "env_all_pipe_steam";
         let fire = "env_ald_damage_fire_02";
-        check(hallway, 1, steam, &[[-61.78, -49.55, 109.44]], 1.142);
-        check(hallway, 5, fire, &[[-38.77, -49.93, 115.34]], 2.306);
-        check(hallway, 6, fire, &[[-60.73, -49.60, 130.51]], 2.306);
+        check(hallway, 1, steam, false, &[[-61.78, -49.55, 109.44]], 1.142);
+        check(hallway, 5, fire, false, &[[-38.77, -49.93, 115.34]], 2.306);
+        check(hallway, 6, fire, false, &[[-60.73, -49.60, 130.51]], 2.306);
         check(
             "plc.location.flashpoint.generic.sfx.republic.ship_background_battle_off",
             1,
             "republic_ambient_battle",
+            false,
             &[[-3.60, -15.57, 211.63]],
             0.767,
         );
@@ -2289,6 +2443,7 @@ mod tests {
             "plc.location.flashpoint.generic.env.ambient.rep_speaker_on",
             2,
             "cantina_music_test",
+            true,
             &[[-70.99, -48.11, 124.06], [-130.52, -48.05, 92.82]],
             0.767,
         );

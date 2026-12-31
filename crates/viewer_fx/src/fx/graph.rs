@@ -1291,12 +1291,16 @@ pub fn step_fx_instances(
             .unwrap_or((None, std::f32::consts::FRAC_PI_3));
     // A sky's effects (its suns, moons, ships and clouds) always play. They
     // are thousands of metres away, so the budget would refuse them all, and
-    // they must not use up what it allows a fight.
+    // they must not use up what it allows a fight. The same goes for the
+    // effects that stand in a room, which have a limit of their own. They are
+    // the ones that take their caster's scale.
     scratch.sky_casters.clear();
     scratch.sky_casters.extend(skies.iter().map(|id| id.0));
     let active_fx_count = instances
         .iter()
-        .filter(|(_, inst, _)| !scratch.sky_casters.contains(&inst.caster))
+        .filter(|(_, inst, _)| {
+            !scratch.sky_casters.contains(&inst.caster) && !inst.overrides.takes_caster_scale
+        })
         .count();
     if let Some(g) = game.as_ref()
         && g.is_changed()
@@ -2345,7 +2349,8 @@ pub fn step_fx_instances(
                 || spec.master_critical
                 // A refused blade would stay out until the weapon is drawn again.
                 || inst.target_entity.is_some()
-                || scratch.sky_casters.contains(&inst.caster);
+                || scratch.sky_casters.contains(&inst.caster)
+                || inst.overrides.takes_caster_scale;
             for action in scratch.due.drain(..) {
                 if !settled
                     && let Some(needed) = action.needs(&spec)

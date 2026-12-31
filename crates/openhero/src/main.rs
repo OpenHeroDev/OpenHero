@@ -861,6 +861,13 @@ fn main() {
             .in_set(Stage::Input),
     )
     .add_systems(Update, mission_markers::sync_phase_visibility.after(sync))
+    .init_resource::<area_stream::room_effects::RoomEffects>()
+    .add_systems(
+        Update,
+        (|| charselect::active() || ccs::active())
+            .pipe(area_stream::room_effects::run_room_effects)
+            .after(mission_markers::sync_phase_visibility),
+    )
     .add_systems(
         Update,
         combat_input::tick_placeable_timers.before(mission_markers::sync_phase_visibility),

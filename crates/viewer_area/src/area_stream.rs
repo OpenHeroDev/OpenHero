@@ -6,6 +6,7 @@ pub mod model_work;
 pub mod move_points;
 pub mod object_use;
 pub mod open_rooms;
+pub mod room_effects;
 pub mod sky_light;
 
 use super::*;

@@ -1964,6 +1964,118 @@ pub struct PlacedEffect {
     pub scale: [f32; 3],
 }
 
+/// How near the camera has to be for a placed effect that states no distance
+/// of its own, in metres.
+pub const EFFECT_REACH_M: f32 = 500.0;
+
+/// When a placed effect starts, and when it starts again. The values are the
+/// effect's own settings, or the game's for a setting it leaves out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EffectRules {
+    /// Seconds from one start to the next. An effect with 0 starts once and
+    /// plays until the camera leaves.
+    pub again_s: f32,
+    /// Up to this many seconds are added to `again_s` by chance.
+    pub again_random_s: f32,
+    /// Each start is moved by chance up to this far along each axis, in metres
+    /// before the effect's own scale.
+    pub spread: [f32; 3],
+    /// The camera has to be at least this far away, in metres.
+    pub min_m: f32,
+    /// The camera has to be nearer than this, in metres. `None` when the
+    /// effect does not say.
+    pub max_m: Option<f32>,
+    /// The effect plays without its sounds.
+    pub mute: bool,
+    /// It may also start while the camera looks away.
+    pub offscreen: bool,
+}
+
+impl Default for EffectRules {
+    fn default() -> Self {
+        Self {
+            again_s: 5.0,
+            again_random_s: 0.0,
+            spread: [0.0; 3],
+            min_m: 0.0,
+            max_m: None,
+            mute: false,
+            offscreen: false,
+        }
+    }
+}
+
+/// An effect a room places, with its room and its settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoomEffect {
+    /// The room's name, in lower case.
+    pub room: String,
+    pub effect: PlacedEffect,
+    pub rules: EffectRules,
+}
+
+/// The settings of an effect that a room places. Distances and offsets are
+/// stored in units of 10 m.
+const FX_AGAIN: u32 = 0xcc78_8e2d;
+const FX_AGAIN_RANDOM: u32 = 0x53a4_748e;
+const FX_SPREAD: u32 = 0xa70b_0443;
+const FX_MIN_DISTANCE: u32 = 0x65d2_e050;
+const FX_MAX_DISTANCE: u32 = 0x5896_dcbe;
+const FX_MUTE: u32 = 0x1f3d_e3a4;
+const FX_OFFSCREEN: u32 = 0xdf62_751e;
+const FX_PAUSED: u32 = 0x4c77_7864;
+
+fn effect_rules(inst: &area::Instance) -> EffectRules {
+    let base = EffectRules::default();
+    let number = |id| crate::spawners::f32_prop(inst, id).filter(|v| v.is_finite());
+    let on = |id| matches!(prop(inst, id), Some(area::Prop::Bool(true)));
+    EffectRules {
+        again_s: number(FX_AGAIN).map_or(base.again_s, |v| v.max(0.0)),
+        again_random_s: number(FX_AGAIN_RANDOM).map_or(0.0, |v| v.max(0.0)),
+        spread: match prop(inst, FX_SPREAD) {
+            Some(area::Prop::Vec3(v)) if v.iter().all(|x| x.is_finite()) => {
+                v.map(|x| x * GR2_TO_METRES)
+            }
+            _ => base.spread,
+        },
+        min_m: number(FX_MIN_DISTANCE).map_or(0.0, |v| v.max(0.0) * GR2_TO_METRES),
+        max_m: number(FX_MAX_DISTANCE).map(|v| v * GR2_TO_METRES),
+        mute: on(FX_MUTE),
+        offscreen: on(FX_OFFSCREEN),
+    }
+}
+
+/// The effect one instance of a room is, where it stands in the area.
+fn placed_effect(
+    objects: &std::collections::HashMap<u64, &area::Instance>,
+    inst: &area::Instance,
+) -> Option<PlacedEffect> {
+    let spec = text_prop(inst, FX_PLACEABLE_SPEC)?;
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+    let (at, turn, scale) = crate::spawners::world_placement(objects, inst);
+    Some(PlacedEffect {
+        spec: spec.to_string(),
+        position: at.to_array().map(|v| v * GR2_TO_METRES),
+        rotation: crate::spawners::turn_degrees(turn),
+        scale,
+    })
+}
+
+/// The effect instances among one room's `instances`.
+fn effect_instances<'a>(
+    assets: &'a std::collections::HashMap<u64, &'a str>,
+    instances: &'a [area::Instance],
+) -> impl Iterator<Item = &'a area::Instance> {
+    instances.iter().filter(|inst| {
+        assets
+            .get(&inst.asset)
+            .is_some_and(|asset| asset.to_ascii_lowercase().ends_with("fxplaceable.fxp"))
+    })
+}
+
 /// The effects `room` places, in the order it lists them.
 pub fn placed_effects_from(parsed: &crate::areas::ParsedArea, room: &str) -> Vec<PlacedEffect> {
     let assets = parsed.area.asset_map();
@@ -1975,30 +2087,36 @@ pub fn placed_effects_from(parsed: &crate::areas::ParsedArea, room: &str) -> Vec
     else {
         return vec![];
     };
-    let objects: std::collections::HashMap<u64, &area::Instance> =
-        instances.iter().map(|i| (i.id, i)).collect();
-    instances
-        .iter()
-        .filter(|inst| {
-            assets
-                .get(&inst.asset)
-                .is_some_and(|asset| asset.to_ascii_lowercase().ends_with("fxplaceable.fxp"))
-        })
-        .filter_map(|inst| {
-            let spec = text_prop(inst, FX_PLACEABLE_SPEC)?;
-            let spec = spec.trim();
-            if spec.is_empty() {
-                return None;
-            }
-            let (at, turn, scale) = crate::spawners::world_placement(&objects, inst);
-            Some(PlacedEffect {
-                spec: spec.to_string(),
-                position: at.to_array().map(|v| v * GR2_TO_METRES),
-                rotation: crate::spawners::turn_degrees(turn),
-                scale,
-            })
-        })
+    let objects = instances.iter().map(|i| (i.id, i)).collect();
+    effect_instances(&assets, instances)
+        .filter_map(|inst| placed_effect(&objects, inst))
         .collect()
+}
+
+/// The effects all rooms of an area place, with their settings. One that its
+/// room keeps switched off is left out.
+pub fn room_effects_from(parsed: &crate::areas::ParsedArea) -> Vec<RoomEffect> {
+    let assets = parsed.area.asset_map();
+    let mut out = vec![];
+    for (room, instances) in &parsed.rooms {
+        let Some(Ok(instances)) = instances else {
+            continue;
+        };
+        let objects = instances.iter().map(|i| (i.id, i)).collect();
+        let room = room.to_ascii_lowercase();
+        out.extend(
+            effect_instances(&assets, instances)
+                .filter(|inst| !matches!(prop(inst, FX_PAUSED), Some(area::Prop::Bool(true))))
+                .filter_map(|inst| {
+                    Some(RoomEffect {
+                        room: room.clone(),
+                        effect: placed_effect(&objects, inst)?,
+                        rules: effect_rules(inst),
+                    })
+                }),
+        );
+    }
+    out
 }
 
 /// Builds a bidirectional room-to-room portal adjacency map (lowercased room
@@ -2878,6 +2996,79 @@ mod tests {
         assert_eq!(profile.colour("static_light_back"), Some([0.0, 0.0, 0.0]));
         // An empty value is a key with nothing after it, not a missing key.
         assert_eq!(profile.text("environment_map"), Some(""));
+    }
+
+    #[test]
+    fn a_rooms_effects_have_their_place_and_their_settings() {
+        use fmt_swtor::area::{Area, Instance, PARENT, POSITION, Prop, SCALE};
+        let word = |v: f32| Prop::Word(v.to_le_bytes());
+        let effect = |id, more: Vec<(u32, Prop)>| Instance {
+            id,
+            asset: 1,
+            props: [(FX_PLACEABLE_SPEC, Prop::Str("fire".into()))]
+                .into_iter()
+                .chain(more)
+                .collect(),
+        };
+        let parent = Instance {
+            id: 9,
+            asset: 2,
+            props: vec![
+                (POSITION, Prop::Vec3([1.0, 0.0, 0.0])),
+                (SCALE, Prop::Vec3([2.0; 3])),
+            ],
+        };
+        let area = crate::areas::ParsedArea {
+            area_id: String::new(),
+            area_bytes: vec![],
+            area: Area {
+                rooms: vec!["Hall".into()],
+                assets: vec![(1, FX_PLACEABLE_ASSET.into()), (2, "box.gr2".into())],
+                paths: vec![],
+                name: String::new(),
+                id: 0,
+            },
+            rooms: vec![(
+                "Hall".into(),
+                Some(Ok(vec![
+                    parent,
+                    effect(
+                        1,
+                        vec![
+                            (PARENT, Prop::Long(9)),
+                            (POSITION, Prop::Vec3([0.5, 0.0, 0.0])),
+                            (FX_AGAIN, Prop::Str("0.1".into())),
+                            (FX_AGAIN_RANDOM, word(3.0)),
+                            (FX_SPREAD, Prop::Vec3([0.5, 0.0, 0.0])),
+                            (FX_MIN_DISTANCE, word(0.4)),
+                            (FX_MAX_DISTANCE, word(15.0)),
+                        ],
+                    ),
+                    effect(2, vec![]),
+                    effect(3, vec![(FX_PAUSED, Prop::Bool(true))]),
+                ])),
+            )],
+            room_schemes: vec![None],
+        };
+        let found = room_effects_from(&area);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].room, "hall");
+        assert_eq!(found[0].effect.position, [20.0, 0.0, 0.0]);
+        assert_eq!(found[0].effect.scale, [2.0; 3]);
+        assert_eq!(
+            found[0].rules,
+            EffectRules {
+                again_s: 0.1,
+                again_random_s: 3.0,
+                spread: [5.0, 0.0, 0.0],
+                min_m: 4.0,
+                max_m: Some(150.0),
+                ..Default::default()
+            }
+        );
+        assert_eq!(found[1].rules, EffectRules::default());
+        // The plain list is the same places, and does not ask what is on.
+        assert_eq!(placed_effects_from(&area, "hall").len(), 3);
     }
 
     #[test]

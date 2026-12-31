@@ -330,8 +330,6 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 
 ### Not fixed
 
-- **Effects of placeables outside scenes (244).** Ordinary rooms do not draw the effects that the area places directly in them. They also do not draw the effect pieces of placeables that are on from the start. Only sky rooms draw both kinds. An effect piece appears in an ordinary room only after a scene has shown it.
-
 - **Hard mode boss (245).** The optional boss of Hammer Station exists only for hard mode, at level 55. OpenHero also places it in story mode, where it fights at the player's level.
 
 ### Partly covered
@@ -349,7 +347,8 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 - **Animated placeables (247).** Doors, chests, turrets and ships with an animated model are now drawn, in about 3,300 places in 168 areas. They stand still in each state and change from one state to the next at once. The condition that hides an object from some players is only read for these objects. A scene hides every standing copy of an object it draws itself, and not only the nearest one. The effect on the frame rate has not been measured.
 - **Voices (243).** The radio distortion is an approximation. The meaning of some tremolo and flanger settings is inferred. A helmet that is hidden or shown during a line changes the voice from the next line on. A companion's voice does not follow the helmet the player gave them.
 - **Sounds (248).** An interface event's own later stop is not followed. Volume changes that do not go down to silence are not applied.
-- **Effect pieces of placeables (244).** A scene can now show and hide the pieces of a placeable that are effects, such as the fire in the damaged hallway of the Esseles and the noise of the battle outside. The change lasts until another scene reverses it or the player leaves the area. It is not saved. An effect with something to see runs while the camera is within 50 m, and it stops at 60 m. These distances are chosen and not read from the data. An effect with a time limit, such as the steam in the hallway with 4 seconds, plays once.
+- **Effect pieces of placeables (244).** A scene can now show and hide the pieces of a placeable that are effects, such as the fire in the damaged hallway of the Esseles and the noise of the battle outside. The change lasts until another scene reverses it or the player leaves the area. It is not saved. The effect then runs by the same distances and restart times as every other effect of a room.
+- **Effects of rooms and placeables (244).** Ordinary rooms now run the effects they place and the effect pieces of their placeables. This is not yet tested in the game. The colour override and the dynamic data of such an effect are not read. An effect on a moving platform stays where its spawner stands. An endless effect whose sound waits on one of its drawn parts stays silent when it starts out of earshot. Up to 64 effects are drawn and 10 are heard at once. An effect of a placeable that gives no distance runs within 100 m, and SWTOR uses 500 m.
 - **Ships in effects (244).** Only the finest model is drawn. A model whose color changes as it plays keeps the simple material. See-through materials and model particles keep the old path as well.
 - **Move points (238).** Characters that can fight do not walk to them. The Padawans run at 5.5 m per second, which is inferred. They have 5 seconds and disappear after about 27 m, before they reach their points.
 - **Hidden enemy groups (246).** A group that only a mission or conversation script brings is shown from the start. The choice of the 14 events that count as something the player does is inferred.

@@ -13,7 +13,7 @@
 //! program still draws the conversation panel in its HUD.
 
 pub mod background;
-mod piece_effects;
+pub mod piece_effects;
 pub mod voice;
 
 use bevy::audio::AddAudioSource;

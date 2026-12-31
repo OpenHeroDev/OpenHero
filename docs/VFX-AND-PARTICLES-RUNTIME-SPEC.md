@@ -54,6 +54,47 @@ This clean-room specification describes the observable file formats, coordinate 
 
 ---
 
+### 1.4 Effects of Rooms and Placeables
+
+A room places effects with the asset `\engine\fxplaceable.fxp`. A placeable has effects among the rows of its `dyn.` record, and each such row names a `.fxspec` file. Both carry the same settings. Distances and offsets are stored in units of 10 m.
+
+| Setting | Room property | Row key | Value without the setting |
+|---|---|---|---|
+| Effect file | `0xc2676f38` | the row's visual | none |
+| Time to the next start, in seconds | `0xcc788e2d` | `0x3b7ce6ae68fb620c` | 5 |
+| Random extra time, in seconds | `0x53a4748e` | `0x6da7fcda839c83c3` | 0 |
+| Spread of the start position | `0xa70b0443` | `0x0526708dc12411a8` | 0 |
+| Least camera distance | `0x65d2e050` | `0xc4c4127e4600deb3` | 0 |
+| Greatest camera distance | `0x5896dcbe` | `0xfc0eaded06f22c85` | 50 (500 m) |
+| Starts while out of view | `0xdf62751e` | `0xb60f20aca119abe3` | false |
+| Without sound | `0x1f3de3a4` | `0xebf60f818ef08641` | false |
+| Paused | `0x4c777864` | follows the row's state | false |
+| How the effect ends | `0x08eefc62` | `0xbe5381c987ad1ecd` | runs on |
+| Colour override | `0xfe66a912` | `0x9cd8b6a13b310e43` | none |
+
+The game reads the two distances and the out of view setting of a row only when the row also has a text for how the effect ends.
+
+The game looks at each effect every 0.25 seconds. An effect runs while the camera's distance is at least the least distance and below the greatest. It stops when the camera leaves that range or when the effect is paused. A time of 0 to the next start means that the effect starts once and runs until it is stopped. Any other time starts the effect again after that time and a random part of the extra time. A start waits until the effect is in view, unless its setting allows a start out of view.
+
+OpenHero runs these effects in `viewer_area::area_stream::room_effects`. It follows the rules above with these differences, which are chosen and not read from the data:
+
+- A placeable's effect that states no greatest distance runs within 100 m and not within 500 m.
+- A running effect stops at 1.1 times its greatest distance, so it does not flicker at the edge.
+- An effect starts only in a room that can be seen from the camera's room. Those are the rooms that room lists and the rooms up to two doorways away. From open ground every room counts. An effect stops 3 seconds after its room went out of sight.
+- At most 64 places draw an effect at once. The places that are nearest in proportion to their own greatest distance win.
+- At most 4 starts of one place play at the same time.
+- Two effects at most start in one frame.
+- Only an effect of short life waits for the camera to look its way. An endless one starts at once.
+- An endless effect does not start again while it still runs.
+- The sounds of an endless effect run apart from what it draws. They start at 80% of the distance at which they fall silent. At most 10 places sound at once.
+- The lights inside an effect that a room places are left out, because the area's lamps already include them.
+
+The spread moves each start along the effect's own axes, in both directions, and is multiplied by the effect's scale. That the axes are the effect's own and not the area's is an assumption.
+
+A placeable's effect shows in the states its row lists, as a model of the placeable does. What a cutscene shows or hides comes before the state, until the player leaves the area. The effect of a door follows the door when the player opens or closes it.
+
+Effects of sky rooms, of the room behind character select and of phase doors are started by the code that draws those.
+
 ## Stage 2 — Asset Binding
 
 - **All 27 appearance-script command kinds (`1..27`).** `1 Invalid`, `2 CameraShake`, `3 DrawWeapon`, `4 IncrementSharedVar`, `5 PlayAnim`, `6 PlayFX`, `7 PlayProjectile`, `8 PlayStunAnim`, `9 Roll`, `10 SetHitNote`, `11 StopFX`, `12 StowWeapon`, `13 TurnWeaponOff`, `14 TurnWeaponOn`, `15 PopWeaponOut`, `16 PopWeaponIn`, `17 PlayGrunt`, `18 ReplayAppearance`, `19 SkipNextResult`, `20 GetNextResult`, `21 SetVar`, `22 PlayBark`, `23 PlaySound`, `24 PlayFFShipFX`, `25 PlayFFShipProjectile`, `26 SetDyeOverride`, and `27 PlayAreaEffectWarningFX`.
