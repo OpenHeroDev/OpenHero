@@ -1,6 +1,7 @@
 pub mod buffers;
 mod chunk;
 mod commands;
+pub mod damage;
 pub mod mask;
 pub mod region;
 pub mod target;

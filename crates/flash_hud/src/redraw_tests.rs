@@ -631,11 +631,11 @@ mod compared {
         }
 
         /// Draws the list and expects that only a part of the stage was drawn.
-        /// Answers that part.
+        /// Answers the rectangle around everything that was drawn.
         #[track_caller]
         pub fn draw_part(&mut self, what: &str, commands: &CommandList) -> [u32; 4] {
             match self.draw(what, commands) {
-                Some(DrawnFrame::Part(part)) => part,
+                Some(DrawnFrame::Part(parts)) => parts.bounds(),
                 other => panic!("{what}: expected a part of the stage, but {other:?} was drawn"),
             }
         }
@@ -1707,7 +1707,7 @@ mod small_damage {
     use ruffle_render::commands::{CommandHandler, CommandList};
     use ruffle_render::filters::Filter;
     use ruffle_render::quality::StageQuality;
-    use ruffle_render_wgpu::backend::{DrawnFrame, FullReason};
+    use ruffle_render_wgpu::backend::{DrawnFrame, DrawnParts, FullReason};
 
     use super::compared::*;
 
@@ -1862,9 +1862,10 @@ mod small_damage {
                     vec![entry(step, filters)],
                 );
                 let drawn = compared.part.take_drawn_frame();
-                let Some(DrawnFrame::Part([_, _, width, height])) = drawn else {
+                let Some(DrawnFrame::Part(parts)) = drawn else {
                     panic!("step {step} drew {drawn:?}");
                 };
+                let [_, _, width, height] = parts.bounds();
                 assert!(width < 64 && height < 64, "{width} by {height}");
                 assert_eq!(compared.draw("shown", &shown), None);
                 assert!(before != compared.picture(), "step {step} changed nothing");
@@ -1876,7 +1877,7 @@ mod small_damage {
                 .submit_frame(compared.clear, hidden.clone(), vec![entry(9, vec![blur])]);
             assert_eq!(
                 compared.part.take_drawn_frame(),
-                Some(DrawnFrame::Part([0, 0, 1, 1]))
+                Some(DrawnFrame::Part(DrawnParts::one([0, 0, 1, 1])))
             );
             compared.draw("still away", &hidden);
             compared.draw_part("shown again", &shown);
@@ -1950,6 +1951,63 @@ mod small_damage {
                 let what = format!("{windows} windows");
                 // Each window also holds a square of the size of the stage.
                 compared.draw(&what, &scene(11, 60.0, windows));
+            }
+        });
+    }
+
+    /// Two corners of the stage change at the same time. Between them in the list
+    /// stand a blend and a mask that reach into both corners.
+    #[test]
+    fn changes_far_apart_are_drawn_apart() {
+        at_each_quality(|compared| {
+            let scene = |near: u32, far: u32, extra: bool, swapped: bool| {
+                list(|c| {
+                    backdrop(c);
+                    rect(c, tint(near, 180), [20.0, 20.0, 30.0, 30.0]);
+                    if extra {
+                        rect(c, tint(70, 180), [30.0, 5.0, 12.3, 60.0]);
+                    }
+                    layer(c, BlendMode::Multiply, |c| {
+                        rect(c, tint(5, 255), [40.0, 40.0, 430.0, 430.0]);
+                    });
+                    masked(
+                        c,
+                        |c| rect(c, Color::WHITE, [35.0, 35.0, 440.0, 440.0]),
+                        |c| {
+                            rect(c, tint(6, 90), [0.0, 0.0, 512.0, 512.0]);
+                            rect(c, tint(far, 180), [460.0, 460.0, 30.3, 30.0]);
+                        },
+                    );
+                    let mut pair = [
+                        (tint(8, 255), [455.0, 470.0, 20.0, 9.0]),
+                        (tint(9, 255), [465.0, 465.0, 9.0, 20.0]),
+                    ];
+                    if swapped {
+                        pair.reverse();
+                    }
+                    for (colour, place) in pair {
+                        rect(c, colour, place);
+                    }
+                })
+            };
+            compared.draw_full("the first frame", &scene(100, 200, false, false));
+            for (step, (near, far, extra, swapped)) in [
+                (101, 201, false, false),
+                (102, 202, true, false),
+                (102, 202, false, true),
+                (103, 203, true, true),
+                (104, 204, false, false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let commands = scene(near, far, extra, swapped);
+                let drawn = compared.draw(&format!("step {step}"), &commands);
+                let Some(DrawnFrame::Part(parts)) = drawn else {
+                    panic!("step {step} drew {drawn:?}");
+                };
+                assert_eq!(parts.as_slice().len(), 2, "step {step} drew {parts:?}");
+                assert!(parts.pixels() < 20_000, "step {step} drew {parts:?}");
             }
         });
     }

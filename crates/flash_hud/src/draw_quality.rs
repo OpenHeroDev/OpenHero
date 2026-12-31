@@ -118,6 +118,8 @@ pub(crate) struct RedrawStats {
     since: Instant,
     full: u32,
     partial: u32,
+    /// How many of the partial redraws drew more than one rectangle.
+    split: u32,
     /// The sum over the redraws of the share of the screen each one covered.
     covered: f64,
     switches: u32,
@@ -135,6 +137,7 @@ impl RedrawStats {
             since: now,
             full: 0,
             partial: 0,
+            split: 0,
             covered: 0.0,
             switches: 0,
             took: Vec::new(),
@@ -149,6 +152,11 @@ impl RedrawStats {
             Some(_) => self.partial += 1,
         }
         self.covered += share.unwrap_or(1.0);
+    }
+
+    /// The last redraw drew this many separate rectangles.
+    pub fn drew_parts(&mut self, count: usize) {
+        self.split += u32::from(count > 1);
     }
 
     /// Why the last redraw covered the whole picture.
@@ -190,6 +198,12 @@ impl RedrawStats {
             100.0 * stats.covered / f64::from(redraws.max(1)),
             stats.switches,
         );
+        if stats.split > 0 {
+            line += &format!(
+                " {} of the partial redraws drew several separate rectangles.",
+                stats.split
+            );
+        }
         for (reason, count) in &stats.full_for {
             line += &format!(" {count} full redraws had the reason {reason:?}.");
         }
@@ -405,11 +419,13 @@ impl DrawQuality {
         let size = renderer.target().size;
         self.stats.redrawn(match frame {
             DrawnFrame::Full => None,
-            DrawnFrame::Part([_, _, w, h]) => Some(
-                f64::from(w) * f64::from(h)
-                    / (f64::from(size.width) * f64::from(size.height)).max(1.0),
+            DrawnFrame::Part(parts) => Some(
+                parts.pixels() as f64 / (f64::from(size.width) * f64::from(size.height)).max(1.0),
             ),
         });
+        if let DrawnFrame::Part(parts) = frame {
+            self.stats.drew_parts(parts.as_slice().len());
+        }
         self.cause.drawn(player, frame, [size.width, size.height]);
         // Without a clock the movie plays it safe.
         let slow = self.clock.as_ref().is_none_or(GpuClock::is_slow);
@@ -574,7 +590,9 @@ mod tests {
         stats.redrawn(None);
         stats.full_because(FullReason::MostOfStage);
         stats.redrawn(Some(0.5));
+        stats.drew_parts(3);
         stats.redrawn(Some(0.0));
+        stats.drew_parts(1);
         stats.switched();
         for ms in [9, 2, 3] {
             stats.timed(StageQuality::High, Duration::from_millis(ms));
@@ -588,6 +606,10 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("50% of the screen"), "{line}");
+        assert!(
+            line.contains(" 1 of the partial redraws drew several separate rectangles."),
+            "{line}"
+        );
         assert!(line.contains("changed 1 times"), "{line}");
         assert!(
             line.contains("high quality a redraw took the GPU 3.00 ms (median) and 9.00 ms"),
@@ -598,5 +620,6 @@ mod tests {
         let next = stats.report("The HUD", StageQuality::High, now + Duration::from_secs(15));
         assert!(next.contains("0 full redraws and 0 partial ones"), "{next}");
         assert!(next.contains("No GPU time was measured."), "{next}");
+        assert!(!next.contains("separate rectangles"), "{next}");
     }
 }

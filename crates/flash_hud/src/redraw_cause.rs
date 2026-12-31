@@ -7,8 +7,11 @@
 //! looks at the same objects again. Nothing was drawn in between, so an object
 //! whose state differs is what the second redraw was for.
 //!
-//! When no object is seen to differ, the check falls back to the rectangle
-//! that was redrawn and names the objects that fit it. The log line says when
+//! A redraw can cover up to four separate rectangles. Only changes that touch one
+//! of them count, and each rectangle is explained on its own.
+//!
+//! When no object is seen to differ, the check falls back to the rectangles
+//! that were redrawn and names the objects that fit them. The log line says when
 //! a name was only guessed that way.
 
 use std::collections::HashMap;
@@ -202,11 +205,12 @@ fn difference(old: &State, new: &State) -> Option<What> {
 }
 
 /// The changes between two checks that touch `drawn`, the largest one first.
-/// Every change counts when the whole picture was drawn (`None`).
+/// `drawn` holds the redrawn rectangles. Every change counts when the whole
+/// picture was drawn (`None`).
 ///
 /// A change that the timeline made is put down to the clip whose timeline it
 /// is. Only the topmost object of a group that came or went is named.
-fn changes(old: &Snapshot, new: &Snapshot, drawn: Option<Rect>) -> Vec<Change> {
+fn changes(old: &Snapshot, new: &Snapshot, drawn: Option<&[Rect]>) -> Vec<Change> {
     let same = |a: &Seen, b: &Seen| a.parent == b.parent && a.symbol == b.symbol;
     let is_there = |snapshot: &Snapshot, key: usize| key == 0 || snapshot.contains_key(&key);
     let new_frame = |key: usize| match (old.get(&key), new.get(&key)) {
@@ -216,7 +220,7 @@ fn changes(old: &Snapshot, new: &Snapshot, drawn: Option<Rect>) -> Vec<Change> {
     let mut found: HashMap<(usize, What), Rect> = HashMap::new();
     let mut add = |key: usize, what: What, rect: Option<Rect>| {
         let Some(rect) = rect else { return };
-        if drawn.is_some_and(|drawn| !intersects(rect, drawn)) {
+        if drawn.is_some_and(|drawn| !drawn.iter().any(|drawn| intersects(rect, *drawn))) {
             return;
         }
         found
@@ -268,8 +272,9 @@ fn changes(old: &Snapshot, new: &Snapshot, drawn: Option<Rect>) -> Vec<Change> {
     changes
 }
 
-/// How well the changes that were seen account for the redrawn rectangle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How well the changes that were seen account for the redrawn rectangle, from
+/// the best to the worst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Fit {
     /// One change reaches all of its edges.
     One,
@@ -293,6 +298,22 @@ fn fit(changes: &[Change], drawn: Rect, screen: [f32; 2]) -> Fit {
     } else {
         Fit::Partly
     }
+}
+
+/// The worst fit of all the redrawn rectangles. Each one is only compared with
+/// the changes that touch it.
+fn worst_fit(changes: &[Change], drawn: &[Rect], screen: [f32; 2]) -> Option<Fit> {
+    drawn
+        .iter()
+        .map(|drawn| {
+            let touching: Vec<Change> = changes
+                .iter()
+                .copied()
+                .filter(|change| intersects(change.rect, *drawn))
+                .collect();
+            fit(&touching, *drawn, screen)
+        })
+        .max()
 }
 
 /// Guesses from positions alone. `objects` holds the depth, the key and the
@@ -517,19 +538,24 @@ impl RedrawCause {
         frame: DrawnFrame,
         screen: [f32; 2],
     ) {
-        let drawn = match frame {
+        let drawn: Option<Vec<Rect>> = match frame {
             DrawnFrame::Full => None,
-            DrawnFrame::Part([x, y, w, h]) => {
-                Some([x as f32, y as f32, (x + w) as f32, (y + h) as f32])
-            }
+            DrawnFrame::Part(parts) => Some(
+                parts
+                    .as_slice()
+                    .iter()
+                    .map(|&[x, y, w, h]| [x, y, x + w, y + h].map(|edge| edge as f32))
+                    .collect(),
+            ),
         };
+        let drawn = drawn.as_deref();
         let (seen, fit, named) = player.mutate_with_update_context(|context| {
             let (after, objects) = look(context);
             let mut found = changes(before, &after, drawn);
             let seen = !found.is_empty();
             let fit = drawn
                 .filter(|_| seen)
-                .map(|drawn| fit(&found, drawn, screen));
+                .and_then(|drawn| worst_fit(&found, drawn, screen));
             if let Some(drawn) = drawn
                 && !seen
             {
@@ -540,7 +566,13 @@ impl RedrawCause {
                         Some((*depth, key, after.get(&key)?.rect?))
                     })
                     .collect();
-                found = guess(&areas, drawn, screen);
+                for drawn in drawn {
+                    for change in guess(&areas, *drawn, screen) {
+                        if found.iter().all(|other| other.key != change.key) {
+                            found.push(change);
+                        }
+                    }
+                }
             }
             found.truncate(Self::NAMED_PER_CHECK);
             let named: Vec<(String, What, Rect)> = found
@@ -733,7 +765,7 @@ mod tests {
     }
 
     fn found(old: &Snapshot, new: &Snapshot, drawn: Option<Rect>) -> Vec<(usize, What)> {
-        changes(old, new, drawn)
+        changes(old, new, drawn.as_ref().map(std::slice::from_ref))
             .iter()
             .map(|change| (change.key, change.what))
             .collect()
@@ -795,6 +827,26 @@ mod tests {
         assert_eq!(
             fit(&[left, right], [96.0, 96.0, 204.0, 124.0], SCREEN),
             Fit::One
+        );
+    }
+
+    #[test]
+    fn each_redrawn_rectangle_is_explained_on_its_own() {
+        let mut new = scene();
+        new.get_mut(&2).unwrap().state.matrix = Matrix::scale(2.0, 1.0);
+        new.get_mut(&3).unwrap().state.text = 5;
+        new.get_mut(&4).unwrap().state.text = 5;
+        let bar = [96.0, 96.0, 204.0, 124.0];
+        let clip = [796.0, 396.0, 904.0, 454.0];
+        let found = changes(&scene(), &new, Some(&[bar, clip]));
+        let keys: Vec<usize> = found.iter().map(|change| change.key).collect();
+        assert_eq!(keys, [4, 2], "the label lies in neither");
+        assert_eq!(worst_fit(&found, &[bar, clip], SCREEN), Some(Fit::One));
+        let whole = [96.0, 96.0, 904.0, 454.0];
+        assert_eq!(worst_fit(&found, &[whole], SCREEN), Some(Fit::Several));
+        assert_eq!(
+            worst_fit(&found[..1], &[bar, clip], SCREEN),
+            Some(Fit::Partly)
         );
     }
 

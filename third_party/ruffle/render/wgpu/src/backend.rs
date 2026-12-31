@@ -5,9 +5,12 @@ use crate::filters::FilterSource;
 use crate::mesh::{BitmapRef, CommonGradient, Mesh, PendingDraw, as_mesh};
 use crate::pixel_bender::{ShaderMode, run_pixelbender_shader_impl};
 use crate::surface::buffers::ChunkBuffers;
+use crate::surface::damage::common_runs;
+pub use crate::surface::damage::{DrawnParts, MAX_PARTS};
 use crate::surface::mask::{MaskMode, MaskState};
 use crate::surface::region::{
-    ContentBounds, drawn_bounds, has_layer_in_mask_shape, has_shader_blend, regions_enabled,
+    ContentBounds, drawn_bounds, has_layer_in_mask_shape, has_shader_blend, needs_whole_stage,
+    regions_enabled,
 };
 use crate::surface::{LayerRef, Surface};
 use crate::target::{MaybeOwnedBuffer, TextureTarget};
@@ -78,8 +81,8 @@ pub fn create_wgpu_instance(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawnFrame {
     Full,
-    /// Only this rectangle, `[x, y, w, h]` in physical pixels.
-    Part([u32; 4]),
+    /// Only these rectangles.
+    Part(DrawnParts),
 }
 
 /// OpenHero patch: why a frame drew the whole picture. See
@@ -109,7 +112,8 @@ pub enum FullReason {
     LayerInMaskShape,
     /// The changed commands leave the masks in another state than before.
     MaskOrder,
-    /// The changes cover three quarters of the stage or more.
+    /// The rectangles that hold the changes add up to three quarters of the
+    /// stage or more.
     MostOfStage,
     /// More textures were written than are remembered.
     ManyTextures,
@@ -122,8 +126,8 @@ pub enum FullReason {
 enum Damage {
     /// The picture would come out the same.
     Nothing,
-    /// Only `[x, y, w, h]`, in physical pixels.
-    Part([u32; 4]),
+    /// Only these rectangles.
+    Part(DrawnParts),
     Full(FullReason),
 }
 
@@ -425,20 +429,27 @@ impl<T: RenderTarget> WgpuRenderBackend<T> {
                 Some(rect) => clamp_damage_rect(rect, width, height),
                 None => compute_damage_rect(drawn, commands, width, height),
             };
-            return part.map_or(Damage::Full(FullReason::OldRules), Damage::Part);
+            return part.map_or(Damage::Full(FullReason::OldRules), |rect| {
+                Damage::Part(DrawnParts::one(rect))
+            });
         }
 
         if let Some(rect) = given {
             // The host speaks for the commands it changed. It does not know
             // which textures the movie wrote.
-            if written_bounds(commands, &self.written_textures) != Ok(ContentBounds::Empty) {
+            let mut shown = Vec::new();
+            if written_bounds(commands, &self.written_textures, &mut shown).is_err()
+                || !shown.is_empty()
+            {
                 return Damage::Full(FullReason::GivenRect);
             }
             if is_unchanged() {
                 return Damage::Nothing;
             }
             return clamp_damage_rect(rect, width, height)
-                .map_or(Damage::Full(FullReason::GivenRect), Damage::Part);
+                .map_or(Damage::Full(FullReason::GivenRect), |rect| {
+                    Damage::Part(DrawnParts::one(rect))
+                });
         }
         changed_area(drawn, commands, &self.written_textures, width, height)
     }
@@ -939,7 +950,9 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             // The movie counts on these pictures being drawn now, even when
             // nothing on the stage shows them yet. One pixel stands in for a
             // frame.
-            Damage::Nothing if !cache_entries.is_empty() => Damage::Part([0, 0, 1, 1]),
+            Damage::Nothing if !cache_entries.is_empty() => {
+                Damage::Part(DrawnParts::one([0, 0, 1, 1]))
+            }
             damage => damage,
         };
         let wrote_textures = !self.written_textures.is_empty();
@@ -956,7 +969,7 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
                 self.frame_was_drawn = false;
                 return;
             }
-            Damage::Part(rect) => (Some(rect), None),
+            Damage::Part(parts) => (Some(parts), None),
             Damage::Full(reason) => (None, Some(reason)),
         };
         self.frame_was_drawn = true;
@@ -1065,28 +1078,38 @@ impl<T: RenderTarget + 'static> RenderBackend for WgpuRenderBackend<T> {
             self.trim_offscreen_pool();
         }
 
-        self.surface.set_damage_rect(effective_damage);
         self.surface
             .set_uses_regions(self.uses_regions && !has_layer_in_mask_shape(&commands));
-        self.surface.draw_commands_and_copy_to(
-            frame_output.view(),
-            RenderTargetMode::FreshWithColor(wgpu::Color {
-                r: f64::from(clear.r) / 255.0,
-                g: f64::from(clear.g) / 255.0,
-                b: f64::from(clear.b) / 255.0,
-                a: f64::from(clear.a) / 255.0,
-            }),
-            &self.descriptors,
-            &mut self.active_frame.staging_belt,
-            &mut self.chunk_buffers,
-            &mut self
-                .profiler
-                .scope("Frame commands", &mut self.active_frame.command_encoder),
-            &self.meshes,
-            &commands,
-            LayerRef::None,
-            &mut self.texture_pool,
-        );
+        // Each rectangle is a frame of its own that leaves the rest of the
+        // picture alone. It has its own target with its own samples and
+        // stencil, and it is copied into the picture before the next one
+        // begins.
+        let rects: Vec<Option<[u32; 4]>> = match &effective_damage {
+            Some(parts) => parts.as_slice().iter().copied().map(Some).collect(),
+            None => vec![None],
+        };
+        for rect in rects {
+            self.surface.set_damage_rect(rect);
+            self.surface.draw_commands_and_copy_to(
+                frame_output.view(),
+                RenderTargetMode::FreshWithColor(wgpu::Color {
+                    r: f64::from(clear.r) / 255.0,
+                    g: f64::from(clear.g) / 255.0,
+                    b: f64::from(clear.b) / 255.0,
+                    a: f64::from(clear.a) / 255.0,
+                }),
+                &self.descriptors,
+                &mut self.active_frame.staging_belt,
+                &mut self.chunk_buffers,
+                &mut self
+                    .profiler
+                    .scope("Frame commands", &mut self.active_frame.command_encoder),
+                &self.meshes,
+                &commands,
+                LayerRef::None,
+                &mut self.texture_pool,
+            );
+        }
         // A swap chain hands out another texture each time.
         self.drawn_frame = T::KEEPS_PICTURE.then_some((clear, commands));
         self.dropped_for = FullReason::NoPicture;
@@ -1951,7 +1974,222 @@ mod offscreen_pool_tests {
 
     /// The damage of a square, which is drawn up to 4 pixels larger.
     fn around(x: u32, y: u32, w: u32, h: u32) -> Damage {
-        Damage::Part([x - 4, y - 4, w + 8, h + 8])
+        Damage::Part(DrawnParts::one([x - 4, y - 4, w + 8, h + 8]))
+    }
+
+    /// Damage of these very pixels.
+    fn exactly(rect: [u32; 4]) -> Damage {
+        Damage::Part(DrawnParts::one(rect))
+    }
+
+    /// The rectangles that are drawn again.
+    #[track_caller]
+    fn parts(prev: &CommandList, curr: &CommandList) -> Vec<[u32; 4]> {
+        match area(prev, curr, &[]) {
+            Damage::Nothing => vec![],
+            Damage::Part(parts) => parts.as_slice().to_vec(),
+            Damage::Full(reason) => panic!("a full redraw because of {reason:?}"),
+        }
+    }
+
+    /// Whether the 100 by 100 square at (`x`, `y`) lies within one of `parts`.
+    fn holds(parts: &[[u32; 4]], x: u32, y: u32) -> bool {
+        parts.iter().any(|[left, top, w, h]| {
+            *left <= x && *top <= y && left + w >= x + 100 && top + h >= y + 100
+        })
+    }
+
+    /// Squares of 100 pixels, each at its own place.
+    fn squares(places: &[(i32, i32)]) -> CommandList {
+        list(|c| {
+            for (x, y) in places {
+                square(c, Color::RED, *x, *y, 100.0);
+            }
+        })
+    }
+
+    #[test]
+    fn two_small_changes_far_apart_are_drawn_apart() {
+        let scene = |color| {
+            list(|c| {
+                square(c, color, 100, 100, 100.0);
+                // It lies between them in the list and covers the whole stage.
+                square(c, Color::BLACK, 0, 0, 5000.0);
+                square(c, color, 1700, 900, 100.0);
+            })
+        };
+        assert_eq!(
+            parts(&scene(Color::RED), &scene(Color::BLUE)),
+            [[96, 96, 108, 108], [1696, 896, 108, 108]]
+        );
+    }
+
+    #[test]
+    fn a_change_under_an_unchanged_command_damages_only_itself() {
+        let scene = |color| {
+            list(|c| {
+                square(c, color, 500, 500, 100.0);
+                square(c, Color::BLACK, 0, 0, 5000.0);
+            })
+        };
+        assert_eq!(
+            area(&scene(Color::RED), &scene(Color::BLUE), &[]),
+            around(500, 500, 100, 100)
+        );
+    }
+
+    #[test]
+    fn a_reorder_damages_where_the_squares_overlap() {
+        let scene = |first: Color, second: Color| {
+            list(|c| {
+                square(c, Color::BLACK, 0, 0, 5000.0);
+                for color in [first, second] {
+                    let x = if color == Color::RED { 300 } else { 340 };
+                    square(c, color, x, 300, 100.0);
+                }
+                square(c, Color::WHITE, 1700, 900, 100.0);
+            })
+        };
+        let found = parts(
+            &scene(Color::RED, Color::BLUE),
+            &scene(Color::BLUE, Color::RED),
+        );
+        // They overlap from 340 to 400.
+        let [[x, y, w, h]] = found[..] else {
+            panic!("{found:?}");
+        };
+        assert!(x <= 340 && x + w >= 400 && y <= 300 && y + h >= 400);
+        assert!(x + w < 500, "{found:?}");
+    }
+
+    #[test]
+    fn a_changed_mask_damages_its_shape_and_not_the_rest() {
+        let scene = |x, color| {
+            list(|c| {
+                masked(c, x, |c| square(c, Color::BLUE, 0, 0, 5000.0));
+                square(c, Color::BLACK, 0, 0, 5000.0);
+                square(c, color, 1700, 900, 100.0);
+            })
+        };
+        let found = parts(&scene(100, Color::RED), &scene(300, Color::GREEN));
+        assert!(holds(&found, 100, 100), "{found:?}");
+        assert!(holds(&found, 300, 100), "{found:?}");
+        assert!(holds(&found, 1700, 900), "{found:?}");
+        assert_eq!(found.len(), 2, "{found:?}");
+    }
+
+    #[test]
+    fn commands_in_another_mask_state_count_as_changed() {
+        // The same two squares, once behind a mask and once inside it.
+        let scene = |inside: bool| {
+            list(|c| {
+                let content = |c: &mut CommandList| {
+                    square(c, Color::RED, 1500, 100, 100.0);
+                    square(c, Color::RED, 1500, 800, 100.0);
+                };
+                if inside {
+                    masked(c, 100, content);
+                } else {
+                    masked(c, 100, |_| {});
+                    content(c);
+                }
+            })
+        };
+        for (a, b) in [(false, true), (true, false)] {
+            let found = parts(&scene(a), &scene(b));
+            assert!(holds(&found, 1500, 100), "{found:?}");
+            assert!(holds(&found, 1500, 800), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn inserted_and_removed_commands_damage_only_themselves() {
+        let less = squares(&[(0, 0), (300, 0), (600, 0), (900, 0), (1200, 0), (1500, 0)]);
+        let more = squares(&[
+            (0, 0),
+            (300, 900),
+            (300, 0),
+            (600, 0),
+            (900, 0),
+            (1200, 0),
+            (1700, 500),
+            (1500, 0),
+        ]);
+        let wanted = [[1696, 496, 108, 108], [296, 896, 108, 108]];
+        assert_eq!(parts(&less, &more), wanted);
+        assert_eq!(parts(&more, &less), wanted);
+    }
+
+    #[test]
+    fn an_unchanged_list_damages_nothing() {
+        let scene = || {
+            list(|c| {
+                masked(c, 100, |c| square(c, Color::BLUE, 0, 0, 5000.0));
+                square(c, Color::RED, 5, 5, 10.0);
+            })
+        };
+        assert_eq!(area(&scene(), &scene(), &[]), Damage::Nothing);
+        let empty = CommandList::new();
+        assert_eq!(area(&empty, &empty, &[]), Damage::Nothing);
+    }
+
+    #[test]
+    fn many_changes_are_drawn_in_few_parts_that_hold_them_all() {
+        let places: Vec<_> = (0..60).map(|i| (i * 397 % 1800, i * 211 % 980)).collect();
+        for count in [5, 9, 60] {
+            let (before, after) = (list(|_| {}), squares(&places[..count]));
+            let found = match area(&before, &after, &[]) {
+                Damage::Part(parts) => parts.as_slice().to_vec(),
+                Damage::Full(FullReason::MostOfStage) => continue,
+                other => panic!("{other:?}"),
+            };
+            assert!(found.len() <= MAX_PARTS);
+            for (x, y) in &places[..count] {
+                assert!(holds(&found, *x as u32, *y as u32), "{found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn separate_parts_together_can_be_most_of_the_stage() {
+        // Two halves with a gap between them.
+        let scene = |color| {
+            list(|c| {
+                for y in [0.0, 600.0] {
+                    c.draw_rect(
+                        color,
+                        Matrix::create_box(1920.0, 460.0, Twips::ZERO, Twips::from_pixels(y)),
+                    );
+                }
+            })
+        };
+        assert_eq!(
+            area(&scene(Color::RED), &scene(Color::BLUE), &[]),
+            Damage::Full(FullReason::MostOfStage)
+        );
+    }
+
+    #[test]
+    fn a_frame_that_needs_whole_targets_is_drawn_in_one_part() {
+        use ruffle_render::commands::RenderBlendMode;
+        let scene = |color| {
+            list(|c| {
+                c.push_mask();
+                c.blend(
+                    list(|c| square(c, Color::RED, 0, 0, 10.0)),
+                    RenderBlendMode::Builtin(swf::BlendMode::Layer),
+                );
+                c.activate_mask();
+                c.deactivate_mask();
+                c.pop_mask();
+                square(c, color, 100, 100, 100.0);
+                square(c, color, 900, 600, 100.0);
+            })
+        };
+        assert_eq!(
+            area(&scene(Color::RED), &scene(Color::BLUE), &[]),
+            around(100, 100, 900, 600)
+        );
     }
 
     #[test]
@@ -2000,9 +2238,10 @@ mod offscreen_pool_tests {
         for (more, less) in cases {
             let (more, less) = (masks(more), masks(less));
             for (a, b) in [(&more, &less), (&less, &more)] {
-                let Damage::Part([x, y, w, h]) = area(a, b, &[]) else {
+                let Damage::Part(parts) = area(a, b, &[]) else {
                     panic!("a full redraw");
                 };
+                let [x, y, w, h] = parts.bounds();
                 assert!(x <= 300 && x + w >= 400 && y <= 100 && y + h >= 200);
             }
         }
@@ -2012,7 +2251,7 @@ mod offscreen_pool_tests {
     fn changes_off_the_stage_damage_nothing() {
         let at = |x| list(|c| square(c, Color::RED, x, 0, 10.0));
         assert_eq!(area(&at(-50), &at(-100), &[]), Damage::Nothing);
-        assert_eq!(area(&at(-50), &at(-5), &[]), Damage::Part([0, 0, 9, 14]));
+        assert_eq!(area(&at(-50), &at(-5), &[]), exactly([0, 0, 9, 14]));
         let huge = list(|c| square(c, Color::RED, 0, 0, 5000.0));
         assert_eq!(
             area(&at(0), &huge, &[]),
@@ -2128,84 +2367,128 @@ fn changed_area(
     width: u32,
     height: u32,
 ) -> Damage {
-    match changed_bounds(prev, curr, written) {
-        Ok(ContentBounds::Empty) => Damage::Nothing,
-        Ok(ContentBounds::Unknown) => Damage::Full(FullReason::UnknownBounds),
-        Ok(ContentBounds::Within(bounds)) => damaged_pixels(bounds, width, height),
-        Err(reason) => Damage::Full(reason),
+    let mut changed = Vec::new();
+    if let Err(reason) = changed_bounds(prev, curr, written, &mut changed) {
+        return Damage::Full(reason);
     }
+    let rects = changed
+        .into_iter()
+        .filter_map(|bounds| stage_pixels(bounds, width, height));
+    let Some(mut parts) = DrawnParts::covering(rects) else {
+        return Damage::Nothing;
+    };
+    // Each rectangle would need a target of the whole stage here, so one draw
+    // has to do.
+    if parts.as_slice().len() > 1 && (needs_whole_stage(curr) || has_layer_in_mask_shape(curr)) {
+        parts = DrawnParts::one(parts.bounds());
+    }
+    // A frame of most of the stage gains nothing from being cut.
+    if parts.pixels() * 4 >= u64::from(width) * u64::from(height) * 3 {
+        return Damage::Full(FullReason::MostOfStage);
+    }
+    Damage::Part(parts)
 }
 
-/// OpenHero patch: a rectangle that holds every pixel in which the pictures of
-/// two command lists can differ, or the reason why none can be told.
+/// OpenHero patch: adds rectangles to `changed` that together hold every pixel
+/// in which the pictures of two command lists can differ. The answer is an error
+/// with the reason when they cannot be told.
 ///
-/// The lists are split into a common beginning, a changed span and a common
-/// end. Take a pixel that no command of either span draws to, neither in color
-/// nor in the stencil. When the span begins, the target, the stencil and the
-/// state of the masks are the same for both lists, because the beginning is.
-/// The spans leave the color and the stencil of that pixel alone. If they also
-/// leave the masks in the same state, the common end does the same to it in
-/// both lists, and the pixel comes out the same. It does not matter how many
-/// masks are open where a span begins or ends, or which mask commands it holds.
+/// `common_runs` finds commands that stand in both lists in the same order. The
+/// other commands were added, removed, moved or changed, and their bounds are
+/// what is added here.
 ///
-/// So the bounds of all commands in both spans are enough. That includes the
-/// shapes of a changed mask, before and after. What a mask shows stands between
-/// the two times its shape is drawn, so it lies in the span as well.
+/// Take a pixel that lies in none of these bounds. Both frames begin with the
+/// same color, stencil and mask state there. A command outside the runs does not
+/// touch the pixel, neither in color nor in the stencil. A command of a run does
+/// the same to it in both lists, as long as both are in the same mask state. So
+/// the pixel comes out the same.
+///
+/// Mask commands outside the runs can bring the lists into different mask
+/// states. The commands of the runs count as changed too until the states are
+/// alike again. That covers everything the masks in question hold.
+///
+/// The shape of a changed mask counts before and after the change. What a mask
+/// shows lies within its shape, so the content needs no rectangle of its own
+/// when only the shape changed.
+///
+/// Two commands that swap places change only pixels that both of them touch. One
+/// of the two is outside the runs, and its bounds hold those pixels.
 fn changed_bounds(
     prev: &CommandList,
     curr: &CommandList,
     written: &[BitmapRef],
-) -> Result<ContentBounds, FullReason> {
-    let (a, b) = (&prev.commands, &curr.commands);
-    let begin = a
-        .iter()
-        .zip(b)
-        .take_while(|(a, b)| a.draws_the_same(b))
-        .count();
-    let end = a[begin..]
-        .iter()
-        .rev()
-        .zip(b[begin..].iter().rev())
-        .take_while(|(a, b)| a.draws_the_same(b))
-        .count();
-    let spans = [&a[begin..a.len() - end], &b[begin..b.len() - end]];
+    changed: &mut Vec<[f32; 4]>,
+) -> Result<(), FullReason> {
+    written_bounds(curr, written, changed)?;
 
-    let mut bounds = written_bounds(curr, written)?;
-    if bounds == ContentBounds::Empty && spans.iter().all(|span| span.is_empty()) {
-        return Ok(ContentBounds::Empty);
+    let (a, b) = (&prev.commands, &curr.commands);
+    let runs = common_runs(a, b);
+    let alike: usize = runs.iter().map(|run| run.len).sum();
+    if changed.is_empty() && alike == a.len() && alike == b.len() {
+        return Ok(());
     }
     // It may carry a change to any other pixel.
     if has_shader_blend(curr) {
         return Err(FullReason::ShaderBlend);
     }
 
-    let mut masks = MaskState::empty();
-    for command in &a[..begin] {
-        follow_masks(&mut masks, command);
-    }
-    let mut after = [masks; 2];
-    for (span, masks) in spans.into_iter().zip(&mut after) {
-        for command in span {
-            let draws_mask = matches!(
-                masks.mode,
-                MaskMode::DrawMaskStencil | MaskMode::ClearMaskStencil
-            );
-            if draws_mask
-                && matches!(
-                    command,
-                    Command::Blend(..) | Command::RenderAlphaMask { .. }
-                )
-            {
-                return Err(FullReason::LayerInMaskShape);
+    let (mut a_masks, mut b_masks) = (MaskState::empty(), MaskState::empty());
+    let (mut a_at, mut b_at) = (0, 0);
+    for run in runs {
+        for command in &a[a_at..run.a] {
+            add_changed(command, &mut a_masks, changed)?;
+        }
+        for command in &b[b_at..run.b] {
+            add_changed(command, &mut b_masks, changed)?;
+        }
+        (a_at, b_at) = (run.a + run.len, run.b + run.len);
+        for command in &a[run.a..a_at] {
+            if a_masks == b_masks {
+                follow_masks(&mut a_masks, command);
+                b_masks = a_masks;
+            } else {
+                add_changed(command, &mut a_masks, changed)?;
+                add_changed(command, &mut b_masks, changed)?;
             }
-            follow_masks(masks, command);
-            bounds = bounds.union(drawn_bounds(command));
         }
     }
-    if after[0] != after[1] {
+    if a_masks != b_masks {
         return Err(FullReason::MaskOrder);
     }
-    Ok(bounds)
+    Ok(())
+}
+
+/// OpenHero patch: adds the bounds of a changed command to `changed`. `masks` is
+/// the state in front of the command, and afterwards the one behind it.
+fn add_changed(
+    command: &Command,
+    masks: &mut MaskState,
+    changed: &mut Vec<[f32; 4]>,
+) -> Result<(), FullReason> {
+    let draws_mask = matches!(
+        masks.mode,
+        MaskMode::DrawMaskStencil | MaskMode::ClearMaskStencil
+    );
+    if draws_mask
+        && matches!(
+            command,
+            Command::Blend(..) | Command::RenderAlphaMask { .. }
+        )
+    {
+        return Err(FullReason::LayerInMaskShape);
+    }
+    follow_masks(masks, command);
+    add_bounds(command, changed)
+}
+
+/// OpenHero patch: adds the place where `command` draws to `changed`.
+fn add_bounds(command: &Command, changed: &mut Vec<[f32; 4]>) -> Result<(), FullReason> {
+    match drawn_bounds(command) {
+        ContentBounds::Unknown => return Err(FullReason::UnknownBounds),
+        ContentBounds::Empty => {}
+        ContentBounds::Within(bounds) => changed.push(bounds),
+    }
+    Ok(())
 }
 
 /// OpenHero patch: the state of the masks after `command`, as the renderer
@@ -2220,46 +2503,45 @@ fn follow_masks(masks: &mut MaskState, command: &Command) {
     }
 }
 
-/// OpenHero patch: the bounds of every command that draws a texture in
-/// `written`, also inside layers and masks. A pixel of a layer only changes the
-/// same pixel of what is around it, so the bounds of the layer do not matter.
+/// OpenHero patch: adds the bounds of every command that draws a texture in
+/// `written` to `changed`, also inside layers and masks. A pixel of a layer only
+/// changes the same pixel of what is around it, so the bounds of the layer do
+/// not matter.
 fn written_bounds(
     commands: &CommandList,
     written: &[BitmapRef],
-) -> Result<ContentBounds, FullReason> {
-    let mut bounds = ContentBounds::Empty;
+    changed: &mut Vec<[f32; 4]>,
+) -> Result<(), FullReason> {
     if written.is_empty() {
-        return Ok(bounds);
+        return Ok(());
     }
     let mut draws_mask = false;
     for command in &commands.commands {
-        let changed = match command {
-            Command::PushMask | Command::DeactivateMask => {
-                draws_mask = true;
-                continue;
-            }
-            Command::ActivateMask | Command::PopMask => {
-                draws_mask = false;
-                continue;
-            }
+        match command {
+            Command::PushMask | Command::DeactivateMask => draws_mask = true,
+            Command::ActivateMask | Command::PopMask => draws_mask = false,
             Command::RenderBitmap { bitmap, .. } | Command::RenderStage3D { bitmap, .. }
                 if written.iter().any(|w| w.names(bitmap)) =>
             {
-                drawn_bounds(command)
+                add_bounds(command, changed)?;
             }
             Command::RenderShape { shape, .. } if as_mesh(shape).uses_any(written) => {
-                drawn_bounds(command)
+                add_bounds(command, changed)?;
             }
-            Command::Blend(layer, _) => layer_written_bounds([layer], written, draws_mask)?,
+            Command::Blend(layer, _) => {
+                layer_written_bounds([layer], written, draws_mask, changed)?;
+            }
             Command::RenderAlphaMask {
                 maskee_commands,
                 mask_commands,
-            } => layer_written_bounds([maskee_commands, mask_commands], written, draws_mask)?,
-            _ => continue,
-        };
-        bounds = bounds.union(changed);
+            } => {
+                let lists = [maskee_commands, mask_commands];
+                layer_written_bounds(lists, written, draws_mask, changed)?;
+            }
+            _ => {}
+        }
     }
-    Ok(bounds)
+    Ok(())
 }
 
 /// OpenHero patch: `written_bounds` of the lists that make up one layer.
@@ -2267,33 +2549,27 @@ fn layer_written_bounds<const N: usize>(
     lists: [&CommandList; N],
     written: &[BitmapRef],
     draws_mask: bool,
-) -> Result<ContentBounds, FullReason> {
-    let mut bounds = ContentBounds::Empty;
+    changed: &mut Vec<[f32; 4]>,
+) -> Result<(), FullReason> {
+    let before = changed.len();
     for list in lists {
-        bounds = bounds.union(written_bounds(list, written)?);
+        written_bounds(list, written, changed)?;
     }
-    if draws_mask && bounds != ContentBounds::Empty {
+    if draws_mask && changed.len() > before {
         return Err(FullReason::LayerInMaskShape);
     }
-    Ok(bounds)
+    Ok(())
 }
 
-/// OpenHero patch: the pixels of the stage that `bounds` touches.
-fn damaged_pixels(bounds: [f32; 4], width: u32, height: u32) -> Damage {
+/// OpenHero patch: the pixels of the stage that `bounds` touches, or `None` when
+/// it lies off the stage.
+fn stage_pixels(bounds: [f32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
     let [x_min, y_min, x_max, y_max] = bounds;
     let x0 = (x_min.floor().max(0.0) as u32).min(width);
     let y0 = (y_min.floor().max(0.0) as u32).min(height);
     let x1 = (x_max.ceil().max(0.0) as u32).min(width);
     let y1 = (y_max.ceil().max(0.0) as u32).min(height);
-    if x1 <= x0 || y1 <= y0 {
-        return Damage::Nothing;
-    }
-    let (w, h) = (x1 - x0, y1 - y0);
-    // A frame of most of the stage gains nothing from being cut.
-    if u64::from(w) * u64::from(h) * 4 >= u64::from(width) * u64::from(height) * 3 {
-        return Damage::Full(FullReason::MostOfStage);
-    }
-    Damage::Part([x0, y0, w, h])
+    (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
 }
 
 /// The rule from before `changed_area`. `set_full_redraw` brings it back, so
