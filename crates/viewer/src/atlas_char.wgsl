@@ -251,6 +251,10 @@ fn fragment(
     let in = vertex_output;
     let geom_N = normalize(pbr_functions::prepare_world_normal(in.world_normal, false, is_front));
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // The atlas shaders keep the tangent normal's Y in the diffuse's alpha, and
+    // `HighQualityCharacter` keeps its reflection weight there. The alpha test
+    // overwrites it on an opaque surface.
+    let diffuse_a = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 
 #ifdef PREPASS_PIPELINE
@@ -282,7 +286,6 @@ fn fragment(
     }
 
     let diffuse_srgb = pbr_input.material.base_color.rgb;
-    let diffuse_a = pbr_input.material.base_color.a;
     let V = normalize(pbr_input.V);
 
     var gloss: vec4<f32>;
@@ -493,7 +496,9 @@ fn fragment(
             let spec_light = eff_eye_light + vec3<f32>(0.2);
 
 #ifdef USE_ENVMAP
-            let env_sample = swtor_sample_envmap_reflection(N, V, gloss, diffuse_a, atlas_ext.reflection_params);
+            // The eyes reflect by half of the rotation map's green channel.
+            let env_mask = clamp(rot_sample.g * 0.5, 0.0, 1.0);
+            let env_sample = swtor_sample_envmap_reflection(N, V, gloss, env_mask, atlas_ext.reflection_params);
 #else
             let env_sample = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 #endif
@@ -588,9 +593,25 @@ fn fragment(
             }
 
 #ifdef USE_ENVMAP
-            // `#envmap` cubemap reflection across hair and garment regions (only when `UsesReflection` is set).
-            let garment_env_mask = mix(diffuse_a, 0.1, clamp((metallic - 0.666) * 6.0, 0.0, 1.0));
-            let env_mask = mix(diffuse_a * hair_w, garment_env_mask, garment_w);
+            // The room's reflection is drawn only when `UsesReflection` is set.
+#ifdef HQ_CHAR
+            // `HighQualityCharacter` weighs it by the diffuse's own alpha on
+            // the whole surface.
+            let env_mask = clamp(diffuse_a, 0.0, 1.0);
+#else
+            // The atlas shaders keep the tangent normal's Y in the diffuse's
+            // alpha, so they weigh the reflection by the rotation map's green
+            // channel instead.
+#ifdef ATLAS_HEAD
+            let env_mask = clamp(rot_sample.g, 0.0, 1.0);
+#else
+            // `AtlasBody` reflects on clothing only. It weighs the reflection
+            // by the material's intensity here and again in the reflection.
+            let env_mask = clamp(rot_sample.g, 0.0, 1.0)
+                * garment_w
+                * clamp(atlas_ext.reflection_params.x, 0.0, 1.0);
+#endif
+#endif
             let env_sample = swtor_sample_envmap_reflection(N, V, gloss, env_mask, atlas_ext.reflection_params);
 #else
             let env_sample = vec4<f32>(0.0, 0.0, 0.0, 1.0);

@@ -310,6 +310,9 @@ fn fragment(
     let geom_N = normalize(pbr_functions::prepare_world_normal(in.world_normal, false, is_front));
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // The diffuse's own alpha weighs the rim light. The alpha test overwrites
+    // it on an opaque surface.
+    let rim_mask = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 
 #ifdef PREPASS_PIPELINE
@@ -544,7 +547,7 @@ fn fragment(
         // `diffuse_alpha`, and `ao * ao` before `rim_back`).
         let gloss_sum = clamp(dot(gloss.rgb, vec3<f32>(1.0)), 0.0, 0.35);
         let rim_up = clamp(N.y + 1.0, 0.0, 1.0);
-        let rim_fresnel = clamp((clamp(1.0 - ndotv, 0.0, 1.0) - 0.35) * 1.90476, 0.0, 1.0) * pbr_input.material.base_color.a;
+        let rim_fresnel = clamp((clamp(1.0 - ndotv, 0.0, 1.0) - 0.35) * 1.90476, 0.0, 1.0) * rim_mask;
         let rim_back = clamp(clamp(-ndotl * 4.0, 0.0, 1.0) + 0.5, 0.0, 1.0);
         let rim_factor = clamp((0.2 + gloss_sum * 0.2) * rim_up * rim_fresnel * ao_sq, 0.0, 1.0) * rim_back;
         lit_srgb = mix(lit_srgb, eff_light * rim_scale, rim_factor);
@@ -561,6 +564,10 @@ fn fragment(
     }
 
     // Additive local lights using `SkinB`'s subsurface and flush shader pass.
+    // The lamps read their rim weight from the base colour's alpha, so they get
+    // a copy that still holds the diffuse's own alpha.
+    var lamp_input = pbr_input;
+    lamp_input.material.base_color.a = rim_mask;
     swtor_set_local_specular_aa(N);
     let cell = swtor_light_cell(swtor_local_lights, pbr_input.world_position.xyz);
     for (var ci: u32 = 0u; ci < cell.count; ci = ci + 1u) {
@@ -572,7 +579,7 @@ fn fragment(
             continue;
         }
         lit_srgb = lit_srgb + swtor_eval_skin_local_light_one(
-            pbr_input, N, geom_N, V, skin_diffuse, diffuse_srgb,
+            lamp_input, N, geom_N, V, skin_diffuse, diffuse_srgb,
             flush_srgb, flush_mod, skin_ext.flesh_brightness, gloss, view_z,
             swtor_listed_light(swtor_local_lights, near), swtor_gobo_atlas_texture, swtor_falloff_ramp_texture, ramp_sampler,
         );

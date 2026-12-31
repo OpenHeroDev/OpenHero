@@ -205,6 +205,9 @@ fn fragment(
     let geom_N = normalize(pbr_functions::prepare_world_normal(in.world_normal, false, is_front));
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // The diffuse's own alpha weighs the environment reflection. The alpha
+    // test overwrites it on an opaque surface.
+    let refl_mask = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 
 #ifdef PREPASS_PIPELINE
@@ -336,7 +339,7 @@ fn fragment(
         N_fwd,
         V,
         gloss,
-        pbr_input.material.base_color.a,
+        refl_mask,
         eye_ext.reflection_params,
     );
     let env_diffuse = diffuse_srgb * env_sample.w;

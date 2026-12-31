@@ -113,8 +113,24 @@ The uncommitted diff on `main` modifies 19 files across `crates/openhero`, `crat
 7. **`Eye` ambient lifts, dual specular exponents, and corneal virtual light (committed).** `crates/viewer/src/eye.wgsl` matches `Eye` by omitting `* 1.05` ramp scaling, rim, and sky reflection, adding `+0.3` to diffuse light and `+0.2` to specular light, using specular exponents `9.0` (iris) and `25.0` (cornea), using `L_cornea = normalize(V * 0.6 + L * vec3(0.4, 0.2, 0.4))`, and scaling iris specular by `1.2 * (iris_mask * 2.5 + 0.5)`.
 8. **`Garment` unwrapped lighting, sheen exponent, metallic shadow lift, Phong spec, and sky reflection (committed + uncommitted).** `crates/viewer/src/garment.wgsl` matches `Garment` on raw gloss binding (uncommitted), unwrapped `NdotL`, `(ndotl + 0.1) * 6.0` terminator, `* 1.05` ramp, `pow(|N·H|, 7.0)` sheen gated by `sat(ndotl * 4)`, metallic-gated `0.1125` shadow lift, `gloss.a * 64 + 1` Phong, and hemisphere sky reflection.
 9. **Actor-level hologram and Force ghost material swapping (committed).** `crates/viewer/src/hologram.rs` and `force_ghost.rs` swap and restore all character material types across actor hierarchies.
+10. **Reflection weight of each character shader.** The shaders read the diffuse map's alpha before the alpha test, because the test sets the alpha of an opaque surface to 1.
+    - `Garment` and `GarmentScrolling` weigh the room's reflection by the diffuse alpha. The weight moves to 0.1 as the metal value rises from 0.666 to 0.833.
+    - `HairC`, `Eye`, `Creature` and `UberHueable` weigh it by the diffuse alpha.
+    - `HighQualityCharacter` weighs it by the diffuse alpha on the whole surface.
+    - `AtlasBody` and `AtlasHead` keep the Y part of the tangent normal in the diffuse alpha. They weigh the reflection by the green channel of the rotation map. `AtlasBody` reflects on clothing only. The eyes of `AtlasHead` use half of the green channel.
+    - `SkinB` has no reflection of the room. It weighs its rim light by the diffuse alpha, in the main light and in the lamps.
 
 ### Differences and Gaps
+
+The reflection weights have these gaps:
+
+- An alpha-tested or blended material takes its opacity from the rotation map, and OpenHero stores that opacity in the diffuse alpha. The reflection of such a garment is therefore weighed by its opacity.
+- On dyed parts of a garment, SWTOR adjusts the reflection weight by two numbers of the dye before it uses it. OpenHero does not.
+- `AtlasHead` weighs the rim light of the skin by the green channel of the rotation map. OpenHero does not.
+- The eyes of `AtlasHead` reflect an environment picture of their own in SWTOR. OpenHero uses the room's picture.
+
+These are the other differences:
+
 
 1. **`SkinB` ramp scatter U-clamping and missing back-facing lerp (uncommitted).** SWTOR computes `t = saturate(ndotl_raw + 0.85)` and blends `u_r = lerp(ndotl, scatter_r, t)` and `u_gb = lerp(ndotl, scatter_gb, t)` over full `[-1, 1]` ramp U. OpenHero's `crates/viewer/src/skin.wgsl` clamps `ndotl_s` and `geom_s` to `[0, 1]` before `swtor_sample_ramp` (restricting ramp lookups to `u >= 0.5`) and omits the `ndotl_raw + 0.85` lerp.
 2. **`SkinB` ambient subsurface wrap U and weight mismatch (uncommitted).** SWTOR samples the wrap ramp at `lerp(ndotl, ndotl_raw * 0.5 - 0.5, 0.35)` and blends by `saturate(-0.25 * ndotl_raw)` (back-facing only). OpenHero samples at `geom_ndotl` and blends by `clamp(1.0 - abs(ndotl), 0.0, 1.0) * 0.22` (peaked at the terminator).

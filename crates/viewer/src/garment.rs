@@ -361,6 +361,113 @@ mod tests {
         }
     }
 
+    /// Bevy's alpha test sets the alpha of an opaque surface to 1. A shader that
+    /// reads the diffuse's own alpha after it reflects at full strength
+    /// everywhere, which made armor far too shiny.
+    #[test]
+    fn character_shaders_take_the_diffuse_alpha_before_the_alpha_test() {
+        for (name, shader, mask, uses) in [
+            (
+                "atlas_char",
+                include_str!("atlas_char.wgsl"),
+                "diffuse_a",
+                &[
+                    "let ny = diffuse_a * 2.0 - 1.0;",
+                    "let env_mask = clamp(diffuse_a, 0.0, 1.0);",
+                ][..],
+            ),
+            (
+                "creature",
+                include_str!("creature.wgsl"),
+                "refl_mask",
+                &["refl_mask"][..],
+            ),
+            (
+                "eye",
+                include_str!("eye.wgsl"),
+                "refl_mask",
+                &["        refl_mask,\n        eye_ext.reflection_params"][..],
+            ),
+            (
+                "garment",
+                include_str!("garment.wgsl"),
+                "refl_mask",
+                &["clamp(refl_mask, 0.0, 1.0)"][..],
+            ),
+            (
+                "garment_scrolling",
+                include_str!("garment_scrolling.wgsl"),
+                "refl_mask",
+                &["clamp(refl_mask, 0.0, 1.0)"][..],
+            ),
+            (
+                "hair",
+                include_str!("hair.wgsl"),
+                "refl_mask",
+                &["clamp(refl_mask, 0.0, 1.0)"][..],
+            ),
+            (
+                "skin",
+                include_str!("skin.wgsl"),
+                "rim_mask",
+                &[
+                    "0.0, 1.0) * rim_mask;",
+                    "lamp_input.material.base_color.a = rim_mask;",
+                    "swtor_eval_skin_local_light_one(\n            lamp_input,",
+                ][..],
+            ),
+            (
+                "uber_hueable",
+                include_str!("uber_hueable.wgsl"),
+                "refl_mask",
+                &["refl_mask"][..],
+            ),
+        ] {
+            let (before, after) = shader
+                .split_once("= alpha_discard(")
+                .unwrap_or_else(|| panic!("{name} has no alpha test"));
+            assert!(
+                before.contains(&format!("let {mask} = pbr_input.material.base_color.a;")),
+                "{name} takes its mask after the alpha test"
+            );
+            for part in uses {
+                assert!(after.contains(part), "{name} does not use {part}");
+            }
+            // What still reads the tested alpha is the written opacity, which
+            // follows the material's flags.
+            for (at, _) in after.match_indices("pbr_input.material.base_color.a,") {
+                assert!(
+                    after[..at]
+                        .trim_end()
+                        .ends_with("pbr_input.material.flags,"),
+                    "{name} reads the tested alpha as a mask"
+                );
+            }
+            assert_eq!(
+                after.matches("pbr_input.material.base_color.a").count(),
+                after.matches("pbr_input.material.base_color.a,").count(),
+                "{name} reads the tested alpha as a mask"
+            );
+        }
+    }
+
+    /// The atlas shaders keep a tangent normal in the diffuse's alpha, so their
+    /// reflection is weighed by the rotation map's green channel.
+    #[test]
+    fn atlas_reflections_take_the_rotation_map() {
+        let shader = include_str!("atlas_char.wgsl");
+        let masks: Vec<&str> = shader
+            .split("let env_mask = ")
+            .skip(1)
+            .map(|rest| rest.split(';').next().unwrap())
+            .collect();
+        assert_eq!(masks.len(), 4);
+        assert_eq!(masks[0], "clamp(rot_sample.g * 0.5, 0.0, 1.0)");
+        assert_eq!(masks[1], "clamp(diffuse_a, 0.0, 1.0)");
+        assert_eq!(masks[2], "clamp(rot_sample.g, 0.0, 1.0)");
+        assert!(masks[3].contains("rot_sample.g") && masks[3].contains("garment_w"));
+    }
+
     #[test]
     fn prepass_dissolve_uniform_sizes_match_rust_structs() {
         assert_eq!(GarmentMaterialUniform::min_size().get(), 208);

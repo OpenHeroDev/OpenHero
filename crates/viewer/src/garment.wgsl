@@ -299,6 +299,9 @@ fn fragment(
 #endif
     let in = vertex_output;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    // The diffuse's own alpha weighs the environment reflection. The alpha
+    // test overwrites it on an opaque surface.
+    let refl_mask = pbr_input.material.base_color.a;
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 
 #ifdef PREPASS_PIPELINE
@@ -450,7 +453,7 @@ fn fragment(
         // `#envmap` cubemap reflection (only when `UsesReflection` is set).
         // `Garment#firstPass#envmap` uses `diffuse.a` attenuated toward 0.1 above metallic 0.666.
         let env_mask = mix(
-            clamp(pbr_input.material.base_color.a, 0.0, 1.0),
+            clamp(refl_mask, 0.0, 1.0),
             0.1,
             clamp((metallic - 0.666) * 6.0, 0.0, 1.0),
         );
