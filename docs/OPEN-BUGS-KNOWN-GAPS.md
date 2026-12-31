@@ -353,19 +353,21 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 - **Move points (238).** Characters that can fight do not walk to them. The Padawans run at 5.5 m per second, which is inferred. They have 5 seconds and disappear after about 27 m, before they reach their points.
 - **Hidden enemy groups (246).** A group that only a mission, ability or conversation script brings is now hidden from the start too, by the rule in the next entry. The choice of the 14 events that count as something the player does is inferred.
 - **People who are not there from the start.** A lone spawner starts only when its record says so. A group starts only when its encounter is marked as active and a member's spawner says so. This rule comes from what the authors of a third-party server emulator observed on the real servers. It is not read from the client. OpenHero now hides the spawners and groups that do not start, unless a mission step or a script brings them. That includes old trainers and vendors, test characters and event bosses. The rule has not been seen in the game yet. The example program `waiting_group_census` lists every record of each class. These stay in sight although the real servers leave them out or may leave them out:
-  - Members of a started group who join later, usually when the group is attacked. The data marks about 5,100 of them. Nothing in OpenHero brings them yet.
-  - Members of a started group whose own spawner does not start. Some of them start with a phase of the area, and OpenHero does not know which ones.
+  - Members of a started group who join later, usually when the group is attacked. The census of 2026-12-31 found 4,894 places of this kind in 272 areas. Nothing in OpenHero brings them yet.
+  - Members of a started group whose own spawner does not start. Some of them start with a phase of the area, and OpenHero does not know which ones. There are 492 such places.
   - Groups of which a script brings one member or only the nearest copy, and groups that a timer or an arrival brings.
   - The bosses and enemies of operations for which the data names nothing that brings them.
-  - Characters who talk and stand nowhere else in their area. There are about 40.
+  - Characters who talk and stand nowhere else in their area, when no mission step decides about them. There are 55 such records with 69 places.
   - Vendors in an area where no other vendor stands.
-  - A group that some mission has the player defeat or meet, when no script of the area brings it. The same goes for a group with somebody a mission asks for who stands nowhere else in the area. Scripts of abilities bring many of these, and the player casts the ability with a mission item. OpenHero does not run such scripts yet. Examples are the cloaked men of `task_force_disguises` on Balmorra and the last boss of the Station 256 uprising.
+  - A group that some mission has the player defeat or meet, when no script of the area brings it. The census found 61 such records. The same goes for a group with somebody a mission asks for who stands nowhere else in the area. Scripts of abilities bring many of these, and the player casts the ability with a mission item. OpenHero does not run such scripts yet. Examples are the cloaked men of `task_force_disguises` on Balmorra and the last boss of the Station 256 uprising.
   - Terminals of speeders.
   - A group that a mission phases, while a mission asks for one of its people.
 - **Groups that an area script brings after a saved game (246).** What scripts did is not saved. A group that a mission names is shown again when the player comes back on that step. A group is not, when the mission only names a person in it. The script then has to run again. This concerns 158 groups. An example to test is the ghost of `force_legacy` on Onderon, step 6.
 - **Hidden placeables (246).** Their lamps stay lit. A script that names a placeable's spawner does not reach the placeable.
 - **Room light (247).** Lifts and other moving placeables have no room light of their own.
 - **Sky models (239).** See-through, unlit and `Rock` models stay flat.
+
+- **Hidden people that a mission asks for (246).** The census found 362 records that a mission asks for, that are hidden, and that only a script of the area brings. OpenHero runs the kinds of events these scripts wait for. The scripts were not played through one by one. If such a script does not run, the player cannot finish that mission step.
 
 ### Inferred rules
 
