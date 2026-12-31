@@ -23,7 +23,9 @@ use super::ui_theme::{self, ButtonKind};
 use super::wardrobe::{Collection, Styles};
 use super::window_frame::{FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{GameUiFont, Overlay, inventory_ui::PlayerInventory};
-use crate::menu_focus::{Axis, MenuAct, MenuHand, MenuTarget, TargetId, WindowTraits};
+use crate::menu_focus::{
+    Axis, Dir, MenuAct, MenuHand, MenuTarget, Neighbour, TargetId, WindowTraits,
+};
 use crate::portrait::VirtualRoomState;
 
 /// Custom Flash menu ID for the SWTOR `DockedPanel` shell hosting the Wardrobe.
@@ -1666,6 +1668,11 @@ impl View<'_> {
         const STEPS: usize = 24;
         let label = ["Hue", "Saturation", "Brightness"][which];
         let mix = self.state.mix;
+        let mut part = target(mix_id(which), "mix").adjust(Axis::Across);
+        if which == 2 {
+            // The footer's buttons are too far to the side for the search.
+            part = part.neighbour(Dir::Down, Neighbour::To("discard".into()));
+        }
         to.spawn(self.row(6.0)).with_children(|r| {
             r.spawn(Node {
                 width: self.px(66.0),
@@ -1676,7 +1683,7 @@ impl View<'_> {
             r.spawn((
                 Interaction::default(),
                 Slider(which),
-                target(mix_id(which), "mix").adjust(Axis::Across),
+                part,
                 Node {
                     flex_grow: 1.0,
                     height: self.px(12.0),
