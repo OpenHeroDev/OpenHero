@@ -294,8 +294,8 @@ The game does not save during a conversation or a cutscene. It saves when the sc
 
 ## Settings
 
-The first time you reach the character select screen, a window asks how the game
-should look:
+The first time you reach the character select screen, a window asks how you want to
+play. It has two choices. The first is how the game looks:
 
 - **Retail** looks like SWTOR, except that lightsaber blades and blaster bolts are
   round.
@@ -303,10 +303,15 @@ should look:
   that lightsabers can cut, foam along the shore, burn marks and dismemberment. It
   can lower your frame rate.
 
-If you have played before, you can also keep your current settings. The Esc key and
-the B button on a gamepad do the same. The window comes back at every start until you
-choose. You can change each of the effects later on the Lightsaber Effects, Visual
-Effects and Combat pages of the Addons tab in Preferences.
+If you have played before, you can also keep your current effects.
+
+The second choice is the combat style, which is Classic, Tactical or Action. The
+style you use now is already selected. The Continue button saves both choices.
+
+If you have played before, the Esc key and the B button on a gamepad close the window
+and change nothing. Until you answer, the window comes back at every start. You can
+change the combat style and each of the effects later on the Addons tab in
+Preferences.
 
 Press Esc (Menu on a gamepad) and open Preferences. On the character select
 screen, the settings button and the F10 key open the same window. There, the

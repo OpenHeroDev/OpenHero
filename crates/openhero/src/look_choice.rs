@@ -1,15 +1,18 @@
-//! The window that asks a player once how the game should look.
+//! The window that asks a player once how the game should look and which
+//! combat style they want.
 //!
 //! It opens over character select as soon as that has loaded, also for players
-//! who have a `gameplay.txt` from before the window existed. The answer sets
-//! the optional effects ([`LookPreset`]) and is saved at once, together with a
-//! line that says the question has been answered. Without an answer nothing is
-//! written, and the window comes back at the next start.
+//! who have a `gameplay.txt` from before the window existed. A card only marks
+//! an answer. The Continue button sets the optional effects ([`LookPreset`])
+//! and the combat style, and saves both at once, together with a line that says
+//! the question has been answered. Without an answer nothing is written, and the
+//! window comes back at the next start.
 //!
 //! A new player chooses between two looks. A player who already has settings
-//! can also keep those. The Escape key and B on a gamepad do the same as
-//! "Keep my current settings". They do nothing for a new player, because the
-//! question comes only once and should not go away by accident.
+//! can also keep those, and their own combat style is marked at the start. The
+//! Escape key and B on a gamepad then close the window and change nothing. They
+//! do nothing for a new player, because the question comes only once and should
+//! not go away by accident.
 //!
 //! While the window is open, character select gets neither the mouse nor the
 //! keys. `preferences_ui::covers_select` asks [`is_open`] for that, and
@@ -25,7 +28,7 @@ use bevy::input::InputSystems;
 use bevy::prelude::*;
 use bevy::ui::{FocusPolicy, UiSystems};
 use bevy::window::PrimaryWindow;
-use input::options::LookPreset;
+use input::options::{CombatStyle, LookPreset};
 
 use crate::Game;
 use crate::flash::ui_theme::{self, ButtonKind};
@@ -42,7 +45,7 @@ const Z: i32 = 40;
 
 /// The panel's width, and the most height it needs, on a stage that is 1080
 /// pixels high with the HUD at 100%.
-const DESIGN: Vec2 = Vec2::new(900.0, 640.0);
+const DESIGN: Vec2 = Vec2::new(940.0, 790.0);
 
 /// How long character select has to be ready before the window opens, in
 /// seconds. The movie draws its list in that time.
@@ -102,8 +105,8 @@ impl Plugin for LookChoicePlugin {
     }
 }
 
-/// One answer. It is also the component of the answer's button.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The look a player can choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Choice {
     #[default]
     Retail,
@@ -112,46 +115,96 @@ enum Choice {
     Keep,
 }
 
-impl Choice {
-    fn all(existing: bool) -> &'static [Choice] {
-        let all = &[Choice::Retail, Choice::Enhanced, Choice::Keep];
-        if existing { all } else { &all[..2] }
+/// The combat styles in the order of their cards.
+const STYLES: [CombatStyle; 3] = [
+    CombatStyle::Classic,
+    CombatStyle::Tactical,
+    CombatStyle::Action,
+];
+
+/// One part of the window that can be pressed.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Look(Choice),
+    Style(CombatStyle),
+    /// The button that confirms both answers.
+    Continue,
+}
+
+impl Default for Part {
+    fn default() -> Self {
+        Self::Look(Choice::default())
+    }
+}
+
+impl Part {
+    /// The parts from top to bottom, as they are drawn.
+    fn rows(existing: bool) -> Vec<Vec<Part>> {
+        let mut rows = vec![vec![
+            Self::Look(Choice::Retail),
+            Self::Look(Choice::Enhanced),
+        ]];
+        if existing {
+            rows.push(vec![Self::Look(Choice::Keep)]);
+        }
+        rows.push(STYLES.map(Self::Style).to_vec());
+        rows.push(vec![Self::Continue]);
+        rows
     }
 
-    /// Where the focus starts.
+    fn all(existing: bool) -> Vec<Part> {
+        Self::rows(existing).concat()
+    }
+
+    /// Where the focus starts. It is on the look that is marked then.
     fn first(existing: bool) -> Self {
-        if existing { Self::Keep } else { Self::Retail }
+        Self::Look(Choice::first(existing))
     }
 
     fn name(self) -> &'static str {
         match self {
-            Self::Retail => "retail",
-            Self::Enhanced => "enhanced",
-            Self::Keep => "keep",
+            Self::Look(Choice::Retail) => "retail",
+            Self::Look(Choice::Enhanced) => "enhanced",
+            Self::Look(Choice::Keep) => "keep",
+            Self::Style(CombatStyle::Classic) => "classic",
+            Self::Style(CombatStyle::Tactical) => "tactical",
+            Self::Style(CombatStyle::Action) => "action",
+            Self::Continue => "continue",
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Retail => "Use Retail",
-            Self::Enhanced => "Use Enhanced",
-            Self::Keep => "Keep my current settings",
-        }
-    }
-
-    /// The answer next to this one, for the arrow keys and the D-pad.
+    /// The part next to this one, for the arrow keys and the D-pad.
     fn next(self, dir: Dir, existing: bool) -> Option<Self> {
-        match (self, dir) {
-            (Self::Retail, Dir::Right) => Some(Self::Enhanced),
-            (Self::Enhanced, Dir::Left) | (Self::Keep, Dir::Up) => Some(Self::Retail),
-            (Self::Retail | Self::Enhanced, Dir::Down) if existing => Some(Self::Keep),
-            _ => None,
+        let rows = Self::rows(existing);
+        let (y, x) = rows.iter().enumerate().find_map(|(y, row)| {
+            let x = row.iter().position(|part| *part == self)?;
+            Some((y, x))
+        })?;
+        match dir {
+            Dir::Left => rows[y].get(x.checked_sub(1)?).copied(),
+            Dir::Right => rows[y].get(x + 1).copied(),
+            Dir::Up | Dir::Down => {
+                let to = if dir == Dir::Up {
+                    rows.get(y.checked_sub(1)?)?
+                } else {
+                    rows.get(y + 1)?
+                };
+                let (from, last) = (rows[y].len() - 1, to.len() - 1);
+                // The ends of a row lead to the ends of the other row.
+                let at = if from == 0 { last / 2 } else { x * last / from };
+                to.get(at).copied()
+            }
         }
     }
 
-    /// The button for the menu focus.
+    /// The part for the menu focus.
     fn target(self, existing: bool) -> MenuTarget {
-        let mut target = MenuTarget::new(ID, self.name()).click("Choose");
+        let label = if self == Self::Continue {
+            "Continue"
+        } else {
+            "Select"
+        };
+        let mut target = MenuTarget::new(ID, self.name()).click(label);
         if self == Self::first(existing) {
             target = target.first();
         }
@@ -165,24 +218,43 @@ impl Choice {
     }
 }
 
-/// Sets what the answer stands for and saves it. The file is written before
+impl Choice {
+    /// The look that is marked at the start.
+    fn first(existing: bool) -> Self {
+        if existing { Self::Keep } else { Self::Retail }
+    }
+}
+
+/// Both answers together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Answer {
+    look: Choice,
+    style: CombatStyle,
+}
+
+/// Sets what the answer stands for and saves it. The files are written before
 /// this returns, so closing the game right after loses nothing.
-fn answer(game: &mut Game, choice: Choice) {
+fn answer(game: &mut Game, answer: Answer) {
     let gameplay = &mut game.menu.gameplay;
-    match choice {
+    match answer.look {
         Choice::Retail => gameplay.apply_look_preset(LookPreset::Retail),
         Choice::Enhanced => gameplay.apply_look_preset(LookPreset::Enhanced),
         Choice::Keep => {}
     }
     gameplay.look_answered();
     crate::config::save_gameplay(game);
+    // The switch loads the style's own controls, so it is left out where
+    // nothing changes.
+    if game.style != answer.style {
+        crate::set_style(game, answer.style, true);
+    }
 }
 
 /// What a key does in the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Key {
     Move(Dir),
-    /// Tab goes through the answers in order, and Shift+Tab back.
+    /// Tab goes through the parts in order, and Shift+Tab back.
     Step(i32),
     Choose,
     Back,
@@ -212,34 +284,63 @@ struct LookWindow {
     root: Option<Entity>,
     /// The player had a settings file when the window opened.
     existing: bool,
-    /// The answer that Enter chooses. It follows the mouse and the gamepad.
-    selected: Choice,
+    /// The answers that are marked.
+    marked: Answer,
+    /// The combat style when the window opened.
+    style_before: CombatStyle,
+    /// The part that Enter presses. It follows the mouse and the gamepad.
+    at: Part,
     key: Option<Key>,
     /// How long character select has been ready, in seconds.
     ready_for: f32,
-    /// The scale and the fonts that the window was drawn with.
-    drawn: Option<(u32, bool, bool)>,
+    /// The scale, the fonts and the answers that the window was drawn with.
+    drawn: Option<(u32, bool, bool, Answer)>,
 }
 
 impl LookWindow {
+    fn start(&mut self, existing: bool, style: CombatStyle) {
+        self.existing = existing;
+        self.marked = Answer {
+            look: Choice::first(existing),
+            style,
+        };
+        self.style_before = style;
+        self.at = Part::first(existing);
+        self.key = None;
+    }
+
+    /// Marks an answer, or gives both when the player confirms them.
+    fn choose(&mut self, part: Part) -> Option<Answer> {
+        self.at = part;
+        match part {
+            Part::Look(look) => self.marked.look = look,
+            Part::Style(style) => self.marked.style = style,
+            Part::Continue => return Some(self.marked),
+        }
+        None
+    }
+
     /// What a key press leads to.
-    fn press(&mut self, key: Key) -> Option<Choice> {
+    fn press(&mut self, key: Key) -> Option<Answer> {
         match key {
             Key::Move(dir) => {
-                if let Some(next) = self.selected.next(dir, self.existing) {
-                    self.selected = next;
+                if let Some(next) = self.at.next(dir, self.existing) {
+                    self.at = next;
                 }
                 None
             }
             Key::Step(by) => {
-                let all = Choice::all(self.existing);
-                let at = all.iter().position(|c| *c == self.selected).unwrap_or(0);
+                let all = Part::all(self.existing);
+                let at = all.iter().position(|part| *part == self.at).unwrap_or(0);
                 let to = (at as i32 + by).rem_euclid(all.len() as i32);
-                self.selected = all[to as usize];
+                self.at = all[to as usize];
                 None
             }
-            Key::Choose => Some(self.selected),
-            Key::Back => self.existing.then_some(Choice::Keep),
+            Key::Choose => self.choose(self.at),
+            Key::Back => self.existing.then_some(Answer {
+                look: Choice::Keep,
+                style: self.style_before,
+            }),
         }
     }
 }
@@ -263,9 +364,10 @@ fn take_keys(mut keys: ResMut<ButtonInput<KeyCode>>, mut state: ResMut<LookWindo
     }
 }
 
-/// Marks a card or a button whose edge shows the selected answer.
+/// Marks a card or a button whose edge shows where the focus is and which
+/// answer is marked.
 #[derive(Component)]
-struct Edge(Choice);
+struct Edge(Part);
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct Screen<'w, 's> {
@@ -307,7 +409,7 @@ fn run(
     overlay: Option<Res<Overlay>>,
     screen: Screen,
     time: Res<Time<Real>>,
-    buttons: Query<(&Interaction, &Choice), Changed<Interaction>>,
+    parts: Query<(&Interaction, &Part), Changed<Interaction>>,
     mut edges: Query<(&Edge, &mut BorderColor)>,
     mut presses: MessageReader<MenuPress>,
     mut menus: ResMut<MenuWindows>,
@@ -331,24 +433,26 @@ fn run(
         if state.ready_for < SETTLE {
             return;
         }
-        state.existing = crate::config::gameplay_path().is_some_and(|p| p.exists());
-        state.selected = Choice::first(state.existing);
-        state.key = None;
+        let existing = crate::config::gameplay_path().is_some_and(|p| p.exists());
+        state.start(existing, game.style);
     } else {
+        let before = state.marked;
         let mut chosen = state.key.take().and_then(|key| state.press(key));
         if closes {
             chosen = chosen.or(state.press(Key::Back));
         }
-        for (interaction, choice) in &buttons {
+        for (interaction, part) in &parts {
             match interaction {
-                Interaction::Pressed => chosen = Some(*choice),
-                Interaction::Hovered => state.selected = *choice,
+                Interaction::Pressed => chosen = chosen.or(state.choose(*part)),
+                Interaction::Hovered => state.at = *part,
                 Interaction::None => {}
             }
         }
-        if let Some(choice) = chosen {
+        if chosen.is_some() || state.marked != before {
             crate::ui_sound::request("play_gui_interface_buttonclick");
-            answer(&mut game, choice);
+        }
+        if let Some(chosen) = chosen {
+            answer(&mut game, chosen);
             close(&mut commands, &mut menus, state);
             return;
         }
@@ -381,7 +485,12 @@ fn run(
     let scale = scale_of(stage, game.menu.hud_scale_value(), screen.ui_scale.0);
     let font = screen.font.as_deref().and_then(|f| f.0.as_ref());
     let bold = screen.bold.as_deref().and_then(|f| f.0.as_ref());
-    let look = Some((scale.to_bits(), font.is_some(), bold.is_some()));
+    let look = Some((
+        scale.to_bits(),
+        font.is_some(),
+        bold.is_some(),
+        state.marked,
+    ));
     if state.root.is_none() || state.drawn != look {
         if let Some(old) = state.root.take() {
             commands.entity(old).try_despawn();
@@ -391,14 +500,15 @@ fn run(
             font,
             bold: bold.or(font),
             existing: state.existing,
-            selected: state.selected,
+            marked: state.marked,
+            at: state.at,
         };
         state.root = Some(sheet.draw(&mut commands));
         state.drawn = look;
         OPEN.store(true, Ordering::Relaxed);
     }
     for (edge, mut colour) in &mut edges {
-        colour.set_if_neq(edge_colour(edge.0 == state.selected));
+        colour.set_if_neq(edge_colour(edge.0, state.at, state.marked));
     }
 }
 
@@ -412,17 +522,29 @@ fn close(commands: &mut Commands, menus: &mut MenuWindows, state: &mut LookWindo
     OPEN.store(false, Ordering::Relaxed);
 }
 
-fn edge_colour(selected: bool) -> BorderColor {
-    BorderColor::all(if selected {
+fn is_marked(part: Part, marked: Answer) -> bool {
+    match part {
+        Part::Look(look) => look == marked.look,
+        Part::Style(style) => style == marked.style,
+        Part::Continue => false,
+    }
+}
+
+/// The part with the focus is bright, and a marked answer is gold.
+fn edge_colour(part: Part, at: Part, marked: Answer) -> BorderColor {
+    BorderColor::all(if part == at {
         ui_theme::BORDER_HOVER
+    } else if is_marked(part, marked) {
+        ui_theme::BORDER_GOLD
     } else {
         ui_theme::BORDER_PANEL
     })
 }
 
-const TITLE: &str = "Choose Your Visual Effects";
-const INTRO: &str = "OpenHero can look like SWTOR, or it can add effects that SWTOR does not have.";
-const LATER: &str = "This choice changes only the effects in the lists. You can change each of them later in Preferences, on the Lightsaber Effects, Visual Effects and Combat pages of the Addons tab.";
+const TITLE: &str = "Choose How You Want to Play";
+const EFFECTS_TITLE: &str = "Visual Effects";
+const COMBAT_TITLE: &str = "Combat Style";
+const LATER: &str = "You can change the combat style and each of the effects later on the Addons tab in Preferences.";
 
 const RETAIL: &str = "The game looks as it does in SWTOR, except that lightsaber blades and blaster bolts are round.";
 const ENHANCED: &str =
@@ -441,13 +563,29 @@ const EFFECTS: [(&str, bool); 8] = [
     ("Lightsaber kills that cut enemies apart", false),
 ];
 
+/// What a combat style's card says.
+fn about_style(style: CombatStyle) -> &'static str {
+    match style {
+        CombatStyle::Classic => {
+            "Combat works as it does in SWTOR. You choose a target and use abilities from your quickbars."
+        }
+        CombatStyle::Tactical => {
+            "SWTOR's combat with a pause. You can stop the fight and line up as many as six actions."
+        }
+        CombatStyle::Action => {
+            "The camera follows your aim. The enemy at your crosshair is your target."
+        }
+    }
+}
+
 /// What the window is drawn from.
 struct Sheet<'a> {
     scale: f32,
     font: Option<&'a Handle<Font>>,
     bold: Option<&'a Handle<Font>>,
     existing: bool,
-    selected: Choice,
+    marked: Answer,
+    at: Part,
 }
 
 impl Sheet<'_> {
@@ -492,8 +630,8 @@ impl Sheet<'_> {
                     width: self.px(DESIGN.x),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
-                    row_gap: self.px(12.0),
-                    padding: UiRect::all(self.px(20.0)),
+                    row_gap: self.px(10.0),
+                    padding: UiRect::all(self.px(18.0)),
                     border: UiRect::all(Val::Px(1.0)),
                     border_radius: ui_theme::radius(ui_theme::RADIUS_LG),
                     ..default()
@@ -505,22 +643,30 @@ impl Sheet<'_> {
             ))
             .with_children(|panel| {
                 panel.spawn(self.heading(TITLE, 24.0, ui_theme::TEXT_HEADER_GOLD));
-                panel.spawn(self.text(INTRO, 14.0, ui_theme::TEXT_PRIMARY));
                 panel.spawn(ui_theme::accent_divider_node(ui_theme::BORDER_ACCENT));
-                panel
-                    .spawn(Node {
-                        width: Val::Percent(100.0),
-                        column_gap: self.px(16.0),
-                        align_items: AlignItems::Stretch,
-                        ..default()
-                    })
-                    .with_children(|cards| {
-                        self.card(cards, Choice::Retail, "Retail", RETAIL);
-                        self.card(cards, Choice::Enhanced, "Enhanced", ENHANCED);
-                    });
+                panel.spawn(self.heading(EFFECTS_TITLE, 17.0, ui_theme::TEXT_HEADER_CYAN));
+                panel.spawn(self.row()).with_children(|cards| {
+                    self.look(cards, Choice::Retail, "Retail", RETAIL);
+                    self.look(cards, Choice::Enhanced, "Enhanced", ENHANCED);
+                });
                 if self.existing {
-                    self.button(panel, Choice::Keep, ButtonKind::Secondary);
+                    panel.spawn(self.row()).with_children(|row| {
+                        self.card(row, Part::Look(Choice::Keep), |card| {
+                            self.title(card, Part::Look(Choice::Keep), "Keep my current effects");
+                        });
+                    });
                 }
+                panel.spawn(self.heading(COMBAT_TITLE, 17.0, ui_theme::TEXT_HEADER_CYAN));
+                panel.spawn(self.row()).with_children(|cards| {
+                    for style in STYLES {
+                        let part = Part::Style(style);
+                        self.card(cards, part, |card| {
+                            self.title(card, part, style.name());
+                            card.spawn(self.text(about_style(style), 13.0, ui_theme::TEXT_PRIMARY));
+                        });
+                    }
+                });
+                self.confirm(panel);
                 panel.spawn((
                     self.text(LATER, 13.0, ui_theme::TEXT_MUTED),
                     TextLayout::justify(Justify::Center),
@@ -530,42 +676,82 @@ impl Sheet<'_> {
         root.id()
     }
 
-    fn card(&self, cards: &mut ChildSpawnerCommands, choice: Choice, name: &str, about: &str) {
-        cards
-            .spawn((
-                Edge(choice),
-                Node {
-                    // Both cards are equally wide, whatever they say.
-                    flex_basis: Val::Px(0.0),
-                    flex_grow: 1.0,
-                    min_width: Val::Px(0.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: self.px(10.0),
-                    padding: UiRect::all(self.px(16.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
-                    ..default()
-                },
-                BackgroundColor(ui_theme::CARD_BG),
-                ui_theme::card_gradient(),
-                edge_colour(choice == self.selected),
-            ))
-            .with_children(|card| {
-                card.spawn(self.heading(name, 20.0, ui_theme::TEXT_HEADER_CYAN));
-                card.spawn(self.text(about, 14.0, ui_theme::TEXT_PRIMARY));
-                card.spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_grow: 1.0,
-                    row_gap: self.px(5.0),
-                    ..default()
-                })
-                .with_children(|list| {
-                    for (effect, in_retail) in EFFECTS {
-                        self.effect(list, effect, in_retail || choice == Choice::Enhanced);
-                    }
-                });
-                self.button(card, choice, ButtonKind::Primary);
+    fn row(&self) -> Node {
+        Node {
+            width: Val::Percent(100.0),
+            column_gap: self.px(14.0),
+            align_items: AlignItems::Stretch,
+            ..default()
+        }
+    }
+
+    /// A card that is a button as a whole. All cards of a row are equally
+    /// wide, whatever they say.
+    fn card(
+        &self,
+        row: &mut ChildSpawnerCommands,
+        part: Part,
+        inside: impl FnOnce(&mut ChildSpawnerCommands),
+    ) {
+        let marked = is_marked(part, self.marked);
+        row.spawn((
+            Button,
+            part,
+            Edge(part),
+            part.target(self.existing),
+            Node {
+                flex_basis: Val::Px(0.0),
+                flex_grow: 1.0,
+                min_width: Val::Px(0.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: self.px(6.0),
+                padding: UiRect::axes(self.px(14.0), self.px(10.0)),
+                border: UiRect::all(Val::Px(2.0)),
+                border_radius: ui_theme::radius(ui_theme::RADIUS_MD),
+                ..default()
+            },
+            BackgroundColor(if marked {
+                ui_theme::PILL_ACTIVE_BG
+            } else {
+                ui_theme::CARD_BG
+            }),
+            edge_colour(part, self.at, self.marked),
+        ))
+        .with_children(inside);
+    }
+
+    /// A card's name, and whether it is the marked one.
+    fn title(&self, card: &mut ChildSpawnerCommands, part: Part, name: &str) {
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|line| {
+            line.spawn(self.heading(name, 16.0, ui_theme::TEXT_PRIMARY));
+            if is_marked(part, self.marked) {
+                line.spawn(self.heading("Selected", 13.0, ui_theme::TEXT_HEADER_GOLD));
+            }
+        });
+    }
+
+    fn look(&self, cards: &mut ChildSpawnerCommands, choice: Choice, name: &str, about: &str) {
+        let part = Part::Look(choice);
+        self.card(cards, part, |card| {
+            self.title(card, part, name);
+            card.spawn(self.text(about, 13.0, ui_theme::TEXT_PRIMARY));
+            card.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: self.px(3.0),
+                ..default()
+            })
+            .with_children(|list| {
+                for (effect, in_retail) in EFFECTS {
+                    self.effect(list, effect, in_retail || choice == Choice::Enhanced);
+                }
             });
+        });
     }
 
     /// One line of a card's list.
@@ -600,35 +786,30 @@ impl Sheet<'_> {
         });
     }
 
-    fn button(&self, to: &mut ChildSpawnerCommands, choice: Choice, kind: ButtonKind) {
+    fn confirm(&self, to: &mut ChildSpawnerCommands) {
+        let kind = ButtonKind::Primary;
         let (background, _, tone) = ui_theme::button_colors(kind, true);
-        // The third answer is the smaller one.
-        let (height, size) = if choice == Choice::Keep {
-            (30.0, 13.0)
-        } else {
-            (36.0, 15.0)
-        };
         to.spawn((
             Button,
-            choice,
-            Edge(choice),
-            choice.target(self.existing),
+            Part::Continue,
+            Edge(Part::Continue),
+            Part::Continue.target(self.existing),
             Node {
-                height: self.px(height),
+                height: self.px(36.0),
                 flex_shrink: 0.0,
-                padding: UiRect::horizontal(self.px(18.0)),
+                padding: UiRect::horizontal(self.px(40.0)),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                border: UiRect::all(Val::Px(1.0)),
+                border: UiRect::all(Val::Px(2.0)),
                 border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
                 ..default()
             },
             BackgroundColor(background),
             ui_theme::button_gradient(kind),
-            edge_colour(choice == self.selected),
+            edge_colour(Part::Continue, self.at, self.marked),
         ))
         .with_children(|button| {
-            button.spawn(self.heading(choice.label(), size, tone));
+            button.spawn(self.heading("Continue", 15.0, tone));
         });
     }
 }
@@ -636,9 +817,8 @@ impl Sheet<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menu_focus::{MenuFocus, MenuFocusPlugin, MenuTargets, Reported};
-    use bevy::input::gamepad::{Gamepad, GamepadButton};
-    use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+    use crate::flash::window_frame::pad_tests::{assert_all_reached, laid_out};
+    use crate::menu_focus::TargetId;
 
     /// Runs a test with a settings folder of its own.
     fn with_settings(tag: &str, test: impl FnOnce(&std::path::Path)) {
@@ -667,7 +847,14 @@ mod tests {
                 let _ = std::fs::remove_file(dir.join("gameplay.txt"));
                 let mut game = crate::config::new_game(false);
                 assert!(game.menu.gameplay.asks_for_look());
-                answer(&mut game, choice);
+                let style = game.style;
+                answer(
+                    &mut game,
+                    Answer {
+                        look: choice,
+                        style,
+                    },
+                );
                 // The game is closed here, and starts again.
                 let next = crate::config::load_gameplay();
                 assert!(!next.asks_for_look());
@@ -689,7 +876,11 @@ mod tests {
             let mut game = crate::config::new_game(false);
             let before = game.menu.gameplay;
             assert!(before.asks_for_look());
-            answer(&mut game, Choice::Keep);
+            let mut state = window(true);
+            state.start(true, game.style);
+            let kept = state.press(Key::Back).unwrap();
+            answer(&mut game, kept);
+            assert!(!dir.join("style.txt").exists());
             let mut after = crate::config::load_gameplay();
             assert!(!after.asks_for_look());
             after.look_choice = before.look_choice;
@@ -697,41 +888,91 @@ mod tests {
         });
     }
 
+    #[test]
+    fn the_combat_style_is_switched_and_saved_with_the_look() {
+        with_settings("style", |_| {
+            for style in STYLES {
+                let mut game = crate::config::new_game(false);
+                let look = Choice::Enhanced;
+                answer(&mut game, Answer { look, style });
+                assert_eq!((game.style, game.menu.style), (style, style));
+                assert_eq!(CombatStyle::saved(), style);
+                let saved = crate::config::load_gameplay();
+                assert!(!saved.asks_for_look() && saved.bolt_jolts);
+            }
+        });
+    }
+
+    #[test]
+    fn every_combat_style_has_a_card() {
+        assert!(CombatStyle::ALL.iter().all(|s| STYLES.contains(s)));
+        assert_eq!(STYLES.len(), CombatStyle::ALL.len());
+    }
+
     fn window(existing: bool) -> LookWindow {
-        LookWindow {
-            existing,
-            selected: Choice::first(existing),
-            ..default()
+        let mut state = LookWindow::default();
+        state.start(existing, CombatStyle::Tactical);
+        state
+    }
+
+    #[test]
+    fn escape_changes_nothing() {
+        for existing in [true, false] {
+            let mut state = window(existing);
+            state.choose(Part::Look(Choice::Enhanced));
+            state.choose(Part::Style(CombatStyle::Action));
+            let kept = Answer {
+                look: Choice::Keep,
+                style: CombatStyle::Tactical,
+            };
+            assert_eq!(state.press(Key::Back), existing.then_some(kept));
         }
     }
 
     #[test]
-    fn escape_keeps_the_settings_or_does_nothing() {
-        assert_eq!(window(true).press(Key::Back), Some(Choice::Keep));
-        assert_eq!(window(false).press(Key::Back), None);
-        assert_eq!(window(true).press(Key::Choose), Some(Choice::Keep));
-        assert_eq!(window(false).press(Key::Choose), Some(Choice::Retail));
+    fn a_card_marks_an_answer_and_continue_gives_both() {
+        for existing in [true, false] {
+            let mut state = window(existing);
+            // The marked answers at the start are what the player has now.
+            let first = Answer {
+                look: Choice::first(existing),
+                style: CombatStyle::Tactical,
+            };
+            assert_eq!(state.choose(Part::Continue), Some(first));
+            state.at = Part::Look(Choice::Enhanced);
+            assert_eq!(state.press(Key::Choose), None);
+            state.at = Part::Style(CombatStyle::Action);
+            assert_eq!(state.press(Key::Choose), None);
+            state.at = Part::Continue;
+            let both = Answer {
+                look: Choice::Enhanced,
+                style: CombatStyle::Action,
+            };
+            assert_eq!(state.press(Key::Choose), Some(both));
+        }
     }
 
     #[test]
-    fn the_keys_reach_every_answer() {
+    fn the_keys_reach_every_part() {
         for existing in [false, true] {
-            let all = Choice::all(existing);
+            let all = Part::all(existing);
             // Tab goes round, and Shift+Tab goes back.
             let mut state = window(existing);
-            let start = state.selected;
+            let start = state.at;
             let mut seen = vec![];
-            for _ in all {
-                seen.push(state.selected);
+            for _ in &all {
+                seen.push(state.at);
                 assert_eq!(state.press(Key::Step(1)), None);
             }
-            assert_eq!(state.selected, start);
-            assert!(all.iter().all(|c| seen.contains(c)));
+            assert_eq!(state.at, start);
+            assert!(all.iter().all(|part| seen.contains(part)));
             state.press(Key::Step(-1));
-            assert_eq!(Some(&state.selected), seen.last());
+            assert_eq!(Some(&state.at), seen.last());
+            // Moving marks nothing.
+            assert_eq!(state.marked.look, Choice::first(existing));
 
-            // So do the arrows, from any answer to any other.
-            for from in all {
+            // So do the arrows, from any part to any other.
+            for from in &all {
                 let mut found = vec![*from];
                 let mut at = 0;
                 while at < found.len() {
@@ -745,9 +986,24 @@ mod tests {
                     at += 1;
                 }
                 assert_eq!(found.len(), all.len(), "{from:?}");
-                assert!(found.iter().all(|c| all.contains(c)));
             }
         }
+    }
+
+    #[test]
+    fn up_and_down_keep_to_their_side() {
+        let retail = Part::Look(Choice::Retail);
+        let enhanced = Part::Look(Choice::Enhanced);
+        let (classic, action) = (
+            Part::Style(CombatStyle::Classic),
+            Part::Style(CombatStyle::Action),
+        );
+        assert_eq!(retail.next(Dir::Down, false), Some(classic));
+        assert_eq!(enhanced.next(Dir::Down, false), Some(action));
+        assert_eq!(action.next(Dir::Up, false), Some(enhanced));
+        assert_eq!(classic.next(Dir::Down, false), Some(Part::Continue));
+        assert_eq!(Part::Continue.next(Dir::Down, false), None);
+        assert_eq!(retail.next(Dir::Left, false), None);
     }
 
     #[test]
@@ -778,72 +1034,35 @@ mod tests {
         assert!(press(&mut app, KeyCode::Enter));
     }
 
-    /// The menus with this window open and its buttons where they are drawn.
-    fn menus(existing: bool) -> (App, Entity) {
-        let mut app = App::new();
-        app.init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<AccumulatedMouseMotion>()
-            .init_resource::<AccumulatedMouseScroll>()
-            .init_resource::<Time<Real>>()
-            .add_plugins(MenuFocusPlugin);
-        app.world_mut().spawn((Window::default(), PrimaryWindow));
-        let pad = app.world_mut().spawn(Gamepad::default()).id();
-        let world = app.world_mut();
-        world
-            .resource_mut::<MenuWindows>()
-            .open(OpenWindow::question(ID));
-        let parts = Choice::all(existing).iter().map(|choice| {
-            let middle = match choice {
-                Choice::Retail => Vec2::new(430.0, 520.0),
-                Choice::Enhanced => Vec2::new(850.0, 520.0),
-                Choice::Keep => Vec2::new(640.0, 580.0),
-            };
-            Reported {
-                target: choice.target(existing),
-                rect: Rect::from_center_size(middle, Vec2::new(200.0, 30.0)),
-                clip: None,
-            }
-        });
-        world
-            .resource_mut::<MenuTargets>()
-            .report(ID, parts.collect());
-        (app, pad)
-    }
-
-    /// Presses a button of the gamepad, lets it go, and names the focus.
-    fn tap(app: &mut App, pad: Entity, button: GamepadButton) -> String {
-        for down in [true, false] {
-            let mut pad = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
-            let buttons = pad.digital_mut();
-            buttons.clear();
-            if down {
-                buttons.press(button);
-            } else {
-                buttons.release(button);
-            }
-            app.update();
-        }
-        let focus = app.world().resource::<MenuFocus>();
-        assert!(focus.is_shown());
-        focus.target().unwrap().id.as_str().to_string()
-    }
-
     #[test]
-    fn the_dpad_reaches_every_answer() {
-        use GamepadButton as B;
-        // The first press only shows where the focus is.
-        let (mut app, pad) = menus(false);
-        assert_eq!(tap(&mut app, pad, B::DPadRight), "retail");
-        assert_eq!(tap(&mut app, pad, B::DPadRight), "enhanced");
-        assert_eq!(tap(&mut app, pad, B::DPadDown), "enhanced");
-        assert_eq!(tap(&mut app, pad, B::DPadLeft), "retail");
-
-        let (mut app, pad) = menus(true);
-        assert_eq!(tap(&mut app, pad, B::DPadUp), "keep");
-        assert_eq!(tap(&mut app, pad, B::DPadUp), "retail");
-        assert_eq!(tap(&mut app, pad, B::DPadRight), "enhanced");
-        assert_eq!(tap(&mut app, pad, B::DPadDown), "keep");
+    fn the_drawn_window_fits_a_steam_deck_and_the_dpad_reaches_every_part() {
+        let deck = Vec2::new(1280.0, 800.0);
+        for existing in [false, true] {
+            let state = window(existing);
+            let parts = laid_out(deck.as_uvec2(), |commands| {
+                let sheet = Sheet {
+                    scale: scale_of(deck, 1.0, 1.0),
+                    font: None,
+                    bold: None,
+                    existing,
+                    marked: state.marked,
+                    at: state.at,
+                };
+                sheet.draw(commands);
+            });
+            assert_eq!(parts.len(), Part::all(existing).len());
+            // The panel's padding and its last line stand around the parts.
+            let screen = Rect::from_corners(Vec2::ZERO, deck).inflate(-20.0);
+            for part in &parts {
+                let (at, id) = (part.rect, &part.target.key.id);
+                assert!(
+                    screen.contains(at.min) && screen.contains(at.max),
+                    "{id:?}: {at:?}"
+                );
+            }
+            let start = assert_all_reached("the question", ID, &parts);
+            assert_eq!(start, Some(TargetId::from(Part::first(existing).name())));
+        }
     }
 
     #[test]
