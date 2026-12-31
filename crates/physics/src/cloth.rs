@@ -250,6 +250,11 @@ const RESET_ANGLE_RAD: f32 = 1.0;
 /// Minimum squared particle displacement per substep required for collider friction.
 const FRICTION_DISP_SQ_EPS: f32 = 0.0001 * 0.0001;
 
+/// Squared distance at or below which a collider's core counts as touching the
+/// cloth. The solver then leaves the cloth alone, because the direction that
+/// leads out of the collider is unknown.
+const CORE_TOUCH_SQ_EPS: f32 = f32::EPSILON;
+
 /// Minimum squared arm length for angle constraints.
 const ANGLE_ARM_LEN_SQ_EPS: f32 = 0.0001;
 
@@ -781,64 +786,63 @@ impl ClothSim {
         }
     }
 
+    /// Pushes the free vertices of each cloth triangle out of the body colliders.
+    ///
+    /// Only the free vertices take part in the distance test. The pinned waist
+    /// row of a skirt or a cape sits inside the body colliders on purpose, so
+    /// counting it as a contact would throw the first free row outward on every
+    /// substep.
     fn resolve_triangle_collisions(&mut self) {
         for tri in &self.def.triangles {
             let mask = tri.collider_mask;
             if mask == 0 {
                 continue;
             }
-            let idxs = [tri.p0, tri.p1, tri.p2];
-            let unpinned = [
-                !self.def.particles[idxs[0]].is_pinned,
-                !self.def.particles[idxs[1]].is_pinned,
-                !self.def.particles[idxs[2]].is_pinned,
-            ];
-            let unpinned_count = unpinned.iter().filter(|&&u| u).count();
-            if unpinned_count == 0 {
+            let mut free = [Vec3::ZERO; 3];
+            let mut free_idx = [0usize; 3];
+            let mut free_count = 0;
+            for idx in [tri.p0, tri.p1, tri.p2] {
+                if !self.def.particles[idx].is_pinned {
+                    free[free_count] = self.pos[idx];
+                    free_idx[free_count] = idx;
+                    free_count += 1;
+                }
+            }
+            if free_count == 0 {
                 continue;
             }
+            let free = &free[..free_count];
+            let free_min = free.iter().copied().fold(Vec3::MAX, Vec3::min);
+            let free_max = free.iter().copied().fold(Vec3::MIN, Vec3::max);
 
-            let mut a = self.pos[idxs[0]];
-            let mut b = self.pos[idxs[1]];
-            let mut c = self.pos[idxs[2]];
-            let tri_min = a.min(b).min(c);
-            let tri_max = a.max(b).max(c);
+            let a = self.pos[tri.p0];
+            let edge1 = self.pos[tri.p1] - a;
+            let edge2 = self.pos[tri.p2] - a;
+            let Some(normal) = edge1.cross(edge2).try_normalize() else {
+                continue;
+            };
 
+            // Every collider is tested against the positions the triangle had
+            // before its first push, and the pushes add up.
             for (ci, coll) in self.colliders.iter().enumerate() {
                 let bit = 1u32 << ci;
                 if (mask & bit) == 0 {
                     continue;
                 }
-                if tri_max.cmplt(coll.aabb_min).any() || tri_min.cmpgt(coll.aabb_max).any() {
+                if free_max.cmplt(coll.aabb_min).any() || free_min.cmpgt(coll.aabb_max).any() {
                     continue;
                 }
-                if let Some((push, part_mask)) = triangle_vs_collider_push(a, b, c, coll) {
-                    let mut target_mask = 0u8;
-                    for (slot, &u) in unpinned.iter().enumerate() {
-                        if u && (part_mask & (1u8 << slot)) != 0 {
-                            target_mask |= 1u8 << slot;
-                        }
-                    }
-                    let count = if target_mask != 0 {
-                        target_mask.count_ones() as f32
-                    } else {
-                        for (slot, &u) in unpinned.iter().enumerate() {
-                            if u {
-                                target_mask |= 1u8 << slot;
-                            }
-                        }
-                        unpinned_count as f32
-                    };
-                    let share = push / count;
-                    for (slot, &idx) in idxs.iter().enumerate() {
-                        if (target_mask & (1u8 << slot)) != 0 {
+                if !collider_reaches_triangle_plane(a, normal, coll) {
+                    continue;
+                }
+                if let Some((push, part_mask)) = free_vertices_vs_collider_push(free, coll) {
+                    let share = push / part_mask.count_ones() as f32;
+                    for (slot, &idx) in free_idx[..free_count].iter().enumerate() {
+                        if (part_mask & (1u8 << slot)) != 0 {
                             self.pos[idx] += share;
                             self.hit_mask_cur[idx] |= bit;
                         }
                     }
-                    a = self.pos[idxs[0]];
-                    b = self.pos[idxs[1]];
-                    c = self.pos[idxs[2]];
                 }
             }
         }
@@ -974,110 +978,94 @@ fn point_vs_collider_push(p: Vec3, coll: &RuntimeCollider, radius: f32) -> Optio
         ColliderType::Sphere => {
             let delta = p - coll.p0;
             let dist_sq = delta.length_squared();
-            if dist_sq < radius * radius {
-                let dist = dist_sq.sqrt();
-                let dir = if dist > 1e-6 { delta / dist } else { Vec3::Y };
-                Some(dir * (radius - dist))
-            } else {
-                None
-            }
+            push_out_of_core(delta, dist_sq, radius)
         }
         ColliderType::Capsule | ColliderType::DualCapsule => {
             let on = closest_point_on_segment(p, coll.p0, coll.p1);
             let delta = p - on;
             let dist_sq = delta.length_squared();
-            if dist_sq < radius * radius {
-                let dist = dist_sq.sqrt();
-                let dir = if dist > 1e-6 { delta / dist } else { Vec3::Y };
-                Some(dir * (radius - dist))
-            } else {
-                None
-            }
+            push_out_of_core(delta, dist_sq, radius)
         }
     }
 }
 
-/// Closest-point push-out vector for triangle `(a, b, c)` against `coll`,
-/// returning `(push, participating_tri_vertex_mask)`.
-fn triangle_vs_collider_push(
-    a: Vec3,
-    b: Vec3,
-    c: Vec3,
-    coll: &RuntimeCollider,
-) -> Option<(Vec3, u8)> {
-    let radius = coll.def.radius;
-    let (on_tri, on_coll) = match coll.def.collider_type {
-        ColliderType::Plane => {
-            let da = (a - coll.p0).dot(coll.plane_normal);
-            let db = (b - coll.p0).dot(coll.plane_normal);
-            let dc = (c - coll.p0).dot(coll.plane_normal);
-            let min_d = da.min(db).min(dc);
-            if min_d >= radius {
-                return None;
-            }
-            let mut part_mask = 0u8;
-            let eps = 1e-4;
-            if da <= min_d + eps {
-                part_mask |= 1 << 0;
-            }
-            if db <= min_d + eps {
-                part_mask |= 1 << 1;
-            }
-            if dc <= min_d + eps {
-                part_mask |= 1 << 2;
-            }
-            return Some((coll.plane_normal * (radius - min_d), part_mask));
-        }
-        ColliderType::Sphere => {
-            let on_tri = closest_point_on_triangle(coll.p0, a, b, c);
-            (on_tri, coll.p0)
-        }
-        ColliderType::Capsule | ColliderType::DualCapsule => {
-            closest_triangle_segment(a, b, c, coll.p0, coll.p1)
-        }
-    };
-
-    let delta = on_tri - on_coll;
-    let dist_sq = delta.length_squared();
-    if dist_sq >= radius * radius {
+/// Push along `delta`, the vector from the collider's core to the cloth, that
+/// brings the cloth to `radius`. A point on the core itself has no outward
+/// direction, so it gets no push.
+#[inline]
+fn push_out_of_core(delta: Vec3, dist_sq: f32, radius: f32) -> Option<Vec3> {
+    if dist_sq <= 1e-12 || dist_sq >= radius * radius {
         return None;
     }
-    let dist = dist_sq.sqrt();
-    let dir = if dist > 1e-6 { delta / dist } else { Vec3::Y };
-    let push = dir * (radius - dist);
+    Some(delta * (radius / dist_sq.sqrt() - 1.0))
+}
 
-    // Determine which triangle vertices contribute to `on_tri` via barycentric coordinates.
-    let v0 = b - a;
-    let v1 = c - a;
-    let v2 = on_tri - a;
-    let d00 = v0.dot(v0);
-    let d01 = v0.dot(v1);
-    let d11 = v1.dot(v1);
-    let d20 = v2.dot(v0);
-    let d21 = v2.dot(v1);
-    let denom = d00 * d11 - d01 * d01;
-    let (u, v, w) = if denom.abs() > 1e-12 {
-        let v = (d11 * d20 - d01 * d21) / denom;
-        let w = (d00 * d21 - d01 * d20) / denom;
-        let u = 1.0 - v - w;
-        (u, v, w)
-    } else {
-        (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
+/// Whether `coll` comes within its radius of the unbounded plane through a cloth
+/// triangle. The plane passes through `on_plane` and has the unit normal `normal`.
+fn collider_reaches_triangle_plane(on_plane: Vec3, normal: Vec3, coll: &RuntimeCollider) -> bool {
+    let radius = coll.def.radius;
+    match coll.def.collider_type {
+        ColliderType::Plane => true,
+        ColliderType::Sphere => (coll.p0 - on_plane).dot(normal).abs() <= radius,
+        ColliderType::Capsule | ColliderType::DualCapsule => {
+            let d0 = (coll.p0 - on_plane).dot(normal);
+            let d1 = (coll.p1 - on_plane).dot(normal);
+            d0 * d1 <= 0.0 || d0.abs().min(d1.abs()) <= radius
+        }
+    }
+}
+
+/// Push-out vector for the one, two or three free vertices of a cloth triangle
+/// against `coll`, returned as `(push, participating_vertex_mask)`.
+///
+/// The free vertices form a point, a segment or a triangle. The push leads from
+/// the closest point of the collider's core to the closest point of that shape.
+/// The mask names the vertices of the corner, edge or face that holds the
+/// closest point. There is no push when the core touches or crosses the shape.
+fn free_vertices_vs_collider_push(free: &[Vec3], coll: &RuntimeCollider) -> Option<(Vec3, u8)> {
+    let radius = coll.def.radius;
+    let (on_cloth, on_coll, part_mask) = match (coll.def.collider_type, free) {
+        (ColliderType::Plane, _) => return free_vertices_vs_plane_push(free, coll),
+        (ColliderType::Sphere, &[a, b, c]) => {
+            let (on_tri, part_mask) = closest_point_on_triangle(coll.p0, a, b, c);
+            (on_tri, coll.p0, part_mask)
+        }
+        (_, &[a, b, c]) => closest_triangle_segment(a, b, c, coll.p0, coll.p1)?,
+        (_, &[a, b]) => closest_segments(a, b, coll.p0, coll.p1),
+        (_, &[a]) => (a, closest_point_on_segment(a, coll.p0, coll.p1), 0b001),
+        _ => return None,
     };
-    let mut part_mask = 0u8;
-    if u > 1e-3 {
-        part_mask |= 1 << 0;
+    let delta = on_cloth - on_coll;
+    let dist_sq = delta.length_squared();
+    if dist_sq <= CORE_TOUCH_SQ_EPS {
+        return None;
     }
-    if v > 1e-3 {
-        part_mask |= 1 << 1;
+    push_out_of_core(delta, dist_sq, radius).map(|push| (push, part_mask))
+}
+
+/// Push-out vector for free cloth vertices against a plane collider. The vertex
+/// nearest to the plane takes the whole push, and there is no push while the
+/// vertices lie on both sides of the plane.
+fn free_vertices_vs_plane_push(free: &[Vec3], coll: &RuntimeCollider) -> Option<(Vec3, u8)> {
+    let radius = coll.def.radius;
+    let mut nearest = f32::MAX;
+    let mut nearest_slot = 0;
+    let mut above = false;
+    let mut below = false;
+    for (slot, &p) in free.iter().enumerate() {
+        let dist = (p - coll.p0).dot(coll.plane_normal);
+        above |= dist > 0.0;
+        below |= dist <= 0.0;
+        if dist.abs() < nearest.abs() {
+            nearest = dist;
+            nearest_slot = slot;
+        }
     }
-    if w > 1e-3 {
-        part_mask |= 1 << 2;
+    if above == below || nearest * nearest <= CORE_TOUCH_SQ_EPS || nearest.abs() >= radius {
+        return None;
     }
-    if part_mask == 0 {
-        part_mask = 0b111;
-    }
-    Some((push, part_mask))
+    let depth = (radius - nearest.abs()) * nearest.signum();
+    Some((coll.plane_normal * depth, 1u8 << nearest_slot))
 }
 
 #[inline]
@@ -1091,51 +1079,54 @@ fn closest_point_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     a + ab * t
 }
 
-/// Closest point on triangle `(a, b, c)` to point `p` (Ericson, Real-Time Collision Detection).
-fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+/// Closest point on triangle `(a, b, c)` to point `p` (Ericson, Real-Time Collision Detection),
+/// with the mask of the vertices of the corner, edge or face that holds it.
+fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, u8) {
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;
     let d1 = ab.dot(ap);
     let d2 = ac.dot(ap);
     if d1 <= 0.0 && d2 <= 0.0 {
-        return a;
+        return (a, 0b001);
     }
     let bp = p - b;
     let d3 = ab.dot(bp);
     let d4 = ac.dot(bp);
     if d3 >= 0.0 && d4 <= d3 {
-        return b;
+        return (b, 0b010);
     }
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
         let v = d1 / (d1 - d3);
-        return a + ab * v;
+        return (a + ab * v, 0b011);
     }
     let cp = p - c;
     let d5 = ab.dot(cp);
     let d6 = ac.dot(cp);
     if d6 >= 0.0 && d5 <= d6 {
-        return c;
+        return (c, 0b100);
     }
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
         let w = d2 / (d2 - d6);
-        return a + ac * w;
+        return (a + ac * w, 0b101);
     }
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
         let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return b + (c - b) * w;
+        return (b + (c - b) * w, 0b110);
     }
     let denom = 1.0 / (va + vb + vc);
     let v = vb * denom;
     let w = vc * denom;
-    a + ab * v + ac * w
+    (a + ab * v + ac * w, 0b111)
 }
 
-/// Closest points `(on_seg1, on_seg2)` between two line segments.
-fn closest_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
+/// Closest points `(on_seg1, on_seg2, seg1_vertex_mask)` between two line segments.
+/// The mask names one end of the first segment, or both ends when the closest
+/// point lies between them.
+fn closest_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3, u8) {
     let d1 = q1 - p1;
     let d2 = q2 - p2;
     let r = p1 - p2;
@@ -1169,52 +1160,72 @@ fn closest_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
             (s, t)
         }
     };
-    (p1 + d1 * s, p2 + d2 * t)
+    let mask = if s <= 0.0 {
+        0b01
+    } else if s >= 1.0 {
+        0b10
+    } else {
+        0b11
+    };
+    (p1 + d1 * s, p2 + d2 * t, mask)
 }
 
-/// Closest points `(on_triangle, on_segment)` between triangle `(a, b, c)` and segment `(s0, s1)`.
-fn closest_triangle_segment(a: Vec3, b: Vec3, c: Vec3, s0: Vec3, s1: Vec3) -> (Vec3, Vec3) {
-    // Check if the segment intersects the triangle interior first.
+/// Closest points `(on_triangle, on_segment, triangle_vertex_mask)` between triangle
+/// `(a, b, c)` and segment `(s0, s1)`, or `None` when the segment crosses the triangle.
+fn closest_triangle_segment(
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    s0: Vec3,
+    s1: Vec3,
+) -> Option<(Vec3, Vec3, u8)> {
     let seg = s1 - s0;
-    let ab = b - a;
-    let ac = c - a;
-    let n = ab.cross(ac);
+    let n = (b - a).cross(c - a);
     let denom = n.dot(seg);
     if denom.abs() > 1e-12 {
         let t = n.dot(a - s0) / denom;
         if (0.0..=1.0).contains(&t) {
             let hit = s0 + seg * t;
-            let on_tri = closest_point_on_triangle(hit, a, b, c);
-            if (on_tri - hit).length_squared() < 1e-10 {
-                return (hit, hit);
+            let (on_tri, _) = closest_point_on_triangle(hit, a, b, c);
+            if (on_tri - hit).length_squared() <= CORE_TOUCH_SQ_EPS {
+                return None;
             }
         }
     }
 
     // Compare closest pairs: segment endpoints vs triangle, and segment vs all 3 triangle edges.
-    let mut best_tri = closest_point_on_triangle(s0, a, b, c);
-    let mut best_seg = s0;
-    let mut best_d2 = (best_tri - best_seg).length_squared();
+    let (on_tri, mask) = closest_point_on_triangle(s0, a, b, c);
+    let mut best = (on_tri, s0, mask);
+    let mut best_d2 = (on_tri - s0).length_squared();
 
-    let t1 = closest_point_on_triangle(s1, a, b, c);
-    let d2 = (t1 - s1).length_squared();
+    let (on_tri, mask) = closest_point_on_triangle(s1, a, b, c);
+    let d2 = (on_tri - s1).length_squared();
     if d2 < best_d2 {
         best_d2 = d2;
-        best_tri = t1;
-        best_seg = s1;
+        best = (on_tri, s1, mask);
     }
 
-    for (e0, e1) in [(a, b), (b, c), (c, a)] {
-        let (on_e, on_s) = closest_segments(e0, e1, s0, s1);
+    for (e0, e1, bit0, bit1) in [
+        (a, b, 0b001, 0b010),
+        (b, c, 0b010, 0b100),
+        (c, a, 0b100, 0b001),
+    ] {
+        let (on_e, on_s, ends) = closest_segments(e0, e1, s0, s1);
         let d2 = (on_e - on_s).length_squared();
         if d2 < best_d2 {
             best_d2 = d2;
-            best_tri = on_e;
-            best_seg = on_s;
+            let mut mask = 0u8;
+            if (ends & 0b01) != 0 {
+                mask |= bit0;
+            }
+            if (ends & 0b10) != 0 {
+                mask |= bit1;
+            }
+            best = (on_e, on_s, mask);
         }
     }
 
-    (best_tri, best_seg)
+    Some(best)
 }
 
 #[cfg(test)]
@@ -1485,13 +1496,14 @@ mod tests {
         for _ in 0..10 {
             sim.update(&pose, PoseTransform::IDENTITY, 1.0 / 60.0, None);
         }
-        let (on_tri, on_seg) = closest_triangle_segment(
+        let (on_tri, on_seg, _) = closest_triangle_segment(
             sim.pos[0],
             sim.pos[1],
             sim.pos[2],
             Vec3::new(0.0, 0.02, 0.0),
             Vec3::new(0.0, -0.02, 0.0),
-        );
+        )
+        .expect("the capsule's axis stays off the triangle");
         assert!(
             (on_tri - on_seg).length() >= 0.019,
             "triangle still inside capsule: dist={}",
@@ -1651,9 +1663,11 @@ mod tests {
             p2: 2,
             collider_mask: 0x1,
         });
+        // The sphere covers vertices 0 and 1 and lies on the far side of vertex 1
+        // from vertex 2, so vertex 1 is the closest point of the free edge.
         def.colliders.push(ClothColliderDef {
             local_rot: Quat::IDENTITY,
-            local_pos: Vec3::new(0.0, -0.01, 0.0),
+            local_pos: Vec3::new(-0.02, -0.01, 0.0),
             bone1_idx: 0,
             bone2_idx: None,
             collider_type: ColliderType::Sphere,
@@ -1669,9 +1683,198 @@ mod tests {
         let mut sim = ClothSim::new(def);
         sim.init(&pose3, PoseTransform::IDENTITY);
         sim.update(&pose3, PoseTransform::IDENTITY, 1.0 / 64.0, Some(0.0));
-        // Vertex 0 and 1 are near the sphere and should be pushed up;
-        // vertex 2 is far away at x=0.5 and should not be pushed by the sphere at x=0.
-        assert!(sim.pos[0].y > 0.0 || sim.pos[1].y > 0.0);
-        assert!((sim.pos[2].x - 0.5).abs() < 1e-4);
+        let center = Vec3::new(-0.02, 0.09, 0.0);
+        assert_eq!(sim.pos[0], pose3[0].pos, "the pinned vertex moved");
+        assert!(
+            ((sim.pos[1] - center).length() - 0.05).abs() < 1e-5,
+            "vertex 1 is not on the sphere: {:?}",
+            sim.pos[1]
+        );
+        assert!((sim.pos[2].x - 0.5).abs() < 1e-6);
+        assert_eq!(sim.hit_mask_cur, [0, 1, 0]);
+    }
+
+    /// One cloth triangle without gravity or edges, tested against `colliders`,
+    /// which all hang from the model origin. Each vertex is `(position, pinned)`.
+    fn lone_triangle(
+        vertices: [(Vec3, bool); 3],
+        colliders: Vec<ClothColliderDef>,
+    ) -> (ClothSim, Vec<PoseTransform>) {
+        let mask = (1u32 << colliders.len()) - 1;
+        let def = ClothDef {
+            gravity: Vec3::ZERO,
+            lod_scale: 0.01,
+            has_custom_lod_distances: false,
+            lod_dist_sq: [-1.0; 4],
+            bones: vec![],
+            particles: vertices
+                .iter()
+                .enumerate()
+                .map(|(i, &(_, pinned))| ClothParticleDef {
+                    bone_idx: i,
+                    damping: 0.2,
+                    movement_force_factor: 0.0,
+                    inv_sim_weight: if pinned { 1.0 } else { 0.0 },
+                    is_pinned: pinned,
+                    is_fully_simulated: !pinned,
+                    collider_mask: mask,
+                })
+                .collect(),
+            collidable_particles: vec![],
+            edges: vec![],
+            colliders,
+            angle_constraints: vec![],
+            triangles: vec![ClothTriangleDef {
+                p0: 0,
+                p1: 1,
+                p2: 2,
+                collider_mask: mask,
+            }],
+        };
+        let mut pose: Vec<PoseTransform> = vertices
+            .iter()
+            .map(|&(pos, _)| PoseTransform {
+                rot: Quat::IDENTITY,
+                pos,
+            })
+            .collect();
+        pose.push(PoseTransform::IDENTITY);
+        let mut sim = ClothSim::new(def);
+        sim.init(&pose, PoseTransform::IDENTITY);
+        (sim, pose)
+    }
+
+    /// A collider at the model origin, 0.02 units in radius. A capsule's axis
+    /// runs from y = -0.01 to y = 0.01.
+    fn origin_collider(collider_type: ColliderType) -> ClothColliderDef {
+        ClothColliderDef {
+            local_rot: Quat::IDENTITY,
+            local_pos: Vec3::ZERO,
+            bone1_idx: 3,
+            bone2_idx: None,
+            collider_type,
+            radius: 0.02,
+            height: 0.02,
+            friction: 0.0,
+        }
+    }
+
+    fn step(sim: &mut ClothSim, pose: &[PoseTransform], substeps: usize) {
+        for _ in 0..substeps {
+            sim.update(pose, PoseTransform::IDENTITY, 1.0 / 64.0, None);
+        }
+    }
+
+    #[test]
+    fn pinned_vertices_inside_a_capsule_do_not_push_the_free_row() {
+        // The pinned vertices are 0.005 units from the capsule's axis, and the
+        // free vertices are outside the capsule.
+        let one_free = [
+            (Vec3::new(-0.01, 0.0, 0.005), true),
+            (Vec3::new(0.01, 0.0, 0.005), true),
+            (Vec3::new(0.0, -0.04, 0.02), false),
+        ];
+        let two_free = [
+            (Vec3::new(0.0, 0.0, 0.005), true),
+            (Vec3::new(-0.01, -0.04, 0.02), false),
+            (Vec3::new(0.01, -0.04, 0.02), false),
+        ];
+        for vertices in [one_free, two_free] {
+            let (mut sim, pose) =
+                lone_triangle(vertices, vec![origin_collider(ColliderType::Capsule)]);
+            step(&mut sim, &pose, 64);
+            for (i, &(rest, _)) in vertices.iter().enumerate() {
+                assert!(
+                    (sim.pos[i] - rest).length() < 1e-6,
+                    "vertex {i} moved from {rest:?} to {:?}",
+                    sim.pos[i]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn capsule_axis_that_crosses_the_free_shape_does_not_push() {
+        let free_triangle = [
+            (Vec3::new(-0.02, 0.0, -0.02), false),
+            (Vec3::new(0.02, 0.0, -0.02), false),
+            (Vec3::new(0.0, 0.0, 0.03), false),
+        ];
+        let free_edge = [
+            (Vec3::new(-0.03, 0.0, 0.0), false),
+            (Vec3::new(0.03, 0.0, 0.0), false),
+            (Vec3::new(0.0, 0.03, 0.01), true),
+        ];
+        for vertices in [free_triangle, free_edge] {
+            let (mut sim, pose) =
+                lone_triangle(vertices, vec![origin_collider(ColliderType::Capsule)]);
+            step(&mut sim, &pose, 1);
+            for (i, &(rest, _)) in vertices.iter().enumerate() {
+                assert!((sim.pos[i] - rest).length() < 1e-6, "vertex {i} moved");
+            }
+            assert_eq!(sim.hit_mask_cur, [0; 3]);
+        }
+    }
+
+    #[test]
+    fn capsule_contact_shares_the_push_among_the_closest_free_vertices() {
+        // One free vertex is 0.01 units inside the capsule and takes the whole push.
+        let (mut sim, pose) = lone_triangle(
+            [
+                (Vec3::new(-0.02, 0.04, 0.01), true),
+                (Vec3::new(0.02, 0.04, 0.01), true),
+                (Vec3::new(0.0, 0.0, 0.01), false),
+            ],
+            vec![origin_collider(ColliderType::Capsule)],
+        );
+        step(&mut sim, &pose, 1);
+        assert!((sim.pos[2] - Vec3::new(0.0, 0.0, 0.02)).length() < 1e-6);
+        assert_eq!(sim.hit_mask_cur, [0, 0, 1]);
+
+        // The middle of a free edge is 0.01 units inside, and each end takes half.
+        let (mut sim, pose) = lone_triangle(
+            [
+                (Vec3::new(0.0, 0.04, 0.01), true),
+                (Vec3::new(-0.02, 0.0, 0.01), false),
+                (Vec3::new(0.02, 0.0, 0.01), false),
+            ],
+            vec![origin_collider(ColliderType::Capsule)],
+        );
+        step(&mut sim, &pose, 1);
+        assert!((sim.pos[1] - Vec3::new(-0.02, 0.0, 0.015)).length() < 1e-6);
+        assert!((sim.pos[2] - Vec3::new(0.02, 0.0, 0.015)).length() < 1e-6);
+        step(&mut sim, &pose, 30);
+        assert!(sim.pos[1].z > 0.0199 && sim.pos[2].z > 0.0199);
+    }
+
+    #[test]
+    fn pushes_from_several_colliders_on_one_triangle_add_up() {
+        let (mut sim, pose) = lone_triangle(
+            [
+                (Vec3::new(-0.02, 0.04, 0.01), true),
+                (Vec3::new(0.02, 0.04, 0.01), true),
+                (Vec3::new(0.0, 0.0, 0.01), false),
+            ],
+            vec![
+                origin_collider(ColliderType::Sphere),
+                origin_collider(ColliderType::Capsule),
+            ],
+        );
+        step(&mut sim, &pose, 1);
+        assert!((sim.pos[2].z - 0.03).abs() < 1e-6, "{:?}", sim.pos[2]);
+        assert_eq!(sim.hit_mask_cur, [0, 0, 0b11]);
+    }
+
+    #[test]
+    fn plane_pushes_the_lowest_free_vertex() {
+        let vertices = [
+            (Vec3::new(0.0, -0.03, 0.0), true),
+            (Vec3::new(0.05, 0.01, 0.0), false),
+            (Vec3::new(0.0, 0.015, 0.05), false),
+        ];
+        let (mut sim, pose) = lone_triangle(vertices, vec![origin_collider(ColliderType::Plane)]);
+        step(&mut sim, &pose, 1);
+        assert!((sim.pos[1] - Vec3::new(0.05, 0.02, 0.0)).length() < 1e-6);
+        assert!((sim.pos[2] - vertices[2].0).length() < 1e-6);
     }
 }

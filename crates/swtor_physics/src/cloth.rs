@@ -591,4 +591,88 @@ mod tests {
         assert_eq!(out.as_ptr(), ptr_before);
         assert_eq!(out.capacity(), cap_before);
     }
+
+    /// The rows of cloth just below the waist stay on the body while a character
+    /// stands still. The pinned waist row of these outfits sits inside the hip
+    /// and back colliders, which must not throw the next row outward.
+    /// Needs an install.
+    #[test]
+    fn live_waist_cloth_settles_against_the_body() {
+        /// Largest outward movement of the first free row, in metres.
+        const ROW_LIMIT: f32 = 0.05;
+        /// Largest movement of any particle, in metres.
+        const ANY_LIMIT: f32 = 0.12;
+
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            eprintln!("skipping: no SWTOR install found");
+            return;
+        };
+        let read = |path: &str| {
+            install
+                .read(path)
+                .and_then(Result::ok)
+                .unwrap_or_else(|| panic!("the install has no {path}"))
+        };
+        for (body, piece) in [
+            ("bfn", "chest_tightskin04_bfn_light_ge_mtx15_loin"),
+            ("bmn", "chest_tightskin04_bmn_light_ge_mtx15_loin"),
+            ("bfn", "chest_robe01_bfn_archetype"),
+            ("bmn", "chest_armor02_bmn_heavy_jk_mtx16_cape"),
+        ] {
+            let skeleton = gr2::read(&read(&format!(
+                "/resources/art/dynamic/spec/{body}new_skeleton.gr2"
+            )))
+            .expect("the skeleton reads");
+            let file = clo::read(&read(&format!(
+                "/resources/art/dynamic/chest/model/{piece}.clo"
+            )))
+            .expect("the cloth reads");
+            let bound = bind(&file, &skeleton).expect("the cloth binds");
+            let pelvis_idx = skeleton
+                .skeleton
+                .iter()
+                .position(|b| b.name.eq_ignore_ascii_case("Pelvis"))
+                .expect("a pelvis bone");
+            let rest = swtor_world::skin::rest_world(&skeleton);
+            let mut inst = ClothInstance::new(bound);
+            inst.snap_to_pose(&rest, Quat::IDENTITY, Vec3::ZERO);
+            let start = inst.sim.pos.clone();
+            let pelvis = mat4_metres_to_pose_gr2(&rest[pelvis_idx]).pos;
+
+            for lod in [ClothLod::Lod0, ClothLod::Lod2] {
+                inst.snap_to_pose(&rest, Quat::IDENTITY, Vec3::ZERO);
+                inst.sim.set_lod(lod);
+                for _ in 0..180 {
+                    inst.step(&rest, Quat::IDENTITY, Vec3::ZERO, 1.0 / 60.0, None);
+                }
+                let def = &inst.sim.def;
+                let mut row_len = 0;
+                for (i, p) in def.particles.iter().enumerate() {
+                    let moved = (inst.sim.pos[i] - start[i]) * GR2_TO_METRES;
+                    assert!(
+                        moved.length() < ANY_LIMIT,
+                        "{piece} {lod:?}: particle {i} moved {moved:?} m"
+                    );
+                    let below_pinned = def.edges.iter().any(|e| {
+                        (e.node1 == i && def.particles[e.node2].is_pinned)
+                            || (e.node2 == i && def.particles[e.node1].is_pinned)
+                    });
+                    if p.is_pinned || !below_pinned {
+                        continue;
+                    }
+                    row_len += 1;
+                    let from_body = start[i] - pelvis;
+                    let outward = Vec3::new(from_body.x, 0.0, from_body.z).normalize_or_zero();
+                    assert!(
+                        moved.dot(outward) < ROW_LIMIT,
+                        "{piece} {lod:?}: the first free row moved out by {} m at particle {i}",
+                        moved.dot(outward)
+                    );
+                }
+                assert!(row_len > 0, "{piece}: no free row below a pinned one");
+            }
+        }
+    }
 }
