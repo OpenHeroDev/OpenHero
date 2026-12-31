@@ -4490,10 +4490,20 @@ pub fn arm_area_enemies(
                 || (stages.is_some() && !mission_target);
             // A character that is never to be seen would be an enemy that the
             // player cannot find. It fights only if a mission, a script or a
-            // staged scene asks for it.
+            // staged scene asks for it, or if it has a combat script of its own.
+            // Some attacks of bosses come from such a helper.
             let asked_for =
                 forced || is_mission_foe || faction_override.is_some() || stages.is_some();
-            let fights = fights && (asked_for || !is_never_seen(&armory, install, &record));
+            let fights = fights
+                && (asked_for
+                    || !is_never_seen(&armory, install, &record)
+                    || spawner_has_combat_hydra(
+                        install,
+                        &armory.catalog,
+                        &spawner,
+                        &record,
+                        &mut combat_hydra_cache,
+                    ));
             if fights && known.is_none() {
                 let reader = armory.enemy_reader(install.clone());
                 let (record, key) = (record.clone(), cache_key.clone());
