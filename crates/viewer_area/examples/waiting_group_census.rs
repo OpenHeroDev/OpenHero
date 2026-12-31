@@ -11,9 +11,9 @@
 //! out, and that OpenHero still shows: those that join later, and those whose
 //! own spawner does not start. It also lists the records that cannot be read.
 //!
-//! The third part lists the hidden records nothing brings and whose people a
-//! mission asks for, when no other record of the area places them. Each one is
-//! a person that a mission could lose.
+//! The third part lists the hidden records whose people a mission asks for, when
+//! nobody else of their kind is in sight in the area. Only a script of the area can bring
+//! them. Each one is a person that a mission loses if that script does not run.
 //!
 //! Run: `OPENHERO_GAME_DIR=<install> cargo run -p viewer_area --release
 //! --example waiting_group_census -- [part of an area's name or id]...`
@@ -71,11 +71,6 @@ impl Census {
             .collect()
     }
 
-    fn asked_for(&self, name: &str) -> bool {
-        let m = &self.missions;
-        !(m.kills(name).is_empty() && m.talks(name).is_empty() && m.drops(name).is_empty())
-    }
-
     fn area(&self, area: &Area) -> Result<Lists, String> {
         let mut lists = Lists::default();
         let parsed = ParsedArea::read(&self.install, &area.id)?;
@@ -100,13 +95,20 @@ impl Census {
 
         let log = Log::default();
         let waiting: HashSet<&str> = groups.iter().map(|g| g.record.as_str()).collect();
+        let hidden: HashSet<&str> = groups
+            .iter()
+            .filter(|g| g.kept.is_none() && !g.is_needed(|name| self.missions.asks_for(name)))
+            .map(|g| g.record.as_str())
+            .collect();
         for group in &groups {
             let record = group.record.as_str();
             let count = places.get(record).copied().unwrap_or(0);
             let phased = self.missions.phase(record, &log).is_some();
             let script = self.bringers.get(&record.to_ascii_lowercase());
+            let needed = group.is_needed(|name| self.missions.asks_for(name));
             let class = match (group.kept, group.by_script, script) {
                 (Some(kept), ..) => format!("kept in sight, {kept:?}"),
+                _ if needed && !phased => "kept in sight, a mission needs it".to_string(),
                 (None, true, _) => "hidden, brought by a script of the area".to_string(),
                 (None, false, Some(_)) => "hidden, brought by another script".to_string(),
                 (None, false, None) => "hidden, brought by nothing found".to_string(),
@@ -120,15 +122,17 @@ impl Census {
                 line.push_str(script);
             }
             lists.add(&class, line, count);
-            if group.kept.is_some() || group.by_script || script.is_some() || phased {
+            if group.kept.is_some() || phased || needed {
                 continue;
             }
             let lost: Vec<&str> = spots
                 .iter()
-                .filter(|(_, records)| records.len() == 1 && records.contains(record))
+                .filter(|(_, records)| {
+                    records.contains(record) && records.iter().all(|r| hidden.contains(r))
+                })
                 .map(|(person, _)| person.as_str())
                 .chain([record])
-                .filter(|name| self.asked_for(name))
+                .filter(|name| self.missions.asks_for(name))
                 .collect();
             if !lost.is_empty() {
                 let line = format!("{}  {record}  {}", area.label(), lost.join(", "));

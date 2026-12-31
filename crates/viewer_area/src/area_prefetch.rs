@@ -16,9 +16,9 @@ pub struct SpawnerWalk {
     pub vendor_packages: Vec<Vec<String>>,
     /// Whether each spawner offers equipment repair (`npcVendorRepair`), in the same order.
     pub vendor_repair: Vec<bool>,
-    /// The spawners and encounters that wait for a script
+    /// The spawners and encounters that are not there from the start
     /// ([`crate::area_stream::dormant`]).
-    pub dormant: std::collections::HashSet<String>,
+    pub dormant: Vec<crate::area_stream::dormant::WaitingGroup>,
     /// The creature spawners' heads, resolved on the worker too.
     pub heads: std::sync::Arc<viewer::appearance::Heads>,
     /// The music bank and the area's zone music (by the area's name), read

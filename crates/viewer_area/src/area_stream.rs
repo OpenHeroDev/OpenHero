@@ -6932,7 +6932,8 @@ pub fn show_area_people(
             };
             // Before any body stands: the groups that do not start by themselves.
             if let Some(states) = phase_state.as_deref_mut() {
-                let mut waiting = match (walked, parsed_area.as_deref()) {
+                let mut waiting: Vec<dormant::WaitingGroup> = match (walked, parsed_area.as_deref())
+                {
                     (Some(walk), _) => walk.dormant.clone(),
                     (None, Some(parsed)) if parsed.0.area_id == id => {
                         dormant::dormant_spawners(&parsed.0, &catalog, &install, &spawners)
@@ -6941,16 +6942,20 @@ pub fn show_area_people(
                 };
                 // What scripts did is not saved. A group that the player is
                 // on a mission to defeat or to meet may have been brought
-                // before the game was saved, so it does not wait again.
+                // before the game was saved, so it does not wait again. One that
+                // a mission needs and no script here brings never waits.
                 if !waiting.is_empty()
                     && let Some(missions) = quest_index.as_deref_mut().and_then(|q| q.missions())
                 {
                     let log = &game.world.quests;
-                    waiting.retain(|name| {
-                        !missions.current_kill_target(log, name)
-                            && !missions.current_use_target(log, name)
+                    waiting.retain(|group| {
+                        !missions.current_kill_target(log, &group.record)
+                            && !missions.current_use_target(log, &group.record)
+                            && !group.is_needed(|name| missions.asks_for(name))
                     });
                 }
+                let waiting: std::collections::HashSet<String> =
+                    waiting.into_iter().map(|group| group.record).collect();
                 if !waiting.is_empty() {
                     let mut named: Vec<&str> = waiting.iter().map(String::as_str).collect();
                     named.sort_unstable();

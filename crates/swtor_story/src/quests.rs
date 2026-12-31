@@ -1402,6 +1402,13 @@ impl Missions {
             })
     }
 
+    /// Whether some mission has the player defeat, search or meet `record`.
+    pub fn asks_for(&self, record: &str) -> bool {
+        !(self.kills(record).is_empty()
+            && self.talks(record).is_empty()
+            && self.drops(record).is_empty())
+    }
+
     /// Whether a held mission's current step has the player use `record`
     /// (by name) and that task isn't done yet.
     pub fn current_use_target(&self, log: &Log, record: &str) -> bool {
@@ -1665,7 +1672,7 @@ impl Missions {
             .map_or(record, |(_, leader)| leader);
         let missions = self.phased_by_name.get(record)?;
         let id = *self.phase_ids.get(record)?;
-        let (mut current, mut hidden) = (None, false);
+        let (mut current, mut hidden, mut shown_before) = (None, false, false);
         for &i in missions {
             let m = &self.missions[i];
             let walked: Vec<i64> = log
@@ -1677,13 +1684,19 @@ impl Missions {
                     current = Some(current.unwrap_or(true) && shown);
                 }
                 Some(StepPhase::HiddenEarlier) => hidden = true,
-                None => {}
+                None => {
+                    let before = flag_before(m, id, log.progress(m.id), &walked);
+                    shown_before |= before == Some(true);
+                }
             }
         }
         current
             .or_else(|| self.client_spawner(missions, id, log))
             .or(hidden.then_some(false))
-            .or_else(|| self.group_asked_for(missions, id, log).then_some(true))
+            .or_else(|| {
+                self.group_asked_for(missions, id, log, shown_before)
+                    .then_some(true)
+            })
             .or_else(|| self.phase_defaults.get(&id).copied())
             .or_else(|| self.phased_in.contains(&id).then_some(false))
     }
@@ -1696,7 +1709,12 @@ impl Missions {
     /// bonus mission or a daily one, says nothing about the encounter. It counts
     /// from the step that asks and after it is done, so that nobody disappears
     /// in the middle of the fight when it ends.
-    fn group_asked_for(&self, phased_by: &[usize], id: u64, log: &Log) -> bool {
+    ///
+    /// `shown_before` is whether a mission that phases the encounter has shown
+    /// it on an earlier step and moved on. The encounter is over then, and only
+    /// a step that still asks keeps it. Ironfist would otherwise stand on the
+    /// bridge again after the fight.
+    fn group_asked_for(&self, phased_by: &[usize], id: u64, log: &Log, shown_before: bool) -> bool {
         let Some(people) = self.waiting_groups.get(&id) else {
             return false;
         };
@@ -1713,7 +1731,7 @@ impl Missions {
                 match log.progress(quest) {
                     None => false,
                     Some(Progress::At(step)) if step == o.step => true,
-                    Some(_) if phased_by.contains(&o.mission) => false,
+                    Some(_) if shown_before || phased_by.contains(&o.mission) => false,
                     Some(Progress::Done) => true,
                     // The log keeps the count of a task it has moved on from.
                     Some(Progress::At(_)) => log.tasks_of(quest).any(|(key, _)| key == o.key),
@@ -3610,18 +3628,34 @@ pub fn phase_at(
     progress: Option<Progress>,
     walked: &[i64],
 ) -> Option<StepPhase> {
-    let flag = |s: &MissionStep| s.phases.iter().find(|(id, _)| *id == record).map(|p| p.1);
-    let path = walked_steps(m, progress?, walked)?;
     if let Some(Progress::At(at)) = progress
-        && let Some(shown) = m.step(at).and_then(&flag)
+        && let Some(shown) = m.step(at).and_then(|s| step_flag(s, record))
     {
         return Some(StepPhase::Current(shown));
     }
+    (flag_before(m, record, progress, walked) == Some(false)).then_some(StepPhase::HiddenEarlier)
+}
+
+/// Whether `step` shows or hides `record`, when it names it.
+fn step_flag(step: &MissionStep, record: u64) -> Option<bool> {
+    let mut phases = step.phases.iter();
+    phases.find(|(id, _)| *id == record).map(|p| p.1)
+}
+
+/// What the last step that named `record` said of it, among the steps of
+/// mission `m` that the player has left behind.
+fn flag_before(
+    m: &Mission,
+    record: u64,
+    progress: Option<Progress>,
+    walked: &[i64],
+) -> Option<bool> {
+    let path = walked_steps(m, progress?, walked)?;
     let before = match progress? {
         Progress::At(_) => &path[..path.len().saturating_sub(1)],
         Progress::Done => &path[..],
     };
-    (before.iter().rev().find_map(|s| flag(s)) == Some(false)).then_some(StepPhase::HiddenEarlier)
+    before.iter().rev().find_map(|s| step_flag(s, record))
 }
 
 /// The steps the player has been through in mission `m`, in order, the
@@ -4513,14 +4547,19 @@ mod tests {
             log.set_step(10, number);
             assert_eq!(missions.phase(GUARDS, &log), Some(shown), "step {number}");
         }
-        // The bonus mission keeps them there, also once it is done.
+        // The bonus mission keeps them there while it asks for them. The main
+        // mission has shown them and moved on, so they are not back later.
         log.take(11);
         assert_eq!(missions.phase(GUARDS, &log), Some(true), "bonus held");
         log.add_task(11, qst::task_key(1, 1, 1), 2);
         log.set_step(11, 2);
-        assert_eq!(missions.phase(GUARDS, &log), Some(true), "bonus moved on");
+        assert_eq!(missions.phase(GUARDS, &log), Some(false), "bonus moved on");
         log.finish(11);
-        assert_eq!(missions.phase(GUARDS, &log), Some(true), "bonus done");
+        assert_eq!(missions.phase(GUARDS, &log), Some(false), "bonus done");
+        // Nobody disappears when the bonus ends before the main mission has
+        // come to them.
+        log.set_step(10, 1);
+        assert_eq!(missions.phase(GUARDS, &log), Some(true), "main not there");
     }
 
     #[test]

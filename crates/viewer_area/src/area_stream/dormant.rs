@@ -8,7 +8,8 @@
 //!
 //! The rule comes from what the authors of a third-party server emulator
 //! observed on the real servers. It is not read from the client. A group is kept
-//! in sight where the rule could take away somebody a mission needs ([`Kept`]).
+//! in sight where the rule could take away somebody a mission needs ([`Kept`]
+//! and [`WaitingGroup::is_needed`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -46,19 +47,6 @@ const PLAYER_EVENTS: [&str; 14] = [
     "on custom",
 ];
 
-/// Groups that do not start, that nothing in the install brings, and that a
-/// mission still asks for, by their own name or by a character who stands
-/// nowhere else in their area. No step of the mission shows them, so they stay
-/// in sight. The list comes from a survey of every area and every mission.
-const ASKED_FOR: [&str; 6] = [
-    "enc.daily_area.ossus.ood_bnar_quest.enc_holocron_01",
-    "enc.daily_area.ossus.republic_crit_path.mission_4.enc_jedi_forces",
-    "enc.location.tatooine.bronze.imperial.hostile_movement.rebel_forces",
-    "enc.location.voss.class.sith_warrior.the_voice_of_darkness.enc_madaga_ru_apparation",
-    "spn.location.open_worlds.class.bounty_hunter.chapter_1.hail_the_conquering_hero.huntmaster_assistant_lek",
-    "spn.location.open_worlds.class.spy.chapter_3.multi.hunter",
-];
-
 /// Why a group that does not start by itself stays in sight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kept {
@@ -74,8 +62,9 @@ pub enum Kept {
     /// It belongs to an operation. The install names nothing that brings the
     /// bosses of most operations, so the server must do it.
     Operation,
-    /// A mission asks for its people ([`ASKED_FOR`]).
-    AskedFor,
+    /// It is the terminal of a speeder. The map of the speeders offers a place
+    /// whether its terminal stands there or not.
+    Speeder,
     /// Someone in it talks and stands nowhere else in the area.
     OnlyPlaceOfTalker,
     /// It is a vendor, and every vendor of the area waits.
@@ -91,6 +80,28 @@ pub struct WaitingGroup {
     pub by_script: bool,
     /// Why it stays in sight. `None` when it is hidden from the start.
     pub kept: Option<Kept>,
+    /// For a hidden group that no script of the area brings, the characters in
+    /// it who stand nowhere else in the area, except in other such groups
+    /// ([`WaitingGroup::is_needed`]).
+    pub only_here: Vec<String>,
+}
+
+impl WaitingGroup {
+    /// Whether some mission has the player defeat or meet this group, or
+    /// somebody who stands nowhere else in the area, and no script of the area
+    /// brings it. Such a group stays in sight.
+    ///
+    /// Scripts of abilities bring many of these groups, and the player casts
+    /// the ability with a mission item. OpenHero does not run those scripts, so
+    /// the mission could not be finished.
+    ///
+    /// `asks` tells whether a mission asks for a record
+    /// ([`swtor_story::quests::Missions::asks_for`]).
+    pub fn is_needed(&self, asks: impl Fn(&str) -> bool) -> bool {
+        self.kept.is_none()
+            && !self.by_script
+            && (asks(&self.record) || self.only_here.iter().any(|person| asks(person)))
+    }
 }
 
 /// What the scripts of an area say about bringing groups in, by the lower-case
@@ -211,8 +222,8 @@ fn kept_by_name(record: &str, active: bool) -> Option<Option<Kept>> {
         || record.contains(".raid.")
     {
         Kept::Operation
-    } else if ASKED_FOR.contains(&record.as_str()) {
-        Kept::AskedFor
+    } else if record.contains(".taxi.") {
+        Kept::Speeder
     } else {
         return None;
     };
@@ -236,18 +247,17 @@ fn called(script: &Script) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The creature spawners and encounters of the area that are not there when it
-/// opens.
+/// opens. The caller still shows those that a mission needs
+/// ([`WaitingGroup::is_needed`]).
 pub fn dormant_spawners(
     parsed: &ParsedArea,
     catalog: &PrototypeCatalog,
     install: &tor_vfs::Install,
     spawners: &[Spawner],
-) -> HashSet<String> {
-    waiting_groups(parsed, catalog, install, spawners)
-        .into_iter()
-        .filter(|group| group.kept.is_none())
-        .map(|group| group.record)
-        .collect()
+) -> Vec<WaitingGroup> {
+    let mut groups = waiting_groups(parsed, catalog, install, spawners);
+    groups.retain(|group| group.kept.is_none());
+    groups
 }
 
 /// Every creature spawner and encounter of the area that does not start by
@@ -257,7 +267,7 @@ pub fn dormant_spawners(
 /// encounters and objects, and the scripts these run. A script that only a
 /// mission, a conversation or an ability runs is not looked at. A group that
 /// only such a script brings counts as one that nothing brings. It is hidden
-/// too, and the script shows it when it runs.
+/// too, unless a mission needs it, and the script shows it when it runs.
 pub fn waiting_groups(
     parsed: &ParsedArea,
     catalog: &PrototypeCatalog,
@@ -360,9 +370,17 @@ pub fn waiting_groups(
             record: record.to_string(),
             by_script,
             kept,
+            only_here: Vec::new(),
         });
     }
     if !open.is_empty() {
+        for (person, records) in &places {
+            if records.iter().all(|record| open.contains_key(record)) {
+                for record in records {
+                    groups[open[record]].only_here.push(person.clone());
+                }
+            }
+        }
         for (_, records) in places.iter().filter(|(_, records)| records.len() == 1) {
             for record in records {
                 let Some(&at) = open.get(record) else {
@@ -512,6 +530,24 @@ mod tests {
         );
     }
 
+    /// A mission item reveals the cloaked man, and OpenHero does not run the
+    /// script that does it.
+    #[test]
+    fn a_group_that_a_mission_needs_stays_in_sight() {
+        const MAN: &str = "npc.test.cloaked_man";
+        let asks = |name: &str| name == MAN;
+        let group = |by_script: bool, kept: Option<Kept>, person: &str| WaitingGroup {
+            record: "enc.test.cloaked".into(),
+            by_script,
+            kept,
+            only_here: vec![person.into()],
+        };
+        assert!(group(false, None, MAN).is_needed(asks));
+        assert!(!group(false, None, "npc.test.other").is_needed(asks));
+        assert!(!group(true, None, MAN).is_needed(asks));
+        assert!(!group(false, Some(Kept::Operation), MAN).is_needed(asks));
+    }
+
     #[test]
     fn a_name_can_keep_a_group_nothing_brings_in_sight() {
         let kept = |record: &str| kept_by_name(record, false);
@@ -526,7 +562,10 @@ mod tests {
             Some(Some(Kept::Operation))
         );
         assert_eq!(kept("enc.event.fair.crowd"), Some(Some(Kept::WorldEvent)));
-        assert_eq!(kept(ASKED_FOR[0]), Some(Some(Kept::AskedFor)));
+        assert_eq!(
+            kept("spn.location.somewhere.taxi.pad"),
+            Some(Some(Kept::Speeder))
+        );
         // The authors' own test characters are never kept.
         assert_eq!(kept("spn.test.someone.conversation"), Some(None));
         // The members of an active encounter may start with their phase.
