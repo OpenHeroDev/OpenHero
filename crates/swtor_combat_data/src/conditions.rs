@@ -15,7 +15,7 @@
 //! caller where a refusal could block a story.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fmt_swtor::gom::fields::{Field, Fields, Value};
 use fmt_swtor::gom::known;
@@ -396,6 +396,12 @@ type Tested = Result<bool, (bool, String)>;
 trait Records {
     fn record(&self, id: u64) -> Option<(String, Fields)>;
     fn name(&self, id: u64) -> Option<String>;
+
+    /// The record of a condition. The same few are asked for many times.
+    fn condition(&self, id: u64) -> Option<Arc<(String, Fields)>> {
+        self.record(id).map(Arc::new)
+    }
+
     /// The record of the quest with this text id.
     fn quest_of_text(&self, text: u64) -> Option<u64>;
 
@@ -456,9 +462,38 @@ fn remembered(
     value
 }
 
+/// The condition records that were read, by their ids.
+type KeptConditions = Mutex<HashMap<u64, Arc<(String, Fields)>>>;
+
+/// The condition `id`, which is read only the first time. A record that could
+/// not be read is asked for again the next time.
+fn kept_condition(
+    kept: &KeptConditions,
+    id: u64,
+    read: impl FnOnce() -> Option<(String, Fields)>,
+) -> Option<Arc<(String, Fields)>> {
+    if let Some(known) = kept.lock().ok().and_then(|k| k.get(&id).cloned()) {
+        return Some(known);
+    }
+    let record = Arc::new(read()?);
+    if let Ok(mut kept) = kept.lock() {
+        kept.insert(id, Arc::clone(&record));
+    }
+    Some(record)
+}
+
 impl Records for InstallRecords<'_> {
     fn record(&self, id: u64) -> Option<(String, Fields)> {
         self.catalog.fields_and_name_by_id(self.install, id).ok()
+    }
+
+    fn condition(&self, id: u64) -> Option<Arc<(String, Fields)>> {
+        // A modder's own records are files that can change at any time.
+        if self.install.has_node_overrides() {
+            return self.record(id).map(Arc::new);
+        }
+        static KEPT: OnceLock<KeptConditions> = OnceLock::new();
+        kept_condition(KEPT.get_or_init(Default::default), id, || self.record(id))
     }
 
     fn name(&self, id: u64) -> Option<String> {
@@ -516,8 +551,9 @@ pub fn evaluate_by_id(
     ctx: &PlayerContext,
 ) -> Option<bool> {
     let records = InstallRecords { install, catalog };
-    let (name, fields) = records.record(condition_id)?;
-    let answer = evaluate(&name, &fields, ctx, &records, 0);
+    let condition = records.condition(condition_id)?;
+    let (name, fields) = &*condition;
+    let answer = evaluate(name, fields, ctx, &records, 0);
     if let Some(unknown) = &answer.unknown {
         log_once(
             &unknown.to_string(),
@@ -553,10 +589,11 @@ pub fn evaluate_known_in<S: PrototypeSource + ?Sized>(
 }
 
 fn known_answer(id: u64, ctx: &PlayerContext, records: &dyn Records) -> Result<bool, String> {
-    let (name, fields) = records
-        .record(id)
+    let condition = records
+        .condition(id)
         .ok_or_else(|| format!("no record {id:#018x}"))?;
-    let answer = evaluate(&name, &fields, ctx, records, 0);
+    let (name, fields) = &*condition;
+    let answer = evaluate(name, fields, ctx, records, 0);
     match answer.unknown {
         None => Ok(answer.holds),
         Some(unknown) => Err(unknown.to_string()),
@@ -620,8 +657,8 @@ fn evaluate(
                 Some(_) if depth >= MAX_NESTING_DEPTH => {
                     unknown(true, "its conditions are nested too deeply".to_string())
                 }
-                Some(id) => match records.record(id) {
-                    Some((name, nested)) => evaluate(&name, &nested, ctx, records, depth + 1),
+                Some(id) => match records.condition(id) {
+                    Some(nested) => evaluate(&nested.0, &nested.1, ctx, records, depth + 1),
                     None => unknown(true, format!("no nested record {id:#018x}")),
                 },
             },
@@ -1460,6 +1497,31 @@ fn compare(actual: i64, target: i64, op: i64) -> Tested {
         6 => actual > target,
         n => return Err((true, format!("comparison {n} is not known"))),
     })
+}
+
+#[cfg(test)]
+mod kept_condition_tests {
+    use super::*;
+
+    #[test]
+    fn a_condition_is_read_once_and_a_failed_read_is_tried_again() {
+        let kept = KeptConditions::default();
+        let record = || {
+            let fields = Fields {
+                header_ids: Vec::new(),
+                class: 0,
+                fields: Vec::new(),
+            };
+            ("cnd.test".to_string(), fields)
+        };
+        assert!(kept_condition(&kept, 1, || None).is_none());
+        let first = kept_condition(&kept, 1, || Some(record())).expect("it was read");
+        assert_eq!(*first, record());
+        let again = kept_condition(&kept, 1, || panic!("it is known")).expect("it is known");
+        assert!(Arc::ptr_eq(&first, &again));
+        // Another condition is a record of its own.
+        assert!(kept_condition(&kept, 2, || None).is_none());
+    }
 }
 
 #[cfg(test)]
