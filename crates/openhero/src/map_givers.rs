@@ -104,11 +104,15 @@ pub(crate) fn update_mission_givers(
     let wanted: Vec<String> = game
         .npcs
         .iter()
-        .filter_map(|n| n.conversation.clone())
-        .filter(|c| !givers.asked.contains(c))
+        .filter_map(|n| n.conversation.as_ref())
+        .filter(|c| !givers.asked.contains(*c))
+        .cloned()
         .collect();
     for spec in wanted {
-        givers.asked.insert(spec.clone());
+        // Two NPCs can share one conversation, which is read once.
+        if !givers.asked.insert(spec.clone()) {
+            continue;
+        }
         if let Some(ask) = &givers.to_worker {
             let _ = ask.send(spec);
         }
