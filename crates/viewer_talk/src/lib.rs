@@ -89,6 +89,14 @@ struct CachedAreaCast {
 /// hitch the main thread.
 #[derive(Resource, Default)]
 pub struct CutscenePreloadState {
+    /// The `npc.…` record each encounter's slot stands there, by the
+    /// encounter's record and the slot. The game's data does not change, so
+    /// these stay from one conversation to the next.
+    slot_records: SlotRecords,
+    /// The area's own bodies the open scene plays its cast with. They are in
+    /// `CutsceneState::spawned_cast` under the record they play, and go back
+    /// to their posts when the scene ends.
+    borrowed: std::collections::HashSet<Entity>,
     /// Who the scene's sounds belong to, so its endless ones end with it.
     sound_owner: Option<Entity>,
     /// A marker at each named object of the area that the open scene plays
@@ -1196,8 +1204,13 @@ pub fn restore_cutscene(
     for (node, _) in preload.room_nodes.drain().filter_map(|(_, node)| node) {
         commands.entity(node).try_despawn();
     }
+    let borrowed = std::mem::take(&mut preload.borrowed);
     let mut despawned = std::collections::HashSet::new();
     for (_, entity) in cutscene.spawned_cast.drain(..) {
+        // One of the area's own goes back to its post below.
+        if borrowed.contains(&entity) {
+            continue;
+        }
         despawned.insert(entity);
         commands.entity(entity).try_despawn();
     }
@@ -1305,6 +1318,7 @@ fn stand_speakers(
         &mut Visibility,
     )>,
     homes: &Query<&NpcSpawner>,
+    borrowed: &[(String, Entity)],
 ) {
     let mut standing = std::collections::HashMap::new();
     for record in director.speaker_names.values() {
@@ -1312,9 +1326,13 @@ fn stand_speakers(
             let home = homes.get(e).ok().map(|h| h.0.as_str());
             Some((body.spawner.as_deref()?, home, (at, shown)))
         });
+        let borrowed = borrowed.iter().filter_map(|(record, e)| {
+            let (_, _, _, at, shown) = actors.get(*e).ok()?;
+            Some((record.as_str(), (at, shown)))
+        });
         let found = director
             .area
-            .scene_body(record, &director.cast_names, false, bodies, []);
+            .scene_body(record, &director.cast_names, false, bodies, borrowed);
         let Some((at, shown)) = found else { continue };
         if matches!(*shown, Visibility::Hidden) {
             continue;
@@ -1348,16 +1366,137 @@ fn pick_spawner_entity(
         .map(|(e, _)| e)
 }
 
+/// The `npc.…` record of each encounter slot, by the encounter's record and
+/// the slot. `None` is a slot whose record could not be read.
+type SlotRecords = std::collections::HashMap<(String, String), Option<String>>;
+
+/// Someone an encounter placed in the area, as a scene may cast them. The body
+/// goes by its encounter's name, and so do the others of that encounter, so
+/// only the slot's own record tells who it is.
+struct EncounterPerson<T> {
+    body: T,
+    /// The `npc.…` record the slot stands there.
+    record: String,
+    /// The encounter's record. A story's later parts can place the same people
+    /// again by other encounters.
+    encounter: String,
+    at: Vec3,
+    /// Whether they are there to be seen: alive, and not kept away by the
+    /// player's missions.
+    present: bool,
+}
+
+/// The encounter's person who plays the record `wanted`, unless they are one
+/// of `taken`. `beside` is the encounter of the scene's main NPC. If it places
+/// `wanted`, nobody of another encounter is chosen, because that would be the
+/// same character from another part of the story. The one nearest `near` comes
+/// first.
+fn encounter_body<T: Copy + PartialEq>(
+    wanted: &str,
+    people: &[EncounterPerson<T>],
+    beside: Option<&str>,
+    taken: &[T],
+    near: Vec3,
+) -> Option<T> {
+    let plays = |p: &&EncounterPerson<T>| p.record.eq_ignore_ascii_case(wanted);
+    let own = beside.filter(|enc| {
+        people
+            .iter()
+            .filter(plays)
+            .any(|p| p.encounter.as_str() == *enc)
+    });
+    people
+        .iter()
+        .filter(plays)
+        .filter(|p| p.present && !taken.contains(&p.body))
+        .filter(|p| own.is_none_or(|enc| p.encounter.as_str() == enc))
+        .min_by(|a, b| {
+            a.at.distance_squared(near)
+                .total_cmp(&b.at.distance_squared(near))
+        })
+        .map(|p| p.body)
+}
+
+/// The record of the person `spawner`'s encounter slot places, read once.
+fn slot_record(
+    records: &mut SlotRecords,
+    spawner: &viewer::model::Spawner,
+    (install, catalog): (&tor_vfs::Install, &viewer::talk::PrototypeCatalog),
+) -> Option<String> {
+    let slot = spawner.encounter.as_ref()?;
+    records
+        .entry((slot.fqn.clone(), slot.slot.clone()))
+        .or_insert_with(|| {
+            // The first row is the one the area draws.
+            let rows = catalog.spawned_records(install, spawner).ok()?;
+            rows.into_iter().next().map(|(record, _)| record)
+        })
+        .clone()
+}
+
+/// Everyone near `around` whom an encounter placed and whose body has loaded.
+#[allow(clippy::type_complexity)]
+fn encounter_people(
+    g: &Game,
+    actors: &Query<(
+        Entity,
+        &mut SkinnedBody,
+        Option<&Body>,
+        &mut Transform,
+        &mut Visibility,
+    )>,
+    placements: &Query<&NpcPlacement>,
+    records: &mut SlotRecords,
+    data: (&tor_vfs::Install, &viewer::talk::PrototypeCatalog),
+    around: Vec3,
+) -> Vec<EncounterPerson<Entity>> {
+    let mut out = Vec::new();
+    for (entity, _, sim, at, shown) in actors.iter() {
+        let Ok(NpcPlacement(spawner)) = placements.get(entity) else {
+            continue;
+        };
+        // The NPC streaming radius.
+        if spawner.encounter.is_none() || at.translation.distance(around) > 65.0 {
+            continue;
+        }
+        let Some(record) = slot_record(records, spawner, data) else {
+            continue;
+        };
+        let post = Vec3::from(spawner.position);
+        let phased_out = g
+            .npcs
+            .iter()
+            .filter(|n| n.record == spawner.fqn)
+            .min_by(|a, b| {
+                let far = |n: &viewer::Npc| viewer::to_bevy(n.position).distance_squared(post);
+                far(a).total_cmp(&far(b))
+            })
+            .is_some_and(|n| n.phased_out);
+        let alive = sim.is_none_or(|b| g.world.unit(b.0).is_some_and(|u| u.alive()));
+        out.push(EncounterPerson {
+            body: entity,
+            record,
+            encounter: spawner.fqn.clone(),
+            at: at.translation,
+            present: alive && !phased_out && !matches!(*shown, Visibility::Hidden),
+        });
+    }
+    out
+}
+
 /// What the area NPC `name` goes by, the surest first: the `npc.…` records its
 /// spawner stands there, then its own name and its spawner's record. A
 /// spawner's name need not say who it is. When `near` is given, prefers the
 /// matching entry closest to that position so multi-area encounters with the
-/// same short name resolve to the local room's record.
+/// same short name resolve to the local room's record. `placed` is how the area
+/// placed its body, where that is known: an encounter's name and record are the
+/// same for all its people, and only the slot says which of them this is.
 fn npc_names(
     npcs: &[viewer::Npc],
     name: &str,
     near: Option<[i32; 3]>,
     game_data: Option<(&tor_vfs::Install, &viewer::talk::PrototypeCatalog)>,
+    placed: Option<&viewer::model::Spawner>,
 ) -> Vec<String> {
     let spawner_record = if let Some(pos) = near {
         npcs.iter()
@@ -1373,7 +1512,7 @@ fn npc_names(
     };
     let mut out = Vec::new();
     if let (Some(record), Some((install, catalog))) = (spawner_record, game_data) {
-        let spawner = viewer::model::Spawner {
+        let by_name = || viewer::model::Spawner {
             name: name.to_string(),
             path: String::new(),
             fqn: record.clone(),
@@ -1384,6 +1523,10 @@ fn npc_names(
             position: [0.0; 3],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };
+        let spawner = placed
+            .filter(|s| s.encounter.is_some())
+            .cloned()
+            .unwrap_or_else(by_name);
         if let Ok(records) = catalog.spawned_records(install, &spawner) {
             out.extend(records.into_iter().map(|(record, _)| record));
         }
@@ -1434,7 +1577,12 @@ pub fn film(
         &mut Transform,
         &mut Visibility,
     )>,
-    (joints, homes): (Query<&GlobalTransform>, Query<&NpcSpawner>),
+    (joints, homes, placements, arrivals): (
+        Query<&GlobalTransform>,
+        Query<&NpcSpawner>,
+        Query<&NpcPlacement>,
+        Query<(Entity, &NpcPlacement), Added<NpcPlacement>>,
+    ),
 ) {
     let now = time.elapsed_secs();
     // Which part of a slow frame took the time, said when it was slow.
@@ -1460,6 +1608,46 @@ pub fn film(
         preload.clear();
         face_preload.lines.clear();
         return;
+    }
+    // A body the area took away meanwhile plays no one.
+    if !preload.borrowed.is_empty() {
+        let gone: Vec<Entity> = preload
+            .borrowed
+            .iter()
+            .copied()
+            .filter(|e| actors.get(*e).is_err())
+            .collect();
+        for entity in gone {
+            preload.borrowed.remove(&entity);
+            cutscene.spawned_cast.retain(|(_, e)| *e != entity);
+        }
+    }
+    // Someone of an encounter whose body loads after the scene dressed its own
+    // copy of them stays out of sight until the scene is over.
+    if cutscene.active
+        && g.holocall.is_none()
+        && !arrivals.is_empty()
+        && let Some(area) = area.as_deref()
+        && let Some(catalog) = builder
+            .as_deref()
+            .map(|b| &*b.catalog)
+            .or(shared_catalog.as_deref().map(|c| &*c.0))
+    {
+        for (entity, NpcPlacement(spawner)) in &arrivals {
+            let data = (&*area.install, catalog);
+            let Some(record) = slot_record(&mut preload.slot_records, spawner, data) else {
+                continue;
+            };
+            let copied = cutscene
+                .spawned_cast
+                .iter()
+                .any(|(r, e)| r.eq_ignore_ascii_case(&record) && !preload.borrowed.contains(e));
+            if copied && let Ok((_, _, _, at, mut shown)) = actors.get_mut(entity) {
+                cutscene.saved_npcs.entry(entity).or_insert((*at, *shown));
+                cutscene.scene_hidden.insert(entity);
+                *shown = Visibility::Hidden;
+            }
+        }
     }
     // Drain completed background gesture/FaceFX preload tasks.
     if let Some(mut task) = preload.pending_assets.take() {
@@ -1537,17 +1725,41 @@ pub fn film(
             let speakers = swtor_story::cutscene::scene_speakers(c, t.walk.at, &t.speaker_fqns);
             (speakers, records, cast)
         };
-        let npc_names = |name: &str, near: Option<[i32; 3]>| {
+        let npc_names =
+            |name: &str, near: Option<[i32; 3]>, placed: Option<&viewer::model::Spawner>| {
+                let catalog = builder
+                    .as_deref()
+                    .map(|b| &*b.catalog)
+                    .or(shared_catalog.as_deref().map(|c| &*c.0));
+                npc_names(
+                    &g.npcs,
+                    name,
+                    near,
+                    area.as_deref().map(|a| &*a.install).zip(catalog),
+                    placed,
+                )
+            };
+        // Those the area's encounters placed near here, each by the record
+        // their slot stands there.
+        let people = if holocall_open {
+            Vec::new()
+        } else {
             let catalog = builder
                 .as_deref()
                 .map(|b| &*b.catalog)
                 .or(shared_catalog.as_deref().map(|c| &*c.0));
-            npc_names(
-                &g.npcs,
-                name,
-                near,
-                area.as_deref().map(|a| &*a.install).zip(catalog),
-            )
+            let around = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+            match area.as_deref().zip(catalog) {
+                Some((area, catalog)) => encounter_people(
+                    g,
+                    &actors,
+                    &placements,
+                    &mut preload.slot_records,
+                    (&*area.install, catalog),
+                    around,
+                ),
+                None => Vec::new(),
+            }
         };
         let area_cast = preload.area_cast(g, aliases.as_ref());
         let twin = |body: Entity| {
@@ -1595,7 +1807,14 @@ pub fn film(
                     .cloned()
                     .collect();
                 let elsewhere = |name: &str, pos: [i32; 3]| {
-                    let names = npc_names(name, Some(pos));
+                    // The body that stands at that very spot, if it has loaded.
+                    let post = viewer::to_bevy(pos);
+                    let placed = placements
+                        .iter()
+                        .map(|p| &p.0)
+                        .filter(|s| s.name == name)
+                        .find(|s| Vec3::from(s.position).distance(post) < 0.1);
+                    let names = npc_names(name, Some(pos), placed);
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     !here.is_empty()
                         && swtor_story::cutscene::main_record(&names, &[], &all, |_| true)
@@ -1642,7 +1861,10 @@ pub fn film(
             .map(|(_, _, _, tr, _)| viewer::from_bevy(tr.translation).map(|x| x.round() as i32))
             .or_else(|| g.talk.as_ref()?.npc_position);
         let mut primary_fqn = led_by.as_deref().and_then(|name| {
-            let names = npc_names(name, led_near);
+            let placed = primary_npc
+                .and_then(|e| placements.get(e).ok())
+                .map(|p| &p.0);
+            let names = npc_names(name, led_near, placed);
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             swtor_story::cutscene::main_record(&names, &speakers, &cast_records, |record| {
                 let others = actors.iter().filter_map(|(e, b, _, _, _)| {
@@ -1650,6 +1872,11 @@ pub fn film(
                     (Some(e) != primary_npc).then_some((name, ()))
                 });
                 swtor_story::cutscene::body_of(record, &cast, others).is_some()
+                    || people.iter().any(|p| {
+                        p.present
+                            && Some(p.body) != primary_npc
+                            && p.record.eq_ignore_ascii_case(record)
+                    })
             })
             // One the conversation does not name leads under its own record.
             .or_else(|| names.first().map(|own| (*own).to_string()))
@@ -1800,27 +2027,53 @@ pub fn film(
                 let stands_in = |name: &str| {
                     name == short || swtor_story::cutscene::is_variant(name, &short, &cast)
                 };
-                let already_present = actors.iter().any(|(_, body, _, _, _)| {
-                    body.spawner.as_deref().is_some_and(|s| stands_in(&norm(s)))
-                }) || preload
-                    .companion_fqns
-                    .iter()
-                    .flatten()
-                    .any(|c| norm(c) == short)
-                    || g.npcs
-                        .iter()
-                        .any(|n| stands_in(&norm(&n.name)) && near(n.position));
-                // The caller's projection is its own copy, whether or not its
-                // body stands somewhere in the area.
-                if already_present && caller_short.is_none() {
-                    continue;
-                }
                 // The main NPC is standing there, under whatever name.
                 if primary_npc.is_some()
                     && primary_fqn
                         .as_deref()
                         .is_some_and(|main| norm(main) == short)
                 {
+                    continue;
+                }
+                // Someone an encounter placed goes by the encounter's name. The
+                // scene plays them with that very body, unless one of their
+                // own name is in sight.
+                let is_companion = preload
+                    .companion_fqns
+                    .iter()
+                    .flatten()
+                    .any(|c| norm(c) == short);
+                let in_sight = area_cast.here.contains(&short)
+                    || actors.iter().any(|(_, body, _, _, _)| {
+                        body.spawner
+                            .as_deref()
+                            .is_some_and(|s| !area_cast.away.contains(s) && norm(s) == short)
+                    });
+                if caller_short.is_none() && !is_companion && !in_sight {
+                    let beside = people
+                        .iter()
+                        .find(|p| Some(p.body) == primary_npc)
+                        .map(|p| p.encounter.as_str());
+                    let mut taken: Vec<Entity> = preload.borrowed.iter().copied().collect();
+                    taken.extend(primary_npc);
+                    if let Some(body) = encounter_body(&fqn, &people, beside, &taken, fallback_pos)
+                    {
+                        println!("cutscene cast: {fqn} is {body}, whom an encounter placed");
+                        preload.borrowed.insert(body);
+                        dressed.push((fqn.clone(), body));
+                        cutscene.spawned_cast.push((fqn, body));
+                        continue;
+                    }
+                }
+                let already_present = actors.iter().any(|(_, body, _, _, _)| {
+                    body.spawner.as_deref().is_some_and(|s| stands_in(&norm(s)))
+                }) || is_companion
+                    || g.npcs
+                        .iter()
+                        .any(|n| stands_in(&norm(&n.name)) && near(n.position));
+                // The caller's projection is its own copy, whether or not its
+                // body stands somewhere in the area.
+                if already_present && caller_short.is_none() {
                     continue;
                 }
                 if let Some(ent) = viewer_bodies::dress_cutscene_actor(
@@ -2560,6 +2813,12 @@ pub fn film(
     let mut events = Vec::new();
     let mut fallback_log = None;
     let area_cast = preload.area_cast(g, aliases.as_ref());
+    let borrowed: Vec<(String, Entity)> = cutscene
+        .spawned_cast
+        .iter()
+        .filter(|(_, e)| preload.borrowed.contains(e))
+        .cloned()
+        .collect();
     {
         let Some(t) = &mut g.talk else { return };
         if let Some(director) = t.director.as_mut() {
@@ -2575,7 +2834,7 @@ pub fn film(
             director.ots_side_scale = viewer::tune::Talk::current().ots_side_scale;
             if let Some(node) = t.walk.node().cloned() {
                 if !director.has_entered(node.id) {
-                    stand_speakers(director, &actors, &homes);
+                    stand_speakers(director, &actors, &homes, &borrowed);
                 }
                 events.extend(director.enter_node(&t.walk.conversation, &node, &t.class, t.female));
                 events.extend(director.advance(dt));
@@ -2618,7 +2877,7 @@ pub fn film(
                     t.walk.skip_silent_routing(&t.class, t.female);
                     t.selected = 0;
                     if let Some(next_node) = t.walk.node().cloned() {
-                        stand_speakers(director, &actors, &homes);
+                        stand_speakers(director, &actors, &homes, &borrowed);
                         events.extend(director.enter_node(
                             &t.walk.conversation,
                             &next_node,
@@ -3950,7 +4209,8 @@ fn start_late(play: &mut swtor_story::cutscene::Playback, late: f32) {
 #[cfg(test)]
 mod tests {
     use super::{
-        VOICE_OVERRUN_LIMIT_S, pick_spawner_entity, reachable_cast, start_late, voice_holds_line,
+        EncounterPerson, VOICE_OVERRUN_LIMIT_S, encounter_body, pick_spawner_entity,
+        reachable_cast, scene_sound, start_late, voice_holds_line,
     };
     use bevy::prelude::{Entity, Vec3};
     use swtor_story::cutscene::Playback;
@@ -3980,6 +4240,97 @@ mod tests {
         assert_eq!(
             pick_spawner_entity(candidates.iter().copied(), None),
             Some(passenger_b)
+        );
+    }
+
+    /// The bridge of the Esseles as First Officer Haken's first scene finds
+    /// it: an encounter's four people, all under the encounter's name.
+    fn bridge() -> Vec<EncounterPerson<u32>> {
+        [
+            (1, "npc.test.first_officer_haken", 0.0),
+            (2, "npc.test.navigator_plex", 2.0),
+            (3, "npc.test.communications_officer_raste", 4.0),
+            (4, "npc.test.captain_tyrus_dead", 6.0),
+        ]
+        .map(|(body, record, x)| EncounterPerson {
+            body,
+            record: record.into(),
+            encounter: "enc.test.haken_intro_initial".into(),
+            at: Vec3::new(x, 0.0, 0.0),
+            present: true,
+        })
+        .into()
+    }
+
+    const HERE: Option<&str> = Some("enc.test.haken_intro_initial");
+    const RASTE: &str = "npc.test.communications_officer_raste";
+
+    #[test]
+    fn a_scene_casts_the_encounters_own_people() {
+        let people = bridge();
+        let find = |who: &str| encounter_body(who, &people, HERE, &[1], Vec3::ZERO);
+        assert_eq!(find(RASTE), Some(3));
+        assert_eq!(find("NPC.Test.Navigator_Plex"), Some(2));
+        assert_eq!(find("npc.test.captain_tyrus_dead"), Some(4));
+        // Neither the main NPC nor one who already has a part is given two.
+        assert_eq!(find("npc.test.first_officer_haken"), None);
+        // Someone the encounter does not place gets a body of the scene's.
+        assert_eq!(find("npc.test.ambassador_asara"), None);
+    }
+
+    #[test]
+    fn a_scene_casts_nobody_who_is_dead_or_away() {
+        let mut people = bridge();
+        people[2].present = false;
+        // The same officer stands nearer by, for a later part of the story.
+        people.push(EncounterPerson {
+            body: 9,
+            record: RASTE.into(),
+            encounter: "enc.test.haken_final".into(),
+            at: Vec3::ZERO,
+            present: true,
+        });
+        assert_eq!(encounter_body(RASTE, &people, HERE, &[1], Vec3::ZERO), None);
+        people[2].present = true;
+        assert_eq!(
+            encounter_body(RASTE, &people, HERE, &[1], Vec3::ZERO),
+            Some(3)
+        );
+        // With no main NPC of an encounter, the nearest one plays the part.
+        assert_eq!(
+            encounter_body(RASTE, &people, None, &[], Vec3::ZERO),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn everyone_in_a_scene_finds_the_same_encounter_body() {
+        // The area's bodies go by the encounter's name, and the scene keeps
+        // the one it cast under the record it plays. The face, the gestures
+        // and the camera all ask `scene_body`.
+        let enc = "enc_haken_intro_initial";
+        let record = "enc.test.haken_intro_initial";
+        let area = swtor_story::cutscene::AreaCast::new([(enc, record, false, true)]);
+        let records = [RASTE.to_string()];
+        let cast = swtor_story::cutscene::cast_names(&records);
+        let bodies = [1, 2, 3, 4].map(|e| (enc, Some(record), e));
+        assert_eq!(area.scene_body(RASTE, &cast, false, bodies, []), None);
+        assert_eq!(
+            area.scene_body(RASTE, &cast, false, bodies, [(RASTE, 3)]),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn a_scenes_sounds_belong_to_the_scene() {
+        let scene = Entity::from_bits(7);
+        let start = scene_sound("Play_cine_custom_alarm", false, Some(scene));
+        assert_eq!(start.owner, Some(scene));
+        assert_eq!(start.stop_event, "Stop_cine_custom_alarm");
+        // The scene's own stop ends only that sound, not all of the scene's.
+        assert_eq!(
+            scene_sound("Stop_cine_custom_alarm", true, Some(scene)).owner,
+            None
         );
     }
 

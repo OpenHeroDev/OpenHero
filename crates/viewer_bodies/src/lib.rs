@@ -135,6 +135,11 @@ pub struct AreaNpc;
 #[derive(Component, Debug, Clone, PartialEq, Eq)]
 pub struct NpcSpawner(pub String);
 
+/// How the area placed an NPC's body. An encounter's people share its name and
+/// record, and only the slot in here tells which of them this is.
+#[derive(Component, Debug, Clone)]
+pub struct NpcPlacement(pub viewer::model::Spawner);
+
 /// VFS hashes of the models and materials an area NPC was dressed from, so
 /// addon hot-reload can respawn only the NPCs whose assets changed.
 #[derive(Component, Default, Debug, Clone)]
@@ -3811,6 +3816,7 @@ pub fn dress_area_npc_cached(
             Visibility::Inherited,
             AreaNpc,
             NpcSpawner(spawner.fqn.clone()),
+            NpcPlacement(spawner.clone()),
             NpcAssetHashes(asset_hashes),
         ))
         .id();
@@ -4200,6 +4206,7 @@ pub fn dress_area_npc_prepared(
             Visibility::Inherited,
             AreaNpc,
             NpcSpawner(spawner.fqn.clone()),
+            NpcPlacement(spawner.clone()),
             NpcAssetHashes(asset_hashes),
         ))
         .id();
