@@ -640,6 +640,25 @@ pub struct Dress<'a> {
     pub skin_by_shader: bool,
 }
 
+/// The dress of a material that a record paints nothing on, as every prop's.
+const PLAIN_DRESS: Dress<'static> = Dress {
+    dye: None,
+    skin: None,
+    skin_palette: None,
+    hair: None,
+    face: None,
+    skin_by_shader: false,
+};
+
+/// What [`Library::release_built`] took out of a library. The memory is freed
+/// when this is dropped, which a caller can leave to another thread.
+pub struct ReleasedBuilt {
+    /// How many bytes of pixels that frees.
+    pub bytes: usize,
+    _textures: swtor_world::materials::Released,
+    _images: Vec<Image>,
+}
+
 impl Library {
     /// A library that may decode `budget` texels, apart from any other
     /// library's. The area's NPCs get one of their own, so that the props,
@@ -859,7 +878,55 @@ impl Library {
         bytes
     }
 
-    /// How many times [`Library::release_decoded`] has run.
+    /// Takes out the decoded textures and the worker-built images of the
+    /// materials this library has already built, for a library of props. A
+    /// material that was decoded ahead and that nothing has asked for yet
+    /// keeps its own, so it is still built without reading a file.
+    ///
+    /// The texel count stays, and a texture read again gets the size it had.
+    /// Its image is then the one already made, because images are keyed by
+    /// their content.
+    pub fn release_built(&mut self) -> ReleasedBuilt {
+        let built = &self.materials;
+        let textures = self.inner.release_except(|path, max_side| {
+            !built.contains_key(&material_key(path, max_side, &PLAIN_DRESS))
+        });
+        let kept: std::collections::HashSet<(usize, bool)> = self
+            .inner
+            .maps()
+            .iter()
+            .map(|(map, linear)| (decoded_key(map), *linear))
+            .collect();
+        let kept_gpu: std::collections::HashSet<(usize, bool)> = self
+            .inner
+            .resolved_materials()
+            .flat_map(|made| made.gpu_maps())
+            .map(|(map, linear)| (gpu_texture_key(map), linear))
+            .collect();
+        let mut images = Vec::new();
+        for (held, kept) in [
+            (&mut self.prebuilt, kept),
+            (&mut self.prebuilt_gpu, kept_gpu),
+        ] {
+            for (key, image) in std::mem::take(held) {
+                if kept.contains(&key) {
+                    held.insert(key, image);
+                } else {
+                    images.push(image);
+                }
+            }
+        }
+        self.releases += 1;
+        let image_bytes = |image: &Image| image.data.as_ref().map_or(0, Vec::len);
+        ReleasedBuilt {
+            bytes: textures.bytes + images.iter().map(image_bytes).sum::<usize>(),
+            _textures: textures,
+            _images: images,
+        }
+    }
+
+    /// How many times [`Library::release_decoded`] or
+    /// [`Library::release_built`] has run.
     pub fn releases(&self) -> u64 {
         self.releases
     }
@@ -897,21 +964,7 @@ impl Library {
         materials: &mut Assets<StandardMaterial>,
         images: &mut Assets<Image>,
     ) -> Option<Handle<StandardMaterial>> {
-        self.capped_dressed(
-            install,
-            path,
-            max_side,
-            Dress {
-                dye: None,
-                skin: None,
-                skin_palette: None,
-                hair: None,
-                face: None,
-                skin_by_shader: false,
-            },
-            materials,
-            images,
-        )
+        self.capped_dressed(install, path, max_side, PLAIN_DRESS, materials, images)
     }
 
     fn capped_dressed(

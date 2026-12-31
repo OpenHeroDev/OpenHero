@@ -1344,6 +1344,10 @@ pub struct Library {
     pub shrunk: usize,
     /// The texels one run may decode.
     pub budget: usize,
+    /// The width and height of each texture that [`Library::release_except`]
+    /// dropped. A texture read again gets the size it had, and its texels are
+    /// not counted twice.
+    released: HashMap<TexKey, (u32, u32)>,
     /// Diffuses recoloured from their material's palette.
     pub recoloured: usize,
     /// SkinB materials left with the skin their texture was painted with:
@@ -1372,12 +1376,31 @@ impl Default for Library {
             texels: 0,
             shrunk: 0,
             budget: TEXEL_BUDGET,
+            released: HashMap::new(),
             recoloured: 0,
             skin_kept: 0,
             palette_missing: BTreeSet::new(),
             missing: BTreeSet::new(),
             failed: BTreeSet::new(),
         }
+    }
+}
+
+/// What [`Library::release_except`] took out of a library. The memory is freed
+/// when this is dropped, which a caller can leave to another thread.
+#[derive(Debug, Default)]
+pub struct Released {
+    /// How many bytes of pixels that frees, each texture counted once.
+    pub bytes: usize,
+    materials: Vec<Arc<Resolved>>,
+    textures: Vec<Arc<Decoded>>,
+    gpu_textures: Vec<Arc<dds::GpuTexture>>,
+}
+
+impl Released {
+    /// How many materials were taken out.
+    pub fn materials(&self) -> usize {
+        self.materials.len()
     }
 }
 
@@ -2804,8 +2827,9 @@ impl Library {
         if let Some(cached) = self.textures.get(&key) {
             return cached.clone();
         }
+        let released = self.released.get(&key).copied();
         let made = self
-            .decode_mip(files, path, min_mip, max_side)
+            .decode_mip(files, path, min_mip, max_side, released)
             .map(Arc::new);
         self.textures.insert(key, made.clone());
         made
@@ -2817,6 +2841,7 @@ impl Library {
         path: &str,
         min_mip: u32,
         max_side: u32,
+        released: Option<(u32, u32)>,
     ) -> Option<Decoded> {
         let bytes = match files.read(path) {
             None => {
@@ -2831,7 +2856,12 @@ impl Library {
         };
         match dds::read_mip_capped(&bytes, min_mip, max_side) {
             Ok(decoded) => {
-                let decoded = self.fit(decoded);
+                let decoded = match released {
+                    Some((width, height)) => {
+                        dds::shrink_to_fit(&decoded, 0, width as usize * height as usize)
+                    }
+                    None => self.fit(decoded),
+                };
                 self.textures_read += 1;
                 Some(decoded)
             }
@@ -2896,8 +2926,82 @@ impl Library {
         self.textures.shrink_to_fit();
         self.gpu_textures.clear();
         self.gpu_textures.shrink_to_fit();
+        self.released.clear();
         self.texels = 0;
         bytes
+    }
+
+    /// Takes out every resolved material that `keep` does not name by its
+    /// lower-case path and size cap, and every texture that no kept material
+    /// uses. The files and materials that could not be read stay noted, so
+    /// nothing looks for them again.
+    ///
+    /// Unlike [`Library::release_decoded`], this keeps the texel count, and a
+    /// texture read again later gets the size it had. So the budget shrinks
+    /// the same textures by the same amount as if nothing had been released.
+    pub fn release_except(&mut self, keep: impl Fn(&str, u32) -> bool) -> Released {
+        let address = |map: &Arc<Decoded>| Arc::as_ptr(map) as usize;
+        let mut used: HashSet<usize> = HashSet::new();
+        let mut used_gpu: HashSet<usize> = HashSet::new();
+        let mut out = Released::default();
+        self.materials.retain(|key, made| {
+            let made: &Option<Arc<Resolved>> = made;
+            let Some(resolved) = made else {
+                return true;
+            };
+            if keep(&key.path, key.max_side) {
+                used.extend(held_by(made).map(|map| address(&map)));
+                used_gpu.extend(
+                    resolved
+                        .gpu_maps()
+                        .map(|(map, _)| Arc::as_ptr(map) as usize),
+                );
+                return true;
+            }
+            out.textures.extend(held_by(made));
+            out.gpu_textures
+                .extend(resolved.gpu_maps().map(|(map, _)| Arc::clone(map)));
+            out.materials.push(Arc::clone(resolved));
+            false
+        });
+        let released = &mut self.released;
+        self.textures.retain(|key, made| {
+            let Some(map) = made else {
+                return true;
+            };
+            if used.contains(&address(map)) {
+                return true;
+            }
+            released.insert(key.clone(), (map.width, map.height));
+            out.textures.push(Arc::clone(map));
+            false
+        });
+        self.gpu_textures.retain(|_, made| {
+            let Some(map) = made else {
+                return true;
+            };
+            if used_gpu.contains(&(Arc::as_ptr(map) as usize)) {
+                return true;
+            }
+            out.gpu_textures.push(Arc::clone(map));
+            false
+        });
+        let mut seen = used;
+        out.textures.retain(|map| seen.insert(address(map)));
+        let mut seen = used_gpu;
+        out.gpu_textures
+            .retain(|map| seen.insert(Arc::as_ptr(map) as usize));
+        out.bytes = out
+            .textures
+            .iter()
+            .map(|map| map.rgba.len() + map.mips.iter().map(Vec::len).sum::<usize>())
+            .sum::<usize>()
+            + out
+                .gpu_textures
+                .iter()
+                .map(|map| map.data.len())
+                .sum::<usize>();
+        out
     }
 
     /// Drops every cached material, decoded texture, GPU texture, sampler
@@ -2908,6 +3012,7 @@ impl Library {
         self.textures.clear();
         self.gpu_textures.clear();
         self.samplers.clear();
+        self.released.clear();
         self.texels = 0;
         self.palette_missing.clear();
         self.missing.clear();
@@ -2935,6 +3040,7 @@ impl Library {
             TexKey::Recolour { diffuse_path, .. } => path_changed(diffuse_path),
         };
 
+        self.released.retain(|key, _| !tex_key_changed(key));
         let mut evicted_decoded: HashSet<usize> = HashSet::new();
         let mut evicted_gpu: HashSet<usize> = HashSet::new();
         let mut removed = 0usize;
@@ -3031,6 +3137,14 @@ impl Library {
             self.materials.entry(key).or_insert(made);
         }
         for (key, made) in other.textures.drain() {
+            // This library had the texture at another size, because its own
+            // budget had shrunk it. It reads the file again at that size when
+            // something asks for it.
+            if let (Some(size), Some(map)) = (self.released.get(&key), &made)
+                && *size != (map.width, map.height)
+            {
+                continue;
+            }
             self.textures.entry(key).or_insert(made);
         }
         for (key, made) in other.gpu_textures.drain() {
@@ -5016,6 +5130,84 @@ mod tests {
         assert!(!library.holds_decoded());
         assert_eq!(library.texels, 0);
         assert_eq!(library.release_decoded(), 0);
+    }
+
+    /// Reads three materials and two more after a release, and answers the
+    /// sizes and pixels of the last two with the texel count.
+    #[allow(clippy::type_complexity)]
+    fn props_read_late(release: bool, budget: usize) -> (Vec<(u32, u32, Vec<u8>)>, usize) {
+        let mut files = Map::new();
+        for (name, art) in [("a", "one"), ("b", "two"), ("c", "three"), ("d", "one")] {
+            let texture = format!(r"\art\{art}");
+            files = files.file(
+                &format!("resources/{name}.mat"),
+                mat("None", &[("DiffuseMap", texture.as_str())]),
+            );
+        }
+        for (art, shade) in [("one", 10), ("two", 20), ("three", 30)] {
+            files = files.file(
+                &format!("resources/art/{art}.dds"),
+                dds(8, 8, [shade, 20, 30, 255]),
+            );
+        }
+        let mut library = Library::with_budget(budget);
+        for path in ["resources/a.mat", "resources/b.mat"] {
+            assert!(library.capped(&files, path, 512).is_some());
+        }
+        if release {
+            assert!(library.release_except(|_, _| false).bytes > 0);
+        }
+        // `d` shares its texture with `a`. The texture of `c` is new.
+        let late = ["resources/d.mat", "resources/c.mat"]
+            .map(|path| {
+                let made = library.capped(&files, path, 512).expect("resolved");
+                let map = made.diffuse.as_ref().expect("a diffuse");
+                (map.width, map.height, map.rgba.clone())
+            })
+            .to_vec();
+        (late, library.texels)
+    }
+
+    #[test]
+    fn textures_read_after_a_release_are_the_ones_read_without_it() {
+        // The budgets hold all of the textures, two of them, one and a half
+        // of them, and hardly any.
+        for budget in [1_000, 128, 100, 20] {
+            assert_eq!(
+                props_read_late(true, budget),
+                props_read_late(false, budget),
+                "budget {budget}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_leaves_the_kept_materials_and_their_textures() {
+        let files = Map::new()
+            .file(
+                "resources/head.mat",
+                mat("None", &[("DiffuseMap", r"\art\head_d")]),
+            )
+            .file(
+                "resources/robe.mat",
+                mat("None", &[("DiffuseMap", r"\art\robe_d")]),
+            )
+            .file("resources/art/head_d.dds", dds(4, 4, [10, 20, 30, 255]))
+            .file("resources/art/robe_d.dds", dds(8, 8, [10, 20, 30, 255]));
+        let mut library = Library::default();
+        for path in ["resources/head.mat", "resources/robe.mat"] {
+            assert!(library.capped(&files, path, 512).is_some());
+        }
+        assert!(library.capped(&files, "resources/none.mat", 512).is_none());
+        let (texels, read) = (library.texels, library.textures_read);
+        let released = library.release_except(|path, _| path == "resources/head.mat");
+        assert_eq!(released.materials(), 1);
+        assert_eq!(released.bytes, 8 * 8 * 4, "the robe's texture alone");
+        assert_eq!(library.held_bytes(), 4 * 4 * 4);
+        assert_eq!(library.texels, texels);
+        assert!(library.capped(&files, "resources/head.mat", 512).is_some());
+        assert_eq!(library.textures_read, read, "the head is not read again");
+        assert_eq!(library.release_except(|_, _| true).bytes, 0);
     }
 
     #[test]

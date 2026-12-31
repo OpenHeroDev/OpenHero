@@ -9235,6 +9235,36 @@ fn register_prop_mip_stream(
     }
 }
 
+/// Whether a prop waits for its material, or a worker decodes one.
+fn props_wait(pending: &PendingPropMaterials) -> bool {
+    !pending.chunk_materials.is_empty()
+        || !pending.reveals.is_empty()
+        || !pending.mat_decode_tasks.is_empty()
+}
+
+/// Frees the decoded textures of the props that have their materials. The GPU
+/// has its own copy of each. A worker decodes every prop material that comes
+/// later in a library of its own, so it never looked for them here. A
+/// background thread frees the memory, because that can take several
+/// milliseconds for an area's worth of textures.
+fn release_prop_textures(library: &mut viewer::materials::Library) {
+    let released = library.release_built();
+    let bytes = released.bytes;
+    if bytes == 0 {
+        return;
+    }
+    match bevy::tasks::AsyncComputeTaskPool::try_get() {
+        Some(pool) => pool.spawn(async move { drop(released) }).detach(),
+        None => drop(released),
+    }
+    let megabytes = bytes as f64 / 1.0e6;
+    if megabytes >= 10.0 {
+        info!("perf: released {megabytes:.0} MB of prop textures from system memory");
+    } else {
+        debug!("perf: released {megabytes:.1} MB of prop textures from system memory");
+    }
+}
+
 /// Applies queued prop materials, finishes background material/image decode
 /// tasks, and flushes occlusion/material status logs. Guarded by
 /// [`has_pending_prop_materials`] so steady-state frames never lock
@@ -9255,6 +9285,7 @@ pub fn drain_pending_prop_materials(
     let mut decoding = std::time::Duration::ZERO;
     let mut decoded_maps = 0usize;
     let mut decoded = false;
+    let had_props_waiting = props_wait(&pending);
 
     if let Some(area) = area.as_deref_mut() {
         let AreaMaterials {
@@ -9267,6 +9298,7 @@ pub fn drain_pending_prop_materials(
             decoded: decoded_names,
             ..
         } = area;
+        let had_work = had_props_waiting || !decoding_tasks.is_empty();
 
         // Apply non-deferred chunk prop materials queued by `stream_prop_chunks` within budget.
         let mut applied_chunks = 0usize;
@@ -9443,6 +9475,16 @@ pub fn drain_pending_prop_materials(
         }
         if *enabled && decoded_maps > 0 {
             cost.decoded(decoded_maps, decoding.as_secs_f64() * 1000.0);
+        }
+        // An area whose chunks decode on this thread keeps its textures,
+        // because the next chunk would read the shared ones again here.
+        if had_work
+            && !props_wait(&pending)
+            && decoding_tasks.is_empty()
+            && applied_chunks == 0
+            && !sync_materials()
+        {
+            release_prop_textures(library);
         }
     } else {
         pending.chunk_materials.clear();
