@@ -332,6 +332,37 @@ pub fn floor_room_at<'a>(
         .filter(|room| !room.is_empty())
 }
 
+/// How far from a stage a scene's camera still counts as filming on it, in
+/// metres. The exterior shot of the Esseles stands 31 m above its stage.
+const STAGE_REACH_M: f32 = 60.0;
+
+/// The zone of the stage that a scene's camera films on, for a camera that no
+/// floor and no room box tells anything about.
+///
+/// A soundstage in space can hold no more than its stage and a floor far below
+/// it, so its box does not reach the camera. The answer is `None` when the
+/// camera is in some room's box. The area-wide zone does not count as a room.
+fn stage_zone_at(
+    zones: &[LoadedZone],
+    stages: &[swtor_story::cutscene::PlacedStage],
+    pos: Vec3,
+) -> Option<usize> {
+    let in_a_room = zones.iter().any(|z| {
+        !z.zone.room.eq_ignore_ascii_case("area") && z.zone.distance(pos.to_array()) <= 0.0
+    });
+    if in_a_room {
+        return None;
+    }
+    let (stage, _) = stages
+        .iter()
+        .map(|stage| (stage, Vec3::from_array(stage.position).distance(pos)))
+        .filter(|(_, away)| *away <= STAGE_REACH_M)
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    zones
+        .iter()
+        .position(|z| z.zone.room.eq_ignore_ascii_case(&stage.room))
+}
+
 /// How far down the surface under a camera is looked for, in metres.
 const GROUND_REACH_M: f32 = 1000.0;
 /// How far up a ceiling is looked for, in metres.
@@ -3366,7 +3397,11 @@ pub fn update_room_lighting(
         Option<Res<LightRoom>>,
         Option<Res<RegionBlend>>,
     ),
-    (walk, floor_rooms): (Option<Res<viewer::state::Walk>>, Option<Res<FloorRooms>>),
+    (walk, floor_rooms, stages): (
+        Option<Res<viewer::state::Walk>>,
+        Option<Res<FloorRooms>>,
+        Option<Res<viewer::state::AreaStages>>,
+    ),
     studio: Option<Res<StudioLighting>>,
     tune: Res<Tuned<Lighting>>,
     area_lighting: Option<ResMut<AreaLighting>>,
@@ -3599,11 +3634,15 @@ pub fn update_room_lighting(
                         > CUTSCENE_CUT_DISTANCE_M * CUTSCENE_CUT_DISTANCE_M
                 });
             *was_cutscene = true;
-            if open_zone.is_some() {
-                cutscene_tracker.current_zone = open_zone;
+            let known_zone = open_zone.or_else(|| {
+                let stages = stages.as_deref().filter(|_| floor_room.is_none())?;
+                stage_zone_at(&area_lighting.zones, &stages.0, pos)
+            });
+            if known_zone.is_some() {
+                cutscene_tracker.current_zone = known_zone;
                 cutscene_tracker.last_pos = Some(pos.to_array());
             }
-            let Some(idx) = open_zone.or_else(|| {
+            let Some(idx) = known_zone.or_else(|| {
                 cutscene_tracker.update(
                     &area_lighting.zones,
                     |z| &z.zone,
@@ -5931,6 +5970,38 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_camera_in_empty_space_takes_the_room_of_its_stage() {
+        let plain = || make_test_lighting(true, true, 135.0);
+        let zones = [
+            make_test_zone("Area", [-900.0; 3], [900.0; 3], plain()),
+            make_test_zone(
+                "Soundstage",
+                [-222.1, -356.9, 41.3],
+                [-135.5, -356.6, 41.8],
+                plain(),
+            ),
+            make_test_zone("lounge", [-10.0; 3], [10.0; 3], plain()),
+        ];
+        let stage = |room: &str, position| swtor_story::cutscene::PlacedStage {
+            fqn: "stg.test".into(),
+            room: room.into(),
+            position,
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        let stages = [
+            stage("lounge", [0.0, 0.0, 20.0]),
+            stage("soundstage", [-222.1, -356.6, 41.4]),
+        ];
+        let at = |pos: [f32; 3]| stage_zone_at(&zones, &stages, Vec3::from_array(pos));
+        // The first camera of the exterior shot on the Esseles.
+        assert_eq!(at([-222.9, -325.6, 41.3]), Some(1));
+        // A camera in a room keeps that room, and one far from every stage is
+        // left to the other rules.
+        assert_eq!(at([0.0, 0.0, 9.0]), None);
+        assert_eq!(at([0.0, 500.0, 0.0]), None);
     }
 
     fn with_clouds(

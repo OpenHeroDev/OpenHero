@@ -7235,6 +7235,7 @@ version = "0.2.0"
 dependencies = [
  "bevy",
  "fmt_swtor",
+ "swtor_story",
  "swtor_world",
  "tor_vfs",
  "tuning",

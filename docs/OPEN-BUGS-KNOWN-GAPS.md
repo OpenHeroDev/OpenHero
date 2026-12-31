@@ -330,13 +330,13 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 
 ### Not fixed
 
-- **Light of the exterior shot (244).** The talk with Ambassador Asara has a shot of the ship from outside. The area places the stage of this shot outside the ship, and OpenHero films it there. The room of the stage, `cine_soundstage_ship_exterior`, has its own lighting. OpenHero lights the shot with the lighting of the whole area instead. The floor of the room is about 31 m below the camera, and the search for a room looks down only 25 m. This was traced in the code and has not been seen in the game.
 - **Effects of placeables outside scenes (244).** Ordinary rooms do not draw the effects that the area places directly in them. They also do not draw the effect pieces of placeables that are on from the start. Only sky rooms draw both kinds. An effect piece appears in an ordinary room only after a scene has shown it.
 
 - **Hard mode boss (245).** The optional boss of Hammer Station exists only for hard mode, at level 55. OpenHero also places it in story mode, where it fights at the player's level.
 
 ### Partly covered
 
+- **Exterior shot of the Esseles (244).** The talk with Ambassador Asara has a shot of the ship from outside. The area places the stage of this shot outside the ship, and OpenHero films it there. A scene's camera that has no floor within 25 m and is in no room now takes the lighting of its stage's room. That rule is inferred. The shot has not been seen in the game yet.
 - **Unseen enemies (237).** It is not proven which cause the player met. These causes are closed:
   - The body of an enemy stayed behind when the enemy moved.
   - Only the weapon of an enemy could be drawn. The enemy now gets the stand-in figure.
