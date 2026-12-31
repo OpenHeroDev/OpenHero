@@ -89,6 +89,7 @@ pub(super) struct Hand<'w> {
     wheel: Res<'w, bevy::input::mouse::AccumulatedMouseScroll>,
     pointer: Option<Res<'w, MenuPointer>>,
     on_movie: Option<Res<'w, PadOnMovie>>,
+    menus: Option<Res<'w, crate::menu_focus::MenuWindows>>,
 }
 
 impl Hand<'_> {
@@ -127,6 +128,21 @@ impl Hand<'_> {
 
     fn on_movie_part(&self) -> bool {
         self.is_pad() && self.on_movie.as_deref().is_some_and(|on| on.0)
+    }
+
+    /// Whether the pointer is on the on-screen keyboard or on the list of
+    /// options, which both lie above the movie.
+    fn on_overlay(&self, window: &Window) -> bool {
+        let at = match self.pointer.as_deref() {
+            Some(pointer) => pointer.cursor_physical(window),
+            None => window.physical_cursor_position(),
+        };
+        self.menus.as_deref().is_some_and(|menus| {
+            menus.iter().any(|w| {
+                (w.layer == crate::menu_focus::Layer::Keyboard || w.id == *"openhero_options")
+                    && at.zip(w.rect).is_some_and(|(at, r)| r.contains(at))
+            })
+        })
     }
 
     /// B put a carried icon back this frame.
@@ -782,7 +798,8 @@ pub(super) fn pointer(
     let nx = (x / f64::from(o.size.0.max(1))) as f32;
     let ny = (y / f64::from(o.size.1.max(1))) as f32;
     let in_tactical = !modal_open && !world_drag_active && super::tactical_ui::covers(o, nx, ny);
-    let in_dock = in_char_select_play_dock || in_rust_frame || in_tactical;
+    let in_overlay = !world_drag_active && hand.on_overlay(window);
+    let in_dock = in_char_select_play_dock || in_rust_frame || in_tactical || in_overlay;
     if in_dock && !o.held {
         if !mouse.pressed(MouseButton::Left)
             && !mouse.pressed(MouseButton::Right)

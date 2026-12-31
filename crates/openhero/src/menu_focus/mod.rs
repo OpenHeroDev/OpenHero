@@ -110,32 +110,18 @@
 //! screen, the Lightsaber Workbench or the capture of a key binding reads the
 //! gamepad.
 //!
-//! # Parts that are still to come
+//! # The other files of this folder
 //!
-//! Each of these is a file of its own in this folder, with a plugin that
-//! [`MenuFocusPlugin`] adds.
+//! Each of these has a plugin that [`MenuFocusPlugin`] adds.
 //!
-//! - `flash.rs` connects SWTOR's movie. It calls [`MenuTargets::report`] with
-//!   the parts of the window that has the focus, and
-//!   [`MenuWindows::set_movie_windows`] with the names of the movie's windows.
-//!   It closes the ones that get [`MenuAct::Close`], and turns
-//!   [`MenuAct::LeaveText`] into the end of a text field's focus.
-//! - `keyboard.rs` waits for [`MenuAct::EditText`] and opens a window of
-//!   [`Layer::Keyboard`].
-//! - `hints.rs` shows the labels of [`Actions`] for the target that
-//!   [`MenuFocus::target`] names, while [`MenuFocus::is_shown`] says so. It
-//!   also draws the marker around [`MenuFocus::rect`] and the shared list for
-//!   [`MenuAct::Options`].
-//! - `symbols.rs` draws the buttons of the gamepad in use, after
-//!   [`MenuFocusSettings::symbols`].
-//! - `ring.rs` opens the ring of windows for [`MenuAct::Ring`], and for
-//!   `Action::WindowRing` while no window is open. It reports itself with
-//!   [`MenuWindows::open`] and reads [`MenuPointer::stick`] with
-//!   [`WindowTraits::own_stick`].
-//! - `free_pointer.rs` waits for [`MenuAct::FreePointer`]. It moves the
-//!   pointer in `Update` with [`MenuPointer::stick`] and
-//!   [`MenuPointer::set_free`]. A and X then work where the pointer stands. A
-//!   press of the D-pad goes back to the nearest target.
+//! - `flash.rs` connects SWTOR's movie.
+//! - `keyboard.rs` is the on-screen keyboard, which opens for
+//!   [`MenuAct::EditText`].
+//! - `hints.rs` draws the marker around the target, the hint bar and the
+//!   shared list for [`MenuAct::Options`].
+//! - `symbols.rs` draws the buttons of the gamepad in use.
+//! - `ring.rs` is the ring of windows.
+//! - `free_pointer.rs` is the pointer that the right stick moves.
 
 // The windows are connected one after another, so parts of this module have
 // no user yet. This line goes when all of them are.
@@ -149,6 +135,8 @@ mod flash;
 mod free_pointer;
 #[cfg(feature = "flash_hud")]
 mod hints;
+#[cfg(feature = "flash_hud")]
+mod keyboard;
 mod nav;
 mod pointer;
 #[cfg(feature = "flash_hud")]
@@ -337,6 +325,7 @@ impl Plugin for MenuFocusPlugin {
             hints::HintsPlugin,
             ring::RingPlugin,
             free_pointer::FreePointerPlugin,
+            keyboard::KeyboardPlugin,
         ));
     }
 }

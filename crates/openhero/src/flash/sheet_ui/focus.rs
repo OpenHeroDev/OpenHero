@@ -90,6 +90,13 @@ impl Menus<'_, '_> {
             && !self.has_window(SORT_ID)
     }
 
+    /// Whether the on-screen keyboard is up. Its clicks must not end the
+    /// typing they are for.
+    pub(super) fn keyboard_open(&self) -> bool {
+        let top = self.windows.as_deref().and_then(MenuWindows::top);
+        top.is_some_and(|w| w.layer == Layer::Keyboard)
+    }
+
     /// Moves the focus to a target of the window, if the gamepad has it.
     pub(super) fn go_to(&mut self, which: Which, id: TargetId) {
         if self.is_pad()

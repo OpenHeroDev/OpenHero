@@ -640,7 +640,7 @@ pub(super) fn update(
         rust_frames.bring_to_front(which.id());
         top = on_top(o, &rust_frames);
     }
-    let elsewhere = menus.is_elsewhere(which);
+    let elsewhere = menus.is_elsewhere(which) || menus.keyboard_open();
     let hovered = nodes
         .actions
         .iter()
@@ -686,7 +686,7 @@ pub(super) fn update(
                 Action::Search | Action::OutfitName(_) | Action::LoadoutName(_)
             )
         });
-        if !named && state.typing != Typing::Nothing {
+        if !named && state.typing != Typing::Nothing && !menus.keyboard_open() {
             state.typing = Typing::Nothing;
         }
         if !matches!(hot, Some(Action::SortMenu | Action::Sort(_))) {
