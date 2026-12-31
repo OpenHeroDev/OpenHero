@@ -405,7 +405,11 @@ pub(super) fn redress(
     mut players: Option<ResMut<viewer_bodies::TestPlayers>>,
     mut builder: Option<ResMut<viewer_bodies::TestBodyBuilder>>,
     area: Option<Res<viewer::AreaMaterials>>,
-    bodies: Query<(Entity, &viewer_bodies::Body)>,
+    bodies: Query<(
+        Entity,
+        &viewer_bodies::Body,
+        Has<viewer::look_swap::StandsIn>,
+    )>,
     mut game: ResMut<crate::Game>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -468,14 +472,10 @@ pub(super) fn redress(
         return;
     };
     let old = players.slots[index].body.replace(entity);
-    for (other, body) in &bodies {
-        if body.0 == viewer::PLAYER && other != entity {
-            if Some(other) == old {
-                commands.entity(other).despawn();
-            } else {
-                commands.entity(other).remove::<viewer_bodies::Body>();
-                commands.entity(other).try_insert(Visibility::Hidden);
-            }
+    for (other, body, stands_in) in &bodies {
+        if body.0 == viewer::PLAYER && other != entity && Some(other) != old && !stands_in {
+            commands.entity(other).remove::<viewer_bodies::Body>();
+            commands.entity(other).try_insert(Visibility::Hidden);
         }
     }
     let feet = game
@@ -490,7 +490,18 @@ pub(super) fn redress(
     ));
     // A new body starts with its weapon away: drawn again when the sheet's
     // preview holds it drawn.
-    if preview.is_some_and(|p| p.active && p.weapon_drawn) {
+    let draw = preview.is_some_and(|p| p.active && p.weapon_drawn);
+    if let Some(old) = old {
+        use viewer::look_swap::{LookSwap, Retire};
+        // The old look stays until the new one can be drawn.
+        LookSwap::new(entity, old, Retire::Despawn)
+            .then(move |world| {
+                if draw {
+                    world.resource_mut::<crate::Game>().holster = true;
+                }
+            })
+            .start::<viewer_bodies::Body>(&mut commands);
+    } else if draw {
         game.holster = true;
     }
     let line = format!(

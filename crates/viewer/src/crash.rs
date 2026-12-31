@@ -279,7 +279,7 @@ impl Plugin for DeviceLostPlugin {
 
 fn record_adapter(adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>) {
     if let Some(adapter) = adapter {
-        set_adapter(&format!("{} ({:?})", adapter.name, adapter.backend));
+        set_adapter(&crate::piece_watch::graphics_card(&adapter));
     }
 }
 

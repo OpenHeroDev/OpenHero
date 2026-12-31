@@ -17,6 +17,7 @@ use super::*;
 use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::AccumulatedMouseScroll;
 use swtor_world::creator::{self as model, Creator, Move, Outcome, View};
+use viewer::look_swap::{self, LookSwap, Retire, StandsIn};
 
 /// The name the options screen gives the saved character.
 pub(crate) const LABEL: &str = viewer_bodies::CREATED_LABEL;
@@ -304,7 +305,7 @@ pub(crate) fn update(
     mut builder: Option<ResMut<TestBodyBuilder>>,
     area: Option<Res<AreaMaterials>>,
     mut stores: Stores,
-    bodies: Query<(Entity, &Body)>,
+    bodies: Query<(Entity, &Body, Has<StandsIn>)>,
     studio_entities: Query<Entity, With<CreatorStudio>>,
     controls: Controls,
     time: Res<Time>,
@@ -415,7 +416,7 @@ pub(crate) fn update(
         }
         Outcome::Cancel => {
             if let Some(preview) = screen.body.take() {
-                commands.entity(preview).despawn();
+                look_swap::discard(&mut commands, preview);
             }
             if let Some(before) = screen.before {
                 commands
@@ -436,7 +437,7 @@ fn open(
     g: &mut Game,
     builder: Option<&TestBodyBuilder>,
     area: Option<&AreaMaterials>,
-    bodies: &Query<(Entity, &Body)>,
+    bodies: &Query<(Entity, &Body, Has<StandsIn>)>,
     stores: &mut Stores,
     now: f32,
 ) {
@@ -448,6 +449,11 @@ fn open(
         }
         return;
     };
+    if bodies.iter().any(|(_, _, stands_in)| stands_in) {
+        // The player's look is changing, which takes a moment. The request
+        // waits, so that cancelling goes back to the new look.
+        return;
+    }
     commands.remove_resource::<CreatorRequest>();
     let install = &area.install;
     let (catalog, problems) = model::Catalog::read(install);
@@ -495,8 +501,8 @@ fn open(
     }
     let before = bodies
         .iter()
-        .find(|(_, body)| body.0 == PLAYER)
-        .map(|(entity, _)| entity);
+        .find(|(_, body, _)| body.0 == PLAYER)
+        .map(|(entity, _, _)| entity);
     // Let go of everything held, as the options screen does, so the player
     // does not keep running while the creator is open.
     g.mapper.release_all();
@@ -686,7 +692,7 @@ fn dress(
     builder: &mut TestBodyBuilder,
     area: &AreaMaterials,
     stores: &mut Stores,
-    bodies: &Query<(Entity, &Body)>,
+    bodies: &Query<(Entity, &Body, Has<StandsIn>)>,
     (record, appearance): (
         fmt_swtor::appearance::Record,
         fmt_swtor::appearance::Appearance,
@@ -724,9 +730,17 @@ fn dress(
         record,
         weapons: g.player_weapons.clone(),
     });
-    let old = screen.body.replace(entity);
+    // The last look stays until this one can be drawn. The first preview
+    // replaces the body from before the creator, which is kept for a cancel.
+    let last = screen.body.replace(entity);
+    let old = last.or(screen.before);
     if let Some(old) = old {
-        commands.entity(old).despawn();
+        let retire = if last.is_some() {
+            Retire::Despawn
+        } else {
+            Retire::Hide
+        };
+        LookSwap::new(entity, old, retire).start::<Body>(commands);
     }
     if screen.library.cached_materials() > CREATOR_MAX_MATERIALS
         || screen.library.cached_images() > CREATOR_MAX_IMAGES
@@ -737,10 +751,9 @@ fn dress(
     }
     // Every other body that was the player's is hidden, as the options
     // screen's model switch does. The new body is spawned as the player's.
-    // The old preview is skipped, because it is despawned above and a
-    // command on it would fail.
-    for (other, body) in bodies {
-        if body.0 == PLAYER && other != entity && Some(other) != old {
+    // The old look and one that stands in for it are left to `LookSwap`.
+    for (other, body, stands_in) in bodies {
+        if body.0 == PLAYER && other != entity && Some(other) != old && !stands_in {
             commands.entity(other).remove::<Body>();
             commands.entity(other).try_insert(Visibility::Hidden);
         }
@@ -821,7 +834,7 @@ fn save(
             if let Some(old) = players.slots[index].body.replace(preview)
                 && old != preview
             {
-                commands.entity(old).despawn();
+                look_swap::let_go(commands, old);
             }
             index
         }

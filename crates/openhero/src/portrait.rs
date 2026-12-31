@@ -29,6 +29,7 @@ use bevy::render::render_resource::{
     AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureUsages,
 };
 use bevy::shader::ShaderRef;
+use viewer::look_swap::{self, HeldLook, LookSwap, Retire};
 use viewer::{AreaMaterials, Stage};
 use viewer_bodies::{
     Body, DrawnForShow, SkinnedBody, TestBodyBuilder, TestPlayers, animate_skinned_bodies,
@@ -624,10 +625,12 @@ fn sync_preview_rig(
     mut images: ResMut<Assets<Image>>,
     live_bodies: Query<(Entity, &Body, &Transform), Without<PreviewRig>>,
     mut rig_query: Query<(&mut Visibility, &mut Transform, &mut SkinnedBody), With<PreviewRig>>,
+    held: Query<(), With<HeldLook>>,
+    room_camera: Query<Entity, With<VirtualRoomCamera>>,
 ) {
     if crate::ccs::active() || crate::charselect::active() {
         if let Some(rig) = rig_state.entity.take() {
-            commands.entity(rig).despawn();
+            look_swap::discard(&mut commands, rig);
         }
         rig_state.source_player = None;
         rig_state.source_record = None;
@@ -667,14 +670,15 @@ fn sync_preview_rig(
     };
     let record = slot.record.clone();
 
-    let rig_alive = rig_state.entity.is_some_and(|e| rig_query.get(e).is_ok());
+    // A rig that waits until it can be drawn is not marked as the rig yet.
+    let rig_alive = rig_state
+        .entity
+        .is_some_and(|e| rig_query.contains(e) || held.contains(e));
     let source_changed = rig_state.source_player != Some(live_entity)
         || rig_state.source_record.as_deref() != Some(record.as_str());
 
     if source_changed || (rig_state.entity.is_some() && !rig_alive) {
-        if let Some(old) = rig_state.entity.take() {
-            commands.entity(old).despawn();
-        }
+        let old = rig_state.entity.take();
         let anchor = live_transform.translation + Vec3::new(0.0, -8.0, 0.0);
         let TestBodyBuilder {
             catalog,
@@ -710,6 +714,13 @@ fn sync_preview_rig(
                 rig_state.weapon_drawn = true;
             }
             rig_state.entity = Some(entity);
+            if let Some(old) = old {
+                LookSwap::new(entity, old, Retire::Despawn)
+                    .seen_by(room_camera.iter().next())
+                    .start::<PreviewRig>(&mut commands);
+            }
+        } else if let Some(old) = old {
+            look_swap::discard(&mut commands, old);
         }
         return;
     }
@@ -756,7 +767,11 @@ fn mark_pieces(
     mut vr: ResMut<VirtualRoomState>,
     bodies: Query<
         (Entity, Option<&Body>, Has<PreviewRig>),
-        Or<(With<Body>, With<SkinnedBody>, With<PreviewRig>)>,
+        (
+            Or<(With<Body>, With<SkinnedBody>, With<PreviewRig>)>,
+            // Whose body it is, and so its layers, is known once it is shown.
+            Without<HeldLook>,
+        ),
     >,
     children: Query<&Children>,
     meshes: Query<(Entity, Has<viewer_bodies::fx::FxNode>), (With<Mesh3d>, Without<RenderLayers>)>,
@@ -860,7 +875,7 @@ fn aim(
     mut views: Query<(&Portrait, &mut Transform, &mut GlobalTransform, &mut Camera)>,
     bodies: Query<
         (Entity, Option<&Body>, &SkinnedBody, &GlobalTransform),
-        (Without<Portrait>, Without<PreviewRig>),
+        (Without<Portrait>, Without<PreviewRig>, Without<HeldLook>),
     >,
     joints: Query<&GlobalTransform, Without<Portrait>>,
 ) {

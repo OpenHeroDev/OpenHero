@@ -669,8 +669,12 @@ pub fn switch_test_player(
             entity
         }
     };
+    let shown = bodies
+        .iter()
+        .find(|(old, body)| body.0 == PLAYER && *old != entity)
+        .map(|(old, _)| old);
     for (old, body) in bodies {
-        if body.0 == PLAYER && old != entity {
+        if body.0 == PLAYER && old != entity && Some(old) != shown {
             commands.entity(old).remove::<Body>();
             commands.entity(old).try_insert(Visibility::Hidden);
         }
@@ -685,6 +689,14 @@ pub fn switch_test_player(
         Visibility::Inherited,
         Transform::from_translation(feet),
     ));
+    // The old look stays until the new one can be drawn. Choosing the shown
+    // body again ends a change that is still waiting.
+    viewer::look_swap::LookSwap::new(
+        entity,
+        shown.unwrap_or(entity),
+        viewer::look_swap::Retire::Hide,
+    )
+    .start::<Body>(commands);
     players.active = Some(index);
     g.log.push(format!("player model: {label}"));
 }

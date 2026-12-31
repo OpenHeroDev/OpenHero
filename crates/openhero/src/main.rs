@@ -234,6 +234,7 @@ mod object_scripts;
 mod perf;
 #[cfg(feature = "flash_hud")]
 mod picker_dock;
+mod piece_loading;
 mod save_menu;
 mod scene_setup;
 mod sit;
@@ -573,6 +574,10 @@ fn main() {
     .add_plugins(viewer::crash::DeviceLostPlugin)
     .add_plugins(stall_probe::StallProbePlugin)
     .add_plugins(viewer::blit_warmup::BlitWarmupPlugin)
+    .add_plugins(viewer::piece_ready::PieceReadyPlugin)
+    .add_plugins(viewer::piece_watch::PieceWatchPlugin)
+    .add_plugins(viewer::look_swap::LookSwapPlugin)
+    .add_plugins(piece_loading::PieceLoadingPlugin)
     .add_plugins(viewer::display::DisplayPlugin)
     .add_plugins(viewer::touch::TouchClickPlugin)
     .add_plugins(viewer::swtor_bloom::SwtorBloomPlugin)
