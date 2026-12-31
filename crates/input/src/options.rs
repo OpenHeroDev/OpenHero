@@ -1019,6 +1019,148 @@ pub fn damage_share(percent: f32) -> u32 {
     ((percent / step).round() * step).clamp(DAMAGE_SHARE_MIN as f32, DAMAGE_SHARE_MAX as f32) as u32
 }
 
+/// The lowest and highest value of each number in [`GamepadMenus`].
+pub const MENU_REPEAT_DELAY: (f32, f32) = (0.1, 1.0);
+pub const MENU_REPEAT_SPEED: (f32, f32) = (2.0, 30.0);
+pub const MENU_POINTER_SPEED: (f32, f32) = (0.2, 2.0);
+
+/// `value` as one of those sliders allows it, with two decimals.
+pub fn menu_number(value: f32, (lowest, highest): (f32, f32)) -> f32 {
+    (value.clamp(lowest, highest) * 100.0).round() / 100.0
+}
+
+/// Whose button symbols the menus show for a gamepad.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PadSymbols {
+    /// Those of the gamepad in use.
+    #[default]
+    Automatic,
+    Xbox,
+    PlayStation,
+    Nintendo,
+    SteamDeck,
+}
+
+impl PadSymbols {
+    pub const ALL: [Self; 5] = [
+        Self::Automatic,
+        Self::Xbox,
+        Self::PlayStation,
+        Self::Nintendo,
+        Self::SteamDeck,
+    ];
+
+    /// The name in `gameplay.txt`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Xbox => "xbox",
+            Self::PlayStation => "playstation",
+            Self::Nintendo => "nintendo",
+            Self::SteamDeck => "steam_deck",
+        }
+    }
+
+    /// The name on screen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Xbox => "Xbox",
+            Self::PlayStation => "PlayStation",
+            Self::Nintendo => "Nintendo",
+            Self::SteamDeck => "Steam Deck",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.key().eq_ignore_ascii_case(key))
+    }
+}
+
+/// The player's choices for menus on a gamepad.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GamepadMenus {
+    /// Off leaves the gamepad to the game while windows are open.
+    pub enabled: bool,
+    /// How long a direction is held before it repeats, in seconds
+    /// ([`MENU_REPEAT_DELAY`]).
+    pub repeat_delay: f32,
+    /// How many moves a held direction makes in a second
+    /// ([`MENU_REPEAT_SPEED`]).
+    pub repeat_speed: f32,
+    /// How far the free pointer goes in a second, as a part of the screen's
+    /// height ([`MENU_POINTER_SPEED`]).
+    pub free_pointer_speed: f32,
+    pub symbols: PadSymbols,
+    /// The right face button clicks and the lower one goes back.
+    pub swap_a_and_b: bool,
+    pub hint_bar: bool,
+}
+
+impl Default for GamepadMenus {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            repeat_delay: 0.3,
+            repeat_speed: 10.0,
+            free_pointer_speed: 0.8,
+            symbols: PadSymbols::Automatic,
+            swap_a_and_b: false,
+            hint_bar: true,
+        }
+    }
+}
+
+impl GamepadMenus {
+    /// One line per setting, for the `gameplay.txt` file.
+    fn to_text(self) -> String {
+        format!(
+            "gamepad_menu_focus {}\ngamepad_menu_repeat_delay {:.2}\ngamepad_menu_repeat_speed {:.2}\ngamepad_menu_pointer_speed {:.2}\ngamepad_menu_symbols {}\ngamepad_menu_swap_a_b {}\ngamepad_menu_hints {}\n",
+            u8::from(self.enabled),
+            menu_number(self.repeat_delay, MENU_REPEAT_DELAY),
+            menu_number(self.repeat_speed, MENU_REPEAT_SPEED),
+            menu_number(self.free_pointer_speed, MENU_POINTER_SPEED),
+            self.symbols.key(),
+            u8::from(self.swap_a_and_b),
+            u8::from(self.hint_bar),
+        )
+    }
+
+    /// Reads one line of the file. Answers whether the line is one of these
+    /// settings. A value that makes no sense changes nothing.
+    fn read_line(&mut self, key: &str, value: &str) -> bool {
+        let switch = |now: &mut bool| match value.to_ascii_lowercase().as_str() {
+            "1" | "true" => *now = true,
+            "0" | "false" => *now = false,
+            _ => {}
+        };
+        let number = |now: &mut f32, limits| {
+            if let Ok(v) = value.parse::<f32>()
+                && v.is_finite()
+            {
+                *now = menu_number(v, limits);
+            }
+        };
+        match key {
+            "gamepad_menu_focus" => switch(&mut self.enabled),
+            "gamepad_menu_repeat_delay" => number(&mut self.repeat_delay, MENU_REPEAT_DELAY),
+            "gamepad_menu_repeat_speed" => number(&mut self.repeat_speed, MENU_REPEAT_SPEED),
+            "gamepad_menu_pointer_speed" => {
+                number(&mut self.free_pointer_speed, MENU_POINTER_SPEED);
+            }
+            "gamepad_menu_symbols" => {
+                self.symbols = PadSymbols::from_key(value).unwrap_or(self.symbols);
+            }
+            "gamepad_menu_swap_a_b" => switch(&mut self.swap_a_and_b),
+            "gamepad_menu_hints" => switch(&mut self.hint_bar),
+            _ => return false,
+        }
+        true
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gameplay {
     /// Index into [`LOADOUTS`].
@@ -1154,6 +1296,8 @@ pub struct Gameplay {
     pub nameplate_enemy_health_bar: bool,
     /// Show nameplate health bars only when the unit is below full health.
     pub nameplate_health_only_damaged: bool,
+    /// How menus work with a gamepad.
+    pub gamepad_menus: GamepadMenus,
     /// The last question about the look that the player answered, or 0. No
     /// Default button changes it. See [`LOOK_CHOICE`].
     pub look_choice: u32,
@@ -1229,6 +1373,7 @@ impl Default for Gameplay {
             nameplate_friendly_health_bar: true,
             nameplate_enemy_health_bar: true,
             nameplate_health_only_damaged: false,
+            gamepad_menus: GamepadMenus::default(),
             look_choice: 0,
             graphics: Graphics::default(),
         }
@@ -1616,6 +1761,7 @@ impl Gameplay {
             u8::from(self.nameplate_enemy_health_bar),
             u8::from(self.nameplate_health_only_damaged),
         ) + &rules
+            + &self.gamepad_menus.to_text()
             + &self.graphics.to_text()
     }
 
@@ -1636,6 +1782,9 @@ impl Gameplay {
                 shadow_maps_saved |= key == "shadow_map_size" || key == "shadow_cascades";
                 preset_saved |= key == "graphics_preset";
                 occlusion_saved |= key == "ambient_occlusion";
+                continue;
+            }
+            if out.gamepad_menus.read_line(key, value) {
                 continue;
             }
             if let Some(rule) = ActionRule::from_key(key) {
@@ -3440,6 +3589,54 @@ mod tests {
         let off = Gameplay::from_text("round_sabers 0\nround_bolts 0\n");
         assert_eq!(look_of(&off).0, [false; 2]);
         assert_eq!(look_of(&Gameplay::from_text(&off.to_text())).0, [false; 2]);
+    }
+
+    #[test]
+    fn the_options_for_gamepad_menus_are_saved_and_read() {
+        let mut g = Gameplay::default();
+        assert_eq!(Gameplay::from_text(&g.to_text()), g);
+        for symbols in PadSymbols::ALL {
+            // None of the other values is a default.
+            g.gamepad_menus = GamepadMenus {
+                enabled: false,
+                repeat_delay: 0.45,
+                repeat_speed: 17.0,
+                free_pointer_speed: 1.3,
+                symbols,
+                swap_a_and_b: true,
+                hint_bar: false,
+            };
+            assert_eq!(Gameplay::load(Some(&g.to_text()), false), g);
+        }
+        // A file from before these options has the defaults.
+        let old = Gameplay::from_text("smart_camera 0\n");
+        assert_eq!(old.gamepad_menus, GamepadMenus::default());
+    }
+
+    #[test]
+    fn odd_values_for_gamepad_menus_stay_within_the_limits() {
+        let read = |text: &str| Gameplay::from_text(text).gamepad_menus;
+        let low = read(
+            "gamepad_menu_repeat_delay -4\ngamepad_menu_repeat_speed 0\ngamepad_menu_pointer_speed 0\n",
+        );
+        let high = read(
+            "gamepad_menu_repeat_delay 90\ngamepad_menu_repeat_speed 900\ngamepad_menu_pointer_speed 55\n",
+        );
+        let numbers = |m: GamepadMenus| (m.repeat_delay, m.repeat_speed, m.free_pointer_speed);
+        assert_eq!(numbers(low), (0.1, 2.0, 0.2));
+        assert_eq!(numbers(high), (1.0, 30.0, 2.0));
+        let nonsense = read(
+            "gamepad_menu_focus maybe\ngamepad_menu_repeat_delay NaN\ngamepad_menu_repeat_speed inf\ngamepad_menu_pointer_speed fast\ngamepad_menu_symbols atari\ngamepad_menu_swap_a_b 7\ngamepad_menu_hints\n",
+        );
+        assert_eq!(nonsense, GamepadMenus::default());
+        assert_eq!(
+            read("gamepad_menu_symbols Steam_Deck\n").symbols,
+            PadSymbols::SteamDeck
+        );
+        // A value out of range is not written either.
+        let mut g = Gameplay::default();
+        g.gamepad_menus.repeat_delay = 40.0;
+        assert_eq!(read(&g.to_text()).repeat_delay, 1.0);
     }
 
     #[test]

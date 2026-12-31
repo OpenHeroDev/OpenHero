@@ -1464,6 +1464,7 @@ fn build_feature_page(
         FeatureCategory::VisualEffects => build_visual_effects_page(parent, ctx, snap),
         FeatureCategory::Interface => build_interface_page(parent, ctx, snap),
         FeatureCategory::Gamepad => build_gamepad_page(parent, ctx, snap),
+        FeatureCategory::GamepadMenus => build_gamepad_menus_page(parent, ctx, snap),
         // The content pane draws the menu bar's own page.
         FeatureCategory::Menubar => {}
     }
@@ -1985,6 +1986,109 @@ fn build_gamepad_page(
                 true,
             );
             draw_slider(r, ctx, snap, "Gamepad Dead Zone", SliderId::DeadZone, true);
+        });
+    });
+}
+
+/// A control in a column of its own, with its description under it.
+fn described(
+    grid: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    text: &str,
+    control: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    grid.spawn(Node {
+        width: Val::Percent(100.0),
+        min_width: Val::Px(0.0),
+        flex_direction: FlexDirection::Column,
+        row_gap: ctx.px(3.0),
+        flex_shrink: 0.0,
+        ..default()
+    })
+    .with_children(|cell| {
+        control(cell);
+        note(cell, ctx, text);
+    });
+}
+
+/// How menus and windows work with a gamepad.
+fn build_gamepad_menus_page(
+    parent: &mut ChildSpawnerCommands,
+    ctx: &DrawCtx,
+    snap: &PreferencesSnapshot,
+) {
+    section_card(parent, ctx, "MENUS ON A GAMEPAD", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "Use Windows With the Gamepad",
+                    BoolId::MenuFocus,
+                    true,
+                    "The gamepad moves a marker from button to button in the open window. While this is off, the gamepad keeps controlling your character when a window opens, and holding Start does not open the ring of windows. The Escape menu, Preferences, the defeat window, character select and the character creator always work with a gamepad, so you can turn this on again.",
+                ),
+                (
+                    "Swap A and B",
+                    BoolId::MenuSwapAAndB,
+                    true,
+                    "In menus, the B button selects and the A button goes back. On a PlayStation gamepad, the Circle button selects and the Cross button goes back. The buttons keep their use in combat.",
+                ),
+            ],
+        );
+    });
+    section_card(parent, ctx, "D-PAD AND POINTER", |card| {
+        control_row(card, ctx, |r| {
+            for (label, id, text) in [
+                (
+                    "Repeat Delay",
+                    SliderId::MenuRepeatDelay,
+                    "This is how long you hold the D-pad before the marker starts to move by itself.",
+                ),
+                (
+                    "Repeat Speed",
+                    SliderId::MenuRepeatSpeed,
+                    "This is how many steps the marker moves in a second while you hold the D-pad.",
+                ),
+                (
+                    "Free Pointer Speed",
+                    SliderId::MenuPointerSpeed,
+                    "Click the right stick in a window to move a pointer with that stick. At 100%, the pointer crosses the height of the screen in one second.",
+                ),
+            ] {
+                described(r, ctx, text, |cell| {
+                    draw_slider(cell, ctx, snap, label, id, true);
+                });
+            }
+        });
+    });
+    section_card(parent, ctx, "BUTTON HINTS", |card| {
+        control_row(card, ctx, |r| {
+            described(
+                r,
+                ctx,
+                "This sets which gamepad's button symbols the game shows. Automatic shows the symbols of the gamepad you used last.",
+                |cell| {
+                    draw_dropdown(
+                        cell,
+                        ctx,
+                        snap,
+                        "Button Symbols",
+                        DropdownId::MenuSymbols,
+                        true,
+                    );
+                },
+            );
+            described(
+                r,
+                ctx,
+                "A bar at the bottom of the screen shows what each button does in the open window. You see it only while you use a gamepad.",
+                |cell| {
+                    let on = get_bool(snap, &BoolId::MenuHintBar);
+                    draw_checkbox(cell, ctx, "Show Hint Bar", on, BoolId::MenuHintBar, true);
+                },
+            );
         });
     });
 }

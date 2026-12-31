@@ -338,6 +338,9 @@ first:
   frame is in.
 - **Action Style:** the presets and extra rules of the Action style, and its
   controls and display.
+- **Gamepad Menus:** how windows work with a gamepad. You can set the repeat speed
+  of the D-pad, the speed of the free pointer, the button symbols and the hint bar.
+  You can also swap A and B, or turn the feature off.
 - **Lightsaber Effects:** lightsaber marks, blaster marks, the smear behind a fast
   swing, rounded blades and dismemberment.
 - **Visual Effects:** grass that bends or can be cut, foam along the shore, more

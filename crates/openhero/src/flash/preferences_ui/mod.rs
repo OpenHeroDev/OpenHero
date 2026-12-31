@@ -30,7 +30,10 @@ use viewer::display::Display;
 
 use crate::Game;
 use crate::addon_runtime::{AddonCatalog, AddonRescanRequest, AddonToggleRequest};
-use crate::menu_focus::{Layer, MenuAct, MenuHand, MenuTarget, OpenWindow, TargetId, WindowTraits};
+use crate::menu_focus::{
+    Layer, MenuAct, MenuFocusSettings, MenuHand, MenuTarget, OpenWindow, Symbols, TargetId,
+    WindowTraits,
+};
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::flytext_ui::FlytextState;
@@ -114,6 +117,60 @@ fn focus_after_turn(focused: &str, tab: PrefsTab, sidebar: &SidebarItem) -> Opti
         "tabs" => Some(tab_target_id(tab)),
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// The options of the Gamepad Menus page, as the shared menu focus reads them
+// ---------------------------------------------------------------------------
+
+/// The saved options as the menu focus reads them.
+pub(crate) fn menu_focus_settings(saved: &opts::GamepadMenus) -> MenuFocusSettings {
+    MenuFocusSettings {
+        enabled: saved.enabled,
+        repeat_delay: saved.repeat_delay,
+        repeat_speed: saved.repeat_speed,
+        free_pointer_speed: saved.free_pointer_speed,
+        symbols: match saved.symbols {
+            opts::PadSymbols::Automatic => Symbols::Automatic,
+            opts::PadSymbols::Xbox => Symbols::Xbox,
+            opts::PadSymbols::PlayStation => Symbols::PlayStation,
+            opts::PadSymbols::Nintendo => Symbols::Nintendo,
+            opts::PadSymbols::SteamDeck => Symbols::SteamDeck,
+        },
+        swap_a_and_b: saved.swap_a_and_b,
+        hint_bar: saved.hint_bar,
+    }
+}
+
+/// The settings for the next frame. `needed` says that a screen is open which
+/// always works with a gamepad, so that nobody can lock themselves out.
+/// `held` says that A or B is down. The two trade places only after both are
+/// up, because a press has to end as the button it began as.
+fn next_menu_settings(
+    saved: &opts::GamepadMenus,
+    needed: bool,
+    held: bool,
+    now: &MenuFocusSettings,
+) -> MenuFocusSettings {
+    let mut next = menu_focus_settings(saved);
+    next.enabled |= needed;
+    if held {
+        next.swap_a_and_b = now.swap_a_and_b;
+    }
+    next
+}
+
+/// Whether a screen is open that works with a gamepad even while the menu
+/// focus is switched off. They lead to the option that switches it on again,
+/// and the game itself has no use for the gamepad on the others.
+fn needs_menu_focus(overlay: Option<&Overlay>) -> bool {
+    crate::charselect::active()
+        || crate::ccs::active()
+        || overlay.is_some_and(|o| {
+            o.windows.is_open(PREFERENCES_ID)
+                || o.windows.is_open(super::game_windows::ESCAPE_ID)
+                || o.death_window_open
+        })
 }
 
 static ADDONS_TAB_WANTED: AtomicBool = AtomicBool::new(false);
@@ -350,6 +407,9 @@ pub(super) enum BoolId {
     GodMode,
     Autoplay,
     UnlockAllAppearances,
+    MenuFocus,
+    MenuSwapAAndB,
+    MenuHintBar,
     Custom(String),
 }
 
@@ -380,6 +440,9 @@ pub(crate) enum SliderId {
     SubtitleScale,
     SubtitleBackground,
     FxLimit,
+    MenuRepeatDelay,
+    MenuRepeatSpeed,
+    MenuPointerSpeed,
     Custom(String),
 }
 
@@ -411,6 +474,7 @@ pub(crate) enum DropdownId {
     PlayerModel,
     SimPop,
     FxQuality,
+    MenuSymbols,
     Custom(String),
 }
 
@@ -483,6 +547,25 @@ pub(super) struct PrefsEnv<'w, 's> {
     /// The gamepads themselves, for a capture of their buttons only.
     pub gamepads: Query<'w, 's, &'static Gamepad>,
     pub rust_frames: ResMut<'w, RustWindowFrames>,
+    pub menu_settings: Option<ResMut<'w, MenuFocusSettings>>,
+}
+
+impl PrefsEnv<'_, '_> {
+    /// Gives the menu focus the player's options. This runs in every frame,
+    /// so it covers the start of the program, the Apply button and any other
+    /// code that changes the saved options.
+    fn sync_menu_settings(&mut self) {
+        let needed = needs_menu_focus(self.overlay.as_deref());
+        let held = self
+            .gamepads
+            .iter()
+            .any(|pad| pad.any_pressed([GamepadButton::South, GamepadButton::East]));
+        if let Some(settings) = self.menu_settings.as_mut() {
+            let saved = &self.game.menu.gameplay.gamepad_menus;
+            let next = next_menu_settings(saved, needed, held, settings);
+            settings.set_if_neq(next);
+        }
+    }
 }
 
 #[derive(SystemParam)]
@@ -574,6 +657,7 @@ fn has_to_close(
 /// Bevy system that synchronizes Preferences state, handles all UI interactions,
 /// and rebuilds the docked Preferences panel only when state or layout changes.
 pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQueries) {
+    env.sync_menu_settings();
     let Some(mut overlay) = env.overlay.take() else {
         return;
     };
@@ -1451,6 +1535,9 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::GodMode => gp.god_mode,
         BoolId::Autoplay => gp.autoplay,
         BoolId::UnlockAllAppearances => gp.unlock_all_appearances,
+        BoolId::MenuFocus => gp.gamepad_menus.enabled,
+        BoolId::MenuSwapAAndB => gp.gamepad_menus.swap_a_and_b,
+        BoolId::MenuHintBar => gp.gamepad_menus.hint_bar,
         BoolId::Custom(key) => matches!(
             s.custom_values.get(key),
             Some(OptionControlKind::Bool {
@@ -1562,6 +1649,9 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::GodMode => s.gameplay.god_mode = next,
         BoolId::Autoplay => s.gameplay.autoplay = next,
         BoolId::UnlockAllAppearances => s.gameplay.unlock_all_appearances = next,
+        BoolId::MenuFocus => s.gameplay.gamepad_menus.enabled = next,
+        BoolId::MenuSwapAAndB => s.gameplay.gamepad_menus.swap_a_and_b = next,
+        BoolId::MenuHintBar => s.gameplay.gamepad_menus.hint_bar = next,
         BoolId::Custom(key) => {
             if let Some(OptionControlKind::Bool { current_val, .. }) = s.custom_values.get_mut(key)
             {
@@ -1621,6 +1711,9 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
         SliderId::SubtitleScale => (0.8, 1.6, 0.05),
         SliderId::SubtitleBackground => (0.0, 0.8, 0.05),
         SliderId::FxLimit => (5.0, 50.0, 1.0),
+        SliderId::MenuRepeatDelay => (opts::MENU_REPEAT_DELAY.0, opts::MENU_REPEAT_DELAY.1, 0.05),
+        SliderId::MenuRepeatSpeed => (opts::MENU_REPEAT_SPEED.0, opts::MENU_REPEAT_SPEED.1, 1.0),
+        SliderId::MenuPointerSpeed => (opts::MENU_POINTER_SPEED.0, opts::MENU_POINTER_SPEED.1, 0.1),
         SliderId::Custom(key) => {
             if let Some(OptionControlKind::Float {
                 min_val,
@@ -1666,6 +1759,9 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::SubtitleScale => s.subtitle.scale,
         SliderId::SubtitleBackground => s.subtitle.background,
         SliderId::FxLimit => gp.fx_limit as f32,
+        SliderId::MenuRepeatDelay => gp.gamepad_menus.repeat_delay,
+        SliderId::MenuRepeatSpeed => gp.gamepad_menus.repeat_speed,
+        SliderId::MenuPointerSpeed => gp.gamepad_menus.free_pointer_speed,
         SliderId::Custom(key) => match s.custom_values.get(key) {
             Some(OptionControlKind::Float { current_val, .. }) => *current_val as f32,
             _ => 0.0,
@@ -1705,11 +1801,14 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         SliderId::ActionReticleOpacity
         | SliderId::HudScale
         | SliderId::FlytextScale
+        | SliderId::MenuPointerSpeed
         | SliderId::UpscaleSharpness => {
             format!("{}%", (val * 100.0).round() as i32)
         }
         SliderId::SubtitleBackground => format!("{}%", (val * 100.0).round() as i32),
         SliderId::FxLimit => format!("{}", val.round() as i32),
+        SliderId::MenuRepeatDelay => format!("{val:.2} seconds"),
+        SliderId::MenuRepeatSpeed => format!("{} per second", val.round() as i32),
         _ => format!("{val:.2}"),
     }
 }
@@ -1776,6 +1875,17 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         SliderId::SubtitleScale => s.subtitle.scale = (v * 100.0).round() / 100.0,
         SliderId::SubtitleBackground => s.subtitle.background = (v * 100.0).round() / 100.0,
         SliderId::FxLimit => s.gameplay.fx_limit = (v.round() as i32).clamp(5, 50),
+        SliderId::MenuRepeatDelay => {
+            s.gameplay.gamepad_menus.repeat_delay = opts::menu_number(v, opts::MENU_REPEAT_DELAY);
+        }
+        SliderId::MenuRepeatSpeed => {
+            s.gameplay.gamepad_menus.repeat_speed =
+                opts::menu_number(v.round(), opts::MENU_REPEAT_SPEED);
+        }
+        SliderId::MenuPointerSpeed => {
+            s.gameplay.gamepad_menus.free_pointer_speed =
+                opts::menu_number(v, opts::MENU_POINTER_SPEED);
+        }
         SliderId::Custom(key) => {
             if let Some(OptionControlKind::Float { current_val, .. }) = s.custom_values.get_mut(key)
             {
@@ -2049,6 +2159,14 @@ pub(super) fn dropdown_options(
             ];
             (gp.fx_quality.min(4), items)
         }
+        DropdownId::MenuSymbols => {
+            let now = gp.gamepad_menus.symbols;
+            let all = opts::PadSymbols::ALL;
+            (
+                all.iter().position(|s| *s == now).unwrap_or(0),
+                all.iter().map(|s| s.name().to_string()).collect(),
+            )
+        }
         DropdownId::Custom(key) => {
             if let Some(OptionControlKind::Enum {
                 current_val, items, ..
@@ -2200,6 +2318,11 @@ fn select_dropdown(
         DropdownId::FxQuality => {
             s.gameplay.fx_quality = idx.min(4);
         }
+        DropdownId::MenuSymbols => {
+            if let Some(symbols) = opts::PadSymbols::ALL.get(idx) {
+                s.gameplay.gamepad_menus.symbols = *symbols;
+            }
+        }
         DropdownId::Custom(key) => {
             if let Some(OptionControlKind::Enum {
                 current_val, items, ..
@@ -2244,6 +2367,56 @@ mod tests {
             has_to_close(false, Some(true), true, &quiet),
             "no interface"
         );
+    }
+
+    #[test]
+    fn the_saved_options_reach_the_menu_focus() {
+        // Both sides have the same defaults.
+        let saved = opts::GamepadMenus::default();
+        assert_eq!(menu_focus_settings(&saved), MenuFocusSettings::default());
+        for (symbols, shown) in [
+            (opts::PadSymbols::Automatic, Symbols::Automatic),
+            (opts::PadSymbols::Xbox, Symbols::Xbox),
+            (opts::PadSymbols::PlayStation, Symbols::PlayStation),
+            (opts::PadSymbols::Nintendo, Symbols::Nintendo),
+            (opts::PadSymbols::SteamDeck, Symbols::SteamDeck),
+        ] {
+            let saved = opts::GamepadMenus {
+                enabled: false,
+                repeat_delay: 0.5,
+                repeat_speed: 20.0,
+                free_pointer_speed: 1.5,
+                symbols,
+                swap_a_and_b: true,
+                hint_bar: false,
+            };
+            let expected = MenuFocusSettings {
+                enabled: false,
+                repeat_delay: 0.5,
+                repeat_speed: 20.0,
+                free_pointer_speed: 1.5,
+                symbols: shown,
+                swap_a_and_b: true,
+                hint_bar: false,
+            };
+            assert_eq!(menu_focus_settings(&saved), expected);
+        }
+    }
+
+    #[test]
+    fn switching_the_menu_focus_off_locks_nobody_out() {
+        let now = MenuFocusSettings::default();
+        let off = opts::GamepadMenus {
+            enabled: false,
+            swap_a_and_b: true,
+            ..Default::default()
+        };
+        // Preferences, the Escape menu and the like keep it.
+        assert!(next_menu_settings(&off, true, false, &now).enabled);
+        assert!(!next_menu_settings(&off, false, false, &now).enabled);
+        // A and B trade places once both are up.
+        assert!(!next_menu_settings(&off, true, true, &now).swap_a_and_b);
+        assert!(next_menu_settings(&off, true, false, &now).swap_a_and_b);
     }
 
     #[test]

@@ -104,10 +104,11 @@ pub(crate) enum FeatureCategory {
     Interface,
     Menubar,
     Gamepad,
+    GamepadMenus,
 }
 
 impl FeatureCategory {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Combat,
         Self::Camera,
         Self::TacticalStyle,
@@ -117,6 +118,7 @@ impl FeatureCategory {
         Self::Interface,
         Self::Menubar,
         Self::Gamepad,
+        Self::GamepadMenus,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -130,6 +132,7 @@ impl FeatureCategory {
             Self::Interface => "INTERFACE",
             Self::Menubar => "MENUBAR",
             Self::Gamepad => "GAMEPAD",
+            Self::GamepadMenus => "GAMEPAD MENUS",
         }
     }
 }
@@ -712,6 +715,7 @@ impl PreferencesDraft {
                 self.draft.pad_profile.look_speed = def_pad.look_speed;
                 self.draft.pad_profile.dead_zone = def_pad.dead_zone;
             }
+            FeatureCategory::GamepadMenus => gp.gamepad_menus = def.gamepad_menus,
         }
     }
 
@@ -1997,6 +2001,10 @@ mod tests {
                 at(FeatureCategory::VisualEffects),
                 at(FeatureCategory::LightsaberEffects) + 1
             );
+            assert_eq!(
+                at(FeatureCategory::GamepadMenus),
+                at(FeatureCategory::Gamepad) + 1
+            );
             assert_eq!(items.last(), Some(&SidebarItem::AddonsInstalled));
             // OpenHero's own pages, the one addon page, and the addons.
             let own = FeatureCategory::ALL.len();
@@ -2129,6 +2137,94 @@ mod tests {
 
         let combo = capture_key_binding(KeyCode::Digit1, true, false, true).unwrap();
         assert_eq!(combo.source, Source::Key("Ctrl+Shift+Digit1".to_string()));
+    }
+
+    #[test]
+    fn the_gamepad_menus_page_changes_and_resets_only_its_own_options() {
+        use super::super::{
+            BoolId, DropdownId, SliderId, dropdown_options, format_slider, get_bool, get_slider,
+            select_dropdown, set_slider, step_slider, toggle_bool,
+        };
+        let kind = KeyBindProfileKind::Gamepad;
+        with_settings("gamepad_menus", |_| {
+            let mut draft = draft_of(&crate::config::new_game(false));
+            let was = draft.draft.gameplay;
+            assert_eq!(was.gamepad_menus, opts::GamepadMenus::default());
+            for id in [
+                BoolId::MenuFocus,
+                BoolId::MenuSwapAAndB,
+                BoolId::MenuHintBar,
+            ] {
+                let before = get_bool(&draft.draft, &id);
+                toggle_bool(&mut draft.draft, &id);
+                assert_eq!(get_bool(&draft.draft, &id), !before, "{id:?}");
+            }
+            for (id, up, lowest, highest, text) in [
+                (SliderId::MenuRepeatDelay, 0.35, 0.1, 1.0, "1.00 seconds"),
+                (SliderId::MenuRepeatSpeed, 11.0, 2.0, 30.0, "30 per second"),
+                (SliderId::MenuPointerSpeed, 0.9, 0.2, 2.0, "200%"),
+            ] {
+                step_slider(&mut draft.draft, &id, 1.0);
+                let now = get_slider(&draft.draft, &id);
+                assert!((now - up).abs() < 1e-4, "{id:?}: {now}");
+                set_slider(&mut draft.draft, &id, -50.0);
+                assert_eq!(get_slider(&draft.draft, &id), lowest, "{id:?}");
+                set_slider(&mut draft.draft, &id, 500.0);
+                assert_eq!(get_slider(&draft.draft, &id), highest, "{id:?}");
+                assert_eq!(format_slider(&id, highest), text);
+            }
+            for (at, symbols) in opts::PadSymbols::ALL.into_iter().enumerate() {
+                select_dropdown(&mut draft.draft, &DropdownId::MenuSymbols, at, None);
+                assert_eq!(draft.draft.gameplay.gamepad_menus.symbols, symbols);
+                let (shown, names) = dropdown_options(&draft.draft, &DropdownId::MenuSymbols, None);
+                assert_eq!(names[shown], symbols.name());
+            }
+            draft.recompute_dirty();
+            assert!(draft.dirty);
+
+            // No other page resets them, and nothing else has changed.
+            let changed = draft.draft.gameplay.gamepad_menus;
+            let page = SidebarItem::Feature(FeatureCategory::GamepadMenus);
+            for tab in PrefsTab::ALL {
+                for other in sidebar_items(tab, &[]).iter().filter(|i| **i != page) {
+                    draft.reset_page(other, kind);
+                    assert_eq!(draft.draft.gameplay.gamepad_menus, changed, "{other:?}");
+                }
+            }
+            let mut expected = draft.draft.gameplay;
+            expected.gamepad_menus = was.gamepad_menus;
+            draft.reset_page(&page, kind);
+            assert_eq!(draft.draft.gameplay, expected);
+        });
+    }
+
+    #[test]
+    fn every_window_action_has_one_key_binding_row() {
+        let rows = keybind_rows(KeyBindCategory::TargetingInterface);
+        for action in [
+            Action::CharacterSheet,
+            Action::Abilities,
+            Action::MissionLog,
+            Action::Companions,
+            Action::Mail,
+            Action::Codex,
+            Action::Collections,
+            Action::CrewSkills,
+            Action::Preferences,
+            Action::WindowRing,
+        ] {
+            let mine: Vec<_> = rows.iter().filter(|r| r.kb_action == action).collect();
+            assert_eq!(mine.len(), 1, "{action:?}");
+            for style in CombatStyle::ALL {
+                for kind in KeyBindProfileKind::ALL {
+                    assert_eq!(mine[0].action_for(kind, style), action);
+                }
+                // The player chooses the button, because no layout has one.
+                let (keys, pad) = opts::defaults(style);
+                assert!(!pad.has_action(action), "{style:?} {action:?}");
+                assert!(!keys.has_action(action), "{style:?} {action:?}");
+            }
+        }
     }
 
     #[test]

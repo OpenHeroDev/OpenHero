@@ -24,15 +24,17 @@ shadows evenly and is on by default. SWTOR's own filter leaves grain there, and
 turning the option off brings that look back. The distances and amounts behind each choice are
 OpenHero's own, because the game's numbers are not known.
 
-The first time character select opens, a window asks which look you want.
-**Retail** turns on Rounded Lightsaber Blades and Rounded Blaster Bolts. It turns
-off Bending Grass, Cuttable Grass, Shoreline Foam, More Effect Lights, Blaster Bolt
-Lights, Lightsaber Smear, the lightsaber marks, Blaster Marks, Blaster Hit Jolts and
-Dismemberment. **Enhanced** turns on all twelve of these options, and it can lower
-the frame rate. A player who already has a `gameplay.txt` can also choose "Keep my
-current settings". The window changes no other option. It comes back at every start
-until you choose. `gameplay.txt` then saves the line `look_choice 1`. If you delete
-that line while the game is closed, the window opens again at the next start.
+The first time character select opens, a window asks which look and which combat
+style you want. **Retail** turns on Rounded Lightsaber Blades and Rounded Blaster
+Bolts. It turns off Bending Grass, Cuttable Grass, Shoreline Foam, More Effect
+Lights, Blaster Bolt Lights, Lightsaber Smear, the lightsaber marks, Blaster Marks,
+Blaster Hit Jolts and Dismemberment. **Enhanced** turns on all twelve of these
+options, and it can lower the frame rate. A player who already has a `gameplay.txt`
+can also choose "Keep my current effects". The combat style is Classic, Tactical or
+Action, and `style.txt` saves it. The window changes no other option. It comes back
+at every start until you answer. `gameplay.txt` then saves the line `look_choice 1`.
+If you delete that line while the game is closed, the window opens again at the next
+start.
 
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
 options, the dismemberment options and Blaster Marks are on the Lightsaber Effects
@@ -178,6 +180,29 @@ Effects page. The upscaling options and Dynamic Resolution are on the Graphics p
 - **Damage From Enemies** does the same for every attack of an enemy on the
   player or the player's companions. `gameplay.txt` saves it as `enemy_damage`.
   It does not change damage from falls or harmful areas.
+
+## Gamepad menu settings
+
+The Gamepad Menus page of the Addons tab sets how menus and windows work with a
+gamepad. SWTOR does not have these options. `gameplay.txt` saves them under the
+names in this table. A number outside the range is moved to the nearest end of the
+range. A value that OpenHero cannot read is ignored, and the default is used.
+
+| Option | Name in `gameplay.txt` | Values | Default |
+|---|---|---|---|
+| Use Windows With the Gamepad | `gamepad_menu_focus` | 0 or 1 | 1 |
+| Swap A and B | `gamepad_menu_swap_a_b` | 0 or 1 | 0 |
+| Repeat Delay | `gamepad_menu_repeat_delay` | 0.1 to 1 seconds | 0.3 |
+| Repeat Speed | `gamepad_menu_repeat_speed` | 2 to 30 steps per second | 10 |
+| Free Pointer Speed | `gamepad_menu_pointer_speed` | 0.2 to 2 screen heights per second | 0.8 |
+| Button Symbols | `gamepad_menu_symbols` | `automatic`, `xbox`, `playstation`, `nintendo` or `steam_deck` | `automatic` |
+| Show Hint Bar | `gamepad_menu_hints` | 0 or 1 | 1 |
+
+While Use Windows With the Gamepad is off, the gamepad keeps controlling the
+character when a window opens, and holding Start does not open the ring of windows. The Escape menu, Preferences, the defeat window,
+character select and the character creator still work with a gamepad. A player
+without a mouse can therefore turn the option on again. Swap A and B takes effect
+as soon as neither of the two buttons is down.
 
 ## OpenHero's own options screen
 
@@ -332,6 +357,40 @@ environment variables, such as `OPENHERO_LAMP_LIGHT` and
 `OPENHERO_MUSIC_VOLUME` and `OPENHERO_LAMP_SHADOWS` still win over the file
 when they are set.
 
+## Controlling the running program
+
+`scripts/openhero-ctl.py` controls a game that was started with
+`OPENHERO_CONTROL_SOCKET=<path>`. These commands use the menus as a gamepad does:
+
+| Command | What it does |
+|---|---|
+| `pad-press <button> [--hold-ms <time>]` | Presses a button and lets it go, at once or after the given time. The longest time is 25,000 milliseconds. |
+| `pad-down <button>` | Presses a button and keeps it down. |
+| `pad-up <button>` | Lets a button go. |
+| `pad-stick <left or right> <x> <y> [--hold-ms <time>]` | Tilts a stick. Both numbers go from -1 to 1, and a positive `y` is up. With a time, the stick goes back to the centre afterwards. Without one, it stays tilted until the next `pad-stick`. |
+| `menu-focus` | Prints the state of the menus as JSON. |
+
+The buttons are `a`, `b`, `x`, `y`, `lb`, `rb`, `lt`, `rt`, `select`, `start`, `ls`,
+`rs`, `up`, `down`, `left` and `right`. The first of these commands adds a made-up
+gamepad to the game, so no real one has to be connected. Each command answers
+after the windows have reacted. The first press after the mouse was used only shows
+the focus.
+
+`menu-focus` gives these values. All places are in physical pixels.
+
+- `device` is `gamepad` or `mouse`, whichever was used last.
+- `has_pad` says whether the menus have the gamepad.
+- `shown` says whether the focus marker shows.
+- `waits_for_start` says whether combat took the gamepad from an open window. Start
+  gives it back.
+- `focus` holds the window and the target with the focus, and the target's `rect`.
+- `windows` lists the open windows, the highest first.
+- `top` names the highest window that takes the focus, and `targets` lists its parts.
+
+`press <action>` also opens windows. Its names for them are `map`, `inventory`,
+`character_sheet`, `abilities`, `mission_log`, `companions`, `mail`, `codex`,
+`collections`, `crew_skills`, `preferences` and `window_ring`.
+
 ## Environment variables
 
 Every run-time setting has an environment variable, so a check or a demo is
@@ -400,7 +459,7 @@ the preset, so a one-off change stays a prefix away.
 | `OPENHERO_DRAW_DISTANCE` | How far away placed props are drawn, in metres, in place of the View Distance setting. |
 | `OPENHERO_SHADOW_CASCADES` | The number of sun shadow cascades, from 1 to 4, in place of the saved setting. |
 | `OPENHERO_COLLECTIONS_UNLOCKED` | Every Collections item counts as collected by default. Set it to `0` to turn that off. |
-| `OPENHERO_CONTROL_SOCKET` | A socket path that lets `scripts/openhero-ctl.py` inspect and control the running program. |
+| `OPENHERO_CONTROL_SOCKET` | A socket path that lets `scripts/openhero-ctl.py` inspect and control the running program ([commands for menus](#controlling-the-running-program)). |
 | `OPENHERO_STORY` | Starts the game at the beginning of a class's story. The value is a class, such as `jedi_knight`. |
 | `OPENHERO_GOD_MODE` | `1` turns god mode on, in place of the saved setting. |
 | `OPENHERO_XP_RATE` | The experience multiplier, in place of the saved setting: `1x`, `2x` or `12x`, where `12x` is for class story missions. |

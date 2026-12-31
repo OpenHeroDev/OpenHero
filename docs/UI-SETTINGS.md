@@ -125,6 +125,26 @@ are greyed out when they would do nothing:
 - Upscaling Quality cannot be changed while Dynamic Resolution is on with
   FSR 1.0, because the resolution is then automatic.
 
+The settings for menus on a gamepad have no row in `ROWS` either. They are on the
+Gamepad Menus page of the Addons tab, and
+[`CONFIGURATION.md`](CONFIGURATION.md#gamepad-menu-settings) lists them. The older
+screen opens only while the game's interface is off, and the windows they are for
+do not exist then. For the same reason `ROWS` has no binding rows for the actions
+that open windows, such as Mail and Codex. The Preferences window has those ten rows
+on the Targeting & Interface page of the Key Bindings tab. No layout has a default
+key or button for them.
+
+`preferences_ui::menu_focus_settings` turns the saved settings into the
+`MenuFocusSettings` resource, which the menus read. The Preferences system calls it
+in every frame, also while its window is closed. The settings therefore reach the
+menus at the start of the program and after Apply or OK. Two rules apply there:
+
+- The menu focus stays on while Preferences, the Escape menu, the defeat window,
+  character select or the character creator is open, even if the player switched
+  it off. Nobody can lock themselves out of the option in this way.
+- A and B trade places only while neither is down. The press on Apply thus ends
+  as the button it began as.
+
 SWTOR's own Preferences window greys out an option by itself. Each option record
 can name other options and the values they must have. That window shows an Auto
 target as the number 0.
