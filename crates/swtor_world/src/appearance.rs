@@ -257,6 +257,14 @@ pub struct WeaponMeshes {
     /// The hue name in `fxhuecolors.tbl` for the bolts of the gun, or of the
     /// offhand gun when only that one has a colour.
     pub ranged_hue: Option<String>,
+    /// The `.fxspec` of the gun, and that of the offhand gun. It draws the
+    /// glowing and the moving parts of the gun. Its shots have effects of
+    /// their own.
+    pub ranged_fx_spec: Option<String>,
+    pub ranged_offhand_fx_spec: Option<String>,
+    /// The hue name for each gun's own effect.
+    pub ranged_fx_hue: Option<String>,
+    pub ranged_offhand_fx_hue: Option<String>,
     /// GOM `itmSoundType` for the mainhand melee weapon.
     pub melee_sound_type: Option<String>,
     /// GOM `itmSoundType` for the offhand melee weapon.
@@ -284,6 +292,10 @@ pub struct WeaponStow {
     pub rotation: [f32; 3],
     /// Its size there, 1 being the size in the hand.
     pub scale: [f32; 3],
+    /// The effect of its holster or scabbard and the bone that is worn on. A
+    /// body wears it as long as it has the weapon, also while the weapon is in
+    /// the hand.
+    pub worn_fx: Option<(String, String)>,
 }
 
 impl WeaponStow {
@@ -317,6 +329,11 @@ impl WeaponStow {
             offset: row.stowed_offset,
             rotation: row.stowed_rotation,
             scale: row.stowed_scale.map(|s| 1.0 + s),
+            worn_fx: if off_hand {
+                row.offhand_worn_fx.clone()
+            } else {
+                row.worn_fx.clone()
+            },
         })
     }
 
@@ -430,8 +447,12 @@ pub fn weapon_meshes_for_record(
         .then(|| melee_item.and_then(|item| saber_blade_colour(install, catalog, item)))
         .flatten();
     let melee_off_item = item_ref(inner, EQUIP_MELEE_OFFHAND);
-    let melee_offhand =
-        melee_off_item.and_then(|item| weapon_mesh_from_item(install, catalog, item));
+    // Some records put an item in the off hand that is not to be seen.
+    let offhand_mesh = |item: Option<u64>| {
+        let item = item.filter(|item| !weapon_is_unseen(install, catalog, *item))?;
+        weapon_mesh_from_item(install, catalog, item)
+    };
+    let melee_offhand = offhand_mesh(melee_off_item);
     let is_off_saber = melee_offhand
         .as_deref()
         .is_some_and(|path| path.contains("saber"));
@@ -458,10 +479,15 @@ pub fn weapon_meshes_for_record(
         ranged_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
     let ranged_offhand_sound_type =
         ranged_off_item.and_then(|item| weapon_sound_type_from_item(install, catalog, item));
-    let ranged_hue = [ranged_item, ranged_off_item]
-        .into_iter()
-        .flatten()
-        .find_map(|item| weapon_fx_from_item(install, catalog, item, false).1);
+    let gun_fx = |item: Option<u64>| {
+        item.map(|item| weapon_fx_from_item(install, catalog, item, false))
+            .unwrap_or_default()
+    };
+    let (ranged_fx_spec, ranged_fx_hue, _) = gun_fx(ranged_item);
+    let (ranged_offhand_fx_spec, ranged_offhand_fx_hue, _) = gun_fx(ranged_off_item);
+    let ranged_hue = ranged_fx_hue
+        .clone()
+        .or_else(|| ranged_offhand_fx_hue.clone());
     let stow = |item: Option<u64>, off_hand: bool| {
         weapon_stow_from_item(install, catalog, item?, off_hand)
     };
@@ -473,8 +499,7 @@ pub fn weapon_meshes_for_record(
         melee,
         melee_offhand,
         ranged: ranged_item.and_then(|item| weapon_mesh_from_item(install, catalog, item)),
-        ranged_offhand: ranged_off_item
-            .and_then(|item| weapon_mesh_from_item(install, catalog, item)),
+        ranged_offhand: offhand_mesh(ranged_off_item),
         blade,
         blade_offhand,
         melee_fx_spec,
@@ -484,6 +509,10 @@ pub fn weapon_meshes_for_record(
         melee_weapon_color,
         melee_offhand_weapon_color,
         ranged_hue,
+        ranged_fx_spec,
+        ranged_offhand_fx_spec,
+        ranged_fx_hue,
+        ranged_offhand_fx_hue,
         melee_sound_type,
         melee_offhand_sound_type,
         ranged_sound_type,
@@ -514,38 +543,62 @@ pub fn weapon_sound_type_from_item(
     ipp.vo_sound_type_override.filter(|s| !s.trim().is_empty())
 }
 
-/// The blade colour a lightsaber item names. Checks the item's
-/// `itmAppColorBitIndex` against `saber_colour_by_name` when available, then
-/// falls back to the item's legacy colour enum (`ITEM_COLOUR`).
+/// The name of the weapon colour an item has itself: the colour written on the
+/// item, else the one its colour number stands for. `None` for an item without
+/// a colour of its own.
+fn item_weapon_colour(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    fields: &Fields,
+) -> Option<String> {
+    let mut number = None;
+    for field in &fields.fields {
+        match (field.id, &field.value) {
+            (fmt_swtor::gom::known::ITM_APP_COLOR_DEF_WEAPON_COLOR, Value::Str(s))
+                if !s.is_empty() =>
+            {
+                return Some(s.clone());
+            }
+            (ITEM_COLOUR, Value::Int(v) | Value::Enum(v)) => number = Some(*v),
+            _ => {}
+        }
+    }
+    weapon_colour_name(install, catalog, number?)
+}
+
+/// The name in `fxhuecolors.tbl` of a colour number. The numbers count the rows
+/// of `itmAppearanceColorsPrototype` from 1. Row 1 stands for no colour, and
+/// the rows of dyes have no weapon colour.
+fn weapon_colour_name(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    number: i64,
+) -> Option<String> {
+    use fmt_swtor::gom::outfits::AppColorsTable;
+    static TABLE: std::sync::OnceLock<AppColorsTable> = std::sync::OnceLock::new();
+    if TABLE.get().is_none()
+        && let Ok(fields) = catalog.fields_by_name(install, "itmAppearanceColorsPrototype")
+    {
+        let table = AppColorsTable::from_fields(&fields);
+        if !table.defs.is_empty() {
+            let _ = TABLE.set(table);
+        }
+    }
+    match TABLE.get() {
+        Some(table) => table.by_bit(number)?.weapon_color.clone(),
+        None => plain_colour_name(number).map(str::to_string),
+    }
+}
+
+/// The blade colour a lightsaber item names, from its hue's name.
 fn saber_blade_colour(
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
     item: u64,
 ) -> Option<[f32; 3]> {
     let (_, fields) = catalog.fields_and_name_by_id(install, item).ok()?;
-    if let Some(name) = fields
-        .fields
-        .iter()
-        .find_map(|field| match (field.id, &field.value) {
-            (fmt_swtor::gom::known::ITM_APP_COLOR_DEF_WEAPON_COLOR, Value::Str(s)) => {
-                Some(s.as_str())
-            }
-            _ => None,
-        })
-        && let Some(rgb) = saber_colour_from_name(name)
-    {
-        return Some(rgb);
-    }
-    let id = fields
-        .fields
-        .iter()
-        .find(|field| field.id == ITEM_COLOUR)
-        .and_then(|field| match field.value {
-            Value::Int(value) => Some(value),
-            Value::Enum(value) => Some(value),
-            _ => None,
-        })?;
-    saber_colour(id)
+    let name = item_weapon_colour(install, catalog, &fields)?;
+    saber_colour_from_name(&name).or_else(|| saber_colour_from_name(weapon_color_bucket(&name)))
 }
 
 /// Maps a GOM `itmAppColorDefWeaponColor` name (such as `"RED"`, `"BLUE"`,
@@ -554,46 +607,34 @@ fn saber_blade_colour(
 pub fn saber_colour_from_name(name: &str) -> Option<[f32; 3]> {
     let key = name.trim().to_ascii_uppercase();
     Some(match key.as_str() {
-        "CYAN" | "BLUE_CYAN" | "TEAL" => [0.25, 0.85, 1.0],
+        "CYAN" | "BLUE_CYAN" | "TEAL" | "LTBLUE" => [0.25, 0.85, 1.0],
         "RED" | "BLOOD_RED" | "CRIMSON" => [1.0, 0.15, 0.12],
         "BLUE" | "DERELICT_PURPLE_BLUE" | "FARMHAND_BLUE" => [0.25, 0.45, 1.0],
         "ORANGE" | "BURNT_ORANGE" | "COPPER" => [1.0, 0.5, 0.12],
         "YELLOW" | "GOLD" | "AMBER" => [1.0, 0.85, 0.2],
         "GREEN" | "MINT_GREEN" | "VIRIDIAN" => [0.2, 0.9, 0.3],
         "PURPLE" | "VIOLET" | "AMETHYST" => [0.65, 0.3, 1.0],
-        "MAGENTA" | "PINK" | "HOT_PINK" => [1.0, 0.25, 0.75],
+        "MAGENTA" | "PINK" | "HOT_PINK" | "LTRED" => [1.0, 0.25, 0.75],
         "WHITE" | "SILVER" => [0.95, 0.97, 1.0],
         "BLACK" | "BLACK_CORE" => [0.15, 0.15, 0.18],
         _ => return None,
     })
 }
 
-/// The game's saber colour for a colour id. The ids for red, blue, orange,
-/// yellow, green and purple come from items whose names state the colour.
-/// No named item in this install uses id 1, so it is taken as cyan.
-fn saber_colour(id: i64) -> Option<[f32; 3]> {
-    Some(match id {
-        1 => [0.25, 0.85, 1.0],
-        2 => [1.0, 0.15, 0.12],
-        3 => [0.25, 0.45, 1.0],
-        4 => [1.0, 0.5, 0.12],
-        5 => [1.0, 0.85, 0.2],
-        6 => [0.2, 0.9, 0.3],
-        7 => [0.65, 0.3, 1.0],
-        _ => return None,
-    })
-}
-
-/// Maps a legacy `ITEM_COLOUR` id (`1..=7`) to its `fxhuecolors.tbl` hue name.
-fn legacy_hue_name(id: i64) -> Option<&'static str> {
-    Some(match id {
-        1 => "CYAN",
+/// The hue names of the first colour numbers, for an install whose colour
+/// table cannot be read.
+fn plain_colour_name(number: i64) -> Option<&'static str> {
+    Some(match number {
         2 => "RED",
         3 => "BLUE",
         4 => "ORANGE",
         5 => "YELLOW",
         6 => "GREEN",
         7 => "PURPLE",
+        8 => "WHITE",
+        9 => "LTBLUE",
+        10 => "LTRED",
+        11 => "BLACK",
         _ => return None,
     })
 }
@@ -680,27 +721,7 @@ pub fn weapon_fx_from_item(
     .find(|name| fx_file_exists(install, name))
     .or_else(|| is_saber.then(|| "all_lightsaber_dynamic".to_string()));
 
-    let hue_name = fields
-        .fields
-        .iter()
-        .find_map(|field| match (field.id, &field.value) {
-            (fmt_swtor::gom::known::ITM_APP_COLOR_DEF_WEAPON_COLOR, Value::Str(s))
-                if !s.is_empty() =>
-            {
-                Some(s.clone())
-            }
-            _ => None,
-        })
-        .or_else(|| {
-            fields
-                .fields
-                .iter()
-                .find(|field| field.id == ITEM_COLOUR)
-                .and_then(|field| match field.value {
-                    Value::Int(v) | Value::Enum(v) => legacy_hue_name(v).map(str::to_string),
-                    _ => None,
-                })
-        })
+    let hue_name = item_weapon_colour(install, catalog, &fields)
         .or_else(|| row.and_then(|r| r.default_color.clone()))
         .or_else(|| ipp.and_then(|i| i.fx_default_color));
 
@@ -810,9 +831,37 @@ pub fn weapon_mesh_of_spec(install: &tor_vfs::Install, spec: &str) -> Option<Str
         .find(|path| install.locate(path).is_some())
 }
 
-/// The mesh path an item names, if the install has it. The item's
-/// `cbtWeaponAppearanceSpec` field is tried first; only when that is absent
-/// or missing from the install are the item's remaining string fields tried.
+/// Whether an item's row in the weapon appearance table says that it has no
+/// model, as the row of `itm.npc.invisible.saber_blue` does.
+fn weapon_is_unseen(install: &tor_vfs::Install, catalog: &PrototypeCatalog, item: u64) -> bool {
+    let row = || {
+        let (_, fields) = catalog.fields_and_name_by_id(install, item).ok()?;
+        let spec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields).weapon_appearance_spec?;
+        catalog.weapon_row(install, &spec)
+    };
+    row().is_some_and(names_no_model)
+}
+
+fn names_no_model(row: &fmt_swtor::gom::outfits::WeaponAppearanceEntry) -> bool {
+    row.model
+        .as_deref()
+        .is_some_and(|model| model.trim().eq_ignore_ascii_case("none"))
+}
+
+/// The install path of the model a row of the weapon appearance table names.
+fn row_model_path(row: &fmt_swtor::gom::outfits::WeaponAppearanceEntry) -> Option<String> {
+    let model = row.model.as_deref()?.trim().replace('\\', "/");
+    let model = model.trim_start_matches('/').to_ascii_lowercase();
+    let model = model.strip_prefix("resources/").unwrap_or(&model);
+    model
+        .ends_with(".gr2")
+        .then(|| format!("/resources/{model}"))
+}
+
+/// The mesh path an item names, if the install has it. The model in the
+/// item's row of the weapon appearance table (`cbtWeaponAppearanceSpec`) comes
+/// first, then the model that has the row's own name. Only when neither is in
+/// the install are the item's remaining string fields tried.
 pub fn weapon_mesh_from_item(
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
@@ -820,9 +869,12 @@ pub fn weapon_mesh_from_item(
 ) -> Option<String> {
     let (_, fields) = catalog.fields_and_name_by_id(install, item).ok()?;
     let rec = fmt_swtor::gom::known::ItemRecord::from_fields(&fields);
-    if let Some(path) = rec
-        .weapon_appearance_spec
-        .and_then(|spec| weapon_mesh_of_spec(install, &spec))
+    if let Some(spec) = rec.weapon_appearance_spec
+        && let Some(path) = catalog
+            .weapon_row(install, &spec)
+            .and_then(row_model_path)
+            .filter(|path| install.locate(path).is_some())
+            .or_else(|| weapon_mesh_of_spec(install, &spec))
     {
         return Some(path);
     }
@@ -1829,11 +1881,72 @@ mod tests {
     }
 
     #[test]
-    fn a_sabers_colour_id_maps_to_a_blade_colour() {
-        assert_eq!(saber_colour(2), Some([1.0, 0.15, 0.12]));
-        assert_eq!(saber_colour(6), Some([0.2, 0.9, 0.3]));
-        assert_eq!(saber_colour(0), None);
-        assert_eq!(saber_colour(8), None);
+    fn a_plain_colour_number_has_a_hue_and_a_blade_colour() {
+        // 1 stands for no colour.
+        assert_eq!(plain_colour_name(1), None);
+        assert_eq!(plain_colour_name(2), Some("RED"));
+        assert_eq!(plain_colour_name(8), Some("WHITE"));
+        assert_eq!(plain_colour_name(9), Some("LTBLUE"));
+        for number in 2..=11 {
+            let name = plain_colour_name(number).expect("a name");
+            assert!(saber_colour_from_name(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn live_weapon_items_have_their_colour_and_their_model() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let catalog = PrototypeCatalog::with_abilities(&install);
+        let item = |name: &str| catalog.id_by_name(&install, name).expect(name);
+        for (name, hue) in [
+            ("itm.npc.saber.high10.v01_cyan", "LTBLUE"),
+            ("itm.npc.saber.high10.v02_black", "BLACK"),
+        ] {
+            let (_, colour, _) = weapon_fx_from_item(&install, &catalog, item(name), true);
+            assert_eq!(colour.as_deref(), Some(hue), "{name}");
+            assert!(
+                saber_blade_colour(&install, &catalog, item(name)).is_some(),
+                "{name}"
+            );
+        }
+        let unseen = |name: &str| weapon_is_unseen(&install, &catalog, item(name));
+        assert!(unseen("itm.npc.invisible.saber_blue_offhand"));
+        assert!(!unseen("itm.npc.saber.high10.v01_cyan"));
+    }
+
+    #[test]
+    fn a_weapons_row_names_its_model() {
+        let row = |model: &str| fmt_swtor::gom::outfits::WeaponAppearanceEntry {
+            model: Some(model.into()),
+            ..Default::default()
+        };
+        let staff = row("\\art\\dynamic\\weapon\\model\\Electrostaff_low01_a01_v01.gr2");
+        assert_eq!(
+            row_model_path(&staff).as_deref(),
+            Some("/resources/art/dynamic/weapon/model/electrostaff_low01_a01_v01.gr2")
+        );
+        assert!(!names_no_model(&staff));
+        assert_eq!(row_model_path(&row("none")), None);
+        assert!(names_no_model(&row("none")));
+        // A row without the field does not say that there is no model.
+        assert!(!names_no_model(&Default::default()));
+    }
+
+    #[test]
+    fn each_hand_has_its_own_holster_effect() {
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        let row = fmt_swtor::gom::outfits::WeaponAppearanceEntry {
+            bone_name: Some("socket_pistol".into()),
+            worn_fx: pair("right_holster", "socket_pistol_right"),
+            offhand_worn_fx: pair("left_holster", "socket_pistol_left"),
+            ..Default::default()
+        };
+        let worn = |off_hand| WeaponStow::from_row(&row, off_hand).and_then(|s| s.worn_fx);
+        assert_eq!(worn(false), row.worn_fx);
+        assert_eq!(worn(true), row.offhand_worn_fx);
     }
 
     #[test]

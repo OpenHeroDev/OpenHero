@@ -61,6 +61,12 @@ pub const ITM_STOWED_OFFSET: u64 = 0x4000_0005_de89_74c3;
 pub const ITM_STOWED_ROTATION: u64 = 0x4000_0005_de89_74c4;
 pub const ITM_STOWED_SCALE: u64 = 0x4000_0005_de89_74c5;
 pub const ITM_OFFHAND_BONE_NAME: u64 = 0x4000_0043_1189_3f20;
+/// The effect a body wears while it has the weapon equipped, such as a holster,
+/// and the bone it goes on. The main hand and the off hand have their own.
+pub const ITM_WORN_FX_SPEC: u64 = 0x4000_0043_71d8_8d25;
+pub const ITM_WORN_FX_BONE: u64 = 0x4000_0043_71d8_8d27;
+pub const ITM_OFFHAND_WORN_FX_SPEC: u64 = 0x4000_0043_71d8_8d2a;
+pub const ITM_OFFHAND_WORN_FX_BONE: u64 = 0x4000_0043_71d8_8d28;
 pub const ITM_DYNAMIC_DATA: u64 = 0x4000_0005_de89_74ca;
 pub const ITM_COMBAT_STANCE: u64 = 0x4000_0005_f197_9f14;
 
@@ -425,28 +431,16 @@ impl AppColorsTable {
     }
 
     /// Look up a colour definition by an item's `ITM_APP_COLOR_BIT_INDEX`.
-    /// Checks the explicit `bit_index` map first, then falls back to positional
-    /// lookup (`defs.get(bit_index)` and `defs.get(bit_index - 1)`) for rows that
-    /// omit `itmAppColorBitIndex`.
+    /// A row that has an index of its own is found by it. No row in the shipped
+    /// table has one, and an item's index is then the number of its row,
+    /// counted from 1. Crystals and dyes count the same way: a red crystal has
+    /// 2, and the second row is red.
     pub fn by_bit(&self, bit_index: i64) -> Option<&AppColorDef> {
         if let Some(&idx) = self.by_bit_index.get(&bit_index) {
             return self.defs.get(idx);
         }
-        if bit_index >= 0 {
-            let u = bit_index as usize;
-            if let Some(def) = self.defs.get(u)
-                && def.bit_index.is_none_or(|b| b == bit_index)
-            {
-                return Some(def);
-            }
-            if u > 0
-                && let Some(def) = self.defs.get(u - 1)
-                && def.bit_index.is_none_or(|b| b == bit_index)
-            {
-                return Some(def);
-            }
-        }
-        None
+        let row = usize::try_from(bit_index).ok()?.checked_sub(1)?;
+        self.defs.get(row).filter(|def| def.bit_index.is_none())
     }
 
     /// Look up a colour definition by `itmAppColorId` / `itmAppColorsDefsById`.
@@ -493,6 +487,11 @@ pub struct WeaponAppearanceEntry {
     pub stowed_scale: [f32; 3],
     pub default_color: Option<String>,
     pub combat_stance: Option<String>,
+    /// The effect of a holster or a scabbard and the bone it is worn on, for a
+    /// weapon in the main hand.
+    pub worn_fx: Option<(String, String)>,
+    /// The same for a weapon in the off hand.
+    pub offhand_worn_fx: Option<(String, String)>,
 }
 
 /// Parse `itmAppearanceDatatable` keyed by `cbtWeaponAppearanceSpec` string.
@@ -505,7 +504,16 @@ pub fn parse_weapon_datatable(fields: &Fields) -> HashMap<String, WeaponAppearan
         let (Some(key), Value::Object(obj)) = (str_val(k), v) else {
             continue;
         };
+        let text = |id: u64| {
+            find_field(obj, id)
+                .and_then(str_val)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+        };
         let entry = WeaponAppearanceEntry {
+            // Such an effect is worn only when both of its fields are filled.
+            worn_fx: text(ITM_WORN_FX_SPEC).zip(text(ITM_WORN_FX_BONE)),
+            offhand_worn_fx: text(ITM_OFFHAND_WORN_FX_SPEC).zip(text(ITM_OFFHAND_WORN_FX_BONE)),
             key: key.to_string(),
             weapon_type: find_field(obj, ITM_WEAPON_TYPE).and_then(int_val),
             model: find_field(obj, ITM_MODEL)
@@ -813,6 +821,64 @@ mod tests {
         assert_eq!(dye.primary_rep.unwrap().r, 0.05);
         assert_eq!(dye.primary_rep.unwrap().g, 0.0);
         assert_eq!(table.by_id(200).unwrap().bit_index, Some(413));
+        // A row with an index of its own answers to nothing else.
+        assert_eq!(table.by_bit(2), None);
+    }
+
+    #[test]
+    fn a_colour_without_an_index_is_found_by_its_row_counted_from_1() {
+        let row = |colour: &str| {
+            Value::Object(vec![f(
+                ITM_APP_COLOR_DEF_WEAPON_COLOR,
+                Value::Str(colour.into()),
+            )])
+        };
+        let table = AppColorsTable::from_fields(&fields(vec![f(
+            ITM_APP_COLORS_DEFS,
+            Value::List(vec![row("NONE"), row("RED"), row("BLUE")]),
+        )]));
+        let colour = |bit| table.by_bit(bit).and_then(|d| d.weapon_color.as_deref());
+        assert_eq!(colour(2), Some("RED"));
+        assert_eq!(colour(3), Some("BLUE"));
+        assert!(table.by_bit(1).is_some_and(|d| d.weapon_color.is_none()));
+        for none in [-1, 0, 4] {
+            assert_eq!(table.by_bit(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn a_weapons_row_names_the_effect_worn_for_each_hand() {
+        let text = |id, s: &str| f(id, Value::Str(s.into()));
+        let table = parse_weapon_datatable(&fields(vec![f(
+            ITM_APPEARANCES_MAP,
+            Value::Map(vec![
+                (
+                    Value::Str("both".into()),
+                    Value::Object(vec![
+                        text(ITM_WORN_FX_SPEC, "mtx/right_holster"),
+                        text(ITM_WORN_FX_BONE, "socket_pistol_right"),
+                        text(ITM_OFFHAND_WORN_FX_SPEC, "mtx/left_holster"),
+                        text(ITM_OFFHAND_WORN_FX_BONE, "socket_pistol_left"),
+                    ]),
+                ),
+                (
+                    Value::Str("no bone".into()),
+                    Value::Object(vec![text(ITM_WORN_FX_SPEC, "mtx/right_holster")]),
+                ),
+            ]),
+        )]));
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        let both = &table["both"];
+        assert_eq!(
+            both.worn_fx,
+            pair("mtx/right_holster", "socket_pistol_right")
+        );
+        assert_eq!(
+            both.offhand_worn_fx,
+            pair("mtx/left_holster", "socket_pistol_left")
+        );
+        assert_eq!(table["no bone"].worn_fx, None);
+        assert_eq!(table["no bone"].offhand_worn_fx, None);
     }
 
     #[test]
