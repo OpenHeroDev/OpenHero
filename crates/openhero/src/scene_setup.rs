@@ -870,6 +870,36 @@ pub(crate) fn light_focus(
     focus.0 = active_pos.map(|pos| (pos, in_cutscene));
 }
 
+/// The plain materials that the meshes in the scene wear.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct WornMaterials<'w, 's> {
+    meshes: Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>>,
+    /// A mesh that is new, or that was given another material.
+    changed: Query<'w, 's, (), Changed<MeshMaterial3d<StandardMaterial>>>,
+    removed: RemovedComponents<'w, 's, MeshMaterial3d<StandardMaterial>>,
+    /// `None` until they are gathered, and after a frame that did not look.
+    worn: Local<'s, Option<std::collections::HashSet<AssetId<StandardMaterial>>>>,
+}
+
+impl WornMaterials<'_, '_> {
+    /// For a frame that does not need them. What changes in it goes unseen, so
+    /// the next call to [`Self::current`] gathers them all again.
+    fn skip(&mut self) {
+        *self.worn = None;
+    }
+
+    /// The materials worn now. They are gathered again only when a mesh came,
+    /// went or was given another material.
+    fn current(&mut self) -> &std::collections::HashSet<AssetId<StandardMaterial>> {
+        let removed = self.removed.read().count() > 0;
+        if removed || !self.changed.is_empty() {
+            *self.worn = None;
+        }
+        self.worn
+            .get_or_insert_with(|| self.meshes.iter().map(|m| m.0.id()).collect())
+    }
+}
+
 /// Scrolls `uv_transform` on active, un-upgraded `AnimatedUV`
 /// `StandardMaterial`s. The `AnimatedUV` shader turns the materials that
 /// rotate, which all have a second texture and are upgraded to it.
@@ -877,26 +907,19 @@ pub(crate) fn animate_materials(
     time: Res<Time>,
     area: Option<Res<AreaMaterials>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    std_meshes: Query<&MeshMaterial3d<StandardMaterial>>,
-    added_std: Query<(), Added<MeshMaterial3d<StandardMaterial>>>,
-    mut removed_std: RemovedComponents<MeshMaterial3d<StandardMaterial>>,
-    mut active_ids: Local<std::collections::HashSet<AssetId<StandardMaterial>>>,
+    mut worn: WornMaterials,
 ) {
-    let Some(area) = area else { return };
-    if area.library.animated.is_empty() {
+    let Some(area) = area.filter(|area| !area.library.animated.is_empty()) else {
+        worn.skip();
         return;
-    }
-    let had_removed = removed_std.read().count() > 0;
-    if area.is_changed() || !added_std.is_empty() || had_removed {
-        active_ids.clear();
-        active_ids.extend(std_meshes.iter().map(|m| m.0.id()));
-    }
+    };
+    let worn = worn.current();
     let elapsed = time.elapsed_secs();
     for anim in &area.library.animated {
         if anim.scroll.length_squared() <= 1e-10 {
             continue;
         }
-        if !active_ids.contains(&anim.handle.id()) {
+        if !worn.contains(&anim.handle.id()) {
             continue;
         }
         let offset = Vec2::new(
@@ -920,6 +943,65 @@ pub(crate) fn animate_materials(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the last frame found, and whether it is to look at all.
+    #[derive(Resource, Default)]
+    struct Found {
+        skip: bool,
+        worn: std::collections::HashSet<AssetId<StandardMaterial>>,
+    }
+
+    fn find_worn(mut worn: WornMaterials, mut found: ResMut<Found>) {
+        if found.skip {
+            worn.skip();
+        } else {
+            found.worn = worn.current().clone();
+        }
+    }
+
+    #[test]
+    fn the_worn_materials_follow_every_change_of_the_meshes() {
+        let mut app = App::new();
+        app.init_resource::<Found>().add_systems(Update, find_worn);
+        let mut materials = Assets::<StandardMaterial>::default();
+        let [grey, own, late] = [(); 3].map(|()| materials.add(StandardMaterial::default()));
+        let worn = |app: &mut App| {
+            app.update();
+            app.world().resource::<Found>().worn.clone()
+        };
+        let of = |handles: &[&Handle<StandardMaterial>]| {
+            handles
+                .iter()
+                .map(|h| h.id())
+                .collect::<std::collections::HashSet<_>>()
+        };
+        let prop = app.world_mut().spawn(MeshMaterial3d(grey.clone())).id();
+        assert_eq!(worn(&mut app), of(&[&grey]));
+        assert_eq!(worn(&mut app), of(&[&grey]));
+
+        // A prop waits in grey and then gets its own material.
+        app.world_mut()
+            .entity_mut(prop)
+            .insert(MeshMaterial3d(own.clone()));
+        assert_eq!(worn(&mut app), of(&[&own]));
+        app.world_mut()
+            .entity_mut(prop)
+            .get_mut::<MeshMaterial3d<StandardMaterial>>()
+            .unwrap()
+            .0 = grey.clone();
+        assert_eq!(worn(&mut app), of(&[&grey]));
+
+        // A mesh that came while nobody looked is found afterwards.
+        app.world_mut().resource_mut::<Found>().skip = true;
+        app.world_mut().spawn(MeshMaterial3d(late.clone()));
+        app.update();
+        app.update();
+        app.world_mut().resource_mut::<Found>().skip = false;
+        assert_eq!(worn(&mut app), of(&[&grey, &late]));
+
+        app.world_mut().despawn(prop);
+        assert_eq!(worn(&mut app), of(&[&late]));
+    }
 
     #[test]
     fn trace_three_live_rooms_with_omni_spot_projected_and_flag_masks() {
