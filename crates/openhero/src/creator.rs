@@ -873,7 +873,7 @@ mod tests {
 
     #[test]
     fn a_press_that_a_menu_had_does_nothing_here() {
-        let mut world = World::new();
+        let mut world = bevy::prelude::World::new();
         world.init_resource::<ButtonInput<KeyCode>>();
         world.init_resource::<ButtonInput<MouseButton>>();
         world.init_resource::<AccumulatedMouseMotion>();

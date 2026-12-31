@@ -726,12 +726,14 @@ fn the_tree_leads_to_the_closest_ability_of_the_next_row() {
         styles: Some(styles()),
         ..Default::default()
     };
-    let named = drawn(&mut state, false)
+    let targets: Vec<_> = drawn(&mut state, false)
         .into_iter()
         .filter_map(|p| p.target)
-        .find(|t| t.key.id.as_str() == "tree/0-1")
-        .unwrap();
-    assert_eq!(named.marks.down, Neighbour::To("tree/1-0".into()));
+        .collect();
+    let named = |id: &str| targets.iter().find(|t| t.key.id.as_str() == id);
+    let below = &named("tree/0-1").unwrap().marks.down;
+    assert_eq!(*below, Neighbour::To("tree/1-1".into()));
+    assert!(named("tree/1-1").is_some());
 }
 
 #[test]

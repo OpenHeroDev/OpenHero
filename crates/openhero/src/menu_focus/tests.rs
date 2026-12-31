@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 
+use super::Axis;
 use super::device::{DeviceSwitch, MenuPad, Role, StartButton, StartPress};
 use super::drive::{BackStep, Frame, Outcome, back_step};
 use super::nav::Repeat;
@@ -791,7 +792,7 @@ fn a_press_reaches_a_bevy_button_once() {
             app.update();
         }
         let world = app.world();
-        let state = |e| *world.entity(e).get::<Interaction>().unwrap();
+        let state = |e: Entity| *world.entity(e).get::<Interaction>().unwrap();
         let seen = world.resource::<Presses>();
         (state(button), state(other), seen.0, seen.1)
     };

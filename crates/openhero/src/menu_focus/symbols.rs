@@ -639,7 +639,7 @@ mod tests {
         let ends = |actions: &Actions| -> Vec<bool> {
             let ends = ["to use.", "to equip.", "to see the options.", "pick it up."];
             let lines = tip_lines(actions);
-            let has = |end: &&str| lines.iter().filter(|l| l.ends_with(**end)).count() == 1;
+            let has = |end: &&str| lines.iter().filter(|l| l.ends_with(*end)).count() == 1;
             ends.iter().map(has).collect()
         };
         assert_eq!(ends(&actions), [true, false, true, true]);
