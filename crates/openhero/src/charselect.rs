@@ -2987,11 +2987,19 @@ fn spawn_ally(w: &mut sim::World) {
     eprintln!("ally #{} fights #{}", ALLY.0, target.map_or(0, |t| t.0));
 }
 
+/// The rows of this many made-up characters, as the movie's list wants them.
+#[cfg(test)]
+pub(crate) fn test_rows(count: u32) -> Vec<Value> {
+    let toons: Vec<Toon> = (1..=count).map(origin_tests::toon).collect();
+    set_listed(Some(&toons));
+    toons.iter().flat_map(Toon::row).collect()
+}
+
 #[cfg(test)]
 mod origin_tests {
     use super::*;
 
-    fn toon(id: u32) -> Toon {
+    pub(super) fn toon(id: u32) -> Toon {
         Toon {
             id,
             name: format!("T{id}"),

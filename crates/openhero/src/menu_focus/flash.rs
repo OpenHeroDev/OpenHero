@@ -1336,6 +1336,7 @@ impl Plugin for MovieMenusPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flash_hud::Value;
 
     fn at(x: f64, y: f64, width: f64, height: f64) -> PartRect {
         PartRect {
@@ -1985,5 +1986,195 @@ mod tests {
         assert_eq!(scrolling.notches(500.0, -170.0), 6);
         // A list that did not move gets one more notch at a time.
         assert_eq!(scrolling.notches(530.0, -170.0), 1);
+    }
+
+    /// SWTOR's own movie, without a window on the screen.
+    fn live_hud(root: &'static str) -> flash_hud::FlashHud {
+        flash_hud::use_root(root);
+        let place = tor_vfs::Install::find().expect("no SWTOR install found");
+        let install = tor_vfs::Install::open(&place).expect("open SWTOR install");
+        let mut hud = flash_hud::FlashHud::new(install, 1920, 1200).expect("start the HUD");
+        // The layout saved on this computer may be for a larger screen, where
+        // some windows would not fit on this one.
+        hud.set_layout_overrides(vec![flash_hud::game::ProfileOption {
+            bucket: "Global".into(),
+            option: "GlobalScale".into(),
+            value: flash_hud::game::OptionValue::Number(1.0),
+        }]);
+        for _ in 0..300 {
+            hud.tick(std::time::Duration::from_millis(33));
+            if hud.stage() == flash_hud::Stage::Ready {
+                break;
+            }
+        }
+        assert_eq!(hud.stage(), flash_hud::Stage::Ready);
+        hud
+    }
+
+    fn run(hud: &mut flash_hud::FlashHud, frames: usize) {
+        // In real time, because the movie loads a window's pictures meanwhile.
+        let frame = std::time::Duration::from_millis(33);
+        for _ in 0..frames {
+            hud.tick(frame);
+            std::thread::sleep(frame);
+        }
+    }
+
+    /// Opens a window of the real movie and lists its parts as the game does.
+    /// The D-pad must reach all of them. Gives the parts and the targets.
+    fn live_window(
+        hud: &mut flash_hud::FlashHud,
+        window: &str,
+        events: Vec<(&str, Vec<Value>)>,
+    ) -> (FlashParts, Vec<Reported>) {
+        for (event, args) in events {
+            hud.invoke(event, args);
+        }
+        run(hud, 90);
+        let open = hud.open_windows();
+        let target = parts_for(window, &open);
+        let target = target.unwrap_or_else(|| panic!("{window} is not open: {open:?}"));
+        let start = std::time::Instant::now();
+        let parts = hud.focus_parts(&target, &open);
+        println!(
+            "{window}: {} parts in {:.1} ms, of {open:?}",
+            parts.parts.len(),
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+        let targets = convert(&parts, window, false);
+        for part in &parts.parts {
+            let used = targets.iter().any(|t| {
+                t.target.key.id.as_str() == name_of(&parts, part) && t.target.key.window == *window
+            });
+            println!(
+                "  {} {:?} {:?} on={} covered={} {:?} {:?} {:?}",
+                if used { "*" } else { " " },
+                part.kind,
+                part.view,
+                part.enabled,
+                part.covered,
+                part.path,
+                part.text,
+                (part.rect.x, part.rect.y, part.rect.width, part.rect.height)
+            );
+        }
+        assert!(!targets.is_empty(), "{window} has no target");
+        crate::flash::window_frame::pad_tests::assert_all_reached(window, window, &targets);
+        (parts, targets)
+    }
+
+    fn live_hud_window(window: &str, events: Vec<(&str, Vec<Value>)>) {
+        let mut hud = live_hud(flash_hud::HUD_ROOT);
+        let (parts, _) = live_window(&mut hud, window, events);
+        let closes = parts
+            .parts
+            .iter()
+            .any(|p| is_close_button(p) && p.can_click());
+        assert!(closes, "{window} has no close button that B can press");
+    }
+
+    fn on() -> Vec<Value> {
+        vec![Value::Bool(true)]
+    }
+
+    #[test]
+    #[ignore = "needs the SWTOR install"]
+    fn live_the_mailbox_is_reached_and_closed() {
+        let mut hud = live_hud(flash_hud::HUD_ROOT);
+        let (parts, _) = live_window(&mut hud, "Mail", vec![("setShowMailWindow", on())]);
+        // B clicks the X of the window. The movie closes the mailbox by itself.
+        let x = parts.parts.iter().find(|p| is_close_button(p)).unwrap();
+        let (x, y) = parts.to_physical(x.click);
+        for event in [
+            flash_hud::Mouse::Move { x, y },
+            flash_hud::Mouse::Down { x, y, right: false },
+            flash_hud::Mouse::Up { x, y, right: false },
+        ] {
+            hud.mouse(event);
+            run(&mut hud, 2);
+        }
+        run(&mut hud, 60);
+        let open = hud.open_windows();
+        assert!(!open.iter().any(|w| w.id == "Mail"), "{open:?}");
+    }
+
+    #[test]
+    #[ignore = "needs the SWTOR install"]
+    fn live_the_mission_log_is_reached() {
+        live_hud_window(ids::MISSION_LOG, vec![("onChangedMissionLogEnabled", on())]);
+    }
+
+    #[test]
+    #[ignore = "needs the SWTOR install"]
+    fn live_the_map_is_reached() {
+        live_hud_window(ids::MAP, vec![("showWorldMap", on())]);
+    }
+
+    #[test]
+    #[ignore = "needs the SWTOR install"]
+    fn live_the_crew_skills_are_reached() {
+        let event = "onChangedGuiCrewSkillsEnabled";
+        live_hud_window(ids::CREW_SKILLS, vec![(event, on())]);
+    }
+
+    #[test]
+    #[ignore = "open issue: the window does not open in this test"]
+    fn live_the_companions_are_reached() {
+        let event = "onChangedAllianceWindowEnabled";
+        live_hud_window(COMPANIONS, vec![(event, on())]);
+    }
+
+    #[test]
+    #[ignore = "needs the SWTOR install"]
+    fn live_the_collections_are_reached() {
+        let event = "onChangedGuiCollectionsWindowEnabled";
+        live_hud_window(COLLECTIONS, vec![(event, on())]);
+    }
+
+    #[test]
+    #[ignore = "needs the SWTOR install"]
+    fn live_a_question_starts_on_no() {
+        let mut hud = live_hud(flash_hud::HUD_ROOT);
+        let text = |t: &str| Value::String(t.into());
+        let args = vec![
+            text("Title"),
+            text("Question?"),
+            text("Yes"),
+            text("cmdOpenHeroTestYes"),
+            Value::Number(0.0),
+            text("No"),
+            text("cmdOpenHeroTestNo"),
+            Value::Number(0.0),
+            Value::Bool(true),
+        ];
+        hud.invoke_function("displayDialog", args);
+        let (parts, targets) = live_window(&mut hud, ids::DIALOG, Vec::new());
+        let first: Vec<&str> = targets
+            .iter()
+            .filter(|t| t.target.marks.first)
+            .map(|t| t.target.key.id.as_str())
+            .collect();
+        assert!(
+            first.len() == 1 && first[0].contains("mc_button1"),
+            "{first:?}"
+        );
+        assert!(cancel_button(&parts).is_some());
+    }
+
+    #[test]
+    #[ignore = "needs the SWTOR install"]
+    fn live_character_select_is_reached() {
+        let mut hud = live_hud(flash_hud::CHARACTER_SELECT_ROOT);
+        let rows = crate::charselect::test_rows(12);
+        let mut events = vec![("createCharacterButtons", rows)];
+        events.push(("setSelectedCharacter", vec![Value::Number(2.0)]));
+        let (parts, targets) = live_window(&mut hud, ids::CHARACTER_SELECT, events);
+        let rows: Vec<_> = targets
+            .iter()
+            .filter(|t| t.target.key.id.as_str().starts_with(ROW_NAME))
+            .collect();
+        assert!(rows.len() > 2, "the rows of the characters are targets");
+        assert!(rows.iter().all(|t| t.target.list.is_some()));
+        assert!(!lists_of(&parts, ids::CHARACTER_SELECT).is_empty());
     }
 }
