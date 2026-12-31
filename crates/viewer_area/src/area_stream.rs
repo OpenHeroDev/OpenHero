@@ -1,6 +1,7 @@
 //! Area loading, terrain/water/prop chunk streaming, occlusion, and NPC streaming.
 
 pub mod object_use;
+pub mod sky_light;
 
 use super::*;
 use fmt_swtor::lod_schema::{LEVELS, distance_scale};
@@ -5025,6 +5026,7 @@ pub fn show_area(
             // The area's environment blends (moss, sand, snow, grime), which
             // `UberEnvBlend` materials lay over themselves. Only the blends
             // some placed model names are loaded.
+            let mut area_blends = viewer::uber::AreaEnvBlends::default();
             {
                 let wanted: std::collections::HashSet<u32> =
                     placed.iter().filter_map(|p| p.env_blend).collect();
@@ -5060,7 +5062,8 @@ pub fn show_area(
                         wanted.len()
                     ));
                 }
-                commands.insert_resource(viewer::uber::AreaEnvBlends(layers));
+                area_blends.0 = layers;
+                commands.insert_resource(area_blends.clone());
             }
             // Build Bevy submeshes (including MikkTSpace tangents) in parallel
             // across unique `.gr2` models before inserting into `Assets<Mesh>`.
@@ -5377,6 +5380,12 @@ pub fn show_area(
             }
             // Whether each material casts shadows, read once a name.
             let mut casting_materials: std::collections::HashMap<&str, bool> = Default::default();
+            let mut sky_lights = sky_light::SkyLights::default();
+            // The environment blends of the lit sky models, by the area's id
+            // for the blend and the sky room.
+            let mut sky_blend_ids: std::collections::HashMap<(u32, String), u32> =
+                Default::default();
+            let mut sky_blends = false;
             for (part_idx, part) in parts.iter().enumerate() {
                 if consumed_lod_parts[part_idx] {
                     continue;
@@ -5406,16 +5415,39 @@ pub fn show_area(
                     }) else {
                         continue;
                     };
-                    // Skyboxes in SWTOR are pre-lit painted domes/clouds/moons
-                    // and must not be washed out by directional sunlight or
-                    // DistanceFog. A `Skydome` material is unlit and free of
-                    // fog already, so only a see-through one needs a copy,
-                    // for the bias that draws it behind the world.
-                    let needs_copy = !library.is_skydome(&base_mat)
+                    let painted = library.is_skydome(&base_mat);
+                    let raw_offset = Vec3::from(placement.position) - anchor;
+                    let sky_scale = sky_scales.get(&room_lower).copied().unwrap_or(1.0);
+                    // The sky room's own scheme lights its mountains and
+                    // planets. A room without a scheme keeps them flat.
+                    let light = parsed_area
+                        .as_deref()
+                        .filter(|parsed| parsed.0.area_id == id)
+                        .filter(|_| {
+                            materials.get(&base_mat).is_some_and(|mat| {
+                                sky_light::takes_sky_light(&library, &base_mat, mat)
+                            })
+                        })
+                        .and_then(|parsed| {
+                            sky_lights.light(
+                                &parsed.0,
+                                &*install,
+                                &room_lower,
+                                sky_light::model_distance(anchor, part.bounds.min, part.bounds.max),
+                                &room_ramps.outdoor,
+                                &mut images,
+                            )
+                        });
+                    // A painted dome, cloud or moon must not be washed out by
+                    // directional sunlight or fog. A `Skydome` material is
+                    // unlit and free of fog already, so only a see-through one
+                    // needs a copy, for the bias that draws it behind the
+                    // world.
+                    let needs_copy = !painted
                         || materials
                             .get(&base_mat)
                             .is_some_and(|mat| is_see_through(mat.alpha_mode));
-                    let material = if !needs_copy {
+                    let material = if light.is_some() || !needs_copy {
                         base_mat
                     } else {
                         let base_id = base_mat.id();
@@ -5433,8 +5465,22 @@ pub fn show_area(
                             base_mat
                         }
                     };
-                    let raw_offset = Vec3::from(placement.position) - anchor;
-                    let sky_scale = sky_scales.get(&room_lower).copied().unwrap_or(1.0);
+                    // A blend is tiled by the size its model has in the world.
+                    // The sky is drawn enlarged, so it gets the blend with that
+                    // taken out.
+                    let blend = placement.env_blend.filter(|_| light.is_some()).map(|own| {
+                        let next = sky_light::SKY_BLEND_IDS + sky_blend_ids.len() as u32;
+                        *sky_blend_ids
+                            .entry((own, room_lower.clone()))
+                            .or_insert_with(|| {
+                                if let Some(mut layer) = area_blends.0.get(&own).cloned() {
+                                    layer.params2.y /= sky_scale;
+                                    area_blends.0.insert(next, layer);
+                                    sky_blends = true;
+                                }
+                                next
+                            })
+                    });
                     let local_offset = raw_offset * sky_scale;
                     let visible = active_sky.as_deref() == Some(room_lower.as_str());
                     let BuiltPartMesh {
@@ -5457,10 +5503,21 @@ pub fn show_area(
                             room: room_lower,
                             local_offset,
                         },
-                        viewer::skydome::SkydomeMesh,
                         bevy::light::NotShadowCaster,
                         bevy::light::NotShadowReceiver,
                     ));
+                    if let Some(light) = light {
+                        sky_ent.insert(viewer::uber::RoomLighting(light));
+                        if let Some(blend) = blend {
+                            sky_ent.insert(viewer::uber::EnvBlendLayer(blend));
+                        }
+                    } else {
+                        sky_ent.insert(viewer::skydome::SkydomeMesh);
+                        // Only a painted sky blooms by its brightness.
+                        if !painted {
+                            sky_ent.insert(viewer::skydome::NoSkyBloom);
+                        }
+                    }
                     if let Some(aabb) = *mesh_aabb {
                         sky_ent.insert((aabb, bevy::camera::visibility::NoAutoAabb));
                     }
@@ -5861,6 +5918,10 @@ pub fn show_area(
                     spawned.insert((Reveal(name.clone()), viewer::uber::PendingReveal));
                 }
             }
+            if sky_blends {
+                commands.insert_resource(area_blends);
+            }
+            commands.insert_resource(sky_lights.ramps);
             for (key, group) in merge_batches {
                 const MAX_MERGED_MESH_REPEATS: usize = 3;
                 let (to_merge, mut unmerged) =

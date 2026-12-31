@@ -625,6 +625,12 @@ fn main() {
         Update,
         light_focus.in_set(Stage::Lighting).before(LightingSet),
     )
+    .add_systems(
+        Update,
+        area_stream::sky_light::tint_sky_ramps
+            .in_set(Stage::Lighting)
+            .after(LightingSet),
+    )
     .add_systems(Startup, viewer::crash::refuse_software_adapter)
     .init_resource::<ui_sound::UiSounds>()
     .add_systems(Startup, ui_sound::start_ui_banks)
