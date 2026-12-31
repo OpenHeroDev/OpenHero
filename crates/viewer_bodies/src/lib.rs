@@ -2925,16 +2925,27 @@ pub fn wear_holsters(
     bodies: Query<(
         Entity,
         &WornHolsters,
-        &InheritedVisibility,
+        (&InheritedVisibility, Option<&Visibility>, Option<&ChildOf>),
         Option<&Body>,
         Option<&fx::FxId>,
     )>,
 ) {
+    // A body that was shown in this frame counts at once, so that its holster
+    // does not blink when it takes the place of its old look. Bevy finds out
+    // what is visible only at the end of the frame.
+    let shown =
+        |(seen, own, parent): (&InheritedVisibility, Option<&Visibility>, Option<&ChildOf>)| {
+            match own {
+                Some(Visibility::Hidden) => false,
+                Some(_) if parent.is_none() => true,
+                _ => seen.get(),
+            }
+        };
     drawn.retain(|body, holsters| {
         let stays = bodies.get(*body).is_ok_and(|(_, worn, seen, sim, id)| {
             // A body that joins or leaves the fight gets another id.
             let who = sim.map(|b| b.0).or(id.map(|id| id.0));
-            seen.get() && *worn == holsters.worn && who == Some(holsters.who)
+            shown(seen) && *worn == holsters.worn && who == Some(holsters.who)
         });
         if !stays {
             for effect in &holsters.effects {
@@ -2947,7 +2958,7 @@ pub fn wear_holsters(
         return;
     };
     for (entity, worn, seen, sim, id) in &bodies {
-        if !seen.get() || drawn.contains_key(&entity) {
+        if !shown(seen) || drawn.contains_key(&entity) {
             continue;
         }
         let who = match (sim, id) {
@@ -17184,7 +17195,15 @@ mod m1_tests {
         world.entity_mut(body).insert(InheritedVisibility::HIDDEN);
         schedule.run(&mut world);
         assert!(weapon_effects(&mut world).is_empty());
-        world.entity_mut(body).insert(InheritedVisibility::VISIBLE);
+        // Shown in this frame, which Bevy has not worked out yet.
+        world.entity_mut(body).insert(Visibility::Inherited);
+        world.entity_mut(body).insert(InheritedVisibility::HIDDEN);
+        schedule.run(&mut world);
+        assert_eq!(weapon_effects(&mut world).len(), 1);
+        world.entity_mut(body).insert(Visibility::Hidden);
+        schedule.run(&mut world);
+        assert!(weapon_effects(&mut world).is_empty());
+        world.entity_mut(body).insert(Visibility::Inherited);
         schedule.run(&mut world);
         assert_eq!(weapon_effects(&mut world).len(), 1);
         world.entity_mut(body).despawn();

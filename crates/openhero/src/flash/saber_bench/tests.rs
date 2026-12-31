@@ -81,8 +81,8 @@ fn keys_and_gamepad_do_the_same() {
     let row = draw::IN_ROW as i32;
     let colours = on(Tab::Blade, colour, false);
     assert_eq!(bench(colours, K::ArrowRight), Act::TurnLook(1));
-    assert_eq!(bench(colours, K::ArrowDown), Act::TurnLook(row));
-    assert_eq!(bench(colours, K::ArrowUp), Act::TurnLook(-row));
+    assert_eq!(bench(colours, K::ArrowDown), Act::LookRow(row));
+    assert_eq!(bench(colours, K::ArrowUp), Act::LookRow(-row));
     assert_eq!(bench(colours, K::KeyX), Act::TurnSection(1));
     let effects = on(Tab::Blade, effect, false);
     assert_eq!(bench(effects, K::ArrowDown), Act::TurnSection(1));

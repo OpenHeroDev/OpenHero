@@ -10,6 +10,7 @@ use super::projector_follow::{BoxSetup, FxProjectorBox};
 use super::projector_mesh::{Motion, Reach, Surfaces, cut_mesh};
 use super::*;
 use viewer_bodies::SkinnedBody;
+use viewer_bodies::custom_saber::DrawnApart;
 
 /// The feather's shape in the decal shader: 2 is a box and 3 is a cylinder.
 /// Adding [`PLACED_BY_BOX`] places the picture from the surface's position in
@@ -1095,12 +1096,23 @@ fn overlay_layers(world: &World, painted: Entity) -> Option<RenderLayers> {
 
 /// The meshes of the weapon that `anchor` is a point of. A character can hold
 /// a weapon in each hand and carry a gun as well, so only the pieces of the
-/// same kind that hang from the same joint belong to it.
+/// same kind that hang from the same joint belong to it. A saber on the
+/// workbench has no body, and the pieces of its hilt are marked instead.
 fn weapon_meshes(world: &World, anchor: Entity) -> Vec<Entity> {
     let parent = |e: Entity| world.get::<ChildOf>(e).map(ChildOf::parent);
     let Some(joint) = parent(anchor) else {
         return Vec::new();
     };
+    if world.get::<DrawnApart>(anchor).is_some() {
+        let on_holder = world.get::<Children>(joint).into_iter().flatten().copied();
+        return on_holder
+            .filter(|e| {
+                world.get::<Mesh3d>(*e).is_some()
+                    && world.get::<DrawnApart>(*e).is_some()
+                    && world.get::<FxNode>(*e).is_none()
+            })
+            .collect();
+    }
     let Some(body) = std::iter::successors(Some(joint), |e| parent(*e))
         .find_map(|e| world.get::<SkinnedBody>(e))
     else {
@@ -1812,6 +1824,23 @@ mod tests {
             .insert(viewer_bodies::fx::FxStopNow);
         armed.run(5);
         assert!(armed.painted().is_empty());
+    }
+
+    #[test]
+    fn the_hilt_on_the_workbench_is_painted_without_a_body() {
+        let mut world = World::new();
+        let holder = world.spawn_empty().id();
+        let apart = DrawnApart {
+            layers: RenderLayers::layer(PREVIEW),
+            camera: holder,
+        };
+        let anchor = world.spawn((apart.clone(), ChildOf(holder))).id();
+        let mesh = || Mesh3d(Handle::default());
+        let hilt = world.spawn((mesh(), apart.clone(), ChildOf(holder))).id();
+        // What an effect draws there is not part of the hilt.
+        world.spawn((mesh(), apart, FxNode, ChildOf(holder)));
+        world.spawn((mesh(), ChildOf(holder)));
+        assert_eq!(weapon_meshes(&world, anchor), [hilt]);
     }
 
     #[test]

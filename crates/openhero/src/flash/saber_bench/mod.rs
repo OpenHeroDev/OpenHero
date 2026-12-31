@@ -381,7 +381,7 @@ fn arrow(at: At, x: i32, y: i32) -> Option<Press> {
         (Tab::Parts, x, _) => Act::TurnSection(x),
         (Tab::Materials, 0, _) => Act::Accents(!at.accents),
         (Tab::Materials, x, _) => Act::TurnFinish(x),
-        (Tab::Blade, 0, y) if at.look == Look::Colour => Act::TurnLook(y * draw::IN_ROW as i32),
+        (Tab::Blade, 0, y) if at.look == Look::Colour => Act::LookRow(y * draw::IN_ROW as i32),
         (Tab::Blade, 0, y) => Act::TurnSection(y),
         (Tab::Blade, x, _) => Act::TurnLook(x),
     }))

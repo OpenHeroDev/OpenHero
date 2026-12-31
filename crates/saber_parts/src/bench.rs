@@ -58,6 +58,9 @@ pub enum Act {
     Look(Look),
     /// The next or the previous colour, effect or tuning.
     TurnLook(i32),
+    /// The colour this many places on, in rows of as many. It stays in its
+    /// column, and there is nothing past the first and the last row.
+    LookRow(i32),
     /// A hilt picked by this seed.
     Random(u64),
 }
@@ -106,6 +109,21 @@ fn finish_id(id: &str) -> &'static str {
 /// `from` moved by `by` in a ring of `len`.
 fn turned(from: usize, by: i32, len: usize) -> usize {
     (from as i64 + i64::from(by)).rem_euclid(len.max(1) as i64) as usize
+}
+
+/// The place one row up or down from `from`, in `len` places in rows as long
+/// as `by`. The last row can be shorter, and then its last place is taken.
+fn in_rows(from: usize, by: i32, len: usize) -> usize {
+    let row = by.unsigned_abs().max(1) as usize;
+    if by < 0 {
+        from.checked_sub(row).unwrap_or(from)
+    } else if from + row < len {
+        from + row
+    } else if from / row < len.saturating_sub(1) / row {
+        len - 1
+    } else {
+        from
+    }
 }
 
 impl Bench {
@@ -375,6 +393,12 @@ impl Bench {
                     Look::Effect => self.effect = to.and_then(|i| BLADES.get(i)),
                     Look::Tuning => self.tuning = to.and_then(|i| TUNINGS.get(i)),
                 }
+                self.lit = true;
+            }
+            Act::LookRow(by) => {
+                let (now, count) = self.look_place(catalog, Look::Colour);
+                let to = in_rows(now, by, count).checked_sub(1);
+                self.colour = to.and_then(|i| catalog.colours.get(i).copied());
                 self.lit = true;
             }
             Act::Random(seed) => {
@@ -674,6 +698,18 @@ mod tests {
         assert_eq!(b.colour_place(&c), None);
         assert_eq!(b.hilt(&c).blade, Some(glare));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn up_and_down_stay_in_the_column_of_a_colour() {
+        // Three rows of four places, the last with two.
+        assert_eq!(in_rows(1, 4, 10), 5);
+        assert_eq!(in_rows(5, 4, 10), 9);
+        assert_eq!(in_rows(7, 4, 10), 9);
+        assert_eq!(in_rows(9, 4, 10), 9);
+        assert_eq!(in_rows(9, -4, 10), 5);
+        assert_eq!(in_rows(2, -4, 10), 2);
+        assert_eq!(in_rows(0, 4, 1), 0);
     }
 
     #[test]

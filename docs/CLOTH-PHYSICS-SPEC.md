@@ -75,7 +75,7 @@ Each triangle is resolved in turn, and a push moves the particles at once, so th
 
 All colliders of one triangle are tested against the positions copied in step 1. The pushes from several colliders are therefore added together.
 
-The solver treats a plane collider as unbounded, gives the whole push to the free vertex nearest to the plane, and does not reject a cloth triangle that is exactly parallel to the plane, which SWTOR's plane test does. Shipped cloth uses planes only as the ground under long robes.
+The push also leads away from the plane when the free vertices are below it, unlike at LOD 2 and LOD 3, where a plane always moves particles upwards. The solver treats a plane collider as unbounded, gives the whole push to the free vertex nearest to the plane, and does not reject a cloth triangle that is exactly parallel to the plane, which SWTOR's plane test does. Shipped cloth uses planes only as the ground under long robes.
 
 ### Bone Write-Back
 

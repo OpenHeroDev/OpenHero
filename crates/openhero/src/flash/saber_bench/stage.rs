@@ -459,7 +459,14 @@ impl Stage {
         self.take_off(commands);
         self.problem = None;
         self.failed = None;
-        let Some(holder) = self.holder else { return };
+        let (Some(holder), Some(camera)) = (self.holder, self.entities.first().copied()) else {
+            return;
+        };
+        // The mark lets the glow of an effect be painted on the hilt.
+        let apart = DrawnApart {
+            layers: RenderLayers::layer(LAYER),
+            camera,
+        };
         for piece in &saber.pieces {
             // Only the model's finest level.
             let (Some(mesh), true) = (&piece.mesh, piece.lod.is_none_or(|(level, _)| level == 0))
@@ -470,7 +477,8 @@ impl Stage {
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(piece.material.clone()),
                 piece.transform,
-                RenderLayers::layer(LAYER),
+                apart.layers.clone(),
+                apart.clone(),
                 ChildOf(holder),
             ));
             viewer_bodies::insert_character_shader(
