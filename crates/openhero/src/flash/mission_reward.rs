@@ -3,6 +3,7 @@
 //! per-character disk persistence.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use flash_hud::panels::{ICON_TYPE_ITEM, ItemEntry};
@@ -191,6 +192,38 @@ impl PendingReward {
     }
 }
 
+/// How long the movie has to show no reward window before the player counts
+/// as having closed it. The next reward closes and opens the window at once.
+const CLOSED_AFTER: Duration = Duration::from_millis(500);
+
+/// Follows the reward window in the movie. Its X button closes it there
+/// without a word to the host.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum MovieShows {
+    /// It was asked for and still loads.
+    #[default]
+    NotYet,
+    Shown,
+    GoneSince(Instant),
+}
+
+impl MovieShows {
+    /// Takes in whether the window is there `now`. True once when the player
+    /// has closed it.
+    fn follow(&mut self, there: bool, now: Instant) -> bool {
+        *self = match *self {
+            _ if there => Self::Shown,
+            Self::Shown => Self::GoneSince(now),
+            Self::GoneSince(at) if now.duration_since(at) >= CLOSED_AFTER => {
+                *self = Self::NotYet;
+                return true;
+            }
+            same => same,
+        };
+        false
+    }
+}
+
 /// Queue of pending mission rewards for the active character.
 #[derive(Resource, Default)]
 pub(crate) struct PendingRewards {
@@ -198,6 +231,8 @@ pub(crate) struct PendingRewards {
     pub window_open: bool,
     pub auto_open_suppressed: bool,
     pub last_count_sent: Option<usize>,
+    /// Whether the movie shows the window that was opened.
+    pub(super) movie: MovieShows,
     pub loaded_toon: Option<Option<u32>>,
     pub(crate) persistence_override: Option<PathBuf>,
 }
@@ -623,6 +658,7 @@ impl PendingRewards {
         );
         thread.invoke("setMissionRewardWindowEnabled", vec![Value::Bool(true)]);
         self.window_open = true;
+        self.movie = MovieShows::NotYet;
         true
     }
 
@@ -735,6 +771,11 @@ impl PendingRewards {
                 .iter()
                 .find(|it| it.ui_id == item_spec)
             else {
+                super::vendor::emit_chat(
+                    thread,
+                    0xFF6666,
+                    "Choose one of the rewards first.".to_string(),
+                );
                 return false;
             };
             Some(found.clone())
@@ -927,6 +968,18 @@ pub(super) fn sync(
 
     pending.sync_count(&overlay.thread);
 
+    if game.talk.is_some() {
+        // A conversation hides the movie's windows, which closes none.
+        pending.movie = MovieShows::NotYet;
+    } else if pending.window_open {
+        let open = overlay.thread.open_windows();
+        let there = open.iter().any(|w| w.id == "MissionRewardWindow");
+        if pending.movie.follow(there, Instant::now()) {
+            // The same way out as with Escape. The reward waits for later.
+            pending.dismiss(&overlay.thread);
+        }
+    }
+
     if !pending.queue.is_empty()
         && !pending.window_open
         && !pending.auto_open_suppressed
@@ -1111,6 +1164,24 @@ mod tests {
         };
         assert!(purse.can_pay(&[price(60)]).is_ok());
         assert!(purse.can_pay(&[price(61)]).is_err());
+    }
+
+    #[test]
+    fn a_window_that_the_movie_closed_counts_as_closed_once() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut movie = MovieShows::default();
+        // It may take a long time to load.
+        assert!(!movie.follow(false, at(0)));
+        assert!(!movie.follow(false, at(9_000)));
+        assert!(!movie.follow(true, at(9_100)));
+        // The next reward opens it again at once.
+        assert!(!movie.follow(false, at(9_200)));
+        assert!(!movie.follow(true, at(9_300)));
+        assert!(!movie.follow(false, at(9_400)));
+        assert!(!movie.follow(false, at(9_800)));
+        assert!(movie.follow(false, at(9_900)));
+        assert!(!movie.follow(false, at(9_950)));
     }
 
     #[test]
