@@ -122,6 +122,47 @@ pub struct StopTarget {
     pub fade_ms: u32,
 }
 
+/// An action of an event that ends what plays, `delay_ms` after the event
+/// starts: a stop, or a volume change down to silence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EndAction {
+    target: u32,
+    delay_ms: u32,
+    fade_ms: u32,
+}
+
+impl EndAction {
+    fn done_ms(&self) -> u32 {
+        self.delay_ms.saturating_add(self.fade_ms)
+    }
+}
+
+/// When the event of `play` itself ends the layer at `path`: the time from
+/// the event's start and the fade-out that follows, in milliseconds.
+///
+/// Only a stop that comes later than the play counts. A stop that comes with
+/// the play or before it clears an earlier voice, so the sound starts again.
+/// Some events turn a sound down to silence first and stop it afterwards. The
+/// layer then ends with that turning down, because nothing is heard after it.
+fn layer_end(
+    play: &PlayAction,
+    path: &[u32],
+    stops: &[EndAction],
+    silences: &[EndAction],
+) -> Option<(u32, u32)> {
+    let first_later = |list: &[EndAction]| {
+        list.iter()
+            .filter(|e| e.delay_ms > play.delay_ms && path.contains(&e.target))
+            .min_by_key(|e| e.delay_ms)
+            .copied()
+    };
+    let stop = first_later(stops)?;
+    let end = first_later(silences)
+        .filter(|s| s.delay_ms < stop.delay_ms && s.done_ms() <= stop.done_ms())
+        .unwrap_or(stop);
+    Some((end.delay_ms, end.fade_ms))
+}
+
 /// The time between two plays of a repeating object.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gap {
@@ -158,6 +199,50 @@ pub enum Repeat {
     Forever {
         gap: Gap,
     },
+    /// Plays until its own event ends it, `end_ms` after the event started,
+    /// with a fade-out of `fade_ms`. `count` is how many times it plays at
+    /// most, and `None` is without a limit.
+    Until {
+        count: Option<u16>,
+        gap: Gap,
+        end_ms: u32,
+        fade_ms: u32,
+    },
+}
+
+impl Repeat {
+    /// How many times it plays (`None` is without a limit), the time between
+    /// two plays, and the end its own event sets: the milliseconds from the
+    /// event's start and the fade-out's length.
+    pub fn plan(self) -> (Option<u16>, Gap, Option<(u32, u32)>) {
+        match self {
+            Repeat::Once => (Some(1), Gap::BackToBack, None),
+            Repeat::Times { count, gap } => (Some(count.max(1)), gap, None),
+            Repeat::Forever { gap } => (None, gap, None),
+            Repeat::Until {
+                count,
+                gap,
+                end_ms,
+                fade_ms,
+            } => (count.map(|c| c.max(1)), gap, Some((end_ms, fade_ms))),
+        }
+    }
+
+    /// Whether it plays over and over without a limit of its own.
+    pub fn loops(self) -> bool {
+        self.plan().0.is_none()
+    }
+
+    /// The same plays, ended by their own event.
+    fn until(self, (end_ms, fade_ms): (u32, u32)) -> Repeat {
+        let (count, gap, _) = self.plan();
+        Repeat::Until {
+            count,
+            gap,
+            end_ms,
+            fade_ms,
+        }
+    }
 }
 
 /// One layer of an event, with what is needed to play it like the game:
@@ -180,8 +265,10 @@ pub struct SoundBanks {
     events: HashMap<u32, Vec<u32>>,
     /// Event id to its play actions, with each action's delay and fade-in.
     plays: HashMap<u32, Vec<PlayAction>>,
-    /// Event id to its stop actions.
-    stops: HashMap<u32, Vec<StopTarget>>,
+    /// Event id to its stop actions, with each action's delay.
+    stops: HashMap<u32, Vec<EndAction>>,
+    /// Event id to its actions that turn an object down to silence.
+    silences: HashMap<u32, Vec<EndAction>>,
     /// How a random or sequence container, or a sound, repeats, where it
     /// does.
     repeats: HashMap<u32, Repeat>,
@@ -369,6 +456,9 @@ impl SoundBanks {
         for (id, list) in part.stops {
             self.stops.entry(id).or_default().extend(list);
         }
+        for (id, list) in part.silences {
+            self.silences.entry(id).or_default().extend(list);
+        }
         for (id, r) in part.repeats {
             self.repeats.entry(id).or_insert(r);
         }
@@ -482,7 +572,8 @@ impl SoundBanks {
         let kinds: HashMap<u32, u32> = bank.objects.iter().map(|o| (o.id, o.kind)).collect();
         let mut plays: HashMap<u32, u32> = HashMap::new();
         let mut play_actions: HashMap<u32, PlayAction> = HashMap::new();
-        let mut stop_actions: HashMap<u32, StopTarget> = HashMap::new();
+        let mut stop_actions: HashMap<u32, EndAction> = HashMap::new();
+        let mut silence_actions: HashMap<u32, EndAction> = HashMap::new();
         for o in bank.objects_of(3) {
             let s = &data[o.offset..o.offset + o.len];
             let Some(action) = read_action(s) else {
@@ -495,6 +586,9 @@ impl SoundBanks {
                 }
                 Action::Stop(t) => {
                     stop_actions.insert(o.id, t);
+                }
+                Action::Silence(t) => {
+                    silence_actions.insert(o.id, t);
                 }
             }
         }
@@ -526,11 +620,17 @@ impl SoundBanks {
             if !p.is_empty() {
                 self.plays.entry(o.id).or_insert(p);
             }
-            let t: Vec<StopTarget> = action_ids()
+            let t: Vec<EndAction> = action_ids()
                 .filter_map(|a| stop_actions.get(&a).copied())
                 .collect();
             if !t.is_empty() {
                 self.stops.entry(o.id).or_insert(t);
+            }
+            let t: Vec<EndAction> = action_ids()
+                .filter_map(|a| silence_actions.get(&a).copied())
+                .collect();
+            if !t.is_empty() {
+                self.silences.entry(o.id).or_insert(t);
             }
         }
         for o in &bank.objects {
@@ -668,9 +768,12 @@ impl SoundBanks {
         name: &str,
         switches: &[(u32, u32)],
     ) -> Vec<EventLayer> {
-        let Some(actions) = self.plays.get(&fnv1_32(name)) else {
+        let id = fnv1_32(name);
+        let Some(actions) = self.plays.get(&id) else {
             return vec![];
         };
+        let stops = self.stops.get(&id).map_or(&[][..], Vec::as_slice);
+        let silences = self.silences.get(&id).map_or(&[][..], Vec::as_slice);
         let mut out = vec![];
         for a in actions {
             let mut layers = vec![];
@@ -688,6 +791,10 @@ impl SoundBanks {
                             .find_map(|c| self.sound_repeats.get(c).copied())
                     })
                     .unwrap_or(Repeat::Once);
+                let repeat = match layer_end(a, &path, stops, silences) {
+                    Some(end) => repeat.until(end),
+                    None => repeat,
+                };
                 out.push(EventLayer {
                     path,
                     choices,
@@ -700,9 +807,29 @@ impl SoundBanks {
         out
     }
 
-    /// The objects an event stops, with each stop's fade-out time.
+    /// The objects an event stops as it starts, with each stop's fade-out
+    /// time. A delayed stop of something the event itself plays is not one of
+    /// them: it ends that layer later (see [`Repeat::Until`]).
     pub fn event_stops(&self, name: &str) -> Vec<StopTarget> {
-        self.stops.get(&fnv1_32(name)).cloned().unwrap_or_default()
+        let Some(stops) = self.stops.get(&fnv1_32(name)) else {
+            return Vec::new();
+        };
+        let own: Vec<Vec<u32>> = if stops.iter().any(|s| s.delay_ms > 0) {
+            self.event_layers(name)
+                .into_iter()
+                .map(|l| l.path)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        stops
+            .iter()
+            .filter(|s| s.delay_ms == 0 || !own.iter().any(|path| path.contains(&s.target)))
+            .map(|s| StopTarget {
+                target: s.target,
+                fade_ms: s.fade_ms,
+            })
+            .collect()
     }
 
     fn switch_children(sc: &wwise::SwitchContainer, switches: &[(u32, u32)]) -> Vec<u32> {
@@ -1241,11 +1368,16 @@ impl ItemSoundTypes {
     }
 }
 
-/// What an event action does, where it plays or stops something.
+/// What an event action does, where it plays, stops or silences something.
 enum Action {
     Play(PlayAction),
-    Stop(StopTarget),
+    Stop(EndAction),
+    Silence(EndAction),
 }
+
+/// A volume at or below this many decibels is silence. The banks write
+/// -96.3 dB for it.
+const SILENCE_DB: f32 = -96.0;
 
 /// The action property that delays a play, in milliseconds.
 const PROP_DELAY_TIME: u8 = 0x0D;
@@ -1256,9 +1388,12 @@ const PROP_TRANSITION_TIME: u8 = 0x0E;
 const PROP_LOOP: u8 = 0x06;
 
 /// Reads an event action of a version 62 bank. The action's type is its
-/// first two bytes (0x0403 plays; 0x0102, 0x0103, 0x0104 and 0x0105 stop),
-/// the object it names is the next four, and a property list follows: a
-/// count, that many one-byte ids, and a four-byte value for each.
+/// first two bytes (0x0403 plays; 0x0102, 0x0103, 0x0104 and 0x0105 stop;
+/// 0x0A02 and 0x0A03 set a volume), the object it names is the next four, and
+/// a property list follows: a count, that many one-byte ids, and a four-byte
+/// value for each. A volume action goes on with a count of random ranges, a
+/// fade curve byte, a byte that says how the value is meant, and the value in
+/// decibels.
 fn read_action(s: &[u8]) -> Option<Action> {
     let kind = u16::from_le_bytes(s.get(0..2)?.try_into().ok()?);
     let target = u32::from_le_bytes(s.get(2..6)?.try_into().ok()?);
@@ -1275,10 +1410,24 @@ fn read_action(s: &[u8]) -> Option<Action> {
             delay_ms: prop(PROP_DELAY_TIME),
             fade_ms: prop(PROP_TRANSITION_TIME),
         })),
-        0x0102 | 0x0103 => Some(Action::Stop(StopTarget {
+        0x0102 | 0x0103 => Some(Action::Stop(EndAction {
             target,
+            delay_ms: prop(PROP_DELAY_TIME),
             fade_ms: prop(PROP_TRANSITION_TIME),
         })),
+        0x0A02 | 0x0A03 => {
+            let at = 7 + 5 * props.len();
+            // An action with random ranges has a longer list here.
+            if *s.get(at)? != 0 {
+                return None;
+            }
+            let db = f32::from_le_bytes(s.get(at + 3..at + 7)?.try_into().ok()?);
+            (db <= SILENCE_DB).then_some(Action::Silence(EndAction {
+                target,
+                delay_ms: prop(PROP_DELAY_TIME),
+                fade_ms: prop(PROP_TRANSITION_TIME),
+            }))
+        }
         _ => None,
     }
 }
@@ -1524,8 +1673,9 @@ mod tests {
         match read_action(&s) {
             Some(Action::Stop(t)) => assert_eq!(
                 t,
-                StopTarget {
+                EndAction {
                     target: 0x09737eec,
+                    delay_ms: 0,
                     fade_ms: 250
                 }
             ),
@@ -1533,6 +1683,140 @@ mod tests {
         }
     }
 
+    // The four actions of `Play_cine_custom_crowdscreaming_10sec` in the
+    // Steam install.
+    #[test]
+    fn a_delayed_stop_and_a_fade_to_silence_read_their_times() {
+        let stop = hex("03 01 12 1e 5f 26 01 0d 74 27 00 00 00 04 00 00 00 00");
+        match read_action(&stop) {
+            Some(Action::Stop(t)) => assert_eq!(
+                t,
+                EndAction {
+                    target: 0x265f1e12,
+                    delay_ms: 10_100,
+                    fade_ms: 0
+                }
+            ),
+            _ => panic!("not a stop"),
+        }
+        let quiet = "03 0a 12 1e 5f 26 02 0d 0e 88 13 00 00 88 13 00 00 00 07 02 9a 99 c0 c2 00 00 00 00 00 00 00 00 00 00 00 00";
+        match read_action(&hex(quiet)) {
+            Some(Action::Silence(t)) => assert_eq!(
+                t,
+                EndAction {
+                    target: 0x265f1e12,
+                    delay_ms: 5000,
+                    fade_ms: 5000
+                }
+            ),
+            _ => panic!("not a silence"),
+        }
+        // The same action down to -8 dB leaves the sound to be heard.
+        let softer = quiet.replace("9a 99 c0 c2", "00 00 00 c1");
+        assert!(read_action(&hex(&softer)).is_none());
+    }
+
+    fn end(target: u32, delay_ms: u32, fade_ms: u32) -> EndAction {
+        EndAction {
+            target,
+            delay_ms,
+            fade_ms,
+        }
+    }
+
+    /// An event that plays the endless sound 21 in the container 20, with
+    /// these plays' delays, stops and silences.
+    fn looping_event(
+        delays: &[u32],
+        stops: Vec<EndAction>,
+        silences: Vec<EndAction>,
+    ) -> SoundBanks {
+        let mut banks = SoundBanks::default();
+        let ev = fnv1_32("Play_test_loop");
+        banks.plays.insert(
+            ev,
+            delays
+                .iter()
+                .map(|&delay_ms| PlayAction {
+                    target: 20,
+                    delay_ms,
+                    fade_ms: 0,
+                })
+                .collect(),
+        );
+        banks.stops.insert(ev, stops);
+        banks.silences.insert(ev, silences);
+        banks.nodes.insert(20, Node::All(vec![21]));
+        banks.nodes.insert(
+            21,
+            Node::Sound(SoundRef {
+                source: 101,
+                media_bank: 1,
+                stream_type: 0,
+            }),
+        );
+        banks.repeats.insert(
+            21,
+            Repeat::Forever {
+                gap: Gap::BackToBack,
+            },
+        );
+        banks
+    }
+
+    fn plans(banks: &SoundBanks) -> Vec<(Option<u16>, Option<(u32, u32)>)> {
+        banks
+            .event_layers("Play_test_loop")
+            .iter()
+            .map(|l| {
+                let (count, _, end) = l.repeat.plan();
+                (count, end)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_later_stop_of_the_same_event_ends_the_loop_it_plays() {
+        // The stop names the sound itself, or the container above it.
+        for target in [21, 20] {
+            let banks = looping_event(&[0], vec![end(target, 10_100, 500)], vec![]);
+            assert_eq!(plans(&banks), [(None, Some((10_100, 500)))]);
+            assert!(banks.event_layers("Play_test_loop")[0].repeat.loops());
+            assert!(banks.event_stops("Play_test_loop").is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stop_that_comes_with_the_play_only_clears_the_earlier_voice() {
+        let banks = looping_event(&[0], vec![end(20, 0, 250)], vec![]);
+        assert_eq!(plans(&banks), [(None, None)]);
+        assert_eq!(
+            banks.event_stops("Play_test_loop"),
+            [StopTarget {
+                target: 20,
+                fade_ms: 250
+            }]
+        );
+        // The first play ends as the second one starts.
+        let banks = looping_event(&[0, 2000], vec![end(20, 2000, 0)], vec![]);
+        assert_eq!(plans(&banks), [(None, Some((2000, 0))), (None, None)]);
+    }
+
+    #[test]
+    fn a_stop_of_another_sound_ends_no_layer() {
+        let banks = looping_event(&[0], vec![end(99, 3000, 0)], vec![]);
+        assert_eq!(plans(&banks), [(None, None)]);
+        assert_eq!(banks.event_stops("Play_test_loop").len(), 1);
+    }
+
+    #[test]
+    fn a_layer_ends_with_the_fade_to_silence_before_its_stop() {
+        let banks = looping_event(&[0], vec![end(20, 10_100, 0)], vec![end(20, 5000, 5000)]);
+        assert_eq!(plans(&banks), [(None, Some((5000, 5000)))]);
+        // A silence that never leads to a stop leaves the loop as it is.
+        let banks = looping_event(&[0], vec![], vec![end(20, 5000, 5000)]);
+        assert_eq!(plans(&banks), [(None, None)]);
+    }
     #[test]
     fn a_play_action_reads_its_delay_and_fade_in() {
         let s = hex("03 04 c9 03 72 19 02 0d 0e 2c 01 00 00 c8 00 00 00 00 06 ac 50 46 ed");

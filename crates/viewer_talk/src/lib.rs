@@ -89,6 +89,8 @@ struct CachedAreaCast {
 /// hitch the main thread.
 #[derive(Resource, Default)]
 pub struct CutscenePreloadState {
+    /// Who the scene's sounds belong to, so its endless ones end with it.
+    sound_owner: Option<Entity>,
     conversation: String,
     last_node: Option<i64>,
     pending_director: Option<bevy::tasks::Task<PreloadedDirector>>,
@@ -1055,8 +1057,13 @@ fn scene_shakes(
 }
 
 /// A scene's sound event for the effect sound player: a start, which its
-/// `Stop_` twin ends, or a stop.
-fn scene_sound(event: &str, stop: bool) -> viewer_bodies::fx::AttenuatedSoundEvent {
+/// `Stop_` twin ends, or a stop. An endless sound ends with its `owner`, which
+/// is the scene.
+fn scene_sound(
+    event: &str,
+    stop: bool,
+    owner: Option<Entity>,
+) -> viewer_bodies::fx::AttenuatedSoundEvent {
     if stop {
         viewer_bodies::fx::AttenuatedSoundEvent::stop_only(event.to_string(), 0.4)
     } else {
@@ -1075,7 +1082,7 @@ fn scene_sound(event: &str, stop: bool) -> viewer_bodies::fx::AttenuatedSoundEve
             volume_outside_cones: 1.0,
             delay: 0.0,
             always_play: true,
-            owner: None,
+            owner,
         }
     }
 }
@@ -1119,6 +1126,8 @@ pub fn restore_cutscene(
     g: &mut Game,
     cutscene: &mut CutsceneState,
     music: &mut MusicPlayer,
+    preload: &mut CutscenePreloadState,
+    fx_sounds: &mut viewer_bodies::fx::FxSoundQueue,
     actors: &mut Query<(
         Entity,
         &mut SkinnedBody,
@@ -1132,6 +1141,16 @@ pub fn restore_cutscene(
     }
     for (_, effect) in cutscene.effects.drain(..) {
         viewer_bodies::fx::stop_world_fx(commands, effect);
+    }
+    // The scene's loops end with it, however it ended. A sound that plays
+    // once is heard to its end.
+    if let Some(owner) = preload.sound_owner.take() {
+        fx_sounds
+            .0
+            .push(viewer_bodies::fx::AttenuatedSoundEvent::end_loops_of(
+                owner, 0.4,
+            ));
+        commands.entity(owner).try_despawn();
     }
     let mut despawned = std::collections::HashSet::new();
     for (_, entity) in cutscene.spawned_cast.drain(..) {
@@ -1182,6 +1201,7 @@ pub fn restore_cutscene(
             .entry::<SkinnedBodyLods>()
             .and_modify(|mut lods| lods.refresh(false));
     }
+    music.drop_waiting_cue();
     if music.in_cutscene_cue {
         music.in_cutscene_cue = false;
         music.pending_cue = None;
@@ -1382,7 +1402,15 @@ pub fn film(
     }
     if g.talk.is_none() {
         if cutscene.active {
-            restore_cutscene(&mut commands, g, &mut cutscene, &mut music, &mut actors);
+            restore_cutscene(
+                &mut commands,
+                g,
+                &mut cutscene,
+                &mut music,
+                &mut preload,
+                &mut fx_sounds,
+                &mut actors,
+            );
         }
         preload.clear();
         face_preload.lines.clear();
@@ -1413,7 +1441,15 @@ pub fn film(
     let talk_name = g.talk.as_ref().map(|t| t.name.clone()).unwrap_or_default();
     if !cutscene.active || cutscene.conversation != talk_name {
         if cutscene.active {
-            restore_cutscene(&mut commands, g, &mut cutscene, &mut music, &mut actors);
+            restore_cutscene(
+                &mut commands,
+                g,
+                &mut cutscene,
+                &mut music,
+                &mut preload,
+                &mut fx_sounds,
+                &mut actors,
+            );
         }
         preload.clear();
         face_preload.lines.clear();
@@ -2793,7 +2829,10 @@ pub fn film(
                     "cutscene sound: {} {event}",
                     if stop { "stop" } else { "play" }
                 );
-                fx_sounds.0.push(scene_sound(&event, stop));
+                let owner = *preload
+                    .sound_owner
+                    .get_or_insert_with(|| commands.spawn_empty().id());
+                fx_sounds.0.push(scene_sound(&event, stop, Some(owner)));
             }
             swtor_story::cutscene::CutsceneEvent::Effect { target, fx, stop } => {
                 let Some(area) = area.as_deref() else {

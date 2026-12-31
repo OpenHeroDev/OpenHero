@@ -77,6 +77,33 @@ pub struct CachedFxLayer {
     pub fade_in: f32,
 }
 
+/// When a layer's own event ends it. Some events play a sound that would go on
+/// without end and stop it themselves a few seconds later.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerEnd {
+    /// The app time at which the fade-out starts.
+    pub at: f64,
+    /// The length of the fade-out in seconds.
+    pub fade_out: f32,
+}
+
+impl LayerEnd {
+    /// The end of a layer whose event started at `started`, from the times in
+    /// milliseconds that [`swtor_world::sfx::Repeat::plan`] gives.
+    pub fn after(started: f64, end: Option<(u32, u32)>) -> Option<Self> {
+        end.map(|(end_ms, fade_ms)| Self {
+            at: started + f64::from(end_ms) / 1000.0,
+            fade_out: fade_ms as f32 / 1000.0,
+        })
+    }
+
+    /// The seconds of fade-out left once the end has come, and `None` before
+    /// that. Zero ends the sound at once.
+    pub fn due(&self, now: f64) -> Option<f32> {
+        (now >= self.at).then(|| (self.fade_out - (now - self.at) as f32).max(0.0))
+    }
+}
+
 /// Maximum number of non-core decoded ability/FX sound files kept in
 /// [`AbilitySounds::files`] before LRU eviction drops older handles.
 pub const MAX_ABILITY_SOUND_FILES: usize = 512;
@@ -415,6 +442,16 @@ mod tests {
         let gain = rtpc.0.evaluate_rtpc_gain(&curve);
         // Intensity = 2 * 25 = 50 -> -3 dB -> ~0.708
         assert!((gain - 10.0f32.powf(-3.0 / 20.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_layer_ends_when_its_event_says_so() {
+        assert_eq!(LayerEnd::after(50.0, None), None);
+        let end = LayerEnd::after(50.0, Some((5000, 2000))).unwrap();
+        assert_eq!(end.due(54.9), None);
+        assert_eq!(end.due(55.0), Some(2.0));
+        assert_eq!(end.due(56.5), Some(0.5));
+        assert_eq!(end.due(60.0), Some(0.0));
     }
 
     #[test]

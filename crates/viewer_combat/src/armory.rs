@@ -2195,6 +2195,8 @@ pub struct FxLayerDriver {
     pub effects_volume: f32,
     pub fade_in: f32,
     pub looping_entity: bool,
+    /// When the event itself ends the layer.
+    pub end: Option<viewer_music::sfx::LayerEnd>,
 }
 
 /// Background WEM→OGG decode tasks for `load_kit_sounds`.
@@ -2462,7 +2464,7 @@ fn spawn_fx_layers(
     collision: Option<&swtor_world::collision::Collision>,
     player_id: Option<EntityId>,
 ) {
-    use swtor_world::sfx::{Gap, Repeat};
+    use swtor_world::sfx::Gap;
     let priority = classify_fx_voice_priority(ev, player_id, cam_pos);
     let is_player = player_id.is_some() && ev.source_entity == player_id;
     let incoming_gain = (effects_volume * ev.gain).clamp(0.0, 2.0);
@@ -2473,12 +2475,8 @@ fn spawn_fx_layers(
         if !ensure_voice_slot(commands, active_voices, count, priority, incoming_gain) {
             continue;
         }
-        let (remaining, gap) = match layer.repeat {
-            Repeat::Once => (Some(1), Gap::BackToBack),
-            Repeat::Times { count: c, gap } => (Some(c.max(1)), gap),
-            Repeat::Forever { gap } => (None, gap),
-        };
-        if remaining == Some(1) && layer.delay <= 0.01 {
+        let (remaining, gap, end) = layer.repeat.plan();
+        if remaining == Some(1) && layer.delay <= 0.01 && end.is_none() {
             let pick = viewer_music::sfx::fastrand_index(layer.choices.len());
             if let Some(ent) = spawn_fx_sound_entity_with_meta(
                 commands,
@@ -2521,7 +2519,10 @@ fn spawn_fx_layers(
                 effects_volume,
                 fade_in: layer.fade_in,
                 looping_entity,
+                end: viewer_music::sfx::LayerEnd::after(app_now, end),
             },
+            // An area change takes away what has a place in the world.
+            Transform::default(),
         ));
     }
 }
@@ -2927,9 +2928,7 @@ pub fn play_fx_sounds(
                         Some(StoppedEarly::All) => Vec::new(),
                         Some(StoppedEarly::Loops) => cached_layers
                             .iter()
-                            .filter(|l| {
-                                !matches!(l.repeat, swtor_world::sfx::Repeat::Forever { .. })
-                            })
+                            .filter(|l| !l.repeat.loops())
                             .cloned()
                             .collect(),
                     };
@@ -2982,10 +2981,13 @@ pub fn play_fx_sounds(
                 ev.start_event = start;
             }
             if ev.delay > 0.01 && !ev.start_event.is_empty() {
-                commands.spawn(DelayedFxSound {
-                    remaining: ev.delay,
-                    ev,
-                });
+                commands.spawn((
+                    DelayedFxSound {
+                        remaining: ev.delay,
+                        ev,
+                    },
+                    Transform::default(),
+                ));
                 continue;
             }
             // A bark is a line of a conversation. The background speech system
@@ -3343,13 +3345,16 @@ pub fn play_fx_sounds(
                     })
                     .collect()
             });
-            commands.spawn(PendingFxSound {
-                event_key: key,
-                switches,
-                asked: vec![(ev, None)],
-                plan,
-                task,
-            });
+            commands.spawn((
+                PendingFxSound {
+                    event_key: key,
+                    switches,
+                    asked: vec![(ev, None)],
+                    plan,
+                    task,
+                },
+                Transform::default(),
+            ));
         }
     } else {
         queue.0.clear();
@@ -3365,13 +3370,33 @@ pub fn drive_fx_layers(
     audio: Res<Assets<AudioSource>>,
     mut scaled_audio: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
     mut drivers: Query<(Entity, &FxVoice, &mut FxLayerDriver)>,
-    alive: Query<(), With<viewer_music::sfx::AbilitySound>>,
+    mut alive: Query<
+        (Option<&mut FxSoundFade>, Option<&FxSoundScale>),
+        With<viewer_music::sfx::AbilitySound>,
+    >,
 ) {
     use swtor_world::sfx::Gap;
     let now = time.elapsed_secs_f64();
     let cam_pos = cameras.iter().next().map(|xf| xf.translation());
     let mut count = alive.iter().count();
     for (entity, voice, mut d) in &mut drivers {
+        // The event's own end stops the layer, whatever is left of it.
+        if let Some(fade_out) = d.end.and_then(|end| end.due(now)) {
+            if let Some((sound, ..)) = d.current
+                && let Ok((fade, scale)) = alive.get_mut(sound)
+            {
+                stop_fx_sound_entity(
+                    &mut commands,
+                    sound,
+                    fade,
+                    scale,
+                    fade_out,
+                    d.effects_volume,
+                );
+            }
+            commands.entity(entity).try_despawn();
+            continue;
+        }
         let mut ended_now = false;
         if let Some((sound, seen, started)) = d.current {
             if alive.contains(sound) {
@@ -3391,7 +3416,8 @@ pub fn drive_fx_layers(
             d.next_at = now + fx_gap_seconds(base_ms, min_ms, max_ms);
         }
         if d.remaining == Some(0) {
-            if d.current.is_none() || matches!(d.gap, Gap::StartToStart { .. }) {
+            if d.current.is_none() || (d.end.is_none() && matches!(d.gap, Gap::StartToStart { .. }))
+            {
                 commands.entity(entity).try_despawn();
             }
             continue;

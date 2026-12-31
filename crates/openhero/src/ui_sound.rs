@@ -312,11 +312,8 @@ fn play_layers(commands: &mut Commands, layers: &[CachedLayer], volume: f32, now
         if layer.choices.is_empty() {
             continue;
         }
-        let (remaining, gap) = match layer.repeat {
-            Repeat::Once => (Some(1), Gap::BackToBack),
-            Repeat::Times { count, gap } => (Some(count.max(1)), gap),
-            Repeat::Forever { gap } => (None, gap),
-        };
+        // An interface event's own later stop is not followed yet.
+        let (remaining, gap, _) = layer.repeat.plan();
         if remaining == Some(1) && layer.delay <= 0.0 {
             let pick = viewer_music::sfx::fastrand_index(layer.choices.len());
             spawn_sound(

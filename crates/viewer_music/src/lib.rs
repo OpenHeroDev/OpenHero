@@ -99,6 +99,8 @@ pub struct MusicPlayer {
     pub cache: std::collections::HashMap<u32, Handle<AudioSource>>,
     cache_order: std::collections::VecDeque<u32>,
     pending_decode: Option<bevy::tasks::Task<PendingMusicResult>>,
+    /// The cue `pending_decode` reads, while it reads one.
+    decoding_cue: Option<String>,
 }
 
 impl MusicPlayer {
@@ -106,6 +108,36 @@ impl MusicPlayer {
     pub fn clear_cache(&mut self) {
         self.cache.clear();
         self.cache_order.clear();
+    }
+
+    /// Forgets a looping cue that was asked for and does not play yet. A scene
+    /// that ends first would leave the cue to start after it, with nothing to
+    /// end it. A stinger still plays, because it ends by itself.
+    pub fn drop_waiting_cue(&mut self) {
+        if self.pending_cue.as_deref().is_some_and(cue_loops) {
+            self.pending_cue = None;
+            self.cue_restart = false;
+        }
+        if self.decoding_cue.as_deref().is_some_and(cue_loops) {
+            self.decoding_cue = None;
+            self.pending_decode = None;
+            // The cue may have taken the place of the area's own track while
+            // that one was being read.
+            if self.active.is_none()
+                && !self.encounter.holds_music()
+                && !self.zone_tracks.is_empty()
+            {
+                self.resume_zone = true;
+            }
+        }
+    }
+
+    /// Whether the track `source_id` is still number `index` of the area's
+    /// playlist. The player may have changed areas while it was read.
+    fn is_zone_track(&self, index: usize, source_id: u32) -> bool {
+        self.zone_tracks
+            .get(index)
+            .is_some_and(|t| t.source_id == source_id)
     }
 
     fn insert_cache(&mut self, source_id: u32, handle: Handle<AudioSource>) {
@@ -296,6 +328,7 @@ pub fn step_music(
         if let Some(decoded) =
             bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut task))
         {
+            music.decoding_cue = None;
             match decoded {
                 PendingMusicResult::Cutscene {
                     cue,
@@ -345,6 +378,12 @@ pub fn step_music(
                 },
                 PendingMusicResult::Zone { result } => {
                     if let Some((idx, src_id, bytes)) = result {
+                        if !music.is_zone_track(idx, src_id) {
+                            // The track is the last area's. This one starts
+                            // its own.
+                            music.resume_zone = !music.zone_tracks.is_empty();
+                            return;
+                        }
                         let handle = sources.add(AudioSource {
                             bytes: bytes.into(),
                         });
@@ -437,6 +476,7 @@ pub fn step_music(
                 game.log.push(msg);
             } else {
                 let install = std::sync::Arc::clone(&area.install);
+                music.decoding_cue = Some(cue.clone());
                 music.pending_decode =
                     Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
                         let ogg = swtor_world::music::read_track_ogg(&install, source);
@@ -600,5 +640,53 @@ pub fn step_music(
                     PendingMusicResult::Zone { result }
                 }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(source_id: u32) -> swtor_world::music::TrackSource {
+        swtor_world::music::TrackSource {
+            stream_type: 1,
+            source_id,
+        }
+    }
+
+    #[test]
+    fn a_scene_that_ends_takes_its_waiting_theme_along() {
+        let mut music = MusicPlayer {
+            pending_cue: Some("bkg.tension".into()),
+            cue_restart: true,
+            decoding_cue: Some("bkg.tension".into()),
+            zone_tracks: vec![track(7)],
+            ..Default::default()
+        };
+        music.drop_waiting_cue();
+        assert!(music.pending_cue.is_none() && !music.cue_restart);
+        assert!(music.decoding_cue.is_none() && music.pending_decode.is_none());
+        assert!(music.resume_zone, "the area's music comes back");
+    }
+
+    #[test]
+    fn a_stinger_asked_for_as_the_scene_ends_still_plays() {
+        let mut music = MusicPlayer {
+            pending_cue: Some("event.regalmoment_22".into()),
+            ..Default::default()
+        };
+        music.drop_waiting_cue();
+        assert!(music.pending_cue.is_some());
+    }
+
+    #[test]
+    fn a_track_read_for_the_last_area_is_not_this_areas() {
+        let mut music = MusicPlayer {
+            zone_tracks: vec![track(7), track(8)],
+            ..Default::default()
+        };
+        assert!(music.is_zone_track(1, 8));
+        music.zone_tracks = vec![track(9)];
+        assert!(!music.is_zone_track(1, 8) && !music.is_zone_track(0, 7));
     }
 }
