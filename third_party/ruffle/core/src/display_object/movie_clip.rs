@@ -850,7 +850,7 @@ impl<'gc> MovieClip<'gc> {
                 && matches!(ContentType::sniff(&body), ContentType::Swf)
                 && let Ok((data, art)) = imports.movie(&url_key, body, url.to_string())
             {
-                tracing::info!("Importing local movie at once: {}", url);
+                tracing::debug!("Importing local movie at once: {}", url);
                 let movie = SwfMovie::new(context.gc(), data);
                 // FA-17: record the explicit ImportAssets dependency edge on this
                 // movie's library without sharing SwfMovie instances by URL
@@ -886,7 +886,7 @@ impl<'gc> MovieClip<'gc> {
                     let stats = context.library.import_cache_mut().stats_mut();
                     stats.total += started.elapsed();
                     let ms = |t: web_time::Duration| t.as_secs_f64() * 1000.0;
-                    tracing::info!(
+                    tracing::debug!(
                         "Imports so far: {} in {:.1} ms (reading {:.1} ms, unpacking {:.1} ms); \
                          {} reused {:.1} MB already unpacked, which saved about {:.1} ms",
                         stats.imports,
@@ -898,7 +898,7 @@ impl<'gc> MovieClip<'gc> {
                         ms(stats.unpacking_saved),
                     );
                     let art = context.library.import_cache().art_stats();
-                    tracing::info!(
+                    tracing::debug!(
                         "Imported art drawn so far: {} pictures prepared and {} shared \
                          ({:.1} MB); {} shapes prepared and {} shared",
                         art.pictures,
