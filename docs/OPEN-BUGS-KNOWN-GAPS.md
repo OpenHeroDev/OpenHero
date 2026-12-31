@@ -1,0 +1,325 @@
+# Known gaps after the open bug fixes
+
+This document lists what is still missing, unproven or unchecked after the fixes of 31 December 2026 for issues #23, #27, #32, #33, #68, #69, #70, #112, #229, #230, #231, #232 and #235. It also covers the lightsaber workbench, the cloth at the hips and the settings window on the main menu. The fixes pass the automated tests. Nobody had played them when this was written.
+
+## Weapons and holsters
+
+- **Weapons that should be invisible.** Some NPC records put an item in the main hand whose row in the weapon table has no model. OpenHero then guesses a model and shows a weapon. The off hand is already correct. The main hand was left alone, because an NPC without a weapon model may also change its stance. The records are in "NPC records with an invisible weapon" below.
+- **Holsters without a file.** `rifle_sniper_adon_reward_a01_v01` and `rifle_sniper_nahut_a01_v01` name a holster file that the install does not have. The scabbard of `electroblade_mtx32_a01_v01` could not be read in one check and was found in another, so it needs a look in the game.
+- **Two holsters on one bone.** `blaster_mtx48_a01_v01` and `blaster_mtx49_a01_v01` have two holster models in one effect, and OpenHero puts both on the same bone.
+- **Body size.** Holsters and the boxes of painted glows do not grow with the body. A tall character may lose a little of a glow at the tip of a blade.
+- **Distortion.** The second material of `rifle_mtx32` and `rifle_sniper_mtx32` uses a distortion shader. Its look is unchecked.
+- **Sabers without a blade point.** `dualsaber_mtx_gothic_master_a01_v02` and `dualsaber_mtx06_a01_v02` have no point for the blade, so their effect plays once for the whole weapon.
+- **Vibroswords without lightning points.** `electroblade_low03_a01` and `electrostaff_low01` lack the points that their lightning names. The lightning probably shrinks to one point.
+- **Glows on weapons that are put away.** An NPC of the area that has no effect id does not show them.
+- **Weapon pieces with bones.** Painted glows are not drawn on them.
+
+## Effects
+
+- **Helper nodes.** OpenHero removes every helper node of an effect at its stop event, even one that is marked to fade normally. SWTOR probably keeps those, so the glow of the Overcharged tuning should follow the hilt while it fades. The resolved node needs a field for how it stops.
+- **Opaque models in effects.** They use only their colour texture and tint, not the full material that a weapon in the hand has. One with a fade-in stays slightly transparent after the fade.
+- **Projectors on a character's helper node.** A projector that uses the texture coordinates of the mesh paints nothing there.
+- **Tunings that were not audited.** These use the older path for projectors in the world: Damaged, Fire, Flamethrower, Gemini Pulse, Holoweapon, Iokath, Laser, Lightning, Large Lightning, Purple Haze Darkside, Riot Control, Sovex Lightning and Umbaran.
+- **One frame at the world's origin.** Some shapes that an effect's particles start are at the origin of the world for their first frame.
+
+## Lightsaber workbench
+
+- The workbench has no bloom, and a blade goes out at once instead of shrinking.
+- The install has no icon file for the Pure Black crystal.
+- The names of the colours come from the words that most crystals of a colour share. The game has no list of them.
+- `legacy_saber_colour` in `crates/looktool/src/ui_browser.rs` still has the older colour table, which is wrong. Only the look tool uses it.
+
+## Cloth
+
+- **Springs.** Version 4 of the cloth format has a spring value for each particle, and OpenHero does not use it. It is set only on two particles of `chest_invisible_[bt]_med_ge_a138_cape`, on all eight body types, so that cape probably sags.
+- **Files that cannot be read.** Ten files use version 1 or 2 of the format and get no cloth simulation. They are `chest_capetight_[bt]_med_ge_mtx09_loin` on all eight body types, `chest_invisible_bmn_med_jk_mtx19_hoodup` and `chest_invisible_bmn_med_jk_mtx19_hooddown`.
+- **Cloth that still bends sharply.** `chest_tight_[bt]_heavy_sw_tier_a03_loin` bends about 83 degrees while running on the bodies `bfn` and `bmn`. `chest_tightskin04_bmf` reaches 71 degrees. Both `robe01` bodies reach about 60 degrees. Nobody has compared these with SWTOR.
+- **Cloth below the ground.** Close to the camera, a triangle that is wholly below the ground is pushed further down. Whether SWTOR does the same is unconfirmed.
+
+## Music
+
+- **Cues without music.** The encounters in "Encounters whose cue is silent" below name a cue that has no music in the sound bank. SWTOR is probably silent there as well.
+- **Inferred rules.** A fight counts as over after 1.5 seconds. OpenHero decides for itself when a fight is won. The music of a fight waits during a conversation.
+- **Track order.** Whether a cue plays its tracks in order or at random was read from the sound bank by a rule of thumb.
+
+## Conversations and cutscenes
+
+- **Speakers that stay unknown.** Three conversations have 23 lines whose speaker nobody can name: `doctor_dal_boral`, `convert_test` and Scorpio in `vo_holding`. No mouth moves for them, and the log names the missing speaker.
+- **Speakers treated as the main character.** In up to eight conversations the only speaker without a name is taken for the character the player talks to. They are `contractor_prin`, `advanced_class.bounty_hunter`, `ramir`, `conversation_npc`, `testerfruehfinal`, `saber`, `cin_tykan` and `crate_object`. This is an inference.
+- **Possible mix-up.** In `advanced_class.bounty_hunter`, Merrk Kelborn may be taken for the main character. The trainer's lines would then have no speaker. Nothing was found that starts this conversation.
+- **Scenes without a main character.** A speaker without a name stays unknown when an object or a script starts the scene. This may affect `crate_object`.
+- **Raw names.** A speaker who is known only from the cast list has no body of their own and is shown by the last part of the record name, such as `sergeant_trila`.
+- **Close-ups that look too tight (#23).** The cause is unproven. SWTOR uses the cameras of the stage for close-ups and OpenHero uses the camera table. SWTOR's close-ups show about 35 cm of height and ours show 43 cm. Whether to follow SWTOR is undecided.
+
+## Invisible pieces on Windows (#27)
+
+- The cause is unproven, and no Windows machine was available for a test.
+- The log does not name a piece that has no draw function, a view without render phases, a piece that is missing only from the depth pass or the shadows, or a piece that is drawn in the wrong way.
+- New gear waits once on the character and once more in the character window's preview, for up to three seconds each.
+- On the character select screen, the old character can stand in the place of the new one for up to three seconds.
+
+## Interface
+
+- **Small screens (#229).** Only windows that the player opens are larger. Action bars, chat, tooltips and character frames keep their size. An open drop-down list can be up to 17 percent smaller than its window. A window whose hidden content makes it seem larger grows less than it could.
+- **Text sharpness.** Letters can still land between two pixels. A fix needs a change in Ruffle's text drawing.
+- **Abandoned missions (#235).** The mission log is now saved after a mission is abandoned. This may not be what the player saw. Script overrides that stay after abandoning and opening missions that cannot be taken again are other possible causes.
+- **Action camera (#232).** With a locked target, the first press of Start or Escape unlocks the target and the second opens the menu.
+
+## Older code that was not audited
+
+- `stow_weapons`, `holster_weapons` and `saber_blades` in `crates/viewer_bodies/src/lib.rs`, beyond the lines that changed.
+- The older projector path for characters and for the world in `crates/viewer_fx/src/fx/projectors_lights.rs`.
+- The rest of the effect, cutscene and music code that these fixes do not touch.
+
+## Encounters whose cue is silent
+
+`action.highintensity.imperial_07` (main cue, 41 encounters):
+
+- `enc.daily_area.iokath.world.mission_2.enc_republic_walker`
+- `enc.exp.excavation.roth.multi.arcanum.enc_tagriss_intro_adds`
+- `enc.exp.excavation.roth.multi.belsavis.event_2.enc_dread_guardsman_varrow`
+- `enc.location.alderaan.mob.hub4.shared.poi35_organa_recon_camp.poi35_organa_recon_camp_mob01_sf01`
+- `enc.location.alderaan.mob.hub4.shared.poi35_organa_recon_camp.poi35_organa_recon_camp_mob01_sf01_aggro`
+- `enc.location.balmorra.mob.hub1.red2.poi01_barasin_refuse_yards.poi01_barasin_refuse_yards_boss01`
+- `enc.location.balmorra.mob.hub3.green1.poi03_abandoned_terrorist_training_facility.poi03_abandoned_terrorist_training_facility_boss01_sf01`
+- `enc.location.balmorra.mob.hub3.green1.poi03_abandoned_terrorist_training_facility.poi03_abandoned_terrorist_training_facility_mob01_sf02`
+- `enc.location.belsavis.class.smuggler.aiding_and_abetting.officer_legat`
+- `enc.location.belsavis.class.spy.heist.enc_cortess`
+- `enc.location.belsavis.class.spy.heist.enc_cortess_bodyguards`
+- `enc.location.belsavis.mob.hub5.poi06_special_projects_prisoner_transfer.poi06_special_projects_prisoner_transfer_staged06`
+- `enc.location.dromund_kaas.mob.poi15_gratham_estate.poi15_gratham_estate_mob01_sf02`
+- `enc.location.hoth.mob.hub4.poi29_pirate_vault.poi29_pirate_vault_mob01_sf01`
+- `enc.location.hoth.mob.hub5.poi23_crescent_cavern.poi23_crescent_cavern_mob01_sf01`
+- `enc.location.hutta.class.bounty_hunter.my_sponsorship.enc_bashrar`
+- `enc.location.hutta.class.bounty_hunter.my_sponsorship.enc_ortoggan`
+- `enc.location.hutta.class.bounty_hunter.my_sponsorship.enc_underboss_korkresh`
+- `enc.location.hutta.mob.poi10_old_muckworks.poi10_old_muckworks_mob03_sf01`
+- `enc.location.nar_shaddaa.bronze.imperial.botched_interrogation.enc_sav_darnell`
+- `enc.location.nar_shaddaa.class.sith_sorcerer.inspiring_the_masses.enc_saben`
+- `enc.location.nar_shaddaa.mob.hub2.green.emp1.room13.poi03_mutotech_labs.poi03_mutotech_labs_mob01_sf01`
+- `enc.location.nar_shaddaa.mob.hub4.red.shared.room09.poi14_imperial_prison.poi14_imperial_prison_boss01_adds_sf01`
+- `enc.location.nar_shaddaa.mob.hub4.red.shared.room09.poi14_imperial_prison.poi14_imperial_prison_mob01_sf01`
+- `enc.location.open_worlds.class.sith_warrior.chapter_3.declaration_of_war.trey_yen_himself`
+- `enc.location.open_worlds.class.sith_warrior.chapter_3.declaration_of_war.trey_yens_captain`
+- `enc.location.open_worlds.class.sith_warrior.chapter_3.declaration_of_war.trey_yens_captain_nc`
+- `enc.location.open_worlds.class.sith_warrior.chapter_3.declaration_of_war.trey_yens_forces`
+- `enc.location.open_worlds.class.smuggler.chapter_3.the_butcher.chane_and_desora`
+- `enc.location.open_worlds.class.smuggler.chapter_3.the_butcher.enc_chane`
+- `enc.location.open_worlds.class.smuggler.chapter_3.the_butcher.enc_desora`
+- `enc.location.taris_imperial.world.gaining_ground.enc_master_cerik`
+- `enc.location.taris_imperial.world.gaining_ground.enc_security_droids`
+- `enc.test.ammer.random_dungeon.mob.tier_1.revanites.enc_t1_boss_revanites`
+- `enc.test.ammer.random_dungeon.mob.tier_1.trandoshans.enc_t1_boss_trandoshans`
+- `enc.test.ammer.random_dungeon.mob.tier_2.revanites.enc_t2_boss_revanites`
+- `enc.test.ammer.random_dungeon.mob.tier_2.trandoshans.enc_t2_boss_trandoshans`
+- `enc.test.qa.raid_50.force.trash.trash`
+- `enc.ventures.challenge_mode.korriban.challenge_boss_1`
+- `enc.ventures.challenge_mode.korriban.challenge_boss_2`
+- `enc.ventures.challenge_mode.korriban.challenge_boss_3`
+
+`action.highintensity.manaan_boss` (main cue, 1 encounters):
+
+- `enc.test.bweir.manaan_music_test`
+
+`epicevent.action.set_itsyourdestiny` (main cue, 5 encounters):
+
+- `enc.location.korriban.class.sith_warrior.a_new_master.overseer_tremel_fight`
+- `enc.location.nar_shaddaa.class.jedi_wizard.shadowtown.enc_duras_fain`
+- `enc.location.open_worlds.class.jedi_wizard.chapter_2.to_serve_the_king.enc_blaesus`
+- `enc.location.taris_imperial.world.gaining_ground.enc_thana_vesh`
+- `enc.qtr.1x4.raid.asation.enemy.trash.enc_secret_cave`
+
+`epicevent.action.set_itsyourdestinybackground` (main cue, 2 encounters):
+
+- `enc.location.open_worlds.class.sith_sorcerer.chapter_2.sith_hierarchy.enc_ergast`
+- `enc.test.training.jkoch.class.stih_warrior.the_final_trial.ancient_droid`
+
+`event.heroicmoment_05` (success cue, 11 encounters):
+
+- `enc.event.bounty_hunting.crime_bosses.enc_coruscant_crime_boss`
+- `enc.exp.01.bothawui.class.jedi_consular.broken_shield.enc_generator_boss`
+- `enc.exp.01.bothawui.class.jedi_knight.blight_of_bothawui.enc_colonel_blight`
+- `enc.exp.macrobinoculars.roth.imperial.dromund_kaas.enc_dro_lieutenant`
+- `enc.exp.macrobinoculars.roth.multi.belsavis.shroud_event_2.enc_belsavis_lieutenant`
+- `enc.exp.macrobinoculars.roth.multi.quesh.shroud_event_1.enc_quesh_lieutenant`
+- `enc.location.alderaan.bronze.republic.a_spy_in_house_organa.elric_organa_hostile`
+- `enc.location.alderaan.bronze.republic.missing_holocron.enc_sith_lord_tobius`
+- `enc.qtr.1x2.daily.the_black_hole.imperial.scour_the_black_hole.boss_droid`
+- `enc.qtr.1x2.daily.the_black_hole.republic.black_hole_reclamation.rep_boss`
+- `enc.test.ammer.random_dungeon.traps.tier_1.floor_05.enc_gas_room_droids`
+
+## NPC records with an invisible weapon
+
+`itm.npc.invisible.saber_dual` (melee main hand, 49 records):
+
+- `npc.event.rakghoul.alderaan.shared.infected_attacker_rare`
+- `npc.event.rakghoul.corellia.shared.infected_attacker_rare`
+- `npc.event.rakghoul.tatooine.shared.infected_attacker_rare`
+- `npc.location.flashpoint.shared.rakghouls.multi.shared.major_byzal_infected`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.boss.horde.infected_bomber`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.boss.horde.infected_grappler`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.boss.horde.infected_hunter`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.boss.horde.infected_sleeper`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.trash.trash_infected_bomber`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.trash.trash_infected_grappler`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.trash.trash_infected_hunter`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.trash.trash_infected_hunter_boss`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.trash.trash_infected_sleeper`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.boss.horde.infected_bomber`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.boss.horde.infected_grappler`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.boss.horde.infected_hunter`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.boss.horde.infected_sleeper`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.trash.trash_infected_bomber`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.trash.trash_infected_grappler`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.trash.trash_infected_hunter`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.trash.trash_infected_hunter_boss`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.trash.trash_infected_sleeper`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_asirr`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_asirr_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_evad`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_evad_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_ingrol`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_ingrol_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_proxinus`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_proxinus_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_simlo`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_simlo_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_tarkom`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.lorrick.rakghoul_add_doctor_tarkom_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.trash.icebox.rakghoul_aggressor`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_asirr`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_asirr_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_evad`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_evad_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_ingrol`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_ingrol_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_proxinus`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_proxinus_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_simlo`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_simlo_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_tarkom`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.lorrick.rakghoul_add_doctor_tarkom_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.trash.icebox.rakghoul_aggressor`
+- `npc.qtr.1x6.raid.darvannis.enemy.difficulty_1.trash.pirate_stimfiend`
+
+`itm.npc.invisible.vibroblade` (melee main hand, 36 records):
+
+- `npc.alliance.desperate_defiance.shared.boss.acklay_hutt_droid.acklay_hutt_droid`
+- `npc.alliance.galactic_threads.ilum.survey_team_leader_zombie`
+- `npc.alliance.galactic_threads.ilum.survey_team_leader_zombie_corpse`
+- `npc.alliance.galactic_threads.ilum.survey_team_zombie`
+- `npc.alliance.galactic_threads.ilum.survey_team_zombie_alt`
+- `npc.alliance.hoth.blizz.ugnaught_leader`
+- `npc.alliance.hoth.blizz.ugnaught_mechanic`
+- `npc.exp.excavation.roth.multi.arcanum.rakghoul_boss.boss_1`
+- `npc.exp.excavation.roth.multi.arcanum.rakghoul_boss.boss_2`
+- `npc.exp.excavation.roth.multi.arcanum.rakghoul_boss.boss_3`
+- `npc.exp.excavation.roth.multi.arcanum.rakghoul_boss.boss_4`
+- `npc.exp.seasons.01_dailies.the_arena.group_09.weak_01`
+- `npc.exp.seasons.02.ep_03.mob.skytrooper_stealth_01`
+- `npc.exp.seasons.02.ep_04.trash.zakuul.skytrooper_melee`
+- `npc.exp.seasons.02.ep_08.boss_group_01.stealth_01`
+- `npc.exp.seasons.02.ep_08.mob.standard_bms_03`
+- `npc.exp.seasons.02.ep_09.mob.standard_bms_03`
+- `npc.exp.seasons.02_uprisings.station256.boss_3.za99_mine`
+- `npc.exp.uprisings.rakata_prime.landing.ambush.skytrooper_stealth_melee_scout`
+- `npc.exp.uprisings.rakata_prime.landing.boss_1.skytrooper_stealth_scout_melee`
+- `npc.flashpoint.elom.shared.boss.bonus_boss.battledroid`
+- `npc.flashpoint.manaan.shared.boss.hard.stivastin`
+- `npc.flashpoint.manaan.shared.boss.stivastin`
+- `npc.flashpoint.manaan.shared.stivastin_cine`
+- `npc.flashpoint.star_fortress.boss.solo_boss.station_ai_droid`
+- `npc.galactic_seasons.season_5.missions.mission_3.dispensed_droid`
+- `npc.galactic_seasons.season_5.missions.mission_3.droid_boss`
+- `npc.location.flashpoint.shared.the_streets_of_cademimu.enemy.boss_smuggler_ugnaught`
+- `npc.operation.ilum_lair.boss.fleshdroid.fleshdroid`
+- `npc.operation.ilum_lair.boss.fleshdroid.fleshdroid_vet`
+- `npc.operation.iokath.enemy.difficulty_1.boss.aivelesne.add_initial_obelisk`
+- `npc.operation.iokath.enemy.difficulty_1.boss.scyva.sterilization_array_module`
+- `npc.operation.rishi.enemy.difficulty_1.boss.buddy_battledroid.astromech`
+- `npc.qtr.flashpoint.rishi.flashpoint_2.mob.shared.poi03.weak_01`
+- `npc.qtr.flashpoint.rishi.flashpoint_2.mob.shared.poi03.weak_01_hard`
+- `npc.stronghold.test.stivastin`
+
+`itm.npc.invisible.saber_red` (melee main hand, 15 records):
+
+- `npc.dynamic_events.dromund_kaas.dark_temple.wretch_king_1.sith_spirit`
+- `npc.exp.seasons.01.ep_15.mob.boss_01_pre_combat`
+- `npc.exp.seasons.02.ep_08.story.valkorion_polymorph`
+- `npc.exp.seasons.02.ep_09.story.valkorion`
+- `npc.location.flashpoint.shared.the_streets_of_cademimu.enemy.hard.boss_smuggler_ugnaught`
+- `npc.operation.oricon.fortress.enemy.difficulty_1.boss.mecha_rancor.ugnaught`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_1.trash.trash_infected_weak`
+- `npc.qtr.1x1.flashpoint.kaon.enemy.difficulty_2.trash.trash_infected_weak`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_1.boss.battledroid.boss_battledroid_friendly`
+- `npc.qtr.1x2.flashpoint.lost_island.enemy.difficulty_2.boss.battledroid.boss_battledroid_friendly`
+- `npc.qtr.1x2.raid.denova.enemy.difficulty_1.trash.trash_miner_ugnaut`
+- `npc.qtr.1x2.raid.denova.enemy.difficulty_2.trash.trash_miner_ugnaut`
+- `npc.qtr.1x2.raid.denova.enemy.difficulty_3.trash.trash_miner_ugnaut`
+- `npc.qtr.1x2.raid.denova.enemy.difficulty_4.trash.trash_miner_ugnaut`
+- `npc.test.ammer.hutt_boss_test`
+
+`itm.npc.invisible.rifle_fakemelee` (melee main hand, 9 records):
+
+- `npc.dynamic_events.dantooine.snow_biome.level_1.iceweeds.shaclaw_mob_normal_attacking`
+- `npc.dynamic_events.dantooine.world_boss.battledroid`
+- `npc.dynamic_events.dantooine.world_boss.meltdown.battledroid`
+- `npc.dynamic_events.dantooine.world_boss.mini_boss.battledroid`
+- `npc.dynamic_events.ryloth.battle_events.sky_palace.sky_palace_3.probe_add`
+- `npc.operation.deepstation.difficulty_1.boss.ip_cpt.enforcers.inferno_enforcer`
+- `npc.operation.deepstation.difficulty_1.boss.ip_cpt.enforcers.overload_enforcer`
+- `npc.operation.iokath.enemy.difficulty_1.boss.izax.hull_cutter`
+- `npc.test.aberryman.enforcer_test`
+
+`itm.npc.invisible.saber_blue` (melee main hand, 6 records):
+
+- `npc.exp.macrobinoculars.roth.multi.nar_shaddaa.shroud_finale.bnk_series_droid_melee`
+- `npc.exp.macrobinoculars.roth.multi.nar_shaddaa.shroud_finale.bnk_series_droid_melee_bossfight`
+- `npc.exp.seasons.01.ep_15.mob.boss_01`
+- `npc.exp.seasons.01.ep_15.mob.boss_01_clone`
+- `npc.exp.seasons.02.ep_08.boss_group_03.boss_03`
+- `npc.qtr.1x6.raid.darvannis.enemy.difficulty_1.trash.shock_droid`
+
+`itm.npc.invisible.assaultcannon_fakemelee` (melee main hand, 4 records):
+
+- `npc.conquest.nar_shaddaa.vendor.shady_business`
+- `npc.exp.excavation.roth.multi.arcanum.mob.purge_droid_standard`
+- `npc.flashpoint.manaan.shared.boss.hard.sairisi_security_droid_hard`
+- `npc.flashpoint.manaan.shared.boss.sairisi_security_droid`
+
+`itm.npc.custom.rifle.short_ranged_invis_red_15m` (ranged main hand, 2 records):
+
+- `npc.blueprints.droid.probe_droid.short_range.weak_15m`
+- `npc.exp.seasons.01.ep_10.mob_group_01.strong_01_droid`
+
+`itm.npc.custom.rifle.short_ranged_invis_red_10m` (ranged main hand, 2 records):
+
+- `npc.blueprints.droid.probe_droid.short_range.weak_10m`
+- `npc.exp.seasons.01.ep_07.mob.poi01_b.strong_01`
+
+`itm.npc.custom.rifle.short_ranged_invis_orange_10m` (ranged main hand, 2 records):
+
+- `npc.blueprints.droid.astromech_droid.short_range.weak_10m`
+- `npc.exp.04.manaan.world_arc.imperial.mission_4.gunship_astromech`
+
+`itm.npc.invisible.rifle_fakemelee` (ranged main hand, 2 records):
+
+- `npc.flashpoint.manaan.shared.boss.hard.sairisi_security_droid_hard`
+- `npc.flashpoint.manaan.shared.boss.sairisi_security_droid`
+
+`itm.npc.custom.rifle.short_ranged_invis_orange_15m` (ranged main hand, 2 records):
+
+- `npc.blueprints.droid.astromech_droid.short_range.weak_15m`
+- `npc.daily_area.ord_mantell.basilisk_prototype.defense_droid_dirt_piles`
+
+`itm.npc.custom.rifle.short_ranged_invis_orange_12m` (ranged main hand, 1 records):
+
+- `npc.blueprints.droid.astromech_droid.short_range.weak_12m`
+
+`itm.npc.custom.rifle.short_ranged_invis_red_12m` (ranged main hand, 1 records):
+
+- `npc.blueprints.droid.probe_droid.short_range.weak_12m`
+
+`itm.npc.invisible.saber_red` (ranged main hand, 1 records):
+
+- `npc.alliance.legacy_reborn.story.darth_jadus`

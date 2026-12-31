@@ -1,5 +1,7 @@
 # Second playtest bug list
 
+The gaps that remain after the fixes of 31 December 2026 are in [OPEN-BUGS-KNOWN-GAPS.md](OPEN-BUGS-KNOWN-GAPS.md).
+
 Status on 2026-12-23. The list has nine bugs. Seven are fixed on `main`, and two are work in progress. Nobody has checked the fixes in the running game yet.
 
 ## Fixed bugs
