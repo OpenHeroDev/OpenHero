@@ -37,6 +37,7 @@ TRACES = "fx_pipeline_traces"
 SPLIT = {
     "trace_19_workbench_effects_and_tunings_are_drawn": 4,
     "trace_20_no_blade_stays_in_the_air": 4,
+    "trace_23_workbench_blades_stay_on_their_stage": 4,
 }
 # They take very long to compile, and a quick build never needs to.
 OUTSIDE = re.compile(r"^\s*Compiling (bevy|wgpu|naga|ruffle)\S* v[^(]*$")
