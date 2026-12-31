@@ -301,10 +301,23 @@ impl PhaseRule {
     }
 }
 
+/// One rule of `data/quests/phases.txt` that names the state a placeable is in
+/// while the rule's conditions hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateRule {
+    /// Which record, and when. Its `visible_when_matched` means nothing here.
+    pub when: PhaseRule,
+    /// The state of the record's `dyn.` model.
+    pub state: String,
+}
+
 /// Collection of [`PhaseRule`] entries parsed from `data/quests/phases.txt`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PhaseRuleTable {
     pub rules: Vec<PhaseRule>,
+    /// The rules that name a placeable's state. They never show or hide the
+    /// placeable's spawner.
+    pub states: Vec<StateRule>,
 }
 
 impl PhaseRuleTable {
@@ -320,8 +333,12 @@ impl PhaseRuleTable {
     ///
     /// Format:
     /// `area_id | record_pattern | required_class | required_contact | quest_name | min_step | max_step | visible_when_matched`
+    ///
+    /// The last column can also be `state:` and the name of a state, which
+    /// makes the line a [`StateRule`].
     pub fn parse(text: &str) -> Self {
         let mut rules = Vec::new();
+        let mut states = Vec::new();
         for raw in text.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -331,9 +348,14 @@ impl PhaseRuleTable {
             if parts.len() < 8 {
                 continue;
             }
+            let state = parts[7]
+                .split_once(':')
+                .filter(|(kind, _)| kind.trim().eq_ignore_ascii_case("state"))
+                .map(|(_, name)| name.trim());
             let visible_when_matched = match parts[7].to_ascii_lowercase().as_str() {
                 "true" | "1" | "yes" | "show" => true,
                 "false" | "0" | "no" | "hide" => false,
+                _ if state.is_some_and(|name| !name.is_empty()) => true,
                 _ => continue,
             };
             let min_step = parse_opt_i64(parts[5]);
@@ -346,7 +368,7 @@ impl PhaseRuleTable {
             {
                 continue;
             }
-            rules.push(PhaseRule {
+            let rule = PhaseRule {
                 area_id: parts[0].to_string(),
                 record_pattern: parts[1].to_string(),
                 required_class: parse_opt_str(parts[2]),
@@ -355,9 +377,37 @@ impl PhaseRuleTable {
                 min_step,
                 max_step,
                 visible_when_matched,
-            });
+            };
+            match state {
+                Some(state) => states.push(StateRule {
+                    when: rule,
+                    state: state.to_string(),
+                }),
+                None => rules.push(rule),
+            }
         }
-        Self { rules }
+        Self { rules, states }
+    }
+
+    /// The state the first matching [`StateRule`] puts `record` in. `None` when
+    /// no rule applies.
+    pub fn state_of(
+        &self,
+        area_id: &str,
+        record: &str,
+        player_class: Option<&str>,
+        unlocked_contacts: &[String],
+        quest_steps: &[(&str, i64)],
+    ) -> Option<&str> {
+        self.states
+            .iter()
+            .find(|rule| {
+                rule.when.targets(area_id, record)
+                    && rule
+                        .when
+                        .requirements_met(player_class, unlocked_contacts, quest_steps)
+            })
+            .map(|rule| rule.state.as_str())
     }
 
     /// Evaluates Layer 3 rules for `(area_id, record)`.
@@ -486,6 +536,9 @@ pub fn placeable_phase(
 /// 6. Layer 4: Mission step phasing (`Missions::phase`)
 /// 7. Layer 5: Spawner/placeable default (`always_visible || default_visible`).
 ///    A dormant spawner ([`PhaseOverlay::dormant`]) is hidden by default.
+///
+/// A placeable's state comes from a script first, then from the missions, then
+/// from a [`StateRule`], and last from the state its record starts in.
 pub fn resolve_visibility(
     input: &VisibilityInput<'_>,
     overlay: &PhaseOverlay,
@@ -498,6 +551,17 @@ pub fn resolve_visibility(
     )
     .cloned()
     .or_else(|| input.mission_dyn_state.map(str::to_string))
+    .or_else(|| {
+        rules
+            .state_of(
+                input.area_id,
+                input.record,
+                input.player_class,
+                input.unlocked_contacts,
+                input.quest_steps,
+            )
+            .map(str::to_string)
+    })
     .or_else(|| input.default_dyn_state.map(str::to_string));
 
     // Hard gate 0: invisible utility appearance.
@@ -1022,6 +1086,88 @@ tython | spn.location.tython.* | * | * | qst.location.tython.the_forge | 2 | 4 |
         plc.now_ms = 2000;
         let d_disabled = resolve_visibility(&plc, &overlay, &rules);
         assert!(d_disabled.visible && !d_disabled.usable && d_disabled.blocks_collision);
+    }
+
+    /// The cruiser outside the bridge of the Esseles is there until the player
+    /// plots the ship's course, and its record starts it in `Departed`.
+    #[test]
+    fn the_cruiser_stands_outside_the_bridge_until_the_course_is_plotted() {
+        const RECORD: &str =
+            "plc.location.flashpoint.republic.act_one.capital.event.rep_bridge.emperors_glory";
+        const MISSION: &str =
+            "qst.location.flashpoint.republic.act_one.capital.republic_transition_arc";
+        let table = PhaseRuleTable::parse(include_str!("../../../data/quests/phases.txt"));
+        let state = |steps: &[(&str, i64)], overlay: &PhaseOverlay| {
+            let input = VisibilityInput {
+                area_id: "4611686033507370314",
+                record: RECORD,
+                quest_steps: steps,
+                missions_phase: Some(true),
+                default_visible: true,
+                default_dyn_state: Some("Departed"),
+                ..Default::default()
+            };
+            let decision = resolve_visibility(&input, overlay, &table);
+            assert!(decision.visible, "a state rule leaves the spawner alone");
+            decision.dyn_state.unwrap()
+        };
+        let mut overlay = PhaseOverlay::new();
+        // On arrival, on the way through the ship, and on the last step before
+        // the course is plotted.
+        for step in [1003, 2003, 4014] {
+            assert_eq!(state(&[(MISSION, step)], &overlay), "Arrived", "{step}");
+        }
+        // From the step whose script sends it away, and once all is done. A
+        // save loaded there finds it gone without the script.
+        for step in [4015, 5001, i64::MAX] {
+            assert_eq!(state(&[(MISSION, step)], &overlay), "Departed", "{step}");
+        }
+        assert_eq!(state(&[], &overlay), "Departed", "without the mission");
+        // A script's state counts before the rule.
+        overlay.set_placeable_state(RECORD, "Departed");
+        assert_eq!(state(&[(MISSION, 4014)], &overlay), "Departed");
+    }
+
+    /// The ship at the Black Talon's window goes on step 3 of either ending.
+    #[test]
+    fn the_ship_at_the_black_talon_s_window_goes_in_both_endings() {
+        let table = PhaseRuleTable::parse(include_str!("../../../data/quests/phases.txt"));
+        let state = |step: i64| {
+            table.state_of(
+                "4611686027378771320",
+                "plc.location.flashpoint.imperial.act_one.capital.event.bridge.brentaal_star",
+                None,
+                &[],
+                &[(
+                    "qst.location.flashpoint.imperial.act_one.capital.imperial_transition_arc",
+                    step,
+                )],
+            )
+        };
+        for step in [1003, 2002, 4008, 5002, 6002] {
+            assert_eq!(state(step), Some("Arrived"), "{step}");
+        }
+        for step in [5003, 5004, 6003, 6004, i64::MAX] {
+            assert_eq!(state(step), None, "{step}");
+        }
+        // These two ships are the only exceptions of their kind.
+        assert_eq!(table.states.len(), 3);
+    }
+
+    #[test]
+    fn a_state_rule_needs_a_state() {
+        let line = |last: &str| format!("a | plc.x | * | * | * | * | * | {last}");
+        let named = PhaseRuleTable::parse(&line("state: Arrived"));
+        assert!(named.rules.is_empty());
+        assert_eq!(
+            named.state_of("a", "plc.x", None, &[], &[]),
+            Some("Arrived")
+        );
+        assert_eq!(named.state_of("b", "plc.x", None, &[], &[]), None);
+        assert_eq!(named.evaluate("a", "plc.x", None, &[], &[]), None);
+        for empty in ["state:", "state", "Arrived"] {
+            assert_eq!(PhaseRuleTable::parse(&line(empty)), Default::default());
+        }
     }
 
     #[test]

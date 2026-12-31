@@ -8,6 +8,8 @@
 # - quest_name: quest FQN or glob pattern, or *.
 # - min_step / max_step: inclusive integer step bounds, or *.
 # - visible_when_matched: true (show only when requirements are met, hide otherwise) or false (hide when matched).
+#   It can also be state:NAME. Then the rule leaves visibility alone, and the placeable is in that state
+#   while the rule matches. A state from a script or a mission still counts first.
 
 # Jedi Knight class ship (Defender - spc_ps_jedi_knight)
 spc_ps_jedi_knight | spn.location.ship.jedi_knight.t7_01 | jedi_knight | t7_01 | * | * | * | true
@@ -80,3 +82,17 @@ spc_ps_imperial_agent | spn.location.ship.imperial_agent.ensign_temple | imperia
 spc_ps_imperial_agent | spn.location.ship.imperial_agent.scorpio | imperial_agent | scorpio | * | * | * | true
 spc_ps_imperial_agent | spn.location.ship.generic.hk_51_imp | * | hk_51_imp | * | * | * | true
 spc_ps_imperial_agent | spn.location.ship.generic.fen_zeil | * | fen_zeil | * | * | * | true
+
+# The Imperial cruiser outside the bridge window of the Esseles.
+# This is an exception. The game data starts the ship in its Departed state, which draws nothing, and names
+# nothing that brings it in. A player confirmed from the live game that the cruiser is already there when
+# they arrive on the bridge. The mission's script sends it away on step 4015, when the player plots the
+# ship's course at the navigation terminal, so it stands there up to step 4014.
+4611686033507370314 | plc.location.flashpoint.republic.act_one.capital.event.rep_bridge.emperors_glory | * | * | qst.location.flashpoint.republic.act_one.capital.republic_transition_arc | * | 4014 | state:Arrived
+
+# The ship outside the bridge window of the Black Talon.
+# This is an exception of the same kind. The game data starts the ship in its Not Present state and names nothing
+# that brings it in. A player remembers from the live game that it is already there on arrival. The mission's
+# script takes it away on step 3 of both endings, 5003 and 6003.
+4611686027378771320 | plc.location.flashpoint.imperial.act_one.capital.event.bridge.brentaal_star | * | * | qst.location.flashpoint.imperial.act_one.capital.imperial_transition_arc | * | 5002 | state:Arrived
+4611686027378771320 | plc.location.flashpoint.imperial.act_one.capital.event.bridge.brentaal_star | * | * | qst.location.flashpoint.imperial.act_one.capital.imperial_transition_arc | 6001 | 6002 | state:Arrived
