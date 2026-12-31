@@ -227,10 +227,9 @@ impl SaberBench {
         if let Some(colours) = self.colours.known()
             && !Arc::ptr_eq(colours, &self.catalog.colours)
         {
-            self.catalog = Arc::new(Catalog {
-                colours: colours.clone(),
-                ..(*self.catalog).clone()
-            });
+            let mut catalog = (*self.catalog).clone();
+            catalog.colours = colours.clone();
+            self.catalog = Arc::new(catalog);
         }
     }
 

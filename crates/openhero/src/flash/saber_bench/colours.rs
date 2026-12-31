@@ -128,7 +128,7 @@ fn read(install: &Install, catalog: &PrototypeCatalog) -> Option<Read> {
         let Some(curve) = hues.get(&hue) else {
             continue;
         };
-        let glow = swtor_combat_data::fx_hue::gradient_light_rgb(curve);
+        let glow = swtor_world::fx_hue::gradient_light_rgb(curve);
         let strip = [0.0, 0.35, 0.7, 1.0].map(|at| {
             let [r, g, b, _] = curve.sample(at);
             [r, g, b].map(|c| c.clamp(0.0, 1.0))
