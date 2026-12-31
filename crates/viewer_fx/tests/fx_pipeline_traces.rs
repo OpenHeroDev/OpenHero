@@ -5361,3 +5361,156 @@ fn trace_23_workbench_blades_stay_on_their_stage() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+// ---------------------------------------------------------------------------
+// Trace 24: The effects that stand in the rooms of the Esseles and of Tython
+// ---------------------------------------------------------------------------
+/// Starts each effect as `viewer_area::area_stream::room_effects` does, at its
+/// real place, turn and scale. It has to be drawn and heard there, and nothing
+/// may be left of it after it was stopped.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_24_room_effects_stand_in_their_place_and_go() {
+    struct Case {
+        spec: &'static str,
+        at: Vec3,
+        yaw_deg: f32,
+        scale: Vec3,
+        drawn: bool,
+        sound: bool,
+    }
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let case = |spec, at: [f32; 3], yaw_deg, scale: [f32; 3], drawn, sound| Case {
+        spec,
+        at: Vec3::from(at),
+        yaw_deg,
+        scale: Vec3::from(scale),
+        drawn,
+        sound,
+    };
+    let cases = [
+        // The hangar's force field. Its sound list is empty.
+        case(
+            "environments/space/transition_arcs/imp_revan_arc_1_repship/env_imp_blue_forcefield.fxspec",
+            [145.0, -1.0, 185.2],
+            -90.0,
+            [1.039, 0.98, 1.0],
+            true,
+            false,
+        ),
+        // The hallway after the attack.
+        case(
+            "environments/alderaan/env_ald_damage_fire_02",
+            [-38.77, -49.93, 115.34],
+            0.0,
+            [2.306; 3],
+            true,
+            true,
+        ),
+        case(
+            "environments/all/env_all_pipe_steam.fxspec",
+            [-61.78, -49.55, 109.44],
+            0.0,
+            [1.142; 3],
+            true,
+            true,
+        ),
+        // The battle outside the ship is only heard.
+        case(
+            "worlddesign/flashpoint/republic_ambient_battle.fxspec",
+            [-3.6, -15.57, 211.63],
+            0.0,
+            [0.767; 3],
+            false,
+            true,
+        ),
+        // The ground mist of Tython.
+        case(
+            "env_tyt_mist",
+            [40.0, 5.0, -60.0],
+            30.0,
+            [1.0; 3],
+            true,
+            false,
+        ),
+    ];
+    for case in cases {
+        let name = case.spec;
+        let fx = swtor_combat_data::fx::resolve(&env.install, name, false)
+            .unwrap_or_else(|| panic!("{name} resolves"));
+        let mut app = build_fx_app(env.install.clone());
+        spawn_camera(&mut app, case.at + Vec3::new(0.0, 2.0, 12.0));
+        let place = Transform::from_translation(case.at)
+            .with_rotation(Quat::from_rotation_y(case.yaw_deg.to_radians()))
+            .with_scale(case.scale);
+        let mut commands = app.world_mut().commands();
+        let marker = commands.spawn((place, Visibility::default())).id();
+        let caster = viewer_bodies::fx::actor_fx_id(&mut commands, marker, None);
+        let instance = commands
+            .spawn(viewer_bodies::fx::PendingFxSpawn {
+                spec: Arc::new(fx),
+                caster,
+                target: None,
+                ability: AbilityId(0),
+                ground_pos: None,
+                anchor_override: None,
+                target_entity: None,
+                takes_caster_scale: true,
+                is_weapon: false,
+            })
+            .id();
+        app.world_mut().flush();
+
+        let (mut points, mut sounds) = (Vec::new(), Vec::new());
+        for _ in 0..40 {
+            step_app(&mut app, 0.1);
+            points.extend(drawn_fx(app.world_mut()).into_iter().flat_map(|d| d.points));
+            let queue = &mut app.world_mut().resource_mut::<FxSoundQueue>().0;
+            let started = queue.drain(..).filter(|s| !s.start_event.is_empty());
+            sounds.extend(started.map(|s| (s.start_event, s.world_pos)));
+        }
+        assert_eq!(!points.is_empty(), case.drawn, "{name} is drawn");
+        assert_eq!(
+            !sounds.is_empty(),
+            case.sound,
+            "{name} is heard: {sounds:?}"
+        );
+        let away = |p: Vec3| p.distance(case.at);
+        let low = points.iter().copied().fold(Vec3::MAX, Vec3::min) - case.at;
+        let high = points.iter().copied().fold(Vec3::MIN, Vec3::max) - case.at;
+        println!("{name}: from {low:.2} to {high:.2} around its place");
+        let farthest = points.iter().copied().map(away).fold(0.0, f32::max);
+        println!(
+            "{name}: {} points, up to {farthest:.2} m away, sounds {sounds:?}",
+            points.len()
+        );
+        // The corners of a large quad are far away, such as 45 m for the lines
+        // of the force field. What is drawn has to lie around the place.
+        if case.drawn {
+            let slack = Vec3::splat(3.0);
+            assert!(
+                low.cmple(slack).all() && high.cmpge(-slack).all() && farthest < 60.0,
+                "{name} stands in its place"
+            );
+        }
+        for (event, at) in &sounds {
+            let at = at.unwrap_or_else(|| panic!("{event} has a place"));
+            assert!(away(at) < 10.0, "{event} sounds in its place: {at}");
+        }
+
+        if app.world().get_entity(instance).is_ok() {
+            let mut commands = app.world_mut().commands();
+            viewer_bodies::fx::stop_world_fx(&mut commands, instance);
+            app.world_mut().flush();
+        }
+        for _ in 0..200 {
+            step_app(&mut app, 0.1);
+        }
+        assert!(app.world().get_entity(instance).is_err(), "{name} is over");
+        assert!(
+            drawn_fx(app.world_mut()).is_empty(),
+            "nothing of {name} is left"
+        );
+    }
+}
