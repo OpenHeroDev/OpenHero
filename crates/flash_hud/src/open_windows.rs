@@ -32,11 +32,11 @@ const LONE_WINDOWS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The mission log is in the movie's list of open windows and the player
-/// clicks in it. `MovieWindows` has never counted it, and what it answers
-/// decides when the mouse is free, so the log is named here instead of in
-/// [`CLICKED_WINDOWS`].
-const MISSION_LOG: &str = "LogWindow";
+/// The mission log and the lists that drop down from a button are in the
+/// movie's list of open windows, and the player clicks in them.
+/// `MovieWindows` has never counted them, and what it answers decides when the
+/// mouse is free, so they are named here instead of in [`CLICKED_WINDOWS`].
+const ALSO_CLICKED: &[&str] = &["LogWindow", "PulldownWindow", "PulldownWindowWithTitle"];
 
 /// The ids of the movie's windows that a player clicks in. The movie's list
 /// of open windows also holds things that only pass by, such as a
@@ -239,7 +239,8 @@ fn read_open(mut ask: impl FnMut(&str, Ask<'_>) -> Option<Value>) -> Vec<OpenWin
         }
         if let Some(path) = shown_clip(&path, &mut ask) {
             open.push(OpenWindow {
-                clicked: id == MISSION_LOG || CLICKED_WINDOWS.contains(&id.as_str()),
+                clicked: ALSO_CLICKED.contains(&id.as_str())
+                    || CLICKED_WINDOWS.contains(&id.as_str()),
                 id,
                 kind: OpenKind::Window,
                 path,
@@ -450,8 +451,8 @@ mod tests {
     }
 
     #[test]
-    fn the_mission_log_loot_and_defeat_do_not_change_the_old_answer() {
-        for id in [MISSION_LOG, "LootWindow", "DeathWindow"] {
+    fn the_windows_only_the_open_list_counts_do_not_change_the_old_answer() {
+        for id in ALSO_CLICKED.iter().copied().chain(["LootWindow", "DeathWindow"]) {
             assert!(!CLICKED_WINDOWS.contains(&id));
             assert!(!with(None, &[(id, true)]).any());
         }
