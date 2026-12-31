@@ -3194,7 +3194,7 @@ pub(crate) fn crawl(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     mut playing: Local<Option<Crawl>>,
-    sounding: Query<Entity, With<AudioPlayer>>,
+    sounding: Query<Entity, With<PlaybackSettings>>,
     mut music: ResMut<viewer_music::MusicPlayer>,
     pads: Query<&Gamepad>,
     menus: Option<Res<crate::menu_focus::MenuFocusSettings>>,

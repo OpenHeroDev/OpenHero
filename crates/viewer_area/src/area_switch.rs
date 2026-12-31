@@ -138,10 +138,11 @@ pub fn unload_area(world: &mut World) -> usize {
     };
     // The area's things in the scene: every entity with a place in it that
     // was not there before, at the top of its family (its children go with
-    // it), and the sounds it started. Interface nodes and windows stay.
+    // it), and the sounds it started, which all have `PlaybackSettings`.
+    // Interface nodes and windows stay.
     let roots: Vec<Entity> = world
         .query_filtered::<(Entity, Option<&ChildOf>), (
-            Or<(With<GlobalTransform>, With<AudioPlayer>)>,
+            Or<(With<GlobalTransform>, With<PlaybackSettings>)>,
             Without<Node>,
             Without<Window>,
             Without<MainCamera>,
