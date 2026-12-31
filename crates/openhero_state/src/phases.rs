@@ -34,6 +34,18 @@ impl PhaseState {
         self.0.set_hydra_active(record, visible, owner);
     }
 
+    /// Delegates to [`PhaseOverlay::set_hydra_copy_active`].
+    pub fn set_hydra_copy_active(
+        &mut self,
+        key: impl Into<String>,
+        visible: bool,
+        owner: Option<u64>,
+        switched_by: Option<u64>,
+    ) {
+        self.0
+            .set_hydra_copy_active(key, visible, owner, switched_by);
+    }
+
     /// Delegates to [`PhaseOverlay::clear_hydra_for_records`].
     pub fn clear_hydra_for_records<'a>(&mut self, records: impl IntoIterator<Item = &'a str>) {
         self.0.clear_hydra_for_records(records);

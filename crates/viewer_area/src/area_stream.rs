@@ -1,5 +1,6 @@
 //! Area loading, terrain/water/prop chunk streaming, occlusion, and NPC streaming.
 
+pub mod move_points;
 pub mod object_use;
 pub mod sky_light;
 
@@ -801,6 +802,8 @@ pub fn consume_hydra_movement_and_visibility(
     mut commands: Commands,
     mut game: ResMut<Game>,
     area_patrols: Option<Res<AreaNpcPatrols>>,
+    area_points: Option<Res<move_points::AreaMovePoints>>,
+    movable: Query<move_points::Movable>,
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
     mut patrols: Query<(Entity, &mut NpcPatrol, &mut Transform)>,
     mut skinned: Query<
@@ -961,20 +964,23 @@ pub fn consume_hydra_movement_and_visibility(
                     }
                 }
             }
-            MovementCommand::UseMovePoint { target, point } => {
-                if let Some(dest_pos) = resolve_world_dest(&game, &point) {
-                    let needle = target.as_deref().unwrap_or("");
-                    for (_, mut patrol, tf) in &mut patrols {
-                        if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
-                            *patrol = NpcPatrol::single_destination(
-                                patrol.spawner_fqn.clone(),
-                                tf.translation.to_array(),
-                                dest_pos,
-                                true,
-                            );
-                        }
-                    }
-                }
+            MovementCommand::UseMovePoint {
+                target,
+                near,
+                point,
+            } => {
+                let request = move_points::ToPoint {
+                    target: target.as_deref().unwrap_or(""),
+                    point: &point,
+                    near,
+                };
+                move_points::send_to_points(
+                    &mut commands,
+                    &game,
+                    area_points.as_deref(),
+                    &request,
+                    movable.iter(),
+                );
             }
         }
     }
@@ -4101,6 +4107,46 @@ pub fn eval_spawner_client_visibility(
     swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, cond_ctx)
 }
 
+/// Marks a body that the area made while its spawner was out of sight. The
+/// phasing sync takes the mark away when it shows the body.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct HiddenAtSpawn;
+
+/// Hides the body of a `spawner` that is out of sight. A character that is
+/// never to be seen gets no [`HiddenAtSpawn`], so nothing shows it later.
+fn hide_at_spawn(
+    commands: &mut Commands,
+    entity: Entity,
+    spawner: &viewer::model::Spawner,
+    (install, catalog): (&tor_vfs::Install, &swtor_world::catalog::PrototypeCatalog),
+) {
+    let mut body = commands.entity(entity);
+    body.try_insert(Visibility::Hidden);
+    let never_seen = catalog
+        .spawner_visibility_meta(install, spawner)
+        .is_ok_and(|meta| meta.invisible_appearance);
+    if !never_seen {
+        body.try_insert(HiddenAtSpawn);
+    }
+}
+
+/// Notes that the characters of a hidden `spawner` are out of sight. When a
+/// script hid only this one copy, the other copies of its record stay.
+fn phase_out_npcs(
+    game: &mut Game,
+    spawner: &viewer::model::Spawner,
+    phase_state: Option<&openhero_state::phases::PhaseState>,
+) {
+    let place = move_points::NpcPlace::of(spawner).0;
+    let key = swtor_story::phases::copy_key(&spawner.fqn, place);
+    let alone = phase_state.is_some_and(|ps| ps.0.hydra_active.contains_key(&key));
+    for npc in &mut game.npcs {
+        if npc.record == spawner.fqn && (!alone || npc.position == place) {
+            npc.phased_out = true;
+        }
+    }
+}
+
 fn eval_spawner_visibility_at_spawn(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
@@ -4154,6 +4200,7 @@ fn eval_spawner_visibility_at_spawn(
         quest_steps: quest_step_refs,
         missions_phase,
         default_visible: true,
+        place: Some(move_points::NpcPlace::of(spawner).0),
         ..Default::default()
     };
     swtor_story::phases::resolve_visibility(&input, &ps.0, cached_phase_rules()).visible
@@ -4572,6 +4619,22 @@ pub fn show_area(
                     );
                 }
                 commands.insert_resource(AreaNpcPatrols(area_patrols));
+                let npcs_of = |spawner: &swtor_world::spawners::Spawner| {
+                    catalog
+                        .spawned_records(&install, spawner)
+                        .map(|records| records.into_iter().map(|(npc, _)| npc).collect())
+                        .unwrap_or_default()
+                };
+                let points = match parsed_area.as_deref().filter(|p| p.0.area_id == id) {
+                    Some(parsed) => move_points::area_move_points(&parsed.0, spawners, npcs_of),
+                    None => swtor_world::areas::ParsedArea::read(&install, &id)
+                        .map(|parsed| move_points::area_move_points(&parsed, spawners, npcs_of))
+                        .unwrap_or_default(),
+                };
+                if !points.is_empty() {
+                    println!("area {id}: {} spawner(s) have move points", points.len());
+                }
+                commands.insert_resource(move_points::AreaMovePoints(points));
 
                 for (i, model) in models.iter_mut().enumerate() {
                     let at = Vec3::from(model.position);
@@ -6894,6 +6957,9 @@ pub fn show_area_people(
                         viewer_bodies::DressAreaOutcome::Spawned(entity) => {
                             dressed += 1;
                             heads += 1;
+                            commands
+                                .entity(entity)
+                                .insert(move_points::NpcPlace::of(spawner));
                             let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
                             if !eval_spawner_visibility_at_spawn(
                                 &install,
@@ -6906,12 +6972,8 @@ pub fn show_area_people(
                                 &pctx,
                                 &quest_step_refs,
                             ) {
-                                commands.entity(entity).try_insert(Visibility::Hidden);
-                                for npc in &mut game.npcs {
-                                    if npc.record == spawner.fqn {
-                                        npc.phased_out = true;
-                                    }
-                                }
+                                hide_at_spawn(&mut commands, entity, spawner, (&install, &catalog));
+                                phase_out_npcs(&mut game, spawner, phase_state.as_deref());
                             }
                             attach_npc_patrol(
                                 &mut commands,
@@ -9516,6 +9578,9 @@ pub fn stream_area_npcs(
             }
         };
         if let Some(entity) = spawned_entity {
+            commands
+                .entity(entity)
+                .insert(move_points::NpcPlace::of(spawner));
             let area_id = area_play.as_deref().map_or("", |a| a.id.as_str());
             let pctx = build_player_phase_context(
                 &game,
@@ -9538,12 +9603,8 @@ pub fn stream_area_npcs(
                 &pctx,
                 &quest_step_refs,
             ) {
-                commands.entity(entity).try_insert(Visibility::Hidden);
-                for npc in &mut game.npcs {
-                    if npc.record == spawner.fqn {
-                        npc.phased_out = true;
-                    }
-                }
+                hide_at_spawn(&mut commands, entity, spawner, (install, catalog));
+                phase_out_npcs(&mut game, spawner, phase_state.as_deref());
             }
             steps.mark("whether it shows");
             if let Some(ramps) = room_ramps.as_deref() {

@@ -6729,7 +6729,13 @@ pub fn step(
                 ) {
                     (Some(missions), Some(install), Some(catalog)) => (openhero_state::hooks()
                         .run_on_use)(
-                        g, &record, area_id, missions, &install.0, &catalog.0,
+                        g,
+                        &record,
+                        area_id,
+                        missions,
+                        &install.0,
+                        &catalog.0,
+                        Some(at),
                     ),
                     _ => false,
                 };

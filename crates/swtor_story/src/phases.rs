@@ -12,6 +12,18 @@ pub struct HydraOverride {
     pub visible: bool,
     pub owner: Option<u64>,
     pub set_at_epoch: u64,
+    /// The object of the area (`Interactable::id`) whose script switched this
+    /// one copy. `None` when a script switched the whole record.
+    pub switched_by: Option<u64>,
+}
+
+/// The key of one placed copy of `record` in [`PhaseOverlay::hydra_active`].
+/// `place` is where the area data puts the copy, in centimetres, so a copy that
+/// walks away keeps its key. The key has the form of an object's own key, so
+/// `is_object_of` knows it too.
+pub fn copy_key(record: &str, place: [i32; 3]) -> String {
+    let [x, y, z] = place;
+    format!("{record}#{x},{y},{z}")
 }
 
 /// Active lifecycle timer for a placeable after interaction (`plcDespawnOnUse`
@@ -67,14 +79,52 @@ impl PhaseOverlay {
     ) {
         self.dirty_epoch += 1;
         let epoch = self.dirty_epoch;
+        let record = record.into();
+        // An override of the whole record replaces those of its single copies.
+        self.hydra_active
+            .retain(|known, _| !crate::placeables::rules::is_object_of(known, &record));
         self.hydra_active.insert(
-            record.into(),
+            record,
             HydraOverride {
                 visible,
                 owner,
                 set_at_epoch: epoch,
+                switched_by: None,
             },
         );
+    }
+
+    /// Records an override for one placed copy of a record. `key` comes from
+    /// [`copy_key`] or from an object's own key. `switched_by` is the object
+    /// whose script asked for it.
+    pub fn set_hydra_copy_active(
+        &mut self,
+        key: impl Into<String>,
+        visible: bool,
+        owner: Option<u64>,
+        switched_by: Option<u64>,
+    ) {
+        self.dirty_epoch += 1;
+        self.hydra_active.insert(
+            key.into(),
+            HydraOverride {
+                visible,
+                owner,
+                set_at_epoch: self.dirty_epoch,
+                switched_by,
+            },
+        );
+    }
+
+    /// Removes the overrides of the single copies that the object `id`
+    /// switched. An object that comes back unused brings them back with it.
+    pub fn clear_copies_switched_by(&mut self, id: u64) {
+        let before = self.hydra_active.len();
+        self.hydra_active
+            .retain(|_, known| known.switched_by != Some(id));
+        if self.hydra_active.len() != before {
+            self.dirty_epoch += 1;
+        }
     }
 
     /// Removes `hydra_active` entries only for the named `records`, leaving
@@ -82,9 +132,11 @@ impl PhaseOverlay {
     pub fn clear_hydra_for_records<'a>(&mut self, records: impl IntoIterator<Item = &'a str>) {
         let mut removed = false;
         for record in records {
-            if self.hydra_active.remove(record).is_some() {
-                removed = true;
-            }
+            let before = self.hydra_active.len();
+            self.hydra_active.retain(|known, _| {
+                known != record && !crate::placeables::rules::is_object_of(known, record)
+            });
+            removed |= self.hydra_active.len() != before;
         }
         if removed {
             self.dirty_epoch += 1;
@@ -119,7 +171,9 @@ impl PhaseOverlay {
 
     /// Resets Hydra overrides, `dyn.*` state, and piece overrides for `placeable_key`.
     pub fn reset_placeable(&mut self, placeable_key: &str) {
-        self.hydra_active.remove(placeable_key);
+        self.hydra_active.retain(|known, _| {
+            known != placeable_key && !crate::placeables::rules::is_object_of(known, placeable_key)
+        });
         self.placeable_states.remove(placeable_key);
         self.placeable_states
             .retain(|known, _| !crate::placeables::rules::is_object_of(known, placeable_key));
@@ -355,6 +409,9 @@ pub struct VisibilityInput<'a> {
     pub mission_dyn_state: Option<&'a str>,
     pub default_visible: bool,
     pub interactable_id: Option<u64>,
+    /// Where the area data puts this copy of the record, in centimetres
+    /// ([`copy_key`]). `None` when only the record is known.
+    pub place: Option<[i32; 3]>,
     pub now_ms: u64,
     pub always_visible: bool,
     pub default_dyn_state: Option<&'a str>,
@@ -420,7 +477,9 @@ pub fn resolve_visibility(
     let layer1 = if overlay.companions_hidden && input.is_companion_spawner {
         Some(false)
     } else {
-        overlay.hydra_active.get(input.record).map(|ov| ov.visible)
+        copy_override(input, overlay)
+            .or_else(|| overlay.hydra_active.get(input.record))
+            .map(|ov| ov.visible)
     };
 
     // Layer 2: spnClientVisibilityConditionalId veto gate.
@@ -480,6 +539,21 @@ pub fn resolve_visibility(
         blocks_collision: visible && input.blocks_collision,
         dyn_state,
     }
+}
+
+/// The override a script gave this one copy of the record. It is always newer
+/// than the record's own, which would have replaced it.
+fn copy_override<'a>(
+    input: &VisibilityInput<'_>,
+    overlay: &'a PhaseOverlay,
+) -> Option<&'a HydraOverride> {
+    let by_place = input
+        .place
+        .and_then(|place| overlay.hydra_active.get(&copy_key(input.record, place)));
+    by_place.or_else(|| {
+        let key = crate::placeables::rules::object_key(input.record, input.interactable_id?);
+        overlay.hydra_active.get(&key)
+    })
 }
 
 fn lazy_layer3(
@@ -585,6 +659,45 @@ pub fn wildcard_match(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cage's script switches off the one captive that stands in it.
+    #[test]
+    fn an_override_of_one_copy_leaves_the_others_shown() {
+        const CAPTIVE: &str = "spn.test.captive";
+        let shown = |overlay: &PhaseOverlay, place| {
+            let input = VisibilityInput {
+                record: CAPTIVE,
+                place: Some(place),
+                default_visible: true,
+                ..Default::default()
+            };
+            resolve_visibility(&input, overlay, &PhaseRuleTable::default()).visible
+        };
+        let (first, second) = ([100, 0, -200], [900, 0, -200]);
+        let mut overlay = PhaseOverlay::new();
+        overlay.set_hydra_copy_active(copy_key(CAPTIVE, first), false, None, Some(7));
+        assert!(!shown(&overlay, first));
+        assert!(shown(&overlay, second));
+
+        // The second cage's captive does not bring the first one back.
+        overlay.set_hydra_copy_active(copy_key(CAPTIVE, second), false, None, Some(8));
+        assert!(!shown(&overlay, first) && !shown(&overlay, second));
+
+        // The first cage closes again, and its captive is back in it.
+        overlay.clear_copies_switched_by(7);
+        assert!(shown(&overlay, first) && !shown(&overlay, second));
+
+        // A script that means the whole record reaches every copy.
+        overlay.set_hydra_active(CAPTIVE, true, None);
+        assert!(shown(&overlay, first) && shown(&overlay, second));
+        overlay.set_hydra_active(CAPTIVE, false, None);
+        assert!(!shown(&overlay, first) && !shown(&overlay, second));
+
+        // A mission step that names the record clears its copies as well.
+        overlay.set_hydra_copy_active(copy_key(CAPTIVE, first), false, None, Some(7));
+        overlay.clear_hydra_for_records([CAPTIVE]);
+        assert!(overlay.hydra_active.is_empty());
+    }
 
     const SAMPLE_RULES: &str = "\
 # Ship companion rules

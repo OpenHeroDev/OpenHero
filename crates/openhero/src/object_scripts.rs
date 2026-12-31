@@ -33,7 +33,9 @@ fn program_of(
 /// Filters `actions` into the slice to pass to `hydra_runner::enqueue`,
 /// removing `Set Quest State`, quest-variable assignments already applied
 /// synchronously, and any non-delayed or already-blocked conversation actions.
-/// Returns `(remaining_actions, enqueued_conversation, hold_player)`.
+/// Returns `(remaining_actions, enqueued_conversation, hold_player)`. The player
+/// is held while the screen goes black, while the script moves them, and while a
+/// conversation is still to come. A script that only waits lets them walk on.
 fn filter_enqueued_actions(
     actions: &[hydra::Action],
     talk_was_open: bool,
@@ -69,12 +71,11 @@ fn filter_enqueued_actions(
         remaining.push(a.clone());
     }
 
-    let hold_player = remaining.iter().any(|a| {
-        let n = a.name.trim();
-        n.eq_ignore_ascii_case("Fade to Black")
-            || n.eq_ignore_ascii_case("Teleport To")
-            || n.eq_ignore_ascii_case("Wait")
-    });
+    let hold_player = enqueued_cnv
+        || remaining.iter().any(|a| {
+            let n = a.name.trim();
+            n.eq_ignore_ascii_case("Fade to Black") || n.eq_ignore_ascii_case("Teleport To")
+        });
 
     (remaining, enqueued_cnv, hold_player)
 }
@@ -107,7 +108,8 @@ pub(crate) fn run_on_interact(
 
 /// Runs the "On Use" of the object `record` for the player. Returns `true`
 /// whenever a conversation opens immediately or is enqueued by the script,
-/// whose end then counts the use.
+/// whose end then counts the use. `self_pos` is where the object stands, which
+/// tells its script which of several placed copies are its own.
 pub(crate) fn run_on_use(
     g: &mut Game,
     record: &str,
@@ -115,6 +117,7 @@ pub(crate) fn run_on_use(
     missions: &swtor_world::quests::Missions,
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
+    self_pos: Option<[f32; 3]>,
 ) -> bool {
     let Some(script) = program_of(catalog, install, record) else {
         return false;
@@ -127,9 +130,11 @@ pub(crate) fn run_on_use(
         missions,
         Some(install),
         Some(catalog),
+        self_pos,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_script_on_use(
     g: &mut Game,
     record: &str,
@@ -138,6 +143,7 @@ fn run_script_on_use(
     missions: &swtor_world::quests::Missions,
     install: Option<&tor_vfs::Install>,
     catalog: Option<&PrototypeCatalog>,
+    self_pos: Option<[f32; 3]>,
 ) -> bool {
     // An object a group uses together runs "On Party Gathered" once all
     // are at it; alone, the player is the whole party.
@@ -153,6 +159,7 @@ fn run_script_on_use(
         object_self: Some(record.to_string()),
         instigator: Some("player".to_string()),
         phase_owner: Some("player".to_string()),
+        self_pos,
         ..Default::default()
     };
     let eval_ctx =
@@ -338,6 +345,30 @@ mod tests {
         assert_eq!(remaining_busy.len(), 3);
     }
 
+    /// The cages of Captured Padawans: the captive walks off and is gone after
+    /// a few seconds, and the player need not stand and watch.
+    #[test]
+    fn a_script_that_only_waits_lets_the_player_walk_on() {
+        let actions = vec![
+            act("Wait", "2", None),
+            act("Use Move Point", "1", Some(("npc.x.captive", None))),
+            act("Wait", "5", None),
+            act("Set Active", "false", Some(("spn.x.captive", None))),
+        ];
+        let (remaining, enqueued_cnv, hold_player) = filter_enqueued_actions(&actions, false);
+        assert_eq!(remaining.len(), 4);
+        assert!(!enqueued_cnv);
+        assert!(!hold_player);
+
+        // A conversation that comes after a wait still finds the player there.
+        let actions = vec![
+            act("Wait", "2", None),
+            act("Play Conversation", "cnv.x.after_wait", None),
+        ];
+        let (_, enqueued_cnv, hold_player) = filter_enqueued_actions(&actions, false);
+        assert!(enqueued_cnv && hold_player);
+    }
+
     /// An object's script asks about more than the quest log. The script runner
     /// remembers the rest for it.
     #[test]
@@ -381,6 +412,7 @@ mod tests {
             "1",
             &script,
             &missions,
+            None,
             None,
             None,
         );

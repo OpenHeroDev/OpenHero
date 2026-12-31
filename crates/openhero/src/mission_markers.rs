@@ -286,6 +286,23 @@ fn dyn_piece_visible(
     true
 }
 
+/// The [`swtor_world::phases::copy_key`]s of the characters out of sight while
+/// another placed copy of their record is in sight. Neither their name nor
+/// their record tells their bodies apart. `drawn_for_another` holds the names
+/// whose body also stands for someone in sight.
+fn hidden_copies(npcs: &[viewer::Npc], drawn_for_another: &HashSet<String>) -> HashSet<String> {
+    let in_sight: HashSet<&str> = npcs
+        .iter()
+        .filter(|n| !n.phased_out)
+        .map(|n| n.record.as_str())
+        .collect();
+    npcs.iter()
+        .filter(|n| n.phased_out && in_sight.contains(n.record.as_str()))
+        .filter(|n| !drawn_for_another.contains(&n.name))
+        .map(|n| swtor_world::phases::copy_key(&n.record, n.position))
+        .collect()
+}
+
 /// Unified phasing and visibility sync across NPCs, foes, and tracked
 /// placeables (`PhasedPlaceables`) using [`swtor_story::phases::resolve_visibility`].
 /// Re-evaluates when the quest log, the companions, the player's level, the
@@ -309,6 +326,8 @@ pub(crate) fn sync_phase_visibility(
             Option<&viewer_bodies::SkinnedBody>,
             Option<&viewer_bodies::Body>,
             Option<&viewer_bodies::NpcSpawner>,
+            Option<&viewer_area::area_stream::move_points::NpcPlace>,
+            Has<viewer_area::area_stream::HiddenAtSpawn>,
             &mut Visibility,
         ),
         Or<(With<viewer_bodies::SkinnedBody>, With<viewer_bodies::Body>)>,
@@ -333,7 +352,9 @@ pub(crate) fn sync_phase_visibility(
         HashSet<String>,
         Option<(u64, u64)>,
         bool,
+        HashSet<String>,
     )>,
+    mut commands: Commands,
 ) {
     let (
         hidden,
@@ -345,6 +366,7 @@ pub(crate) fn sync_phase_visibility(
         twins,
         level_and_effects,
         effects_matter,
+        lone_copies,
     ) = &mut *scratch;
     let Some(missions) = index.loaded() else {
         return;
@@ -452,6 +474,7 @@ pub(crate) fn sync_phase_visibility(
                 quest_steps: &quest_step_refs,
                 missions_phase: missions.phase(&npc.record, &log),
                 default_visible: true,
+                place: Some(npc.position),
                 now_ms,
                 ..Default::default()
             };
@@ -509,6 +532,8 @@ pub(crate) fn sync_phase_visibility(
                 .map(|n| (n.name.as_str(), n.record.as_str(), n.phased_out, false)),
         )
         .twins;
+
+        *lone_copies = hidden_copies(&g.npcs, &drawn_for_another);
 
         let mut foe_out = |id: &play::EntityId| {
             g.foe_spawners.get(id).is_some_and(|(spawner, encounter)| {
@@ -764,8 +789,13 @@ pub(crate) fn sync_phase_visibility(
         }
         &last_cast.as_ref().expect("just populated").2
     });
-    for (entity, skinned, unit, home, mut shown) in &mut bodies {
-        let twin = home.is_some_and(|home| twins.contains(&home.0));
+    for (entity, skinned, unit, home, place, hidden_at_spawn, mut shown) in &mut bodies {
+        // One of several placed copies is told by its record and its place.
+        let copy = !lone_copies.is_empty()
+            && home.zip(place).is_some_and(|(home, place)| {
+                lone_copies.contains(&swtor_world::phases::copy_key(&home.0, place.0))
+            });
+        let twin = copy || home.is_some_and(|home| twins.contains(&home.0));
         // A scene decides itself whether the bodies it has placed are seen.
         // The inquisitor's opening uses the area's own apprentices, which the
         // mission otherwise hides.
@@ -792,8 +822,13 @@ pub(crate) fn sync_phase_visibility(
                 *shown = Visibility::Hidden;
             }
             ours.insert(entity);
-        } else if ours.remove(&entity) {
+        } else if ours.remove(&entity) || hidden_at_spawn {
             *shown = Visibility::Inherited;
+        }
+        if hidden_at_spawn {
+            commands
+                .entity(entity)
+                .try_remove::<viewer_area::area_stream::HiddenAtSpawn>();
         }
     }
 }
@@ -881,6 +916,29 @@ pub(crate) fn face_mission_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Of three captives of one record, the freed one goes out of sight. The
+    /// others keep their bodies.
+    #[test]
+    fn only_the_freed_copy_loses_its_body() {
+        let captive = |x: i32, phased_out| viewer::Npc {
+            name: "captive".into(),
+            record: "spn.test.captive".into(),
+            position: [x, 0, 0],
+            conversation: None,
+            screen_name: None,
+            phased_out,
+            vendor_packages: vec![],
+            vendor_repair: false,
+        };
+        let key = |x| swtor_world::phases::copy_key("spn.test.captive", [x, 0, 0]);
+        let none = HashSet::new();
+        let npcs = [captive(0, false), captive(500, true), captive(900, false)];
+        assert_eq!(hidden_copies(&npcs, &none), HashSet::from([key(500)]));
+        // With all of them out of sight, their name alone hides them.
+        let npcs = [captive(0, true), captive(500, true)];
+        assert!(hidden_copies(&npcs, &none).is_empty());
+    }
 
     fn mission(id: u64, class: bool) -> Mission {
         Mission {

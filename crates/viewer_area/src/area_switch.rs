@@ -204,6 +204,7 @@ pub fn unload_area(world: &mut World) -> usize {
         crate::occluder_walls::OccluderWalls,
         crate::area_stream::RoomPvs,
         crate::area_stream::AreaNpcPatrols,
+        crate::area_stream::move_points::AreaMovePoints,
         crate::area_stream::sky_light::SkyRamps,
         crate::area_stream::PendingAreaNpcs,
         crate::pop::SimPopArea,

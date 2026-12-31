@@ -686,6 +686,8 @@ pub fn tick_used_objects(
                 states.0.dirty_epoch = states.0.dirty_epoch.saturating_add(1);
             }
         }
+        // Whoever its script sent away is back with it.
+        states.0.clear_copies_switched_by(id);
         let key = object_key(&entry.record, id);
         if states.0.despawned_placeables.contains_key(&id)
             || states.0.placeable_states.contains_key(&key)
