@@ -378,6 +378,7 @@ pub(crate) struct Nodes<'w, 's> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Hands<'w, 's> {
     hand: MenuHand<'w, 's>,
+    pointer: Option<Res<'w, crate::menu_focus::MenuPointer>>,
     menus: FrameMenus<'w, 's>,
     time: Res<'w, Time<Real>>,
     typed: MessageReader<'w, 's, KeyboardInput>,
@@ -571,7 +572,13 @@ pub(super) fn update(
         state.turning = None;
     }
     let notches = hands.hand.scroll().delta.y;
-    let stick = hands.hand.stick();
+    // The stick belongs to the window with the focus, or to the free pointer.
+    let free = hands.pointer.as_deref().is_some_and(|p| p.free().is_some());
+    let stick = if !free && hands.menus.focused(WARDROBE_ID).is_some() {
+        hands.hand.stick()
+    } else {
+        Vec2::ZERO
+    };
     let seconds = hands.time.delta_secs().min(0.1);
     if let Some(room) = room.as_deref_mut() {
         if let (Some(from), Some(to)) = (state.turning, cursor)
