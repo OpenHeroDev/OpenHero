@@ -126,8 +126,10 @@ impl Plugin for FxPlugin {
                     skin_hit::find_sight.before(fx::step_fx_instances),
                     (
                         fx::step_fx_instances,
+                        fx::keep_apart,
                         fx::step_fx,
                         fx::step_particle_systems,
+                        fx::keep_apart,
                         fx::round_blades,
                         fx::sync_stealth_and_interact_vfx,
                         fx::step_action_fx,

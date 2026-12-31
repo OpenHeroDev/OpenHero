@@ -5,6 +5,7 @@
 //! point/spot lights, lightning beams, trails, and 3D-attenuated sound events).
 
 mod action_fx;
+mod apart;
 mod appearance;
 mod attach;
 mod blade;
@@ -31,6 +32,7 @@ mod step;
 pub use action_fx::{
     ActionFxQueue, ActionFxTrigger, ActionTelegraphKind, push_action_fx_events, step_action_fx,
 };
+pub use apart::keep_apart;
 pub use appearance::{
     FxAppearances, caster_action_finished, caster_action_playing, caster_action_started,
     end_appearances, watch_activations,

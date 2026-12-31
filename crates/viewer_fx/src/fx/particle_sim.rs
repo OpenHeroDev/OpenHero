@@ -1558,6 +1558,14 @@ impl BillboardBatchKey {
             emitter: own.then_some(emitter),
         }
     }
+
+    /// A place for this emitter only.
+    pub(super) fn slot_of_its_own(self, emitter: Entity) -> BatchSlotKey {
+        BatchSlotKey {
+            look: self,
+            emitter: Some(emitter),
+        }
+    }
 }
 
 impl BatchSlotKey {
@@ -2090,6 +2098,49 @@ pub struct FxParticleSystem {
     sky: SkyLink,
 }
 
+impl FxParticleSystem {
+    /// The effect and the particle system this one was started by.
+    pub(super) fn started_by(&self) -> [Option<Entity>; 2] {
+        [self.sort_group, self.parent_system]
+    }
+
+    pub(super) fn trail_entity(&self) -> Option<Entity> {
+        self.trail.as_ref().map(|t| t.entity)
+    }
+
+    /// Gives an emitter that shares its meshes with others some of its own. One
+    /// that is drawn apart from the world must not be in a mesh with one that
+    /// is not.
+    fn leave_batches(
+        &mut self,
+        entity: Entity,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        materials: Option<&mut Assets<super::SoftParticleMaterial>>,
+    ) {
+        if self.batch_key.is_some()
+            && let Some(materials) = materials
+            && let Some(own) = self
+                .billboard_material
+                .as_ref()
+                .and_then(|shared| materials.get(shared).cloned())
+        {
+            let own = materials.add(own);
+            commands
+                .entity(entity)
+                .try_insert(MeshMaterial3d(own.clone()));
+            self.billboard_material = Some(own);
+            self.batch_key = None;
+        }
+        if self.trail_batch_key.is_some()
+            && let Some(material) = &self.trail_material
+        {
+            self.trail = Some(spawn_trail(commands, meshes, material));
+            self.trail_batch_key = None;
+        }
+    }
+}
+
 /// Whether an emitter is part of a sky scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SkyLink {
@@ -2277,7 +2328,7 @@ struct TrailDraw {
 /// gone, the effect is stopped.
 #[derive(Component)]
 pub struct FxParticleEffect {
-    system: Entity,
+    pub(super) system: Entity,
     stop_sent: bool,
 }
 
@@ -2475,6 +2526,33 @@ fn build_tree_template(
     })
 }
 
+/// An emitter's own mesh for its trail.
+fn spawn_trail(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    material: &Handle<super::SoftParticleMaterial>,
+) -> TrailDraw {
+    let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
+    let entity = commands
+        .spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            bevy::light::NotShadowCaster,
+            bevy::camera::visibility::NoFrustumCulling,
+            super::FxNode,
+            FxParticleTrail,
+        ))
+        .id();
+    TrailDraw {
+        entity,
+        mesh,
+        vert_count: 0,
+        was_visible: false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_from_template(
     commands: &mut Commands,
@@ -2488,27 +2566,9 @@ fn spawn_from_template(
 ) -> Entity {
     let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
     let trail = if tpl.trail_batch_key.is_none() {
-        tpl.trail_material.as_ref().map(|m| {
-            let t_mesh = meshes.add(super::lightning::empty_ribbon_mesh());
-            let entity = commands
-                .spawn((
-                    Mesh3d(t_mesh.clone()),
-                    MeshMaterial3d(m.clone()),
-                    Transform::IDENTITY,
-                    Visibility::Hidden,
-                    bevy::light::NotShadowCaster,
-                    bevy::camera::visibility::NoFrustumCulling,
-                    super::FxNode,
-                    FxParticleTrail,
-                ))
-                .id();
-            TrailDraw {
-                entity,
-                mesh: t_mesh,
-                vert_count: 0,
-                was_visible: false,
-            }
-        })
+        tpl.trail_material
+            .as_ref()
+            .map(|m| spawn_trail(commands, meshes, m))
     } else {
         None
     };
@@ -2674,26 +2734,9 @@ pub(super) fn spawn_particle_system(
     let seed = super::CAST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let trail = if tpl.trail_batch_key.is_none() {
         tpl.trail_material.as_ref().map(|m| {
-            let mesh = meshes.add(super::lightning::empty_ribbon_mesh());
-            let entity = commands
-                .spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(m.clone()),
-                    Transform::IDENTITY,
-                    Visibility::Hidden,
-                    bevy::light::NotShadowCaster,
-                    bevy::camera::visibility::NoFrustumCulling,
-                    super::FxNode,
-                    FxParticleTrail,
-                ))
-                .id();
-            inst.owned.push(entity);
-            TrailDraw {
-                entity,
-                mesh,
-                vert_count: 0,
-                was_visible: false,
-            }
+            let trail = spawn_trail(commands, meshes, m);
+            inst.owned.push(trail.entity);
+            trail
         })
     } else {
         None
@@ -3254,11 +3297,12 @@ pub fn step_particle_systems(
     mut images: Option<ResMut<Assets<Image>>>,
     mut batch_pool: Option<ResMut<FxBillboardBatchPool>>,
     mut step_scratch: Local<ParticleStepScratch>,
-    (parents, skies, smears, blasters): (
+    (parents, skies, smears, blasters, apart): (
         Query<&ChildOf>,
         SkyRoots,
         Option<Res<crate::saber_smear::SaberSmears>>,
         Option<Res<crate::blaster::BlasterBatchSystem>>,
+        Query<&viewer_bodies::custom_saber::DrawnApart>,
     ),
 ) {
     let round_bolts = blasters.is_some_and(|b| b.round_from.is_some());
@@ -3337,6 +3381,18 @@ pub fn step_particle_systems(
     for (entity, mut sys, mut sys_vis, mut sys_mesh) in &mut systems {
         let sys = &mut *sys;
         sys.quad = None;
+        // One that is drawn for another camera than the player's looks at that.
+        let apart = apart.get(entity).ok();
+        if apart.is_some() {
+            let materials = soft_materials.as_deref_mut();
+            sys.leave_batches(entity, &mut commands, &mut meshes, materials);
+        }
+        let (cam_pos, cam_rot, cam_frustum) = apart
+            .and_then(|a| cameras.get(a.camera).ok())
+            .map_or((cam_pos, cam_rot, cam_frustum), |(at, frustum, _)| {
+                let (_, rot, pos) = at.to_scale_rotation_translation();
+                (pos, rot, frustum)
+            });
         // A removed node stops its emitter where it was.
         let (mut frame, chase_pos_fx) = {
             let nodes = node_xfs.p0();

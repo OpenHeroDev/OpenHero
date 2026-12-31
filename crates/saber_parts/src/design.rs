@@ -13,10 +13,11 @@
 //!
 //! Parts are listed from the hilt's lower end up, each with the finish of its
 //! main area and of its accents. `turned` after them turns a part over, for
-//! the lower half of a double-bladed hilt. Without a `blade` line the blade
-//! has the equipped saber's own colour, and without an `effect` line its own
-//! effect. Without a `tuning` line there is none. `hand offhand` starts the second
-//! hilt of a character who carries two.
+//! the lower half of a double-bladed hilt. `blade` names a colour by its id
+//! ([`blade::find`]). Without a `blade` line the blade has the equipped
+//! saber's own colour, and without an `effect` line its own effect. Without a
+//! `tuning` line there is none. `hand offhand` starts the second hilt of a
+//! character who carries two.
 
 use crate::blade;
 use crate::effect::{self, Effect};
@@ -226,6 +227,17 @@ mod tests {
         assert!(main.blade.is_some() && main.effect.is_some() && main.tuning.is_some());
         assert_eq!(Design::parse(&design.to_text()), Ok(design));
         assert_eq!(Design::parse("# nothing yet\n"), Ok(Design::default()));
+    }
+
+    #[test]
+    fn every_colour_a_design_can_have_reads_back() {
+        for id in ["cyan", "magenta", "black-blue", "hue-teal_black"] {
+            let text = format!("hand mainhand\nsize 1\nblade {id}\npart e steel gold\n");
+            let design = Design::parse(&text).unwrap();
+            let colour = design.main_hand.as_ref().unwrap().blade.unwrap();
+            assert_eq!(colour.id, id);
+            assert_eq!(Design::parse(&design.to_text()), Ok(design));
+        }
     }
 
     #[test]

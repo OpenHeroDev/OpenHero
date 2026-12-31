@@ -5190,3 +5190,159 @@ fn trace_22_the_classic_vibrosword_deploys() {
     run(&mut app, 1.5);
     check(&mut app, "put away", IN);
 }
+
+/// Every blade effect and tuning on the lightsaber workbench's own stage, by
+/// the functions the workbench lights them with. All they draw is on the
+/// workbench's layer and near its stage, they make no sound, and nothing is
+/// left once the blade is taken down.
+#[test]
+#[ignore = "needs the SWTOR install"]
+fn trace_23_workbench_blades_stay_on_their_stage() {
+    use bevy::camera::visibility::RenderLayers;
+    use saber_parts::design::Hilt;
+    use saber_parts::effect::{BLADES, TUNINGS};
+    use viewer_bodies::custom_saber::{DrawnApart, built_blades, light_apart, place_apart};
+    use viewer_bodies::driven::WeaponFxAnchor;
+    use viewer_fx::fx::{FxPointLight, RoundBlades, SaberBladeMaterial, keep_apart, round_blades};
+    const DT: f32 = 1.0 / 60.0;
+    let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = live_env();
+    let only = std::env::var("OPENHERO_TRACE_SABER").ok();
+    let (share, shares) = trace_part();
+    let cases = BLADES
+        .iter()
+        .map(|e| (e, true))
+        .chain(TUNINGS.iter().map(|e| (e, false)))
+        .flat_map(|(e, blade)| [(e, blade, false), (e, blade, true)])
+        .flat_map(|(e, blade, double)| [(e, blade, double, false), (e, blade, double, true)])
+        .skip(share)
+        .step_by(shares);
+    let mut wrong = Vec::new();
+    for (effect, is_blade, double, round) in cases {
+        if only
+            .as_deref()
+            .is_some_and(|ids| !ids.split(',').any(|id| id == effect.id))
+        {
+            continue;
+        }
+        let case = format!("{} double {double} round {round}", effect.id);
+        let mut app = build_fx_app(env.install.clone());
+        app.init_resource::<RoundBlades>()
+            .init_resource::<Assets<SaberBladeMaterial>>()
+            .add_systems(
+                PostUpdate,
+                (
+                    keep_apart.after(step_fx_instances).before(step_fx),
+                    (keep_apart, round_blades)
+                        .chain()
+                        .after(step_particle_systems),
+                ),
+            );
+        let mut game = empty_game();
+        game.menu.gameplay.graphics.round_sabers = round;
+        app.insert_resource(game);
+        spawn_camera(&mut app, Vec3::new(3.0, 1.5, 4.0));
+        let stage = Vec3::new(0.0, -1000.0, 0.0);
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::from_translation(stage + Vec3::Z * 4.0),
+            ))
+            .id();
+        let root = app
+            .world_mut()
+            .spawn((Transform::from_translation(stage), Visibility::Visible))
+            .id();
+        let mut hilt = if double {
+            Hilt::double("wraith_emitter", "sentinel_shroud", None)
+        } else {
+            Hilt::single("vanguard_emitter", "rook_shroud", "fusion_pommel")
+        };
+        if is_blade {
+            hilt.effect = Some(effect);
+        } else {
+            hilt.tuning = Some(effect);
+        }
+        let starts: &[(f32, bool)] = if double {
+            &[(0.2, true), (-0.2, false)]
+        } else {
+            &[(0.15, true)]
+        };
+        let apart = DrawnApart {
+            layers: RenderLayers::layer(7),
+            camera,
+        };
+        let blades = built_blades(&hilt, starts, None, false);
+        let (anchors, points) = place_apart(&mut app.world_mut().commands(), root, &blades, &apart);
+        app.world_mut().flush();
+        for anchor in &anchors {
+            // The test has no visibility systems.
+            app.world_mut()
+                .entity_mut(*anchor)
+                .insert(InheritedVisibility::VISIBLE);
+        }
+        step_app(&mut app, DT);
+        for entity in &anchors {
+            let mut anchor = app.world().get::<WeaponFxAnchor>(*entity).unwrap().clone();
+            light_apart(
+                &mut app.world_mut().commands(),
+                &env.install,
+                *entity,
+                &mut anchor,
+                &apart,
+                false,
+            );
+            app.world_mut().flush();
+            assert!(anchor.active_fx.is_some(), "{case}: no effect");
+            assert_eq!(anchor.tuning_fx.is_some(), !is_blade, "{case}");
+            app.world_mut().entity_mut(*entity).insert(anchor);
+        }
+
+        let (mut most, mut lights, mut astray, mut far) = (0, 0, 0, 0.0f32);
+        let mut sounds = 0;
+        let mut shines = false;
+        for _ in 0..120 {
+            step_app(&mut app, DT);
+            let world = app.world_mut();
+            let queue = &world.resource::<FxSoundQueue>().0;
+            sounds += queue.iter().filter(|s| !s.start_event.is_empty()).count();
+            let mut all = world.query_filtered::<(Option<&RenderLayers>, Has<FxPointLight>), Or<(
+                With<Mesh3d>,
+                With<FxPointLight>,
+            )>>();
+            let (mut now, mut lit) = (0, 0);
+            for (layers, light) in all.iter(world) {
+                now += 1;
+                lit += usize::from(light);
+                astray += usize::from(layers != Some(&apart.layers));
+            }
+            (most, lights) = (most.max(now), lights.max(lit));
+            shines = world.resource::<RoundBlades>().layers > 0;
+            for drawn in drawn_fx(world) {
+                shines = true;
+                for point in drawn.points {
+                    far = far.max(point.distance(stage));
+                }
+            }
+        }
+        for entity in anchors.into_iter().chain(points) {
+            app.world_mut().entity_mut(entity).despawn();
+        }
+        step_app(&mut app, DT);
+        step_app(&mut app, DT);
+        let world = app.world_mut();
+        let mut all =
+            world.query_filtered::<(), Or<(With<Mesh3d>, With<FxNode>, With<FxInstance>)>>();
+        let left = all.iter(world).count();
+        eprintln!(
+            "[trace 23] {case}: {most} shapes at most, {lights} lights, {astray} off the layer, \
+             {far:.2} m from the stage, {sounds} sounds, {left} left behind"
+        );
+        // It must still be there after two seconds.
+        if !shines || most == 0 || astray > 0 || far > 8.0 || sounds > 0 || left > 0 {
+            wrong.push(case);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

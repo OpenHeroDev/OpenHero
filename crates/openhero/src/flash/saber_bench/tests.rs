@@ -1,7 +1,10 @@
 use super::*;
+use bevy::ecs::system::RunSystemOnce;
 use bevy::ecs::world::World;
-use saber_parts::bench::Look;
+use saber_parts::blade;
 use saber_parts::design::Hilt;
+use viewer_bodies::WeaponFxSpec;
+use viewer_bodies::driven::WeaponFxAnchor;
 
 #[test]
 fn the_window_fits_every_screen() {
@@ -22,28 +25,28 @@ fn the_window_fits_every_screen() {
     assert_eq!(frame_spec(None).id, ID);
 }
 
+/// Every colour's button is on the smallest window, in rows of its width.
 #[test]
-fn a_crystals_own_colour_is_shown() {
-    for (hue, plain, like) in [
-        ("LTBLUE", "blue", "cyan"),
-        ("MAGENTA", "purple", "magenta"),
-        ("BLK_RED", "red", "black-red"),
-        ("RED", "red", "red"),
-    ] {
-        let like = picked_glow(blade::find(like).unwrap());
-        assert_eq!(own_glow(Some(hue), plain), Some(like), "{hue}");
-    }
-    // One the workbench does not offer has its plain colour.
-    let green = own_glow(Some("BLK_GREEN"), "green").unwrap();
-    assert!(green.dark);
-    assert_eq!(green.colour, own_glow(None, "green").unwrap().colour);
+fn all_colours_fit_the_smallest_screen() {
+    let size = window_size(Vec2::new(1280.0, 800.0), 1.0);
+    let scale = (size / Vec2::new(DESIGN_HEIGHT * 1.7, DESIGN_HEIGHT)).min_element();
+    let within = size.x - 2.0 * 16.0 * scale;
+    let [wide, tall] = draw::COLOUR;
+    let count = draw::IN_ROW as f32;
+    let row = count * wide + (count - 1.0) * draw::COLOUR_GAP;
+    assert!(row * scale <= within, "{row} at {scale} on {within}");
+    // More than the 113 colours there are leave half the window to the rest.
+    let rows = 121_f32.div_euclid(count) + 1.0;
+    assert!(rows * (tall + draw::COLOUR_GAP) < DESIGN_HEIGHT / 2.0);
 }
 
 #[test]
 fn keys_and_gamepad_do_the_same() {
     use GamepadButton as B;
     use KeyCode as K;
-    for tab in Tab::ALL {
+    let on = |tab, look, accents| At { tab, look, accents };
+    for (tab, look) in Tab::ALL.into_iter().flat_map(|t| Look::ALL.map(|l| (t, l))) {
+        let at = on(tab, look, false);
         for (key, button) in [
             (K::ArrowUp, B::DPadUp),
             (K::ArrowDown, B::DPadDown),
@@ -56,72 +59,276 @@ fn keys_and_gamepad_do_the_same() {
             (K::KeyB, B::North),
             (K::KeyC, B::LeftThumb),
             (K::KeyH, B::RightThumb),
+            (K::KeyV, B::Select),
             (K::KeyR, B::West),
             (K::KeyF, B::South),
             (K::Escape, B::East),
         ] {
-            assert_eq!(key_press(tab, false, key), pad_press(tab, false, button));
+            assert!(key_press(at, key).is_some());
+            assert_eq!(key_press(at, key), pad_press(at, button));
         }
     }
-    assert_eq!(
-        key_press(Tab::Parts, false, K::ArrowDown),
-        Some(Press::Bench(Act::TurnPart(1)))
-    );
-    assert_eq!(
-        key_press(Tab::Blade, false, K::ArrowRight),
-        Some(Press::Bench(Act::TurnLook(1)))
-    );
-    assert_eq!(
-        key_press(Tab::Blade, false, K::ArrowDown),
-        Some(Press::Bench(Act::TurnSection(1)))
-    );
-    assert_eq!(
-        key_press(Tab::Materials, true, K::ArrowDown),
-        Some(Press::Bench(Act::Accents(false)))
-    );
+    let bench = |at, key| match key_press(at, key) {
+        Some(Press::Bench(act)) => act,
+        other => panic!("{other:?}"),
+    };
+    let (colour, effect) = (Look::Colour, Look::Effect);
+    let parts = on(Tab::Parts, colour, false);
+    assert_eq!(bench(parts, K::ArrowDown), Act::TurnPart(1));
+    let accents = on(Tab::Materials, colour, true);
+    assert_eq!(bench(accents, K::ArrowDown), Act::Accents(false));
+    // The colours are in rows, and the effects are not.
+    let row = draw::IN_ROW as i32;
+    let colours = on(Tab::Blade, colour, false);
+    assert_eq!(bench(colours, K::ArrowRight), Act::TurnLook(1));
+    assert_eq!(bench(colours, K::ArrowDown), Act::TurnLook(row));
+    assert_eq!(bench(colours, K::ArrowUp), Act::TurnLook(-row));
+    assert_eq!(bench(colours, K::KeyX), Act::TurnSection(1));
+    let effects = on(Tab::Blade, effect, false);
+    assert_eq!(bench(effects, K::ArrowDown), Act::TurnSection(1));
+}
+
+/// An equipped lightsaber with one blade in this colour.
+fn saber(hue: &str, hand: &'static str) -> Arc<WornSaber> {
+    let fx = WeaponFxSpec {
+        fx_spec: "all_lightsaber_dynamic".into(),
+        hue_name: Some(hue.into()),
+        weapon_color: "blue".into(),
+        hand,
+        point: "fx_saber".into(),
+        saber: true,
+        other_hilt: false,
+        tuning: None,
+    };
+    let at = Transform::from_xyz(0.0, 0.1, 0.0);
+    Arc::new(WornSaber {
+        pieces: Vec::new(),
+        blades: Blades {
+            blades: vec![(fx, at)],
+            points: vec![
+                ("fx_saber".into(), at),
+                (String::new(), Transform::IDENTITY),
+            ],
+        },
+        low: -0.1,
+        high: 0.1,
+        lightsaber: true,
+    })
+}
+
+/// A workbench with a hilt for each hand, and a lightsaber equipped in each.
+fn workbench() -> SaberBench {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/saber-parts");
+    let catalog = Arc::new(Catalog::read([folder]));
+    let hilt = Hilt::single("fusion_emitter", "hex_shroud", "rook_pommel");
+    let saved = Design {
+        main_hand: Some(hilt.clone()),
+        off_hand: Some(hilt),
+    };
+    SaberBench {
+        hands: Hands::open(&catalog, Some(&saved), false),
+        saved: Some(saved),
+        catalog,
+        worn: [Some(saber("RED", "RIGHT")), Some(saber("BLK_RED", "LEFT"))],
+        carried: Carried { main: 1, off: 1 },
+        ..default()
+    }
+}
+
+/// Does a press as the window does while the equipped lightsaber is shown.
+fn press(state: &mut SaberBench, press: Press) {
+    match state.press_equipped(press) {
+        Some(Press::Bench(act)) => {
+            let hands = state.hands.as_mut().unwrap();
+            hands.act(&state.catalog, act);
+        }
+        Some(Press::Hand(side)) => {
+            let hands = state.hands.as_mut().unwrap();
+            hands.pick(&state.catalog, side);
+        }
+        _ => {}
+    }
+}
+
+fn shown(state: &SaberBench) -> (stage::Subject, Option<String>) {
+    let (wanted, blades) = state.wanted(None).unwrap().expect("a lightsaber to show");
+    let hue = blades.map(|b| b.blades[0].0.hue_name.clone().unwrap_or_default());
+    (wanted.subject, hue)
 }
 
 #[test]
-fn only_the_players_own_sabers_are_the_ones_carried() {
-    use bevy::ecs::system::RunSystemOnce;
-    use viewer_bodies::driven::hand_of;
-    let mut world = World::new();
-    let mut dress = |id: play::EntityId, sabers: &[(&str, usize, &str)]| {
-        let body = world.spawn(Body(id)).id();
-        for (slot, blades, colour) in sabers {
-            let hand = world.spawn(ChildOf(body)).id();
-            for _ in 0..*blades {
-                let hand_name = hand_of(slot);
-                let blade =
-                    WeaponFxAnchor::new("saber".into(), None, colour.to_string(), hand_name);
-                world.spawn((blade, ChildOf(hand)));
-            }
-        }
+fn the_equipped_lightsaber_takes_the_place_of_the_built_hilt() {
+    let mut state = workbench();
+    let built = shown(&state);
+    assert!(matches!(built, (stage::Subject::Built(_), None)));
+    let design = |s: &SaberBench| {
+        let hands = s.hands.as_ref().unwrap();
+        hands.design(&s.catalog, s.saved.as_ref())
     };
-    let other = play::EntityId(viewer::PLAYER.0 + 1);
-    dress(other, &[("mainhand", 1, "red"), ("offhand", 2, "blue")]);
-    let own = [("offhand", 1, "red"), ("mainhand", 2, "green")];
-    dress(viewer::PLAYER, &own);
-    // The same body, being dressed again.
-    dress(viewer::PLAYER, &own);
-    let (has, colours) = world
-        .run_system_once(
-            |blades: Blades, parents: Query<&'static ChildOf>, bodies: Query<&'static Body>| {
-                carried(&blades, &parents, &bodies)
-            },
-        )
-        .unwrap();
-    assert_eq!(has, Carried { main: 2, off: 1 });
-    for (colour, name) in colours.iter().zip(["green", "red"]) {
-        assert_eq!(
-            Some(colour.colour),
-            swtor_world::appearance::saber_colour_from_name(name)
-        );
+    let before = design(&state);
+
+    state.equipped = true;
+    let is = |s: &SaberBench, off: usize, lit: Option<&str>| {
+        let own = stage::Subject::Worn(s.worn[off].clone().unwrap());
+        let (subject, hue) = shown(s);
+        assert!(subject == own);
+        assert_eq!(hue.as_deref(), lit);
+    };
+    is(&state, 0, None);
+    press(&mut state, Press::Bench(Act::Blade));
+    is(&state, 0, Some("RED"));
+    press(&mut state, Press::Hand(Side::Off));
+    is(&state, 1, Some("BLK_RED"));
+    // Nothing changes the hilt that is not in sight.
+    for other in [
+        Press::Bench(Act::Colour(Some(3))),
+        Press::Bench(Act::TurnPart(1)),
+        Press::Random,
+        Press::Save,
+        Press::Restore,
+    ] {
+        assert_eq!(state.press_equipped(other), None);
+    }
+    assert!(state.equipped);
+    assert_eq!(design(&state), before);
+
+    // The tabs lead back to it.
+    press(&mut state, Press::Bench(Act::Tab(Tab::Blade)));
+    assert!(!state.equipped);
+    assert!(matches!(shown(&state).0, stage::Subject::Built(_)));
+
+    // Without a lightsaber in the hand there are words in its place.
+    state.equipped = true;
+    state.worn[1] = None;
+    assert!(state.wanted(None).unwrap().is_none());
+    assert!(state.worn().is_err_and(|why| why.contains("off hand")));
+    // A weapon with an effect on it is not yet a lightsaber.
+    press(&mut state, Press::Hand(Side::Main));
+    Arc::get_mut(state.worn[0].as_mut().unwrap())
+        .unwrap()
+        .lightsaber = false;
+    assert!(state.worn().is_err());
+}
+
+#[test]
+fn a_built_blade_is_lit_in_the_picked_colour() {
+    let mut state = workbench();
+    let act = |state: &mut SaberBench, act| {
+        let hands = state.hands.as_mut().unwrap();
+        hands.act(&state.catalog, act);
+    };
+    // With both hands picked, both would get the colour.
+    let hands = state.hands.as_mut().unwrap();
+    hands.pick(&state.catalog, Side::Main);
+    act(&mut state, Act::Tab(Tab::Blade));
+    act(&mut state, Act::Blade);
+    // Before one is picked it is the equipped saber's own.
+    assert_eq!(shown(&state).1.as_deref(), Some("RED"));
+    act(&mut state, Act::Colour(Some(3)));
+    assert_eq!(shown(&state).1.as_deref(), Some("GREEN"));
+    // The off hand has its own saber, and its own hilt.
+    let hands = state.hands.as_mut().unwrap();
+    hands.pick(&state.catalog, Side::Off);
+    assert_eq!(shown(&state).1.as_deref(), Some("BLK_RED"));
+    act(&mut state, Act::Blade);
+    assert_eq!(shown(&state).1, None);
+}
+
+/// Runs the stage for some frames, as the window does.
+fn frames(world: &mut World, count: usize) {
+    for _ in 0..count {
+        world
+            .run_system_once(
+                |mut commands: Commands,
+                 mut state: ResMut<SaberBench>,
+                 mut stores: stage::Stores| {
+                    let state = &mut *state;
+                    match state.wanted(None).unwrap() {
+                        Some((wanted, blades)) => state.stage.update(
+                            &mut commands,
+                            wanted,
+                            blades,
+                            UVec2::new(400, 100),
+                            &state.catalog,
+                            &mut stores,
+                        ),
+                        None => state.stage.put_out(&mut commands),
+                    }
+                },
+            )
+            .unwrap();
     }
 }
 
+#[test]
+fn a_lit_blade_leaves_nothing_behind() {
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<StandardMaterial>>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<Assets<crate::portrait::PreviewPicture>>();
+    let mut state = workbench();
+    state.equipped = true;
+    world.insert_resource(state);
+    frames(&mut world, 2);
+    let anchors = |world: &mut World| {
+        let mut all = world.query::<(&WeaponFxAnchor, &custom_saber::DrawnApart)>();
+        let hues = all.iter(world).map(|(a, _)| a.hue_name.clone().unwrap());
+        hues.collect::<Vec<_>>()
+    };
+    let press = |world: &mut World, p| press(&mut world.resource_mut::<SaberBench>(), p);
+    let entities = |world: &World| world.resource::<SaberBench>().stage.blade_entities();
+    let gone = |world: &World, all: &[Entity]| {
+        assert!(!all.is_empty());
+        assert!(all.iter().all(|e| world.get_entity(*e).is_err()));
+    };
+    assert!(anchors(&mut world).is_empty());
+
+    // Turned on, it is there once, and stays the same one.
+    press(&mut world, Press::Bench(Act::Blade));
+    frames(&mut world, 1);
+    let lit = entities(&world);
+    frames(&mut world, 3);
+    assert_eq!(anchors(&mut world), ["RED"]);
+    assert_eq!(entities(&world), lit);
+
+    // The other hand's blade takes its place.
+    press(&mut world, Press::Hand(Side::Off));
+    frames(&mut world, 1);
+    gone(&world, &lit);
+    assert_eq!(anchors(&mut world), ["BLK_RED"]);
+
+    // Turned off, it is gone.
+    let lit = entities(&world);
+    press(&mut world, Press::Bench(Act::Blade));
+    frames(&mut world, 1);
+    gone(&world, &lit);
+    assert!(anchors(&mut world).is_empty());
+
+    // So it is without a saber in the hand, and when the window closes.
+    press(&mut world, Press::Bench(Act::Blade));
+    frames(&mut world, 1);
+    let lit = entities(&world);
+    let saber = world.resource_mut::<SaberBench>().worn[1].take();
+    frames(&mut world, 1);
+    gone(&world, &lit);
+    world.resource_mut::<SaberBench>().worn[1] = saber;
+    frames(&mut world, 1);
+    let lit = entities(&world);
+    world
+        .run_system_once(|mut commands: Commands, mut state: ResMut<SaberBench>| {
+            state.stage.clear(&mut commands);
+        })
+        .unwrap();
+    gone(&world, &lit);
+    assert!(anchors(&mut world).is_empty());
+    let mut cameras = world.query::<&Camera>();
+    assert_eq!(cameras.iter(&world).count(), 0);
+}
+
 /// Draws the window to pictures, one for each tab, without the game: to look
-/// at, not to pass or fail.
+/// at, not to pass or fail. A blade that is on is not in them, because its
+/// effect comes from the game's files.
 ///
 /// `SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero
 /// saber_bench_pictures -- --ignored`
@@ -179,7 +386,6 @@ fn saber_bench_pictures() {
         hands: Hands::open(&catalog, Some(&saved), false),
         saved: Some(saved),
         catalog,
-        own: [own_glow(Some("BLUE"), "blue").unwrap(); 2],
         carried: Carried { main: 1, off: 1 },
         ..default()
     })
@@ -215,15 +421,13 @@ fn saber_bench_pictures() {
                 node.height = Val::Percent(100.0);
                 *seen = Visibility::Visible;
             }
-            let bench = state.hands.as_ref().unwrap().bench();
-            if let Ok(node) = viewport.single() {
+            if let Ok(node) = viewport.single()
+                && let Some((wanted, blades)) = state.wanted(None).unwrap()
+            {
                 state.stage.update(
                     &mut commands,
-                    stage::Wanted {
-                        show: bench.show(&state.catalog).unwrap(),
-                        tab: bench.tab,
-                        blade: state.glow(),
-                    },
+                    wanted,
+                    blades,
                     node.size().as_uvec2(),
                     &state.catalog,
                     &mut stores,

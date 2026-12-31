@@ -852,6 +852,11 @@ impl FxLightningBatchPool {
         });
     }
 
+    /// The entity that draws a batch.
+    pub(super) fn drawn_by(&self, key: &super::particle_sim::BatchSlotKey) -> Option<Entity> {
+        self.batches.get(key).map(|entry| entry.entity)
+    }
+
     pub(super) fn append(
         &mut self,
         key: super::particle_sim::BatchSlotKey,
@@ -1039,6 +1044,8 @@ pub(super) fn step_beam(
     commands: &mut Commands,
     entity: Entity,
     beam: &mut FxBeam,
+    // Its place among the batches.
+    slot: super::particle_sim::BatchSlotKey,
     dt: f32,
     clock: f64,
     cam_pos: Option<Vec3>,
@@ -1109,14 +1116,7 @@ pub(super) fn step_beam(
         );
     }
     beam.vert_count = count;
-    batch_pool.append(
-        beam.batch_key.slot_for(entity),
-        &beam.material,
-        scratch,
-        commands,
-        meshes,
-        entities,
-    );
+    batch_pool.append(slot, &beam.material, scratch, commands, meshes, entities);
     linked_range
 }
 
@@ -1753,10 +1753,12 @@ mod tests {
              mut scratch: Local<Ribbon>| {
                 batch_pool.begin_frame(&mut commands, entities);
                 for (entity, mut beam) in &mut beams {
+                    let slot = beam.batch_key.slot_for(entity);
                     step_beam(
                         &mut commands,
                         entity,
                         &mut beam,
+                        slot,
                         time.delta_secs(),
                         time.elapsed_secs_f64(),
                         Some(Vec3::new(2.0, 3.0, -4.0)),

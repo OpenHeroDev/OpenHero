@@ -2,10 +2,15 @@
 //! equipped. The equipped saber still decides everything else: how long the
 //! hilt is, its sounds, its numbers and where it is stowed, and its blade's
 //! colour and effect unless the player picked one.
+//!
+//! It also gives the workbench the equipped sabers themselves
+//! ([`worn_sabers`]), and lights blades there that nothing in the world sees
+//! ([`light_apart`]).
 
 use std::sync::{Arc, Mutex};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::RenderLayers;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -15,7 +20,9 @@ use saber_parts::finish::{self, FINISHES};
 use saber_parts::glb::Picture;
 use viewer::materials::CharacterShader;
 
-use crate::{OutfitPart, OutfitPiece};
+use crate::driven::WeaponFxAnchor;
+use crate::fx::WeaponPoints;
+use crate::{OutfitPart, OutfitPiece, WeaponFxSpec};
 
 /// The hilt the player built for a hand (the off hand when `true`), if any.
 pub type PlayerHiltFilter = fn(off_hand: bool) -> Option<Hilt>;
@@ -58,21 +65,6 @@ pub fn catalog(install: &tor_vfs::Install) -> Arc<Catalog> {
     }
 }
 
-/// A blade's colour as [`crate::WeaponFxSpec`] has it: its `hue_name` and its
-/// `weapon_color`.
-type BladeColour = (Option<String>, String);
-
-/// The colour the equipped saber of the main hand and the one of the off hand
-/// give their blades by themselves.
-static OWN_COLOUR: Mutex<[Option<BladeColour>; 2]> = Mutex::new([None, None]);
-
-/// The colour of the blade in one of the player's hands without the one picked
-/// for a built hilt: its gradient's name, if it has one, and its plain colour.
-/// `None` when no hilt was fitted yet.
-pub fn own_colour(off_hand: bool) -> Option<BladeColour> {
-    OWN_COLOUR.lock().ok()?[usize::from(off_hand)].clone()
-}
-
 /// Refits the player's equipped saber with the hilt they built for that
 /// hand, and says what it did. `None` when they built none. A hilt that
 /// cannot be drawn leaves the saber as the game has it.
@@ -87,12 +79,6 @@ pub(crate) fn refit_player(
     let filter = PLAYER_HILT_FILTER.lock().ok().and_then(|f| *f)?;
     let mut hilt = filter(off_hand)?;
     let missing = drop_missing(install, &mut hilt);
-    if let Ok(mut own) = OWN_COLOUR.lock() {
-        own[usize::from(off_hand)] = part.pieces.iter().find_map(|p| {
-            let fx = p.weapon_fx.as_ref()?;
-            Some((fx.hue_name.clone(), fx.weapon_color.clone()))
-        });
-    }
     let at = std::time::Instant::now();
     let done = refit(part, &hilt, &catalog(install), meshes, materials, images);
     Some(match done {
@@ -105,11 +91,18 @@ pub(crate) fn refit_player(
     })
 }
 
-/// Takes a picked blade effect or tuning off `hilt` when the install does not
-/// have its file, and names it. With such an effect there would be no blade.
-fn drop_missing(install: &tor_vfs::Install, hilt: &mut Hilt) -> String {
+/// Takes a picked blade effect, tuning or colour off `hilt` when the install
+/// does not have it, and names it. With such an effect there would be no
+/// blade.
+pub fn drop_missing(install: &tor_vfs::Install, hilt: &mut Hilt) -> String {
     let double = hilt.is_double();
     let mut said = String::new();
+    if let Some(colour) = hilt.blade
+        && crate::fx::hue_table(install).get(colour.hue).is_none()
+    {
+        said += &format!(", the install has no color {}", colour.hue);
+        hilt.blade = None;
+    }
     for picked in [&mut hilt.effect, &mut hilt.tuning] {
         if let Some(effect) = *picked
             && !swtor_world::appearance::fx_file_exists(install, effect.file(double))
@@ -249,19 +242,10 @@ pub fn refit(
         }
     }
     if let Some(colour) = hilt.blade {
-        for fx in part.pieces.iter_mut().filter_map(|p| p.weapon_fx.as_mut()) {
-            fx.hue_name = Some(colour.hue.to_string());
-            fx.weapon_color = swtor_world::appearance::weapon_color_bucket(colour.hue).to_string();
-        }
         part.weapon_color = Some(colour.hue.to_string());
     }
-    let double = hilt.is_double();
     for fx in part.pieces.iter_mut().filter_map(|p| p.weapon_fx.as_mut()) {
-        if let Some(effect) = hilt.effect {
-            fx.fx_spec = effect.file(double).to_string();
-            fx.other_hilt = true;
-        }
-        fx.tuning = hilt.tuning.map(|t| t.file(double).to_string());
+        pick_blade(fx, hilt);
     }
     let mut starts = fit.blades.iter();
     part.pieces.retain_mut(|piece| {
@@ -275,6 +259,363 @@ pub fn refit(
     pieces.append(&mut part.pieces);
     part.pieces = pieces;
     Ok(())
+}
+
+/// Gives a blade the colour, the effect and the tuning picked for `hilt`. What
+/// was not picked stays as the equipped saber has it.
+fn pick_blade(fx: &mut WeaponFxSpec, hilt: &Hilt) {
+    let double = hilt.is_double();
+    if let Some(colour) = hilt.blade {
+        fx.hue_name = Some(colour.hue.to_string());
+        fx.weapon_color = swtor_world::appearance::weapon_color_bucket(colour.hue).to_string();
+    }
+    if let Some(effect) = hilt.effect {
+        fx.fx_spec = effect.file(double).to_string();
+        fx.other_hilt = true;
+    }
+    fx.tuning = hilt.tuning.map(|t| t.file(double).to_string());
+}
+
+/// The effect, the gradient's name and the plain colour of the blades of one
+/// of a body's melee weapons: the off hand's when `off_hand`.
+///
+/// A lightsaber with no color crystal names no colour, and its blade would be
+/// drawn white. The player's is blue.
+pub(crate) fn blade_of(
+    weapons: &swtor_world::appearance::WeaponMeshes,
+    off_hand: bool,
+    player: bool,
+) -> Option<(&str, Option<&str>, &str)> {
+    let (path, effect, hue, colour) = if off_hand {
+        (
+            &weapons.melee_offhand,
+            &weapons.melee_offhand_fx_spec,
+            &weapons.melee_offhand_hue,
+            &weapons.melee_offhand_weapon_color,
+        )
+    } else {
+        (
+            &weapons.melee,
+            &weapons.melee_fx_spec,
+            &weapons.melee_hue,
+            &weapons.melee_weapon_color,
+        )
+    };
+    let plain = player && path.as_deref().is_some_and(|p| p.contains("saber"));
+    Some((
+        effect.as_deref()?,
+        hue.as_deref().or(plain.then_some("BLUE")),
+        colour.as_deref().unwrap_or("blue"),
+    ))
+}
+
+/// What drives a weapon's effect at one of its blades. `blades` names the
+/// points of all its blades, and `points` has the entity of every point.
+pub(crate) fn anchor_of(
+    fx: WeaponFxSpec,
+    blades: &Arc<[String]>,
+    points: &Arc<[(String, Entity)]>,
+) -> WeaponFxAnchor {
+    let mut anchor = WeaponFxAnchor::new(fx.fx_spec, fx.hue_name, fx.weapon_color, fx.hand);
+    anchor.saber = fx.saber;
+    anchor.tuning = fx.tuning;
+    anchor.points = WeaponPoints {
+        own: fx.point,
+        blades: blades.clone(),
+        points: points.clone(),
+        other_hilt: fx.other_hilt,
+    };
+    anchor
+}
+
+/// The blades of a weapon that is drawn apart from a body, and its named
+/// points. All are in the weapon's own space, with the blade along Y.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Blades {
+    pub blades: Vec<(WeaponFxSpec, Transform)>,
+    pub points: Vec<(String, Transform)>,
+}
+
+/// A weapon as its item has it, turned so that its blade points up Y.
+pub struct WornSaber {
+    /// Its drawn pieces.
+    pub pieces: Vec<OutfitPiece>,
+    pub blades: Blades,
+    /// Where its hilt ends along Y.
+    pub low: f32,
+    pub high: f32,
+    /// Whether it is a lightsaber, a training one included. Other weapons can
+    /// have an effect on them as well.
+    pub lightsaber: bool,
+}
+
+impl WornSaber {
+    /// How many blades and guards it has.
+    pub fn count(&self) -> usize {
+        self.blades.blades.len()
+    }
+
+    /// Its main blade.
+    pub fn blade(&self) -> Option<&WeaponFxSpec> {
+        let all = || self.blades.blades.iter().map(|(fx, _)| fx);
+        all().find(|fx| fx.saber).or_else(|| all().next())
+    }
+
+    /// `None` for a weapon without a blade.
+    fn of(mut part: OutfitPart, lightsaber: bool, meshes: &Assets<Mesh>) -> Option<WornSaber> {
+        let up = part.pieces.iter().find(|p| p.weapon_fx.is_some())?;
+        let up = up.transform.rotation * Vec3::Y;
+        let turn =
+            Transform::from_rotation(Quat::from_rotation_arc(up.normalize_or(Vec3::Y), Vec3::Y));
+        for piece in &mut part.pieces {
+            piece.transform = turn * piece.transform;
+        }
+        let mut points: Vec<(String, Transform)> = part
+            .weapon_attachments
+            .iter()
+            .map(|(name, at)| (name.clone(), turn * *at))
+            .collect();
+        // The weapon itself, for a node of its effect that names no point.
+        points.push((String::new(), turn));
+        let (blades, pieces): (Vec<_>, Vec<_>) =
+            part.pieces.into_iter().partition(|p| p.weapon_fx.is_some());
+        let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+        for piece in &pieces {
+            let mesh = piece.mesh.as_ref().and_then(|m| meshes.get(m));
+            let places = mesh
+                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+                .and_then(|p| p.as_float3());
+            for place in places.into_iter().flatten() {
+                let y = (piece.transform * Vec3::from_array(*place)).y;
+                (low, high) = (low.min(y), high.max(y));
+            }
+        }
+        if low >= high {
+            (low, high) = (-0.15, 0.15);
+        }
+        let blades = blades
+            .into_iter()
+            .filter_map(|p| Some((p.weapon_fx?, p.transform)))
+            .collect();
+        Some(WornSaber {
+            pieces,
+            blades: Blades { blades, points },
+            low,
+            high,
+            lightsaber,
+        })
+    }
+}
+
+/// The weapons the player's body is dressed with, as the record
+/// [`worn_sabers`] reads: what they have equipped, or the look the wardrobe
+/// puts over it. `loadout` is the weapon record of a character who has nothing
+/// of their own equipped ([`crate::Game::player_weapons`]).
+pub fn worn_weapons(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    loadout: Option<&str>,
+) -> Option<String> {
+    crate::filter_player_weapons(install, catalog).or_else(|| loadout.map(str::to_string))
+}
+
+/// The weapons with a blade that `record` puts in the main and in the off
+/// hand, without a built hilt over them. They are read the way
+/// [`crate::dress_player`] reads them.
+pub fn worn_sabers(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    record: &str,
+    library: &mut viewer::materials::Library,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) -> [Option<WornSaber>; 2] {
+    let weapons = crate::resolve_weapons(install, catalog, record, "");
+    [false, true].map(|off_hand| {
+        let (path, slot) = if off_hand {
+            (weapons.melee_offhand.as_deref()?, "offhand")
+        } else {
+            (weapons.melee.as_deref()?, "mainhand")
+        };
+        let fx = blade_of(&weapons, off_hand, true)?;
+        let part = crate::weapon_assets(
+            install,
+            path,
+            slot,
+            Some(fx),
+            library,
+            meshes,
+            materials,
+            images,
+        )?;
+        WornSaber::of(part, names_lightsaber(path), meshes)
+    })
+}
+
+/// Whether a weapon's model is that of a lightsaber or of a training one.
+fn names_lightsaber(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    file.contains("saber")
+        && !["eblade", "electro", "saberstaff"]
+            .iter()
+            .any(|other| file.contains(other))
+}
+
+/// The blades of a built hilt that is drawn apart from a body. `starts` has
+/// where each leaves the hilt along Y and whether it points up. They look as
+/// they will on the character: like those of `worn`, the saber equipped in
+/// that hand, with what is picked for `hilt` in place of its own.
+pub fn built_blades(
+    hilt: &Hilt,
+    starts: &[(f32, bool)],
+    worn: Option<&WornSaber>,
+    off_hand: bool,
+) -> Blades {
+    let double = starts.len() > 1;
+    // A saber with another number of blades has an effect for that number.
+    let same = worn.filter(|w| w.count() == starts.len());
+    let mut fx = match same.and_then(WornSaber::blade) {
+        Some(own) => own.clone(),
+        None => {
+            let own = worn.and_then(WornSaber::blade);
+            WeaponFxSpec {
+                fx_spec: saber_parts::effect::BLADES[0].file(double).to_string(),
+                hue_name: own.map_or_else(|| Some("BLUE".into()), |o| o.hue_name.clone()),
+                weapon_color: own.map_or_else(|| "blue".into(), |o| o.weapon_color.clone()),
+                hand: crate::driven::hand_of(if off_hand { "offhand" } else { "mainhand" }),
+                point: String::new(),
+                saber: true,
+                other_hilt: false,
+                tuning: None,
+            }
+        }
+    };
+    pick_blade(&mut fx, hilt);
+    let mut out = Blades::default();
+    for (i, (height, up)) in starts.iter().enumerate() {
+        // The game's double-bladed hilts number the points of their blades.
+        let number = if double {
+            format!("_{:02}", i + 1)
+        } else {
+            String::new()
+        };
+        let way = if *up { Vec3::Y } else { Vec3::NEG_Y };
+        let start = Transform {
+            translation: Vec3::Y * *height,
+            rotation: Quat::from_rotation_arc(Vec3::Y, way),
+            scale: Vec3::ONE,
+        };
+        let point = format!("fx_saber{number}");
+        // A blade is a metre long.
+        let clash = Transform::from_translation(start.translation + way);
+        out.points.push((point.clone(), start));
+        out.points.push((format!("fx_clash{number}"), clash));
+        out.blades.push((
+            WeaponFxSpec {
+                point,
+                ..fx.clone()
+            },
+            start,
+        ));
+    }
+    let hand = match starts {
+        [(height, _)] => height - HAND,
+        _ => starts.iter().map(|(height, _)| height).sum::<f32>() / starts.len().max(1) as f32,
+    };
+    out.points
+        .push((String::new(), Transform::from_translation(Vec3::Y * hand)));
+    out
+}
+
+/// About how far below its blade a single-bladed saber is held, in metres.
+const HAND: f32 = 0.12;
+
+/// Marks a blade that is drawn for one camera only, and the effects on it.
+/// Everything such an effect draws is on `layers`, and turns towards `camera`
+/// in place of the player's view. `viewer_fx` sees to both.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct DrawnApart {
+    pub layers: RenderLayers,
+    pub camera: Entity,
+}
+
+/// Whose effects those are: no unit has this id, so nothing of them goes on a
+/// body.
+const NOBODY: play::EntityId = play::EntityId(0);
+
+/// Puts the blades and the points of a weapon that is drawn apart from a body
+/// under `root`, still unlit, and answers the entities of both. They stay where
+/// [`Blades`] has them until the caller moves them.
+pub fn place_apart(
+    commands: &mut Commands,
+    root: Entity,
+    all: &Blades,
+    apart: &DrawnApart,
+) -> (Vec<Entity>, Vec<Entity>) {
+    let points: Vec<(String, Entity)> = all
+        .points
+        .iter()
+        .map(|(name, at)| {
+            let point = commands.spawn((*at, Visibility::Inherited, ChildOf(root)));
+            (name.clone(), point.id())
+        })
+        .collect();
+    let of_points = points.iter().map(|(_, e)| *e).collect();
+    let points: Arc<[(String, Entity)]> = points.into();
+    let names: Arc<[String]> = all.blades.iter().map(|(fx, _)| fx.point.clone()).collect();
+    let blades = all
+        .blades
+        .iter()
+        .map(|(fx, at)| {
+            let mut anchor = anchor_of(fx.clone(), &names, &points);
+            // It does not hum, burn walls, cut grass or leave a smear.
+            anchor.saber = false;
+            commands
+                .spawn((
+                    *at,
+                    Visibility::Inherited,
+                    anchor,
+                    apart.clone(),
+                    ChildOf(root),
+                ))
+                .id()
+        })
+        .collect();
+    (blades, of_points)
+}
+
+/// Lights a blade of [`place_apart`] the way a drawn weapon's is lit, but
+/// without a sound. It grows out of its hilt, unless `at_once`. Its effects go
+/// when the blade's entity does.
+pub fn light_apart(
+    commands: &mut Commands,
+    install: &tor_vfs::Install,
+    blade: Entity,
+    anchor: &mut WeaponFxAnchor,
+    apart: &DrawnApart,
+    at_once: bool,
+) {
+    let files = Some((install, crate::fx::hue_table(install)));
+    crate::drive_weapon_fx(commands, files, blade, anchor, true, at_once, false, NOBODY);
+    for effect in [anchor.active_fx, anchor.tuning_fx].into_iter().flatten() {
+        commands.entity(effect).insert(apart.clone());
+        commands.queue(move |world: &mut World| {
+            if let Some(mut started) = world.get_mut::<crate::fx::PendingFxSpawn>(effect) {
+                silence(Arc::make_mut(&mut started.spec));
+                // The blade's entity is what it plays on. A unit that is not
+                // there would count as a target that was lost.
+                started.target = None;
+            }
+        });
+    }
+}
+
+/// Takes out what an effect does besides being drawn.
+fn silence(fx: &mut swtor_combat_data::fx::ResolvedFx) {
+    fx.sounds.clear();
+    fx.voice_cues.clear();
+    fx.camera_shakes.clear();
 }
 
 /// The drawn pieces of a hilt whose lower end is at `at`.
@@ -487,7 +828,6 @@ fn image(picture: &Picture, normal: bool) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::WeaponFxSpec;
     use saber_parts::catalog::PLAIN_CONNECTOR;
     use saber_parts::effect;
     use saber_parts::hilt::{Blade, Layout};
@@ -691,6 +1031,134 @@ mod tests {
         near(at("fx_saber_02"), Vec3::Y * -half);
         near(at("fx_clash_02"), Vec3::Y * -(half + 1.0));
         near(at("other"), Vec3::ZERO);
+    }
+
+    fn worn(part: OutfitPart) -> WornSaber {
+        WornSaber::of(part, true, &Assets::default()).unwrap()
+    }
+
+    #[test]
+    fn an_equipped_saber_stands_up_whichever_way_its_model_lies() {
+        for along in [Vec3::X, Vec3::NEG_Y, Vec3::Z] {
+            let lay = Transform::from_rotation(Quat::from_rotation_arc(Vec3::Y, along));
+            let mut part = equipped();
+            for piece in &mut part.pieces {
+                piece.transform = lay * piece.transform;
+            }
+            for (_, at) in &mut part.weapon_attachments {
+                *at = lay * *at;
+            }
+            let saber = worn(part);
+            assert_eq!((saber.count(), saber.pieces.len()), (2, 1));
+            let [(_, up), (_, down)] = &saber.blades.blades[..] else {
+                panic!("two blades")
+            };
+            near(up.translation, Vec3::Y * 0.2);
+            near(up.rotation * Vec3::Y, Vec3::Y);
+            near(down.translation, Vec3::Y * -0.2);
+            near(down.rotation * Vec3::Y, Vec3::NEG_Y);
+            let at = |name: &str| {
+                let found = saber.blades.points.iter().find(|(n, _)| n == name);
+                found.unwrap().1.translation
+            };
+            near(at("fx_clash"), Vec3::Y * 1.2);
+            near(at(""), Vec3::ZERO);
+        }
+        // A weapon without a blade is not one to show.
+        let mut plain = equipped();
+        plain.pieces.truncate(1);
+        assert!(WornSaber::of(plain, true, &Assets::default()).is_none());
+    }
+
+    #[test]
+    fn a_built_blade_is_the_equipped_ones_but_for_what_is_picked() {
+        let mut part = equipped();
+        for fx in part.pieces.iter_mut().filter_map(|p| p.weapon_fx.as_mut()) {
+            fx.fx_spec = "their_own".into();
+            fx.hue_name = Some("TEAL_BLACK".into());
+        }
+        let own = worn(part);
+        let double = [(0.2, true), (-0.2, false)];
+        let mut hilt = Hilt::double("e", "s", None);
+        let of =
+            |hilt: &Hilt, starts: &[(f32, bool)]| built_blades(hilt, starts, Some(&own), false);
+        let made = of(&hilt, &double);
+        let names: Vec<_> = made.points.iter().map(|(n, _)| n.as_str()).collect();
+        let game = [
+            "fx_saber_01",
+            "fx_clash_01",
+            "fx_saber_02",
+            "fx_clash_02",
+            "",
+        ];
+        assert_eq!(names, game);
+        assert_eq!(made.blades.len(), 2);
+        for ((fx, _), point) in made.blades.iter().zip(["fx_saber_01", "fx_saber_02"]) {
+            assert_eq!(
+                (fx.fx_spec.as_str(), fx.point.as_str()),
+                ("their_own", point)
+            );
+            assert_eq!(fx.hue_name.as_deref(), Some("TEAL_BLACK"));
+            assert!(!fx.other_hilt && fx.tuning.is_none());
+        }
+        near(made.points[3].1.translation, Vec3::Y * -1.2);
+
+        // The effect of a double-bladed saber does not fit a single blade. Its
+        // colour does.
+        let single = of(&Hilt::single("e", "s", "p"), &[(0.3, true)]);
+        assert_eq!(single.blades[0].0.fx_spec, effect::BLADES[0].file(false));
+        assert_eq!(single.blades[0].0.hue_name.as_deref(), Some("TEAL_BLACK"));
+        assert_eq!(single.points[0].0, "fx_saber");
+
+        // What is picked is what the character's saber is given.
+        hilt.blade = saber_parts::blade::find("green");
+        hilt.effect = effect::find(effect::BLADES, "unstable");
+        hilt.tuning = effect::find(effect::TUNINGS, "lightning");
+        let picked = of(&hilt, &double).blades.remove(0).0;
+        let mut on_body = own.blades.blades[0].0.clone();
+        pick_blade(&mut on_body, &hilt);
+        assert_eq!(
+            picked,
+            WeaponFxSpec {
+                point: picked.point.clone(),
+                ..on_body
+            }
+        );
+        assert_eq!(picked.hue_name.as_deref(), Some("GREEN"));
+        assert!(picked.other_hilt && picked.tuning.is_some());
+
+        // Without a lightsaber equipped the blade is a plain blue one.
+        let none = built_blades(&Hilt::single("e", "s", "p"), &[(0.3, true)], None, true);
+        let fx = &none.blades[0].0;
+        assert_eq!((fx.hue_name.as_deref(), fx.hand), (Some("BLUE"), "LEFT"));
+    }
+
+    #[test]
+    fn a_blade_placed_apart_does_nothing_in_the_world() {
+        let own = worn(equipped());
+        let mut world = World::new();
+        let root = world.spawn_empty().id();
+        let apart = DrawnApart {
+            layers: RenderLayers::layer(7),
+            camera: root,
+        };
+        let mut commands = world.commands();
+        let (blades, points) = place_apart(&mut commands, root, &own.blades, &apart);
+        world.flush();
+        assert_eq!((blades.len(), points.len()), (2, own.blades.points.len()));
+        for blade in &blades {
+            let anchor = world.get::<WeaponFxAnchor>(*blade).unwrap();
+            assert!(!anchor.saber && !anchor.lit && anchor.active_fx.is_none());
+            assert_eq!(world.get::<DrawnApart>(*blade), Some(&apart));
+            assert_eq!(world.get::<ChildOf>(*blade).unwrap().parent(), root);
+        }
+        world.entity_mut(root).despawn();
+        assert!(
+            blades
+                .iter()
+                .chain(&points)
+                .all(|e| world.get_entity(*e).is_err())
+        );
     }
 
     /// Real sabers from the install, fitted with a bundled hilt by the code

@@ -1,22 +1,28 @@
-//! The hilt on the workbench in 3D: its own camera and light on a layer of
-//! their own, drawn to a picture that the window shows.
+//! The lightsaber on the workbench in 3D: its own camera and light on a layer
+//! of their own, drawn to a picture that the window shows.
 //!
-//! The hilt lies across the picture with its blade to the left. Its parts are
-//! read and painted on a worker, and the last hilt stays up until they are
-//! ready.
+//! The saber lies across the picture with its blade to the left. It is the
+//! hilt being built or the one the player has equipped. The parts of a built
+//! hilt are read and painted on a worker, and what was on show stays up until
+//! they are ready.
+//!
+//! A lit blade is the game's own effect, on points that no body has. It is
+//! started when it is turned on and goes with those points, so taking them
+//! down is all it takes to be rid of it.
 
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ImageRenderTarget, RenderTarget, ScalingMode};
+use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
-use saber_parts::bench::{LIFT, Show, Tab};
+use saber_parts::bench::{LIFT, Show};
 use saber_parts::catalog::Catalog;
 use saber_parts::design::Piece;
 use std::sync::Arc;
 use viewer::materials::CharacterShader;
 use viewer::uber_hueable::UberHueableMesh;
-use viewer_bodies::custom_saber;
+use viewer_bodies::custom_saber::{self, Blades, DrawnApart, WornSaber};
+use viewer_bodies::driven::WeaponFxAnchor;
 use viewer_fx::saber_marks::BLADE_LENGTH;
 
 use crate::portrait::{self, PreviewPicture};
@@ -34,39 +40,90 @@ const LIGHT_FROM: Vec3 = Vec3::new(0.0, 0.643, 0.766);
 const FILL: f32 = 0.86;
 /// How far a hilt that is not being taken apart leans, blade up.
 const LEAN: f32 = 8.0;
-const BLADE_RADIUS: f32 = 0.011;
-/// How far a blade's round lower end is inside the emitter.
-const BLADE_SUNK: f32 = 0.018;
-/// The glow around a blade's white middle is this many shells, each wider and
-/// fainter than the last.
-const SHELLS: usize = 14;
+/// How far the camera is from the saber, in metres. The game's blades are
+/// drawn towards an eye that is somewhere, so the camera cannot be one that
+/// looks along parallel lines. From here the lines are close to that.
+const FAR: f32 = 4.0;
+/// Where the stage is. Lamps and effects of an area are nowhere near it.
+const STAGE: Vec3 = Vec3::new(0.0, -1000.0, 0.0);
 
-/// How wide a shell is, against the blade, and how bright.
-fn shell(i: usize) -> (f32, f32) {
-    let out = (i + 1) as f32 / SHELLS as f32;
-    (1.08 + 2.2 * out * out, 0.34 * (1.0 - out).powi(2) + 0.006)
+/// The saber on the stage.
+#[derive(Clone)]
+pub(super) enum Subject {
+    /// The hilt being built.
+    Built(Show),
+    /// The one the player has equipped.
+    Worn(Arc<WornSaber>),
 }
 
-/// How much shorter a shell is than the blade, so that the lower ends of all
-/// of them meet: the glow must not reach back over the hilt.
-fn shorter(wide: f32) -> f32 {
-    BLADE_RADIUS * (wide - 1.0)
+impl PartialEq for Subject {
+    fn eq(&self, other: &Subject) -> bool {
+        match (self, other) {
+            (Subject::Built(a), Subject::Built(b)) => a == b,
+            (Subject::Worn(a), Subject::Worn(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 /// What the stage is to show.
 #[derive(Clone, PartialEq)]
 pub(super) struct Wanted {
-    pub show: Show,
-    pub tab: Tab,
-    /// The blade while it is lit.
-    pub blade: Option<Glow>,
+    pub subject: Subject,
+    /// Whether the hilt is being taken apart. It then stays across the
+    /// picture, with room for the parts above and below the picked one.
+    pub apart: bool,
+    /// Whether the picture has room for the whole blade as well.
+    pub whole: bool,
 }
 
-/// A lit blade's colour, and whether its middle is black.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(super) struct Glow {
-    pub colour: [f32; 3],
-    pub dark: bool,
+impl Wanted {
+    /// From where to where the saber reaches, with its blades or without.
+    fn reach(&self) -> (f32, f32) {
+        let (mut low, mut high) = match &self.subject {
+            Subject::Built(show) => (show.low, show.high),
+            Subject::Worn(saber) => (saber.low, saber.high),
+        };
+        let mut blade = |at: f32, up: f32| {
+            low = low.min(at + up * BLADE_LENGTH);
+            high = high.max(at + up * BLADE_LENGTH);
+        };
+        match &self.subject {
+            _ if !self.whole => {}
+            Subject::Built(show) => {
+                for (at, up) in &show.blades {
+                    blade(*at, if *up { 1.0 } else { -1.0 });
+                }
+            }
+            Subject::Worn(saber) => {
+                for (_, at) in &saber.blades.blades {
+                    // A guard's blade sticks out to the side.
+                    blade(at.translation.y, (at.rotation * Vec3::Y).y);
+                }
+            }
+        }
+        (low, high)
+    }
+
+    /// From where to where the picked part of a built hilt reaches.
+    fn picked(&self) -> Option<(f32, f32)> {
+        match &self.subject {
+            Subject::Built(show) => show.picked,
+            Subject::Worn(_) => None,
+        }
+    }
+}
+
+/// The blades on the stage while they are on.
+struct Lit {
+    blades: Blades,
+    /// The entity of every blade, and of every named point.
+    anchors: Vec<Entity>,
+    points: Vec<Entity>,
+    /// Whether they still have to be lit, and then whether at their whole
+    /// length at once. An effect starts where its blade is, and that is known
+    /// one frame after the blade was put there.
+    waiting: Option<bool>,
 }
 
 type Making = Task<Result<(), String>>;
@@ -80,7 +137,12 @@ pub(super) struct Stage {
     pub picture: Option<Handle<PreviewPicture>>,
     size: UVec2,
     parts: Vec<(Piece, Entity)>,
-    blade: Vec<Entity>,
+    /// What holds the equipped saber and the blades: it moves and rolls with
+    /// the hilt.
+    holder: Option<Entity>,
+    /// The drawn pieces of the equipped saber, on the holder.
+    worn: Vec<Entity>,
+    lit: Option<Lit>,
     shown: Option<Wanted>,
     making: Option<(Wanted, Making)>,
     /// Why the hilt last asked for is not shown.
@@ -95,27 +157,20 @@ pub(super) struct Stage {
 
 /// The stores the hilt's meshes and textures go in.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct Stores<'w> {
+pub(crate) struct Stores<'w, 's> {
     pub meshes: ResMut<'w, Assets<Mesh>>,
     pub materials: ResMut<'w, Assets<StandardMaterial>>,
     pub images: ResMut<'w, Assets<Image>>,
     pub pictures: ResMut<'w, Assets<PreviewPicture>>,
+    pub install: Option<Res<'w, viewer::SharedInstall>>,
+    pub anchors: Query<'w, 's, &'static mut WeaponFxAnchor>,
 }
 
 /// The picture's middle along the hilt, and its height, in metres.
 fn framing(wanted: &Wanted, aspect: f32, zoom: f32) -> (f32, f32) {
-    let (mut low, mut high) = (wanted.show.low, wanted.show.high);
-    if wanted.tab == Tab::Blade {
-        for (at, up) in &wanted.show.blades {
-            if *up {
-                high = high.max(at + BLADE_LENGTH);
-            } else {
-                low = low.min(at - BLADE_LENGTH);
-            }
-        }
-    }
+    let (low, high) = wanted.reach();
     let tall = (high - low) / FILL / aspect.max(0.1);
-    let tall = if wanted.tab == Tab::Parts {
+    let tall = if wanted.apart {
         tall.max(LEAST_TALL_PARTS)
     } else {
         tall.max(LEAST_TALL) * zoom
@@ -123,11 +178,18 @@ fn framing(wanted: &Wanted, aspect: f32, zoom: f32) -> (f32, f32) {
     ((low + high) / 2.0, tall)
 }
 
+/// The lens that shows this height of what is [`FAR`] away.
+fn lens(tall: f32) -> PerspectiveProjection {
+    PerspectiveProjection {
+        fov: 2.0 * (tall / 2.0 / FAR).atan(),
+        ..default()
+    }
+}
+
 impl Stage {
-    pub fn turn(&mut self, tab: Tab, by: Vec2) {
+    pub fn turn(&mut self, apart: bool, by: Vec2) {
         self.roll += by.y;
-        // Taken apart, the hilt stays across the picture.
-        if tab != Tab::Parts {
+        if !apart {
             self.yaw += by.x;
         }
     }
@@ -141,7 +203,7 @@ impl Stage {
     /// left, top, right, bottom.
     pub fn frame(&self) -> Option<[f32; 4]> {
         let wanted = self.shown.as_ref()?;
-        let (from, to) = wanted.show.picked?;
+        let (from, to) = wanted.picked()?;
         let aspect = self.size.x as f32 / self.size.y.max(1) as f32;
         let (middle, tall) = framing(wanted, aspect, 1.0);
         // The blade's end is on the left.
@@ -156,8 +218,18 @@ impl Stage {
         ])
     }
 
+    /// Takes the blades down, and with them everything their effects draw.
+    pub fn put_out(&mut self, commands: &mut Commands) {
+        if let Some(lit) = self.lit.take() {
+            for entity in lit.anchors.into_iter().chain(lit.points) {
+                commands.entity(entity).despawn();
+            }
+        }
+    }
+
     /// Takes everything down.
     pub fn clear(&mut self, commands: &mut Commands) {
+        self.put_out(commands);
         for entity in self.entities.drain(..) {
             commands.entity(entity).despawn();
         }
@@ -178,8 +250,8 @@ impl Stage {
                     handle: image,
                     scale_factor: 1.0,
                 }),
-                Projection::Orthographic(OrthographicProjection::default_3d()),
-                Transform::from_xyz(0.0, 0.0, 4.0),
+                Projection::Perspective(lens(LEAST_TALL)),
+                Transform::from_translation(STAGE + Vec3::Z * FAR),
                 layer.clone(),
                 Msaa::Sample4,
                 Tonemapping::KhronosPbrNeutral,
@@ -200,19 +272,29 @@ impl Stage {
             ))
             .id();
         let root = commands
-            .spawn((Transform::default(), Visibility::Visible, layer))
+            .spawn((
+                Transform::from_translation(STAGE),
+                Visibility::Visible,
+                layer,
+            ))
             .id();
+        let holder = commands
+            .spawn((Transform::default(), Visibility::Inherited, ChildOf(root)))
+            .id();
+        // The holder goes with the root.
         self.entities = vec![camera, light, root];
         self.root = Some(root);
+        self.holder = Some(holder);
         camera
     }
 
-    /// Brings the stage to what is wanted. `size` is the picture's, in
-    /// pixels.
+    /// Brings the stage to what is wanted, with `blades` lit on it, or with
+    /// none. `size` is the picture's, in pixels.
     pub fn update(
         &mut self,
         commands: &mut Commands,
         wanted: Wanted,
+        blades: Option<Blades>,
         size: UVec2,
         catalog: &Arc<Catalog>,
         stores: &mut Stores,
@@ -242,6 +324,14 @@ impl Stage {
             self.size = size;
         }
 
+        if let Subject::Worn(saber) = &wanted.subject {
+            // It is read already. What was being made is no longer wanted.
+            self.making = None;
+            if self.shown.as_ref().map(|s| &s.subject) != Some(&wanted.subject) {
+                self.put_worn(commands, saber);
+            }
+            self.shown = Some(wanted.clone());
+        }
         // One set of parts is made at a time. The newest wish is next.
         let ready = match &mut self.making {
             Some((_, task)) => block_on(poll_once(task)),
@@ -250,7 +340,13 @@ impl Stage {
         if let Some(done) = ready
             && let Some((made, _)) = self.making.take()
         {
-            match done.and_then(|()| self.put(commands, &made, catalog, stores)) {
+            let put = match &made.subject {
+                Subject::Built(show) => {
+                    done.and_then(|()| self.put(commands, show, catalog, stores))
+                }
+                Subject::Worn(_) => Ok(()),
+            };
+            match put {
                 Ok(()) => {
                     self.problem = None;
                     self.failed = None;
@@ -271,21 +367,128 @@ impl Stage {
         if self.making.is_none()
             && self.shown.as_ref() != Some(&wanted)
             && self.failed.as_ref() != Some(&wanted)
+            && let Subject::Built(show) = &wanted.subject
         {
-            let parts: Vec<Piece> = wanted.show.pieces.iter().map(|p| p.piece.clone()).collect();
+            let parts: Vec<Piece> = show.pieces.iter().map(|p| p.piece.clone()).collect();
             let catalog = catalog.clone();
             let task = AsyncComputeTaskPool::get()
                 .spawn(async move { custom_saber::prepare(&parts, &catalog) });
-            self.making = Some((wanted, task));
+            self.making = Some((wanted.clone(), task));
+        }
+        // The blades of a saber that is not up yet wait for it.
+        let up = self
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.subject == wanted.subject);
+        match blades {
+            None => self.put_out(commands),
+            Some(blades) if up => self.light(commands, blades, stores),
+            Some(_) => {}
         }
         self.aim(commands);
     }
 
-    /// Puts prepared parts on the stage. The ones already there are moved.
+    /// Has these blades lit on the stage. The ones that are lit already only
+    /// move, unless they are to look different.
+    fn light(&mut self, commands: &mut Commands, blades: Blades, stores: &mut Stores) {
+        let (Some(holder), Some(camera)) = (self.holder, self.entities.first().copied()) else {
+            return;
+        };
+        let apart = DrawnApart {
+            layers: RenderLayers::layer(LAYER),
+            camera,
+        };
+        let looks = |b: &Blades| -> Vec<_> { b.blades.iter().map(|(fx, _)| fx.clone()).collect() };
+        let names = |b: &Blades| -> Vec<_> { b.points.iter().map(|(n, _)| n.clone()).collect() };
+        // A blade that is only turned on grows out of the hilt. One that
+        // changes its look stays out.
+        let at_once = self.lit.is_some();
+        if let Some(lit) = &mut self.lit
+            && looks(&lit.blades) == looks(&blades)
+            && names(&lit.blades) == names(&blades)
+        {
+            if lit.blades != blades {
+                for ((_, at), entity) in blades.blades.iter().zip(&lit.anchors) {
+                    commands.entity(*entity).insert(*at);
+                }
+                for ((_, at), entity) in blades.points.iter().zip(&lit.points) {
+                    commands.entity(*entity).insert(*at);
+                }
+                lit.blades = blades;
+            }
+            if let Some(at_once) = lit.waiting
+                && let Some(install) = &stores.install
+            {
+                for entity in &lit.anchors {
+                    if let Ok(mut anchor) = stores.anchors.get_mut(*entity) {
+                        custom_saber::light_apart(
+                            commands,
+                            &install.0,
+                            *entity,
+                            &mut anchor,
+                            &apart,
+                            at_once,
+                        );
+                    }
+                }
+                lit.waiting = None;
+            }
+            return;
+        }
+        self.put_out(commands);
+        let (anchors, points) = custom_saber::place_apart(commands, holder, &blades, &apart);
+        self.lit = Some(Lit {
+            blades,
+            anchors,
+            points,
+            waiting: Some(at_once),
+        });
+    }
+
+    /// Takes the hilt off the stage, the built one's parts or the equipped
+    /// one's pieces.
+    fn take_off(&mut self, commands: &mut Commands) {
+        let parts = self.parts.drain(..).map(|(_, entity)| entity);
+        for entity in parts.chain(self.worn.drain(..)) {
+            commands.entity(entity).despawn();
+        }
+    }
+
+    /// Puts the equipped saber's hilt on the stage.
+    fn put_worn(&mut self, commands: &mut Commands, saber: &WornSaber) {
+        self.take_off(commands);
+        self.problem = None;
+        self.failed = None;
+        let Some(holder) = self.holder else { return };
+        for piece in &saber.pieces {
+            // Only the model's finest level.
+            let (Some(mesh), true) = (&piece.mesh, piece.lod.is_none_or(|(level, _)| level == 0))
+            else {
+                continue;
+            };
+            let mut entity = commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(piece.material.clone()),
+                piece.transform,
+                RenderLayers::layer(LAYER),
+                ChildOf(holder),
+            ));
+            viewer_bodies::insert_character_shader(
+                &mut entity,
+                piece.shader.clone(),
+                piece.palette.clone(),
+                piece.is_eye,
+            );
+            self.worn.push(entity.id());
+        }
+    }
+
+    /// Puts the prepared parts of a built hilt on the stage. The ones already
+    /// there are moved.
     fn put(
         &mut self,
         commands: &mut Commands,
-        wanted: &Wanted,
+        show: &Show,
         catalog: &Catalog,
         stores: &mut Stores,
     ) -> Result<(), String> {
@@ -293,7 +496,7 @@ impl Stage {
         let layer = RenderLayers::layer(LAYER);
         let mut old = std::mem::take(&mut self.parts);
         let mut new = Vec::new();
-        for shown in &wanted.show.pieces {
+        for shown in &show.pieces {
             match old.iter().position(|(piece, _)| *piece == shown.piece) {
                 Some(i) => self.parts.push(old.swap_remove(i)),
                 None => new.push((&shown.piece, Transform::IDENTITY)),
@@ -348,45 +551,8 @@ impl Stage {
         for (_, entity) in old {
             commands.entity(entity).despawn();
         }
-        for entity in self.blade.drain(..) {
+        for entity in self.worn.drain(..) {
             commands.entity(entity).despawn();
-        }
-        if let Some(Glow { colour, dark }) = wanted.blade {
-            for _ in &wanted.show.blades {
-                let mut rod = |wide: f32, colour: LinearRgba, alpha_mode: AlphaMode| {
-                    let radius = BLADE_RADIUS * wide;
-                    commands
-                        .spawn((
-                            Mesh3d(
-                                stores
-                                    .meshes
-                                    .add(Capsule3d::new(radius, BLADE_LENGTH - shorter(wide))),
-                            ),
-                            MeshMaterial3d(stores.materials.add(StandardMaterial {
-                                base_color: colour.into(),
-                                unlit: true,
-                                alpha_mode,
-                                ..default()
-                            })),
-                            Transform::default(),
-                            layer.clone(),
-                            ChildOf(root),
-                        ))
-                        .id()
-                };
-                let [r, g, b] = colour;
-                let pale = |c: f32| 0.75 + 0.25 * c;
-                let core = if dark {
-                    LinearRgba::BLACK
-                } else {
-                    LinearRgba::rgb(pale(r), pale(g), pale(b))
-                };
-                self.blade.push(rod(1.0, core, AlphaMode::Opaque));
-                for (wide, bright) in (0..SHELLS).map(shell) {
-                    let c = LinearRgba::rgb(r * bright, g * bright, b * bright);
-                    self.blade.push(rod(wide, c, AlphaMode::Add));
-                }
-            }
         }
         Ok(())
     }
@@ -394,32 +560,42 @@ impl Stage {
     /// Places the hilt, its parts and the camera's edges for how the player
     /// has turned it.
     fn aim(&self, commands: &mut Commands) {
-        let (Some(wanted), Some(root), Some(camera)) =
-            (&self.shown, self.root, self.entities.first())
+        let (Some(wanted), Some(root), Some(holder), Some(camera)) =
+            (&self.shown, self.root, self.holder, self.entities.first())
         else {
             return;
         };
         let aspect = self.size.x as f32 / self.size.y.max(1) as f32;
         let (middle, tall) = framing(wanted, aspect, 1.0 - self.zoom * 0.9);
-        let mut lens = OrthographicProjection::default_3d();
-        lens.scaling_mode = ScalingMode::FixedVertical {
-            viewport_height: tall,
-        };
-        commands
-            .entity(*camera)
-            .insert(Projection::Orthographic(lens));
+        commands.entity(*camera).insert(Projection::Perspective(
+            // The next picture may have another shape than the camera's last.
+            PerspectiveProjection {
+                aspect_ratio: aspect,
+                ..lens(tall)
+            },
+        ));
         // A quarter turn lays the hilt down: up the hilt is left, and the
         // hilt's own right is up.
         let lying = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        let turn = if wanted.tab == Tab::Parts {
+        let turn = if wanted.apart {
             lying
         } else {
             Quat::from_rotation_y(self.yaw) * Quat::from_rotation_z(-LEAN.to_radians()) * lying
         };
-        commands.entity(root).insert(Transform::from_rotation(turn));
+        commands
+            .entity(root)
+            .insert(Transform::from_translation(STAGE).with_rotation(turn));
         let roll = Quat::from_rotation_y(self.roll);
+        commands.entity(holder).insert(Transform {
+            translation: Vec3::Y * -middle,
+            rotation: roll,
+            scale: Vec3::ONE,
+        });
+        let Subject::Built(show) = &wanted.subject else {
+            return;
+        };
         let mut left: Vec<&(Piece, Entity)> = self.parts.iter().collect();
-        for shown in &wanted.show.pieces {
+        for shown in &show.pieces {
             let Some(i) = left.iter().position(|(piece, _)| *piece == shown.piece) else {
                 continue;
             };
@@ -435,17 +611,15 @@ impl Stage {
                 scale: Vec3::splat(shown.size),
             });
         }
-        let rods = self.blade.chunks(SHELLS + 1);
-        for ((at, up), rods) in wanted.show.blades.iter().zip(rods) {
-            let half = BLADE_LENGTH / 2.0 - BLADE_SUNK;
-            let wide = std::iter::once(1.0).chain((0..SHELLS).map(|i| shell(i).0));
-            for (rod, wide) in rods.iter().zip(wide) {
-                let out = half + shorter(wide) / 2.0;
-                let out = if *up { out } else { -out };
-                commands
-                    .entity(*rod)
-                    .insert(Transform::from_xyz(0.0, at + out - middle, 0.0));
-            }
-        }
+    }
+}
+
+#[cfg(test)]
+impl Stage {
+    /// Every entity of the blades on the stage.
+    pub fn blade_entities(&self) -> Vec<Entity> {
+        let lit = self.lit.iter();
+        lit.flat_map(|l| l.anchors.iter().chain(&l.points).copied())
+            .collect()
     }
 }

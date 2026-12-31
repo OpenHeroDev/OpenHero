@@ -26,6 +26,13 @@ is on the workbench. Both hands have the same hilt until one of them is picked.
 Going back to **Both Hands** gives both the hilt that is on the workbench. A
 hilt for the off hand is always single-bladed.
 
+**Equipped**, at the right of the tabs, shows the lightsaber the character has
+equipped in that hand in place of the built hilt. When an outfit in the
+wardrobe has a lightsaber of its own, it is that one, as on the character's
+body. The blade can be turned on there, and the saber can be turned around, but
+nothing can be changed. Any tab goes back to the built hilt. When there is no
+lightsaber in the hand, the window says so.
+
 Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 
 ![The workbench's Parts tab](images/saber-workbench-parts.png)
@@ -38,16 +45,22 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
   section.
 - **Blade** shows the whole saber lit and sets the blade's color, effect and
   tuning.
-  - **Color** has 12 of the game's own crystal colours. **From Crystal** keeps
-    the colour of the equipped saber's crystal.
+  - **Color** has every blade colour that a color crystal of the game has, each
+    once. In December 2026 there were 113. Each has the icon of a crystal with
+    that colour. Many crystals share an icon, so the strip under the icon shows
+    the blade from the edge of its glow to its middle. **From Crystal** is the
+    first of them, marked "Own". It keeps the colour of the equipped saber's
+    crystal.
   - **Effect** has the 12 blades of the game that look different from each
     other, such as the Unstable Arbiter's. **From Lightsaber** keeps the blade
     of the equipped saber.
   - **Tuning** has 31 of the game's weapon tunings, such as Lightning. A tuning
     plays around the blade and the hilt.
 
-  The workbench shows a plain blade. The effect and the tuning are seen on the
-  character after **Save**.
+  A blade that is on is the game's own effect with the picked colour, effect
+  and tuning, as the character will have it. It makes no sound at the
+  workbench. Its glow is weaker there than in the world, because the picture
+  has no bloom.
 - **Save** puts the hilt in the character's hand at once. **Use the Game's
   Hilt** takes it away again. A hilt that was not saved is still on the
   workbench when it is opened again, until the game closes.
@@ -56,12 +69,14 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 | --- | --- | --- |
 | Change tab | Q, E | LB, RB |
 | Change hand | H | RS |
-| Change section, or color, effect and tuning | Z, X (also Left, Right on Parts, and Up, Down on Blade) | LT, RT |
+| Equipped lightsaber or built hilt | V | View |
+| Change section, or color, effect and tuning | Z, X (also Left, Right on Parts, and Up, Down on Effect and Tuning) | LT, RT |
 | Change part | Up, Down, mouse wheel | D-pad |
 | Change material | Left, Right | D-pad |
 | Main area or accents | Up, Down | D-pad |
 | Connector in or out | C | LS |
 | Change the picked color, effect or tuning | Left, Right | D-pad |
+| Color in the row above or below | Up, Down | D-pad |
 | Turn the hilt | Drag | Right stick |
 | Nearer or farther | Mouse wheel (not on Parts) | |
 | Blade on or off | B | Y |
@@ -70,8 +85,22 @@ Open it with **Lightsaber Workbench** in the menu bar's Character menu.
 | Close | Esc | B |
 
 The code is in `crates/saber_parts/src/bench.rs` (what the buttons do) and
-`crates/openhero/src/flash/saber_bench/` (the window). To draw the window to
-pictures without the game:
+`crates/openhero/src/flash/saber_bench/` (the window). The colours are read
+from the install in the background when the workbench is first opened
+(`colours.rs`). Until then, and without an install, there are 12.
+
+The blade at the workbench is lit by `viewer_bodies::custom_saber::light_apart`
+on points that belong to no body. It carries the `DrawnApart` mark, which keeps
+everything it draws on the workbench's render layer and turns it towards the
+workbench's camera. This command checks every effect and tuning for that. It
+needs the SWTOR install:
+
+```bash
+cargo test --release -p viewer_fx --test fx_pipeline_traces trace_23 -- --ignored --nocapture
+```
+
+To draw the window to pictures without the game (a blade that is on is not in
+them, because its effect comes from the game's files):
 
 ```bash
 SABER_PARTS=<saber-parts folder> SABER_OUT=<folder> cargo test -p openhero saber_bench_pictures -- --ignored
@@ -141,8 +170,10 @@ from the length of the equipped saber's own.
 
 `blade` is the blade's colour: `red`, `orange`, `yellow`, `green`, `mint`,
 `cyan`, `blue`, `purple`, `magenta`, `white`, `black-red` or `black-blue`
-(`crates/saber_parts/src/blade.rs`). Without that line the blade has the
-equipped saber's own colour.
+(`crates/saber_parts/src/blade.rs`). Every other colour is `hue-` and the name
+of its gradient in the game's effect hue table, such as `hue-teal_black`.
+Without that line the blade has the equipped saber's own colour. A colour that
+the install does not have is left out, and the log says so.
 
 `effect` is the look of the blade: `standard`, `unstable`, `twisted-fang`,
 `tulak-hord`, `darth-nul`, `tau`, `revan`, `derelict`, `tythian`, `furious`,

@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::asset::{AssetId, RenderAssetUsages};
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::light::NotShadowCaster;
 use bevy::math::bounding::Aabb3d;
 use bevy::mesh::{
@@ -26,6 +26,7 @@ use bevy::render::render_resource::{
     AsBindGroup, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
 };
 use bevy::shader::ShaderRef;
+use viewer_bodies::custom_saber::DrawnApart;
 use viewer_bodies::driven::WeaponFxAnchor;
 use viewer_bodies::fx::FxSoundQueue;
 
@@ -206,6 +207,8 @@ struct Drawn {
     entity: Entity,
     mesh: Handle<Mesh>,
     material: AssetId<SaberBladeMaterial>,
+    /// The layers of a blade that is drawn apart from the world.
+    layers: Option<RenderLayers>,
 }
 
 /// The planes of one layer of one blade.
@@ -361,6 +364,7 @@ pub fn round_blades(
     alive: Query<(), With<Mesh3d>>,
     mut effects: Query<(Entity, &mut FxInstance)>,
     mut weapons: Query<(&mut WeaponFxAnchor, &InheritedVisibility)>,
+    apart: Query<&DrawnApart>,
     mut sounds: ResMut<FxSoundQueue>,
 ) {
     let cut = cut_hidden_weapons(&mut commands, &mut effects, &mut weapons, &mut sounds);
@@ -376,7 +380,7 @@ pub fn round_blades(
     state.drawn.retain(|d| alive.contains(d.entity));
     state.materials.retain(|id, _| flat.contains(*id));
 
-    let found = if on {
+    let mut found = if on {
         layers(systems.iter().filter_map(|(entity, sys)| {
             let (quad, _) = sys.blade_quad()?;
             let weapon = sys.weapon.filter(|w| !cut.contains(w))?;
@@ -385,8 +389,12 @@ pub fn round_blades(
     } else {
         Vec::new()
     };
+    // Those in the world come first, so that the entities that draw them stay
+    // the same ones when another blade is lit.
+    found.sort_by_key(|layer| apart.contains(layer.weapon));
     let mut hidden = HashSet::new();
     for layer in &found {
+        let layers = apart.get(layer.weapon).ok().map(|a| a.layers.clone());
         let material = state
             .materials
             .entry(layer.flat)
@@ -404,6 +412,13 @@ pub fn round_blades(
                 commands
                     .entity(old.entity)
                     .try_insert(MeshMaterial3d(material));
+            }
+            if old.layers != layers {
+                // An entity without any is on the world's own layer.
+                commands
+                    .entity(old.entity)
+                    .try_insert(layers.clone().unwrap_or_default());
+                old.layers = layers;
             }
         } else {
             let mut mesh = Mesh::new(
@@ -425,8 +440,10 @@ pub fn round_blades(
                         Visibility::Visible,
                         NotShadowCaster,
                         NoFrustumCulling,
+                        layers.clone().unwrap_or_default(),
                     ))
                     .id(),
+                layers,
             });
         }
         state.layers += 1;
@@ -611,6 +628,7 @@ mod tests {
             entity,
             mesh: Handle::default(),
             material: AssetId::default(),
+            layers: None,
         });
         // A hidden entity would still be drawn in this frame.
         schedule.run(&mut world);

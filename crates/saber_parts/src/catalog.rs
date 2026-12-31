@@ -16,7 +16,9 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use crate::blade::{COLOURS, Colour};
 use crate::glb::{self, Header, MAX_FILE, Model, Picture};
 use crate::{Kind, design::Hilt, finish::FINISHES};
 
@@ -85,11 +87,24 @@ pub struct Loaded {
     pub mask: Picture,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Catalog {
     parts: BTreeMap<String, Part>,
+    /// The blade colours to pick from: [`COLOURS`], or the colours of all the
+    /// install's color crystals once those are read.
+    pub colours: Arc<[&'static Colour]>,
     /// What could not be read, for the log.
     pub problems: Vec<String>,
+}
+
+impl Default for Catalog {
+    fn default() -> Catalog {
+        Catalog {
+            parts: BTreeMap::new(),
+            colours: COLOURS.iter().collect(),
+            problems: Vec::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -134,7 +149,7 @@ impl Notes {
 }
 
 /// `hex_shroud` as "Hex Shroud".
-fn title(id: &str) -> String {
+pub(crate) fn title(id: &str) -> String {
     id.split(['_', '-'])
         .filter(|w| !w.is_empty())
         .map(|w| w[..1].to_uppercase() + &w[1..])

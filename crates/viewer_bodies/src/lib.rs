@@ -533,7 +533,7 @@ pub struct PreparedNpcGeometry {
 }
 
 /// Weapon `.fxspec` metadata attached to a hilt's `fx_saber` point.
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WeaponFxSpec {
     pub fx_spec: String,
     pub hue_name: Option<String>,
@@ -2133,6 +2133,199 @@ fn merge_compatible_pieces(
     }
 }
 
+/// Gives a drawn piece the part of the game's character shaders that its
+/// material asks for. Answers whether the material has wrinkle maps.
+pub fn insert_character_shader(
+    entity: &mut EntityCommands,
+    shader: Option<viewer::materials::CharacterShader>,
+    palette: Option<viewer::materials::CharacterPalette>,
+    is_eye: bool,
+) -> bool {
+    let mut wrinkled = false;
+    if let Some(viewer::materials::CharacterShader::Eye {
+        gloss_map,
+        rotation_map,
+        palette_mask: _,
+        reflection_params,
+    }) = shader
+    {
+        entity.insert((
+            viewer::eye::EyeMesh {
+                rotation_map,
+                gloss_map,
+                reflection_params,
+            },
+            bevy::light::NotShadowCaster,
+        ));
+    } else if is_eye {
+        entity.insert((
+            viewer::eye::EyeMesh::default(),
+            bevy::light::NotShadowCaster,
+        ));
+    } else if let Some(viewer::materials::CharacterShader::Skin {
+        flush_tone,
+        flesh_brightness,
+        age_map,
+        wrinkle_map,
+        wrinkle_mask,
+        gloss_map,
+        palette_mask: _,
+        wrinkle_intensity,
+        wrinkle_mult1,
+        wrinkle_mult2,
+        uses_fur,
+    }) = shader
+    {
+        wrinkled = wrinkle_map.is_some() && wrinkle_mask.is_some();
+        entity.insert(viewer::skin::SkinMesh {
+            flush_tone,
+            flesh_brightness,
+            age_map,
+            wrinkle_map,
+            wrinkle_mask,
+            gloss_map,
+            wrinkle_intensity,
+            wrinkle_mult1,
+            wrinkle_mult2,
+            uses_fur,
+        });
+        if let Some(viewer::materials::CharacterPalette::Skin(pal)) = palette {
+            entity.insert(pal);
+        }
+    } else if let Some(viewer::materials::CharacterShader::Hair {
+        rim_width,
+        rim_strength,
+        direction_map,
+        gloss_map,
+        palette_mask,
+        uses_fur,
+        reflection_params,
+    }) = shader
+    {
+        entity.insert(viewer::hair::HairMesh {
+            rim_width,
+            rim_strength,
+            direction_map,
+            gloss_map,
+            palette_mask,
+            uses_fur,
+            reflection_params,
+        });
+        if let Some(viewer::materials::CharacterPalette::Hair(pal)) = palette {
+            entity.insert(pal);
+        }
+    } else if let Some(viewer::materials::CharacterShader::Garment {
+        gloss_map,
+        palette_mask: _,
+        uses_fur,
+        reflection_params,
+    }) = shader
+    {
+        entity.insert(viewer::garment::GarmentMesh {
+            gloss_map,
+            uses_fur,
+            reflection_params,
+        });
+        if let Some(viewer::materials::CharacterPalette::Garment(pal)) = palette {
+            entity.insert(pal);
+        }
+    } else if let Some(viewer::materials::CharacterShader::GarmentScrolling {
+        gloss_map,
+        animated_tex,
+        scroll_speed,
+        uses_fur,
+        reflection_params,
+    }) = shader
+    {
+        entity.insert(viewer::garment_scrolling::GarmentScrollingMesh {
+            gloss_map,
+            animated_tex,
+            scroll_speed,
+            uses_fur,
+            reflection_params,
+        });
+        if let Some(viewer::materials::CharacterPalette::GarmentScrolling(pal)) = palette {
+            entity.insert(pal);
+        }
+    } else if let Some(viewer::materials::CharacterShader::Creature {
+        flush_tone,
+        flesh_brightness,
+        gloss_map,
+        palette_mask,
+        direction_map,
+        uses_fur,
+    }) = shader
+    {
+        entity.insert(viewer::creature::CreatureMesh {
+            flush_tone,
+            flesh_brightness,
+            gloss_map,
+            palette_mask,
+            direction_map,
+            uses_fur,
+        });
+    } else if let Some(viewer::materials::CharacterShader::UberHueable {
+        hue1,
+        hue2,
+        gloss_map,
+        palette_mask,
+        uses_fur,
+    }) = shader
+    {
+        entity.insert(viewer::uber_hueable::UberHueableMesh {
+            hue1,
+            hue2,
+            gloss_map,
+            palette_mask,
+            uses_fur,
+        });
+    } else if let Some(viewer::materials::CharacterShader::AtlasChar {
+        mode,
+        flush_tone,
+        flesh_brightness,
+        skin_detail_smoothing,
+        alpha_ref,
+        uses_fur,
+        rotation_map,
+        gloss_map,
+        direction_map,
+        palette_mask,
+        wrinkle_map,
+        wrinkle_mask,
+        wrinkle_intensity,
+        wrinkle_mult1,
+        wrinkle_mult2,
+        animated_tex,
+        scroll_speed,
+        reflection_params,
+    }) = shader
+    {
+        wrinkled = wrinkle_map.is_some() && wrinkle_mask.is_some();
+        entity.insert(viewer::atlas_char::AtlasCharMesh {
+            mode,
+            flush_tone,
+            flesh_brightness,
+            skin_detail_smoothing,
+            region_param: 0.0,
+            alpha_ref,
+            uses_fur,
+            rotation_map,
+            gloss_map,
+            direction_map,
+            palette_mask,
+            wrinkle_map,
+            wrinkle_mask,
+            wrinkle_intensity,
+            wrinkle_mult1,
+            wrinkle_mult2,
+            animated_tex,
+            scroll_speed,
+            reflection_params,
+        });
+    }
+    wrinkled
+}
+
 #[allow(clippy::too_many_arguments)]
 fn attach_outfit_inner(
     commands: &mut Commands,
@@ -2411,209 +2604,13 @@ fn attach_outfit_inner(
                 }
                 None => commands.spawn((piece.transform, Visibility::Inherited, ChildOf(parent))),
             };
-            let mut wrinkled = false;
-            if let Some(viewer::materials::CharacterShader::Eye {
-                gloss_map,
-                rotation_map,
-                palette_mask: _,
-                reflection_params,
-            }) = piece.shader
-            {
-                entity.insert((
-                    viewer::eye::EyeMesh {
-                        rotation_map,
-                        gloss_map,
-                        reflection_params,
-                    },
-                    bevy::light::NotShadowCaster,
-                ));
-            } else if piece.is_eye {
-                entity.insert((
-                    viewer::eye::EyeMesh::default(),
-                    bevy::light::NotShadowCaster,
-                ));
-            } else if let Some(viewer::materials::CharacterShader::Skin {
-                flush_tone,
-                flesh_brightness,
-                age_map,
-                wrinkle_map,
-                wrinkle_mask,
-                gloss_map,
-                palette_mask: _,
-                wrinkle_intensity,
-                wrinkle_mult1,
-                wrinkle_mult2,
-                uses_fur,
-            }) = piece.shader
-            {
-                wrinkled = wrinkle_map.is_some() && wrinkle_mask.is_some();
-                entity.insert(viewer::skin::SkinMesh {
-                    flush_tone,
-                    flesh_brightness,
-                    age_map,
-                    wrinkle_map,
-                    wrinkle_mask,
-                    gloss_map,
-                    wrinkle_intensity,
-                    wrinkle_mult1,
-                    wrinkle_mult2,
-                    uses_fur,
-                });
-                if let Some(viewer::materials::CharacterPalette::Skin(pal)) = piece.palette {
-                    entity.insert(pal);
-                }
-            } else if let Some(viewer::materials::CharacterShader::Hair {
-                rim_width,
-                rim_strength,
-                direction_map,
-                gloss_map,
-                palette_mask,
-                uses_fur,
-                reflection_params,
-            }) = piece.shader
-            {
-                entity.insert(viewer::hair::HairMesh {
-                    rim_width,
-                    rim_strength,
-                    direction_map,
-                    gloss_map,
-                    palette_mask,
-                    uses_fur,
-                    reflection_params,
-                });
-                if let Some(viewer::materials::CharacterPalette::Hair(pal)) = piece.palette {
-                    entity.insert(pal);
-                }
-            } else if let Some(viewer::materials::CharacterShader::Garment {
-                gloss_map,
-                palette_mask: _,
-                uses_fur,
-                reflection_params,
-            }) = piece.shader
-            {
-                entity.insert(viewer::garment::GarmentMesh {
-                    gloss_map,
-                    uses_fur,
-                    reflection_params,
-                });
-                if let Some(viewer::materials::CharacterPalette::Garment(pal)) = piece.palette {
-                    entity.insert(pal);
-                }
-            } else if let Some(viewer::materials::CharacterShader::GarmentScrolling {
-                gloss_map,
-                animated_tex,
-                scroll_speed,
-                uses_fur,
-                reflection_params,
-            }) = piece.shader
-            {
-                entity.insert(viewer::garment_scrolling::GarmentScrollingMesh {
-                    gloss_map,
-                    animated_tex,
-                    scroll_speed,
-                    uses_fur,
-                    reflection_params,
-                });
-                if let Some(viewer::materials::CharacterPalette::GarmentScrolling(pal)) =
-                    piece.palette
-                {
-                    entity.insert(pal);
-                }
-            } else if let Some(viewer::materials::CharacterShader::Creature {
-                flush_tone,
-                flesh_brightness,
-                gloss_map,
-                palette_mask,
-                direction_map,
-                uses_fur,
-            }) = piece.shader
-            {
-                entity.insert(viewer::creature::CreatureMesh {
-                    flush_tone,
-                    flesh_brightness,
-                    gloss_map,
-                    palette_mask,
-                    direction_map,
-                    uses_fur,
-                });
-            } else if let Some(viewer::materials::CharacterShader::UberHueable {
-                hue1,
-                hue2,
-                gloss_map,
-                palette_mask,
-                uses_fur,
-            }) = piece.shader
-            {
-                entity.insert(viewer::uber_hueable::UberHueableMesh {
-                    hue1,
-                    hue2,
-                    gloss_map,
-                    palette_mask,
-                    uses_fur,
-                });
-            } else if let Some(viewer::materials::CharacterShader::AtlasChar {
-                mode,
-                flush_tone,
-                flesh_brightness,
-                skin_detail_smoothing,
-                alpha_ref,
-                uses_fur,
-                rotation_map,
-                gloss_map,
-                direction_map,
-                palette_mask,
-                wrinkle_map,
-                wrinkle_mask,
-                wrinkle_intensity,
-                wrinkle_mult1,
-                wrinkle_mult2,
-                animated_tex,
-                scroll_speed,
-                reflection_params,
-            }) = piece.shader
-            {
-                wrinkled = wrinkle_map.is_some() && wrinkle_mask.is_some();
-                entity.insert(viewer::atlas_char::AtlasCharMesh {
-                    mode,
-                    flush_tone,
-                    flesh_brightness,
-                    skin_detail_smoothing,
-                    region_param: 0.0,
-                    alpha_ref,
-                    uses_fur,
-                    rotation_map,
-                    gloss_map,
-                    direction_map,
-                    palette_mask,
-                    wrinkle_map,
-                    wrinkle_mask,
-                    wrinkle_intensity,
-                    wrinkle_mult1,
-                    wrinkle_mult2,
-                    animated_tex,
-                    scroll_speed,
-                    reflection_params,
-                });
-            }
+            let wrinkled =
+                insert_character_shader(&mut entity, piece.shader, piece.palette, piece.is_eye);
             if let Some(wfx) = piece.weapon_fx {
                 if body_weapon_color.is_none() {
                     body_weapon_color = Some(wfx.weapon_color.clone());
                 }
-                let mut anchor = driven::WeaponFxAnchor::new(
-                    wfx.fx_spec,
-                    wfx.hue_name,
-                    wfx.weapon_color,
-                    wfx.hand,
-                );
-                anchor.saber = wfx.saber;
-                anchor.tuning = wfx.tuning;
-                anchor.points = fx::WeaponPoints {
-                    own: wfx.point,
-                    blades: blades.clone(),
-                    points: points.clone(),
-                    other_hilt: wfx.other_hilt,
-                };
-                entity.insert(anchor);
+                entity.insert(custom_saber::anchor_of(wfx, &blades, &points));
             }
             let drawn = entity.id();
             if wrinkled {
@@ -5479,34 +5476,8 @@ fn dress_unit_with_inner(
         _ => name.to_string(),
     };
     let weapons = resolve_weapons(install, catalog, &weapon_record, &outfit.body_type);
-    // A lightsaber with no color crystal names no colour, and its blade would
-    // be drawn white. The player's is blue.
-    let plain_hue = |path: &Option<String>| {
-        (id == PLAYER && path.as_deref().is_some_and(|p| p.contains("saber"))).then_some("BLUE")
-    };
-    let main_wfx = weapons.melee_fx_spec.as_deref().map(|spec| {
-        (
-            spec,
-            weapons
-                .melee_hue
-                .as_deref()
-                .or_else(|| plain_hue(&weapons.melee)),
-            weapons.melee_weapon_color.as_deref().unwrap_or("blue"),
-        )
-    });
-    let off_wfx = weapons.melee_offhand_fx_spec.as_deref().map(|spec| {
-        (
-            spec,
-            weapons
-                .melee_offhand_hue
-                .as_deref()
-                .or_else(|| plain_hue(&weapons.melee_offhand)),
-            weapons
-                .melee_offhand_weapon_color
-                .as_deref()
-                .unwrap_or("blue"),
-        )
-    });
+    let main_wfx = custom_saber::blade_of(&weapons, false, id == PLAYER);
+    let off_wfx = custom_saber::blade_of(&weapons, true, id == PLAYER);
     for (slot, path, wfx, stow) in [
         (
             "mainhand",

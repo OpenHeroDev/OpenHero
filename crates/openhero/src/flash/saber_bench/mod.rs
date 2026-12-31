@@ -3,9 +3,14 @@
 //! opens it.
 //!
 //! What the buttons do to the hilt is [`saber_parts::bench`]. This is the
-//! window around it: [`stage`] draws the hilt in 3D and [`draw`] the rest.
-//! Save puts the hilt in the character's `saber.txt` and on their body.
+//! window around it: [`stage`] draws the hilt in 3D, [`colours`] reads the
+//! blade colours from the install, and [`draw`] draws the rest. Save puts the
+//! hilt in the character's `saber.txt` and on their body.
+//!
+//! The window can also show the lightsaber the character has equipped, as
+//! their body wears it, in place of the hilt on the workbench.
 
+mod colours;
 mod draw;
 mod stage;
 #[cfg(test)]
@@ -17,13 +22,12 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
-use saber_parts::bench::{Act, Tab};
-use saber_parts::blade::{self, Colour};
+use saber_parts::bench::{Act, Bench, Look, Tab};
 use saber_parts::catalog::{self, Catalog};
 use saber_parts::design::Design;
 use saber_parts::hands::{Hands, Side};
-use viewer_bodies::Body;
-use viewer_bodies::driven::WeaponFxAnchor;
+use viewer_bodies::TestBodyBuilder;
+use viewer_bodies::custom_saber::{self, Blades, WornSaber};
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
@@ -108,6 +112,8 @@ pub(crate) enum Press {
     /// Shows the hilt of one hand, or gives both hands the one shown.
     Hand(Side),
     TurnHand(i32),
+    /// Shows the equipped lightsaber, or the hilt on the workbench again.
+    Equipped,
     /// A hilt picked at random.
     Random,
     Save,
@@ -125,7 +131,7 @@ pub(crate) struct Viewport;
 /// What the character carries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Hash)]
 struct Carried {
-    /// How many blades the lightsaber in their main hand has.
+    /// How many blades the weapon in their main hand has.
     main: usize,
     /// The same for their off hand.
     off: usize,
@@ -140,9 +146,16 @@ pub(crate) struct SaberBench {
     catalog: Arc<Catalog>,
     saved: Option<Design>,
     carried: Carried,
-    /// The colours of the own crystals of the sabers in the main and the off
-    /// hand.
-    own: [stage::Glow; 2],
+    /// The weapons equipped in the main and the off hand, without a built
+    /// hilt over them.
+    worn: [Option<Arc<WornSaber>>; 2],
+    /// What `worn` was read from.
+    worn_from: Option<String>,
+    /// When to look next whether that has changed, in seconds.
+    look_again: f32,
+    /// Whether the equipped lightsaber is shown.
+    equipped: bool,
+    colours: colours::Colours,
     /// The last save, or why it failed.
     said: Option<Result<&'static str, String>>,
     stage: stage::Stage,
@@ -152,33 +165,95 @@ pub(crate) struct SaberBench {
     drawn: u64,
 }
 
-fn picked_glow(c: &Colour) -> stage::Glow {
-    stage::Glow {
-        colour: c.glow,
-        dark: c.dark,
-    }
-}
-
-/// About how a saber's own blade looks, from the name of its gradient and its
-/// plain colour. The plain colour alone has no cyan, magenta or black.
-fn own_glow(hue: Option<&str>, plain: &str) -> Option<stage::Glow> {
-    use swtor_world::appearance::saber_colour_from_name as named;
-    let hue = hue.unwrap_or_default();
-    if let Some(colour) = blade::of_hue(hue) {
-        return Some(picked_glow(colour));
-    }
-    Some(stage::Glow {
-        colour: named(hue).or_else(|| named(plain))?,
-        dark: ["BLK_", "BLACK"].iter().any(|of| hue.starts_with(of)),
-    })
-}
-
 impl SaberBench {
-    /// The blade to show: in the colour picked, else in the equipped saber's.
-    fn glow(&self) -> Option<stage::Glow> {
-        let hands = self.hands.as_ref().filter(|h| h.bench().lit)?;
-        let own = self.own[usize::from(hands.side() == Side::Off)];
-        Some(hands.bench().colour.map_or(own, picked_glow))
+    fn off_hand(&self) -> bool {
+        self.hands.as_ref().is_some_and(|h| h.side() == Side::Off)
+    }
+
+    /// The weapon with a blade in the hand that is shown. With both hands
+    /// picked that is the main hand.
+    fn in_hand(&self) -> Option<&Arc<WornSaber>> {
+        self.worn[usize::from(self.off_hand())].as_ref()
+    }
+
+    /// The equipped lightsaber to show, or why there is none.
+    fn worn(&self) -> Result<&Arc<WornSaber>, &'static str> {
+        let saber = self.in_hand().filter(|w| w.lightsaber);
+        saber.ok_or(if self.off_hand() {
+            "You do not have a lightsaber equipped in your off hand."
+        } else {
+            "You do not have a lightsaber equipped."
+        })
+    }
+
+    /// What goes on the stage, and the blades that are lit on it. `None` when
+    /// there is no lightsaber to show.
+    fn wanted(
+        &self,
+        install: Option<&tor_vfs::Install>,
+    ) -> Result<Option<(stage::Wanted, Option<Blades>)>, String> {
+        let Some(bench) = self.hands.as_ref().map(Hands::bench) else {
+            return Ok(None);
+        };
+        if self.equipped {
+            return Ok(self.worn().ok().map(|saber| {
+                let wanted = stage::Wanted {
+                    subject: stage::Subject::Worn(saber.clone()),
+                    apart: false,
+                    whole: bench.lit,
+                };
+                (wanted, bench.lit.then(|| saber.blades.clone()))
+            }));
+        }
+        let show = bench.show(&self.catalog)?;
+        let blades = bench.lit.then(|| {
+            let mut hilt = bench.hilt(&self.catalog);
+            if let Some(install) = install {
+                custom_saber::drop_missing(install, &mut hilt);
+            }
+            let worn = self.worn().ok().map(|w| &**w);
+            custom_saber::built_blades(&hilt, &show.blades, worn, self.off_hand())
+        });
+        let wanted = stage::Wanted {
+            subject: stage::Subject::Built(show),
+            apart: bench.tab == Tab::Parts,
+            whole: bench.tab == Tab::Blade,
+        };
+        Ok(Some((wanted, blades)))
+    }
+
+    /// Offers the colours of the install's crystals, once they are read.
+    fn take_colours(&mut self) {
+        if let Some(colours) = self.colours.known()
+            && !Arc::ptr_eq(colours, &self.catalog.colours)
+        {
+            self.catalog = Arc::new(Catalog {
+                colours: colours.clone(),
+                ..(*self.catalog).clone()
+            });
+        }
+    }
+
+    /// What a press does while the equipped lightsaber is shown. The hilt on
+    /// the workbench is not in sight then, so nothing changes it, and the tabs
+    /// lead back to it.
+    fn press_equipped(&mut self, press: Press) -> Option<Press> {
+        match press {
+            Press::Bench(Act::Blade)
+            | Press::Hand(_)
+            | Press::TurnHand(_)
+            | Press::Equipped
+            | Press::Close => Some(press),
+            Press::Bench(Act::Tab(_)) => {
+                self.equipped = false;
+                Some(press)
+            }
+            Press::Bench(Act::TurnTab(_)) => {
+                self.equipped = false;
+                None
+            }
+            _ => None,
+        }
     }
 
     /// Whether what is on the workbench differs from what is saved.
@@ -197,6 +272,8 @@ impl SaberBench {
             .and_then(|h| h.again(&self.catalog, &catalog))
             .or_else(|| Hands::open(&catalog, self.saved.as_ref(), carried.main == 2));
         (self.of, self.catalog, self.carried) = (of, catalog, carried);
+        self.take_colours();
+        self.equipped = false;
         self.said = None;
         self.drawn = 0;
     }
@@ -228,14 +305,32 @@ impl SaberBench {
     }
 }
 
-/// What the keyboard does on a tab.
-fn key_press(tab: Tab, accents: bool, key: KeyCode) -> Option<Press> {
+/// What is open on the workbench, which decides what the arrow keys do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct At {
+    tab: Tab,
+    look: Look,
+    accents: bool,
+}
+
+impl At {
+    fn of(bench: &Bench) -> At {
+        At {
+            tab: bench.tab,
+            look: bench.look,
+            accents: bench.accents,
+        }
+    }
+}
+
+/// What the keyboard does there.
+fn key_press(at: At, key: KeyCode) -> Option<Press> {
     use KeyCode as K;
     Some(Press::Bench(match key {
-        K::ArrowUp => return arrow(tab, accents, 0, -1),
-        K::ArrowDown => return arrow(tab, accents, 0, 1),
-        K::ArrowLeft => return arrow(tab, accents, -1, 0),
-        K::ArrowRight => return arrow(tab, accents, 1, 0),
+        K::ArrowUp => return arrow(at, 0, -1),
+        K::ArrowDown => return arrow(at, 0, 1),
+        K::ArrowLeft => return arrow(at, -1, 0),
+        K::ArrowRight => return arrow(at, 1, 0),
         K::KeyQ => Act::TurnTab(-1),
         K::KeyE => Act::TurnTab(1),
         K::KeyZ => Act::TurnSection(-1),
@@ -243,6 +338,7 @@ fn key_press(tab: Tab, accents: bool, key: KeyCode) -> Option<Press> {
         K::KeyB => Act::Blade,
         K::KeyC => Act::Connector,
         K::KeyH => return Some(Press::TurnHand(1)),
+        K::KeyV => return Some(Press::Equipped),
         K::KeyR => return Some(Press::Random),
         K::KeyF => return Some(Press::Save),
         // The game does not see the keys while this window is open, so its
@@ -252,13 +348,13 @@ fn key_press(tab: Tab, accents: bool, key: KeyCode) -> Option<Press> {
     }))
 }
 
-fn pad_press(tab: Tab, accents: bool, button: GamepadButton) -> Option<Press> {
+fn pad_press(at: At, button: GamepadButton) -> Option<Press> {
     use GamepadButton as B;
     Some(Press::Bench(match button {
-        B::DPadUp => return arrow(tab, accents, 0, -1),
-        B::DPadDown => return arrow(tab, accents, 0, 1),
-        B::DPadLeft => return arrow(tab, accents, -1, 0),
-        B::DPadRight => return arrow(tab, accents, 1, 0),
+        B::DPadUp => return arrow(at, 0, -1),
+        B::DPadDown => return arrow(at, 0, 1),
+        B::DPadLeft => return arrow(at, -1, 0),
+        B::DPadRight => return arrow(at, 1, 0),
         B::LeftTrigger => Act::TurnTab(-1),
         B::RightTrigger => Act::TurnTab(1),
         B::LeftTrigger2 => Act::TurnSection(-1),
@@ -266,6 +362,7 @@ fn pad_press(tab: Tab, accents: bool, button: GamepadButton) -> Option<Press> {
         B::North => Act::Blade,
         B::LeftThumb => Act::Connector,
         B::RightThumb => return Some(Press::TurnHand(1)),
+        B::Select => return Some(Press::Equipped),
         B::West => return Some(Press::Random),
         B::South => return Some(Press::Save),
         B::East | B::Start => return Some(Press::Close),
@@ -275,13 +372,16 @@ fn pad_press(tab: Tab, accents: bool, button: GamepadButton) -> Option<Press> {
 
 /// The arrow keys and the d-pad: up and down go through the parts, and left
 /// and right along the hilt. For the materials they pick the area and go
-/// along the row, and for the blade its colour, its effect or its tuning.
-fn arrow(tab: Tab, accents: bool, x: i32, y: i32) -> Option<Press> {
-    Some(Press::Bench(match (tab, x, y) {
+/// along the row. For the blade left and right go through its colours, effects
+/// or tunings. Up and down go from one of those three to the next, but in the
+/// rows of colours they go to the row above or below.
+fn arrow(at: At, x: i32, y: i32) -> Option<Press> {
+    Some(Press::Bench(match (at.tab, x, y) {
         (Tab::Parts, 0, y) => Act::TurnPart(y),
         (Tab::Parts, x, _) => Act::TurnSection(x),
-        (Tab::Materials, 0, _) => Act::Accents(!accents),
+        (Tab::Materials, 0, _) => Act::Accents(!at.accents),
         (Tab::Materials, x, _) => Act::TurnFinish(x),
+        (Tab::Blade, 0, y) if at.look == Look::Colour => Act::TurnLook(y * draw::IN_ROW as i32),
         (Tab::Blade, 0, y) => Act::TurnSection(y),
         (Tab::Blade, x, _) => Act::TurnLook(x),
     }))
@@ -316,44 +416,50 @@ pub(crate) struct World<'w, 's> {
     >,
     buttons: Pressed<'w, 's>,
     viewport: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform), With<Viewport>>,
-    blades: Blades<'w, 's>,
-    parents: Query<'w, 's, &'static ChildOf>,
-    bodies: Query<'w, 's, &'static Body>,
-    install: Option<Res<'w, viewer::SharedInstall>>,
+    /// The game's records, and the textures bodies are dressed with.
+    builder: Option<ResMut<'w, TestBodyBuilder>>,
     ui_scale: Res<'w, UiScale>,
     font: Option<Res<'w, GameUiFont>>,
 }
 
-type Blades<'w, 's> = Query<'w, 's, (Entity, &'static WeaponFxAnchor)>;
-
-/// The blades of the lightsabers in the player's main and off hand, and their
-/// colours.
-fn carried(
-    blades: &Blades,
-    parents: &Query<&'static ChildOf>,
-    bodies: &Query<&'static Body>,
-) -> (Carried, [stage::Glow; 2]) {
-    let main = viewer_bodies::driven::hand_of("mainhand");
-    let mut count = [0; 2];
-    let mut colours = [None; 2];
-    // One body's only: while it is dressed again there can be two.
-    let mut of = None;
-    for (entity, blade) in blades {
-        let body = parents
-            .iter_ancestors(entity)
-            .find(|e| bodies.get(*e).is_ok_and(|b| b.0 == viewer::PLAYER));
-        if body.is_some() && *of.get_or_insert(body) == body {
-            let hand = usize::from(blade.hand != main);
-            count[hand] += 1;
-            colours[hand] = own_glow(blade.hue_name.as_deref(), &blade.weapon_color);
+impl SaberBench {
+    /// Reads the weapons the character has equipped when they are others than
+    /// before, and starts reading the colours.
+    fn read_worn(
+        &mut self,
+        builder: &mut TestBodyBuilder,
+        loadout: Option<&str>,
+        now: f32,
+        stores: &mut stage::Stores,
+    ) {
+        let Some(install) = &stores.install else {
+            return;
+        };
+        self.colours.ask(&install.0, &builder.catalog);
+        if now < self.look_again {
+            return;
         }
+        self.look_again = now + 1.0;
+        let from = custom_saber::worn_weapons(&install.0, &builder.catalog, loadout);
+        if from == self.worn_from {
+            return;
+        }
+        let read = from.as_deref().map(|record| {
+            custom_saber::worn_sabers(
+                &install.0,
+                &builder.catalog,
+                record,
+                &mut builder.library,
+                &mut stores.meshes,
+                &mut stores.materials,
+                &mut stores.images,
+            )
+        });
+        self.worn = read.unwrap_or_default().map(|w| w.map(Arc::new));
+        self.worn_from = from;
+        let [main, off] = [0, 1].map(|i| self.worn[i].as_ref().map_or(0, |w| w.count()));
+        self.carried = Carried { main, off };
     }
-    let blue = stage::Glow {
-        colour: [0.25, 0.45, 1.0],
-        dark: false,
-    };
-    let [main, off] = count;
-    (Carried { main, off }, colours.map(|c| c.unwrap_or(blue)))
 }
 
 /// Runs the window: opens and closes it, does what is pressed, and draws it
@@ -391,35 +497,33 @@ pub(super) fn update(
             commands.entity(root).despawn();
             state.stage.clear(&mut commands);
             state.turning = false;
+            // Its meshes are only for this window.
+            (state.worn, state.worn_from, state.look_again) = Default::default();
             *last_place = None;
         }
         return;
     }
-    let (Some(install), Ok(window)) = (world.install.as_deref(), controls.windows.single()) else {
+    let Ok(window) = controls.windows.single() else {
         return;
     };
     let stage = Vec2::new(window.width().max(1.0), window.height().max(1.0));
     fit(&mut rust_frames, stage, game.menu.hud_scale_value());
-    let (carried, mut own) = carried(&world.blades, &world.parents, &world.bodies);
-    for (off_hand, own) in [false, true].into_iter().zip(&mut own) {
-        // A blade drawn in a picked colour does not tell the saber's own.
-        let saved = state.saved.as_ref().and_then(|d| d.hand(off_hand));
-        if saved.is_some_and(|h| h.blade.is_some())
-            && let Some((hue, plain)) = viewer_bodies::custom_saber::own_colour(off_hand)
-            && let Some(glow) = own_glow(hue.as_deref(), &plain)
-        {
-            *own = glow;
-        }
+    if let Some(builder) = world.builder.as_deref_mut() {
+        let loadout = game.player_weapons.as_deref();
+        let now = controls.time.elapsed_secs();
+        state.read_worn(builder, loadout, now, &mut stores);
     }
-    (state.carried, state.own) = (carried, own);
+    if state.colours.arrived(&mut stores.images) {
+        state.take_colours();
+    }
     let root = match state.root {
         Some(root) => root,
         None => {
-            state.open(
-                super::inventory_ui::seed_key(),
-                viewer_bodies::custom_saber::catalog(&install.0),
-                carried,
-            );
+            let Some(install) = &stores.install else {
+                return;
+            };
+            let catalog = custom_saber::catalog(&install.0);
+            state.open(super::inventory_ui::seed_key(), catalog, state.carried);
             let root = draw::spawn_root(&mut commands);
             state.root = Some(root);
             root
@@ -459,20 +563,23 @@ pub(super) fn update(
         }
     }
     let clicked = !presses.is_empty();
-    let (tab, accents) = state
-        .hands
-        .as_ref()
-        .map_or((Tab::Parts, false), |h| (h.bench().tab, h.bench().accents));
+    let at = state.hands.as_ref().map(|h| At::of(h.bench()));
+    let at = at.unwrap_or(At {
+        tab: Tab::Parts,
+        look: Look::Colour,
+        accents: false,
+    });
+    let apart = at.tab == Tab::Parts && !state.equipped;
     if !overlay.typing() {
         for key in controls.keys.get_just_pressed() {
-            if let Some(press) = key_press(tab, accents, *key) {
+            if let Some(press) = key_press(at, *key) {
                 presses.push(press);
                 state.pad = false;
             }
         }
         for pad in &controls.pads {
             for button in pad.digital().get_just_pressed() {
-                if let Some(press) = pad_press(tab, accents, *button) {
+                if let Some(press) = pad_press(at, *button) {
                     presses.push(press);
                     state.pad = true;
                 }
@@ -505,10 +612,10 @@ pub(super) fn update(
             turn += Vec2::new(stick.x, -stick.y) * 2.5 * controls.time.delta_secs();
         }
     }
-    state.stage.turn(tab, turn);
+    state.stage.turn(apart, turn);
     let notch = controls.wheel.delta.y;
     if over_stage && notch != 0.0 {
-        if tab == Tab::Parts {
+        if apart {
             let by = if notch > 0.0 { -1 } else { 1 };
             presses.push(Press::Bench(Act::TurnPart(by)));
         } else {
@@ -517,6 +624,12 @@ pub(super) fn update(
     }
 
     for press in presses {
+        let press = if state.equipped {
+            state.press_equipped(press)
+        } else {
+            Some(press)
+        };
+        let Some(press) = press else { continue };
         crate::ui_sound::request("play_gui_interface_buttonclick");
         let act = match press {
             Press::Bench(act) => act,
@@ -534,6 +647,11 @@ pub(super) fn update(
                         _ => {}
                     }
                 }
+                continue;
+            }
+            Press::Equipped => {
+                state.said = None;
+                state.equipped = !state.equipped;
                 continue;
             }
             Press::Save => {
@@ -557,21 +675,21 @@ pub(super) fn update(
 
     // --- What it shows ---
     let size = world.viewport.single().map(|(node, _)| node.size());
-    if let (Some(bench), Ok(size)) = (state.hands.as_ref().map(Hands::bench), size)
+    if let Ok(size) = size
         && size.min_element() > 1.0
     {
-        match bench.show(&state.catalog) {
-            Ok(show) => state.stage.update(
+        let install = stores.install.as_ref().map(|i| i.0.clone());
+        match state.wanted(install.as_deref()) {
+            Ok(Some((wanted, blades))) => state.stage.update(
                 &mut commands,
-                stage::Wanted {
-                    show,
-                    tab: bench.tab,
-                    blade: state.glow(),
-                },
+                wanted,
+                blades,
                 size.as_uvec2(),
                 &state.catalog,
                 &mut stores,
             ),
+            // There is nothing to show, and so nothing to light.
+            Ok(None) => state.stage.put_out(&mut commands),
             Err(e) => state.stage.problem = Some(e),
         }
     }

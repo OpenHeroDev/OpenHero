@@ -156,7 +156,11 @@ pub fn step_fx(
         Option<&mut viewer::swtor_lights::SwtorLocalLightSource>,
         Option<&GlobalTransform>,
     )>,
-    mut beams: Query<(Entity, &mut FxBeam)>,
+    mut beams: Query<(
+        Entity,
+        &mut FxBeam,
+        Option<&viewer_bodies::custom_saber::DrawnApart>,
+    )>,
     mut node_transforms: Query<&mut Transform, Without<FxTimedMesh>>,
     mut ribbon: Local<super::lightning::Ribbon>,
     mut lightning_pool: Local<super::lightning::FxLightningBatchPool>,
@@ -513,11 +517,22 @@ pub fn step_fx(
 
     let clock = time.elapsed_secs_f64();
     lightning_pool.begin_frame(&mut commands, entities);
-    for (entity, mut beam) in &mut beams {
+    for (entity, mut beam, apart) in &mut beams {
+        // One that is drawn for another camera than the player's looks at that,
+        // and shares its mesh with none.
+        let slot = match apart {
+            Some(_) => beam.batch_key.slot_of_its_own(entity),
+            None => beam.batch_key.slot_for(entity),
+        };
+        let cam_pos = apart
+            .and_then(|a| cameras.get(a.camera).ok())
+            .map(|(at, _)| at.translation())
+            .or(cam_pos);
         if let Some((light_ent, range_m)) = super::lightning::step_beam(
             &mut commands,
             entity,
             &mut beam,
+            slot,
             dt,
             clock,
             cam_pos,
@@ -540,6 +555,11 @@ pub fn step_fx(
                 sl.range = range_m;
                 sl.half_extents = Vec3::splat(range_m);
             }
+        }
+        if let Some(apart) = apart
+            && let Some(drawn) = lightning_pool.drawn_by(&slot)
+        {
+            commands.entity(drawn).try_insert(apart.layers.clone());
         }
     }
     lightning_pool.flush(&mut commands, &mut meshes);

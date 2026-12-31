@@ -2,7 +2,7 @@
 //! picked for each section of the hilt, and what each button changes.
 
 use crate::Kind;
-use crate::blade::{COLOURS, Colour};
+use crate::blade::Colour;
 use crate::catalog::{Catalog, Part};
 use crate::design::{Hilt, Piece};
 use crate::effect::{BLADES, Effect, TUNINGS};
@@ -51,7 +51,7 @@ pub enum Act {
     /// Puts the connector between a double-bladed hilt's two shrouds, or takes
     /// it out so that they join each other.
     Connector,
-    /// A blade colour by its place in [`COLOURS`]. `None` is the equipped
+    /// A blade colour by its place in [`Catalog::colours`]. `None` is the equipped
     /// saber's own.
     Colour(Option<usize>),
     /// What the blade tab picks.
@@ -270,20 +270,24 @@ impl Bench {
             .then(|| FINISHES.iter().position(|f| f.id == first))?
     }
 
-    /// The place of the picked blade colour in [`COLOURS`].
-    pub fn colour_place(&self) -> Option<usize> {
-        COLOURS.iter().position(|c| Some(c) == self.colour)
+    /// The place of the picked blade colour in [`Catalog::colours`].
+    pub fn colour_place(&self, catalog: &Catalog) -> Option<usize> {
+        let picked = self.colour?;
+        catalog.colours.iter().position(|c| *c == picked)
     }
 
     /// The place of what is picked for `look` in its list, and how many there
     /// are. The first place, 0, is for none picked.
-    pub fn look_place(&self, look: Look) -> (usize, usize) {
+    pub fn look_place(&self, catalog: &Catalog, look: Look) -> (usize, usize) {
         let of = |list: &[Effect], picked: Option<&Effect>| {
             let at = list.iter().position(|e| Some(e) == picked);
             (at.map_or(0, |i| i + 1), list.len() + 1)
         };
         match look {
-            Look::Colour => (self.colour_place().map_or(0, |i| i + 1), COLOURS.len() + 1),
+            Look::Colour => (
+                self.colour_place(catalog).map_or(0, |i| i + 1),
+                catalog.colours.len() + 1,
+            ),
             Look::Effect => of(BLADES, self.effect),
             Look::Tuning => of(TUNINGS, self.tuning),
         }
@@ -356,16 +360,18 @@ impl Bench {
             Act::Connector => self.connector ^= self.takes_connector(catalog),
             Act::Blade => self.lit = !self.lit,
             Act::Colour(i) => {
-                self.colour = i.and_then(|i| COLOURS.get(i));
+                self.colour = i.and_then(|i| catalog.colours.get(i).copied());
                 self.lit = true;
             }
             Act::Look(look) => self.look = look,
             Act::TurnLook(by) => {
-                let (now, count) = self.look_place(self.look);
+                let (now, count) = self.look_place(catalog, self.look);
                 // None picked is the first in the ring.
                 let to = turned(now, by, count).checked_sub(1);
                 match self.look {
-                    Look::Colour => self.colour = to.and_then(|i| COLOURS.get(i)),
+                    Look::Colour => {
+                        self.colour = to.and_then(|i| catalog.colours.get(i).copied());
+                    }
                     Look::Effect => self.effect = to.and_then(|i| BLADES.get(i)),
                     Look::Tuning => self.tuning = to.and_then(|i| TUNINGS.get(i)),
                 }
@@ -530,6 +536,7 @@ pub struct Show {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blade::COLOURS;
     use crate::glb::sample;
 
     fn catalog(name: &str) -> (std::path::PathBuf, Catalog) {
@@ -631,15 +638,41 @@ mod tests {
         let mut b = Bench::new(&c).unwrap();
         assert_eq!(b.hilt(&c).blade, None);
         b.act(&c, Act::TurnLook(-1));
-        assert_eq!(b.colour_place(), Some(COLOURS.len() - 1));
+        assert_eq!(b.colour_place(&c), Some(COLOURS.len() - 1));
         assert!(b.lit, "a picked colour is shown");
         b.act(&c, Act::TurnLook(1));
-        assert_eq!(b.colour_place(), None);
+        assert_eq!(b.colour_place(&c), None);
         b.act(&c, Act::TurnLook(1));
         b.act(&c, Act::Random(4));
         assert_eq!(b.hilt(&c).blade, COLOURS.first());
         b.act(&c, Act::Colour(None));
         assert_eq!(b.hilt(&c).blade, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_colours_of_the_installs_crystals_are_picked_from() {
+        let (dir, mut c) = catalog("crystals");
+        let old = Hilt {
+            blade: crate::blade::find("green"),
+            ..c.random(3, false).unwrap()
+        };
+        let mut b = Bench::with(&c, &old).unwrap();
+        let red = crate::blade::offer("RED", "Red", [1.0, 0.0, 0.0], false);
+        let glare = crate::blade::offer("BENCH_GLARE", "Glare", [1.0, 0.5, 0.0], true);
+        let green = crate::blade::find("green").unwrap();
+        c.colours = vec![red, glare, green].into();
+        // What is on the bench stays when the list grows.
+        assert_eq!(b.colour_place(&c), Some(2));
+        assert_eq!(b.look_place(&c, Look::Colour), (3, 4));
+        b.act(&c, Act::TurnLook(-1));
+        assert_eq!(b.hilt(&c).blade, Some(glare));
+        assert_eq!(b.hilt(&c).blade.unwrap().id, "hue-bench_glare");
+        // A picked colour the list does not have counts as none in it, and
+        // stays on the hilt.
+        c.colours = vec![red].into();
+        assert_eq!(b.colour_place(&c), None);
+        assert_eq!(b.hilt(&c).blade, Some(glare));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -650,7 +683,7 @@ mod tests {
         b.act(&c, Act::Tab(Tab::Blade));
         b.act(&c, Act::TurnSection(1));
         assert_eq!(b.look, Look::Effect);
-        assert_eq!(b.look_place(b.look), (0, BLADES.len() + 1));
+        assert_eq!(b.look_place(&c, b.look), (0, BLADES.len() + 1));
         b.act(&c, Act::TurnLook(2));
         b.act(&c, Act::Look(Look::Tuning));
         b.act(&c, Act::TurnLook(-1));

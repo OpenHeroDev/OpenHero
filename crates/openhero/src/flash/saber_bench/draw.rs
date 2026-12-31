@@ -1,11 +1,11 @@
 //! The workbench window's inside, in plain Bevy UI: the tabs, the hilt's
 //! sections, the picture of the hilt, the part or the materials picked, and
-//! the hints, which are buttons too.
+//! the hints, which are buttons too. While the equipped lightsaber is shown
+//! the window has only its picture and what can be done with it.
 
 use bevy::prelude::*;
 use bevy::ui_render::prelude::MaterialNode;
 use saber_parts::bench::{Act, Bench, Look, Tab};
-use saber_parts::blade::COLOURS;
 use saber_parts::finish::{FINISHES, Finish};
 use saber_parts::hands::{Hands, Side};
 
@@ -13,6 +13,14 @@ use super::ui_theme::{self as theme, ButtonKind};
 use super::{BenchRoot, Press, SaberBench, Viewport};
 
 type Parent<'a> = ChildSpawnerCommands<'a>;
+
+/// How many blade colours a row has. The one of the saber's own crystal is
+/// the first of them all.
+pub(super) const IN_ROW: usize = 27;
+/// The size of a colour's button and the space between two, in the units the
+/// inside is laid out in. A row is then 1,156 of the 1,192 there are.
+pub(super) const COLOUR: [f32; 2] = [38.0, 40.0];
+pub(super) const COLOUR_GAP: f32 = 5.0;
 
 pub(super) fn spawn_root(commands: &mut Commands) -> Entity {
     commands
@@ -79,13 +87,16 @@ impl View<'_> {
         let s = self.state;
         if let Some(b) = self.bench() {
             s.hands.as_ref().map(Hands::side).hash(&mut h);
-            (b.look, Look::ALL.map(|l| b.look_place(l))).hash(&mut h);
+            (b.look, Look::ALL.map(|l| b.look_place(&s.catalog, l))).hash(&mut h);
             (b.tab, b.double, b.accents, b.lit, b.section()).hash(&mut h);
-            (b.colour_place(), b.connector).hash(&mut h);
+            (b.colour_place(&s.catalog), b.connector).hash(&mut h);
+            b.colour.map(|c| c.name).hash(&mut h);
             (b.place(&s.catalog), b.finish(&s.catalog)).hash(&mut h);
             b.sections(&s.catalog).hash(&mut h);
         }
         (s.pad, s.carried, &s.said, &s.stage.problem).hash(&mut h);
+        (s.equipped, s.worn().is_ok(), s.catalog.colours.len()).hash(&mut h);
+        s.colours.known().is_some().hash(&mut h);
         (self.can_restore(), s.unsaved()).hash(&mut h);
         s.stage.picture.as_ref().map(Handle::id).hash(&mut h);
         s.stage.frame().map(|f| f.map(f32::to_bits)).hash(&mut h);
@@ -221,9 +232,14 @@ impl View<'_> {
                 return;
             }
             self.tabs(to);
-            self.sections(to);
-            self.hilt(to);
-            self.picked(to);
+            if self.state.equipped {
+                self.hilt(to);
+                self.equipped(to);
+            } else {
+                self.sections(to);
+                self.hilt(to);
+                self.picked(to);
+            }
             to.spawn(theme::divider_node());
             self.hints(to);
         });
@@ -257,13 +273,17 @@ impl View<'_> {
                             Tab::Blade => "BLADE",
                         };
                         let press = Press::Bench(Act::Tab(tab));
-                        self.pill(mid, name, press, bench.tab == tab, 17.0);
+                        let on = bench.tab == tab && !self.state.equipped;
+                        self.pill(mid, name, press, on, 17.0);
                     }
                     self.hint(mid, ["E", "RB"], "", Some(Press::Bench(Act::TurnTab(1))));
                 },
                 &|end| {
+                    let equipped = self.state.equipped;
+                    self.hint(end, ["V", "View"], "", Some(Press::Equipped));
+                    self.pill(end, "Equipped", Press::Equipped, equipped, 13.0);
                     // No off hand holds a double-bladed saber.
-                    if side == Side::Off {
+                    if side == Side::Off || equipped {
                         return;
                     }
                     for (name, double) in [("Single-Bladed", false), ("Double-Bladed", true)] {
@@ -340,6 +360,19 @@ impl View<'_> {
             BorderColor::all(theme::BORDER_SUBTLE),
         ))
         .with_children(|v| {
+            if self.state.equipped
+                && let Err(why) = self.state.worn()
+            {
+                v.spawn(Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                })
+                .with_children(|c| self.text(c, why, 18.0, theme::TEXT_PRIMARY));
+                return;
+            }
             let Some(picture) = &stage.picture else {
                 return;
             };
@@ -408,6 +441,43 @@ impl View<'_> {
         });
     }
 
+    /// The equipped lightsaber's own colour, and the button that turns it on.
+    fn equipped(&self, to: &mut Parent) {
+        let (Some(bench), Ok(saber)) = (self.bench(), self.state.worn()) else {
+            return;
+        };
+        let hue = saber.blade().and_then(|fx| fx.hue_name.as_deref());
+        let colours = &self.state.catalog.colours;
+        let colour = colours
+            .iter()
+            .find(|c| hue.is_some_and(|hue| c.hue.eq_ignore_ascii_case(hue)));
+        let off_hand = self.state.off_hand();
+        to.spawn(Node {
+            justify_content: JustifyContent::SpaceBetween,
+            min_height: self.px(78.0),
+            ..self.row(20.0)
+        })
+        .with_children(|row| {
+            row.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                ..default()
+            })
+            .with_children(|c| {
+                let hand = if off_hand { "Off Hand" } else { "Main Hand" };
+                self.text(c, hand, 14.0, theme::TEXT_COUNT);
+                self.text(c, "Equipped Lightsaber", 30.0, theme::TEXT_HEADER_GOLD);
+                let under = colour.map_or_else(String::new, |c| format!("Blade Color: {}", c.name));
+                self.text(c, under, 12.0, theme::TEXT_MUTED);
+            });
+            self.blade_button(row, bench.lit);
+        });
+    }
+
+    fn blade_button(&self, to: &mut Parent, lit: bool) {
+        let name = if lit { "Turn Off" } else { "Turn On" };
+        self.pill(to, name, Press::Bench(Act::Blade), lit, 15.0);
+    }
+
     /// What is picked, by name, and for the materials the row to pick from.
     fn picked(&self, to: &mut Parent) {
         let Some(bench) = self.bench() else {
@@ -435,7 +505,7 @@ impl View<'_> {
                 String::new(),
             ),
             Tab::Blade if bench.look != Look::Colour => {
-                let (at, count) = bench.look_place(bench.look);
+                let (at, count) = bench.look_place(catalog, bench.look);
                 let effect = bench.look == Look::Effect;
                 let (picked, none, about) = if effect {
                     let none = "The blade of the lightsaber you carry";
@@ -446,11 +516,7 @@ impl View<'_> {
                 (
                     format!("{} {} of {count}", look_name(bench.look), at + 1),
                     picked.map_or(none, |e| e.name).to_string(),
-                    picked
-                        .map_or(about, |_| {
-                            "The blade shown here is plain. Save to see this on your lightsaber"
-                        })
-                        .to_string(),
+                    picked.map_or(about, |_| "").to_string(),
                 )
             }
             Tab::Blade => (
@@ -492,9 +558,7 @@ impl View<'_> {
                     self.swatches(row, of, bench.finish(catalog), Act::Finish);
                 }
                 Tab::Blade => {
-                    if bench.look == Look::Colour {
-                        self.colours(row, bench.colour_place());
-                    } else {
+                    if bench.look != Look::Colour {
                         row.spawn(self.row(8.0)).with_children(|r| {
                             for (name, by) in [("Previous", -1), ("Next", 1)] {
                                 let press = Press::Bench(Act::TurnLook(by));
@@ -502,23 +566,108 @@ impl View<'_> {
                             }
                         });
                     }
-                    let name = if bench.lit { "Turn Off" } else { "Turn On" };
-                    self.pill(row, name, Press::Bench(Act::Blade), bench.lit, 15.0);
+                    self.blade_button(row, bench.lit);
                 }
+            }
+        });
+        if bench.tab == Tab::Blade && bench.look == Look::Colour {
+            self.colours(to, bench);
+        }
+    }
+
+    /// The blade's colours in rows, after the one of the saber's own crystal.
+    /// Each has a crystal's icon, and under it how its blade looks from the
+    /// edge of the glow to the middle, because many colours share an icon.
+    fn colours(&self, to: &mut Parent, bench: &Bench) {
+        let state = self.state;
+        let own = bench.colour.is_none();
+        let picked = bench.colour_place(&state.catalog);
+        let places: Vec<Option<usize>> = std::iter::once(None)
+            .chain((0..state.catalog.colours.len()).map(Some))
+            .collect();
+        to.spawn(Node {
+            flex_direction: FlexDirection::Column,
+            align_self: AlignSelf::Center,
+            row_gap: self.px(COLOUR_GAP),
+            flex_shrink: 0.0,
+            ..default()
+        })
+        .with_children(|rows| {
+            for of_row in places.chunks(IN_ROW) {
+                rows.spawn(self.row(COLOUR_GAP)).with_children(|row| {
+                    for place in of_row {
+                        let on = place.map_or(own, |i| picked == Some(i));
+                        self.colour(row, *place, on);
+                    }
+                });
             }
         });
     }
 
-    /// The blade's colours, after the one of the saber's own crystal.
-    fn colours(&self, to: &mut Parent, picked: Option<usize>) {
-        let own = Press::Bench(Act::Colour(None));
-        self.pill(to, "From Crystal", own, picked.is_none(), 14.0);
-        let of = COLOURS.iter().map(|c| {
-            let [r, g, b] = c.glow;
-            let middle = if c.dark { Color::BLACK } else { Color::WHITE };
-            [Color::linear_rgb(r, g, b), middle]
+    /// The button of one blade colour, or of the crystal in the saber.
+    fn colour(&self, to: &mut Parent, place: Option<usize>, on: bool) {
+        let [wide, tall] = COLOUR;
+        let mut made = to.spawn((
+            Button,
+            Press::Bench(Act::Colour(place)),
+            Node {
+                width: self.px(wide),
+                height: self.px(tall),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(Val::Px(if on { 2.0 } else { 1.0 })),
+                border_radius: theme::radius(theme::RADIUS_SM),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(theme::PANEL_BG),
+            BorderColor::all(if on {
+                theme::TEXT_HEADER_GOLD
+            } else {
+                theme::BORDER_PANEL
+            }),
+        ));
+        if on {
+            made.insert(theme::gold_glow());
+        }
+        made.with_children(|b| {
+            let colours = &self.state.colours;
+            let known = place.and_then(|i| Some((i, *self.state.catalog.colours.get(i)?)));
+            let Some((i, colour)) = known else {
+                self.text(b, "Own", 13.0, theme::TEXT_PRIMARY);
+                return;
+            };
+            let part = |height: f32| Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(height),
+                ..default()
+            };
+            let blade = colours
+                .strip(i, colour)
+                .map(|[r, g, b]| Color::linear_rgb(r, g, b));
+            let strip = LinearGradient::to_right(
+                blade
+                    .into_iter()
+                    .chain(blade.into_iter().rev())
+                    .map(ColorStop::auto)
+                    .collect(),
+            );
+            match colours.icon(i) {
+                Some(icon) => {
+                    let square = Node {
+                        height: Val::Percent(80.0),
+                        aspect_ratio: Some(1.0),
+                        ..default()
+                    };
+                    b.spawn((ImageNode::new(icon.clone()), square));
+                    b.spawn((part(20.0), BackgroundGradient::from(strip)));
+                }
+                None => {
+                    b.spawn((part(100.0), BackgroundGradient::from(strip)));
+                }
+            }
         });
-        self.swatches(to, of, picked, |i| Act::Colour(Some(i)));
     }
 
     /// A row of round buttons, each in the colour of its edge and its middle.
@@ -564,6 +713,10 @@ impl View<'_> {
     /// this hilt does not go on what they carry.
     fn note(&self) -> (String, Color) {
         let s = self.state;
+        if s.equipped {
+            // Its message is in the place of the picture.
+            return (String::new(), theme::TEXT_COUNT);
+        }
         if let Some(e) = &s.stage.problem {
             return (
                 format!("This hilt cannot be shown: {e}"),
@@ -606,10 +759,16 @@ impl View<'_> {
         let Some(bench) = self.bench() else {
             return;
         };
+        let equipped = self.state.equipped;
         self.thirds(
             to,
             [
                 &|left| match bench.tab {
+                    _ if equipped => {
+                        if self.state.worn().is_ok() {
+                            self.hint(left, ["Drag", "Right Stick"], "Turn", None);
+                        }
+                    }
                     Tab::Parts => {
                         self.hint(left, ["Up/Down", "D-pad"], "Part", None);
                         self.hint(left, ["Left/Right", "LT/RT"], "Section", None);
@@ -624,7 +783,12 @@ impl View<'_> {
                         self.hint(left, ["Z/X", "LT/RT"], "Section", None);
                     }
                     Tab::Blade => {
-                        self.hint(left, ["Left/Right", "D-pad"], look_name(bench.look), None);
+                        let keys = if bench.look == Look::Colour {
+                            "Arrows"
+                        } else {
+                            "Left/Right"
+                        };
+                        self.hint(left, [keys, "D-pad"], look_name(bench.look), None);
                         self.hint(left, ["Z/X", "LT/RT"], "Section", None);
                         self.hint(left, ["Drag", "Right Stick"], "Turn", None);
                     }
@@ -634,6 +798,15 @@ impl View<'_> {
                     self.text(mid, words, 14.0, tone);
                 },
                 &|right| {
+                    if equipped {
+                        self.hint(right, ["V", "View"], "Your Hilt", Some(Press::Equipped));
+                        if self.state.worn().is_ok() {
+                            let blade = Press::Bench(Act::Blade);
+                            self.hint(right, ["B", "Y"], "Blade", Some(blade));
+                        }
+                        self.hint(right, ["Esc", "B"], "Close", Some(Press::Close));
+                        return;
+                    }
                     if self.can_restore() {
                         self.pill(right, "Use the Game's Hilt", Press::Restore, false, 12.0);
                     }
