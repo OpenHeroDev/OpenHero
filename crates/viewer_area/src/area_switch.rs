@@ -257,6 +257,7 @@ pub fn unload_area(world: &mut World) -> usize {
         music.resume_zone = false;
         music.pending_cue = None;
         music.in_cutscene_cue = false;
+        music.encounter.forget();
     }
     // The game's own record of the area: everyone in it but the player,
     // its conversation and its foes.

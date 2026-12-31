@@ -17,7 +17,7 @@ The following primary crates and modules were inspected directly on `main`.
 - `crates/swtor_world/src/retarget.rs` computes bone-length retargeting scales and head/face anchor corrections between `.jba` rigs and character skeletons.
 - `crates/swtor_world/src/sfx.rs` parses Wwise `.bnk` soundbanks and loose `.wem` streams into cached audio handles keyed by event hashes and names.
 - `crates/swtor_world/src/ui.rs` parses XML interface profile files and extracts layout geometry and visibility flags.
-- `crates/swtor_world/src/music.rs` parses area playlist tables, resolves `zone_music_for_area`, and implements `encounter_music_for_cue` for combat music resolution.
+- `crates/swtor_world/src/music.rs` parses area playlist tables, resolves `zone_music_for_area`, and reads the client's table from music cues to sound events (`MusicEventTable`) for the music of fights.
 - `crates/openhero/src/hud_bridge.rs` translates live simulation units, abilities, cooldowns, refusals, buffs, castbars, and game state into both `flash::Feed` and `hud::Model`.
 - `crates/openhero/src/hover_glow.rs` renders a dedicated rim silhouette highlight on `GLOW_LAYER` around the currently hovered actor.
 - `crates/openhero/src/target_ring.rs` projects `all_proj_selection_targeting.dds` onto the ground beneath the active friendly or hostile target with a pulsing alpha curve.
@@ -134,7 +134,7 @@ The rules below summarize verified Star Wars The Old Republic behavior establish
 - Soundbanks load from Wwise `_bnk_` `.bnk` packages (`BKHD`, `DIDX`, `DATA`, `HIRC` action/event/random/sequence containers) and loose `.wem` streams decoded from Wwise Vorbis into PCM (`CHARACTER-ANIMATION-AUDIO-SPEC.md`).
 - Ability execution triggers combat vocalizations, grunts, weapon activation/hum loops, impact foley, and 3D attenuated ability sound events controlled by `.epp` sound nodes (minimum/maximum/cutoff distances, directional cones, fade-in/fade-out lengths, `STOP` events, and listener mode `CAMERA` vs 3D world) (`CHARACTER-ANIMATION-AUDIO-SPEC.md`).
 - Combat speech and alien/droid vocal barks resolve `.acb` voice tables linked to character voice sets and ability action tags (`CHARACTER-ANIMATION-AUDIO-SPEC.md`).
-- Combat encounters layer higher-intensity combat stems or encounter cues over ambient zone playlists via Wwise music states when aggro begins and return smoothly when combat ends (`CHARACTER-ANIMATION-AUDIO-SPEC.md`).
+- A fight plays only the music cues that its own encounter names. A fight whose encounter names none leaves the area's music alone (`CHARACTER-ANIMATION-AUDIO-SPEC.md`, "Encounter Music").
 
 ## OpenHero Runtime Pipeline
 
@@ -175,7 +175,7 @@ OpenHero implements its combat UI, animation, and audio feedback loops across de
 2. `crates/viewer_bodies/src/driven.rs` emits `CombatSoundQueue` entries referencing the 21 constants in `crates/swtor_world/src/combat_audio.rs`, AAM footstep IDs `8..11` (with a `0.25` and `0.75` stride-phase fallback when AAM footstep notes are absent), and continuous `SaberHum` / `SaberLock` loops.
 3. `crates/viewer_bodies/src/fx/graph.rs` evaluates non-visual `.epp` sound cues (`fxSoundList` / `fx3DSoundList`), mid-ability `voice_cues` grunts/barks, and `StopSound` events into `crates/viewer_bodies/src/fx/mod.rs::FxSoundQueue` (`AttenuatedSoundEvent`) capped at 64 queued entries per tick.
 4. `crates/openhero/src/armory.rs::play_fx_sounds` and `play_combat_sounds` drain both sound queues with a `MOST_SOUNDS = 24` simultaneous voice cap, distance and directional cone attenuation, per-event shuffle bags preventing consecutive repeats, and `+-80` cents pitch jitter (`speed` `0.955..1.047`) plus `0.88..1.12` gain variation on locomotion foley. `spawn_fx_sound_entity` attaches `FxSoundTag { stop_event }` and `FxSoundFade` when an effect defines a stop event or fade envelope, and `play_fx_sounds` matches stop-only events case-insensitively against `FxSoundTag` to fade out or despawn playing voices cleanly.
-5. `crates/viewer_music/src/lib.rs` drives ambient zone music via `crates/swtor_world/src/music.rs::zone_music_for_area`, cutscene cue overrides (`pending_cue`), and conversation ducking (`talk_share = 0.45`). `encounter_music_for_cue` exists in `crates/swtor_world/src/music.rs` with unit tests, but has zero runtime call sites in `openhero` or `viewer_music`.
+5. `crates/viewer_music/src/lib.rs` drives ambient zone music via `crates/swtor_world/src/music.rs::zone_music_for_area`, cutscene cue overrides (`pending_cue`), and conversation ducking (`talk_share = 0.45`). `crates/viewer_music/src/encounter.rs` starts, moves on and ends the music of the player's fight.
 
 ## Parity Inventory
 
@@ -226,7 +226,7 @@ OpenHero implements its combat UI, animation, and audio feedback loops across de
 12. **Inverse Kinematics Foot Grounding Look-At Head Tracking Aim Offsets and Combat Facial Expressions** (`crates/swtor_world/src/driver.rs`, `crates/viewer_bodies/src/lib.rs`) omit slope foot IK, target head/eye tracking during combat, ranged torso aim-pitch blending, and pain/snarl facial morph states (`lip_sync` runs only inside dialogue scenes).
 13. **Runtime Havok Animation Blend-Tree Parameter Evaluation** (`crates/fmt_swtor/src/mph.rs`) parses `MAWB` skeleton metadata and state tables but `Driver` never evaluates parameterized blend trees, state transition guards, or additive hit flinches authored in `.mph` graphs.
 14. **Live Combat `.acb` Vocal Bark Table Resolution** (`crates/fmt_swtor/src/acb.rs`) decodes `.acb` containers, yet combat barks in `crates/viewer_bodies/src/fx/graph.rs` rely only on `.epp` `voice_cues` event strings rather than resolving live character voice-set `.acb` combat bark triggers (aggro, low health, critical hit, defeat, taunt).
-15. **Encounter Combat Music Triggering and Layer Crossfades** (`crates/swtor_world/src/music.rs::encounter_music_for_cue`) resolves encounter cues in unit tests, yet neither `crates/openhero/` nor `crates/viewer_music/src/lib.rs` invokes encounter music on combat entry, boss aggro, or combat exit.
+15. **Encounter Combat Music.** This gap is closed. `crates/viewer_music/src/encounter.rs` plays the intro, main and success cues that an encounter names.
 16. **Wwise RTPC State Switch Graphs and Audio Occlusion** (`crates/fmt_swtor/src/wwise.rs`, `crates/openhero/src/armory.rs`). `SoundBanks` ignores dynamic Wwise `RTPC` curves, health and combat `State` switches, surface material `Switch` lookups (for dirt, metal, and water footsteps), and wall or terrain audio occlusion filtering.
 
 ## Open Uncertainties

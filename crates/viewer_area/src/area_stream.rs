@@ -7050,6 +7050,7 @@ pub fn show_area_people(
                             println!("{msg}");
                             game.log.push(msg);
                             music.zone_label = Some(zone.label);
+                            music.zone_return_ms = zone.return_delay_ms;
                             music.zone_tracks = zone.tracks;
                             music.zone_index = 0;
                             music.resume_zone = true;

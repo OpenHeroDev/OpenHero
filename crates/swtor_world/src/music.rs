@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use fmt_swtor::gom::fields::Value;
+use fmt_swtor::gom::fields::{Field, Value};
 use fmt_swtor::wwise;
 
 use crate::catalog::PrototypeCatalog;
@@ -27,6 +27,21 @@ pub const MUSIC_MEDIA_BANK: &str = "/resources/bnk2/music_media.bnk";
 
 /// GOM prototype holding all 538 zone/region music definitions.
 pub const AUDIO_REGIONS_PROTO: &str = "sndAudioRegionsTablePrototype";
+/// How long a region stays silent before its music starts again, in ms.
+const REGION_DELAY_FIELD: u64 = 0x4000_004f_7403_988f;
+/// The delay most regions have, for music that no region names.
+const DEFAULT_REGION_DELAY_MS: u32 = 5_000;
+
+/// GOM prototype that gives each music cue its sound event.
+pub const MUSIC_EVENTS_PROTO: &str = "utlHydraMusicEventsTablePrototype";
+const MUSIC_EVENTS_MAP: u64 = 0x4000_0043_e117_18c3;
+const MUSIC_EVENT_NAME: u64 = 0x4000_0043_e117_18c4;
+const MUSIC_EVENT_PLAY_TIME: u64 = 0x4000_0043_e117_18c5;
+const MUSIC_EVENT_PRIORITY: u64 = 0x4000_0043_e117_18c6;
+
+/// The event that starts the whole music system. It plays the switch container
+/// every other music event selects from.
+const MUSIC_START_EVENT: &str = "musicsystem_start";
 
 /// Wwise lowercase 32-bit FNV-1 hash used for event, state-group, and state IDs.
 pub fn fnv1_32(s: &str) -> u32 {
@@ -100,7 +115,7 @@ pub fn state_name_candidates(cue: &str) -> Vec<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActionTarget {
-    SetState { state: u32 },
+    SetState { group: u32, state: u32 },
     Play { target: u32 },
 }
 
@@ -127,6 +142,285 @@ pub struct MusicBank {
     segment_tracks: HashMap<u32, Vec<u32>>,
     /// HIRC kind 11 (MusicTrack) -> `.wem` source IDs.
     track_sources: HashMap<u32, TrackSource>,
+    /// HIRC kind 12 (MusicSwitchContainer) -> the state group it follows and
+    /// the node each state selects (0 for none).
+    switches: HashMap<u32, (u32, HashMap<u32, u32>)>,
+    /// HIRC kind 13 (MusicPlaylistContainer) -> its groups and segments in the
+    /// order they play.
+    playlists: HashMap<u32, CuePlaylist>,
+}
+
+/// How a playlist group plays its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaylistOrder {
+    /// All of them, in order.
+    Sequence,
+    /// The next one each time the group plays.
+    SequenceStep,
+    /// All of them, in a random order.
+    Random,
+    /// A random one each time the group plays.
+    RandomStep,
+}
+
+/// A group or a segment of a [`CuePlaylist`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistItem {
+    /// The bank's own ID for the item.
+    pub id: u32,
+    /// A segment's tracks. Empty for a group and for a silent segment.
+    pub tracks: Vec<TrackSource>,
+    /// A group's children, as indices into [`CuePlaylist::items`].
+    pub children: Vec<usize>,
+    pub order: PlaylistOrder,
+    /// How many times the item plays. 0 means without end.
+    pub loops: u16,
+    /// How many of the last children played a random group passes over.
+    pub avoid_repeat: u16,
+    /// A random group plays every child once before it repeats any.
+    pub shuffle: bool,
+    /// The child's share of its random group's choices.
+    pub weight: u32,
+}
+
+/// A music playlist container. The first item is the root.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CuePlaylist {
+    pub items: Vec<PlaylistItem>,
+}
+
+impl CuePlaylist {
+    /// A playlist that plays `tracks` in order without end.
+    pub fn looping(tracks: &[TrackSource]) -> Self {
+        let item = |id, loops, tracks, children| PlaylistItem {
+            id,
+            tracks,
+            children,
+            order: PlaylistOrder::Sequence,
+            loops,
+            avoid_repeat: 0,
+            shuffle: false,
+            weight: 1,
+        };
+        let mut items = vec![item(0, 0, Vec::new(), (1..=tracks.len()).collect())];
+        items.extend(
+            tracks
+                .iter()
+                .map(|&t| item(t.source_id, 1, vec![t], Vec::new())),
+        );
+        CuePlaylist { items }
+    }
+
+    pub fn has_tracks(&self) -> bool {
+        self.items.iter().any(|item| !item.tracks.is_empty())
+    }
+
+    /// Reads the item records that end a playlist container's payload:
+    /// a count, then 26 bytes for each item, a group before its children.
+    fn from_payload(s: &[u8], segment: impl Fn(u32) -> Vec<TrackSource>) -> Option<Self> {
+        const ITEM: usize = 26;
+        let int = |at: usize| u32::from_le_bytes(s[at..at + 4].try_into().unwrap());
+        let short = |at: usize| u16::from_le_bytes(s[at..at + 2].try_into().unwrap());
+        // Items of a segment (0 for a group), ID, child count, order, loops,
+        // weight, repeats to avoid, whether weights count, and shuffle.
+        let (first, count) = (0..s.len().checked_sub(4 + ITEM)? + 1).find_map(|at| {
+            let count = int(at) as usize;
+            let first = at + 4;
+            let fits = count > 0
+                && count.checked_mul(ITEM) == Some(s.len() - first)
+                && int(first) == 0
+                && (0..count)
+                    .map(|n| int(first + n * ITEM + 8) as usize)
+                    .sum::<usize>()
+                    == count - 1;
+            fits.then_some((first, count))
+        })?;
+        let mut items: Vec<PlaylistItem> = Vec::with_capacity(count);
+        // Groups that still wait for children, and how many.
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        for n in 0..count {
+            let at = first + n * ITEM;
+            if n > 0 {
+                while open.last().is_some_and(|&(_, left)| left == 0) {
+                    open.pop();
+                }
+                let (parent, left) = open.last_mut()?;
+                *left -= 1;
+                items[*parent].children.push(n);
+            }
+            let segment_id = int(at);
+            items.push(PlaylistItem {
+                id: int(at + 4),
+                tracks: if segment_id == 0 {
+                    Vec::new()
+                } else {
+                    segment(segment_id)
+                },
+                children: Vec::new(),
+                order: match int(at + 12) {
+                    1 => PlaylistOrder::SequenceStep,
+                    2 => PlaylistOrder::Random,
+                    3 => PlaylistOrder::RandomStep,
+                    _ => PlaylistOrder::Sequence,
+                },
+                loops: short(at + 16),
+                avoid_repeat: short(at + 22),
+                shuffle: s[at + 25] != 0,
+                weight: int(at + 18),
+            });
+            open.push((n, int(at + 8) as usize));
+        }
+        Some(CuePlaylist { items })
+    }
+}
+
+/// What the groups of every playlist played last, by item ID. It outlives a
+/// single play of a cue, so a group that plays one child at a time goes on to
+/// another one in the next fight.
+#[derive(Debug, Clone, Default)]
+pub struct PlaylistMemory {
+    /// The next child of a stepped sequence.
+    next: HashMap<u32, usize>,
+    /// The children a random group has played, the last one at the end.
+    played: HashMap<u32, Vec<usize>>,
+}
+
+struct PlaylistFrame {
+    item: usize,
+    /// Children started in this pass.
+    started: usize,
+    /// Passes finished.
+    passes: u16,
+}
+
+/// A place in a playing [`CuePlaylist`].
+pub struct PlaylistCursor {
+    playlist: CuePlaylist,
+    stack: Vec<PlaylistFrame>,
+    /// The tracks of the current segment that are still to play.
+    segment: std::collections::VecDeque<TrackSource>,
+}
+
+impl PlaylistCursor {
+    pub fn new(playlist: CuePlaylist) -> Self {
+        let root = PlaylistFrame {
+            item: 0,
+            started: 0,
+            passes: 0,
+        };
+        let stack = if playlist.items.is_empty() {
+            Vec::new()
+        } else {
+            vec![root]
+        };
+        PlaylistCursor {
+            playlist,
+            stack,
+            segment: Default::default(),
+        }
+    }
+
+    /// The track to play next, or `None` when the playlist is over. `random`
+    /// gives a number below the one it is given.
+    pub fn next_track(
+        &mut self,
+        memory: &mut PlaylistMemory,
+        random: &mut dyn FnMut(usize) -> usize,
+    ) -> Option<TrackSource> {
+        /// Steps through silent segments before giving up on a track.
+        const MOST_STEPS: usize = 2_000;
+        for _ in 0..MOST_STEPS {
+            if let Some(track) = self.segment.pop_front() {
+                return Some(track);
+            }
+            let frame = self.stack.last_mut()?;
+            let item = &self.playlist.items[frame.item];
+            let per_pass = match item.order {
+                _ if item.children.is_empty() => 1,
+                PlaylistOrder::Sequence | PlaylistOrder::Random => item.children.len(),
+                PlaylistOrder::SequenceStep | PlaylistOrder::RandomStep => 1,
+            };
+            if frame.started >= per_pass {
+                frame.started = 0;
+                frame.passes = frame.passes.saturating_add(1);
+                if item.loops != 0 && frame.passes >= item.loops {
+                    self.stack.pop();
+                    continue;
+                }
+            }
+            let nth = frame.started;
+            frame.started += 1;
+            if item.children.is_empty() {
+                self.segment.extend(item.tracks.iter().copied());
+                continue;
+            }
+            let child = match item.order {
+                PlaylistOrder::Sequence => nth,
+                PlaylistOrder::SequenceStep => {
+                    let next = memory.next.entry(item.id).or_default();
+                    let child = *next % item.children.len();
+                    *next = child + 1;
+                    child
+                }
+                PlaylistOrder::Random | PlaylistOrder::RandomStep => {
+                    let played = memory.played.entry(item.id).or_default();
+                    pick_child(&self.playlist, item, played, random)
+                }
+            };
+            self.stack.push(PlaylistFrame {
+                item: item.children[child],
+                started: 0,
+                passes: 0,
+            });
+        }
+        None
+    }
+}
+
+/// A random child of `item`, by weight, that is not among the last ones played.
+fn pick_child(
+    playlist: &CuePlaylist,
+    item: &PlaylistItem,
+    played: &mut Vec<usize>,
+    random: &mut dyn FnMut(usize) -> usize,
+) -> usize {
+    let count = item.children.len();
+    if item.shuffle && played.len() >= count {
+        played.clear();
+    }
+    let avoid = if item.shuffle {
+        played.len()
+    } else {
+        usize::from(item.avoid_repeat).min(count - 1)
+    };
+    let recent = &played[played.len().saturating_sub(avoid)..];
+    let weight = |n: usize| playlist.items[item.children[n]].weight.max(1) as usize;
+    let choices: Vec<usize> = (0..count).filter(|n| !recent.contains(n)).collect();
+    let total: usize = choices.iter().map(|&n| weight(n)).sum();
+    let mut at = random(total.max(1));
+    let mut child = choices.last().copied().unwrap_or(0);
+    for n in choices {
+        if at < weight(n) {
+            child = n;
+            break;
+        }
+        at -= weight(n);
+    }
+    played.push(child);
+    if played.len() > count {
+        played.remove(0);
+    }
+    child
+}
+
+/// What a sound event does to the music that is playing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventSound {
+    /// The bank has no such event, so the music goes on as it was.
+    Unchanged,
+    /// The event selects no music.
+    Silent,
+    Playlist(CuePlaylist),
 }
 
 impl MusicBank {
@@ -176,8 +470,10 @@ impl MusicBank {
             }
             match s[1] {
                 0x19 if s.len() >= 16 => {
+                    let group = u32::from_le_bytes(s[8..12].try_into().unwrap());
                     let state = u32::from_le_bytes(s[12..16].try_into().unwrap());
-                    out.actions.insert(obj.id, ActionTarget::SetState { state });
+                    out.actions
+                        .insert(obj.id, ActionTarget::SetState { group, state });
                 }
                 0x04 => {
                     let target = u32::from_le_bytes(s[2..6].try_into().unwrap());
@@ -233,6 +529,17 @@ impl MusicBank {
             if !segs.is_empty() {
                 out.playlist_segments.insert(obj.id, segs);
             }
+            let playlist = CuePlaylist::from_payload(s, |segment| {
+                let tracks = out.segment_tracks.get(&segment);
+                tracks
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|track| out.track_sources.get(track).copied())
+                    .collect()
+            });
+            if let Some(playlist) = playlist {
+                out.playlists.insert(obj.id, playlist);
+            }
         }
 
         // 6. MusicSwitchContainers (kind 12): decision tree leaves pair
@@ -242,12 +549,15 @@ impl MusicBank {
             .actions
             .values()
             .filter_map(|a| match *a {
-                ActionTarget::SetState { state } => Some(state),
+                ActionTarget::SetState { state, .. } => Some(state),
                 ActionTarget::Play { .. } => None,
             })
             .collect();
         for obj in bank.objects_of(12) {
             let s = &bytes[obj.offset..obj.offset + obj.len];
+            if let Some(switch) = switch_nodes(s, &kinds) {
+                out.switches.insert(obj.id, switch);
+            }
             for pos in 0..s.len().saturating_sub(7) {
                 let state = u32::from_le_bytes(s[pos..pos + 4].try_into().unwrap());
                 if !valid_states.contains(&state) {
@@ -298,7 +608,7 @@ impl MusicBank {
         let mut seen = HashSet::new();
         for &aid in action_ids {
             match self.actions.get(&aid) {
-                Some(&ActionTarget::SetState { state }) => {
+                Some(&ActionTarget::SetState { state, .. }) => {
                     for src in self.resolve_state_id(state) {
                         if seen.insert(src.source_id) {
                             out.push(src);
@@ -335,6 +645,78 @@ impl MusicBank {
         out
     }
 
+    /// What the event called `name` plays. The states the event sets are
+    /// followed down from the switch container the music system starts, which
+    /// leads to a single playlist.
+    pub fn event_sound(&self, name: &str) -> EventSound {
+        let event_id = fnv1_32(name);
+        let Some(action_ids) = self.events.get(&event_id) else {
+            return EventSound::Unchanged;
+        };
+        let actions = || action_ids.iter().filter_map(|id| self.actions.get(id));
+        let played = actions().find_map(|action| match *action {
+            ActionTarget::Play { target } => Some(target),
+            ActionTarget::SetState { .. } => None,
+        });
+        let states: HashMap<u32, u32> = actions()
+            .filter_map(|action| match *action {
+                ActionTarget::SetState { group, state } => Some((group, state)),
+                ActionTarget::Play { .. } => None,
+            })
+            .collect();
+        if played.is_none() && states.is_empty() {
+            return EventSound::Unchanged;
+        }
+        let Some(mut node) = played.or_else(|| self.root_switch()) else {
+            return self.event_sound_from_any_state(event_id);
+        };
+        // The switches are two deep. The bound only guards against a loop.
+        for _ in 0..8 {
+            let Some((group, nodes)) = self.switches.get(&node) else {
+                break;
+            };
+            let Some(state) = states.get(group) else {
+                // The event leaves this group as an earlier event set it.
+                return self.event_sound_from_any_state(event_id);
+            };
+            match nodes.get(state) {
+                Some(&next) if next != 0 => node = next,
+                _ => return EventSound::Silent,
+            }
+        }
+        let playlist = match self.playlists.get(&node) {
+            Some(playlist) => playlist.clone(),
+            None => CuePlaylist::looping(&self.collect_node_sources(node)),
+        };
+        if playlist.has_tracks() {
+            EventSound::Playlist(playlist)
+        } else {
+            EventSound::Silent
+        }
+    }
+
+    /// Every track that any of the event's states can select, for an event
+    /// whose states do not lead to one playlist.
+    fn event_sound_from_any_state(&self, event_id: u32) -> EventSound {
+        let sources = self.resolve_event_id(event_id);
+        if sources.is_empty() {
+            EventSound::Unchanged
+        } else {
+            EventSound::Playlist(CuePlaylist::looping(&sources))
+        }
+    }
+
+    fn root_switch(&self) -> Option<u32> {
+        let actions = self.events.get(&fnv1_32(MUSIC_START_EVENT))?;
+        actions
+            .iter()
+            .find_map(|id| match *self.actions.get(id)? {
+                ActionTarget::Play { target } => Some(target),
+                ActionTarget::SetState { .. } => None,
+            })
+            .filter(|node| self.switches.contains_key(node))
+    }
+
     fn collect_node_sources(&self, node_id: u32) -> Vec<TrackSource> {
         let mut out = Vec::new();
         if let Some(segs) = self.playlist_segments.get(&node_id) {
@@ -358,6 +740,28 @@ impl MusicBank {
         }
         out
     }
+}
+
+/// Reads the end of a switch container's payload: the state group, the default
+/// state, a flag, then a count and that many pairs of state and node.
+fn switch_nodes(s: &[u8], kinds: &HashMap<u32, u32>) -> Option<(u32, HashMap<u32, u32>)> {
+    /// The group's type, its ID, the default state and the flag.
+    const HEAD: usize = 13;
+    let int = |at: usize| u32::from_le_bytes(s[at..at + 4].try_into().unwrap());
+    (HEAD..s.len().saturating_sub(3)).find_map(|at| {
+        let count = int(at) as usize;
+        let first = at + 4;
+        if count == 0 || count.checked_mul(8) != Some(s.len() - first) {
+            return None;
+        }
+        let nodes: HashMap<u32, u32> = (0..count)
+            .map(|n| (int(first + n * 8), int(first + n * 8 + 4)))
+            .collect();
+        nodes
+            .values()
+            .all(|node| *node == 0 || matches!(kinds.get(node), Some(10 | 12 | 13)))
+            .then(|| (int(at - HEAD + 4), nodes))
+    })
 }
 
 struct CachedMusicMedia {
@@ -442,6 +846,8 @@ pub struct ZoneMusic {
     pub label: String,
     pub event: String,
     pub tracks: Vec<TrackSource>,
+    /// How long the area stays silent before this music starts again.
+    pub return_delay_ms: u32,
 }
 
 fn collect_strings(value: &Value, out: &mut Vec<String>) {
@@ -451,6 +857,20 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
         Value::Map(entries) => entries.iter().for_each(|(_, v)| collect_strings(v, out)),
         Value::Object(fields) => fields.iter().for_each(|f| collect_strings(&f.value, out)),
         _ => {}
+    }
+}
+
+/// The delay before a region's music starts again, wherever the region table's
+/// entry holds it.
+fn region_delay_ms(value: &Value) -> Option<u32> {
+    match value {
+        Value::List(items) => items.iter().find_map(region_delay_ms),
+        Value::Map(entries) => entries.iter().find_map(|(_, v)| region_delay_ms(v)),
+        Value::Object(fields) => fields.iter().find_map(|f| match f.value {
+            Value::Time(ms) if f.id == REGION_DELAY_FIELD => u32::try_from(ms).ok(),
+            _ => region_delay_ms(&f.value),
+        }),
+        _ => None,
     }
 }
 
@@ -465,131 +885,129 @@ pub struct EncounterMusicSpec {
 
 impl EncounterMusicSpec {
     pub fn is_empty(&self) -> bool {
-        self.intro.as_deref().is_none_or(|s| s.trim().is_empty())
-            && self.main.as_deref().is_none_or(|s| s.trim().is_empty())
-            && self.success.as_deref().is_none_or(|s| s.trim().is_empty())
+        [&self.intro, &self.main, &self.success]
+            .into_iter()
+            .all(|cue| Self::named(cue).is_none())
     }
-}
 
-/// Resolved playable tracks for each phase of a combat encounter.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ResolvedEncounterMusic {
-    pub intro: Option<ZoneMusic>,
-    /// The cues to choose from: the encounter's own alone, else the pool.
-    pub main: Vec<ZoneMusic>,
-    pub success: Option<ZoneMusic>,
-}
-
-impl ResolvedEncounterMusic {
+    /// Whether a fight with this encounter has music while it lasts.
     pub fn has_combat_music(&self) -> bool {
-        self.intro.is_some() || !self.main.is_empty()
+        Self::named(&self.intro).is_some() || Self::named(&self.main).is_some()
+    }
+
+    /// The cue in one of the three fields, unless it is empty.
+    pub fn named(cue: &Option<String>) -> Option<&str> {
+        cue.as_deref().map(str::trim).filter(|cue| !cue.is_empty())
     }
 }
 
-/// Families of combat cues for an encounter that names none of its own
-/// (`spnEncounterMusicCombatMain`), in order of preference. Each family is the
-/// numbered cues that start with the name. SWTOR's own choice is not known.
-pub const DEFAULT_COMBAT_FAMILIES: &[&str] = &[
-    "action.mediumintensity.general",
-    "action.highintensity.imperial",
-    "action.highintensity.republic",
-];
+/// One entry of the client's music event table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicEvent {
+    /// The sound event the cue plays.
+    pub event: String,
+    /// How long the music plays before it gives way to the area's music.
+    /// `None` means until something else replaces it.
+    pub play_ms: Option<u32>,
+    /// A cue does not replace music of a higher priority.
+    pub priority: i64,
+}
 
-/// The families for a boss or champion.
-pub const DEFAULT_BOSS_COMBAT_FAMILIES: &[&str] = &[
-    "action.highintensity.boss",
-    "action.highintensity.imperial",
-    "action.highintensity.republic",
-    "action.mediumintensity.general",
-];
+/// The client's table from music cues to sound events.
+#[derive(Debug, Clone, Default)]
+pub struct MusicEventTable {
+    events: HashMap<u64, MusicEvent>,
+}
 
-/// The one combat cue with no number, for when no family has any.
-const LAST_COMBAT_CUE: &str = "playmusic_action_combat_default";
+impl MusicEventTable {
+    pub fn load(install: &tor_vfs::Install, catalog: &PrototypeCatalog) -> Result<Self, String> {
+        let fields = catalog.fields_by_name(install, MUSIC_EVENTS_PROTO)?;
+        let table = Self::from_fields(&fields.fields);
+        if table.is_empty() {
+            return Err(format!("{MUSIC_EVENTS_PROTO} has no music events"));
+        }
+        Ok(table)
+    }
 
-/// The highest number tried in a family of cues.
-const MAX_CUE_NUMBER: u32 = 40;
-
-/// The pool of default combat or boss cues that `bank` holds. It is the first
-/// family with any music. An ordinary fight adds the next ones until there are
-/// two tracks to choose between; a boss keeps to boss music.
-pub fn default_combat_music(bank: &MusicBank, is_boss: bool) -> Vec<ZoneMusic> {
-    let families = if is_boss {
-        DEFAULT_BOSS_COMBAT_FAMILIES
-    } else {
-        DEFAULT_COMBAT_FAMILIES
-    };
-    let enough = if is_boss { 1 } else { 2 };
-    let mut pool: Vec<ZoneMusic> = Vec::new();
-    let mut seen = HashSet::new();
-    for family in families {
-        for n in 1..=MAX_CUE_NUMBER {
-            if let Some(mut cue) = encounter_music_for_cue(bank, &format!("{family}_{n:02}")) {
-                cue.tracks.retain(|t| seen.insert(t.source_id));
-                if !cue.tracks.is_empty() {
-                    pool.push(cue);
-                }
+    fn from_fields(fields: &[Field]) -> Self {
+        let mut events = HashMap::new();
+        let map = fields.iter().find(|f| f.id == MUSIC_EVENTS_MAP);
+        if let Some(Value::Map(entries)) = map.map(|f| &f.value) {
+            for (key, value) in entries {
+                let key = match *key {
+                    Value::Int(key) => key as u64,
+                    Value::Ref(key) | Value::Ref2(key) => key,
+                    _ => continue,
+                };
+                let Value::Object(entry) = value else {
+                    continue;
+                };
+                let field = |id| entry.iter().find(|f| f.id == id).map(|f| &f.value);
+                // One cue has no event. It exists to change nothing.
+                let Some(Value::Str(event)) = field(MUSIC_EVENT_NAME) else {
+                    continue;
+                };
+                let number = |id| match field(id) {
+                    Some(&(Value::Time(n) | Value::Int(n))) => n,
+                    _ => 0,
+                };
+                let play_ms = u32::try_from(number(MUSIC_EVENT_PLAY_TIME)).unwrap_or(0);
+                events.insert(
+                    key,
+                    MusicEvent {
+                        event: event.clone(),
+                        play_ms: (play_ms > 0).then_some(play_ms),
+                        priority: number(MUSIC_EVENT_PRIORITY),
+                    },
+                );
             }
         }
-        if seen.len() >= enough {
-            break;
-        }
+        MusicEventTable { events }
     }
-    if pool.is_empty() {
-        pool.extend(encounter_music_for_cue(bank, LAST_COMBAT_CUE));
-    }
-    pool
-}
 
-/// Resolves all three encounter combat music phases (`intro`, `main`,
-/// `success`) via [`encounter_music_for_cue`], falling back to
-/// the [`default_combat_music`] pool when no authored main combat cue resolves.
-pub fn resolve_encounter_music(
-    bank: &MusicBank,
-    spec: Option<&EncounterMusicSpec>,
-    is_boss: bool,
-) -> ResolvedEncounterMusic {
-    let intro = spec
-        .and_then(|s| s.intro.as_deref())
-        .and_then(|c| encounter_music_for_cue(bank, c));
-    let main = spec
-        .and_then(|s| s.main.as_deref())
-        .and_then(|c| encounter_music_for_cue(bank, c))
-        .map_or_else(|| default_combat_music(bank, is_boss), |own| vec![own]);
-    let success = spec
-        .and_then(|s| s.success.as_deref())
-        .and_then(|c| encounter_music_for_cue(bank, c));
-    ResolvedEncounterMusic {
-        intro,
-        main,
-        success,
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    /// Adds or replaces the entry for `cue`.
+    pub fn insert(&mut self, cue: &str, event: MusicEvent) {
+        self.events.insert(Self::key(cue), event);
+    }
+
+    pub fn get(&self, cue: &str) -> Option<&MusicEvent> {
+        self.events.get(&Self::key(cue))
+    }
+
+    /// The table's key for a cue: FNV-1a (64-bit) of its name in upper case.
+    fn key(cue: &str) -> u64 {
+        cue.trim().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b.to_ascii_uppercase())).wrapping_mul(0x0100_0000_01b3)
+        })
     }
 }
 
-/// Resolves a GOM encounter music cue string (such as
-/// `spnEncounterMusicCombatMain` = `"action.highintensity.imperial_07"` or
-/// `"playmusic.eventtheme.planet_fp_manaan_01"`) against `bank`.
-pub fn encounter_music_for_cue(bank: &MusicBank, cue: &str) -> Option<ZoneMusic> {
-    let trimmed = cue.trim();
-    if trimmed.is_empty() {
-        return None;
+/// A cue an encounter names, looked up in the table and the bank.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncounterCue {
+    pub cue: String,
+    pub event: MusicEvent,
+    pub sound: EventSound,
+}
+
+impl EncounterCue {
+    pub fn find(bank: &MusicBank, table: &MusicEventTable, cue: &str) -> Option<Self> {
+        let event = table.get(cue)?.clone();
+        let sound = bank.event_sound(&event.event);
+        Some(EncounterCue {
+            cue: cue.trim().to_string(),
+            event,
+            sound,
+        })
     }
-    let normalized = trimmed.replace('.', "_").to_ascii_lowercase();
-    let candidates = if normalized.starts_with("playmusic_") {
-        vec![normalized]
-    } else {
-        vec![format!("playmusic_{normalized}"), normalized]
-    };
-    for ev in candidates {
-        let tracks = bank.resolve_cue(&ev);
-        if !tracks.is_empty() {
-            return Some(ZoneMusic {
-                label: trimmed.to_string(),
-                event: ev,
-                tracks,
-            });
-        }
-    }
-    None
 }
 
 fn is_music_stop_word(token: &str) -> bool {
@@ -750,6 +1168,7 @@ pub fn zone_music_for_area(
                 label: label.to_string(),
                 event: ev.to_string(),
                 tracks,
+                return_delay_ms: DEFAULT_REGION_DELAY_MS,
             });
         }
     }
@@ -760,7 +1179,7 @@ pub fn zone_music_for_area(
     if let Ok(fields) = catalog.fields_by_name(install, AUDIO_REGIONS_PROTO)
         && let Some(Value::Map(entries)) = fields.fields.first().map(|f| &f.value)
     {
-        let mut best: Option<(i32, String, String, Vec<TrackSource>)> = None;
+        let mut best: Option<(i32, ZoneMusic)> = None;
         for (_, value) in entries {
             let mut strs = Vec::new();
             collect_strings(value, &mut strs);
@@ -804,16 +1223,19 @@ pub fn zone_music_for_area(
                 }
                 if best.as_ref().is_none_or(|b| score > b.0) {
                     let label = strs.first().cloned().unwrap_or_else(|| ev.clone());
-                    best = Some((score, label, ev.clone(), tracks));
+                    let music = ZoneMusic {
+                        label,
+                        event: ev.clone(),
+                        tracks,
+                        // An entry without the field has no delay.
+                        return_delay_ms: region_delay_ms(value).unwrap_or(0),
+                    };
+                    best = Some((score, music));
                 }
             }
         }
-        if let Some((_, label, event, tracks)) = best {
-            return Some(ZoneMusic {
-                label,
-                event,
-                tracks,
-            });
+        if let Some((_, music)) = best {
+            return Some(music);
         }
     }
 
@@ -829,6 +1251,7 @@ pub fn zone_music_for_area(
                 label: "Ambient Star Wars Theme".to_string(),
                 event: fallback.to_string(),
                 tracks,
+                return_delay_ms: DEFAULT_REGION_DELAY_MS,
             });
         }
     }
@@ -876,8 +1299,13 @@ mod tests {
         let ev_id = fnv1_32("playmusic_event_regalmoment_22");
         let st_id = fnv1_32("regalmoment_22");
         bank.events.insert(ev_id, vec![100]);
-        bank.actions
-            .insert(100, ActionTarget::SetState { state: st_id });
+        bank.actions.insert(
+            100,
+            ActionTarget::SetState {
+                group: 1,
+                state: st_id,
+            },
+        );
         bank.state_nodes.insert(st_id, vec![200]);
         bank.playlist_segments.insert(200, vec![300, 301]);
         bank.segment_tracks.insert(300, vec![400]);
@@ -903,130 +1331,281 @@ mod tests {
         assert_eq!(sources[1].source_id, 91_179_527);
     }
 
+    fn source(source_id: u32) -> TrackSource {
+        TrackSource {
+            stream_type: 1,
+            source_id,
+        }
+    }
+
+    /// One 26-byte playlist item record.
+    fn item(segment: u32, id: u32, children: u32, order: i32, loops: u16, avoid: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(segment.to_le_bytes());
+        out.extend(id.to_le_bytes());
+        out.extend(children.to_le_bytes());
+        out.extend(order.to_le_bytes());
+        out.extend(loops.to_le_bytes());
+        out.extend(50_000u32.to_le_bytes());
+        out.extend(avoid.to_le_bytes());
+        out.extend([1, 0]);
+        out
+    }
+
+    fn playlist(items: &[Vec<u8>]) -> CuePlaylist {
+        let mut payload = vec![0xff; 40];
+        payload.extend((items.len() as u32).to_le_bytes());
+        payload.extend(items.concat());
+        CuePlaylist::from_payload(&payload, |segment| vec![source(segment)]).expect("a playlist")
+    }
+
+    fn play(cursor: &mut PlaylistCursor, memory: &mut PlaylistMemory, most: usize) -> Vec<u32> {
+        (0..most)
+            .map_while(|_| cursor.next_track(memory, &mut |_| 0))
+            .map(|track| track.source_id)
+            .collect()
+    }
+
     #[test]
-    fn encounter_music_resolves_intro_main_and_success_cues() {
+    fn a_playlist_plays_its_groups_in_the_banks_order() {
+        // Two passes over a segment that plays twice and a group of two.
+        let list = playlist(&[
+            item(0, 1, 2, 0, 2, 0),
+            item(10, 2, 0, -1, 2, 0),
+            item(0, 3, 2, 0, 1, 0),
+            item(20, 4, 0, -1, 1, 0),
+            item(30, 5, 0, -1, 1, 0),
+        ]);
+        assert_eq!(list.items[0].children, [1, 2]);
+        assert_eq!(list.items[2].children, [3, 4]);
+        let mut cursor = PlaylistCursor::new(list);
+        assert_eq!(
+            play(&mut cursor, &mut Default::default(), 50),
+            [10, 10, 20, 30, 10, 10, 20, 30]
+        );
+
+        // Loops of 0 never end.
+        let mut cursor =
+            PlaylistCursor::new(playlist(&[item(0, 1, 1, 0, 0, 0), item(7, 2, 0, -1, 1, 0)]));
+        assert_eq!(play(&mut cursor, &mut Default::default(), 50).len(), 50);
+    }
+
+    #[test]
+    fn a_stepped_playlist_varies_from_one_fight_to_the_next() {
+        for order in [1, 3] {
+            let list = playlist(&[
+                item(0, 1, 3, order, 1, 1),
+                item(10, 2, 0, -1, 1, 0),
+                item(20, 3, 0, -1, 1, 0),
+                item(30, 4, 0, -1, 1, 0),
+            ]);
+            let mut memory = PlaylistMemory::default();
+            let mut last = None;
+            for _ in 0..6 {
+                let heard = play(&mut PlaylistCursor::new(list.clone()), &mut memory, 50);
+                assert_eq!(heard.len(), 1, "one track for each play");
+                assert_ne!(last, Some(heard[0]), "never the same one twice");
+                last = Some(heard[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_random_playlist_plays_every_child_in_a_pass() {
+        let list = playlist(&[
+            item(0, 1, 3, 2, 1, 25),
+            item(10, 2, 0, -1, 1, 0),
+            item(20, 3, 0, -1, 1, 0),
+            item(30, 4, 0, -1, 1, 0),
+        ]);
+        let mut heard = play(&mut PlaylistCursor::new(list), &mut Default::default(), 50);
+        heard.sort_unstable();
+        assert_eq!(heard, [10, 20, 30]);
+    }
+
+    #[test]
+    fn a_playlist_of_silence_ends() {
+        let silent = CuePlaylist::from_payload(
+            &[
+                2u32.to_le_bytes().to_vec(),
+                item(0, 1, 1, 0, 0, 0),
+                item(9, 2, 0, -1, 1, 0),
+            ]
+            .concat(),
+            |_| Vec::new(),
+        )
+        .expect("a playlist");
+        assert!(!silent.has_tracks());
+        assert!(play(&mut PlaylistCursor::new(silent), &mut Default::default(), 5).is_empty());
+    }
+
+    #[test]
+    fn an_event_selects_one_playlist_through_both_switches() {
         let mut bank = MusicBank::default();
-        for (idx, (ev, st, src)) in [
-            ("playmusic_action_intro_01", "action_intro_01", 10_001u32),
+        let (kind, name) = (1, 2);
+        let mut event = |event: &str, states: &[(u32, u32)]| {
+            let id = fnv1_32(event);
+            let ids: Vec<u32> = (0..states.len() as u32)
+                .map(|n| id.wrapping_add(n + 1))
+                .collect();
+            for (&action, &(group, state)) in ids.iter().zip(states) {
+                bank.actions
+                    .insert(action, ActionTarget::SetState { group, state });
+            }
+            bank.events.insert(id, ids);
+        };
+        event("high_01", &[(kind, 100), (name, 5)]);
+        event("low_01", &[(kind, 200), (name, 5)]);
+        event("nothing", &[(kind, 300), (name, 5)]);
+        bank.events.insert(fnv1_32(MUSIC_START_EVENT), vec![1]);
+        bank.actions.insert(1, ActionTarget::Play { target: 50 });
+        // The same state selects another playlist in each of the two switches.
+        bank.switches
+            .insert(50, (kind, [(100, 51), (200, 52), (300, 0)].into()));
+        bank.switches.insert(51, (name, [(5, 61)].into()));
+        bank.switches.insert(52, (name, [(5, 62)].into()));
+        bank.state_nodes.insert(5, vec![61, 62]);
+        for (node, track) in [(61, 611), (62, 621)] {
+            bank.playlists
+                .insert(node, CuePlaylist::looping(&[source(track)]));
+        }
+
+        let heard = |event: &str| match bank.event_sound(event) {
+            EventSound::Playlist(list) => list.items[1].tracks[0].source_id,
+            other => panic!("{event} gave {other:?}"),
+        };
+        assert_eq!(heard("high_01"), 611);
+        assert_eq!(heard("low_01"), 621);
+        assert_eq!(bank.event_sound("nothing"), EventSound::Silent);
+        assert_eq!(bank.event_sound("unknown"), EventSound::Unchanged);
+    }
+
+    #[test]
+    fn the_music_table_finds_a_cue_by_its_name_in_any_case() {
+        let entry = |fields: Vec<(u64, Value)>| {
+            Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(id, value)| Field { id, kind: 0, value })
+                    .collect(),
+            )
+        };
+        let key = |cue: &str| Value::Int(MusicEventTable::key(cue) as i64);
+        let map = Value::Map(vec![
             (
-                "playmusic_action_highintensity_imperial_07",
-                "action_highintensity_imperial_07",
-                10_002,
+                key("event.bigmoment"),
+                entry(vec![
+                    (
+                        MUSIC_EVENT_NAME,
+                        Value::Str("playmusic_event_bigmoment_01".into()),
+                    ),
+                    (MUSIC_EVENT_PLAY_TIME, Value::Time(50_000)),
+                    (MUSIC_EVENT_PRIORITY, Value::Int(6)),
+                ]),
             ),
-            ("playmusic_action_victory_01", "action_victory_01", 10_003),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let base = (idx as u32 + 1) * 1000;
-            bank.events.insert(fnv1_32(ev), vec![base + 1]);
-            bank.actions
-                .insert(base + 1, ActionTarget::SetState { state: fnv1_32(st) });
-            bank.state_nodes.insert(fnv1_32(st), vec![base + 2]);
-            bank.playlist_segments.insert(base + 2, vec![base + 3]);
-            bank.segment_tracks.insert(base + 3, vec![base + 4]);
-            bank.track_sources.insert(
-                base + 4,
-                TrackSource {
-                    stream_type: 1,
-                    source_id: src,
-                },
+            (
+                key("tool.no_music_change"),
+                entry(vec![(MUSIC_EVENT_PRIORITY, Value::Int(5))]),
+            ),
+        ]);
+        let table = MusicEventTable::from_fields(&[Field {
+            id: MUSIC_EVENTS_MAP,
+            kind: 0,
+            value: map,
+        }]);
+        let found = table.get("Event.BigMoment").expect("the cue");
+        assert_eq!(found.event, "playmusic_event_bigmoment_01");
+        assert_eq!((found.play_ms, found.priority), (Some(50_000), 6));
+        assert_eq!(table.get("tool.no_music_change"), None);
+        assert_eq!(table.get("action.fadeout"), None);
+    }
+
+    #[test]
+    fn live_every_encounter_cue_goes_through_the_music_table() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open install");
+        let catalog = PrototypeCatalog::new(&install);
+        let bank = MusicBank::load(&install).expect("music bank");
+        let table = MusicEventTable::load(&install, &catalog).expect("music table");
+        println!("{} music events in the table", table.len());
+
+        // Every cue the encounters name, by phase, with one of its encounters.
+        let mut cues: [std::collections::BTreeMap<String, (usize, String)>; 3] = Default::default();
+        for name in catalog.names_starting_with("enc.") {
+            let Ok(fields) = catalog.fields_by_name(&install, &name) else {
+                continue;
+            };
+            let encounter = fmt_swtor::gom::known::Encounter::from_fields(&fields);
+            let phases = [
+                &encounter.music_combat_intro,
+                &encounter.music_combat_main,
+                &encounter.music_combat_success,
+            ];
+            for (cues, cue) in cues.iter_mut().zip(phases) {
+                if let Some(cue) = EncounterMusicSpec::named(cue) {
+                    let entry = cues.entry(cue.to_string());
+                    entry.or_insert_with(|| (0, name.clone())).0 += 1;
+                }
+            }
+        }
+
+        for (phase, cues) in ["intro", "main", "success"].into_iter().zip(&cues) {
+            assert!(!cues.is_empty(), "no {phase} cues were read");
+            let (mut playing, mut silent, mut absent) = (0, 0, 0);
+            for (cue, (encounters, example)) in cues {
+                match EncounterCue::find(&bank, &table, cue).map(|found| found.sound) {
+                    Some(EventSound::Playlist(list)) => {
+                        playing += 1;
+                        let mut cursor = PlaylistCursor::new(list);
+                        let first = cursor.next_track(&mut Default::default(), &mut |_| 0);
+                        assert!(first.is_some(), "{cue} has a playlist without a track");
+                    }
+                    Some(EventSound::Silent) => silent += 1,
+                    other => {
+                        absent += 1;
+                        let guess = bank.resolve_cue(cue);
+                        println!(
+                            "{phase} cue {cue} ({encounters} encounters, {example}): {}",
+                            if other.is_some() {
+                                "its event is not in the bank"
+                            } else {
+                                "not in the table"
+                            }
+                        );
+                        // The table is enough: no cue it lacks is in the bank
+                        // under a guessed name.
+                        assert!(guess.is_empty(), "the bank has {cue} after all");
+                    }
+                }
+            }
+            println!(
+                "{phase}: {} cues, {playing} play music, {silent} are silence, {absent} are absent",
+                cues.len()
+            );
+            assert!(
+                playing * 10 >= (cues.len() - silent) * 9,
+                "{phase} cues are missed"
             );
         }
-
-        let spec = EncounterMusicSpec {
-            intro: Some("action.intro.01".into()),
-            main: Some("action.highintensity.imperial_07".into()),
-            success: Some("action.victory.01".into()),
-        };
-        let resolved = resolve_encounter_music(&bank, Some(&spec), false);
-        assert!(resolved.has_combat_music());
-        assert_eq!(resolved.intro.unwrap().tracks[0].source_id, 10_001);
-        assert_eq!(resolved.main[0].tracks[0].source_id, 10_002);
-        assert_eq!(resolved.success.unwrap().tracks[0].source_id, 10_003);
-
-        // Fallback resolves default combat music when spec is None.
-        let fallback = resolve_encounter_music(&bank, None, true);
-        assert!(fallback.has_combat_music());
-        assert_eq!(fallback.main[0].tracks[0].source_id, 10_002);
-    }
-
-    fn bank_of(cues: &[(&str, &[u32])]) -> MusicBank {
-        let mut bank = MusicBank::default();
-        for (n, (cue, sources)) in cues.iter().enumerate() {
-            let base = (n as u32 + 1) * 1000;
-            bank.events.insert(fnv1_32(cue), vec![base]);
-            bank.actions
-                .insert(base, ActionTarget::Play { target: base + 1 });
-            let tracks: Vec<u32> = (0..sources.len() as u32).map(|i| base + 2 + i).collect();
-            for (&track, &source_id) in tracks.iter().zip(*sources) {
-                bank.track_sources.insert(
-                    track,
-                    TrackSource {
-                        stream_type: 1,
-                        source_id,
-                    },
-                );
-            }
-            bank.segment_tracks.insert(base + 1, tracks);
+        for cue in [
+            "action.highintensity.kotet_general_loop_05",
+            "action.mediumintensity.lots_general_loop_01",
+            "action.highintensity.sithclassthemealt",
+        ] {
+            let found = EncounterCue::find(&bank, &table, cue);
+            assert!(
+                matches!(
+                    found,
+                    Some(EncounterCue {
+                        sound: EventSound::Playlist(_),
+                        ..
+                    })
+                ),
+                "{cue} finds no music"
+            );
         }
-        bank
-    }
-
-    #[test]
-    fn default_combat_music_is_a_pool() {
-        let labels = |bank: &MusicBank, is_boss| -> Vec<String> {
-            default_combat_music(bank, is_boss)
-                .into_iter()
-                .map(|cue| cue.label)
-                .collect()
-        };
-        let general = "playmusic_action_mediumintensity_general_01";
-        let boss = "playmusic_action_highintensity_boss_02";
-        let imperial = "playmusic_action_highintensity_imperial_07";
-
-        // Every numbered cue of the family counts, gaps and all.
-        let bank = bank_of(&[
-            (general, &[1]),
-            ("playmusic_action_mediumintensity_general_04", &[2]),
-            (boss, &[3]),
-            (imperial, &[4]),
-        ]);
-        assert_eq!(
-            labels(&bank, false),
-            [
-                "action.mediumintensity.general_01",
-                "action.mediumintensity.general_04"
-            ]
-        );
-        assert_eq!(labels(&bank, true), ["action.highintensity.boss_02"]);
-
-        // One track is no choice, so an ordinary fight takes the next family.
-        let bank = bank_of(&[(general, &[1]), (imperial, &[4])]);
-        assert_eq!(
-            labels(&bank, false),
-            [
-                "action.mediumintensity.general_01",
-                "action.highintensity.imperial_07"
-            ]
-        );
-        // Two tracks of one cue are.
-        let bank = bank_of(&[(general, &[1, 2]), (imperial, &[4])]);
-        assert_eq!(labels(&bank, false), ["action.mediumintensity.general_01"]);
-
-        let bank = bank_of(&[(LAST_COMBAT_CUE, &[9])]);
-        assert_eq!(labels(&bank, false), [LAST_COMBAT_CUE]);
-        assert!(labels(&bank_of(&[]), true).is_empty());
-
-        // An encounter's own music is not mixed with the pool.
-        let bank = bank_of(&[(general, &[1, 2]), (imperial, &[4])]);
-        let spec = EncounterMusicSpec {
-            main: Some("action.highintensity.imperial_07".into()),
-            ..Default::default()
-        };
-        let own = resolve_encounter_music(&bank, Some(&spec), true).main;
-        assert_eq!(own.len(), 1);
-        assert_eq!(own[0].tracks[0].source_id, 4);
     }
 
     #[test]

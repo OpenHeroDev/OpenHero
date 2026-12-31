@@ -208,7 +208,7 @@ full name and lists the candidates when it names more than one.
 | `flash_hud` | vendored Ruffle Scaleform host, SWF conversion, and GPU texture sharing |
 | `viewer` | what the window is built from (Bevy): device names, sim space in Bevy's, models, materials, looks, the options screen, the tuning files |
 | `viewer_lighting` | room lighting: a room's lighting profile as Bevy lights, eased between rooms, lamp shadows, the rim light and the sky scene |
-| `viewer_music` | area music: zone playlists, cutscene music cues and the quieter music during a conversation |
+| `viewer_music` | area music: zone playlists, the music of fights, cutscene music cues and the quieter music during a conversation |
 | `viewer_bodies` | character bodies: dressing a unit from its appearance, idle and walking blends, aiming and head turns, cutscene gestures, lip sync, combat action clips, lightsaber blades, stowed weapons and dismemberment |
 | `viewer_fx` | visual effects: effect graphs, particles, lightning, projectors, blaster bolts, and lightsaber marks, cuts and smears |
 | `viewer_combat` | combat in the window: the player's and enemies' kits, loot, target rings and the enemy spawner |
