@@ -108,22 +108,12 @@ pub(super) fn spawn_projector_node(
                     fi.sample_at(0.0, period).clamp(0.0, 2.0)
                 })
                 .unwrap_or(1.0);
-            let base_color = if p.additive {
-                let f = (c0[3] * fade0).clamp(0.0, 2.0);
-                Color::srgba(
-                    (c0[0] * f).max(0.0),
-                    (c0[1] * f).max(0.0),
-                    (c0[2] * f).max(0.0),
-                    1.0,
-                )
-            } else {
-                Color::srgba(
-                    c0[0].max(0.0),
-                    c0[1].max(0.0),
-                    c0[2].max(0.0),
-                    (c0[3] * fade0).clamp(0.0, 1.0),
-                )
-            };
+            let base_color = Color::srgba(
+                c0[0].max(0.0),
+                c0[1].max(0.0),
+                c0[2].max(0.0),
+                (c0[3] * fade0).clamp(0.0, 1.0),
+            );
             let p_scrolling = projector_uv_moves([p.u_scroll, p.v_scroll], [p.u_tile, p.v_tile]);
             let (proj_use_hue, [proj_hue0, proj_hue1, proj_hue2, proj_hue3]) = projector_hue_stops(
                 p.hue_stops.as_ref(),
@@ -661,7 +651,8 @@ pub(super) fn spawn_projector_node(
                 u_tile: p.u_tile,
                 v_tile: p.v_tile,
                 is_opaque: false,
-                additive: p.additive,
+                // The blend state adds by the alpha, so the fade stays in it.
+                additive: false,
                 material: None,
                 anim_vfx_material: None,
                 anim_uv_material: None,
@@ -845,7 +836,8 @@ pub(super) fn spawn_projector_node(
                     u_tile: l1.u_tile,
                     v_tile: l1.v_tile,
                     is_opaque: false,
-                    additive: l1.additive,
+                    // The blend state adds by the alpha, so the fade stays in it.
+                    additive: false,
                     material: None,
                     anim_vfx_material: None,
                     anim_uv_material: None,
@@ -1073,22 +1065,12 @@ fn spawn_fx_model_projector(
             fi.sample_at(0.0, period).clamp(0.0, 2.0)
         })
         .unwrap_or(1.0);
-    let base_color = if p.additive {
-        let f = (c0[3] * fade0).clamp(0.0, 2.0);
-        Color::srgba(
-            (c0[0] * f).max(0.0),
-            (c0[1] * f).max(0.0),
-            (c0[2] * f).max(0.0),
-            1.0,
-        )
-    } else {
-        Color::srgba(
-            c0[0].max(0.0),
-            c0[1].max(0.0),
-            c0[2].max(0.0),
-            (c0[3] * fade0).clamp(0.0, 1.0),
-        )
-    };
+    let base_color = Color::srgba(
+        c0[0].max(0.0),
+        c0[1].max(0.0),
+        c0[2].max(0.0),
+        (c0[3] * fade0).clamp(0.0, 1.0),
+    );
     let (f_edge0, f_face0) = projector_fresnel(
         p.fresnel_edge.as_ref(),
         p.fresnel_facing.as_ref(),
@@ -1278,7 +1260,8 @@ fn spawn_fx_model_projector(
             u_tile: 1.0,
             v_tile: 1.0,
             is_opaque: true,
-            additive: p.additive,
+            // The blend state adds by the alpha, so the fade stays in it.
+            additive: false,
             material: None,
             anim_vfx_material: None,
             anim_uv_material: None,

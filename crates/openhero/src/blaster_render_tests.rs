@@ -24,7 +24,7 @@ const EFFECTS: [&str; 3] = [
     "233",
 ];
 
-fn game_app() -> (App, Handle<Image>) {
+pub(crate) fn game_app() -> (App, Handle<Image>) {
     let mut app = App::new();
     #[cfg(target_os = "linux")]
     crate::insert_dlss_project_id(&mut app);

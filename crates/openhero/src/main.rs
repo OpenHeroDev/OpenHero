@@ -195,6 +195,8 @@ mod lamp_snapshot;
 mod mission_markers;
 mod perf_overlay;
 mod portrait;
+#[cfg(test)]
+mod sky_render_tests;
 mod spawner;
 mod story;
 use swtor_prep::combat::Refused;

@@ -1343,6 +1343,38 @@ impl From<&ProjectorDecalExt> for ProjectorDecalUniform {
     }
 }
 
+impl ProjectorDecalExt {
+    /// Gives the pipeline of a material with `key` the client's blend state.
+    pub fn specialize_blend(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
+        if !viewer::upgrades::blends_premultiplied(key) {
+            viewer::upgrades::effect_alpha_channel_blend(descriptor);
+            return;
+        }
+        let add = BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        };
+        descriptor
+            .vertex
+            .shader_defs
+            .retain(|def| !is_premultiply_def(def));
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.retain(|def| !is_premultiply_def(def));
+            if let Some(Some(target)) = fragment.targets.first_mut() {
+                target.blend = Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::SrcAlpha,
+                        ..add
+                    },
+                    alpha: add,
+                });
+            }
+        }
+        viewer::upgrades::effect_alpha_channel_blend(descriptor);
+    }
+}
+
 impl MaterialExtension for ProjectorDecalExt {
     fn enable_prepass() -> bool {
         false
@@ -1358,46 +1390,19 @@ impl MaterialExtension for ProjectorDecalExt {
 
     /// Replaces Bevy's additive blend state with the one the client uses.
     ///
-    /// The client draws an additive projector with a source factor of one and
-    /// a destination factor of one, so the projection adds its colour to the
-    /// scene. Bevy has no alpha mode for that pair: `AlphaMode::Add` draws with
-    /// a source factor of one and a destination factor of one minus source
-    /// alpha, and multiplies the colour by the shader alpha first. The
-    /// projector material still asks for `AlphaMode::Add` so that Bevy sorts
-    /// and draws it in the transparent pass, and the blend state and the
-    /// premultiply are replaced here.
+    /// The client draws an additive projector with a source factor of source
+    /// alpha and a destination factor of one, so the projection adds its
+    /// colour to the scene as far as its alpha allows. The material asks for
+    /// `AlphaMode::Add` so that Bevy sorts and draws it in the transparent
+    /// pass. Bevy would multiply the colour by the alpha in the shader, which
+    /// is dropped here because the blend state does it.
     fn specialize(
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        if !key
-            .mesh_key
-            .contains(MeshPipelineKey::BLEND_PREMULTIPLIED_ALPHA)
-        {
-            viewer::upgrades::effect_alpha_channel_blend(descriptor);
-            return Ok(());
-        }
-        let add = BlendComponent {
-            src_factor: BlendFactor::One,
-            dst_factor: BlendFactor::One,
-            operation: BlendOperation::Add,
-        };
-        descriptor
-            .vertex
-            .shader_defs
-            .retain(|def| !is_premultiply_def(def));
-        if let Some(fragment) = descriptor.fragment.as_mut() {
-            fragment.shader_defs.retain(|def| !is_premultiply_def(def));
-            if let Some(Some(target)) = fragment.targets.first_mut() {
-                target.blend = Some(BlendState {
-                    color: add,
-                    alpha: add,
-                });
-            }
-        }
-        viewer::upgrades::effect_alpha_channel_blend(descriptor);
+        Self::specialize_blend(descriptor, key.mesh_key);
         Ok(())
     }
 }
@@ -1405,8 +1410,8 @@ impl MaterialExtension for ProjectorDecalExt {
 /// Whether a shader definition belongs to Bevy's premultiplied-alpha path.
 ///
 /// `BLEND_PREMULTIPLIED_ALPHA` makes the post-lighting step multiply the
-/// colour by the alpha and then write an alpha of zero. A source factor of
-/// one must not carry that, so both definitions are dropped for the projector.
+/// colour by the alpha and then write an alpha of zero. The projector's blend
+/// state needs that alpha, so both definitions are dropped for it.
 fn is_premultiply_def(def: &ShaderDefVal) -> bool {
     matches!(
         def,
@@ -1539,24 +1544,14 @@ pub fn step_decal_shells(
                     shell.l1_v_scroll * shell.age,
                 )
             });
+        let next_color = Color::srgba(c[0], c[1], c[2], (c[3] * fade).clamp(0.0, 1.0));
         let needs_update = decal_materials.get(&shell.material).is_some_and(|mat| {
-            let next_color = if mat.extension.is_additive != 0 {
-                let f = (c[3] * fade).clamp(0.0, 2.0);
-                Color::srgba(c[0] * f, c[1] * f, c[2] * f, 1.0)
-            } else {
-                Color::srgba(c[0], c[1], c[2], (c[3] * fade).clamp(0.0, 1.0))
-            };
             mat.base.base_color != next_color
                 || next_uv.is_some_and(|uv| mat.base.uv_transform != uv)
                 || next_l1_uv.is_some_and(|uv| mat.extension.layer1_uv_scale_offset != uv)
         });
         if needs_update && let Some(mut mat) = decal_materials.get_mut(&shell.material) {
-            if mat.extension.is_additive != 0 {
-                let f = (c[3] * fade).clamp(0.0, 2.0);
-                mat.base.base_color = Color::srgba(c[0] * f, c[1] * f, c[2] * f, 1.0);
-            } else {
-                mat.base.base_color = Color::srgba(c[0], c[1], c[2], (c[3] * fade).clamp(0.0, 1.0));
-            }
+            mat.base.base_color = next_color;
             if let Some(uv) = next_uv {
                 mat.base.uv_transform = uv;
             }

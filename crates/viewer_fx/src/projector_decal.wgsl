@@ -2,8 +2,8 @@
 //
 // The client's projection effects weight each layer on its own:
 //
-//   layer.rgb = texture * colour * saturate(dot(n, v) * (facing - edge) + edge)
-//                        * box * angle
+//   weight  = saturate(dot(n, v) * (facing - edge) + edge) * box * angle
+//   layer   = texture * colour
 //
 // `dot(n, v)` is the signed dot in projector space, so a surface turned away
 // from the projector goes to `edge` and one facing it goes to `facing`. `box`
@@ -13,25 +13,23 @@
 // The client combines the two layers in three ways, and each carries its own
 // discard test:
 //
-//   ADD         out   = layer0 + layer1
+//   ADD         out   = layer0 + layer1, alpha included
 //               clip  = luminance(out) < 1/128
 //   ALPHABLEND  a1    = alpha1 * weight1
 //               out   = layer0 * (1 - a1) + layer1 * a1
 //               out.a = alpha0 * (1 - a1) + a1
 //               clip  = out.a < 1/128
-//   MULT        out   = layer0 * layer1
+//   MULT        out   = layer0 * layer1, alpha included
 //               clip  = out.a < 1/128
 //
-// `layerN` already carries its own geometric weight. The layer alpha carries
-// that weight but not the layer intensity, because the client keeps its
-// intensity in the layer colour.
+// ADD and ALPHABLEND weight the colour and the alpha of each layer. MULT and a
+// projector with one layer weight only the alpha. The alpha never carries the
+// layer intensity, because the client keeps that in the layer colour.
 //
 // The draw's blend state is a separate setting. An additive projector draws
-// with a source factor of one and a destination factor of one, so the shader
-// alpha does not scale its colour. An alpha-blend projector draws with source
-// alpha and inverse source alpha. The material's `specialize` sets the first
-// pair, because Bevy's own additive mode multiplies the colour by the alpha
-// and feathers the scene away by it instead.
+// with source alpha and one, so the shader alpha scales the colour it adds. An
+// alpha-blend projector draws with source alpha and inverse source alpha. The
+// material's `specialize` sets the first pair.
 //
 // Supports:
 // - Per-layer fresnel and angle weights (`Projection_StaticCube_Planar_ADD`)
@@ -222,7 +220,9 @@ fn fragment(
         layer0 = eval_hue_4stop(layer0, proj_ext.hue0, proj_ext.hue1, proj_ext.hue2, proj_ext.hue3);
     }
     let geom0 = fres0 * box * angle_term(proj_ext.angle0, nz);
-    layer0 = layer0 * geom0 * proj_ext.intensity;
+    // One layer alone, and two that multiply, are weighted by their alpha only.
+    let weigh_colour = proj_ext.has_layer1 != 0u && proj_ext.layer1_blend_mode <= 1u;
+    layer0 = layer0 * select(1.0, geom0, weigh_colour) * proj_ext.intensity;
     let layer0_alpha = out.color.a * geom0;
 
     // Layer 1.
@@ -253,7 +253,8 @@ fn fragment(
         // projector normal (`nz`) for `angle1`; dual-planar shells run separate passes
         // with their own `world_to_proj` and `angle0`.
         let geom1 = fres1 * box * angle_term(proj_ext.angle1, nz);
-        layer1 = s1.rgb * proj_ext.layer1_color.rgb * geom1 * proj_ext.layer1_intensity;
+        layer1 = s1.rgb * proj_ext.layer1_color.rgb
+            * select(1.0, geom1, weigh_colour) * proj_ext.layer1_intensity;
         layer1_alpha = s1.a * proj_ext.layer1_color.a * geom1;
     }
 
@@ -262,9 +263,9 @@ fn fragment(
     var clip_on_luma = false;
     if proj_ext.has_layer1 != 0u {
         if proj_ext.layer1_blend_mode == 0u {
-            // ADD: the two weighted layers sum, and the output is clipped by
-            // luminance rather than alpha.
-            out.color = vec4<f32>(layer0 + layer1, max(layer0_alpha, layer1_alpha));
+            // ADD: the two weighted layers sum, alpha included, and the output
+            // is clipped by luminance rather than alpha.
+            out.color = vec4<f32>(layer0 + layer1, min(layer0_alpha + layer1_alpha, 1.0));
             clip_on_luma = true;
         } else if proj_ext.layer1_blend_mode == 1u {
             // ALPHABLEND: layer 1 goes over the weighted layer 0 by its
