@@ -976,8 +976,11 @@ pub struct Missions {
     phased_in: std::collections::HashSet<u64>,
     /// A phased record's own state when no current step names it: whether
     /// the spawner starts by itself (`spnAutoStart`); an encounter, whether
-    /// any of its slots' spawners does.
+    /// it is active and any of its slots' spawners starts.
     phase_defaults: HashMap<u64, bool>,
+    /// The phased encounters that are not active, each with the records of the
+    /// spawners in its slots and of the people these spawn.
+    waiting_groups: HashMap<u64, Vec<u64>>,
     /// Per-(mission_id, step_number) `plcStateObject` overrides from
     /// `qstSpawners` entries, storing `(record_id, state_object)`.
     phase_state_objects: HashMap<(u64, i64), Vec<(u64, String)>>,
@@ -1650,6 +1653,10 @@ impl Missions {
     /// decide nothing. A record whose default is not known is hidden when
     /// some step anywhere shows it.
     ///
+    /// An encounter that is not active is empty by default. It is there all the
+    /// same while a mission asks for one of its people
+    /// ([`Missions::group_asked_for`]).
+    ///
     /// A record in [`PHASED_WITH`] gets the answer of the record it belongs to.
     pub fn phase(&self, record: &str, log: &Log) -> Option<bool> {
         let record = PHASED_WITH
@@ -1676,8 +1683,42 @@ impl Missions {
         current
             .or_else(|| self.client_spawner(missions, id, log))
             .or(hidden.then_some(false))
+            .or_else(|| self.group_asked_for(missions, id, log).then_some(true))
             .or_else(|| self.phase_defaults.get(&id).copied())
             .or_else(|| self.phased_in.contains(&id).then_some(false))
+    }
+
+    /// Whether a mission asks for someone of an encounter that is not active.
+    ///
+    /// One of the missions that phase the encounter (`phased_by`) counts while
+    /// its current step asks. It names the encounter on the steps that show it,
+    /// so the group goes again with the next step. Any other mission, such as a
+    /// bonus mission or a daily one, says nothing about the encounter. It counts
+    /// from the step that asks and after it is done, so that nobody disappears
+    /// in the middle of the fight when it ends.
+    fn group_asked_for(&self, phased_by: &[usize], id: u64, log: &Log) -> bool {
+        let Some(people) = self.waiting_groups.get(&id) else {
+            return false;
+        };
+        std::iter::once(&id)
+            .chain(people)
+            .flat_map(|record| {
+                [&self.kills_by_id, &self.talks_by_id, &self.drops_by_id]
+                    .into_iter()
+                    .filter_map(move |by_id| by_id.get(record))
+            })
+            .flatten()
+            .any(|o| {
+                let quest = self.missions[o.mission].id;
+                match log.progress(quest) {
+                    None => false,
+                    Some(Progress::At(step)) if step == o.step => true,
+                    Some(_) if phased_by.contains(&o.mission) => false,
+                    Some(Progress::Done) => true,
+                    // The log keeps the count of a task it has moved on from.
+                    Some(Progress::At(_)) => log.tasks_of(quest).any(|(key, _)| key == o.key),
+                }
+            })
     }
 
     /// What the client-only spawner lists of the held missions say of a
@@ -1714,6 +1755,16 @@ impl Missions {
     /// (record id, whether it is there by itself).
     pub fn set_phase_defaults(&mut self, defaults: impl IntoIterator<Item = (u64, bool)>) {
         self.phase_defaults.extend(defaults);
+    }
+
+    /// Sets the phased encounters that are not active, each with the records
+    /// of its slots' spawners and of the people these spawn. They are empty
+    /// when no current step names them.
+    pub fn set_waiting_groups(&mut self, groups: impl IntoIterator<Item = (u64, Vec<u64>)>) {
+        for (id, people) in groups {
+            self.phase_defaults.insert(id, false);
+            self.waiting_groups.insert(id, people);
+        }
     }
 
     /// Sets `plcStateObject` overrides for `(mission_id, step)` from
@@ -3327,7 +3378,10 @@ impl Missions {
                 }
             }
         }
-        self.phase_defaults = phase_defaults(install, catalog, phased.keys().copied());
+        let (defaults, waiting) = phase_defaults(install, catalog, phased.keys().copied());
+        self.phase_defaults = defaults;
+        self.waiting_groups.clear();
+        self.set_waiting_groups(waiting);
         self.kill_names_by_objective.clear();
         for (name, tasks) in &by_name.0 {
             for &objective in tasks {
@@ -3443,12 +3497,19 @@ const ENCOUNTER_SLOT_SPAWNERS: u64 = 0x4000_0006_5f88_74e4;
 /// Each phased record's own state: a spawner's `spnAutoStart`, an
 /// encounter's (`enc.`) whether any slot's spawner starts by itself.
 /// Records that are neither are left out.
+///
+/// The second map holds the encounters that would start by their spawners but
+/// are not active themselves, each with its spawners and their people. The
+/// real servers leave these empty. That comes from what the authors of a
+/// third-party emulator observed, and not from the client. World-event
+/// encounters are not among them, because their event decides about them.
 fn phase_defaults(
     install: &tor_vfs::Install,
     catalog: &PrototypeCatalog,
     ids: impl IntoIterator<Item = u64>,
-) -> HashMap<u64, bool> {
+) -> (HashMap<u64, bool>, HashMap<u64, Vec<u64>>) {
     use fmt_swtor::gom::fields::Value;
+    use swtor_world::catalog::{ENCOUNTER_ACTIVE, SPAWNED_ID, SPAWNER_ROWS};
     let field = |f: &fmt_swtor::gom::fields::Fields, id: u64| {
         f.fields
             .iter()
@@ -3464,7 +3525,8 @@ fn phase_defaults(
     let mut ids: Vec<u64> = ids.into_iter().collect();
     catalog.sort_by_bucket(&mut ids);
     let mut out = HashMap::new();
-    let mut encounters: Vec<(u64, Vec<u64>)> = Vec::new();
+    let mut waiting = HashMap::new();
+    let mut encounters: Vec<(u64, Vec<u64>, bool)> = Vec::new();
     for id in ids {
         let Ok((name, f)) = catalog.fields_and_name_by_id(install, id) else {
             continue;
@@ -3481,30 +3543,50 @@ fn phase_defaults(
                     _ => None,
                 })
                 .collect();
-            encounters.push((id, refs));
+            let active = matches!(field(&f, ENCOUNTER_ACTIVE), Some(Value::Bool(true)))
+                || swtor_world::spawners::is_event_content(&name);
+            encounters.push((id, refs, active));
         }
     }
     let mut slots: Vec<u64> = encounters
         .iter()
-        .flat_map(|(_, r)| r.iter().copied())
+        .flat_map(|(_, r, _)| r.iter().copied())
         .collect();
     slots.sort_unstable();
     slots.dedup();
     catalog.sort_by_bucket(&mut slots);
-    let starts: HashMap<u64, bool> = slots
+    let people = |f: &fmt_swtor::gom::fields::Fields| -> Vec<u64> {
+        let rows = field(f, SPAWNER_ROWS);
+        rows.as_ref()
+            .map(swtor_world::catalog::rows)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| swtor_world::catalog::object_field(row, SPAWNED_ID))
+            .filter_map(swtor_world::catalog::as_id)
+            .filter(|person| *person != 0)
+            .collect()
+    };
+    let starts: HashMap<u64, (bool, Vec<u64>)> = slots
         .into_iter()
         .filter_map(|r| {
             let (_, f) = catalog.fields_and_name_by_id(install, r).ok()?;
-            Some((r, auto(&f)))
+            Some((r, (auto(&f), people(&f))))
         })
         .collect();
-    for (id, refs) in encounters {
-        let known: Vec<bool> = refs.iter().filter_map(|r| starts.get(r).copied()).collect();
-        if !known.is_empty() {
-            out.insert(id, known.contains(&true));
+    for (id, refs, active) in encounters {
+        let known: Vec<&(bool, Vec<u64>)> = refs.iter().filter_map(|r| starts.get(r)).collect();
+        if known.is_empty() {
+            continue;
+        }
+        let starts = known.iter().any(|(auto, _)| *auto);
+        out.insert(id, starts);
+        // A slot whose spawner cannot be read leaves the group as it was.
+        if starts && !active && known.len() == refs.len() {
+            let spawned = known.iter().flat_map(|(_, people)| people.iter().copied());
+            waiting.insert(id, refs.iter().copied().chain(spawned).collect());
         }
     }
-    out
+    (out, waiting)
 }
 
 /// What one mission says of a phased record ([`phase_at`]).
@@ -4376,6 +4458,69 @@ mod tests {
         }
         // The men Ironfist calls for later wait for a script instead.
         assert_eq!(missions.phase(&format!("{ironfist}_wave1"), &log), None);
+    }
+
+    /// The guards at a gate have an encounter that is not active. The main
+    /// mission shows them at step 2 and asks for them at step 4 without naming
+    /// them. A bonus mission counts them.
+    #[test]
+    fn an_encounter_that_is_not_active_waits_for_a_mission() {
+        const GUARDS: &str = "enc.test.gate_guards";
+        const GUARD: u64 = 5;
+        let step = |number: i64, phases: Vec<(u64, bool)>, kills: Vec<u64>| MissionStep {
+            branch: 1,
+            number,
+            phases,
+            tasks: vec![MissionTask {
+                number: 1,
+                key: qst::task_key(1, number, 1),
+                count: 2,
+                kills,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mission = |id: u64, name: &str, steps| Mission {
+            id,
+            name: name.into(),
+            steps,
+            ..Default::default()
+        };
+        let mut missions = Missions::from_list(vec![
+            mission(
+                10,
+                "qst.gate",
+                vec![
+                    step(1, vec![], vec![]),
+                    step(2, vec![(1, true)], vec![]),
+                    step(3, vec![], vec![]),
+                    step(4, vec![], vec![GUARD]),
+                    step(5, vec![], vec![]),
+                ],
+            ),
+            mission(
+                11,
+                "qst.gate_bonus",
+                vec![step(1, vec![], vec![GUARD]), step(2, vec![], vec![])],
+            ),
+        ]);
+        missions.index_phases(&[(1, GUARDS)]);
+        missions.set_waiting_groups([(1, vec![4, GUARD])]);
+        let mut log = Log::default();
+        assert_eq!(missions.phase(GUARDS, &log), Some(false), "not taken");
+        log.take(10);
+        for (number, shown) in [(1, false), (2, true), (3, false), (4, true), (5, false)] {
+            log.set_step(10, number);
+            assert_eq!(missions.phase(GUARDS, &log), Some(shown), "step {number}");
+        }
+        // The bonus mission keeps them there, also once it is done.
+        log.take(11);
+        assert_eq!(missions.phase(GUARDS, &log), Some(true), "bonus held");
+        log.add_task(11, qst::task_key(1, 1, 1), 2);
+        log.set_step(11, 2);
+        assert_eq!(missions.phase(GUARDS, &log), Some(true), "bonus moved on");
+        log.finish(11);
+        assert_eq!(missions.phase(GUARDS, &log), Some(true), "bonus done");
     }
 
     #[test]

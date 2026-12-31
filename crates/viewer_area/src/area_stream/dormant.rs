@@ -1,10 +1,14 @@
-//! The groups of an area that wait for a script, such as the crews of the
-//! boarding pods on the Esseles.
+//! The groups of an area that are not there when it opens, such as the crews of
+//! the boarding pods on the Esseles.
 //!
-//! A spawner says in its record whether it starts by itself. One that does not
-//! is brought by a mission step or by a script's "Set Active". OpenHero shows
-//! a spawner it knows nothing more of, so the ones a script brings are looked
-//! up here and kept back until their script runs.
+//! A spawner and its encounter say in their records whether they start by
+//! themselves ([`SpawnStart`]). One that does not is brought by a mission step
+//! or by a script's "Set Active". OpenHero shows a spawner it knows nothing more
+//! of, so the ones that do not start are looked up here and kept back.
+//!
+//! The rule comes from what the authors of a third-party server emulator
+//! observed on the real servers. It is not read from the client. A group is kept
+//! in sight where the rule could take away somebody a mission needs ([`Kept`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,10 +17,10 @@ use fmt_swtor::gom::known::SPN_HYDRA_SCRIPT;
 use swtor_story::hydra::{self, Action, Script, SearchScope};
 use swtor_world::areas::ParsedArea;
 use swtor_world::catalog::{
-    InstallSource, PLACEABLE_PROGRAM, PrototypeCatalog, SPN_AUTO_START, as_id, field,
+    InstallSource, PLACEABLE_PROGRAM, PrototypeCatalog, SpawnStart, as_id, field, spawn_start_from,
     spawner_fields_from, spawner_script_from,
 };
-use swtor_world::spawners::{Spawner, SpawnerKind};
+use swtor_world::spawners::{Spawner, SpawnerKind, is_event_content};
 
 /// The script an `npc.` record names.
 const NPC_HYDRA_SCRIPT: u64 = 0x4000_000a_4fa1_4a24;
@@ -41,6 +45,53 @@ const PLAYER_EVENTS: [&str; 14] = [
     "on encounter leashed",
     "on custom",
 ];
+
+/// Groups that do not start, that nothing in the install brings, and that a
+/// mission still asks for, by their own name or by a character who stands
+/// nowhere else in their area. No step of the mission shows them, so they stay
+/// in sight. The list comes from a survey of every area and every mission.
+const ASKED_FOR: [&str; 6] = [
+    "enc.daily_area.ossus.ood_bnar_quest.enc_holocron_01",
+    "enc.daily_area.ossus.republic_crit_path.mission_4.enc_jedi_forces",
+    "enc.location.tatooine.bronze.imperial.hostile_movement.rebel_forces",
+    "enc.location.voss.class.sith_warrior.the_voice_of_darkness.enc_madaga_ru_apparation",
+    "spn.location.open_worlds.class.bounty_hunter.chapter_1.hail_the_conquering_hero.huntmaster_assistant_lek",
+    "spn.location.open_worlds.class.spy.chapter_3.multi.hunter",
+];
+
+/// Why a group that does not start by itself stays in sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kept {
+    /// A script of the area brings it by an event of another kind, such as a
+    /// timer, or brings only one of its copies or one of its members.
+    ByAnotherEvent,
+    /// Its encounter is active, but the spawners of its members do not start.
+    /// Such a group can belong to a phase and start with it, and OpenHero does
+    /// not know which ones do.
+    MayStartWithPhase,
+    /// A world event decides about it.
+    WorldEvent,
+    /// It belongs to an operation. The install names nothing that brings the
+    /// bosses of most operations, so the server must do it.
+    Operation,
+    /// A mission asks for its people ([`ASKED_FOR`]).
+    AskedFor,
+    /// Someone in it talks and stands nowhere else in the area.
+    OnlyPlaceOfTalker,
+    /// It is a vendor, and every vendor of the area waits.
+    OnlyVendors,
+}
+
+/// A group that does not start by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingGroup {
+    /// The spawner's record, or the encounter's.
+    pub record: String,
+    /// Whether a script of the area brings it after something the player does.
+    pub by_script: bool,
+    /// Why it stays in sight. `None` when it is hidden from the start.
+    pub kept: Option<Kept>,
+}
 
 /// What the scripts of an area say about bringing groups in, by the lower-case
 /// names of the records they bring.
@@ -68,6 +119,15 @@ fn brings(action: &Action) -> Option<&str> {
     record.filter(|name| !name.is_empty())
 }
 
+/// The lower-case names of the spawners and encounters `script` brings, by any
+/// event. The census of the waiting groups asks this of every script.
+pub fn brought_by(script: &Script) -> HashSet<String> {
+    let mut brought = Brought::default();
+    brought.read(script);
+    brought.by_player.extend(brought.otherwise);
+    brought.by_player
+}
+
 impl Brought {
     fn read(&mut self, script: &Script) {
         for event in &script.events {
@@ -82,13 +142,19 @@ impl Brought {
                 let Some(record) = brings(action) else {
                     continue;
                 };
+                // "A:enc.…" means one member of a group. OpenHero cannot bring
+                // a single member, so the group is not kept back.
+                let (one_member, record) = match record.split_once(':') {
+                    Some((_, group)) if group.starts_with("enc.") => (true, group),
+                    _ => (false, record),
+                };
                 // Only one of several copies is brought. The others would need
                 // a rule of their own.
                 let one_copy = action
                     .subject
                     .as_ref()
                     .is_some_and(|term| term.search_scope == Some(SearchScope::TagNearest));
-                let list = if by_player && !one_copy {
+                let list = if by_player && !one_copy && !one_member {
                     &mut self.by_player
                 } else {
                     &mut self.otherwise
@@ -105,18 +171,52 @@ impl Brought {
     }
 }
 
-/// The records among `starts` that do not start by themselves. An encounter
-/// starts when the spawner of any of its slots does. A spawner whose record
-/// cannot be read (`None`) counts as one that starts.
-fn not_starting<'a>(starts: impl Iterator<Item = (&'a str, Option<bool>)>) -> HashSet<&'a str> {
-    let mut by_record: HashMap<&str, bool> = HashMap::new();
+/// The records among `starts` that do not start by themselves, each with
+/// whether its encounter is active all the same. A group is there when any of
+/// its members starts, or when a record it needs cannot be read. A member that
+/// joins later says nothing about the others.
+fn not_starting<'a>(starts: impl Iterator<Item = (&'a str, SpawnStart)>) -> HashMap<&'a str, bool> {
+    let mut by_record: HashMap<&str, HashSet<SpawnStart>> = HashMap::new();
     for (record, start) in starts {
-        *by_record.entry(record).or_default() |= start.unwrap_or(true);
+        by_record.entry(record).or_default().insert(start);
     }
     by_record
         .into_iter()
-        .filter_map(|(record, starts)| (!starts).then_some(record))
+        .filter(|(_, starts)| {
+            !starts.contains(&SpawnStart::Starts)
+                && !starts.contains(&SpawnStart::Unreadable)
+                && *starts != HashSet::from([SpawnStart::LaterWave])
+        })
+        .map(|(record, starts)| {
+            let active =
+                record.starts_with("enc.") && !starts.contains(&SpawnStart::EncounterWaits);
+            (record, active)
+        })
         .collect()
+}
+
+/// Whether a group that no script of the area brings stays in sight, by its
+/// name alone. `active` is whether its encounter is active. `Some(None)` hides
+/// it, and `None` leaves the question to the people in it.
+fn kept_by_name(record: &str, active: bool) -> Option<Option<Kept>> {
+    let record = record.to_ascii_lowercase();
+    let kept = if active {
+        Kept::MayStartWithPhase
+    } else if is_event_content(&record) {
+        Kept::WorldEvent
+    } else if record.contains(".test.") {
+        return Some(None);
+    } else if record.starts_with("enc.operation.")
+        || record.starts_with("spn.operation.")
+        || record.contains(".raid.")
+    {
+        Kept::Operation
+    } else if ASKED_FOR.contains(&record.as_str()) {
+        Kept::AskedFor
+    } else {
+        return None;
+    };
+    Some(Some(kept))
 }
 
 /// The scripts another script runs ("Execute Hydra Script").
@@ -135,32 +235,47 @@ fn called(script: &Script) -> impl Iterator<Item = String> + '_ {
         .filter_map(|a| swtor_world::elevators::script_call(&a.arg).map(|(name, _)| name))
 }
 
-/// The creature spawners and encounters of the area that wait for a script.
-///
-/// The scripts looked at are those of its trigger volumes, characters,
-/// encounters and objects, and the scripts these run. Scripts that only a
-/// mission or a conversation runs are not looked at, so a group only they
-/// bring is still there from the start.
+/// The creature spawners and encounters of the area that are not there when it
+/// opens.
 pub fn dormant_spawners(
     parsed: &ParsedArea,
     catalog: &PrototypeCatalog,
     install: &tor_vfs::Install,
     spawners: &[Spawner],
 ) -> HashSet<String> {
+    waiting_groups(parsed, catalog, install, spawners)
+        .into_iter()
+        .filter(|group| group.kept.is_none())
+        .map(|group| group.record)
+        .collect()
+}
+
+/// Every creature spawner and encounter of the area that does not start by
+/// itself, by name, with why it stays in sight if it does.
+///
+/// The scripts looked at are those of the area's trigger volumes, characters,
+/// encounters and objects, and the scripts these run. A script that only a
+/// mission, a conversation or an ability runs is not looked at. A group that
+/// only such a script brings counts as one that nothing brings. It is hidden
+/// too, and the script shows it when it runs.
+pub fn waiting_groups(
+    parsed: &ParsedArea,
+    catalog: &PrototypeCatalog,
+    install: &tor_vfs::Install,
+    spawners: &[Spawner],
+) -> Vec<WaitingGroup> {
     let source = InstallSource { catalog, install };
+    let slot_of = |s: &Spawner| s.encounter.as_ref().map(|e| e.slot.clone());
+    let mut asked: HashSet<(&str, Option<String>)> = HashSet::new();
     let waiting = not_starting(
         spawners
             .iter()
             .filter(|s| s.kind == SpawnerKind::Creature && !s.fqn.contains(".companion."))
-            .map(|s| {
-                let start = spawner_fields_from(&source, s).ok().map(|fields| {
-                    matches!(field(&fields, SPN_AUTO_START), Some(Value::Bool(true)))
-                });
-                (s.fqn.as_str(), start)
-            }),
+            .filter(|s| asked.insert((s.fqn.as_str(), slot_of(s))))
+            .map(|s| (s.fqn.as_str(), spawn_start_from(&source, s))),
     );
     if waiting.is_empty() {
-        return HashSet::new();
+        return Vec::new();
     }
 
     let mut names: Vec<String> = hydra::area_triggers(parsed)
@@ -175,6 +290,8 @@ pub fn dormant_spawners(
     };
     let mut encounters: HashSet<&str> = HashSet::new();
     let mut read: HashSet<(&str, Option<&str>)> = HashSet::new();
+    // The records that place each character.
+    let mut places: HashMap<String, HashSet<&str>> = HashMap::new();
     for spawner in spawners {
         if let Some(encounter) = &spawner.encounter
             && encounters.insert(encounter.fqn.as_str())
@@ -191,12 +308,15 @@ pub fn dormant_spawners(
         if let Ok(fields) = spawner_fields_from(&source, spawner) {
             ids.extend(script_in(&fields, SPN_HYDRA_SCRIPT));
         }
-        for (_, fields) in catalog
+        for (person, fields) in catalog
             .spawned_records(install, spawner)
             .unwrap_or_default()
         {
             ids.extend(script_in(&fields, NPC_HYDRA_SCRIPT));
             ids.extend(script_in(&fields, PLACEABLE_PROGRAM));
+            if spawner.kind == SpawnerKind::Creature {
+                places.entry(person).or_default().insert(&spawner.fqn);
+            }
         }
     }
     let mut ids: Vec<u64> = ids.into_iter().collect();
@@ -220,11 +340,70 @@ pub fn dormant_spawners(
         brought.read(&script);
         names.extend(called(&script));
     }
-    waiting
-        .into_iter()
-        .filter(|record| brought.waits(record))
-        .map(str::to_string)
-        .collect()
+
+    let mut groups = Vec::with_capacity(waiting.len());
+    // The groups that only their people decide about.
+    let mut open: HashMap<&str, usize> = HashMap::new();
+    for (record, active) in waiting {
+        let by_script = brought.waits(record);
+        let mut kept = None;
+        if !by_script {
+            if brought.otherwise.contains(&record.to_ascii_lowercase()) {
+                kept = Some(Kept::ByAnotherEvent);
+            } else if let Some(by_name) = kept_by_name(record, active) {
+                kept = by_name;
+            } else {
+                open.insert(record, groups.len());
+            }
+        }
+        groups.push(WaitingGroup {
+            record: record.to_string(),
+            by_script,
+            kept,
+        });
+    }
+    if !open.is_empty() {
+        for (_, records) in places.iter().filter(|(_, records)| records.len() == 1) {
+            for record in records {
+                let Some(&at) = open.get(record) else {
+                    continue;
+                };
+                let talks = groups[at].kept.is_none()
+                    && spawners
+                        .iter()
+                        .filter(|s| s.fqn == **record)
+                        .any(|s| catalog.conversation_spec_for_spawner(install, s).is_ok());
+                if talks {
+                    groups[at].kept = Some(Kept::OnlyPlaceOfTalker);
+                }
+            }
+        }
+        let sells = |s: &Spawner| {
+            let (packages, repairs) =
+                crate::area_prefetch::spawner_vendor_info(catalog, install, s);
+            !packages.is_empty() || repairs
+        };
+        let vendors: HashSet<usize> = spawners
+            .iter()
+            .filter(|s| s.kind == SpawnerKind::Creature)
+            .filter_map(|s| Some((s, *open.get(s.fqn.as_str())?)))
+            .filter(|(s, _)| sells(s))
+            .map(|(_, at)| at)
+            .collect();
+        let others_sell = || {
+            spawners
+                .iter()
+                .filter(|s| s.kind == SpawnerKind::Creature)
+                .any(|s| !open.contains_key(s.fqn.as_str()) && sells(s))
+        };
+        if !vendors.is_empty() && !others_sell() {
+            for at in vendors {
+                groups[at].kept.get_or_insert(Kept::OnlyVendors);
+            }
+        }
+    }
+    groups.sort_unstable_by(|a, b| a.record.cmp(&b.record));
+    groups
 }
 
 #[cfg(test)]
@@ -292,18 +471,68 @@ mod tests {
         assert!(!brought.waits("spn.test.captive"));
     }
 
+    /// OpenHero cannot bring one member of a group, so the whole group stays.
     #[test]
-    fn an_encounter_starts_when_one_of_its_slots_does() {
+    fn a_group_of_which_a_script_brings_one_member_is_not_kept_back() {
+        const GROUP: &str = "enc.test.group";
+        let mut brought = Brought::default();
+        let member = format!("A:{GROUP}");
+        brought.read(&script("On Enter", action("Set Active", "true", &member)));
+        assert!(!brought.waits(GROUP));
+        assert!(brought.otherwise.contains(GROUP));
+    }
+
+    #[test]
+    fn a_group_is_there_when_one_of_its_members_starts() {
+        use SpawnStart::*;
         let waiting = not_starting(
             [
-                ("enc.a", Some(false)),
-                ("enc.a", Some(true)),
-                ("enc.b", Some(false)),
-                ("enc.b", Some(false)),
-                ("spn.unreadable", None),
+                ("enc.a", SpawnerWaits),
+                ("enc.a", Starts),
+                ("enc.active", SpawnerWaits),
+                ("enc.active", LaterWave),
+                ("enc.waits", EncounterWaits),
+                ("enc.waits", EncounterWaits),
+                ("enc.only_later", LaterWave),
+                ("enc.half_read", SpawnerWaits),
+                ("enc.half_read", Unreadable),
+                ("spn.starts", Starts),
+                ("spn.waits", SpawnerWaits),
+                ("spn.unreadable", Unreadable),
             ]
             .into_iter(),
         );
-        assert_eq!(waiting, HashSet::from(["enc.b"]));
+        assert_eq!(
+            waiting,
+            HashMap::from([
+                ("enc.active", true),
+                ("enc.waits", false),
+                ("spn.waits", false),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_name_can_keep_a_group_nothing_brings_in_sight() {
+        let kept = |record: &str| kept_by_name(record, false);
+        assert_eq!(kept("enc.location.somewhere.patrol"), None);
+        assert_eq!(kept("spn.generic.vendor.imperial.planetary.tier005"), None);
+        assert_eq!(
+            kept("enc.operation.somewhere.boss"),
+            Some(Some(Kept::Operation))
+        );
+        assert_eq!(
+            kept("enc.qtr.1x1.raid.palace.enc_boss"),
+            Some(Some(Kept::Operation))
+        );
+        assert_eq!(kept("enc.event.fair.crowd"), Some(Some(Kept::WorldEvent)));
+        assert_eq!(kept(ASKED_FOR[0]), Some(Some(Kept::AskedFor)));
+        // The authors' own test characters are never kept.
+        assert_eq!(kept("spn.test.someone.conversation"), Some(None));
+        // The members of an active encounter may start with their phase.
+        assert_eq!(
+            kept_by_name("enc.location.somewhere.patrol", true),
+            Some(Some(Kept::MayStartWithPhase))
+        );
     }
 }

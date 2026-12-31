@@ -41,6 +41,10 @@ pub const HYD_GUARDS: [u64; 3] = [
 ];
 pub const SPN_CLIENT_VISIBILITY_CONDITIONAL_ID: u64 = 0x4000_0042_9b5d_2c09;
 pub const SPN_AUTO_START: u64 = 0x4000_0000_293d_be27;
+/// `true` on an encounter whose group is there from the start.
+pub const ENCOUNTER_ACTIVE: u64 = 0x4000_0004_1b1b_e4f1;
+/// An encounter's slots, each with whether its member only joins later.
+pub const ENCOUNTER_LATER_SLOTS: u64 = 0x4000_0003_e56c_4d97;
 pub const SPN_DIFFICULTY_LEVEL_FLAGS: u64 = 0x4000_0011_0d71_700e;
 pub const NPP_IS_INVISIBLE_APPEARANCE: u64 = 0x4000_004e_6243_cad8;
 
@@ -52,6 +56,26 @@ pub struct SpawnerVisibilityMeta {
     pub auto_start: bool,
     pub difficulty_level_flags: Option<u32>,
     pub invisible_appearance: bool,
+}
+
+/// Whether a placed spawner is there when its area opens, by its records alone.
+///
+/// The rule is not read from the client. The authors of a third-party server
+/// emulator compared recordings of the real servers with these fields. No
+/// record in the install holds an explicit `false` for the start fields, so a
+/// missing field and `false` count as the same here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SpawnStart {
+    /// It is there from the start.
+    Starts,
+    /// Its encounter is not active, so nobody of the group is there.
+    EncounterWaits,
+    /// Its encounter is active, but this member only joins later.
+    LaterWave,
+    /// Its own spawner does not start by itself.
+    SpawnerWaits,
+    /// A record it needs cannot be read, so nothing is known.
+    Unreadable,
 }
 
 /// Maximum number of decompressed `PBUK` buckets kept in memory simultaneously.
@@ -1523,6 +1547,40 @@ pub fn spawner_fields_from(
     fields_by_spawner_name(source, fqn)
 }
 
+/// Whether `spawner` is there when its area opens ([`SpawnStart`]). What a
+/// mission or a script says comes before this.
+pub fn spawn_start_from(source: &dyn PrototypeSource, spawner: &Spawner) -> SpawnStart {
+    let is_true = |value: Option<&Value>| matches!(value, Some(Value::Bool(true)));
+    // A cutscene's own cast names its record directly and has no start field.
+    if spawner.encounter.is_none()
+        && (spawner.fqn.starts_with("npc.") || spawner.fqn.starts_with("plc."))
+    {
+        return SpawnStart::Starts;
+    }
+    let mut later = false;
+    if let Some(slot) = &spawner.encounter {
+        let Ok(encounter) = fields_by_spawner_name(source, &slot.fqn) else {
+            return SpawnStart::Unreadable;
+        };
+        // Some paths name a spawner where an encounter is expected. It has no
+        // slots, and its own field decides.
+        if field(&encounter, ENCOUNTER_SPAWNERS).is_some() {
+            if !is_true(field(&encounter, ENCOUNTER_ACTIVE)) {
+                return SpawnStart::EncounterWaits;
+            }
+            later = is_true(
+                field(&encounter, ENCOUNTER_LATER_SLOTS).and_then(|map| map_value(map, &slot.slot)),
+            );
+        }
+    }
+    match spawner_fields_from(source, spawner) {
+        Err(_) => SpawnStart::Unreadable,
+        Ok(_) if later => SpawnStart::LaterWave,
+        Ok(fields) if is_true(field(&fields, SPN_AUTO_START)) => SpawnStart::Starts,
+        Ok(_) => SpawnStart::SpawnerWaits,
+    }
+}
+
 /// The script a spawner gives the NPC it spawns, by its record id. Each row of
 /// the spawner names its own, so this is the one of the row that was chosen
 /// for this place ([`entity_rows`]).
@@ -2366,6 +2424,70 @@ mod tests {
         );
         let meta = spawner_visibility_meta_from(&source, &spawner).unwrap();
         assert_eq!(meta, SpawnerVisibilityMeta::default());
+    }
+
+    #[test]
+    fn a_group_starts_only_when_its_encounter_and_its_spawner_do() {
+        const ACTIVE: &str = "enc.test.active";
+        const WAITING: &str = "enc.test.waiting";
+        let slots = || {
+            let slot =
+                |name: &str, spawner: &str| (Value::Str(name.into()), Value::Str(spawner.into()));
+            Value::Map(vec![
+                slot("A", "spn.test.starts"),
+                slot("B", "spn.test.waits"),
+                slot("C", "spn.test.starts"),
+                slot("D", "spn.test.missing"),
+            ])
+        };
+        let later = Value::Map(vec![
+            (Value::Str("A".into()), Value::Bool(false)),
+            (Value::Str("C".into()), Value::Bool(true)),
+        ]);
+        let by_name = HashMap::from([
+            (
+                ACTIVE.to_string(),
+                mk_fields(vec![
+                    (ENCOUNTER_SPAWNERS, slots()),
+                    (ENCOUNTER_ACTIVE, Value::Bool(true)),
+                    (ENCOUNTER_LATER_SLOTS, later),
+                ]),
+            ),
+            (
+                WAITING.to_string(),
+                mk_fields(vec![(ENCOUNTER_SPAWNERS, slots())]),
+            ),
+            (
+                "spn.test.starts".to_string(),
+                mk_fields(vec![(SPN_AUTO_START, Value::Bool(true))]),
+            ),
+            (
+                "spn.test.waits".to_string(),
+                mk_fields(vec![(SPN_DIFFICULTY_LEVEL_FLAGS, Value::Int(1))]),
+            ),
+        ]);
+        let source = MockSource {
+            by_name,
+            by_id: HashMap::new(),
+        };
+        let start = |fqn: &str, slot: Option<&str>| {
+            let slot = slot.map(|slot| EncounterSlot {
+                fqn: fqn.into(),
+                slot: slot.into(),
+            });
+            spawn_start_from(&source, &mk_spawner(fqn, SpawnerKind::Creature, slot))
+        };
+        assert_eq!(start(ACTIVE, Some("A")), SpawnStart::Starts);
+        assert_eq!(start(ACTIVE, Some("B")), SpawnStart::SpawnerWaits);
+        assert_eq!(start(ACTIVE, Some("C")), SpawnStart::LaterWave);
+        assert_eq!(start(ACTIVE, Some("D")), SpawnStart::Unreadable);
+        // Its spawner starts by itself, but its encounter does not.
+        assert_eq!(start(WAITING, Some("A")), SpawnStart::EncounterWaits);
+        assert_eq!(start("enc.test.missing", Some("A")), SpawnStart::Unreadable);
+        assert_eq!(start("spn.test.starts", None), SpawnStart::Starts);
+        assert_eq!(start("spn.test.waits", None), SpawnStart::SpawnerWaits);
+        assert_eq!(start("spn.test.missing", None), SpawnStart::Unreadable);
+        assert_eq!(start("npc.test.cast", None), SpawnStart::Starts);
     }
 
     fn build_test_pbuk(id: u64, name: &str, payload: &[u8]) -> Vec<u8> {

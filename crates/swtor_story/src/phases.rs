@@ -49,9 +49,10 @@ pub struct PhaseOverlay {
     pub despawned_placeables: HashMap<u64, PlaceableTimer>,
     pub active_world_events: HashSet<String>,
     pub companions_hidden: bool,
-    /// The spawners and encounters of the area that wait for a script. They do
-    /// not start by themselves, and only a script's "Set Active" brings them.
-    /// A mission that names one still decides about it first.
+    /// The spawners and encounters of the area that are not there when it opens.
+    /// They do not start by themselves, and only a script's "Set Active" brings
+    /// them, if anything does. A mission that names one still decides about it
+    /// first.
     pub dormant: HashSet<String>,
     pub dirty_epoch: u64,
 }

@@ -6930,7 +6930,7 @@ pub fn show_area_people(
                 Some(w) if w.screen_names.len() == spawners.len() => w.screen_names.clone(),
                 _ => crate::area_prefetch::screen_names(&catalog, &install, &spawners),
             };
-            // Before any body stands: the groups only a script brings.
+            // Before any body stands: the groups that do not start by themselves.
             if let Some(states) = phase_state.as_deref_mut() {
                 let mut waiting = match (walked, parsed_area.as_deref()) {
                     (Some(walk), _) => walk.dormant.clone(),
@@ -6954,7 +6954,7 @@ pub fn show_area_people(
                 if !waiting.is_empty() {
                     let mut named: Vec<&str> = waiting.iter().map(String::as_str).collect();
                     named.sort_unstable();
-                    info!("phasing: waiting for a script: {}", named.join(", "));
+                    info!("phasing: not there from the start: {}", named.join(", "));
                 }
                 states.set_dormant(waiting);
             }
