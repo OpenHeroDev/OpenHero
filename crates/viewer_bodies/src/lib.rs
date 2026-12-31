@@ -2710,6 +2710,7 @@ fn attach_outfit_inner(
         aim: 0.0,
         cutscene_anim: CutsceneAnim::default(),
         weapon: melee_kind.or(ranged_kind),
+        ranged_weapon: ranged_kind,
         weapon_color: body_weapon_color,
         melee_sound_type: None,
         melee_offhand_sound_type: None,
@@ -6600,6 +6601,8 @@ pub struct SkinnedBody {
     /// The weapon the body fights with: its melee weapon if it has one, else
     /// its gun.
     pub weapon: Option<swtor_world::clipset::Weapon>,
+    /// The gun the body carries, also when it fights with a melee weapon.
+    pub ranged_weapon: Option<swtor_world::clipset::Weapon>,
     /// The equipped weapon's `WeaponColor` bucket (`red`..`white`), if any.
     pub weapon_color: Option<String>,
     /// GOM `itmSoundType` for the mainhand melee weapon.
@@ -13635,6 +13638,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,
@@ -15600,6 +15604,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,
@@ -16211,6 +16216,54 @@ mod m1_tests {
     }
 
     #[test]
+    fn an_npc_that_notices_a_foe_keeps_its_idles_weapon_until_it_fights() {
+        use swtor_world::clipset::{Stance, Weapon};
+        use swtor_world::idles::IdleWeaponKind;
+        let (mut world, mut schedule) = weapon_world();
+        let [npc, saber, hand, _] = dress_saber_actor(&mut world, "guard", 7);
+        let set = world.get::<SkinnedBody>(npc).unwrap().set.clone();
+        let id = EntityId(7);
+        let mut unit = sim::Unit::new(id, 100, [0; 3], true);
+        unit.target = Some(PLAYER);
+        world.resource_mut::<Game>().world.units.push(unit);
+        world.entity_mut(npc).insert((
+            Body(id),
+            placed_idle::IdleWeapon::new(IdleWeaponKind::Melee),
+            driven::Driven::new_for_test(&set, Weapon::Saber, 7),
+        ));
+        let held = |world: &World| {
+            let idle = world.get::<placed_idle::IdleWeapon>(npc).unwrap();
+            idle.held()
+        };
+        // It holds nothing for a fight when it was not in its idle.
+        schedule.run(&mut world);
+        assert!(!held(&world));
+
+        let mut body = world.get_mut::<SkinnedBody>(npc).unwrap();
+        body.cutscene_anim
+            .set_placed_idle(idle_clip(), vec![], true, 0.0);
+        schedule.run(&mut world);
+        let mut body = world.get_mut::<SkinnedBody>(npc).unwrap();
+        body.cutscene_anim.clear_posture();
+        schedule.run(&mut world);
+        assert!(held(&world));
+        assert_eq!(world.get::<ChildOf>(saber).unwrap().parent(), hand);
+
+        // The foe is gone before the first blow.
+        world
+            .resource_mut::<Game>()
+            .world
+            .units
+            .last_mut()
+            .unwrap()
+            .target = None;
+        schedule.run(&mut world);
+        assert!(!held(&world));
+        let driver = &world.get::<driven::Driven>(npc).unwrap().driver;
+        assert_eq!(driver.stance(), Stance::Normal);
+    }
+
+    #[test]
     fn an_idle_with_the_gun_hides_the_saber_of_a_body_with_both() {
         use swtor_world::idles::IdleWeaponKind;
         let (mut world, mut schedule) = weapon_world();
@@ -16502,6 +16555,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,
@@ -16845,6 +16899,7 @@ mod m1_tests {
                         weapon_color: None,
                         muzzle: None,
                         weapon_attachments: vec![],
+                        ranged_weapon: None,
                         weapon_homes: vec![],
                         stowed: false,
                         stow_wait: 0.0,
@@ -17112,6 +17167,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,
@@ -17187,6 +17243,7 @@ mod m1_tests {
             weapon_color: None,
             muzzle: None,
             weapon_attachments: vec![],
+            ranged_weapon: None,
             weapon_homes: vec![],
             stowed: false,
             stow_wait: 0.0,
@@ -17951,6 +18008,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,

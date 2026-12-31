@@ -581,6 +581,8 @@ pub struct Driver {
     /// Whether the body keeps its weapon out however long the fight is calm,
     /// because it is in cover or aims.
     holds_weapon: bool,
+    /// Whether the weapon is in hand outside a fight ([`Self::set_weapon_out`]).
+    weapon_out: bool,
     /// Whether the body crouches in cover. Its feet stay put while it turns,
     /// and its spine does not follow a target's height.
     crouched: bool,
@@ -617,6 +619,7 @@ impl Driver {
             stun: None,
             in_cover: false,
             holds_weapon: false,
+            weapon_out: false,
             crouched: false,
             stealthed: false,
             drawn_by_hand: false,
@@ -694,6 +697,12 @@ impl Driver {
     /// time before the weapon goes away starts when it turns false.
     pub fn hold_weapon(&mut self, on: bool) {
         self.holds_weapon = on;
+    }
+
+    /// Tells the driver whether the body already has its weapon in hand, as an
+    /// NPC can in its idle. It then enters a fight without the draw.
+    pub fn set_weapon_out(&mut self, on: bool) {
+        self.weapon_out = on;
     }
 
     /// Tells the driver whether the body's idle is the cover crouch.
@@ -922,7 +931,8 @@ impl Driver {
             return;
         }
         self.stance = Stance::Combat(self.weapon);
-        if let Some(clip) = sets.clip(self.stance, Role::Draw)
+        if !self.weapon_out
+            && let Some(clip) = sets.clip(self.stance, Role::Draw)
             && let Some(length) = lengths.length(clip)
             && self.upper.is_none()
         {
@@ -1690,6 +1700,17 @@ mod tests {
             pose.upper
                 .is_none_or(|u| u.clip == "cb_saber_combat_to_normal")
         );
+    }
+
+    #[test]
+    fn a_weapon_already_in_hand_is_not_drawn_again() {
+        let s = sets();
+        let mut d = settled(Weapon::Saber, &s);
+        d.set_weapon_out(true);
+        d.request(Request::EnterCombat, &s, &lengths);
+        let pose = run(&mut d, 0.1, Motion::default(), &s);
+        assert_eq!(pose.stance, Stance::Combat(Weapon::Saber));
+        assert!(pose.upper.is_none());
     }
 
     #[test]

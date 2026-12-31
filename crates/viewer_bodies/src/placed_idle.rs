@@ -13,7 +13,7 @@
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
-use swtor_world::clipset::Weapon;
+use swtor_world::clipset::{Stance, Weapon};
 use swtor_world::idles::IdleWeaponKind;
 use viewer::*;
 
@@ -48,16 +48,14 @@ impl IdleWeapon {
         self.held
     }
 
-    /// The weapon the action table is asked for. A body with both kinds
-    /// remembers only its melee weapon, so its gun counts as a rifle.
-    fn table_weapon(&self, body: Option<Weapon>) -> Weapon {
-        let ranged = self.kind == IdleWeaponKind::Ranged;
-        match body {
-            None => Weapon::Unarmed,
-            Some(weapon) if driven::shoots(weapon) == ranged => weapon,
-            Some(_) if ranged => Weapon::Rifle,
-            Some(_) => Weapon::Unarmed,
+    /// The weapon the action table is asked for: the body's own of this kind.
+    /// `weapon` is the one it fights with, and `gun` the gun it carries.
+    fn table_weapon(&self, weapon: Option<Weapon>, gun: Option<Weapon>) -> Weapon {
+        match self.kind {
+            IdleWeaponKind::Melee => weapon.filter(|w| !driven::shoots(*w)),
+            IdleWeaponKind::Ranged => gun,
         }
+        .unwrap_or(Weapon::Unarmed)
     }
 }
 
@@ -269,7 +267,9 @@ pub fn play_placed_idles(
             continue;
         }
         let set = body.set.clone();
-        let weapon = weapon.map_or(Weapon::Unarmed, |w| w.table_weapon(body.weapon));
+        let weapon = weapon.map_or(Weapon::Unarmed, |w| {
+            w.table_weapon(body.weapon, body.ranged_weapon)
+        });
         let Some(read) = clips.get(&install.0, &set, &idle.0, weapon) else {
             continue;
         };
@@ -305,17 +305,40 @@ pub fn play_placed_idles(
 ///
 /// An NPC without the clip, or without a weapon of that kind, keeps its weapon
 /// put away: its plain standing pose has no hands for it.
+///
+/// An NPC that notices a foe keeps the weapon in hand until it takes its combat
+/// stance. If that is the weapon it fights with, it does not draw it again.
 pub fn hold_idle_weapons(
-    mut npcs: Query<(&mut IdleWeapon, &SkinnedBody, &Visibility)>,
+    game: Res<Game>,
+    mut npcs: Query<(
+        &mut IdleWeapon,
+        &SkinnedBody,
+        &Visibility,
+        Option<&Body>,
+        Option<&mut Driven>,
+    )>,
     mut pieces: Query<&mut Visibility, Without<IdleWeapon>>,
 ) {
-    for (mut idle, body, visibility) in &mut npcs {
+    for (mut idle, body, visibility, sim, driven) in &mut npcs {
         let (own, other) = match idle.kind {
             IdleWeaponKind::Melee => (&body.melee_pieces, &body.ranged_pieces),
             IdleWeaponKind::Ranged => (&body.ranged_pieces, &body.melee_pieces),
         };
         let was = idle.held;
-        let holds = body.cutscene_anim.placed_idle && !own.is_empty();
+        let engages = was
+            && game.talk.is_none()
+            && driven
+                .as_ref()
+                .is_some_and(|d| !matches!(d.driver.stance(), Stance::Combat(_)))
+            && sim
+                .and_then(|b| game.world.unit(b.0))
+                .is_some_and(|u| u.alive() && !unit_rests(u, game.world.now));
+        let holds = !own.is_empty() && (body.cutscene_anim.placed_idle || engages);
+        if let Some(mut d) = driven {
+            let fights_with_it =
+                driven::shoots(d.driver.weapon) == (idle.kind == IdleWeaponKind::Ranged);
+            d.driver.set_weapon_out(holds && fights_with_it);
+        }
         if holds != was {
             idle.held = holds;
         }
@@ -376,11 +399,12 @@ mod tests {
     fn an_idles_clip_is_looked_up_for_the_weapon_it_holds() {
         let ranged = IdleWeapon::new(IdleWeaponKind::Ranged);
         let melee = IdleWeapon::new(IdleWeaponKind::Melee);
-        assert_eq!(ranged.table_weapon(Some(Weapon::Pistol)), Weapon::Pistol);
-        assert_eq!(ranged.table_weapon(Some(Weapon::Saber)), Weapon::Rifle);
-        assert_eq!(melee.table_weapon(Some(Weapon::Staff)), Weapon::Staff);
-        assert_eq!(melee.table_weapon(Some(Weapon::Rifle)), Weapon::Unarmed);
-        assert_eq!(ranged.table_weapon(None), Weapon::Unarmed);
+        let (saber, pistol) = (Some(Weapon::Saber), Some(Weapon::Pistol));
+        assert_eq!(ranged.table_weapon(pistol, pistol), Weapon::Pistol);
+        assert_eq!(ranged.table_weapon(saber, pistol), Weapon::Pistol);
+        assert_eq!(melee.table_weapon(saber, pistol), Weapon::Saber);
+        assert_eq!(melee.table_weapon(pistol, pistol), Weapon::Unarmed);
+        assert_eq!(ranged.table_weapon(saber, None), Weapon::Unarmed);
     }
 
     #[test]
