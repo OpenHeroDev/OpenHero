@@ -219,8 +219,6 @@ mod ccs;
 mod ccs_ui;
 #[cfg(feature = "flash_hud")]
 mod charselect;
-#[cfg(feature = "flash_hud")]
-mod look_choice;
 mod companions;
 mod config;
 mod dynamic_resolution;
@@ -233,6 +231,8 @@ mod hud_bridge;
 mod hud_toggle;
 #[cfg(feature = "flash_hud")]
 mod launcher;
+#[cfg(feature = "flash_hud")]
+mod look_choice;
 mod map_givers;
 mod menu_focus;
 mod object_scripts;
