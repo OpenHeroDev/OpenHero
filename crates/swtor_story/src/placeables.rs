@@ -8,8 +8,10 @@
 //! `dyn.` record. A `dyn.` record lists several visuals, each with its own
 //! offset, turn, scale and the states it shows in. The placeable starts in
 //! the state its `plcdynStartState` field names, so only the visuals of that
-//! state are drawn.
+//! state are drawn. A visual that is a character specification instead of a
+//! model is posed first ([`rigs`]).
 
+pub mod rigs;
 pub mod rules;
 
 use std::collections::HashMap;
@@ -830,7 +832,8 @@ pub struct DynPieceState {
     /// follows the path.
     pub visual: Option<String>,
     /// Lowercased state name -> `true` when the `dynObjectStates` entry is
-    /// non-empty, `false` when empty.
+    /// non-empty, `false` when empty. A piece that stands for one pose of a
+    /// rig follows the entry's own number and pose instead.
     pub states: HashMap<String, bool>,
 }
 
@@ -845,6 +848,11 @@ impl DynPieceState {
             .get(&state.trim().to_ascii_lowercase())
             .copied()
             .unwrap_or(false)
+    }
+
+    /// As [`Self::shows_in_state`], and shown when no state is known.
+    fn shows(&self, state: Option<&str>) -> bool {
+        state.is_none_or(|state| self.shows_in_state(state))
     }
 }
 
@@ -886,6 +894,13 @@ impl PlaceableMeta {
                     .is_some_and(|v| v.eq_ignore_ascii_case(piece))
             })
             .is_none_or(|p| p.shows_in_state(state))
+    }
+
+    /// Whether one of its visuals is a rig ([`rigs`]).
+    pub fn has_rig(&self) -> bool {
+        self.piece_states
+            .iter()
+            .any(|p| p.visual.as_deref().is_some_and(rigs::is_rig))
     }
 }
 
@@ -929,13 +944,15 @@ fn decode_int_state_map(dynamic: &Fields, field_id: u64) -> HashMap<String, i64>
 }
 
 /// The states each row of a `dyn.` record's list shows in, in the list's
-/// order.
+/// order. After the rows come the poses of the rigs among them, each as a
+/// piece of its own.
 fn piece_states(dynamic: &Fields) -> Vec<DynPieceState> {
     let mut out: Vec<DynPieceState> = Vec::new();
     let Some(list) = field(dynamic, DYN_OBJECT_LIST) else {
         return out;
     };
-    let mut seen: HashMap<String, HashMap<String, bool>> = HashMap::new();
+    let mut seen: HashMap<String, (HashMap<String, bool>, Vec<DynPieceState>)> = HashMap::new();
+    let mut posed: Vec<DynPieceState> = Vec::new();
     for (index, object) in rows(list).into_iter().enumerate() {
         let mut states = HashMap::new();
         if let Some(Value::Map(entries)) = object_field(object, DYN_OBJECT_STATES) {
@@ -949,18 +966,36 @@ fn piece_states(dynamic: &Fields) -> Vec<DynPieceState> {
         let visual = object_field(object, DYN_VISUAL)
             .and_then(as_text)
             .map(|path| {
+                // Two rows of a rig can show in the same states and still
+                // stand in other poses there.
+                let poses = if rigs::is_rig(path) {
+                    rigs::pose_pieces(object, path)
+                } else {
+                    Vec::new()
+                };
                 let first = seen
                     .entry(path.to_ascii_lowercase())
-                    .or_insert_with(|| states.clone());
-                if *first == states {
+                    .or_insert_with(|| (states.clone(), poses.clone()));
+                if first.0 == states && first.1 == poses {
                     path.to_string()
                 } else {
                     format!("{path}#{index}")
                 }
             });
+        if let Some(row) = visual.as_deref().filter(|_| is_rig_row(object)) {
+            posed.extend(rigs::pose_pieces(object, row));
+        }
         out.push(DynPieceState { visual, states });
     }
+    out.extend(posed);
     out
+}
+
+/// Whether a row's visual is a rig.
+fn is_rig_row(object: &Value) -> bool {
+    object_field(object, DYN_VISUAL)
+        .and_then(as_text)
+        .is_some_and(rigs::is_rig)
 }
 
 /// Decodes [`PlaceableMeta`] from a `plc.` record and, when `plcModel` names a
@@ -1044,6 +1079,8 @@ pub struct PlaceablePlacement {
     /// Whether it can appear or go away while the area is open: it shows in
     /// some of the placeable's states only, or using the placeable removes it.
     pub changes: bool,
+    /// Whether it is a rig in one of its poses ([`rigs`]).
+    pub rig: bool,
 }
 
 /// One model of a placeable, before it is placed.
@@ -1056,11 +1093,62 @@ struct PieceVisual {
     changes: bool,
     /// Whether it stops who walks into it.
     solid: bool,
+    /// The pose a rig stands in ([`rigs::Rigs::model`]). `None` for a model.
+    pose: Option<String>,
 }
 
+/// One thing a row of a `dyn.` record can draw: its model, or its rig in one
+/// pose.
+struct RowPiece {
+    visual: Visual,
+    states: DynPieceState,
+    solid: bool,
+    pose: Option<String>,
+}
+
+/// Everything the rows of a `dyn.` record can draw, in the rows' order.
+fn row_pieces(list: &Value, dynamic: &Fields) -> Vec<RowPiece> {
+    let mut out = Vec::new();
+    for (object, states) in rows(list).into_iter().zip(piece_states(dynamic)) {
+        let solid = matches!(
+            object_field(object, DYN_COLLIDABLE),
+            Some(Value::Bool(true))
+        );
+        if let Some(visual) = visual_from_object(object) {
+            out.push(RowPiece {
+                visual,
+                states,
+                solid,
+                pose: None,
+            });
+        } else if is_rig_row(object)
+            && let Some(visual) = any_visual(object)
+        {
+            let row = states.visual.as_deref().unwrap_or(&visual.path);
+            for pose in rigs::poses(object) {
+                out.push(RowPiece {
+                    visual: visual.clone(),
+                    states: DynPieceState {
+                        visual: Some(rigs::piece_name(row, &pose.pose)),
+                        states: pose.states,
+                    },
+                    solid: solid && pose.solid,
+                    pose: Some(pose.pose),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// A row's `.gr2` model.
 fn visual_from_object(object: &Value) -> Option<Visual> {
+    any_visual(object).filter(|visual| visual.path.to_ascii_lowercase().ends_with(".gr2"))
+}
+
+/// A row's visual, whatever kind of file it names.
+fn any_visual(object: &Value) -> Option<Visual> {
     let path = object_field(object, DYN_VISUAL).and_then(as_text)?;
-    path.to_ascii_lowercase().ends_with(".gr2").then_some(())?;
     Some(Visual {
         path: path.to_string(),
         offset: vec3(object, DYN_POSITION).unwrap_or([0.0; 3]),
@@ -1214,6 +1302,7 @@ fn role_visuals_for_placeable(
                 shown: true,
                 changes: goes_away,
                 solid: true,
+                pose: None,
             }],
             initial_closed,
             initial_locked,
@@ -1223,37 +1312,36 @@ fn role_visuals_for_placeable(
     let dynamic = source.fields_by_name(model)?;
     let list =
         field(&dynamic, DYN_OBJECT_LIST).ok_or_else(|| format!("{model} lists no visuals"))?;
-    let pieces: Vec<(&Value, Visual, DynPieceState)> = rows(list)
-        .into_iter()
-        .zip(piece_states(&dynamic))
-        .filter_map(|(object, states)| Some((object, visual_from_object(object)?, states)))
-        .collect();
-    let made =
-        |object: &Value, visual: Visual, states: DynPieceState, role: VisualRole| PieceVisual {
-            piece: states.visual.unwrap_or_else(|| visual.path.clone()),
-            visual,
-            role,
-            shown: shows_in(object, initial_state.as_deref()),
-            changes: goes_away,
-            solid: matches!(
-                object_field(object, DYN_COLLIDABLE),
-                Some(Value::Bool(true))
-            ),
-        };
+    let pieces = row_pieces(list, &dynamic);
+    let made = |piece: RowPiece, role: VisualRole| PieceVisual {
+        shown: piece.states.shows(initial_state.as_deref()),
+        piece: piece
+            .states
+            .visual
+            .unwrap_or_else(|| piece.visual.path.clone()),
+        visual: piece.visual,
+        role,
+        changes: goes_away,
+        solid: piece.solid,
+        pose: piece.pose,
+    };
     if !is_toggleable {
         let states = reachable_states(record, &dynamic, initial_state.as_deref());
         let visuals = pieces
             .into_iter()
-            .filter_map(|(object, visual, piece)| {
-                let mut made = made(object, visual, piece, VisualRole::DynamicProp);
+            .filter_map(|piece| {
                 let elsewhere = |shown: bool| {
                     states
                         .iter()
-                        .any(|state| shows_in(object, Some(state)) == shown)
+                        .any(|state| piece.states.shows_in_state(state) == shown)
                 };
-                // A piece none of its states shows is never seen.
-                (made.shown || elsewhere(true)).then_some(())?;
-                made.changes |= !made.shown || elsewhere(false);
+                let (seen, unseen) = (elsewhere(true), elsewhere(false));
+                let mut made = made(piece, VisualRole::DynamicProp);
+                // A piece none of its states shows is never seen. The states
+                // a script or a mission gives a rig are not all in the
+                // record, so a rig is kept.
+                (made.shown || seen || made.pose.is_some()).then_some(())?;
+                made.changes |= !made.shown || unseen;
                 Some(made)
             })
             .collect();
@@ -1268,13 +1356,13 @@ fn role_visuals_for_placeable(
     let mut classified = Vec::with_capacity(pieces.len());
     let mut has_closed_only = false;
     let mut has_open_only = false;
-    for (object, visual, piece) in pieces {
+    for piece in pieces {
         let in_closed = closed_state
             .as_deref()
-            .is_some_and(|s| shows_in(object, Some(s)));
+            .is_some_and(|s| piece.states.shows_in_state(s));
         let in_open = open_state
             .as_deref()
-            .is_some_and(|s| shows_in(object, Some(s)));
+            .is_some_and(|s| piece.states.shows_in_state(s));
         let role = match (in_closed, in_open) {
             (true, true) => VisualRole::Permanent,
             (true, false) => {
@@ -1287,7 +1375,7 @@ fn role_visuals_for_placeable(
             }
             (false, false) => continue,
         };
-        classified.push(made(object, visual, piece, role));
+        classified.push(made(piece, role));
     }
 
     // If a door/barrier has no per-state visibility split (for instance an
@@ -1306,13 +1394,10 @@ fn role_visuals_for_placeable(
         } else {
             VisualRole::OpenOnly
         };
-        classified = rows(list)
+        classified = row_pieces(list, &dynamic)
             .into_iter()
-            .zip(piece_states(&dynamic))
-            .filter(|(object, _)| shows_in(object, initial_state.as_deref()))
-            .filter_map(|(object, states)| {
-                Some(made(object, visual_from_object(object)?, states, role))
-            })
+            .filter(|piece| piece.states.shows(initial_state.as_deref()))
+            .map(|piece| made(piece, role))
             .collect();
     }
 
@@ -1330,6 +1415,7 @@ pub fn placeable_models_with_placements(
     let events = swtor_world::spawners::active_events_from_env();
     let event_refs: Vec<&str> = events.iter().map(String::as_str).collect();
     let mut cache: HashMap<String, Result<Arc<gr2::Model>, String>> = HashMap::new();
+    let mut rigs = rigs::Rigs::default();
     let (mut placed, mut placements, mut problems) = (vec![], vec![], vec![]);
     for spawner in spawners.iter().filter(|s| s.kind == SpawnerKind::Placeable) {
         let records = match spawned_records_from(source, spawner) {
@@ -1365,12 +1451,18 @@ pub fn placeable_models_with_placements(
                 (VisualRole::OpenOnly, _) | (VisualRole::ClosedOnly, false) => ALT_PLACEABLE_ROOM,
                 (VisualRole::Permanent | VisualRole::DynamicProp, false) => PLACEABLE_ROOM,
             };
-            let model = match cache
-                .entry(visual.path.to_ascii_lowercase())
-                .or_insert_with(|| read_model(install, &visual.path))
-                .clone()
-            {
-                Ok(model) => model,
+            let read = match made.pose.as_deref() {
+                Some(pose) => rigs.model(install, &visual.path, pose),
+                None => cache
+                    .entry(visual.path.to_ascii_lowercase())
+                    .or_insert_with(|| read_model(install, &visual.path))
+                    .clone()
+                    .map(|model| Some((visual.path.clone(), model))),
+            };
+            let (path, model) = match read {
+                Ok(Some(read)) => read,
+                // The pose takes the rig out of sight.
+                Ok(None) => continue,
                 Err(problem) => {
                     problems.push(format!("{} ({record_name}): {problem}", spawner.name));
                     continue;
@@ -1382,7 +1474,7 @@ pub fn placeable_models_with_placements(
             let turn = spawner.rotation * placement_turn(visual.rotation);
             placed.push(Placed {
                 room: room.to_string(),
-                path: visual.path.clone(),
+                path,
                 position: (at + offset).to_array(),
                 scale: visual.scale,
                 rotation: placement_angles(turn),
@@ -1402,6 +1494,7 @@ pub fn placeable_models_with_placements(
                 piece: made.piece,
                 shown: made.shown,
                 changes: made.changes,
+                rig: made.pose.is_some(),
             });
         }
     }
@@ -2063,6 +2156,7 @@ mod tests {
             piece: "/art/lift.gr2".into(),
             shown: true,
             changes: false,
+            rig: false,
         };
         // A deck 2 m beside its spawner, its open-state twin, and a crate
         // of another spawner.

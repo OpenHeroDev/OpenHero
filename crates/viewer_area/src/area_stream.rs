@@ -4161,6 +4161,30 @@ pub fn eval_spawner_client_visibility(
     swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, cond_ctx)
 }
 
+/// What the condition on the spawners of a rig says of the player:
+/// `Some(false)` when every spawner that places the object is kept from them.
+/// The shuttles of both factions stand in one place this way. Only an object
+/// with a rig is asked about. The condition of other objects is not read yet.
+pub fn rig_client_visibility(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    meta: &swtor_story::placeables::PlaceableMeta,
+    spawners: &[Vec<String>],
+    cond_ctx: &swtor_combat_data::conditions::PlayerContext,
+    cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
+) -> Option<bool> {
+    if spawners.is_empty() || !meta.has_rig() {
+        return None;
+    }
+    let kept_away = spawners.iter().all(|names| {
+        names.first().is_some_and(|spawner| {
+            eval_spawner_client_visibility(install, catalog, spawner, cond_ctx, cnd_id_cache)
+                == Some(false)
+        })
+    });
+    kept_away.then_some(false)
+}
+
 /// Marks a body that the area made while its spawner was out of sight. The
 /// phasing sync takes the mark away when it shows the body.
 #[derive(Component, Debug, Clone, Copy)]
@@ -4867,6 +4891,16 @@ pub fn show_area(
                         |name| missions.phase(name, &quests_log),
                     )
                 };
+                let pctx = build_player_phase_context(
+                    &game,
+                    &id,
+                    missions_ref,
+                    Some(&install),
+                    Some(&catalog),
+                    phase_state.as_deref(),
+                );
+                let quest_step_refs = pctx.quest_step_refs();
+                let condition_ids = std::cell::RefCell::new(std::collections::HashMap::new());
                 let decide = |record: &str,
                               meta: &swtor_story::placeables::PlaceableMeta,
                               interactable_id: Option<u64>,
@@ -4884,6 +4918,17 @@ pub fn show_area(
                         area_id: &id,
                         record,
                         is_event_content: swtor_world::spawners::is_event_content(record),
+                        client_condition_result: rig_client_visibility(
+                            &install,
+                            &catalog,
+                            meta,
+                            spawners,
+                            &pctx.cond_ctx,
+                            &mut condition_ids.borrow_mut(),
+                        ),
+                        player_class: pctx.player_class.as_deref(),
+                        unlocked_contacts: &pctx.unlocked_contacts,
+                        quest_steps: &quest_step_refs,
                         missions_phase: phase_of(record, spawners),
                         mission_dyn_state: missions_ref
                             .and_then(|m| mission_state_of(m, record, spawners, &quests_log)),
@@ -4928,8 +4973,12 @@ pub fn show_area(
                                 < 1e-4
                     }) else {
                         // Nothing changes an object that cannot be used, so
-                        // the models of its other states are not needed.
-                        if !p.shown {
+                        // the models of its other states are not needed. A
+                        // rig is the exception. Scripts and missions bring
+                        // ships in and send them away, and a scene plays them
+                        // itself, so a rig is always drawn on its own.
+                        let rig = p.rig && phased_placeables.is_some();
+                        if !p.shown && !rig {
                             undrawn.insert(placed_idx);
                             if let Some(col_idx) = collider_map.get(placed_idx).copied().flatten() {
                                 std::sync::Arc::make_mut(&mut walk.collision)
@@ -4940,7 +4989,7 @@ pub fn show_area(
                         // A mission can still take it away and bring it back.
                         // One that no mission names stays as it is.
                         let spawners = spawners_of(&p.record, p.spawner_position);
-                        if phase_of(&p.record, spawners).is_none() {
+                        if !rig && phase_of(&p.record, spawners).is_none() {
                             continue;
                         }
                         let Some(pp) = phased_placeables.as_deref_mut() else {
@@ -4973,10 +5022,29 @@ pub fn show_area(
                                 idx
                             });
                         if let Some(col_idx) = collider_map.get(placed_idx).copied().flatten() {
-                            if let Some(entry) = pp.entries.get_mut(entry_idx) {
+                            if rig {
+                                // The collider comes and goes with the pose.
+                                let stand_in = commands.spawn((
+                                    Transform::default(),
+                                    if shows {
+                                        Visibility::Inherited
+                                    } else {
+                                        Visibility::Hidden
+                                    },
+                                    object_use::SolidPiece(col_idx),
+                                ));
+                                let stand_in = stand_in.id();
+                                if let Some(entry) = pp.entries.get_mut(entry_idx) {
+                                    entry
+                                        .child_pieces
+                                        .entry(p.piece.clone())
+                                        .or_default()
+                                        .push(stand_in);
+                                }
+                            } else if let Some(entry) = pp.entries.get_mut(entry_idx) {
                                 entry.collision_instances.push(col_idx);
                             }
-                            if !decision.visible {
+                            if !decision.visible || (rig && !shows) {
                                 std::sync::Arc::make_mut(&mut walk.collision)
                                     .set_instance_active(col_idx, false);
                             }
@@ -5107,7 +5175,8 @@ pub fn show_area(
                         }
                         // What a mission can take away is drawn on its own. The
                         // leaves of a door and an object that is used up are
-                        // already.
+                        // already. So is every rig, because a scene can take
+                        // its place.
                         let leaf = door
                             && matches!(
                                 p.role,
@@ -5118,7 +5187,7 @@ pub fn show_area(
                             && !gathered
                             && spot.is_none()
                             && !undrawn.contains(&placed_idx)
-                            && phase_of(&item.record, spawners).is_some()
+                            && (p.rig || phase_of(&item.record, spawners).is_some())
                         {
                             changing_visuals.entry(placed_idx).or_insert(shows);
                         }
