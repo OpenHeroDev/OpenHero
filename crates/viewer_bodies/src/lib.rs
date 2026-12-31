@@ -7564,7 +7564,8 @@ pub fn aim_offset(want: f32, facing: f32) -> f32 {
 /// [`chosen_target`]), then the camera's own yaw in Action mode, or `g.facing`
 /// when `strafe_body_turn` is disabled so the spine counter-twists forward.
 /// While the player aims by hand in Action mode, the camera goes before any
-/// target.
+/// target. In the character creator the character faces the way it is turned:
+/// the camera there is not the game's, whose yaw is from before.
 pub fn aim_twist(g: &Game) -> f32 {
     aim_twist_toward(g, chosen_target(g))
 }
@@ -7573,8 +7574,11 @@ pub fn aim_twist(g: &Game) -> f32 {
 /// In the action camera this is the soft target while it is locked. Without a
 /// lock the soft target is only whoever stands near the crosshair. In the
 /// classic camera it is the player's own target. A dead target and the player
-/// do not count.
+/// do not count, and in the character creator nobody does.
 pub fn chosen_target(g: &Game) -> Option<EntityId> {
+    if g.creating {
+        return None;
+    }
     let target = match g.rig.mode {
         Mode::Action => g.soft.current.filter(|_| g.soft.locked),
         Mode::Classic => g.world.unit(PLAYER)?.target,
@@ -7584,6 +7588,9 @@ pub fn chosen_target(g: &Game) -> Option<EntityId> {
 
 /// As [`aim_twist`], with `chosen` as the target to turn to.
 fn aim_twist_toward(g: &Game, chosen: Option<EntityId>) -> f32 {
+    if g.creating {
+        return 0.0;
+    }
     let Some(me) = g.world.unit(PLAYER) else {
         return 0.0;
     };
@@ -13153,6 +13160,27 @@ mod m1_tests {
         assert_eq!(chosen_target(&g), None);
         set_target(&mut g, PLAYER);
         assert_eq!(chosen_target(&g), None);
+    }
+
+    /// The character turns with the mouse there, and the game's camera, which
+    /// the chest and the head follow in Action mode, stays where it was.
+    #[test]
+    fn the_character_faces_ahead_in_the_character_creator() {
+        let mut g = make_test_game();
+        g.world = sim::demo::demo_world().0;
+        g.rig.mode = play::camera::Mode::Action;
+        g.rig.yaw = 0.0;
+        g.facing = 2.5;
+        g.body_yaw = 2.5;
+        g.soft.current = Some(EntityId(13));
+        g.soft.locked = true;
+        assert_eq!(chosen_target(&g), Some(EntityId(13)));
+        assert_ne!(aim_twist(&g), 0.0);
+        g.creating = true;
+        assert_eq!(chosen_target(&g), None);
+        assert_eq!(aim_twist(&g), 0.0);
+        g.soft.locked = false;
+        assert_eq!(aim_twist(&g), 0.0);
     }
 
     /// A body whose gun points along +Z from the right hand, as the shooting
