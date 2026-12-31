@@ -41,6 +41,8 @@ pub struct WaterMaterialUniform {
     /// shader multiplies it by the time to get the game's `waterNMOffsets`.
     pub nm_velocity: Vec4,
     /// `waterParams`: `(NM1 rotation, NM2 rotation, 0, DistanceOpacityScale)`.
+    /// The game's third number is always 0 and its shader does not read it.
+    /// OpenHero puts 1 there for a body that draws [`ShorelineFoam`].
     pub params: Vec4,
     /// `waterParams2`: `(AngleOpacityScale, NormalMapScale, 1 with a surface
     /// map and 0 without, SurfaceMapShininess)`.
@@ -105,7 +107,30 @@ impl WaterMaterialUniform {
             ),
         }
     }
+
+    /// Whether foam suits this body. Lava does not foam, and neither does a
+    /// surface that never moves. The game marks neither, so lava is told by a
+    /// deep colour that glows red: at least 0.5 of red, 3 times the green and
+    /// 4 times the blue. In the archives this finds every body with the first
+    /// lava normal map except one orange one, and also four bodies of bright
+    /// red liquid.
+    fn takes_foam(&self) -> bool {
+        let [r, g, b, _] = self.deep_color.to_array();
+        let lava = r >= 0.5 && r >= 3.0 * g && r >= 4.0 * b;
+        !lava && self.nm_velocity != Vec4::ZERO
+    }
+
+    /// What the shader reads as the foam switch while the option is `on`.
+    fn foam_switch(&self, on: bool) -> f32 {
+        f32::from(u8::from(on && self.takes_foam()))
+    }
 }
+
+/// Whether a thin line of foam follows the edge of the water, where it meets
+/// land, objects and characters. SWTOR has no such foam, so it is off by default. It
+/// needs the camera's depth prepass and does not show without it.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShorelineFoam(pub bool);
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 #[data(100, WaterMaterialUniform, binding_array(116))]
@@ -254,8 +279,16 @@ impl Plugin for WaterPlugin {
         embedded_asset!(app, "water.wgsl");
         app.add_plugins(MaterialPlugin::<WaterMaterial>::default())
             .init_resource::<UpgradedWater>()
+            .init_resource::<ShorelineFoam>()
             .add_systems(Startup, make_water_defaults)
-            .add_systems(PostUpdate, upgrade_water_materials)
+            .add_systems(
+                PostUpdate,
+                (
+                    apply_shoreline_foam.run_if(resource_changed::<ShorelineFoam>),
+                    upgrade_water_materials,
+                )
+                    .chain(),
+            )
             .add_systems(PostUpdate, crate::upgrades::prune::<UpgradedWater>);
         // The other material family of an area that needs a render setup of
         // its own beside the world shaders'.
@@ -399,6 +432,26 @@ pub fn surface_map_image(bytes: &[u8]) -> Result<Option<Image>, String> {
     Ok(Some(image))
 }
 
+/// Turns the foam on or off on the water that is already there. It runs only
+/// when the option changes, and it touches only the materials whose switch
+/// changes, because each touched material is sent to the graphics card again.
+fn apply_shoreline_foam(foam: Res<ShorelineFoam>, mut waters: ResMut<Assets<WaterMaterial>>) {
+    let stale: Vec<_> = waters
+        .iter()
+        .filter(|(_, water)| {
+            let uniform = &water.extension.uniform;
+            uniform.params.z != uniform.foam_switch(foam.0)
+        })
+        .map(|(id, _)| id)
+        .collect();
+    for id in stale {
+        if let Some(mut water) = waters.get_mut(id) {
+            let uniform = &mut water.extension.uniform;
+            uniform.params.z = uniform.foam_switch(foam.0);
+        }
+    }
+}
+
 fn upgrade_water_materials(
     mut commands: Commands,
     query: Query<
@@ -416,6 +469,7 @@ fn upgrade_water_materials(
     ramp: Res<SwtorRampTexture>,
     local_lights: Res<SwtorLocalLightsResource>,
     defaults: Option<Res<WaterDefaults>>,
+    foam: Res<ShorelineFoam>,
 ) {
     let Some(defaults) = defaults else {
         return;
@@ -430,7 +484,7 @@ fn upgrade_water_materials(
             .depth_map
             .clone()
             .unwrap_or_else(|| defaults.white_depth.clone());
-        let uniform =
+        let mut uniform =
             WaterMaterialUniform::from_shading(&water.shading, water.surface_map.is_some());
         let key = WaterCacheKey {
             base: id,
@@ -441,6 +495,9 @@ fn upgrade_water_materials(
             surface: water.surface_map.as_ref().map(Handle::id),
             uniform_bits: water_uniform_bits(&uniform),
         };
+        // The key leaves the foam switch out. Every kept material follows the
+        // option, so one made before a change still fits a body made after it.
+        uniform.params.z = uniform.foam_switch(foam.0);
         let handle = if let Some(cached) = cache.0.get(&key) {
             cached.clone()
         } else if let Some(base) = standard.get(id) {
@@ -473,6 +530,13 @@ fn upgrade_water_materials(
 
 #[cfg(test)]
 mod tests {
+    use bevy::asset::uuid::Uuid;
+    use bevy::render::render_resource::DownlevelFlags;
+    use bevy::render::settings::WgpuFeatures;
+    use bevy::shader::{
+        Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal, ValidateShader,
+    };
+
     use super::*;
 
     fn pixels(image: &Image) -> &[u8] {
@@ -508,6 +572,391 @@ mod tests {
         let without = WaterMaterialUniform::from_shading(&shading, false);
         assert_eq!(without.params2.z, 0.0);
         assert_ne!(water_uniform_bits(&with), water_uniform_bits(&without));
+    }
+
+    /// A body with ordinary moving water.
+    fn moving_water() -> WaterShading {
+        WaterShading {
+            shallow: [0.356, 0.206, 0.084, 1.0],
+            deep: [0.205, 0.432, 0.555, 1.0],
+            normal_map_speed: [0.04; 2],
+            normal_map_coord_scale: [2.0, 0.25],
+            normal_map_rotation: [0.5, 0.25],
+            distance_opacity_scale: 3.0,
+            ..WaterShading::default()
+        }
+    }
+
+    #[test]
+    fn foam_is_off_by_default_and_leaves_the_game_numbers_alone() {
+        assert_eq!(ShorelineFoam::default(), ShorelineFoam(false));
+        let mut uniform = WaterMaterialUniform::from_shading(&moving_water(), false);
+        assert_eq!(uniform.params, Vec4::new(0.5, 0.25, 0.0, 3.0));
+        assert_eq!(uniform.foam_switch(false), 0.0);
+        let before = water_uniform_bits(&uniform);
+        uniform.params.z = uniform.foam_switch(true);
+        assert_eq!(uniform.params, Vec4::new(0.5, 0.25, 1.0, 3.0));
+        // The switch is the only number that differs.
+        let after = water_uniform_bits(&uniform);
+        let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+        assert_eq!(changed, 1);
+    }
+
+    /// The colours are those of real bodies: Belsavis's lava, Balmorra's acid
+    /// and Tatooine's brown water.
+    #[test]
+    fn lava_and_still_water_take_no_foam() {
+        let takes = |deep: [f32; 4], speed: f32| {
+            let shading = WaterShading {
+                deep,
+                normal_map_speed: [speed; 2],
+                ..moving_water()
+            };
+            WaterMaterialUniform::from_shading(&shading, false).foam_switch(true) == 1.0
+        };
+        assert!(!takes([1.0, 0.23, 0.0, 1.0], 0.02));
+        assert!(!takes([0.75, 0.16, 0.01, 1.0], -0.05));
+        assert!(takes([0.4, 0.56, 0.08, 1.0], 0.12));
+        assert!(takes([0.47, 0.28, 0.07, 1.0], 0.04));
+        assert!(!takes([0.205, 0.432, 0.555, 1.0], 0.0));
+    }
+
+    /// An app with the two systems and nothing of the renderer.
+    fn foam_app() -> App {
+        let image = Handle::<Image>::default;
+        let mut app = App::new();
+        app.init_resource::<Assets<WaterMaterial>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<UpgradedWater>()
+            .init_resource::<ShorelineFoam>()
+            .insert_resource(WaterDefaults {
+                flat_normal: image(),
+                white_depth: image(),
+            })
+            .insert_resource(SwtorRampTexture {
+                handle: image(),
+                lighting: image(),
+                cloud_texture: image(),
+                cloud_mask_texture: image(),
+                local_lights: image(),
+                gobo_atlas: image(),
+                falloff_ramp_atlas: image(),
+            })
+            .insert_resource(SwtorLocalLightsResource {
+                lights: image(),
+                gobo_atlas: image(),
+                falloff_ramp_atlas: image(),
+                gobo_rects: default(),
+                falloff_rows: default(),
+                ramp_rows: default(),
+                falloff_ramp_height: 1,
+            })
+            .add_systems(
+                PostUpdate,
+                (
+                    apply_shoreline_foam.run_if(resource_changed::<ShorelineFoam>),
+                    upgrade_water_materials,
+                )
+                    .chain(),
+            );
+        app
+    }
+
+    #[test]
+    fn the_foam_option_reaches_old_and_new_water() {
+        let mut app = foam_app();
+        let base = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let place = |app: &mut App, shading: WaterShading| {
+            app.world_mut()
+                .spawn((
+                    MeshMaterial3d(base.clone()),
+                    WaterMesh {
+                        shading,
+                        rotation_maps: [None, None],
+                        depth_map: None,
+                        surface_map: None,
+                    },
+                ))
+                .id()
+        };
+        let switch = |app: &App, body: Entity| {
+            let material = app
+                .world()
+                .get::<MeshMaterial3d<WaterMaterial>>(body)
+                .expect("the body has its water material");
+            let waters = app.world().resource::<Assets<WaterMaterial>>();
+            let water = waters.get(&material.0).expect("the material is kept");
+            water.extension.uniform.params.z
+        };
+        let made = |app: &App| app.world().resource::<Assets<WaterMaterial>>().len();
+
+        let lava = WaterShading {
+            deep: [1.0, 0.23, 0.0, 1.0],
+            ..moving_water()
+        };
+        let old = place(&mut app, moving_water());
+        let old_lava = place(&mut app, lava);
+        app.update();
+        assert_eq!((switch(&app, old), switch(&app, old_lava)), (0.0, 0.0));
+
+        // The option goes on in the same frame as another body appears. That
+        // body shares the first one's material.
+        app.insert_resource(ShorelineFoam(true));
+        let new = place(&mut app, moving_water());
+        app.update();
+        assert_eq!((switch(&app, old), switch(&app, new)), (1.0, 1.0));
+        assert_eq!(switch(&app, old_lava), 0.0);
+        assert_eq!(made(&app), 2);
+
+        // A body with numbers of its own takes the option as it is now.
+        let other = WaterShading {
+            normal_map_scale: 0.5,
+            ..moving_water()
+        };
+        let later = place(&mut app, other);
+        app.update();
+        assert_eq!(switch(&app, later), 1.0);
+
+        // Nothing touches the materials while the option stays the same.
+        let touched = |app: &App| {
+            let waters = app.world().get_resource_ref::<Assets<WaterMaterial>>();
+            waters.expect("the water materials").last_changed()
+        };
+        let before = touched(&app);
+        app.update();
+        app.update();
+        assert_eq!(touched(&app), before);
+
+        app.insert_resource(ShorelineFoam(false));
+        app.update();
+        for body in [old, new, later, old_lava] {
+            assert_eq!(switch(&app, body), 0.0);
+        }
+    }
+
+    fn shader_id(n: u128) -> AssetId<Shader> {
+        AssetId::Uuid {
+            uuid: Uuid::from_u128(0x5077_0000_0000_4000_8000_0000_0000_0000 | n),
+        }
+    }
+
+    fn load_stub(
+        _: &(),
+        _: ShaderCacheSource<'_>,
+        _: &ValidateShader,
+    ) -> Result<(), ShaderCacheError> {
+        Ok(())
+    }
+
+    /// The water shader assembles with and without the depth prepass, with
+    /// bind groups shared and not. The lighting modules are stubs here, because
+    /// the real ones are checked with the character shaders.
+    #[test]
+    fn water_wgsl_compiles_with_and_without_the_depth_prepass() {
+        let mut cache = ShaderCache::new(
+            (),
+            WgpuFeatures::TEXTURE_BINDING_ARRAY
+                | WgpuFeatures::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+            DownlevelFlags::empty(),
+            load_stub,
+        );
+        let stubs = [
+            (
+                "bevy_pbr::mesh_view_bindings",
+                r#"
+struct View {
+    view_from_world: mat4x4<f32>,
+    clip_from_view: mat4x4<f32>,
+    world_position: vec3<f32>,
+    main_pass_viewport: vec4<f32>,
+}
+struct DirectionalLight { direction_to_light: vec3<f32>, color: vec4<f32> }
+struct Lights { directional_lights: array<DirectionalLight, 4>, n_directional_lights: u32 }
+struct Globals { time: f32 }
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<uniform> lights: Lights;
+@group(0) @binding(3) var<uniform> globals: Globals;
+"#,
+            ),
+            (
+                "bevy_pbr::pbr_types",
+                r#"
+const STANDARD_MATERIAL_FLAGS_UNLIT_BIT: u32 = 1u;
+struct StandardMaterial { base_color: vec4<f32>, flags: u32 }
+struct PbrInput { material: StandardMaterial, world_position: vec4<f32> }
+"#,
+            ),
+            (
+                "bevy_pbr::forward_io",
+                r#"
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(5) @interpolate(flat) instance_index: u32,
+}
+struct FragmentOutput { @location(0) color: vec4<f32> }
+"#,
+            ),
+            (
+                "bevy_pbr::pbr_fragment",
+                r#"
+#import bevy_pbr::forward_io::VertexOutput
+#import bevy_pbr::pbr_types::PbrInput
+fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput {
+    var out: PbrInput;
+    out.world_position = in.world_position;
+    return out;
+}
+"#,
+            ),
+            (
+                "bevy_pbr::pbr_functions",
+                r#"
+#import bevy_pbr::pbr_types::PbrInput
+fn main_pass_post_lighting_processing(in: PbrInput, c: vec4<f32>) -> vec4<f32> { return c; }
+"#,
+            ),
+            (
+                "bevy_pbr::prepass_io",
+                r#"
+struct VertexOutput { @builtin(position) position: vec4<f32> }
+struct FragmentOutput { @location(0) color: vec4<f32> }
+"#,
+            ),
+            (
+                "bevy_pbr::pbr_deferred_functions",
+                r#"
+#import bevy_pbr::prepass_io::{VertexOutput, FragmentOutput}
+#import bevy_pbr::pbr_types::PbrInput
+fn deferred_output(in: VertexOutput, pbr_input: PbrInput) -> FragmentOutput {
+    var out: FragmentOutput;
+    return out;
+}
+"#,
+            ),
+            (
+                "bevy_pbr::prepass_utils",
+                "fn prepass_depth(frag_coord: vec4<f32>, sample_index: u32) -> f32 { return 0.5; }",
+            ),
+            (
+                "bevy_pbr::view_transformations",
+                "fn depth_ndc_to_view_z(ndc_depth: f32) -> f32 { return -0.1 / ndc_depth; }",
+            ),
+            (
+                "bevy_pbr::mesh_bindings",
+                r#"
+struct Mesh { material_and_lightmap_bind_group_slot: u32 }
+@group(1) @binding(0) var<storage> mesh: array<Mesh>;
+"#,
+            ),
+            (
+                "bevy_render::bindless",
+                r#"
+#ifdef BINDLESS
+@group(#{MATERIAL_BIND_GROUP}) @binding(51) var bindless_samplers_filtering: binding_array<sampler>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(55) var bindless_textures_2d: binding_array<texture_2d<f32>>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(56) var bindless_textures_2d_array: binding_array<texture_2d_array<f32>>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(57) var bindless_textures_3d: binding_array<texture_3d<f32>>;
+#endif
+"#,
+            ),
+            (
+                "viewer::swtor_lighting",
+                r#"
+#ifdef BINDLESS
+alias SwtorTexture = u32;
+alias SwtorSampler = u32;
+#else
+alias SwtorTexture = texture_2d<f32>;
+alias SwtorSampler = sampler;
+#endif
+const SWTOR_MIN_RETURN_COLOR: vec3<f32> = vec3<f32>(0.005882, 0.005882, 0.005882);
+fn swtor_linear_to_srgb(c: vec3<f32>) -> vec3<f32> { return c; }
+fn swtor_srgb_to_linear(c: vec3<f32>) -> vec3<f32> { return c; }
+fn swtor_sample_ramp(ramp: SwtorTexture, samp: SwtorSampler, ndotl: f32, shadow: f32) -> vec3<f32> {
+    return vec3<f32>(ndotl);
+}
+fn swtor_read_room_params(ramp: SwtorTexture) -> vec4<f32> { return vec4<f32>(1.0); }
+fn swtor_read_diffuse_tint(ramp: SwtorTexture) -> vec3<f32> { return vec3<f32>(1.0); }
+fn swtor_primary_dir_light_index(n_dir: u32) -> u32 { return 0u; }
+fn swtor_apply_fog_no_sky(lit: vec3<f32>, p: vec3<f32>, ramp: SwtorTexture) -> vec4<f32> {
+    return vec4<f32>(lit, 0.0);
+}
+fn swtor_specular_aa_max_power(N: vec3<f32>) -> f32 { return 64.0; }
+fn swtor_world_sun_mask(
+    lighting: SwtorTexture, p: vec3<f32>, cloud: SwtorTexture, samp: SwtorSampler,
+    mask: SwtorTexture,
+) -> f32 { return 1.0; }
+"#,
+            ),
+            (
+                "viewer::swtor_char_lighting",
+                r#"
+#ifdef BINDLESS
+alias SwtorTexture = u32;
+#else
+alias SwtorTexture = texture_2d<f32>;
+#endif
+const SWTOR_LIGHT_FLAG_DO_SPECULAR: u32 = 2u;
+const SWTOR_LIGHT_TYPE_DIRECTIONAL: u32 = 1u;
+const SWTOR_LIGHT_TYPE_OMNI: u32 = 2u;
+const SWTOR_SURFACE_WATER: u32 = 128u;
+struct SwtorLightCell { cell_idx: i32, count: u32 }
+struct SwtorListedLightNear { reaches: bool, index: i32 }
+struct GpuSwtorLocalLight {
+    pos_range: vec4<f32>,
+    color_intensity: vec4<f32>,
+    dir_cos_outer: vec4<f32>,
+    proj_right_cos_inner: vec4<f32>,
+    flags_meta: vec4<u32>,
+}
+fn swtor_set_surface_room(ramp: SwtorTexture) {}
+fn swtor_light_cell(lights: SwtorTexture, p: vec3<f32>) -> SwtorLightCell {
+    return SwtorLightCell(-1, 0u);
+}
+fn swtor_light_cell_index(lights: SwtorTexture, cell: SwtorLightCell, slot: u32) -> u32 {
+    return slot;
+}
+fn swtor_listed_light_near(
+    lights: SwtorTexture, index: u32, p: vec3<f32>, surface: u32,
+) -> SwtorListedLightNear { return SwtorListedLightNear(false, 0); }
+fn swtor_listed_light(lights: SwtorTexture, near: SwtorListedLightNear) -> GpuSwtorLocalLight {
+    var light: GpuSwtorLocalLight;
+    return light;
+}
+"#,
+            ),
+        ];
+        for (n, (path, body)) in stubs.into_iter().enumerate() {
+            let source = format!("#define_import_path {path}\n{body}\n");
+            cache.set_shader(shader_id(n as u128 + 1), Shader::from_wgsl(source, path));
+        }
+        cache.set_shader(
+            shader_id(100),
+            Shader::from_wgsl(include_str!("swtor_tex.wgsl"), "viewer/swtor_tex.wgsl"),
+        );
+        let water = shader_id(200);
+        cache.set_shader(
+            water,
+            Shader::from_wgsl(include_str!("water.wgsl"), "viewer/water.wgsl"),
+        );
+        for names in [
+            &[][..],
+            &["DEPTH_PREPASS"],
+            &["BINDLESS"],
+            &["DEPTH_PREPASS", "BINDLESS"],
+        ] {
+            let mut defs = vec![ShaderDefVal::UInt("MATERIAL_BIND_GROUP".into(), 2)];
+            defs.extend(names.iter().map(|name| ShaderDefVal::from(*name)));
+            if let Err(err) = cache.get(0, water, &defs) {
+                panic!("water.wgsl with {names:?}: {err:?}");
+            }
+        }
     }
 
     /// Real maps: Hutta's is a volume of two layers, one on Corellia is flat,

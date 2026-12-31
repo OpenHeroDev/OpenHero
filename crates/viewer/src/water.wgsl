@@ -131,6 +131,154 @@ var cloud_mask_texture: texture_2d<f32>;
 
 const GAME_UNITS_PER_METRE: f32 = 0.1;
 
+#ifndef PREPASS_PIPELINE
+#ifdef DEPTH_PREPASS
+// Shoreline foam. SWTOR draws no foam where its water meets something. This is
+// an optional extra of OpenHero, and `params.z` is 1 where it is on. One thin,
+// pale line follows the water's edge along land, objects and characters. Its
+// width changes slowly along the shore, and it laps in and out a little.
+//
+// All lengths are in metres and are measured across the water's surface.
+
+// The foam's colour before the room's light, as a display value.
+const FOAM_COLOR: vec3<f32> = vec3<f32>(0.86, 0.87, 0.86);
+// How much of what lies behind the foam it hides. The square of this is also
+// the foam's bloom amount, so a higher number makes the foam glow more.
+const FOAM_COVER: f32 = 0.75;
+// The line's width at its thinnest and at its thickest.
+const FOAM_WIDTH_MIN: f32 = 0.04;
+const FOAM_WIDTH_MAX: f32 = 0.15;
+// How far apart thin and thick stretches of shore lie.
+const FOAM_WIDTH_LENGTH: f32 = 4.0;
+// The line's outer edge moves by this share of its width, this many times a
+// second.
+const FOAM_LAP_SHARE: f32 = 0.2;
+const FOAM_LAP_RATE: f32 = 0.1;
+// Stretches of shore this far apart lap out of step.
+const FOAM_LAP_LENGTH: f32 = 7.0;
+// The line is never drawn thinner than this many pixels. Where it should be
+// thinner, it gets fainter instead, so it does not flicker.
+const FOAM_LEAST_PIXELS: f32 = 1.5;
+// The widest the line may be drawn for that reason.
+const FOAM_WIDEST: f32 = 0.6;
+// The foam fades out between these distances from the camera.
+const FOAM_FADE_START: f32 = 40.0;
+const FOAM_FADE_END: f32 = 70.0;
+
+const FOAM_TAU: f32 = 6.2831853;
+
+// A fixed random number from 0 to 1 for each cell of the world. Whole numbers
+// keep it the same everywhere in a large area.
+fn water_foam_hash(cell: vec2<i32>) -> f32 {
+    var h = (bitcast<u32>(cell.x) * 0x9e3779b1u) ^ (bitcast<u32>(cell.y) * 0x85ebca77u);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    h = h ^ (h >> 15u);
+    return f32(h & 0xffffu) / 65535.0;
+}
+
+// Smooth noise from 0 to 1 with one bump per cell.
+fn water_foam_noise(at: vec2<f32>) -> f32 {
+    let base = floor(at);
+    let f = at - base;
+    let k = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let cell = vec2<i32>(base);
+    let near = mix(water_foam_hash(cell), water_foam_hash(cell + vec2<i32>(1, 0)), k.x);
+    let far = mix(
+        water_foam_hash(cell + vec2<i32>(0, 1)),
+        water_foam_hash(cell + vec2<i32>(1, 1)),
+        k.x,
+    );
+    return mix(near, far, k.y);
+}
+
+// The metres of the world one pixel covers at 1 m from the camera, along the
+// screen's x and y.
+fn water_foam_pixel() -> vec2<f32> {
+    let lens = vec2<f32>(view_bindings::view.clip_from_view[0][0], view_bindings::view.clip_from_view[1][1]);
+    return 2.0 / (lens * max(view_bindings::view.main_pass_viewport.zw, vec2<f32>(1.0)));
+}
+
+// The solid point drawn `offset` pixels away from this one, seen from the
+// camera, and how far in front of the camera it lies. The sky counts as very
+// far away.
+fn water_foam_behind(
+    frag_coord: vec4<f32>,
+    offset: vec2<f32>,
+    ray: vec3<f32>,
+    step_x: vec3<f32>,
+    step_y: vec3<f32>,
+) -> vec4<f32> {
+    let ndc = prepass_depth(vec4<f32>(frag_coord.xy + offset, frag_coord.zw), 0u);
+    let ahead = select(1e5, -depth_ndc_to_view_z(max(ndc, 0.00001)), ndc > 0.00001);
+    return vec4<f32>((ray + step_x * offset.x + step_y * offset.y) * ahead, ahead);
+}
+
+// How far this point of the water is from the water's edge, in metres across
+// the surface.
+//
+// The distance along the view would be far too long where the view skims the
+// water. So the solid surface behind the water is rebuilt from the depth of
+// this pixel and its neighbours, and carried on until it meets the water's
+// level. The line then has the same width on a flat beach and on a wall, from
+// nearly every angle. It gets thinner where the view runs almost along a beach. At the outline of a round thing the distance square to that
+// surface falls to zero although the thing may be far away. A fifth of the
+// plain distance, down for ground and across for walls, therefore stays the
+// least it can be.
+fn water_foam_distance(frag_coord: vec4<f32>, world_position: vec3<f32>, scene_ndc: f32) -> f32 {
+    if scene_ndc <= 0.00001 {
+        return 1000.0;
+    }
+    let here = -depth_ndc_to_view_z(scene_ndc);
+    let from_eye = world_position - view_bindings::view.world_position;
+    let ray = from_eye / max(-depth_ndc_to_view_z(frag_coord.z), 1e-4);
+    let turn = view_bindings::view.view_from_world;
+    let pixel = water_foam_pixel();
+    let step_x = vec3<f32>(turn[0].x, turn[1].x, turn[2].x) * pixel.x;
+    let step_y = vec3<f32>(turn[0].y, turn[1].y, turn[2].y) * -pixel.y;
+    let mid = ray * here;
+
+    // Of the two neighbours along each axis, the one nearer in depth is more
+    // likely to lie on the same surface.
+    let left = water_foam_behind(frag_coord, vec2<f32>(-1.0, 0.0), ray, step_x, step_y);
+    let right = water_foam_behind(frag_coord, vec2<f32>(1.0, 0.0), ray, step_x, step_y);
+    let above = water_foam_behind(frag_coord, vec2<f32>(0.0, -1.0), ray, step_x, step_y);
+    let below = water_foam_behind(frag_coord, vec2<f32>(0.0, 1.0), ray, step_x, step_y);
+    let dx = select(right.xyz - mid, mid - left.xyz, abs(left.w - here) < abs(right.w - here));
+    let dy = select(below.xyz - mid, mid - above.xyz, abs(above.w - here) < abs(below.w - here));
+    let across = cross(dx, dy);
+    let normal = across / max(length(across), 1e-12);
+
+    let behind = mid - from_eye;
+    let square = abs(dot(behind, normal));
+    let lean = length(normal.xz);
+    let plain = length(vec2<f32>(length(behind.xz) * lean, behind.y * normal.y));
+    // On level ground the edge is far away, however shallow the water is.
+    return max(square, plain * 0.2) / max(lean, 0.01);
+}
+
+// How much foam covers the water here, from 0 to 1. `away` is the distance
+// above and `pixel` is how much it changes over one pixel. The noise is laid
+// out in the world, so the foam does not slide with the camera.
+fn water_foam(away: f32, pixel: f32, at: vec2<f32>, eye_distance: f32) -> f32 {
+    if away >= FOAM_WIDEST + pixel {
+        return 0.0;
+    }
+    let thickness = water_foam_noise(at / FOAM_WIDTH_LENGTH);
+    let out_of_step = water_foam_noise(at / FOAM_LAP_LENGTH + vec2<f32>(31.7, 17.3));
+    let lap = sin(FOAM_TAU * (view_bindings::globals.time * FOAM_LAP_RATE + out_of_step * 2.0));
+    // Squaring the noise makes thin stretches longer than thick ones.
+    let width = mix(FOAM_WIDTH_MIN, FOAM_WIDTH_MAX, thickness * thickness) * (1.0 + FOAM_LAP_SHARE * lap);
+    let wanted = max(width, pixel * FOAM_LEAST_PIXELS);
+    let drawn = min(wanted, FOAM_WIDEST);
+    // Both edges are one pixel soft: the one on the shore and the outer one.
+    let soft = max(pixel, 1e-4);
+    let line = clamp(away / soft + 0.5, 0.0, 1.0) * clamp((drawn - away) / soft + 0.5, 0.0, 1.0);
+    return line * (width / wanted) * (1.0 - smoothstep(FOAM_FADE_START, FOAM_FADE_END, eye_distance));
+}
+#endif
+#endif
+
 // The game's piecewise-linear depth curve: `v0` at no depth, `v.x` at `p.x`,
 // `v.y` at `p.y`, `v.z` at `p.z` and `v.w` at full depth.
 fn water_knee_curve(d: f32, v0: f32, p: vec3<f32>, v: vec4<f32>) -> f32 {
@@ -381,6 +529,13 @@ fn fragment(
         let shore_fade = clamp((frag_z - scene_z) / 0.25, 0.0, 1.0);
         alpha = alpha * shore_fade;
     }
+    // The foam is worked out apart from that fade, so it still shows where the
+    // water itself is almost gone.
+    var foam = 0.0;
+    if w.params.z > 0.5 && length(to_eye) < FOAM_FADE_END {
+        let away = water_foam_distance(vertex_output.position, vertex_output.world_position.xyz, scene_ndc);
+        foam = water_foam(away, fwidth(away), vertex_output.world_position.xz, length(to_eye));
+    }
 #endif
 
     // The water's own colour, from shallow to deep along the opacity curve,
@@ -401,7 +556,17 @@ fn fragment(
     let surface = body + glint * w.params3.w;
     let R = reflect(-V, N);
     let env = water_environment(R, min(dist_g * 0.75, 2.7), ramp_col);
-    let lit_srgb = mix(ramp_col * surface, env, fresnel) + local_spec * spec_mask;
+    var lit_srgb = mix(ramp_col * surface, env, fresnel) + local_spec * spec_mask;
+#ifdef DEPTH_PREPASS
+    // The foam takes the same light as the water's body, and the fog below. The
+    // frame's alpha is the bloom amount, so foam on opaque water lowers the
+    // alpha to its own cover instead of adding to it.
+    if foam > 0.0 {
+        let foamed = mix(alpha, FOAM_COVER, foam);
+        lit_srgb = mix(lit_srgb, ramp_col * FOAM_COLOR, clamp(foam * FOAM_COVER / foamed, 0.0, 1.0));
+        alpha = foamed;
+    }
+#endif
 
     // The game's water takes the fog by distance alone, without the sky's part.
     let fogged = swtor_apply_fog_no_sky(lit_srgb, vertex_output.world_position.xyz, ramp_texture);

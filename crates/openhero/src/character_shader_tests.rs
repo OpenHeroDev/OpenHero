@@ -782,7 +782,7 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
         ),
     ] {
         for kind in kinds {
-            for flags in 0..8u32 {
+            for flags in 0..16u32 {
                 let mut defs = def_sets[0].to_vec();
                 for (define, on) in [
                     (*kind, !kind.is_empty()),
@@ -791,13 +791,14 @@ fn modified_character_wgsl_shaders_compile_and_validate() {
                     ("SWTOR_WORLD_ENVMAP", flags & 2 != 0),
                     ("MULTIPLE_LIGHT_PROBES_IN_ARRAY", flags & 6 == 6),
                     ("MINSPEC", flags & 4 != 0),
+                    ("DEPTH_PREPASS", flags & 8 != 0),
                 ] {
                     if on {
                         defs.push(ShaderDefVal::Bool(define.into(), true));
                     }
                 }
                 if let Err(err) = cache.get(0, test_asset_id(id_num), &defs) {
-                    panic!("WGSL validation failed for {name} ({kind}, {flags:03b}): {err:?}");
+                    panic!("WGSL validation failed for {name} ({kind}, {flags:04b}): {err:?}");
                 }
             }
         }

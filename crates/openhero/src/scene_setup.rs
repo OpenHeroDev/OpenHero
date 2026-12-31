@@ -146,7 +146,7 @@ pub(crate) fn directional_shadow_cascades(
 
 /// Keeps `DirectionalLightShadowMap`, `SpotLightShadowMap`,
 /// `PointLightShadowMap`, `LampShadowLimit`,
-/// `ShadowQualityTier`, `SmoothShadowEdges`, `DepthPrepass`, and every `DirectionalLight` entity's
+/// `ShadowQualityTier`, `SmoothShadowEdges`, `ShorelineFoam`, `DepthPrepass`, and every `DirectionalLight` entity's
 /// `CascadeShadowConfig` in sync with the player's Graphics Shadow Distance,
 /// Shadow Quality, Shadow Map Resolution and Shadow Map Cascades preferences.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -167,6 +167,7 @@ pub(crate) fn sync_shadow_settings(
     mut lit_lamps: Option<ResMut<viewer_lighting::LitLampLimit>>,
     mut quality_tier: Option<ResMut<viewer_lighting::ShadowQualityTier>>,
     mut smooth_edges: Option<ResMut<viewer_lighting::SmoothShadowEdges>>,
+    mut foam: Option<ResMut<viewer::water::ShorelineFoam>>,
     mut foliage_shadows: Option<ResMut<viewer::vegetation::FoliageShadowsEnabled>>,
     mut last_cascades: Local<Option<(u32, usize, usize)>>,
     added_lights: Query<(), Added<DirectionalLight>>,
@@ -217,6 +218,9 @@ pub(crate) fn sync_shadow_settings(
     if let Some(smooth) = smooth_edges.as_mut() {
         smooth.set_if_neq(viewer_lighting::SmoothShadowEdges(graphics.smooth_shadows));
     }
+    if let Some(foam) = foam.as_mut() {
+        foam.set_if_neq(viewer::water::ShorelineFoam(graphics.shoreline_foam));
+    }
     if let Some(fs) = foliage_shadows.as_deref_mut() {
         let want = tier >= 1;
         if fs.0 != want {
@@ -228,9 +232,10 @@ pub(crate) fn sync_shadow_settings(
     let force_disable_prepass = *FORCE_DISABLE_PREPASS
         .get_or_init(|| std::env::var_os("OPENHERO_DEPTH_PREPASS").is_some_and(|v| v == "0"));
     // DLSS and ambient occlusion read the depth prepass, so it stays on while
-    // either runs, even at the lowest shadow quality. Depth of field needs it
-    // only while a conversation or a character screen is filmed.
-    let need_prepass = (!force_disable_prepass && tier >= 1)
+    // either runs, even at the lowest shadow quality. Shoreline foam finds the
+    // water's edge with it. Depth of field needs it only while a conversation
+    // or a character screen is filmed.
+    let need_prepass = (!force_disable_prepass && (tier >= 1 || graphics.shoreline_foam))
         || crate::graphics::dlss_active(graphics)
         || graphics.ambient_occlusion_active();
     for (cam_ent, has_prepass, has_focus) in &main_cam {
@@ -1432,6 +1437,29 @@ mod tests {
             .remove::<SwtorDepthOfField>();
         app.update();
         assert!(app.world().get::<DepthPrepass>(camera).is_none());
+    }
+
+    #[test]
+    fn shoreline_foam_turns_on_the_depth_prepass_at_the_lowest_quality() {
+        use bevy::core_pipeline::prepass::DepthPrepass;
+        use viewer::water::ShorelineFoam;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        let mut game = crate::config::new_game(false);
+        game.menu.gameplay.set_shadow_quality(0); // Low
+        game.menu.gameplay.graphics.ambient_occlusion = false;
+        game.menu.gameplay.graphics.upscaler = 0;
+        app.insert_resource(game);
+        app.init_resource::<ShorelineFoam>();
+        app.add_systems(Update, sync_shadow_settings);
+        let camera = app.world_mut().spawn(MainCamera).id();
+        for on in [false, true, false] {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            game.menu.gameplay.graphics.shoreline_foam = on;
+            app.update();
+            assert_eq!(app.world().get::<DepthPrepass>(camera).is_some(), on);
+            assert_eq!(app.world().resource::<ShorelineFoam>().0, on);
+        }
     }
 
     #[test]
