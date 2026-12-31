@@ -559,8 +559,8 @@ fn fragment(
     var lit_srgb = mix(ramp_col * surface, env, fresnel) + local_spec * spec_mask;
 #ifdef DEPTH_PREPASS
     // The foam takes the same light as the water's body, and the fog below. The
-    // frame's alpha is the bloom amount, so foam on opaque water lowers the
-    // alpha to its own cover instead of adding to it.
+    // alpha is only the water's opacity, because a blended draw leaves the
+    // frame's bloom amount alone. Foam moves the opacity to its own cover.
     if foam > 0.0 {
         let foamed = mix(alpha, FOAM_COVER, foam);
         lit_srgb = mix(lit_srgb, ramp_col * FOAM_COLOR, clamp(foam * FOAM_COVER / foamed, 0.0, 1.0));

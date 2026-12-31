@@ -65,15 +65,17 @@ fn draws_an_interface_picture(descriptor: &RenderPipelineDescriptor) -> bool {
     descriptor.multisample.count > 1
 }
 
-/// Makes a blended pass write the frame's alpha the way the game does.
+/// Keeps a see-through surface out of the frame's alpha, as the game does.
 ///
-/// The game's blend phases never turn on separate alpha blending, so the
-/// alpha channel uses the colour's factors: the new alpha is the source
-/// alpha squared plus the old alpha times one minus the source alpha. Bevy's
-/// standard blend adds the source alpha unsquared instead. The frame's alpha
-/// is each pixel's bloom amount, so a half see-through surface would add
-/// twice the game's bloom. The interface's pictures keep Bevy's blend, which
-/// adds coverage up correctly.
+/// The frame's alpha is each pixel's bloom amount. The game draws its solid
+/// surfaces first, and those write the amount. It then turns off writing to
+/// the alpha channel for every see-through surface, which includes the
+/// see-through parts of the sky. Such a surface changes the colour of a pixel
+/// and leaves the bloom amount of what is behind it.
+///
+/// A solid pass has no blend, or a blend that replaces the colour. This
+/// function does not change it. The interface's pictures keep Bevy's blend,
+/// which adds coverage up correctly.
 pub fn game_alpha_channel_blend(descriptor: &mut RenderPipelineDescriptor) {
     if draws_an_interface_picture(descriptor) {
         return;
@@ -81,11 +83,11 @@ pub fn game_alpha_channel_blend(descriptor: &mut RenderPipelineDescriptor) {
     if let Some(fragment) = descriptor.fragment.as_mut() {
         for target in fragment.targets.iter_mut().flatten() {
             if let Some(blend) = target.blend.as_mut()
-                && *blend == BlendState::ALPHA_BLENDING
+                && blend.color != BlendComponent::REPLACE
             {
                 blend.alpha = BlendComponent {
-                    src_factor: BlendFactor::SrcAlpha,
-                    dst_factor: BlendFactor::OneMinusSrcAlpha,
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
                     operation: BlendOperation::Add,
                 };
             }
@@ -196,18 +198,31 @@ mod tests {
     }
 
     #[test]
-    fn a_see_through_surface_adds_its_opacity_squared() {
-        let made = after(
-            game_alpha_channel_blend,
-            Some(BlendState::ALPHA_BLENDING),
-            1,
-        )
-        .unwrap();
-        assert_eq!(made.color, BlendState::ALPHA_BLENDING.color);
-        assert_eq!(alpha(made.alpha, 0.5, 0.0), 0.25);
-        assert_eq!(alpha(made.alpha, 0.5, 1.0), 0.75);
-        // Solid and additive passes are not this function's to change.
-        for blend in [None, Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING)] {
+    fn a_see_through_surface_leaves_the_bloom_amount() {
+        // Bevy's own multiply blend covers the alpha as well.
+        let multiply = BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::Dst,
+                dst_factor: BlendFactor::OneMinusSrcAlpha,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent::OVER,
+        };
+        for blend in [
+            BlendState::ALPHA_BLENDING,
+            BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            multiply,
+        ] {
+            let made = after(game_alpha_channel_blend, Some(blend), 1).unwrap();
+            assert_eq!(made.color, blend.color, "the colour stays");
+            for opacity in [0.0, 0.5, 1.0] {
+                for behind in [0.0, 0.25, 1.0] {
+                    assert_eq!(alpha(made.alpha, opacity, behind), behind, "{blend:?}");
+                }
+            }
+        }
+        // A solid pass writes its own bloom amount.
+        for blend in [None, Some(BlendState::REPLACE)] {
             assert_eq!(after(game_alpha_channel_blend, blend, 1), blend);
         }
     }

@@ -98,8 +98,16 @@ Temple on Tython, and approved it. That was before the branch was merged with
 - The blur is simpler than SWTOR's. The first step weighs its four samples by
   brightness to stop shimmer, and the kernel of the third tier is uneven.
 - SWTOR writes the glow of glass, waterfalls and see-through effects into a bloom
-  picture of its own. OpenHero has no such picture. Glass and waterfalls bloom
-  only by their opacity, and an effect holds its bloom in its own colour.
+  picture of its own. OpenHero has no such picture. A see-through surface leaves
+  the bloom amount of what is behind it, as in SWTOR. Its own glow is therefore
+  missing, except where its colour is above 1. This affects glass, waterfalls,
+  holograms, stealthed bodies and see-through signs. An effect holds its bloom in
+  its own colour.
+- See-through surfaces drawn by the flat shader still write the bloom amount. A
+  blended one adds the square of its opacity, and an additive one adds its whole
+  alpha. SWTOR writes nothing there.
+- The far mountains of the sky take neither the fog nor the light of the sky's
+  own scheme when they are see-through.
 - Highlights do not bloom where the fog hides the surface completely.
 - `bloom_max` in the tuning files limits the bloom of a room. SWTOR has no such
   limit.
@@ -181,11 +189,9 @@ confirmed.
 ### Surfaces and bloom
 
 - A room without a sky colour uses a sky factor of 1.
-- Blended draws write the alpha channel. SWTOR never sets separate factors for
-  the alpha, and solid draws in the same pass write their bloom amount there. It
-  has not been traced whether every blended draw may write it.
 - The glow mask of a surface is the glow colour divided by the surface colour.
-- Holograms and stealthed bodies blend the alpha as other blended surfaces do.
+- Holograms and stealthed bodies leave the bloom amount alone, as other blended
+  surfaces do.
 - Colour above 1 appears only on cameras whose picture can store it.
 
 ### Lamps and shadows

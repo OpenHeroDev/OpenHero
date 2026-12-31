@@ -111,7 +111,7 @@ The forward render target stores the bloom mask in its alpha channel:
 3. `out.a = alphaAsBloomAmount.y * min(opacity, DiffuseTextureAlphaMax) + (spec_bloom + bloomParams.x * emissive_bloom) * alphaAsBloomAmount.x`
 4. In `Uber`, `emissive_bloom` is the emissive mask itself. The fog does not fade it. The plain diffuse brightness of a solid surface is never part of the mask.
 5. `Vegetation` and `Grass` write 0 in the alpha channel, so those plants do not bloom. `VegetationHighQuality` writes the bloom of its highlight, and its glow mask when `#emissive` is enabled.
-6. A blended surface blends the alpha channel with the same factors as the colour.
+6. A blended surface writes only its colour. It leaves the alpha channel as the solid surfaces behind it wrote it. This includes the see-through parts of the sky. The glow of a see-through surface goes into a separate bloom picture.
 
 ## 3. Additive Per-Light Pass (`Uber` Local Lights)
 

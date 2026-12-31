@@ -106,9 +106,9 @@ fn kind_define(kind: FlatKind) -> &'static str {
 
 /// Gives a see-through pass the game's own blend in place of Bevy's, and
 /// returns the shader define for it. An additive surface adds its whole
-/// colour, whatever its alpha is, and adds its bloom to the frame's alpha. A
-/// multiplying one leaves the frame's alpha alone, because it says how much
-/// the surface below blooms.
+/// colour, whatever its alpha is. Every see-through surface leaves the frame's
+/// alpha alone, because it says how much the surface below blooms. See
+/// `crate::upgrades::game_alpha_channel_blend`.
 fn game_blend(blend: &mut BlendState) -> Option<&'static str> {
     let part = |src_factor, dst_factor| BlendComponent {
         src_factor,
@@ -117,15 +117,14 @@ fn game_blend(blend: &mut BlendState) -> Option<&'static str> {
     };
     if *blend == BlendState::PREMULTIPLIED_ALPHA_BLENDING {
         blend.color = part(BlendFactor::One, BlendFactor::One);
-        blend.alpha = blend.color;
+        blend.alpha = part(BlendFactor::Zero, BlendFactor::One);
         Some("FLAT_ADDITIVE")
     } else if blend.color.src_factor == BlendFactor::Dst {
         blend.color = part(BlendFactor::Dst, BlendFactor::Zero);
         blend.alpha = part(BlendFactor::Zero, BlendFactor::One);
         None
     } else if *blend == BlendState::ALPHA_BLENDING {
-        // See `crate::upgrades::game_alpha_channel_blend`.
-        blend.alpha = part(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
+        blend.alpha = part(BlendFactor::Zero, BlendFactor::One);
         Some("FLAT_SEE_THROUGH")
     } else {
         None
@@ -261,6 +260,7 @@ mod tests {
         let mut add = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
         assert_eq!(game_blend(&mut add), Some("FLAT_ADDITIVE"));
         assert_eq!(add.color.dst_factor, BlendFactor::One);
+        assert_eq!(add.alpha.src_factor, BlendFactor::Zero);
         assert_eq!(add.alpha.dst_factor, BlendFactor::One);
 
         // Bevy's own blend for `AlphaMode::Multiply`.
@@ -279,7 +279,9 @@ mod tests {
 
         let mut blend = BlendState::ALPHA_BLENDING;
         assert_eq!(game_blend(&mut blend), Some("FLAT_SEE_THROUGH"));
-        assert_eq!(blend.alpha, blend.color);
+        assert_eq!(blend.color, BlendState::ALPHA_BLENDING.color);
+        assert_eq!(blend.alpha.src_factor, BlendFactor::Zero);
+        assert_eq!(blend.alpha.dst_factor, BlendFactor::One);
         let mut solid = BlendState::REPLACE;
         assert_eq!(game_blend(&mut solid), None);
         assert_eq!(solid, BlendState::REPLACE);
