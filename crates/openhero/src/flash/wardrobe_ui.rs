@@ -12,7 +12,6 @@ use std::collections::HashMap;
 
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
@@ -22,8 +21,9 @@ use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
 use super::outfitter::{OUTFIT_TO_GEAR, Outfits, Stamp, Tint, WeaponClass};
 use super::ui_theme::{self, ButtonKind};
 use super::wardrobe::{Collection, Styles};
-use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
+use super::window_frame::{FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{GameUiFont, Overlay, inventory_ui::PlayerInventory};
+use crate::menu_focus::{Axis, MenuAct, MenuHand, MenuTarget, TargetId, WindowTraits};
 use crate::portrait::VirtualRoomState;
 
 /// Custom Flash menu ID for the SWTOR `DockedPanel` shell hosting the Wardrobe.
@@ -37,6 +37,12 @@ const STYLE_COLUMNS: usize = 5;
 const STYLES_PER_PAGE: usize = STYLE_COLUMNS * 4;
 const HUES_PER_PAGE: usize = 66;
 const LONGEST_TEXT: usize = 32;
+/// How far one press of the D-pad moves a colour slider.
+const MIX_STEP: f32 = 0.02;
+/// How fast the right stick turns the character, in radians in a second.
+const TURN_SPEED: f32 = 2.5;
+/// How fast it zooms, in wheel notches in a second.
+const ZOOM_SPEED: f32 = 6.0;
 
 const SLOT_NAMES: [&str; 9] = [
     "Head",
@@ -138,6 +144,62 @@ pub(crate) enum Action {
     Helmet,
     Apply,
     Discard,
+}
+
+/// A part of the window for the shared menu focus.
+fn target(id: impl Into<TargetId>, list: &str) -> MenuTarget {
+    MenuTarget::new(WARDROBE_ID, id).in_list(list)
+}
+
+fn slot_id(slot: usize) -> TargetId {
+    TargetId::of("slot", SLOT_NAMES[slot])
+}
+
+fn mix_id(which: usize) -> TargetId {
+    TargetId::of("mix", which)
+}
+
+/// The slot `by` rows below `slot` in the list of slots, or `None` at its end.
+fn slot_beside(slot: usize, by: i32) -> Option<usize> {
+    let at = SLOT_ORDER.iter().position(|s| *s == slot)?;
+    let at = at.checked_add_signed(by as isize)?;
+    SLOT_ORDER.get(at).copied()
+}
+
+/// The target of a button or a pill. The looks, the slots and the hues have
+/// their own. `ClearSlot` has none, because X on the slot's row does it.
+fn button_target(action: Action) -> Option<MenuTarget> {
+    let side = |by: bool| if by { "next" } else { "previous" };
+    Some(match action {
+        Action::Outfit(by) => {
+            target(TargetId::of("outfit", side(by > 0)), "outfit").click("Change outfit")
+        }
+        Action::Focus(Typing::Rename) => target("rename", "outfit").click("Rename").text(),
+        Action::ShowGear => target("show_gear", "outfit").click("Show gear"),
+        Action::Turn(by) => target(TargetId::of("turn", side(by > 0.0)), "preview").click("Turn"),
+        Action::Weapon => target("weapon", "preview").click("Draw or holster"),
+        Action::Helmet => target("helmet", "preview").click("Show or hide"),
+        Action::CollectedOnly => target("collected_only", "search").click("Filter"),
+        Action::StylePage(by) => {
+            target(TargetId::of("style_page", side(by > 0)), "search").click("Turn page")
+        }
+        Action::From(origin) => {
+            target(TargetId::of("from", format!("{origin:?}")), "origins").click("Filter")
+        }
+        Action::Half(half) => target(TargetId::of("half", half), "tints").click("Choose"),
+        Action::Original => target("original", "tints").click("Use original color"),
+        Action::MatchChest => target("match_chest", "tints").click("Match chest"),
+        Action::HuePage(by) => {
+            target(TargetId::of("hue_page", side(by > 0)), "tints").click("Turn page")
+        }
+        Action::Discard => target("discard", "footer").click("Discard"),
+        Action::Apply => target("apply", "footer").click("Apply"),
+        Action::Slot(_)
+        | Action::ClearSlot(_)
+        | Action::Focus(_)
+        | Action::Style(_)
+        | Action::Hue(_) => return None,
+    })
 }
 
 #[derive(Component)]
@@ -287,7 +349,11 @@ pub(crate) struct Nodes<'w, 's> {
     root_q: Query<
         'w,
         's,
-        (&'static mut Node, &'static mut Visibility, &'static mut GlobalZIndex),
+        (
+            &'static mut Node,
+            &'static mut Visibility,
+            &'static mut GlobalZIndex,
+        ),
         (With<WardrobeDockRoot>, Without<Mark>),
     >,
     buttons: Buttons<'w, 's>,
@@ -311,8 +377,9 @@ pub(crate) struct Nodes<'w, 's> {
 /// What the player's hands do this frame.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Hands<'w, 's> {
-    mouse: Res<'w, ButtonInput<MouseButton>>,
-    wheel: Res<'w, AccumulatedMouseScroll>,
+    hand: MenuHand<'w, 's>,
+    menus: FrameMenus<'w, 's>,
+    time: Res<'w, Time<Real>>,
     typed: MessageReader<'w, 's, KeyboardInput>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
 }
@@ -364,6 +431,7 @@ pub(super) fn update(
     overlay.wardrobe_open = is_open;
     if !is_open {
         hands.typed.clear();
+        hands.menus.clear();
         if let Some(root) = state.root.take() {
             commands.entity(root).despawn();
             if outfits.pending.is_some() {
@@ -423,6 +491,7 @@ pub(super) fn update(
         state.turning = None;
         overlay.wardrobe_typing = false;
         hands.typed.clear();
+        hands.menus.clear();
         return;
     };
     if let Ok((mut node, mut vis, mut z)) = nodes.root_q.get_mut(root) {
@@ -444,25 +513,66 @@ pub(super) fn update(
         .filter(|(i, _)| **i == Interaction::Pressed)
         .map(|(_, a)| *a)
         .collect();
-    let cursor = window.physical_cursor_position();
+    let is_pad = hands.menus.is_pad();
+    for press in hands.menus.presses(WARDROBE_ID) {
+        match press.act {
+            MenuAct::LeaveText => state.typing = Typing::Nothing,
+            MenuAct::Tab(by) => {
+                if let Some(slot) = slot_beside(state.slot, by) {
+                    actions.push(Action::Slot(slot));
+                    // A focus on the list of slots goes along.
+                    let on_slot = |id: &TargetId| id.as_str().starts_with("slot/");
+                    if hands.menus.focused(WARDROBE_ID).is_some_and(on_slot) {
+                        hands.menus.go_to(WARDROBE_ID, slot_id(slot));
+                    }
+                }
+            }
+            MenuAct::Page(by) => actions.push(Action::StylePage(by)),
+            MenuAct::Adjust(dir) => {
+                let which = (0..3).find(|n| Some(mix_id(*n)) == press.target);
+                if let Some(which) = which {
+                    let mix = &mut state.mix[which];
+                    *mix = (*mix + dir.sign() as f32 * MIX_STEP).clamp(0.0, 1.0);
+                    let rgb = hsv_to_rgb(state.mix);
+                    set_tint(state, &mut outfits, Tint::Custom(rgb));
+                }
+            }
+            _ => {}
+        }
+    }
+    // X on a slot's row. The right mouse button does nothing here.
+    if is_pad
+        && hands.hand.just_pressed(MouseButton::Right)
+        && let Some(id) = hands.menus.focused(WARDROBE_ID)
+        && let Some(slot) = SLOT_ORDER.into_iter().find(|s| slot_id(*s) == *id)
+        && outfits
+            .shown_look()
+            .as_ref()
+            .is_some_and(|l| l.stamps[slot].is_some())
+    {
+        actions.push(Action::ClearSlot(slot));
+    }
+    let cursor = hands.hand.cursor_physical();
     let over = |(node, at): (&ComputedNode, &UiGlobalTransform)| {
         cursor.is_some_and(|c| node.contains_point(*at, c))
     };
     let over_viewport = nodes.viewport.single().is_ok_and(over);
     let over_grid = nodes.grid.single().is_ok_and(over);
-    if hands.mouse.just_pressed(MouseButton::Left) {
+    if hands.hand.just_pressed(MouseButton::Left) {
         if over_viewport {
             state.turning = cursor;
         }
         // A click beside the text box leaves it.
-        if !actions.iter().any(|a| matches!(a, Action::Focus(_))) {
+        if !actions.iter().any(|a| matches!(a, Action::Focus(_))) && !hands.menus.keyboard_open() {
             state.typing = Typing::Nothing;
         }
     }
-    if !hands.mouse.pressed(MouseButton::Left) {
+    if !hands.hand.pressed(MouseButton::Left) {
         state.turning = None;
     }
-    let notches = hands.wheel.delta.y;
+    let notches = hands.hand.scroll().delta.y;
+    let stick = hands.hand.stick();
+    let seconds = hands.time.delta_secs().min(0.1);
     if let Some(room) = room.as_deref_mut() {
         if let (Some(from), Some(to)) = (state.turning, cursor)
             && from != to
@@ -472,6 +582,13 @@ pub(super) fn update(
         }
         if over_viewport && notches != 0.0 {
             room.scroll_zoom(notches.signum());
+        }
+        // The right stick turns the character, or zooms in and out. The
+        // larger tilt counts, so a turn does not zoom a little as well.
+        if stick != Vec2::ZERO && stick.x.abs() > stick.y.abs() {
+            room.rotate(stick.x * TURN_SPEED * seconds);
+        } else if stick != Vec2::ZERO {
+            room.scroll_zoom(stick.y * ZOOM_SPEED * seconds);
         }
     }
     if over_grid && notches != 0.0 {
@@ -595,7 +712,7 @@ pub(super) fn update(
 
     // The sliders: the mark follows the mouse, and the piece takes the
     // colour when the button comes up.
-    if hands.mouse.just_pressed(MouseButton::Left) {
+    if hands.hand.just_pressed(MouseButton::Left) {
         state.sliding = nodes
             .sliders
             .iter()
@@ -621,7 +738,7 @@ pub(super) fn update(
         for mut text in &mut nodes.text {
             text.0 = hex(rgb);
         }
-        if !hands.mouse.pressed(MouseButton::Left) {
+        if !hands.hand.pressed(MouseButton::Left) {
             state.sliding = None;
             set_tint(state, &mut outfits, Tint::Custom(rgb));
         }
@@ -633,6 +750,14 @@ pub(super) fn update(
         state.mix = rgb_to_hsv(rgb);
     }
     overlay.wardrobe_typing = state.typing != Typing::Nothing;
+
+    let traits = WindowTraits {
+        page: None,
+        own_stick: true,
+        has_tabs: true,
+        has_pages: true,
+    };
+    hands.menus.set_traits(WARDROBE_ID, traits);
 
     // --- What it lists ---
     let origin = super::inventory_ui::origin();
@@ -914,6 +1039,9 @@ impl View<'_> {
         ));
         if on {
             made.insert((Button, action, ui_theme::button_gradient(kind)));
+            if let Some(target) = button_target(action) {
+                made.insert(target);
+            }
             match kind {
                 ButtonKind::Primary => {
                     made.insert(ui_theme::active_pill_shadow());
@@ -946,6 +1074,9 @@ impl View<'_> {
             BackgroundColor(bg),
             BorderColor::all(border),
         ));
+        if let Some(target) = button_target(action) {
+            made.insert(target);
+        }
         if active {
             made.insert((
                 ui_theme::pill_active_gradient(),
@@ -1002,9 +1133,14 @@ impl View<'_> {
     fn text_box(&self, to: &mut Parent, typing: Typing, text: &str, hint: &str) {
         let on = self.state.typing == typing;
         let (bg, border) = ui_theme::input_colors(on);
+        let (id, list) = match typing {
+            Typing::Rename => ("name", "outfit"),
+            _ => ("search", "search"),
+        };
         to.spawn((
             Button,
             Action::Focus(typing),
+            target(id, list).click("Type").text(),
             Node {
                 flex_grow: 1.0,
                 min_width: self.px(120.0),
@@ -1083,9 +1219,17 @@ impl View<'_> {
                 (None, None) => ("Empty".into(), ui_theme::TEXT_MUTED),
             };
             let picked = self.state.slot == slot;
+            let mut on_row = target(slot_id(slot), "slots").click("Choose slot");
+            if picked {
+                on_row = on_row.first();
+            }
+            if stamp.is_some() {
+                on_row = on_row.second("Clear style");
+            }
             let mut row_cmd = to.spawn((
                 Button,
                 Action::Slot(slot),
+                on_row,
                 Node {
                     width: Val::Percent(100.0),
                     padding: UiRect::axes(self.px(8.0), self.px(5.0)),
@@ -1324,6 +1468,7 @@ impl View<'_> {
                 let mut tile_cmd = grid.spawn((
                     Button,
                     Action::Style(i),
+                    target(TargetId::of("style", &style.key), "styles").click("Wear"),
                     Node {
                         aspect_ratio: Some(1.0),
                         height: Val::Percent(100.0),
@@ -1445,6 +1590,7 @@ impl View<'_> {
                 grid.spawn((
                     Button,
                     Action::Hue(hue.id),
+                    target(TargetId::of("hue", hue.id), "hues").click("Use color"),
                     Node {
                         height: self.px(19.0),
                         border: UiRect::all(Val::Px(if on { 2.0 } else { 1.0 })),
@@ -1523,6 +1669,7 @@ impl View<'_> {
             r.spawn((
                 Interaction::default(),
                 Slider(which),
+                target(mix_id(which), "mix").adjust(Axis::Across),
                 Node {
                     flex_grow: 1.0,
                     height: self.px(12.0),
@@ -1730,5 +1877,100 @@ mod tests {
         want.slot = 7;
         want.weapon = Some(WeaponClass::BlasterRifle);
         assert_eq!(listed(&styles, &want, |_| true), (vec![2], (1, 1)));
+    }
+
+    #[test]
+    fn the_bumpers_go_along_the_list_of_slots() {
+        // The list shows the chest below the head.
+        assert_eq!(slot_beside(0, 1), Some(6));
+        assert_eq!(slot_beside(6, -1), Some(0));
+        assert_eq!(slot_beside(0, -1), None);
+        assert_eq!(slot_beside(8, 1), None);
+    }
+
+    #[test]
+    fn the_dpad_reaches_every_part_of_the_window() {
+        use super::super::window_frame::pad_tests::{assert_all_reached, laid_out};
+
+        let mut text = "left_out\t0\n".to_string();
+        for n in 1..=45 {
+            text +=
+                &format!("style\t64\tchest:{n}\nfrom\t{n}\t2\t\t\titm.robe_{n}\ti\tRobe {n:02}\n");
+        }
+        text += "end\n";
+        let hues = (0..90)
+            .map(|id| swtor_world::wardrobe::Hue {
+                id,
+                name: format!("garmenthue_{id}"),
+                rgb: [id as u8; 3],
+            })
+            .collect();
+        let styles = Styles {
+            wardrobe: Wardrobe::from_text(&text).unwrap(),
+            hues,
+        };
+        let mut outfits = Outfits::default();
+        outfits.unlocked = outfits.unlocked.max(1);
+        outfits.activate(1);
+        outfits.set_style(
+            6,
+            Some(Stamp {
+                record: "itm.robe_1".into(),
+                name: "Robe 01".into(),
+                icon: String::new(),
+                quality: 2,
+            }),
+            false,
+        );
+        let inventory = PlayerInventory::default();
+        let collection = Collection::default();
+        // The chest with its colours, on the middle page of both lists where
+        // there is one. A weapon has no colours.
+        for (slot, page, typing) in [
+            (6, 0, Typing::Nothing),
+            (6, 1, Typing::Rename),
+            (6, 2, Typing::Search),
+            (7, 0, Typing::Nothing),
+        ] {
+            let want = Listed { slot, ..default() };
+            let (list, counts) = listed(&styles, &want, |_| true);
+            let state = WardrobeState {
+                slot,
+                style_page: page,
+                hue_page: page.min(1),
+                typing,
+                list,
+                counts,
+                listed: Some(want),
+                ..default()
+            };
+            let view = View {
+                state: &state,
+                styles: Some(&styles),
+                collection: &collection,
+                outfits: &outfits,
+                inventory: &inventory,
+                credits: 1_000_000,
+                cost: 0,
+                all: true,
+                room: None,
+                scale: 1.0,
+                font: None,
+            };
+            let parts = laid_out(UVec2::new(1300, 740), |commands| {
+                commands
+                    .spawn(Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    })
+                    .with_children(|root| view.draw(root));
+            });
+            let name = format!("slot {slot}, page {page}");
+            let start = assert_all_reached(&name, WARDROBE_ID, &parts);
+            assert_eq!(start, Some(slot_id(slot)), "{name}");
+        }
     }
 }
