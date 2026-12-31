@@ -314,6 +314,7 @@ fn read_talk(
                 kind: swtor_world::spawners::SpawnerKind::Creature,
                 encounter: None,
                 encounter_instance: None,
+                idle: None,
                 position: [0.0; 3],
                 rotation: fmt_swtor::math::Quat::IDENTITY,
             };

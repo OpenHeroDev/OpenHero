@@ -6583,7 +6583,7 @@ pub fn step(
                     && u.brain
                         .as_ref()
                         .and_then(|b| b.patrol.as_ref())
-                        .is_some_and(|p| p.walk_speed < u.speed);
+                        .is_some_and(|p| p.walk_speed < sim::ai::PATROL_RUN_SPEED.min(u.speed));
                 let feet = area_to_bevy(fw.motion.feet);
                 u.position = viewer::from_bevy(feet).map(|x| x.round() as i32);
             }
@@ -8679,6 +8679,7 @@ mod respawn_tests {
                 slot: "B".into(),
             }),
             encounter_instance: Some(900),
+            idle: None,
             position: [80.0, 0.0, 0.0],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };
@@ -8696,6 +8697,7 @@ mod respawn_tests {
         pe.encounter_groups.insert(800, 7);
         let other_instance = viewer::model::Spawner {
             encounter_instance: Some(901),
+            idle: None,
             ..pending_spawner.clone()
         };
         assert!(!encounter_has_remaining_members(

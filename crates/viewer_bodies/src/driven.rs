@@ -105,7 +105,7 @@ impl Loaded {
     }
 }
 
-fn events_between(events: &[(u32, f32)], prev: f32, now: f32, looped: bool) -> Vec<u32> {
+pub(crate) fn events_between(events: &[(u32, f32)], prev: f32, now: f32, looped: bool) -> Vec<u32> {
     let wrapped = looped && now < prev;
     events
         .iter()
@@ -145,7 +145,7 @@ impl ClipFacts {
         Some(Self::with_library(install, path, length))
     }
 
-    fn with_library(install: &tor_vfs::Install, path: &str, length: f32) -> Self {
+    pub(crate) fn with_library(install: &tor_vfs::Install, path: &str, length: f32) -> Self {
         let library = path
             .rsplit_once('/')
             .and_then(|(folder, file)| Some((swtor_world::clips::library(install, folder)?, file)));
@@ -2518,6 +2518,21 @@ impl Driven {
                     || p.ik.aim_pitch.abs() > 1e-4
                     || p.facial.intensity > 1e-3
             })
+    }
+
+    /// Whether the body fights, acts, reacts or is down, so that it cannot
+    /// keep an idle the area gave it.
+    pub fn is_acting(&self) -> bool {
+        self.activating
+            || self.action.is_active()
+            || self.overlay.is_some()
+            || self.driver.dead()
+            || self.driver.stunned()
+            || matches!(self.driver.stance(), Stance::Combat(_))
+            || self
+                .pose
+                .as_ref()
+                .is_some_and(|p| p.full.is_some() || p.upper.is_some() || p.ragdoll.is_some())
     }
 
     /// Starts loading the clips of the abilities in `bar`. It does the work

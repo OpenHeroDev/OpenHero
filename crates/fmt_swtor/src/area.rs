@@ -122,6 +122,8 @@ pub const POSITION: u32 = 0x4f77_e269;
 pub const SCALE: u32 = 0xb181_622a;
 pub const ROTATION: u32 = 0x8c64_af1e;
 pub const PARENT: u32 = 0x4086_5e7f;
+/// The idle package a placed spawner gives its NPC.
+pub const IDLE: u32 = 0x8ea2_a60b;
 /// A cover point's kind: a group of 1 for automatic, 2 for
 /// manual and 3 for an exclusion.
 pub const COVER_TYPE: u32 = 0x9b6d_63d9;
@@ -672,6 +674,13 @@ impl Instance {
     pub fn parent(&self) -> Option<u64> {
         self.props.iter().find_map(|(p, v)| match v {
             Prop::Long(id) if *p == PARENT => Some(*id),
+            _ => None,
+        })
+    }
+    /// The idle package name of a placed spawner, when it gives one.
+    pub fn idle(&self) -> Option<&str> {
+        self.props.iter().find_map(|(p, v)| match v {
+            Prop::Str(name) if *p == IDLE && !name.trim().is_empty() => Some(name.trim()),
             _ => None,
         })
     }

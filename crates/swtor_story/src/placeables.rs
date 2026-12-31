@@ -1882,6 +1882,7 @@ mod tests {
             kind: SpawnerKind::Placeable,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: at,
             rotation: placement_turn([0.0, yaw, 0.0]),
         }

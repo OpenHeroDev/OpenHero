@@ -18,7 +18,9 @@ pub mod dismember;
 pub mod driven;
 pub mod fx;
 pub mod held_hits;
+pub mod idle_effects;
 pub mod jolt;
+pub mod placed_idle;
 
 use bevy::prelude::*;
 use play::EntityId;
@@ -62,6 +64,9 @@ impl Plugin for BodiesPlugin {
             .init_resource::<fx::ActionFxQueue>()
             .init_resource::<ClipClock>()
             .init_resource::<GestureCache>()
+            .init_resource::<placed_idle::IdleClips>()
+            .init_resource::<idle_effects::RestingNpcs>()
+            .init_resource::<idle_effects::IdleEffects>()
             .add_systems(
                 Update,
                 (
@@ -70,6 +75,13 @@ impl Plugin for BodiesPlugin {
                         .chain()
                         .before(animate_skinned_bodies),
                     attach_drivers.before(animate_skinned_bodies),
+                    (
+                        placed_idle::play_placed_idles,
+                        placed_idle::hold_idle_weapons,
+                        idle_effects::play_idle_effects,
+                    )
+                        .chain()
+                        .before(animate_skinned_bodies),
                     attach_test_face
                         .run_if(resource_exists::<TestFaceLine>)
                         .before(animate_skinned_bodies),
@@ -2698,6 +2710,7 @@ fn attach_outfit_inner(
         aim: 0.0,
         cutscene_anim: CutsceneAnim::default(),
         weapon: melee_kind.or(ranged_kind),
+        ranged_weapon: ranged_kind,
         weapon_color: body_weapon_color,
         melee_sound_type: None,
         melee_offhand_sound_type: None,
@@ -6266,6 +6279,9 @@ impl ActiveGesture {
 #[derive(Default)]
 pub struct CutsceneAnim {
     pub posture: Option<ActiveGesture>,
+    /// The posture is the idle the area gives the NPC ([`placed_idle`]). A
+    /// scene may replace it, and a fight ends it.
+    pub placed_idle: bool,
     pub gesture: Option<ActiveGesture>,
     pub outgoing: Option<ActiveGesture>,
     pub queue: std::collections::VecDeque<ActiveGesture>,
@@ -6355,6 +6371,7 @@ impl CutsceneAnim {
     pub fn clear(&mut self) {
         self.controls.clear();
         self.posture = None;
+        self.placed_idle = false;
         self.gesture = None;
         self.outgoing = None;
         self.queue.clear();
@@ -6377,11 +6394,35 @@ impl CutsceneAnim {
             next.weight = 1.0;
         }
         self.posture = Some(next);
+        self.placed_idle = false;
+    }
+
+    /// Loops the area's idle for the NPC from `start` seconds into the clip,
+    /// as a posture that scenes may replace.
+    pub fn set_placed_idle(
+        &mut self,
+        clip: std::sync::Arc<fmt_swtor::jba::Jba>,
+        bone_map: Vec<Option<usize>>,
+        snap: bool,
+        start: f32,
+    ) {
+        let play = swtor_story::cutscene::Playback {
+            start,
+            ..Default::default()
+        };
+        self.set_posture(clip, bone_map, snap, &play);
+        self.placed_idle = true;
+    }
+
+    /// Whether a scene, a seat or a ride holds the posture.
+    pub fn has_own_posture(&self) -> bool {
+        self.posture.is_some() && !self.placed_idle
     }
 
     /// Returns the body to its own standing pose, fading the held posture out
     /// over the snapshot so the actor does not pop upright.
     pub fn clear_posture(&mut self) {
+        self.placed_idle = false;
         if self.posture.take().is_some() {
             self.capture = true;
         }
@@ -6560,6 +6601,8 @@ pub struct SkinnedBody {
     /// The weapon the body fights with: its melee weapon if it has one, else
     /// its gun.
     pub weapon: Option<swtor_world::clipset::Weapon>,
+    /// The gun the body carries, also when it fights with a melee weapon.
+    pub ranged_weapon: Option<swtor_world::clipset::Weapon>,
     /// The equipped weapon's `WeaponColor` bucket (`red`..`white`), if any.
     pub weapon_color: Option<String>,
     /// GOM `itmSoundType` for the mainhand melee weapon.
@@ -10946,6 +10989,19 @@ pub fn decode_gesture_clip_off_thread(
     skeleton: &fmt_swtor::gr2::Model,
     action: &str,
 ) -> Option<(std::sync::Arc<fmt_swtor::jba::Jba>, Vec<Option<usize>>)> {
+    decode_gesture_clip_at(install, folder, skeleton, action).map(|(_, clip)| clip)
+}
+
+/// As [`decode_gesture_clip_off_thread`], with the path of the clip's file.
+fn decode_gesture_clip_at(
+    install: &tor_vfs::Install,
+    folder: &str,
+    skeleton: &fmt_swtor::gr2::Model,
+    action: &str,
+) -> Option<(
+    String,
+    (std::sync::Arc<fmt_swtor::jba::Jba>, Vec<Option<usize>>),
+)> {
     if folder.is_empty() || action.trim().is_empty() {
         return None;
     }
@@ -10998,7 +11054,7 @@ pub fn decode_gesture_clip_off_thread(
         }
         swap_placeable_rest(install, library.as_deref(), &mut clip, skeleton, &bone_map);
         if bone_map.iter().any(Option::is_some) {
-            return Some((std::sync::Arc::new(clip), bone_map));
+            return Some((path.to_string(), (std::sync::Arc::new(clip), bone_map)));
         }
     }
     None
@@ -11759,6 +11815,7 @@ pub fn saber_blades(
         Option<&Visibility>,
         Has<DrawnForShow>,
         &GlobalTransform,
+        Option<&placed_idle::IdleWeapon>,
     )>,
     mut anchors: BladeAnchors,
 ) {
@@ -11766,14 +11823,15 @@ pub fn saber_blades(
         return;
     }
     let files = install.as_ref().map(|i| (&*i.0, fx::hue_table(&i.0)));
-    for (body, fx_id, d, shown, for_show, xf) in &bodies {
+    for (body, fx_id, d, shown, for_show, xf, idle) in &bodies {
         drive_blades(
             &mut commands,
             files,
             combat_sounds.as_deref_mut(),
             &mut anchors,
             body,
-            driven_saber_lit(d.driver.stance(), d.driver.dead(), for_show),
+            idle.is_some_and(|w| w.held())
+                || driven_saber_lit(d.driver.stance(), d.driver.dead(), for_show),
             for_show,
             matches!(shown, Some(Visibility::Hidden)),
             fx_id.map_or(EntityId(0), |f| f.0),
@@ -11796,7 +11854,12 @@ pub fn stow_weapons(
     mut commands: Commands,
     time: Res<Time>,
     game: Res<Game>,
-    mut bodies: Query<(&mut SkinnedBody, &driven::Driven, Has<DrawnForShow>)>,
+    mut bodies: Query<(
+        &mut SkinnedBody,
+        &driven::Driven,
+        Has<DrawnForShow>,
+        Option<&placed_idle::IdleWeapon>,
+    )>,
 ) {
     static STOW_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if game.talk.is_some()
@@ -11804,11 +11867,12 @@ pub fn stow_weapons(
     {
         return;
     }
-    for (mut body, d, shown) in &mut bodies {
+    for (mut body, d, shown, idle) in &mut bodies {
         if body.weapon_homes.is_empty() {
             continue;
         }
         let in_hand = shown
+            || idle.is_some_and(|w| w.held())
             || (matches!(d.driver.stance(), swtor_world::clipset::Stance::Combat(_))
                 && !d.driver.dead());
         let want_stowed = !in_hand;
@@ -11835,7 +11899,8 @@ pub fn stow_weapons(
 /// not fight keeps its weapon on its hip or back, and in a conversation every
 /// actor does unless the scene's `Equip Weapon` draws it
 /// ([`SkinnedBody::weapon_drawn`], which a scene starts false). A saber
-/// lights only in hand. Derrin Weller greeted the Knight with a lit saber.
+/// lights only in hand. An idle the area gives an NPC can hold the weapon too
+/// ([`placed_idle::IdleWeapon`]). Derrin Weller greeted the Knight with a lit saber.
 ///
 /// A hidden actor has no blade. The scene can hide an actor or only its
 /// weapon, and the blade comes back when both are shown.
@@ -11851,16 +11916,17 @@ pub fn holster_weapons(
         &Visibility,
         Has<DrawnForShow>,
         &GlobalTransform,
+        Option<&placed_idle::IdleWeapon>,
     )>,
     mut anchors: BladeAnchors,
 ) {
     let talking = game.talk.is_some();
     let files = install.as_ref().map(|i| (&*i.0, fx::hue_table(&i.0)));
-    for (mut body, fx_id, fights, shown, for_show, xf) in &mut bodies {
+    for (mut body, fx_id, fights, shown, for_show, xf, idle) in &mut bodies {
         if !holster_owns_body(fights, talking) {
             continue;
         }
-        let in_hand = for_show || (talking && body.weapon_drawn);
+        let in_hand = for_show || idle.is_some_and(|w| w.held()) || (talking && body.weapon_drawn);
         let want_stowed = !in_hand;
         if !body.weapon_homes.is_empty() && want_stowed != body.stowed {
             for (piece, hand, socket) in body.weapon_homes.clone() {
@@ -13572,6 +13638,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,
@@ -13820,6 +13887,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [0.0, 0.0, 0.0],
             rotation: JQuat::IDENTITY,
         };
@@ -13830,6 +13898,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [10.0, 0.0, 0.0],
             rotation: JQuat::IDENTITY,
         };
@@ -14403,6 +14472,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [0.0, 0.0, 0.0],
             rotation: JQuat::IDENTITY,
         };
@@ -14589,6 +14659,7 @@ mod m1_tests {
                 kind: SpawnerKind::Creature,
                 encounter: None,
                 encounter_instance: None,
+                idle: None,
                 position: [0.0, 0.0, 0.0],
                 rotation: JQuat::IDENTITY,
             };
@@ -15533,6 +15604,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,
@@ -15983,6 +16055,7 @@ mod m1_tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(
             (
+                placed_idle::hold_idle_weapons,
                 keep_scene_weapons,
                 saber_blades,
                 stow_weapons,
@@ -16097,6 +16170,128 @@ mod m1_tests {
             .iter()
             .map(|event| event.start_loop.is_some())
             .collect()
+    }
+
+    fn idle_clip() -> std::sync::Arc<fmt_swtor::jba::Jba> {
+        std::sync::Arc::new(fmt_swtor::jba::Jba {
+            length: 4.0,
+            fps: 30.0,
+            frames: 121,
+            bones: vec![],
+            root_motion: Default::default(),
+        })
+    }
+
+    #[test]
+    fn an_idle_holds_its_weapon_until_it_ends() {
+        use swtor_world::idles::IdleWeaponKind;
+        let (mut world, mut schedule) = weapon_world();
+        let [npc, anchor, hand, hip] = dress_saber_actor(&mut world, "guard", 7);
+        world
+            .entity_mut(npc)
+            .insert(placed_idle::IdleWeapon::new(IdleWeaponKind::Melee));
+        // Without the clip the saber stays on the hip.
+        schedule.run(&mut world);
+        assert_eq!(world.get::<ChildOf>(anchor).unwrap().parent(), hip);
+
+        let idle = |world: &mut World| {
+            let mut body = world.get_mut::<SkinnedBody>(npc).unwrap();
+            body.cutscene_anim
+                .set_placed_idle(idle_clip(), vec![], true, 0.0);
+        };
+        idle(&mut world);
+        schedule.run(&mut world);
+        assert_eq!(world.get::<ChildOf>(anchor).unwrap().parent(), hand);
+        assert!(blade_lit(&world, anchor));
+        // An idle that goes on through a conversation keeps it.
+        set_talk(&mut world, Some("cnv.intro"));
+        schedule.run(&mut world);
+        assert!(blade_lit(&world, anchor));
+
+        let mut body = world.get_mut::<SkinnedBody>(npc).unwrap();
+        body.cutscene_anim.clear_posture();
+        schedule.run(&mut world);
+        assert_eq!(world.get::<ChildOf>(anchor).unwrap().parent(), hip);
+        assert!(!blade_lit(&world, anchor));
+    }
+
+    #[test]
+    fn an_npc_that_notices_a_foe_keeps_its_idles_weapon_until_it_fights() {
+        use swtor_world::clipset::{Stance, Weapon};
+        use swtor_world::idles::IdleWeaponKind;
+        let (mut world, mut schedule) = weapon_world();
+        let [npc, saber, hand, _] = dress_saber_actor(&mut world, "guard", 7);
+        let set = world.get::<SkinnedBody>(npc).unwrap().set.clone();
+        let id = EntityId(7);
+        let mut unit = sim::Unit::new(id, 100, [0; 3], true);
+        unit.target = Some(PLAYER);
+        world.resource_mut::<Game>().world.units.push(unit);
+        world.entity_mut(npc).insert((
+            Body(id),
+            placed_idle::IdleWeapon::new(IdleWeaponKind::Melee),
+            driven::Driven::new_for_test(&set, Weapon::Saber, 7),
+        ));
+        let held = |world: &World| {
+            let idle = world.get::<placed_idle::IdleWeapon>(npc).unwrap();
+            idle.held()
+        };
+        // It holds nothing for a fight when it was not in its idle.
+        schedule.run(&mut world);
+        assert!(!held(&world));
+
+        let mut body = world.get_mut::<SkinnedBody>(npc).unwrap();
+        body.cutscene_anim
+            .set_placed_idle(idle_clip(), vec![], true, 0.0);
+        schedule.run(&mut world);
+        let mut body = world.get_mut::<SkinnedBody>(npc).unwrap();
+        body.cutscene_anim.clear_posture();
+        schedule.run(&mut world);
+        assert!(held(&world));
+        assert_eq!(world.get::<ChildOf>(saber).unwrap().parent(), hand);
+
+        // The foe is gone before the first blow.
+        world
+            .resource_mut::<Game>()
+            .world
+            .units
+            .last_mut()
+            .unwrap()
+            .target = None;
+        schedule.run(&mut world);
+        assert!(!held(&world));
+        let driver = &world.get::<driven::Driven>(npc).unwrap().driver;
+        assert_eq!(driver.stance(), Stance::Normal);
+    }
+
+    #[test]
+    fn an_idle_with_the_gun_hides_the_saber_of_a_body_with_both() {
+        use swtor_world::idles::IdleWeaponKind;
+        let (mut world, mut schedule) = weapon_world();
+        let [npc, saber, ..] = dress_saber_actor(&mut world, "guard", 7);
+        let gun = world.spawn((Visibility::Hidden, ChildOf(npc))).id();
+        world
+            .entity_mut(npc)
+            .insert(placed_idle::IdleWeapon::new(IdleWeaponKind::Ranged));
+        let mut body = world.get_mut::<SkinnedBody>(npc).unwrap();
+        body.ranged_pieces = vec![gun];
+        body.cutscene_anim
+            .set_placed_idle(idle_clip(), vec![], true, 0.0);
+        let seen = |world: &World| {
+            [saber, gun].map(|p| world.get::<Visibility>(p) != Some(&Visibility::Hidden))
+        };
+        schedule.run(&mut world);
+        assert_eq!(seen(&world), [false, true]);
+        assert!(!blade_lit(&world, saber));
+        // The end of a conversation shows the saber again.
+        world.entity_mut(saber).insert(Visibility::Inherited);
+        world.entity_mut(gun).insert(Visibility::Hidden);
+        schedule.run(&mut world);
+        assert_eq!(seen(&world), [false, true]);
+
+        let mut body = world.get_mut::<SkinnedBody>(npc).unwrap();
+        body.cutscene_anim.clear_posture();
+        schedule.run(&mut world);
+        assert_eq!(seen(&world), [true, false]);
     }
 
     #[test]
@@ -16360,6 +16555,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,
@@ -16703,6 +16899,7 @@ mod m1_tests {
                         weapon_color: None,
                         muzzle: None,
                         weapon_attachments: vec![],
+                        ranged_weapon: None,
                         weapon_homes: vec![],
                         stowed: false,
                         stow_wait: 0.0,
@@ -16970,6 +17167,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,
@@ -17045,6 +17243,7 @@ mod m1_tests {
             weapon_color: None,
             muzzle: None,
             weapon_attachments: vec![],
+            ranged_weapon: None,
             weapon_homes: vec![],
             stowed: false,
             stow_wait: 0.0,
@@ -17401,6 +17600,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: encounter.clone(),
             encounter_instance: Some(1),
+            idle: None,
             position: [0.0, 0.0, 0.0],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };
@@ -17429,6 +17629,7 @@ mod m1_tests {
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [10.0, 0.0, 0.0],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         };
@@ -17807,6 +18008,7 @@ mod m1_tests {
                     weapon_color: None,
                     muzzle: None,
                     weapon_attachments: vec![],
+                    ranged_weapon: None,
                     weapon_homes: vec![],
                     stowed: false,
                     stow_wait: 0.0,

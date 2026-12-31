@@ -1338,6 +1338,7 @@ mod tests {
             ranged_offhand_sound_type: None,
             muzzle: None,
             weapon_attachments: Vec::new(),
+            ranged_weapon: None,
             weapon_homes: Vec::new(),
             stowed: true,
             stow_wait: 0.0,

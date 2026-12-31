@@ -81,6 +81,7 @@ fn lookup_spawner_meta(
         kind: SpawnerKind::Creature,
         encounter: None,
         encounter_instance: None,
+        idle: None,
         position: [0.0; 3],
         rotation: Default::default(),
     };

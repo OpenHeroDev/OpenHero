@@ -109,6 +109,8 @@ pub struct PrototypeCatalog {
         std::sync::OnceLock<HashMap<String, fmt_swtor::gom::outfits::WeaponAppearanceEntry>>,
     /// The NPC records' own rules by record name, each read at its first use.
     npc_extras: std::sync::Mutex<HashMap<String, Arc<NpcExtra>>>,
+    /// The idle packages, read at their first use.
+    idles: std::sync::OnceLock<crate::idles::IdleTable>,
 }
 
 /// Where one field record sits inside its bucket: the bucket entry hash, the
@@ -533,6 +535,7 @@ impl PrototypeCatalog {
             bucket_cache: std::sync::Mutex::new(BucketCache::default()),
             weapon_rows: std::sync::OnceLock::new(),
             npc_extras: std::sync::Mutex::default(),
+            idles: std::sync::OnceLock::new(),
         }
     }
 
@@ -757,6 +760,23 @@ impl PrototypeCatalog {
             known.insert(record.to_string(), Arc::clone(&extra));
         }
         Some(extra)
+    }
+
+    /// The idle package the NPC at `spawner` plays while nothing else asks
+    /// for its body (see [`crate::idles`]).
+    pub fn idle_for_spawner(
+        &self,
+        install: &tor_vfs::Install,
+        spawner: &Spawner,
+    ) -> Option<crate::idles::IdlePackage> {
+        let source = InstallSource {
+            catalog: self,
+            install,
+        };
+        self.idles
+            .get_or_init(|| crate::idles::IdleTable::read(&source))
+            .for_spawner(&source, spawner)
+            .cloned()
     }
 
     /// The codex entry carried by the NPC at a spawner, by its record's name.
@@ -1940,6 +1960,7 @@ mod tests {
             kind,
             encounter,
             encounter_instance: None,
+            idle: None,
             position: [0.0; 3],
             rotation: Quat::IDENTITY,
         }

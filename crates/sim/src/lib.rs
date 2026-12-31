@@ -1939,7 +1939,7 @@ struct WorldScratch {
     reaction_auras: Vec<aura::Aura>,
     reaction_targets: Vec<EntityId>,
     aggro_grid: ai::AggroGrid,
-    tier_candidates: Vec<(AbilityId, u32)>,
+    tier_candidates: Vec<(AbilityId, i64, u32)>,
 }
 
 /// Default non-lethal HP floor percentage for staged NPC-vs-NPC combat.
@@ -3479,6 +3479,7 @@ impl World {
                 b.ready_at = 0;
                 b.last_attack_at = 0;
                 b.next_los_check = 0;
+                b.next_chance_roll = 0;
                 b.cached_los_target = None;
                 b.cached_los_blocked = false;
                 b.cached_flank_deg = None;

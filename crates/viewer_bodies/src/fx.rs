@@ -106,7 +106,18 @@ pub fn spawn_actor_fx(
     fx: swtor_combat_data::fx::ResolvedFx,
     actor: EntityId,
 ) -> Entity {
-    spawn_actor_fx_at_inner(commands, fx, actor, None, false)
+    spawn_actor_fx_at_inner(commands, Arc::new(fx), actor, None, false)
+}
+
+/// As [`spawn_actor_fx`], or [`spawn_actor_fx_at`] with a `target`, for an
+/// effect that is started many times.
+pub fn spawn_shared_actor_fx(
+    commands: &mut Commands,
+    fx: Arc<swtor_combat_data::fx::ResolvedFx>,
+    actor: EntityId,
+    target: Option<EntityId>,
+) -> Entity {
+    spawn_actor_fx_at_inner(commands, fx, actor, target, false)
 }
 
 /// Starts an effect a room places, on the marker that stands for it: turned
@@ -116,7 +127,7 @@ pub fn spawn_room_fx(
     fx: swtor_combat_data::fx::ResolvedFx,
     marker: EntityId,
 ) -> Entity {
-    spawn_actor_fx_at_inner(commands, fx, marker, None, true)
+    spawn_actor_fx_at_inner(commands, Arc::new(fx), marker, None, true)
 }
 
 /// Starts an effect on an actor aimed at `target` (another [`FxId`]).
@@ -126,19 +137,19 @@ pub fn spawn_actor_fx_at(
     actor: EntityId,
     target: EntityId,
 ) -> Entity {
-    spawn_actor_fx_at_inner(commands, fx, actor, Some(target), false)
+    spawn_actor_fx_at_inner(commands, Arc::new(fx), actor, Some(target), false)
 }
 
 fn spawn_actor_fx_at_inner(
     commands: &mut Commands,
-    fx: swtor_combat_data::fx::ResolvedFx,
+    fx: Arc<swtor_combat_data::fx::ResolvedFx>,
     actor: EntityId,
     target: Option<EntityId>,
     takes_caster_scale: bool,
 ) -> Entity {
     commands
         .spawn(PendingFxSpawn {
-            spec: Arc::new(fx),
+            spec: fx,
             caster: actor,
             target,
             ability: AbilityId(0),

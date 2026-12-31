@@ -2715,6 +2715,12 @@ pub const NPC_AGGRESSIVE: u64 = 0x4000_0008_2cfb_e217;
 pub const NPC_SCALE_ADJUSTMENT: u64 = 0x4000_0008_2de6_de5a;
 pub const NPC_SPECIE_SCALE: u64 = 0x4000_000b_c1a9_60b7;
 pub const NPC_IDLE_ANIMATION_CLASS: u64 = 0x4000_0005_14be_c135;
+pub const NPC_IDLE_PACKAGE_SPEC: u64 = 0x4000_0008_7e55_1418;
+pub const NPC_IDLE_PACKAGE_ANIM: u64 = 0x4000_0008_7e55_1419;
+pub const NPC_IDLE_PACKAGE_EPP: u64 = 0x4000_0008_7e55_141a;
+pub const NPC_IDLE_PACKAGE_WEAPON_MODE: u64 = 0x4000_0008_7e55_141b;
+pub const NPC_IDLE_PACKAGE_MAP: u64 = 0x4000_0008_7e55_141d;
+pub const NPC_LIST_SPAWNER_IDLE_ANIMATIONS: u64 = 0x4000_0040_727d_7742;
 pub const NPC_VENDOR_PACKAGES: u64 = 0x4000_0003_7c4d_e713;
 pub const NPC_VENDOR_REPAIR: u64 = 0x4000_0003_9e3b_34a7;
 pub const NPC_LOOT_PACKAGES: u64 = 0x4000_0042_956d_8c70;
@@ -4891,6 +4897,11 @@ pub struct AggroPackageSpec {
 }
 
 /// Measured `pkg.aggro.npc.*` packages (`1` world unit = `10.0 m`).
+///
+/// None has a friend radius. The captures hold only the farthest NPC that
+/// joined within three seconds (94 m for `exterior`), and do not tell
+/// members of the same encounter from strangers, so that number is no call
+/// radius. Enemies of one encounter pull together through their link instead.
 pub fn aggro_package_spec(aggro_package: &str) -> Option<AggroPackageSpec> {
     let suffix = aggro_package.strip_prefix("pkg.aggro.")?;
     if suffix.contains("no_aggro") || suffix == "player" || suffix == "companion" {
@@ -4900,13 +4911,13 @@ pub fn aggro_package_spec(aggro_package: &str) -> Option<AggroPackageSpec> {
         "npc.exterior" => {
             return Some(AggroPackageSpec {
                 radius_metres: 13.04,
-                friend_radius_metres: Some(94.22),
+                friend_radius_metres: None,
             });
         }
         "npc.exterior_high_baf" => {
             return Some(AggroPackageSpec {
                 radius_metres: 13.55,
-                friend_radius_metres: Some(81.57),
+                friend_radius_metres: None,
             });
         }
         // The emulator measured 51.19 m here, from 19 pulls. That is four
@@ -4921,7 +4932,7 @@ pub fn aggro_package_spec(aggro_package: &str) -> Option<AggroPackageSpec> {
         "npc.interior" => {
             return Some(AggroPackageSpec {
                 radius_metres: 4.97,
-                friend_radius_metres: Some(22.49),
+                friend_radius_metres: None,
             });
         }
         "npc.interior_no_baf" => {
@@ -4933,7 +4944,7 @@ pub fn aggro_package_spec(aggro_package: &str) -> Option<AggroPackageSpec> {
         "npc.standard" => {
             return Some(AggroPackageSpec {
                 radius_metres: 15.71,
-                friend_radius_metres: Some(29.44),
+                friend_radius_metres: None,
             });
         }
         _ => {}
@@ -5142,14 +5153,14 @@ mod combat_movement_tests {
             aggro_package_spec("pkg.aggro.npc.exterior"),
             Some(AggroPackageSpec {
                 radius_metres: 13.04,
-                friend_radius_metres: Some(94.22),
+                friend_radius_metres: None,
             })
         );
         assert_eq!(
             aggro_package_spec("pkg.aggro.npc.exterior_high_baf"),
             Some(AggroPackageSpec {
                 radius_metres: 13.55,
-                friend_radius_metres: Some(81.57),
+                friend_radius_metres: None,
             })
         );
         assert_eq!(
@@ -5163,7 +5174,7 @@ mod combat_movement_tests {
             aggro_package_spec("pkg.aggro.npc.interior"),
             Some(AggroPackageSpec {
                 radius_metres: 4.97,
-                friend_radius_metres: Some(22.49),
+                friend_radius_metres: None,
             })
         );
         assert_eq!(
@@ -5177,7 +5188,7 @@ mod combat_movement_tests {
             aggro_package_spec("pkg.aggro.npc.standard"),
             Some(AggroPackageSpec {
                 radius_metres: 15.71,
-                friend_radius_metres: Some(29.44),
+                friend_radius_metres: None,
             })
         );
     }

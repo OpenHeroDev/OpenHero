@@ -548,6 +548,7 @@ mod tests {
             kind: viewer::model::SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
+            idle: None,
             position: [10.0, 0.0, 10.0],
             rotation: fmt_swtor::math::Quat::IDENTITY,
         }

@@ -466,6 +466,38 @@ OpenHero moves every placeable on an open path that is back and forth or a circu
 
 The platforms' clock starts when the area loads, and stops during a conversation. A player who leaves the area partway up comes back to the place they left, not to the platform.
 
+### 8.2 Idle animations, effects and weapons
+
+`npcIdlePackagePrototype` maps 736 package names to an animation action, and
+sometimes an effect and a weapon mode. The emulator takes an NPC's package from
+the first of these that names one:
+
+1. The spawner row's list. `spnIdleAnimationIndices` gives each row a key into
+   `npcListSpawnersIdleAnimationsPrototype`, and one name of that list is
+   chosen at random.
+2. Property `0x8ea2a60b` of the placed spawner in the room file.
+3. `npcIdlePackageSpec` on the NPC record.
+4. `npcIdleAnimationClass` on the NPC record, when a package has that name.
+
+The effect loops beside the animation. The emulator clears the idle when the
+NPC enters combat.
+
+OpenHero follows the same order (`swtor_world::idles`), but its choice from a
+list depends on the spawner's place, so it is the same in every session. The
+action table of the body type turns the action into a clip
+(`viewer_bodies::placed_idle`). The package's effect script plays with the clip
+and stops when the idle ends (`viewer_bodies::idle_effects`). The script's
+animations, projectiles, camera shakes, voice and weapon commands are left out.
+
+The weapon mode, 2 or 3, is the client's combat mode (`staCombatMode`: 1 none,
+2 melee, 3 ranged, 4 unarmed). The emulator sends it with the weapon drawn while
+the NPC rests, and an idle without a mode keeps the weapon put away. OpenHero
+does the same while the idle's clip plays. An NPC whose body has no such clip,
+or that has no weapon of that kind, keeps its weapon put away.
+
+The order, the clips, the effects and the weapons have not been compared with
+the original game.
+
 ## 9. Player systems
 
 ### 9.1 Tutorials
@@ -587,7 +619,7 @@ The pull radius is the largest distance at which an NPC engaged the player first
 | `pkg.aggro.npc.interior_no_baf` | 0.888 | 0.888 | 8 | 34 | 16 | 28 | 1.851 |
 | `pkg.aggro.npc.standard` | 1.571 | 2.658 | 26 | 113 | 73 | 132 | 2.944 |
 
-All distances are in world units. The samples are small. The `exterior_no_baf` package pulls from farther away than `exterior`, which is unexpected. OpenHero therefore gives `exterior_no_baf` the `exterior` radius of 13.04 m. That replacement is an inference. These values should be treated as rough guides.
+All distances are in world units. The samples are small. The `exterior_no_baf` package pulls from farther away than `exterior`, which is unexpected. OpenHero therefore gives `exterior_no_baf` the `exterior` radius of 13.04 m. That replacement is an inference. "Farthest friend" is the farthest NPC that joined, not a call radius, and it counts members of the same encounter. OpenHero therefore gives no package a friend radius, and pulls only the linked encounter. These values should be treated as rough guides.
 
 ### 10.2 Loot and NPC health
 
