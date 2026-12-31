@@ -871,8 +871,15 @@ fn read_script(path: &str, mut get: impl FnMut(&str, &str) -> Option<String>) ->
         script.decoration = defined(get(parent, "handleTitleDragStart").as_deref());
     }
 
-    if name.starts_with("renderer")
-        && let Some(owner) = clip_path(get(path, "owner").as_deref())
+    // Some rows take the click on a child, and the row itself knows its list.
+    let row = if name.starts_with("renderer") {
+        Some(path)
+    } else {
+        path.strip_suffix(".ir")
+            .filter(|row| split_path(row).1.starts_with("renderer"))
+    };
+    if let Some(row) = row
+        && let Some(owner) = clip_path(get(row, "owner").as_deref())
     {
         script.kind = Some(PartKind::ListRow);
         if let (Some(position), Some(shown), Some(total)) = (
@@ -1707,6 +1714,22 @@ mod tests {
         );
         assert!(drag.decoration);
         assert_eq!(script(hotspot, &[]), Script::default());
+    }
+
+    #[test]
+    fn a_row_that_takes_the_click_on_a_child_is_still_a_row() {
+        let owner = "movieclip ref -> resolves (Some(\"_level0.w.list\"))";
+        let row = script(
+            "_level0.w.list.renderer2.ir",
+            &[
+                ("_level0.w.list.renderer2", "owner", owner),
+                ("_level0.w.list", "_scrollPosition", "Number(0.0)"),
+                ("_level0.w.list", "totalRenderers", "Number(8.0)"),
+                ("_level0.w.list._dataProvider", "length", "Number(12.0)"),
+            ],
+        );
+        assert_eq!(row.kind, Some(PartKind::ListRow));
+        assert_eq!(row.owner.map(|o| o.path).as_deref(), Some("_level0.w.list"));
     }
 
     #[test]

@@ -121,7 +121,9 @@ pub(crate) enum Closer {
     /// A window that only the Escape key's code knows how to close. This is
     /// the name it has in the Escape order.
     Shipped(&'static str),
-    /// The movie's question, which the Escape key's code cancels.
+    /// The movie's question. `flash.rs` hears [`super::MenuAct::Close`] and
+    /// presses the question's Cancel button. The Escape key's code would only
+    /// end the typing while the question has a text field.
     Dialog,
     /// The loot window.
     Loot,
@@ -338,6 +340,7 @@ pub(super) struct Hud<'w, 's> {
     elevator: Option<Res<'w, crate::elevators::ElevatorWindow>>,
     rewards: Option<Res<'w, crate::flash::mission_reward::PendingRewards>>,
     screens: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
+    loading: Query<'w, 's, (), With<crate::LoadingScreen>>,
 }
 
 /// Reads which windows are open, and what else decides who gets the gamepad.
@@ -359,7 +362,14 @@ pub(super) fn collect(
             .is_some_and(|u| u.in_combat);
         // The enemy spawner uses the creator's flag, but it is a window here.
         now.other_reader = match openhero_state::pad_screen(game) {
-            Some(openhero_state::PadScreen::Creator) => pickers.enemies.is_none(),
+            // SWTOR's creator sets the same flag, but it is a window here.
+            Some(openhero_state::PadScreen::Creator) => {
+                #[cfg(feature = "flash_hud")]
+                let window = crate::ccs::active();
+                #[cfg(not(feature = "flash_hud"))]
+                let window = false;
+                pickers.enemies.is_none() && !window
+            }
             Some(_) => true,
             None => false,
         };
@@ -422,7 +432,9 @@ impl Hud<'_, '_> {
         let selecting = crate::charselect::active();
         if crate::ccs::active() {
             found.push(OpenWindow::new(ids::CHARACTER_CREATOR));
-        } else if selecting {
+        } else if selecting && self.loading.is_empty() {
+            // Nothing under the loading screen can be chosen, and the focus
+            // starts on the selected character once it is gone.
             found.push(OpenWindow::new(ids::CHARACTER_SELECT).closer(Closer::Never));
         }
 
@@ -591,14 +603,13 @@ pub(super) fn shut(
                 o.windows.push_escape(window.id.as_str());
             }
             Closer::Shipped(name) => o.windows.push_escape(name),
-            Closer::Dialog => {}
             Closer::Loot => {
                 o.loot_commands
                     .push(("cmdCloseLootWindow".to_string(), None));
                 return true;
             }
             Closer::Never => return true,
-            Closer::Window => return false,
+            Closer::Window | Closer::Dialog => return false,
         }
         if let Some(game) = game {
             game.escape = true;

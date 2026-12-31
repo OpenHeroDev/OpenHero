@@ -333,6 +333,7 @@ impl Scene<'_> {
     fn stick(&self) -> &'static str {
         match self.window.map(|w| w.id.as_str()) {
             Some(ids::MAP | ids::GALAXY_MAP) => "Move the map",
+            Some(ids::CHARACTER_SELECT) => "Turn the character",
             _ => "Turn the view",
         }
     }

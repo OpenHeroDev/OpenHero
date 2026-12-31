@@ -201,9 +201,40 @@ pub(crate) fn room_effects(
 /// select stands in the front end.
 static SHOWN_SPOT: Mutex<Option<Spot>> = Mutex::new(None);
 
-/// How far the player has turned the character round by dragging, in
-/// thousandths of a radian (`cssDoRotate`).
+/// How far the player has turned the character round, in millionths of a
+/// radian. The mouse turns them by dragging (`cssDoRotate`), and a gamepad
+/// with its right stick. So fine a unit loses nothing of a slow turn at a
+/// high frame rate.
 static TURN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+const TURN_UNITS: f64 = 1_000_000.0;
+
+/// How fast a fully tilted right stick turns the character, in radians a
+/// second.
+const STICK_TURN_SPEED: f32 = 2.5;
+
+/// Turns the character by this many radians.
+fn add_turn(radians: f64) {
+    TURN.fetch_add((radians * TURN_UNITS).round() as i64, Ordering::Relaxed);
+}
+
+/// How far the character is turned, in radians within one whole turn.
+fn player_turn() -> f32 {
+    let radians = TURN.load(Ordering::Relaxed) as f64 / TURN_UNITS;
+    radians.rem_euclid(std::f64::consts::TAU) as f32
+}
+
+/// How far the right stick turns the character in this time, in radians.
+fn stick_turn(tilt: f32, seconds: f32) -> f64 {
+    f64::from(tilt.clamp(-1.0, 1.0) * STICK_TURN_SPEED * seconds)
+}
+
+/// Turns the character with the right stick. A tilt to the right turns them
+/// the same way as dragging to the right.
+pub(crate) fn turn_with_stick(tilt: f32, seconds: f32) {
+    if active() && tilt != 0.0 {
+        add_turn(stick_turn(tilt, seconds));
+    }
+}
 
 pub(crate) use swtor_world::loadout_slots::{
     Loadouts as LoadoutState, OPEN_LOADOUT_SLOTS, SECOND_STYLE_LEVEL, StyleRefusal,
@@ -1354,6 +1385,8 @@ fn leave_select() {
         *s = None;
     }
     TURN.store(0, Ordering::Relaxed);
+    PLAY_ASKED.store(false, Ordering::Relaxed);
+    set_listed(None);
     if let Ok(mut i) = INBOX.lock() {
         i.clear();
     }
@@ -1387,6 +1420,63 @@ pub(crate) fn load_toon_by_id(id: u32) -> Option<Toon> {
 pub(crate) fn selected_toon() -> Option<Toon> {
     let id = shown()?;
     load_toon_by_id(id)
+}
+
+/// The characters the movie's list was last given, by id and name. `None`
+/// until it has them.
+static LISTED: Mutex<Option<Vec<(u32, String)>>> = Mutex::new(None);
+
+fn set_listed(toons: Option<&[Toon]>) {
+    if let Ok(mut listed) = LISTED.lock() {
+        *listed = toons.map(|toons| toons.iter().map(|t| (t.id, t.name.clone())).collect());
+    }
+}
+
+/// How many characters the movie's list was given. `None` while it still
+/// waits for them.
+pub(crate) fn listed_count() -> Option<usize> {
+    LISTED.lock().ok()?.as_ref().map(Vec::len)
+}
+
+/// The character whose row of the list shows this text.
+pub(crate) fn id_in_row(text: &str) -> Option<u32> {
+    named_in_row(LISTED.lock().ok()?.as_deref()?, text)
+}
+
+/// A row says the name first, then the place and then the level. A name can
+/// be the start of a longer one, so the longest that fits is the right one.
+fn named_in_row(names: &[(u32, String)], text: &str) -> Option<u32> {
+    let words = |text: &str| -> Vec<String> {
+        let words = text.split_whitespace();
+        words.map(str::to_lowercase).collect()
+    };
+    let row = words(text);
+    let mut best: Option<(usize, u32)> = None;
+    for (id, name) in names {
+        let name = words(name);
+        let longer = best.is_none_or(|(length, _)| name.len() > length);
+        if !name.is_empty() && longer && row.starts_with(&name) {
+            best = Some((name.len(), *id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// The name of the RESUME button among the targets of the menu focus.
+pub(crate) const RESUME_TARGET: &str = "resume";
+
+/// Set by a gamepad's A on the selected row. The code of the RESUME button
+/// takes it.
+static PLAY_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Asks to play the selected character, as a press of RESUME does.
+pub(crate) fn ask_to_play() {
+    PLAY_ASKED.store(true, Ordering::Relaxed);
+}
+
+/// Whether [`ask_to_play`] was called since the last call of this.
+pub(crate) fn take_play_request() -> bool {
+    PLAY_ASKED.swap(false, Ordering::Relaxed)
 }
 
 /// Queues launching straight into the world with `toon`.
@@ -1431,10 +1521,7 @@ pub(crate) fn take_command(name: &str, args: &[Value]) -> bool {
                     eprintln!("character select: rotate {by}");
                 }
                 // A fraction of a whole turn: 0.08 for a 200-pixel drag.
-                TURN.fetch_add(
-                    (by * std::f64::consts::TAU * 1000.0) as i64,
-                    Ordering::Relaxed,
-                );
+                add_turn(by * std::f64::consts::TAU);
             }
             return true;
         }
@@ -1547,6 +1634,7 @@ fn show_select(toons: &[Toon], toon: Option<&Toon>) -> Option<Spot> {
     for key in ["OPENHERO_TOON", "OPENHERO_STORY"] {
         viewer::run_env::remove(key);
     }
+    set_listed(None);
     // The movie asks for the slots, the legacy and the origin stories as it
     // loads, before the list is sent.
     flash_hud::set_front_end(front_end(toons));
@@ -1638,6 +1726,7 @@ fn send_roster(overlay: &Overlay, toons: &[Toon]) {
     flash_hud::set_front_end(front_end(toons));
     let rows: Vec<Value> = toons.iter().flat_map(Toon::row).collect();
     overlay.thread.invoke("createCharacterButtons", rows);
+    set_listed(Some(toons));
     // How many boosted characters may still be made: none without a server
     // to buy them from.
     overlay
@@ -2743,9 +2832,9 @@ pub(crate) fn frame(
         }
     };
     let ahead = turn_q * ahead;
-    // The player turns the character round by dragging (`cssDoRotate`);
-    // the camera stays.
-    let spun = Quat::from_rotation_y(TURN.load(Ordering::Relaxed) as f32 / 1000.0);
+    // The player turns the character round by dragging (`cssDoRotate`) or
+    // with the right stick; the camera stays.
+    let spun = Quat::from_rotation_y(player_turn());
     placed.rotation = spun * turn_q * turned;
     // The picture's right, which is their left hand.
     let right = Vec3::Y.cross(ahead).normalize_or(Vec3::X);
@@ -2953,6 +3042,34 @@ mod origin_tests {
         assert_eq!(selection(&toons, Some(42)), Some((1, true)));
         assert_eq!(selection(&toons, None), None);
         assert_eq!(selection(&[], Some(3)), None);
+    }
+
+    #[test]
+    fn a_row_is_known_by_the_name_it_starts_with() {
+        let names = [(4, "Jan"), (9, "Jan Ors"), (2, "Tython"), (5, "")]
+            .map(|(id, name)| (id, name.to_string()));
+        let id = |text| named_in_row(&names, text);
+        assert_eq!(id("Jan Tython Level 7 Sentinel"), Some(4));
+        assert_eq!(id("Jan Ors Tython Level 7 Sentinel"), Some(9));
+        assert_eq!(id("TYTHON Hutta Level 1 Vanguard"), Some(2));
+        // The label of a button on the row does not matter.
+        assert_eq!(id("Jan Tython PLAY Level 7 Sentinel"), Some(4));
+        // Part of a word is no name.
+        assert_eq!(id("Janice Tython Level 7 Sentinel"), None);
+        assert_eq!(id(""), None);
+        assert_eq!(named_in_row(&[], "Jan Tython"), None);
+    }
+
+    #[test]
+    fn the_right_stick_turns_the_character_at_a_rate() {
+        // One second turns as far at any frame rate.
+        let slow: f64 = (0..30).map(|_| stick_turn(1.0, 1.0 / 30.0)).sum();
+        let fast: f64 = (0..240).map(|_| stick_turn(1.0, 1.0 / 240.0)).sum();
+        assert!((slow - f64::from(STICK_TURN_SPEED)).abs() < 1e-3);
+        assert!((slow - fast).abs() < 1e-3);
+        assert_eq!(stick_turn(-0.5, 0.1), -stick_turn(0.5, 0.1));
+        // The slowest turn at a high frame rate is still a whole unit.
+        assert!(stick_turn(0.05, 1.0 / 1000.0) * TURN_UNITS > 1.0);
     }
 
     #[test]

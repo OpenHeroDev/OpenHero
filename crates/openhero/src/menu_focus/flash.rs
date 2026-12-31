@@ -14,8 +14,8 @@ use flash_hud::{FlashPart, FlashParts, OpenKind, PartKind, PartRect, PartView, P
 
 use super::{
     Axis, Closer, Dir, Layer, MenuAct, MenuFocus, MenuFocusSet, MenuList, MenuPointer, MenuPress,
-    MenuScroll, MenuTarget, MenuTargets, MenuWindows, Name, OpenWindow, Reported, ScrollBy,
-    TargetId, TargetKey, WindowId, WindowTraits, ids,
+    MenuScroll, MenuTarget, MenuTargets, MenuWindows, Name, Neighbour, OpenWindow, Reported,
+    ScrollBy, TargetId, TargetKey, WindowId, WindowTraits, ids,
 };
 use crate::flash::Overlay;
 use crate::flash::input::{
@@ -34,6 +34,9 @@ const QUICKBAR_SLOTS: usize = 12;
 const COLLECTIONS: &str = "CollectionsWindow";
 const COMPANIONS: &str = "AllianceWindow";
 const CREW: &str = "CrewWindow";
+/// The name that character select has in the rules. The movie draws it on the
+/// whole stage and not in a window.
+const SCREEN: &str = "Screen";
 
 /// The movie's windows that `windows::collect` finds by a flag of the game,
 /// and the names they have there.
@@ -72,10 +75,12 @@ enum Does {
     StaysDisabled,
     /// Without a text there is nothing in it.
     SkipEmpty,
+    /// The same for a row of character select. A button on it needs no text.
+    SkipRowWithoutText,
 }
 
 struct Rule {
-    /// The movie's name of the window, or `Dialog`.
+    /// The movie's name of the window, or `Dialog`, or [`SCREEN`].
     window: &'static str,
     /// A piece of the part's path.
     part: &'static str,
@@ -89,8 +94,10 @@ const fn rule(window: &'static str, part: &'static str, does: Does) -> Rule {
 /// Every exception. All lines that fit a part count, in this order.
 #[rustfmt::skip]
 const RULES: &[Rule] = &[
-    // Questions start on No. A message has only the first button.
+    // Questions start on No. A message has only the first button. A question
+    // that wants a typed word starts on its field, which is above the buttons.
     rule("Dialog", "mc_button1", Does::First),
+    rule("Dialog", "mc_inputTextbox", Does::First),
     // An item of a body is taken with a right click.
     rule("LootWindow", "LootItem", Does::RightOnly("Take")),
     rule("LootWindow", "LootItem", Does::SkipEmpty),
@@ -173,7 +180,28 @@ const RULES: &[Rule] = &[
     rule(CREW, "mc_btnBundles", Does::Ignore),
     rule(CREW, "mc_skillsContainer", Does::Ignore),
     rule(CREW, "mc_crewContainer", Does::Ignore),
+    // Character select. `is_on_select` picks its parts, and `mark_select`
+    // tells the selected row from the others.
+    rule(SCREEN, ".lstCharacters.", Does::SkipRowWithoutText),
+    rule(SCREEN, ".btnDelete", Does::Click("Delete")),
+    rule(SCREEN, ".btnCreate", Does::Click("Create")),
+    rule(SCREEN, ".btnPreferences", Does::Click("Open")),
+    rule(SCREEN, ".btnQuit", Does::Click("Quit")),
 ];
+
+/// The buttons of character select that do something in OpenHero, besides the
+/// rows. The buttons for the servers, the customer support, the credits and
+/// the cinematics do nothing. Those of the origin stories only change a view
+/// that is always empty.
+const SELECT_BUTTONS: &[&str] = &["btnCreate", "btnPreferences", "btnQuit"];
+/// The field above the rows that filters them, and the button that clears it.
+const SELECT_SEARCH: &str = "search";
+/// The list of the rows. Every name of a row begins with [`ROW_NAME`].
+const SELECT_LIST: &str = "characters";
+const ROW_NAME: &str = "character/";
+/// Where the drawn part of a row begins, as a share of its width. The rest is
+/// empty, or lies under the RESUME and LOAD buttons.
+const ROW_ART: f64 = 0.474;
 
 /// The buttons that LT and RT press.
 const PAGE_BUTTONS: &[(&str, [&str; 2])] = &[
@@ -224,7 +252,7 @@ fn movie_name(parts: &FlashParts) -> &str {
     parts.window.as_ref().map_or("", |w| match w.kind {
         OpenKind::Dialog => "Dialog",
         OpenKind::ContextMenu => "ContextMenu",
-        OpenKind::Screen => "Screen",
+        OpenKind::Screen => SCREEN,
         OpenKind::Window => &w.id,
     })
 }
@@ -239,6 +267,122 @@ fn is_close_button(part: &FlashPart) -> bool {
 
 fn in_drop_list(part: &FlashPart) -> bool {
     part.path.starts_with(DROP_LAYER)
+}
+
+/// The clip of a row of character select that this part belongs to.
+fn select_row(path: &str) -> Option<&str> {
+    let list = path.find(".lstCharacters.")?;
+    let row = list + path[list..].find(".renderer")? + 1;
+    let end = path[row..].find('.').map_or(path.len(), |i| row + i);
+    Some(&path[..end])
+}
+
+/// Whether the part is the row itself and not a button on it.
+fn is_select_row(part: &FlashPart) -> bool {
+    select_row(&part.path).is_some_and(|row| &part.path[row.len()..] == ".ir")
+}
+
+/// Whether the focus has any business with this part of character select. The
+/// clip that turns the character covers the whole stage, and Play on a row is
+/// hidden behind the RESUME button.
+fn is_on_select(part: &FlashPart) -> bool {
+    is_select_row(part)
+        || (select_row(&part.path).is_some() && has_segment(&part.path, &["btnDelete"]))
+        || has_segment(&part.path, SELECT_BUTTONS)
+        || has_segment(&part.path, &[SELECT_SEARCH])
+}
+
+/// What a part of character select is called. The movie uses the clip of a
+/// row for another character when the list scrolls, so a row has the name of
+/// its character.
+fn select_name(parts: &FlashParts, part: &FlashPart) -> Option<String> {
+    let mut segments = part.path.split('.');
+    if let Some(button) = segments.find(|s| SELECT_BUTTONS.contains(s)) {
+        return Some(button.to_string());
+    }
+    let row = select_row(&part.path)?;
+    let mut all = parts.parts.iter();
+    let own = all.find(|p| is_select_row(p) && select_row(&p.path) == Some(row))?;
+    let name = match crate::charselect::id_in_row(&own.text) {
+        Some(id) => row_name(id),
+        None => format!("{ROW_NAME}{}", own.text),
+    };
+    if is_select_row(part) {
+        return Some(name);
+    }
+    Some(delete_name(&name))
+}
+
+fn row_name(character: u32) -> String {
+    format!("{ROW_NAME}{character}")
+}
+
+fn delete_name(row: &str) -> String {
+    format!("delete/{row}")
+}
+
+/// Whether the target is the row of the selected character. A plays them.
+fn is_selected_row(key: &TargetKey, selected: Option<u32>) -> bool {
+    key.window == *ids::CHARACTER_SELECT
+        && selected.is_some_and(|id| key.id.as_str() == row_name(id))
+}
+
+/// Says what A does on each row, where the focus starts, and what lies beside
+/// the selected row. The RESUME button is a node of Bevy.
+fn mark_select(targets: &mut [Reported], selected: Option<u32>) {
+    let is_row = |t: &Reported| t.target.key.id.as_str().starts_with(ROW_NAME);
+    let chosen = |t: &Reported| is_selected_row(&t.target.key, selected);
+    let top_row = || {
+        let rows = targets.iter().enumerate().filter(|(_, t)| is_row(t));
+        rows.min_by(|a, b| a.1.rect.min.y.total_cmp(&b.1.rect.min.y))
+            .map(|(i, _)| i)
+    };
+    let create = || {
+        targets
+            .iter()
+            .position(|t| t.target.key.id.as_str() == "btnCreate")
+    };
+    let first = targets
+        .iter()
+        .position(chosen)
+        .or_else(top_row)
+        .or_else(create);
+    for (i, part) in targets.iter_mut().enumerate() {
+        let (is_row, chosen) = (is_row(part), chosen(part));
+        let marks = &mut part.target.marks;
+        marks.first = Some(i) == first;
+        if chosen {
+            let row = part.target.key.id.as_str();
+            marks.left = Neighbour::To(crate::charselect::RESUME_TARGET.into());
+            marks.right = Neighbour::To(delete_name(row).into());
+        } else if let Some(row) = part.target.key.id.as_str().strip_prefix("delete/") {
+            marks.left = Neighbour::To(row.into());
+        }
+        if is_row {
+            part.target.actions.click = Some(if chosen { "Play" } else { "Select" }.into());
+            if part.target.list.is_none() {
+                part.target.list = Some(SELECT_LIST.into());
+            }
+        }
+    }
+}
+
+/// Whether the rows of character select are still to come. `listed` is the
+/// number of characters that the movie was given.
+fn lacks_rows(parts: &FlashParts, listed: Option<usize>) -> bool {
+    match listed {
+        None => true,
+        Some(0) => !parts.parts.iter().any(is_on_select),
+        Some(_) => !parts.parts.iter().any(is_select_row),
+    }
+}
+
+/// The Cancel button of a question.
+fn cancel_button(parts: &FlashParts) -> Option<&FlashPart> {
+    let mut all = parts.parts.iter();
+    all.find(|p| {
+        movie_name(parts) == "Dialog" && p.can_click() && has_segment(&p.path, &["mc_button1"])
+    })
 }
 
 fn is_planet(part: &FlashPart) -> bool {
@@ -306,6 +450,11 @@ fn is_zoomed(parts: &FlashParts) -> bool {
 /// a planet is known by its name and not by its place in the list, and a
 /// button in a row belongs to what the row shows.
 fn name_of(parts: &FlashParts, part: &FlashPart) -> String {
+    if movie_name(parts) == SCREEN
+        && let Some(name) = select_name(parts, part)
+    {
+        return name;
+    }
     for button in ROW_BUTTONS {
         let Some((row, _)) = part.path.split_once(&format!(".{button}")) else {
             continue;
@@ -348,6 +497,9 @@ fn target_of(parts: &FlashParts, part: &FlashPart, window: &str, name: String) -
     if part.kind == PartKind::ScrollBar || part.covered || hidden || closes {
         return None;
     }
+    if movie == SCREEN && !is_on_select(part) {
+        return None;
+    }
     let mut target = MenuTarget::new(window, TargetId::from(name));
     target = match part.kind {
         PartKind::Slot => target.second("Use").drag(),
@@ -362,7 +514,10 @@ fn target_of(parts: &FlashParts, part: &FlashPart, window: &str, name: String) -
         match rule.does {
             Does::Ignore => return None,
             Does::SkipEmpty if part.text.trim().is_empty() => return None,
-            Does::SkipEmpty => {}
+            Does::SkipRowWithoutText if is_select_row(part) && part.text.trim().is_empty() => {
+                return None;
+            }
+            Does::SkipEmpty | Does::SkipRowWithoutText => {}
             Does::First => target = target.first(),
             Does::Click(label) => target = target.click(label),
             Does::RightOnly(label) => {
@@ -387,7 +542,12 @@ fn target_of(parts: &FlashParts, part: &FlashPart, window: &str, name: String) -
     } else if let Some(bar) = tab_bar(part) {
         target = target.in_list(bar);
     }
-    let aim = aim(part);
+    let (mut rect, mut aim) = (part.rect, aim(part));
+    if movie == SCREEN && is_select_row(part) {
+        rect.x += rect.width * ROW_ART;
+        rect.width *= 1.0 - ROW_ART;
+        aim = Vec2::splat(0.5);
+    }
     // A list that makes only the rows it shows has none that are cut off.
     let made_when_shown = part.path.contains(".renderer");
     let clip = part
@@ -397,7 +557,7 @@ fn target_of(parts: &FlashParts, part: &FlashPart, window: &str, name: String) -
         .map(|list| physical(parts, &list.view));
     Some(Reported {
         target: target.aim(aim.x, aim.y),
-        rect: physical(parts, &part.rect),
+        rect: physical(parts, &rect),
         clip,
     })
 }
@@ -585,6 +745,8 @@ struct MovieMenus {
     /// How much longer a text field that took the keys has to give them up.
     unfocus: f32,
     companions_shown: bool,
+    /// The character that was selected when the rows were last reported.
+    selected: Option<u32>,
 }
 
 impl MovieMenus {
@@ -680,9 +842,28 @@ fn report(
         }
     } else if answers && let Some(owner) = state.owner.clone() {
         let is_map = owner == *ids::GALAXY_MAP;
+        let is_select = owner == *ids::CHARACTER_SELECT;
+        let listed = crate::charselect::listed_count();
+        if is_select {
+            if listed.is_none() {
+                // The wait for the rows begins when the movie has them.
+                state.focused_for = 0.0;
+            }
+            // The game follows the movie's choice a little later, and then
+            // the rows are marked anew.
+            let selected = crate::charselect::shown();
+            if state.selected != selected {
+                (state.selected, state.generation) = (selected, 0);
+            }
+        }
         let was_moving = state.moving.is_some();
         if state.is_due(parts.generation, is_map, seconds) {
-            if state.focused_for < FILLS_FOR && lacks_content(&parts, owner.as_str()) {
+            let lacks = if is_select {
+                lacks_rows(&parts, listed)
+            } else {
+                lacks_content(&parts, owner.as_str())
+            };
+            if state.focused_for < FILLS_FOR && lacks {
                 // The same answer is looked at again in the next frame.
                 state.generation = 0;
             }
@@ -720,6 +901,10 @@ fn show(targets: &mut MenuTargets, parts: &FlashParts, owner: &WindowId, state: 
             part.target.marks.own_cancel = true;
         }
     }
+    let is_select = *owner == *ids::CHARACTER_SELECT;
+    if is_select {
+        mark_select(&mut own, state.selected);
+    }
     targets.report(owner, own);
     targets.report_lists(owner, lists_of(parts, owner.as_str()));
     let last = state.tabs.get(owner).copied().unwrap_or(0);
@@ -728,8 +913,15 @@ fn show(targets: &mut MenuTargets, parts: &FlashParts, owner: &WindowId, state: 
     targets.set_traits(
         owner,
         WindowTraits {
-            page: has_tabs.then(|| Name::from(format!("tab/{}", open_tab(parts, last)))),
-            own_stick: *owner == *ids::GALAXY_MAP,
+            // The RESUME button may be there before the rows are. The focus
+            // starts anew on a new page, and so on the selected row.
+            page: if is_select {
+                Some(SELECT_LIST.into())
+            } else {
+                has_tabs.then(|| Name::from(format!("tab/{}", open_tab(parts, last))))
+            },
+            // It zooms the map, and it turns the character.
+            own_stick: *owner == *ids::GALAXY_MAP || is_select,
             has_tabs,
             has_pages: turns_pages || !parts.lists.is_empty(),
         },
@@ -820,7 +1012,13 @@ fn act(
     };
     let window = focus.window().filter(|w| is_ours(w)).cloned();
     follow_companions(o, &mut state.companions_shown);
-    let on_part = window.is_some() && focus.target().is_some() && pointer.free().is_none();
+    // The RESUME and LOAD buttons lie over the movie and are not its parts.
+    let on_node = focus
+        .target()
+        .and_then(|key| targets.find(key))
+        .is_some_and(|t| t.entity.is_some());
+    let on_part =
+        window.is_some() && focus.target().is_some() && !on_node && pointer.free().is_none();
     on_movie.set_if_neq(PadOnMovie(pointer.is_pad() && on_part));
     let parts = o.thread.parts();
     let current = state.asked.is_some() && parts.target == state.asked;
@@ -878,6 +1076,11 @@ fn act(
         && let Some(key) = focus.target()
     {
         let is_it = |p: &FlashPart| name_of(&parts, p) == key.id.as_str();
+        // The click selects a row. On the selected one it changes nothing,
+        // and A does what the RESUME button does.
+        if on_part && is_selected_row(key, crate::charselect::shown()) {
+            crate::charselect::ask_to_play();
+        }
         // A on a tab opens it as well.
         if let Some(tab) = tabs(&parts).iter().position(|p| is_it(p)) {
             state.tabs.insert(id.clone(), tab);
@@ -937,6 +1140,13 @@ fn act(
         turn_map(o, &mut targets, &parts, lines, state);
     }
 
+    let on_select = window
+        .as_ref()
+        .is_some_and(|w| *w == *ids::CHARACTER_SELECT);
+    if on_select && pointer.free().is_none() {
+        crate::charselect::turn_with_stick(pointer.stick().x, seconds);
+    }
+
     // The collections had no page to go back to, so B closes them.
     if let Some((before, waited)) = &mut state.back {
         *waited += seconds;
@@ -991,6 +1201,8 @@ fn close(
         let manager = "_global.as.UI.Component.TreeContextMenu.TreeContextMenuManager\
 .m_treeContextMenuManager";
         o.thread.call(manager, "clearContextMenu", vec![]);
+    } else if *id == *ids::DIALOG {
+        cancel_question(o, parts);
     } else if *id == *DROP_LIST {
         if let Some(at) = place {
             wheel_at(o, at, 1.0);
@@ -1008,6 +1220,21 @@ fn close(
         state.back = Some((collections_page(parts), 0.0));
     } else {
         press_close(o, id, parts, state);
+    }
+}
+
+/// Answers a question with its own Cancel button, also while its text field
+/// has the keys. A message without that button is closed as with Escape.
+fn cancel_question(o: &mut Overlay, parts: Option<&FlashParts>) {
+    // The keys must not stay with a field that is gone.
+    leave_field(o);
+    let cancel = parts.and_then(|parts| Some(parts.to_physical(cancel_button(parts)?.click)));
+    if cancel.is_some_and(|at| click_at(o, at)) {
+        return;
+    }
+    // A question that the movie does not show yet cannot be cancelled.
+    if o.thread.movie_windows().dialog {
+        o.thread.invoke_function("onHandleGUICancel", vec![]);
     }
 }
 
@@ -1233,6 +1460,224 @@ mod tests {
         assert_eq!(first, [false, true]);
     }
 
+    /// The Delete question of character select.
+    fn delete_question(delete: bool) -> FlashParts {
+        let field = "_level0.d.mc_inputTextbox.textField";
+        let mut yes = button("_level0.d.mc_button0.m_hotspot");
+        yes.enabled = delete;
+        let mut parts = window(
+            "Dialog",
+            vec![
+                yes,
+                button("_level0.d.mc_button1.m_hotspot"),
+                button("_level0.d.mc_closeButton.m_hotspot"),
+                part(field, PartKind::TextField, "", at(0.0, 0.0, 90.0, 10.0)),
+            ],
+        );
+        parts.window = Some(open("1", OpenKind::Dialog));
+        parts
+    }
+
+    #[test]
+    fn the_delete_question_offers_its_field_and_never_starts_on_delete() {
+        // Delete is no target before the word is typed.
+        for (typed, count) in [(false, 2), (true, 3)] {
+            let targets = convert(&delete_question(typed), ids::DIALOG, false);
+            assert_eq!(targets.len(), count);
+            let field = targets.iter().find(|t| t.target.actions.text).unwrap();
+            let id = |t: &Reported| t.target.key.id.as_str().to_string();
+            let first: Vec<&Reported> = targets.iter().filter(|t| t.target.marks.first).collect();
+            assert!(first.iter().all(|t| !id(t).contains("mc_button0")));
+            // The focus starts on the highest of them.
+            let top = first
+                .iter()
+                .min_by(|a, b| a.rect.min.y.total_cmp(&b.rect.min.y));
+            assert_eq!(top.map(|t| id(t)), Some(id(field)));
+        }
+    }
+
+    #[test]
+    fn b_presses_the_cancel_button_of_a_question() {
+        for typed in [false, true] {
+            let parts = delete_question(typed);
+            let cancel = cancel_button(&parts).expect("the question has a Cancel button");
+            assert!(cancel.path.contains("mc_button1"));
+        }
+        // A message has one button, and other windows are no questions.
+        let mut message = delete_question(true);
+        message.parts.retain(|p| !p.path.contains("mc_button1"));
+        assert!(cancel_button(&message).is_none());
+        let other = window("Any", vec![button("_level0.w.mc_button1.m_hotspot")]);
+        assert!(cancel_button(&other).is_none());
+    }
+
+    const PANEL: &str = "_level0.c4.SelectionPanel";
+
+    /// A row of character select on this clip, with its buttons.
+    fn character(clip: u32, name: &str) -> Vec<FlashPart> {
+        let row = format!("{PANEL}.lstCharacters.container.renderer{clip}");
+        let y = f64::from(clip) * 86.0;
+        let text = if name.is_empty() {
+            String::new()
+        } else {
+            format!("{name} Tython Level 7 Sentinel")
+        };
+        let rect = at(100.0, y, 1000.0, 86.0);
+        let delete = format!("{row}.mcNestedPlayState.btnDelete");
+        vec![
+            part(&format!("{row}.ir"), PartKind::ListRow, &text, rect),
+            button(&format!("{row}.mcNestedPlayState.btnPlay")),
+            part(&delete, PartKind::Button, "", at(1050.0, y, 40.0, 80.0)),
+        ]
+    }
+
+    fn select(parts: Vec<FlashPart>) -> FlashParts {
+        let mut parts = window(SCREEN, parts);
+        parts.window = Some(open(SCREEN, OpenKind::Screen));
+        parts
+    }
+
+    fn find<'a>(targets: &'a [Reported], id: &str) -> &'a MenuTarget {
+        let mut all = targets.iter();
+        &all.find(|t| t.target.key.id.as_str() == id)
+            .unwrap_or_else(|| panic!("no target {id}"))
+            .target
+    }
+
+    fn first_of(targets: &[Reported]) -> Vec<&str> {
+        let first = targets.iter().filter(|t| t.target.marks.first);
+        first.map(|t| t.target.key.id.as_str()).collect()
+    }
+
+    /// Targets named after characters, as the rows are once the game knows
+    /// them, and the Create button.
+    fn numbered(ids_and_places: &[(u32, f32)]) -> Vec<Reported> {
+        let target = |id: String, y: f32| Reported {
+            target: MenuTarget::new(ids::CHARACTER_SELECT, id),
+            rect: Rect::new(0.0, y, 100.0, y + 50.0),
+            clip: None,
+        };
+        let mut all = vec![target("btnCreate".into(), 900.0)];
+        for (id, y) in ids_and_places {
+            all.push(target(row_name(*id), *y));
+            all.push(target(delete_name(&row_name(*id)), *y));
+        }
+        all
+    }
+
+    #[test]
+    fn a_row_keeps_its_name_when_the_list_scrolls() {
+        let names = |rows: Vec<Vec<FlashPart>>| -> Vec<String> {
+            let parts = select(rows.into_iter().flatten().collect());
+            let targets = convert(&parts, ids::CHARACTER_SELECT, false);
+            ids_of(&targets).iter().map(|id| id.to_string()).collect()
+        };
+        let before = names(vec![character(0, "Jan"), character(1, "Vekra")]);
+        // One notch further, the clip above shows the same character.
+        let after = names(vec![character(0, "Vekra"), character(1, "Hero")]);
+        assert_eq!(before.len(), 4);
+        assert_eq!(before[2..], after[..2]);
+        assert_ne!(before[0], before[2]);
+        assert!(before[3].starts_with("delete/character/Vekra"));
+        // A clip without a character is no row.
+        let empty = names(vec![character(3, "")]);
+        assert!(empty.iter().all(|id| !id.starts_with(ROW_NAME)));
+    }
+
+    #[test]
+    fn character_select_offers_only_what_does_something() {
+        let bar = "_level0.c9.ButtonBar";
+        let mut parts = vec![
+            button("_level0.c2.SpinnerHotspot.mc_hotspot"),
+            button(&format!("{PANEL}.btnCreate")),
+            button(&format!("{PANEL}.btnServer")),
+            button("_level0.c7.ClassStoriesWidget.cntButtons.btn0"),
+        ];
+        parts.push(part(
+            &format!("{PANEL}.search.textInput.textField"),
+            PartKind::TextField,
+            "",
+            at(0.0, 0.0, 90.0, 10.0),
+        ));
+        for name in [
+            "btnCSPortal",
+            "btnCinematic",
+            "btnPreferences",
+            "btnCredits",
+            "btnShardSelect",
+            "btnQuit",
+        ] {
+            parts.push(button(&format!("{bar}.{name}")));
+        }
+        parts.extend(character(0, "Jan"));
+        let targets = convert(&select(parts), ids::CHARACTER_SELECT, false);
+        let label = |id: &str| find(&targets, id).actions.click.clone();
+        assert_eq!(targets.len(), 6);
+        assert_eq!(label("btnCreate").as_deref(), Some("Create"));
+        assert_eq!(label("btnPreferences").as_deref(), Some("Open"));
+        assert_eq!(label("btnQuit").as_deref(), Some("Quit"));
+        assert!(targets.iter().any(|t| t.target.actions.text));
+        let play = |t: &&Reported| t.target.key.id.as_str().contains("btnPlay");
+        assert!(!targets.iter().any(|t| play(&t)));
+    }
+
+    #[test]
+    fn a_row_is_as_wide_as_what_the_player_sees_of_it() {
+        let parts = select(character(1, "Jan"));
+        let targets = convert(&parts, ids::CHARACTER_SELECT, false);
+        // The scale is 2, and the empty part of the row is on its left.
+        assert_eq!(targets[0].rect.max.x, 2200.0);
+        assert!((targets[0].rect.min.x - 1148.0).abs() < 0.5);
+        assert_eq!(targets[0].target.aim, Vec2::splat(0.5));
+    }
+
+    #[test]
+    fn a_plays_the_selected_row_and_selects_the_others() {
+        let mut targets = numbered(&[(4, 0.0), (9, 100.0)]);
+        mark_select(&mut targets, Some(9));
+        let label = |id: &str| find(&targets, id).actions.click.clone();
+        assert_eq!(label("character/9").as_deref(), Some("Play"));
+        assert_eq!(label("character/4").as_deref(), Some("Select"));
+        let key = |id: &str| find(&targets, id).key.clone();
+        assert!(is_selected_row(&key("character/9"), Some(9)));
+        assert!(!is_selected_row(&key("character/4"), Some(9)));
+        assert!(!is_selected_row(&key("delete/character/9"), Some(9)));
+        assert!(!is_selected_row(&key("character/9"), None));
+        // The buttons beside the selected row.
+        let row = &find(&targets, "character/9").marks;
+        let to = |id: &str| Neighbour::To(id.into());
+        assert_eq!(row.left, to(crate::charselect::RESUME_TARGET));
+        assert_eq!(row.right, to("delete/character/9"));
+        let delete = &find(&targets, "delete/character/9").marks;
+        assert_eq!(delete.left, to("character/9"));
+    }
+
+    #[test]
+    fn the_first_focus_is_on_the_selected_row_or_on_create() {
+        let mut targets = numbered(&[(4, 100.0), (9, 0.0), (12, 200.0)]);
+        mark_select(&mut targets, Some(12));
+        assert_eq!(first_of(&targets), ["character/12"]);
+        // The search hides the selected row, so the highest one is next.
+        mark_select(&mut targets, Some(77));
+        assert_eq!(first_of(&targets), ["character/9"]);
+        let mut empty = numbered(&[]);
+        mark_select(&mut empty, None);
+        assert_eq!(first_of(&empty), ["btnCreate"]);
+    }
+
+    #[test]
+    fn the_first_focus_waits_for_the_rows() {
+        let create = button(&format!("{PANEL}.btnCreate"));
+        let empty = select(vec![create.clone()]);
+        assert!(lacks_rows(&empty, None));
+        assert!(lacks_rows(&empty, Some(2)));
+        // An account without characters has no rows to wait for.
+        assert!(!lacks_rows(&empty, Some(0)));
+        let mut parts = vec![create];
+        parts.extend(character(0, "Jan"));
+        assert!(!lacks_rows(&select(parts), Some(1)));
+    }
+
     #[test]
     fn loot_is_taken_with_a_right_click_and_empty_rows_are_skipped() {
         let rect = at(0.0, 0.0, 10.0, 10.0);
@@ -1346,6 +1791,7 @@ mod tests {
             COLLECTIONS,
             COMPANIONS,
             "ColInspectItemWindow",
+            SCREEN,
         ];
         for rule in RULES {
             let known = others.contains(&rule.window)

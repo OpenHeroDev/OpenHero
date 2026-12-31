@@ -374,6 +374,9 @@ fn finish(window: &WindowId, route: Route, end: End) -> Finish {
     match (route, end) {
         (_, End::Hide) => Finish::Nothing,
         _ if always_reads(window) => Finish::Nothing,
+        // Enter in a question's field presses its first button, which can be
+        // Delete.
+        (Route::Movie, End::Done) if *window == *ids::DIALOG => Finish::LeaveMovie,
         (Route::Movie, End::Done) => Finish::AcceptMovie,
         (Route::Movie, End::Back) => Finish::LeaveMovie,
         (Route::Keys, End::Done) => Finish::Enter,
@@ -1256,6 +1259,8 @@ mod tests {
         assert_eq!(end("sheet", Keys, End::Back), Finish::Leave);
         assert_eq!(end("Mail", Movie, End::Done), Finish::AcceptMovie);
         assert_eq!(end("Mail", Movie, End::Back), Finish::LeaveMovie);
+        // Enter would delete the character.
+        assert_eq!(end(ids::DIALOG, Movie, End::Done), Finish::LeaveMovie);
         // Enter would open the area or spawn the enemy.
         for window in [ids::AREAS, ids::SPAWNER] {
             assert_eq!(end(window, Keys, End::Done), Finish::Nothing);

@@ -8,6 +8,10 @@ use super::Overlay;
 use super::render::{OverlayNode, SharedHudGpuBridge};
 use super::ui_theme::{self, ButtonKind};
 use super::window_frame::{RustFrameAnchor, RustFrameChrome, RustFrameSpec, RustWindowFrames};
+use crate::menu_focus::{MenuTarget, ids};
+
+/// The name of the LOAD button among the targets of character select.
+const LOAD_TARGET: &str = "load";
 
 #[derive(Component)]
 pub(super) struct CharSelectPlayDockRoot;
@@ -67,6 +71,8 @@ pub(super) fn setup_char_select_dock(commands: &mut Commands, font: Option<&Hand
             root.spawn((
                 CharSelectResumeBtn,
                 Button,
+                MenuTarget::new(ids::CHARACTER_SELECT, crate::charselect::RESUME_TARGET)
+                    .click("Play"),
                 Node {
                     width: Val::Percent(100.0),
                     flex_grow: 1.0,
@@ -93,6 +99,7 @@ pub(super) fn setup_char_select_dock(commands: &mut Commands, font: Option<&Hand
             root.spawn((
                 CharSelectLoadBtn,
                 Button,
+                MenuTarget::new(ids::CHARACTER_SELECT, LOAD_TARGET).click("Load"),
                 Node {
                     width: Val::Percent(100.0),
                     flex_grow: 1.0,
@@ -118,6 +125,14 @@ pub(super) fn setup_char_select_dock(commands: &mut Commands, font: Option<&Hand
         });
 }
 
+/// What RESUME does, and a gamepad's A on the selected row.
+fn play_selected(commands: &mut Commands) {
+    crate::ui_sound::request("play_gui_interface_buttonclick");
+    if let Some(toon) = crate::charselect::selected_toon() {
+        crate::charselect::queue_play_toon(commands, toon);
+    }
+}
+
 /// Positions and handles the docked Character Select `RESUME` + `LOAD` buttons.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn char_select_play_dock(
@@ -134,6 +149,11 @@ pub(super) fn char_select_play_dock(
     load_q: Query<&Interaction, (With<CharSelectLoadBtn>, Changed<Interaction>)>,
     mut last_layout: Local<Option<([f32; 4], (u32, u32), f32)>>,
 ) {
+    let asked = crate::charselect::take_play_request();
+    if asked && crate::charselect::active() && !super::preferences_ui::covers_select(&game) {
+        play_selected(&mut commands);
+        return;
+    }
     let Ok((mut node, mut vis)) = dock_q.single_mut() else {
         return;
     };
@@ -186,10 +206,7 @@ pub(super) fn char_select_play_dock(
         return;
     }
     if resume_q.iter().any(|i| *i == Interaction::Pressed) {
-        crate::ui_sound::request("play_gui_interface_buttonclick");
-        if let Some(toon) = crate::charselect::selected_toon() {
-            crate::charselect::queue_play_toon(&mut commands, toon);
-        }
+        play_selected(&mut commands);
     }
     if load_q.iter().any(|i| *i == Interaction::Pressed) {
         crate::ui_sound::request("play_gui_interface_buttonclick");
