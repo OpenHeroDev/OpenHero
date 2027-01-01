@@ -622,6 +622,71 @@ pub(crate) fn sync_phase_visibility(
         (
             Entity,
             Option<&viewer_bodies::SkinnedBody>,
+/// Who comes and goes together: the members of one placed encounter, or else
+/// the one NPC that a spawner put at its place.
+fn group_of(npc: &viewer::Npc) -> (String, Option<u64>, Option<[i32; 3]>) {
+    let alone = npc.encounter.is_none().then_some(npc.position);
+    (npc.record.clone(), npc.encounter, alone)
+}
+
+/// A mission step that changes while a conversation is open takes nobody away
+/// whom the conversation uses (`in_talk`): they and their group stay until it
+/// closes. Another copy of such a person, which the new step brings in, waits
+/// until then as well. `was_out` has who was out of sight before, in the order
+/// of `npcs`. Returns whether anybody stayed.
+fn keep_cast_in_place(
+    npcs: &mut [viewer::Npc],
+    was_out: &[bool],
+    mut in_talk: impl FnMut(&viewer::Npc) -> bool,
+) -> bool {
+    let mut changing = |leaving: bool| -> HashSet<_> {
+        npcs.iter()
+            .zip(was_out)
+            .filter(|(npc, was_out)| npc.phased_out == leaving && **was_out != leaving)
+            .filter(|(npc, _)| in_talk(npc))
+            .map(|(npc, _)| group_of(npc))
+            .collect()
+    };
+    let mut held = changing(true);
+    if held.is_empty() {
+        return false;
+    }
+    held.extend(changing(false));
+    for (npc, was_out) in npcs.iter_mut().zip(was_out) {
+        if held.contains(&group_of(npc)) {
+            npc.phased_out = *was_out;
+        }
+    }
+    true
+}
+
+/// Whether the open conversation `talk` uses `npc`. `plays` tells which
+/// `npc.…` records the NPC's own body stands for.
+fn is_in_talk(
+    talk: &viewer::Talk,
+    npc: &viewer::Npc,
+    plays: impl FnOnce(&viewer::Npc) -> Vec<String>,
+) -> bool {
+    if talk
+        .npc
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case(&npc.name))
+        || npc
+            .conversation
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&talk.name))
+    {
+        return true;
+    }
+    let cast = &talk.walk.conversation.cast;
+    plays(npc).iter().any(|record| {
+        cast.iter()
+            .map(|(_, member)| member)
+            .chain(talk.speaker_fqns.values())
+            .any(|member| member.eq_ignore_ascii_case(record))
+    })
+}
+
             Option<&viewer_bodies::Body>,
             Option<&viewer_bodies::NpcSpawner>,
             Option<&viewer_area::area_stream::move_points::NpcPlace>,
@@ -646,6 +711,7 @@ pub(crate) fn sync_phase_visibility(
         HashSet<Entity>,
         HashMap<String, Option<u64>>,
         Option<(Option<String>, usize, HashSet<String>)>,
+            Option<&viewer_bodies::NpcPlacement>,
         bool,
         HashSet<String>,
         Option<(u64, u64)>,
@@ -667,7 +733,7 @@ pub(crate) fn sync_phase_visibility(
         level_and_effects,
         effects_matter,
         lone_copies,
-        rigs_in_scene,
+        look_after_scene,
         reported,
     ) = &mut *scratch;
     let Some(missions) = index.loaded() else {
@@ -707,8 +773,9 @@ pub(crate) fn sync_phase_visibility(
             && *epoch == dirty_epoch
             && *cfp == comp_fp
     });
-    // The rigs a scene took over come back in the state they are in by then.
-    let same = same && !(g.talk.is_none() && std::mem::take(rigs_in_scene));
+    // The rigs a scene took over come back in the state they are in by then,
+    // and the people it kept in place go where the missions have them.
+    let same = same && !(g.talk.is_none() && std::mem::take(look_after_scene));
     if same && g.talk.is_none() && !*was_talking {
         return;
     }
@@ -791,6 +858,11 @@ pub(crate) fn sync_phase_visibility(
                 unlocked_contacts: &pctx.unlocked_contacts,
                 quest_steps: &quest_step_refs,
                 missions_phase: missions.phase(&npc.record, &log),
+        // Nobody new has come in, so who was out of sight is known.
+        let known = last
+            .as_ref()
+            .is_some_and(|(_, npcs, ..)| *npcs == g.npcs.len());
+        let was_out: Vec<bool> = g.npcs.iter().map(|n| n.phased_out).collect();
                 default_visible: true,
                 place: Some(npc.position),
                 now_ms,
@@ -820,6 +892,25 @@ pub(crate) fn sync_phase_visibility(
                 .cloned()
                 .unwrap_or_else(|| name.to_string())
         };
+        if known && let Some(talk) = g.talk.as_ref() {
+            let plays = |npc: &viewer::Npc| -> Vec<String> {
+                let Some((install, catalog)) = install_ref.zip(catalog_ref) else {
+                    return vec![];
+                };
+                bodies
+                    .iter()
+                    .filter_map(|(_, _, _, _, place, placement, _, _)| place.zip(placement))
+                    .find(|(place, placement)| {
+                        place.0 == npc.position && placement.0.fqn == npc.record
+                    })
+                    .and_then(|(_, placement)| catalog.spawned_records(install, &placement.0).ok())
+                    .map(|records| records.into_iter().map(|(name, _)| name).collect())
+                    .unwrap_or_default()
+            };
+            if keep_cast_in_place(&mut g.npcs, &was_out, |npc| is_in_talk(talk, npc, plays)) {
+                *look_after_scene = true;
+            }
+        }
         let shown: HashSet<String> = g
             .npcs
             .iter()
@@ -1134,7 +1225,7 @@ pub(crate) fn sync_phase_visibility(
         && let Some(pp) = phased_placeables.as_deref()
     {
         for ent in rigs_drawn_by_scene(pp, |record| staged.prop_anchors.contains_key(record)) {
-            *rigs_in_scene = true;
+            *look_after_scene = true;
             if let Ok(mut v) = piece_vis.get_mut(ent)
                 && *v != Visibility::Hidden
             {
@@ -1145,7 +1236,9 @@ pub(crate) fn sync_phase_visibility(
 
     // Narrow cutscene freeze: only freeze entities belonging to the active
     // conversation cast (`Talk::npc` and `Talk::speaker_fqns`).
-    *was_talking = g.talk.is_some();
+    // A scene gives its actors back a little after the talk has closed, in the
+    // sight they had before it, so they are looked at once more then.
+    *was_talking = g.talk.is_some() || cutscene.as_ref().is_some_and(|c| !c.saved_npcs.is_empty());
     let cast = g.talk.as_ref().map(|talk| {
         let speaker_len = talk.speaker_fqns.len();
         let reuse = last_cast
@@ -1157,7 +1250,7 @@ pub(crate) fn sync_phase_visibility(
         }
         &last_cast.as_ref().expect("just populated").2
     });
-    for (entity, skinned, unit, home, place, hidden_at_spawn, mut shown) in &mut bodies {
+    for (entity, skinned, unit, home, place, _, hidden_at_spawn, mut shown) in &mut bodies {
         // One of several placed copies is told by its record and its place.
         let copy = !lone_copies.is_empty()
             && home.zip(place).is_some_and(|(home, place)| {
@@ -1345,6 +1438,44 @@ mod tests {
         log.take(10);
         log.set_step(10, 2);
         // Its mission is at another step, or not held: no marker.
+    /// The Esseles: using the console ends the step that shows Chief Engineer
+    /// Salen and his people, just as the talk with him opens. A later step
+    /// brings in a second copy of them.
+    #[test]
+    fn a_step_that_changes_in_a_talk_leaves_its_people_in_place() {
+        let person = |record: &str, encounter, x: i32, phased_out| viewer::Npc {
+            name: record.rsplit('.').next().unwrap().into(),
+            record: record.into(),
+            position: [x, 0, 0],
+            conversation: None,
+            screen_name: None,
+            phased_out,
+            vendor_packages: vec![],
+            vendor_repair: false,
+            encounter,
+            stands: None,
+        };
+        // The step has hidden the first group and the passer-by, and shows the
+        // second group.
+        let mut npcs = [
+            person("enc.test.salen_first", Some(1), 0, true),
+            person("enc.test.salen_first", Some(1), 100, true),
+            person("spn.test.passer_by", None, 200, true),
+            person("enc.test.salen_second", Some(2), 300, false),
+            person("spn.test.newcomer", None, 400, false),
+        ];
+        let was_out = [false, false, false, true, true];
+        let salen = |n: &viewer::Npc| [0, 300].contains(&n.position[0]);
+        assert!(keep_cast_in_place(&mut npcs, &was_out, salen));
+        let out = |npcs: &[viewer::Npc]| npcs.iter().map(|n| n.phased_out).collect::<Vec<_>>();
+        assert_eq!(out(&npcs), [false, false, true, true, false]);
+
+        // Somebody the talk uses may still come in when nobody had to stay.
+        let mut npcs = [person("spn.test.newcomer", None, 300, false)];
+        assert!(!keep_cast_in_place(&mut npcs, &[true], salen));
+        assert_eq!(out(&npcs), [false]);
+    }
+
         assert_eq!(marker_for(&[talk(0, 3)], &[], at, &log), None);
         assert_eq!(marker_for(&[talk(1, 2)], &[], at, &log), None);
         assert_eq!(
