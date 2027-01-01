@@ -22,14 +22,18 @@
 //! Choosing a character on another class's ship restarts into that ship.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use flash_hud::Value;
 
 use crate::flash::Overlay;
 use crate::{Game, MainCamera};
+
+pub(crate) mod ahead;
+
+pub(crate) use ahead::{being_dressed, dresses_for_select};
 
 /// One playable class: its data key, how it is named, the area of its
 /// ship, its origin-story icon (under `gfx/icons/larger/`), where its story
@@ -44,11 +48,13 @@ pub(crate) struct Spot {
     pub facing: Vec3,
 }
 
+/// The spots that were read, by class.
+static SPOTS: Mutex<Option<std::collections::HashMap<&'static str, Option<Spot>>>> =
+    Mutex::new(None);
+
 /// A class's spot in the front end's "Character Selection" area, read once
 /// from its room (`Char_Select_<room>`), by [`RIG_STAND`].
 pub(crate) fn spot(class: &str) -> Option<Spot> {
-    static SPOTS: Mutex<Option<std::collections::HashMap<&'static str, Option<Spot>>>> =
-        Mutex::new(None);
     let info = CLASSES.iter().find(|c| c.key == class)?;
     let mut spots = SPOTS.lock().ok()?;
     let spots = spots.get_or_insert_with(Default::default);
@@ -138,9 +144,14 @@ pub(crate) fn focus() -> Option<swtor_prep::camera::Focus> {
 /// within the bounds of others spread over the whole area, so where the
 /// character stands does not tell it.
 pub(crate) fn shown_room() -> Option<String> {
-    SHOWN_SPOT.lock().ok().and_then(|s| *s)?;
+    shown_spot()?;
     let class = viewer::run_env::var("OPENHERO_CLASS").ok()?;
-    Some(format!("Char_Select_{}", class_info(&class).room))
+    Some(room_of(&class))
+}
+
+/// The front end's room for characters of `class`.
+fn room_of(class: &str) -> String {
+    format!("Char_Select_{}", class_info(class).room)
 }
 
 /// The effects of the front end's room on show (the Knight's reactor, steam,
@@ -152,6 +163,7 @@ pub(crate) fn room_effects(
     install: Option<Res<viewer::SharedInstall>>,
     lighting: Option<Res<viewer_lighting::AreaLighting>>,
     transition: Option<Res<viewer_lighting::RoomTransition>>,
+    ahead: Res<ahead::Ahead>,
     mut playing: Local<(Option<String>, Vec<(Entity, Entity)>)>,
 ) {
     let room = (active() || crate::ccs::active())
@@ -175,14 +187,10 @@ pub(crate) fn room_effects(
             e.try_despawn();
         }
     }
-    let placed = room.as_deref().map_or(vec![], |room| {
-        swtor_world::lighting::placed_effects_from(&parsed.0, room)
-    });
-    for fx in placed {
-        let Some(resolved) = swtor_world::fx::resolve(&install.0, &fx.spec, false) else {
-            eprintln!("character select: effect {} did not resolve", fx.spec);
-            continue;
-        };
+    let placed = room
+        .as_deref()
+        .map_or(vec![], |room| ahead.effects(&install.0, &parsed.0, room));
+    for (fx, resolved) in placed {
         let marker = commands
             .spawn(
                 Transform::from_translation(Vec3::from(fx.position))
@@ -200,6 +208,10 @@ pub(crate) fn room_effects(
 /// The spot shown now (the selected character's class), when character
 /// select stands in the front end.
 static SHOWN_SPOT: Mutex<Option<Spot>> = Mutex::new(None);
+
+fn shown_spot() -> Option<Spot> {
+    SHOWN_SPOT.lock().ok().and_then(|spot| *spot)
+}
 
 /// How far the player has turned the character round, in millionths of a
 /// radian. The mouse turns them by dragging (`cssDoRotate`), and a gamepad
@@ -1444,30 +1456,50 @@ pub(crate) fn selected_toon() -> Option<Toon> {
     load_toon_by_id(id)
 }
 
-/// The characters the movie's list was last given, by id and name. `None`
-/// until it has them.
-static LISTED: Mutex<Option<Vec<(u32, String)>>> = Mutex::new(None);
+/// A character of the movie's list.
+#[derive(Clone, Debug, PartialEq)]
+struct Listed {
+    id: u32,
+    name: String,
+    class: String,
+    /// Their saved look ([`Toon::record`]).
+    record: Option<String>,
+}
+
+/// The characters the movie's list was last given. `None` until it has them.
+static LISTED: Mutex<Option<Arc<[Listed]>>> = Mutex::new(None);
 
 fn set_listed(toons: Option<&[Toon]>) {
+    let of = |toon: &Toon| Listed {
+        id: toon.id,
+        name: toon.name.clone(),
+        class: toon.class.clone(),
+        record: toon.record(),
+    };
     if let Ok(mut listed) = LISTED.lock() {
-        *listed = toons.map(|toons| toons.iter().map(|t| (t.id, t.name.clone())).collect());
+        *listed = toons.map(|toons| toons.iter().map(of).collect());
     }
+}
+
+fn given_list() -> Option<Arc<[Listed]>> {
+    LISTED.lock().ok()?.clone()
 }
 
 /// How many characters the movie's list was given. `None` while it still
 /// waits for them.
 pub(crate) fn listed_count() -> Option<usize> {
-    LISTED.lock().ok()?.as_ref().map(Vec::len)
+    Some(given_list()?.len())
 }
 
 /// The character whose row of the list shows this text.
 pub(crate) fn id_in_row(text: &str) -> Option<u32> {
-    named_in_row(LISTED.lock().ok()?.as_deref()?, text)
+    let listed = given_list()?;
+    named_in_row(listed.iter().map(|toon| (toon.id, &toon.name[..])), text)
 }
 
 /// A row says the name first, then the place and then the level. A name can
 /// be the start of a longer one, so the longest that fits is the right one.
-fn named_in_row(names: &[(u32, String)], text: &str) -> Option<u32> {
+fn named_in_row<'a>(names: impl IntoIterator<Item = (u32, &'a str)>, text: &str) -> Option<u32> {
     let words = |text: &str| -> Vec<String> {
         let words = text.split_whitespace();
         words.map(str::to_lowercase).collect()
@@ -1478,7 +1510,7 @@ fn named_in_row(names: &[(u32, String)], text: &str) -> Option<u32> {
         let name = words(name);
         let longer = best.is_none_or(|(length, _)| name.len() > length);
         if !name.is_empty() && longer && row.starts_with(&name) {
-            best = Some((name.len(), *id));
+            best = Some((name.len(), id));
         }
     }
     best.map(|(_, id)| id)
@@ -1927,7 +1959,7 @@ pub(crate) fn act(
     mut game: ResMut<Game>,
     overlay: Option<Res<Overlay>>,
     mut players: Option<ResMut<viewer_bodies::TestPlayers>>,
-    mut walk: Option<ResMut<viewer::Walk>>,
+    mut ahead: ResMut<ahead::Ahead>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if !active() {
@@ -1954,35 +1986,24 @@ pub(crate) fn act(
                 ) else {
                     continue;
                 };
-                // In the front end every class has a room in the same area:
-                // the character is changed where they stand and moved there.
-                let in_front_end = SHOWN_SPOT.lock().ok().and_then(|s| *s).is_some();
+                // In the front end every class has a room in the same area.
+                let in_front_end = shown_spot().is_some();
                 let same_ship = in_front_end
                     || current.is_some_and(|c| class_info(&c.class).ship == toon.info().ship);
                 if same_ship
                     && let Some(players) = players.as_deref_mut()
                     && let Some(record) = toon.record()
                 {
-                    // The same ship: only the body changes.
-                    let index = match players.slots.iter().position(|s| s.record == record) {
-                        Some(i) => i,
-                        None => {
-                            players.slots.push(viewer_bodies::TestSlot {
-                                label: toon.name.clone(),
-                                record,
-                                body: None,
-                            });
-                            game.menu.players.push(toon.name.clone());
-                            players.slots.len() - 1
-                        }
-                    };
-                    game.menu.player = index;
-                    commands.insert_resource(crate::PlayerModelRequest);
+                    let index = ahead::slot_of(players, &mut game, &toon.name, &record);
                     if let Ok(mut s) = SHOWN.lock() {
                         *s = Some(id);
                     }
                     if in_front_end {
-                        move_to_spot(&mut game, walk.as_deref_mut(), &toon.class);
+                        ahead.choose(&toon.class, index, &record, shown);
+                    } else {
+                        // The same ship: only the body changes.
+                        game.menu.player = index;
+                        commands.insert_resource(crate::PlayerModelRequest);
                     }
                 } else {
                     // Another ship: the game changes areas while it runs.
@@ -2725,6 +2746,21 @@ pub(crate) fn script(
     }
 }
 
+/// Where the front end's camera stands for a character at `spot`, whose head
+/// joint is `head` metres high: through a long lens from further off than on a
+/// ship, level with the chest whatever their height, and aimed a little past
+/// their left, as SWTOR does.
+fn camera_at(spot: &Spot, head: f32) -> Transform {
+    let side = Quat::from_rotation_y(CAMERA_SIDE) * spot.facing;
+    let right = Vec3::Y.cross(spot.facing).normalize_or(Vec3::X);
+    let aim = spot.at + Vec3::Y * (head - 0.33);
+    Transform::from_translation(aim + side * 3.4 + Vec3::Y * 0.05)
+        .looking_at(aim + right * 0.1, Vec3::Y)
+}
+
+/// How far to the side of straight ahead the camera stands, in radians.
+const CAMERA_SIDE: f32 = -6.0 * std::f32::consts::PI / 180.0;
+
 /// The key light character select adds on the character, placed in front
 /// and to the camera's left and above.
 #[derive(Component)]
@@ -2842,7 +2878,7 @@ pub(crate) fn frame(
             .and_then(|v| v.trim().parse::<f32>().ok())
     };
     // In the front end: the class's spot in its room, facing its way.
-    let shown_spot = SHOWN_SPOT.lock().ok().and_then(|s| *s);
+    let shown_spot = shown_spot();
     let (turn_q, feet, step) = match shown_spot {
         Some(spot) => (Quat::from_rotation_arc(ahead, spot.facing), spot.at, 0.0),
         None => {
@@ -2879,21 +2915,15 @@ pub(crate) fn frame(
     // a little below the top of the picture, the belt two thirds down and
     // the knees at the bottom, near the middle.
     let chest = feet + Vec3::Y * 1.3;
-    let side = Quat::from_rotation_y(-6f32.to_radians()) * ahead;
-    let (at, look) = match shown_spot {
-        // In the front end: through a long lens from further off, level
-        // with the chest whatever their height, and aimed a little past
-        // their left, as SWTOR does.
-        Some(_) => {
-            let aim = feet + Vec3::Y * (head - 0.33);
-            (aim + side * 3.4 + Vec3::Y * 0.05, aim + right * 0.1)
+    let next_eye = match &shown_spot {
+        Some(spot) => camera_at(spot, head),
+        None => {
+            let side = Quat::from_rotation_y(CAMERA_SIDE) * ahead;
+            let look = chest + Vec3::Y * 0.12 + right * 0.03;
+            Transform::from_translation(chest + side * 1.6 + Vec3::Y * 0.12)
+                .looking_at(look, Vec3::Y)
         }
-        None => (
-            chest + side * 1.6 + Vec3::Y * 0.12,
-            chest + Vec3::Y * 0.12 + right * 0.03,
-        ),
     };
-    let next_eye = Transform::from_translation(at).looking_at(look, Vec3::Y);
     if *eye != next_eye {
         *eye = next_eye;
     }
@@ -3080,9 +3110,8 @@ mod origin_tests {
 
     #[test]
     fn a_row_is_known_by_the_name_it_starts_with() {
-        let names = [(4, "Jan"), (9, "Jan Ors"), (2, "Tython"), (5, "")]
-            .map(|(id, name)| (id, name.to_string()));
-        let id = |text| named_in_row(&names, text);
+        let names = [(4, "Jan"), (9, "Jan Ors"), (2, "Tython"), (5, "")];
+        let id = |text| named_in_row(names, text);
         assert_eq!(id("Jan Tython Level 7 Sentinel"), Some(4));
         assert_eq!(id("Jan Ors Tython Level 7 Sentinel"), Some(9));
         assert_eq!(id("TYTHON Hutta Level 1 Vanguard"), Some(2));
@@ -3091,7 +3120,7 @@ mod origin_tests {
         // Part of a word is no name.
         assert_eq!(id("Janice Tython Level 7 Sentinel"), None);
         assert_eq!(id(""), None);
-        assert_eq!(named_in_row(&[], "Jan Tython"), None);
+        assert_eq!(named_in_row([], "Jan Tython"), None);
     }
 
     #[test]

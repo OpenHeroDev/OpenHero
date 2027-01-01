@@ -1194,7 +1194,23 @@ fn main() {
             Update,
             charselect::back_to_select.run_if(resource_exists::<charselect::BackToSelect>),
         )
-        .add_systems(Update, charselect::frame.after(sync).in_set(Stage::World))
+        .init_resource::<charselect::ahead::Ahead>()
+        .add_systems(
+            Update,
+            (charselect::ahead::make_ready, charselect::ahead::change)
+                .chain()
+                .in_set(Stage::World)
+                .before(swap_player_model)
+                .before(sync),
+        )
+        // The props are chosen for where the camera is now.
+        .add_systems(
+            Update,
+            charselect::frame
+                .after(sync)
+                .before(stream_prop_chunks)
+                .in_set(Stage::World),
+        )
         .add_systems(Update, mission_markers::arrive_on_pages.after(sync))
         .add_systems(
             Update,

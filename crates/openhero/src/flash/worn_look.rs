@@ -100,8 +100,8 @@ pub(crate) fn install_filter() {
 }
 
 /// The weapons the player's body holds: their equipped main and off hand
-/// (at character select, the shown character's own), in the world, the
-/// sheet's preview and at select alike.
+/// (at character select, those of the character being dressed), in the world,
+/// the sheet's preview and at select alike.
 fn weapon_filter(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
@@ -110,11 +110,11 @@ fn weapon_filter(
         return None;
     }
     let id = |record: &str| super::inventory_ui::item_id(install, catalog, record);
-    if !crate::charselect::active() {
+    if !crate::charselect::dresses_for_select() {
         return weapons_of(&current(), None, id);
     }
-    let shown = crate::charselect::load_toon_by_id(crate::charselect::shown()?)?;
-    weapons_of(&select_worn()?.0, Some(shown.style()), id)
+    let toon = crate::charselect::load_toon_by_id(crate::charselect::being_dressed()?)?;
+    weapons_of(&select_worn()?.0, Some(toon.style()), id)
 }
 
 /// The player's appearance with the worn gear in its gear slots.
@@ -128,10 +128,10 @@ fn filter(
     }
     // Character select dresses each character in what they last wore in
     // the world (their own saved gear), else keeps their look as made.
-    let select = crate::charselect::active();
+    let select = crate::charselect::dresses_for_select();
     let (worn, origin) = if select {
         match select_worn() {
-            Some(shown) => shown,
+            Some(theirs) => theirs,
             None => return,
         }
     } else {
@@ -176,11 +176,11 @@ fn filter(
     }
 }
 
-/// What the shown character wears at character select, and their origin:
-/// their own saved gear. None for a character without a gear file (they
-/// keep the look as made, the origin kit).
+/// What the character who is dressed for character select wears, and their
+/// origin: their own saved gear. None for a character without a gear file
+/// (they keep the look as made, the origin kit).
 fn select_worn() -> Option<(Worn, &'static str)> {
-    let id = crate::charselect::shown()?;
+    let id = crate::charselect::being_dressed()?;
     let class = crate::charselect::roster()
         .into_iter()
         .find(|t| t.id == id)?

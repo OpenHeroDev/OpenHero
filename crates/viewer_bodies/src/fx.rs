@@ -124,10 +124,10 @@ pub fn spawn_shared_actor_fx(
 /// and scaled as the marker is.
 pub fn spawn_room_fx(
     commands: &mut Commands,
-    fx: swtor_combat_data::fx::ResolvedFx,
+    fx: impl Into<Arc<swtor_combat_data::fx::ResolvedFx>>,
     marker: EntityId,
 ) -> Entity {
-    spawn_actor_fx_at_inner(commands, Arc::new(fx), marker, None, true)
+    spawn_actor_fx_at_inner(commands, fx.into(), marker, None, true)
 }
 
 /// Starts an effect on an actor aimed at `target` (another [`FxId`]).
@@ -669,6 +669,29 @@ pub fn set_ability_scripts(
         map.insert(id, plans);
     }
     ABILITY_SCRIPTS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+/// Loads the pictures and models of `effects` in the background, so that they
+/// are there when the effects start.
+pub fn load_ahead(effects: impl IntoIterator<Item = Arc<swtor_combat_data::fx::ResolvedFx>>) {
+    use swtor_combat_data::appearance_script::{ScriptPlan, Start};
+    let plan = ScriptPlan {
+        name: String::new(),
+        start: Start::Use,
+        script: fmt_swtor::gom::epp::Script::default(),
+        effects: effects.into_iter().map(Some).collect(),
+        voices: Vec::new(),
+        weapons: Vec::new(),
+        caster_weapons: Vec::new(),
+        gate: None,
+        action_clips: Vec::new(),
+    };
+    if !plan.effects.is_empty() {
+        PENDING_PREWARM_PLANS
+            .lock()
+            .unwrap()
+            .push(vec![Arc::new(plan)]);
+    }
 }
 
 /// Drains newly registered ability script plans queued for background FX

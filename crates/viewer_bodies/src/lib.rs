@@ -4468,10 +4468,21 @@ pub fn arriving_player_plan(
     if let Some(look) = cached_arriving_look(&who) {
         return Some((who, look));
     }
-    let mut look = player_look(install, catalog, &who.appearance);
-    let wrec = who.weapon_record.as_deref().unwrap_or(&who.name);
-    let weapons = resolve_weapons(install, catalog, wrec, &look.outfit.body_type);
-    look.weapons = weapons;
+    let weapons = who.weapon_record.as_deref().unwrap_or(&who.name);
+    let look = armed_player_look(install, catalog, &who.appearance, weapons);
+    Some((who, look))
+}
+
+/// [`player_look`] with the weapons of the record `weapons`, and with the
+/// models of both.
+fn armed_player_look(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    appearance: &fmt_swtor::appearance::Appearance,
+    weapons: &str,
+) -> AreaLook {
+    let mut look = player_look(install, catalog, appearance);
+    look.weapons = resolve_weapons(install, catalog, weapons, &look.outfit.body_type);
     prefetch_look_models(install, &mut look);
     for path in [
         look.weapons.melee.as_deref(),
@@ -4493,7 +4504,25 @@ pub fn arriving_player_plan(
             look.weapon_materials.push(mat_path);
         }
     }
-    Some((who, look))
+    look
+}
+
+/// Makes the whole look of the player `name` on the calling (worker) thread,
+/// for [`dress_made_player`]. Like [`dress_player`] it asks the host's filters
+/// for the gear and the weapons, and it does so on this thread.
+pub fn make_player_look(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    name: &str,
+) -> Result<PlayerPrefetch, String> {
+    let appearance = player_appearance(install, catalog, name)?;
+    let weapons = filter_player_weapons(install, catalog);
+    let weapons = weapons.as_deref().unwrap_or(name);
+    let mut look = armed_player_look(install, catalog, &appearance, weapons);
+    let mut made = prefetch_player(install, &mut look);
+    made.name = name.to_string();
+    made.look = Some(look);
+    Ok(made)
 }
 
 /// The look [`dress_unit`] would dress the player's `appearance` in.
@@ -4821,11 +4850,14 @@ fn parse_mem_available_kb(meminfo: &str) -> Option<u64> {
     })
 }
 
+/// The memory that programs can still take, in KiB. `None` where the system
+/// does not tell it this way.
+pub fn free_memory_kb() -> Option<u64> {
+    parse_mem_available_kb(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
 fn memory_allows_player_cache() -> bool {
-    let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
-        return true;
-    };
-    parse_mem_available_kb(&meminfo).is_none_or(|kb| kb >= MIN_AVAILABLE_RAM_KB)
+    free_memory_kb().is_none_or(|kb| kb >= MIN_AVAILABLE_RAM_KB)
 }
 
 /// Forgets the look kept between areas. Call it when the files a look is made
@@ -5175,6 +5207,49 @@ pub fn dress_player(
         &ReadModels::new(),
         None,
         vec![],
+    )
+}
+
+/// As [`dress_player`], from the look that [`make_player_look`] made.
+#[allow(clippy::too_many_arguments)]
+pub fn dress_made_player(
+    commands: &mut Commands,
+    game: &mut Game,
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    sets: &mut std::collections::HashMap<String, Option<std::sync::Arc<AnimationSet>>>,
+    clip_names: &mut Option<String>,
+    library: &mut viewer::materials::Library,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    mut made: PlayerPrefetch,
+) -> Option<Entity> {
+    let started = std::time::Instant::now();
+    let mut mesh_cache = OutfitMeshCache::default();
+    let name = std::mem::take(&mut made.name);
+    let look = made.look.take();
+    let models = made.give(library, meshes, &mut mesh_cache);
+    let give = format!(
+        "give {:.0} ms (made ahead)",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    dress_player_with(
+        commands,
+        game,
+        install,
+        catalog,
+        sets,
+        clip_names,
+        library,
+        meshes,
+        materials,
+        images,
+        &name,
+        &mut mesh_cache,
+        &models,
+        look.as_ref(),
+        vec![give],
     )
 }
 
