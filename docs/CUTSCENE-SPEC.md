@@ -104,7 +104,17 @@ Camera and timeline vector interpolation supports eight curve modes, where `t` i
 
 ## Hologram and Force Ghost Rendering Contracts
 
-Hologram mode activates core hologram rendering when the mode value equals `2`, and disables it for other values. The `Holo` material uses `DiffuseMap`, `projectorColor` (default `1, 1, 1, 1`), four indexed hue ramp colors (`projectorHue0` through `projectorHue3`), a scanline color, and the light ramp texture `/art/lights/holo_lightramp_v04`.
+An actor of a conversation is a hologram when its stage group gives it a holocall role other than `Non-Holocom`. All holograms of a scene share one look. They start with the projector look of the `Holo` material. The timeline action `Change Hologram Mode` switches all of them to the Force ghost look when its argument is `Force Ghost(Light)`, `Force Ghost(Neutral)`, `Force Ghost(Dark)` or `Force Ghost(Manual)`. Any other argument, and the end of the conversation, brings the projector look back. The action makes nobody a hologram, and the actor it names does not matter. Only the manual look reads the action's `Red`, `Green`, `Blue`, `ForceGhostBlend`, `Transparency`, `GaussianSigma` and `KernelSample` parameters. The fixed looks are:
+
+| Look | Colour | Blend | Transparency | Sigma | Samples |
+|---|---|---|---|---|---|
+| Light, and the default of each manual parameter | `0.3294, 0.5, 1.0` | `0.35` | `0.8` | `7` | `31` |
+| Neutral | `0.4706, 0.4706, 0.4706` | `0.5` | `0.5` | `7` | `31` |
+| Dark | `0.4706, 0.1098, 0.0471` | `0.3` | `0.75` | `7` | `31` |
+
+A speaker who is a hologram gets the hologram voice effect, except one whose role is `Force Ghost`.
+
+The `Holo` material uses `DiffuseMap`, `projectorColor` (default `1, 1, 1, 1`), four indexed hue ramp colors (`projectorHue0` through `projectorHue3`), a scanline color, and the light ramp texture `/art/lights/holo_lightramp_v04`.
 
 - **Hologram capture.** The actor is drawn with its own lit materials into a separate picture with its own depth, so only its nearest surface shows. The hologram math below runs on that picture, which is then laid over the scene and depth tested against it.
 - **Hologram pixel math.** Two vertical sine waves driven by screen Y and shader clock create intermittent horizontal UV glitch jitter and bright scanline band flashes. Pixels with average RGB below `0.0001` are discarded, output alpha is scaled by `0.6`, silhouette edge pixels (adjacent to zero-alpha horizontal neighbors) are boosted by `3.0`, luminance `max(r, g, b)` is mapped across three bands (`[0, 1/3]`, `[1/3, 2/3]`, `[2/3, 1]`) through `projectorHue3` to `projectorHue0`, and screen-space scanlines `w = 2.0 * pow(abs(sin(screenY * 0.5)), power)` blend `0.5 * diffuse + 0.5 * w * holoColor` into the main target plus a bloom-scaled copy into the bloom target.

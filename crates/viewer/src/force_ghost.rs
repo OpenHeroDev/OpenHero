@@ -320,7 +320,9 @@ impl Plugin for ForceGhostPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    apply_force_ghost,
+                    // A hologram that becomes a ghost first gets its layers
+                    // back, which the ghost then keeps for later.
+                    apply_force_ghost.after(crate::hologram::restore_hologram_meshes),
                     apply_stealth,
                     remove_force_ghost,
                     remove_stealth,

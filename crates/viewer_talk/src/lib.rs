@@ -1086,7 +1086,8 @@ fn line_speaker(
         };
         // The caller of a personal holocall is one for the whole call.
         who.is_some_and(|who| {
-            d.holograms.contains(&who) || d.holocall.as_ref().is_some_and(|h| h.caller == who)
+            (d.holograms.contains(&who) && !d.force_ghosts.contains(&who))
+                || d.holocall.as_ref().is_some_and(|h| h.caller == who)
         })
     });
     swtor_story::voice_effects::Speaker {
@@ -1157,6 +1158,21 @@ fn voice_holds_line(voice: &viewer::state::VoiceState, node: i64, over: f32) -> 
 
 /// The clip a conversation actor stands in between gestures.
 const DIALOGUE_IDLE: &str = "dl_idle";
+
+/// Draws an actor as a hologram, in the look of a Force ghost or of a
+/// projector.
+fn show_hologram(commands: &mut Commands, actor: Entity, ghost: bool) {
+    let mut actor = commands.entity(actor);
+    if ghost {
+        actor
+            .remove::<viewer::hologram::HologramActor>()
+            .insert(viewer::force_ghost::ForceGhostActor);
+    } else {
+        actor
+            .remove::<viewer::force_ghost::ForceGhostActor>()
+            .insert(viewer::hologram::HologramActor);
+    }
+}
 
 /// Hands the camera shakes a scene asked for to the effect camera shake
 /// (`viewer_bodies::fx::FxCameraShake`), which moves whichever camera is
@@ -2043,8 +2059,7 @@ pub fn film(
             .or_else(|| names.first().map(|own| (*own).to_string()))
         });
         // Someone spoken to in person stands there solid; only a stage
-        // group's holocall role or a timeline's hologram action makes them
-        // a projection again.
+        // group's holocall role makes them a projection again.
         if let Some(npc) = primary_npc {
             commands
                 .entity(npc)
@@ -4085,6 +4100,30 @@ pub fn film(
                     cutscene.shakes.push((shake.magnitude, shake.duration));
                 }
             }
+            swtor_story::cutscene::CutsceneEvent::HologramLook { ghost, actors: who } => {
+                if let Some(look) = ghost {
+                    let [red, green, blue] = look.hue;
+                    commands.insert_resource(viewer::force_ghost::ForceGhostSettings {
+                        hue: Vec4::new(red, green, blue, 1.0),
+                        blend_control: look.blend,
+                        transparency: look.transparency,
+                        // The game drops the part after the point.
+                        gaussian_sigma: look.blur.trunc(),
+                        gaussian_kernel_sample_count: look.samples,
+                    });
+                }
+                for target in who {
+                    if let Some(entity) = find_target(
+                        &target,
+                        cutscene.primary_npc,
+                        &cutscene.spawned_cast,
+                        &preload.companion_entities,
+                        &actors,
+                    ) {
+                        show_hologram(&mut commands, entity, ghost.is_some());
+                    }
+                }
+            }
             swtor_story::cutscene::CutsceneEvent::HologramMode {
                 target,
                 enabled,
@@ -4097,25 +4136,8 @@ pub fn film(
                     &preload.companion_entities,
                     &actors,
                 ) {
-                    let is_force_ghost = ghost
-                        || g.talk.as_ref().is_some_and(|t| {
-                            t.walk
-                                .at
-                                .and_then(|id| t.walk.conversation.node(id))
-                                .and_then(|n| n.holocom_scale.as_deref())
-                                .is_some_and(|s| s.to_ascii_lowercase().contains("ghost"))
-                                || t.name.to_ascii_lowercase().contains("ghost")
-                        });
                     if enabled {
-                        if is_force_ghost {
-                            commands
-                                .entity(entity)
-                                .insert(viewer::force_ghost::ForceGhostActor);
-                        } else {
-                            commands
-                                .entity(entity)
-                                .insert(viewer::hologram::HologramActor);
-                        }
+                        show_hologram(&mut commands, entity, ghost);
                     } else {
                         commands
                             .entity(entity)

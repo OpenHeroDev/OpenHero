@@ -280,7 +280,7 @@ fn mark_hologram_meshes(
 }
 
 /// Puts the meshes of an actor that is no longer a hologram back.
-fn restore_hologram_meshes(
+pub(crate) fn restore_hologram_meshes(
     mut commands: Commands,
     mut removed: RemovedComponents<HologramActor>,
     actors: Query<(), With<HologramActor>>,
