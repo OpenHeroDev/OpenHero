@@ -4024,6 +4024,15 @@ pub fn ragdoll_to_bevy_frame(f: swtor_physics::driver::ragdoll::Frame) -> Transf
     Transform::from_translation(ragdoll_to_bevy_vec(f.translation)).with_rotation(rot)
 }
 
+/// Where a ragdoll simulates a body that stands at `body`. A ragdoll's parts
+/// have the size of the body type, and a larger or smaller body would be drawn
+/// at that size once physics moves it. The fall is therefore simulated at the
+/// size of the body type, and the body's own transform draws it at its size.
+/// Both agree where the body meets the ground.
+fn at_template_size(body: Transform) -> Transform {
+    body.with_scale(Vec3::ONE)
+}
+
 /// How a defeated body falls as a ragdoll.
 #[derive(Debug, Clone, Copy)]
 pub struct Fall {
@@ -4281,6 +4290,7 @@ impl DefeatRagdolls {
             return Some(existing.id);
         }
         let template = self.template_for_skeleton(cache_key, compiled, skeleton, humanoid)?;
+        let body_transform = at_template_size(body_transform);
         let body_mat = body_transform.to_matrix();
         let start_places: Vec<swtor_physics::driver::ragdoll::Frame> = template
             .parts
@@ -4408,7 +4418,7 @@ impl DefeatRagdolls {
         let Some(active) = self.active.get_mut(&who) else {
             return false;
         };
-        let body_mat = body_transform.to_matrix();
+        let body_mat = at_template_size(body_transform).to_matrix();
         let body_inv = body_mat.inverse();
         if let Some(at) = active.let_go {
             let left = (1.0 - (seconds - at) / EASES_FOR).max(0.0) as f32;
@@ -4648,6 +4658,46 @@ mod defeat_ragdoll_tests {
         ragdolls.remove(who);
         assert!(!ragdolls.is_active(who));
         assert_eq!(ragdolls.count(), 0);
+    }
+
+    #[test]
+    fn a_larger_body_keeps_its_size_as_a_ragdoll() {
+        let skeleton = test_swtor_humanoid_skeleton();
+        let compiled = viewer::model::CompiledSkeleton::new(&skeleton);
+        let mut world_mats = Vec::new();
+        viewer::model::world_from_local_into(&skeleton, &compiled.rest_local, &mut world_mats);
+        let mut places = Vec::new();
+        viewer::model::joint_transforms_into(&world_mats, &mut places);
+        let mut ragdolls = DefeatRagdolls::default();
+        let who = EntityId(43);
+        let body =
+            Transform::from_translation(Vec3::new(3.0, 0.0, -5.0)).with_scale(Vec3::splat(1.25));
+        ragdolls
+            .spawn_for_defeat(
+                who,
+                "bfnnew",
+                &compiled,
+                &skeleton,
+                true,
+                body,
+                &places,
+                Vec3::ZERO,
+                Vec3::ZERO,
+            )
+            .expect("a humanoid skeleton has a ragdoll");
+        for i in 1..=30 {
+            ragdolls.step_world(1.0 / 60.0);
+            let muscles = swtor_physics::driver::ragdoll::Muscles::LIMP;
+            let seconds = f64::from(i) / 60.0;
+            assert!(ragdolls.drive_and_apply(who, seconds, muscles, body, &mut places));
+        }
+        for place in &places {
+            assert!(
+                (place.scale - Vec3::ONE).abs().max_element() < 1e-3,
+                "a joint shrank to {}",
+                place.scale
+            );
+        }
     }
 
     #[test]
