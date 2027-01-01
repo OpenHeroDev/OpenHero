@@ -5,7 +5,7 @@
 //! spawns without depending on the full `viewer_fx` runtime crate.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use bevy::prelude::*;
 use play::{AbilityId, EntityId};
@@ -243,6 +243,55 @@ impl WeaponPoints {
     }
 }
 
+/// The weapon effects that were read so far, by their file and the name of
+/// their hue. They have no condition values yet. `None` stands for a file that
+/// is missing or cannot be read.
+type ReadWeaponFx =
+    HashMap<(String, Option<String>), Option<Arc<swtor_combat_data::fx::ResolvedFx>>>;
+
+static READ_WEAPON_FX: LazyLock<Mutex<ReadWeaponFx>> = LazyLock::new(Default::default);
+
+/// The effect of a weapon in its `fxhuecolors.tbl` hue, with the condition
+/// values it is played with.
+///
+/// The files of an effect are read only once. A Steam Deck needs 8 ms for
+/// them on average, and a weapon plays its effect anew each time it is drawn
+/// or put away.
+pub fn weapon_fx(
+    install: &tor_vfs::Install,
+    hue_table: &swtor_combat_data::fx_hue::FxHueTable,
+    fx_spec: &str,
+    hue_name: Option<&str>,
+    params: &[(String, String)],
+) -> Option<swtor_combat_data::fx::ResolvedFx> {
+    let read = |params: &[(String, String)]| {
+        let hue = hue_name.and_then(|name| hue_table.get(name));
+        swtor_combat_data::fx::resolve_with_hue(install, fx_spec, true, params, hue)
+    };
+    // A binding is written into the file's own fields before they are read.
+    if params.iter().any(|(key, _)| key.trim().starts_with('@')) {
+        return read(params);
+    }
+    let kept = READ_WEAPON_FX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((fx_spec.to_string(), hue_name.map(str::to_string)))
+        .or_insert_with(|| read(&[]).map(Arc::new))
+        .clone()?;
+    let mut fx = (*kept).clone();
+    fx.apply_params(params);
+    Some(fx)
+}
+
+/// Forgets the weapon effects that [`weapon_fx`] has read. Call it when the
+/// files of effects change, such as when an addon is turned on or off.
+pub fn forget_weapon_fx() {
+    READ_WEAPON_FX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
 /// Starts a weapon `.fxspec` (such as `all_lightsaber_dynamic`) anchored on
 /// `anchor`, resolving its `fxhuecolors.tbl` gradient and passing the
 /// weapon-script condition values (`ON`, `OFF`, `TRAILS`, `WEAPONHAND`).
@@ -257,10 +306,7 @@ pub fn spawn_weapon_fx(
     caster: EntityId,
     anchor: Entity,
 ) -> Option<Entity> {
-    let hue = hue_name.and_then(|name| hue_table.get(name));
-    let spec = Arc::new(swtor_combat_data::fx::resolve_with_hue(
-        install, fx_spec, true, params, hue,
-    )?);
+    let spec = Arc::new(weapon_fx(install, hue_table, fx_spec, hue_name, params)?);
     let id = commands
         .spawn(PendingFxSpawn {
             spec,
@@ -920,6 +966,87 @@ pub fn caster_action(caster: EntityId) -> Option<AbilityId> {
 /// Drains ended caster ability animations for `viewer_fx::fx::appearance`.
 pub fn take_caster_action_ended() -> Vec<(EntityId, AbilityId, bool)> {
     std::mem::take(&mut *ENDED.lock().unwrap())
+}
+
+#[cfg(test)]
+mod weapon_fx_tests {
+    use super::*;
+    use swtor_combat_data::fx_hue::FxHueTable;
+
+    /// A game folder whose only file is the effect `name`, or is another file
+    /// when there is no `name`.
+    fn install(folder: &str, name: Option<&str>) -> (std::path::PathBuf, tor_vfs::Install) {
+        let light = br#"<nodeWClasses><classes><class>_FxSpec</class></classes><marshalData><node id='0'>
+            <f name='_fxLightList'>
+                <e><f name='_fxName'>glow</f><f name='_fxWhenToStart'>ONFXSTART</f><f name='_fxUseHue'>true</f></e>
+            </f>
+            <f name='_fx3DSoundList'>
+                <e><f name='_fxName'>ignite</f><f name='_fxResourceName'>Play_a</f><f name='_fxWhenToStart'>ONFXSTART</f></e>
+            </f>
+        </node></marshalData></nodeWClasses>"#;
+        let path = name.map_or_else(
+            || "/resources/other.txt".to_string(),
+            |name| format!("/resources/art/fx/fxspec/{name}.fxspec"),
+        );
+        let root = std::env::temp_dir().join(format!("openhero-{folder}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        std::fs::write(
+            root.join("Assets/swtor_main_global_1.tor"),
+            tor_vfs::myp::build(&[(tor_vfs::hash::file_hash(&path), light.as_slice(), true)]),
+        )
+        .unwrap();
+        let install = tor_vfs::Install::open(&root).unwrap();
+        (root, install)
+    }
+
+    /// The files are read for the first blade only. Every later one has the
+    /// condition values of its own, and is the same as if it had been read.
+    #[test]
+    fn a_weapon_effect_is_read_from_the_files_once() {
+        let name = "test/kept_blade";
+        let (with, there) = install("weapon-fx-there", Some(name));
+        let (without, gone) = install("weapon-fx-gone", None);
+        let hues = FxHueTable::parse(
+            b"<Row><HueName>RED</HueName><HueGradient>[0:#1,0,0,1:L][1:#1,0.5,0.5,1:L]O</HueGradient></Row>",
+        );
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let on = crate::weapon_on_params(false, "RIGHT");
+        let off = vec![pair("OFF", "TRUE"), pair("WEAPONHAND", "LEFT")];
+        let from_files = |params: &[(String, String)], hue: Option<&str>| {
+            let hue = hue.and_then(|name| hues.get(name));
+            swtor_combat_data::fx::resolve_with_hue(&there, name, true, params, hue)
+                .expect("the effect's file")
+        };
+
+        for hue in [None, Some("RED")] {
+            // Nothing is known about it, and its file is not there.
+            forget_weapon_fx();
+            assert!(weapon_fx(&gone, &hues, name, hue, &on).is_none());
+            forget_weapon_fx();
+            let first = weapon_fx(&there, &hues, name, hue, &on).expect("read");
+            assert_eq!(first, from_files(&on, hue));
+            assert_eq!(first.condition_values, on);
+            // It does not need its file any more.
+            let second = weapon_fx(&gone, &hues, name, hue, &off).expect("kept");
+            assert_eq!(second, from_files(&off, hue));
+            assert_eq!(second.condition_values, off);
+            let third = weapon_fx(&gone, &hues, name, hue, &on).expect("kept");
+            assert_eq!(third, first);
+        }
+        // Each hue is an effect of its own.
+        assert_ne!(from_files(&on, None), from_files(&on, Some("RED")));
+        // A binding changes the file's fields, so the files are read for it.
+        let bound = vec![pair("@fxScale", "2")];
+        assert!(weapon_fx(&gone, &hues, name, None, &bound).is_none());
+        assert_eq!(
+            weapon_fx(&there, &hues, name, None, &bound),
+            Some(from_files(&bound, None))
+        );
+
+        for root in [with, without] {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
 }
 
 #[cfg(test)]
