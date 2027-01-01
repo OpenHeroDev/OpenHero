@@ -22,6 +22,7 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
+use input::options::WantedSize;
 use openhero_state::MenuPadGate;
 use saber_parts::bench::{Act, Bench, Look, Tab};
 use saber_parts::catalog::{self, Catalog};
@@ -31,6 +32,7 @@ use viewer_bodies::TestBodyBuilder;
 use viewer_bodies::custom_saber::{self, Blades, WornSaber};
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
+use super::size_bar::SizeRange;
 use super::window_frame::{RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use super::{GameUiFont, GameUiFontBold, Overlay, built_saber, ui_theme};
 use crate::menu_focus::{MenuDevice, MenuFocus, MenuHand, symbols};
@@ -40,6 +42,8 @@ pub(crate) const ID: &str = "openhero_saber_bench";
 const SIZE: Vec2 = Vec2::new(1360.0, 840.0);
 /// The share of the screen the window may take.
 const MOST: f32 = 0.96;
+/// The least of its full size that the window shrinks to.
+const SMALLEST: f32 = 0.6;
 /// The height the inside is laid out for.
 const DESIGN_HEIGHT: f32 = 720.0;
 
@@ -95,16 +99,17 @@ pub(super) fn toggle(o: &mut Overlay) {
     super::custom_menus::toggle_builtin_menu(o, ID);
 }
 
-/// The window's size on a screen of this size, at the player's HUD scale.
-fn window_size(stage: Vec2, hud_scale: f32) -> Vec2 {
-    let wanted = hud_scale.clamp(0.6, 1.5);
-    SIZE * (stage * MOST / SIZE).min_element().min(wanted)
+/// The window's size on a screen of this size, and what its size bar goes over.
+fn window_size(stage: Vec2, wanted: WantedSize) -> (Vec2, SizeRange) {
+    let room = (stage * MOST / SIZE).min_element();
+    let range = SizeRange::new(wanted, 1.0, room, SMALLEST);
+    (SIZE * range.pixels(), range)
 }
 
 /// Sizes the window for the screen.
-fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, hud_scale: f32) {
-    let size = window_size(stage, hud_scale);
-    rust_frames.set_size(ID, size.x, size.y, stage);
+fn fit(rust_frames: &mut RustWindowFrames, stage: Vec2, wanted: WantedSize) {
+    let (size, range) = window_size(stage, wanted);
+    rust_frames.fit(ID, size, range, stage);
 }
 
 /// What a click on the window does.
@@ -526,7 +531,7 @@ pub(super) fn update(
         return;
     };
     let stage = Vec2::new(window.width().max(1.0), window.height().max(1.0));
-    fit(&mut rust_frames, stage, game.menu.hud_scale_value());
+    fit(&mut rust_frames, stage, game.menu.window_size(ID));
     if let Some(builder) = world.builder.as_deref_mut() {
         let loadout = game.player_weapons.as_deref();
         let now = controls.time.elapsed_secs();

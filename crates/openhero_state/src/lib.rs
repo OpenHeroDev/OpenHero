@@ -947,6 +947,7 @@ pub fn new_game(scripted: bool) -> Game {
             subtitle,
             gameplay,
             hud_scale,
+            window_sizes: input::window_sizes::WindowSizes::saved(),
             ..viewer::options::Menu::default()
         },
         attack_charge: play::attack::AttackCharge::default(),

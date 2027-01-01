@@ -348,6 +348,8 @@ pub(crate) struct PreferencesSnapshot {
     pub hud_profiles: Vec<String>,
     pub hud_profile: usize,
     pub hud_scale: f32,
+    /// The windows with a size of their own are to have the size of all others.
+    pub one_window_size: bool,
     pub flytext_enabled: bool,
     pub flytext_scale: f32,
     pub subtitle: SubtitleStyle,
@@ -406,6 +408,7 @@ impl PartialEq for PreferencesSnapshot {
             && self.require_class_trainer == other.require_class_trainer
             && self.hud_profile == other.hud_profile
             && (self.hud_scale - other.hud_scale).abs() < 1e-4
+            && self.one_window_size == other.one_window_size
             && self.flytext_enabled == other.flytext_enabled
             && (self.flytext_scale - other.flytext_scale).abs() < 1e-4
             && self.subtitle == other.subtitle
@@ -467,6 +470,7 @@ impl PreferencesDraft {
             hud_profiles: game.menu.hud_profiles.clone(),
             hud_profile: game.menu.hud_profile,
             hud_scale: game.menu.hud_scale_value(),
+            one_window_size: false,
             flytext_enabled: flytext.enabled,
             flytext_scale: flytext.scale,
             subtitle: game.menu.subtitle,
@@ -547,6 +551,9 @@ impl PreferencesDraft {
                 self.draft.gameplay.reply_signs = def_gp.reply_signs;
                 self.draft.hud_profile = 0;
                 self.draft.hud_scale = 1.0;
+                self.draft.gameplay.menu_scale = def_gp.menu_scale;
+                self.draft.gameplay.window_size_bars = def_gp.window_size_bars;
+                self.draft.one_window_size = true;
                 self.draft.flytext_enabled = true;
                 self.draft.subtitle.background = SubtitleStyle::default().background;
             }
@@ -841,6 +848,13 @@ impl PreferencesDraft {
                 .set_scale(f64::from(game.menu.hud_scale_value()));
             crate::save_hud_scale(game.menu.hud_scale);
         }
+        if std::mem::take(&mut self.draft.one_window_size) && !game.menu.window_sizes.is_empty() {
+            game.menu.window_sizes.clear();
+            crate::config::save_window_sizes(game);
+        }
+        overlay
+            .thread
+            .set_window_sizes(super::super::size_bar::movie_sizes(&game.menu));
 
         flytext.enabled = self.draft.flytext_enabled;
         flytext.scale = self.draft.flytext_scale.clamp(0.5, 2.0);
@@ -2210,6 +2224,26 @@ mod tests {
 
         let combo = capture_key_binding(KeyCode::Digit1, true, false, true).unwrap();
         assert_eq!(combo.source, Source::Key("Ctrl+Shift+Digit1".to_string()));
+    }
+
+    #[test]
+    fn the_pages_defaults_take_the_windows_own_sizes_too() {
+        with_settings("window-sizes", |_| {
+            let mut game = crate::config::new_game(false);
+            game.menu.gameplay.menu_scale = 130;
+            game.menu.gameplay.window_size_bars = true;
+            let mut d = draft_of(&game);
+            assert!(!d.draft.one_window_size && !d.dirty);
+            let page = SidebarItem::Game(GameCategory::UserInterface);
+            d.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
+            d.recompute_dirty();
+            assert!(d.draft.one_window_size && d.dirty);
+            assert_eq!(d.draft.gameplay.menu_scale, 0);
+            assert!(!d.draft.gameplay.window_size_bars);
+            d.cancel();
+            assert!(!d.draft.one_window_size);
+            assert!(d.draft.gameplay.window_size_bars);
+        });
     }
 
     #[test]

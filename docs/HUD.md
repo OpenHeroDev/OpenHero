@@ -530,9 +530,17 @@ A layout profile chosen there is kept until the in-game HUD starts, because char
 
 SWTOR draws an interface unit at `min(width / 1920, height / 1080)` pixels, and never at more than 1. That is 0.667 on a 1280 by 800 screen. At the player's normal interface scale, the host raises windows that the player opens and closes to 0.8 where they fit. These are the panel windows, such as the mission log, and the windows that `LayoutManager` lists as movable.
 
-The host wraps `scaleWindow` of the edge, centre, and left or right window managers. After the movie's own function has run, the host gives the window a scale of its own with `setWindowScale`. That scale is `0.8 / shrink`, but no more than what keeps the window's measured size on the screen, and never less than 1. `window_raise` holds the rule. On a 1280 by 800 screen, the mission log (985 units high) reaches 0.8 and the quick travel window (1080 units high) reaches 0.74. A display scale above 1 counts as part of the shrink, because it already enlarges the text.
+The host wraps `scaleWindow` of the edge, centre, and left or right window managers. After the movie's own function has run, the host gives the window a scale of its own with `setWindowScale`. That scale is `0.8 / shrink`, but no more than what keeps the window's measured size on the screen. `window_raise` holds the rule. On a 1280 by 800 screen, the mission log (985 units high) reaches 0.8 and the quick travel window (1080 units high) reaches 0.74. A display scale above 1 counts as part of the shrink, because it already enlarges the text.
 
 The profile's `GlobalScale` stays as the player set it. Raising it to give 0.8 for the whole HUD would leave a 1280 by 800 screen 1600 units of width, and the default place of the target's cast bar would then reach into the minimap. The galaxy map, the macrobinoculars and SWTOR's own Preferences window work out their size from the screen, so they are left alone. The list of an open drop-down is drawn at the interface scale, so it is slightly smaller than the raised window it belongs to.
+
+## The size of a window
+
+The player can size all windows with Window Scale in Preferences, and single windows with the bar beside each window's close button (`size_bar.rs`). Those bars are hidden by default and appear only while Show Window Size Bars is enabled in Preferences. A window keeps any size it was given even after the bars are turned off again. A size is in percent of the size that SWTOR draws the window at on a screen of 1920 by 1080, where one interface unit takes one pixel. `window_sizes.txt` in the settings folder keeps the sizes of single windows, by OpenHero's id for its own windows and by SWTOR's name for the others, such as `LogWindow`. The Escape menu has no bar and always has the size of all windows.
+
+The windows that SWTOR draws get their size in the same wrapped `scaleWindow` (`window_sizes.rs` in Ruffle's core). The host does not know beforehand how many pixels a unit takes, because the clips around a window can scale it too. It measures the window on the screen after it has been laid out. If the size is not the wanted one, the host has the window laid out again with the measured value, three times at most. The log then says "wanted … pixels for a unit and has …".
+
+At each tick with an open window, `sized_windows` tells the host where the close buttons are, so that the bar follows a window that is dragged. It looks for `btnClose` in the window's frame and its content first, and then for a clip with "close" in its name. A window without a close button has no bar. The galaxy map, the macrobinoculars and SWTOR's own Preferences window have none either.
 
 ## Interface sounds
 

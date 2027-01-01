@@ -1288,6 +1288,8 @@ pub(super) fn drain_hud_commands(
                             game.menu.hud_scale = s as f32;
                             o.thread.set_scale(s);
                             crate::save_hud_scale(game.menu.hud_scale);
+                            o.thread
+                                .set_window_sizes(super::size_bar::movie_sizes(&game.menu));
                         }
                     }
                     "GUI_MiniMapZoom" => {

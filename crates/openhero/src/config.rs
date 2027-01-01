@@ -201,6 +201,13 @@ pub(crate) fn save_hud_scale(scale: f32) {
     let _ = std::fs::write(path, format!("{val:.4}\n"));
 }
 
+/// Keeps the sizes that single windows have.
+pub(crate) fn save_window_sizes(g: &mut Game) {
+    if let Err(e) = g.menu.window_sizes.save() {
+        g.log.push(format!("window sizes not saved: {e}"));
+    }
+}
+
 pub(crate) fn gameplay_path() -> Option<std::path::PathBuf> {
     Some(input::settings_dir()?.join("gameplay.txt"))
 }

@@ -542,7 +542,11 @@ impl MenuFocus {
         let any_seen = inside.iter().any(|t| !nav::is_buried(t, list));
         let all = || {
             let seen = |t: &&LiveTarget| !any_seen || !nav::is_buried(t, list);
-            inside.iter().copied().filter(seen)
+            inside
+                .iter()
+                .copied()
+                .filter(|t| !t.marks.aside)
+                .filter(seen)
         };
         let last = self
             .memory
@@ -641,7 +645,15 @@ impl MenuFocus {
             }
             return;
         }
-        let Some(target) = self.live(f) else { return };
+        let Some(target) = self.live(f) else {
+            // The window has nothing but a part at its edge.
+            let mut all = f.targets.live().iter();
+            let first = all.find(|t| Some(&t.key.window) == self.window.as_ref() && t.marks.aside);
+            if let Some(t) = first.filter(|_| self.place.is_none()) {
+                self.focus(t, f, out);
+            }
+            return;
+        };
         if !self.is_carrying() && target.actions.adjust.is_some_and(|a| a.has(dir)) {
             out.presses.push(self.press(MenuAct::Adjust(dir)));
             return;

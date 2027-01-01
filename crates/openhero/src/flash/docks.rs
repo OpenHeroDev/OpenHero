@@ -3,9 +3,11 @@
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use input::options::WantedSize;
 
 use super::Overlay;
 use super::render::{OverlayNode, SharedHudGpuBridge};
+use super::size_bar::SizeRange;
 use super::ui_theme::{self, ButtonKind};
 use super::window_frame::{RustFrameAnchor, RustFrameChrome, RustFrameSpec, RustWindowFrames};
 use crate::menu_focus::{MenuTarget, ids};
@@ -273,20 +275,24 @@ pub(crate) fn insets(menu_id: &str) -> [f32; 4] {
 }
 
 /// The size of the frame of a window whose inside has no layout units of its
-/// own, on a stage of `stage` pixels. `design` is the frame's size on a 1080p
-/// stage at 100% HUD scale. The frame always fits the stage.
+/// own, on a stage of `stage` pixels, and what its size bar goes over. `design`
+/// is the frame's size on a 1080p stage at 100%. The frame always fits the
+/// stage.
 pub(crate) fn panel_frame_size(
     menu_id: &str,
     design: [f32; 2],
     stage: Vec2,
-    hud_scale: f32,
-) -> Vec2 {
+    wanted: WantedSize,
+) -> (Vec2, SizeRange) {
     let (border, body) = panel_border_and_body(menu_id, design);
     let room = (stage - border - Vec2::splat(24.0)).max(Vec2::splat(64.0)) / body;
-    let scale = ((stage.y / 1080.0).clamp(1.0, 2.5) * hud_scale.clamp(0.5, 1.5))
-        .max(SMALLEST_PANEL)
-        .min(room.min_element());
-    (body * scale + border).round()
+    let range = SizeRange::new(
+        wanted,
+        (stage.y / 1080.0).clamp(1.0, 2.5),
+        room.min_element(),
+        SMALLEST_PANEL,
+    );
+    ((body * range.pixels() + border).round(), range)
 }
 
 /// The least a panel shrinks to: below this its text cannot be read.
@@ -432,8 +438,8 @@ mod tests {
                 Vec2::new(3840.0, 2160.0),
             ] {
                 let mut last = Vec2::ZERO;
-                for hud in [0.5, 0.75, 1.0, 1.5] {
-                    let size = panel_frame_size(LOAD_GAME_ID, design, stage, hud);
+                for hud in [0.5, 0.75, 1.0, 1.5, 2.0] {
+                    let (size, _) = panel_frame_size(LOAD_GAME_ID, design, stage, hud.into());
                     assert!(size.x <= stage.x && size.y <= stage.y, "{size} on {stage}");
                     assert!(size.x >= last.x && size.y >= last.y);
                     last = size;
@@ -441,12 +447,14 @@ mod tests {
             }
         }
         let deck = Vec2::new(1280.0, 800.0);
-        let at = |hud| panel_frame_size(LOAD_GAME_ID, SAVE_MENU_SIZE, deck, hud);
+        let at = |hud: f32| panel_frame_size(LOAD_GAME_ID, SAVE_MENU_SIZE, deck, hud.into()).0;
         assert!(at(0.7).x < at(0.8).x && at(0.8).x < at(1.0).x);
         // Unchanged at 1080p and 100%.
         let hd = Vec2::new(1920.0, 1080.0);
         assert_eq!(
-            panel_frame_size(LOAD_GAME_ID, SAVE_MENU_SIZE, hd, 1.0).to_array(),
+            panel_frame_size(LOAD_GAME_ID, SAVE_MENU_SIZE, hd, 1.0.into())
+                .0
+                .to_array(),
             SAVE_MENU_SIZE
         );
     }
