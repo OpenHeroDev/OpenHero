@@ -44,6 +44,7 @@ mod maps;
 mod menubar_ui;
 pub(crate) mod mission_reward;
 mod mod_hot_reload;
+mod new_letters;
 mod old_letters;
 pub(crate) mod outfitter;
 mod panel_data;
@@ -1161,6 +1162,12 @@ impl Plugin for FlashHudPlugin {
                     .in_set(FlashSet),
             )
             .add_systems(PostUpdate, apply_game_ui_font)
+            .add_systems(
+                PostUpdate,
+                new_letters::make_pictures
+                    .after(bevy::ui::widget::measure_text_system)
+                    .before(bevy::ui::widget::text_system),
+            )
             .add_systems(Last, old_letters::forget)
             .add_systems(
                 Update,

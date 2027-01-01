@@ -467,14 +467,21 @@ impl Plugin for PortraitPlugin {
 const PREVIEW_VIEW_FORMATS: &[TextureFormat] = &[TextureFormat::Rgba8Unorm];
 
 pub(crate) fn blank_sized(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<Image> {
-    let mut image = Image::new_fill(
+    images.add(blank_image(width, height))
+}
+
+/// An empty picture that a camera can draw into. `Image::new_fill` would write
+/// the same zeros dot by dot, which takes some milliseconds for the preview of
+/// the character sheet, at every step of the window's size bar.
+fn blank_image(width: u32, height: u32) -> Image {
+    let mut image = Image::new(
         Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        &[0, 0, 0, 0],
+        vec![0; (width * height * 4) as usize],
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     );
@@ -486,7 +493,7 @@ pub(crate) fn blank_sized(images: &mut Assets<Image>, width: u32, height: u32) -
         | TextureUsages::TEXTURE_BINDING;
     // The HUD reads the preview's encoded bytes through a plain view.
     image.texture_descriptor.view_formats = PREVIEW_VIEW_FORMATS;
-    images.add(image)
+    image
 }
 
 fn blank(images: &mut Assets<Image>) -> Handle<Image> {
@@ -1104,23 +1111,7 @@ fn aim_virtual_room(
     if (vr.width, vr.height) != (dw, dh)
         && let Some(ref handle) = vr.image
     {
-        let mut resized = Image::new_fill(
-            Extent3d {
-                width: dw,
-                height: dh,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            &[0, 0, 0, 0],
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        resized.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT
-            | TextureUsages::COPY_DST
-            | TextureUsages::COPY_SRC
-            | TextureUsages::TEXTURE_BINDING;
-        resized.texture_descriptor.view_formats = PREVIEW_VIEW_FORMATS;
-        let _ = images.insert(handle, resized);
+        let _ = images.insert(handle, blank_image(dw, dh));
         vr.width = dw;
         vr.height = dh;
     } else if vr.picture_size != (dw, dh)
