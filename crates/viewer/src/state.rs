@@ -808,6 +808,11 @@ pub struct Talk {
     pub npc_position: Option<[i32; 3]>,
     /// The node whose face was last started, so each line starts once.
     pub faced: Option<i64>,
+    /// It opened behind the loading screen, and its scene stands still at its
+    /// first moment until the screen goes. Nobody would see or hear what the
+    /// scene plays before that. Only the system that takes the screen away
+    /// changes this.
+    pub held: bool,
 }
 
 impl Game {

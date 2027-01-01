@@ -773,6 +773,7 @@ fn open_at(
                 npc: None,
                 npc_position: None,
                 faced: None,
+                held: false,
             });
         }
         None => game.log.push("  no start node applies".into()),
@@ -840,11 +841,12 @@ pub fn speak(
         commands.queue(viewer_bodies::stop_scene_faces);
     }
     // Poll any background WEM->Ogg decode in flight for the current node.
-    // While the scene is still being read, nobody knows who is a hologram, so
-    // the line waits, as its face does.
-    let scene_unread = cutscene.active && cutscene.loading && cutscene.conversation == t.name;
+    // While the scene is still being read, nobody knows who is a hologram, and
+    // a scene behind the loading screen has yet to begin. So the line waits, as
+    // its face does.
+    let waits = t.held || (cutscene.active && cutscene.loading && cutscene.conversation == t.name);
     let mut just_spawned_voice = false;
-    if !scene_unread && let Some((pending_node, mut task)) = voice_decode.pending.take() {
+    if !waits && let Some((pending_node, mut task)) = voice_decode.pending.take() {
         if let Some(result) =
             bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut task))
         {
@@ -1672,9 +1674,14 @@ pub fn film(
     let now = time.elapsed_secs();
     // Which part of a slow frame took the time, said when it was slow.
     let mut steps = FilmSteps::new();
-    // The same step the actors' cutscene clips take, so they keep time.
-    let dt = time.delta_secs().min(viewer_bodies::CUTSCENE_MAX_STEP);
     let g = &mut *game;
+    let held = g.talk.as_ref().is_some_and(|t| t.held);
+    // The same step the actors' cutscene clips take, so they keep time.
+    let dt = if held {
+        0.0
+    } else {
+        time.delta_secs().min(viewer_bodies::CUTSCENE_MAX_STEP)
+    };
     if g.talk.is_some() {
         cutscene.clock += dt;
     }
@@ -3129,8 +3136,9 @@ pub fn film(
     }
 
     steps.mark("dialogue idle");
-    // Events for a cast member that was not dressed yet go first, now that
-    // it may be; those still without one wait again.
+    // Events that waited go first: those for a cast member that was not
+    // dressed yet, now that it may be, and the sounds and effects of a scene
+    // that stood still. Those that still have to wait do so again.
     let mut events: Vec<(swtor_story::cutscene::CutsceneEvent, f32)> = {
         let now = cutscene.clock;
         let mut all = std::mem::take(&mut cutscene.waiting);
@@ -3139,6 +3147,10 @@ pub fn film(
     };
     events.retain(|(event, came)| {
         use swtor_story::cutscene::{ActorTarget, CutsceneEvent};
+        if held && runs_by_itself(event) {
+            cutscene.waiting.push((event.clone(), *came));
+            return false;
+        }
         let target = match event {
             CutsceneEvent::PlaceActor { target, .. }
             | CutsceneEvent::PlayGesture { target, .. }
@@ -4199,12 +4211,28 @@ pub fn film(
     }
 }
 
+/// Whether the event starts something that the scene then leaves to itself,
+/// such as a sound or an effect. In a scene that stands still it would be over
+/// before anybody sees or hears it.
+fn runs_by_itself(event: &swtor_story::cutscene::CutsceneEvent) -> bool {
+    use swtor_story::cutscene::CutsceneEvent;
+    matches!(
+        event,
+        CutsceneEvent::Sound { .. }
+            | CutsceneEvent::Effect { .. }
+            | CutsceneEvent::Appearance { .. }
+            | CutsceneEvent::PlayMusic { .. }
+            | CutsceneEvent::CameraShake { .. }
+    )
+}
+
 /// Keys and pad buttons while a conversation is open: 1-9 pick directly, the
 /// arrows move the focus and Enter/Space pick it. The D-pad (or the left stick,
-/// which the HUD reads) lights a reply and A picks the lit one. B/Menu closes.
-/// Space also skips a line with no choices. `pad` holds the gamepad presses that
-/// belong to the conversation (`openhero_state::PadFrame`). It is empty while a
-/// menu above the conversation has the gamepad.
+/// which the HUD reads) lights a reply and A picks the lit one. Space also skips
+/// a line with no choices. `pad` holds the gamepad presses that belong to the
+/// conversation (`openhero_state::PadFrame`). It is empty while a menu above the
+/// conversation has the gamepad. Answers whether Escape or B/Menu closes the
+/// conversation.
 pub fn talk_input(t: &mut Talk, keys: &ButtonInput<KeyCode>, pad: &[PadButton]) -> bool {
     const DIGITS: [KeyCode; 9] = [
         KeyCode::Digit1,
@@ -4217,7 +4245,11 @@ pub fn talk_input(t: &mut Talk, keys: &ButtonInput<KeyCode>, pad: &[PadButton]) 
         KeyCode::Digit8,
         KeyCode::Digit9,
     ];
-    let mut closed = false;
+    // The player cannot see yet what these would skip.
+    if t.held {
+        return false;
+    }
+    let mut closed = keys.just_pressed(KeyCode::Escape);
     if t.wheel_visible() {
         let count = t.walk.options_for(&t.class, t.female).len();
         let mut step = 0isize;
@@ -4304,6 +4336,210 @@ mod tests {
     };
     use bevy::prelude::{Entity, Vec3};
     use swtor_story::cutscene::Playback;
+
+    /// A conversation with one node that is open and set up. Its scene plays a
+    /// sound at once and ends after two seconds.
+    fn open_scene() -> super::Talk {
+        use fmt_swtor::cnv::{Conversation, Keyframe, Node, Timeline, TimelineAction};
+        let key = |time: f32, kind: &str, arg: &str| Keyframe {
+            time,
+            actions: vec![TimelineAction {
+                kind: kind.into(),
+                arg: arg.into(),
+                actor: 0,
+                params: String::new(),
+                flag: None,
+            }],
+        };
+        let node = Node {
+            id: 1,
+            line: Some(("str.cnv.test".into(), 5)),
+            timelines: vec![Timeline {
+                keyframes: vec![
+                    key(0.0, "Play SFX", "Play_door"),
+                    key(0.0, "Fade to Black", "0.0"),
+                    key(2.0, "Fade from Black", "1.0"),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let pose = swtor_story::cutscene::ActorPose {
+            position: [0.0; 3],
+            facing: [0.0, 0.0, 1.0],
+        };
+        super::Talk {
+            walk: viewer::talk::Walk::new(
+                Conversation {
+                    nodes: vec![node],
+                    root: vec![1],
+                    ..Default::default()
+                },
+                1,
+            ),
+            selected: 0,
+            lit_at: None,
+            name: "cnv.test".into(),
+            bank: None,
+            voiced: None,
+            voice: Default::default(),
+            unvoiced: 0.0,
+            stop_voice: false,
+            speakers: Default::default(),
+            speaker_fqns: Default::default(),
+            lines: Default::default(),
+            wheel_lines: Default::default(),
+            generic: Default::default(),
+            generic_bank: None,
+            class: "jedi_knight".into(),
+            female: false,
+            director: Some(swtor_story::cutscene::Director::new(
+                Default::default(),
+                vec![],
+                pose,
+                pose,
+                None,
+            )),
+            film: None,
+            shot: None,
+            framed: None,
+            npc: None,
+            npc_position: None,
+            faced: None,
+            held: false,
+        }
+    }
+
+    fn scene_world(talk: super::Talk) -> super::World {
+        use super::*;
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        let mut game = openhero_state::new_game(false);
+        let name = talk.name.clone();
+        game.talk = Some(talk);
+        world.insert_resource(game);
+        world.insert_resource(CutsceneState {
+            active: true,
+            conversation: name,
+            ..default()
+        });
+        world.init_resource::<Walk>();
+        world.init_resource::<AreaStages>();
+        world.init_resource::<viewer_bodies::fx::FxSoundQueue>();
+        world.init_resource::<piece_effects::PieceEffects>();
+        world.init_resource::<GestureCache>();
+        world.init_resource::<CutscenePreloadState>();
+        world.init_resource::<viewer_bodies::PreloadedFaceLines>();
+        world.init_resource::<MusicPlayer>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<viewer_music::sfx::ScaledAudio>>();
+        world.init_resource::<Assets<voice::VoiceAudio>>();
+        world.init_resource::<VoiceDecodeState>();
+        world
+    }
+
+    /// Plays some frames of 50 ms and answers the sounds they started.
+    fn play(
+        world: &mut super::World,
+        schedule: &mut bevy::ecs::schedule::Schedule,
+        frames: usize,
+    ) -> Vec<String> {
+        for _ in 0..frames {
+            world
+                .resource_mut::<super::Time>()
+                .advance_by(std::time::Duration::from_millis(50));
+            schedule.run(world);
+        }
+        let mut sounds = world.resource_mut::<viewer_bodies::fx::FxSoundQueue>();
+        sounds.0.drain(..).map(|sound| sound.start_event).collect()
+    }
+
+    /// The loading screen hides the scene, so it must not go on meanwhile.
+    #[test]
+    fn a_scene_behind_the_loading_screen_waits_at_its_first_moment() {
+        let mut world = scene_world(super::Talk {
+            held: true,
+            ..open_scene()
+        });
+        let mut schedule = bevy::ecs::schedule::Schedule::default();
+        schedule.add_systems(super::film);
+        let scene = |world: &super::World| {
+            let clock = world.resource::<super::CutsceneState>().clock;
+            let talk = world.resource::<super::Game>().talk.as_ref().unwrap();
+            let director = talk.director.as_ref().unwrap();
+            (clock, director.node_time, director.fade.alpha)
+        };
+        assert!(play(&mut world, &mut schedule, 100).is_empty());
+        assert_eq!(
+            scene(&world),
+            (0.0, 0.0, 1.0),
+            "the first picture is there, and no time went by"
+        );
+
+        let mut game = world.resource_mut::<super::Game>();
+        game.talk.as_mut().unwrap().held = false;
+        assert_eq!(play(&mut world, &mut schedule, 1), ["Play_door"]);
+        assert!(play(&mut world, &mut schedule, 9).is_empty());
+        let (clock, node_time, alpha) = scene(&world);
+        assert!((clock - 0.5).abs() < 1e-3 && (node_time - 0.5).abs() < 1e-3);
+        assert_eq!(alpha, 1.0);
+    }
+
+    #[test]
+    fn a_line_behind_the_loading_screen_is_neither_heard_nor_skipped() {
+        use super::*;
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut talk = Talk {
+            held: true,
+            ..open_scene()
+        };
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Space);
+        keys.press(KeyCode::Escape);
+        assert!(!talk_input(
+            &mut talk,
+            &keys,
+            &[PadButton::South, PadButton::East]
+        ));
+        assert_eq!(talk.walk.at, Some(1));
+
+        // The line is decoded already.
+        talk.voiced = Some(1);
+        talk.voice.node = Some(1);
+        talk.voice.playing = true;
+        let mut world = scene_world(talk);
+        world.resource_mut::<VoiceDecodeState>().pending = Some((
+            1,
+            bevy::tasks::AsyncComputeTaskPool::get()
+                .spawn(async { Ok((vec![0; 8], Default::default())) }),
+        ));
+        let mut schedule = bevy::ecs::schedule::Schedule::default();
+        schedule.add_systems(speak);
+        let heard = |world: &mut World| {
+            let mut lines = world.query::<&VoiceLineAudio>();
+            lines.iter(world).count()
+        };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        play(&mut world, &mut schedule, 20);
+        assert_eq!(heard(&mut world), 0);
+        world.resource_mut::<Game>().talk.as_mut().unwrap().held = false;
+        for _ in 0..200 {
+            play(&mut world, &mut schedule, 1);
+            if heard(&mut world) > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(heard(&mut world), 1);
+
+        // Now the player can skip it, or close the conversation.
+        let mut game = world.resource_mut::<Game>();
+        let talk = game.talk.as_mut().unwrap();
+        assert!(talk_input(talk, &keys, &[]));
+        assert!(talk.walk.ended());
+    }
 
     #[test]
     fn pick_spawner_entity_disambiguates_shared_encounter_slots_by_position() {

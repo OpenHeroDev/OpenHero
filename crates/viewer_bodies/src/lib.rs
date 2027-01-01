@@ -6830,16 +6830,32 @@ impl CutsceneAnim {
         } else if released {
             self.gesture = None;
         }
-        // The actor's turn and nudge from its mark follow the clip that
-        // shows: the gesture, else the posture.
-        let (turn, offset) = self
-            .gesture
-            .as_ref()
-            .or(self.posture.as_ref())
-            .map_or((0.0, Vec2::ZERO), |g| (g.turn, g.offset));
+        let (turn, offset) = self.stance();
         let k = (dt / crossfade.max(0.01)).min(1.0);
         self.turn += (turn - self.turn) * k;
         self.offset += (offset - self.offset) * k;
+    }
+
+    /// The actor's turn and nudge from its mark. They follow the clip that
+    /// shows: the gesture, else the posture.
+    fn stance(&self) -> (f32, Vec2) {
+        self.gesture
+            .as_ref()
+            .or(self.posture.as_ref())
+            .map_or((0.0, Vec2::ZERO), |g| (g.turn, g.offset))
+    }
+
+    /// Ends every blend at once and leaves the playheads where they are. The
+    /// actors of a scene that has yet to begin stand in the first pose of
+    /// their clips this way.
+    pub fn settle(&mut self) {
+        self.snapshot = None;
+        self.capture = false;
+        self.outgoing = None;
+        for clip in [&mut self.posture, &mut self.gesture].into_iter().flatten() {
+            clip.weight = 1.0;
+        }
+        (self.turn, self.offset) = self.stance();
     }
 }
 
@@ -7422,7 +7438,7 @@ pub fn lip_sync(
     }
     // Until then the first line would go to the main NPC, whoever says it. Its
     // voice waits for the same moment, so both begin at their start.
-    if !cutscene.knows_speakers(&t.name) {
+    if t.held || !cutscene.knows_speakers(&t.name) {
         return;
     }
     t.faced = t.walk.at;
@@ -9108,6 +9124,7 @@ pub fn animate_skinned_bodies(
             stats.hidden += 1;
             continue;
         }
+        let scene_held = game.talk.as_ref().is_some_and(|t| t.held);
         let player = sim.is_some_and(|body| body.0 == PLAYER);
         let in_cutscene = game.talk.is_some();
         // The walk toggle and a small tilt of the stick both walk.
@@ -9840,7 +9857,11 @@ pub fn animate_skinned_bodies(
         }
         // Step any active cutscene posture, outgoing crossfade, and gesture,
         // on the cutscene timeline's own clock.
-        body.cutscene_anim.step(dt.min(CUTSCENE_MAX_STEP));
+        if scene_held {
+            body.cutscene_anim.settle();
+        } else {
+            body.cutscene_anim.step(dt.min(CUTSCENE_MAX_STEP));
+        }
         if skip_visual_pose {
             if !body.cloth.is_empty() {
                 // Kept for the next cloth step. The solver resets the cloth
@@ -11627,6 +11648,41 @@ mod gait_tests {
         assert!(places[1].translation.z > 1.9);
         // The pelvis is not in the chain, so it does not move.
         assert_eq!(places[2].translation, Vec3::new(0.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn the_actors_of_a_held_scene_stand_in_the_first_pose_of_their_clips() {
+        let clip = std::sync::Arc::new(fmt_swtor::jba::Jba {
+            length: 2.0,
+            fps: 30.0,
+            frames: 61,
+            bones: vec![],
+            root_motion: Default::default(),
+        });
+        let play = |start: f32, rotation: f32| {
+            let playback = swtor_story::cutscene::Playback {
+                start,
+                rotation,
+                ..Default::default()
+            };
+            ActiveGesture::new(clip.clone(), vec![], 0.0, false).with_playback(&playback)
+        };
+        let mut anim = CutsceneAnim {
+            last_pose: Some(vec![]),
+            ..Default::default()
+        };
+        anim.play(play(0.0, 0.0));
+        anim.step(0.5);
+        anim.play(play(0.75, 90.0));
+        anim.settle();
+        let clip = anim.gesture.as_ref().unwrap();
+        assert_eq!((clip.weight, clip.time), (1.0, 0.75));
+        assert!(anim.outgoing.is_none() && anim.snapshot.is_none() && !anim.capture);
+        assert_eq!(anim.turn, clip.turn);
+        assert!(anim.turn != 0.0);
+        // The scene goes on from there.
+        anim.step(0.1);
+        assert!((anim.gesture.as_ref().unwrap().time - 0.85).abs() < 1e-5);
     }
 
     #[test]
@@ -16671,6 +16727,7 @@ mod m1_tests {
             npc: None,
             npc_position: None,
             faced: None,
+            held: false,
         });
         world.resource_mut::<Game>().talk = talk;
     }
@@ -17717,6 +17774,51 @@ mod m1_tests {
         let face = world.get::<FacePlayback>(player).expect("the line's face");
         assert_eq!(face.clock, 0.0);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_actor_begins_its_clip_when_the_scene_begins() {
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.insert_resource(make_test_game());
+        world.init_resource::<CutsceneState>();
+        world.init_resource::<ClipClock>();
+        world.init_resource::<driven::ClipBank>();
+        world.init_resource::<driven::Asks>();
+        world.init_resource::<driven::PlayerLocked>();
+        world.init_resource::<Walk>();
+        world.init_resource::<driven::Bolts>();
+        world.init_resource::<driven::CombatSoundQueue>();
+        world.init_resource::<driven::DefeatRagdolls>();
+        let set = make_test_animation_set(make_test_skeleton());
+        let actor = spawn_wrinkled_body(&mut world, &set);
+        set_talk(&mut world, Some("cnv.intro"));
+        let hold = |world: &mut World, held: bool| {
+            let mut game = world.resource_mut::<Game>();
+            game.talk.as_mut().unwrap().held = held;
+        };
+        hold(&mut world, true);
+        let mut body = world.get_mut::<SkinnedBody>(actor).unwrap();
+        let clip = ActiveGesture::new(idle_clip(), vec![], 0.0, false);
+        body.cutscene_anim.play(clip);
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(animate_skinned_bodies);
+        let mut run = |world: &mut World, frames: usize| {
+            for _ in 0..frames {
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_millis(50));
+                schedule.run(world);
+            }
+            let body = world.get::<SkinnedBody>(actor).unwrap();
+            let clip = body.cutscene_anim.gesture.as_ref().unwrap();
+            (clip.weight, clip.time)
+        };
+        assert_eq!(run(&mut world, 20), (1.0, 0.0));
+        hold(&mut world, false);
+        let (weight, time) = run(&mut world, 4);
+        assert!(weight == 1.0 && (time - 0.2).abs() < 1e-4, "{time}");
     }
 
     #[test]

@@ -2354,6 +2354,7 @@ mod tests {
             npc: None,
             npc_position: None,
             faced: None,
+            held: false,
         });
     }
 

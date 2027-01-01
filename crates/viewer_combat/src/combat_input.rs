@@ -173,7 +173,7 @@ pub fn read_input(
         // Played to its end it counts as spoken to (the "speak to" task);
         // left part way, it doesn't.
         let ended = t.walk.ended();
-        if closed || keys.just_pressed(KeyCode::Escape) || ended {
+        if closed || ended {
             g.close_talk(!ended);
         }
         return;

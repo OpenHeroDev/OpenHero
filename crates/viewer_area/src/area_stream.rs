@@ -1206,6 +1206,18 @@ pub struct PropChunks {
     pub total_streamed_props: usize,
 }
 
+impl PropChunks {
+    /// Whether all props around the camera have been placed. Those around a
+    /// camera that jumps to another place come a few chunks at a time.
+    fn all_placed(&self) -> bool {
+        self.last_eye.is_some_and(|eye| {
+            [&self.regular, &self.large]
+                .iter()
+                .all(|tier| tier.missing_around(eye).next().is_none())
+        })
+    }
+}
+
 pub fn prop_chunk_key(bounds: &Box3, cell_size: f32) -> (i32, i32) {
     let cx = 0.5 * (bounds.min[0] + bounds.max[0]);
     let cz = 0.5 * (bounds.min[2] + bounds.max[2]);
@@ -3589,34 +3601,43 @@ pub fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title: String
 }
 
 /// How long the loading screen waits at most for a class story's intro to
-/// open (its cast is usually dressed in a few seconds).
+/// open (its cast is usually dressed in a few seconds) and to be read.
 pub const STORY_REVEAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How long the loading screen waits at most for the textures of what the
-/// camera sees.
+/// How long the loading screen waits at most for the props that the camera
+/// sees and for their textures.
 pub const TEXTURES_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Takes the loading screen and its camera away once every staged mesh and
-/// image is back, a class story's intro has opened, the HUD has been filled
-/// (or [`crate::loading_screen::HUD_LIMIT`] is over), every prop in view has
-/// its textures (or [`TEXTURES_LIMIT`] is over), and the renderer has
-/// drawn two complete frames since, or after ten seconds if it never
-/// reports one.
+/// image is back, a class story's intro has opened and its first shot stands,
+/// the HUD has been filled (or [`crate::loading_screen::HUD_LIMIT`] is over),
+/// every prop in view has been placed and has its textures (or
+/// [`TEXTURES_LIMIT`] is over), and the renderer has drawn two complete frames
+/// since, or after ten seconds if it never reports one.
+///
+/// A scene that opens behind the loading screen stands still meanwhile
+/// ([`viewer::state::Talk::held`]), and begins when the screen goes.
 #[allow(clippy::too_many_arguments)]
 pub fn reveal_area(
     mut commands: Commands,
     reveal: Option<ResMut<RevealArea>>,
+    mut game: ResMut<Game>,
+    cutscene: Res<CutsceneState>,
     drawn: Res<viewer::drawn::DrawnFrames>,
     screens: Query<Entity, Or<(With<LoadingScreen>, With<LoadingCamera>)>>,
     staged: Res<crate::uploads::StagedUploads>,
     npcs: Option<Res<PendingAreaNpcs>>,
     story: Option<Res<openhero_state::StoryRun>>,
-    props: Option<Res<PendingPropMaterials>>,
-    mips: Option<Res<crate::uploads::MipStreamState>>,
-    materials: Option<Res<AreaMaterials>>,
+    (props, mips, materials, chunks): (
+        Option<Res<PendingPropMaterials>>,
+        Option<Res<crate::uploads::MipStreamState>>,
+        Option<Res<AreaMaterials>>,
+        Option<Res<PropChunks>>,
+    ),
     mut story_wait: Local<Option<std::time::Instant>>,
 ) {
     let _slow = SlowSystem::new("reveal_area");
+    hold_scene(&mut game, reveal.is_some());
     let Some(mut reveal) = reveal else {
         *story_wait = None;
         return;
@@ -3632,9 +3653,9 @@ pub fn reveal_area(
         return;
     }
     // A class story's intro opens straight from the loading screen, as the
-    // game's does: its cast is dressed and its scene opened behind it. The
-    // screen counts its drawn frames from when the intro has opened.
-    if story.is_some() {
+    // game's does: its cast is dressed and its scene opened and read behind
+    // it. The screen counts its drawn frames from when its first shot stands.
+    if story.is_some() || (cutscene.active && cutscene.loading) {
         let since = *story_wait.get_or_insert_with(std::time::Instant::now);
         if since.elapsed() < STORY_REVEAL_LIMIT {
             reveal.drawn = drawn.count();
@@ -3647,13 +3668,13 @@ pub fn reveal_area(
     {
         return;
     }
-    // An intro has begun by now, so a longer wait would hide its first seconds.
     let untextured = match props.as_deref() {
         Some(props) if materials.is_some() => props.untextured.as_ref().map(|props| props.len()),
         _ => Some(0),
     };
     let textures_left = untextured != Some(0) || mips.as_deref().is_some_and(|m| m.on_its_way());
-    if textures_left && story_wait.is_none() && reveal.since.elapsed() < TEXTURES_LIMIT {
+    let props_left = chunks.as_deref().is_some_and(|chunks| !chunks.all_placed());
+    if (textures_left || props_left) && reveal.since.elapsed() < TEXTURES_LIMIT {
         reveal.drawn = drawn.count();
         return;
     }
@@ -3672,6 +3693,7 @@ pub fn reveal_area(
         untextured.map_or("unknown".to_string(), |count| count.to_string())
     );
     commands.remove_resource::<RevealArea>();
+    hold_scene(&mut game, false);
     crate::loading_screen::boot_over();
     for entity in &screens {
         commands.entity(entity).despawn();
@@ -3680,6 +3702,15 @@ pub fn reveal_area(
         commands.queue(|world: &mut bevy::ecs::world::World| {
             crate::area_switch::report(world, "area shown")
         });
+    }
+}
+
+/// Makes the scene of the open conversation stand still, or go on.
+fn hold_scene(game: &mut ResMut<Game>, held: bool) {
+    if game.talk.as_ref().is_some_and(|talk| talk.held != held)
+        && let Some(talk) = &mut game.talk
+    {
+        talk.held = held;
     }
 }
 
@@ -12761,6 +12792,8 @@ mod m4_tests {
             let mut world = bevy::prelude::World::new();
             world.init_resource::<viewer::drawn::DrawnFrames>();
             world.init_resource::<crate::uploads::StagedUploads>();
+            world.insert_resource(crate::config::new_game(false));
+            world.init_resource::<CutsceneState>();
             world.insert_resource(test_area_materials(install.clone()));
             world.insert_resource(PendingPropMaterials::default());
             world.insert_resource(RevealArea { drawn: 0, since });
@@ -12799,8 +12832,9 @@ mod m4_tests {
         without_textures(&mut slow, 3);
         assert!(!stands(&mut slow, LOADING_SCREEN_FRAMES + 1));
 
+        // An intro opens behind the screen and begins when the screen goes.
         let mut intro = start(now);
-        without_textures(&mut intro, 3);
+        without_textures(&mut intro, 0);
         intro.0.insert_resource(openhero_state::StoryRun {
             start: swtor_story::story::ClassStart {
                 class: String::new(),
@@ -12816,13 +12850,88 @@ mod m4_tests {
             },
             since: now,
         });
-        assert!(stands(&mut intro, 6));
+        assert!(stands(&mut intro, 6), "its cast is still being dressed");
         intro.0.remove_resource::<openhero_state::StoryRun>();
-        assert!(
-            !stands(&mut intro, LOADING_SCREEN_FRAMES),
-            "the intro runs, so nothing hides it any longer"
-        );
+        intro.0.resource_mut::<Game>().talk = Some(test_talk());
+        intro.0.insert_resource(CutsceneState {
+            active: true,
+            loading: true,
+            ..default()
+        });
+        let held = |(world, _): &(World, Schedule)| {
+            let talk = world.resource::<Game>().talk.as_ref();
+            talk.unwrap().held
+        };
+        assert!(stands(&mut intro, 6), "its scene is still being read");
+        assert!(held(&intro));
+
+        // The first shot is far away. The props there come over some frames,
+        // and then their textures.
+        let tier = || PropChunkTier {
+            cell_size: 32.0,
+            load_radius: 100.0,
+            unload_radius: 160.0,
+            chunks: [((0, 0), vec![])].into_iter().collect(),
+            loaded: Default::default(),
+        };
+        intro.0.insert_resource(PropChunks {
+            regular: tier(),
+            large: tier(),
+            grey: Handle::default(),
+            defer_materials: true,
+            last_eye: Some(Vec2::ZERO),
+            total_streamed_props: 0,
+        });
+        intro.0.resource_mut::<CutsceneState>().loading = false;
+        assert!(stands(&mut intro, 6), "its props are still to be placed");
+        let mut chunks = intro.0.resource_mut::<PropChunks>();
+        chunks.regular.loaded.insert((0, 0), vec![]);
+        chunks.large.loaded.insert((0, 0), vec![]);
+        without_textures(&mut intro, 3);
+        assert!(stands(&mut intro, 6));
+        without_textures(&mut intro, 0);
+        assert!(stands(&mut intro, LOADING_SCREEN_FRAMES - 1));
+        assert!(held(&intro));
+        assert!(!stands(&mut intro, 1));
+        assert!(!held(&intro), "the intro begins when the screen goes");
+
+        // What takes too long does not keep the player from the intro.
+        let mut slow = start(now - TEXTURES_LIMIT);
+        slow.0.resource_mut::<Game>().talk = Some(test_talk());
+        without_textures(&mut slow, 3);
+        assert!(!stands(&mut slow, LOADING_SCREEN_FRAMES + 1));
+        assert!(!held(&slow));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn test_talk() -> viewer::state::Talk {
+        viewer::state::Talk {
+            walk: viewer::talk::Walk::new(Default::default(), 1),
+            selected: 0,
+            lit_at: None,
+            name: "cnv.test".into(),
+            bank: None,
+            voiced: None,
+            voice: Default::default(),
+            unvoiced: 0.0,
+            stop_voice: false,
+            speakers: Default::default(),
+            speaker_fqns: Default::default(),
+            lines: Default::default(),
+            wheel_lines: Default::default(),
+            generic: Default::default(),
+            generic_bank: None,
+            class: String::new(),
+            female: false,
+            director: None,
+            film: None,
+            shot: None,
+            framed: None,
+            npc: None,
+            npc_position: None,
+            faced: None,
+            held: false,
+        }
     }
 
     #[test]
