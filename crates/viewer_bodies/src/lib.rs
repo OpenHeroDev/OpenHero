@@ -79,6 +79,7 @@ impl Plugin for BodiesPlugin {
                         placed_idle::play_placed_idles,
                         placed_idle::hold_idle_weapons,
                         idle_effects::play_idle_effects,
+                        idle_effects::play_standing_looks,
                     )
                         .chain()
                         .before(animate_skinned_bodies),

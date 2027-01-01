@@ -32,7 +32,7 @@
 //! ability and prefers the marked entry, and [`read_packages`] reads a whole
 //! class that way.
 
-use crate::abilities::Ability;
+use crate::abilities::{Ability, AppearanceOrigin};
 use fmt_swtor::gom::fields::{Fields, Value};
 use fmt_swtor::gom::known;
 use swtor_world::catalog::PrototypeSource;
@@ -438,6 +438,43 @@ pub fn npc_packages(
         return Err("the record has no ability package that can be read".into());
     }
     Ok(out)
+}
+
+/// The packages whose one ability is a look the NPC always wears, such as
+/// the projector light of a hologram, a Force ghost's glow or a shock collar.
+const LOOK_PACKAGES: &str = "apn.extra.npc.combat.vfx.";
+
+/// The appearance scripts (`epp.…`) of the looks an NPC record always wears.
+/// Each look is a passive ability in a package the record names for itself
+/// (`npcAbilityPackages`).
+pub fn standing_looks(source: &dyn PrototypeSource, npc: &Fields) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for id in known::Npc::from_fields(npc).ability_packages {
+        let Ok((name, package)) = source.fields_and_name_by_id(id) else {
+            continue;
+        };
+        if !name.starts_with(LOOK_PACKAGES) {
+            continue;
+        }
+        for entry in entries(&package) {
+            let Ok((name, fields)) = source.fields_and_name_by_id(entry.id) else {
+                continue;
+            };
+            let ability = Ability::from_record(&name, &fields).with_effects(source);
+            for look in ability.appearances {
+                // The game holds these for as long as the passive is on. Its
+                // other scripts belong to a moment, such as taking cuffs off.
+                let held = matches!(
+                    look.origin,
+                    AppearanceOrigin::AppearanceList { on_apply: true, .. }
+                );
+                if held && !out.contains(&look.script) {
+                    out.push(look.script);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Whether an ability belongs on a fighting bar: it strikes an enemy (target

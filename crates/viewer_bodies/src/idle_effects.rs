@@ -11,6 +11,10 @@
 //! out, because the idle is the animation. Its projectiles, camera shakes,
 //! voice and weapon commands, and the steps it keeps for its end are left out
 //! too. A value the script rolls keeps its most likely choice.
+//!
+//! [`play_standing_looks`] runs the scripts of the looks an NPC always wears
+//! in the same way, such as the light of a hologram that stands in the world.
+//! Those go on while the NPC walks and fights.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -312,6 +316,139 @@ pub fn play_idle_effects(
     }
 }
 
+/// An NPC whose record may give it a look that it always wears
+/// ([`swtor_combat_data::loadout::standing_looks`]). It is taken off again
+/// when the record gives none.
+#[derive(Component, Debug, Clone)]
+pub struct StandingLook(pub swtor_world::spawners::Spawner);
+
+/// The NPCs near the camera whose looks are being read, are known or play.
+#[derive(Default)]
+pub struct StandingLooks {
+    reading: HashMap<Entity, Task<Vec<String>>>,
+    scripts: HashMap<Entity, Vec<String>>,
+    live: HashMap<Entity, Vec<(String, LiveIdle)>>,
+}
+
+/// The scripts of the looks the NPC at `spawner` always wears. It is the same
+/// NPC its idle is chosen for.
+fn read_standing_looks(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    spawner: &swtor_world::spawners::Spawner,
+) -> Vec<String> {
+    let source = swtor_world::catalog::InstallSource { catalog, install };
+    swtor_world::catalog::spawned_records_from(&source, spawner)
+        .ok()
+        .and_then(|records| records.into_iter().next())
+        .map(|(_, npc)| swtor_combat_data::loadout::standing_looks(&source, &npc))
+        .unwrap_or_default()
+}
+
+/// Starts the looks each NPC always wears when it is seen near the camera,
+/// and stops them when it is hidden, gone or far away.
+#[allow(clippy::too_many_arguments)]
+pub fn play_standing_looks(
+    mut commands: Commands,
+    entities: &Entities,
+    mut effects: ResMut<IdleEffects>,
+    mut looks: Local<StandingLooks>,
+    install: Option<Res<SharedInstall>>,
+    catalog: Option<Res<SharedCatalog>>,
+    cameras: Query<(&Camera, &GlobalTransform, Has<MainCamera>)>,
+    npcs: Query<(
+        Entity,
+        &StandingLook,
+        &GlobalTransform,
+        Option<&InheritedVisibility>,
+        Option<&Body>,
+        Option<&FxId>,
+    )>,
+) {
+    let looks = &mut *looks;
+    let camera = cameras
+        .iter()
+        .filter(|(camera, _, _)| camera.is_active)
+        .max_by_key(|(_, _, main)| *main)
+        .map(|(_, at, _)| at.translation());
+    let within = |at: &GlobalTransform, metres: f32| {
+        camera.is_none_or(|c| c.distance_squared(at.translation()) <= metres * metres)
+    };
+    let shown = |seen: Option<&InheritedVisibility>| seen.is_none_or(|seen| seen.get());
+    looks.reading.retain(|npc, _| npcs.contains(*npc));
+    looks.scripts.retain(|npc, _| npcs.contains(*npc));
+    looks.live.retain(|npc, live| {
+        let who = npcs
+            .get(*npc)
+            .ok()
+            .filter(|(_, _, at, seen, _, _)| shown(*seen) && within(*at, STOP_BEYOND))
+            .and_then(|(_, _, _, _, body, id)| body.map(|b| b.0).or(id.map(|id| id.0)));
+        live.retain_mut(|(_, look)| {
+            look.playing
+                .retain(|(_, effect)| entities.contains(*effect));
+            // An NPC that joins or leaves the fight gets another id.
+            let stays = who == Some(look.who);
+            if !stays {
+                look.stop_where(&mut commands, |_| true);
+            }
+            stays
+        });
+        !live.is_empty()
+    });
+    let (Some(install), Some(catalog)) = (&install, &catalog) else {
+        return;
+    };
+    for (npc, look, at, seen, body, id) in &npcs {
+        if !shown(seen) || !within(at, START_WITHIN) {
+            continue;
+        }
+        if !looks.scripts.contains_key(&npc) {
+            if let Some(task) = looks.reading.get_mut(&npc) {
+                let Some(names) = block_on(future::poll_once(task)) else {
+                    continue;
+                };
+                looks.reading.remove(&npc);
+                if names.is_empty() {
+                    commands.entity(npc).try_remove::<StandingLook>();
+                }
+                looks.scripts.insert(npc, names);
+            } else if looks.reading.len() < READS_AT_ONCE {
+                let (install, catalog) = (install.0.clone(), catalog.0.clone());
+                let spawner = look.0.clone();
+                let task = AsyncComputeTaskPool::get()
+                    .spawn(async move { read_standing_looks(&install, &catalog, &spawner) });
+                looks.reading.insert(npc, task);
+                continue;
+            } else {
+                continue;
+            }
+        }
+        for name in looks.scripts.get(&npc).into_iter().flatten() {
+            let live = looks.live.get(&npc);
+            if live.is_some_and(|live| live.iter().any(|(playing, _)| playing == name)) {
+                continue;
+            }
+            let Some(script) = effects.script(&install.0, &catalog.0, name) else {
+                continue;
+            };
+            // A second look finds the id the first one was given.
+            let who = match (live.and_then(|live| live.first()), body, id) {
+                (Some((_, first)), _, _) => first.who,
+                (None, None, Some(id)) => id.0,
+                _ => actor_fx_id(&mut commands, npc, body),
+            };
+            let mut started = LiveIdle::new(who, script);
+            let random = (npc.index_u32() as f32 * 0.618_034).fract();
+            started.step(&mut commands, None, random);
+            looks
+                .live
+                .entry(npc)
+                .or_default()
+                .push((name.clone(), started));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,6 +645,33 @@ mod tests {
         rest(&mut app, npc, 0.5);
         rest(&mut app, npc, 1.2);
         assert_eq!(playing(&mut app), ["sparks"]);
+    }
+
+    /// Lord Praven's hologram on Coruscant wears the projector light of a
+    /// hologram, and a living NPC wears nothing. It reads the game's own
+    /// records, so it does nothing on a machine without the game.
+    #[test]
+    fn a_hologram_that_stands_in_the_world_wears_its_light() {
+        let Some(root) = tor_vfs::Install::find() else {
+            eprintln!("skipping the hologram's look: no SWTOR install found");
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).expect("open SWTOR install");
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let praven = "npc.location.coruscant.class.jedi_knight.race_to_the_ruins.lord_praven_holo";
+        let record = catalog
+            .fields_by_name(&install, praven)
+            .expect("his record");
+        let looks = swtor_combat_data::loadout::standing_looks(&source, &record);
+        assert_eq!(looks, ["epp.world_design.generic.npc_fx.holo_npc"]);
+        let script = read_script(&install, &catalog, &looks[0]).expect("its effect");
+        let light = script.effects[0].as_ref().expect("the light");
+        assert!(light.is_looping);
+        assert!(!light.projectors.is_empty());
     }
 
     /// Reads the game's own scripts, so it does nothing on a machine without

@@ -428,13 +428,19 @@ pub fn attach_npc_patrol(
 }
 
 /// Gives an NPC's body the idle its spawner, its room or its record names,
-/// with the effect and the weapon that go with it.
+/// with the effect and the weapon that go with it. The looks its record makes
+/// it always wear are read later, when the camera is near.
 pub fn attach_placed_idle(
     commands: &mut Commands,
     entity: Entity,
     spawner: &viewer::model::Spawner,
     (install, catalog): (&tor_vfs::Install, &swtor_world::catalog::PrototypeCatalog),
 ) {
+    if spawner.kind == viewer::model::SpawnerKind::Creature {
+        commands
+            .entity(entity)
+            .insert(viewer_bodies::idle_effects::StandingLook(spawner.clone()));
+    }
     let Some(idle) = catalog.idle_for_spawner(install, spawner) else {
         return;
     };
