@@ -397,6 +397,8 @@ pub struct Install {
     /// What each file starts with, so a sweep over every entry does not
     /// open them all. Saved when the install is dropped.
     kinds: std::sync::Mutex<cache::Kinds>,
+    /// The files that [`Self::read_kept`] has read, by the hash of their path.
+    kept: std::sync::Mutex<hash::U64Map<std::sync::Arc<[u8]>>>,
 }
 
 /// FNV-1a: stable across Rust versions and platforms, unlike std's hasher.
@@ -570,6 +572,7 @@ impl Install {
             has_wem_overrides: std::sync::atomic::AtomicBool::new(false),
             rescan_lock: std::sync::Mutex::new(()),
             kinds: std::sync::Mutex::new(cache::Kinds::lazy(root)),
+            kept: Default::default(),
         };
         for ((p, record), pre_map) in paths.iter().zip(records).zip(pre_maps.drain(..)) {
             match record {
@@ -1085,6 +1088,13 @@ impl Install {
         st.overlays = overlays;
         st.look_files = look_files;
         st.override_notices = notices;
+        // `read_kept` reads a file while it holds its own lock, so that lock
+        // must not be asked for while this one is held.
+        drop(st);
+        self.kept
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|h, _| changed.binary_search(h).is_err());
         diff
     }
 
@@ -1451,6 +1461,21 @@ impl Install {
     pub fn read(&self, path: &str) -> Option<Result<Cow<'_, [u8]>, myp::Error>> {
         self.read_hash(hash::game_path_hash(path))
     }
+    /// As [`Self::read`], for a large file of which a small part is asked for
+    /// again and again, such as the names of all items. The first reader
+    /// unpacks the file, and it stays in memory for the next ones. When an
+    /// addon replaces the file, it is unpacked again. `None` when the file is
+    /// missing or cannot be read.
+    pub fn read_kept(&self, path: &str) -> Option<std::sync::Arc<[u8]>> {
+        let h = hash::game_path_hash(path);
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(file) = kept.get(&h) {
+            return Some(file.clone());
+        }
+        let file: std::sync::Arc<[u8]> = self.read_hash(h)?.ok()?.into();
+        kept.insert(h, file.clone());
+        Some(file)
+    }
     /// The first `n` bytes of a file by hash (the addon folder's copy first).
     ///
     /// A sweep only wants to know what a file starts with. Those four bytes
@@ -1660,6 +1685,79 @@ pub(crate) mod tests {
         assert_eq!(i.read("/resources/b.mat").unwrap().unwrap().len(), 500);
         assert!(i.read("/resources/missing").is_none());
         assert!(i.notices.is_empty());
+    }
+
+    #[test]
+    fn a_kept_file_is_unpacked_once_until_an_addon_replaces_it() {
+        let (d, i) = install(&[
+            ("/resources/en-us/str/itm.stb", b"the game's items", true),
+            (
+                "/resources/en-us/str/abl.stb",
+                b"the game's abilities",
+                true,
+            ),
+        ]);
+        let items = || i.read_kept("/resources/en-us/str/itm.stb").unwrap();
+        let abilities = || i.read_kept("/resources/en-us/str/abl.stb").unwrap();
+        let (first, untouched) = (items(), abilities());
+        assert_eq!(&*first, b"the game's items");
+        assert_eq!(&*untouched, b"the game's abilities");
+        let same = std::sync::Arc::ptr_eq;
+        assert!(
+            same(&first, &items()),
+            "the second reader unpacked it again"
+        );
+        let written_differently = i.read_kept("resources\\EN-US\\str\\itm.stb").unwrap();
+        assert!(same(&first, &written_differently));
+        assert!(i.read_kept("/resources/missing").is_none());
+
+        // An addon brings its own file, changes it, and is taken away.
+        let ov = d.0.join("override");
+        let addon = ov.join("resources/en-us/str/itm.stb");
+        std::fs::create_dir_all(addon.parent().unwrap()).unwrap();
+        std::fs::write(&addon, b"an addon's items").unwrap();
+        i.set_override_dir(Some(ov));
+        assert_eq!(&*items(), b"an addon's items");
+        std::fs::write(&addon, b"an addon's newer").unwrap();
+        i.rescan_overrides();
+        assert_eq!(&*items(), b"an addon's newer");
+        std::fs::remove_file(&addon).unwrap();
+        i.rescan_overrides();
+        assert_eq!(&*items(), b"the game's items");
+        // The file that no addon touched was never forgotten.
+        assert!(same(&untouched, &abilities()));
+    }
+
+    /// Readers on other threads never bring back the file from before a scan
+    /// of the addon folder, and never stop the scan for good.
+    #[test]
+    fn a_kept_file_is_new_after_every_scan_of_the_addons() {
+        let (d, i) = install(&[("/resources/en-us/str/itm.stb", b"the game's items", true)]);
+        let items = || i.read_kept("/resources/en-us/str/itm.stb");
+        let ov = d.0.join("override");
+        let addon = ov.join("resources/en-us/str/itm.stb");
+        std::fs::create_dir_all(addon.parent().unwrap()).unwrap();
+        i.set_override_dir(Some(ov));
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let old = std::thread::scope(|threads| {
+            for _ in 0..3 {
+                threads.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        items();
+                    }
+                });
+            }
+            let old = (0..200).filter(|round| {
+                let text = format!("items of round {round}");
+                let _ = std::fs::write(&addon, &text);
+                i.rescan_overrides();
+                items().as_deref() != Some(text.as_bytes())
+            });
+            let old: Vec<i32> = old.collect();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            old
+        });
+        assert!(old.is_empty(), "an older file came back in rounds {old:?}");
     }
 
     #[test]

@@ -928,18 +928,31 @@ fn localized_variant(
     tables.sort();
     tables.dedup();
     for table in tables {
+        let kept;
         // `str.abl` is the file `/resources/<lang>/str/abl.stb`.
         let short = table.strip_prefix("str.").unwrap_or(table);
-        let Some(Ok(bytes)) = install.read(&stb::path(lang, short)) else {
+        let path = stb::path(lang, short);
+        // The names of items are asked for one at a time while the game runs,
+        // such as for each item in a loot window. Their table has 227,000
+        // lines, so it is not unpacked for each of them.
+        let bytes: Option<std::borrow::Cow<'_, [u8]>> = if short == "itm" {
+            kept = install.read_kept(&path);
+            kept.as_deref().map(Into::into)
+        } else {
+            install.read(&path).and_then(Result::ok)
+        };
+        let Some(bytes) = bytes else {
             continue;
         };
         // An id's variants share its high half.
-        let wanted: std::collections::HashSet<u64> = refs
+        let mut wanted: Vec<u64> = refs
             .iter()
             .filter(|(_, (t, _))| t == table)
             .map(|(_, (_, string))| string >> 32)
             .collect();
-        let Ok(entries) = stb::read_where(&bytes, |id| wanted.contains(&(id >> 32))) else {
+        wanted.sort_unstable();
+        let is_wanted = |id: u64| wanted.binary_search(&(id >> 32)).is_ok();
+        let Ok(entries) = stb::read_where(&bytes, is_wanted) else {
             continue;
         };
         for (id, (t, string)) in refs.iter().filter(|(_, (t, _))| t == table) {
@@ -1344,6 +1357,84 @@ mod tests {
             "{by_name:?}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_come_from_the_table_of_each_reference() {
+        let table = |texts: &[(u64, &str)]| {
+            let mut table = vec![1, 0, 0];
+            table.extend((texts.len() as u32).to_le_bytes());
+            let mut offset = table.len() + texts.len() * 26;
+            for (id, text) in texts {
+                let len = (text.len() as u32).to_le_bytes();
+                table.extend(id.to_le_bytes());
+                table.extend([65, 1]);
+                table.extend(1.0f32.to_le_bytes());
+                table.extend(len);
+                table.extend((offset as u32).to_le_bytes());
+                table.extend(len);
+                offset += text.len();
+            }
+            table.extend(texts.iter().flat_map(|(_, text)| text.bytes()));
+            table
+        };
+        let items = table(&[
+            (1 << 32, "Medpac"),
+            (1 << 32 | 1, "Heals you."),
+            (2 << 32 | 1, "Glows."),
+            (3 << 32, ""),
+            (4 << 32, "Training Saber"),
+        ]);
+        let abilities = table(&[(1 << 32, "Force Push"), (1 << 32 | 1, "Pushes.")]);
+        let path = |table: &str| tor_vfs::hash::file_hash(&fmt_swtor::stb::path("en-us", table));
+        let dir = std::env::temp_dir().join(format!("openhero-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let archive =
+            tor_vfs::myp::build(&[(path("itm"), &items, true), (path("abl"), &abilities, true)]);
+        std::fs::write(dir.join("Assets/main_test_1.tor"), archive).unwrap();
+        let install = tor_vfs::Install::open(&dir).unwrap();
+        install.set_override_dir(None);
+
+        let of = |id: u64, table: &str, string: u64| {
+            (play::AbilityId(id), (table.to_string(), string << 32))
+        };
+        let refs = [
+            of(10, "str.itm", 4),
+            of(11, "str.abl", 1),
+            of(12, "str.itm", 1),
+            of(13, "str.itm", 2),
+            of(14, "str.itm", 3),
+            of(15, "str.itm", 5),
+            of(16, "str.missing", 1),
+        ];
+        let sorted = |found: std::collections::HashMap<play::AbilityId, String>| {
+            let mut found: Vec<_> = found.into_iter().map(|(id, text)| (id.0, text)).collect();
+            found.sort();
+            found
+        };
+        let text = |id: u64, text: &str| (id, text.to_string());
+        // The second time, the items come from the table that was kept.
+        for _ in 0..2 {
+            assert_eq!(
+                sorted(english_names(&install, &refs)),
+                [
+                    text(10, "Training Saber"),
+                    text(11, "Force Push"),
+                    text(12, "Medpac"),
+                    text(13, "Glows."),
+                ]
+            );
+            assert_eq!(
+                sorted(english_descriptions(&install, &refs)),
+                [
+                    text(11, "Pushes."),
+                    text(12, "Heals you."),
+                    text(13, "Glows."),
+                ]
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
