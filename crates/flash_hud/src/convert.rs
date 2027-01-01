@@ -4,15 +4,20 @@
 //! Tag 1009 asks for an outside picture by file name, such as
 //! `bwa_uitexture_41.dds`, with the size the movie expects. Tag 1008 cuts a
 //! rectangle from that picture and gives the cut a character id, which bitmap
-//! fills then use. Tag 1000 names the movie for the exporter.
+//! fills then use. A bitmap fill can also use the whole picture through the id
+//! in tag 1009. Tag 1000 names the movie for the exporter.
 //!
 //! The conversion swaps each 1008 cut for a DefineBitsLossless2 (tag 36) that
-//! holds the cut pixels, and drops 1009, 1000 and the background colour (tag
-//! 9), because the HUD is drawn over the game. Every other tag is copied
-//! unchanged, so the movie's shapes, sprites, fonts and scripts stay as built.
+//! holds the cut pixels. It does the same for each 1009 picture that a shape
+//! fills with directly, and drops the other 1009 tags. It also drops 1000 and
+//! the background colour (tag 9), because the HUD is drawn over the game. Every
+//! other tag is copied unchanged, so the movie's shapes, sprites, fonts and
+//! scripts stay as built.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+use ruffle_core::swf;
 
 /// A picture's pixels, straight (not premultiplied) RGBA, row by row.
 pub struct Picture {
@@ -30,8 +35,11 @@ const MAX_INFLATED: usize = 64 << 20;
 pub struct Report {
     /// Cuts written as bitmaps.
     pub cuts: usize,
+    /// Whole pictures written as bitmaps, because a shape uses them uncut.
+    pub whole: usize,
     /// Pictures a movie asked for that the lookup did not supply. Their cuts
-    /// are drawn as a magenta checker so they stand out.
+    /// are drawn as a magenta checker so they stand out. A missing picture that
+    /// is used uncut is not drawn.
     pub missing: Vec<String>,
 }
 
@@ -62,6 +70,7 @@ pub fn convert(
     let mut images: HashMap<u16, (String, u16, u16)> = HashMap::new();
     let mut opened: HashMap<String, Option<Arc<Picture>>> = HashMap::new();
     let mut report = Report::default();
+    let uncut = uncut_pictures(&body, header_end, version);
     let mut at = header_end;
     loop {
         let (code, data, whole, next) = next_tag(&body, at)?;
@@ -71,9 +80,31 @@ pub fn convert(
             // and background colour (9) so Ruffle does not emit parse warnings.
             1000 | 1002..=1007 | 1010 | 9 => {}
             1009 => {
-                if let Some((id, name, width, height)) = external_image(data) {
-                    images.insert(id, (name, width, height));
+                let Some((id, name, width, height)) = external_image(data) else {
+                    continue;
+                };
+                if uncut.contains(&id) && width > 0 && height > 0 {
+                    let source = opened
+                        .entry(name.clone())
+                        .or_insert_with(|| picture(&name))
+                        .clone();
+                    if let Some(source) = source {
+                        let whole = Cut {
+                            character: id,
+                            image: id,
+                            x0: 0,
+                            y0: 0,
+                            x1: width,
+                            y1: height,
+                        };
+                        let pixels = crop(Some(source.as_ref()), &whole, width, height);
+                        out.extend(lossless2(id, &pixels)?);
+                        report.whole += 1;
+                    } else if !report.missing.contains(&name) {
+                        report.missing.push(name.clone());
+                    }
                 }
+                images.insert(id, (name, width, height));
             }
             1008 => {
                 let Some(cut) = sub_image(data) else {
@@ -125,6 +156,75 @@ fn next_tag(body: &[u8], at: usize) -> Result<Tag<'_>, String> {
         .filter(|end| *end <= body.len())
         .ok_or_else(|| format!("tag {code} runs past the end of the movie"))?;
     Ok((code, &body[start..end], &body[at..end], end))
+}
+
+/// The ids of the 1009 pictures that shapes fill with directly. Picture ids
+/// and character ids are counted separately, so an id that the movie also gives
+/// to a cut or to another character does not count.
+fn uncut_pictures(body: &[u8], start: usize, version: u8) -> HashSet<u16> {
+    let mut pictures = HashSet::new();
+    let mut taken = HashSet::new();
+    let mut shapes = Vec::new();
+    let mut at = start;
+    while let Ok((code, data, whole, next)) = next_tag(body, at) {
+        match code {
+            1009 => pictures.extend(u16_at(data, 0)),
+            // Every tag that starts with the id of a character it defines.
+            2
+            | 6
+            | 7
+            | 10
+            | 11
+            | 14
+            | 20..=22
+            | 32..=37
+            | 39
+            | 46
+            | 48
+            | 60
+            | 75
+            | 83
+            | 84
+            | 87
+            | 90
+            | 91
+            | 1008 => taken.extend(u16_at(data, 0)),
+            _ => {}
+        }
+        if matches!(code, 2 | 22 | 32 | 83) {
+            shapes.push(whole);
+        }
+        at = next;
+        if code == 0 || at >= body.len() {
+            break;
+        }
+    }
+    pictures.retain(|id| !taken.contains(id));
+    let mut used = HashSet::new();
+    if pictures.is_empty() {
+        return used;
+    }
+    for tag in shapes {
+        let Ok(swf::Tag::DefineShape(shape)) = swf::read::Reader::new(tag, version).read_tag()
+        else {
+            continue;
+        };
+        let later = shape.shape.iter().filter_map(|record| match record {
+            swf::ShapeRecord::StyleChange(change) => change.new_styles.as_ref(),
+            _ => None,
+        });
+        for styles in std::iter::once(&shape.styles).chain(later) {
+            let lines = styles.line_styles.iter().map(swf::LineStyle::fill_style);
+            for fill in styles.fill_styles.iter().chain(lines) {
+                if let swf::FillStyle::Bitmap { id, .. } = fill
+                    && pictures.contains(id)
+                {
+                    used.insert(*id);
+                }
+            }
+        }
+    }
+    used
 }
 
 /// Tag 1009: the picture id, its file name and the size the movie expects.
@@ -358,6 +458,7 @@ mod tests {
             report,
             Report {
                 cuts: 1,
+                whole: 0,
                 missing: vec![]
             }
         );
@@ -374,6 +475,78 @@ mod tests {
         assert_eq!(argb[0], 56);
         assert_eq!(argb[1], (32 * a / 255) as u8);
         assert_eq!(argb.len(), 8);
+    }
+
+    /// A movie with two 2x1 pictures. A shape fills with picture 7 directly,
+    /// and nothing uses picture 8.
+    fn uncut_movie() -> Vec<u8> {
+        let mut body = vec![0x28, 0, 0, 0, 0, 24, 1, 0];
+        for (id, name) in [(7, b"a.dds"), (8, b"b.dds")] {
+            let mut image = vec![id, 0, 9, 0, 14, 0, 2, 0, 1, 0, 0, 5];
+            image.extend_from_slice(name);
+            body.extend(tag(1009, &image));
+        }
+        let bounds = swf::Rectangle {
+            x_min: swf::Twips::ZERO,
+            x_max: swf::Twips::new(40),
+            y_min: swf::Twips::ZERO,
+            y_max: swf::Twips::new(20),
+        };
+        let shape = swf::Shape {
+            version: 1,
+            id: 1,
+            shape_bounds: bounds.clone(),
+            edge_bounds: bounds,
+            flags: swf::ShapeFlag::empty(),
+            styles: swf::ShapeStyles {
+                fill_styles: vec![swf::FillStyle::Bitmap {
+                    id: 7,
+                    matrix: swf::Matrix::IDENTITY,
+                    is_smoothed: true,
+                    is_repeating: true,
+                }],
+                line_styles: vec![],
+            },
+            shape: vec![],
+        };
+        swf::write::write_tag(&swf::Tag::DefineShape(Box::new(shape)), 10, &mut body).unwrap();
+        body.extend(tag(1, &[]));
+        body.extend(tag(0, &[]));
+        let mut out = b"GFX\x0a".to_vec();
+        out.extend_from_slice(&((body.len() + 8) as u32).to_le_bytes());
+        out.extend(body);
+        out
+    }
+
+    #[test]
+    fn a_picture_used_without_a_cut_becomes_a_bitmap() {
+        let picture = Arc::new(Picture {
+            width: 2,
+            height: 1,
+            rgba: vec![10, 20, 30, 255, 40, 50, 60, 255],
+        });
+        let mut asked = Vec::new();
+        let (swf, report) = convert(&uncut_movie(), |name| {
+            asked.push(name.to_string());
+            Some(picture.clone())
+        })
+        .unwrap();
+        assert_eq!(asked, vec!["a.dds".to_string()]);
+        assert_eq!((report.cuts, report.whole), (0, 1));
+        let tags = walk(&swf);
+        let codes: Vec<u16> = tags.iter().map(|(c, _)| *c).collect();
+        assert_eq!(codes, vec![36, 2, 1, 0]);
+        assert_eq!(u16_at(&tags[0].1, 0), Some(7));
+        let argb = miniz_oxide::inflate::decompress_to_vec_zlib(&tags[0].1[7..]).unwrap();
+        assert_eq!(argb, vec![255, 10, 20, 30, 255, 40, 50, 60]);
+    }
+
+    #[test]
+    fn a_missing_picture_used_without_a_cut_is_only_reported() {
+        let (swf, report) = convert(&uncut_movie(), |_| None).unwrap();
+        assert_eq!(report.missing, vec!["a.dds".to_string()]);
+        assert_eq!(report.whole, 0);
+        assert!(walk(&swf).iter().all(|(code, _)| *code != 36));
     }
 
     #[test]
