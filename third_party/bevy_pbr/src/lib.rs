@@ -214,6 +214,7 @@ impl Plugin for PbrPlugin {
         app.register_asset_reflect::<StandardMaterial>()
             .init_resource::<DefaultOpaqueRendererMethod>()
             .init_resource::<SpotLightShadowMap>() // OpenHero change
+            .init_resource::<SpotLightShadowLayers>() // OpenHero change
             .init_resource::<SpotShadowMapCounts>() // OpenHero change
             .add_plugins((
                 MeshRenderPlugin {
@@ -229,7 +230,10 @@ impl Plugin for PbrPlugin {
                 },
                 ScreenSpaceAmbientOcclusionPlugin,
                 FogPlugin,
-                ExtractResourcePlugin::<DefaultOpaqueRendererMethod>::default(),
+                (
+                    ExtractResourcePlugin::<DefaultOpaqueRendererMethod>::default(),
+                    ExtractResourcePlugin::<SpotLightShadowLayers>::default(), // OpenHero change
+                ),
                 SyncComponentPlugin::<ShadowFilteringMethod, Self>::default(),
                 LightmapPlugin,
                 LightProbePlugin,

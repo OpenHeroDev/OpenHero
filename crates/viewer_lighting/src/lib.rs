@@ -20,7 +20,7 @@ use bevy::camera::primitives::Frustum;
 use bevy::light::cluster::{ClusterConfig, ClusterFarZMode};
 use bevy::light::{DirectionalLightShadowMap, SimulationLightSystems};
 use bevy::math::primitives::{HalfSpace, ViewFrustum};
-use bevy::pbr::{SpotLightShadowMap, SpotLightShadowProjection};
+use bevy::pbr::{SpotLightShadowLayers, SpotLightShadowMap, SpotLightShadowProjection};
 use bevy::prelude::*;
 use swtor_world::regions::{EnviroRegions, SceneAir};
 use viewer::MainCamera;
@@ -2187,14 +2187,44 @@ pub fn select_lamp_shadow_casters(
 /// The largest width in pixels of a lamp's shadow map.
 const LAMP_SHADOW_SIZE_MAX: usize = 4096;
 
-/// The widest map that every lamp can have. With wider ones only
-/// [`LARGE_LAMP_SHADOWS`] lamps have a whole layer, and four of the others
-/// share a layer.
+/// The widest map that every lamp can have while there are few lamps. With
+/// wider ones at most [`LARGE_LAMP_SHADOWS`] lamps have a whole layer, and four
+/// of the others share a layer.
 const LAMP_SHADOW_SIZE_FOR_ALL: usize = 2048;
 
-/// How many lamps have a whole layer when the layers are wider than
-/// [`LAMP_SHADOW_SIZE_FOR_ALL`].
+/// How many lamps have a whole layer at most when the layers are wider than
+/// [`LAMP_SHADOW_SIZE_FOR_ALL`], or when there are more lamps than
+/// [`layers_for_lamps`] has room for.
 const LARGE_LAMP_SHADOWS: usize = 4;
+
+/// How many layers of `size` pixels the lamps' maps get in an area in which
+/// lamps cast shadows. They are made behind the loading screen, because a
+/// larger texture in play stops the picture.
+///
+/// They take 128 MB at 2048 pixels and 384 MB at 4096. Without them, each
+/// further lamp in view made the texture again.
+fn layers_for_lamps(size: usize) -> usize {
+    if size <= LAMP_SHADOW_SIZE_FOR_ALL {
+        8
+    } else {
+        6
+    }
+}
+
+/// How many of `casters` maps can take a whole layer of `size` pixels when all
+/// of them have to fit into `layers`. Four of the others share a layer. With
+/// more than four lamps for each layer, the texture has to grow.
+fn whole_layer_maps(casters: usize, layers: usize, size: usize) -> usize {
+    let most = if size <= LAMP_SHADOW_SIZE_FOR_ALL {
+        casters
+    } else {
+        casters.min(LARGE_LAMP_SHADOWS)
+    };
+    (0..=most)
+        .rev()
+        .find(|&whole| whole + (casters - whole).div_ceil(4) <= layers)
+        .unwrap_or(casters.min(LARGE_LAMP_SHADOWS))
+}
 
 /// The width in pixels of a lamp's shadow map. With three cascades or more, the
 /// sun's cascades share a picture that is twice as wide as one of them, and a
@@ -2220,8 +2250,8 @@ fn lamp_shadow_layers(device_layers: usize, other_spots: usize, size: usize) -> 
     layers.min(LARGE_LAMP_SHADOWS) + shared * 4
 }
 
-/// Chooses the casting lamps whose maps take a whole layer, and keeps them in
-/// `large`.
+/// Chooses the casting lamps whose maps take a whole one of the `layers`, and
+/// keeps them in `large`.
 ///
 /// The camera's direction does not count, so a turn of the camera changes no
 /// map's size. A lamp takes the place of a large one only when its shadows show
@@ -2230,10 +2260,11 @@ fn choose_large_lamp_shadows(
     candidates: &[LampShadowCandidate],
     casters: &std::collections::HashSet<Entity>,
     reach: f32,
-    size: usize,
+    (layers, size): (usize, usize),
     large: &mut std::collections::HashSet<Entity>,
 ) {
-    if size <= LAMP_SHADOW_SIZE_FOR_ALL {
+    let whole = whole_layer_maps(casters.len(), layers, size);
+    if whole == casters.len() {
         large.clone_from(casters);
         return;
     }
@@ -2251,7 +2282,7 @@ fn choose_large_lamp_shadows(
         .collect();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     large.clear();
-    large.extend(ranked.into_iter().take(LARGE_LAMP_SHADOWS).map(|(_, e)| e));
+    large.extend(ranked.into_iter().take(whole).map(|(_, e)| e));
 }
 
 /// Gives the lamps' shadow lights the view volumes of their own maps.
@@ -2418,6 +2449,8 @@ pub struct LampShadowState {
     /// The lamps that cast shadows in the game and give light now, at any
     /// distance. A lamp that fades out keeps its shadow until it is dark.
     shadow_candidates: Vec<LampShadowCandidate>,
+    /// Whether the area has a lamp that can cast shadows, near or far.
+    can_cast: bool,
     /// Where the camera was when the casting lamps were last chosen.
     chosen_from: Vec3,
     /// Whether the log already says that the device has too few layers.
@@ -2508,7 +2541,10 @@ pub fn shadow_near_lamps(
         (With<FxAreaLamp>, Without<RoomLamp>),
     >,
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
-    spot_map: Option<Res<SpotLightShadowMap>>,
+    (spot_map, spot_layers): (
+        Option<Res<SpotLightShadowMap>>,
+        Option<ResMut<SpotLightShadowLayers>>,
+    ),
     projections: Query<&SpotLightShadowProjection>,
     other_spots: Query<&SpotLight, Without<RoomLamp>>,
     mut state: Local<LampShadowState>,
@@ -2531,6 +2567,7 @@ pub fn shadow_near_lamps(
         cached_direct_portals,
         cached_direct_portals_zone,
         shadow_candidates,
+        can_cast,
         chosen_from,
         layers_reported,
     } = &mut *state;
@@ -2756,17 +2793,19 @@ pub fn shadow_near_lamps(
         }
 
         shadow_candidates.clear();
+        *can_cast = false;
         for (entity, _, _, _, mut lamp, src) in &mut lights {
             let target = active_fades.get(&entity).copied().unwrap_or(0.0);
             lamp.target_fade = target;
             if initial_pass {
                 lamp.fade = target;
             }
-            if let Some(src) = src
-                && lamp.casts_shadows
-                && src.can_have_shadow_map()
-                && (target > 0.0 || lamp.fade > LAMP_DARK)
-            {
+            let Some(src) = src.filter(|src| lamp.casts_shadows && src.can_have_shadow_map())
+            else {
+                continue;
+            };
+            *can_cast = true;
+            if target > 0.0 || lamp.fade > LAMP_DARK {
                 let color = src.color.map(|c| c * src.intensity);
                 // The choice below fills in what depends on the camera.
                 shadow_candidates.push(LampShadowCandidate {
@@ -2784,6 +2823,11 @@ pub fn shadow_near_lamps(
     // Without a limit the game's rule is checked every frame. With one, the
     // lamps are ranked again only after the camera has moved a little.
     let map_size = spot_map.as_deref().copied().unwrap_or_default().size;
+    let layers = layers_for_lamps(map_size);
+    if let Some(mut spot_layers) = spot_layers {
+        let casting = *can_cast && count > 0 && reach > 0.0;
+        spot_layers.set_if_neq(SpotLightShadowLayers(if casting { layers } else { 0 }));
+    }
     if needs_reselect
         || count == EVERY_LAMP
         || *chosen_size != map_size
@@ -2806,12 +2850,10 @@ pub fn shadow_near_lamps(
             candidate.behind = src.is_some_and(|s| from_camera.dot(forward) < -s.lit_reach());
             candidate.was_caster = casters.contains(&candidate.entity);
         }
+        let others = other_spots.iter().filter(|l| l.shadow_maps_enabled).count();
         let room = device.as_ref().map_or(usize::MAX, |device| {
-            lamp_shadow_layers(
-                device.limits().max_texture_array_layers as usize,
-                other_spots.iter().filter(|l| l.shadow_maps_enabled).count(),
-                map_size,
-            )
+            let device_layers = device.limits().max_texture_array_layers as usize;
+            lamp_shadow_layers(device_layers, others, map_size)
         });
         let (chosen, too_few_layers) = lamp_shadows_that_fit(shadow_candidates, count, reach, room);
         if too_few_layers && !*layers_reported {
@@ -2823,7 +2865,8 @@ pub fn shadow_near_lamps(
         }
         casters.clear();
         casters.extend(chosen);
-        choose_large_lamp_shadows(shadow_candidates, casters, reach, map_size, large_maps);
+        let room = (layers.saturating_sub(others), map_size);
+        choose_large_lamp_shadows(shadow_candidates, casters, reach, room, large_maps);
         // A light whose shadows the player turned off stays as it is here.
         for (entity, transform, spot, _, _, src) in &lights {
             match (spot, src) {
@@ -4305,24 +4348,46 @@ mod tests {
         let first_four: std::collections::HashSet<Entity> =
             lamps[..4].iter().map(|l| l.entity).collect();
         let mut large = std::collections::HashSet::new();
-        choose_large_lamp_shadows(&lamps, &casters, 30.0, 4096, &mut large);
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, (6, 4096), &mut large);
         assert_eq!(large, first_four);
         // The camera turns away from one of them and comes a little nearer to
         // another lamp. Nothing changes.
         lamps[0].behind = true;
         lamps[4].distance = 13.5;
         for _ in 0..3 {
-            choose_large_lamp_shadows(&lamps, &casters, 30.0, 4096, &mut large);
+            choose_large_lamp_shadows(&lamps, &casters, 30.0, (6, 4096), &mut large);
             assert_eq!(large, first_four);
         }
         // A lamp that shows clearly more takes the place of the weakest one.
         lamps[4].distance = 4.0;
-        choose_large_lamp_shadows(&lamps, &casters, 30.0, 4096, &mut large);
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, (6, 4096), &mut large);
         assert_eq!(large.len(), 4);
         assert!(large.contains(&lamps[4].entity) && !large.contains(&lamps[3].entity));
-        // Up to 2048 pixels every caster has a whole layer.
-        choose_large_lamp_shadows(&lamps, &casters, 30.0, 2048, &mut large);
+        // Up to 2048 pixels every caster has a whole layer, if there are enough.
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, (8, 2048), &mut large);
         assert_eq!(large, casters);
+        choose_large_lamp_shadows(&lamps, &casters, 30.0, (4, 2048), &mut large);
+        assert_eq!(large.len(), 3);
+        assert!(large.contains(&lamps[4].entity));
+    }
+
+    #[test]
+    fn many_lamps_share_the_layers_that_are_there() {
+        for (size, layers, whole_at_most) in [(2048, 8, 8), (4096, 6, 4)] {
+            assert_eq!(layers_for_lamps(size), layers);
+            for casters in 0..=4 * layers {
+                let whole = whole_layer_maps(casters, layers, size);
+                let needed = whole + (casters - whole).div_ceil(4);
+                assert!(needed <= layers, "{casters} lamps need {needed} layers");
+                assert!(whole <= whole_at_most.min(casters));
+                // One more whole map would not fit.
+                if whole < whole_at_most.min(casters) {
+                    assert!(whole + 1 + (casters - whole - 1).div_ceil(4) > layers);
+                }
+            }
+            // No lamp loses its shadow. The texture grows for that many.
+            assert_eq!(whole_layer_maps(4 * layers + 1, layers, size), 4);
+        }
     }
 
     #[test]
