@@ -14,6 +14,8 @@ The first change is marked "OpenHero patch" in `src/material_bind_groups.rs`. Th
 
 - **Lamp shadow maps are kept while nothing in them moves.** The application gives a spot light a `SpotLightShadowRevision` and changes its number whenever a caster comes, leaves, moves or changes its mesh. While the number stays the same, the renderer skips the light's shadow pass and the map of an earlier frame stays in the texture. The renderer itself watches the light's projection, its place in the texture, and the materials and pipelines of its casters. Maps that share a layer are drawn together, because a layer is cleared as a whole. The new file is `src/render/spot_shadow_cache.rs`.
 
+- **A new environment map does not cost a long frame.** `generate_environment_map_light` in `src/light_probe/generate.rs` makes an empty texture that the graphics chip fills later. Bevy first filled as much memory with zeros, 50 MB for a map with sides of 1,024 pixels, and then threw them away.
+
 - **Compressed normal maps cannot make a pixel black.** A normal map with two channels leaves the third one to the shader, which works it out with a square root. A steep normal can come out of the compression a little longer than 1, and the number under the root is then below 0. The change is in `apply_normal_mapping` in `src/render/pbr_functions.wgsl`.
 
 Bevy 0.20 has the first fix (pull request 25848). The other changes must be carried over by hand when OpenHero moves to a newer Bevy.
