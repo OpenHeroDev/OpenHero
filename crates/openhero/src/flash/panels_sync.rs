@@ -1622,11 +1622,8 @@ pub(super) fn sync_panels(
             None => true,
         };
         if inventory.dirty || level_changed || sheet_stale {
-            let mainhand_rec = inventory.equipped
-                [crate::flash::inventory_ui::SLOT_MAIN_HAND as usize - 1]
-                .as_ref()
-                .and_then(|it| inventory.item_records.get(&it.id).cloned());
-            let mainhand_changed = crate::armory::set_equipped_mainhand_record(mainhand_rec);
+            let mainhand_changed =
+                crate::armory::set_equipped_mainhand_record(inventory.main_hand_record());
             if mainhand_changed
                 && let (Some(armory), Some(install)) = (armory.as_deref(), install.as_deref())
             {

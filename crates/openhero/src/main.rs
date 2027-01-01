@@ -805,7 +805,7 @@ fn main() {
             .before(reveal_area),
     )
     .add_systems(Update, (loading_screen::dress, loading_screen::dress_boot, loading_screen::animate, loading_screen::animate_boot).in_set(Stage::Loading).before(run_area_startup))
-    .add_systems(Update, (finish_catalog_build, finish_clips_build, start_arm_build, finish_arm_build).chain().in_set(Stage::Loading).before(run_area_startup))
+    .add_systems(Update, (finish_catalog_build, finish_clips_build, start_arm_build.run_if(arm_build_is_due), finish_arm_build).chain().in_set(Stage::Loading).before(run_area_startup))
     .add_systems(Update, area_stream::start_lighting_prefetch.in_set(Stage::Loading).before(run_area_startup))
     .add_systems(Update, (start_pending_sounds, finish_sounds_build))
     .add_systems(Update, (finish_spawner_walk, finish_look_prefetch, finish_area_geometry).in_set(Stage::Loading).before(show_area))
@@ -1040,7 +1040,9 @@ fn main() {
     .add_systems(
         Update,
         swap_loadout
-            .run_if(resource_exists::<LoadoutRequest>)
+            .run_if(loadout_can_change)
+            // A class story is read before its area starts to load.
+            .run_if(not(resource_exists::<story::StoryStart>))
             .in_set(Stage::World)
             .before(sync),
     )
@@ -1139,6 +1141,14 @@ fn main() {
             )
                 .chain()
                 .in_set(Stage::Hud),
+        )
+        .add_systems(
+            Update,
+            charselect::tell_armory_who_plays
+                .run_if(arm_build_is_due)
+                .in_set(Stage::Loading)
+                .after(finish_catalog_build)
+                .before(start_arm_build),
         )
         .init_resource::<ccs_ui::CcsUiState>()
         .init_resource::<ccs_ui::CcsIconCache>()

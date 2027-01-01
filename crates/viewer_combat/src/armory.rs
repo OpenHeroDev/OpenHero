@@ -1180,20 +1180,31 @@ pub struct ArmBuild(pub bevy::tasks::Task<ArmPrep>);
 #[derive(Resource)]
 pub struct ArmReady(pub std::sync::Mutex<Option<ArmPrep>>);
 
-/// Starts [`ArmBuild`] once an area is loading and the catalog is ready.
-pub fn start_arm_build(
-    mut commands: Commands,
+/// Whether [`start_arm_build`] starts a worker in this frame: an area is
+/// loading, its abilities are not being read yet, and the install and the
+/// catalog are there to read them from.
+pub fn arm_build_is_due(
     load: Option<Res<AreaLoad>>,
     build: Option<Res<ArmBuild>>,
     ready: Option<Res<ArmReady>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
+) -> bool {
+    load.is_some()
+        && build.is_none()
+        && ready.is_none()
+        && shared_install.is_some()
+        && shared_catalog.is_some()
+}
+
+/// Starts [`ArmBuild`]. It runs when [`arm_build_is_due`].
+pub fn start_arm_build(
+    mut commands: Commands,
+    shared_install: Option<Res<viewer::SharedInstall>>,
+    shared_catalog: Option<Res<viewer::SharedCatalog>>,
     choice: Option<Res<openhero_state::AreaChoice>>,
     game: Res<Game>,
 ) {
-    if load.is_none() || build.is_some() || ready.is_some() {
-        return;
-    }
     let (Some(install), Some(catalog)) = (shared_install, shared_catalog) else {
         return;
     };
@@ -1204,7 +1215,7 @@ pub fn start_arm_build(
     let level = game.player_level;
     let area = choice.map(|choice| choice.id.clone());
     follow_ability_setting(&game);
-    info!("perf: ArmBuild started (loadout={loadout}, discipline={discipline})");
+    info!("perf: ArmBuild started (loadout={loadout}, discipline={discipline}, level={level})");
     commands.insert_resource(ArmBuild(viewer::loaders::pool().spawn(async move {
         prepare_arm(
             install,
@@ -1296,6 +1307,12 @@ pub fn arm(
     set_area_levels(&mut game, &armory, &install, area.as_deref());
     arm_player(&mut game, &armory, &install, loadout, &discipline, level);
     arm_foes(&mut game, &armory, &install);
+    // That was the loadout change that waited for this area
+    // ([`loadout_can_change`]). One to another loadout is still to be made.
+    let gameplay = &game.menu.gameplay;
+    if (loadout, discipline.as_str()) == (gameplay.loadout, gameplay.discipline_key()) {
+        commands.remove_resource::<LoadoutRequest>();
+    }
     let line = format!(
         "abilities: {armed_count} player abilities and {} foe kits read in {:.1} s",
         armory.foes.len(),
@@ -6179,6 +6196,20 @@ pub fn arm_foes(g: &mut Game, armory: &Armory, install: &tor_vfs::Install) {
             u.set_rank(fight.toughness.clamp(0, 255) as u8);
         }
     }
+}
+
+/// Whether a loadout change was asked for and can be made now.
+///
+/// While an area is loading it waits. [`arm`] makes it when the area starts,
+/// with the abilities that a worker has read meanwhile. Made at once, the same
+/// abilities were read on the main thread as well, and for the level of the
+/// practice arena, because no area is in play then. That froze the game for 0.8
+/// to 2.8 seconds on a Steam Deck, before the loading screen came up.
+pub fn loadout_can_change(
+    request: Option<Res<LoadoutRequest>>,
+    load: Option<Res<AreaLoad>>,
+) -> bool {
+    request.is_some() && load.is_none()
 }
 
 /// Swaps the player's loadout when the options screen asks: the bar, the

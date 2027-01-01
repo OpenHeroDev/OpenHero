@@ -1348,6 +1348,35 @@ pub(crate) fn play(world: &mut World, toon: &Toon) {
     }
 }
 
+/// Tells the armory which level and which weapon the character has who plays
+/// from now on, just before a loading reads their abilities.
+///
+/// The game reads both with the rest of what the character saved, a moment
+/// later ([`crate::experience::load_toon_progress`] and
+/// [`PlayerInventory::ensure_seeded`]). That was too late. The loading read the
+/// abilities for the level and the weapon of the character before, and the main
+/// thread had to read the right ones again when the area started.
+///
+/// [`PlayerInventory::ensure_seeded`]: crate::flash::inventory_ui::PlayerInventory::ensure_seeded
+pub(crate) fn tell_armory_who_plays(
+    mut game: ResMut<Game>,
+    inventory: Res<crate::flash::inventory_ui::PlayerInventory>,
+) {
+    use crate::flash::inventory_ui;
+    let toon = crate::story::current_toon();
+    if toon != game.progress_toon
+        && let Some(toon) = toon.and_then(load_toon_by_id)
+    {
+        game.player_level = u8::try_from(toon.level.max(1)).unwrap_or(u8::MAX);
+    }
+    let main_hand = if inventory.holds_gear_of(&inventory_ui::seed_key()) {
+        inventory.main_hand_record()
+    } else {
+        inventory_ui::main_hand_to_be()
+    };
+    crate::armory::set_equipped_mainhand_record(main_hand);
+}
+
 /// Starts a listed character's game ([`play`]) once this frame's systems
 /// have run.
 pub(crate) fn play_id(commands: &mut Commands, id: u32) {
@@ -3040,6 +3069,106 @@ fn spawn_ally(w: &mut sim::World) {
     w.units.retain(|u| u.id != ALLY);
     w.units.push(ally);
     eprintln!("ally #{} fights #{}", ALLY.0, target.map_or(0, |t| t.0));
+}
+
+#[cfg(test)]
+mod armory_tests {
+    use super::*;
+    use crate::flash::inventory_ui::{PlayerInventory, SLOT_MAIN_HAND};
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// Runs a test with a settings folder of its own.
+    fn with_settings(test: impl FnOnce(&Path)) {
+        let _live = crate::flash::LIVE_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("openhero_armory_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let before = std::env::var_os("OPENHERO_SETTINGS");
+        // SAFETY: Every test that moves the settings folder holds the lock.
+        unsafe { std::env::set_var("OPENHERO_SETTINGS", &dir) };
+        test(&dir);
+        crate::story::clear_toon();
+        match before {
+            // SAFETY: As above.
+            Some(v) => unsafe { std::env::set_var("OPENHERO_SETTINGS", v) },
+            None => unsafe { std::env::remove_var("OPENHERO_SETTINGS") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether the armory knows `record` as the weapon in the main hand.
+    fn holds(record: &str) -> bool {
+        !crate::armory::set_equipped_mainhand_record(Some(record.into()))
+    }
+
+    #[test]
+    fn the_armory_knows_who_plays_before_it_reads_their_abilities() {
+        with_settings(|dir| {
+            for (id, level) in [(3, 12), (4, 1)] {
+                save(&Toon {
+                    level,
+                    ..origin_tests::toon(id)
+                });
+            }
+            let gear = swtor_world::save::gear_path(dir, "3");
+            let worn = format!("equip {SLOT_MAIN_HAND} itm.test.saber\n");
+            std::fs::write(gear, worn).unwrap();
+
+            let mut world = World::new();
+            world.insert_resource(crate::new_game(false));
+            world.insert_resource(PlayerInventory::default());
+            let told = |world: &mut World| {
+                world.run_system_once(tell_armory_who_plays).unwrap();
+                world.resource::<Game>().player_level
+            };
+
+            crate::armory::set_equipped_mainhand_record(Some("itm.test.before".into()));
+            crate::story::set_toon(3);
+            assert_eq!(told(&mut world), 12);
+            assert!(holds("itm.test.saber"), "what they saved");
+
+            // A new character has nothing saved and holds their style's own.
+            crate::story::set_toon(4);
+            assert_eq!(told(&mut world), 1);
+            assert!(holds(
+                swtor_world::arsenal::starter_weapons(origin_tests::toon(4).style()).0
+            ));
+        });
+    }
+
+    #[test]
+    fn a_character_who_travels_keeps_what_is_not_saved_yet() {
+        with_settings(|dir| {
+            save(&Toon {
+                level: 12,
+                ..origin_tests::toon(3)
+            });
+            crate::story::set_toon(3);
+            let assets = dir.join("install");
+            std::fs::create_dir_all(assets.join("Assets")).unwrap();
+            let install = tor_vfs::Install::open(&assets).unwrap();
+            let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+            let mut inventory = PlayerInventory::default();
+            inventory.ensure_seeded("Jedi Knight", 12, Some(&install), Some(&catalog));
+            inventory.equipped[usize::from(SLOT_MAIN_HAND) - 1] =
+                Some(flash_hud::panels::ItemEntry {
+                    id: 5,
+                    ..Default::default()
+                });
+            inventory.item_records.insert(5, "itm.test.found".into());
+            let mut game = crate::new_game(false);
+            game.progress_toon = Some(3);
+            game.player_level = 13;
+
+            let mut world = World::new();
+            world.insert_resource(game);
+            world.insert_resource(inventory);
+            world.run_system_once(tell_armory_who_plays).unwrap();
+            assert_eq!(world.resource::<Game>().player_level, 13);
+            assert!(holds("itm.test.found"));
+        });
+    }
 }
 
 /// The rows of this many made-up characters, as the movie's list wants them.
