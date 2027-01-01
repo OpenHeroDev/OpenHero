@@ -2135,6 +2135,37 @@ impl Missions {
         self.tick(log, self.talks(record))
     }
 
+    /// The player has used the object `record`, and what the use set off (its
+    /// script's "Set Quest State", the talk it opened) may have moved missions
+    /// on already. `before` is the log as the use found it. One use counts
+    /// once: it does only the tasks that were open then and have not moved
+    /// since. `as_death` counts it as the object's destruction.
+    pub fn record_use(
+        &self,
+        log: &mut Log,
+        before: &Log,
+        record: &str,
+        as_death: bool,
+    ) -> Vec<Change> {
+        let named = if as_death {
+            self.fail_steps(log, self.failed_by(record));
+            self.kills(record)
+        } else {
+            self.talks(record)
+        };
+        let untouched: Vec<Objective> = named
+            .iter()
+            .filter(|o| {
+                let quest = self.missions[o.mission].id;
+                before.step(quest) == Some(o.step)
+                    && log.step(quest) == Some(o.step)
+                    && before.task_count(quest, o.key) == log.task_count(quest, o.key)
+            })
+            .copied()
+            .collect();
+        self.tick(log, &untouched)
+    }
+
     /// The player has spoken with `record` to the end. As
     /// [`Self::record_interact`], but a task to defeat them is not done by
     /// talking: the Ravager Chieftain's "Defeat …" names him to use as well as
@@ -4160,6 +4191,116 @@ mod tests {
         missions.record_hook(&mut log, "qst.test", "hook_go_tremels_office");
         assert_eq!(log.step(Q), Some(2));
         assert!(missions.hooked_tasks(&log).is_empty());
+    }
+
+    /// Names `record` in the tasks (step, task) of the only mission.
+    fn named_in(missions: &mut Missions, record: &str, tasks: &[(i64, i64)]) {
+        for &(step, number) in tasks {
+            let key = task_key(1, step, number);
+            let count = missions.missions[0]
+                .tasks_at(step)
+                .iter()
+                .find(|t| t.key == key)
+                .unwrap()
+                .count;
+            missions
+                .talks_by_name
+                .entry(record.into())
+                .or_default()
+                .push(Objective {
+                    mission: 0,
+                    step,
+                    key,
+                    count,
+                });
+        }
+    }
+
+    /// Makeb's uprising asks for six relics. Each relic's script sets the
+    /// task's variable, and the task names the relic to use as well.
+    #[test]
+    fn a_relic_counts_once_for_its_script_and_its_use() {
+        const RELIC: &str = "plc.test.relic";
+        let mut m = mission(Q, "qst.test", &[(2, &[(1, 6, &[])]), (3, &[(1, 1, &[])])]);
+        m.steps[0].tasks[0].hook = Some("hook_find_relic".into());
+        let mut missions = catalog_with(vec![m]);
+        // The Voss shrine is named again by the step its script leads to.
+        named_in(&mut missions, RELIC, &[(2, 1), (3, 1)]);
+        let mut log = Log::default();
+        log.take(Q);
+        log.set_step(Q, 2);
+        for found in 1..=6 {
+            let before = log.clone();
+            missions.record_hook(&mut log, "qst.test", "hook_find_relic");
+            let again = missions.record_use(&mut log, &before, RELIC, false);
+            assert!(again.is_empty(), "{again:?}");
+            if found < 6 {
+                assert_eq!(log.step(Q), Some(2));
+                assert_eq!(log.task_count(Q, task_key(1, 2, 1)), found);
+            }
+        }
+        assert_eq!(log.step(Q), Some(3));
+        // The next use is one of its own.
+        let before = log.clone();
+        let changes = missions.record_use(&mut log, &before, RELIC, false);
+        assert!(!changes.is_empty());
+    }
+
+    /// The antennas on Alderaan: a script counts for the task the player
+    /// sees, and the use for a hidden task of that one console.
+    #[test]
+    fn a_use_still_counts_for_a_task_its_script_did_not_do() {
+        let tasks: &[(i64, i64, &[u64])] = &[(1, 2, &[]), (2, 1, &[]), (3, 1, &[])];
+        let mut m = mission(Q, "qst.test", &[(2, tasks), (3, &[(1, 1, &[])])]);
+        m.steps[0].tasks[0].hook = Some("hook_aligned_antenna".into());
+        let mut missions = catalog_with(vec![m]);
+        named_in(&mut missions, "plc.test.dish_1", &[(2, 2)]);
+        named_in(&mut missions, "plc.test.dish_2", &[(2, 3)]);
+        let mut log = Log::default();
+        log.take(Q);
+        log.set_step(Q, 2);
+        for (dish, step) in [("plc.test.dish_1", 2), ("plc.test.dish_2", 3)] {
+            let before = log.clone();
+            missions.record_hook(&mut log, "qst.test", "hook_aligned_antenna");
+            missions.record_use(&mut log, &before, dish, false);
+            assert_eq!(log.step(Q), Some(step));
+        }
+    }
+
+    /// The engineers' console on the Esseles is named by the step that sends
+    /// the player to it and by the next one, which waits for what the player
+    /// tells the engineers. Starting the talk does the first. Only the answer
+    /// does the second.
+    #[test]
+    fn the_engineers_console_leaves_the_choice_to_the_talk() {
+        const CONSOLE: &str = "plc.test.comm_console";
+        const SAVE_THEM: i64 = 0x49c5;
+        let steps: &[(i64, &[(i64, i64, &[u64])])] = &[
+            (8, &[(1, 1, &[])]),
+            (9, &[(1, 1, &[])]),
+            (10, &[(1, 1, &[])]),
+        ];
+        let mut m = mission(Q, "qst.test", steps);
+        m.steps[1].tasks[0].state = Some(SAVE_THEM);
+        let mut missions = catalog_with(vec![m]);
+        named_in(&mut missions, CONSOLE, &[(8, 1), (9, 1)]);
+        let mut log = Log::default();
+        log.take(Q);
+        log.set_step(Q, 8);
+        let before = log.clone();
+        missions.record_greeting(&mut log, CONSOLE);
+        assert_eq!(log.step(Q), Some(9));
+
+        // A talk that ends with no answer leaves the step open.
+        let mut unanswered = log.clone();
+        missions.record_use(&mut unanswered, &before, CONSOLE, false);
+        assert_eq!(unanswered.step(Q), Some(9));
+
+        missions.record_node_hook(&mut log, Q, SAVE_THEM, 1);
+        assert_eq!(log.step(Q), Some(10));
+        missions.record_use(&mut log, &before, CONSOLE, false);
+        assert_eq!(log.step(Q), Some(10));
+        assert_eq!(log.task_count(Q, task_key(1, 10, 1)), 0);
     }
 
     #[test]

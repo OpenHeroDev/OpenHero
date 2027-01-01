@@ -883,6 +883,7 @@ pub fn new_game(scripted: bool) -> Game {
         holocall: None,
         holocall_caller: None,
         talk_object: None,
+        object_use: None,
         return_to,
         med_centers: vec![],
         orbit: false,

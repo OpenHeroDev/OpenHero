@@ -2286,6 +2286,22 @@ pub fn tick_missions(
     install: Option<&std::sync::Arc<tor_vfs::Install>>,
     catalog: Option<&std::sync::Arc<swtor_world::catalog::PrototypeCatalog>>,
 ) {
+    tick_missions_since(g, record, interaction, None, index, install, catalog);
+}
+
+/// [`tick_missions`] for an object whose use has set off a script or a talk.
+/// `before` is the quest log as the use found it. What the use has moved since
+/// then does not count a second time
+/// ([`swtor_story::quests::Missions::record_use`]).
+pub fn tick_missions_since(
+    g: &mut Game,
+    record: &str,
+    interaction: bool,
+    before: Option<&sim::quests::Log>,
+    index: &mut QuestIndex,
+    install: Option<&std::sync::Arc<tor_vfs::Install>>,
+    catalog: Option<&std::sync::Arc<swtor_world::catalog::PrototypeCatalog>>,
+) {
     let (Some(install), Some(catalog)) = (install, catalog) else {
         return;
     };
@@ -2325,7 +2341,9 @@ pub fn tick_missions(
                 .collect::<Vec<_>>()
         );
     }
-    let changes = if interaction && record.starts_with("plc.") {
+    let changes = if let Some(before) = before {
+        missions.record_use(&mut g.world.quests, before, record, !interaction)
+    } else if interaction && record.starts_with("plc.") {
         missions.record_interact(&mut g.world.quests, record)
     } else if interaction {
         missions.record_talk(&mut g.world.quests, record)
@@ -6859,6 +6877,7 @@ pub fn step(
             // An object whose record names a script runs its "On Use": a
             // conversation it plays counts the use when it ends, so the
             // mission moves with the scene (the council door's scene).
+            let quests_before = g.world.quests.clone();
             let scripted = (!destroys || door)
                 && match (
                     index.loaded(),
@@ -6877,8 +6896,12 @@ pub fn step(
                     ),
                     _ => false,
                 };
+            // Without a change there is nothing that could count twice.
+            let before = (quests_before != g.world.quests).then(|| quests_before.clone());
+            g.object_use = None;
             if scripted {
                 // Counted as the conversation ends.
+                g.object_use = Some((record.clone(), quests_before));
             } else if destroys && !door && !chest {
                 g.interactables[n].restricted = true;
                 g.destroyed_objects.insert(id);
@@ -6893,10 +6916,11 @@ pub fn step(
             // destroyed (such a task also names it to use), else as its use.
             let as_death = destroys && index.loaded().is_some_and(|m| !m.kills(&record).is_empty());
             if !scripted {
-                tick_missions(
+                tick_missions_since(
                     g,
                     &record,
                     !as_death,
+                    before.as_ref(),
                     &mut index,
                     shared_install.as_deref().map(|s| &s.0),
                     shared_catalog.as_deref().map(|c| &c.0),

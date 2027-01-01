@@ -214,6 +214,9 @@ pub struct Game {
     /// playing: played to its end, the use counts for the missions naming
     /// it, as the scene moves the mission rather than the click.
     pub talk_object: Option<String>,
+    /// The object the player used last, if its script has yet to play a
+    /// conversation to its end, and the quest log as the use found it.
+    pub object_use: Option<(String, sim::quests::Log)>,
     /// Where the way back puts the player: the area's entrance, or the
     /// practice arena's starting place.
     pub return_to: [i32; 3],
@@ -900,6 +903,7 @@ impl Game {
             self.holocall = None;
             self.holocall_caller = None;
             self.talk_object = None;
+            self.object_use = None;
             if let Some(start) = self.scene.start.take() {
                 self.world.quests = start.quests;
                 self.alignment_flash.truncate(start.alignment_flash);

@@ -3382,6 +3382,7 @@ fn empty_game() -> Game {
         holocall: None,
         holocall_caller: None,
         talk_object: None,
+        object_use: None,
         return_to: [0, 0, 0],
         med_centers: vec![],
         orbit: false,
