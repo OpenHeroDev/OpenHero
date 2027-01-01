@@ -34,6 +34,7 @@ pub mod mips;
 pub mod model;
 pub mod opacity_fade;
 pub mod options;
+pub mod pace;
 pub mod piece_ready;
 pub mod piece_watch;
 pub mod run_env;

@@ -1541,12 +1541,13 @@ pub struct Frame {
     /// Actions that no key or button holds any more.
     pub released: Vec<Action>,
     /// Movement, x right / y forward, length at most 1. The left stick alone
-    /// always gives a length of 1, because its tilt chooses between walking
-    /// and running (`stick_walk`) and not the speed.
+    /// always gives a length of 1, because its tilt is in `stick_pace`.
     pub movement: (f32, f32),
-    /// The left stick is tilted only a little, so the character walks for as
-    /// long as it is. The walk toggle is separate and stays as it was.
-    pub stick_walk: bool,
+    /// How fast the character goes by the tilt of the left stick, from 0.0
+    /// for the slowest walk to 1.0 for full speed. It is `None` while the
+    /// stick rests or a movement key is held. The walk toggle is separate and
+    /// stays as it was.
+    pub stick_pace: Option<f32>,
     /// Camera look, radians this frame (mouse delta or right stick).
     pub look: (f32, f32),
     /// The right stick itself after its dead zone, x right / y down, length
@@ -1576,9 +1577,6 @@ pub struct Mapper {
     active: HashMap<Source, Action>,
     axes: HashMap<PadAxis, f32>,
     keys_move: (f32, f32),
-    /// The left stick was tilted far enough to run ([`STICK_RUN_TILT`]) and
-    /// has not come back below [`STICK_WALK_TILT`] since.
-    stick_runs: bool,
     mouse: (f32, f32),
     /// The gamepad buttons that are down and may still become a tap or a hold.
     waiting: Vec<Waiting>,
@@ -1607,14 +1605,13 @@ pub const HOLD_SECONDS: f32 = 0.35;
 /// Trigger travel that counts as held for chords.
 const TRIGGER_HELD: f32 = 0.5;
 
-/// A left stick tilted at least this far makes the character run. The tilt is
-/// measured from the edge of the dead zone (0) to the rim (1). SWTOR has no
-/// value to copy, so both thresholds are OpenHero's own choice.
-pub const STICK_RUN_TILT: f32 = 0.6;
-/// A running character goes back to a walk below this tilt. It is lower than
-/// [`STICK_RUN_TILT`], so a stick held near the edge does not switch back and
-/// forth.
-pub const STICK_WALK_TILT: f32 = 0.5;
+/// Up to this tilt of the left stick the character goes at the slowest walk.
+/// The tilt is measured from the edge of the dead zone (0) to the rim (1).
+/// SWTOR has no value to copy, so both tilts are OpenHero's own choice.
+pub const STICK_SLOWEST_TILT: f32 = 0.1;
+/// From this tilt on the character goes at full speed. Between the two tilts
+/// the speed rises evenly.
+pub const STICK_FASTEST_TILT: f32 = 0.9;
 
 impl Mapper {
     pub fn new(profiles: Vec<Profile>) -> Self {
@@ -1950,10 +1947,12 @@ impl Mapper {
         let (mx, my) = stick(ax(PadAxis::LeftX), ax(PadAxis::LeftY));
         let (kx, ky) = self.keys_move;
         let tilt = (mx * mx + my * my).sqrt();
-        self.stick_runs = tilt >= STICK_RUN_TILT || (self.stick_runs && tilt >= STICK_WALK_TILT);
-        // Movement keys always run, also with the stick tilted a little.
+        // Movement keys always give full speed, also with the stick tilted a
+        // little.
         let stick_alone = tilt > 0.0 && (kx, ky) == (0.0, 0.0);
-        self.frame.stick_walk = stick_alone && !self.stick_runs;
+        let rise = STICK_FASTEST_TILT - STICK_SLOWEST_TILT;
+        let pace = ((tilt - STICK_SLOWEST_TILT) / rise).clamp(0.0, 1.0);
+        self.frame.stick_pace = stick_alone.then_some(pace);
         let (x, y) = if stick_alone {
             (mx / tilt, my / tilt)
         } else {
@@ -2625,36 +2624,40 @@ mod tests {
     }
 
     /// What a frame gives with the left stick pushed forward by `raw`.
-    fn stick(m: &mut Mapper, raw: f32) -> (f32, bool) {
+    fn stick(m: &mut Mapper, raw: f32) -> (f32, Option<f32>) {
         m.axis(PadAxis::LeftY, raw);
         let f = m.finish(0.016);
         assert!(f.movement.0.abs() < 1e-6);
-        (f.movement.1, f.stick_walk)
+        (f.movement.1, f.stick_pace)
     }
 
     #[test]
-    fn a_small_tilt_walks_and_a_larger_one_runs() {
+    fn the_pace_rises_evenly_with_the_tilt_of_the_stick() {
         let mut m = Mapper::new(vec![Profile::gamepad()]);
         // The raw reading that gives a tilt past the dead zone of 0.15.
         let raw = |tilt: f32| 0.15 + tilt * 0.85;
-        assert_eq!(stick(&mut m, 0.1), (0.0, false));
-        assert_eq!(stick(&mut m, raw(0.05)), (1.0, true));
-        // Between the thresholds the character keeps the pace it had.
-        let between = raw((STICK_RUN_TILT + STICK_WALK_TILT) / 2.0);
-        assert_eq!(stick(&mut m, between), (1.0, true));
-        assert_eq!(stick(&mut m, raw(STICK_RUN_TILT + 0.01)), (1.0, false));
-        assert_eq!(stick(&mut m, between), (1.0, false));
-        assert_eq!(stick(&mut m, raw(STICK_WALK_TILT - 0.01)), (1.0, true));
-        // A released stick starts over with a walk.
-        assert_eq!(stick(&mut m, 1.0), (1.0, false));
-        assert_eq!(stick(&mut m, 0.0), (0.0, false));
-        assert_eq!(stick(&mut m, between), (1.0, true));
-        // The movement keys run whatever the stick does.
+        assert_eq!(stick(&mut m, 0.1), (0.0, None));
+        for (tilt, pace) in [
+            (0.05, 0.0),
+            (STICK_SLOWEST_TILT, 0.0),
+            (0.3, 0.25),
+            (0.5, 0.5),
+            (0.7, 0.75),
+            (STICK_FASTEST_TILT, 1.0),
+            (1.0, 1.0),
+            (0.5, 0.5),
+        ] {
+            let (length, got) = stick(&mut m, raw(tilt));
+            assert_eq!(length, 1.0);
+            assert!((got.unwrap() - pace).abs() < 1e-4, "{tilt}: {got:?}");
+        }
+        assert_eq!(stick(&mut m, 0.0), (0.0, None));
+        // The movement keys give full speed whatever the stick does.
         m.key_movement(0.0, 1.0);
-        assert_eq!(stick(&mut m, raw(0.05)), (1.0, false));
+        assert_eq!(stick(&mut m, raw(0.05)), (1.0, None));
         m.key_movement(0.0, 0.0);
         m.release_all();
-        assert!(!m.finish(0.016).stick_walk);
+        assert_eq!(m.finish(0.016).stick_pace, None);
     }
 
     fn key(k: &str) -> Source {

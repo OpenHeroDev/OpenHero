@@ -9,7 +9,7 @@ Keyboard and mouse and a gamepad work at the same time.
 
 | Classic style (default) | Keyboard and mouse | Gamepad |
 |---|---|---|
-| Move | W and S move, A and D turn, Q and E strafe | left stick (a small tilt walks, a larger one runs) |
+| Move | W and S move, A and D turn, Q and E strafe | left stick (the further you tilt it, the faster you go, from a walk to a jog to a run) |
 | Look | right mouse (the turn keys strafe while it is held) | right stick |
 | Sprint (toggle) | Shift | left stick click |
 | Walk (toggle) | / | |
@@ -32,6 +32,11 @@ to 12, so strafing has no key of its own there. The turn keys move you sideways
 in the action camera. If you already gave A, D, Q or E another job in an older
 version, that key keeps its job, and you have to choose a key for the movement
 it would have had.
+
+**Speed with the left stick.** The character starts with a slow walk. As you tilt the
+stick further, the walk gets faster, then it becomes a jog, and near the rim it
+becomes a run. With Sprint turned on, the run is faster too. The movement keys always
+give full speed, unless you turned on the walk with its key.
 
 **A gamepad in conversations.** The left stick moves a glowing ball in the middle
 of the wheel. The reply that it points at lights up, and A takes that reply. The

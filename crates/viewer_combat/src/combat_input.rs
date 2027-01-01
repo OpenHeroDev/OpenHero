@@ -159,7 +159,7 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
-        g.frame.stick_walk = false;
+        g.frame.stick_pace = None;
         g.steer_keys = play::steer::Keys::default();
         g.mouse_steer = false;
         g.autorun = false;
@@ -352,7 +352,7 @@ pub fn read_input(
         cover_hold.step(g);
         crate::tactical::keep_walking(g);
     }
-    frame.stick_walk = stick_walks(g, &frame);
+    frame.stick_pace = stick_pace(g, &frame);
     g.frame = frame;
     if g.menu.open || g.flash_prefs_open {
         // The menu takes over: let go of everything held (running,
@@ -368,37 +368,42 @@ pub fn read_input(
             },
         );
         g.movement = (0.0, 0.0);
-        g.frame.stick_walk = false;
+        g.frame.stick_pace = None;
     }
 }
 
-/// Whether the left stick's small tilt makes the player walk this frame. It
-/// does not when the keys or Autoplay move the player, and a held combat
-/// sprint goes before it. Call it after [`steer`]. The simulation step walks
-/// by `Game::frame`, and so do the bodies.
-fn stick_walks(g: &Game, f: &Frame) -> bool {
-    f.stick_walk
-        && !g.steered
-        && !g.menu.gameplay.autoplay
-        && !g.world.unit(PLAYER).is_some_and(|u| u.action_sprinting)
+/// The pace that the left stick's tilt gives the player in this frame. There
+/// is none when the keys or Autoplay move the player, and a held combat sprint
+/// goes before it. Call it after [`steer`]. The simulation step goes by
+/// `Game::frame`, and so do the bodies.
+fn stick_pace(g: &Game, f: &Frame) -> Option<f32> {
+    f.stick_pace.filter(|_| {
+        !g.steered
+            && !g.menu.gameplay.autoplay
+            && !g.world.unit(PLAYER).is_some_and(|u| u.action_sprinting)
+    })
 }
 
-/// Shortens the player's steps to the walk's length while the stick walks
-/// them. Sprint and other speed buffs stay on the player, so that a small tilt
-/// does not take the Sprint buff off and put it back on. A slow that is
-/// already slower than a walk stays as it is.
-fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)]) {
-    let speed = w.speed_of(PLAYER);
-    if speed <= sim::WALK_SPEED {
+/// Makes the player's steps as long as the stick's pace asks for. Sprint and
+/// other speed buffs stay on the player, so that a small tilt does not take
+/// the Sprint buff off and put it back on. The sim moves everyone by whole
+/// centimetres. What a step leaves over is kept in `rest` for the next one, so
+/// that a slow walk keeps its speed and its direction.
+fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)], pace: f32, rest: &mut [f32; 2]) {
+    let full = w.speed_of(PLAYER) as f32;
+    if full <= 0.0 {
         return;
     }
-    let share = sim::WALK_SPEED as f32 / speed as f32;
+    let speed = viewer::pace::speed(pace, full);
     for (who, intent) in intents {
         if let Intent::Move { x, y } = intent
             && *who == PLAYER
         {
-            *x *= share;
-            *y *= share;
+            for (share, rest) in [x, y].into_iter().zip(rest.iter_mut()) {
+                let wanted = *share * speed + *rest;
+                *rest = wanted - wanted.round();
+                *share = wanted.round() / full;
+            }
         }
     }
 }
@@ -6299,6 +6304,7 @@ pub fn step(
         mut guard_busy,
         mut stray_log_at,
         mut fallen_log_at,
+        mut stick_rest,
     ): (
         Local<Option<play::AbilityId>>,
         Local<CombatHydraState>,
@@ -6317,6 +6323,7 @@ pub fn step(
         Local<bool>,
         Local<u64>,
         Local<u64>,
+        Local<[f32; 2]>,
     ),
 ) {
     if pending.is_some() || game.tactical.paused {
@@ -6570,15 +6577,15 @@ pub fn step(
         if me.god_mode && me.hp < me.max_hp {
             me.hp = me.max_hp;
         }
-        // The walk toggle and a small tilt of the stick both walk.
-        me.speed = if g.walking || g.frame.stick_walk {
+        me.speed = if g.walking {
             sim::WALK_SPEED
         } else {
             sim::BASE_RUN_SPEED
         };
     }
-    if g.frame.stick_walk {
-        walk_by_stick(&g.world, &mut intents);
+    match g.frame.stick_pace {
+        Some(pace) => walk_by_stick(&g.world, &mut intents, pace, &mut stick_rest),
+        None => *stick_rest = [0.0; 2],
     }
     if *post_step_events > 0 {
         let keep = g.world.events.len().saturating_sub(*post_step_events);
@@ -11079,53 +11086,78 @@ mod action_control_tests {
     }
 
     #[test]
-    fn a_small_tilt_of_the_stick_walks_without_the_walk_toggle() {
+    fn the_sticks_tilt_sets_the_speed_without_the_walk_toggle() {
         let mut g = with_keys(game(BLADE), input::Profile::keyboard_action());
         g.menu.gameplay.autoplay = false;
         g.walking = false;
-        // One frame with the stick forward: whether it walks, and how far the
-        // player asks to go.
+        // One frame with the stick forward: its pace, and how far the player
+        // asks to go.
         let push = |g: &mut Game, raw: f32| {
             g.mapper.axis(PadAxis::LeftY, raw);
             let f = g.mapper.finish(0.016);
             steer(g, &f, 0.016);
-            let walks = stick_walks(g, &f);
+            let pace = stick_pace(g, &f);
             assert!(!g.walking, "the toggle stays off");
-            (walks, g.movement.0.hypot(g.movement.1))
+            (pace, g.movement.0.hypot(g.movement.1))
         };
         for mode in [Mode::Action, Mode::Classic] {
             g.rig.mode = mode;
-            for (raw, walks) in [(0.35, true), (1.0, false)] {
-                let (walked, length) = push(&mut g, raw);
-                assert_eq!(walked, walks, "{raw}");
+            let mut last = -1.0;
+            for raw in [0.35, 0.6, 1.0] {
+                let (pace, length) = push(&mut g, raw);
+                let pace = pace.unwrap();
+                assert!(pace > last, "{raw}");
                 assert!((length - 1.0).abs() < 1e-4, "{length}");
+                last = pace;
             }
+            assert_eq!(last, 1.0);
         }
-        // A held combat sprint goes before the small tilt.
+        // A held combat sprint goes before a small tilt.
         push(&mut g, 0.0);
         me(&mut g).action_sprinting = true;
-        assert!(!push(&mut g, 0.35).0);
+        assert_eq!(push(&mut g, 0.35).0, None);
         me(&mut g).action_sprinting = false;
 
-        // A walk covers 8 cm a tick, also with a speed buff.
-        let step = |g: &Game| {
-            let mut intents = [
-                (PLAYER, Intent::Move { x: 0.0, y: 1.0 }),
-                (FOE, Intent::Move { x: 0.0, y: 1.0 }),
-            ];
-            walk_by_stick(&g.world, &mut intents);
-            intents.map(|(_, i)| match i {
-                Intent::Move { y, .. } => y,
-                _ => unreachable!(),
-            })
+        // How far `steps` steps in a direction go, in centimetres.
+        let go = |g: &Game, pace: f32, (x, y): (f32, f32), steps: usize| {
+            let mut rest = [0.0; 2];
+            let mut at = [0.0f32; 2];
+            for _ in 0..steps {
+                let mut intents = [
+                    (PLAYER, Intent::Move { x, y }),
+                    (FOE, Intent::Move { x: 0.0, y: 1.0 }),
+                ];
+                walk_by_stick(&g.world, &mut intents, pace, &mut rest);
+                let [(_, mine), (_, theirs)] = intents;
+                assert!(matches!(theirs, Intent::Move { x: 0.0, y: 1.0 }));
+                let Intent::Move { x, y } = mine else {
+                    unreachable!()
+                };
+                let full = g.world.speed_of(PLAYER) as f32;
+                // The sim rounds to whole centimetres.
+                for (at, share) in at.iter_mut().zip([x, y]) {
+                    let step = share * full;
+                    assert!((step - step.round()).abs() < 1e-3);
+                    *at += step.round();
+                }
+            }
+            at
         };
-        me(&mut g).speed = sim::WALK_SPEED;
-        assert_eq!(step(&g), [1.0, 1.0]);
-        me(&mut g).speed = sim::SPRINT_SPEED;
-        let [mine, theirs] = step(&g);
-        let covered = mine * g.world.speed_of(PLAYER) as f32;
-        assert!((covered - sim::WALK_SPEED as f32).abs() < 1e-3);
-        assert_eq!(theirs, 1.0);
+        for (speed, pace, a_step) in [
+            (sim::BASE_RUN_SPEED, 0.0, 5.6),
+            (sim::BASE_RUN_SPEED, 0.5, 10.3),
+            (sim::BASE_RUN_SPEED, 1.0, 15.0),
+            (sim::SPRINT_SPEED, 0.0, 5.6),
+            (sim::SPRINT_SPEED, 1.0, 20.0),
+            (sim::WALK_SPEED, 1.0, 8.0),
+        ] {
+            me(&mut g).speed = speed;
+            let way = 5f32.to_radians();
+            let [x, y] = go(&g, pace, way.sin_cos(), 100);
+            // Also a slow walk keeps its speed and its direction.
+            assert!((x.hypot(y) - a_step * 100.0).abs() < 1.5, "{speed} {pace}");
+            assert!((x.atan2(y) - way).abs() < 0.003, "{speed} {pace}");
+        }
     }
 
     #[test]
