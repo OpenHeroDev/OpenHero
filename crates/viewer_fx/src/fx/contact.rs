@@ -386,7 +386,7 @@ impl Held<'_, '_> {
 
 /// The two ends of a model's longest side, the one nearer to its middle point
 /// first. A weapon's model has its middle point in the hand.
-fn long_side(bounds: &Aabb) -> (Vec3, Vec3) {
+pub(crate) fn long_side(bounds: &Aabb) -> (Vec3, Vec3) {
     let (middle, half) = (Vec3::from(bounds.center), Vec3::from(bounds.half_extents));
     let axis = half.max_position();
     let mut along = Vec3::ZERO;

@@ -1860,6 +1860,114 @@ fn an_attack_that_kills_or_misses_still_makes_its_swings() {
     }
 }
 
+/// A player whose melee swings hurt everyone they touch. They attack FOE, and
+/// OTHER stands beside it.
+fn sweeping(mut w: World) -> World {
+    w.rules.sweep = true;
+    let mut other = Unit::new(OTHER, 100_000, [200, 100, 0], true);
+    other.stats = FLAT;
+    w.units.push(other);
+    change(&mut w, DOUBLE, |d| {
+        d.attack = Attack::Melee;
+        d.range = 400;
+        d.follow_ups = vec![2_000, 3_000];
+        d.off_hand.clear();
+    });
+    w
+}
+
+fn lost(w: &World, who: EntityId) -> i64 {
+    100_000 - w.unit(who).unwrap().hp
+}
+
+#[test]
+fn a_swing_hurts_everyone_it_touches_once() {
+    let mut w = sweeping(field(Rules::default()));
+    uses(&mut w, DOUBLE);
+    assert_eq!((lost(&w, FOE), lost(&w, OTHER)), (6_000, 0));
+    // Each pass of the blade is one strike of the attack, in its own order.
+    for total in [1_000, 3_000, 6_000] {
+        for _ in 0..3 {
+            go(&mut w, Intent::SweepHit(OTHER));
+            assert_eq!(lost(&w, OTHER), total, "two blades strike once");
+        }
+        run(&mut w, 300);
+    }
+    // The attack has no swing left, and its target is never struck twice.
+    go(&mut w, Intent::SweepHit(OTHER));
+    go(&mut w, Intent::SweepHit(FOE));
+    assert_eq!((lost(&w, FOE), lost(&w, OTHER)), (6_000, 6_000));
+}
+
+#[test]
+fn a_touch_hurts_only_an_enemy_in_reach_of_an_attack_with_the_rule() {
+    let hurt = |set: fn(&mut World), ability: Option<AbilityId>| {
+        let mut w = sweeping(field(Rules::default()));
+        set(&mut w);
+        if let Some(ability) = ability {
+            uses(&mut w, ability);
+        }
+        let before = lost(&w, OTHER);
+        go(&mut w, Intent::SweepHit(OTHER));
+        lost(&w, OTHER) - before
+    };
+    assert_eq!(hurt(|_| {}, Some(SWING)), 1_000);
+    assert_eq!(hurt(|_| {}, None), 0, "no attack");
+    assert_eq!(hurt(|_| {}, Some(SHOT)), 0, "a shot");
+    assert_eq!(hurt(|w| w.rules.sweep = false, Some(SWING)), 0, "no rule");
+    let far = |w: &mut World| w.units[2].position = [2_000, 0, 0];
+    assert_eq!(hurt(far, Some(SWING)), 0, "out of reach");
+    let friend = |w: &mut World| w.units[2].alignment = w.units[0].alignment;
+    assert_eq!(hurt(friend, Some(SWING)), 0, "a friend");
+}
+
+#[test]
+fn a_touch_can_kill_and_is_too_late_after_the_attack() {
+    let mut w = sweeping(field(Rules::default()));
+    w.units[2].hp = 500;
+    uses(&mut w, SWING);
+    let events = go(&mut w, Intent::SweepHit(OTHER));
+    assert!(events.contains(&Event::Died { who: OTHER }));
+
+    let mut w = sweeping(field(Rules::default()));
+    uses(&mut w, SWING);
+    run(&mut w, 2_000);
+    go(&mut w, Intent::SweepHit(OTHER));
+    assert_eq!(lost(&w, OTHER), 0);
+}
+
+#[test]
+fn a_split_attack_touches_once_for_each_swing() {
+    let mut w = sweeping(one_by_one());
+    uses(&mut w, DOUBLE);
+    for total in [1_000, 3_000, 6_000] {
+        for _ in 0..2 {
+            go(&mut w, Intent::SweepHit(OTHER));
+            run(&mut w, 300);
+            assert_eq!(lost(&w, OTHER), total);
+        }
+        if w.has_waiting_swings(ME) {
+            until_ready(&mut w);
+            go(&mut w, Intent::NextSwing);
+        }
+    }
+}
+
+#[test]
+fn a_free_attack_with_the_rule_hurts_the_others_in_full() {
+    for (sweep, second) in [(false, 500), (true, 1_000)] {
+        let mut w = sweeping(field(Rules {
+            free_aim: true,
+            ..Default::default()
+        }));
+        w.rules.sweep = sweep;
+        w.units[2].position = [100, 300, 0];
+        along(&mut w, SWING, AHEAD);
+        go(&mut w, Intent::SweepHit(OTHER));
+        assert_eq!((lost(&w, FOE), lost(&w, OTHER)), (1_000, second));
+    }
+}
+
 #[test]
 fn a_burst_stops_when_its_target_falls() {
     let mut w = field(Rules::default());

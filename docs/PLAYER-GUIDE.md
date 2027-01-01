@@ -186,6 +186,10 @@ sprinting cost nothing, but you have to wait before you can do them again.
   W alone, S alone and no key cut straight down. Only the look of the swing
   changes. With One Melee Swing per Click on, the keys choose the swings you click,
   and holding the button plays the rest of the normal attack. It is off at first.
+- **Swings Hit Every Enemy:** a melee swing deals its damage to every enemy that
+  your weapon touches, and not only to your target. Stuns and the other effects of
+  an attack still reach only the target. It works with every melee attack that has
+  one target and no cast time. It is off at first.
 - **Light and Heavy Attacks:** a tap makes a light attack. Holding the button
   charges a heavy attack that deals up to 160% damage and restores some of your
   class resource.

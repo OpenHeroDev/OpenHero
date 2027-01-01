@@ -1811,7 +1811,7 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 true,
             );
         });
-        checkbox_grid(
+        described_checkboxes(
             card,
             ctx,
             snap,
@@ -1820,16 +1820,25 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                     "Hold Attack Repeats Light",
                     BoolId::ActionHoldRepeatLight,
                     gp.action_light_heavy,
+                    "Holding the attack button repeats light attacks and never charges a heavy one. This needs Light and heavy attacks. Without that rule, holding the button always repeats the basic attack.",
                 ),
                 (
                     "One Melee Swing per Click",
                     BoolId::ActionOneSwingPerPress,
                     true,
+                    "Each click makes one swing of a melee character's basic attack. Hold the button to make all of them.",
                 ),
                 (
                     "Directional Melee Swings",
                     BoolId::ActionDirectionalSwings,
                     true,
+                    "The movement keys choose which way a lightsaber swings in the basic attack. Only the look of the swing changes.",
+                ),
+                (
+                    "Swings Hit Every Enemy",
+                    BoolId::ActionBladeSweep,
+                    true,
+                    "A melee swing deals its damage to every enemy that the weapon touches, and not only to the target. Stuns and other effects of an attack still reach only the target.",
                 ),
             ],
         );

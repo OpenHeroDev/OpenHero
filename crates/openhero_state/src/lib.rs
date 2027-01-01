@@ -709,6 +709,7 @@ pub fn action_rules(
         free_aim: gameplay.action_free_aim,
         aim_bonus: gameplay.action_aim_bonus,
         headshots: gameplay.action_headshots,
+        sweep: gameplay.action_blade_sweep,
     }
 }
 

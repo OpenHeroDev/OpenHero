@@ -10,7 +10,7 @@
 //! heavy attack gives some of that resource back.
 
 use play::{AbilityId, Aim, EntityId};
-use swtor_prep::combat::{self, CastEvent, Centi, Ms, Pool};
+use swtor_prep::combat::{self, Activation, CastEvent, Centi, Ms, Pool};
 
 use crate::{
     AbilityDef, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, RolledBlows, Rules, Stats,
@@ -284,6 +284,48 @@ const SWING_SLACK_CM: i32 = 200;
 /// `swtor_combat_data::effect_program::flurry_spacing_ms`).
 fn swing_spacing_ms(follow_ups: usize) -> Ms {
     (900 / follow_ups.max(1) as Ms).clamp(140, 320)
+}
+
+/// 1 when `def` strikes before its follow-ups, and 0 when it has only those.
+fn first_strikes(def: &AbilityDef) -> usize {
+    usize::from(def.damage > 0 || def.formula.is_some())
+}
+
+/// A melee attack whose weapon can hurt whoever it passes through
+/// (`Rules::sweep`).
+#[derive(Debug, Clone)]
+pub(crate) struct Sweep {
+    by: EntityId,
+    ability: AbilityId,
+    damage_scale_pct: i64,
+    /// How often the attack can strike each of them: once for each swing that
+    /// was made.
+    swings: usize,
+    /// The least time between two strikes on the same unit, so that two blades,
+    /// or a blade that swings back, strike it once.
+    apart: Ms,
+    until: Ms,
+    /// Those the attack itself is aimed at. It hurts them on its own.
+    spared: Vec<EntityId>,
+    /// Who was struck, how often, and when last.
+    struck: Vec<(EntityId, usize, Ms)>,
+}
+
+impl Sweep {
+    /// Feeds everything a later step depends on to the world's hash.
+    pub(crate) fn hash_into(&self, eat: &mut impl FnMut(i64)) {
+        eat(self.ability.0 as i64 ^ (i64::from(self.by.0) << 20));
+        eat(self.damage_scale_pct);
+        eat(self.swings as i64);
+        eat(self.until as i64);
+        for id in &self.spared {
+            eat(i64::from(id.0));
+        }
+        for (id, times, last) in &self.struck {
+            eat(i64::from(id.0) ^ ((*times as i64) << 40));
+            eat(*last as i64);
+        }
+    }
 }
 
 /// The swings of one melee attack on one target that have not been made yet
@@ -1041,6 +1083,146 @@ impl World {
         });
     }
 
+    /// How hard an attack without a target strikes the others in front, in
+    /// percent of the first.
+    pub(crate) fn cleave_pct(&self) -> i64 {
+        if self.rules.sweep {
+            100
+        } else {
+            MELEE_CLEAVE_SECONDARY_PCT
+        }
+    }
+
+    /// A player's attack begins, aimed at `target`. With `Rules::sweep`, a
+    /// melee attack on a single target can then hurt whoever its weapon passes
+    /// through. It ends the one before in any case. An area attack picks its
+    /// own targets, and one with a cast time lands only after it.
+    pub(crate) fn start_sweep(
+        &mut self,
+        by: EntityId,
+        def: &AbilityDef,
+        damage_scale_pct: i64,
+        target: Option<EntityId>,
+    ) {
+        self.sweeps.retain(|s| s.by != by);
+        let strikes = first_strikes(def) + def.follow_ups.len();
+        let sweeps = self.rules.sweep
+            && self
+                .unit(by)
+                .is_some_and(|u| u.brain.is_none() && self.is_player_unit(u))
+            && def.attack == Attack::Melee
+            && def.aoe == AoE::None
+            && (1..=MELEE_REACH).contains(&def.range)
+            && strikes > 0
+            && def.heal.is_none()
+            && def.travel.is_none();
+        let (swings, apart, lasts) = match def.activation {
+            None if self.lands_one_swing(by, def) => {
+                (1, swing_spacing_ms(def.follow_ups.len()), SWINGS_WAIT_MS)
+            }
+            None => (
+                strikes,
+                swing_spacing_ms(def.follow_ups.len()),
+                SWINGS_WAIT_MS,
+            ),
+            Some(Activation::Channel {
+                interval,
+                ticks,
+                ms,
+                ..
+            }) => (strikes * ticks as usize, interval, ms + interval),
+            Some(Activation::Cast { .. }) => return,
+        };
+        if sweeps {
+            self.sweeps.push(Sweep {
+                by,
+                ability: def.id,
+                damage_scale_pct,
+                swings,
+                apart: apart * 3 / 4,
+                until: self.now + lasts,
+                spared: target.into_iter().collect(),
+                struck: Vec::new(),
+            });
+        }
+    }
+
+    /// The attack of `by` strikes `on` by itself, so its weapon does not do it
+    /// again.
+    pub(crate) fn spare_from_sweep(&mut self, by: EntityId, on: Option<EntityId>) {
+        if let Some(sweep) = self.sweeps.iter_mut().find(|s| s.by == by) {
+            sweep.spared.extend(on);
+        }
+    }
+
+    /// Executes `Intent::SweepHit`: the weapon of the attack that `by` makes
+    /// passes through `on`, who takes what a target would. It deals only the
+    /// damage. The off hand does not strike again, and no effect of the
+    /// attack is put on `on`.
+    pub(crate) fn sweep_hit(&mut self, by: EntityId, on: EntityId) {
+        let now = self.now;
+        if !self.rules.sweep {
+            return;
+        }
+        let Some(at) = self
+            .sweeps
+            .iter()
+            .position(|s| s.by == by && now < s.until && !s.spared.contains(&on))
+        else {
+            return;
+        };
+        let (ability, scale) = (self.sweeps[at].ability, self.sweeps[at].damage_scale_pct);
+        let Some(idx) = self.ability_idx_mut(ability) else {
+            return;
+        };
+        let def = self.take_def_scratch(idx);
+        let reach = self.reach_of(by, &def) + SWING_SLACK_CM;
+        let touches = self.unit(by).zip(self.unit(on)).is_some_and(|(me, them)| {
+            me.alive()
+                && them.alive()
+                && !them.evading
+                && me.opposes(them)
+                && me.reaches(them, reach)
+                && !self.sight_to(me, them)
+        });
+        let sweep = &mut self.sweeps[at];
+        let struck = &mut sweep.struck;
+        let known = struck.iter().position(|(id, ..)| *id == on);
+        let times = known.map_or(0, |i| struck[i].1);
+        let again = known.is_none_or(|i| now >= struck[i].2 + sweep.apart);
+        if !touches || !again || times >= sweep.swings {
+            self.restore_def_scratch(def);
+            return;
+        }
+        match known {
+            Some(i) => struck[i] = (on, times + 1, now),
+            None => struck.push((on, 1, now)),
+        }
+        // The strikes come in the attack's own order.
+        let first = first_strikes(&def);
+        let strike = times % (first + def.follow_ups.len());
+        let amount = if strike < first {
+            self.strike_amount(by, &def).map_or(0, |(_, amount)| amount)
+        } else {
+            let i = strike - first;
+            self.follow_up_amount(by, &def, i, def.follow_ups[i])
+        };
+        let attacker = self.effective_stats(by, def.attack);
+        if self.extra_strike(by, on, &def, &attacker, amount * scale / 100) {
+            if let Some(u) = self.unit_mut(on) {
+                u.engaged_by_player = true;
+            }
+            self.break_on_damage(on);
+            if self.unit(on).is_some_and(|u| u.alive()) {
+                self.set_stealth(on, false);
+                self.push_back_cast(on);
+            } else {
+                self.falls(on, by);
+            }
+        }
+        self.restore_def_scratch(def);
+    }
+
     /// Gives up the swings that `who` has not made.
     pub(crate) fn drop_waiting_swings(&mut self, who: EntityId) {
         self.waiting_swings.retain(|w| w.by != who);
@@ -1088,6 +1270,10 @@ impl World {
         };
         let def = self.take_def_scratch(idx);
         self.events.push(Event::Swing { by: who, ability });
+        if let Some(sweep) = self.sweeps.iter_mut().find(|s| s.by == who) {
+            sweep.swings += 1;
+            sweep.until = now + SWINGS_WAIT_MS;
+        }
         let reach = self.reach_of(who, &def) + SWING_SLACK_CM;
         for mut w in mine {
             let on = w.on.filter(|&t| {
@@ -1346,6 +1532,10 @@ impl World {
         if let Some(u) = self.unit_mut(who) {
             u.free_shot = shot.dir.filter(|_| count == 0);
         }
+        self.start_sweep(who, def, base_scale_pct, None);
+        for t in &targets[..count] {
+            self.spare_from_sweep(who, *t);
+        }
         if count == 0 {
             self.events.push(Event::Whiffed {
                 by: who,
@@ -1361,7 +1551,7 @@ impl World {
             let mut scale = if i == 0 {
                 base_scale_pct
             } else {
-                base_scale_pct * MELEE_CLEAVE_SECONDARY_PCT / 100
+                base_scale_pct * self.cleave_pct() / 100
             };
             let exploit = full_heavy
                 && self.rules.off_balance

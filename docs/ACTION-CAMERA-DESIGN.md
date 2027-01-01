@@ -143,6 +143,21 @@ The keys work as in KJK, which takes them from Jedi Academy. They are read when 
 - In SWTOR's own swings with two lightsabers to the right, to the upper right and to the upper left, the two blades go apart or go a short way. OpenHero plays their cuts to the left, to the lower left and to the lower right backwards instead.
 - KJK's special attacks, such as its attack to the back, are not here.
 
+### Swings that hit every enemy
+
+The preference "Swings Hit Every Enemy" (`action_blade_sweep`) is off at first. A melee swing of the player then hurts every enemy that the weapon passes through.
+
+- The viewer follows the drawn weapon through the bodies around it, as it does for the lightsaber cuts (`crates/viewer_fx/src/body_marks.rs`). When the weapon begins to touch a body, it tells the simulation, which decides whether that is a hit.
+- A touched enemy takes what the target takes from the same swing. Every hit rolls to hit and to crit by itself. An attack of three swings can strike the same enemy three times, in the order of its swings.
+- Two blades, or a blade that swings back, strike an enemy once. The least time between two strikes of one attack on the same enemy is three quarters of the time between two swings.
+- The enemy has to be within the attack's range plus 2 metres, and in sight.
+- The weapon deals only damage this way. The off-hand weapon's own damage, stuns and lasting effects still reach only the target.
+- It works with attacks that have one target, including channelled ones. An area attack picks its own targets, and an attack with a cast time lands only after the cast.
+- Without this preference, an attack made with Free aim hurts up to two more enemies in front for 50% of the damage. With it, those two take the full damage.
+- A weapon without a light is followed along the longest side of its model (inferred). Bare fists touch nobody this way.
+- It works with the Lightsaber Marks option off, and only within 25 metres of the camera.
+- Blades that cross in the air do not stop each other.
+
 ### Bash
 
 - The player bashes with the attack button while blocking. Bash therefore needs Blocking and a melee character, unless the player gives it a key of its own.

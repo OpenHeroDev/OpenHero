@@ -337,10 +337,14 @@ pub struct Rules {
     /// An attack made with the crosshair on its target's head has a higher
     /// critical chance.
     pub headshots: bool,
+    /// A player's melee swing also hurts every other enemy that the weapon
+    /// passes through (`Intent::SweepHit`), and hurts the others in front of
+    /// a free attack in full.
+    pub sweep: bool,
 }
 
 impl Rules {
-    /// Every extra except headshots.
+    /// Every extra except headshots and the swings that hurt every enemy.
     pub const fn all_extras() -> Self {
         Rules {
             dodge: true,
@@ -353,6 +357,7 @@ impl Rules {
             free_aim: true,
             aim_bonus: true,
             headshots: false,
+            sweep: false,
         }
     }
 
@@ -2037,6 +2042,9 @@ pub struct World {
     /// Swings that wait to be asked for (`Unit::one_swing_at_a_time`), one
     /// entry for each target of the attack.
     waiting_swings: Vec<action::WaitingSwings>,
+    /// The attacks whose weapon can still hurt those it passes through
+    /// (`Rules::sweep`), one for each attacker.
+    sweeps: Vec<action::Sweep>,
     /// Natural environment cover points in the current area. Fill it only
     /// through [`World::set_cover_points`], which also builds their grid.
     pub cover_points: Vec<CoverPoint>,
@@ -3837,6 +3845,7 @@ impl World {
                 }
             }
             Intent::NextSwing => self.next_swing(who),
+            Intent::SweepHit(on) => self.sweep_hit(who, *on),
             Intent::HeavyAttack {
                 ability,
                 aim,
@@ -4781,6 +4790,9 @@ impl World {
                 self.apply_aura(who, who, &u.aura);
             }
         }
+        if attacks {
+            self.start_sweep(who, &def, 100, target);
+        }
         if def.activation.is_none() && !toggled_off {
             if self.rules.free_aim && World::is_action_melee_cleave(&def, aim) {
                 if let Aim::Facing(dir) = aim {
@@ -4791,11 +4803,8 @@ impl World {
                         self.land_inner_scaled(who, &def, None, true, 100, shot);
                     } else {
                         for i in 0..count {
-                            let scale = if i == 0 {
-                                100
-                            } else {
-                                action::MELEE_CLEAVE_SECONDARY_PCT
-                            };
+                            self.spare_from_sweep(who, targets[i]);
+                            let scale = if i == 0 { 100 } else { self.cleave_pct() };
                             // Only the first target can be a headshot.
                             let shot = if i == 0 { shot } else { shot.without_head() };
                             self.land_inner_scaled(who, &def, targets[i], i == 0, scale, shot);
@@ -6691,6 +6700,9 @@ impl World {
             eat(f.clear as i64);
         }
         for s in &self.waiting_swings {
+            s.hash_into(&mut eat);
+        }
+        for s in &self.sweeps {
             s.hash_into(&mut eat);
         }
         for z in &self.ground_zones {

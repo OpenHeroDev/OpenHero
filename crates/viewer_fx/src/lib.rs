@@ -113,6 +113,10 @@ impl Plugin for FxPlugin {
             )
             .add_systems(
                 PostUpdate,
+                body_marks::hit_swept.after(body_marks::mark_bodies),
+            )
+            .add_systems(
+                PostUpdate,
                 saber_hits::sound_hits
                     .after(body_marks::mark_bodies)
                     .after(fx::step_fx_instances),
