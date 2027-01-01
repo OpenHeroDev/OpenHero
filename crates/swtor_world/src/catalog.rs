@@ -87,6 +87,43 @@ struct BucketCache {
     order: VecDeque<u64>,
 }
 
+/// The most bytes of single records that are kept in memory.
+const MAX_RECORD_BYTES: usize = 32 << 20;
+
+/// The records that were asked for by themselves, each as its bucket holds it.
+///
+/// A bucket holds about 730 records of every kind, and the records of one area
+/// are spread over all 997 buckets. So the [`MAX_CACHED_BUCKETS`] buckets that
+/// are kept seldom hold the record that is asked for next, and reading one
+/// small record unpacks a whole bucket. An area's loading asks for the same
+/// records up to ten times, so each of them is kept by itself. The records that
+/// were read first go first when they take more than [`MAX_RECORD_BYTES`].
+#[derive(Default)]
+struct RecordCache {
+    entries: HashMap<(u64, u32), Arc<[u8]>>,
+    order: VecDeque<(u64, u32)>,
+    bytes: usize,
+}
+
+impl RecordCache {
+    fn keep(&mut self, key: (u64, u32), record: Arc<[u8]>) {
+        if record.len() > MAX_RECORD_BYTES || self.entries.contains_key(&key) {
+            return;
+        }
+        self.bytes += record.len();
+        self.entries.insert(key, record);
+        self.order.push_back(key);
+        while self.bytes > MAX_RECORD_BYTES {
+            let Some(first) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = self.entries.remove(&first) {
+                self.bytes -= gone.len();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum NameTarget {
     Prototype(u64),
@@ -127,6 +164,8 @@ pub struct PrototypeCatalog {
     /// repeated spawner/NPC/conversation queries do not re-decompress the same
     /// bucket and full mission scans cannot balloon memory.
     bucket_cache: std::sync::Mutex<BucketCache>,
+    /// The records that were read one at a time.
+    record_cache: std::sync::Mutex<RecordCache>,
     /// `itmAppearanceDatatable` by lower-case weapon appearance name, read at
     /// its first use.
     weapon_rows:
@@ -231,31 +270,24 @@ impl BucketRecord {
         node.find_fields(wanted).map_err(|e| e.to_string())
     }
 
-    fn fields(
-        self,
-        install: &tor_vfs::Install,
-        cache: &std::sync::Mutex<BucketCache>,
-    ) -> Result<Fields, String> {
-        self.fields_in(&self.bucket_bytes(install, cache)?)
+    /// The record's name and its fields cut out of its bucket, one after the
+    /// other. [`Self::by_itself`] says where the two are in it.
+    fn cut_from(self, bucket: &[u8]) -> Result<Arc<[u8]>, String> {
+        let part = |at: u32, len: usize| bucket.get(at as usize..at as usize + len);
+        let name = part(self.name_at, self.name_len as usize)
+            .ok_or_else(|| "bucket record's name is outside its bucket".to_string())?;
+        let raw = part(self.raw_at, self.raw_len as usize)
+            .ok_or_else(|| "bucket record is outside its bucket".to_string())?;
+        Ok([name, raw].concat().into())
     }
 
-    fn find_fields(
-        self,
-        install: &tor_vfs::Install,
-        cache: &std::sync::Mutex<BucketCache>,
-        wanted: &[u64],
-    ) -> Result<Vec<Field>, String> {
-        self.find_fields_in(&self.bucket_bytes(install, cache)?, wanted)
-    }
-
-    /// The record's name and decoded fields, from one read of its bucket.
-    fn object(
-        self,
-        install: &tor_vfs::Install,
-        cache: &std::sync::Mutex<BucketCache>,
-    ) -> Result<(String, Fields), String> {
-        let bytes = self.bucket_bytes(install, cache)?;
-        Ok((self.name_in(&bytes)?, self.fields_in(&bytes)?))
+    /// The record as [`Self::cut_from`] leaves it.
+    fn by_itself(self) -> Self {
+        Self {
+            name_at: 0,
+            raw_at: u32::from(self.name_len),
+            ..self
+        }
     }
 }
 
@@ -559,6 +591,7 @@ impl PrototypeCatalog {
             sorted_names,
             objects_by_id,
             bucket_cache: std::sync::Mutex::new(BucketCache::default()),
+            record_cache: std::sync::Mutex::new(RecordCache::default()),
             weapon_rows: std::sync::OnceLock::new(),
             npc_extras: std::sync::Mutex::default(),
             idles: std::sync::OnceLock::new(),
@@ -668,6 +701,29 @@ impl PrototypeCatalog {
             .get(&spec.to_ascii_lowercase())
     }
 
+    /// One record by itself, with the bytes that hold it. Its bucket is only
+    /// unpacked when the record was not read before (see [`RecordCache`]).
+    fn one_record(
+        &self,
+        install: &tor_vfs::Install,
+        record: BucketRecord,
+    ) -> Result<(BucketRecord, Arc<[u8]>), String> {
+        let key = (record.bucket, record.raw_at);
+        let known = self.record_cache.lock().unwrap().entries.get(&key).cloned();
+        let bytes = match known {
+            Some(bytes) => bytes,
+            None => {
+                let bytes = record.cut_from(&record.bucket_bytes(install, &self.bucket_cache)?)?;
+                self.record_cache
+                    .lock()
+                    .unwrap()
+                    .keep(key, Arc::clone(&bytes));
+                bytes
+            }
+        };
+        Ok((record.by_itself(), bytes))
+    }
+
     /// A record by name, decoded.
     pub fn fields_by_name(&self, install: &tor_vfs::Install, name: &str) -> Result<Fields, String> {
         if let Some(res) = install.read_node_override(name) {
@@ -684,10 +740,12 @@ impl PrototypeCatalog {
                 .decode()
                 .map_err(|e| e.to_string());
         }
-        self.bucket_names
+        let record = self
+            .bucket_names
             .get(name)
-            .ok_or_else(|| format!("no object named {name}"))?
-            .fields(install, &self.bucket_cache)
+            .ok_or_else(|| format!("no object named {name}"))?;
+        let (record, bytes) = self.one_record(install, *record)?;
+        record.fields_in(&bytes)
     }
 
     /// Only the requested top-level fields of a record by name, decoded without
@@ -713,10 +771,12 @@ impl PrototypeCatalog {
                 .find_fields(wanted)
                 .map_err(|e| e.to_string());
         }
-        self.bucket_names
+        let record = self
+            .bucket_names
             .get(name)
-            .ok_or_else(|| format!("no object named {name}"))?
-            .find_fields(install, &self.bucket_cache, wanted)
+            .ok_or_else(|| format!("no object named {name}"))?;
+        let (record, bytes) = self.one_record(install, *record)?;
+        record.find_fields_in(&bytes, wanted)
     }
 
     /// Only the requested top-level fields of a record by id, decoded without
@@ -728,18 +788,16 @@ impl PrototypeCatalog {
         wanted: &[u64],
     ) -> Result<Vec<Field>, String> {
         if let Some(record) = self.objects_by_id.get(&id) {
-            if install.has_node_overrides() {
-                let bytes = record.bucket_bytes(install, &self.bucket_cache)?;
-                if let Ok(name) = record.name_in(&bytes)
-                    && let Some(res) = install.read_node_override(&name)
-                {
-                    let ov_bytes = res.map_err(|e| e.to_string())?;
-                    return fmt_swtor::gom::find_fields_node_override(&ov_bytes, wanted)
-                        .map_err(|e| e.to_string());
-                }
-                return record.find_fields_in(&bytes, wanted);
+            let (record, bytes) = self.one_record(install, *record)?;
+            if install.has_node_overrides()
+                && let Ok(name) = record.name_in(&bytes)
+                && let Some(res) = install.read_node_override(&name)
+            {
+                let ov_bytes = res.map_err(|e| e.to_string())?;
+                return fmt_swtor::gom::find_fields_node_override(&ov_bytes, wanted)
+                    .map_err(|e| e.to_string());
             }
-            return record.find_fields(install, &self.bucket_cache, wanted);
+            return record.find_fields_in(&bytes, wanted);
         }
         let path = format!("/resources/systemgenerated/prototypes/{id}.node");
         let bytes = install
@@ -757,12 +815,15 @@ impl PrototypeCatalog {
         node.find_fields(wanted).map_err(|e| e.to_string())
     }
 
-    /// Clears cached decompressed `PBUK` buckets so subsequent lookups
-    /// re-read from `install` (for example after an addon reload).
+    /// Clears cached decompressed `PBUK` buckets and records so subsequent
+    /// lookups re-read from `install` (for example after an addon reload).
     pub fn clear_caches(&self) {
         if let Ok(mut guard) = self.bucket_cache.lock() {
             guard.entries.clear();
             guard.order.clear();
+        }
+        if let Ok(mut guard) = self.record_cache.lock() {
+            *guard = RecordCache::default();
         }
         if let Ok(mut known) = self.npc_extras.lock() {
             known.clear();
@@ -839,18 +900,17 @@ impl PrototypeCatalog {
         id: u64,
     ) -> Result<(String, Fields), String> {
         if let Some(record) = self.objects_by_id.get(&id) {
-            if install.has_node_overrides() {
-                let bytes = record.bucket_bytes(install, &self.bucket_cache)?;
-                let name = record.name_in(&bytes)?;
-                if let Some(res) = install.read_node_override(&name) {
-                    let ov_bytes = res.map_err(|e| e.to_string())?;
-                    let fields = fmt_swtor::gom::decode_node_override(&ov_bytes)
-                        .map_err(|e| e.to_string())?;
-                    return Ok((name, fields));
-                }
-                return Ok((name, record.fields_in(&bytes)?));
+            let (record, bytes) = self.one_record(install, *record)?;
+            let name = record.name_in(&bytes)?;
+            if install.has_node_overrides()
+                && let Some(res) = install.read_node_override(&name)
+            {
+                let ov_bytes = res.map_err(|e| e.to_string())?;
+                let fields =
+                    fmt_swtor::gom::decode_node_override(&ov_bytes).map_err(|e| e.to_string())?;
+                return Ok((name, fields));
             }
-            return record.object(install, &self.bucket_cache);
+            return Ok((name, record.fields_in(&bytes)?));
         }
         let path = format!("/resources/systemgenerated/prototypes/{id}.node");
         let bytes = install
@@ -984,9 +1044,8 @@ impl PrototypeCatalog {
 
     pub fn name_by_id(&self, install: &tor_vfs::Install, id: u64) -> Option<String> {
         let record = *self.objects_by_id.get(&id)?;
-        record
-            .name_in(&record.bucket_bytes(install, &self.bucket_cache).ok()?)
-            .ok()
+        let (record, bytes) = self.one_record(install, record).ok()?;
+        record.name_in(&bytes).ok()
     }
 
     /// Every indexed record whose name starts with `prefix`, with its decoded
@@ -1198,33 +1257,31 @@ impl PrototypeCatalog {
     /// The objects among `wanted` a conversation names: their names, the
     /// string references their on-screen names come from, and the quests among
     /// them. Every one was indexed by the catalog's own walk, so this reads the
-    /// buckets that hold them and nothing else.
+    /// records themselves and nothing else.
     pub fn objects(&self, install: &tor_vfs::Install, wanted: &[u64]) -> Objects {
         let mut out = Objects::default();
-        // One read per bucket through the bounded LRU cache.
-        let mut buckets: U64Map<Option<Arc<[u8]>>> = U64Map::default();
-        for id in wanted {
-            let Some(record) = self.objects_by_id.get(id) else {
+        let mut records: Vec<(u64, BucketRecord)> = wanted
+            .iter()
+            .filter_map(|id| Some((*id, *self.objects_by_id.get(id)?)))
+            .collect();
+        // Bucket by bucket, so that none of them is unpacked twice.
+        records.sort_unstable_by_key(|(_, record)| record.bucket);
+        for (id, record) in records {
+            let Ok((record, bytes)) = self.one_record(install, record) else {
                 continue;
             };
-            let bytes = buckets
-                .entry(record.bucket)
-                .or_insert_with(|| record.bucket_bytes(install, &self.bucket_cache).ok());
-            let Some(bytes) = bytes.as_ref() else {
-                continue;
-            };
-            let Ok(name) = record.name_in(bytes) else {
+            let Ok(name) = record.name_in(&bytes) else {
                 continue;
             };
             if name.starts_with("qst.") {
-                let Ok(fields) = bucket_record_fields(install, *record, &name, bytes) else {
+                let Ok(fields) = bucket_record_fields(install, record, &name, &bytes) else {
                     continue;
                 };
                 if let Some(quest) = fmt_swtor::qst::read(&fields) {
-                    out.quests.insert(*id, quest);
+                    out.quests.insert(id, quest);
                 }
                 if let Some(display) = fmt_swtor::cnv::string_ref(&fields.fields) {
-                    out.display.insert(*id, display);
+                    out.display.insert(id, display);
                 }
             } else {
                 let fields = if install.has_node_overrides()
@@ -1241,16 +1298,16 @@ impl PrototypeCatalog {
                     };
                     fields
                 } else {
-                    let Ok(fields) = record.find_fields_in(bytes, &[fmt_swtor::cnv::LINE]) else {
+                    let Ok(fields) = record.find_fields_in(&bytes, &[fmt_swtor::cnv::LINE]) else {
                         continue;
                     };
                     fields
                 };
                 if let Some(display) = fmt_swtor::cnv::string_ref(&fields) {
-                    out.display.insert(*id, display);
+                    out.display.insert(id, display);
                 }
             }
-            out.names.insert(*id, name);
+            out.names.insert(id, name);
         }
         out
     }
@@ -2640,6 +2697,150 @@ mod tests {
         assert_eq!(ov_find_id[0].value, Value::Int(99));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An install with one bucket for each of `names`. The record in it has the
+    /// number of its bucket as the value of its field 10.
+    fn one_bucket_each(names: &[String]) -> (std::path::PathBuf, tor_vfs::Install) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("oh_catalog_records_{nanos}"));
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        let buckets: Vec<(u64, Vec<u8>)> = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| {
+                let record = fmt_swtor::gom::write::bucket_record(
+                    0x1614_0000_0000_0000 + n as u64,
+                    name,
+                    &Fields {
+                        header_ids: vec![],
+                        class: 5,
+                        fields: vec![Field {
+                            id: 10,
+                            kind: 2,
+                            value: Value::Int(n as i64),
+                        }],
+                    },
+                );
+                let path = format!("/resources/systemgenerated/buckets/test_{n}.bkt");
+                (
+                    tor_vfs::hash::file_hash(&path),
+                    fmt_swtor::gom::write::bucket_of(&[record]),
+                )
+            })
+            .collect();
+        let entries: Vec<(u64, &[u8], bool)> = buckets
+            .iter()
+            .map(|(hash, bytes)| (*hash, bytes.as_slice(), false))
+            .collect();
+        let tor = tor_vfs::myp::build(&entries);
+        std::fs::write(root.join("Assets/swtor_main_global_1.tor"), tor).unwrap();
+        let install = tor_vfs::Install::open(&root).unwrap();
+        install.set_profile_path(None);
+        (root, install)
+    }
+
+    #[test]
+    fn a_record_that_was_read_does_not_unpack_its_bucket_again() {
+        let names: Vec<String> = (0..MAX_CACHED_BUCKETS + 6)
+            .map(|n| format!("npc.test.n{n}"))
+            .collect();
+        let (root, install) = one_bucket_each(&names);
+        let catalog = PrototypeCatalog::new(&install);
+        let first = catalog.bucket_names[names[0].as_str()];
+        let unpacked = || {
+            let kept = catalog.bucket_cache.lock().unwrap();
+            kept.entries.contains_key(&first.bucket)
+        };
+        let number = |fields: &[Field]| fields[0].value.clone();
+
+        for (n, name) in names.iter().enumerate() {
+            let read = catalog.fields_by_name(&install, name).unwrap();
+            assert_eq!(number(&read.fields), Value::Int(n as i64));
+        }
+        assert!(!unpacked(), "64 other buckets took its place");
+
+        // Every way to ask for one record finds the one that was kept.
+        let read = catalog.fields_by_name(&install, &names[0]).unwrap();
+        assert_eq!(number(&read.fields), Value::Int(0));
+        let found = catalog.find_fields_by_name(&install, &names[0], &[10]);
+        assert_eq!(number(&found.unwrap()), Value::Int(0));
+        let (name, read) = catalog.fields_and_name_by_id(&install, first.id).unwrap();
+        assert_eq!(name, "npc.test.n0");
+        assert_eq!(number(&read.fields), Value::Int(0));
+        let found = catalog.find_fields_by_id(&install, first.id, &[10]);
+        assert_eq!(number(&found.unwrap()), Value::Int(0));
+        let name = catalog.name_by_id(&install, first.id);
+        assert_eq!(name.as_deref(), Some("npc.test.n0"));
+        let objects = catalog.objects(&install, &[first.id]);
+        assert_eq!(objects.names[&first.id], "npc.test.n0");
+        assert!(!unpacked(), "no read of a kept record unpacks its bucket");
+
+        // After a change of the addons everything is read again.
+        catalog.clear_caches();
+        catalog.fields_by_name(&install, &names[0]).unwrap();
+        assert!(unpacked());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_override_wins_over_a_record_that_was_kept() {
+        let (root, install) = one_bucket_each(&["npp.test.guard".to_string()]);
+        let catalog = PrototypeCatalog::new(&install);
+        let id = catalog.bucket_names["npp.test.guard"].id;
+        let values = || {
+            let (_, all) = catalog.fields_and_name_by_id(&install, id).unwrap();
+            let found = catalog.find_fields_by_id(&install, id, &[10]).unwrap();
+            [all.fields[0].value.clone(), found[0].value.clone()]
+        };
+        assert_eq!(values(), [Value::Int(0), Value::Int(0)]);
+
+        let overrides = root.join("override");
+        std::fs::create_dir_all(&overrides).unwrap();
+        write_test_zip(
+            &overrides.join("guard_mod.zip"),
+            &[
+                (
+                    "settings.txt",
+                    b"replacenode npp.test.guard files/npp.test.guard.node\n",
+                ),
+                ("files/npp.test.guard.node", &[1, 1, 10, 2, 99]),
+            ],
+        );
+        install.set_override_dir(Some(overrides));
+        install.rescan_overrides();
+        assert_eq!(values(), [Value::Int(99), Value::Int(99)]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_kept_records_stay_within_their_size() {
+        let record = |bytes: usize| -> Arc<[u8]> { vec![0; bytes].into() };
+        let third = MAX_RECORD_BYTES / 3;
+        let mut kept = RecordCache::default();
+        for n in 0..3 {
+            kept.keep((n, 0), record(third));
+            kept.keep((n, 0), record(third));
+        }
+        assert_eq!((kept.entries.len(), kept.bytes), (3, 3 * third));
+
+        // One more makes room with the one that came first.
+        kept.keep((3, 0), record(third));
+        assert_eq!((kept.entries.len(), kept.bytes), (3, 3 * third));
+        assert!(!kept.entries.contains_key(&(0, 0)) && kept.entries.contains_key(&(3, 0)));
+
+        // A record that fills the store by itself leaves only itself.
+        kept.keep((4, 0), record(MAX_RECORD_BYTES));
+        assert_eq!((kept.entries.len(), kept.bytes), (1, MAX_RECORD_BYTES));
+        // One that is larger than the store is not kept at all.
+        kept.keep((5, 0), record(MAX_RECORD_BYTES + 1));
+        assert_eq!((kept.entries.len(), kept.bytes), (1, MAX_RECORD_BYTES));
+        assert_eq!(kept.order.len(), 1);
     }
 
     #[test]
