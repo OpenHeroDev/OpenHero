@@ -9,8 +9,9 @@
     mesh_view_types,
     pbr_functions,
     pbr_functions::alpha_discard,
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_fragment::pbr_input_from_material_slot,
     shadows,
+    utils::one_at_a_time,
 }
 
 #ifdef PREPASS_PIPELINE
@@ -24,7 +25,6 @@
     pbr_functions::main_pass_post_lighting_processing,
     pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
 }
-#import bevy_pbr::utils::one_at_a_time
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_CHARACTER,
     swtor_cell_count,
@@ -140,8 +140,7 @@ var<private> swtor_local_lights: u32;
 var<private> swtor_gobo_atlas_texture: u32;
 var<private> swtor_falloff_ramp_texture: u32;
 
-fn bind_atlas_material(instance_index: u32) {
-    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+fn bind_atlas_material(slot: u32) {
     let idx = atlas_indices[slot];
     atlas_ext = atlas_materials[idx.material];
     ramp_texture = idx.ramp_texture;
@@ -239,12 +238,30 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+    var out: FragmentOutput;
 #ifdef BINDLESS
-    bind_atlas_material(vertex_output.instance_index);
+    // One material at a time (see `one_at_a_time`).
+    let own = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    loop {
+        let slot = one_at_a_time(own);
+        if slot == own {
+            out = shade(vertex_output, is_front, slot);
+            break;
+        }
+    }
+#else
+    out = shade(vertex_output, is_front, 0u);
+#endif
+    return out;
+}
+
+fn shade(vertex_output: VertexOutput, is_front: bool, slot: u32) -> FragmentOutput {
+#ifdef BINDLESS
+    bind_atlas_material(slot);
 #endif
     let in = vertex_output;
     let geom_N = normalize(pbr_functions::prepare_world_normal(in.world_normal, false, is_front));
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    var pbr_input = pbr_input_from_material_slot(in, is_front, slot);
     // The atlas shaders keep the tangent normal's Y in the diffuse's alpha, and
     // `HighQualityCharacter` keeps its reflection weight there. The alpha test
     // overwrites it on an opaque surface.

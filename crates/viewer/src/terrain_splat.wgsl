@@ -3,8 +3,9 @@
 
 #import viewer::swtor_tex::{tex_array_grad, tex_array_level, tex_level}
 #import bevy_pbr::{
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_fragment::pbr_input_from_material_slot,
     pbr_functions::alpha_discard,
+    utils::one_at_a_time,
 }
 
 #ifdef PREPASS_PIPELINE
@@ -27,7 +28,6 @@
     swtor_world_sun_mask,
 }
 #import viewer::swtor_terrain_lighting::apply_swtor_terrain_lighting
-#import bevy_pbr::utils::one_at_a_time
 #import viewer::swtor_char_lighting::{
     swtor_cell_count,
     swtor_cell_light,
@@ -115,8 +115,7 @@ var<private> swtor_gobo_atlas_texture: u32;
 var<private> swtor_falloff_ramp_texture: u32;
 
 /// Picks the material of the mesh being drawn.
-fn bind_material(instance_index: u32) {
-    let slot = mesh[instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+fn bind_material(slot: u32) {
     let bound = bound_indices[slot];
     splat = bound_materials[bound.material];
     layer_texture = bound.layer_texture;
@@ -181,7 +180,7 @@ var swtor_falloff_ramp_texture: texture_2d<f32>;
 #endif
 
 /// A material with a bind group of its own has nothing to pick.
-fn bind_material(instance_index: u32) {}
+fn bind_material(slot: u32) {}
 #endif
 
 @fragment
@@ -189,8 +188,26 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    bind_material(vertex_output.instance_index);
-    var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+    var out: FragmentOutput;
+#ifdef BINDLESS
+    // One material at a time (see `one_at_a_time`).
+    let own = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    loop {
+        let slot = one_at_a_time(own);
+        if slot == own {
+            out = shade(vertex_output, is_front, slot);
+            break;
+        }
+    }
+#else
+    out = shade(vertex_output, is_front, 0u);
+#endif
+    return out;
+}
+
+fn shade(vertex_output: VertexOutput, is_front: bool, slot: u32) -> FragmentOutput {
+    bind_material(slot);
+    var pbr_input = pbr_input_from_material_slot(vertex_output, is_front, slot);
 #ifdef MAY_DISCARD
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 #endif

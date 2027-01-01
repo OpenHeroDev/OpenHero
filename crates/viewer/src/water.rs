@@ -812,6 +812,9 @@ struct FragmentOutput { @location(0) color: vec4<f32> }
 #import bevy_pbr::forward_io::VertexOutput
 #import bevy_pbr::pbr_types::PbrInput
 fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput {
+    return pbr_input_from_material_slot(in, is_front, 0u);
+}
+fn pbr_input_from_material_slot(in: VertexOutput, is_front: bool, slot: u32) -> PbrInput {
     var out: PbrInput;
     out.world_position = in.world_position;
     return out;

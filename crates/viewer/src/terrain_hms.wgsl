@@ -6,8 +6,9 @@
 // automatically onto steep slopes.
 
 #import bevy_pbr::{
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_fragment::pbr_input_from_material_slot,
     pbr_functions::alpha_discard,
+    utils::one_at_a_time,
 }
 
 #ifdef PREPASS_PIPELINE
@@ -31,7 +32,6 @@
     swtor_world_sun_mask,
 }
 #import viewer::swtor_terrain_lighting::apply_swtor_terrain_lighting
-#import bevy_pbr::utils::one_at_a_time
 #import viewer::swtor_char_lighting::{
     SWTOR_SURFACE_HEIGHTMAP,
     swtor_eval_uber_local_light_one,
@@ -128,7 +128,25 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+    var out: FragmentOutput;
+#ifdef BINDLESS
+    // One material at a time (see `one_at_a_time`).
+    let own = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    loop {
+        let slot = one_at_a_time(own);
+        if slot == own {
+            out = shade(vertex_output, is_front, slot);
+            break;
+        }
+    }
+#else
+    out = shade(vertex_output, is_front, 0u);
+#endif
+    return out;
+}
+
+fn shade(vertex_output: VertexOutput, is_front: bool, slot: u32) -> FragmentOutput {
+    var pbr_input = pbr_input_from_material_slot(vertex_output, is_front, slot);
 #ifdef MAY_DISCARD
     pbr_input.material.base_color = alpha_discard(pbr_input.material, pbr_input.material.base_color);
 #endif
@@ -137,7 +155,6 @@ fn fragment(
     return deferred_output(vertex_output, pbr_input);
 #else
 #ifdef BINDLESS
-    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     let hms_idx = hms_indices[slot];
     let hms_ext = hms_materials[hms_idx.material];
     let cliff_texture = hms_idx.cliff_texture;

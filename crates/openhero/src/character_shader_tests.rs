@@ -366,6 +366,9 @@ struct MaterialIndices {
 #endif
 #import bevy_pbr::pbr_types::{PbrInput, StandardMaterial}
 fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput {
+    return pbr_input_from_material_slot(in, is_front, 0u);
+}
+fn pbr_input_from_material_slot(in: VertexOutput, is_front: bool, slot: u32) -> PbrInput {
     var out: PbrInput;
     out.world_position = in.world_position;
     out.world_normal = in.world_normal;

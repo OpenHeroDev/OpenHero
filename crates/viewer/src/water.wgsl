@@ -7,7 +7,8 @@
 
 #import bevy_pbr::{
     mesh_view_bindings as view_bindings,
-    pbr_fragment::pbr_input_from_standard_material,
+    pbr_fragment::pbr_input_from_material_slot,
+    utils::one_at_a_time,
 }
 
 #ifdef PREPASS_PIPELINE
@@ -33,7 +34,6 @@
     swtor_specular_aa_max_power,
     swtor_world_sun_mask,
 }
-#import bevy_pbr::utils::one_at_a_time
 #import viewer::swtor_char_lighting::{
     SWTOR_LIGHT_FLAG_DO_SPECULAR,
     SWTOR_LIGHT_TYPE_DIRECTIONAL,
@@ -351,7 +351,25 @@ fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+    var out: FragmentOutput;
+#ifdef BINDLESS
+    // One material at a time (see `one_at_a_time`).
+    let own = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
+    loop {
+        let slot = one_at_a_time(own);
+        if slot == own {
+            out = shade(vertex_output, is_front, slot);
+            break;
+        }
+    }
+#else
+    out = shade(vertex_output, is_front, 0u);
+#endif
+    return out;
+}
+
+fn shade(vertex_output: VertexOutput, is_front: bool, slot: u32) -> FragmentOutput {
+    var pbr_input = pbr_input_from_material_slot(vertex_output, is_front, slot);
 
 #ifdef PREPASS_PIPELINE
     return deferred_output(vertex_output, pbr_input);
@@ -364,7 +382,6 @@ fn fragment(
     }
 
 #ifdef BINDLESS
-    let slot = mesh[vertex_output.instance_index].material_and_lightmap_bind_group_slot & 0xffffu;
     let water_idx = water_indices[slot];
     let w = water_materials[water_idx.material];
     let ramp_texture = water_idx.ramp_texture;
