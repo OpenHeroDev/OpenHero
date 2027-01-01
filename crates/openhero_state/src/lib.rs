@@ -67,6 +67,17 @@ impl QuestIndex {
         self.missions.as_ref()
     }
 
+    /// The missions that decide what stands in the area `area_id`, waiting for
+    /// the background read like [`Self::missions`]. No mission plays in the
+    /// front end, so nothing waits for them there.
+    pub fn for_area(&mut self, area_id: &str) -> Option<&swtor_story::quests::Missions> {
+        if area_id == FRONT_END_AREA {
+            self.loaded()
+        } else {
+            self.missions()
+        }
+    }
+
     /// Starts reading the install's missions on a worker thread, once.
     pub fn start(
         &mut self,
@@ -85,6 +96,10 @@ impl QuestIndex {
         self.pending = Some(std::sync::Mutex::new(waiting));
     }
 }
+
+/// SWTOR's front-end area, "Character Selection": the class ships' rooms,
+/// and the creator's backdrops and stages.
+pub const FRONT_END_AREA: &str = "livecontent/systemgenerated/3758002374";
 
 /// Asks for the player's weapon and ability bar to be rebuilt for the
 /// loadout the options screen chose.
@@ -1202,4 +1217,34 @@ pub fn place_foes(game: &mut Game, walk: &mut Walk, centre: Vec3) -> Vec<play::E
         }
     }
     placed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Missions that a worker hands over after a moment.
+    fn being_read() -> QuestIndex {
+        let (send, waiting) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = send.send(swtor_story::quests::Missions::default());
+        });
+        QuestIndex {
+            pending: Some(std::sync::Mutex::new(waiting)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn character_selection_does_not_wait_for_the_missions() {
+        let mut quests = being_read();
+        assert!(quests.for_area(FRONT_END_AREA).is_none());
+        assert!(quests.pending.is_some(), "the worker still reads them");
+        assert!(quests.for_area("4611686019802843831").is_some(), "a planet");
+        assert!(
+            quests.for_area(FRONT_END_AREA).is_some(),
+            "once they are read"
+        );
+    }
 }

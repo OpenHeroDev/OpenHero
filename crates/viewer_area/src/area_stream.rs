@@ -4987,7 +4987,7 @@ pub fn show_area(
                 };
                 // Which models are drawn on their own depends on the missions,
                 // so this waits for them, still behind the loading screen.
-                let missions_ref = quest_index.as_deref_mut().and_then(|q| q.missions());
+                let missions_ref = quest_index.as_deref_mut().and_then(|q| q.for_area(&id));
                 let quests_log = game.world.quests.clone();
                 let rules = cached_phase_rules();
                 for p in &placeable_placements {
@@ -7032,7 +7032,7 @@ pub fn show_area_people(
                 // before the game was saved, so it does not wait again. One that
                 // a mission needs and no script here brings never waits.
                 if !waiting.is_empty()
-                    && let Some(missions) = quest_index.as_deref_mut().and_then(|q| q.missions())
+                    && let Some(missions) = quest_index.as_deref_mut().and_then(|q| q.for_area(&id))
                 {
                     let log = &game.world.quests;
                     waiting.retain(|group| {

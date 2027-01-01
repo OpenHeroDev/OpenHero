@@ -2170,9 +2170,7 @@ fn dress_for(model: &mut swtor_world::creator::Creator, game: &mut Game, p: &Pic
     changed
 }
 
-/// SWTOR's front-end area, "Character Selection": the class ships' rooms,
-/// and the creator's backdrops and stages.
-pub(crate) const FRONT_END_AREA: &str = "livecontent/systemgenerated/3758002374";
+pub(crate) use openhero_state::FRONT_END_AREA;
 
 /// The creator's stages (`ccsStagesPrototype`, level 1): the faction page's,
 /// and the Origin and Customize stage of each faction.
