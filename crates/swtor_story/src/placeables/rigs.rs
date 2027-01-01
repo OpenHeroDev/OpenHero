@@ -35,7 +35,7 @@ use super::{DYN_OBJECT_STATES, DynPieceState};
 
 /// The number in a state's entry. Its lowest bit says the visual is seen, and
 /// the next one that it is solid.
-const STATE_FLAGS: u64 = 0x4000_0004_950f_6072;
+pub(super) const STATE_FLAGS: u64 = 0x4000_0004_950f_6072;
 const SEEN: i64 = 1;
 const SOLID: i64 = 2;
 /// The action a state asks the rig's animation table for.

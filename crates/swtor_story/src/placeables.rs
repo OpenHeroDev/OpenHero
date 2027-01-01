@@ -11,6 +11,7 @@
 //! state are drawn. A visual that is a character specification instead of a
 //! model is posed first ([`rigs`]).
 
+pub mod glow;
 pub mod rigs;
 pub mod rules;
 
@@ -338,7 +339,6 @@ pub fn spawner_names(spawner: &Spawner) -> Vec<String> {
     names
 }
 
-/// Extracts interactive placeable metadata from area spawners and `plc.` GOM
 /// Whether a script has an event that the player starts at its object: using
 /// it, looting it or picking an elevator floor.
 fn answers_the_player(script: &crate::hydra::Script) -> bool {
@@ -351,6 +351,7 @@ fn answers_the_player(script: &crate::hydra::Script) -> bool {
             .any(|e| swtor_world::elevators::floor_of_event(&e.name).is_some())
 }
 
+/// Extracts interactive placeable metadata from area spawners and `plc.` GOM
 /// prototypes (doors, barriers, terminals, consoles, loot chests, mission objects).
 pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Vec<PlaceableInfo> {
     let mut out = Vec::new();
@@ -444,8 +445,8 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
             || has_loot_ability
             || has_loot_package
             || has_on_loot
-            || is_door
             || has_given_script
+            || is_door
             || is_barrier
             || category.is_some()
             || elevator_package.is_some()
@@ -903,6 +904,8 @@ pub struct PlaceableMeta {
     /// Whether the object's own script changes its state when it is used.
     /// The script is read elsewhere, so [`placeable_meta`] leaves this unset.
     pub script_sets_state: bool,
+    /// When it glows for the player ([`glow`]).
+    pub glow: glow::GlowRules,
 }
 
 impl PlaceableMeta {
@@ -1037,6 +1040,7 @@ pub fn placeable_meta(source: &dyn PrototypeSource, record: &Fields) -> Placeabl
         disturbed_state: non_empty_text(field(record, PLC_DISTURBED_STATE)),
         end_state: non_empty_text(field(record, PLC_END_STATE)),
         rules: rules::read_use_rules(record),
+        glow: glow::GlowRules::read(record, None),
         ..Default::default()
     };
 
@@ -1050,6 +1054,7 @@ pub fn placeable_meta(source: &dyn PrototypeSource, record: &Fields) -> Placeabl
             .or_else(|| meta.disturbed_state.clone())
             .or_else(|| first_state(&dynamic));
         meta.piece_states = piece_states(&dynamic);
+        meta.glow = glow::GlowRules::read(record, Some(&dynamic));
         meta.transitions = rules::read_transitions(&dynamic);
         meta.usable_states = decode_bool_state_map(&dynamic, DYN_USABLE_STATES);
         meta.scannable_states = decode_bool_state_map(&dynamic, DYN_SCANNABLE_STATES);
@@ -2289,11 +2294,6 @@ mod tests {
         assert!(!lists("imp_tech_lower_room"));
     }
 
-    /// Missions name the encounter of the force fields on the Esseles, and not
-    /// the spawner in its slot.
-    #[test]
-    fn a_placeable_is_also_known_by_its_encounter() {
-        let mut spawner = lift_spawner([0.0; 3], 0.0);
     /// On the Esseles only the spawners name the scripts of the objects that the
     /// mission uses. Three of its steps teleport the player or open a talk that
     /// no record of the objects mentions.
@@ -2354,6 +2354,11 @@ mod tests {
         assert_eq!(trips, 2);
     }
 
+    /// Missions name the encounter of the force fields on the Esseles, and not
+    /// the spawner in its slot.
+    #[test]
+    fn a_placeable_is_also_known_by_its_encounter() {
+        let mut spawner = lift_spawner([0.0; 3], 0.0);
         assert_eq!(spawner_names(&spawner), ["spn.lift"]);
         spawner.encounter = Some(swtor_world::spawners::EncounterSlot {
             fqn: "enc.lifts".into(),
