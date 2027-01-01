@@ -189,6 +189,8 @@ pub(crate) struct MenuFocusSettings {
     pub swap_a_and_b: bool,
     pub hint_bar: bool,
     /// The buttons that open the ring of windows, from the player's key
+    /// The hint bar is there in conversations too.
+    pub conversation_hints: bool,
     /// bindings ([`input::Profile::ring_buttons`]).
     pub ring_buttons: Vec<RingButton>,
     pub window_ring: WindowRingStyle,
@@ -214,6 +216,7 @@ impl Default for MenuFocusSettings {
             swap_a_and_b: false,
             hint_bar: true,
             window_ring: WindowRingStyle::StayOpen,
+            conversation_hints: true,
             ring_buttons: vec![RingButton {
                 button: PadButton::Start,
                 when: Modifiers::NONE,

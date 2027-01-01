@@ -140,6 +140,7 @@ pub(crate) fn menu_focus_settings(saved: &opts::GamepadMenus) -> MenuFocusSettin
         },
         swap_a_and_b: saved.swap_a_and_b,
         hint_bar: saved.hint_bar,
+        conversation_hints: saved.conversation_hints,
         window_ring: saved.window_ring,
         ..default()
     }
@@ -436,6 +437,7 @@ pub(super) enum BoolId {
     MenuFocus,
     MenuSwapAAndB,
     MenuHintBar,
+    ConversationHints,
     Custom(String),
 }
 
@@ -1587,6 +1589,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::MenuFocus => gp.gamepad_menus.enabled,
         BoolId::MenuSwapAAndB => gp.gamepad_menus.swap_a_and_b,
         BoolId::MenuHintBar => gp.gamepad_menus.hint_bar,
+        BoolId::ConversationHints => gp.gamepad_menus.conversation_hints,
         BoolId::Custom(key) => matches!(
             s.custom_values.get(key),
             Some(OptionControlKind::Bool {
@@ -1713,6 +1716,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::MenuFocus => s.gameplay.gamepad_menus.enabled = next,
         BoolId::MenuSwapAAndB => s.gameplay.gamepad_menus.swap_a_and_b = next,
         BoolId::MenuHintBar => s.gameplay.gamepad_menus.hint_bar = next,
+        BoolId::ConversationHints => s.gameplay.gamepad_menus.conversation_hints = next,
         BoolId::Custom(key) => {
             if let Some(OptionControlKind::Bool { current_val, .. }) = s.custom_values.get_mut(key)
             {
@@ -2496,6 +2500,7 @@ mod tests {
                 symbols,
                 swap_a_and_b: true,
                 hint_bar: false,
+                conversation_hints: false,
                 window_ring: opts::WindowRingStyle::HoldAndRelease,
             };
             let expected = MenuFocusSettings {
@@ -2506,6 +2511,7 @@ mod tests {
                 symbols: shown,
                 swap_a_and_b: true,
                 hint_bar: false,
+                conversation_hints: false,
                 window_ring: opts::WindowRingStyle::HoldAndRelease,
                 ..default()
             };

@@ -2261,6 +2261,7 @@ mod tests {
                 BoolId::MenuFocus,
                 BoolId::MenuSwapAAndB,
                 BoolId::MenuHintBar,
+                BoolId::ConversationHints,
             ] {
                 let before = get_bool(&draft.draft, &id);
                 toggle_bool(&mut draft.draft, &id);

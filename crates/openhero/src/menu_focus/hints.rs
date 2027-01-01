@@ -514,6 +514,11 @@ struct Known<'w> {
 
 impl Known<'_> {
     fn scene(&self) -> Scene<'_> {
+/// Whether the player wants hints while this reads the gamepad.
+fn has_hints(reader: &Reader, settings: &MenuFocusSettings) -> bool {
+    settings.conversation_hints || !matches!(reader, Reader::Conversation { .. })
+}
+
         let id = self.focus.window();
         let window = id.and_then(|id| self.windows.get(id.as_str()));
         let of_window = |t: &&LiveTarget| Some(&t.key.window) == id;
@@ -524,7 +529,10 @@ impl Known<'_> {
                 && on_pad
                 && self.context.other_reader.is_none()
                 && self.windows.top().is_some_and(|w| !w.keeps_pad),
-            reader: self.context.other_reader.filter(|_| on_pad),
+            reader: self
+                .context
+                .other_reader
+                .filter(|reader| on_pad && has_hints(reader, &self.settings)),
             carrying: self.pointer.is_carrying(),
             free: self.pointer.free().is_some(),
             typing: self.context.typing,
@@ -1300,6 +1308,17 @@ mod tests {
         }
         let map = OpenWindow::new(ids::GALAXY_MAP);
         assert!(texts(&scene(&map, None)).contains(&"RS Free pointer".to_string()));
+    }
+
+    #[test]
+    fn the_hints_in_conversations_have_their_own_switch() {
+        let (replies, lit) = (true, false);
+        let conversation = Reader::Conversation { replies, lit };
+        let binding = Reader::Binding { start_leaves: true };
+        let mut settings = MenuFocusSettings::default();
+        assert!(has_hints(&conversation, &settings) && has_hints(&binding, &settings));
+        settings.conversation_hints = false;
+        assert!(!has_hints(&conversation, &settings) && has_hints(&binding, &settings));
     }
 
     #[test]

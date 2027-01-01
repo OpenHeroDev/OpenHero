@@ -2204,6 +2204,17 @@ fn build_gamepad_menus_page(
                     draw_checkbox(cell, ctx, "Show Hint Bar", on, BoolId::MenuHintBar, true);
                 },
             );
+            described(
+                r,
+                ctx,
+                "The hint bar also shows the gamepad buttons for choosing a reply, skipping a line and leaving a conversation. This option needs Show Hint Bar.",
+                |cell| {
+                    let id = BoolId::ConversationHints;
+                    let on = get_bool(snap, &id);
+                    let usable = get_bool(snap, &BoolId::MenuHintBar);
+                    draw_checkbox(cell, ctx, "Show Hints in Conversations", on, id, usable);
+                },
+            );
         });
     });
 }

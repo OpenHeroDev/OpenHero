@@ -1256,6 +1256,8 @@ pub struct GamepadMenus {
     /// The right face button clicks and the lower one goes back.
     pub swap_a_and_b: bool,
     pub hint_bar: bool,
+    /// The hint bar is there in conversations too.
+    pub conversation_hints: bool,
     pub window_ring: WindowRingStyle,
 }
 
@@ -1269,6 +1271,7 @@ impl Default for GamepadMenus {
             symbols: PadSymbols::Automatic,
             swap_a_and_b: false,
             hint_bar: true,
+            conversation_hints: true,
             window_ring: WindowRingStyle::StayOpen,
         }
     }
@@ -1278,7 +1281,7 @@ impl GamepadMenus {
     /// One line per setting, for the `gameplay.txt` file.
     fn to_text(self) -> String {
         format!(
-            "gamepad_menu_focus {}\ngamepad_menu_repeat_delay {:.2}\ngamepad_menu_repeat_speed {:.2}\ngamepad_menu_pointer_speed {:.2}\ngamepad_menu_symbols {}\ngamepad_menu_swap_a_b {}\ngamepad_menu_hints {}\ngamepad_menu_ring {}\n",
+            "gamepad_menu_focus {}\ngamepad_menu_repeat_delay {:.2}\ngamepad_menu_repeat_speed {:.2}\ngamepad_menu_pointer_speed {:.2}\ngamepad_menu_symbols {}\ngamepad_menu_swap_a_b {}\ngamepad_menu_hints {}\ngamepad_menu_conversation_hints {}\ngamepad_menu_ring {}\n",
             u8::from(self.enabled),
             menu_number(self.repeat_delay, MENU_REPEAT_DELAY),
             menu_number(self.repeat_speed, MENU_REPEAT_SPEED),
@@ -1286,6 +1289,7 @@ impl GamepadMenus {
             self.symbols.key(),
             u8::from(self.swap_a_and_b),
             u8::from(self.hint_bar),
+            u8::from(self.conversation_hints),
             self.window_ring.key(),
         )
     }
@@ -1317,6 +1321,7 @@ impl GamepadMenus {
             }
             "gamepad_menu_swap_a_b" => switch(&mut self.swap_a_and_b),
             "gamepad_menu_hints" => switch(&mut self.hint_bar),
+            "gamepad_menu_conversation_hints" => switch(&mut self.conversation_hints),
             "gamepad_menu_ring" => {
                 self.window_ring = WindowRingStyle::from_key(value).unwrap_or(self.window_ring);
             }
@@ -3993,6 +3998,7 @@ mod tests {
                 symbols,
                 swap_a_and_b: true,
                 hint_bar: false,
+                conversation_hints: false,
                 window_ring: WindowRingStyle::HoldAndRelease,
             };
             assert_eq!(Gameplay::load(Some(&g.to_text()), false), g);
