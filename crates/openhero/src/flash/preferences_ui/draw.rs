@@ -1389,10 +1389,16 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
                 snap.gameplay.menu_scale != 0,
             );
         });
-        note(
+        described_checkboxes(
             card,
             ctx,
-            "Every window except the Options menu also has a small bar beside its close button. Drag it to size that window alone. No window grows past the edge of the screen, whatever its size.",
+            snap,
+            &[(
+                "Show Window Size Bars",
+                BoolId::WindowSizeBars,
+                true,
+                "Adds a small size bar beside the close button of each window except the Options menu so you can drag to resize that window alone. Windows keep their saved sizes even when you turn the bars off. No window grows past the edge of the screen.",
+            )],
         );
         let own = match ctx.state.own_sizes {
             _ if snap.one_window_size => return,

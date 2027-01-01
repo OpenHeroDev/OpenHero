@@ -381,6 +381,8 @@ pub(super) enum BoolId {
     AutoTargetClosest,
     /// The windows have a scale of their own, apart from the HUD's.
     OwnMenuScale,
+    /// Every window except the Options menu shows a size bar beside its close button.
+    WindowSizeBars,
     RandomFlurry,
     BoltJolts,
     LootBeams,
@@ -1522,6 +1524,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::CharUpscale2x => s.subtitle.character_upscale_2x,
         BoolId::SmartCamera => gp.smart_camera,
         BoolId::OwnMenuScale => gp.menu_scale != 0,
+        BoolId::WindowSizeBars => gp.window_size_bars,
         BoolId::AutoFaceTarget => gp.auto_face_target,
         BoolId::AutoTargetClosest => gp.auto_target_closest,
         BoolId::RandomFlurry => gp.random_flurry,
@@ -1635,6 +1638,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
                 0
             };
         }
+        BoolId::WindowSizeBars => s.gameplay.window_size_bars = next,
         BoolId::AutoFaceTarget => s.gameplay.auto_face_target = next,
         BoolId::AutoTargetClosest => s.gameplay.auto_target_closest = next,
         BoolId::RandomFlurry => s.gameplay.random_flurry = next,

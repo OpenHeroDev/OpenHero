@@ -1301,6 +1301,9 @@ pub struct Gameplay {
     /// The size of the windows (the map, the bag, the mission log), in percent
     /// of their normal size, or 0 to follow the HUD's scale.
     pub menu_scale: u32,
+    /// When true, every window except the Options menu shows a size bar beside
+    /// its close button.
+    pub window_size_bars: bool,
     /// The last question about the look that the player answered, or 0. No
     /// Default button changes it. See [`LOOK_CHOICE`].
     pub look_choice: u32,
@@ -1378,6 +1381,7 @@ impl Default for Gameplay {
             nameplate_health_only_damaged: false,
             gamepad_menus: GamepadMenus::default(),
             menu_scale: 0,
+            window_size_bars: false,
             look_choice: 0,
             graphics: Graphics::default(),
         }
@@ -1719,6 +1723,10 @@ impl Gameplay {
                 menu_scale(self.menu_scale as f32)
             ));
         }
+        rules.push_str(&format!(
+            "window_size_bars {}\n",
+            u8::from(self.window_size_bars)
+        ));
         if self.look_choice > 0 {
             rules.push_str(&format!("{LOOK_CHOICE_KEY} {}\n", self.look_choice));
         }
@@ -1808,6 +1816,9 @@ impl Gameplay {
                     {
                         out.menu_scale = menu_scale(v);
                     }
+                }
+                "window_size_bars" => {
+                    out.window_size_bars = value == "1" || value == "true";
                 }
                 LOOK_CHOICE_KEY => {
                     if let Ok(v) = value.parse::<u32>() {
@@ -3643,6 +3654,16 @@ mod tests {
             let g = Gameplay::from_text(&format!("menu_scale {written}\n"));
             assert_eq!(g.menu_scale, kept, "{written}");
         }
+    }
+
+    #[test]
+    fn the_per_window_size_bars_are_off_by_default() {
+        let mut g = Gameplay::default();
+        assert!(!g.window_size_bars);
+        g.window_size_bars = true;
+        assert_eq!(Gameplay::from_text(&g.to_text()), g);
+        assert!(Gameplay::from_text("window_size_bars true\n").window_size_bars);
+        assert!(!Gameplay::from_text("window_size_bars 0\n").window_size_bars);
     }
 
     #[test]

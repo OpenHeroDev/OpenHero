@@ -543,7 +543,8 @@ impl PreferencesDraft {
             SidebarItem::Game(GameCategory::UserInterface) => {
                 self.draft.hud_profile = 0;
                 self.draft.hud_scale = 1.0;
-                self.draft.gameplay.menu_scale = Gameplay::default().menu_scale;
+                self.draft.gameplay.menu_scale = def_gp.menu_scale;
+                self.draft.gameplay.window_size_bars = def_gp.window_size_bars;
                 self.draft.one_window_size = true;
                 self.draft.flytext_enabled = true;
                 self.draft.subtitle.background = SubtitleStyle::default().background;
@@ -2157,6 +2158,7 @@ mod tests {
         with_settings("window-sizes", |_| {
             let mut game = crate::config::new_game(false);
             game.menu.gameplay.menu_scale = 130;
+            game.menu.gameplay.window_size_bars = true;
             let mut d = draft_of(&game);
             assert!(!d.draft.one_window_size && !d.dirty);
             let page = SidebarItem::Game(GameCategory::UserInterface);
@@ -2164,8 +2166,10 @@ mod tests {
             d.recompute_dirty();
             assert!(d.draft.one_window_size && d.dirty);
             assert_eq!(d.draft.gameplay.menu_scale, 0);
+            assert!(!d.draft.gameplay.window_size_bars);
             d.cancel();
             assert!(!d.draft.one_window_size);
+            assert!(d.draft.gameplay.window_size_bars);
         });
     }
 

@@ -358,20 +358,22 @@ settings that SWTOR has as well, and the graphics settings. It also has a
 map picker, which loads any area. The Testing page can also restart the Esseles
 or the Black Talon as if never played.
 
-**Window size.** Every window except the Options menu has a small bar in its top
-edge, left of the close button. Drag its knob to the right for a larger window and
-to the left for a smaller one. The size changes while you drag, and the window
-keeps it. The small notch on the bar marks the window's usual size. No window grows
-past the edges of the screen. If a window would be too large after a change of
-screen, it shrinks until it fits. The Options menu is the one that Esc or Menu
-opens, and it always has the usual size. With a gamepad, move the marker up to the
-bar and press left or right on the D-pad.
+**Window size.** The usual size of windows follows the HUD scale. With Own Size
+for Windows on the User Interface page of Preferences, all windows get a scale
+apart from the HUD's, so that you can have a large HUD with small windows, or
+the other way around. No window grows past the edges of the screen. If a window
+would be too large after a change of screen, it shrinks until it fits. The
+Options menu is the one that Esc or Menu opens, and it always has the usual size.
 
-The usual size follows the HUD scale. With Own Size for Windows on the User
-Interface page of Preferences, all windows get a scale apart from the HUD's, so
-that you can have a large HUD with small windows, or the other way around. A
-window that you sized with its bar keeps that size when you change the scale. Give
-All Windows the Same Size takes the sizes from those windows again.
+To give one window a size of its own, turn on Show Window Size Bars on the User
+Interface page of Preferences. Every window except the Options menu then shows a
+small bar in its top edge, left of the close button. Drag its knob to the right
+for a larger window and to the left for a smaller one. The size changes while
+you drag, and the window keeps it even after you turn the bars off. The small
+notch on the bar marks the window's usual size. With a gamepad, move the marker
+up to the bar and press left or right on the D-pad. A window that you sized
+with its bar keeps that size when you change Window Scale. Give All Windows the
+Same Size takes the sizes from those windows again.
 
 The other settings for features that SWTOR does not have are on the Addons tab.
 Installed Addons, the page with your addons, is the last entry in its list. If an

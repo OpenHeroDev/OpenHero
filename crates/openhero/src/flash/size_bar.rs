@@ -267,7 +267,11 @@ fn bars_now(
     game: &crate::Game,
     window: &Window,
 ) -> Vec<Bar> {
-    if !overlay.shown || game.hud_out_of_sight() || overlay.modal_open() {
+    if !game.menu.gameplay.window_size_bars
+        || !overlay.shown
+        || game.hud_out_of_sight()
+        || overlay.modal_open()
+    {
         return Vec::new();
     }
     let mut now: Vec<Bar> = Vec::new();
@@ -328,6 +332,25 @@ pub(super) fn drag(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut nodes: Query<(&mut SizeBar, &Interaction)>,
 ) {
+    if !game.menu.gameplay.window_size_bars {
+        let had_drag = bars.drag.take().is_some_and(|held| {
+            if !held.of_movie {
+                frames.set_sizing(None);
+            }
+            true
+        });
+        let had_step = bars.stepped.take().is_some_and(|stepped| {
+            if !stepped.of_movie {
+                frames.set_sizing(None);
+            }
+            true
+        });
+        if had_drag || had_step {
+            crate::config::save_window_sizes(&mut game);
+        }
+        presses.clear();
+        return;
+    }
     let Ok(window) = windows.single() else {
         return;
     };
