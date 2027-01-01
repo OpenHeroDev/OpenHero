@@ -3118,7 +3118,8 @@ impl FlashHud {
 
     /// Update a live `img://rtt_*` render target (portraits, minimap, world map)
     /// both for future `loadBitmap` calls and in-place on already-loaded bitmaps.
-    pub fn set_dynamic_image(&mut self, address: &str, image: game::Image) {
+    pub fn set_dynamic_image(&mut self, address: &str, image: impl Into<Arc<game::Image>>) {
+        let image = image.into();
         let key = game::normalize_image_key(address);
         if key.contains("rtt_csheet") {
             PREVIEW_IMAGES_IN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
