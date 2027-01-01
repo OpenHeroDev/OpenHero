@@ -5,6 +5,7 @@ use crate::spawn_ledger::{Fall, SpawnLedger};
 use play::CoverOrder;
 use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
+use viewer::wheel_places::WheelSlot;
 use viewer_area::area_stream::object_use;
 
 // Bevy system parameters are resources, not one argument list.
@@ -198,6 +199,11 @@ pub fn read_input(
         (MouseButton::Right, 1),
         (MouseButton::Middle, 2),
     ] {
+        // In the open ability wheel the middle button opens the edit mode.
+        if b == MouseButton::Middle && mouse.just_pressed(b) && g.ability_wheel.open {
+            ask_to_edit_wheel(g);
+            continue;
+        }
         // A click on the SWTOR HUD is the HUD's, not an attack or a turn.
         if mouse.just_pressed(b) && !g.hud_pointer && !click_is_taken(g, b) {
             g.mapper.press(Source::Mouse(i));
@@ -211,6 +217,12 @@ pub fn read_input(
     }
     // The gate has already taken out what belongs to a menu.
     for (button, down) in &pad.changes {
+        // In the open ability wheel a click of the right stick opens the edit
+        // mode, and does nothing else.
+        if *down && *button == input::PadButton::RightStick && g.ability_wheel.open {
+            ask_to_edit_wheel(g);
+            continue;
+        }
         if *down {
             g.mapper.press(Source::Pad(*button));
         } else {
@@ -299,7 +311,7 @@ pub fn read_input(
     // button turns only the camera, and both together run forward. A press
     // that began on the HUD stays the HUD's.
     // The ability wheel holds the camera still.
-    let held = |b: MouseButton| mouse.pressed(b) && !g.hud_pointer && !g.ability_wheel.open;
+    let held = |b: MouseButton| mouse.pressed(b) && !g.hud_pointer && !g.wheel_is_up();
     let (left, right) = (held(MouseButton::Left), held(MouseButton::Right));
     g.mouse_steer = right;
     if g.rig.mode == Mode::Classic {
@@ -322,7 +334,7 @@ pub fn read_input(
     // A slot clicked on the SWTOR HUD fires like its key. The HUD already
     // played the press, so it is not sent back as a key.
     for slot in std::mem::take(&mut g.hud_clicks) {
-        if g.ability_wheel.open {
+        if g.wheel_is_up() {
             continue;
         }
         if let Some(id) = g.bar.get(slot as usize).copied() {
@@ -401,6 +413,13 @@ fn walk_by_stick(w: &World, intents: &mut [(EntityId, Intent)]) {
             *y *= share;
         }
     }
+}
+
+/// The player wants to rearrange the ability wheel. It closes without using
+/// anything, and its edit mode opens in the next frame.
+fn ask_to_edit_wheel(g: &mut Game) {
+    g.ability_wheel.cancel();
+    g.wheel_places.edit_asked = true;
 }
 
 /// Something else takes the gamepad while the game holds a button of it.
@@ -1765,7 +1784,7 @@ fn interact_held_back(g: &Game) -> bool {
         || g.scene.open().is_some()
         || g.creating
         || g.defeat.is_some()
-        || g.ability_wheel.open
+        || g.wheel_is_up()
         || g.world.unit(PLAYER).is_none_or(|u| !u.alive())
 }
 
@@ -1829,7 +1848,7 @@ pub fn click_target(
     const CLICK_SLOP: f32 = 6.0;
     let g = &mut *game;
     // A click with the ability wheel open is not on the world.
-    let taken = g.hud_pointer || g.ability_wheel.open;
+    let taken = g.hud_pointer || g.wheel_is_up();
     if mouse.just_pressed(MouseButton::Left) && !taken {
         *press_left = Some(0.0);
     } else if let Some(travel) = press_left.as_mut() {
@@ -3215,7 +3234,7 @@ pub(crate) fn let_go(g: &mut Game) {
 /// ability wheel is open, the action camera's cursor is free, or the click
 /// confirms or cancels the action style's ground placement ([`ground_aim`]).
 fn click_is_taken(g: &Game, button: MouseButton) -> bool {
-    g.ability_wheel.open
+    g.wheel_is_up()
         || (g.rig.mode == Mode::Action && g.rig.cursor_free)
         || (g.style == CombatStyle::Action
             && g.ground_aim.is_some()
@@ -3322,6 +3341,8 @@ fn turn_toward(yaw: f32, to: f32, most: f32) -> f32 {
 /// conversation, a defeat or a stun closes it, and it then uses nothing.
 pub(crate) fn wheel_allowed(g: &Game) -> bool {
     g.menu.gameplay.ability_wheel
+        && !g.wheel_places.edit_asked
+        && !g.wheel_places.editing
         && !g.menu.open
         && !g.flash_prefs_open
         && !g.flash_window_open
@@ -3505,6 +3526,75 @@ fn sync_attack_charge_tunables(g: &mut Game) {
     g.attack_charge.ranged_full_ms = t.heavy_ranged_charge_ms as u64;
 }
 
+/// The place that a quick key uses, counted from 0. The first bar has 12 quick
+/// keys. The others are a gamepad's, with 4 each.
+pub fn quick_key_place(bar: u8, slot: u8) -> usize {
+    match bar {
+        0 => slot as usize,
+        _ => bar as usize * 4 + slot as usize,
+    }
+}
+
+/// While the ability wheel is turned on, the quick keys use its places and not
+/// the quickbar's. The wheel does not have to be open for that.
+fn quick_keys_use_wheel(g: &Game) -> bool {
+    g.menu.gameplay.ability_wheel && !g.wheel_places.now.is_empty()
+}
+
+/// The place on the wheel that a quick key uses. In the action style the two
+/// bumpers together are quick key 6, as they are on its quickbar.
+fn wheel_place(g: &Game, bar: u8, slot: u8, eso_dual_bar: bool) -> usize {
+    if eso_dual_bar && bar == 0 && bumpers_are_six(g, slot) {
+        5
+    } else {
+        quick_key_place(bar, slot)
+    }
+}
+
+/// Uses what stands in a place of the ability wheel, as a press of a quickbar
+/// slot would. `slot` is the quick key's own.
+fn use_wheel_place(g: &mut Game, place: usize, slot: u8, camera: bool) {
+    match g.wheel_places.now.get(place).copied() {
+        Some(WheelSlot::Ability(id)) => {
+            g.action_weapon_drawn = true;
+            if camera
+                && g.world.ability(id).is_some_and(is_ground_ability)
+                && g.menu.gameplay.quick_cast_ground == input::options::QuickCastGround::Automatic
+            {
+                g.action_ground_held = Some((slot, id));
+            }
+            press(g, Press::Ability(id));
+        }
+        Some(WheelSlot::Items(kind)) => g.wheel_places.asked.push(kind),
+        None => {}
+    }
+}
+
+/// Where the quickbar shows the ability of a place on the wheel, counted from
+/// 1. The quickbar plays its press there.
+fn place_on_bar(g: &Game, place: usize, eso_dual_bar: bool) -> Option<u8> {
+    let WheelSlot::Ability(id) = *g.wheel_places.now.get(place)? else {
+        return None;
+    };
+    let at = if eso_dual_bar {
+        let same = |s: &play::bar::BarSlot| *s == play::bar::BarSlot::Ability(id);
+        g.action_bars.slots.iter().position(same)
+    } else {
+        g.bar.iter().position(|on_bar| *on_bar == id)
+    };
+    at.filter(|at| *at < 12).map(|at| at as u8 + 1)
+}
+
+/// Whether both bumpers are quick keys 4 and 5 and held together. On ESO's
+/// gamepad that is the sixth slot. Two other buttons on these slots stay what
+/// they are.
+fn bumpers_are_six(g: &Game, slot: u8) -> bool {
+    let chord = [3, 4].map(|slot| Some(Action::Slot { bar: 0, slot }));
+    let bumpers = [input::PadButton::LeftBumper, input::PadButton::RightBumper]
+        .map(|bumper| g.mapper.action_of(&Source::Pad(bumper)));
+    matches!(slot, 3 | 4) && (bumpers == chord || bumpers == [chord[1], chord[0]])
+}
+
 /// A frame's actions, as intents and camera changes.
 pub fn act(g: &mut Game, f: &Frame) {
     g.bar_keys.clear();
@@ -3629,18 +3719,22 @@ pub fn act(g: &mut Game, f: &Frame) {
             Action::PickLeft => crate::tactical::pick(g, play::tactical::Pick::Card(-1)),
             Action::PickRight => crate::tactical::pick(g, play::tactical::Pick::Card(1)),
             Action::PickUse => crate::tactical::pick(g, play::tactical::Pick::Use),
+            Action::Slot { bar, slot } if quick_keys_use_wheel(g) => {
+                let place = wheel_place(g, bar, slot, eso_dual_bar);
+                use_wheel_place(g, place, slot, camera);
+                let on_bar = place_on_bar(g, place, eso_dual_bar);
+                g.bar_keys.extend(on_bar.map(|n| (n, true)));
+            }
             Action::Slot { bar, slot } => {
                 g.action_weapon_drawn = true;
                 if eso_dual_bar && bar == 0 && (slot as usize) < play::bar::SLOTS_PER_BAR {
                     // ESO gamepad chord: LeftBumper (slot 3) + RightBumper (slot 4)
-                    // fires the 6th Ultimate/Signature slot (local slot 5). Two
-                    // other buttons on these slots stay what they are.
-                    let chord = [3, 4].map(|slot| Some(Action::Slot { bar: 0, slot }));
-                    let bumpers = [input::PadButton::LeftBumper, input::PadButton::RightBumper]
-                        .map(|bumper| g.mapper.action_of(&Source::Pad(bumper)));
-                    let lb_rb_chord = matches!(slot, 3 | 4)
-                        && (bumpers == chord || bumpers == [chord[1], chord[0]]);
-                    let local_slot = if lb_rb_chord { 5 } else { slot as usize };
+                    // fires the 6th Ultimate/Signature slot (local slot 5).
+                    let local_slot = if bumpers_are_six(g, slot) {
+                        5
+                    } else {
+                        slot as usize
+                    };
                     // The place on the quickbar that the player sees.
                     let place = g.action_bars.active.offset() + local_slot;
                     g.bar_keys.push((place as u8 + 1, true));
@@ -3658,12 +3752,7 @@ pub fn act(g: &mut Game, f: &Frame) {
                         press(g, Press::Ability(id));
                     }
                 } else {
-                    // Keyboard bar 0 has 12 slots; the pad's bars have 4 each.
-                    let i = if bar == 0 {
-                        slot as usize
-                    } else {
-                        bar as usize * 4 + slot as usize
-                    };
+                    let i = quick_key_place(bar, slot);
                     if bar == 0 {
                         g.bar_keys.push((slot + 1, true));
                     }
@@ -3909,9 +3998,18 @@ pub fn act(g: &mut Game, f: &Frame) {
                 }
             }
             Action::Slot { bar: 0, slot } => {
-                g.bar_keys.push((slot + 1, false));
                 let back = play::bar::SLOTS_PER_BAR as u8;
-                if eso_dual_bar && slot < back {
+                if quick_keys_use_wheel(g) {
+                    // The press can have been the one of both bumpers.
+                    let six = (eso_dual_bar && matches!(slot, 3 | 4)).then_some(5);
+                    for place in [Some(quick_key_place(0, slot)), six].into_iter().flatten() {
+                        let on_bar = place_on_bar(g, place, eso_dual_bar);
+                        g.bar_keys.extend(on_bar.map(|n| (n, false)));
+                    }
+                } else {
+                    g.bar_keys.push((slot + 1, false));
+                }
+                if eso_dual_bar && slot < back && !quick_keys_use_wheel(g) {
                     // The press can have been on the back bar, and the one of
                     // both bumpers was slot 6.
                     g.bar_keys.push((back + slot + 1, false));
@@ -3955,7 +4053,7 @@ pub fn act(g: &mut Game, f: &Frame) {
     }
     // The ability wheel has the mouse and the right stick while it is open,
     // and on the frame it closes.
-    if !wheel_open && !g.ability_wheel.open {
+    if !wheel_open && !g.wheel_is_up() {
         let from_pad = f.last_device == Device::Gamepad;
         g.rig.look(f.look.0, f.look.1, g.orbit, from_pad);
     }
@@ -4524,7 +4622,7 @@ pub fn ground_aim(
         return;
     }
     // The ability wheel has the mouse.
-    if g.ability_wheel.open {
+    if g.wheel_is_up() {
         return;
     }
     if g.talk.is_some() || g.menu.open || g.flash_prefs_open || g.creating {
@@ -10704,6 +10802,60 @@ mod action_control_tests {
         act(&mut g, &frame(&[], &[Action::AbilityWheel], &[]));
         assert!(!g.ability_wheel.open);
         assert_eq!(g.ability_wheel.chosen, Some((0, None)));
+    }
+
+    #[test]
+    fn quick_keys_use_the_wheel_while_it_is_turned_on() {
+        use input::options::ActionBarStyle;
+        use sim::consumables::ConsumableKind;
+        for style in [ActionBarStyle::EsoDual5Plus1, ActionBarStyle::FullSwtor] {
+            let mut g = two_bars(12);
+            g.menu.gameplay.action_bar_style = style;
+            g.menu.gameplay.ability_wheel = true;
+            let on_bar = |n: u64| WheelSlot::Ability(AbilityId(9_100 + n));
+            g.wheel_places.now = vec![
+                on_bar(5),
+                WheelSlot::Items(ConsumableKind::Medpac),
+                on_bar(2),
+                on_bar(9),
+                on_bar(7),
+            ];
+            // The wheel does not have to be open.
+            assert!(!g.ability_wheel.open);
+            let used = [1, 2, 3, 4, 6].map(|n| place_used(&mut g, &down(slot(n))));
+            assert_eq!(used, [Some(5), None, Some(2), Some(9), None], "{style:?}");
+            assert_eq!(g.wheel_places.asked, [ConsumableKind::Medpac]);
+            // The first slot of a gamepad's second bar is the fifth quick key.
+            let second = Action::Slot { bar: 1, slot: 0 };
+            assert_eq!(place_used(&mut g, &down(second)), Some(7));
+
+            g.menu.gameplay.ability_wheel = false;
+            assert_eq!(place_used(&mut g, &down(slot(1))), Some(1));
+        }
+    }
+
+    #[test]
+    fn a_click_of_the_right_stick_in_the_open_wheel_opens_its_edit_mode() {
+        use GamepadButton as B;
+        // Without the open wheel the click does what it is set to.
+        let mut app = input_app(with_keys(game(BLADE), input::Profile::keyboard_action()));
+        pad_frame(&mut app, 16, &[B::RightThumb], &[]);
+        assert_eq!(input_game(&app).frame.pressed, [Action::LockTarget]);
+        pad_frame(&mut app, 16, &[], &[B::RightThumb]);
+
+        pad_frame(&mut app, 16, &[B::LeftTrigger], &[]);
+        pad_frame(&mut app, 16, &[B::RightTrigger], &[]);
+        assert!(input_game(&app).ability_wheel.open);
+        pad_frame(&mut app, 16, &[B::RightThumb], &[]);
+        let g = input_game(&app);
+        assert!(!g.frame.pressed.contains(&Action::LockTarget));
+        assert!(g.wheel_places.edit_asked && !g.ability_wheel.open);
+        // The button that held the wheel open is still down. Letting it go
+        // uses nothing.
+        pad_frame(&mut app, 16, &[], &[B::RightThumb, B::RightTrigger]);
+        let g = input_game(&app);
+        assert!(g.ability_wheel.chosen.is_none() && !g.ability_wheel.open);
+        assert!(g.frame.pressed.is_empty());
     }
 
     #[test]

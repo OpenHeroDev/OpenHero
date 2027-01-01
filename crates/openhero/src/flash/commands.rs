@@ -191,6 +191,7 @@ fn put_on(
         game.world.set_stealth(crate::PLAYER, false);
     }
     game.bar_layout = crate::charselect::bar_of(kit);
+    game.wheel_places.layout = crate::charselect::wheel_of(kit);
     inventory.wear(kit.gear.clone());
     if let Some(outfit) = kit.outfit {
         super::outfitter::show_outfit(outfit);

@@ -43,7 +43,7 @@ The automated tests pass, but the changes have had little testing in the game. [
 - **Crosshair.** The crosshair uses SWTOR's own art and shows only in combat.
 - **Cover spots.** Snipers and Gunslingers roll to the cover spots that SWTOR's areas mark, in every combat style. They use SWTOR's own cover poses, dive rolls, slide sound and dust.
 - **Low cover.** SWTOR's own sight rules apply to a character in cover. An enemy can attack the character when it sees either a high or a low point of their body, so a low wall hides them only when it blocks both.
-- **Ability wheel.** A wheel holds the hotbar's abilities, the other abilities, the medpacs, stims and adrenals in the bag, and the toggles. It works in every combat style and is off by default. While it is on, the first two quickbars are hidden.
+- **Ability wheel.** A wheel holds the hotbar's abilities, the other abilities, the medpacs, stims and adrenals in the bag, and the toggles. It works in every combat style and is off by default. While it is on, the first two quickbars are hidden, and the quick keys use the wheel's places. The player can rearrange the wheel in its edit mode.
 - **Dodging.** The Classic and Tactical styles no longer have a free 4 m dodge.
 
 ## Added on 26 December 2026

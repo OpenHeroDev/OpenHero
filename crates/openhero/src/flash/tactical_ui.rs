@@ -108,10 +108,10 @@ pub(super) struct Drawn {
 
 /// The icons read so far, by name; `None` where the install has none.
 #[derive(Default)]
-pub(super) struct Icons(HashMap<String, Option<Handle<Image>>>);
+pub(crate) struct Icons(HashMap<String, Option<Handle<Image>>>);
 
 impl Icons {
-    pub(super) fn get(
+    pub(crate) fn get(
         &mut self,
         icon: &str,
         install: Option<&viewer::SharedInstall>,

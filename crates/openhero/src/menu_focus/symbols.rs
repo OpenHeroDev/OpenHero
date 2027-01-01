@@ -376,6 +376,12 @@ enum Look {
     Wide(Cow<'static, str>),
 }
 
+/// Whether the drawing of a button is wider than it is high.
+pub(crate) fn is_wide(button: PadButton) -> bool {
+    use PadButton as P;
+    !matches!(button, P::South | P::East | P::West | P::North)
+}
+
 fn look(family: Family, button: PadButton) -> Look {
     use PadButton as P;
     let letter = |tone| Look::Letter(name(family, button), tone);

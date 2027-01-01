@@ -9,12 +9,18 @@
 //! an item as a click in the bag is (`commands::USE_LINED_UP_ITEM`).
 //!
 //! The ring of windows (`menu_focus::ring`) is drawn here too, with
-//! [`names_view`] and [`Picture`].
+//! [`names_view`] and [`Picture`]. So is the wheel's edit mode
+//! (`menu_focus::wheel_edit`), with [`edit_view`].
+//!
+//! [`places`] decides what stands in each place. The quick keys use the same
+//! places while the wheel is turned on, also when it is closed.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use input::PadButton;
 use input::options::{ActionBarStyle, CombatStyle};
 use play::bar::BarSlot;
 use play::queue::Press;
@@ -24,13 +30,16 @@ use sim::Refusal;
 use sim::consumables::ConsumableKind;
 use sim::demo::PLAYER;
 use viewer::tune::Tunable as _;
+use viewer::wheel_places::WheelSlot;
 use viewer_combat::combat_input;
 
 use super::inventory_ui::{PlayerInventory, UseItemOutcome};
 use super::kit::{Paint, Parent};
 use super::tactical_picker::{Item, is_on, is_toggle, usable_items};
-use super::tactical_ui::{self, Icons, Point};
+pub(crate) use super::tactical_ui::Icons;
+use super::tactical_ui::{self, Point};
 use super::{GameUiFont, Overlay, ui_theme};
+use crate::menu_focus::symbols::{self, Family, Symbol};
 
 /// Design units in the screen's height, which is the wheel's unit of length.
 const TALL: f32 = 1080.0;
@@ -115,9 +124,36 @@ struct Face {
     behind: usize,
     /// What the middle of the wheel says under its name, when nothing keeps it
     /// from being used.
-    note: Option<&'static str>,
+    note: Option<Cow<'static, str>>,
+    /// What stands beside it in the edit mode.
+    tag: Option<Tag>,
+    /// The player picked it up in the edit mode.
+    carried: bool,
     /// How large its name is without an icon, as a share of the usual size.
     words: f32,
+}
+
+/// What stands beside a place of the wheel while the player rearranges it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Tag {
+    /// The gamepad buttons of its quick key. All but the last one are held.
+    Buttons(Family, Vec<PadButton>),
+    /// The number of its quick key.
+    Number(usize),
+}
+
+/// The wheel as the player rearranges it.
+pub(crate) struct Edit<'a> {
+    /// What stands in each place.
+    pub order: &'a [WheelSlot],
+    /// The place whose entry the player picked up.
+    pub carried: Option<usize>,
+    /// What stands beside each place.
+    pub tags: &'a [Option<Tag>],
+    /// What the middle says about the lit place.
+    pub note: String,
+    /// What the middle says while no place is lit.
+    pub idle: [String; 2],
 }
 
 /// Everything one drawing shows except the pointer, which moves in place.
@@ -131,6 +167,8 @@ pub(crate) struct View {
     entries: Vec<Face>,
     /// One for each of `ring.rim`.
     rim: Vec<Face>,
+    /// What the middle says while nothing is lit: a name, and a line under it.
+    idle: Option<[String; 2]>,
 }
 
 /// A ring on the screen.
@@ -201,7 +239,9 @@ pub(crate) fn names_view(
             on: false,
             state: State::default(),
             behind: 0,
-            note,
+            note: note.map(Cow::from),
+            tag: None,
+            carried: false,
             // The names of windows are long words that must fit into one line.
             words: 0.78,
         }
@@ -211,7 +251,64 @@ pub(crate) fn names_view(
         unit: unit_of(screen, scale, ring.radius),
         entries: entries.collect(),
         rim: vec![],
+        idle: None,
         ring,
+    }
+}
+
+/// The wheel while the player rearranges it. Nothing is dim, because nothing is
+/// used here.
+pub(crate) fn edit_view(
+    g: &crate::Game,
+    inventory: Option<&PlayerInventory>,
+    screen: Vec2,
+    ring: Ring,
+    edit: &Edit,
+    mut icon: impl FnMut(&str) -> Option<Handle<Image>>,
+) -> View {
+    let entries = ring.entries.iter().map(|place| {
+        let (name, icon, count) = match edit.order[place.index] {
+            WheelSlot::Ability(id) => {
+                let text = crate::armory::effect_text(id);
+                (text.name.to_string(), icon(&text.icon), None)
+            }
+            WheelSlot::Items(kind) => {
+                let items = items_of(g, inventory, kind);
+                match items.first() {
+                    Some(best) => (best.name.clone(), icon(&best.icon), Some(total(&items))),
+                    None => (kind_name(kind).to_string(), None, None),
+                }
+            }
+        };
+        Face {
+            name,
+            icon,
+            count,
+            on: false,
+            state: State::default(),
+            behind: 0,
+            note: place.lit.then(|| edit.note.clone().into()),
+            tag: edit.tags.get(place.index).cloned().flatten(),
+            carried: edit.carried == Some(place.index),
+            words: 1.0,
+        }
+    });
+    View {
+        screen,
+        unit: unit_of(screen, g.menu.hud_scale_value(), ring.radius),
+        entries: entries.collect(),
+        rim: vec![],
+        idle: Some(edit.idle.clone()),
+        ring,
+    }
+}
+
+/// The name of a place for items while the bag has none of them.
+fn kind_name(kind: ConsumableKind) -> &'static str {
+    match kind {
+        ConsumableKind::Medpac => "Medpacs",
+        ConsumableKind::Stim => "Stims",
+        ConsumableKind::Adrenal => "Adrenals",
     }
 }
 
@@ -284,57 +381,93 @@ fn worth(g: &crate::Game, inventory: &PlayerInventory, id: u32) -> (i64, u32, u3
     (strength, rating, quality, stays)
 }
 
-impl List {
-    /// The hotbar's abilities in the bar's order, the kinds of item in the
-    /// bag, the toggles that are not on the hotbar, and the other abilities
-    /// the character can use. The items and toggles are the ones on the
-    /// tactical style's cards. An empty place on the hotbar leaves no gap. The
-    /// other abilities come last, because a long ring shows only its start.
-    fn new(g: &crate::Game, inventory: Option<&PlayerInventory>) -> Self {
-        let mut abilities: Vec<AbilityId> = Vec::new();
-        let mut toggles: Vec<AbilityId> = Vec::new();
-        let mut others: Vec<AbilityId> = Vec::new();
-        for id in [dual_bars(g), g.bar.clone()].concat() {
-            // A toggle can look like a passive, but the player does use it.
-            let used = |d| is_toggle(d) || !is_passive(d);
-            if g.world.ability(id).is_some_and(used) && !abilities.contains(&id) {
-                abilities.push(id);
-            }
+/// What stands in each place of the wheel, and how many places each group has.
+/// A player who rearranged the wheel has one group in their own order.
+///
+/// The wheel's own order is the hotbar's abilities in the bar's order, the
+/// kinds of item, the toggles that are not on the hotbar, and the other
+/// abilities the character can use. The items and toggles are the ones on the
+/// tactical style's cards. An empty place on the hotbar leaves no gap. The
+/// other abilities come last, because a long ring shows only its start.
+///
+/// A kind of item has its place also while the bag has none of it, so that the
+/// numbers of the places after it stay the same.
+pub(crate) fn places(g: &crate::Game) -> (Vec<usize>, Vec<WheelSlot>) {
+    let mut abilities: Vec<AbilityId> = Vec::new();
+    let mut toggles: Vec<AbilityId> = Vec::new();
+    let mut others: Vec<AbilityId> = Vec::new();
+    for id in [dual_bars(g), g.bar.clone()].concat() {
+        // A toggle can look like a passive, but the player does use it.
+        let used = |d| is_toggle(d) || !is_passive(d);
+        if g.world.ability(id).is_some_and(used) && !abilities.contains(&id) {
+            abilities.push(id);
         }
-        let on_bar = abilities.len();
-        for id in [vec![g.basic], g.known.clone()].concat() {
-            let Some(def) = g.world.ability(id).filter(|_| !abilities.contains(&id)) else {
-                continue;
-            };
-            if is_toggle(def) {
-                if !toggles.contains(&id) {
-                    toggles.push(id);
-                }
-            } else if !is_passive(def) && !others.contains(&id) {
-                others.push(id);
+    }
+    for id in [vec![g.basic], g.known.clone()].concat() {
+        let Some(def) = g.world.ability(id).filter(|_| !abilities.contains(&id)) else {
+            continue;
+        };
+        if is_toggle(def) {
+            if !toggles.contains(&id) {
+                toggles.push(id);
             }
+        } else if !is_passive(def) && !others.contains(&id) {
+            others.push(id);
         }
+    }
+    let groups = vec![abilities.len(), KINDS.len(), toggles.len(), others.len()];
+    let on_bar = abilities.into_iter().map(WheelSlot::Ability);
+    let rest = toggles.into_iter().chain(others).map(WheelSlot::Ability);
+    let own: Vec<WheelSlot> = on_bar
+        .chain(KINDS.map(WheelSlot::Items))
+        .chain(rest)
+        .collect();
+    let layout = &g.wheel_places.layout;
+    if layout.is_empty() {
+        return (groups, own);
+    }
+    let places = play::bar::arrange(layout, &own);
+    (vec![places.len()], places)
+}
 
-        let mut entries: Vec<Entry> = abilities.into_iter().map(Entry::Ability).collect();
-        let mut kinds = 0;
-        if let Some(inventory) = inventory {
-            let bag = usable_items(inventory);
-            for kind in KINDS {
-                let mut items: Vec<Item> = bag
-                    .iter()
-                    .filter(|i| ConsumableKind::of(i.record.as_deref(), &i.name) == Some(kind))
-                    .cloned()
-                    .collect();
-                if items.is_empty() {
-                    continue;
-                }
-                items.sort_by_cached_key(|i| Reverse(worth(g, inventory, i.id)));
-                entries.push(Entry::Items(kind, items));
-                kinds += 1;
-            }
+/// The items of a kind in the bag, best first.
+fn items_of(
+    g: &crate::Game,
+    inventory: Option<&PlayerInventory>,
+    kind: ConsumableKind,
+) -> Vec<Item> {
+    let Some(inventory) = inventory else {
+        return vec![];
+    };
+    let mut items = usable_items(inventory);
+    items.retain(|i| ConsumableKind::of(i.record.as_deref(), &i.name) == Some(kind));
+    items.sort_by_cached_key(|i| Reverse(worth(g, inventory, i.id)));
+    items
+}
+
+impl List {
+    /// The places of the wheel ([`places`]) without the kinds of item that the
+    /// bag has none of.
+    fn new(g: &crate::Game, inventory: Option<&PlayerInventory>) -> Self {
+        let (mut groups, places) = places(g);
+        let mut entries = Vec::with_capacity(places.len());
+        let mut places = places.into_iter();
+        for group in &mut groups {
+            let before = entries.len();
+            entries.extend(
+                places
+                    .by_ref()
+                    .take(*group)
+                    .filter_map(|place| match place {
+                        WheelSlot::Ability(id) => Some(Entry::Ability(id)),
+                        WheelSlot::Items(kind) => {
+                            let items = items_of(g, inventory, kind);
+                            (!items.is_empty()).then_some(Entry::Items(kind, items))
+                        }
+                    }),
+            );
+            *group = entries.len() - before;
         }
-        let groups = vec![on_bar, kinds, toggles.len(), others.len()];
-        entries.extend(toggles.into_iter().chain(others).map(Entry::Ability));
         List { groups, entries }
     }
 
@@ -549,20 +682,40 @@ pub(super) fn update(
     mut dots: Dots,
     mut drawn: Local<Drawn>,
 ) {
-    let wheel = &game.ability_wheel;
-    if !wheel.open && wheel.chosen.is_none() && drawn.list.is_none() {
+    let g = &mut *game;
+    g.wheel_places.now = if g.menu.gameplay.ability_wheel {
+        places(g).1
+    } else {
+        vec![]
+    };
+    let asked = std::mem::take(&mut g.wheel_places.asked);
+    let wheel = &g.ability_wheel;
+    if !wheel.open && wheel.chosen.is_none() && drawn.list.is_none() && asked.is_empty() {
         return;
     }
-    let g = &mut *game;
     let drawn = &mut *drawn;
-    if covered(g, overlay.as_deref(), !loading.is_empty()) {
+    let covered = covered(g, overlay.as_deref(), !loading.is_empty());
+    if covered {
         g.ability_wheel.cancel();
     }
+    let mut presses = vec![];
     if let Some(choice) = g.ability_wheel.chosen.take() {
         // The list goes too. If the wheel is already open again, it gets a
         // new one.
-        let press = drawn.list.take().and_then(|list| list.press(choice));
-        if let Some(item) = press.and_then(|press| use_press(g, press)) {
+        presses.extend(drawn.list.take().and_then(|list| list.press(choice)));
+    }
+    // A quick key whose place on the wheel holds items uses the best one.
+    for kind in asked.into_iter().filter(|_| !covered) {
+        match items_of(g, inventory.as_deref(), kind).first() {
+            Some(best) => presses.push(Press::Item(best.id)),
+            None => {
+                let text = format!("{}: none left in your bag.", kind_name(kind));
+                g.log.push(text);
+            }
+        }
+    }
+    for press in presses {
+        if let Some(item) = use_press(g, press) {
             if let Some(o) = overlay.as_deref_mut() {
                 let args = vec![flash_hud::Value::Number(f64::from(item))];
                 let command = super::commands::USE_LINED_UP_ITEM;
@@ -574,6 +727,10 @@ pub(super) fn update(
         }
     }
     if !g.ability_wheel.open {
+        if g.wheel_places.edit_asked {
+            // The edit mode draws the wheel from the next frame on.
+            return;
+        }
         drawn.picture.hide(&mut commands);
         drawn.list = None;
         // The next opening starts empty and is filled in its first frame, so
@@ -624,6 +781,8 @@ pub(super) fn update(
                     state: *state,
                     behind: 0,
                     note: None,
+                    tag: None,
+                    carried: false,
                     words: 1.0,
                 }
             }
@@ -643,6 +802,8 @@ pub(super) fn update(
                         (items.len() - 1).min(STACKED)
                     },
                     note: None,
+                    tag: None,
+                    carried: false,
                     words: 1.0,
                 }
             }
@@ -663,6 +824,8 @@ pub(super) fn update(
                     state: item_state(g, *kind, item.count),
                     behind: 0,
                     note: None,
+                    tag: None,
+                    carried: false,
                     words: 1.0,
                 }
             })
@@ -676,6 +839,7 @@ pub(super) fn update(
         ring,
         entries,
         rim,
+        idle: None,
     };
     let fonts = [fonts.0.0.clone(), fonts.1.0.clone()];
     drawn
@@ -735,6 +899,9 @@ fn draw(commands: &mut Commands, paint: &Paint, v: &View, pointer: [f32; 2]) -> 
                 let shown = v.ring.entries.iter().zip(&v.entries);
                 for (place, face) in shown.filter(|(place, _)| place.lit == lit) {
                     square(b, paint, c, place, face, mark);
+                    if let Some(tag) = &face.tag {
+                        beside(b, paint, c, place, tag);
+                    }
                 }
             }
             for lit in [false, true] {
@@ -769,6 +936,7 @@ fn square(to: &mut Parent, paint: &Paint, c: f32, place: &Place, face: &Face, ma
         ));
     }
     let (rim, glow) = match mark {
+        Mark::Plain if face.carried => (ui_theme::BORDER_ACCENT, ui_theme::card_shadow()),
         Mark::Plain => (ui_theme::BORDER_PANEL, ui_theme::card_shadow()),
         Mark::Open => (ui_theme::BORDER_ACCENT, ui_theme::card_shadow()),
         Mark::Chosen => (ui_theme::BORDER_GOLD, ui_theme::gold_glow()),
@@ -780,7 +948,12 @@ fn square(to: &mut Parent, paint: &Paint, c: f32, place: &Place, face: &Face, ma
         glow,
     ))
     .with_children(|b| {
-        let light = if face.state.dim() { 0.38 } else { 1.0 };
+        // What the player picked up is faint in its old place.
+        let light = if face.state.dim() || face.carried {
+            0.38
+        } else {
+            1.0
+        };
         // The size counts only for the name of something without an icon.
         let size = side * face.words;
         tactical_ui::slot_face(b, paint, size, &face.name, face.icon.as_ref(), light);
@@ -801,6 +974,53 @@ fn square(to: &mut Parent, paint: &Paint, c: f32, place: &Place, face: &Face, ma
     });
 }
 
+/// Draws what stands beside a place, on its outer side.
+fn beside(to: &mut Parent, paint: &Paint, c: f32, place: &Place, tag: &Tag) {
+    /// The height of a button, the room between two of them, and the room
+    /// between the square and the first one.
+    const TALL_BUTTON: f32 = 26.0;
+    const BETWEEN: f32 = 3.0;
+    const AWAY: f32 = 5.0;
+    let size = match tag {
+        Tag::Buttons(_, buttons) => {
+            let wide = |b: &PadButton| if symbols::is_wide(*b) { 1.6 } else { 1.0 };
+            let wide: f32 = buttons.iter().map(wide).sum();
+            let gaps = BETWEEN * buttons.len().saturating_sub(1) as f32;
+            Vec2::new(TALL_BUTTON * wide + gaps, TALL_BUTTON)
+        }
+        Tag::Number(_) => Vec2::new(36.0, 24.0),
+    };
+    // The square and this do not touch, whatever the direction.
+    let out = Vec2::from(place.centre).normalize_or_zero();
+    let clear = (Vec2::splat(ENTRY_SIZE * TALL * LIT_SCALE) + size) * 0.5 + AWAY;
+    let far = (clear / out.abs().max(Vec2::splat(0.001))).min_element();
+    let at = Vec2::splat(c) + Vec2::from(place.centre) * TALL + out * far - size * 0.5;
+    to.spawn(Node {
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        column_gap: paint.px(BETWEEN),
+        ..paint.place(at.x, at.y, size.x, size.y)
+    })
+    .with_children(|b| match tag {
+        Tag::Buttons(family, buttons) => {
+            for button in buttons {
+                let symbol = Symbol::Button(*button);
+                let size = TALL_BUTTON * paint.scale;
+                symbols::draw(b, *family, symbol, size, tactical_ui::bold(paint));
+            }
+        }
+        Tag::Number(number) => {
+            b.spawn((
+                Text::new(format!("Q{number}")),
+                ui_theme::text_font(tactical_ui::bold(paint), 19.0 * paint.scale),
+                TextColor(ui_theme::TEXT_PRIMARY),
+                TextLayout::no_wrap(),
+                tactical_ui::shadow(paint),
+            ));
+        }
+    });
+}
+
 /// What the middle of the wheel says: a name, and a line under it that is a
 /// warning or not.
 fn label(v: &View) -> Option<(String, Option<(String, bool)>)> {
@@ -811,7 +1031,10 @@ fn label(v: &View) -> Option<(String, Option<(String, bool)>)> {
         let at = places.iter().position(|p| p.lit)?;
         faces.get(at).cloned()
     };
-    let face = lit(&v.ring.rim, &v.rim).or_else(|| lit(&v.ring.entries, &v.entries))?;
+    let Some(face) = lit(&v.ring.rim, &v.rim).or_else(|| lit(&v.ring.entries, &v.entries)) else {
+        let [name, note] = v.idle.clone()?;
+        return Some((name, Some((note, false))));
+    };
     let name = match face.count {
         Some(count) if count > 0 => format!("{} x{count}", face.name),
         _ => face.name,
@@ -1064,6 +1287,65 @@ mod tests {
         assert!(!item_state(&g, *kind, items[1].count).dim());
         assert!(!state_of(&g, &list.entries[2], None).unwrap().dim());
         assert!(state_of(&g, &list.entries[3], None).unwrap().dim());
+    }
+
+    #[test]
+    fn the_players_own_order_loses_nothing() {
+        use ConsumableKind::{Adrenal, Medpac, Stim};
+        use WheelSlot::{Ability, Items};
+        let mut g = game();
+        let own = [
+            Ability(PUSH),
+            Ability(HIT),
+            Items(Medpac),
+            Items(Stim),
+            Items(Adrenal),
+            Ability(SHIELD),
+        ];
+        assert_eq!(places(&g).1, own);
+        // The character no longer has the third ability, so the first one that
+        // has no place yet stands there.
+        let gone = Ability(AbilityId(1));
+        g.wheel_places.layout = vec![Items(Adrenal), Ability(SHIELD), gone, Ability(HIT)];
+        let now = [
+            Items(Adrenal),
+            Ability(SHIELD),
+            Ability(PUSH),
+            Ability(HIT),
+            Items(Medpac),
+            Items(Stim),
+        ];
+        assert_eq!(places(&g), (vec![6], now.to_vec()));
+        // The bag has no stim. The open wheel leaves it out, and the places of
+        // the quick keys stay as they are.
+        let list = List::new(&g, Some(&supplies()));
+        assert_eq!((&list.groups[..], list.entries.len()), (&[5][..], 5));
+        assert_eq!(abilities(&list), [SHIELD, PUSH, HIT]);
+    }
+
+    #[test]
+    fn a_quick_key_asks_for_the_best_item_of_its_kind() {
+        let g = game();
+        let best = |kind| items_of(&g, Some(&supplies()), kind).first().map(|i| i.id);
+        assert_eq!(best(ConsumableKind::Medpac), Some(3));
+        assert_eq!(best(ConsumableKind::Stim), None);
+
+        let _alone = alone();
+        let mut app = app();
+        with_game(&mut app, |g| {
+            g.menu.gameplay.ability_wheel = true;
+            g.wheel_places.asked = vec![ConsumableKind::Stim];
+        });
+        app.update();
+        with_game(&mut app, |g| {
+            assert!(g.wheel_places.asked.is_empty());
+            let said = g.log.last().cloned().unwrap_or_default();
+            assert!(said.ends_with("none left in your bag."), "{said}");
+            assert_eq!(g.wheel_places.now, places(g).1);
+            g.menu.gameplay.ability_wheel = false;
+        });
+        app.update();
+        with_game(&mut app, |g| assert!(g.wheel_places.now.is_empty()));
     }
 
     #[test]

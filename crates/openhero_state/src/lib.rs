@@ -923,6 +923,7 @@ pub fn new_game(scripted: bool) -> Game {
         foe_toughness: std::collections::HashMap::new(),
         player_weapons: None,
         bar_layout: vec![],
+        wheel_places: Default::default(),
         bar: viewer::DEMO_SLOTS
             .iter()
             .map(|n| play::rotation::ability(n))

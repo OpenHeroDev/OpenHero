@@ -333,7 +333,7 @@ pub fn run_clock(
     } else if !paused && clock.is_paused() {
         clock.unpause();
     }
-    let slow = game.ability_wheel.open && game.menu.gameplay.ability_wheel_slow;
+    let slow = game.wheel_is_up() && game.menu.gameplay.ability_wheel_slow;
     let speed = if slow { WHEEL_SPEED } else { 1.0 };
     if clock.relative_speed() != speed {
         clock.set_relative_speed(speed);

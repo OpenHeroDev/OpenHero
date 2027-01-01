@@ -28,6 +28,7 @@ use input::options::WindowRingStyle;
 
 use super::ring::{RING_ID, WindowRing};
 use super::symbols::{self, Family, PadSymbols, Role, Symbol};
+use super::wheel_edit::{Editing, WheelEdit};
 use super::windows::Closing;
 use super::{
     Closer, Label, Layer, LiveTarget, MenuAct, MenuContext, MenuDevice, MenuFocus,
@@ -227,6 +228,8 @@ struct Scene<'a> {
     /// In [`WindowRingStyle::HoldAndRelease`], the button whose release ends
     /// the ring of windows, and whether the release opens a window.
     ring: Option<(P, bool)>,
+    /// The ability wheel is in its edit mode.
+    wheel: Option<Editing>,
     symbols: PadSymbols,
 }
 
@@ -273,6 +276,18 @@ impl Scene<'_> {
                 None => say(&[button(Role::Accept)], "Open".into()),
             }
             say(&[button(Role::Back)], "Close".into());
+            return out;
+        }
+        if let Some(wheel) = self.wheel {
+            say(&[Symbol::DPad(None), Symbol::RightStick], "Choose".into());
+            let second = if wheel.carries { "Put down" } else { "Pick up" };
+            say(&[button(Role::Second)], second.into());
+            if wheel.turns {
+                let both = [button(Role::Tab(-1)), button(Role::Tab(1))];
+                say(&both, "Turn the wheel".into());
+            }
+            say(&[button(Role::Accept)], "Save".into());
+            say(&[button(Role::Back)], "Cancel".into());
             return out;
         }
         if self.carrying {
@@ -499,6 +514,11 @@ struct Bar {
     size: Vec2,
 }
 
+/// Whether the player wants hints while this reads the gamepad.
+fn has_hints(reader: &Reader, settings: &MenuFocusSettings) -> bool {
+    settings.conversation_hints || !matches!(reader, Reader::Conversation { .. })
+}
+
 /// Everything the hints are read from.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Known<'w> {
@@ -510,15 +530,11 @@ struct Known<'w> {
     settings: Res<'w, MenuFocusSettings>,
     symbols: Res<'w, PadSymbols>,
     ring: Res<'w, WindowRing>,
+    wheel: Res<'w, WheelEdit>,
 }
 
 impl Known<'_> {
     fn scene(&self) -> Scene<'_> {
-/// Whether the player wants hints while this reads the gamepad.
-fn has_hints(reader: &Reader, settings: &MenuFocusSettings) -> bool {
-    settings.conversation_hints || !matches!(reader, Reader::Conversation { .. })
-}
-
         let id = self.focus.window();
         let window = id.and_then(|id| self.windows.get(id.as_str()));
         let of_window = |t: &&LiveTarget| Some(&t.key.window) == id;
@@ -554,6 +570,7 @@ fn has_hints(reader: &Reader, settings: &MenuFocusSettings) -> bool {
                 .ring
                 .waits_for()
                 .filter(|_| self.settings.window_ring == WindowRingStyle::HoldAndRelease),
+            wheel: self.wheel.now(),
             symbols: *self.symbols,
         }
     }
@@ -1071,6 +1088,7 @@ mod tests {
     use crate::flash::window_frame::pad_tests::drawn;
     use crate::menu_focus::Actions;
     use crate::menu_focus::Axis;
+    use crate::menu_focus::wheel_edit::WHEEL_EDIT_ID;
 
     fn live(target: MenuTarget) -> LiveTarget {
         LiveTarget {
@@ -1099,6 +1117,7 @@ mod tests {
             traits: None,
             scrolls: false,
             ring: None,
+            wheel: None,
             symbols: PadSymbols::default(),
         }
     }
@@ -1292,6 +1311,17 @@ mod tests {
     }
 
     #[test]
+    fn the_hints_in_conversations_have_their_own_switch() {
+        let (replies, lit) = (true, false);
+        let conversation = Reader::Conversation { replies, lit };
+        let binding = Reader::Binding { start_leaves: true };
+        let mut settings = MenuFocusSettings::default();
+        assert!(has_hints(&conversation, &settings) && has_hints(&binding, &settings));
+        settings.conversation_hints = false;
+        assert!(!has_hints(&conversation, &settings) && has_hints(&binding, &settings));
+    }
+
+    #[test]
     fn the_ring_and_the_maps_have_their_own_hints() {
         let ring = OpenWindow::new(RING_ID);
         assert_eq!(
@@ -1308,17 +1338,22 @@ mod tests {
         }
         let map = OpenWindow::new(ids::GALAXY_MAP);
         assert!(texts(&scene(&map, None)).contains(&"RS Free pointer".to_string()));
-    }
-
-    #[test]
-    fn the_hints_in_conversations_have_their_own_switch() {
-        let (replies, lit) = (true, false);
-        let conversation = Reader::Conversation { replies, lit };
-        let binding = Reader::Binding { start_leaves: true };
-        let mut settings = MenuFocusSettings::default();
-        assert!(has_hints(&conversation, &settings) && has_hints(&binding, &settings));
-        settings.conversation_hints = false;
-        assert!(!has_hints(&conversation, &settings) && has_hints(&binding, &settings));
+        let (edit, turns) = (OpenWindow::new(WHEEL_EDIT_ID), true);
+        for (carries, x) in [(false, "X Pick up"), (true, "X Put down")] {
+            let wheel = Some(Editing { carries, turns });
+            let scene = Scene {
+                wheel,
+                ..scene(&edit, None)
+            };
+            let all = [
+                "D-pad+Stick Choose",
+                x,
+                "LB+RB Turn the wheel",
+                "A Save",
+                "B Cancel",
+            ];
+            assert_eq!(texts(&scene), all);
+        }
     }
 
     #[test]

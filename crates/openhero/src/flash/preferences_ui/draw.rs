@@ -1634,7 +1634,7 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                     "Ability Wheel",
                     BoolId::AbilityWheel,
                     true,
-                    "Holding the ability wheel key shows a ring of the quickbar abilities in their order, the other abilities, the usable items and the toggles. Letting go of the key uses the one that is lit. The first two quickbars are hidden while this is on, and their keys still work. They show again while the Abilities window or the Interface Editor is open.",
+                    "Holding the ability wheel key shows a ring of the quickbar abilities in their order, the other abilities, the usable items and the toggles. Letting go of the key uses the one that is lit. While this is on, the quick keys use the places of the wheel and not the quickbar, also when the wheel is closed. To rearrange the wheel, open it and click the right stick or the mouse wheel. The first two quickbars are hidden while this is on. They show again while the Abilities window or the Interface Editor is open.",
                 ),
                 (
                     "Slow Time While Open",

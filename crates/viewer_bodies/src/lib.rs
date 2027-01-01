@@ -13607,6 +13607,7 @@ mod m1_tests {
             foe_toughness: Default::default(),
             bar: vec![],
             bar_layout: vec![],
+            wheel_places: Default::default(),
             bar_keys: vec![],
             hud_pointer: false,
             hud_clicks: vec![],

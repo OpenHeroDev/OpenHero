@@ -59,6 +59,7 @@ pub mod upgrades;
 pub mod vegetation;
 pub mod water;
 pub mod waterfall;
+pub mod wheel_places;
 pub mod world_surface;
 
 pub use stages::{Stage, StagesPlugin};

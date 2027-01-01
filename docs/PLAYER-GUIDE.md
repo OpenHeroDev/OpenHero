@@ -219,11 +219,29 @@ style. Point at an entry with the mouse or the right stick, and let go to use it
 Letting go in the middle uses nothing. The wheel holds the abilities on your
 bar first, in the bar's order. The medpacs, stims and adrenals in your
 bag follow, then your toggles, such as Stealth, and then your other abilities. A
-toggle that is on shows ON. While the wheel is on, the first two quickbars are hidden,
-but their keys still work. They come back while the Abilities window or the
-Interface Editor is open. The mouse wheel turns a long ring, and it also picks
+toggle that is on shows ON. The mouse wheel turns a long ring, and it also picks
 between several items of one kind. Grenades are not on the wheel. The game runs
 at 25% speed while the wheel is open, and you can turn that off.
+
+While the wheel is turned on, the quick keys use its places and not the
+quickbar's. Quick key 1 uses the place at the top, and the numbers go around
+clockwise. The wheel does not have to be open for that. A quick key whose place
+holds items uses the best item of that kind. The first two quickbars are hidden.
+They come back while the Abilities window or the Interface Editor is open.
+
+To rearrange the wheel, open it and click the right stick. With a mouse, click
+the mouse wheel. The wheel then stays open without its key.
+
+- The right stick, the D-pad or the mouse choose a place.
+- X picks up what stands there. Press X at another place to swap the two. With a
+  mouse that is the left button.
+- A saves the new order, and so does Enter.
+- B goes back to the order from before, and so does Escape.
+- LB and RB turn a ring that is too long to show every place at once.
+
+Each place shows the gamepad button of its quick key. It shows a number from Q1
+to Q12 if that quick key has no gamepad button, or while you use the mouse and
+the keyboard. Every loadout keeps its own order.
 
 **Tactical style** adds a pause and a line of up to six actions, like *Knights
 of the Old Republic*. The rules are still SWTOR's own. Turn it on in the same
