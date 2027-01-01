@@ -457,10 +457,26 @@ pub(super) struct PhaseSpace {
     /// from a loaded save, which has to leave the player where they were. This
     /// is only looked up for a phase that fills the area.
     pub(super) moves_player: bool,
+    /// The same of its "On Phase Needs Continue".
+    pub(super) continue_moves_player: bool,
     /// Whether the player may enter.
     pub(super) open: bool,
     /// The player went in, and has not left since.
     entered: bool,
+}
+
+/// The player goes into a phase.
+pub(super) const ENTER: &str = "On Enter";
+/// The player is in the phase and the loading screen is gone. Many chapters
+/// start their first scene with it.
+pub(super) const CONTINUE: &str = "On Phase Needs Continue";
+
+/// The events that the phase's script gets for `crossing`, in order.
+pub(super) fn events_of(crossing: &'static str) -> Vec<&'static str> {
+    match crossing {
+        ENTER => vec![ENTER, CONTINUE],
+        other => vec![other],
+    }
 }
 
 impl PhaseSpace {
@@ -472,6 +488,7 @@ impl PhaseSpace {
             script_id: record.conditional_hydra_script.filter(|id| *id != 0)?,
             script: None,
             moves_player: false,
+            continue_moves_player: false,
             open: false,
             entered: false,
         })
@@ -503,9 +520,11 @@ impl PhaseSpace {
 
     /// Whether the phase's script does something for the player on `event`.
     /// Groups without actions are the phase's entry rule, and not something to
-    /// run. An "On Enter" that moves the player is left out.
+    /// run. An event that moves the player who arrives is left out.
     pub(super) fn answers(&self, event: &str) -> bool {
-        if self.moves_player && event == "On Enter" {
+        if (self.moves_player && event == ENTER)
+            || (self.continue_moves_player && event == CONTINUE)
+        {
             return false;
         }
         self.script

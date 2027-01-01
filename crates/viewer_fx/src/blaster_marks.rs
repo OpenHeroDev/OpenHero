@@ -3,7 +3,7 @@
 //!
 //! The effect is OpenHero's own. SWTOR shows sparks and a flash for an ordinary
 //! shot and leaves no mark (`docs/LIGHTSABER-SLASH-MARKS.md`). The Blaster Marks
-//! option on the Lightsaber Effects page turns it off.
+//! option on the Lightsabers & Blasters page turns it off.
 //!
 //! - A mark is a small charred hole with an uneven molten ring, soft soot and a
 //!   few short streaks. The ring is orange for every colour of bolt. It cools as

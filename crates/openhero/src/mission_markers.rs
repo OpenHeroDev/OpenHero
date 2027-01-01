@@ -1,11 +1,15 @@
-//! SWTOR's mission markers over NPCs: the NPC a held mission sends the
-//! player to talk to ("Speak to Derrin Weller") carries the marker over its
-//! head, purple for a class mission and gold for any other, as long as that
-//! task is open, drawn with SWTOR's own picture for it.
+//! SWTOR's mission markers over NPCs, drawn with SWTOR's own pictures. An NPC
+//! who would give the player a mission carries the picture of that kind of
+//! mission: purple for a class story, gold for most others. The NPC a held
+//! mission sends the player to talk to ("Speak to Derrin Weller") carries the
+//! same picture with a green triangle in it, as long as that task is open. An
+//! NPC whose mission the player is up to three levels too low for carries a
+//! grey one. The map and the minimap take their icons from here too.
 
 use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
+use fmt_swtor::qst::MarkerKind;
 use swtor_world::quests::{Mission, Objective};
 
 use crate::{Game, QuestIndex};
@@ -14,21 +18,29 @@ use crate::{Game, QuestIndex};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Marker {
     /// A held mission's open task is to talk to this NPC.
-    Talk { class: bool },
+    Talk(MarkerKind),
+    /// The NPC would give the player a mission.
+    Offer(MarkerKind),
+    /// The NPC has a mission for the player, who is a few levels too low.
+    Later,
 }
+
+/// How many levels too low the player may be for a mission whose giver
+/// carries the grey marker. Further below, the giver carries none.
+const LATER_LEVELS: i64 = 3;
 
 /// The marker an NPC carries, from the tasks an interaction with it would
 /// tick (`objectives`): one on the step its mission is at and not done yet.
 /// A task its death also ticks (`kills`, "Defeat Flesh Raiders") is a foe to
 /// fight, not someone to talk to, and SWTOR marks no foe overhead. A class
-/// mission's marker wins over another's.
+/// mission's marker wins over another's ([`MarkerKind::or`]).
 pub(crate) fn marker_for<'a>(
     objectives: &[Objective],
     kills: &[Objective],
     mission: impl Fn(usize) -> Option<&'a Mission>,
     log: &sim::quests::Log,
 ) -> Option<Marker> {
-    let mut found = None;
+    let mut found: Option<MarkerKind> = None;
     for o in objectives {
         if kills.contains(o) {
             continue;
@@ -50,51 +62,244 @@ pub(crate) fn marker_for<'a>(
         if o.count > 0 && log.task_count(m.id, o.key) >= o.count {
             continue;
         }
-        if m.class_quest {
-            return Some(Marker::Talk { class: true });
-        }
-        found = Some(Marker::Talk { class: false });
+        found = Some(found.map_or(m.marker, |kind| kind.or(m.marker)));
     }
-    found
+    found.map(Marker::Talk)
+}
+
+/// Whether a mission an NPC offers can be shown as one: not a hidden one, nor
+/// one the player has taken since the offers were last worked out.
+fn shows_as_offered(m: &Mission, log: &sim::quests::Log) -> bool {
+    !m.hidden && !matches!(log.progress(m.id), Some(sim::quests::Progress::At(_)))
+}
+
+/// The first of the missions an NPC offers that a character of `level` can
+/// take now.
+pub(crate) fn first_open<'a>(
+    offered: &[&'a Mission],
+    log: &sim::quests::Log,
+    level: i64,
+) -> Option<&'a Mission> {
+    offered
+        .iter()
+        .copied()
+        .find(|m| shows_as_offered(m, log) && m.min_level.is_none_or(|min| min <= level))
+}
+
+/// The marker of an NPC who offers the missions `offered`
+/// ([`crate::map_givers`]) to a character of `level`.
+pub(crate) fn offer_marker(
+    offered: &[&Mission],
+    log: &sim::quests::Log,
+    level: i64,
+) -> Option<Marker> {
+    let mut open: Option<MarkerKind> = None;
+    let mut later = false;
+    for m in offered.iter().filter(|m| shows_as_offered(m, log)) {
+        let short = m.min_level.unwrap_or(0) - level;
+        if short <= 0 {
+            open = Some(open.map_or(m.marker, |kind| kind.or(m.marker)));
+        } else if short <= LATER_LEVELS {
+            later = true;
+        }
+    }
+    open.map(Marker::Offer).or(later.then_some(Marker::Later))
+}
+
+/// One picture of a marker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layer {
+    /// Its file's name in the game's folder of symbols.
+    picture: &'static str,
+    /// Its width, in marker widths.
+    size: f32,
+    /// How far right of the marker's centre and above it, in marker widths.
+    at: Vec2,
+}
+
+impl Layer {
+    fn whole(picture: &'static str) -> Self {
+        Self {
+            picture,
+            size: 1.0,
+            at: Vec2::ZERO,
+        }
+    }
+
+    /// A small sign at the marker's upper right corner. The size and the place
+    /// are those of the game's own particle: a third of the triangle's width,
+    /// with its centre three of its half widths right and two up.
+    fn badge(picture: &'static str) -> Self {
+        Self {
+            picture,
+            size: 0.33,
+            at: Vec2::new(0.49, 0.33),
+        }
+    }
+
+    fn path(&self) -> String {
+        format!("/resources/art/fx/texture/symbol/{}.dds", self.picture)
+    }
 }
 
 impl Marker {
-    /// SWTOR's picture for it: the purple story triangle with the green one
-    /// inside for a class mission, the gold for any other. The game's
-    /// overhead effects (`art/fx/fxspec/worlddesign/quests/icon_overhead_*`)
-    /// draw these over the NPC's `nameplate` bone.
-    fn picture(self) -> &'static str {
-        match self {
-            Marker::Talk { class: true } => {
-                "/resources/art/fx/texture/symbol/quest_icon_story_complete.dds"
+    /// SWTOR's pictures for it, back to front. The game picks an overhead
+    /// effect by the mission's kind and by what the NPC has for the player
+    /// (`art/fx/fxspec/worlddesign/quests/icon_overhead_*`), and these are the
+    /// pictures those effects draw over the NPC's `nameplate` bone.
+    fn layers(self) -> Vec<Layer> {
+        const GOLD: &str = "quest_icon_available_02";
+        let (kind, talk) = match self {
+            Marker::Later => return vec![Layer::whole("quest_icon_unavailable")],
+            // These two have a finished picture of their own.
+            Marker::Talk(MarkerKind::Standard) => {
+                return vec![Layer::whole("quest_icon_complete")];
             }
-            Marker::Talk { class: false } => {
-                "/resources/art/fx/texture/symbol/quest_icon_complete.dds"
+            Marker::Talk(MarkerKind::Story) => {
+                return vec![Layer::whole("quest_icon_story_complete")];
             }
+            Marker::Talk(kind) => (kind, true),
+            Marker::Offer(kind) => (kind, false),
+        };
+        let (base, badge) = match kind {
+            MarkerKind::Standard => (GOLD, None),
+            MarkerKind::Story => ("quest_icon_story", None),
+            // "Unavailable" is only in the name: the effect of a mission that
+            // can be taken draws this gold picture.
+            MarkerKind::Repeatable => ("quest_icon_repeatablenew_unavailable_02", None),
+            MarkerKind::Exploration => ("quest_icon_optional_available_02", None),
+            MarkerKind::Pvp => ("quest_icon_pvp_available_02", None),
+            MarkerKind::Onboarding => (GOLD, Some("icon_quest_plus")),
+            MarkerKind::WorldArc => (GOLD, Some("icon_quest_worldarc")),
+        };
+        let mut layers = vec![Layer::whole(base)];
+        if talk {
+            layers.push(Layer::whole("quest_icon_complete_triangle_02"));
         }
+        layers.extend(badge.map(Layer::badge));
+        layers
+    }
+
+    /// The map's icon for it (a frame of the HUD's `MapIcon`). The map shows
+    /// nobody the player is too low for.
+    pub(crate) fn map_frame(self) -> Option<String> {
+        match self {
+            Marker::Talk(kind) => Some(format!("QuestNpcEnd{}", map_suffix(kind))),
+            Marker::Offer(kind) => Some(format!("QuestNpcGrant{}", map_suffix(kind))),
+            Marker::Later => None,
+        }
+    }
+}
+
+/// What the HUD's icon names end on for a kind of mission.
+pub(crate) fn map_suffix(kind: MarkerKind) -> &'static str {
+    match kind {
+        MarkerKind::Standard => "",
+        MarkerKind::Story => "Story",
+        MarkerKind::Repeatable => "Repeat",
+        MarkerKind::Exploration => "Exploration",
+        MarkerKind::Pvp => "PVP",
+        MarkerKind::Onboarding => "Onboard",
+        MarkerKind::WorldArc => "WorldArc",
     }
 }
 
 /// How wide the marker is, in metres.
 const MARKER_SIZE: f32 = 0.48;
 
-/// One marker on show: the quad and the body it stands over.
-#[derive(Component)]
-pub(crate) struct MarkerQuad {
-    over: Entity,
+/// What a marker stands over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Over {
+    /// Someone's body, which it follows.
+    Body(Entity),
+    /// An object, such as a mission board: the marker's own place.
+    Object(Vec3),
 }
 
-/// The markers on show, by the NPC's spawner name, and each marker's
-/// material once its picture is read.
+/// One marker on show. Its pictures are its children.
+#[derive(Component)]
+pub(crate) struct MarkerQuad {
+    over: Over,
+}
+
+/// A marker on show, and what it stands over.
+struct Shown {
+    marker: Marker,
+    over: Over,
+    entity: Entity,
+}
+
+/// The markers on show, by the key of the NPC's placed copy
+/// ([`swtor_world::phases::copy_key`]), as two mission boards can share a
+/// name. The material of each picture is kept once it is read, for each place
+/// in a marker's order.
 #[derive(Resource, Default)]
 pub(crate) struct MissionMarkers {
-    shown: HashMap<String, (Marker, Entity)>,
-    materials: HashMap<Marker, Option<Handle<StandardMaterial>>>,
+    shown: HashMap<String, Shown>,
+    materials: HashMap<(&'static str, usize), Option<Handle<StandardMaterial>>>,
     quad: Option<Handle<Mesh>>,
 }
 
+impl MissionMarkers {
+    /// The spawner and the place of every object that has a mission to offer.
+    pub(crate) fn offering_objects(&self, npcs: &[viewer::Npc]) -> Vec<(String, Vec3)> {
+        let offers = |shown: &Shown| {
+            matches!(shown.over, Over::Object(_)) && matches!(shown.marker, Marker::Offer(_))
+        };
+        if !self.shown.values().any(offers) {
+            return Vec::new();
+        }
+        npcs.iter()
+            .filter(|npc| {
+                self.shown
+                    .get(&swtor_world::phases::copy_key(&npc.record, npc.position))
+                    .is_some_and(offers)
+            })
+            .map(|npc| (npc.record.clone(), crate::to_bevy(npc.position)))
+            .collect()
+    }
+}
+
+/// An object's own place is this near the place of its spawner, in metres.
+pub(crate) const SAME_PLACE_M: f32 = 1.0;
+
+/// How far above an object's top its marker hangs, in metres (an estimate).
+const ABOVE_OBJECT: f32 = 0.5;
+
+/// Where the marker of `npc` hangs when it is an object that gives missions (a
+/// mission board, a datapad), or `None` when it is a character.
+fn over_object(
+    npc: &viewer::Npc,
+    placeables: &openhero_state::phases::PhasedPlaceables,
+    objects: &[play::interact::Interactable],
+) -> Option<Vec3> {
+    let placed = placeables
+        .spawned_by
+        .values()
+        .flatten()
+        .any(|names| names.contains(&npc.record));
+    if !placed {
+        return None;
+    }
+    let at = crate::to_bevy(npc.position);
+    let top = objects
+        .iter()
+        .filter(|o| !o.phased_out && Vec3::from(o.position).distance(at) <= SAME_PLACE_M)
+        .filter_map(|o| o.bounds)
+        .map(|b| {
+            let turn = Quat::from_array(b.rotation);
+            let (low, high) = (Vec3::from(b.local_min), Vec3::from(b.local_max));
+            let reach = (turn.inverse() * Vec3::Y).abs().dot((high - low) * 0.5);
+            b.origin[1] + (turn * ((low + high) * 0.5)).y + reach
+        })
+        .reduce(f32::max)
+        .unwrap_or(at.y + viewer_bodies::fx::NAMEPLATE_HEIGHT);
+    Some(Vec3::new(at.x, top + ABOVE_OBJECT, at.z))
+}
+
 /// Puts each marker over its NPC once the NPC is dressed, and takes it off
-/// when the task is done. None show while a conversation plays.
+/// when the task is done or the offer is gone. None show while a conversation
+/// plays.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_mission_markers(
     mut commands: Commands,
@@ -112,6 +317,8 @@ pub(crate) fn sync_mission_markers(
         &Visibility,
     )>,
     aliases: Option<Res<viewer_bodies::SpeakerAliases>>,
+    givers: Option<Res<crate::map_givers::MissionGivers>>,
+    placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
     mut since_talk: Local<u8>,
 ) {
     // For a few frames after a conversation closes its "speak to" task has
@@ -121,33 +328,53 @@ pub(crate) fn sync_mission_markers(
     }
     let talking = *since_talk > 0;
     *since_talk = since_talk.saturating_sub(1);
-    let mut wanted: HashMap<&str, (Marker, Vec3)> = HashMap::new();
+    let mut wanted: HashMap<String, (Marker, &viewer::Npc)> = HashMap::new();
     if !talking && let Some(missions) = index.loaded() {
+        let log = &game.world.quests;
+        let level = i64::from(game.player_level.max(1));
         for npc in game.npcs.iter().filter(|n| !n.phased_out) {
-            if let Some(marker) = marker_for(
+            let marker = marker_for(
                 missions.talks(&npc.record),
                 missions.kills(&npc.record),
                 |i| missions.by_index(i),
-                &game.world.quests,
-            ) {
-                wanted.insert(npc.name.as_str(), (marker, crate::to_bevy(npc.position)));
+                log,
+            )
+            .or_else(|| {
+                let offered: Vec<&Mission> = givers
+                    .as_deref()?
+                    .offers(npc)
+                    .iter()
+                    .filter_map(|q| missions.get(*q))
+                    .collect();
+                offer_marker(&offered, log, level)
+            });
+            if let Some(marker) = marker {
+                let key = swtor_world::phases::copy_key(&npc.record, npc.position);
+                wanted.insert(key, (marker, npc));
             }
         }
     }
-    markers.shown.retain(|name, (marker, quad)| {
-        let keep = wanted.get(name.as_str()).map(|w| w.0) == Some(*marker);
+    markers.shown.retain(|key, shown| {
+        // A body that went away and came back is another one.
+        let stands = match shown.over {
+            Over::Body(body) => bodies.contains(body),
+            Over::Object(_) => true,
+        };
+        let keep = stands && wanted.get(key).map(|w| w.0) == Some(shown.marker);
         if !keep {
-            commands.entity(*quad).try_despawn();
+            commands.entity(shown.entity).try_despawn();
         }
         keep
     });
     let Some(install) = install else {
         return;
     };
-    for (name, (marker, at)) in wanted {
-        if markers.shown.contains_key(name) {
+    for (key, (marker, npc)) in wanted {
+        if markers.shown.contains_key(&key) {
             continue;
         }
+        let name = npc.name.as_str();
+        let at = crate::to_bevy(npc.stands_at());
         // Not dressed yet: the next frame looks again. A look placed twice
         // at one spot is drawn under the first spawner's name. Of the bodies
         // drawn under that name, the one shown standing nearest the NPC's
@@ -158,7 +385,7 @@ pub(crate) fn sync_mission_markers(
             .as_ref()
             .and_then(|a| a.0.get(name))
             .map_or(name, String::as_str);
-        let Some((body, _, _, _)) = bodies
+        let body = bodies
             .iter()
             .filter(|(_, skinned, _, _)| skinned.spawner.as_deref() == Some(drawn_as))
             .min_by(|a, b| {
@@ -175,59 +402,93 @@ pub(crate) fn sync_mission_markers(
                 let (hb, db) = rank(b);
                 ha.cmp(&hb).then(da.total_cmp(&db))
             })
-        else {
-            continue;
-        };
+            .map(|(body, _, _, _)| body);
         // Upright over the body, above its name, where the game hangs its
         // `nameplate` effects: the `NamePlate` bone itself hangs from the
         // hips and swings aside with a pose (Overseer Tremel's arms-crossed
         // stance put the marker about 2 m off him).
-        let over = body;
-        let Some(material) = markers
-            .materials
-            .entry(marker)
-            .or_insert_with(|| {
-                let picture = install
-                    .0
-                    .read(marker.picture())
-                    .and_then(Result::ok)
-                    .ok_or_else(|| "not in the install".to_string())
-                    .and_then(|bytes| viewer::dds::image(&bytes));
-                match picture {
-                    Ok(image) => Some(materials.add(StandardMaterial {
-                        base_color_texture: Some(images.add(image)),
-                        alpha_mode: AlphaMode::Blend,
-                        unlit: true,
-                        double_sided: true,
-                        cull_mode: None,
-                        ..default()
-                    })),
-                    Err(why) => {
-                        warn!("mission marker: {}: {why}", marker.picture());
-                        None
-                    }
+        let over = match body {
+            Some(body) => Over::Body(body),
+            // The game marks an object for the missions it offers only, not
+            // for those it takes part in.
+            None if matches!(marker, Marker::Talk(_)) => continue,
+            None => {
+                let object = placeables
+                    .as_deref()
+                    .and_then(|p| over_object(npc, p, &game.interactables));
+                match object {
+                    Some(place) => Over::Object(place),
+                    None => continue,
                 }
-            })
-            .clone()
-        else {
-            continue;
+            }
         };
+        let mut pictures = Vec::new();
+        for (order, layer) in marker.layers().into_iter().enumerate() {
+            let material = markers
+                .materials
+                .entry((layer.picture, order))
+                .or_insert_with(|| {
+                    let picture = install
+                        .0
+                        .read(&layer.path())
+                        .and_then(Result::ok)
+                        .ok_or_else(|| "not in the install".to_string())
+                        .and_then(|bytes| viewer::dds::image(&bytes));
+                    match picture {
+                        Ok(image) => Some(materials.add(StandardMaterial {
+                            base_color_texture: Some(images.add(image)),
+                            alpha_mode: AlphaMode::Blend,
+                            unlit: true,
+                            double_sided: true,
+                            cull_mode: None,
+                            // The pictures lie in one plane, so this is what
+                            // draws the later ones over the first.
+                            depth_bias: order as f32,
+                            ..default()
+                        })),
+                        Err(why) => {
+                            warn!("mission marker: {}: {why}", layer.path());
+                            None
+                        }
+                    }
+                })
+                .clone();
+            pictures.extend(material.map(|m| (layer, m)));
+        }
+        if pictures.is_empty() {
+            continue;
+        }
         let quad = markers
             .quad
             .get_or_insert_with(|| meshes.add(Rectangle::new(MARKER_SIZE, MARKER_SIZE)))
             .clone();
         let entity = commands
             .spawn((
-                Mesh3d(quad),
-                MeshMaterial3d(material),
                 Transform::default(),
                 Visibility::Hidden,
-                bevy::light::NotShadowCaster,
                 MarkerQuad { over },
             ))
+            .with_children(|parent| {
+                for (layer, material) in pictures {
+                    parent.spawn((
+                        Mesh3d(quad.clone()),
+                        MeshMaterial3d(material),
+                        Transform::from_translation((layer.at * MARKER_SIZE).extend(0.0))
+                            .with_scale(Vec3::splat(layer.size)),
+                        bevy::light::NotShadowCaster,
+                    ));
+                }
+            })
             .id();
         info!("mission marker: {marker:?} over {name}");
-        markers.shown.insert(name.to_string(), (marker, entity));
+        markers.shown.insert(
+            key,
+            Shown {
+                marker,
+                over,
+                entity,
+            },
+        );
     }
 }
 
@@ -361,6 +622,71 @@ impl PhasingReport {
     }
 }
 
+/// Who comes and goes together: the members of one placed encounter, or else
+/// the one NPC that a spawner put at its place.
+fn group_of(npc: &viewer::Npc) -> (String, Option<u64>, Option<[i32; 3]>) {
+    let alone = npc.encounter.is_none().then_some(npc.position);
+    (npc.record.clone(), npc.encounter, alone)
+}
+
+/// A mission step that changes while a conversation is open takes nobody away
+/// whom the conversation uses (`in_talk`): they and their group stay until it
+/// closes. Another copy of such a person, which the new step brings in, waits
+/// until then as well. `was_out` has who was out of sight before, in the order
+/// of `npcs`. Returns whether anybody stayed.
+fn keep_cast_in_place(
+    npcs: &mut [viewer::Npc],
+    was_out: &[bool],
+    mut in_talk: impl FnMut(&viewer::Npc) -> bool,
+) -> bool {
+    let mut changing = |leaving: bool| -> HashSet<_> {
+        npcs.iter()
+            .zip(was_out)
+            .filter(|(npc, was_out)| npc.phased_out == leaving && **was_out != leaving)
+            .filter(|(npc, _)| in_talk(npc))
+            .map(|(npc, _)| group_of(npc))
+            .collect()
+    };
+    let mut held = changing(true);
+    if held.is_empty() {
+        return false;
+    }
+    held.extend(changing(false));
+    for (npc, was_out) in npcs.iter_mut().zip(was_out) {
+        if held.contains(&group_of(npc)) {
+            npc.phased_out = *was_out;
+        }
+    }
+    true
+}
+
+/// Whether the open conversation `talk` uses `npc`. `plays` tells which
+/// `npc.…` records the NPC's own body stands for.
+fn is_in_talk(
+    talk: &viewer::Talk,
+    npc: &viewer::Npc,
+    plays: impl FnOnce(&viewer::Npc) -> Vec<String>,
+) -> bool {
+    if talk
+        .npc
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case(&npc.name))
+        || npc
+            .conversation
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&talk.name))
+    {
+        return true;
+    }
+    let cast = &talk.walk.conversation.cast;
+    plays(npc).iter().any(|record| {
+        cast.iter()
+            .map(|(_, member)| member)
+            .chain(talk.speaker_fqns.values())
+            .any(|member| member.eq_ignore_ascii_case(record))
+    })
+}
+
 /// Unified phasing and visibility sync across NPCs, foes, and tracked
 /// placeables (`PhasedPlaceables`) using [`swtor_story::phases::resolve_visibility`].
 /// Re-evaluates when the quest log, the companions, the player's level, the
@@ -371,7 +697,7 @@ pub(crate) fn sync_phase_visibility(
     mut game: ResMut<Game>,
     mut index: ResMut<QuestIndex>,
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
-    phased_placeables: Option<ResMut<openhero_state::phases::PhasedPlaceables>>,
+    mut phased_placeables: Option<ResMut<openhero_state::phases::PhasedPlaceables>>,
     mut walk: Option<ResMut<viewer::Walk>>,
     (shared_install, shared_catalog, switches): (
         Option<Res<viewer::SharedInstall>>,
@@ -385,6 +711,7 @@ pub(crate) fn sync_phase_visibility(
             Option<&viewer_bodies::Body>,
             Option<&viewer_bodies::NpcSpawner>,
             Option<&viewer_area::area_stream::move_points::NpcPlace>,
+            Option<&viewer_bodies::NpcPlacement>,
             Has<viewer_area::area_stream::HiddenAtSpawn>,
             &mut Visibility,
         ),
@@ -427,7 +754,7 @@ pub(crate) fn sync_phase_visibility(
         level_and_effects,
         effects_matter,
         lone_copies,
-        rigs_in_scene,
+        look_after_scene,
         reported,
     ) = &mut *scratch;
     let Some(missions) = index.loaded() else {
@@ -467,8 +794,9 @@ pub(crate) fn sync_phase_visibility(
             && *epoch == dirty_epoch
             && *cfp == comp_fp
     });
-    // The rigs a scene took over come back in the state they are in by then.
-    let same = same && !(g.talk.is_none() && std::mem::take(rigs_in_scene));
+    // The rigs a scene took over come back in the state they are in by then,
+    // and the people it kept in place go where the missions have them.
+    let same = same && !(g.talk.is_none() && std::mem::take(look_after_scene));
     if same && g.talk.is_none() && !*was_talking {
         return;
     }
@@ -530,6 +858,11 @@ pub(crate) fn sync_phase_visibility(
         let quest_step_refs = pctx.quest_step_refs();
         let now_ms = g.world.now;
 
+        // Nobody new has come in, so who was out of sight is known.
+        let known = last
+            .as_ref()
+            .is_some_and(|(_, npcs, ..)| *npcs == g.npcs.len());
+        let was_out: Vec<bool> = g.npcs.iter().map(|n| n.phased_out).collect();
         for npc in &mut g.npcs {
             let is_companion = npc.record.contains(".companion.") || npc.name.contains("companion");
             let client_condition_result = install_ref.zip(catalog_ref).and_then(|(inst, cat)| {
@@ -558,6 +891,25 @@ pub(crate) fn sync_phase_visibility(
             };
             npc.phased_out =
                 !swtor_world::phases::resolve_visibility(&input, overlay, rules).visible;
+        }
+        if known && let Some(talk) = g.talk.as_ref() {
+            let plays = |npc: &viewer::Npc| -> Vec<String> {
+                let Some((install, catalog)) = install_ref.zip(catalog_ref) else {
+                    return vec![];
+                };
+                bodies
+                    .iter()
+                    .filter_map(|(_, _, _, _, place, placement, _, _)| place.zip(placement))
+                    .find(|(place, placement)| {
+                        place.0 == npc.position && placement.0.fqn == npc.record
+                    })
+                    .and_then(|(_, placement)| catalog.spawned_records(install, &placement.0).ok())
+                    .map(|records| records.into_iter().map(|(name, _)| name).collect())
+                    .unwrap_or_default()
+            };
+            if keep_cast_in_place(&mut g.npcs, &was_out, |npc| is_in_talk(talk, npc, plays)) {
+                *look_after_scene = true;
+            }
         }
         static PHASE_LOG_FILTER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         if let Some(wanted) = PHASE_LOG_FILTER
@@ -649,6 +1001,7 @@ pub(crate) fn sync_phase_visibility(
                     missions_phase,
                     default_visible: true,
                     now_ms,
+                    place: viewer_area::hydra_runner::owners::place_of_unit(*id),
                     ..Default::default()
                 };
                 !swtor_world::phases::resolve_visibility(&input, overlay, rules).visible
@@ -715,6 +1068,7 @@ pub(crate) fn sync_phase_visibility(
                 .enumerate()
                 .map(|(idx, item)| (item.id, idx))
                 .collect();
+            let mut states_now: HashMap<usize, String> = HashMap::new();
             for (entry_idx, entry) in pp.entries.iter().enumerate() {
                 let spawners = pp.spawners_of(entry_idx);
                 let own_state = swtor_world::placeables::rules::object_state(
@@ -736,10 +1090,9 @@ pub(crate) fn sync_phase_visibility(
                     .and_then(|state| entry.meta.usable_in(state));
                 let client_condition_result =
                     install_ref.zip(catalog_ref).and_then(|(inst, cat)| {
-                        viewer_area::area_stream::rig_client_visibility(
+                        viewer_area::area_stream::object_client_visibility(
                             inst,
                             cat,
-                            &entry.meta,
                             spawners,
                             &pctx.cond_ctx,
                             cnd_id_cache,
@@ -774,6 +1127,9 @@ pub(crate) fn sync_phase_visibility(
                     ..Default::default()
                 };
                 let decision = swtor_world::phases::resolve_visibility(&input, overlay, rules);
+                if let Some(state) = &decision.dyn_state {
+                    states_now.insert(entry_idx, state.clone());
+                }
                 // A door standing open lets the player through.
                 let mut open = false;
                 let mut usable = decision.usable
@@ -849,6 +1205,11 @@ pub(crate) fn sync_phase_visibility(
                     });
                 }
             }
+            if pp.states_now != states_now
+                && let Some(pp) = phased_placeables.as_deref_mut()
+            {
+                pp.states_now = states_now;
+            }
         }
 
         if let Some(line) = reported.line(hidden, parked_set.len()) {
@@ -894,7 +1255,7 @@ pub(crate) fn sync_phase_visibility(
         && let Some(pp) = phased_placeables.as_deref()
     {
         for ent in rigs_drawn_by_scene(pp, |record| staged.prop_anchors.contains_key(record)) {
-            *rigs_in_scene = true;
+            *look_after_scene = true;
             if let Ok(mut v) = piece_vis.get_mut(ent)
                 && *v != Visibility::Hidden
             {
@@ -905,7 +1266,9 @@ pub(crate) fn sync_phase_visibility(
 
     // Narrow cutscene freeze: only freeze entities belonging to the active
     // conversation cast (`Talk::npc` and `Talk::speaker_fqns`).
-    *was_talking = g.talk.is_some();
+    // A scene gives its actors back a little after the talk has closed, in the
+    // sight they had before it, so they are looked at once more then.
+    *was_talking = g.talk.is_some() || cutscene.as_ref().is_some_and(|c| !c.saved_npcs.is_empty());
     let cast = g.talk.as_ref().map(|talk| {
         let speaker_len = talk.speaker_fqns.len();
         let reuse = last_cast
@@ -917,7 +1280,7 @@ pub(crate) fn sync_phase_visibility(
         }
         &last_cast.as_ref().expect("just populated").2
     });
-    for (entity, skinned, unit, home, place, hidden_at_spawn, mut shown) in &mut bodies {
+    for (entity, skinned, unit, home, place, _, hidden_at_spawn, mut shown) in &mut bodies {
         // One of several placed copies is told by its record and its place.
         let copy = !lone_copies.is_empty()
             && home.zip(place).is_some_and(|(home, place)| {
@@ -1024,15 +1387,18 @@ pub(crate) fn face_mission_markers(
     };
     let hidden = game.hud_out_of_sight();
     for (quad, mut at, mut shown) in &mut quads {
-        let Some(over) = places.get(quad.over).ok().filter(|_| !hidden) else {
+        let centre = match quad.over {
+            Over::Object(place) => Some(place),
+            Over::Body(body) => places.get(body).ok().map(|body| {
+                let (scale, _, feet) = body.to_scale_rotation_translation();
+                let up = viewer_bodies::fx::NAMEPLATE_HEIGHT + viewer_bodies::fx::ABOVE_NAMEPLATE;
+                feet + Vec3::Y * up * scale.y
+            }),
+        };
+        let Some(centre) = centre.filter(|_| !hidden) else {
             shown.set_if_neq(Visibility::Hidden);
             continue;
         };
-        let (scale, _, feet) = over.to_scale_rotation_translation();
-        let centre = feet
-            + Vec3::Y
-                * (viewer_bodies::fx::NAMEPLATE_HEIGHT + viewer_bodies::fx::ABOVE_NAMEPLATE)
-                * scale.y;
         // Square on to the camera, tilting with it, as SWTOR's billboard
         // particle (`OrientationAxis=XYZ`) does.
         at.set_if_neq(
@@ -1060,6 +1426,8 @@ mod tests {
             phased_out,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         };
         let key = |x| swtor_world::phases::copy_key("spn.test.captive", [x, 0, 0]);
         let none = HashSet::new();
@@ -1070,10 +1438,53 @@ mod tests {
         assert!(hidden_copies(&npcs, &none).is_empty());
     }
 
+    /// The Esseles: using the console ends the step that shows Chief Engineer
+    /// Salen and his people, just as the talk with him opens. A later step
+    /// brings in a second copy of them.
+    #[test]
+    fn a_step_that_changes_in_a_talk_leaves_its_people_in_place() {
+        let person = |record: &str, encounter, x: i32, phased_out| viewer::Npc {
+            name: record.rsplit('.').next().unwrap().into(),
+            record: record.into(),
+            position: [x, 0, 0],
+            conversation: None,
+            screen_name: None,
+            phased_out,
+            vendor_packages: vec![],
+            vendor_repair: false,
+            encounter,
+            stands: None,
+        };
+        // The step has hidden the first group and the passer-by, and shows the
+        // second group.
+        let mut npcs = [
+            person("enc.test.salen_first", Some(1), 0, true),
+            person("enc.test.salen_first", Some(1), 100, true),
+            person("spn.test.passer_by", None, 200, true),
+            person("enc.test.salen_second", Some(2), 300, false),
+            person("spn.test.newcomer", None, 400, false),
+        ];
+        let was_out = [false, false, false, true, true];
+        let salen = |n: &viewer::Npc| [0, 300].contains(&n.position[0]);
+        assert!(keep_cast_in_place(&mut npcs, &was_out, salen));
+        let out = |npcs: &[viewer::Npc]| npcs.iter().map(|n| n.phased_out).collect::<Vec<_>>();
+        assert_eq!(out(&npcs), [false, false, true, true, false]);
+
+        // Somebody the talk uses may still come in when nobody had to stay.
+        let mut npcs = [person("spn.test.newcomer", None, 300, false)];
+        assert!(!keep_cast_in_place(&mut npcs, &[true], salen));
+        assert_eq!(out(&npcs), [false]);
+    }
+
     fn mission(id: u64, class: bool) -> Mission {
         Mission {
             id,
             class_quest: class,
+            marker: if class {
+                MarkerKind::Story
+            } else {
+                MarkerKind::Standard
+            },
             ..Default::default()
         }
     }
@@ -1099,7 +1510,7 @@ mod tests {
         assert_eq!(marker_for(&[talk(1, 2)], &[], at, &log), None);
         assert_eq!(
             marker_for(&[talk(0, 2)], &[], at, &log),
-            Some(Marker::Talk { class: true })
+            Some(Marker::Talk(MarkerKind::Story))
         );
         // Spoken to: the task is done and the marker goes.
         log.add_task(10, 7, 1);
@@ -1119,13 +1530,105 @@ mod tests {
         }
         assert_eq!(
             marker_for(&[talk(1, 1), talk(0, 1)], &[], at, &log),
-            Some(Marker::Talk { class: true })
+            Some(Marker::Talk(MarkerKind::Story))
         );
         assert_eq!(
             marker_for(&[talk(1, 1)], &[], at, &log),
-            Some(Marker::Talk { class: false })
+            Some(Marker::Talk(MarkerKind::Standard))
         );
         assert_eq!(marker_for(&[talk(2, 1)], &[], at, &log), None);
+    }
+
+    #[test]
+    fn a_giver_carries_the_marker_of_what_they_offer() {
+        let side = mission(20, false);
+        let class = mission(10, true);
+        let mut daily = mission(30, false);
+        daily.marker = MarkerKind::Repeatable;
+        let mut secret = mission(40, true);
+        secret.hidden = true;
+        let mut log = sim::quests::Log::default();
+        assert_eq!(offer_marker(&[], &log, 50), None);
+        assert_eq!(offer_marker(&[&secret], &log, 50), None);
+        assert_eq!(
+            offer_marker(&[&side], &log, 1),
+            Some(Marker::Offer(MarkerKind::Standard))
+        );
+        assert_eq!(
+            offer_marker(&[&side, &daily], &log, 1),
+            Some(Marker::Offer(MarkerKind::Repeatable))
+        );
+        assert_eq!(
+            offer_marker(&[&daily, &class, &side], &log, 1),
+            Some(Marker::Offer(MarkerKind::Story))
+        );
+        // Taken, and the offers not worked out again yet.
+        log.take(20);
+        assert_eq!(offer_marker(&[&side], &log, 1), None);
+    }
+
+    #[test]
+    fn a_giver_the_player_is_a_little_too_low_for_is_grey() {
+        let mut high = mission(20, false);
+        high.min_level = Some(10);
+        let low = mission(30, false);
+        let log = sim::quests::Log::default();
+        assert_eq!(offer_marker(&[&high], &log, 6), None);
+        assert_eq!(offer_marker(&[&high], &log, 7), Some(Marker::Later));
+        assert_eq!(
+            offer_marker(&[&high], &log, 10),
+            Some(Marker::Offer(MarkerKind::Standard))
+        );
+        // One that can be taken now wins over one for later.
+        assert_eq!(
+            offer_marker(&[&high, &low], &log, 7),
+            Some(Marker::Offer(MarkerKind::Standard))
+        );
+        assert_eq!(first_open(&[&high, &low], &log, 7).map(|m| m.id), Some(30));
+        assert_eq!(Marker::Later.map_frame(), None);
+    }
+
+    const KINDS: [MarkerKind; 7] = [
+        MarkerKind::Standard,
+        MarkerKind::Story,
+        MarkerKind::Repeatable,
+        MarkerKind::Exploration,
+        MarkerKind::Pvp,
+        MarkerKind::Onboarding,
+        MarkerKind::WorldArc,
+    ];
+
+    #[test]
+    fn every_kind_of_mission_has_pictures_of_its_own() {
+        let mut seen: Vec<Vec<Layer>> = vec![Marker::Later.layers()];
+        for kind in KINDS {
+            for marker in [Marker::Offer(kind), Marker::Talk(kind)] {
+                let layers = marker.layers();
+                assert!(!layers.is_empty());
+                assert!(!seen.contains(&layers), "{marker:?}");
+                seen.push(layers);
+            }
+        }
+    }
+
+    #[test]
+    fn the_install_holds_every_picture() {
+        let Some(install) =
+            tor_vfs::Install::find().and_then(|root| tor_vfs::Install::open(&root).ok())
+        else {
+            return;
+        };
+        for kind in KINDS {
+            for marker in [Marker::Offer(kind), Marker::Talk(kind), Marker::Later] {
+                for layer in marker.layers() {
+                    let bytes = install
+                        .read(&layer.path())
+                        .and_then(Result::ok)
+                        .unwrap_or_else(|| panic!("{}", layer.path()));
+                    viewer::dds::image(&bytes).unwrap();
+                }
+            }
+        }
     }
 
     #[test]
@@ -1139,7 +1642,7 @@ mod tests {
         assert_eq!(marker_for(&[talk(0, 4)], &[talk(0, 4)], at, &log), None);
         assert_eq!(
             marker_for(&[talk(0, 4)], &[], at, &log),
-            Some(Marker::Talk { class: true })
+            Some(Marker::Talk(MarkerKind::Story))
         );
         // "Defeat Devotek" names his spawner to use, but its task has him
         // to kill (by his npc record, not the spawner the marker asks for).

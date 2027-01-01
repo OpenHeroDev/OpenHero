@@ -11,6 +11,7 @@
 //! state are drawn. A visual that is a character specification instead of a
 //! model is posed first ([`rigs`]).
 
+pub mod glow;
 pub mod rigs;
 pub mod rules;
 
@@ -139,8 +140,9 @@ pub struct PlaceableInfo {
     pub use_ability: Option<String>,
     /// The interact ability's id, next to [`Self::use_ability`].
     pub use_ability_id: Option<u64>,
-    /// The hydra script the placeable runs (`plcHydraScript`), read.
-    /// Placeables that share a script share one copy.
+    /// The hydra script the placeable runs, read: the one its spawner gives it
+    /// (`spnHydraScript`) when that answers the player, else its record's own
+    /// (`plcHydraScript`). Placeables that share a script share one copy.
     pub script: Option<Arc<crate::hydra::Script>>,
     /// The elevator package the placeable belongs to (`wnkPackageID`): an
     /// elevator panel's floors ([`swtor_world::elevators`]).
@@ -337,6 +339,18 @@ pub fn spawner_names(spawner: &Spawner) -> Vec<String> {
     names
 }
 
+/// Whether a script has an event that the player starts at its object: using
+/// it, looting it or picking an elevator floor.
+fn answers_the_player(script: &crate::hydra::Script) -> bool {
+    ["On Use", "On Party Gathered", "On Loot"]
+        .iter()
+        .any(|event| script.event_named(event).is_some())
+        || script
+            .events
+            .iter()
+            .any(|e| swtor_world::elevators::floor_of_event(&e.name).is_some())
+}
+
 /// Extracts interactive placeable metadata from area spawners and `plc.` GOM
 /// prototypes (doors, barriers, terminals, consoles, loot chests, mission objects).
 pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Vec<PlaceableInfo> {
@@ -380,14 +394,25 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
                 .and_then(as_text)
                 .is_some_and(|k| k.to_ascii_lowercase().contains("destroy"));
         let use_ability = ability.as_ref().map(|(name, _)| name.clone());
-        let script = match field(fields, swtor_world::catalog::PLACEABLE_PROGRAM) {
-            Some(Value::Ref(id)) => scripts
-                .entry(*id)
+        let mut read_script = |id: u64| {
+            scripts
+                .entry(id)
                 .or_insert_with(|| {
-                    let (name, fields) = source.fields_and_name_by_id(*id).ok()?;
+                    let (name, fields) = source.fields_and_name_by_id(id).ok()?;
                     Some(Arc::new(crate::hydra::read(&name, &fields.fields)))
                 })
-                .clone(),
+                .clone()
+        };
+        // A spawner's script belongs to this one place and stands in for the
+        // record's own, as a door record made for Voss gets the script of the
+        // bunker on Belsavis where that planet places it.
+        let given = swtor_world::catalog::spawner_script_from(source, spawner)
+            .and_then(&mut read_script)
+            .filter(|script| answers_the_player(script));
+        let has_given_script = given.is_some();
+        let script = match field(fields, swtor_world::catalog::PLACEABLE_PROGRAM) {
+            _ if has_given_script => given,
+            Some(Value::Ref(id)) => read_script(*id),
             _ => None,
         };
         let has_on_loot = script
@@ -420,6 +445,7 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
             || has_loot_ability
             || has_loot_package
             || has_on_loot
+            || has_given_script
             || is_door
             || is_barrier
             || category.is_some()
@@ -878,6 +904,8 @@ pub struct PlaceableMeta {
     /// Whether the object's own script changes its state when it is used.
     /// The script is read elsewhere, so [`placeable_meta`] leaves this unset.
     pub script_sets_state: bool,
+    /// When it glows for the player ([`glow`]).
+    pub glow: glow::GlowRules,
 }
 
 impl PlaceableMeta {
@@ -1012,6 +1040,7 @@ pub fn placeable_meta(source: &dyn PrototypeSource, record: &Fields) -> Placeabl
         disturbed_state: non_empty_text(field(record, PLC_DISTURBED_STATE)),
         end_state: non_empty_text(field(record, PLC_END_STATE)),
         rules: rules::read_use_rules(record),
+        glow: glow::GlowRules::read(record, None),
         ..Default::default()
     };
 
@@ -1025,6 +1054,7 @@ pub fn placeable_meta(source: &dyn PrototypeSource, record: &Fields) -> Placeabl
             .or_else(|| meta.disturbed_state.clone())
             .or_else(|| first_state(&dynamic));
         meta.piece_states = piece_states(&dynamic);
+        meta.glow = glow::GlowRules::read(record, Some(&dynamic));
         meta.transitions = rules::read_transitions(&dynamic);
         meta.usable_states = decode_bool_state_map(&dynamic, DYN_USABLE_STATES);
         meta.scannable_states = decode_bool_state_map(&dynamic, DYN_SCANNABLE_STATES);
@@ -1501,6 +1531,52 @@ pub fn placeable_models_with_placements(
     problems.sort();
     problems.dedup();
     (placed, placements, problems)
+}
+
+/// The place of a spawner in whole centimetres, which [`placeable_rooms`] goes
+/// by.
+pub fn room_key(spawner_position: [f32; 3]) -> [i32; 3] {
+    spawner_position.map(|x| (x * 100.0).round() as i32)
+}
+
+/// The lower-case name of the room whose file places each placeable, by
+/// [`room_key`]. A placeable is out of sight together with that room. A spot
+/// that two rooms put a placeable on is left out.
+pub fn placeable_rooms(parsed: &swtor_world::areas::ParsedArea) -> HashMap<[i32; 3], String> {
+    let assets = parsed.area.asset_map();
+    let placed = parsed.rooms.iter().flat_map(|(room, instances)| {
+        let spawners = match instances {
+            Some(Ok(instances)) => {
+                swtor_world::spawners::spawners_in_room_with_assets(&assets, instances)
+            }
+            _ => Vec::new(),
+        };
+        let room = room.to_ascii_lowercase();
+        spawners
+            .into_iter()
+            .filter(|s| s.kind == SpawnerKind::Placeable)
+            .map(move |s| (room_key(s.position), room.clone()))
+    });
+    one_room_each(placed)
+}
+
+/// The room of each spot, without the spots that several rooms use.
+fn one_room_each(placed: impl Iterator<Item = ([i32; 3], String)>) -> HashMap<[i32; 3], String> {
+    let mut rooms: HashMap<[i32; 3], Option<String>> = HashMap::new();
+    for (spot, room) in placed {
+        rooms
+            .entry(spot)
+            .and_modify(|known| {
+                if known.as_ref() != Some(&room) {
+                    *known = None;
+                }
+            })
+            .or_insert(Some(room));
+    }
+    rooms
+        .into_iter()
+        .filter_map(|(spot, room)| Some((spot, room?)))
+        .collect()
 }
 
 /// Every lamp the area's placeable records place, put in the area and in
@@ -2170,6 +2246,113 @@ mod tests {
             position: at,
             rotation: placement_turn([0.0, yaw, 0.0]),
         }
+    }
+
+    #[test]
+    fn a_spot_in_two_rooms_has_no_room_of_its_own() {
+        let door = room_key([11.0, 109.0, -796.0]);
+        let chest = room_key([1.004, 0.0, 0.0]);
+        assert_eq!(chest, [100, 0, 0]);
+        let rooms = one_room_each(
+            [
+                (door, "imp_tech_lower_room"),
+                (door, "imp_tech_lower_room"),
+                (chest, "hall_a"),
+                (chest, "hall_b"),
+                (chest, "hall_a"),
+            ]
+            .into_iter()
+            .map(|(spot, room)| (spot, room.to_string())),
+        );
+        assert_eq!(rooms.get(&door).unwrap(), "imp_tech_lower_room");
+        assert!(!rooms.contains_key(&chest));
+    }
+
+    /// The bridge of the Esseles sees the room of the cruiser and not that of
+    /// the Imperial doors.
+    #[test]
+    fn live_esseles_placeables_have_the_rooms_that_hide_them() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let parsed = swtor_world::areas::ParsedArea::read(&install, "4611686033507370314").unwrap();
+        let rooms = placeable_rooms(&parsed);
+        let at = |room: &str| rooms.values().filter(|r| *r == room).count();
+        assert_eq!(at("space_rep_bridge"), 1);
+        assert!(at("imp_tech_lower_room") > 0);
+        let folder = swtor_world::areas::area_folder("4611686033507370314");
+        let bridge = install
+            .read(&format!("{folder}/rep_command_bridge.dat"))
+            .unwrap()
+            .unwrap();
+        let seen = fmt_swtor::area::read_room_meta(&bridge)
+            .unwrap()
+            .visible_rooms;
+        let lists = |room: &str| seen.iter().any(|name| name.eq_ignore_ascii_case(room));
+        assert!(lists("space_rep_bridge"));
+        assert!(!lists("imp_tech_lower_room"));
+    }
+
+    /// On the Esseles only the spawners name the scripts of the objects that the
+    /// mission uses. Three of its steps teleport the player or open a talk that
+    /// no record of the objects mentions.
+    #[test]
+    fn live_esseles_objects_run_the_scripts_of_their_spawners() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let area = swtor_world::areas::ParsedArea::read(&install, "4611686033507370314").unwrap();
+        let spawners: Vec<Spawner> = swtor_world::spawners::area_spawners_from(&area)
+            .1
+            .into_iter()
+            .filter(|s| s.kind == SpawnerKind::Placeable)
+            .collect();
+        let infos = placeable_infos(&source, &spawners);
+        // Whether the object at `at` does `action` when it is used.
+        let does = |at: [f32; 3], action: &str| {
+            let far = |info: &PlaceableInfo| -> f32 {
+                (0..3).map(|i| (info.position[i] - at[i]).powi(2)).sum()
+            };
+            infos
+                .iter()
+                .filter(|info| far(info) < 1.0)
+                .filter_map(|info| info.script.as_deref())
+                .flat_map(|script| {
+                    // Alone, the player runs both.
+                    let events = ["On Use", "On Party Gathered"];
+                    events.map(|name| script.event_named(name))
+                })
+                .flatten()
+                .flat_map(|event| &event.groups)
+                .flat_map(|group| &group.actions)
+                .any(|a| a.name == action)
+        };
+        // The engineers' console, the bridge's override, the power station and
+        // the door to the hangar open talks.
+        for at in [
+            [-8.5, -59.4, 399.4],
+            [0.0, 0.0, 10.0],
+            [21.4, 114.1, -755.4],
+            [298.9, 166.2, -741.0],
+        ] {
+            assert!(does(at, "Play Conversation"), "{at:?}");
+        }
+        // The tractor beam's console ends a step by itself.
+        assert!(does([299.8, 125.4, -1041.9], "Set Quest State"));
+        // The shuttles take the player to the other ship.
+        let trips = infos
+            .iter()
+            .filter(|i| i.record.ends_with(".object.starfighter"))
+            .filter(|i| does(i.position, "Teleport To"))
+            .count();
+        assert_eq!(trips, 2);
     }
 
     /// Missions name the encounter of the force fields on the Esseles, and not

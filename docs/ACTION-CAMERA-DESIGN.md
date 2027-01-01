@@ -72,6 +72,11 @@ Changing a single rule shows Custom, unless the new combination matches one of t
 - A block covers the front half circle, which is 90 degrees to each side.
 - A block lets 50% of the damage of a weapon attack through.
 - A block lets 65% of the damage of an instant single-target Force or tech attack through. It does nothing against Force and tech attacks with a cast time, against Force and tech area attacks, or against attacks on a patch of ground.
+- A lightsaber that blocks a blaster shot turns the bolt aside. The character plays the deflection that SWTOR's own Jedi and Sith use, which has separate movements for one lightsaber, two lightsabers and a double-bladed lightsaber. The bolt flies to the blade and bounces off it. The bounced bolt hurts nobody, and the block costs the same and lets the same damage through as any other blocked shot.
+- A blocked melee attack plays a movement over the raised guard. An ordinary block plays SWTOR's block, and a Perfect Block plays SWTOR's parry. SWTOR has one clip for both when the attacker stands to the side, so an ordinary block shows that clip at 60% of its strength there. A character without a weapon uses the parries for bare hands.
+- The movement starts so that the weapons meet 0.3 seconds into it, when the attacker's swing lands. The parry that the attack's own script may ask for does not play as well.
+- Blows that arrive close together share one movement, whether they are bolts or melee attacks. A later blow starts the next movement, which blends in over 0.1 seconds.
+- The movement goes down with the guard when the player releases the button, bashes, is stunned or has the guard broken. It never delays any of these.
 - A hit in the first 0.25 seconds of a block is a Perfect Block. It lets 25% through and costs nothing. It also builds 1 point for a class that uses Focus or Rage.
 - The time for a Perfect Block opens at most once a second, so tapping the block button quickly is not better than one well-timed block.
 - The character pays for at most one hit every 0.25 seconds, so a flurry does not empty the bar at once.
@@ -99,6 +104,59 @@ Only the first three rows matter today, because every class with energy, energy 
 - Letting go earlier makes a weaker attack that deals 110% to 145% damage.
 - A full heavy attack restores class resources. It gives 18% of Force, energy or energy cells, or 3 Focus or Rage, or removes 18 heat.
 - Without Free aim, these attacks go to the current target. The game refuses them when there is no target or the target cannot be reached.
+
+### One melee swing per click
+
+The preference "One Melee Swing per Click" is off at first. It changes the basic attack of a character who fights in melee range while the action camera is on.
+
+- In SWTOR one use of the basic attack makes several swings, and every swing deals its damage at once when the attack begins.
+- With the preference on, a click makes the first swing and deals only that swing's damage.
+- Another click within 1.5 seconds makes the next swing. Up to two clicks are remembered while a swing is still going.
+- A click that comes too early for the next attack is remembered for as long as an early ability press is, which the ability queue preference sets. The attack then starts as soon as its cooldown ends.
+- Holding the button makes all the swings, one after another, at the speed of the normal flurry. The swings are 0.32 seconds apart for an attack of three swings. That spacing is the one the animation uses (inferred).
+- Every swing of the attack is made. Some attacks land fewer hits than they have swings, and then the swings that are left over deal no damage. The same happens after a first swing that misses, is blocked, hits nobody or defeats its target.
+- With "Light and heavy attacks" on, holding the first press still charges a heavy attack, and a heavy attack makes all its swings. Holding a later press makes the swings that are left.
+- A later swing misses out on a target that has moved more than 2 metres beyond the attack's range. That distance was chosen by feel.
+- The off-hand weapon strikes with the last swing.
+- A block, a dodge, a cast, a stagger or a stun ends the attack, and so does any other attack.
+
+### Directional melee swings
+
+The preference "Directional Melee Swings" is off at first. It works with lightsabers, dual lightsabers and double-bladed lightsabers, and it does not need "One Melee Swing per Click". The movement keys then choose the animation of each swing of the basic attack. Damage, range and speed stay the same.
+
+The keys work as in KJK, which takes them from Jedi Academy. They are read when a swing starts. The mouse has no part in it. A gamepad's stick works like the keys.
+
+| Held keys | The blade travels |
+| --- | --- |
+| None, W or S | Straight down |
+| D | From left to right |
+| A | From right to left |
+| W and D | From the upper left to the lower right |
+| W and A | From the upper right to the lower left |
+| S and D | From the lower left to the upper right |
+| S and A | From the lower right to the upper left |
+
+- SWTOR's data does not say which way a swing goes. The list of swings was measured from the path of the blade through the clips of the average male body (`crates/viewer_bodies/src/swing_ways.rs`).
+- A heavy attack keeps its own swing.
+- With "One Melee Swing per Click" on, the keys choose only the swings that are clicked. While the button is held, the rest of SWTOR's own flurry follows, and so do the next attacks.
+- SWTOR has no basic swing of the double-bladed lightsaber that rises to the right. OpenHero plays the cut to the lower left backwards instead. The backwards swing starts just after that cut and ends in the ready stance.
+- In SWTOR's own swings with two lightsabers to the right, to the upper right and to the upper left, the two blades go apart or go a short way. OpenHero plays their cuts to the left, to the lower left and to the lower right backwards instead.
+- KJK's special attacks, such as its attack to the back, are not here.
+
+### Swings that hit every enemy
+
+The preference "Swings Hit Every Enemy" (`action_blade_sweep`) is off at first. A melee swing of the player then hurts every enemy that the weapon passes through.
+
+- The viewer follows the drawn weapon through the bodies around it, as it does for the lightsaber cuts (`crates/viewer_fx/src/body_marks.rs`). When the weapon begins to touch a body, it tells the simulation, which decides whether that is a hit.
+- A touched enemy takes what the target takes from the same swing. Every hit rolls to hit and to crit by itself. An attack of three swings can strike the same enemy three times, in the order of its swings.
+- Two blades, or a blade that swings back, strike an enemy once. The least time between two strikes of one attack on the same enemy is three quarters of the time between two swings.
+- The enemy has to be within the attack's range plus 2 metres, and in sight.
+- The weapon deals only damage this way. The off-hand weapon's own damage, stuns and lasting effects still reach only the target.
+- It works with attacks that have one target, including channelled ones. An area attack picks its own targets, and an attack with a cast time lands only after the cast.
+- Without this preference, an attack made with Free aim hurts up to two more enemies in front for 50% of the damage. With it, those two take the full damage.
+- A weapon without a light is followed along the longest side of its model (inferred). Bare fists touch nobody this way.
+- It works with the Lightsaber Marks option off, and only within 25 metres of the camera.
+- Blades that cross in the air do not stop each other.
 
 ### Bash
 

@@ -87,7 +87,11 @@ pub(super) fn plays(cmd: &PlayFx, fx: &ResolvedFx, start: Start, shot: FreeShot)
 
 /// Whether a part of the effect sits on the caster or comes from there.
 pub(super) fn uses_caster(fx: &ResolvedFx) -> bool {
-    let from = |p: &Placement| p.attach == NodeRef::Caster || p.start == NodeRef::Caster;
+    // A part that is attached does not use its start. Many impacts name the
+    // caster as the start of a part that is attached to the target.
+    let from = |p: &Placement| {
+        p.attach == NodeRef::Caster || p.attach == NodeRef::None && p.start == NodeRef::Caster
+    };
     reaches_out(fx)
         || fx.dummies.iter().any(|n| from(&n.place))
         || fx.emitters.iter().any(|n| from(&n.place))
@@ -100,7 +104,7 @@ pub(super) fn uses_caster(fx: &ResolvedFx) -> bool {
 /// Whether an effect goes from the caster to the target, as lightning, a beam
 /// and a thrown object do.
 fn reaches_out(fx: &ResolvedFx) -> bool {
-    !fx.lightning.is_empty() || fx.emitters.iter().any(|e| e.place.mover.is_some())
+    !fx.lightning.is_empty() || fx.emitters.iter().any(|e| e.place.flies())
 }
 
 /// Whether a part of the effect sits on the target.
@@ -334,7 +338,7 @@ impl Landings {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::fx) mod tests {
     use super::*;
     use fmt_swtor::gom::epp::{ProjectileTrajectory, StepCondition};
     use play::{Aim, Intent};
@@ -350,7 +354,7 @@ mod tests {
         surface: true,
     };
 
-    fn effect(from: ActorRole, to: ActorRole, step: usize) -> PlayFx {
+    pub(in crate::fx) fn effect(from: ActorRole, to: ActorRole, step: usize) -> PlayFx {
         let who = |r: ActorRole| match r {
             ActorRole::Target | ActorRole::TargetPrimaryMelee => Some(Who::Target),
             ActorRole::Caster | ActorRole::CasterPrimaryRanged => Some(Who::Caster),
@@ -395,7 +399,7 @@ mod tests {
     }
 
     /// An effect with one part that sits on the target.
-    fn on_the_body() -> ResolvedFx {
+    pub(in crate::fx) fn on_the_body() -> ResolvedFx {
         ResolvedFx {
             dummies: vec![swtor_combat_data::fx::ResolvedDummy {
                 spin: None,
@@ -443,6 +447,15 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_part_on_the_target_does_not_use_the_caster() {
+        let mut fx = on_the_body();
+        fx.dummies[0].place.start = NodeRef::Caster;
+        assert!(!uses_caster(&fx), "an attached part does not use its start");
+        fx.dummies[0].place.attach = NodeRef::None;
+        assert!(uses_caster(&fx), "a free part comes from its start");
     }
 
     #[test]

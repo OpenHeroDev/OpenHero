@@ -341,7 +341,7 @@ fn classify_openhero_package(dir: &Path, manifest: &Manifest) -> (bool, usize) {
     if files_dir.is_dir() {
         count_and_check_files(&files_dir, &mut file_count, &mut all_hot_reloadable);
     }
-    let has_restart_dir = ["records", "looks", "nodes", "data", "saber-parts"]
+    let has_restart_dir = ["records", "looks", "items", "nodes", "data", "saber-parts"]
         .iter()
         .any(|d| dir.join(d).is_dir());
     let live_reloadable = all_hot_reloadable

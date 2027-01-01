@@ -7,12 +7,14 @@
 //! `deleteGUIProfile`, and compares the numbers it gets back ([`answer`]).
 //!
 //! The host keeps which preset is in use ([`InUse`]) and writes it down, so
-//! that the next start begins with it.
+//! that the next start begins with it. A combat style can have a preset of its
+//! own ([`style_presets`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::game::{self, GameData, OptionValue, ProfileOption};
+use crate::style_presets::{self, Choices, SHARED, StyleLayout, Target};
 
 /// The numbers the movie compares the answers with.
 pub(crate) mod answer {
@@ -59,8 +61,11 @@ pub(crate) struct Presets {
     client: Option<PathBuf>,
     /// The one the client used last.
     client_used: Option<String>,
-    /// Where the name of the one in use is written down.
+    /// Where the name of the shared one is written down. Every combat style
+    /// without a preset of its own uses it.
     used: Option<PathBuf>,
+    /// The presets that the player chose for single combat styles.
+    pub(crate) styles: Choices,
 }
 
 impl Presets {
@@ -79,6 +84,7 @@ impl Presets {
                 .and_then(|root| game::discover_profiles(root).1),
             client,
             used: input::settings_dir().map(|dir| dir.join("interface_preset.txt")),
+            styles: Choices::read(input::settings_dir().map(|dir| dir.join(style_presets::FILE))),
         }
     }
 
@@ -93,6 +99,7 @@ impl Presets {
             client: Some(folder.join("client")),
             client_used: None,
             used: Some(folder.join("interface_preset.txt")),
+            styles: Choices::read(Some(folder.join(style_presets::FILE))),
         }
     }
 
@@ -135,15 +142,100 @@ impl Presets {
             .map(|(shown, _)| shown.clone())
             .collect();
         names.extend(self.players());
-        let shown = self
-            .shipped
-            .iter()
-            .find(|(_, file)| file.eq_ignore_ascii_case(used))
-            .map_or(used, |(shown, _)| shown);
+        let shown = self.shown(used);
         let at = names
             .iter()
             .position(|name| name.eq_ignore_ascii_case(shown));
         (names, at.unwrap_or(0))
+    }
+
+    /// The name that the player sees for this preset.
+    fn shown<'a>(&'a self, name: &'a str) -> &'a str {
+        self.shipped
+            .iter()
+            .find(|(_, file)| file.eq_ignore_ascii_case(name))
+            .map_or(name, |(shown, _)| shown)
+    }
+
+    /// The presets chosen for single combat styles, by the names the player
+    /// sees. One that is no longer there is in it too.
+    pub(crate) fn shown_choices(&self) -> BTreeMap<String, String> {
+        self.styles
+            .presets()
+            .iter()
+            .map(|(style, name)| (style.clone(), self.shown(name).to_string()))
+            .collect()
+    }
+
+    /// The name that SWTOR's movie knows this preset by: for its own presets
+    /// that of the file, and for the player's the letters the file has.
+    pub(crate) fn movie_name(&self, name: &str) -> Option<String> {
+        match self.find(name)? {
+            Preset::Shipped(file) => Some(file),
+            Preset::Own(file) | Preset::Client(file) => {
+                Some(file.file_stem()?.to_str()?.to_string())
+            }
+        }
+    }
+
+    /// Whether the preset is there and its file holds options.
+    fn can_be_used(&self, name: &str) -> bool {
+        match self.find(name) {
+            Some(Preset::Shipped(_)) => true,
+            Some(Preset::Own(file) | Preset::Client(file)) => {
+                std::fs::read_to_string(file).is_ok_and(|xml| !game::parse_profile(&xml).is_empty())
+            }
+            None => false,
+        }
+    }
+
+    /// The preset that this combat style shows: the one the player chose for
+    /// it, or the shared one. The shared one also stands in for a preset that
+    /// was deleted, renamed or damaged, and the player's choice stays written
+    /// down for when it is back.
+    pub(crate) fn of_style(&self, style: &str) -> Target {
+        let own = self
+            .styles
+            .preset(style)
+            .filter(|name| self.can_be_used(name))
+            .and_then(|name| self.movie_name(name));
+        match own {
+            Some(name) => Target {
+                slot: style.to_string(),
+                name,
+            },
+            None => {
+                let name = self.to_start_with();
+                Target {
+                    slot: SHARED.to_string(),
+                    name: self.movie_name(&name).unwrap_or(name),
+                }
+            }
+        }
+    }
+
+    /// The player chose this preset while playing this style, in the editor for
+    /// example. It becomes the style's own if the style had one of its own or
+    /// has a default of its own. Otherwise it becomes the shared one. Returns
+    /// which of the two it is.
+    pub(crate) fn choose_by_hand(&mut self, style: &StyleLayout, name: &str) -> String {
+        let own = !style.key.is_empty()
+            && (style.has_default() || self.styles.preset(&style.key).is_some());
+        if own {
+            self.styles.choose(&style.key, Some(name));
+            style.key.clone()
+        } else {
+            self.choose_shared(name);
+            SHARED.to_string()
+        }
+    }
+
+    /// The styles without a preset of their own use this one from now on.
+    pub(crate) fn choose_shared(&mut self, name: &str) {
+        if self.written().as_deref() != Some(name) {
+            self.styles.note_scale(SHARED, None);
+        }
+        self.note_used(name);
     }
 
     /// The preset of this name. One that SWTOR ships comes first, as in SWTOR.
@@ -201,16 +293,28 @@ impl Presets {
             .unwrap_or_default()
     }
 
-    /// The preset to start with: the one that was in use last. If that was
-    /// never written down, it is the one the player saved last, and without any
-    /// the one the SWTOR client used last.
-    pub(crate) fn to_start_with(&self) -> String {
-        let written = self
-            .used
+    /// The name of the shared preset, as it was written down last.
+    fn written(&self) -> Option<String> {
+        self.used
             .as_ref()
             .and_then(|file| std::fs::read_to_string(file).ok())
             .map(|text| text.trim().to_string())
-            .filter(|name| !name.is_empty());
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Writes down which preset the shared one is, if that never was. A name
+    /// that is written down stays, also when its preset is missing.
+    pub(crate) fn note_start(&self, name: &str) {
+        if self.written().is_none() {
+            self.note_used(name);
+        }
+    }
+
+    /// The shared preset to start with: the one that was in use last. If that was
+    /// never written down, it is the one the player saved last, and without any
+    /// the one the SWTOR client used last.
+    pub(crate) fn to_start_with(&self) -> String {
+        let written = self.written();
         let newest = || {
             presets_in(&self.own)
                 .into_iter()
@@ -228,8 +332,8 @@ impl Presets {
             .unwrap_or_else(|| DEFAULT.to_string())
     }
 
-    /// Writes down which one is in use.
-    pub(crate) fn note_used(&self, name: &str) {
+    /// Writes down which one is the shared preset.
+    fn note_used(&self, name: &str) {
         let Some(file) = &self.used else {
             return;
         };
@@ -289,6 +393,15 @@ pub(crate) fn typed(options: &Options) -> Vec<ProfileOption> {
             },
         })
         .collect()
+}
+
+/// A value as [`Options`] has it.
+pub(crate) fn text_of(value: &OptionValue) -> String {
+    match value {
+        OptionValue::Bool(on) => on.to_string(),
+        OptionValue::Number(number) => format!("{number}"),
+        OptionValue::Text(text) => text.clone(),
+    }
 }
 
 /// The folder where OpenHero saves the player's presets.
@@ -382,6 +495,10 @@ pub(crate) enum Step {
     Load(String),
     /// It gives up what was changed since the preset was saved or loaded.
     Back,
+    /// It wants the combat style's own default preset.
+    StyleDefault,
+    /// The combat style's own preset was deleted while it was in use.
+    OwnIsGone,
 }
 
 /// The preset choices for the host, and the HUD scale when the preset or the
@@ -393,6 +510,17 @@ pub struct PresetNews {
     /// Which of them is in use.
     pub used: usize,
     pub scale: Option<f64>,
+    /// Which of them the combat styles without a preset of their own use.
+    pub shared: usize,
+    /// The presets that the player chose for single combat styles, by
+    /// [`StyleLayout::key`]. A name that is not in `names` is a preset that is
+    /// missing.
+    pub of_styles: BTreeMap<String, String>,
+    /// The combat style that the interface shows now has a preset of its own
+    /// and uses it.
+    pub own: bool,
+    /// The preset in use has the first two quickbars switched off.
+    pub main_bars_off: bool,
 }
 
 #[cfg(test)]
@@ -485,6 +613,93 @@ mod tests {
         presets.note_used("Older");
         presets.delete("Older");
         assert_eq!(presets.to_start_with(), DEFAULT, "it is gone");
+    }
+
+    const XML: &str = r#"<GUIProfile Version="5"><QuickBar1><scale Type="3" Value="1" /></QuickBar1></GUIProfile>"#;
+
+    /// A style, with a default preset of its own or without.
+    fn style(key: &str, default: bool) -> StyleLayout {
+        let option = ProfileOption {
+            bucket: "QuickBar1".into(),
+            option: "enabled".into(),
+            value: OptionValue::Bool(false),
+        };
+        StyleLayout {
+            key: key.into(),
+            default_name: String::new(),
+            layout: if default { vec![option] } else { Vec::new() },
+        }
+    }
+
+    fn shows(presets: &Presets, key: &str) -> (String, String) {
+        let Target { slot, name } = presets.of_style(key);
+        (slot, name)
+    }
+
+    #[test]
+    fn each_style_has_its_own_choice_and_the_others_share_one() {
+        let at = folder("styles");
+        let mut presets = Presets::in_folder(&at);
+        let shared = |name: &str| (SHARED.to_string(), name.to_string());
+        assert_eq!(shows(&presets, "classic"), shared(DEFAULT));
+        for name in ["One", "Two", "Three"] {
+            presets.save(name, XML).unwrap();
+        }
+        // Without a choice, all styles go on sharing one preset.
+        assert_eq!(
+            presets.choose_by_hand(&style("classic", false), "One"),
+            SHARED
+        );
+        for key in ["classic", "action", "tactical"] {
+            assert_eq!(shows(&presets, key), shared("One"));
+        }
+        // A style with a default of its own gets what is chosen in it.
+        let tactical = style("tactical", true);
+        assert_eq!(presets.choose_by_hand(&tactical, "Two"), "tactical");
+        assert_eq!(
+            shows(&presets, "tactical"),
+            ("tactical".into(), "Two".into())
+        );
+        assert_eq!(shows(&presets, "action"), shared("One"));
+        // So does one that has a preset of its own already.
+        presets.styles.choose("action", Some("Retro Interface"));
+        assert_eq!(shows(&presets, "action"), ("action".into(), "retro".into()));
+        presets.choose_by_hand(&style("action", false), "three");
+        assert_eq!(shows(&presets, "action"), ("action".into(), "Three".into()));
+        assert_eq!(shows(&presets, "classic"), shared("One"));
+        // The next start reads the same.
+        let again = Presets::in_folder(&at);
+        for key in ["classic", "action", "tactical"] {
+            assert_eq!(shows(&again, key), shows(&presets, key));
+        }
+    }
+
+    #[test]
+    fn a_missing_preset_is_stood_in_for_and_stays_chosen() {
+        let at = folder("missing");
+        let mut presets = Presets::in_folder(&at);
+        for name in ["Shared", "Mine"] {
+            presets.save(name, XML).unwrap();
+        }
+        presets.choose_shared("Shared");
+        presets.styles.choose("action", Some("Mine"));
+        let file = at.join("own").join("Mine.xml");
+        let away = at.join("own").join("Renamed.xml");
+        std::fs::rename(&file, &away).unwrap();
+        assert_eq!(shows(&presets, "action").1, "Shared");
+        let again = Presets::in_folder(&at);
+        assert_eq!(again.shown_choices()["action"], "Mine");
+        std::fs::rename(&away, &file).unwrap();
+        assert_eq!(shows(&again, "action"), ("action".into(), "Mine".into()));
+        // A file without options would show no interface at all.
+        std::fs::write(&file, "no preset").unwrap();
+        assert_eq!(shows(&again, "action").1, "Shared");
+
+        // The name of a shared preset that is missing stays written down too.
+        presets.delete("Shared");
+        assert_eq!(shows(&presets, "classic").1, DEFAULT);
+        presets.note_start(DEFAULT);
+        assert_eq!(presets.written().as_deref(), Some("Shared"));
     }
 
     #[test]

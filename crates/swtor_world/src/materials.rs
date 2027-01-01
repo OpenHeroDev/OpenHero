@@ -677,6 +677,12 @@ pub const PROP_MAX_SIDE: u32 = dds::MAX_SIDE;
 /// prop's. Shared with the `tor` command.
 pub const HEAD_MAX_SIDE: u32 = crate::appearance::HEAD_MAX_SIDE;
 
+/// The largest side of a `HighQualityCharacter` map that is asked for at
+/// [`HEAD_MAX_SIDE`]. These characters (Valkorion, Arcann) keep the head, the
+/// hands and all the clothes on one map, and the face covers about a fifth of
+/// its width. At a head's cap the face would have some 200 texels across.
+pub const WHOLE_BODY_MAX_SIDE: u32 = 2048;
+
 /// The largest side a sky's texture is decoded at. One map is stretched over
 /// a large part of the view, so a prop's 512 texels show as blotches.
 pub const SKY_MAX_SIDE: u32 = 2048;
@@ -984,6 +990,15 @@ impl ShaderKind {
                 | ShaderKind::AtlasBody
                 | ShaderKind::AtlasHead
                 | ShaderKind::HighQualityCharacter
+        )
+    }
+
+    /// Whether the shader cuts its holes out by the rotation map itself and
+    /// keeps another number in the diffuse's alpha.
+    pub fn tests_own_opacity(self) -> bool {
+        matches!(
+            self,
+            ShaderKind::AtlasBody | ShaderKind::AtlasHead | ShaderKind::HighQualityCharacter
         )
     }
 }
@@ -1688,6 +1703,17 @@ impl Library {
         } else {
             ShaderKind::Other
         };
+        // Everything from here on is decoded at the whole body's cap. The normal
+        // map above, the roughness and the glow keep the cap that was asked for.
+        let asked_side = max_side;
+        let whole_body = shader == ShaderKind::HighQualityCharacter;
+        let max_side = if whole_body && asked_side == HEAD_MAX_SIDE {
+            WHOLE_BODY_MAX_SIDE
+        } else {
+            asked_side
+        };
+        // At that size the maps stay compressed for the GPU.
+        let whole_body_gpu = self.prefer_gpu_textures && whole_body && recolour.is_none();
         // The world shaders that sample the raw gloss map themselves.
         let env_blend = material.is(&["UberEnvBlend"]);
         let world_gloss = env_blend
@@ -1699,7 +1725,8 @@ impl Library {
         let vegetation_high_quality = material.is(&["VegetationHighQuality"]);
         // A waterfall reads its packed rotation map in the shader.
         let normal = normal.filter(|_| shader != ShaderKind::Waterfall);
-        let use_gpu_rotation = self.prefer_gpu_textures && shader == ShaderKind::Eye;
+        let use_gpu_rotation =
+            (self.prefer_gpu_textures && shader == ShaderKind::Eye) || whole_body_gpu;
         let raw_rotation_gpu = if all && use_gpu_rotation {
             rotation.and_then(|packed| self.raw_gpu(files, &mat::full_path(packed), Some(max_side)))
         } else {
@@ -1718,7 +1745,11 @@ impl Library {
         .flatten();
         // Glass always takes its opacity from the rotation map. A waterfall
         // and `UberScrolling` take theirs from their moving layers.
-        let own_opacity = matches!(shader, ShaderKind::Waterfall | ShaderKind::UberScrolling);
+        // The whole-body shaders test the rotation map themselves. They keep
+        // another number in the diffuse's alpha (the reflection's weight, or
+        // the normal's Y), so the cut-out must not replace it.
+        let own_opacity = matches!(shader, ShaderKind::Waterfall | ShaderKind::UberScrolling)
+            || (shader.tests_own_opacity() && !look.blended);
         let opacity_path = ((look.cut.is_some() || look.blended || shader == ShaderKind::Glass)
             && !own_opacity)
             .then(|| rotation.map(mat::full_path))
@@ -1739,17 +1770,18 @@ impl Library {
             && opacity_path.is_none()
             && !needs_emissive_mask
             && (gpu_hue_shader || (shader == ShaderKind::Eye && recolour.is_none()));
-        let needs_cpu_diffuse = if gpu_char_passthrough {
-            false
-        } else {
-            // A head's cap is a character's: skin and face paint go into the
-            // decoded pixels. The sky's larger cap has nothing to paint.
-            max_side == HEAD_MAX_SIDE
-                || recolour.is_some()
-                || opacity_path.is_some()
-                || needs_emissive_mask
-                || shader.is_character()
-        };
+        let needs_cpu_diffuse =
+            if gpu_char_passthrough || (whole_body_gpu && opacity_path.is_none()) {
+                false
+            } else {
+                // A head's cap is a character's: skin and face paint go into the
+                // decoded pixels. The sky's larger cap has nothing to paint.
+                max_side == HEAD_MAX_SIDE
+                    || recolour.is_some()
+                    || opacity_path.is_some()
+                    || needs_emissive_mask
+                    || shader.is_character()
+            };
         let diffuse_path = material.diffuse().map(mat::full_path);
         let mut diffuse_gpu = if self.prefer_gpu_textures && !needs_cpu_diffuse {
             diffuse_path
@@ -1784,20 +1816,21 @@ impl Library {
         let world_gloss_gpu = self.prefer_gpu_textures
             && (world_gloss || vegetation_high_quality)
             && recolour.is_none();
-        let mut gloss_gpu = if all && (gpu_char_passthrough || world_gloss_gpu) {
+        let mut gloss_gpu = if all && (gpu_char_passthrough || world_gloss_gpu || whole_body_gpu) {
             material
                 .texture("GlossMap")
                 .and_then(|g| self.raw_gpu(files, &mat::full_path(g), Some(max_side)))
         } else {
             None
         };
-        let mut roughness = if gloss_gpu.is_none() {
+        // The whole-body shader reads its metallic strength from this map.
+        let mut roughness = if gloss_gpu.is_none() || whole_body_gpu {
             all.then(|| {
                 material.texture("GlossMap").and_then(|gloss| {
                     self.roughness(
                         files,
                         &mat::full_path(gloss),
-                        max_side,
+                        asked_side,
                         uses_reflection,
                         effective_reflection,
                     )
@@ -1963,10 +1996,13 @@ impl Library {
             } else if material.uses_emissive() {
                 // The glow is the diffuse's own colour, which glass drops
                 // from the map it draws.
-                let glowing = if shader == ShaderKind::Glass {
+                // A diffuse left compressed is decoded for the glow alone.
+                let compressed = diffuse.is_none() && diffuse_gpu.is_some();
+                let glow_side = if compressed { asked_side } else { max_side };
+                let glowing = if shader == ShaderKind::Glass || compressed {
                     diffuse_path
                         .as_deref()
-                        .and_then(|path| self.raw(files, path, max_side))
+                        .and_then(|path| self.raw(files, path, glow_side))
                 } else {
                     diffuse.clone()
                 };
@@ -1976,7 +2012,7 @@ impl Library {
                         diffuse,
                         &mat::full_path(diff_name),
                         &mat::full_path(packed),
-                        max_side,
+                        glow_side,
                     ),
                     _ => None,
                 }
@@ -2216,7 +2252,7 @@ impl Library {
             takes_skin,
             skin_palette,
             path: path.to_string(),
-            cap: max_side,
+            cap: asked_side,
             shader,
             character,
             diffuse,

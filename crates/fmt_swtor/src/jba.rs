@@ -644,6 +644,21 @@ fn read_names(file: &[u8], start: usize) -> Result<Vec<String>, ReadError> {
 }
 
 impl Jba {
+    /// Turns the clip around: it starts at frame `from` and goes back to its
+    /// first frame. The character's own motion through the world is dropped.
+    pub fn play_backwards(&mut self, from: usize) {
+        let from = from.min(self.frames.saturating_sub(1));
+        for bone in &mut self.bones {
+            bone.rotations.truncate(from + 1);
+            bone.rotations.reverse();
+            bone.translations.truncate(from + 1);
+            bone.translations.reverse();
+        }
+        self.frames = from + 1;
+        self.length = from as f32 / self.fps.max(1.0);
+        self.root_motion = RootMotion::default();
+    }
+
     /// Names unnamed bones from the skeleton's own order (the 64-bit
     /// client's files, by report, keep the order but not the names). A
     /// bone past the list's end stays unnamed.

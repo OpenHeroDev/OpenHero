@@ -26,7 +26,7 @@ use viewer::state::{AreaMaterials, CutsceneState, SharedInstall};
 use viewer::{Game, PLAYER, Walk, to_bevy};
 use viewer_bodies::driven::{self, Asks, ClipBank, Driven};
 use viewer_bodies::{AreaLook, Body, SkinnedBody};
-use viewer_fx::body_marks::{BodyMarks, mark_bodies, note_strikes};
+use viewer_fx::body_marks::{BodyMarks, hit_swept, mark_bodies, note_strikes};
 use viewer_fx::fx;
 
 const SABER: &str = "/resources/art/dynamic/weapon/model/saber_high01_a01_v01.gr2";
@@ -236,7 +236,9 @@ fn stage(
             (
                 (viewer_bodies::bind_skins, fx::mirror_body_ids)
                     .before(TransformSystems::Propagate),
-                mark_bodies.after(TransformSystems::Propagate),
+                (mark_bodies, hit_swept)
+                    .chain()
+                    .after(TransformSystems::Propagate),
             ),
         );
 
@@ -508,7 +510,7 @@ fn swing(s: &mut Stage, id: AbilityId, name: &str) -> bool {
 
 /// One foe is attacked and three others stand around the Knight. The sim hits
 /// only the first, and the blade cuts each of the others exactly when it
-/// passes through them.
+/// passes through them. With the rule for it, whoever is cut is also hurt.
 #[test]
 #[ignore = "needs the SWTOR install"]
 fn a_swing_cuts_the_others_it_passes_through() {
@@ -543,6 +545,7 @@ fn a_swing_cuts_the_others_it_passes_through() {
         "a drawn blade alone cuts nobody"
     );
     let mut others = 0;
+    s.app.world_mut().resource_mut::<Game>().world.rules.sweep = true;
     for ability in [
         "abl.jedi_knight.slash",
         "abl.jedi_knight.blade_storm",
@@ -566,7 +569,27 @@ fn a_swing_cuts_the_others_it_passes_through() {
         eprintln!("  cuts by body: {on:?}");
         assert!(!on.contains_key(&PLAYER.0), "nobody cuts themselves");
         assert!(!on.contains_key(&83), "the far one is not touched");
-        others += on.keys().filter(|id| (80..83).contains(*id)).count();
+        let cut: Vec<u32> = on.keys().copied().filter(|id| *id != FOE.0).collect();
+        others += cut.len();
+        // The sim was told of the same ones, and each of them is struck.
+        let mut game = s.app.world_mut().resource_mut::<Game>();
+        let told = std::mem::take(&mut game.queued);
+        let mut struck = std::collections::BTreeSet::new();
+        for intent in told {
+            game.world.step(&[(PLAYER, intent)]);
+            struck.extend(game.world.events.iter().filter_map(|e| match e {
+                sim::Event::Hit { on, .. } => Some(on.0),
+                // The swing reached them too, and they turned it away.
+                sim::Event::Blocked { on, .. }
+                | sim::Event::Defended { on, .. }
+                | sim::Event::Avoided { on, .. } => {
+                    eprintln!("  {} turned the swing away", on.0);
+                    Some(on.0)
+                }
+                _ => None,
+            }));
+        }
+        assert_eq!(struck.into_iter().collect::<Vec<_>>(), cut, "{ability}");
         for _ in 0..60 {
             s.app.update();
         }

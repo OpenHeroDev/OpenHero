@@ -1599,6 +1599,69 @@ fn action_bool(arg: &str, default: bool) -> bool {
     }
 }
 
+/// How a scene draws its holograms while they are Force ghosts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GhostLook {
+    /// The colour of the glow around the body, from 0 to 1.
+    pub hue: [f32; 3],
+    /// How much of the body's own colour shows.
+    pub blend: f32,
+    /// The highest opacity of the body.
+    pub transparency: f32,
+    /// The width of the glow's blur.
+    pub blur: f32,
+    /// How many samples the blur takes.
+    pub samples: u32,
+}
+
+impl GhostLook {
+    /// The look a `Change Hologram Mode` action asks for. `None` is the
+    /// projector's look, which every other argument brings back. `previous` is
+    /// the ghost look the scene asked for last.
+    fn of(action: &TimelineAction, previous: Option<Self>) -> Option<Self> {
+        let light = Self {
+            hue: [0.3294, 0.5, 1.0],
+            blend: 0.35,
+            transparency: 0.8,
+            blur: 7.0,
+            samples: 31,
+        };
+        match action.arg.trim().to_ascii_uppercase().as_str() {
+            "FORCE GHOST(LIGHT)" => Some(light),
+            "FORCE GHOST(NEUTRAL)" => Some(Self {
+                hue: [0.4706; 3],
+                blend: 0.5,
+                transparency: 0.5,
+                ..light
+            }),
+            "FORCE GHOST(DARK)" => Some(Self {
+                hue: [0.4706, 0.1098, 0.0471],
+                blend: 0.3,
+                transparency: 0.75,
+                ..light
+            }),
+            "FORCE GHOST(MANUAL)" => {
+                let number = |key: &str, default: f32| action.param_f32(key).unwrap_or(default);
+                let colour =
+                    |key: &str, default: f32| action.param_f32(key).map_or(default, |v| v / 255.0);
+                Some(Self {
+                    hue: [
+                        colour("Red", light.hue[0]),
+                        colour("Green", light.hue[1]),
+                        colour("Blue", light.hue[2]),
+                    ],
+                    blend: number("ForceGhostBlend", light.blend),
+                    transparency: number("Transparency", light.transparency),
+                    blur: number("GaussianSigma", light.blur),
+                    samples: number("KernelSample", light.samples as f32).clamp(1.0, 31.0) as u32,
+                })
+            }
+            "FORCE GHOST(PREVIOUS)" => Some(previous.unwrap_or(light)),
+            _ => None,
+        }
+    }
+}
+
 /// One event produced by [`Director`] as a cutscene timeline runs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CutsceneEvent {
@@ -1669,6 +1732,12 @@ pub enum CutsceneEvent {
         enabled: bool,
         /// Drawn as a Force ghost rather than a projector hologram.
         ghost: bool,
+    },
+    /// The scene's holograms, which are `actors` now, change their look
+    /// (`Change Hologram Mode`). It makes nobody a hologram.
+    HologramLook {
+        ghost: Option<GhostLook>,
+        actors: Vec<ActorTarget>,
     },
     /// A Wwise sound event to start (`Play SFX`, `Play SFX From Camera`,
     /// `Start Looping Sound`) or, with `stop`, to stop (`Stop Looping Sound`).
@@ -1917,6 +1986,14 @@ pub struct Director {
     /// is scaled (`bfa,0.1,...`, the small figure over a holocom) takes
     /// the mark's size.
     pub holograms: Vec<ActorTarget>,
+    /// Those of [`Self::holograms`] whose holocall role is a Force ghost's.
+    /// Their voices sound as they are.
+    pub force_ghosts: Vec<ActorTarget>,
+    /// How the scene draws its holograms now. `None` is the projector's look.
+    pub ghost_look: Option<GhostLook>,
+    /// The last ghost look of the scene, which `Force Ghost(Previous)` takes
+    /// up again.
+    last_ghost_look: Option<GhostLook>,
     /// The record each stage group's NPC ids name (`npc.…`), so a group's
     /// default marks reach every actor it lists, not only the speaker.
     pub group_npcs: HashMap<u64, String>,
@@ -2005,6 +2082,9 @@ pub struct Director {
     /// the viewer measures them on the live bodies.
     pub player_head_height: Option<f32>,
     pub npc_head_height: Option<f32>,
+    /// The same of the other cast members, by record. The speakers of a scene
+    /// differ in size and body type, and one may sit while another stands.
+    pub cast_head_heights: HashMap<String, f32>,
     /// How far below each head bone an over-the-shoulder shot's offsets are
     /// measured from, in metres. The table says its offsets start at the
     /// head bone, but with the measured head bones that camera stood at head
@@ -2343,6 +2423,11 @@ impl Director {
     fn head_height(&self, target: &ActorTarget) -> f32 {
         match target {
             ActorTarget::Player => self.player_head_height,
+            ActorTarget::CastNpc(name) => self
+                .cast_head_heights
+                .get(name)
+                .copied()
+                .or(self.npc_head_height),
             _ => self.npc_head_height,
         }
         .unwrap_or(DEFAULT_HEAD_HEIGHT)
@@ -2435,6 +2520,9 @@ impl Director {
             cast_names: Arc::new(cast_names(cast.iter().map(|(_, record)| record))),
             holocall: None,
             holograms: Vec::new(),
+            force_ghosts: Vec::new(),
+            ghost_look: None,
+            last_ghost_look: None,
             group_npcs: HashMap::new(),
             speaker_names: HashMap::new(),
             unnamed_lead: None,
@@ -2477,6 +2565,7 @@ impl Director {
             overlays: crate::overlays::OverlayTable::default(),
             player_head_height: None,
             npc_head_height: None,
+            cast_head_heights: HashMap::new(),
             camera_anchor_drop: 0.0,
             ots_side_scale: 1.0,
         }
@@ -2708,7 +2797,7 @@ impl Director {
                     events.push(CutsceneEvent::HologramMode {
                         target: h.caller.clone(),
                         enabled: true,
-                        ghost: false,
+                        ghost: self.ghost_look.is_some(),
                     });
                     if (scale - 1.0).abs() > 1e-3 {
                         events.push(CutsceneEvent::ScaleActor {
@@ -2784,17 +2873,22 @@ impl Director {
                         primary_placed = true;
                         self.npc_pose = pose;
                     }
-                    // Its holocall role says how it is seen: in person, as
-                    // a projected hologram at the role's size, or as a
-                    // Force ghost.
+                    // Its holocall role says whether it is seen in person or
+                    // as a hologram at the role's size. Whether the scene's
+                    // holograms look like Force ghosts is up to its
+                    // `Change Hologram Mode` actions, also for that role.
                     let role = group.holocall_role(*npc);
                     let hologram = role.is_some_and(fmt_swtor::cnv::is_hologram_role);
                     events.push(CutsceneEvent::HologramMode {
                         target: target.clone(),
                         enabled: hologram,
-                        ghost: role.is_some_and(fmt_swtor::cnv::is_force_ghost_role),
+                        ghost: self.ghost_look.is_some(),
                     });
                     self.set_hologram(&target, hologram);
+                    self.force_ghosts.retain(|t| *t != target);
+                    if role.is_some_and(fmt_swtor::cnv::is_force_ghost_role) {
+                        self.force_ghosts.push(target.clone());
+                    }
                     if let ActorTarget::CastNpc(name) = &target {
                         self.cast_poses.insert(name.clone(), pose);
                     }
@@ -3745,15 +3839,12 @@ impl Director {
                 })
             }
             "Change Hologram Mode" => {
-                let target = self.resolve_target(action.actor);
-                let enabled = action
-                    .flag
-                    .unwrap_or_else(|| action_bool(&action.arg, true));
-                self.set_hologram(&target, enabled);
-                Some(CutsceneEvent::HologramMode {
-                    target,
-                    enabled,
-                    ghost: false,
+                // The action names an actor, but the game ignores it.
+                self.ghost_look = GhostLook::of(action, self.last_ghost_look);
+                self.last_ghost_look = self.ghost_look.or(self.last_ghost_look);
+                Some(CutsceneEvent::HologramLook {
+                    ghost: self.ghost_look,
+                    actors: self.holograms.clone(),
                 })
             }
             "Set CSS Enabled" => {
@@ -5583,9 +5674,11 @@ mod tests {
                         },
                         TimelineAction {
                             kind: "Change Hologram Mode".into(),
-                            arg: "true".into(),
+                            arg: "Force Ghost(Manual)".into(),
                             actor: ACTOR_SPEAKER,
-                            params: String::new(),
+                            params: "Red=0;Green=255;ForceGhostBlend=0.18;Transparency=0.60;\
+                                     GaussianSigma=7.00;KernelSample=1.00;"
+                                .into(),
                             flag: None,
                         },
                     ],
@@ -5607,6 +5700,8 @@ mod tests {
             None,
         );
         leads(&mut dir, 1);
+        let caller = ActorTarget::CastNpc("npc.test.caller".into());
+        dir.set_hologram(&caller, true);
         let events = dir.enter_node(&Conversation::default(), &node, "jedi_knight", false);
         assert!(events.iter().any(|e| matches!(
             e,
@@ -5631,14 +5726,41 @@ mod tests {
             e,
             CutsceneEvent::CameraShake { preset, .. } if preset == "shake_light_50"
         )));
-        assert!(events.iter().any(|e| matches!(
-            e,
-            CutsceneEvent::HologramMode {
-                target: ActorTarget::PrimaryNpc,
-                enabled: true,
-                ghost: false,
-            }
-        )));
+        // The action changes the look of those who are holograms, and the
+        // actor it names stays as it is.
+        let look = GhostLook {
+            hue: [0.0, 1.0, 1.0],
+            blend: 0.18,
+            transparency: 0.6,
+            blur: 7.0,
+            samples: 1,
+        };
+        assert!(events.contains(&CutsceneEvent::HologramLook {
+            ghost: Some(look),
+            actors: vec![caller.clone()],
+        }));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CutsceneEvent::HologramMode { .. }))
+        );
+        assert_eq!(dir.holograms, [caller]);
+    }
+
+    #[test]
+    fn a_hologram_mode_without_a_ghost_brings_the_projector_look_back() {
+        let look = |arg: &str| GhostLook::of(&act("Change Hologram Mode", arg, 0, "Red=0;"), None);
+        assert_eq!(look("Force Ghost(Dark)").unwrap().transparency, 0.75);
+        // Only the manual look reads the parameters.
+        assert_eq!(look("Force Ghost(Light)").unwrap().hue[0], 0.3294);
+        assert_eq!(look("Force Ghost(Manual)").unwrap().hue[0], 0.0);
+        assert_eq!(look("Hologram"), None);
+        assert_eq!(look(""), None);
+        // This one takes up the look from before, or the light one.
+        let again = act("Change Hologram Mode", "Force Ghost(Previous)", 0, "");
+        let dark = look("Force Ghost(Dark)");
+        assert_eq!(GhostLook::of(&again, dark), dark);
+        assert_eq!(GhostLook::of(&again, None), look("Force Ghost(Light)"));
     }
 
     fn act(kind: &str, arg: &str, actor: i64, params: &str) -> TimelineAction {
@@ -6740,6 +6862,49 @@ mod tests {
             assert!(in_frame(&dir.shot.unwrap(), at(x)), "speaker {id}");
             assert!(!in_frame(&dir.shot.unwrap(), at(-x)), "speaker {id}");
         }
+    }
+
+    #[test]
+    fn an_automatic_shot_is_as_high_as_its_own_subjects_head() {
+        let mut dir = director_on("stg.none", Stage::default());
+        dir.npc_head_height = Some(1.8);
+        // The camera table's numbers for a close-up.
+        dir.camera_table = Some(crate::camera_table::CameraTable {
+            shots: HashMap::from([(
+                "CU".to_string(),
+                crate::camera_table::ShotRule {
+                    fov: Some(23.5),
+                    position: Some([0.025, -0.001, 0.1]),
+                    target: Some([-0.006, 0.001, 0.0]),
+                    ..Default::default()
+                },
+            )]),
+        });
+        let at = |x| ActorPose {
+            position: [x, 0.0, 3.0],
+            facing: [0.0, 0.0, -1.0],
+        };
+        for (id, name, head) in [
+            (20, "npc.a.short", Some(1.2)),
+            (21, "npc.a.tall", Some(2.3)),
+            (22, "npc.a.unseen", None),
+        ] {
+            dir.speaker_names.insert(id, name.into());
+            dir.standing.insert(name.into(), at(6.0));
+            if let Some(head) = head {
+                dir.cast_head_heights.insert(name.into(), head);
+            }
+        }
+        let c = Conversation::default();
+        let mut eye = |id: u64| {
+            let close = act("Set Camera", "auto.CLOSE_UP", ACTOR_SPEAKER, "");
+            let node = one_node(id as i64, Some(id), vec![close]);
+            dir.enter_node(&c, &node, "jedi_knight", false);
+            dir.shot.unwrap().eye[1]
+        };
+        let (short, tall, unseen) = (eye(20), eye(21), eye(22));
+        // Nobody has measured the third one, who gets the main NPC's height.
+        assert!(short < unseen && unseen < tall, "{short} {unseen} {tall}");
     }
 
     #[test]

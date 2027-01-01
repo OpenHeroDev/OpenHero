@@ -8,8 +8,9 @@
 //! Nobody is hurt, and the scene stops as long as the character really fights.
 //!
 //! The scripts of spawners also do much else, such as opening encounters and
-//! changing missions. OpenHero runs only the groups that do nothing but stage a
-//! scene (see [`runs`]). Each character has its own timers and targets.
+//! changing missions. Only the groups that do nothing but stage a scene play
+//! here (see [`runs`]), and the script runner has the others. Each character has
+//! its own timers and targets.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,7 @@ use swtor_world::catalog::PrototypeCatalog;
 use swtor_world::clipset::Weapon;
 use viewer::{Game, PLAYER, Walk};
 use viewer_area::hydra_runner::conditions::{next_weight_unit, pick_weighted};
+use viewer_area::hydra_runner::owners::{self, stages_a_scene as runs};
 use viewer_bodies::driven::{self, Ask, Asks, Wait};
 use viewer_bodies::fx::{FxCue, FxCues, HitPart, set_ability_scripts};
 
@@ -49,28 +51,6 @@ fn is(action: &Action, name: &str) -> bool {
 
 fn plays(action: &Action) -> bool {
     !action.ignored && is(action, "Play Appearance")
-}
-
-/// Whether a group does nothing but stage a scene. It only looks at whether
-/// somebody fights, and all of its commands are known here.
-fn runs(group: &Group) -> bool {
-    let known = |a: &Action| {
-        [
-            "Set Target",
-            "Play Appearance",
-            "Set Callback Timer",
-            "Wait",
-        ]
-        .iter()
-        .any(|name| is(a, name))
-            || is(a, "Clear Actions")
-    };
-    group.actions.iter().filter(|a| !a.ignored).all(known)
-        && group
-            .conditions
-            .iter()
-            .filter(|c| !c.ignored)
-            .all(|c| c.op.trim().eq_ignore_ascii_case("Is In Combat"))
 }
 
 /// A script that stages a scene, with the placed objects its words name.
@@ -509,6 +489,12 @@ pub fn play_shows(
     let Some(player) = game.world.unit(PLAYER).map(|u| viewer::to_bevy(u.position)) else {
         return;
     };
+    // A timer that another group of a script set can lead back to the scene.
+    for who in owners::take_scene_timers() {
+        if let Some(part) = shows.parts.get_mut(&who) {
+            part.timers.push(part.now);
+        }
+    }
     for (me, id) in ledger.shows() {
         let mut part = shows.parts.remove(&me).unwrap_or_default();
         play_part(

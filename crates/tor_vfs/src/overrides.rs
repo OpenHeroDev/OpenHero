@@ -282,7 +282,7 @@ fn walk(
             } else if at_root
                 && matches!(
                     p.file_name().and_then(|n| n.to_str()),
-                    Some("records" | "looks")
+                    Some("records" | "looks" | "items")
                 )
             {
                 // An addon's own folders, read by `overlay`, not files it
@@ -324,11 +324,12 @@ mod tests {
     fn a_bare_records_or_looks_folder_is_not_a_game_file() {
         let d = crate::tests::tempdir::Dir::new();
         let root = d.0.join("override");
-        for dir in ["looks", "records", "resources/art/looks"] {
+        for dir in ["looks", "records", "items", "resources/art/looks"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         std::fs::write(root.join("looks/x.txt"), "body bfn\n").unwrap();
         std::fs::write(root.join("records/y.txt"), "record abl.one\n").unwrap();
+        std::fs::write(root.join("items/z.txt"), "item a\n").unwrap();
         std::fs::write(root.join("resources/art/looks/z.dds"), b"dds").unwrap();
         std::fs::write(root.join("loose.dds"), b"dds").unwrap();
         assert_eq!(

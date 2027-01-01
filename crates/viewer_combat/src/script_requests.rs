@@ -6,7 +6,10 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use viewer_area::hydra_runner::{actors::target_matches, script_items, travel_requests};
+use viewer_area::hydra_runner::{
+    actors::{record_of, target_matches},
+    owners, script_items, travel_requests,
+};
 
 use super::*;
 use crate::loot_tables::{Foe, FoeKind, LootConfig, LootTables, PlayerGear, Rng};
@@ -26,9 +29,32 @@ pub fn take_return() -> bool {
     RETURN.swap(false, Ordering::Relaxed)
 }
 
+/// The character without a unit that a script means by `target`.
+fn npc_named<'a>(g: &'a Game, target: &str) -> Option<&'a viewer::Npc> {
+    let (record, place) = owners::record_and_place(target);
+    g.npcs.iter().find(|n| match place {
+        Some(place) => n.position == place && n.record.eq_ignore_ascii_case(record),
+        None => target_matches(&n.record, target) || target_matches(&n.name, target),
+    })
+}
+
+/// The unit of the one placed character that `target` names. `None` when
+/// `target` names no single character, and `Some(None)` when that one has no
+/// unit.
+pub(crate) fn unit_of_one(target: &str) -> Option<Option<EntityId>> {
+    viewer_area::hydra_runner::actors::is_one_character(target)
+        .then(|| owners::owner(target).and_then(|owner| owner.unit))
+}
+
 /// The living enemies a script means by `target`: a spawner, an encounter or
 /// an NPC record.
 fn enemies_named(g: &Game, target: &str) -> Vec<EntityId> {
+    if let Some(one) = unit_of_one(target) {
+        return one
+            .filter(|id| g.world.unit(*id).is_some_and(|u| u.alive()))
+            .into_iter()
+            .collect();
+    }
     g.world
         .units
         .iter()
@@ -289,7 +315,10 @@ fn queue_to_arm(
     }
 }
 
-fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityId>, Option<Vec3>) {
+pub(crate) fn resolve_hydra_actor_entity(
+    g: &Game,
+    target: Option<&str>,
+) -> (Option<EntityId>, Option<Vec3>) {
     let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) else {
         return (
             Some(PLAYER),
@@ -305,6 +334,14 @@ fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityI
             g.world.unit(PLAYER).map(|u| to_bevy(u.position)),
         );
     }
+    if let Some(one) = unit_of_one(t) {
+        // One who cannot fight has a place and no unit.
+        let at = match one {
+            Some(id) => g.world.unit(id).map(|u| u.position),
+            None => npc_named(g, t).map(|npc| npc.stands_at()),
+        };
+        return (one, at.map(to_bevy));
+    }
     for (&id, (spn, enc)) in &g.foe_spawners {
         let rec = g.foe_records.get(&id).map(String::as_str).unwrap_or("");
         if viewer_area::hydra_runner::actors::target_matches(spn, t)
@@ -316,11 +353,8 @@ fn resolve_hydra_actor_entity(g: &Game, target: Option<&str>) -> (Option<EntityI
             return (Some(id), g.world.unit(id).map(|u| to_bevy(u.position)));
         }
     }
-    if let Some(npc) = g.npcs.iter().find(|n| {
-        viewer_area::hydra_runner::actors::target_matches(&n.record, t)
-            || viewer_area::hydra_runner::actors::target_matches(&n.name, t)
-    }) {
-        return (None, Some(to_bevy(npc.position)));
+    if let Some(npc) = npc_named(g, t) {
+        return (None, Some(to_bevy(npc.stands_at())));
     }
     if let Some(item) = g.interactables.iter().find(|i| {
         viewer_area::hydra_runner::actors::target_matches(&i.record, t)
@@ -500,14 +534,11 @@ pub fn consume_hydra_commands(
             }) {
                 return true;
             }
-            if let Some(npc) = game.npcs.iter().find(|n| {
-                viewer_area::hydra_runner::actors::target_matches(&n.record, t)
-                    || viewer_area::hydra_runner::actors::target_matches(&n.name, t)
-            }) {
+            if let Some(npc) = npc_named(game, t) {
                 if npc.phased_out {
                     return true;
                 }
-                let npc_pos = to_bevy(npc.position);
+                let npc_pos = to_bevy(npc.stands_at());
                 if area_npcs
                     .iter()
                     .filter(|(_, tr, _)| tr.translation.distance_squared(npc_pos) <= 1.0)
@@ -587,6 +618,18 @@ pub fn consume_hydra_commands(
                     owner: None,
                 });
             }
+            AudioCommand::PlayTransmission { line, speaker } => {
+                let Some((conversation, tag)) = viewer_talk::background::ambient_line(&line) else {
+                    continue;
+                };
+                let (unit, _) = resolve_hydra_actor_entity(&game, speaker.as_deref());
+                viewer_talk::background::ask(viewer_talk::background::SpeechAsk {
+                    conversation: conversation.to_string(),
+                    opening: viewer_talk::background::Opening::Transmission(tag),
+                    unit: unit.filter(|id| *id != PLAYER),
+                    target: speaker.map(|s| record_of(&s).to_string()),
+                });
+            }
             AudioCommand::PlayAmbient {
                 ambient,
                 target,
@@ -604,7 +647,7 @@ pub fn consume_hydra_commands(
                         conversation: conversation.to_string(),
                         opening: viewer_talk::background::Opening::Tag(tag),
                         unit: ent_id,
-                        target,
+                        target: target.map(|t| record_of(&t).to_string()),
                     });
                 } else if !is_actor_phased_or_hidden(&game, target.as_deref(), ent_id) {
                     fx_sounds.0.push(viewer_bodies::fx::AttenuatedSoundEvent {
@@ -766,6 +809,7 @@ pub fn consume_hydra_commands(
             WorldCommand::SetAttackWave { encounter, wave } => {
                 if let Ok(wave_num) = wave.trim().parse::<i64>() {
                     let mut updated = 0usize;
+                    let one = unit_of_one(&encounter);
                     let Game {
                         world,
                         foe_spawners,
@@ -780,10 +824,17 @@ pub fn consume_hydra_commands(
                             post.map(|(s, _)| s.as_str()),
                             foe_records.get(&u.id).map(String::as_str),
                         ];
-                        let matches = encounter.is_empty()
-                            || names.into_iter().flatten().any(|name| {
-                                viewer_area::hydra_runner::actors::target_matches(name, &encounter)
-                            });
+                        let matches = match one {
+                            Some(one) => one == Some(u.id),
+                            None => {
+                                encounter.is_empty()
+                                    || names.into_iter().flatten().any(|name| {
+                                        viewer_area::hydra_runner::actors::target_matches(
+                                            name, &encounter,
+                                        )
+                                    })
+                            }
+                        };
                         if matches && let Some(b) = &mut u.brain {
                             b.active_wave = Some(wave_num);
                             updated += 1;
@@ -825,7 +876,12 @@ pub fn consume_hydra_commands(
                     && let Some(pe) = pending_enemies.as_deref_mut()
                 {
                     let mut promoted = false;
+                    let place = owners::record_and_place(wanted).1;
                     if let Some(idx) = pe.dormant.iter().position(|(_, spn, names)| {
+                        if let Some(place) = place {
+                            return area_stream::move_points::NpcPlace::of(spn).0 == place
+                                && target_matches(&spn.fqn, wanted);
+                        }
                         viewer_area::hydra_runner::actors::target_matches(&spn.fqn, wanted)
                             || names.iter().any(|n| {
                                 !n.is_empty()
@@ -836,17 +892,9 @@ pub fn consume_hydra_commands(
                         queue_to_arm(pe, ent, spn, is_hostile, faction_id);
                         promoted = true;
                     }
-                    let named = game
-                        .npcs
-                        .iter()
-                        .find(|n| {
-                            viewer_area::hydra_runner::actors::target_matches(&n.record, wanted)
-                                || viewer_area::hydra_runner::actors::target_matches(
-                                    &n.name, wanted,
-                                )
-                        })
+                    let named = npc_named(&game, wanted)
                         .filter(|_| !promoted)
-                        .map(|n| (n.name.clone(), n.record.clone(), to_bevy(n.position)));
+                        .map(|n| (n.name.clone(), n.record.clone(), to_bevy(n.stands_at())));
                     if let Some((name, record, npc_pos)) = named {
                         // Their own body if it is there, and the nearest one
                         // if not. An enemy may have walked over to the post.

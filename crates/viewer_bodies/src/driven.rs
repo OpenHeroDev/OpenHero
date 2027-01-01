@@ -15,6 +15,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use fmt_swtor::jba::Jba;
 use play::EntityId;
+use play::repeat::Asked;
 use play::rotation::ability;
 use swtor_physics::driver::{ActionClip, Driver, Motion, Pose, Request, Sets};
 use swtor_world::clipset::{Role, Stance, Weapon};
@@ -136,13 +137,52 @@ pub struct ClipFacts {
     pub events: Vec<(u32, f32)>,
 }
 
+/// How long a clip that plays backwards at least blends in, in seconds. This is
+/// OpenHero's own number.
+const BACKWARDS_BLEND_IN: f32 = 0.14;
+
+/// The file behind a clip's name, and for a clip that plays backwards the
+/// frame it starts at: `cb_swing@back9` is `cb_swing` from its frame 9 to its
+/// first one.
+fn backwards(name: &str) -> (&str, Option<usize>) {
+    match name.split_once("@back") {
+        Some((file, from)) => (file, from.parse().ok()),
+        None => (name, None),
+    }
+}
+
 impl ClipFacts {
+    /// The facts of the same clip played backwards from `start` seconds. The
+    /// blow lands when the clip comes back to it. The other notes, such as the
+    /// swing's sound, keep their distance from the blow, so they stay in order.
+    fn backwards(mut self, start: f32) -> Self {
+        let length = start.clamp(0.001, self.length);
+        let strike = self.strike.filter(|at| *at <= length);
+        let moved = strike.map_or(0.0, |at| (length - at) - at);
+        for (_, at) in &mut self.events {
+            *at = (*at + moved).clamp(0.0, length);
+        }
+        ClipFacts {
+            length,
+            strike: strike.map(|at| length - at),
+            fires: shots_of(&self.events),
+            events: self.events,
+        }
+    }
+
     /// Reads the length from the clip's header and the events from its
     /// folder's clip library.
-    fn read(install: &tor_vfs::Install, path: &str) -> Option<Self> {
+    fn read(install: &tor_vfs::Install, path: &str, back: Option<usize>) -> Option<Self> {
         let bytes = install.read(path)?.ok()?;
         let length = read_jba_length_from_bytes(&bytes)?;
-        Some(Self::with_library(install, path, length))
+        let facts = Self::with_library(install, path, length);
+        Some(match back {
+            Some(from) => {
+                let fps = fmt_swtor::jba::read(&bytes).ok()?.fps;
+                facts.backwards(from as f32 / fps.max(1.0))
+            }
+            None => facts,
+        })
     }
 
     pub(crate) fn with_library(install: &tor_vfs::Install, path: &str, length: f32) -> Self {
@@ -393,7 +433,8 @@ impl ClipBank {
             return None;
         }
         self.folder_clips(install, folder);
-        let Some(path) = self.paths.get(folder).and_then(|m| m.get(name)).cloned() else {
+        let (file, back) = backwards(name);
+        let Some(path) = self.paths.get(folder).and_then(|m| m.get(file)).cloned() else {
             // Cache negative lookup immediately so missing clips never re-scan.
             self.clips
                 .entry(folder.to_string())
@@ -406,12 +447,12 @@ impl ClipBank {
         if let Some(shared_install) = self.install.as_ref().cloned() {
             let skel = skeleton.clone();
             let task = bevy::tasks::AsyncComputeTaskPool::get()
-                .spawn(async move { load_clip_from_install(&shared_install, &path, &skel) });
+                .spawn(async move { load_clip_from_install(&shared_install, &path, &skel, back) });
             self.in_flight.insert(key, task);
             return None;
         }
         let started = std::time::Instant::now();
-        let loaded = load_clip_from_install(install, &path, skeleton);
+        let loaded = load_clip_from_install(install, &path, skeleton, back);
         if loaded.is_none() {
             eprintln!("driver: clip {folder}/{name} could not be loaded");
         }
@@ -443,11 +484,12 @@ impl ClipBank {
             return hit.clone();
         }
         self.folder_clips(install, folder);
+        let (file, back) = backwards(name);
         let facts = self
             .paths
             .get(folder)
-            .and_then(|m| m.get(name))
-            .and_then(|path| ClipFacts::read(install, path))
+            .and_then(|m| m.get(file))
+            .and_then(|path| ClipFacts::read(install, path, back))
             .map(Arc::new);
         self.facts
             .entry(folder.to_string())
@@ -685,6 +727,7 @@ fn load_clip_from_install(
     install: &tor_vfs::Install,
     path: &str,
     skeleton: &fmt_swtor::gr2::Model,
+    back: Option<usize>,
 ) -> Option<Arc<Loaded>> {
     let bytes = match install.read(path) {
         Some(Ok(bytes)) => bytes,
@@ -698,12 +741,17 @@ fn load_clip_from_install(
     }
     let bones = viewer::model::match_bones(skeleton, &clip);
     swtor_world::retarget::fit_to(&mut clip, skeleton, &bones);
+    let mut facts = ClipFacts::with_library(install, path, clip.length);
+    if let Some(from) = back {
+        facts = facts.backwards(from as f32 / clip.fps.max(1.0));
+        clip.play_backwards(from);
+    }
     let ClipFacts {
         strike,
         fires,
         events,
         ..
-    } = ClipFacts::with_library(install, path, clip.length);
+    } = facts;
     bones.iter().any(Option::is_some).then(|| {
         Arc::new(Loaded {
             clip,
@@ -825,12 +873,19 @@ pub enum Ask {
     SetCover(bool),
     /// Enters or exits stealth posture.
     SetStealth(bool),
-    /// Upper-body block/parry reaction on `Event::Blocked`. It follows the
+    /// The reaction on the raised guard to `Event::Blocked`. It follows the
     /// block rule.
     BlockReaction {
         by: EntityId,
         ability: play::AbilityId,
         perfect: bool,
+    },
+    /// The weapons are about to meet in a blocked melee blow. They are followed
+    /// from now on ([`take_block_contacts`]), and no body moves for it.
+    BlockContact {
+        by: EntityId,
+        perfect: bool,
+        reels: bool,
     },
     /// Timed 500 ms Roll Dodge. It follows the dodge rule.
     RollDodge { dir: [i32; 2], duration_secs: f32 },
@@ -849,6 +904,29 @@ pub use swtor_physics::driver::{HIT_DELAY, Wait};
 /// The fight's asks this frame, by body, each with how long it waits.
 #[derive(Resource, Default)]
 pub struct Asks(pub Vec<(EntityId, Ask, Wait<EntityId>)>);
+
+impl Asks {
+    /// Lets the answer to a blocked melee blow wait for the weapons to meet. That
+    /// is the clash, and after a Perfect Block also the short stop of both bodies
+    /// and the stagger of the attacker. Whoever shows the contact asks for these
+    /// ([`BlockContact::answers`]).
+    pub fn wait_for_contact(&mut self, by: EntityId, on: EntityId, perfect: bool) {
+        let mut reels = false;
+        self.0.retain(|(who, ask, wait)| {
+            if !perfect || *wait != Wait::Strike(by) {
+                return true;
+            }
+            let staggers = *who == by && matches!(ask, Ask::Stagger);
+            reels |= staggers;
+            !staggers && !matches!(ask, Ask::Hitstop(_))
+        });
+        self.0.push((
+            on,
+            Ask::BlockContact { by, perfect, reels },
+            Wait::Before(by, CONTACT_EARLY_SECS),
+        ));
+    }
+}
 
 /// An attachment anchor on a weapon hilt (such as `fx_saber`) that drives
 /// the weapon's `.fxspec` (such as `all_lightsaber_dynamic`) on draw and stow.
@@ -1036,6 +1114,11 @@ fn script_clip(
     clip.looped = choice.looped && activating;
     clip.blend_in = choice.blend_in;
     clip.blend_out = choice.blend_out;
+    // It starts far from the stance, where its cut ended.
+    if backwards(&clip.clip).1.is_some() {
+        let least = clip.blend_in.unwrap_or(0.0).max(BACKWARDS_BLEND_IN);
+        clip.blend_in = Some(least);
+    }
     clip
 }
 
@@ -1131,6 +1214,74 @@ pub fn take_script_actions() -> Vec<ScriptAction> {
     std::mem::take(&mut *SCRIPT_ACTIONS.lock().unwrap())
 }
 
+/// How long before a blocked blow lands its weapons are followed, in seconds.
+pub const CONTACT_EARLY_SECS: f32 = 0.15;
+
+/// A blocked melee blow whose weapons are about to meet, or have met.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockContact {
+    /// Who blocks.
+    pub on: EntityId,
+    /// Who strikes.
+    pub by: EntityId,
+    pub perfect: bool,
+    /// Whether the attacker staggers from it.
+    pub reels: bool,
+    /// Where the weapons met, when they came near each other.
+    pub at: Option<Vec3>,
+}
+
+impl BlockContact {
+    /// What the contact asks of the two bodies.
+    pub fn answers(&self, asks: &mut Asks) {
+        if !self.reels {
+            return;
+        }
+        let now = Wait::Seconds(0.0);
+        let stop = Ask::Hitstop(crate::action_anim::HITSTOP_DURATION_SECS);
+        asks.0.extend([
+            (self.on, stop, now),
+            (self.by, stop, now),
+            (self.by, Ask::Stagger, now),
+        ]);
+    }
+}
+
+/// The blocked blows whose weapons are about to meet.
+static BLOCK_CONTACTS: std::sync::Mutex<Vec<BlockContact>> = std::sync::Mutex::new(Vec::new());
+/// The blocked blows whose weapons have met since somebody last looked.
+static BLADES_MET: std::sync::Mutex<Vec<BlockContact>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes the blocked blows among the asks that are due.
+pub(crate) fn note_block_contacts(asked: &[(EntityId, Ask)]) {
+    let contacts = asked.iter().filter_map(|(on, ask)| match *ask {
+        Ask::BlockContact { by, perfect, reels } => Some(BlockContact {
+            on: *on,
+            by,
+            perfect,
+            reels,
+            at: None,
+        }),
+        _ => None,
+    });
+    BLOCK_CONTACTS.lock().unwrap().extend(contacts);
+}
+
+/// Takes the blocked blows whose weapons are about to meet.
+pub fn take_block_contacts() -> Vec<BlockContact> {
+    std::mem::take(&mut *BLOCK_CONTACTS.lock().unwrap())
+}
+
+/// Notes that the weapons of a blocked blow have met.
+pub fn note_blades_met(contact: BlockContact) {
+    BLADES_MET.lock().unwrap().push(contact);
+}
+
+/// Takes the blocked blows whose weapons have met since the last call.
+pub fn take_blades_met() -> Vec<BlockContact> {
+    std::mem::take(&mut *BLADES_MET.lock().unwrap())
+}
+
 /// An action an appearance script asked the target to play: a defence
 /// (`Parry`, `Deflect`, `Dodge`), a damage overlay (`OverlayDamage`,
 /// `OverlayCritDamage`) or any other action the script names for the
@@ -1196,6 +1347,18 @@ fn is_defensive_reaction(action: &str) -> bool {
         || lower.contains("dodge")
 }
 
+/// Whether a reaction of this name plays on a raised guard.
+fn plays_on_guard(action: &str) -> bool {
+    ["Deflect", "Parry", "Block"]
+        .iter()
+        .any(|a| action.eq_ignore_ascii_case(a))
+}
+
+/// How long after a blocked blow the script of the attack does not add its own
+/// parry, in seconds. The scripts ask for it when the attack starts or when its
+/// swing lands (OpenHero's own).
+const SCRIPT_PARRY_SECS: f32 = 1.0;
+
 /// Asks a target's body to play a script's target action.
 pub fn push_target_action(action: TargetAction) {
     TARGET_ACTIONS.lock().unwrap().push(action);
@@ -1242,6 +1405,66 @@ static FLURRY_RANDOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// Sets whether a flurry's swings come in a random order.
 pub fn set_flurry_random(on: bool) {
     FLURRY_RANDOM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The player's attack whose later swings wait to be asked for.
+struct PlayerSwings {
+    ability: play::AbilityId,
+    /// How many swings the attack has.
+    blows: u32,
+    /// How the player asked for each swing that has not played yet.
+    asked: std::collections::VecDeque<Asked>,
+}
+
+static PLAYER_SWINGS: std::sync::Mutex<Option<PlayerSwings>> = std::sync::Mutex::new(None);
+
+/// Says whether the player's attack that starts now plays one swing at a time,
+/// and how many swings it has.
+pub fn wait_for_player_swings(attack: Option<(play::AbilityId, u32)>) {
+    *PLAYER_SWINGS.lock().unwrap() = attack.map(|(ability, blows)| PlayerSwings {
+        ability,
+        blows,
+        asked: Default::default(),
+    });
+}
+
+/// The sim made the next swing of the player's attack.
+pub fn allow_player_swing(ability: play::AbilityId, asked: Asked) {
+    if let Some(swings) = PLAYER_SWINGS.lock().unwrap().as_mut()
+        && swings.ability == ability
+    {
+        swings.asked.push_back(asked);
+    }
+}
+
+/// Whether the next swing of an attack can play.
+enum NextSwing {
+    /// It plays by itself.
+    Free,
+    /// The player asked for it.
+    Asked(Asked),
+    /// It waits for the player.
+    Waits,
+}
+
+/// Takes the next swing of the player's `ability`.
+fn take_player_swing(ability: play::AbilityId) -> NextSwing {
+    match PLAYER_SWINGS.lock().unwrap().as_mut() {
+        Some(swings) if swings.ability == ability => swings
+            .asked
+            .pop_front()
+            .map_or(NextSwing::Waits, NextSwing::Asked),
+        _ => NextSwing::Free,
+    }
+}
+
+/// How many swings the player's `ability` has, when they wait to be asked for.
+fn player_swings_of(ability: play::AbilityId) -> Option<u32> {
+    let swings = PLAYER_SWINGS.lock().unwrap();
+    swings
+        .as_ref()
+        .filter(|s| s.ability == ability)
+        .map(|s| s.blows)
 }
 
 /// The `ChainCounter` value of each blow of a flurry of `blows` blows, in
@@ -1843,6 +2066,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_perfect_block_answers_the_swing_when_it_lands() {
+        let (on, by) = (EntityId(1), EntityId(2));
+        let events = [
+            sim::Event::Blocked {
+                by,
+                on,
+                ability: play::AbilityId(10),
+                amount: 0,
+                perfect: true,
+            },
+            sim::Event::Staggered {
+                who: by,
+                until: 900,
+            },
+            sim::Event::Staggered {
+                who: on,
+                until: 900,
+            },
+        ];
+        let mut asks = Asks::default();
+        asks_from_events(&events, &mut asks);
+        let wait = |who, of: fn(&Ask) -> bool| {
+            let found = asks.0.iter().find(|(w, ask, _)| *w == who && of(ask));
+            found.expect("the ask").2
+        };
+        let stagger = |ask: &Ask| matches!(ask, Ask::Stagger);
+        assert_eq!(wait(by, stagger), Wait::Strike(by));
+        assert_eq!(wait(on, stagger), Wait::Seconds(0.0));
+        let stop = |ask: &Ask| matches!(ask, Ask::Hitstop(_));
+        assert_eq!(wait(on, stop), Wait::Strike(by));
+
+        // The contact takes these over, and leaves the stagger of somebody else.
+        asks.wait_for_contact(by, on, true);
+        let count =
+            |asks: &Asks, of: fn(&Ask) -> bool| asks.0.iter().filter(|(_, ask, _)| of(ask)).count();
+        assert_eq!((count(&asks, stop), count(&asks, stagger)), (0, 1));
+        let reels = |ask: &Ask| matches!(ask, Ask::BlockContact { reels: true, .. });
+        assert_eq!(count(&asks, reels), 1);
+        let mut answers = Asks::default();
+        BlockContact {
+            on,
+            by,
+            perfect: true,
+            reels: true,
+            at: None,
+        }
+        .answers(&mut answers);
+        assert_eq!((count(&answers, stop), count(&answers, stagger)), (2, 1));
+    }
+
+    #[test]
     fn network_attack_states_play_the_stock_attack() {
         for name in [
             "Attack",
@@ -2136,6 +2410,11 @@ pub struct Driven {
     id: u32,
     /// The basic attack variant played last, so the next one differs.
     last_variant: Option<String>,
+    /// The reaction clip played last over the guard, so the next one differs.
+    last_guard_reaction: Option<String>,
+    /// The attacks this body has just blocked, and the seconds left in which
+    /// their scripts' own parry is not played as well.
+    blocked: Vec<(EntityId, play::AbilityId, f32)>,
     /// The last line `OPENHERO_DRIVER_LOG=1` printed for this body.
     logged: Option<String>,
     /// When the blow of the last ability's clip lands, in seconds from the
@@ -2383,6 +2662,8 @@ impl Driven {
             seed,
             id: seed,
             last_variant: None,
+            last_guard_reaction: None,
+            blocked: Vec::new(),
             logged: None,
             strike: None,
             fires: Vec::new(),
@@ -2439,6 +2720,8 @@ impl Driven {
             seed,
             id: seed,
             last_variant: None,
+            last_guard_reaction: None,
+            blocked: Vec::new(),
             logged: None,
             strike: None,
             fires: Vec::new(),
@@ -2634,33 +2917,9 @@ impl Driven {
                 Ask::Stagger => Request::Stagger,
                 Ask::SetCover(on) => Request::SetCover(on),
                 Ask::SetStealth(on) => Request::SetStealth(on),
-                Ask::BlockReaction {
-                    by,
-                    ability,
-                    perfect,
-                } => {
-                    if self.action.rules().block {
-                        let action_name = if perfect { "Parry" } else { "OverlayBlock" };
-                        let ta = TargetAction {
-                            who: EntityId(self.id),
-                            by,
-                            ability,
-                            action: action_name.to_string(),
-                            overlay: true,
-                        };
-                        let bearing = self.target_bearing.unwrap_or(0.0);
-                        if self.react(&ta, bearing, bank, install, set).is_none()
-                            && let Some(clip) = crate::action_anim::find_guard_clip(
-                                &present,
-                                &self.sets,
-                                self.driver.weapon,
-                            )
-                        {
-                            self.overlay = Some((clip, 0.0, 0.25));
-                        }
-                    }
-                    return;
-                }
+                // It needs the attacker's side, so `animate_skinned_bodies` gives
+                // it to [`Self::turn_bolt`] or [`Self::block_hit`].
+                Ask::BlockReaction { .. } | Ask::BlockContact { .. } => return,
                 Ask::RollDodge { dir, duration_secs } => {
                     let roll_dir = self
                         .roll_dir
@@ -2720,6 +2979,7 @@ impl Driven {
                             self.ability_action = Some((id, action));
                             p
                         });
+                    let way = self.swing_along_keys(id, None, &mut lengths);
                     // Legacy: an action that names a state of the animation
                     // network, such as the NPC flurry's `Attack`, has no clip
                     // OpenHero can read yet, so it plays the weapon's stock
@@ -2743,14 +3003,17 @@ impl Driven {
                         });
                     match (picked, stock) {
                         (Some((choice, length)), _) => {
-                            let (name, length) = vary(
-                                choice.clip.clone(),
-                                length,
-                                &present,
-                                &mut lengths,
-                                &mut self.seed,
-                                &mut self.last_variant,
-                            );
+                            let (name, length) = match way {
+                                Some(along) => along,
+                                None => vary(
+                                    choice.clip.clone(),
+                                    length,
+                                    &present,
+                                    &mut lengths,
+                                    &mut self.seed,
+                                    &mut self.last_variant,
+                                ),
+                            };
                             chosen = Some(name.clone());
                             let clip =
                                 script_clip(&choice, name, length, creature, self.activating);
@@ -2982,8 +3245,9 @@ impl Driven {
             next_in: spacing,
             spacing,
         });
-        if first != 1 {
-            self.play_blow(first, false, bank, install, set);
+        // A swing along the movement keys already plays.
+        if first != 1 && !self.swings_along_keys(hit.ability) {
+            self.play_blow(first, false, None, bank, install, set);
         }
     }
 
@@ -2999,6 +3263,20 @@ impl Driven {
             self.flurry = None;
             return;
         }
+        // A flurry begins with its first hit. Swings that wait for the player
+        // are also made when nothing is hit.
+        if self.id == viewer::PLAYER.0
+            && !self.flurry_started
+            && let Some(ability) = self.ability_action.as_ref().map(|(ability, _)| *ability)
+            && let Some(blows) = player_swings_of(ability)
+        {
+            let hit = FlurryHit {
+                who: viewer::PLAYER,
+                ability,
+                blows,
+            };
+            self.start_flurry(&hit, bank, install, set);
+        }
         let Some(f) = self.flurry.as_mut() else {
             return;
         };
@@ -3010,21 +3288,67 @@ impl Driven {
             self.flurry = None;
             return;
         }
+        let mut asked = None;
+        if self.id == viewer::PLAYER.0 {
+            match take_player_swing(f.ability) {
+                NextSwing::Free => {}
+                NextSwing::Asked(how) => asked = Some(how),
+                NextSwing::Waits => {
+                    f.next_in = 0.0;
+                    return;
+                }
+            }
+        }
         let chain = f.left.remove(0);
         f.next_in += f.spacing;
         let done = f.left.is_empty();
-        self.play_blow(chain, true, bank, install, set);
+        self.play_blow(chain, true, asked, bank, install, set);
         if done {
             self.flurry = None;
         }
     }
 
+    /// Whether the player's movement keys choose the swings of `ability`.
+    fn swings_along_keys(&self, ability: play::AbilityId) -> bool {
+        self.id == viewer::PLAYER.0 && crate::swing_ways::of(ability, None).is_some()
+    }
+
+    /// The swing that goes the way of the player's movement keys, with its
+    /// length, when they choose the swings of `ability` and the body has one.
+    /// Swings that go the same way take turns.
+    fn swing_along_keys(
+        &mut self,
+        ability: play::AbilityId,
+        asked: Option<Asked>,
+        lengths: &mut impl FnMut(&str) -> Option<f32>,
+    ) -> Option<(String, f32)> {
+        if self.id != viewer::PLAYER.0 {
+            return None;
+        }
+        let way = crate::swing_ways::of(ability, asked)?;
+        let clips = crate::swing_ways::clips(self.driver.weapon, way);
+        let first = self.swings as usize;
+        let found = (0..clips.len()).find_map(|i| {
+            let name = clips[(first + i) % clips.len()];
+            lengths(name).map(|length| (name.to_string(), length))
+        });
+        if found.is_some() {
+            self.swings = self.swings.wrapping_add(1);
+        }
+        if driver_log_enabled() {
+            eprintln!("driver #{}: swings {way:?} with {found:?}", self.id);
+        }
+        found
+    }
+
     /// Plays one blow of the flurry: the ability's action with
-    /// `ChainCounter` at `chain`.
+    /// `ChainCounter` at `chain`. `asked` is how the player asked for it, if
+    /// it waited for them.
     fn play_blow(
         &mut self,
         chain: u32,
         queue_bolt: bool,
+        asked: Option<Asked>,
         bank: &mut ClipBank,
         install: &tor_vfs::Install,
         set: &AnimationSet,
@@ -3035,11 +3359,14 @@ impl Driven {
         let folder = set.folder.as_str();
         let skeleton = &set.skeleton;
         let mut lengths = |name: &str| bank.length(install, folder, skeleton, name);
-        let Some((choice, length)) =
+        let Some((mut choice, mut length)) =
             self.network_choice(&action, Some(chain), install, set, &mut lengths)
         else {
             return;
         };
+        if let Some(along) = self.swing_along_keys(ability, asked, &mut lengths) {
+            (choice.clip, length) = along;
+        }
         let name = choice.clip.clone();
         let clip = script_clip(
             &choice,
@@ -3158,6 +3485,17 @@ impl Driven {
         if self.driver.dead() {
             return None;
         }
+        // The raised guard lies over the overlay, so a defence plays on the guard
+        // itself. A blocked attack has its own reaction, and its script's parry
+        // would be a second one.
+        if self.action.guards() && plays_on_guard(&action.action) {
+            let blocked =
+                |b: &(EntityId, play::AbilityId, f32)| b.0 == action.by && b.1 == action.ability;
+            if !action.action.eq_ignore_ascii_case("Deflect") && self.blocked.iter().any(blocked) {
+                return None;
+            }
+            return self.react_on_guard(&action.action, bearing, false, 1.0, bank, install, set);
+        }
         if self.id == viewer::PLAYER.0
             && is_defensive_reaction(&action.action)
             && (self.driver.swinging()
@@ -3166,30 +3504,10 @@ impl Driven {
         {
             return None;
         }
-        let (Some(table), Some(anim_path)) = (set.actions.as_deref(), set.anim_path.as_deref())
-        else {
-            return None;
-        };
+        let (table, _) = (set.actions.as_deref()?, set.anim_path.as_deref()?);
         // Into the fight first, with the draw clip's length known.
         self.ask(Ask::Fight, bank, install, set);
-        let inputs = reaction_inputs(self.driver.weapon, self.driver.stunned(), bearing);
-        let mut pick = weighted_pick(&mut self.seed);
-        let resolved = match swtor_combat_data::actions::resolve_action(
-            install,
-            anim_path,
-            table,
-            &action.action,
-            &inputs,
-            &mut pick,
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                if driver_log_enabled() {
-                    eprintln!("react: #{} {}: {e}", self.id, action.action);
-                }
-                return None;
-            }
-        };
+        let resolved = self.resolve_reaction(&action.action, bearing, install, set)?;
         let folder = set.folder.as_str();
         let skeleton = &set.skeleton;
         let length = bank.length(install, folder, skeleton, &resolved.clip)?;
@@ -3232,6 +3550,174 @@ impl Driven {
         };
         self.driver.request(request, &self.sets, &none);
         Some(resolved.clip)
+    }
+
+    /// The clip that `action` plays for an attacker at `bearing`, from the body's
+    /// own action table and networks.
+    fn resolve_reaction(
+        &mut self,
+        action: &str,
+        bearing: f32,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<swtor_combat_data::actions::ResolvedAction> {
+        let (table, anim_path) = (set.actions.as_deref()?, set.anim_path.as_deref()?);
+        let inputs = reaction_inputs(self.driver.weapon, self.driver.stunned(), bearing);
+        let found = {
+            let mut pick = weighted_pick(&mut self.seed);
+            swtor_combat_data::actions::resolve_action(
+                install, anim_path, table, action, &inputs, &mut pick,
+            )
+        };
+        if let Err(e) = &found
+            && driver_log_enabled()
+        {
+            eprintln!("react: #{} {action}: {e}", self.id);
+        }
+        found.ok()
+    }
+
+    /// Notes that this body blocked an attack, so the parry that the attack's own
+    /// script may ask for does not play as well.
+    pub fn note_block(&mut self, by: EntityId, ability: play::AbilityId) {
+        self.blocked.push((by, ability, SCRIPT_PARRY_SECS));
+    }
+
+    /// Turns a blocked bolt of `ability` aside as it arrives. Most attack scripts
+    /// have already asked for a `Deflect` just before, and that movement then goes
+    /// on. A script without one, and a bolt of OpenHero's own, get the deflection
+    /// here, from the moment at which the blade meets the bolt. Answers the clip
+    /// that shows, or `None` when the body has none.
+    #[allow(clippy::too_many_arguments)]
+    pub fn turn_bolt(
+        &mut self,
+        by: EntityId,
+        ability: play::AbilityId,
+        bearing: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<String> {
+        if self.action.guards() {
+            return self.react_on_guard("Deflect", bearing, true, 1.0, bank, install, set);
+        }
+        // The player let go of the block while the bolt flew. The script's own
+        // deflection then plays as an overlay.
+        if let Some((clip, ..)) = &self.overlay
+            && clip.contains("_deflect_")
+        {
+            return Some(clip.clone());
+        }
+        let action = TargetAction {
+            who: EntityId(self.id),
+            by,
+            ability,
+            action: "Deflect".into(),
+            overlay: true,
+        };
+        self.react(&action, bearing, bank, install, set)
+    }
+
+    /// Shows a blocked blow on the raised guard: SWTOR's parry for a Perfect Block
+    /// and its block for any other. A blow that has `landed`, such as a shot that
+    /// waited for its bolt, shows from the moment of contact. Any other starts
+    /// early enough to meet the swing. Nothing plays once the guard is down.
+    #[allow(clippy::too_many_arguments)]
+    pub fn block_hit(
+        &mut self,
+        perfect: bool,
+        landed: bool,
+        bearing: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<String> {
+        if !self.action.guards() || self.driver.stunned() {
+            return None;
+        }
+        let action = if perfect { "Parry" } else { "Block" };
+        let strength = if perfect || enemy_quadrant(bearing) == "N" {
+            1.0
+        } else {
+            crate::action_anim::SIDE_BLOCK_STRENGTH
+        };
+        self.react_on_guard(action, bearing, landed, strength, bank, install, set)
+    }
+
+    /// Plays a deflection, a block or a parry over the raised guard, from its
+    /// start or, for a blow that has `landed`, from its contact. A blow close to
+    /// the last one shares its movement. Answers the clip that shows.
+    #[allow(clippy::too_many_arguments)]
+    fn react_on_guard(
+        &mut self,
+        action: &str,
+        bearing: f32,
+        landed: bool,
+        strength: f32,
+        bank: &mut ClipBank,
+        install: &tor_vfs::Install,
+        set: &AnimationSet,
+    ) -> Option<String> {
+        use crate::action_anim::{
+            BLOCK_CONTACT_SECS, DEFLECT_CONTACT_SECS, ReactionClip, find_block_clip,
+        };
+        if self.driver.dead() {
+            return None;
+        }
+        let deflects = action.eq_ignore_ascii_case("Deflect");
+        let usual = if deflects {
+            DEFLECT_CONTACT_SECS
+        } else {
+            BLOCK_CONTACT_SECS
+        };
+        if self
+            .action
+            .reaction_covers(if landed { 0.0 } else { usual })
+        {
+            return self.action.reaction.as_ref().map(|d| d.now.clip.clone());
+        }
+        // Into the fight first, with the draw clip's length known.
+        self.ask(Ask::Fight, bank, install, set);
+        let folder = set.folder.as_str();
+        let skeleton = &set.skeleton;
+        let present = bank.folder_clips(install, folder);
+        let clip = match self.resolve_reaction(action, bearing, install, set) {
+            Some(found) => found.clip,
+            None if deflects => return None,
+            None => find_block_clip(
+                &present,
+                self.driver.weapon,
+                action,
+                enemy_quadrant(bearing),
+            )?,
+        };
+        let length = bank.length(install, folder, skeleton, &clip)?;
+        let (clip, length) = vary(
+            clip,
+            length,
+            &present,
+            &mut |name: &str| bank.length(install, folder, skeleton, name),
+            &mut self.seed,
+            &mut self.last_guard_reaction,
+        );
+        let contact = bank
+            .facts(install, folder, &clip)
+            .and_then(|f| f.strike)
+            .unwrap_or(usual);
+        if driver_log_enabled() {
+            eprintln!(
+                "guard: #{} plays {action} as {clip}, attacker at {bearing:.0} degrees",
+                self.id
+            );
+        }
+        self.action.start_reaction(ReactionClip {
+            clip: clip.clone(),
+            time: if landed { contact.min(length) } else { 0.0 },
+            contact,
+            length,
+            strength,
+        });
+        Some(clip)
     }
 
     /// Drains all discrete clip events crossed on the active full-body and
@@ -3316,7 +3802,8 @@ impl Driven {
         let hides = CoverPose::choose(&present, weapon, seen.in_cover, false, 0).hides();
         self.action.aiming = seen.aiming && shoots(weapon) && !stunned;
         let armed = hides || self.action.aiming;
-        self.driver.hold_weapon(armed);
+        // A raised guard keeps the weapon out too, however long the fight is calm.
+        self.driver.hold_weapon(armed || self.action.guards());
         if armed && !stunned {
             self.ask(Ask::Fight, bank, install, set);
         }
@@ -3421,6 +3908,10 @@ impl Driven {
             motion.turn_rate = -turn / dt;
         }
         self.last_facing = facing;
+        self.blocked.retain_mut(|(.., left)| {
+            *left -= dt;
+            *left > 0.0
+        });
         if let Some((_, time, length)) = self.overlay.as_mut() {
             *time += dt;
             if *time >= *length {
@@ -3854,6 +4345,17 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
             perfect_staggered.push(who);
         }
     }
+    // Whoever struck into a Perfect Block finishes the swing and reels when the
+    // weapons meet.
+    let parried: Vec<EntityId> = events
+        .iter()
+        .filter_map(|e| match *e {
+            Event::Blocked {
+                by, perfect: true, ..
+            } => Some(by),
+            _ => None,
+        })
+        .collect();
     for e in events {
         match *e {
             Event::Used { by, ability, .. } => {
@@ -3888,12 +4390,15 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
                         ability,
                         perfect,
                     },
-                    NOW,
+                    // The block starts ahead of the swing, so that the weapons
+                    // meet.
+                    Wait::Before(by, crate::action_anim::BLOCK_CONTACT_SECS),
                 ));
                 if perfect && perfect_staggered.contains(&by) {
                     let hitstop = crate::action_anim::HITSTOP_DURATION_SECS;
-                    asks.0.push((on, Ask::Hitstop(hitstop), NOW));
-                    asks.0.push((by, Ask::Hitstop(hitstop), NOW));
+                    let contact = Wait::Strike(by);
+                    asks.0.push((on, Ask::Hitstop(hitstop), contact));
+                    asks.0.push((by, Ask::Hitstop(hitstop), contact));
                 }
             }
             Event::Defended { by, on, .. } => {
@@ -3961,7 +4466,12 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
                 ));
             }
             Event::Staggered { who, .. } => {
-                asks.0.push((who, Ask::Stagger, NOW));
+                let wait = if parried.contains(&who) {
+                    Wait::Strike(who)
+                } else {
+                    NOW
+                };
+                asks.0.push((who, Ask::Stagger, wait));
             }
             Event::Interrupted { who, by, .. } => {
                 asks.0.push((who, Ask::Stop, NOW));
@@ -4024,6 +4534,15 @@ pub fn ragdoll_to_bevy_frame(f: swtor_physics::driver::ragdoll::Frame) -> Transf
     Transform::from_translation(ragdoll_to_bevy_vec(f.translation)).with_rotation(rot)
 }
 
+/// Where a ragdoll simulates a body that stands at `body`. A ragdoll's parts
+/// have the size of the body type, and a larger or smaller body would be drawn
+/// at that size once physics moves it. The fall is therefore simulated at the
+/// size of the body type, and the body's own transform draws it at its size.
+/// Both agree where the body meets the ground.
+fn at_template_size(body: Transform) -> Transform {
+    body.with_scale(Vec3::ONE)
+}
+
 /// How a defeated body falls as a ragdoll.
 #[derive(Debug, Clone, Copy)]
 pub struct Fall {
@@ -4062,7 +4581,23 @@ struct Acting {
     hips: (f32, f32),
 }
 
+/// How long a piece of a body that landed stays silent, in seconds, unless a
+/// part of it then lands this many times as loud.
+const LANDS_EVERY: (f64, f32) = (0.3, 1.25);
+
+/// How loud a part of `mass` kg is that lands at `speed` m/s. A torso that
+/// falls hard is as loud as a body in SWTOR's own death animations, and a hand
+/// less than half of that.
+pub fn landing_gain(mass: f32, speed: f32) -> f32 {
+    let weight = (mass / 12.0).clamp(0.0, 1.0).powf(0.25).max(0.35);
+    let force = (speed / 3.5).clamp(0.4, 1.0);
+    0.65 * weight * force
+}
+
 struct ActiveRagdoll {
+    /// The pieces that landed, by their uppermost part, with when they last
+    /// did and how loud that was.
+    landed: Vec<(usize, f64, f32)>,
     /// Set while its death animation moves it.
     acting: Option<Acting>,
     /// When its death animation let it go.
@@ -4114,6 +4649,45 @@ impl DefeatRagdolls {
         if !self.active.is_empty() {
             self.world.step(dt);
         }
+    }
+
+    /// The sounds of the bodies, and of the pieces cut off them, that fell on
+    /// the floor since the last call. A piece whose parts land one after the
+    /// other within [`LANDS_EVERY`] makes one sound.
+    pub fn landing_sounds(&mut self, seconds: f64) -> Vec<CombatSoundEvent> {
+        let mut sounds = Vec::new();
+        for landing in self.world.take_landings() {
+            let Some((who, active)) = self.active.iter_mut().find(|(_, a)| a.id == landing.id)
+            else {
+                continue;
+            };
+            let gain = landing_gain(landing.mass, landing.speed);
+            let last = active.landed.iter_mut().find(|l| l.0 == landing.piece);
+            match last {
+                Some((_, at, loud))
+                    if seconds - *at < LANDS_EVERY.0 && gain < *loud * LANDS_EVERY.1 =>
+                {
+                    continue;
+                }
+                Some((_, at, loud)) => (*at, *loud) = (seconds, gain),
+                None => active.landed.push((landing.piece, seconds, gain)),
+            }
+            sounds.push(
+                CombatSoundEvent::one_shot(
+                    swtor_combat_data::combat_audio::BODYFALL_STONE,
+                    ragdoll_to_bevy_vec(landing.at),
+                    gain,
+                )
+                .with_owner(*who),
+            );
+        }
+        sounds
+    }
+
+    /// Whether physics moves a body, and no longer its death animation. The
+    /// sounds of its fall then come from [`DefeatRagdolls::landing_sounds`].
+    pub fn falls_freely(&self, who: EntityId) -> bool {
+        self.active.get(&who).is_some_and(|a| a.acting.is_none())
     }
 
     /// Removes an active ragdoll (on revive or despawn) and its ground patch.
@@ -4281,6 +4855,7 @@ impl DefeatRagdolls {
             return Some(existing.id);
         }
         let template = self.template_for_skeleton(cache_key, compiled, skeleton, humanoid)?;
+        let body_transform = at_template_size(body_transform);
         let body_mat = body_transform.to_matrix();
         let start_places: Vec<swtor_physics::driver::ragdoll::Frame> = template
             .parts
@@ -4380,6 +4955,7 @@ impl DefeatRagdolls {
         self.active.insert(
             who,
             ActiveRagdoll {
+                landed: Vec::new(),
                 acting,
                 let_go: None,
                 apart: Vec::new(),
@@ -4408,7 +4984,7 @@ impl DefeatRagdolls {
         let Some(active) = self.active.get_mut(&who) else {
             return false;
         };
-        let body_mat = body_transform.to_matrix();
+        let body_mat = at_template_size(body_transform).to_matrix();
         let body_inv = body_mat.inverse();
         if let Some(at) = active.let_go {
             let left = (1.0 - (seconds - at) / EASES_FOR).max(0.0) as f32;
@@ -4651,6 +5227,167 @@ mod defeat_ragdoll_tests {
     }
 
     #[test]
+    fn a_larger_body_keeps_its_size_as_a_ragdoll() {
+        let skeleton = test_swtor_humanoid_skeleton();
+        let compiled = viewer::model::CompiledSkeleton::new(&skeleton);
+        let mut world_mats = Vec::new();
+        viewer::model::world_from_local_into(&skeleton, &compiled.rest_local, &mut world_mats);
+        let mut places = Vec::new();
+        viewer::model::joint_transforms_into(&world_mats, &mut places);
+        let mut ragdolls = DefeatRagdolls::default();
+        let who = EntityId(43);
+        let body =
+            Transform::from_translation(Vec3::new(3.0, 0.0, -5.0)).with_scale(Vec3::splat(1.25));
+        ragdolls
+            .spawn_for_defeat(
+                who,
+                "bfnnew",
+                &compiled,
+                &skeleton,
+                true,
+                body,
+                &places,
+                Vec3::ZERO,
+                Vec3::ZERO,
+            )
+            .expect("a humanoid skeleton has a ragdoll");
+        for i in 1..=30 {
+            ragdolls.step_world(1.0 / 60.0);
+            let muscles = swtor_physics::driver::ragdoll::Muscles::LIMP;
+            let seconds = f64::from(i) / 60.0;
+            assert!(ragdolls.drive_and_apply(who, seconds, muscles, body, &mut places));
+        }
+        for place in &places {
+            assert!(
+                (place.scale - Vec3::ONE).abs().max_element() < 1e-3,
+                "a joint shrank to {}",
+                place.scale
+            );
+        }
+        assert!(ragdolls.falls_freely(who));
+        ragdolls.remove(who);
+        assert!(!ragdolls.falls_freely(who));
+    }
+
+    #[test]
+    fn a_clip_played_backwards_keeps_its_notes_around_the_blow() {
+        use fmt_swtor::aam;
+        assert_eq!(backwards("cb_a@back9"), ("cb_a", Some(9)));
+        assert_eq!(backwards("cb_a"), ("cb_a", None));
+        let clip = ClipFacts {
+            events: vec![
+                (aam::RIGHT_WEAPON_SWING_START, 0.1),
+                (aam::RIGHT_WEAPON_HIT, 0.2),
+                (aam::RIGHT_WEAPON_HANDLING_FOLEY, 0.8),
+            ],
+            strike: Some(0.2),
+            ..(*facts(1.0, None, &[])).clone()
+        }
+        .backwards(0.6);
+        assert!((clip.length - 0.6).abs() < 1e-5);
+        assert!((clip.strike.unwrap() - 0.4).abs() < 1e-5);
+        for (note, at) in clip.events.iter().zip([0.3, 0.4, 0.6]) {
+            assert!((note.1 - at).abs() < 1e-5, "{note:?}");
+        }
+    }
+
+    /// A standing body of SWTOR's that goes limp makes a sound when it hits
+    /// the floor, and then lies silent. Without an install it does nothing.
+    #[test]
+    fn live_a_limp_body_lands_with_a_sound() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let names = swtor_world::clips::game_clip_names(&install);
+        let set = crate::body_type_set(&install, &names, "bmn").expect("the bmn body set");
+        let mut world_mats = Vec::new();
+        let rest = &set.compiled.rest_local;
+        viewer::model::world_from_local_into(&set.skeleton, rest, &mut world_mats);
+        let mut places = Vec::new();
+        viewer::model::joint_transforms_into(&world_mats, &mut places);
+        let mut ragdolls = DefeatRagdolls::default();
+        let who = EntityId(44);
+        let body = Transform::from_translation(Vec3::new(3.0, 1.0, -5.0));
+        ragdolls
+            .spawn_for_defeat(
+                who,
+                "bmnnew",
+                &set.compiled,
+                &set.skeleton,
+                true,
+                body,
+                &places,
+                Vec3::ZERO,
+                Vec3::ZERO,
+            )
+            .expect("a ragdoll");
+        assert!(ragdolls.falls_freely(who));
+        let mut sounds = Vec::new();
+        for i in 1..=360 {
+            let seconds = f64::from(i) / 60.0;
+            ragdolls.step_world(1.0 / 60.0);
+            let limp = swtor_physics::driver::ragdoll::Muscles::LIMP;
+            assert!(ragdolls.drive_and_apply(who, seconds, limp, body, &mut places));
+            for s in ragdolls.landing_sounds(seconds) {
+                sounds.push((seconds, s));
+            }
+        }
+        assert!((1..=5).contains(&sounds.len()), "{} sounds", sounds.len());
+        for (at, sound) in &sounds {
+            assert!(*at < 4.0, "a sound at {at}");
+            assert!(sound.at.distance(body.translation) < 3.0, "{}", sound.at);
+            assert!((0.05..=0.65).contains(&sound.gain), "{}", sound.gain);
+        }
+    }
+
+    /// The swings that OpenHero plays backwards start after the cut and end in
+    /// the stance that the clip starts from. Without an install it does nothing.
+    #[test]
+    fn live_backwards_swings_end_where_the_clip_begins() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let names = swtor_world::clips::game_clip_names(&install);
+        let set = crate::body_type_set(&install, &names, "bmn").expect("the bmn body set");
+        for (clip, from) in [
+            ("cb_pole_attack_right_1", 7),
+            ("cb_2saber_attack_right_1", 8),
+            ("cb_2saber_attack_right_2", 8),
+            ("cb_2saber_attack_right_3", 8),
+        ] {
+            let mut bank = ClipBank::default();
+            let mut load = |name: &str| {
+                let loaded = bank.clip(&install, &set.folder, &set.skeleton, name);
+                loaded.unwrap_or_else(|| panic!("{name}"))
+            };
+            let plain = load(clip);
+            let back = load(&format!("{clip}@back{from}"));
+            let start = from as f32 / plain.clip.fps;
+            assert!((back.clip.length - start).abs() < 1e-4);
+            for (at, was) in [(0.0, start), (start, 0.0)] {
+                let (now, then) = (back.clip.pose_at(at), plain.clip.pose_at(was));
+                for ((q, p), (r, o)) in now.iter().zip(&then) {
+                    let same = q.x * r.x + q.y * r.y + q.z * r.z + q.w * r.w;
+                    let off = (p.x - o.x).abs() + (p.y - o.y).abs() + (p.z - o.z).abs();
+                    assert!(same.abs() > 0.999 && off < 0.05, "{clip} at {at}");
+                }
+            }
+            let (hit, was) = (back.strike.unwrap(), plain.strike.unwrap());
+            assert!((hit + was - start).abs() < 1e-4, "{hit} {was}");
+            assert!(hit < 0.35, "{clip} lands at {hit}");
+        }
+    }
+
+    #[test]
+    fn a_hand_lands_more_quietly_than_a_body() {
+        assert!((landing_gain(70.0, 4.0) - 0.65).abs() < 1e-3);
+        assert!(landing_gain(0.4, 4.0) < 0.3);
+        assert!(landing_gain(70.0, 1.3) < landing_gain(70.0, 3.0));
+    }
+
+    #[test]
     fn clip_bank_deduplicates_in_flight_requests_and_drains_cleanly() {
         let _pool = bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
         let skeleton = fmt_swtor::gr2::Model {
@@ -4830,6 +5567,45 @@ mod defeat_ragdoll_tests {
         let plain = [(49, 0.1), (7, 0.15), (50, 0.2), (7, 0.4)];
         assert_eq!(shots_of(&plain), vec![shot(0.15, false), shot(0.4, false)]);
         assert!(shots_of(&[(12, 0.2)]).is_empty());
+    }
+
+    #[test]
+    fn the_players_later_swings_wait_to_be_asked_for() {
+        let base = empty_set();
+        let install = empty_install("openhero_driven_one_swing");
+        let mut bank = ClipBank::default();
+        // No other test uses this ability, so they can run at the same time.
+        let id = play::AbilityId(990_080);
+        let flurry = || Flurry {
+            ability: id,
+            action: "MeleeFlurry".into(),
+            left: vec![2, 3],
+            next_in: 0.3,
+            spacing: 0.3,
+        };
+        let left = |d: &Driven| d.flurry.as_ref().map_or(0, |f| f.left.len());
+        let mut player = Driven::new_for_test(&base, Weapon::Rifle, 1);
+        player.id = viewer::PLAYER.0;
+        wait_for_player_swings(Some((id, 3)));
+        player.flurry = Some(flurry());
+        player.advance_flurry(1.0, &mut bank, &install, &base);
+        assert_eq!(left(&player), 2, "nobody asked for the second swing");
+        allow_player_swing(id, Asked::Press);
+        player.advance_flurry(0.01, &mut bank, &install, &base);
+        assert_eq!(left(&player), 1);
+        player.advance_flurry(1.0, &mut bank, &install, &base);
+        assert_eq!(left(&player), 1);
+        wait_for_player_swings(None);
+        player.advance_flurry(1.0, &mut bank, &install, &base);
+        assert_eq!(left(&player), 0);
+        // Another character's flurry plays through.
+        wait_for_player_swings(Some((id, 3)));
+        let mut other = Driven::new_for_test(&base, Weapon::Rifle, 1);
+        other.id = 77;
+        other.flurry = Some(flurry());
+        other.advance_flurry(1.0, &mut bank, &install, &base);
+        assert_eq!(left(&other), 1);
+        wait_for_player_swings(None);
     }
 
     #[test]
@@ -5173,6 +5949,118 @@ mod defeat_ragdoll_tests {
         driven.sets = Arc::new(Sets::from_clips(&names, Weapon::Rifle));
         bank.folders.insert("bfnnew".to_string(), Arc::new(names));
         (base, install, bank, driven)
+    }
+
+    /// A guarding body with a single lightsaber or none, whose folder holds the
+    /// block and parry clips of both.
+    fn guarding_body(
+        name: &str,
+        weapon: Weapon,
+    ) -> (Arc<AnimationSet>, Arc<tor_vfs::Install>, ClipBank, Driven) {
+        let base = empty_set();
+        let install = empty_install(name);
+        let mut bank = ClipBank::default();
+        let clips = [
+            ("cb_saber_block_high_right_1", 0.93, None),
+            ("cb_saber_block_high_right_2", 0.93, None),
+            ("cb_saber_parry_east_right", 1.07, Some(0.3)),
+            ("cb_saber_parry_high_right_1", 1.07, Some(0.3)),
+            ("cb_saber_parry_high_right_2", 1.07, Some(0.3)),
+            ("cb_unarmed_parry_high_right_1", 1.07, None),
+            ("cb_unarmed_parry_north_right_1", 1.07, None),
+        ];
+        let names: BTreeSet<String> = clips.iter().map(|(n, ..)| n.to_string()).collect();
+        bank.folders.insert("bfnnew".to_string(), Arc::new(names));
+        bank.facts.insert(
+            "bfnnew".to_string(),
+            clips
+                .iter()
+                .map(|&(n, length, strike)| (n.to_string(), Some(facts(length, strike, &[]))))
+                .collect(),
+        );
+        let mut d = Driven::new_for_test(&base, weapon, 7);
+        d.action.set_rules(sim::Rules::all_extras());
+        d.action.blocking = true;
+        for _ in 0..12 {
+            d.action.step(0.016);
+        }
+        (base, install, bank, d)
+    }
+
+    #[test]
+    fn a_perfect_block_parries_and_any_other_blocks() {
+        let (set, install, mut bank, mut d) =
+            guarding_body("openhero_driven_block_kinds", Weapon::Saber);
+        let mut hit = |d: &mut Driven, perfect, landed, bearing| {
+            d.action.reaction = None;
+            let clip = d.block_hit(perfect, landed, bearing, &mut bank, &install, &set);
+            let now = d.action.reaction.as_ref().map(|r| r.now.clone());
+            assert_eq!(clip, now.as_ref().map(|r| r.clip.clone()));
+            now.expect("a reaction")
+        };
+        let block = hit(&mut d, false, false, 0.0);
+        assert!(block.clip.starts_with("cb_saber_block_high_right_"));
+        assert_eq!((block.time, block.contact, block.strength), (0.0, 0.3, 1.0));
+        let parry = hit(&mut d, true, false, 0.0);
+        assert!(parry.clip.starts_with("cb_saber_parry_high_right_"));
+        // The next one is another clip, and a blow that has landed starts at its
+        // contact.
+        let next = hit(&mut d, true, true, 0.0);
+        assert_ne!(next.clip, parry.clip);
+        assert_eq!(next.time, 0.3);
+        // From the side both use one clip, and the plain block shows less of it.
+        let (plain, perfect) = (
+            hit(&mut d, false, false, -90.0),
+            hit(&mut d, true, false, -90.0),
+        );
+        assert_eq!(plain.clip, perfect.clip);
+        assert!(plain.strength < perfect.strength);
+        // No guard, no reaction.
+        d.action.reaction = None;
+        d.action.blocking = false;
+        let none = d.block_hit(true, false, 0.0, &mut bank, &install, &set);
+        assert!(none.is_none() && d.action.reaction.is_none() && d.overlay.is_none());
+    }
+
+    #[test]
+    fn bare_hands_block_over_the_guard_too() {
+        let (set, install, mut bank, mut d) =
+            guarding_body("openhero_driven_block_unarmed", Weapon::Unarmed);
+        let plain = d.block_hit(false, false, 0.0, &mut bank, &install, &set);
+        d.action.reaction = None;
+        let perfect = d.block_hit(true, false, 0.0, &mut bank, &install, &set);
+        assert_eq!(plain.as_deref(), Some("cb_unarmed_parry_north_right_1"));
+        assert_eq!(perfect.as_deref(), Some("cb_unarmed_parry_high_right_1"));
+    }
+
+    #[test]
+    fn a_blocked_attack_plays_one_reaction_and_not_its_scripts_parry_too() {
+        let (set, install, mut bank, mut d) =
+            guarding_body("openhero_driven_block_once", Weapon::Saber);
+        let (by, ability) = (EntityId(2), play::AbilityId(5));
+        let parry = |ability| TargetAction {
+            who: EntityId(7),
+            by,
+            ability,
+            action: "Parry".into(),
+            overlay: true,
+        };
+        d.note_block(by, ability);
+        // The script asks first, on the same frame.
+        let script = d.react(&parry(ability), 0.0, &mut bank, &install, &set);
+        assert!(script.is_none() && d.action.reaction.is_none() && d.overlay.is_none());
+        let block = d.block_hit(false, false, 0.0, &mut bank, &install, &set);
+        assert!(block.unwrap().contains("_block_"));
+        // It can also ask when the swing lands.
+        d.action.step(0.4);
+        d.react(&parry(ability), 0.0, &mut bank, &install, &set);
+        let shown = d.action.reaction.as_ref().unwrap();
+        assert!(shown.now.clip.contains("_block_"));
+        // A parry that is no block, such as a defence roll, shows on the guard.
+        d.action.step(0.4);
+        let other = d.react(&parry(play::AbilityId(6)), 0.0, &mut bank, &install, &set);
+        assert!(other.unwrap().contains("_parry_"));
+        assert!(d.overlay.is_none());
     }
 
     fn in_cover() -> CoverSeen {

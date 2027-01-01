@@ -30,6 +30,29 @@ pub const BASH_DURATION_SECS: f32 = 0.35;
 /// How long a timed pose that is broken off takes to fade out, in seconds.
 pub const CUT_FADE_SECS: f32 = 0.12;
 
+/// How far into a deflection the blade meets the bolt, in seconds. The scripts of
+/// SWTOR's enemies start the deflection when their bolt is this far from the
+/// blade.
+pub const DEFLECT_CONTACT_SECS: f32 = 0.25;
+
+/// How far into a parry or a block the weapons meet, in seconds. SWTOR's parry
+/// clips mark their contact here, and the ordinary swings land their blow at the
+/// same time. The block clips mark none, so they use this time (inferred).
+pub const BLOCK_CONTACT_SECS: f32 = 0.3;
+
+/// How strongly an ordinary block of a blow from the side shows. SWTOR plays the
+/// same clip for a block and a parry there, so the smaller movement tells it from
+/// a Perfect Block (OpenHero's own).
+pub const SIDE_BLOCK_STRENGTH: f32 = 0.6;
+
+/// How long after its contact a reaction still covers another blow, in seconds
+/// (OpenHero's own).
+const REACTION_COVERS_SECS: f32 = 0.25;
+
+/// How long a reaction takes to blend in over the guard or over the reaction
+/// before it, and to blend out (OpenHero's own).
+const REACTION_BLEND_SECS: f32 = 0.1;
+
 /// How far, in seconds, a cover roll may run ahead of the simulation's leap.
 /// The simulation moves in steps of 25 ms, and the clip runs on between them.
 const COVER_ROLL_AHEAD_SECS: f32 = 0.05;
@@ -155,6 +178,39 @@ impl ActionOverride {
     }
 }
 
+/// One reaction to a blocked blow: its clip, how far into it the body is, when the
+/// weapon meets the blow and how long the clip is, in seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReactionClip {
+    pub clip: String,
+    pub time: f32,
+    pub contact: f32,
+    pub length: f32,
+    /// How strongly the clip shows over the guard at its most, from 0 to 1.
+    pub strength: f32,
+}
+
+/// The reaction that a body which holds its guard plays over that guard: a
+/// deflected bolt, a block or a parry. A later blow blends from it into the next
+/// one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuardReaction {
+    pub now: ReactionClip,
+    /// Seconds since `now` started to blend in.
+    since: f32,
+    /// The reaction before it and how strongly it showed, until `now` shows
+    /// fully.
+    before: Option<(ReactionClip, f32)>,
+}
+
+impl GuardReaction {
+    /// How strongly the present clip shows over what lies below it, from 0 to 1.
+    pub fn weight(&self) -> f32 {
+        let left = (self.now.length - self.now.time) / REACTION_BLEND_SECS;
+        (self.since / REACTION_BLEND_SECS).min(left).clamp(0.0, 1.0) * self.now.strength
+    }
+}
+
 /// One body's timed poses, held inside [`crate::driven::Driven`].
 #[derive(Debug, Default, Clone)]
 pub struct ActionAnimState {
@@ -173,9 +229,58 @@ pub struct ActionAnimState {
     /// Seconds into the raised pose's idle clip.
     aim_time: f32,
     pub override_clip: Option<ActionOverride>,
+    /// The reaction to a blocked blow that plays over the guard.
+    pub reaction: Option<GuardReaction>,
 }
 
 impl ActionAnimState {
+    /// Whether the body holds its guard up now.
+    pub fn guards(&self) -> bool {
+        self.rules.block && self.blocking && self.override_clip.is_none()
+    }
+
+    /// Whether the reaction that plays also answers a blow that arrives in
+    /// `arrives` seconds. Blows that follow each other closely then share one
+    /// movement, and a clip never starts while the one before it still blends in.
+    pub fn reaction_covers(&self, arrives: f32) -> bool {
+        self.reaction.as_ref().is_some_and(|d| {
+            let contact = d.now.contact - d.now.time;
+            d.since < REACTION_BLEND_SECS || arrives <= contact + REACTION_COVERS_SECS
+        })
+    }
+
+    /// Starts a reaction over the guard.
+    pub fn start_reaction(&mut self, clip: ReactionClip) {
+        let before = self.reaction.take().map(|d| {
+            let weight = d.weight();
+            (d.now, weight)
+        });
+        self.reaction = Some(GuardReaction {
+            now: clip,
+            since: 0.0,
+            before,
+        });
+    }
+
+    /// Advances the reaction. It ends with its clip, or when the guard is down.
+    fn step_reaction(&mut self, dt: f32) {
+        let guard_up = self.guards() || self.guard_weight > 1e-3;
+        let Some(d) = self.reaction.as_mut() else {
+            return;
+        };
+        d.now.time += dt;
+        d.since += dt;
+        if let Some((before, _)) = d.before.as_mut() {
+            before.time += dt;
+        }
+        if d.since >= REACTION_BLEND_SECS {
+            d.before = None;
+        }
+        if !guard_up || d.now.time >= d.now.length {
+            self.reaction = None;
+        }
+    }
+
     /// The rules in force.
     pub fn rules(&self) -> sim::Rules {
         self.rules
@@ -263,6 +368,8 @@ impl ActionAnimState {
         } else {
             self.guard_weight = (self.guard_weight - guard_rate).max(guard_target);
         }
+
+        self.step_reaction(eff_dt);
 
         let charging = self.rules.light_heavy && self.heavy_charging;
         let charge_target = if charging && self.override_clip.is_none() {
@@ -452,6 +559,18 @@ impl ActionAnimState {
         {
             let _ = bank.clip(install, &set.folder, &set.skeleton, &clip_name);
         }
+        // A reaction starts about a quarter of a second before its blow arrives,
+        // so the clips load while the guard goes up.
+        if self.guard_weight > 1e-3 && self.guard_weight < 1.0 {
+            for clip_name in reaction_clips(&present, weapon) {
+                let _ = bank.clip(install, &set.folder, &set.skeleton, clip_name);
+            }
+        }
+        if let Some(d) = &self.reaction {
+            for play in std::iter::once(&d.now).chain(d.before.as_ref().map(|(b, _)| b)) {
+                let _ = bank.clip(install, &set.folder, &set.skeleton, &play.clip);
+            }
+        }
         if self.charge_weight > 1e-3
             && let Some(clip_name) = find_heavy_charge_clip(&present, sets, weapon)
         {
@@ -535,6 +654,30 @@ impl ActionAnimState {
                 scratch,
             );
             viewer::blend::blend_local_masked(local, scratch, self.guard_weight, upper_mask);
+        }
+
+        // The guard holds its pose at full weight, so a reaction has to lie
+        // over it. It goes down together with the guard.
+        if let Some(d) = &self.reaction {
+            let mut lay = |play: &ReactionClip, weight: f32| {
+                let Some(loaded) = bank.clip_cached(&set.folder, &set.skeleton, &play.clip) else {
+                    return;
+                };
+                viewer::model::sample_local_into(
+                    &set.compiled,
+                    &loaded.clip,
+                    &loaded.bones,
+                    play.time.min(loaded.clip.length.max(0.0)),
+                    scratch,
+                );
+                let weight = weight * self.guard_weight;
+                viewer::blend::blend_local_masked(local, scratch, weight, upper_mask);
+            };
+            if let Some((before, weight)) = &d.before {
+                let left = (before.length - before.time) / REACTION_BLEND_SECS;
+                lay(before, weight.min(left.clamp(0.0, 1.0)));
+            }
+            lay(&d.now, d.weight());
         }
 
         if self.charge_weight > 1e-3
@@ -692,6 +835,47 @@ pub fn find_guard_clip(present: &BTreeSet<String>, sets: &Sets, weapon: Weapon) 
     sets.clip(Stance::Combat(weapon), Role::Parry)
         .or_else(|| sets.clip(Stance::Combat(weapon), Role::Idle))
         .map(str::to_string)
+}
+
+/// The clips that `present` holds for `weapon` to deflect, block and parry with.
+fn reaction_clips(present: &BTreeSet<String>, weapon: Weapon) -> impl Iterator<Item = &str> {
+    ["deflect", "block", "parry"]
+        .into_iter()
+        .flat_map(move |kind| {
+            let start = format!("cb_{}_{kind}_", weapon.token());
+            present
+                .range(start.clone()..)
+                .take_while(move |name| name.starts_with(&start))
+                .map(String::as_str)
+        })
+}
+
+/// The clip of `action` (`Block` or `Parry`) for a weapon that SWTOR's action
+/// table has no such action for, which is a body without a weapon. Its folder
+/// still holds parries for bare hands. A body without a block clip blocks with the
+/// plain forward parry, so a Perfect Block still looks different (inferred).
+/// `quadrant` is the attacker's side, see [`crate::driven::enemy_quadrant`].
+pub fn find_block_clip(
+    present: &BTreeSet<String>,
+    weapon: Weapon,
+    action: &str,
+    quadrant: &str,
+) -> Option<String> {
+    let front: &[&str] = if action.eq_ignore_ascii_case("Parry") {
+        &["parry_high_right_1", "parry_north_right_1"]
+    } else {
+        &["block_high_right_1", "parry_north_right_1"]
+    };
+    let names: &[&str] = match quadrant {
+        "E" => &["parry_east_right"],
+        "W" => &["parry_west_right"],
+        "S" => &["parry_south_right"],
+        _ => front,
+    };
+    names
+        .iter()
+        .map(|name| format!("cb_{}_{name}", weapon.token()))
+        .find(|name| present.contains(name))
 }
 
 /// Picks a native SWTOR dive-roll / dodge clip for `weapon` and `dir` from
@@ -972,6 +1156,161 @@ mod tests {
         state.cut_cover();
         state.step(CUT_FADE_SECS);
         assert!(state.override_clip.is_none());
+    }
+
+    fn reaction(clip: &str, strength: f32) -> ReactionClip {
+        ReactionClip {
+            clip: clip.into(),
+            time: 0.0,
+            contact: DEFLECT_CONTACT_SECS,
+            length: 0.93,
+            strength,
+        }
+    }
+
+    fn guarding() -> ActionAnimState {
+        let mut state = all_on();
+        state.blocking = true;
+        for _ in 0..12 {
+            state.step(0.016);
+        }
+        assert_eq!(state.guard_weight, 1.0);
+        state
+    }
+
+    #[test]
+    fn a_deflection_blends_in_over_the_guard_and_ends_with_its_clip() {
+        let mut state = guarding();
+        state.start_reaction(reaction("a", 1.0));
+        assert_eq!(state.reaction.as_ref().unwrap().weight(), 0.0);
+        state.step(0.05);
+        let half = state.reaction.as_ref().unwrap().weight();
+        assert!((half - 0.5).abs() < 1e-3, "{half}");
+        state.step(0.3);
+        assert_eq!(state.reaction.as_ref().unwrap().weight(), 1.0);
+        state.step(0.55);
+        assert!(state.reaction.as_ref().unwrap().weight() < 0.5);
+        state.step(0.1);
+        assert!(state.reaction.is_none());
+        assert_eq!(state.guard_weight, 1.0, "the guard stays up");
+    }
+
+    #[test]
+    fn close_bolts_share_a_deflection_and_later_ones_blend_into_the_next() {
+        let mut state = guarding();
+        assert!(!state.reaction_covers(DEFLECT_CONTACT_SECS));
+        state.start_reaction(reaction("a", 1.0));
+        // The bolt itself lands a quarter of a second later, and another one that
+        // is announced until then is covered too.
+        state.step(0.2);
+        assert!(state.reaction_covers(DEFLECT_CONTACT_SECS));
+        assert!(state.reaction_covers(0.0));
+        state.step(0.15);
+        assert!(!state.reaction_covers(DEFLECT_CONTACT_SECS));
+        assert!(state.reaction_covers(0.0));
+        // The next clip starts at no weight over the whole of the one before, so
+        // the pose does not jump.
+        state.start_reaction(reaction("b", 1.0));
+        let d = state.reaction.clone().unwrap();
+        assert_eq!((d.now.clip.as_str(), d.weight()), ("b", 0.0));
+        let (before, weight) = d.before.unwrap();
+        assert_eq!((before.clip.as_str(), weight), ("a", 1.0));
+        assert!((before.time - 0.35).abs() < 1e-3);
+        // A third one waits until the blend is over.
+        state.step(0.05);
+        assert!(state.reaction_covers(DEFLECT_CONTACT_SECS));
+        state.step(0.06);
+        assert!(state.reaction.as_ref().unwrap().before.is_none());
+    }
+
+    #[test]
+    fn a_block_and_a_deflection_share_and_a_weak_one_hands_over_without_a_jump() {
+        // A block from the side shows at part of its strength.
+        let mut state = guarding();
+        state.start_reaction(ReactionClip {
+            contact: BLOCK_CONTACT_SECS,
+            length: 1.07,
+            ..reaction("block", SIDE_BLOCK_STRENGTH)
+        });
+        state.step(0.2);
+        let weight = state.reaction.as_ref().unwrap().weight();
+        assert!((weight - SIDE_BLOCK_STRENGTH).abs() < 1e-3);
+        // The weapons meet 0.1 s from now. A bolt that a script announces 0.25 s
+        // ahead fits that movement, and so does its landing.
+        assert!(state.reaction_covers(DEFLECT_CONTACT_SECS));
+        state.step(DEFLECT_CONTACT_SECS);
+        assert!(state.reaction_covers(0.0));
+        assert!(!state.reaction_covers(DEFLECT_CONTACT_SECS));
+        state.start_reaction(reaction("deflect", 1.0));
+        let d = state.reaction.as_ref().unwrap();
+        assert_eq!(d.weight(), 0.0);
+        assert!((d.before.as_ref().unwrap().1 - SIDE_BLOCK_STRENGTH).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_deflection_goes_down_with_the_guard() {
+        // The button goes up, the guard breaks or the body is stunned.
+        let mut state = guarding();
+        state.start_reaction(reaction("a", 1.0));
+        state.step(0.2);
+        state.blocking = false;
+        state.step(0.05);
+        assert!(state.reaction.is_some() && state.guard_weight < 1.0);
+        for _ in 0..4 {
+            state.step(0.05);
+        }
+        assert!(state.reaction.is_none() && !state.is_active());
+        // A bash takes the guard's place.
+        let present = BTreeSet::new();
+        let mut state = guarding();
+        state.start_reaction(reaction("a", 1.0));
+        state.start_bash(
+            &present,
+            &Sets::from_clips(&present, Weapon::Saber),
+            Weapon::Saber,
+        );
+        assert!(!state.guards());
+        for _ in 0..5 {
+            state.step(0.03);
+        }
+        assert!(state.reaction.is_none());
+    }
+
+    #[test]
+    fn each_weapon_loads_its_own_reactions() {
+        let present: BTreeSet<String> = [
+            "cb_2saber_deflect_east_right",
+            "cb_2saber_parry_high_right_1",
+            "cb_pole_deflect_high_right_1",
+            "cb_saber_attack_right_1",
+            "cb_saber_block_high_right_1",
+            "cb_saber_deflect_high_right_1",
+            "cb_saber_parry_high_right_1",
+        ]
+        .map(str::to_string)
+        .into();
+        let count = |weapon| reaction_clips(&present, weapon).count();
+        assert_eq!(count(Weapon::Saber), 3);
+        assert_eq!(count(Weapon::DualSaber), 2);
+        assert_eq!(count(Weapon::Staff), 1);
+        assert_eq!(count(Weapon::Rifle), 0);
+    }
+
+    #[test]
+    fn bare_hands_block_and_parry_with_different_clips() {
+        let present: BTreeSet<String> = [
+            "cb_unarmed_parry_east_right",
+            "cb_unarmed_parry_high_right_1",
+            "cb_unarmed_parry_north_right_1",
+        ]
+        .map(str::to_string)
+        .into();
+        let find = |action, side| find_block_clip(&present, Weapon::Unarmed, action, side);
+        let clip = |name: &str| Some(format!("cb_unarmed_{name}"));
+        assert_eq!(find("Parry", "N"), clip("parry_high_right_1"));
+        assert_eq!(find("Block", "N"), clip("parry_north_right_1"));
+        assert_eq!(find("Block", "E"), clip("parry_east_right"));
+        assert_eq!(find("Block", "W"), None);
     }
 
     #[test]
