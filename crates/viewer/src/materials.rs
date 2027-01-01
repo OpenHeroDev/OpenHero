@@ -1060,6 +1060,13 @@ impl Library {
                 },
                 alpha_mode: match resolved.alpha {
                     swtor_world::materials::Alpha::Opaque => AlphaMode::Opaque,
+                    // Such a shader tests the rotation map, and its diffuse's
+                    // alpha is no opacity. No alpha fails this test.
+                    swtor_world::materials::Alpha::Mask(_)
+                        if resolved.shader.tests_own_opacity() =>
+                    {
+                        AlphaMode::Mask(-1.0)
+                    }
                     swtor_world::materials::Alpha::Mask(cut) => AlphaMode::Mask(cut),
                     swtor_world::materials::Alpha::Blend => AlphaMode::Blend,
                     swtor_world::materials::Alpha::Add => AlphaMode::Add,
@@ -1754,14 +1761,20 @@ impl Library {
                     }
                     _ => crate::atlas_char::AtlasCharMode::HighQualityCharacter,
                 };
-                let rotation_map = resolved
-                    .raw_rotation
-                    .as_ref()
-                    .map(|r| self.image(r, images, true, None));
-                let gloss_map = resolved
-                    .gloss
-                    .as_ref()
-                    .map(|g| self.image(g, images, true, None));
+                let rotation_map = match resolved.raw_rotation_gpu.as_ref() {
+                    Some(r) => Some(self.gpu_image(r, images, true, None)),
+                    None => resolved
+                        .raw_rotation
+                        .as_ref()
+                        .map(|r| self.image(r, images, true, None)),
+                };
+                let gloss_map = match resolved.gloss_gpu.as_ref() {
+                    Some(g) => Some(self.gpu_image(g, images, true, None)),
+                    None => resolved
+                        .gloss
+                        .as_ref()
+                        .map(|g| self.image(g, images, true, None)),
+                };
                 let direction_map = resolved
                     .direction
                     .as_ref()
