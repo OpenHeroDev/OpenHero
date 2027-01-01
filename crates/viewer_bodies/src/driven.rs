@@ -4400,7 +4400,23 @@ struct Acting {
     hips: (f32, f32),
 }
 
+/// How long a piece of a body that landed stays silent, in seconds, unless a
+/// part of it then lands this many times as loud.
+const LANDS_EVERY: (f64, f32) = (0.3, 1.25);
+
+/// How loud a part of `mass` kg is that lands at `speed` m/s. A torso that
+/// falls hard is as loud as a body in SWTOR's own death animations, and a hand
+/// less than half of that.
+pub fn landing_gain(mass: f32, speed: f32) -> f32 {
+    let weight = (mass / 12.0).clamp(0.0, 1.0).powf(0.25).max(0.35);
+    let force = (speed / 3.5).clamp(0.4, 1.0);
+    0.65 * weight * force
+}
+
 struct ActiveRagdoll {
+    /// The pieces that landed, by their uppermost part, with when they last
+    /// did and how loud that was.
+    landed: Vec<(usize, f64, f32)>,
     /// Set while its death animation moves it.
     acting: Option<Acting>,
     /// When its death animation let it go.
@@ -4452,6 +4468,45 @@ impl DefeatRagdolls {
         if !self.active.is_empty() {
             self.world.step(dt);
         }
+    }
+
+    /// The sounds of the bodies, and of the pieces cut off them, that fell on
+    /// the floor since the last call. A piece whose parts land one after the
+    /// other within [`LANDS_EVERY`] makes one sound.
+    pub fn landing_sounds(&mut self, seconds: f64) -> Vec<CombatSoundEvent> {
+        let mut sounds = Vec::new();
+        for landing in self.world.take_landings() {
+            let Some((who, active)) = self.active.iter_mut().find(|(_, a)| a.id == landing.id)
+            else {
+                continue;
+            };
+            let gain = landing_gain(landing.mass, landing.speed);
+            let last = active.landed.iter_mut().find(|l| l.0 == landing.piece);
+            match last {
+                Some((_, at, loud))
+                    if seconds - *at < LANDS_EVERY.0 && gain < *loud * LANDS_EVERY.1 =>
+                {
+                    continue;
+                }
+                Some((_, at, loud)) => (*at, *loud) = (seconds, gain),
+                None => active.landed.push((landing.piece, seconds, gain)),
+            }
+            sounds.push(
+                CombatSoundEvent::one_shot(
+                    swtor_combat_data::combat_audio::BODYFALL_STONE,
+                    ragdoll_to_bevy_vec(landing.at),
+                    gain,
+                )
+                .with_owner(*who),
+            );
+        }
+        sounds
+    }
+
+    /// Whether physics moves a body, and no longer its death animation. The
+    /// sounds of its fall then come from [`DefeatRagdolls::landing_sounds`].
+    pub fn falls_freely(&self, who: EntityId) -> bool {
+        self.active.get(&who).is_some_and(|a| a.acting.is_none())
     }
 
     /// Removes an active ragdoll (on revive or despawn) and its ground patch.
@@ -4719,6 +4774,7 @@ impl DefeatRagdolls {
         self.active.insert(
             who,
             ActiveRagdoll {
+                landed: Vec::new(),
                 acting,
                 let_go: None,
                 apart: Vec::new(),
@@ -5027,6 +5083,66 @@ mod defeat_ragdoll_tests {
                 place.scale
             );
         }
+        assert!(ragdolls.falls_freely(who));
+        ragdolls.remove(who);
+        assert!(!ragdolls.falls_freely(who));
+    }
+
+    /// A standing body of SWTOR's that goes limp makes a sound when it hits
+    /// the floor, and then lies silent. Without an install it does nothing.
+    #[test]
+    fn live_a_limp_body_lands_with_a_sound() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let names = swtor_world::clips::game_clip_names(&install);
+        let set = crate::body_type_set(&install, &names, "bmn").expect("the bmn body set");
+        let mut world_mats = Vec::new();
+        let rest = &set.compiled.rest_local;
+        viewer::model::world_from_local_into(&set.skeleton, rest, &mut world_mats);
+        let mut places = Vec::new();
+        viewer::model::joint_transforms_into(&world_mats, &mut places);
+        let mut ragdolls = DefeatRagdolls::default();
+        let who = EntityId(44);
+        let body = Transform::from_translation(Vec3::new(3.0, 1.0, -5.0));
+        ragdolls
+            .spawn_for_defeat(
+                who,
+                "bmnnew",
+                &set.compiled,
+                &set.skeleton,
+                true,
+                body,
+                &places,
+                Vec3::ZERO,
+                Vec3::ZERO,
+            )
+            .expect("a ragdoll");
+        assert!(ragdolls.falls_freely(who));
+        let mut sounds = Vec::new();
+        for i in 1..=360 {
+            let seconds = f64::from(i) / 60.0;
+            ragdolls.step_world(1.0 / 60.0);
+            let limp = swtor_physics::driver::ragdoll::Muscles::LIMP;
+            assert!(ragdolls.drive_and_apply(who, seconds, limp, body, &mut places));
+            for s in ragdolls.landing_sounds(seconds) {
+                sounds.push((seconds, s));
+            }
+        }
+        assert!((1..=5).contains(&sounds.len()), "{} sounds", sounds.len());
+        for (at, sound) in &sounds {
+            assert!(*at < 4.0, "a sound at {at}");
+            assert!(sound.at.distance(body.translation) < 3.0, "{}", sound.at);
+            assert!((0.05..=0.65).contains(&sound.gain), "{}", sound.gain);
+        }
+    }
+
+    #[test]
+    fn a_hand_lands_more_quietly_than_a_body() {
+        assert!((landing_gain(70.0, 4.0) - 0.65).abs() < 1e-3);
+        assert!(landing_gain(0.4, 4.0) < 0.3);
+        assert!(landing_gain(70.0, 1.3) < landing_gain(70.0, 3.0));
     }
 
     #[test]

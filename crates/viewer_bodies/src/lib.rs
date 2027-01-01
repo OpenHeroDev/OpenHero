@@ -8990,6 +8990,9 @@ pub fn animate_skinned_bodies(
     }
     clock.phase += time.delta_secs();
     ragdolls.step_world(time.delta_secs());
+    combat_sounds
+        .0
+        .extend(ragdolls.landing_sounds(time.elapsed_secs_f64()));
     // Snapshot visible actor world transforms once per frame for head look-at.
     actor_positions.clear();
     sim_entities.clear();
@@ -9645,6 +9648,12 @@ pub fn animate_skinned_bodies(
                     && !notes.contains(&fmt_swtor::aam::RIGHT_WEAPON_FIRE);
                 let fires = hand_shot || ev_id == fmt_swtor::aam::RIGHT_WEAPON_FIRE;
                 if fires && epp_has_fire_sound {
+                    continue;
+                }
+                // The floor makes the sound once physics moves the body.
+                if swtor_combat_data::combat_audio::is_bodyfall(ev_id)
+                    && id.is_some_and(|id| ragdolls.falls_freely(id))
+                {
                     continue;
                 }
                 let sound = if fires {

@@ -155,6 +155,14 @@ pub fn clip_event_sound(event_id: u32, weapon: Weapon) -> Option<(&'static str, 
     }
 }
 
+/// Whether a clip's note is that of a body falling on the floor.
+pub fn is_bodyfall(note: u32) -> bool {
+    matches!(
+        note,
+        aam::SOUND_BODYFALL_TORSO | aam::SOUND_BODYFALL_HEAD_ARMS | aam::SOUND_BODYFALL_LEGS
+    )
+}
+
 /// Surface material category used by Wwise footstep and bodyfall switch lookups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SurfaceMaterial {
