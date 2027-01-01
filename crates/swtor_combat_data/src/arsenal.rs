@@ -2333,7 +2333,8 @@ mod tests {
     /// The health an ability's own record asks of its user.
     #[test]
     fn an_ability_that_calls_for_helpers_waits_for_its_own_health() {
-        use fmt_swtor::gom::effect::{self, Action, Condition, EffectRecord, SubEffect};
+        use fmt_swtor::gom::effect::{self, Condition, EffectRecord, SubEffect};
+        use fmt_swtor::gom::known::Action;
         let health = |actor, comparison| Condition {
             kind: effect::COND_IF_HEALTH,
             actor: Some(actor),

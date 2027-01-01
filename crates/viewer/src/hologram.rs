@@ -79,7 +79,7 @@ pub struct HologramActor;
 
 /// What a mesh had before its actor became a hologram.
 #[derive(Component)]
-struct SavedFromHologram {
+pub(crate) struct SavedFromHologram {
     layers: Option<RenderLayers>,
     had_not_shadow_caster: bool,
 }

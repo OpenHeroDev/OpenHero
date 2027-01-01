@@ -1493,7 +1493,9 @@ fn spin_up_phases(
 
     let volume_names: HashSet<String> = state.volumes.iter().map(|(_, s)| s.name.clone()).collect();
     let mut play: Option<(String, String, String, Vec3)> = None;
-    let mut queued_phase: Vec<(String, Vec<(String, String)>, Vec<hydra::Action>)> = Vec::new();
+    // Of each script: its name, its variables, and its blocks with their delays.
+    type Queued = (String, Vec<(String, String)>, Vec<(f32, Vec<hydra::Action>)>);
+    let mut queued_phase: Vec<Queued> = Vec::new();
     let mut holding = HashSet::new();
 
     for quest in &held {
