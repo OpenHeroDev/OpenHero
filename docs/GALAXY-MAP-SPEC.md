@@ -32,13 +32,14 @@ The record `gmGlobalDataPrototype` holds the whole map. It has two maps of objec
 | Movie | `0x4000004ea869dc7c` | The movie that draws the close view. |
 | Landing zones | `0x4000004eb22d6748` | Area id to landing zone. |
 | Travel scripts | `0x4000004eb4dbe579` | Class record to Hydra script. |
+| Free with | `0x400000435deebde2` | The perks that make the trip free. |
 
 | Landing zone field | Id | Meaning |
 | --- | --- | --- |
 | Area | `0x400000431183c0e0` | The area the player lands in. |
 | X, Y | `0x4000004ea869dc81`, `0x4000004ea869dc82` | Its position on the close view. |
 | Label position | `0x4000004ea741891f` | As for a place. |
-| Faction | `0x4000000aa998e7e3` | 1 neutral, 2 Republic, 3 Empire, 4 Zakuul, 5 contested. |
+| Faction | `0x4000000aa998e7e3` | 1 neutral, 2 Republic, 3 Empire, 4 Zakuul, 5 contested. The names of 2 to 5 are 6090 to 6093 in `str.gui.misc`, and neutral has none. |
 | Levels | `0x40000011434ece27`, `0x40000011434ece28` | The lowest and highest level. |
 | Icon | `0x4000004eaba02848` | 1 or absent for a place, 2 for a space battle, 3 for a fleet. |
 | Codex entry | `0x400000435deebde1` | The `cdx.*` record whose body text describes it. |
@@ -47,7 +48,7 @@ The record `gmGlobalDataPrototype` holds the whole map. It has two maps of objec
 
 ### Names
 
-`mapAreasDataProto` gives most areas a name in `str.sys.worldmap`. Onderon, Mek-Sha, Ruhnuk, Ryloth and Enigma name a string that no known table holds. OpenHero takes their names from the title of the area's top map page instead. If an area has no such title, OpenHero uses the area file's own name without the notes in brackets.
+`mapAreasDataProto` gives most areas a name in `str.sys.worldmap`. The newest places, such as Onderon, Mek-Sha, Ruhnuk, Ryloth and Enigma, have theirs in `str.gui.map`, where the whole id is the key. If neither table has the name, OpenHero uses the title of the area's top map page. If an area has no such title, OpenHero uses the area file's own name without the notes in brackets.
 
 ### Unlock conditions
 
@@ -87,7 +88,7 @@ The window asks each time it opens. Area and region ids are sent as text, becaus
 | `getsForGUIGalaxyMapPOIData` | 11 values per place, then 12 per landing zone (below). |
 | `getsForGUIGalaxyMapQuestData` | 5 values per mission marker: area id, mission id, title, kind bits, complete. |
 | `getsForGUIGroupCurrentLocationAreaIDs` | 2 values per group member: area id, name. |
-| `getsForGUIGalaxyMapTravelDistance` | Takes an area id and answers the whole line of text, such as "Distance: 1,652 Parsecs". |
+| `getsForGUIGalaxyMapTravelDistance` | Takes an area id and answers the whole line of text, such as "Distance: 1,652 Parsecs" (line 305). Between two landing zones of one place the line is in kilometres (line 326), at 10 for each unit of the close view. |
 | `getsForGUISpaceCombatData` | Space combat missions. |
 | `getsGalaxyMapEventData` | World events. |
 | `requestSetGUIShipTravelAbility` | The ability that takes the player to their ship. |
@@ -117,15 +118,16 @@ The kind bits are 16 for a class mission, 32 for a repeatable mission and 64 for
 - **Travel aboard the ship:** the ship docks at the planet and the player stays aboard. The airlock then leads to that planet. The planet's `On Travel` event runs.
 - **Travel from anywhere else:** the player lands at the planet's arrival point for their class. The planet's `Autocomplete` event runs on arrival.
 - **The ship button:** the player boards their class's ship, which docks at the area they left.
-- **Price:** the listed price is charged once. Travel is refused if the player is dead, in combat or short of credits, or if the landing zone is closed. Travel to the current place does nothing.
+- **Price:** the listed price is charged once. A trip is free between landing zones of one place, from a place that is not on the map, and with one of the place's perks. OpenHero has no perks yet.
+- **Refusals:** the map opens only for a character who has a ship, is not in combat and is alive. If several of these fail, the last one in that order is the reason shown. A trip makes the same checks. It is also refused if the landing zone is closed or the credits do not cover the price, and a trip to the current place gives line 34.
 
 ---
 
 ## 4. Inferences
 
 1. One unit of the map is 30 parsecs. One screenshot of the live game shows 1,652 parsecs from the Republic Fleet to Tython, and this scale gives exactly that.
-2. The faction words "Republic", "Empire", "Eternal Empire", "Contested" and "Neutral" are matched to the five faction numbers.
-3. The names of the five newest planets come from their map titles.
+2. The music cues of the map are named after the class, and a missing cue plays nothing.
+3. A character has a ship once their class's ship variable is set or its mission is finished, or while they stand aboard it.
 4. `requestSetGUIShipTravelAbility` is answered with the single value 0. The button works, and its tooltip has no name.
 5. The `Autocomplete` event runs when the player lands without using the ship.
 6. The ship button does not require the perk that the live game sells.
