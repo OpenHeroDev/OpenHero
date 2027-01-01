@@ -1731,9 +1731,10 @@ pub fn film(
         &mut Transform,
         &mut Visibility,
     )>,
-    (joints, homes, placements, arrivals): (
+    (joints, homes, own_sizes, placements, arrivals): (
         Query<&GlobalTransform>,
         Query<&NpcSpawner>,
+        Query<&OwnSize>,
         Query<&NpcPlacement>,
         Query<(Entity, &NpcPlacement), Added<NpcPlacement>>,
     ),
@@ -3457,11 +3458,17 @@ pub fn film(
                     {
                         // Newly spawned temporary cast actor whose components
                         // have not been flushed by `ApplyDeferred` yet.
-                        commands.entity(entity).insert((
-                            Transform::from_translation(Vec3::from(pose.position))
-                                .with_rotation(Quat::from_rotation_y(pose.model_yaw())),
-                            Visibility::Inherited,
-                        ));
+                        // They keep the size they were dressed at.
+                        let at = Vec3::from(pose.position);
+                        let turn = Quat::from_rotation_y(pose.model_yaw());
+                        commands.entity(entity).insert(Visibility::Inherited).queue(
+                            move |mut e: EntityWorldMut| {
+                                if let Some(mut t) = e.get_mut::<Transform>() {
+                                    t.translation = at;
+                                    t.rotation = turn;
+                                }
+                            },
+                        );
                     } else if let Some(entity) = entity
                         && let Ok((_, mut body, _, mut transform, mut vis)) = actors.get_mut(entity)
                     {
@@ -3991,20 +3998,25 @@ pub fn film(
                         .saved_npcs
                         .entry(entity)
                         .or_insert((*transform, *vis));
-                    transform.scale = saved.0.scale * scale;
+                    // The size is a share of the actor's own, as in SWTOR.
+                    let own = own_sizes
+                        .get(entity)
+                        .map_or(saved.0.scale, |own| Vec3::splat(own.0));
+                    transform.scale = own * scale;
                 } else if let Some(entity) = entity {
                     // A cast actor dressed this frame: its transform is not
-                    // there to read yet, so the size goes on once it is, and
-                    // its saved size is its spawned life size (a cast actor is
-                    // despawned at the end, never restored), so later lines
-                    // scale from that rather than from the size set here.
+                    // there to read yet, so the size goes on once it is. Later
+                    // lines scale from its own size, not from the one set here.
+                    // A cast actor is despawned at the end and never restored,
+                    // so what is saved for it does not matter.
                     cutscene
                         .saved_npcs
                         .entry(entity)
                         .or_insert((Transform::IDENTITY, Visibility::Inherited));
                     commands.entity(entity).queue(move |mut e: EntityWorldMut| {
+                        let own = e.get::<OwnSize>().map_or(1.0, |own| own.0);
                         if let Some(mut t) = e.get_mut::<Transform>() {
-                            t.scale = Vec3::splat(scale);
+                            t.scale = Vec3::splat(own * scale);
                         }
                     });
                 }

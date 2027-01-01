@@ -13,6 +13,7 @@ use crate::materials::{Dye, Paint};
 use crate::spawners::{Spawner, SpawnerKind};
 use fmt_swtor::appearance::{self, Appearance, Index, Names};
 use fmt_swtor::gom::fields::{Field, Fields, Value};
+use fmt_swtor::gom::known;
 
 pub use fmt_swtor::appearance::{Colours, Head, Outfit, Part, head_from};
 
@@ -62,6 +63,7 @@ pub fn placeable_rig_placed(
     let dyn_name = first_text(&plc, &|s| s.starts_with("dyn."))
         .ok_or_else(|| format!("{record}: names no dyn. record"))?;
     let dynamic = catalog.fields_by_name(install, &dyn_name)?;
+    let row = rig_row(&dynamic.fields).unwrap_or(&dynamic.fields);
     let spec_path = first_text(&dynamic, &|s| s.to_ascii_lowercase().ends_with(".mag"))
         .ok_or_else(|| format!("{dyn_name}: names no character spec"))?;
     let path = format!(
@@ -105,7 +107,7 @@ pub fn placeable_rig_placed(
         held.get_or_insert_with(Default::default)
             .insert(record.to_string(), materials.clone())
     });
-    let scale = find_vec3(&dynamic.fields, DYN_SCALE)
+    let scale = find_vec3(row, DYN_SCALE)
         .map_or(1.0, |v| v[0])
         .max(0.01);
     // Its clips: the spec's own folder, whose networks are named after its
@@ -131,8 +133,8 @@ pub fn placeable_rig_placed(
     if let Some(folder) = own.or(network) {
         crate::clips::set_body_folder(&body_type, &folder);
     }
-    let offset = find_vec3(&dynamic.fields, DYN_OFFSET).unwrap_or([0.0; 3]);
-    let turn = find_vec3(&dynamic.fields, DYN_TURN).unwrap_or([0.0; 3]);
+    let offset = find_vec3(row, DYN_OFFSET).unwrap_or([0.0; 3]);
+    let turn = find_vec3(row, DYN_TURN).unwrap_or([0.0; 3]);
     Ok((
         body_type,
         format!("resources/{}", mesh.trim_start_matches('/')),
@@ -165,6 +167,25 @@ const DYN_TURN: u64 = 0x4000_0004_950f_6076;
 /// the cinematic dropship).
 const DYN_SCALE: u64 = 0x4000_0004_950f_6077;
 
+/// The row of a `dyn.` record's list that names a character spec. Each row has
+/// an offset, a turn and a scale of its own. The rows before the rig's can be
+/// effects: the cruiser outside the Esseles's bridge comes after its blaster
+/// bolts.
+fn rig_row(fields: &[Field]) -> Option<&[Field]> {
+    let is_spec = |v: &Value| matches!(v, Value::Str(s) if s.to_ascii_lowercase().ends_with(".mag"));
+    if fields.iter().any(|f| is_spec(&f.value)) {
+        return Some(fields);
+    }
+    fields.iter().find_map(|f| match &f.value {
+        Value::Object(inner) => rig_row(inner),
+        Value::List(items) => items.iter().find_map(|item| match item {
+            Value::Object(inner) => rig_row(inner),
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
 fn find_vec3(fields: &[Field], id: u64) -> Option<[f32; 3]> {
     fields.iter().find_map(|f| match &f.value {
         Value::Vec3(v) if f.id == id => Some(*v),
@@ -185,6 +206,16 @@ pub fn appearance_for_spawner(
     catalog: &PrototypeCatalog,
     spawner: &crate::spawners::Spawner,
 ) -> Result<Appearance, String> {
+    sized_appearance_for_spawner(install, catalog, spawner).map(|(appearance, _)| appearance)
+}
+
+/// As [`appearance_for_spawner`], with the size that the NPC is drawn at
+/// ([`look_size`]).
+pub fn sized_appearance_for_spawner(
+    install: &tor_vfs::Install,
+    catalog: &PrototypeCatalog,
+    spawner: &crate::spawners::Spawner,
+) -> Result<(Appearance, f32), String> {
     // The spawner's own record holds no appearance. The NPC record its rows
     // spawn does, so each spawned record is tried in row order.
     let mut first_problem = None;
@@ -192,7 +223,10 @@ pub fn appearance_for_spawner(
     for (name, mut record) in catalog.spawned_records(install, spawner)? {
         choose_look(&mut record, seed);
         match appearance_of(install, catalog, &record, Some(seed)) {
-            Ok(appearance) => return Ok(appearance),
+            Ok(appearance) => {
+                let size = look_size(&record, catalog.species_sizes(install));
+                return Ok((appearance, size));
+            }
             Err(problem) => {
                 first_problem.get_or_insert(format!("{name}: {problem}"));
             }
@@ -238,6 +272,51 @@ fn record_appearance(
         choose_look(&mut record, seed);
     }
     appearance_of(install, catalog, &record, seed)
+}
+
+/// The size that an NPC's record draws its first look at, 1 being the size of
+/// its body type. It is the look's own size times the size of its species.
+/// The size of each species is in `chrSpeciesScalePrototype`.
+///
+/// SWTOR draws the NPC at this size in the world and in conversations. The
+/// stages are made for it: the cameras that film a tall or a short speaker
+/// aim at the height of that speaker's head.
+pub fn look_size(record: &Fields, species: &known::SpeciesTable) -> f32 {
+    let look = record.fields.iter().find_map(|f| match &f.value {
+        Value::List(looks) if f.id == NPC_EQUIPMENT => looks.iter().find_map(|look| match look {
+            Value::Object(fields) => Some(fields),
+            _ => None,
+        }),
+        _ => None,
+    });
+    let Some(look) = look else { return 1.0 };
+    let value = |id: u64| look.iter().find(|f| f.id == id).map(|f| &f.value);
+    // A look that stores 0 has no size of its own.
+    let own = match value(known::NPC_SCALE_ADJUSTMENT) {
+        Some(Value::Float(size)) if *size > 0.0 => *size,
+        _ => 1.0,
+    };
+    let of_species = match value(known::NPC_SPECIE_SCALE) {
+        Some(Value::Int(id) | Value::Enum(id)) => species.by_id(*id).map_or(1.0, |s| s.scale),
+        _ => 1.0,
+    };
+    let size = own * of_species;
+    if size.is_finite() && size > 0.0 {
+        size
+    } else {
+        1.0
+    }
+}
+
+/// [`look_size`] of an `npc.` record, by name. It is 1 for every other record
+/// and for one that cannot be read.
+pub fn size_for_record(install: &tor_vfs::Install, catalog: &PrototypeCatalog, name: &str) -> f32 {
+    if !name.starts_with("npc.") {
+        return 1.0;
+    }
+    catalog.fields_by_name(install, name).map_or(1.0, |record| {
+        look_size(&record, catalog.species_sizes(install))
+    })
 }
 
 /// The number of the choice between whole looks. The choices of the slots use
@@ -2154,5 +2233,127 @@ mod tests {
         assert!(seen.iter().all(|n| *n > 60), "{seen:?}");
         // One look stays, along with what else the list holds.
         assert_eq!(left(record(all[..2].to_vec()), 7), all[..2]);
+    }
+
+    #[test]
+    fn an_npc_is_drawn_at_its_own_size_times_its_species_size() {
+        let field = |id, value| Field { id, kind: 0, value };
+        let record = |looks: Vec<Value>| Fields {
+            header_ids: vec![],
+            class: 0,
+            fields: vec![field(NPC_EQUIPMENT, Value::List(looks))],
+        };
+        let look = |own: f32, species: i64| {
+            Value::Object(vec![
+                field(known::NPC_SCALE_ADJUSTMENT, Value::Float(own)),
+                field(known::NPC_SPECIE_SCALE, Value::Int(species)),
+            ])
+        };
+        let species = known::SpeciesTable {
+            entries: vec![known::SpeciesEntry {
+                id: 5,
+                name: "Weequay".into(),
+                scale: 1.05,
+            }],
+        };
+        let size = |looks| look_size(&record(looks), &species);
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-5, "{a} is not {b}");
+        near(size(vec![look(1.1, 0)]), 1.1);
+        near(size(vec![look(1.0, 5)]), 1.05);
+        near(size(vec![look(0.9, 5)]), 0.945);
+        // A look without a size is life size, and the first look counts.
+        near(size(vec![look(0.0, 5)]), 1.05);
+        near(size(vec![look(1.1, 0), look(2.0, 0)]), 1.1);
+        near(size(vec![Value::Object(vec![])]), 1.0);
+        near(size(vec![]), 1.0);
+    }
+
+    /// The marks of these conversations' stages store the size that the stage
+    /// was made for, and it is the size of the NPC's record.
+    #[test]
+    fn live_speakers_have_the_size_their_stages_are_made_for() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let catalog = PrototypeCatalog::new(&install);
+        for (npc, stage, mark) in [
+            (
+                "npc.location.flashpoint.republic.act_one.capital.multi.commander_narlock",
+                "stg.location.space.republic_transition_flashpoint.narlock_peptalk",
+                "NPC4",
+            ),
+            (
+                "npc.location.flashpoint.republic.act_one.capital.multi.security_guard_02",
+                "stg.location.space.republic_transition_flashpoint.narlock_peptalk",
+                "NPC2",
+            ),
+            (
+                "npc.location.hutta.class.spy.multi.jheeg",
+                "stg.location.hutta.class.spy.claim_your_new_identity.jeeg",
+                "NPC1",
+            ),
+            (
+                "npc.location.hutta.class.bounty_hunter.settling_accounts.nails",
+                "stg.location.hutta.class.bounty_hunter.settling_accounts.nails",
+                "NPC1",
+            ),
+        ] {
+            let (_, stage) = catalog.stage(&install, stage).expect(stage);
+            let wanted = stage
+                .actor(mark)
+                .and_then(|m| m.actor_scale)
+                .expect("the mark stores a size");
+            let size = size_for_record(&install, &catalog, npc);
+            assert!((size - wanted).abs() < 1e-3, "{npc}: {size}, not {wanted}");
+        }
+    }
+
+    #[test]
+    fn a_rig_stands_where_its_own_row_puts_it() {
+        let field = |id, value| Field { id, kind: 0, value };
+        let row = |path: &str, offset: Option<[f32; 3]>, scale: f32| {
+            let mut fields = vec![
+                field(1, Value::Str(path.into())),
+                field(DYN_SCALE, Value::Vec3([scale; 3])),
+            ];
+            fields.extend(offset.map(|offset| field(DYN_OFFSET, Value::Vec3(offset))));
+            Value::Object(fields)
+        };
+        let record = [field(
+            2,
+            Value::List(vec![
+                row("bolt.fxspec", Some([12.0, 20.0, -176.0]), 1.0),
+                row("/art/dynamic/spec/Ship.MAG", None, 20.0),
+            ]),
+        )];
+        let rig = rig_row(&record).expect("the record has a rig");
+        assert_eq!(find_vec3(rig, DYN_SCALE), Some([20.0; 3]));
+        assert_eq!(find_vec3(rig, DYN_OFFSET), None);
+        assert!(rig_row(&[field(2, Value::List(vec![row("a.gr2", None, 1.0)]))]).is_none());
+    }
+
+    #[test]
+    fn live_ships_of_scenes_keep_their_size_and_place() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let catalog = PrototypeCatalog::new(&install);
+        let placed = |record: &str| {
+            let (_, _, _, scale, offset, turn) =
+                placeable_rig_placed(&install, &catalog, record).expect(record);
+            (scale, offset, turn)
+        };
+        // The cruiser outside the Esseles's bridge.
+        assert_eq!(
+            placed(
+                "plc.location.flashpoint.republic.act_one.capital.event.rep_bridge.emperors_glory"
+            ),
+            (20.0, [0.0; 3], [0.0; 3])
+        );
+        // The Jedi Knight's dropship.
+        let (scale, ..) = placed("plc.generic.vehicle.cinematic.rep_dropship");
+        assert_eq!(scale, 0.75);
     }
 }

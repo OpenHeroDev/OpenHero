@@ -140,6 +140,12 @@ pub struct NpcSpawner(pub String);
 #[derive(Component, Debug, Clone)]
 pub struct NpcPlacement(pub viewer::model::Spawner);
 
+/// The size a body is drawn at outside of any effect, 1 being the size of its
+/// body type ([`AreaLook::scale`]). A scene that changes an actor's size
+/// multiplies this one.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct OwnSize(pub f32);
+
 /// VFS hashes of the models and materials an area NPC was dressed from, so
 /// addon hot-reload can respawn only the NPCs whose assets changed.
 #[derive(Component, Default, Debug, Clone)]
@@ -3073,8 +3079,9 @@ pub struct AreaLook {
     /// Pre-parsed `.gr2` models and companion `.clo` cloth assets keyed by
     /// lowercased install path.
     pub prefetched_models: std::collections::HashMap<String, std::sync::Arc<PrefetchedGr2>>,
-    /// The scale the whole body is drawn at: 1 for a character, a cutscene
-    /// placeable's own (the dropship's 0.75).
+    /// The scale the whole body is drawn at: the size of an NPC's record
+    /// (`viewer::appearance::look_size`), and a cutscene placeable's own (the
+    /// dropship's 0.75).
     pub scale: f32,
     /// A placeable's own offset of its visual from where it stands: metres
     /// and a turn in degrees (pitch, yaw, roll).
@@ -3507,7 +3514,8 @@ pub fn read_area_look(
     if spawner.fqn.starts_with("plc.") {
         return placeable_look(install, catalog, &spawner.fqn);
     }
-    let appearance = viewer::appearance::appearance_for_spawner(install, catalog, spawner)?;
+    let (appearance, scale) =
+        viewer::appearance::sized_appearance_for_spawner(install, catalog, spawner)?;
     let outfit = viewer::appearance::outfit_for_appearance(install, &appearance);
     let weapons =
         viewer::appearance::weapon_meshes_for_spawner(install, catalog, spawner, &outfit.body_type);
@@ -3522,7 +3530,7 @@ pub fn read_area_look(
         weapons,
         prefetched_models: Default::default(),
         outfit,
-        scale: 1.0,
+        scale,
         placement: ([0.0; 3], [0.0; 3]),
     })
 }
@@ -3702,8 +3710,9 @@ pub fn dress_area_npc_cached(
     // A look the area already read is used as it is; otherwise its record is
     // read here, which is what a caller that did not prefetch gets.
     let late;
-    let (outfit, skin, skin_palette, dyes, face, weapons) = match read {
+    let (scale, outfit, skin, skin_palette, dyes, face, weapons) = match read {
         Some(read) => (
+            read.scale,
             &read.outfit,
             read.skin,
             read.skin_palette,
@@ -3712,9 +3721,9 @@ pub fn dress_area_npc_cached(
             &read.weapons,
         ),
         None => {
-            let appearance =
-                match viewer::appearance::appearance_for_spawner(install, catalog, spawner) {
-                    Ok(appearance) => appearance,
+            let (appearance, scale) =
+                match viewer::appearance::sized_appearance_for_spawner(install, catalog, spawner) {
+                    Ok(sized) => sized,
                     Err(e) => {
                         game.log.push(format!("look {}: {e}", spawner.name));
                         return DressAreaOutcome::Failed;
@@ -3740,10 +3749,11 @@ pub fn dress_area_npc_cached(
                 weapons,
                 prefetched_models: Default::default(),
                 outfit,
-                scale: 1.0,
+                scale,
                 placement: ([0.0; 3], [0.0; 3]),
             };
             (
+                late.scale,
                 &late.outfit,
                 late.skin,
                 late.skin_palette,
@@ -3837,9 +3847,10 @@ pub fn dress_area_npc_cached(
         .spawn((
             Transform::from_translation(Vec3::from(spawner.position))
                 .with_rotation(viewer::model::npc_spawn_rotation(spawner.rotation))
-                .with_scale(Vec3::splat(read.map_or(1.0, |r| r.scale))),
+                .with_scale(Vec3::splat(scale)),
             Visibility::Inherited,
             AreaNpc,
+            OwnSize(scale),
             NpcSpawner(spawner.fqn.clone()),
             NpcPlacement(spawner.clone()),
             NpcAssetHashes(asset_hashes),
@@ -4229,6 +4240,7 @@ pub fn dress_area_npc_prepared(
                 .with_scale(Vec3::splat(read.scale)),
             Visibility::Inherited,
             AreaNpc,
+            OwnSize(read.scale),
             NpcSpawner(spawner.fqn.clone()),
             NpcPlacement(spawner.clone()),
             NpcAssetHashes(asset_hashes),
@@ -5051,7 +5063,7 @@ fn record_look(
         weapons: Default::default(),
         prefetched_models: Default::default(),
         outfit: viewer::appearance::outfit_for_appearance(install, &appearance),
-        scale: 1.0,
+        scale: viewer::appearance::size_for_record(install, catalog, record_fqn),
         placement: ([0.0; 3], [0.0; 3]),
     })
 }
@@ -5475,11 +5487,13 @@ pub fn dress_cutscene_actor(
     if assets.parts.is_empty() {
         return None;
     }
+    let scale = viewer::appearance::size_for_record(install, catalog, record_fqn);
     let root = commands
         .spawn((
-            Transform::from_translation(at),
+            Transform::from_translation(at).with_scale(Vec3::splat(scale)),
             Visibility::Visible,
             AreaNpc,
+            OwnSize(scale),
         ))
         .id();
     attach_outfit(
@@ -5788,12 +5802,20 @@ fn dress_unit_with_inner(
         base_color: colour,
         ..default()
     });
+    // The player wears a look and not a record, so only the others have a
+    // size of their own.
+    let scale = if id == PLAYER {
+        1.0
+    } else {
+        viewer::appearance::size_for_record(install, catalog, name)
+    };
     let root = commands
         .spawn((
-            Transform::default(),
+            Transform::from_scale(Vec3::splat(scale)),
             Visibility::Inherited,
             Body(id),
             Tint(paint, colour),
+            OwnSize(scale),
         ))
         .id();
     step.mark("weapon");

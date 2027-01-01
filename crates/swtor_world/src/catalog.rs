@@ -135,6 +135,8 @@ pub struct PrototypeCatalog {
     npc_extras: std::sync::Mutex<HashMap<String, Arc<NpcExtra>>>,
     /// The idle packages, read at their first use.
     idles: std::sync::OnceLock<crate::idles::IdleTable>,
+    /// The size of each species, read at its first use.
+    species: std::sync::OnceLock<fmt_swtor::gom::known::SpeciesTable>,
 }
 
 /// Where one field record sits inside its bucket: the bucket entry hash, the
@@ -562,6 +564,7 @@ impl PrototypeCatalog {
             weapon_rows: std::sync::OnceLock::new(),
             npc_extras: std::sync::Mutex::default(),
             idles: std::sync::OnceLock::new(),
+            species: std::sync::OnceLock::new(),
         }
     }
 
@@ -666,6 +669,20 @@ impl PrototypeCatalog {
                     .collect()
             })
             .get(&spec.to_ascii_lowercase())
+    }
+
+    /// The size of each species (`chrSpeciesScalePrototype`). Empty when the
+    /// install has no such table.
+    pub fn species_sizes(
+        &self,
+        install: &tor_vfs::Install,
+    ) -> &fmt_swtor::gom::known::SpeciesTable {
+        use fmt_swtor::gom::known;
+        self.species.get_or_init(|| {
+            self.fields_by_name(install, known::CHR_SPECIES_SCALE_PROTOTYPE)
+                .map(|fields| known::SpeciesTable::from_fields(&fields))
+                .unwrap_or_default()
+        })
     }
 
     /// A record by name, decoded.
