@@ -308,9 +308,26 @@ fn body_scale_of(
     }
 }
 
+/// Where a room places the effect, with the turn and the scale it has there.
+/// `None` for an effect that no room places.
+fn room_place(
+    inst: &FxInstance,
+    bodies: &Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+    places: &Query<&GlobalTransform>,
+) -> Option<Transform> {
+    if !inst.overrides.takes_caster_scale {
+        return None;
+    }
+    match end(inst, false, bodies) {
+        Some(End::Object(e)) => Some(world_of(inst, e, places).compute_transform()),
+        _ => None,
+    }
+}
+
 /// The place a free node starts at: its expired position, or its start
 /// object's bone plus `_fxStartLocOffset` (world space, not turned, scaled by
-/// body type when requested and by `effect_scale`).
+/// body type when requested and by `effect_scale`). In an effect that a room
+/// places, the offset turns and scales as the room places the effect.
 fn start_point_scaled(
     inst: &FxInstance,
     place: &Placement,
@@ -349,6 +366,10 @@ fn start_point_scaled(
             .map(|&e| world_of(inst, e, places).translation())
             .unwrap_or(Vec3::ZERO),
     };
+    if let Some(room) = room_place(inst, bodies, places) {
+        let offset = Vec3::from_array(place.start_offset) * inst.effect_scale;
+        return base + room.rotation * (offset * room.scale);
+    }
     let start_body_scale = if use_body_type_scale {
         let target = matches!(&place.start, NodeRef::Target);
         body_scale_of(inst, target, bodies, places)
@@ -507,18 +528,15 @@ pub(super) fn spawn_placed_scaled(
                 (_, Some(End::Object(e))) => world_of(inst, e, places).translation(),
                 (_, None) => start_point_scaled(inst, place, use_body_type_scale, bodies, places),
             };
-            // A loose node of an effect a room places has the room's scale
-            // for it too.
-            let placed = if inst.overrides.takes_caster_scale {
-                body_scale_of(inst, false, bodies, places)
-            } else {
-                Vec3::ONE
-            };
+            // A loose node of an effect a room places turns and scales with
+            // the effect too. A force field in a doorway that faces along x
+            // would show a second copy of itself across the doorway otherwise.
+            let room = room_place(inst, bodies, places).unwrap_or_default();
             // The sparks of an impact are turned the way they fly.
             let turn = place.turn.map_or(Quat::IDENTITY, Quat::from_array);
             let t = Transform::from_translation(pos)
-                .with_rotation(turn * rot_deg(place.rotation))
-                .with_scale(scale * placed);
+                .with_rotation(room.rotation * turn * rot_deg(place.rotation))
+                .with_scale(scale * room.scale);
             (t, GlobalTransform::from(t))
         }
     };
@@ -1598,41 +1616,15 @@ pub(super) mod tests {
         );
     }
 
-    #[test]
-    fn spawn_placed_on_bip01_undoes_skinning_half_turn() {
+    /// An effect on the actor 42 with nothing in it.
+    fn bare_effect() -> FxInstance {
         use std::collections::{HashMap, HashSet};
 
-        use bevy::ecs::system::SystemState;
-        use swtor_combat_data::fx::{NodeRef, Placement};
-
-        let mut world = World::new();
-        let set = test_animation_set(&["Root", "Bip01"]);
-        let actor_yaw = 111.0_f32.to_radians();
-        let actor_rot = Quat::from_rotation_y(actor_yaw);
-        let root_ent = world
-            .spawn((
-                Transform::from_rotation(actor_rot),
-                GlobalTransform::from_rotation(actor_rot),
-            ))
-            .id();
-        let bip01_rot = actor_rot * Quat::from_rotation_y(std::f32::consts::PI);
-        let bip01_ent = world
-            .spawn((
-                Transform::from_rotation(bip01_rot),
-                GlobalTransform::from_rotation(bip01_rot),
-            ))
-            .id();
-
-        let skinned = test_skinned_body(set, vec![root_ent, bip01_ent], None);
-        world
-            .entity_mut(root_ent)
-            .insert((FxId(EntityId(42)), skinned));
-
         let spec = std::sync::Arc::new(swtor_combat_data::fx::ResolvedFx {
-            name: "test_bip01".into(),
+            name: "test".into(),
             ..Default::default()
         });
-        let mut inst = FxInstance {
+        FxInstance {
             spec,
             owner_caster: EntityId(42),
             caster: EntityId(42),
@@ -1686,7 +1678,92 @@ pub(super) mod tests {
             fx_model_nodes: Vec::new(),
             fx_model_projectors: Vec::new(),
             overrides: super::graph::FxInstanceOverrides::default(),
+        }
+    }
+
+    /// A room places a force field in a doorway and turns it by 90 degrees. The
+    /// part that hangs from the effect's marker and the part that hangs from
+    /// nothing have to lie in the same plane.
+    #[test]
+    fn a_loose_part_of_an_effect_in_a_room_turns_with_it() {
+        use bevy::ecs::system::SystemState;
+        use swtor_combat_data::fx::{NodeRef, Placement};
+
+        let put = |place: &Placement, room: Transform, in_room: bool| {
+            let mut world = World::new();
+            world.spawn((room, GlobalTransform::from(room), FxId(EntityId(42))));
+            let mut inst = bare_effect();
+            inst.overrides.takes_caster_scale = in_room;
+            let mut state: SystemState<(
+                Commands,
+                Query<(Entity, &FxId, Option<&SkinnedBody>, &GlobalTransform)>,
+                Query<&GlobalTransform>,
+            )> = SystemState::new(&mut world);
+            let (mut commands, bodies, places) = state.get_mut(&mut world).unwrap();
+            let placed = spawn_placed(&mut commands, &mut inst, "", place, (), &bodies, &places);
+            placed.world.compute_transform()
         };
+        // A part that is turned within a room's uneven scale would be skewed,
+        // which the loose part is not. So one case has a turn and the other
+        // one has an uneven scale.
+        for (scale, own_turn) in [(Vec3::splat(2.0), 10.0), (Vec3::new(2.0, 1.5, 1.0), 0.0)] {
+            let room = Transform::from_xyz(145.0, -1.0, 185.0)
+                .with_rotation(Quat::from_rotation_y(-90.0_f32.to_radians()))
+                .with_scale(scale);
+            let hanging = Placement {
+                attach: NodeRef::Caster,
+                attach_position: [3.0, 2.0, 1.0],
+                attach_rotation: [0.0, own_turn, 0.0],
+                ..Default::default()
+            };
+            let loose = Placement {
+                start: NodeRef::Caster,
+                start_offset: [3.0, 2.0, 1.0],
+                rotation: [0.0, own_turn, 0.0],
+                ..Default::default()
+            };
+            let (a, b) = (put(&hanging, room, true), put(&loose, room, true));
+            assert!(a.translation.distance(b.translation) < 1e-3, "{a:?} {b:?}");
+            assert!(a.rotation.angle_between(b.rotation) < 1e-3, "{a:?} {b:?}");
+            assert!(a.scale.distance(b.scale) < 1e-3, "{a:?} {b:?}");
+            // A loose part of an effect on a person still stays as it is.
+            let c = put(&loose, room, false);
+            let want = Vec3::new(148.0, 1.0, 186.0);
+            assert!(c.translation.distance(want) < 1e-3, "{c:?}");
+            let turn = Quat::from_rotation_y(own_turn.to_radians());
+            assert!(c.rotation.angle_between(turn) < 1e-3, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn spawn_placed_on_bip01_undoes_skinning_half_turn() {
+        use bevy::ecs::system::SystemState;
+        use swtor_combat_data::fx::{NodeRef, Placement};
+
+        let mut world = World::new();
+        let set = test_animation_set(&["Root", "Bip01"]);
+        let actor_yaw = 111.0_f32.to_radians();
+        let actor_rot = Quat::from_rotation_y(actor_yaw);
+        let root_ent = world
+            .spawn((
+                Transform::from_rotation(actor_rot),
+                GlobalTransform::from_rotation(actor_rot),
+            ))
+            .id();
+        let bip01_rot = actor_rot * Quat::from_rotation_y(std::f32::consts::PI);
+        let bip01_ent = world
+            .spawn((
+                Transform::from_rotation(bip01_rot),
+                GlobalTransform::from_rotation(bip01_rot),
+            ))
+            .id();
+
+        let skinned = test_skinned_body(set, vec![root_ent, bip01_ent], None);
+        world
+            .entity_mut(root_ent)
+            .insert((FxId(EntityId(42)), skinned));
+
+        let mut inst = bare_effect();
         let place = Placement {
             attach: NodeRef::Caster,
             attach_bones: Vec::new(),
