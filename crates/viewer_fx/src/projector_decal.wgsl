@@ -167,8 +167,14 @@ fn fragment(
     let box_shape = proj_ext.box_falloff & 3u;
     let on_surfaces = (proj_ext.box_falloff & 4u) != 0u;
     let in_box = (proj_ext.world_to_proj * vec4<f32>(vertex_output.world_position.xyz, 1.0)).xyz;
+#ifdef VERTEX_UVS_A
+    let mesh_uv = vertex_output.uv;
+#else
+    // An object without a picture can still be lit (`object_glow`).
+    let mesh_uv = vec2<f32>(0.5, 0.5);
+#endif
     let picture_uv = select(
-        vertex_output.uv,
+        mesh_uv,
         vec2<f32>(0.5 + in_box.x * 0.5, 0.5 - in_box.y * 0.5),
         on_surfaces,
     );
@@ -206,7 +212,7 @@ fn fragment(
     // Volume feather, and the planar form measured in sprite UVs.
     var box = 1.0;
     if box_shape == 1u {
-        let local_xy = vertex_output.uv * 2.0 - vec2<f32>(1.0, 1.0);
+        let local_xy = mesh_uv * 2.0 - vec2<f32>(1.0, 1.0);
         let edge = clamp(abs(local_xy) * -4.0 + vec2<f32>(4.0), vec2<f32>(0.0), vec2<f32>(1.0));
         box = edge.x * edge.y;
     } else if box_shape == 2u {
