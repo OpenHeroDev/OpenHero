@@ -1151,6 +1151,15 @@ fn build_graphics_page(
                 DropdownId::Colorblind,
                 true,
             );
+            draw_dropdown(
+                r,
+                ctx,
+                snap,
+                "Combat FX Quality",
+                DropdownId::FxQuality,
+                true,
+            );
+            draw_slider(r, ctx, snap, "Combat FX Limit", SliderId::FxLimit, true);
         });
         checkbox_grid(
             card,
@@ -1373,7 +1382,7 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             ],
         );
     });
-    section_card(parent, ctx, "HUD & FLYTEXT", |card| {
+    section_card(parent, ctx, "HUD & FLOATING COMBAT TEXT", |card| {
         control_row(card, ctx, |r| {
             draw_dropdown(
                 r,
@@ -1396,6 +1405,16 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             snap,
             &[("Enable Floating Combat Text", BoolId::FlytextEnabled, true)],
         );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Floating Combat Text Scale",
+                SliderId::FlytextScale,
+                snap.gameplay.flytext,
+            );
+        });
     });
     section_card(parent, ctx, "WINDOW SIZE", |card| {
         described_checkboxes(
@@ -1448,18 +1467,6 @@ fn build_ui_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Prefer
             );
         });
     });
-    section_card(parent, ctx, "CONVERSATION SUBTITLES", |card| {
-        control_row(card, ctx, |r| {
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Subtitle Backing Opacity",
-                SliderId::SubtitleBackground,
-                true,
-            );
-        });
-    });
     section_card(
         parent,
         ctx,
@@ -1492,6 +1499,7 @@ fn build_nameplates_page(
                 ),
                 ("Show Enemy NPCs", BoolId::NameplateShowEnemyNpcs, true),
                 ("Show Companion", BoolId::NameplateShowCompanion, true),
+                ("Always Show Nameplates", BoolId::NameplateAlwaysShow, true),
                 (
                     "Scale With Distance",
                     BoolId::NameplateScaleWithDistance,
@@ -1501,15 +1509,31 @@ fn build_nameplates_page(
         );
     });
     section_card(parent, ctx, "HEALTH BARS", |card| {
-        checkbox_grid(
+        let full = !snap.gameplay.nameplate_health_only_damaged;
+        described_checkboxes(
             card,
             ctx,
             snap,
-            &[(
-                "Show Health Bar Only When Damaged",
-                BoolId::NameplateHealthOnlyDamaged,
-                true,
-            )],
+            &[
+                (
+                    "Show Health Bar Only When Damaged",
+                    BoolId::NameplateHealthOnlyDamaged,
+                    true,
+                    "A nameplate has a health bar only while the character is missing health. An enemy that is your target or your focus target always has one.",
+                ),
+                (
+                    "Friendly Health Bars",
+                    BoolId::NameplateFriendlyHealthBar,
+                    full,
+                    "You, your companion and friendly characters keep their health bars at full health. This needs Show Health Bar Only When Damaged to be off.",
+                ),
+                (
+                    "Enemy Health Bars",
+                    BoolId::NameplateEnemyHealthBar,
+                    full,
+                    "Enemies keep their health bars at full health. This needs Show Health Bar Only When Damaged to be off.",
+                ),
+            ],
         );
     });
 }
@@ -1539,7 +1563,6 @@ fn build_feature_page(
         FeatureCategory::VisualEffects => build_visual_effects_page(parent, ctx, snap),
         FeatureCategory::Interface => build_interface_page(parent, ctx, snap),
         FeatureCategory::Gamepad => build_gamepad_page(parent, ctx, snap),
-        FeatureCategory::GamepadMenus => build_gamepad_menus_page(parent, ctx, snap),
         // The content pane draws the menu bar's own page.
         FeatureCategory::Menubar => {}
     }
@@ -1565,25 +1588,6 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             &[
                 ("Auto-Face Target", BoolId::AutoFaceTarget, true),
                 ("Random Flurry Order", BoolId::RandomFlurry, true),
-            ],
-        );
-        described_checkboxes(
-            card,
-            ctx,
-            snap,
-            &[
-                (
-                    "Blaster Hit Jolts",
-                    BoolId::BoltJolts,
-                    true,
-                    "A blaster bolt that hits a character jolts the part of the body it strikes. This changes only how the hit looks.",
-                ),
-                (
-                    "Rounded Blaster Bolts",
-                    BoolId::RoundBolts,
-                    true,
-                    "A blaster bolt is drawn as a round beam. Without this option it is a flat strip, which can show when a bolt is seen from the front or from close by.",
-                ),
             ],
         );
     });
@@ -1773,7 +1777,34 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
         });
         described_checkboxes(card, ctx, snap, &rows);
     });
-    section_card(parent, ctx, "CONTROLS", |card| {
+    section_card(parent, ctx, "ATTACKING", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "One Melee Swing per Click",
+                    BoolId::ActionOneSwingPerPress,
+                    true,
+                    "Each click makes one swing of a melee character's basic attack. Hold the button to make all of them.",
+                ),
+                (
+                    "Directional Melee Swings",
+                    BoolId::ActionDirectionalSwings,
+                    true,
+                    "The movement keys choose which way a lightsaber swings in the basic attack. Only the look of the swing changes.",
+                ),
+                (
+                    "Swings Hit Every Enemy",
+                    BoolId::ActionBladeSweep,
+                    true,
+                    "A melee swing deals its damage to every enemy that the weapon touches, and not only to the target. Stuns and other effects of an attack still reach only the target.",
+                ),
+            ],
+        );
+    });
+    section_card(parent, ctx, "MOVEMENT & GROUND ABILITIES", |card| {
         described_checkboxes(
             card,
             ctx,
@@ -1817,31 +1848,6 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                 true,
             );
         });
-        described_checkboxes(
-            card,
-            ctx,
-            snap,
-            &[
-                (
-                    "One Melee Swing per Click",
-                    BoolId::ActionOneSwingPerPress,
-                    true,
-                    "Each click makes one swing of a melee character's basic attack. Hold the button to make all of them.",
-                ),
-                (
-                    "Directional Melee Swings",
-                    BoolId::ActionDirectionalSwings,
-                    true,
-                    "The movement keys choose which way a lightsaber swings in the basic attack. Only the look of the swing changes.",
-                ),
-                (
-                    "Swings Hit Every Enemy",
-                    BoolId::ActionBladeSweep,
-                    true,
-                    "A melee swing deals its damage to every enemy that the weapon touches, and not only to the target. Stuns and other effects of an attack still reach only the target.",
-                ),
-            ],
-        );
     });
     section_card(parent, ctx, "DISPLAY", |card| {
         control_row(card, ctx, |r| {
@@ -1892,7 +1898,7 @@ fn build_lightsaber_page(
 ) {
     let dismember_on = snap.gameplay.graphics.dismemberment;
 
-    section_card(parent, ctx, "LIGHTSABERS AND BLASTERS", |card| {
+    section_card(parent, ctx, "LIGHTSABERS & BLASTERS", |card| {
         checkbox_grid(
             card,
             ctx,
@@ -1902,6 +1908,25 @@ fn build_lightsaber_page(
                 ("Blaster Marks", BoolId::BlasterMarks, true),
                 ("Lightsaber Smear", BoolId::SaberSmear, true),
                 ("Rounded Lightsaber Blades", BoolId::RoundSabers, true),
+            ],
+        );
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[
+                (
+                    "Blaster Hit Jolts",
+                    BoolId::BoltJolts,
+                    true,
+                    "A blaster bolt that hits a character jolts the part of the body it strikes. This changes only how the hit looks.",
+                ),
+                (
+                    "Rounded Blaster Bolts",
+                    BoolId::RoundBolts,
+                    true,
+                    "A blaster bolt is drawn as a round beam. Without this option it is a flat strip, which can show when a bolt is seen from the front or from close by.",
+                ),
             ],
         );
     });
@@ -1970,7 +1995,10 @@ fn build_visual_effects_page(
             card,
             ctx,
             snap,
-            &[("Hide Open Phase Walls", BoolId::HideOpenPhaseWalls, true)],
+            &[
+                ("Hide Open Phase Walls", BoolId::HideOpenPhaseWalls, true),
+                ("Show Loot Beams", BoolId::LootBeams, true),
+            ],
         );
     });
     section_card(parent, ctx, "EFFECT LIGHTS", |card| {
@@ -2047,18 +2075,6 @@ fn build_interface_page(
             }
         });
     });
-    section_card(parent, ctx, "FLYTEXT", |card| {
-        control_row(card, ctx, |r| {
-            draw_slider(
-                r,
-                ctx,
-                snap,
-                "Flytext Scale",
-                SliderId::FlytextScale,
-                snap.gameplay.flytext,
-            );
-        });
-    });
     section_card(parent, ctx, "CONVERSATION SUBTITLES", |card| {
         checkbox_grid(
             card,
@@ -2083,35 +2099,15 @@ fn build_interface_page(
                 DropdownId::SpeakerColour,
                 true,
             );
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "Subtitle Backing Opacity",
+                SliderId::SubtitleBackground,
+                true,
+            );
         });
-    });
-    section_card(parent, ctx, "NAMEPLATES", |card| {
-        checkbox_grid(
-            card,
-            ctx,
-            snap,
-            &[
-                ("Always Show Nameplates", BoolId::NameplateAlwaysShow, true),
-                (
-                    "Friendly Health Bars",
-                    BoolId::NameplateFriendlyHealthBar,
-                    !snap.gameplay.nameplate_health_only_damaged,
-                ),
-                (
-                    "Enemy Health Bars",
-                    BoolId::NameplateEnemyHealthBar,
-                    !snap.gameplay.nameplate_health_only_damaged,
-                ),
-            ],
-        );
-    });
-    section_card(parent, ctx, "LOOT", |card| {
-        checkbox_grid(
-            card,
-            ctx,
-            snap,
-            &[("Show Loot Beams", BoolId::LootBeams, true)],
-        );
     });
 }
 
@@ -2120,7 +2116,7 @@ fn build_gamepad_page(
     ctx: &DrawCtx,
     snap: &PreferencesSnapshot,
 ) {
-    section_card(parent, ctx, "GAMEPAD", |card| {
+    section_card(parent, ctx, "STICKS", |card| {
         control_row(card, ctx, |r| {
             draw_slider(
                 r,
@@ -2133,6 +2129,7 @@ fn build_gamepad_page(
             draw_slider(r, ctx, snap, "Gamepad Dead Zone", SliderId::DeadZone, true);
         });
     });
+    build_gamepad_menus(parent, ctx, snap);
 }
 
 /// A control in a column of its own, with its description under it.
@@ -2157,7 +2154,7 @@ fn described(
 }
 
 /// How menus and windows work with a gamepad.
-fn build_gamepad_menus_page(
+fn build_gamepad_menus(
     parent: &mut ChildSpawnerCommands,
     ctx: &DrawCtx,
     snap: &PreferencesSnapshot,
@@ -2323,15 +2320,6 @@ fn build_testing_page(
                 DropdownId::SimPop,
                 true,
             );
-            draw_dropdown(
-                r,
-                ctx,
-                snap,
-                "Combat FX Quality",
-                DropdownId::FxQuality,
-                true,
-            );
-            draw_slider(r, ctx, snap, "Combat FX Limit", SliderId::FxLimit, true);
         });
         checkbox_grid(
             card,

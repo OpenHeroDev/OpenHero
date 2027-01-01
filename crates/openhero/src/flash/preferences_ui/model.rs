@@ -104,11 +104,10 @@ pub(crate) enum FeatureCategory {
     Interface,
     Menubar,
     Gamepad,
-    GamepadMenus,
 }
 
 impl FeatureCategory {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Combat,
         Self::Camera,
         Self::TacticalStyle,
@@ -118,7 +117,6 @@ impl FeatureCategory {
         Self::Interface,
         Self::Menubar,
         Self::Gamepad,
-        Self::GamepadMenus,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -127,12 +125,11 @@ impl FeatureCategory {
             Self::Camera => "CAMERA",
             Self::TacticalStyle => "TACTICAL STYLE",
             Self::ActionStyle => "ACTION STYLE",
-            Self::LightsaberEffects => "LIGHTSABER EFFECTS",
+            Self::LightsaberEffects => "LIGHTSABERS & BLASTERS",
             Self::VisualEffects => "VISUAL EFFECTS",
             Self::Interface => "INTERFACE",
             Self::Menubar => "MENUBAR",
             Self::Gamepad => "GAMEPAD",
-            Self::GamepadMenus => "GAMEPAD MENUS",
         }
     }
 }
@@ -525,6 +522,8 @@ impl PreferencesDraft {
                 self.draft.gameplay.shadow_quality = def_gp.shadow_quality;
                 self.draft.gameplay.shadow_distance = def_gp.shadow_distance;
                 self.draft.gameplay.cloth_physics = def_gp.cloth_physics;
+                self.draft.gameplay.fx_quality = def_gp.fx_quality;
+                self.draft.gameplay.fx_limit = def_gp.fx_limit;
             }
             SidebarItem::Game(GameCategory::ControlsCamera) => {
                 let def_gp = Gameplay::default();
@@ -546,7 +545,7 @@ impl PreferencesDraft {
                 self.draft.gameplay.window_size_bars = def_gp.window_size_bars;
                 self.draft.one_window_size = true;
                 self.draft.gameplay.flytext = def_gp.flytext;
-                self.draft.subtitle.background = SubtitleStyle::default().background;
+                self.draft.gameplay.flytext_scale = def_gp.flytext_scale;
             }
             SidebarItem::Game(GameCategory::Nameplates) => {
                 let def_gp = Gameplay::default();
@@ -559,6 +558,10 @@ impl PreferencesDraft {
                     def_gp.nameplate_scale_with_distance;
                 self.draft.gameplay.nameplate_health_only_damaged =
                     def_gp.nameplate_health_only_damaged;
+                self.draft.gameplay.nameplate_always_show = def_gp.nameplate_always_show;
+                self.draft.gameplay.nameplate_friendly_health_bar =
+                    def_gp.nameplate_friendly_health_bar;
+                self.draft.gameplay.nameplate_enemy_health_bar = def_gp.nameplate_enemy_health_bar;
             }
             SidebarItem::Game(GameCategory::Testing) => {
                 let def_gp = Gameplay::default();
@@ -571,8 +574,6 @@ impl PreferencesDraft {
                 }
                 self.draft.gameplay.unlock_all_appearances = def_gp.unlock_all_appearances;
                 self.draft.gameplay.sim_pop = def_gp.sim_pop;
-                self.draft.gameplay.fx_quality = def_gp.fx_quality;
-                self.draft.gameplay.fx_limit = def_gp.fx_limit;
             }
             SidebarItem::Feature(cat) => self.reset_feature(*cat),
             SidebarItem::KeyBind(cat) => {
@@ -643,8 +644,6 @@ impl PreferencesDraft {
                 self.draft.style = CombatStyle::default();
                 gp.auto_face_target = def.auto_face_target;
                 gp.random_flurry = def.random_flurry;
-                gp.bolt_jolts = def.bolt_jolts;
-                gp.round_bolts = def.round_bolts;
                 if !self.at_select {
                     gp.set_rules(def.rules());
                 }
@@ -683,6 +682,8 @@ impl PreferencesDraft {
                 gp.action_top_compass = def.action_top_compass;
             }
             FeatureCategory::LightsaberEffects => {
+                gp.bolt_jolts = def.bolt_jolts;
+                gp.round_bolts = def.round_bolts;
                 let (gr, def) = (&mut gp.graphics, def.graphics);
                 gr.saber_marks = def.saber_marks;
                 gr.blaster_marks = def.blaster_marks;
@@ -694,6 +695,7 @@ impl PreferencesDraft {
                 gr.dismemberment_rate = def.dismemberment_rate;
             }
             FeatureCategory::VisualEffects => {
+                gp.loot_beams = def.loot_beams;
                 let (gr, def) = (&mut gp.graphics, def.graphics);
                 gr.bending_grass = def.bending_grass;
                 gr.cuttable_grass = def.cuttable_grass;
@@ -707,23 +709,19 @@ impl PreferencesDraft {
             }
             FeatureCategory::Interface => {
                 self.draft.hud_style_profiles.clear();
-                gp.flytext_scale = def.flytext_scale;
                 sub.above = def_sub.above;
+                sub.background = def_sub.background;
                 sub.scale = def_sub.scale;
                 sub.speaker = def_sub.speaker;
-                gp.nameplate_always_show = def.nameplate_always_show;
-                gp.nameplate_friendly_health_bar = def.nameplate_friendly_health_bar;
-                gp.nameplate_enemy_health_bar = def.nameplate_enemy_health_bar;
-                gp.loot_beams = def.loot_beams;
             }
             // Its own page puts the icons back.
             FeatureCategory::Menubar => {}
             FeatureCategory::Gamepad => {
+                gp.gamepad_menus = def.gamepad_menus;
                 let (_, def_pad) = opts::defaults(self.draft.style);
                 self.draft.pad_profile.look_speed = def_pad.look_speed;
                 self.draft.pad_profile.dead_zone = def_pad.dead_zone;
             }
-            FeatureCategory::GamepadMenus => gp.gamepad_menus = def.gamepad_menus,
         }
     }
 
@@ -1665,7 +1663,7 @@ mod tests {
             game.menu.player = 2;
             let mut d = draft_of(&game);
             d.at_select = true;
-            d.draft.gameplay.fx_quality = 3;
+            d.draft.gameplay.sim_pop = 2;
             let testing = SidebarItem::Game(GameCategory::Testing);
             d.reset_page(&testing, KeyBindProfileKind::KeyboardMouse);
             let kept = (d.draft.gameplay.loadout, d.draft.gameplay.discipline);
@@ -1673,8 +1671,8 @@ mod tests {
             assert!(d.draft.gameplay.god_mode);
             assert_eq!(d.draft.player_model, 2);
             assert_eq!(
-                d.draft.gameplay.fx_quality,
-                Gameplay::default().fx_quality,
+                d.draft.gameplay.sim_pop,
+                Gameplay::default().sim_pop,
                 "the other settings still reset"
             );
 
@@ -1971,7 +1969,7 @@ mod tests {
             assert!(was.loot_beams);
             toggle_bool(&mut draft.draft, &BoolId::LootBeams);
             assert!(!get_bool(&draft.draft, &BoolId::LootBeams));
-            draft.reset_page(&SidebarItem::Feature(FeatureCategory::Interface), kind);
+            draft.reset_page(&SidebarItem::Feature(FeatureCategory::VisualEffects), kind);
             assert!(draft.draft.gameplay.loot_beams);
         });
     }
@@ -2151,15 +2149,62 @@ mod tests {
                 at(FeatureCategory::VisualEffects),
                 at(FeatureCategory::LightsaberEffects) + 1
             );
-            assert_eq!(
-                at(FeatureCategory::GamepadMenus),
-                at(FeatureCategory::Gamepad) + 1
-            );
             assert_eq!(items.last(), Some(&SidebarItem::AddonsInstalled));
             // OpenHero's own pages, the one addon page, and the addons.
             let own = FeatureCategory::ALL.len();
             assert_eq!(items.len(), own + pages.len().min(1) + 1);
         }
+    }
+
+    #[test]
+    fn every_option_goes_back_with_the_page_it_is_on() {
+        use super::super::{BoolId, get_bool, toggle_bool};
+        with_settings("moved", |_| {
+            let game = crate::config::new_game(false);
+            let mut d = draft_of(&game);
+            d.draft.gameplay = Gameplay::default();
+            for (id, page) in [
+                (
+                    BoolId::BoltJolts,
+                    SidebarItem::Feature(FeatureCategory::LightsaberEffects),
+                ),
+                (
+                    BoolId::RoundBolts,
+                    SidebarItem::Feature(FeatureCategory::LightsaberEffects),
+                ),
+                (
+                    BoolId::LootBeams,
+                    SidebarItem::Feature(FeatureCategory::VisualEffects),
+                ),
+                (
+                    BoolId::FlytextEnabled,
+                    SidebarItem::Game(GameCategory::UserInterface),
+                ),
+                (
+                    BoolId::NameplateAlwaysShow,
+                    SidebarItem::Game(GameCategory::Nameplates),
+                ),
+                (
+                    BoolId::NameplateEnemyHealthBar,
+                    SidebarItem::Game(GameCategory::Nameplates),
+                ),
+                (
+                    BoolId::NameplateFriendlyHealthBar,
+                    SidebarItem::Game(GameCategory::Nameplates),
+                ),
+            ] {
+                let was = get_bool(&d.draft, &id);
+                toggle_bool(&mut d.draft, &id);
+                for tab in PrefsTab::ALL {
+                    for other in sidebar_items(tab, &[]).iter().filter(|i| **i != page) {
+                        d.reset_page(other, KeyBindProfileKind::KeyboardMouse);
+                        assert_ne!(get_bool(&d.draft, &id), was, "{id:?} on {other:?}");
+                    }
+                }
+                d.reset_page(&page, KeyBindProfileKind::KeyboardMouse);
+                assert_eq!(get_bool(&d.draft, &id), was, "{id:?}");
+            }
+        });
     }
 
     #[test]
@@ -2407,7 +2452,7 @@ mod tests {
 
             // No other page resets them, and nothing else has changed.
             let changed = draft.draft.gameplay.gamepad_menus;
-            let page = SidebarItem::Feature(FeatureCategory::GamepadMenus);
+            let page = SidebarItem::Feature(FeatureCategory::Gamepad);
             for tab in PrefsTab::ALL {
                 for other in sidebar_items(tab, &[]).iter().filter(|i| **i != page) {
                     draft.reset_page(other, kind);

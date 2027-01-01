@@ -46,10 +46,10 @@ preset that is missing stays in the file, and the style uses its default until t
 preset is back.
 
 OpenHero also has the options below, which SWTOR does not have. The lightsaber
-options, the dismemberment options and Blaster Marks are on the Lightsaber Effects
-page of the Addons tab. The damage options, Blaster Hit Jolts and Rounded Blaster
-Bolts are on its Combat page. Bending Grass, Cuttable Grass, Shoreline Foam, More
-Effect Lights, Blaster Bolt Lights and Hide Open Phase Walls are on its Visual
+options, the dismemberment options and Blaster Marks are on the Lightsabers &
+Blasters page of the Addons tab, and so are Blaster Hit Jolts and Rounded Blaster
+Bolts. The damage options are on its Combat page. Bending Grass, Cuttable Grass, Shoreline Foam, More
+Effect Lights, Blaster Bolt Lights, Hide Open Phase Walls and Show Loot Beams are on its Visual
 Effects page. The upscaling options and Dynamic Resolution are on the Graphics page:
 
 - **Upscaler** is Off, FSR 1.0 or DLSS. FSR 1.0 runs on any graphics card.
@@ -169,7 +169,7 @@ Effects page. The upscaling options and Dynamic Resolution are on the Graphics p
 
 - **Show Loot Beams** shows a beam of light over each body and chest that holds
   loot. It is on by default, as in SWTOR. When it is off, you can still take the
-  loot. The option is on the Interface page of the Addons tab. `gameplay.txt`
+  loot. The option is on the Visual Effects page of the Addons tab. `gameplay.txt`
   saves it as `loot_beams`, which is 0 or 1.
 
 - **Enable Floating Combat Text** shows the numbers for damage and healing over
@@ -210,7 +210,7 @@ Effects page. The upscaling options and Dynamic Resolution are on the Graphics p
 
 ## Gamepad menu settings
 
-The Gamepad Menus page of the Addons tab sets how menus and windows work with a
+The Gamepad page of the Addons tab sets how menus and windows work with a
 gamepad. SWTOR does not have these options. `gameplay.txt` saves them under the
 names in this table. A number outside the range is moved to the nearest end of the
 range. A value that OpenHero cannot read is ignored, and the default is used.

@@ -120,7 +120,7 @@ fn focus_after_turn(focused: &str, tab: PrefsTab, sidebar: &SidebarItem) -> Opti
 }
 
 // ---------------------------------------------------------------------------
-// The options of the Gamepad Menus page, as the shared menu focus reads them
+// The options of the Gamepad page, as the shared menu focus reads them
 // ---------------------------------------------------------------------------
 
 /// The saved options as the menu focus reads them.

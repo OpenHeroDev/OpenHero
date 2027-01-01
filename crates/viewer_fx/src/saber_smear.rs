@@ -2,7 +2,7 @@
 //!
 //! In the films a blade moves a long way while one frame of film is exposed,
 //! and shows as a solid white wedge with a coloured rim. SWTOR has no such
-//! effect. The Lightsaber Smear option on the Lightsaber Effects page turns it on.
+//! effect. The Lightsaber Smear option on the Lightsabers & Blasters page turns it on.
 //!
 //! - The blade itself is drawn as it always is. The fan is one more shape
 //!   in the blade's own look, solid white with a soft glow in the blade's

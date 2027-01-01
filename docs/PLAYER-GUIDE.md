@@ -337,7 +337,7 @@ symbols of the gamepad you use.
 
 - **Preferences.** LB and RB go through the pages on the left there, and LT and RT go
   through the tabs at the bottom.
-- **Ring of windows.** The Window Ring option on the Gamepad Menus page has two
+- **Ring of windows.** The Window Ring option on the Gamepad page has two
   settings. With Stay Open, the ring stays on the screen if you let go of the button
   without pointing at a window. You then press A to open one, or B to close the ring.
   With Hold and Release, the ring always closes when you let go of the button. It
@@ -363,7 +363,7 @@ symbols of the gamepad you use.
 - **Button symbols.** The symbols change when you press a button on another gamepad.
   This also works for a gamepad that goes through Steam. A PlayStation gamepad on a
   Steam Deck shows PlayStation symbols, for example. You can choose the symbols
-  yourself with Button Symbols on the Gamepad Menus page of the Addons tab.
+  yourself with Button Symbols on the Gamepad page of the Addons tab.
 - **Button names.** The Key Bindings tab, the prompts beside the crosshair and the
   banner of a tactical pause use the names that are on your gamepad.
 
@@ -484,29 +484,29 @@ first:
   frame is in.
 - **Action Style:** the presets and extra rules of the Action style, and its
   controls and display.
-- **Gamepad Menus:** how windows work with a gamepad. You can set the repeat speed
-  of the D-pad, the speed of the free pointer, the button symbols and the hint bar.
-  You can choose what the ring of windows does when you let go of its button. You can
-  also swap A and B, or turn the feature off.
-- **Lightsaber Effects:** lightsaber marks, blaster marks, the smear behind a fast
-  swing, rounded blades and dismemberment.
+- **Lightsabers & Blasters:** lightsaber marks, blaster marks, the smear behind a
+  fast swing, rounded blades and bolts, the jolt of a body that a bolt hits, and
+  dismemberment.
 - **Visual Effects:** grass that bends or can be cut, foam along the shore, more
   effect lights, lights on blaster bolts, hiding the green walls of open story
-  areas, cloth physics for other characters and in conversations, and the strength
-  of the skin's surface detail.
-- **Interface:** the HUD layout of each combat style, the size of the floating
-  combat text, where subtitles stand and how large they are, more choices for
-  nameplates, and Show Loot Beams. That option shows or hides the beam of light over
-  bodies and chests that hold loot.
+  areas, the beams of light over bodies and chests that hold loot, cloth physics for
+  other characters and in conversations, and the strength of the skin's surface
+  detail.
+- **Interface:** the HUD layout of each combat style, and where subtitles stand, how
+  large they are and how dark the box behind them is.
 - **Menubar:** which icons the menu bar shows, and in what order.
-- **Gamepad:** how fast the stick turns the camera, and its dead zone.
+- **Gamepad:** how fast the stick turns the camera, its dead zone, and how windows
+  work with a gamepad. You can set the repeat speed of the D-pad, the speed of the
+  free pointer, the button symbols and the hint bar.
+  You can choose what the ring of windows does when you let go of its button. You can
+  also swap A and B, or turn the feature off.
 
 ### Graphics
 
 The Graphics page has the usual quality options, plus FSR 1.0 and DLSS
 upscaling. DLSS needs an NVIDIA RTX card and the Linux build. Other computers
 use FSR 1.0 instead. Lightsaber effects, blaster marks and dismemberment are on the
-Lightsaber Effects page of the Addons tab. Other effects that SWTOR does not have
+Lightsabers & Blasters page of the Addons tab. Other effects that SWTOR does not have
 are on its Visual Effects page. Each option is explained in
 [Configuration](CONFIGURATION.md#graphics-settings).
 

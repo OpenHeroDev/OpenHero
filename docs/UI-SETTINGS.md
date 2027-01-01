@@ -126,7 +126,7 @@ are greyed out when they would do nothing:
   FSR 1.0, because the resolution is then automatic.
 
 The settings for menus on a gamepad have no row in `ROWS` either. They are on the
-Gamepad Menus page of the Addons tab, and
+Gamepad page of the Addons tab, and
 [`CONFIGURATION.md`](CONFIGURATION.md#gamepad-menu-settings) lists them. The older
 screen opens only while the game's interface is off, and the windows they are for
 do not exist then. For the same reason `ROWS` has no binding rows for the actions
