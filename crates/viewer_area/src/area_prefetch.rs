@@ -354,10 +354,7 @@ fn read_records_once(
 
 /// Runs `work` on every item, the items shared between the cores at this
 /// thread's own priority. The results come back in no set order.
-pub(crate) fn each_on_a_core<T: Send, R: Send>(
-    items: Vec<T>,
-    work: impl Fn(T) -> R + Sync,
-) -> Vec<R> {
+pub fn each_on_a_core<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
     let workers = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(items.len());

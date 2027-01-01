@@ -531,6 +531,40 @@ fn an_area_starts_with_the_abilities_that_its_loading_read() {
 }
 
 #[test]
+fn the_practice_foes_are_read_for_the_arena_only() {
+    use fmt_swtor::gom::write::{bucket_of, bucket_record};
+    // The install has the record of one practice foe.
+    let foe = FOE_LOOKS_MELEE[0];
+    let root = std::env::temp_dir().join(format!("openhero-foe-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("Assets")).unwrap();
+    let name = tor_vfs::hash::file_hash("/resources/systemgenerated/buckets/test_0.bkt");
+    let bucket = bucket_of(&[bucket_record(1, foe, &record(vec![]))]);
+    let archive = tor_vfs::myp::build(&[(name, &bucket, false)]);
+    std::fs::write(root.join("Assets/swtor_main_global_1.tor"), archive).unwrap();
+    let install = Arc::new(tor_vfs::Install::open(&root).unwrap());
+    let catalog = Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install));
+    let prepare = |area| {
+        let (install, catalog) = (install.clone(), catalog.clone());
+        prepare_arm(install, catalog, 0, String::new(), Some(12), area, [255; 8])
+    };
+    let arena = prepare(None);
+    let area = prepare(Some(HOME));
+    let _ = std::fs::remove_dir_all(&root);
+
+    let foes: Vec<&String> = arena.armory.foes.keys().collect();
+    assert_eq!(foes, [foe]);
+    assert!(area.armory.foes.is_empty());
+    // What the log says about each of their records.
+    for record in FOE_LOOKS_MELEE.iter().chain(&FOE_LOOKS_RANGED) {
+        let about = |prep: &ArmPrep| prep.log.iter().any(|line| line.contains(record));
+        assert_eq!((about(&arena), about(&area)), (true, false), "{record}");
+    }
+    for prep in [arena, area] {
+        assert_eq!(prep.armory.player.lock().unwrap().len(), 1, "the player");
+    }
+}
+
+#[test]
 fn the_abilities_are_read_once_for_each_loading() {
     let mut app = App::new();
     let due = |app: &mut App| app.world_mut().run_system_once(arm_build_is_due).unwrap();

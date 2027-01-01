@@ -562,7 +562,8 @@ fn script_names(kit: &swtor_combat_data::arsenal::Kit) -> impl Iterator<Item = (
 /// Gives the effect runner each of a kit's abilities' scripts, with the
 /// clips their caster animations can play, and gives the body driver the
 /// ability's stun and knockdown animations. Answers how many abilities have
-/// a caster clip.
+/// a caster clip. Behind a loading screen, every core takes a part of the
+/// abilities.
 pub fn register_kit_clips<'a>(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
@@ -572,8 +573,7 @@ pub fn register_kit_clips<'a>(
     weapon: &str,
     owner: KitOwner,
 ) -> usize {
-    let mut named = 0;
-    for (id, name) in abilities {
+    let register = |(id, name): (AbilityId, &str)| {
         // Extract `PlayStunAnim` and knockdown actions from the ability's `epp`
         // scripts so stuns and knockdowns play their authored SWTOR animations.
         if let Ok(rec_fields) = catalog.fields_by_name(install, name) {
@@ -603,7 +603,7 @@ pub fn register_kit_clips<'a>(
                 }
             }
         }
-        if register_script_plans(
+        register_script_plans(
             install,
             catalog,
             source,
@@ -612,11 +612,15 @@ pub fn register_kit_clips<'a>(
             name,
             weapon,
             owner,
-        ) {
-            named += 1;
-        }
-    }
-    named
+        )
+    };
+    let abilities = abilities.into_iter();
+    let with_clip: Vec<bool> = if tor_vfs::priority::playing() {
+        abilities.map(register).collect()
+    } else {
+        each_on_a_core(abilities.collect(), register)
+    };
+    with_clip.into_iter().filter(|has_one| *has_one).count()
 }
 
 /// A file from `data/combat`, found in the working folder or beside the
@@ -919,7 +923,8 @@ pub fn finish_catalog_build(mut commands: Commands, build: Option<ResMut<Catalog
 /// [`ArmBuild`]): both player class kits and
 /// the practice foes' records, then arms the player with the chosen loadout
 /// and each practice foe with its record's own abilities and health. With
-/// no install, the stand-in abilities stay.
+/// no install, the stand-in abilities stay. The practice foes are left out
+/// where none of them stands.
 pub fn prepare_arm(
     install: std::sync::Arc<tor_vfs::Install>,
     catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
@@ -930,6 +935,7 @@ pub fn prepare_arm(
     utilities: [u8; 8],
 ) -> ArmPrep {
     let started = std::time::Instant::now();
+    let mut marks = Marks::new();
     let mut log: Vec<String> = Vec::new();
     let source = swtor_world::catalog::InstallSource {
         catalog: &catalog,
@@ -976,7 +982,6 @@ pub fn prepare_arm(
         }
         None => swtor_combat_data::arsenal::Practice::default(),
     };
-    let mut marks = Marks::new();
     marks.mark("tables");
     // The loadout the player has now, and its class. Every other class's kit
     // is built if the options screen asks for one (`Armory::player_kit`),
@@ -987,7 +992,12 @@ pub fn prepare_arm(
     );
     marks.mark("player kits");
     let mut foes = std::collections::HashMap::new();
-    for record in FOE_LOOKS_MELEE.iter().chain(FOE_LOOKS_RANGED.iter()) {
+    // No practice foe stands in an area unless a setting asks for them. Reading
+    // the three records and their abilities took 0.35 to 0.9 seconds of a
+    // loading on a Steam Deck.
+    let practice_foes = area.is_none() || openhero_state::practice_foes_in_areas();
+    let records = FOE_LOOKS_MELEE.iter().chain(FOE_LOOKS_RANGED.iter());
+    for record in records.filter(|_| practice_foes) {
         match catalog.fields_by_name(&install, record) {
             Ok(fields) => {
                 let fight = swtor_combat_data::arsenal::npc_fight(
@@ -6391,6 +6401,123 @@ mod script_weapon_tests {
         // The assault cannon has a table value of its own.
         assert_eq!(script_weapon_slots("BFG"), vec![(2, 8)]);
         assert_eq!(script_weapon(&WeaponMeshes::default()), "Saber");
+    }
+}
+
+#[cfg(test)]
+mod kit_script_tests {
+    use super::*;
+    use fmt_swtor::gom::epp;
+    use fmt_swtor::gom::fields::{Field, Fields, Value};
+    use fmt_swtor::gom::write::{bucket_of, bucket_record};
+
+    fn fields(values: Vec<(u64, Value)>) -> Vec<Field> {
+        let field = |(id, value)| Field { id, kind: 0, value };
+        values.into_iter().map(field).collect()
+    }
+
+    /// An install with `count` abilities. Each has a script of its own, with
+    /// one animation in it. A third of them knock down, and a third stun.
+    fn install_with_abilities(count: u64) -> (std::path::PathBuf, tor_vfs::Install) {
+        let record = |id: u64, name: String, values: Vec<(u64, Value)>| {
+            let fields = Fields {
+                header_ids: vec![],
+                class: 0,
+                fields: fields(values),
+            };
+            bucket_record(id, &name, &fields)
+        };
+        let mut records = Vec::new();
+        for n in 0..count {
+            let script = fields(vec![(
+                epp::SCRIPT_NAME,
+                Value::Str(format!("epp.test.script{n}")),
+            )]);
+            let scripts = vec![(Value::Int(0), Value::Object(script))];
+            records.push(record(
+                2 * n + 1,
+                format!("abl.test.ability{n}"),
+                vec![(epp::ABILITY_SCRIPTS, Value::Map(scripts))],
+            ));
+            let action = ["knockdown", "choke", "swing"][n as usize % 3];
+            let action = Value::Str(format!("{action}_{n}"));
+            let command = Value::Object(fields(vec![
+                (epp::COMMAND_KIND, Value::Enum(epp::PLAY_ACTION)),
+                (
+                    epp::COMMAND_STRINGS,
+                    Value::Map(vec![(Value::Enum(epp::KEY_ACTION), action)]),
+                ),
+            ]));
+            let step = fields(vec![(epp::COMMANDS, Value::List(vec![command]))]);
+            records.push(record(
+                2 * n + 2,
+                format!("epp.test.script{n}"),
+                vec![(epp::STEPS, Value::List(vec![Value::Object(step)]))],
+            ));
+        }
+        let root = std::env::temp_dir().join(format!("openhero-kit-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        let bucket = tor_vfs::hash::file_hash("/resources/systemgenerated/buckets/test_0.bkt");
+        let archive = tor_vfs::myp::build(&[(bucket, &bucket_of(&records), false)]);
+        std::fs::write(root.join("Assets/swtor_main_global_1.tor"), archive).unwrap();
+        let install = tor_vfs::Install::open(&root).unwrap();
+        (root, install)
+    }
+
+    /// The abilities of a kit get the same scripts, stuns and knockdowns from
+    /// one thread and from many.
+    #[test]
+    fn many_threads_register_what_one_thread_does() {
+        const COUNT: u64 = 60;
+        let (root, install) = install_with_abilities(COUNT);
+        let catalog = swtor_world::catalog::PrototypeCatalog::with_abilities(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let register = |first: u64| {
+            let abilities: Vec<(AbilityId, String)> = (0..COUNT)
+                .map(|n| (AbilityId(first + n), format!("abl.test.ability{n}")))
+                .collect();
+            let with_clip = register_kit_clips(
+                &install,
+                &catalog,
+                &source,
+                &Default::default(),
+                abilities.iter().map(|(id, name)| (*id, name.as_str())),
+                "Saber",
+                KitOwner::Other,
+            );
+            let made: Vec<_> = abilities
+                .iter()
+                .map(|(id, _)| {
+                    let scripts: Vec<_> = viewer_bodies::fx::ability_scripts(*id)
+                        .iter()
+                        .map(|plan| (plan.name.clone(), plan.action_clips.clone()))
+                        .collect();
+                    let stun = viewer_bodies::driven::ability_stun(*id);
+                    (scripts, stun, viewer_bodies::driven::ability_knockdown(*id))
+                })
+                .collect();
+            (with_clip, made)
+        };
+        // Behind a loading screen, every core takes a part of them.
+        let from_many = register(7_000_000);
+        tor_vfs::priority::set_playing(true);
+        let from_one = register(8_000_000);
+        tor_vfs::priority::set_playing(false);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(from_many, from_one);
+
+        let (with_clip, made) = from_many;
+        assert_eq!(with_clip, COUNT as usize);
+        for (n, (scripts, stun, knockdown)) in made.iter().enumerate() {
+            assert_eq!(scripts.len(), 1);
+            assert_eq!(scripts[0].0, format!("epp.test.script{n}"));
+            assert_eq!(*knockdown, n % 3 == 0);
+            let choke = swtor_world::clipset::IncapKind::Choke;
+            assert_eq!(*stun == choke, n % 3 == 1);
+        }
     }
 }
 

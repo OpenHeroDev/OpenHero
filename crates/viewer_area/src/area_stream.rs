@@ -7059,8 +7059,7 @@ pub fn show_area_people(
         // spawner places them. `OPENHERO_PRACTICE_FOES=1` (or
         // `OPENHERO_FOES_AT_START=1`) brings back the old practice
         // foes for a quick test.
-        let practice = std::env::var("OPENHERO_PRACTICE_FOES").is_ok_and(|v| v == "1")
-            || std::env::var("OPENHERO_FOES_AT_START").is_ok();
+        let practice = openhero_state::practice_foes_in_areas();
         let placed = if !practice || std::env::var("OPENHERO_FOES").is_ok_and(|v| v == "0") {
             game.world.units.retain(|u| !u.hostile);
             vec![]

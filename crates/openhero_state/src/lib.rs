@@ -1028,6 +1028,13 @@ pub const FOE_LOOKS_MELEE: [&str; 2] = [
 pub const FOE_LOOKS_RANGED: [&str; 1] =
     ["npc.location.flashpoint.imperial.revan.enemy.foundry_trooper_ranged_v01"];
 
+/// Whether a setting asks for the practice foes in areas. They always stand in
+/// the practice arena, and areas have none by default.
+pub fn practice_foes_in_areas() -> bool {
+    std::env::var("OPENHERO_PRACTICE_FOES").is_ok_and(|v| v == "1")
+        || std::env::var("OPENHERO_FOES_AT_START").is_ok()
+}
+
 /// A record's last name part in words: `prison_sith_warrior` becomes
 /// "Prison Sith Warrior", and a version suffix such as `_v01` is dropped.
 pub fn foe_label(record: &str) -> String {
