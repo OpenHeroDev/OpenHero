@@ -180,6 +180,8 @@ mod audio_log;
 mod blaster_render_tests;
 #[cfg(test)]
 mod character_shader_tests;
+#[cfg(test)]
+mod cloud_render_tests;
 mod combat_flash;
 #[cfg(unix)]
 mod control;

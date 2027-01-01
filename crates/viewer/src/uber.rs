@@ -244,7 +244,8 @@ pub struct SwtorLightingUniform {
     /// `(shadow_override_mode, force_ambient_off, force_use_directional_off, force_in_game_lighting)`
     pub shadow_override: Vec4,
     /// `(cloud_offset_u, cloud_offset_v, mask_offset_u, mask_offset_v)`, each
-    /// already divided by its tile rate
+    /// already divided by its tile rate. These are the offsets at the time 0
+    /// of the shaders' clock, see [`Self::start_clouds_at`].
     pub cloud_offset: Vec4,
     /// `(0.1 / tile_rate, 0.1 / mask_tile_rate, contrast, brightness)`
     pub cloud_params: Vec4,
@@ -252,6 +253,10 @@ pub struct SwtorLightingUniform {
     pub cloud_flags: Vec4,
     /// `(emissive_bloom, 1.0, specular_bloom_cutoff, specular_bloom_intensity)`
     pub bloom_params: Vec4,
+    /// How far each number of `cloud_offset` moves in one second. The shaders
+    /// add this themselves, so the clouds move without new contents for the
+    /// image in every frame.
+    pub cloud_speed: Vec4,
 }
 
 impl Default for SwtorLightingUniform {
@@ -321,6 +326,7 @@ impl SwtorLightingUniform {
             cloud_params: Vec4::new(0.1 / 7.0, 0.1 / 5.0, 1.0, 0.0),
             cloud_flags: Vec4::new(0.0, 1.0, 0.0, 0.0),
             bloom_params: Vec4::new(1.0, 1.0, 0.75, 1.0),
+            cloud_speed: Vec4::ZERO,
         }
     }
 
@@ -347,7 +353,8 @@ pub fn swtor_clip_fog_distance(clip_from_world: Mat4, world_pos: Vec3) -> f32 {
 
 impl SwtorLightingUniform {
     /// Writes scrolling cloud-shadow parameters (`scrollingOffsetParams`,
-    /// `scrollingVisualParams`, and tile rates) into this uniform.
+    /// `scrollingVisualParams`, and tile rates) into this uniform. The offsets
+    /// are those of this moment until [`Self::start_clouds_at`] is called.
     pub fn apply_cloud(&mut self, cloud: SwtorCloudParams) {
         // The game samples the cloud at `(world + offset) / tile`, with the
         // world position and the offset in game units (10 metres). The shader
@@ -361,6 +368,12 @@ impl SwtorLightingUniform {
             cloud.mask_offset_u / mask_tile,
             cloud.mask_offset_v / mask_tile,
         );
+        self.cloud_speed = Vec4::new(
+            cloud.speed[0] / tile,
+            cloud.speed[1] / tile,
+            cloud.speed[2] / mask_tile,
+            cloud.speed[3] / mask_tile,
+        );
         // The game's cloud value is `saturate(contrast * blend + brightness)`.
         self.cloud_params = Vec4::new(
             0.1 / tile,
@@ -369,6 +382,33 @@ impl SwtorLightingUniform {
             cloud.brightness,
         );
         self.cloud_flags.x = if cloud.enabled { 1.0 } else { 0.0 };
+    }
+
+    /// Turns the cloud offsets of this moment into those of the time 0 of the
+    /// shaders' clock. `clock` is what the shaders have as `globals.time` in
+    /// this frame ([`Time::elapsed_secs_wrapped`]).
+    ///
+    /// [`Time::elapsed_secs_wrapped`]: bevy::time::Time::elapsed_secs_wrapped
+    pub fn start_clouds_at(&mut self, clock: f32) {
+        let start = self.cloud_offset.as_dvec4() - self.cloud_speed.as_dvec4() * f64::from(clock);
+        // The shaders repeat the clouds every 16 tiles.
+        self.cloud_offset = (start % CLOUD_REPEAT).as_vec4();
+    }
+
+    /// Whether the shaders draw the same with `other` at this time of their
+    /// clock. The clouds may be up to [`CLOUD_STEP`] tiles apart.
+    pub fn looks_like(&self, other: &Self, clock: f32) -> bool {
+        let place = |lighting: &Self| {
+            lighting.cloud_offset.as_dvec4() + lighting.cloud_speed.as_dvec4() * f64::from(clock)
+        };
+        let apart = (place(self) - place(other)) / CLOUD_REPEAT;
+        let apart = (apart - apart.round()) * CLOUD_REPEAT;
+        let clouds_of_other = Self {
+            cloud_offset: other.cloud_offset,
+            cloud_speed: other.cloud_speed,
+            ..*self
+        };
+        apart.abs().max_element() <= CLOUD_STEP && clouds_of_other == *other
     }
 
     /// Writes CSS/cinematic lighting parameters and shadow override flags into
@@ -434,7 +474,7 @@ impl SwtorLightingUniform {
 
     /// The fields in order, a texel each, as `swtor_read_lighting` reads
     /// them in `swtor_char_lighting.wgsl`.
-    fn texels(&self) -> [Vec4; 18] {
+    pub fn texels(&self) -> [Vec4; 19] {
         [
             self.room_params,
             self.diffuse_tint,
@@ -454,6 +494,7 @@ impl SwtorLightingUniform {
             self.cloud_params,
             self.cloud_flags,
             self.bloom_params,
+            self.cloud_speed,
         ]
     }
 
@@ -512,6 +553,13 @@ impl Default for SwtorRoomLightParams {
     }
 }
 
+/// The number of tiles after which the shaders repeat the clouds.
+const CLOUD_REPEAT: f64 = 16.0;
+
+/// How far the clouds that the shaders move may be from their real place, in
+/// tiles. This is a quarter of a pixel of a cloud texture with 1024 pixels.
+pub const CLOUD_STEP: f64 = 1.0 / 4096.0;
+
 /// Scrolling cloud-shadow parameters uploaded inside [`SwtorLightingUniform`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwtorCloudParams {
@@ -520,6 +568,8 @@ pub struct SwtorCloudParams {
     pub offset_v: f32,
     pub mask_offset_u: f32,
     pub mask_offset_v: f32,
+    /// The speeds of the four offsets, in game units a second.
+    pub speed: [f32; 4],
     pub tile_rate: f32,
     pub mask_tile_rate: f32,
     pub contrast: f32,
@@ -534,6 +584,7 @@ impl Default for SwtorCloudParams {
             offset_v: 0.0,
             mask_offset_u: 0.0,
             mask_offset_v: 0.0,
+            speed: [0.0; 4],
             tile_rate: 7.0,
             mask_tile_rate: 5.0,
             contrast: 1.0,

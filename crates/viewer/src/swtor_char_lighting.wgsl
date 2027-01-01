@@ -149,6 +149,7 @@ struct SwtorLightingUniform {
     cloud_params: vec4<f32>,
     cloud_flags: vec4<f32>,
     bloom_params: vec4<f32>,
+    cloud_speed: vec4<f32>,
 }
 
 /// Reads a room's [`SwtorLightingUniform`], a texel a field
@@ -176,6 +177,7 @@ fn swtor_read_lighting(texels: SwtorTexture) -> SwtorLightingUniform {
         tex_load(texels, vec2<i32>(15, 0)),
         tex_load(texels, vec2<i32>(16, 0)),
         tex_load(texels, vec2<i32>(17, 0)),
+        tex_load(texels, vec2<i32>(18, 0)),
     );
 }
 
@@ -387,8 +389,9 @@ fn swtor_sample_cloud_shadow(
     if lighting.cloud_flags.x < 0.5 || swtor_preview_view() {
         return 1.0;
     }
-    let uv_cloud = fract((world_pos.xz * lighting.cloud_params.x + lighting.cloud_offset.xy) * 0.0625) * 16.0;
-    let uv_mask = fract((world_pos.xz * lighting.cloud_params.y + lighting.cloud_offset.zw) * 0.0625) * 16.0;
+    let offset = lighting.cloud_offset + lighting.cloud_speed * view_bindings::globals.time;
+    let uv_cloud = fract((world_pos.xz * lighting.cloud_params.x + offset.xy) * 0.0625) * 16.0;
+    let uv_mask = fract((world_pos.xz * lighting.cloud_params.y + offset.zw) * 0.0625) * 16.0;
     let cloud_rgba = tex_level(cloud_tex, cloud_samp, uv_cloud, 0.0);
     var mask_w = tex_level(cloud_mask_tex, cloud_samp, uv_mask, 0.0) + vec4<f32>(0.00392157);
     mask_w = mask_w * mask_w;

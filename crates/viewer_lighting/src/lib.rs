@@ -705,18 +705,20 @@ pub fn build_zone_lighting_uniform(
 }
 
 /// The cloud-shadow settings of one scheme, with its current scroll
-/// offsets. A scheme with no running scroll yet uses zero offsets.
+/// offsets and their speeds. A scheme with no running scroll yet uses zero
+/// offsets and stands still.
 pub fn cloud_params_for(
     scrolling: &swtor_world::lighting::ScrollingLight,
     scroll: Option<&swtor_world::lighting::CloudScroll>,
 ) -> viewer::uber::SwtorCloudParams {
-    let offset = scroll.map_or([0.0; 4], |c| c.offset);
+    let (offset, speed) = scroll.map_or(([0.0; 4], [0.0; 4]), |c| (c.offset, c.speed));
     viewer::uber::SwtorCloudParams {
         enabled: scrolling.enabled,
         offset_u: offset[0],
         offset_v: offset[1],
         mask_offset_u: offset[2],
         mask_offset_v: offset[3],
+        speed,
         tile_rate: scrolling.tile_rate,
         mask_tile_rate: scrolling.mask_tile_rate,
         contrast: scrolling.final_contrast,
@@ -1117,33 +1119,12 @@ fn cloud_schemes(area: &AreaLighting) -> Vec<CloudScheme> {
     found
 }
 
-/// Writes the 18 `Vec4` fields (288 bytes) of `u` directly into `image.data`
-/// in-place, avoiding a per-update `Vec<u8>` allocation.
+/// Writes the `Vec4` fields of `u` directly into `image.data` in-place,
+/// avoiding a per-update `Vec<u8>` allocation.
 fn write_lighting_uniform_in_place(u: &viewer::uber::SwtorLightingUniform, image: &mut Image) {
-    let data = image.data.get_or_insert_with(|| vec![0u8; 18 * 16]);
-    if data.len() != 18 * 16 {
-        data.resize(18 * 16, 0);
-    }
-    let texels = [
-        u.room_params,
-        u.diffuse_tint,
-        u.room_light,
-        u.flags_and_sky_boost,
-        u.fog_near_min,
-        u.fog_far_max,
-        u.fog_sky,
-        u.fog_distances,
-        u.css_key_dir,
-        u.css_key_color,
-        u.css_ambient_dir,
-        u.css_ambient_color,
-        u.char_light_dir,
-        u.shadow_override,
-        u.cloud_offset,
-        u.cloud_params,
-        u.cloud_flags,
-        u.bloom_params,
-    ];
+    let texels = u.texels();
+    let data = image.data.get_or_insert_default();
+    data.resize(texels.len() * 16, 0);
     for (i, v) in texels.iter().enumerate() {
         let off = i * 16;
         let a = v.to_array();
@@ -1283,6 +1264,10 @@ pub fn sync_swtor_ramp(
         }
     }
     let mut any_scrolling = false;
+    // The shaders move the clouds by this clock. A picture of numbers is only
+    // written again when its clouds would be in the wrong place, for example
+    // because their speed has changed or because the clock has started again.
+    let clock = time.elapsed_secs_wrapped();
     if let Some(al) = area_lighting.as_deref() {
         let now = time.elapsed_secs_f64();
         let dt = time.delta_secs_f64();
@@ -1478,6 +1463,7 @@ pub fn sync_swtor_ramp(
                 {
                     let scroll = sync_state.clouds.get(room_key);
                     u.apply_cloud(cloud_params_for(&zone.zone.lighting.scrolling, scroll));
+                    u.start_clouds_at(clock);
                     if let Some(blend) = blend {
                         apply_air(&mut u, &blend.over(&zone.zone.lighting));
                     }
@@ -1486,7 +1472,8 @@ pub fn sync_swtor_ramp(
                     u.apply_cinematic(cine_params);
                 }
                 let id = handle.lighting.id();
-                if sync_state.room_written.get(&id) != Some(&u)
+                let written = sync_state.room_written.get(&id);
+                if !written.is_some_and(|written| written.looks_like(&u, clock))
                     && let Some(mut image) = images.get_mut(id)
                 {
                     write_lighting_uniform_in_place(&u, &mut image);
@@ -1499,6 +1486,7 @@ pub fn sync_swtor_ramp(
         if let Some(al) = area_lighting.as_deref() {
             let scroll = sync_state.clouds.get("");
             u.apply_cloud(cloud_params_for(&al.lighting.scrolling, scroll));
+            u.start_clouds_at(clock);
             if let Some(blend) = blend {
                 apply_air(&mut u, &blend.over(outdoor_scheme(al)));
             }
@@ -1506,7 +1494,8 @@ pub fn sync_swtor_ramp(
         if cine_params.enabled {
             u.apply_cinematic(cine_params);
         }
-        if sync_state.last_outdoor_written != Some(u)
+        let written = sync_state.last_outdoor_written;
+        if !written.is_some_and(|written| written.looks_like(&u, clock))
             && let Some(mut image) = images.get_mut(&ramps.outdoor.lighting)
         {
             write_lighting_uniform_in_place(&u, &mut image);
@@ -1549,11 +1538,13 @@ pub fn sync_swtor_ramp(
     let mut final_u = sync_state.target_uniform;
     final_u.set_shadow_quality_tier(tier);
     final_u.apply_cloud(active_cloud);
+    final_u.start_clouds_at(clock);
     if let Some(air) = &active_air {
         apply_air(&mut final_u, air);
     }
     final_u.apply_cinematic(cine_params);
-    if sync_state.last_final_written != Some(final_u)
+    let written = sync_state.last_final_written;
+    if !written.is_some_and(|written| written.looks_like(&final_u, clock))
         && let Some(mut image) = images.get_mut(&ramp_tex.lighting)
     {
         write_lighting_uniform_in_place(&final_u, &mut image);
@@ -6105,14 +6096,15 @@ mod tests {
         assert_eq!(cloud_schemes(&area), [whole_area, plaza()]);
     }
 
-    #[test]
-    fn clouds_move_in_their_own_room_and_the_other_rooms_keep_their_values() {
+    /// A program that only keeps the lighting of a plaza with these clouds and
+    /// of a cave without any. Each of its frames takes a tenth of a second.
+    /// The pictures of numbers of the two rooms come with it.
+    fn plaza_and_cave(clouds: swtor_world::lighting::ScrollingLight) -> (App, [Handle<Image>; 2]) {
         let plain = || make_test_lighting(true, true, 135.0);
         let zone = |room, lighting| make_test_zone(room, [-1.0; 3], [1.0; 3], lighting);
-        let mut area = make_test_area(vec![
-            zone("Plaza", with_clouds(plain(), 0.5)),
-            zone("Cave", plain()),
-        ]);
+        let mut plaza = plain();
+        plaza.scrolling = clouds;
+        let mut area = make_test_area(vec![zone("Plaza", plaza), zone("Cave", plain())]);
         area.lighting.scrolling.enabled = false;
         let mut images = Assets::<Image>::default();
         let ramps = build_room_ramps(&area, &mut images);
@@ -6142,24 +6134,116 @@ mod tests {
                 active_rim: 0.0,
             })
             .add_systems(Update, sync_swtor_ramp);
-        let bytes = |app: &mut App| {
-            app.update();
-            let images = app.world().resource::<Assets<Image>>();
-            rooms
-                .clone()
-                .map(|room| images.get(&room).unwrap().data.clone().unwrap())
-        };
-        // The first frames set everything up.
-        bytes(&mut app);
-        let [plaza, cave] = bytes(&mut app);
-        let [plaza_later, cave_later] = bytes(&mut app);
-        assert!(plaza != plaza_later, "the clouds of the plaza move");
-        assert!(cave == cave_later, "the cave has no clouds");
+        (app, rooms)
+    }
 
-        // A setting that every room takes still reaches the cave.
+    /// Draws one frame and returns the numbers of each room.
+    fn next_numbers(app: &mut App, rooms: &[Handle<Image>; 2]) -> [Vec<u8>; 2] {
+        app.update();
+        let images = app.world().resource::<Assets<Image>>();
+        rooms
+            .clone()
+            .map(|room| images.get(&room).unwrap().data.clone().unwrap())
+    }
+
+    /// Where the shaders put a room's clouds in this frame, in tiles.
+    fn clouds_in_the_shaders(app: &App, numbers: &[u8]) -> [f64; 4] {
+        let clock = f64::from(app.world().resource::<Time>().elapsed_secs_wrapped());
+        let number = |texel: usize, i: usize| {
+            let at = texel * 16 + i * 4;
+            f64::from(f32::from_le_bytes(numbers[at..at + 4].try_into().unwrap()))
+        };
+        std::array::from_fn(|i| number(14, i) + number(18, i) * clock)
+    }
+
+    /// How many tiles two places are apart. The shaders repeat the clouds
+    /// every 16 tiles.
+    fn tiles_apart(a: f64, b: f64) -> f64 {
+        let apart = (a - b) / 16.0;
+        ((apart - apart.round()) * 16.0).abs()
+    }
+
+    #[test]
+    fn clouds_move_in_their_own_room_without_new_numbers() {
+        let clouds = swtor_world::lighting::ScrollingLight {
+            enabled: true,
+            tile_rate: 20.0,
+            u_speed: 0.5,
+            v_speed: -0.25,
+            mask_tile_rate: 40.0,
+            mask_u_speed: 0.1,
+            mask_v_speed: 0.2,
+            ..Default::default()
+        };
+        let (mut app, rooms) = plaza_and_cave(clouds);
+        // The first frames set everything up.
+        next_numbers(&mut app, &rooms);
+        let [plaza, cave] = next_numbers(&mut app, &rooms);
+        let speeds = [0.5 / 20.0, -0.25 / 20.0, 0.1 / 40.0, 0.2 / 40.0];
+        for _ in 0..3_000 {
+            let [plaza_later, cave_later] = next_numbers(&mut app, &rooms);
+            assert!(plaza == plaza_later, "the shaders move the clouds");
+            assert!(cave == cave_later, "the cave has no clouds");
+            let now = app.world().resource::<Time>().elapsed_secs_f64();
+            let drawn = clouds_in_the_shaders(&app, &plaza);
+            for (i, speed) in speeds.into_iter().enumerate() {
+                let apart = tiles_apart(drawn[i], speed * now);
+                assert!(apart < 2e-5, "offset {i} is {apart} tiles away at {now} s");
+            }
+        }
+
+        // A setting that every room takes still reaches both.
         app.insert_resource(ShadowQualityTier(2));
-        let [_, cave_other] = bytes(&mut app);
+        let [plaza_other, cave_other] = next_numbers(&mut app, &rooms);
+        assert!(plaza_other != plaza, "the plaza takes the shadow quality");
         assert!(cave_other != cave, "the cave takes the shadow quality");
+    }
+
+    #[test]
+    fn swinging_clouds_get_new_numbers_before_it_can_be_seen() {
+        let clouds = swtor_world::lighting::ScrollingLight {
+            enabled: true,
+            tile_rate: 20.0,
+            u_speed: 0.1,
+            ping_pong_time: 3.0,
+            ping_pong_speed: [0.2, -0.2],
+            ..Default::default()
+        };
+        let (mut app, rooms) = plaza_and_cave(clouds.clone());
+        // The clock of the shaders starts again after an hour. The clouds have
+        // to stay in place then too, so the area comes ten seconds before it.
+        let area = app.world_mut().remove_resource::<AreaLighting>().unwrap();
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_max_delta(std::time::Duration::MAX);
+        for seconds in [0.0, 3_590.0, 1.0 / 45.0] {
+            app.update();
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_secs_f64(seconds),
+            ));
+        }
+        app.insert_resource(area);
+        let mut scroll = swtor_world::lighting::CloudScroll::default();
+        let (mut before, mut written) = (Vec::new(), 0);
+        for frame in 0..1_000 {
+            let [plaza, _] = next_numbers(&mut app, &rooms);
+            let time = app.world().resource::<Time>();
+            scroll.advance(&clouds, time.elapsed_secs_f64(), time.delta_secs_f64());
+            let drawn = clouds_in_the_shaders(&app, &plaza);
+            let tiles = [20.0, 20.0, 5.0, 5.0];
+            for (i, tile) in tiles.into_iter().enumerate() {
+                let apart = tiles_apart(drawn[i], f64::from(scroll.offset[i]) / tile);
+                assert!(
+                    apart < viewer::uber::CLOUD_STEP + 2e-5,
+                    "offset {i} is {apart} tiles away in frame {frame}"
+                );
+            }
+            written += usize::from(plaza != before);
+            before = plaza;
+        }
+        let time = app.world().resource::<Time>();
+        assert!(time.elapsed_secs() > 3_600.0 && time.elapsed_secs_wrapped() < 60.0);
+        assert!(written < 200, "{written} of 1000 frames had new numbers");
     }
 
     #[test]

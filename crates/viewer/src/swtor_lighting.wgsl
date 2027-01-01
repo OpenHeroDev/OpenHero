@@ -298,7 +298,8 @@ fn swtor_world_sun_mask(
     if tex_load(lighting_tex, vec2<i32>(16, 0)).x < 0.5 {
         return 1.0;
     }
-    let offset = tex_load(lighting_tex, vec2<i32>(14, 0));
+    let speed = tex_load(lighting_tex, vec2<i32>(18, 0));
+    let offset = tex_load(lighting_tex, vec2<i32>(14, 0)) + speed * view_bindings::globals.time;
     let params = tex_load(lighting_tex, vec2<i32>(15, 0));
     let uv_cloud = fract((world_pos.xz * params.x + offset.xy) * 0.0625) * 16.0;
     let uv_mask = fract((world_pos.xz * params.y + offset.zw) * 0.0625) * 16.0;
