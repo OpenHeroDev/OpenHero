@@ -1655,9 +1655,13 @@ fn npc_names(
         npcs.iter()
             .filter(|n| n.name == name)
             .min_by_key(|n| {
-                (0..3)
-                    .map(|i| (i64::from(n.position[i]) - i64::from(pos[i])).pow(2))
-                    .sum::<i64>()
+                // One that walked away is meant by either of its places.
+                let away = |at: [i32; 3]| {
+                    (0..3)
+                        .map(|i| (i64::from(at[i]) - i64::from(pos[i])).pow(2))
+                        .sum::<i64>()
+                };
+                away(n.position).min(away(n.stands_at()))
             })
             .map(|n| &n.record)
     } else {
@@ -1987,7 +1991,7 @@ pub fn film(
                         })
                         .filter(|npc| !elsewhere(&npc.name, npc.position))
                         .find_map(|npc| {
-                            resolve_spawner(&npc.name, Some(viewer::to_bevy(npc.position)))
+                            resolve_spawner(&npc.name, Some(viewer::to_bevy(npc.stands_at())))
                         })
                 };
                 linked(|a, b| a.eq_ignore_ascii_case(b))
