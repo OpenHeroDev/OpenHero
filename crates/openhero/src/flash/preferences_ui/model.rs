@@ -12,7 +12,6 @@ use input::options::{self as opts, CombatStyle, Gameplay, KEYBOARD, PAD, Subtitl
 use input::{Action, Binding, Modifiers, PadButton, Profile, Source};
 use viewer::display::{Display, DisplayMode};
 
-use super::super::flytext_ui::FlytextState;
 use super::super::{Overlay, inventory_ui};
 
 /// Resolutions offered in the Graphics page, matching `panels_sync::RESOLUTIONS`.
@@ -352,8 +351,6 @@ pub(crate) struct PreferencesSnapshot {
     pub hud_scale: f32,
     /// The windows with a size of their own are to have the size of all others.
     pub one_window_size: bool,
-    pub flytext_enabled: bool,
-    pub flytext_scale: f32,
     pub subtitle: SubtitleStyle,
     pub player_models: Vec<String>,
     pub player_model: usize,
@@ -411,8 +408,6 @@ impl PartialEq for PreferencesSnapshot {
             && self.hud_style_profiles == other.hud_style_profiles
             && (self.hud_scale - other.hud_scale).abs() < 1e-4
             && self.one_window_size == other.one_window_size
-            && self.flytext_enabled == other.flytext_enabled
-            && (self.flytext_scale - other.flytext_scale).abs() < 1e-4
             && self.subtitle == other.subtitle
             && self.player_model == other.player_model
             && profiles_equal(&self.kb_profile, &other.kb_profile)
@@ -437,7 +432,6 @@ impl PreferencesDraft {
     pub(crate) fn capture(
         game: &crate::Game,
         display: &Display,
-        flytext: &FlytextState,
         window_size: Option<UVec2>,
     ) -> Self {
         let custom_pages = load_custom_pages();
@@ -473,8 +467,6 @@ impl PreferencesDraft {
             hud_style_profiles: game.menu.hud_style_profiles.clone(),
             hud_scale: game.menu.hud_scale_value(),
             one_window_size: false,
-            flytext_enabled: flytext.enabled,
-            flytext_scale: flytext.scale,
             subtitle: game.menu.subtitle,
             player_models: game.menu.players.clone(),
             player_model: game.menu.player,
@@ -553,7 +545,7 @@ impl PreferencesDraft {
                 self.draft.gameplay.menu_scale = def_gp.menu_scale;
                 self.draft.gameplay.window_size_bars = def_gp.window_size_bars;
                 self.draft.one_window_size = true;
-                self.draft.flytext_enabled = true;
+                self.draft.gameplay.flytext = def_gp.flytext;
                 self.draft.subtitle.background = SubtitleStyle::default().background;
             }
             SidebarItem::Game(GameCategory::Nameplates) => {
@@ -715,7 +707,7 @@ impl PreferencesDraft {
             }
             FeatureCategory::Interface => {
                 self.draft.hud_style_profiles.clear();
-                self.draft.flytext_scale = 1.0;
+                gp.flytext_scale = def.flytext_scale;
                 sub.above = def_sub.above;
                 sub.scale = def_sub.scale;
                 sub.speaker = def_sub.speaker;
@@ -771,7 +763,6 @@ impl PreferencesDraft {
         overlay: &mut Overlay,
         game: &mut crate::Game,
         display: &mut Display,
-        flytext: &mut FlytextState,
         inventory: &mut inventory_ui::PlayerInventory,
     ) {
         if self.at_select {
@@ -875,9 +866,6 @@ impl PreferencesDraft {
         overlay
             .thread
             .set_window_sizes(super::super::size_bar::movie_sizes(&game.menu));
-
-        flytext.enabled = self.draft.flytext_enabled;
-        flytext.scale = self.draft.flytext_scale.clamp(0.5, 2.0);
 
         if self.draft.subtitle != game.menu.subtitle {
             game.menu.subtitle = self.draft.subtitle;
@@ -1428,8 +1416,7 @@ mod tests {
 
         let game = crate::config::new_game(false);
         let display = Display::default();
-        let flytext = FlytextState::default();
-        let mut draft = PreferencesDraft::capture(&game, &display, &flytext, None);
+        let mut draft = PreferencesDraft::capture(&game, &display, None);
         assert!(!draft.dirty);
 
         // Mutate Graphics and Nameplates.
@@ -1813,7 +1800,7 @@ mod tests {
     }
 
     fn draft_of(game: &crate::Game) -> PreferencesDraft {
-        PreferencesDraft::capture(game, &Display::default(), &FlytextState::default(), None)
+        PreferencesDraft::capture(game, &Display::default(), None)
     }
 
     #[test]

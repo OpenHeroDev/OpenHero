@@ -1618,11 +1618,13 @@ pub(super) fn drain_hud_commands(
                         }
                     }
                     "FlyText_Enabled" => {
-                        flytext.enabled = val == "true" || val == "1";
+                        game.menu.gameplay.flytext = val == "true" || val == "1";
+                        crate::config::save_gameplay(game);
                     }
                     "FlyText_Scale" => {
                         if let Ok(v) = val.parse::<f32>() {
-                            flytext.scale = v.clamp(0.5, 2.0);
+                            game.menu.gameplay.flytext_scale = v.clamp(0.5, 2.0);
+                            crate::config::save_gameplay(game);
                         }
                     }
                     _ => {

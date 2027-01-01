@@ -1438,6 +1438,10 @@ pub struct Gameplay {
     pub action_free_orbit_ooc: bool,
     /// Ground-targeted ability placement mode in Action Mode.
     pub quick_cast_ground: QuickCastGround,
+    /// Whether damage and healing show as floating combat text.
+    pub flytext: bool,
+    /// The size of that text, from 0.5 to 2.
+    pub flytext_scale: f32,
     /// When true, double-tapping WASD performs Roll Dodge in Action Mode.
     pub action_double_tap_dodge: bool,
     /// When true, one press of Attack makes one swing of a melee character's
@@ -1549,6 +1553,8 @@ impl Default for Gameplay {
             action_dynamic_fov: true,
             action_free_orbit_ooc: false,
             quick_cast_ground: QuickCastGround::Off,
+            flytext: true,
+            flytext_scale: 1.0,
             action_double_tap_dodge: true,
             action_one_swing_per_press: false,
             action_directional_swings: false,
@@ -1968,6 +1974,11 @@ impl Gameplay {
             ));
         }
         rules.push_str(&format!(
+            "flytext {}\nflytext_scale {:.2}\n",
+            u8::from(self.flytext),
+            self.flytext_scale.clamp(0.5, 2.0)
+        ));
+        rules.push_str(&format!(
             "window_size_bars {}\n",
             u8::from(self.window_size_bars)
         ));
@@ -2238,6 +2249,14 @@ impl Gameplay {
                 // An option of older versions. It made Light and heavy attacks do
                 // nothing.
                 "action_hold_repeat_light" => light_heavy_off = value == "1" || value == "true",
+                "flytext" => out.flytext = value == "1" || value == "true",
+                "flytext_scale" => {
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        out.flytext_scale = v.clamp(0.5, 2.0);
+                    }
+                }
                 "action_bar_style" => {
                     if let Some(s) = ActionBarStyle::from_key(value) {
                         out.action_bar_style = s;
@@ -4524,6 +4543,8 @@ mod tests {
             action_dynamic_fov: false,
             action_free_orbit_ooc: true,
             quick_cast_ground: QuickCastGround::Automatic,
+            flytext: false,
+            flytext_scale: 1.35,
             action_double_tap_dodge: false,
             action_one_swing_per_press: true,
             action_directional_swings: true,

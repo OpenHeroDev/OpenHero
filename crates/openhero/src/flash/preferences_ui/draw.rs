@@ -2036,7 +2036,7 @@ fn build_interface_page(
                 snap,
                 "Flytext Scale",
                 SliderId::FlytextScale,
-                snap.flytext_enabled,
+                snap.gameplay.flytext,
             );
         });
     });
@@ -2822,7 +2822,6 @@ mod tests {
         let mut state = PreferencesState {
             draft: Some(PreferencesDraft::capture(
                 &crate::config::new_game(false),
-                &Default::default(),
                 &Default::default(),
                 None,
             )),

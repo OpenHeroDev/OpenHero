@@ -36,7 +36,6 @@ use crate::menu_focus::{
 };
 
 use super::docks::{modern_window_dock_frac, rust_frame_spec_at};
-use super::flytext_ui::FlytextState;
 use super::menubar_ui::{self, MenubarState};
 use super::render::GameUiFont;
 use super::size_bar::SizeRange;
@@ -563,7 +562,6 @@ pub(super) struct PrefsEnv<'w, 's> {
     pub overlay: Option<ResMut<'w, Overlay>>,
     pub game: ResMut<'w, Game>,
     pub display: ResMut<'w, Display>,
-    pub flytext: ResMut<'w, FlytextState>,
     pub inventory: ResMut<'w, inventory_ui::PlayerInventory>,
     pub catalog: Option<Res<'w, AddonCatalog>>,
     pub menubar: ResMut<'w, MenubarState>,
@@ -764,12 +762,7 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
         .map(|w| UVec2::new(w.physical_width(), w.physical_height()));
     env.state.window_size = win_size;
     if env.state.draft.is_none() {
-        env.state.draft = Some(PreferencesDraft::capture(
-            &env.game,
-            &env.display,
-            &env.flytext,
-            win_size,
-        ));
+        env.state.draft = Some(PreferencesDraft::capture(&env.game, &env.display, win_size));
     }
 
     // Keep the Rust frame sized to the current stage and HUD scale.
@@ -1266,7 +1259,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         &mut overlay,
                         &mut env.game,
                         &mut env.display,
-                        &mut env.flytext,
                         &mut env.inventory,
                     );
                     let stage_size = env
@@ -1292,7 +1284,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         &mut overlay,
                         &mut env.game,
                         &mut env.display,
-                        &mut env.flytext,
                         &mut env.inventory,
                     );
                     crate::ui_sound::request("play_gui_interface_applysettings");
@@ -1576,7 +1567,7 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::ActionInteractCovers => gp.action_interact_covers,
         BoolId::ActionMinimalHud => gp.action_minimal_hud,
         BoolId::ActionTopCompass => gp.action_top_compass,
-        BoolId::FlytextEnabled => s.flytext_enabled,
+        BoolId::FlytextEnabled => gp.flytext,
         BoolId::SubtitlesAbove => s.subtitle.above,
         BoolId::NameplateShowSelf => gp.nameplate_show_self,
         BoolId::NameplateShowFriendlyNpcs => gp.nameplate_show_friendly_npcs,
@@ -1701,7 +1692,7 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::ActionInteractCovers => s.gameplay.action_interact_covers = next,
         BoolId::ActionMinimalHud => s.gameplay.action_minimal_hud = next,
         BoolId::ActionTopCompass => s.gameplay.action_top_compass = next,
-        BoolId::FlytextEnabled => s.flytext_enabled = next,
+        BoolId::FlytextEnabled => s.gameplay.flytext = next,
         BoolId::SubtitlesAbove => s.subtitle.above = next,
         BoolId::NameplateShowSelf => s.gameplay.nameplate_show_self = next,
         BoolId::NameplateShowFriendlyNpcs => s.gameplay.nameplate_show_friendly_npcs = next,
@@ -1832,7 +1823,7 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::HudScale => s.hud_scale,
         SliderId::MenuScale if gp.menu_scale == 0 => s.hud_scale,
         SliderId::MenuScale => gp.menu_scale as f32 / 100.0,
-        SliderId::FlytextScale => s.flytext_scale,
+        SliderId::FlytextScale => s.gameplay.flytext_scale,
         SliderId::SubtitleScale => s.subtitle.scale,
         SliderId::SubtitleBackground => s.subtitle.background,
         SliderId::FxLimit => gp.fx_limit as f32,
@@ -1952,7 +1943,7 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         }
         SliderId::HudScale => s.hud_scale = (v * 100.0).round() / 100.0,
         SliderId::MenuScale => s.gameplay.menu_scale = opts::menu_scale(v * 100.0),
-        SliderId::FlytextScale => s.flytext_scale = (v * 100.0).round() / 100.0,
+        SliderId::FlytextScale => s.gameplay.flytext_scale = (v * 100.0).round() / 100.0,
         SliderId::SubtitleScale => s.subtitle.scale = (v * 100.0).round() / 100.0,
         SliderId::SubtitleBackground => s.subtitle.background = (v * 100.0).round() / 100.0,
         SliderId::FxLimit => s.gameplay.fx_limit = (v.round() as i32).clamp(5, 50),

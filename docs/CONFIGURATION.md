@@ -172,6 +172,12 @@ Effects page. The upscaling options and Dynamic Resolution are on the Graphics p
   loot. The option is on the Interface page of the Addons tab. `gameplay.txt`
   saves it as `loot_beams`, which is 0 or 1.
 
+- **Enable Floating Combat Text** shows the numbers for damage and healing over
+  characters. It is on by default. **Floating Combat Text Scale** sets their size
+  from 0.5 to 2, and the default is 1. Both are on the User Interface page of the
+  Game tab. `gameplay.txt` saves them as `flytext`, which is 0 or 1, and
+  `flytext_scale`.
+
 - **Highlight Reply Text** turns the words of the selected reply in a
   conversation gold. It is off by default. The lit piece of the reply wheel always
   shows which reply is selected, with and without this option. The option is on
