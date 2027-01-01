@@ -2315,7 +2315,7 @@ mod tests {
             .filter(|s| s.kind == SpawnerKind::Placeable)
             .collect();
         let infos = placeable_infos(&source, &spawners);
-        // What the object that stands nearest to `at` does when it is used.
+        // Whether the object at `at` does `action` when it is used.
         let does = |at: [f32; 3], action: &str| {
             let far = |info: &PlaceableInfo| -> f32 {
                 (0..3).map(|i| (info.position[i] - at[i]).powi(2)).sum()
@@ -2324,11 +2324,12 @@ mod tests {
                 .iter()
                 .filter(|info| far(info) < 1.0)
                 .filter_map(|info| info.script.as_deref())
-                .filter_map(|script| {
-                    script
-                        .event_named("On Use")
-                        .or_else(|| script.event_named("On Party Gathered"))
+                .flat_map(|script| {
+                    // Alone, the player runs both.
+                    let events = ["On Use", "On Party Gathered"];
+                    events.map(|name| script.event_named(name))
                 })
+                .flatten()
                 .flat_map(|event| &event.groups)
                 .flat_map(|group| &group.actions)
                 .any(|a| a.name == action)
