@@ -2163,6 +2163,44 @@ mod tests {
     }
 
     #[test]
+    fn options_that_others_cancel_are_greyed_out() {
+        use super::super::draw::{bash_works, tactical_bars_work};
+        with_settings("cancelled", |_| {
+            let mut s = draft_of(&crate::config::new_game(false)).draft;
+            for profile in [&mut s.kb_profile, &mut s.pad_profile] {
+                profile.binds.retain(|_, a| *a != Action::Bash);
+            }
+            s.gameplay.action_block = true;
+            assert!(bash_works(&s));
+            s.gameplay.action_block = false;
+            assert!(!bash_works(&s), "no key and no blocking");
+            s.kb_profile.bind(
+                input::Source::Mouse(2),
+                input::Modifiers::default(),
+                Action::Bash,
+            );
+            assert!(bash_works(&s), "a key of its own");
+
+            let key = |k: &str| input::Source::Key(k.into());
+            for (profile, source) in [
+                (&mut s.kb_profile, key("KeyT")),
+                (
+                    &mut s.pad_profile,
+                    input::Source::Pad(input::PadButton::Select),
+                ),
+            ] {
+                profile.bind(source, input::Modifiers::default(), Action::AbilityWheel);
+            }
+            s.gameplay.ability_wheel = false;
+            assert!(tactical_bars_work(&s));
+            s.gameplay.ability_wheel = true;
+            assert!(!tactical_bars_work(&s), "the wheel hides them");
+            s.kb_profile.binds.retain(|_, a| *a != Action::AbilityWheel);
+            assert!(tactical_bars_work(&s), "the wheel has no key");
+        });
+    }
+
+    #[test]
     fn off_balance_needs_a_heavy_attack_and_a_way_to_cause_it() {
         use super::super::draw::off_balance_works;
         let mut g = Gameplay::default();

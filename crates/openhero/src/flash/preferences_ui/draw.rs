@@ -666,6 +666,20 @@ pub(super) fn off_balance_works(gp: &input::options::Gameplay) -> bool {
     gp.action_light_heavy && (gp.action_block || gp.action_bash)
 }
 
+/// Whether a bash can be made. The attack button bashes only out of a block, and
+/// a key of its own always does.
+pub(super) fn bash_works(snap: &PreferencesSnapshot) -> bool {
+    let key = |p: &input::Profile| p.has_action(input::Action::Bash);
+    snap.gameplay.action_block || key(&snap.kb_profile) || key(&snap.pad_profile)
+}
+
+/// Whether quickbars 1 and 2 can show in the tactical style. The ability wheel
+/// hides them on each device that has a key for it.
+pub(super) fn tactical_bars_work(snap: &PreferencesSnapshot) -> bool {
+    let key = |p: &input::Profile| p.has_action(input::Action::AbilityWheel);
+    !(snap.gameplay.ability_wheel && key(&snap.kb_profile) && key(&snap.pad_profile))
+}
+
 /// What an extra combat rule of the action style does, for its checkbox. The
 /// numbers are the simulation's (`sim::action`).
 pub(super) fn rule_text(rule: ActionRule) -> &'static str {
@@ -1655,7 +1669,7 @@ fn build_tactical_page(
         note(
             card,
             ctx,
-            "These settings apply while Combat Style is set to Tactical. Swap Lower Corners puts the ability cards at the lower left. In the tactical style's default HUD layouts it also puts your character's frame at the lower right. Show Quickbars 1 & 2 works only with those default layouts, because every other layout decides for itself which quickbars it shows.",
+            "These settings apply while Combat Style is set to Tactical. Swap Lower Corners puts the ability cards at the lower left. In the tactical style's default HUD layouts it also puts your character's frame at the lower right. Show Quickbars 1 & 2 works only with those default layouts, because every other layout decides for itself which quickbars it shows. It is dimmed while the Ability Wheel is on, because the wheel hides those quickbars.",
         );
         checkbox_grid(
             card,
@@ -1666,7 +1680,7 @@ fn build_tactical_page(
                 (
                     "Show Quickbars 1 & 2",
                     BoolId::TacticalQuickbars,
-                    has_tactical_default(snap),
+                    has_tactical_default(snap) && tactical_bars_work(snap),
                 ),
                 ("Swap Lower Corners", BoolId::TacticalSwapCorners, true),
             ],
@@ -1744,7 +1758,12 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             draw_dropdown(r, ctx, snap, "Preset", DropdownId::ActionPreset, true);
         });
         let rows = ActionRule::ALL.map(|rule| {
-            let enabled = rule != ActionRule::OffBalance || off_balance_works(gp);
+            let enabled = match rule {
+                ActionRule::Bash => bash_works(snap),
+                // Blocking counts as a way to bash, so this also covers it.
+                ActionRule::OffBalance => off_balance_works(gp) && bash_works(snap),
+                _ => true,
+            };
             (
                 rule.name(),
                 BoolId::ActionRule(rule),
@@ -2076,9 +2095,13 @@ fn build_interface_page(
                 (
                     "Friendly Health Bars",
                     BoolId::NameplateFriendlyHealthBar,
-                    true,
+                    !snap.gameplay.nameplate_health_only_damaged,
                 ),
-                ("Enemy Health Bars", BoolId::NameplateEnemyHealthBar, true),
+                (
+                    "Enemy Health Bars",
+                    BoolId::NameplateEnemyHealthBar,
+                    !snap.gameplay.nameplate_health_only_damaged,
+                ),
             ],
         );
     });
