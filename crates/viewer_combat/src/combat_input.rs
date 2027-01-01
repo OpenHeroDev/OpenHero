@@ -3345,7 +3345,8 @@ fn player_is_cced(g: &Game) -> bool {
 }
 
 /// Classifies the player's loaded abilities into `play::bar::UmbrellaRole`s and
-/// builds a starter Dual 5+1 layout whenever the bar pool is empty or stale.
+/// builds the Dual 5+1 bars from the quickbar whenever the bar pool is empty or
+/// stale.
 pub fn ensure_action_bars_populated(g: &mut Game) {
     let want_ids: Vec<AbilityId> = g.bar.to_vec();
     if !g.action_bar_pool.is_empty()
@@ -3388,8 +3389,7 @@ pub fn ensure_action_bars_populated(g: &mut Game) {
         let priority = (255usize.saturating_sub(idx * 4)).min(255) as u8;
         pool.push(play::bar::AbilityMeta { id, role, priority });
     }
-    let discipline = g.menu.gameplay.discipline_key();
-    let mut bars = play::bar::starter_template(discipline, &pool);
+    let mut bars = play::bar::ActionBars::from_quickbar(&want_ids);
     bars.swap_cooldown_ms = viewer::tune::ActionMode::current().bar_swap_cooldown_ms as u64;
     g.action_bars = bars;
     g.action_bar_pool = pool;
@@ -3541,8 +3541,7 @@ pub fn act(g: &mut Game, f: &Frame) {
                 let side = &mut g.menu.gameplay.camera_side_offset;
                 *side = -*side;
             }
-            Action::BarSwap if camera => {
-                ensure_action_bars_populated(g);
+            Action::BarSwap if eso_dual_bar => {
                 g.action_bars.swap_cooldown_ms =
                     viewer::tune::ActionMode::current().bar_swap_cooldown_ms as u64;
                 if g.action_bars.swap(g.world.now) {
@@ -3634,12 +3633,17 @@ pub fn act(g: &mut Game, f: &Frame) {
                 g.action_weapon_drawn = true;
                 if eso_dual_bar && bar == 0 && (slot as usize) < play::bar::SLOTS_PER_BAR {
                     // ESO gamepad chord: LeftBumper (slot 3) + RightBumper (slot 4)
-                    // fires the 6th Ultimate/Signature slot (local slot 5).
-                    let lb_rb_chord = f.last_device == Device::Gamepad
-                        && ((slot == 3 && f.held.contains(&Action::Slot { bar: 0, slot: 4 }))
-                            || (slot == 4 && f.held.contains(&Action::Slot { bar: 0, slot: 3 })));
+                    // fires the 6th Ultimate/Signature slot (local slot 5). Two
+                    // other buttons on these slots stay what they are.
+                    let chord = [3, 4].map(|slot| Some(Action::Slot { bar: 0, slot }));
+                    let bumpers = [input::PadButton::LeftBumper, input::PadButton::RightBumper]
+                        .map(|bumper| g.mapper.action_of(&Source::Pad(bumper)));
+                    let lb_rb_chord = matches!(slot, 3 | 4)
+                        && (bumpers == chord || bumpers == [chord[1], chord[0]]);
                     let local_slot = if lb_rb_chord { 5 } else { slot as usize };
-                    g.bar_keys.push((local_slot as u8 + 1, true));
+                    // The place on the quickbar that the player sees.
+                    let place = g.action_bars.active.offset() + local_slot;
+                    g.bar_keys.push((place as u8 + 1, true));
                     let ctx = SimUmbrellaCtx { game: g };
                     if let Some(id) =
                         g.action_bars
@@ -3906,6 +3910,15 @@ pub fn act(g: &mut Game, f: &Frame) {
             }
             Action::Slot { bar: 0, slot } => {
                 g.bar_keys.push((slot + 1, false));
+                let back = play::bar::SLOTS_PER_BAR as u8;
+                if eso_dual_bar && slot < back {
+                    // The press can have been on the back bar, and the one of
+                    // both bumpers was slot 6.
+                    g.bar_keys.push((back + slot + 1, false));
+                    if matches!(slot, 3 | 4) {
+                        g.bar_keys.extend([(6, false), (back + 6, false)]);
+                    }
+                }
                 if let Some((held_slot, ability)) = g.action_ground_held
                     && held_slot == slot
                     && g.ground_aim == Some(ability)
@@ -10552,6 +10565,118 @@ mod action_control_tests {
             assert!((g.rig.shoulder - shoulder).abs() < 1e-3, "{case}");
             assert!((g.rig.distance - chosen).abs() < 1e-3, "{case}");
         }
+    }
+
+    /// A game with the front and the back bar, and this many abilities on the
+    /// quickbar. The third one hits an area, the sixth one is a defence, and
+    /// the others are attacks.
+    fn two_bars(places: u64) -> Game {
+        let mut g = game(BLADE);
+        g.menu.gameplay.action_bar_style = input::options::ActionBarStyle::EsoDual5Plus1;
+        g.bar = (1..=places).map(|n| AbilityId(9_100 + n)).collect();
+        for (i, id) in g.bar.clone().into_iter().enumerate() {
+            let mut def = sim::AbilityDef::instant(id, 100, 400);
+            match i {
+                2 => {
+                    def.aoe = sim::AoE::Sphere {
+                        radius_cm: 500,
+                        max_targets: 8,
+                    }
+                }
+                5 => (def.damage, def.cooldown) = (0, 20_000),
+                _ => {}
+            }
+            g.world.abilities.push(def);
+        }
+        g
+    }
+
+    /// The place on the quickbar, counted from 1, of the ability that this
+    /// input uses.
+    fn place_used(g: &mut Game, f: &Frame) -> Option<usize> {
+        g.queue = default();
+        let used = asks(g, f).into_iter().find_map(|intent| match intent {
+            Intent::Use { ability, .. } => Some(ability),
+            _ => None,
+        })?;
+        g.bar.iter().position(|id| *id == used).map(|i| i + 1)
+    }
+
+    fn slot(number: u8) -> Action {
+        Action::Slot {
+            bar: 0,
+            slot: number - 1,
+        }
+    }
+
+    #[test]
+    fn a_slot_uses_the_ability_that_the_quickbar_shows_there() {
+        let mut g = two_bars(12);
+        let front = [1, 2, 3, 4, 5, 6];
+        let used = front.map(|n| place_used(&mut g, &down(slot(n))));
+        assert_eq!(used, front.map(|n| Some(n.into())));
+        assert_eq!(place_used(&mut g, &down(Action::Rotation)), Some(6));
+
+        // The same six are places 7 to 12 on the back bar.
+        asks(&mut g, &down(Action::BarSwap));
+        let used = front.map(|n| place_used(&mut g, &down(slot(n))));
+        assert_eq!(used, front.map(|n| Some(usize::from(n) + 6)));
+        assert_eq!(place_used(&mut g, &down(Action::Rotation)), Some(12));
+        // The other six have no second meaning.
+        assert_eq!(place_used(&mut g, &down(slot(9))), Some(9));
+    }
+
+    #[test]
+    fn a_bar_swap_needs_a_back_bar_with_something_on_it() {
+        let mut g = two_bars(6);
+        asks(&mut g, &down(Action::BarSwap));
+        assert_eq!(place_used(&mut g, &down(slot(5))), Some(5));
+
+        // The full bars have no back bar. A swap does nothing there, and it
+        // does not show up later with the two bars either.
+        use input::options::ActionBarStyle;
+        let mut g = two_bars(12);
+        g.menu.gameplay.action_bar_style = ActionBarStyle::FullSwtor;
+        asks(&mut g, &down(Action::BarSwap));
+        assert_eq!(place_used(&mut g, &down(slot(5))), Some(5));
+        g.menu.gameplay.action_bar_style = ActionBarStyle::EsoDual5Plus1;
+        assert_eq!(place_used(&mut g, &down(slot(5))), Some(5));
+    }
+
+    #[test]
+    fn only_the_two_bumpers_together_are_slot_6() {
+        use input::PadButton::{LeftBumper as L1, LeftTrigger as L2, RightBumper as R1};
+        // Each button goes down while the ones before it are held.
+        let places = |buttons: [(input::PadButton, u8); 2]| {
+            let mut g = two_bars(6);
+            let mut pad = input::Profile::gamepad_action();
+            pad.binds.retain(|_, a| *a != Action::AbilityWheel);
+            for (button, number) in buttons {
+                pad.bind(input::Source::Pad(button), Modifiers::NONE, slot(number));
+            }
+            g.mapper = input::Mapper::new(vec![pad]);
+            buttons.map(|(button, _)| {
+                g.mapper.press(input::Source::Pad(button));
+                let f = g.mapper.finish(0.016);
+                place_used(&mut g, &f)
+            })
+        };
+        assert_eq!(places([(L1, 4), (L2, 5)]), [Some(4), Some(5)]);
+        assert_eq!(places([(L2, 5), (L1, 4)]), [Some(5), Some(4)]);
+        assert_eq!(places([(L1, 4), (R1, 5)]), [Some(4), Some(6)]);
+        assert_eq!(places([(R1, 4), (L1, 5)]), [Some(4), Some(6)]);
+    }
+
+    #[test]
+    fn the_shown_quickbar_lights_up_the_place_that_is_used() {
+        let mut g = two_bars(12);
+        asks(&mut g, &down(slot(2)));
+        assert_eq!(g.bar_keys, [(2, true)]);
+        asks(&mut g, &down(Action::BarSwap));
+        asks(&mut g, &down(slot(2)));
+        assert_eq!(g.bar_keys, [(8, true)]);
+        asks(&mut g, &frame(&[], &[slot(2)], &[]));
+        assert!(g.bar_keys.contains(&(8, false)));
     }
 
     #[test]
