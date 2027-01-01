@@ -3693,6 +3693,17 @@ fn is_placeable_room(room: &str) -> bool {
     room.starts_with(swtor_story::placeables::PLACEABLE_ROOM)
 }
 
+/// Whether something of `room` is in sight when `seen` are the rooms in sight.
+/// `None` stands for all of them. An object of every room, or of no known
+/// room, is always in sight.
+fn in_seen_room(room: &str, seen: Option<&std::collections::HashSet<String>>) -> bool {
+    seen.is_none_or(|seen| {
+        seen.contains(room)
+            || swtor_world::lighting::is_global_room(room)
+            || is_placeable_room(room)
+    })
+}
+
 /// A placeable's record and where its spawner stands, in centimetres. Every
 /// piece of one placed object shares it.
 fn placeable_spot(record: &str, at: [f32; 3]) -> (String, [i32; 3]) {
@@ -5808,6 +5819,13 @@ pub fn show_area(
                 [i32; 3],
                 viewer::uber::SwtorRoomHandle,
             > = Default::default();
+            // The room whose file places each placeable, which hides it with
+            // the room's own models.
+            let placeable_rooms = parsed_area
+                .as_deref()
+                .filter(|parsed| parsed.0.area_id == id)
+                .map(|parsed| swtor_story::placeables::placeable_rooms(&parsed.0))
+                .unwrap_or_default();
             for (part_idx, part) in parts.iter().enumerate() {
                 if consumed_lod_parts[part_idx] {
                     continue;
@@ -5967,6 +5985,17 @@ pub fn show_area(
                     }
                     continue;
                 }
+                // A placeable in a sky room is not part of the drawn sky, so it
+                // keeps its made-up room, which is never hidden.
+                let room_lower: &String = part
+                    .placement
+                    .checked_sub(first_placeable)
+                    .and_then(|i| placeable_placements.get(i))
+                    .and_then(|p| {
+                        placeable_rooms.get(&swtor_story::placeables::room_key(p.spawner_position))
+                    })
+                    .filter(|room| !sky_anchors.contains_key(*room))
+                    .unwrap_or(room_lower);
                 let built_part = &hs[part.index];
                 // A portal, an occluder, or a level its schema never reaches.
                 let Some((_, span)) = built_part.span else {
@@ -6070,6 +6099,7 @@ pub fn show_area(
                     if !moves {
                         ent.insert((
                             detail,
+                            PropRoom(room_lower.clone()),
                             bevy::camera::visibility::RenderLayers::layer(0),
                             viewer::uber::RoomLighting(room_ramp.clone()),
                         ));
@@ -6182,7 +6212,11 @@ pub fn show_area(
                     }
                     // Not one of the managed props: `occlude` moves it off
                     // the camera's layer while it is not drawn.
-                    ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
+                    ent.insert((
+                        detail,
+                        PropRoom(room_lower.clone()),
+                        bevy::camera::visibility::RenderLayers::layer(0),
+                    ));
                     caster.mark(&mut ent);
                     if let Some((entry_idx, piece_name, _)) =
                         tracked_placeable_visuals.get(&part.placement)
@@ -6228,7 +6262,11 @@ pub fn show_area(
                     }
                     // Not one of the managed props: `occlude` moves it off
                     // the camera's layer while it is not drawn.
-                    ent.insert((detail, bevy::camera::visibility::RenderLayers::layer(0)));
+                    ent.insert((
+                        detail,
+                        PropRoom(room_lower.clone()),
+                        bevy::camera::visibility::RenderLayers::layer(0),
+                    ));
                     caster.mark(&mut ent);
                     if let Some((entry_idx, piece_name, _)) =
                         tracked_placeable_visuals.get(&part.placement)
@@ -8297,6 +8335,9 @@ pub struct PropOcclusionCache {
     pub room_names: Vec<String>,
     pub room_lookup: std::collections::HashMap<String, u32>,
     pub room_visible_mask: Vec<bool>,
+    /// The rooms the last full pass had in sight, in lower case. `None` when
+    /// it drew every room.
+    pub seen_rooms: Option<std::collections::HashSet<String>>,
     pub vis_states: Vec<PropVisState>,
     /// Pixels each prop covered in the last full pass, 0 out of the frame.
     pub screen_pixels: Vec<f32>,
@@ -8473,6 +8514,7 @@ pub fn occlude(
     mut lone_parts: Query<
         (
             &PropDetail,
+            Option<&PropRoom>,
             &mut bevy::camera::visibility::RenderLayers,
             Has<bevy::light::NotShadowCaster>,
             Has<NoLampShadow>,
@@ -8560,12 +8602,14 @@ pub fn occlude(
         cache.last_view = None;
     }
     let eye_at = transform.translation;
-    for (detail, mut layers, no_shadow, no_lamp_shadow) in &mut lone_parts {
-        let wanted = if detail.drawn(eye_at, detail_scale) {
+    for (detail, room, mut layers, no_shadow, no_lamp_shadow) in &mut lone_parts {
+        let near_enough = detail.drawn(eye_at, detail_scale);
+        let room_seen = room.is_none_or(|room| in_seen_room(&room.0, cache.seen_rooms.as_ref()));
+        let wanted = if near_enough && room_seen {
             bevy::camera::visibility::RenderLayers::layer(0)
         } else if !no_shadow
             && !no_lamp_shadow
-            && detail.too_small(eye_at, detail_scale)
+            && (near_enough || detail.too_small(eye_at, detail_scale))
             && ball_near_casting_lamp(&cache.casting_lamps, detail.centre, detail.radius)
         {
             shadow_layer.clone()
@@ -8604,6 +8648,7 @@ pub fn occlude(
         cache.last_view = None;
     }
     if !area.enabled && area.draw_distance <= 0.0 && area.prop_budget == 0 {
+        cache.seen_rooms = None;
         return;
     }
     let Projection::Perspective(perspective) = projection else {
@@ -8779,8 +8824,8 @@ pub fn occlude(
                 ));
                 cache.shadow_dist_suppressed.push(dist_suppressed);
                 let rid = match prop_room {
-                    // A placeable's room name is made up. No room lists it, so
-                    // no room hides it.
+                    // Without the room file of a placeable its room name is
+                    // made up. No room lists that name, so no room hides it.
                     Some(PropRoom(r))
                         if !swtor_world::lighting::is_global_room(r) && !is_placeable_room(r) =>
                     {
@@ -8958,6 +9003,10 @@ pub fn occlude(
                 visible_rooms_set.as_ref(),
                 &cache.open_rooms.outdoor,
             );
+        }
+        // The parts drawn on their own go by this from the next frame on.
+        if cache.seen_rooms != visible_rooms_set {
+            cache.seen_rooms.clone_from(&visible_rooms_set);
         }
         cache.room_visible_mask.clear();
         match &visible_rooms_set {
@@ -15098,7 +15147,7 @@ mod terrain_slice_tests {
 
 #[cfg(test)]
 mod placeable_room_tests {
-    use super::is_placeable_room;
+    use super::{in_seen_room, is_placeable_room};
     use swtor_story::placeables;
 
     #[test]
@@ -15113,6 +15162,18 @@ mod placeable_room_tests {
             assert!(is_placeable_room(room), "{room}");
         }
         assert!(!is_placeable_room("rep_command_bridge"));
+    }
+
+    #[test]
+    fn a_door_goes_out_of_sight_with_its_room() {
+        let seen = std::collections::HashSet::from(["rep_command_bridge".to_string()]);
+        assert!(in_seen_room("rep_command_bridge", Some(&seen)));
+        assert!(!in_seen_room("imp_tech_lower_room", Some(&seen)));
+        // The player is on open ground.
+        assert!(in_seen_room("imp_tech_lower_room", None));
+        // These belong to no single room.
+        assert!(in_seen_room("_everywhere_", Some(&seen)));
+        assert!(in_seen_room(placeables::PLACEABLE_ROOM, Some(&seen)));
     }
 }
 

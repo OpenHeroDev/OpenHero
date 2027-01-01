@@ -1503,6 +1503,52 @@ pub fn placeable_models_with_placements(
     (placed, placements, problems)
 }
 
+/// The place of a spawner in whole centimetres, which [`placeable_rooms`] goes
+/// by.
+pub fn room_key(spawner_position: [f32; 3]) -> [i32; 3] {
+    spawner_position.map(|x| (x * 100.0).round() as i32)
+}
+
+/// The lower-case name of the room whose file places each placeable, by
+/// [`room_key`]. A placeable is out of sight together with that room. A spot
+/// that two rooms put a placeable on is left out.
+pub fn placeable_rooms(parsed: &swtor_world::areas::ParsedArea) -> HashMap<[i32; 3], String> {
+    let assets = parsed.area.asset_map();
+    let placed = parsed.rooms.iter().flat_map(|(room, instances)| {
+        let spawners = match instances {
+            Some(Ok(instances)) => {
+                swtor_world::spawners::spawners_in_room_with_assets(&assets, instances)
+            }
+            _ => Vec::new(),
+        };
+        let room = room.to_ascii_lowercase();
+        spawners
+            .into_iter()
+            .filter(|s| s.kind == SpawnerKind::Placeable)
+            .map(move |s| (room_key(s.position), room.clone()))
+    });
+    one_room_each(placed)
+}
+
+/// The room of each spot, without the spots that several rooms use.
+fn one_room_each(placed: impl Iterator<Item = ([i32; 3], String)>) -> HashMap<[i32; 3], String> {
+    let mut rooms: HashMap<[i32; 3], Option<String>> = HashMap::new();
+    for (spot, room) in placed {
+        rooms
+            .entry(spot)
+            .and_modify(|known| {
+                if known.as_ref() != Some(&room) {
+                    *known = None;
+                }
+            })
+            .or_insert(Some(room));
+    }
+    rooms
+        .into_iter()
+        .filter_map(|(spot, room)| Some((spot, room?)))
+        .collect()
+}
+
 /// Every lamp the area's placeable records place, put in the area and in
 /// the room whose spawner places it. A lamp row shows in the same states its
 /// record lists for it; only the lamps of the placeable's starting state are
@@ -2170,6 +2216,52 @@ mod tests {
             position: at,
             rotation: placement_turn([0.0, yaw, 0.0]),
         }
+    }
+
+    #[test]
+    fn a_spot_in_two_rooms_has_no_room_of_its_own() {
+        let door = room_key([11.0, 109.0, -796.0]);
+        let chest = room_key([1.004, 0.0, 0.0]);
+        assert_eq!(chest, [100, 0, 0]);
+        let rooms = one_room_each(
+            [
+                (door, "imp_tech_lower_room"),
+                (door, "imp_tech_lower_room"),
+                (chest, "hall_a"),
+                (chest, "hall_b"),
+                (chest, "hall_a"),
+            ]
+            .into_iter()
+            .map(|(spot, room)| (spot, room.to_string())),
+        );
+        assert_eq!(rooms.get(&door).unwrap(), "imp_tech_lower_room");
+        assert!(!rooms.contains_key(&chest));
+    }
+
+    /// The bridge of the Esseles sees the room of the cruiser and not that of
+    /// the Imperial doors.
+    #[test]
+    fn live_esseles_placeables_have_the_rooms_that_hide_them() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let parsed = swtor_world::areas::ParsedArea::read(&install, "4611686033507370314").unwrap();
+        let rooms = placeable_rooms(&parsed);
+        let at = |room: &str| rooms.values().filter(|r| *r == room).count();
+        assert_eq!(at("space_rep_bridge"), 1);
+        assert!(at("imp_tech_lower_room") > 0);
+        let folder = swtor_world::areas::area_folder("4611686033507370314");
+        let bridge = install
+            .read(&format!("{folder}/rep_command_bridge.dat"))
+            .unwrap()
+            .unwrap();
+        let seen = fmt_swtor::area::read_room_meta(&bridge)
+            .unwrap()
+            .visible_rooms;
+        let lists = |room: &str| seen.iter().any(|name| name.eq_ignore_ascii_case(room));
+        assert!(lists("space_rep_bridge"));
+        assert!(!lists("imp_tech_lower_room"));
     }
 
     /// Missions name the encounter of the force fields on the Esseles, and not
