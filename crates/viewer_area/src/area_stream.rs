@@ -4662,6 +4662,13 @@ pub fn show_area(
                 }
                 let use_ms: Vec<Option<u64>> = infos.iter().map(|i| i.use_ms).collect();
                 info!("area exits: {}", exits.len());
+                game.object_scripts = infos
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, info)| {
+                        Some((FIRST_PLACEABLE_ID + i as u64, info.script.clone()?))
+                    })
+                    .collect();
                 game.interactables = infos
                     .into_iter()
                     .enumerate()

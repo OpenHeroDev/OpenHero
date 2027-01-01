@@ -169,6 +169,9 @@ pub struct Game {
     pub hover: Option<play::interact::HoverResult>,
     /// Interactive placeables (doors, terminals, consoles) in the current area.
     pub interactables: Vec<play::interact::Interactable>,
+    /// The script each of them runs, by its id. The same record can have
+    /// another script at each place, because a spawner can give it one.
+    pub object_scripts: std::collections::HashMap<u64, std::sync::Arc<swtor_story::hydra::Script>>,
     /// Active timed placeable interaction channel, if any.
     pub interact_channel: Option<play::interact::InteractChannel>,
     /// The bag item being used over time, if any.

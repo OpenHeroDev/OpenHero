@@ -6827,17 +6827,10 @@ pub fn step(
             );
         } else {
             if chest {
-                if let (Some(install), Some(catalog)) =
-                    (shared_install.as_deref(), shared_catalog.as_deref())
-                    && let Some(script_fqn) = hydra_script_ref_on(
-                        &install.0,
-                        &catalog.0,
-                        &record,
-                        swtor_world::catalog::PLACEABLE_PROGRAM,
-                    )
-                    && let Some(script) =
-                        viewer_area::hydra_runner::script_named(&install.0, &catalog.0, &script_fqn)
-                    && script.event_named("On Loot").is_some()
+                if let Some(script) = g
+                    .object_scripts
+                    .get(&id)
+                    .filter(|script| script.event_named("On Loot").is_some())
                 {
                     viewer_area::hydra_runner::enqueue_custom(
                         &script_fqn,

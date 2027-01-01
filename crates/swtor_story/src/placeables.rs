@@ -139,8 +139,9 @@ pub struct PlaceableInfo {
     pub use_ability: Option<String>,
     /// The interact ability's id, next to [`Self::use_ability`].
     pub use_ability_id: Option<u64>,
-    /// The hydra script the placeable runs (`plcHydraScript`), read.
-    /// Placeables that share a script share one copy.
+    /// The hydra script the placeable runs, read: the one its spawner gives it
+    /// (`spnHydraScript`) when that answers the player, else its record's own
+    /// (`plcHydraScript`). Placeables that share a script share one copy.
     pub script: Option<Arc<crate::hydra::Script>>,
     /// The elevator package the placeable belongs to (`wnkPackageID`): an
     /// elevator panel's floors ([`swtor_world::elevators`]).
@@ -338,6 +339,18 @@ pub fn spawner_names(spawner: &Spawner) -> Vec<String> {
 }
 
 /// Extracts interactive placeable metadata from area spawners and `plc.` GOM
+/// Whether a script has an event that the player starts at its object: using
+/// it, looting it or picking an elevator floor.
+fn answers_the_player(script: &crate::hydra::Script) -> bool {
+    ["On Use", "On Party Gathered", "On Loot"]
+        .iter()
+        .any(|event| script.event_named(event).is_some())
+        || script
+            .events
+            .iter()
+            .any(|e| swtor_world::elevators::floor_of_event(&e.name).is_some())
+}
+
 /// prototypes (doors, barriers, terminals, consoles, loot chests, mission objects).
 pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Vec<PlaceableInfo> {
     let mut out = Vec::new();
@@ -380,14 +393,25 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
                 .and_then(as_text)
                 .is_some_and(|k| k.to_ascii_lowercase().contains("destroy"));
         let use_ability = ability.as_ref().map(|(name, _)| name.clone());
-        let script = match field(fields, swtor_world::catalog::PLACEABLE_PROGRAM) {
-            Some(Value::Ref(id)) => scripts
-                .entry(*id)
+        let mut read_script = |id: u64| {
+            scripts
+                .entry(id)
                 .or_insert_with(|| {
-                    let (name, fields) = source.fields_and_name_by_id(*id).ok()?;
+                    let (name, fields) = source.fields_and_name_by_id(id).ok()?;
                     Some(Arc::new(crate::hydra::read(&name, &fields.fields)))
                 })
-                .clone(),
+                .clone()
+        };
+        // A spawner's script belongs to this one place and stands in for the
+        // record's own, as a door record made for Voss gets the script of the
+        // bunker on Belsavis where that planet places it.
+        let given = swtor_world::catalog::spawner_script_from(source, spawner)
+            .and_then(&mut read_script)
+            .filter(|script| answers_the_player(script));
+        let has_given_script = given.is_some();
+        let script = match field(fields, swtor_world::catalog::PLACEABLE_PROGRAM) {
+            _ if has_given_script => given,
+            Some(Value::Ref(id)) => read_script(*id),
             _ => None,
         };
         let has_on_loot = script
@@ -421,6 +445,7 @@ pub fn placeable_infos(source: &dyn PrototypeSource, spawners: &[Spawner]) -> Ve
             || has_loot_package
             || has_on_loot
             || is_door
+            || has_given_script
             || is_barrier
             || category.is_some()
             || elevator_package.is_some()
@@ -2269,6 +2294,66 @@ mod tests {
     #[test]
     fn a_placeable_is_also_known_by_its_encounter() {
         let mut spawner = lift_spawner([0.0; 3], 0.0);
+    /// On the Esseles only the spawners name the scripts of the objects that the
+    /// mission uses. Three of its steps teleport the player or open a talk that
+    /// no record of the objects mentions.
+    #[test]
+    fn live_esseles_objects_run_the_scripts_of_their_spawners() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+        let source = swtor_world::catalog::InstallSource {
+            catalog: &catalog,
+            install: &install,
+        };
+        let area = swtor_world::areas::ParsedArea::read(&install, "4611686033507370314").unwrap();
+        let spawners: Vec<Spawner> = swtor_world::spawners::area_spawners_from(&area)
+            .1
+            .into_iter()
+            .filter(|s| s.kind == SpawnerKind::Placeable)
+            .collect();
+        let infos = placeable_infos(&source, &spawners);
+        // What the object that stands nearest to `at` does when it is used.
+        let does = |at: [f32; 3], action: &str| {
+            let far = |info: &PlaceableInfo| -> f32 {
+                (0..3).map(|i| (info.position[i] - at[i]).powi(2)).sum()
+            };
+            infos
+                .iter()
+                .filter(|info| far(info) < 1.0)
+                .filter_map(|info| info.script.as_deref())
+                .filter_map(|script| {
+                    script
+                        .event_named("On Use")
+                        .or_else(|| script.event_named("On Party Gathered"))
+                })
+                .flat_map(|event| &event.groups)
+                .flat_map(|group| &group.actions)
+                .any(|a| a.name == action)
+        };
+        // The engineers' console, the bridge's override, the power station and
+        // the door to the hangar open talks.
+        for at in [
+            [-8.5, -59.4, 399.4],
+            [0.0, 0.0, 10.0],
+            [21.4, 114.1, -755.4],
+            [298.9, 166.2, -741.0],
+        ] {
+            assert!(does(at, "Play Conversation"), "{at:?}");
+        }
+        // The tractor beam's console ends a step by itself.
+        assert!(does([299.8, 125.4, -1041.9], "Set Quest State"));
+        // The shuttles take the player to the other ship.
+        let trips = infos
+            .iter()
+            .filter(|i| i.record.ends_with(".object.starfighter"))
+            .filter(|i| does(i.position, "Teleport To"))
+            .count();
+        assert_eq!(trips, 2);
+    }
+
         assert_eq!(spawner_names(&spawner), ["spn.lift"]);
         spawner.encounter = Some(swtor_world::spawners::EncounterSlot {
             fqn: "enc.lifts".into(),

@@ -865,6 +865,7 @@ pub fn new_game(scripted: bool) -> Game {
         camera_boom: play::camera::BoomState::default(),
         hover: None,
         interactables: vec![],
+        object_scripts: Default::default(),
         interact_channel: None,
         item_cast: None,
         combat_log_file,
