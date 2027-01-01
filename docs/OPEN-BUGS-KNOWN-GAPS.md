@@ -379,3 +379,89 @@ These are the gaps that remain after the fixes of 31 December 2026. Nobody has c
 - A room lighting scheme with three colors ignores its ramp texture (247). 156 schemes change with this, and most get darker. The lit side goes from 1.0 to 0.75.
 - The zoom values for each weapon come from a calculation (241).
 - The place where a blade starts is measured on a circle of 13.5 mm (240).
+
+## Bug list 6
+
+These are the gaps that remain after the fixes of 1 January 2027 for the sixth bug list. Nobody has checked the fixes in the game yet.
+
+### Scripts of characters and enemies
+
+The script that a spawner gives its character now runs. `RUN_SCRIPTS` in `crates/viewer_area/src/hydra/owners.rs` switches this on. A condition that OpenHero cannot work out no longer stops a script. The user decided this, because a block from a script that runs is preferred to one from a script that does not run. The log writes a line that starts with `scripts:` for each action that shows, hides or moves somebody, changes their side or changes a mission.
+
+- **Actions that are not supported.** The counts come from 2,086 scripts: Set Control State 82, Set Warzone Timer 71, Set Game State 43, Start Raid Event 38, End Raid Event 34, End Warzone 32, Add Score 22 and Set Score 16. Register As Warzone Mapnote, Disable Backfilling and Apply Raid State appear 7 times or less each. Achievement Event (52) is only logged.
+- **Events that never happen.** ArbTimer 229, ArbScore 151, ArbGameState 45, ArbControlState 37, Heartbeat 18, GlobalHeartbeat 8, ArbCounter 6 and ArbShutDownWarzone 6.
+- **Events from the player's own abilities** do not reach a script. Missions in which the player uses a cure, a scanner or a serum on somebody probably still do nothing.
+- **Characters who fight** do not walk to move points and do not turn. This is why some reinforcements stay where they appear.
+- **Characters who cannot fight** do not use abilities from scripts, and script animations do not play on them.
+- **Abilities from scripts** mostly show no effects of their own. Abilities that they set off are not loaded. The lasting looks that a character gives itself as it appears are the exception. Whoever adds the effects later must leave those looks out, or they play twice.
+- "Play Appearance" outside a staged scene probably does nothing. "Has Effect" on a character and "Is Attack Wave" cannot be worked out, so their actions run. "Is Active" on a placed name looks at the first copy.
+- A character whom a script shows again gets no second "On Spawn". Actions of a fallen character that were waiting still run.
+- The check for a combat script of an invisible helper and the check for a walk path at spawn read only the top of a spawner's record, where the script never lies. Widening the first one could turn invisible helpers hostile.
+- A prisoner on Hoth (`prisoner_extraction`) or a worker on Taris (`the_junction`) can count more than once when the player talks to them again before they leave. That takes about 12 and 5 seconds.
+- 45 scripts hide their own character as it appears and 54 do so as a fight starts. The places with the highest risk are the Esseles, the Foundry, Colicoid War Games, Captain Jesh on Quesh, the prisoner extraction on Hoth, the junction on Taris and the Shroud finale on Nar Shaddaa.
+- The census of groups that wait for a script was compared in one area only.
+- Inferred: a script's "On Spawn" runs when the body of a distant character is first made. A missing toughness counts as 3. An ability that the simulation refuses is carried out directly. A comlink line whose speaker is absent is heard at the player.
+
+These 86 scripts change a mission. Some are listed twice because they use two events. The names leave out `hyd.`.
+
+- **On Interact (16), run now:** `location.priority.gear.` and `qtr.1x6.endgame.`, each with `imperial.inst_gear_vendor_{agent,hunter,inquisitor,warrior}` and `republic.inst_gear_vendor_{consular,knight,smuggler,trooper}`.
+- **On Converse (13), run now:** `alliance.alderaan.vector.inst_talk_to_vector`, `alliance.camp.felix.inst_talk_with_felix`, `alliance.voss.ashara.inst_talk_to_ashara`, `exp.seasons.02.ep_08.companion_bonus.jorgan`, `location.balmorra_republic.class.smuggler.camp_vigil.inst_corrupt_{cantina,depot,hq}_guard`, `location.hoth.bronze.republic.prisoner_extraction.inst_prisoners`, `location.taris.class.jedi_wizard.the_junction.inst_rescue_worker`, `location.taris.class.jedi_wizard.the_junction.inst_rescue_worker2`, `test.quest_utility.belsavis.teleporters.debug_{imperial,republic}_shuttle_to_surface`, `test.users.jesse.regression.wizzard.inst_quest_giver`.
+- **On Death (6), run now:** `exp.seasons.01_bonuses.ep_14_factory_recall.inst_skytrooper`, `exp.seasons.02_uprisings.hoth.firefrost.inst_forge_master`, `location.flashpoint.imperial.revan.multi.inst_revan`, `operation.oricon.palace.enemy.boss.dread_council.inst_holocron`, `qtr.daily.czerka.enemy.boss.inst_dianoga`, `test.rickb.pvp_test.inst_initiator`.
+- **On Enter Combat (3), run now:** `location.flashpoint.shared.colicoid_war_game.enemy.inst_annihilator_holo_1` and `_2`, `location.war_world.quesh.bronze.republic.extracting_the_scientist.inst_captain_jesh`.
+- **On Use (3), run now:** `exp.01.bothawui.class.jedi_consular.long_left_behind.inst_custodian_pusher`, `exp.01.makeb.world_arc.imperial.hub_2.revenge_of_the_archon.inst_archon_globe_panel_1` and `_2`.
+- **On Spawn (1), runs now:** `exp.macrobinoculars.roth.multi.nar_shaddaa.shroud_finale.inst_holo_shroud_replicators`.
+- **On Enter (1), a volume's script that ran before:** `exp.seasons.02.ep_08.companion_bonus.jorgan_trigger`.
+- **On Custom (46), run only when something sends their event:** `event.bounty_hunting.investigation.inst_{alderaan,coruscant,dro,hutta,nar,ord_mantell,tatooine,voss}_shady_character`, `event.rakghoul.quest_1.inst_rakghoul_cure`, `exp.02.rishi.class.jedi_knight.the_scars_we_bear.inst_fever_cure`, `exp.02.rishi.world.hub_1.beasts_burden.inst_beast`, `exp.seasons.02.ep_04.inst_power_cells`, `exp.seasons.02.ep_08.companion_bonus.{bowdaar,kaliyo,nico,pierce,qyzen,yuun}`, `flashpoint.star_fortress.reactor_observation.inst_holo_exarch_taunt`, `generic.aoe_tag_all.inst_aoe_tag_all`, `location.alderaan.bonus.imperial.demoralize_and_demolish.inst_restoration_droid_01` and `_02`, `location.alderaan.bronze.imperial.boiling_blood.inst_sabas_killik_minder`, `location.balmorra_republic.world.exit_strategy.inst_resistance_controlled_droid`, `location.belsavis.class.spy.legerdemain.inst_spawn_scorpio_security_droid`, `location.belsavis.world.republic.riot_control.inst_kelsa_generator_fix`, `location.flashpoint.imperial.revan.multi.inst_revan`, `location.flashpoint.raid.eternity_vault.enemy.difficulty_1.boss_gharj.inst_gharj_encounter`, `location.flashpoint.raid.eternity_vault.enemy.difficulty_1.boss_silentior.inst_silentior_encounter`, `location.flashpoint.raid.eternity_vault.puzzle.rakata_obelisk.inst_treasure_chest`, `location.korriban.class.sith_warrior.the_final_trial.inst_entombed_warrior_controller`, `location.nar_shaddaa.class.trooper.overloaded.inst_andrik_battle`, `location.pvp.warzone.arena.gamemaster`, `location.pvp.warzone.vandin.gamemaster_vandin`, `location.tatooine.bronze.imperial.artificial_intelligence.droid`, `location.tatooine.bronze.imperial.core_subversion.inst_coresubversion_buff`, `location.war_world.quesh.world.republic.reclaiming_quesh.inst_poisoned_worker`, `location.war_world.quesh.world.republic.venom_safeguards.inst_poisoned_miner`, `operation.deepstation.boss.lady_dominique.inst_dominique`, `operation.oricon.palace.enemy.boss.dread_council.inst_holocron`, `operation.rishi.enemy.boss.pirate_queen.inst_treasure_chest`, `qtr.1x1.raid.karaggas_palace.enemy.boss.boss_3_kintan.inst_boss_enc`, `qtr.1x2.daily.the_black_hole.imperial.no_trace_left.inst_scannable_target`, `qtr.1x2.event.imperial.daily.blood_sample.inst_serum`, `qtr.daily.czerka.enemy.boss.inst_dianoga`, `test.sslama.custom_plague`.
+
+### Objects, doors and ships
+
+- An object runs the script of its spawner. That script replaces the object's own one when it has an event for use, loot or the floor. This is inferred.
+- An object that is destroyed by its use never runs its use script. "On Use" scripts ignore the times of their actions.
+- One use counts once for a mission task. For these 7 objects the data did not settle whether the use and the script count the same thing: `security_console_plc` on Ziost, `starfighter` and `starfighter_repship` on the Esseles, `core_security_controls`, `door_override` on Ilum, `turret_base` and `wonkavator_museum_horizontal_up`. The records of 12 missions were cut off in the dump, and their hooks were matched by wording.
+- The Imperial boarding pods snap open without their movement. The end of the hum of a crashed pod's force field was not traced. A volume whose scope ends with its deactivation and that has no timer runs each group of actions once for each visit to the area. This is inferred.
+- "Set Active" on a placeable reaches every copy of a record and not one instance.
+- A placeable is hidden with the room that holds it. One that stands in two rooms or in a sky room always shows. This is inferred. Moving placeables and lifts ignore rooms, and the effects of placeables were not checked against rooms.
+- A scene's ship waits unseen until its scene. A ship that gets its look late may stay unseen. The direction of the bow of `brentaal_star` is unknown.
+
+### People and missions
+
+- A group that is placed once and is called as the "nearest copy" is hidden until it is called. About 129 records are called only this way. This is inferred.
+- A group that reaches its move point turns the way the point faces. This is inferred. The map's pins may not follow somebody who walks.
+- Characters have the size from their record times the size of their species. The walk speed, the placing of the feet, the portraits and the companion preview ignore it. The player's own species size is not applied. Seated speakers were not checked.
+- **Mission markers.** The "already done today" icon and the kind for events are missing. Requirements of class, faction and legacy are not checked. A marker does not pulse. Missions far below the player's level are still on the map. Two class missions without a story mark now show a gold marker. The width of 0.48 m and the height above objects are inferred. No conversation that gives the mission of Senator Doli Bur was found.
+
+### Holograms and glow
+
+- The glow around a hologram is weaker than in a picture of SWTOR, mostly at a distance. The cause is unknown. OpenHero adds light in linear space and SWTOR adds stored values, so soft light rays stay a little brighter and bluer.
+- Whether a hologram in SWTOR shadows itself is unknown. OpenHero draws no sun shadow and no ambient occlusion on it.
+- The opacity of 0.6, the source of the inner lines and the weights of the blur passes are inferred. A character in the world who looks like a hologram stays opaque with blue light on top, which is inferred too.
+- Effects that paint only their caster are now drawn. About 280 effects do this, such as stealth, shields and boons, so some may glow that did not before. 207 effects that paint only the target are still not drawn. The mark of a critical hit with a lightsaber is one of them.
+- No source of the look was found for these, and they may be solid: the Yavin ghosts, the Voss ghosts, the Soa projections, the holo droids of Asation, the annihilators of Colicoid War Games, three sizes of holo dancers, `holo_2` to `holo_7` on Mek-Sha except `holo_6`, and `theron_shan_holo`. The list is not complete, because 622 records were searched by name.
+- Six hologram exarchs of the Star Fortress get their look from a script. It does not follow one who cannot fight.
+- Looks that depend on a condition, looks that another effect calls and effects as somebody appears are not supported. SWTOR's other hologram colors are not supported. Hologram statues of the Consular story, hologram companions and calls at ships and terminals outside conversations were not checked. 39 holocall roles with a broken mark are skipped.
+- The wider bloom changes everything that glows.
+- Kilran's outfit matches his record. A video shows a different one, which is probably older.
+
+### Glow on usable objects
+
+- Harvesting nodes do not pulse. The separate "usable" effect of some records does not play. SWTOR's list of objects that can always be talked to is not read. Objects without an entry for use cannot glow. Characters under the mouse have no scan lines.
+- All objects pulse in step, and in SWTOR each starts at its own moment. The glow ignores holes that a texture cuts out.
+- Usable objects are drawn one by one. The cost in frame rate and loading time has not been measured.
+
+### Effects and hits
+
+- The yellow glow on the bridge was the gunfire of the Imperial cruiser. This comes from the data and the code, and the fault was not reproduced. The rule for effects that the budget refuses is inferred. 206 effects hang a piece on a light or a projector that can still be refused. Other effects were not checked by numbers.
+- Sparks appear where the weapon touches. SWTOR puts them on the chest, so this differs on purpose. Effects on the whole body (Rupture, Hew, Gore, Execute and Impale) keep their sparks on the chest. So do a shot without a point on the skin and a script that starts before its swing. The cost of each hit has not been measured.
+
+### Blocks in action mode
+
+- A lightsaber turns blocked bolts aside without returning damage. OpenHero's own plain bolts and scripts that do not know a deflection still fly to the chest.
+- The clash sound and the sparks of a blocked melee hit can play up to 0.3 seconds before the weapons meet, and earlier for slow attacks. A swing that lands sooner than 0.3 seconds meets the block about 0.1 seconds late.
+- The short stop of a Perfect Block starts when a shot is fired and not when it arrives. A Perfect Block that shares a movement already under way looks like an ordinary block.
+- Inferred: a block meets the blow 0.3 seconds into its clip, and a deflection after 0.25 seconds. An ordinary block from the side shows at 60% strength, because SWTOR has one clip for both kinds. The timing was read on one body type.
+
+### Older code that was not audited
+
+- The drawing of Force ghosts and of stealth.
+- The staged scenes of enemies, except for the rule that they share with the script runner.
+- The path that uses an ability for a script without a character of its own.
