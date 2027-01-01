@@ -24,8 +24,9 @@ use bevy::prelude::*;
 use bevy::ui::{ComputedNode, FocusPolicy};
 use bevy::window::PrimaryWindow;
 use input::PadButton as P;
+use input::options::WindowRingStyle;
 
-use super::ring::RING_ID;
+use super::ring::{RING_ID, WindowRing};
 use super::symbols::{self, Family, PadSymbols, Role, Symbol};
 use super::windows::Closing;
 use super::{
@@ -223,6 +224,9 @@ struct Scene<'a> {
     traits: Option<&'a WindowTraits>,
     /// The window has a list that goes on beyond what it shows.
     scrolls: bool,
+    /// In [`WindowRingStyle::HoldAndRelease`], the button whose release ends
+    /// the ring of windows, and whether the release opens a window.
+    ring: Option<(P, bool)>,
     symbols: PadSymbols,
 }
 
@@ -244,11 +248,13 @@ impl Scene<'_> {
             // Swapped buttons are not swapped here.
             let [a, b, start] = [P::South, P::East, P::Start].map(Symbol::Button);
             match reader {
-                Reader::Conversation { replies } => {
+                Reader::Conversation { replies, lit } => {
                     if replies {
-                        say(&[Symbol::DPad(None)], "Choose".into());
+                        say(&[Symbol::LeftStick, Symbol::DPad(None)], "Choose".into());
                     }
-                    say(&[a], if replies { "Say it" } else { "Skip" }.into());
+                    if lit || !replies {
+                        say(&[a], if replies { "Say it" } else { "Skip" }.into());
+                    }
                     say(&[b], "Leave".into());
                 }
                 Reader::Binding { start_leaves: true } => say(&[start], "Cancel".into()),
@@ -261,7 +267,11 @@ impl Scene<'_> {
         }
         if self.window.is_some_and(|w| w.id == *RING_ID) {
             say(&[Symbol::DPad(None), Symbol::RightStick], "Choose".into());
-            say(&[button(Role::Accept)], "Open".into());
+            match self.ring {
+                Some((held, true)) => say(&[Symbol::Button(held)], "Let go to open".into()),
+                Some((held, false)) => say(&[Symbol::Button(held)], "Let go to close".into()),
+                None => say(&[button(Role::Accept)], "Open".into()),
+            }
             say(&[button(Role::Back)], "Close".into());
             return out;
         }
@@ -279,31 +289,28 @@ impl Scene<'_> {
             return out;
         }
 
-        if let Some(target) = self.target {
-            let actions = &target.actions;
-            if let Some(axis) = actions.adjust {
-                say(&[Symbol::DPad(Some(axis))], "Change".into());
+        let actions = self.target.map(|t| &t.actions);
+        if let Some(axis) = actions.and_then(|a| a.adjust) {
+            say(&[Symbol::DPad(Some(axis))], "Change".into());
+        }
+        match self.a_and_x() {
+            (Some(a), Some(x)) if a == x => {
+                say(&[button(Role::Accept), button(Role::Second)], a);
             }
-            match (&actions.click, &actions.second) {
-                (Some(click), second) => {
-                    say(&[button(Role::Accept)], click.clone());
-                    if let Some(second) = second {
-                        say(&[button(Role::Second)], second.clone());
-                    }
+            (a, x) => {
+                if let Some(a) = a {
+                    say(&[button(Role::Accept)], a);
                 }
-                // A does the same as X on a target that only takes the right
-                // click and cannot be dragged.
-                (None, Some(second)) if !actions.drag => {
-                    let both = [button(Role::Accept), button(Role::Second)];
-                    say(&both, second.clone());
+                if let Some(x) = x {
+                    say(&[button(Role::Second)], x);
                 }
-                (None, Some(second)) => say(&[button(Role::Second)], second.clone()),
-                (None, None) => {}
             }
+        }
+        if let Some(actions) = actions {
             if let Some(options) = &actions.options {
                 say(&[button(Role::Options)], options.clone());
             }
-            if actions.drag {
+            if actions.drag && !actions.lifts() {
                 let both = [button(Role::Accept), Symbol::DPad(None)];
                 say(&both, "Hold to pick up".into());
             }
@@ -345,6 +352,22 @@ impl Scene<'_> {
             say(&[button(Role::FreePointer)], "Free pointer".into());
         }
         out
+    }
+
+    /// What A and X do now.
+    fn a_and_x(&self) -> (Option<Label>, Option<Label>) {
+        let of_window = self.traits.and_then(|t| t.second.clone());
+        let Some(actions) = self.target.map(|t| &t.actions) else {
+            return (None, of_window);
+        };
+        let second = actions.second.clone();
+        let a = if actions.lifts() {
+            Some("Pick up".into())
+        } else {
+            // On a target that only takes the right click, A does that.
+            actions.click.clone().or_else(|| second.clone())
+        };
+        (a, of_window.or(second))
     }
 
     /// What B does, in the order of `drive::back_step`.
@@ -486,6 +509,7 @@ struct Known<'w> {
     context: Res<'w, MenuContext>,
     settings: Res<'w, MenuFocusSettings>,
     symbols: Res<'w, PadSymbols>,
+    ring: Res<'w, WindowRing>,
 }
 
 impl Known<'_> {
@@ -518,6 +542,10 @@ impl Known<'_> {
                     .iter()
                     .filter(of_window)
                     .any(|t| !t.is_shown()),
+            ring: self
+                .ring
+                .waits_for()
+                .filter(|_| self.settings.window_ring == WindowRingStyle::HoldAndRelease),
             symbols: *self.symbols,
         }
     }
@@ -1062,6 +1090,7 @@ mod tests {
             target,
             traits: None,
             scrolls: false,
+            ring: None,
             symbols: PadSymbols::default(),
         }
     }
@@ -1071,6 +1100,7 @@ mod tests {
         let symbol = |s: &Symbol| match s {
             Symbol::Button(b) => symbols::name(Family::Xbox, *b).to_string(),
             Symbol::DPad(_) => "D-pad".to_string(),
+            Symbol::LeftStick => "Left stick".to_string(),
             Symbol::RightStick => "Stick".to_string(),
         };
         let text = |h: Hint| {
@@ -1087,11 +1117,38 @@ mod tests {
         let item = live(item.second("Sell").options("Options").drag());
         assert_eq!(
             texts(&scene(&bag, Some(&item))),
-            ["X Sell", "Y Options", "A+D-pad Hold to pick up", "B Close"]
+            ["A Pick up", "X Sell", "Y Options", "B Close"]
+        );
+        // An ability also has a click, so A has to be held to pick it up.
+        let ability = MenuTarget::new("bag", "ability").click("Use").drag();
+        assert_eq!(
+            texts(&scene(&bag, Some(&live(ability)))),
+            ["A Use", "A+D-pad Hold to pick up", "B Close"]
         );
         // Without the drag, A does what X does.
         let item = live(MenuTarget::new("bag", "slot").no_click().second("Repair"));
         assert_eq!(texts(&scene(&bag, Some(&item))), ["A+X Repair", "B Close"]);
+    }
+
+    #[test]
+    fn x_can_belong_to_the_whole_window() {
+        let window = OpenWindow::new(ids::LOOT);
+        let item = MenuTarget::new(ids::LOOT, "item").no_click().second("Take");
+        let item = live(item);
+        let traits = WindowTraits {
+            second: Some("Take all".into()),
+            ..default()
+        };
+        let mut scene = scene(&window, Some(&item));
+        assert_eq!(texts(&scene), ["A+X Take", "B Close"]);
+        scene.traits = Some(&traits);
+        assert_eq!(texts(&scene), ["A Take", "X Take all", "B Close"]);
+        let button = live(MenuTarget::new(ids::LOOT, "all").click("Take all"));
+        scene.target = Some(&button);
+        assert_eq!(texts(&scene), ["A+X Take all", "B Close"]);
+        // X works before the focus is on anything.
+        scene.target = None;
+        assert_eq!(texts(&scene)[0], "X Take all");
     }
 
     #[test]
@@ -1207,10 +1264,12 @@ mod tests {
             scene.reader = Some(reader);
             texts(&scene)
         };
-        let replies = of(Reader::Conversation { replies: true });
-        assert_eq!(replies, ["D-pad Choose", "A Say it", "B Leave"]);
-        let speech = of(Reader::Conversation { replies: false });
-        assert_eq!(speech, ["A Skip", "B Leave"]);
+        let mut talk = |replies, lit| of(Reader::Conversation { replies, lit });
+        let choose = "Left stick+D-pad Choose";
+        assert_eq!(talk(true, true), [choose, "A Say it", "B Leave"]);
+        // A does nothing yet.
+        assert_eq!(talk(true, false), [choose, "B Leave"]);
+        assert_eq!(talk(false, false), ["A Skip", "B Leave"]);
         let start_leaves = true;
         assert_eq!(of(Reader::Binding { start_leaves }), ["Menu Cancel"]);
         let start_leaves = false;
@@ -1219,7 +1278,8 @@ mod tests {
 
         // The menus swap A and B, but a conversation does not.
         scene.symbols.swap = true;
-        scene.reader = Some(Reader::Conversation { replies: false });
+        let (replies, lit) = (false, false);
+        scene.reader = Some(Reader::Conversation { replies, lit });
         assert_eq!(texts(&scene), ["A Skip", "B Leave"]);
     }
 
@@ -1230,6 +1290,14 @@ mod tests {
             texts(&scene(&ring, None)),
             ["D-pad+Stick Choose", "A Open", "B Close"]
         );
+        for (lit, end) in [(true, "Let go to open"), (false, "Let go to close")] {
+            let held = Scene {
+                ring: Some((P::Start, lit)),
+                ..scene(&ring, None)
+            };
+            let end = format!("Menu {end}");
+            assert_eq!(texts(&held), ["D-pad+Stick Choose", &end, "B Close"]);
+        }
         let map = OpenWindow::new(ids::GALAXY_MAP);
         assert!(texts(&scene(&map, None)).contains(&"RS Free pointer".to_string()));
     }

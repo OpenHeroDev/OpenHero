@@ -329,8 +329,8 @@ pub(crate) struct MenuContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reader {
     /// A conversation. Either the player can choose a reply, or someone
-    /// speaks.
-    Conversation { replies: bool },
+    /// speaks. The gamepad says the reply that is lit, and none is at first.
+    Conversation { replies: bool, lit: bool },
     /// Preferences while it waits for a new binding. The Start button either
     /// leaves that or is bound.
     Binding { start_leaves: bool },
@@ -388,8 +388,9 @@ pub(super) fn collect(
                 (pickers.enemies.is_none() && !window).then_some(Reader::Screen)
             }
             PadScreen::Options => Some(Reader::Screen),
-            PadScreen::Conversation => Some(Reader::Conversation {
-                replies: game.talk.as_ref().is_some_and(|t| t.wheel_visible()),
+            PadScreen::Conversation => game.talk.as_ref().map(|t| Reader::Conversation {
+                replies: t.wheel_visible(),
+                lit: t.lit().is_some(),
             }),
         });
     }

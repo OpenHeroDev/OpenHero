@@ -1008,7 +1008,7 @@ pub enum LookPreset {
 }
 
 /// The damage sliders' range, step and default, in percent.
-pub const DAMAGE_SHARE_MIN: u32 = 50;
+pub const DAMAGE_SHARE_MIN: u32 = 20;
 pub const DAMAGE_SHARE_MAX: u32 = 500;
 pub const DAMAGE_SHARE_STEP: u32 = 5;
 pub const DEFAULT_DAMAGE_SHARE: u32 = 100;
@@ -1017,6 +1017,128 @@ pub const DEFAULT_DAMAGE_SHARE: u32 = 100;
 pub fn damage_share(percent: f32) -> u32 {
     let step = DAMAGE_SHARE_STEP as f32;
     ((percent / step).round() * step).clamp(DAMAGE_SHARE_MIN as f32, DAMAGE_SHARE_MAX as f32) as u32
+}
+
+/// How hard fights are: a ready-made set of the damage sliders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difficulty {
+    Story,
+    /// SWTOR's own numbers. This is the default.
+    Normal,
+    Hard,
+    Veteran,
+    Master,
+    /// Any other choice of the sliders.
+    Custom,
+}
+
+impl Difficulty {
+    pub const ALL: [Self; 6] = [
+        Self::Story,
+        Self::Normal,
+        Self::Hard,
+        Self::Veteran,
+        Self::Master,
+        Self::Custom,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Story => "Story",
+            Self::Normal => "Normal",
+            Self::Hard => "Hard",
+            Self::Veteran => "Veteran",
+            Self::Master => "Master",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// What it sets the damage of the player's side (the player and their
+    /// companions) and of the enemies to, in percent, or `None` for `Custom`.
+    /// Less damage from the player's side is the same as more health for the
+    /// enemies.
+    fn shares(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Story => Some((150, 50)),
+            Self::Normal => Some((DEFAULT_DAMAGE_SHARE, DEFAULT_DAMAGE_SHARE)),
+            Self::Hard => Some((75, 200)),
+            Self::Veteran => Some((50, 350)),
+            Self::Master => Some((35, 500)),
+            Self::Custom => None,
+        }
+    }
+
+    /// What it means in a fight, for the one who has to choose.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Story => "You hit half again as hard, and enemies hit half as hard.",
+            Self::Normal => "SWTOR's own numbers. Most early enemies fall quickly.",
+            Self::Hard => "Enemies last a third longer and hit twice as hard.",
+            Self::Veteran => "Enemies last twice as long and hit three and a half times as hard.",
+            Self::Master => "Enemies last almost three times as long and hit five times as hard.",
+            Self::Custom => "Your own choice of the damage sliders.",
+        }
+    }
+}
+
+/// The settings that belong to a character and not to the player: how hard
+/// their fights are, and how they come by their abilities. They are chosen as
+/// the character is made, and the options change them for the one being played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    pub weapon_damage: u32,
+    pub power_damage: u32,
+    pub companion_damage: u32,
+    pub enemy_damage: u32,
+    pub abilities_by_level: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Gameplay::default().rules()
+    }
+}
+
+impl Rules {
+    pub fn new(difficulty: Difficulty, abilities_by_level: bool) -> Self {
+        let mut gameplay = Gameplay {
+            abilities_by_level,
+            ..Gameplay::default()
+        };
+        gameplay.set_difficulty(difficulty);
+        gameplay.rules()
+    }
+
+    /// The four shares of damage and the switch, for a character's file.
+    pub fn to_text(self) -> String {
+        format!(
+            "{} {} {} {} {}",
+            self.weapon_damage,
+            self.power_damage,
+            self.companion_damage,
+            self.enemy_damage,
+            u8::from(self.abilities_by_level)
+        )
+    }
+
+    /// `None` for a line that is not whole.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let numbers: Vec<u32> = text
+            .split_whitespace()
+            .map(|n| n.parse().ok())
+            .collect::<Option<_>>()?;
+        let [weapon, power, companion, enemies, by_level] = numbers[..] else {
+            return None;
+        };
+        let share = |percent: u32| damage_share(percent as f32);
+        Some(Self {
+            weapon_damage: share(weapon),
+            power_damage: share(power),
+            companion_damage: share(companion),
+            enemy_damage: share(enemies),
+            abilities_by_level: by_level != 0,
+        })
+    }
 }
 
 /// The lowest and highest value of each number in [`GamepadMenus`].
@@ -1079,6 +1201,43 @@ impl PadSymbols {
     }
 }
 
+/// What the ring of windows does when its button is let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowRingStyle {
+    /// Without a choice the ring stays open, and A opens a window.
+    #[default]
+    StayOpen,
+    /// The ring always closes. It opens the window that the player points at,
+    /// and none if the player points at the middle.
+    HoldAndRelease,
+}
+
+impl WindowRingStyle {
+    pub const ALL: [Self; 2] = [Self::StayOpen, Self::HoldAndRelease];
+
+    /// The name in `gameplay.txt`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::StayOpen => "stay_open",
+            Self::HoldAndRelease => "hold_and_release",
+        }
+    }
+
+    /// The name on screen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::StayOpen => "Stay Open",
+            Self::HoldAndRelease => "Hold and Release",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.key().eq_ignore_ascii_case(key))
+    }
+}
+
 /// The player's choices for menus on a gamepad.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GamepadMenus {
@@ -1097,6 +1256,7 @@ pub struct GamepadMenus {
     /// The right face button clicks and the lower one goes back.
     pub swap_a_and_b: bool,
     pub hint_bar: bool,
+    pub window_ring: WindowRingStyle,
 }
 
 impl Default for GamepadMenus {
@@ -1109,6 +1269,7 @@ impl Default for GamepadMenus {
             symbols: PadSymbols::Automatic,
             swap_a_and_b: false,
             hint_bar: true,
+            window_ring: WindowRingStyle::StayOpen,
         }
     }
 }
@@ -1117,7 +1278,7 @@ impl GamepadMenus {
     /// One line per setting, for the `gameplay.txt` file.
     fn to_text(self) -> String {
         format!(
-            "gamepad_menu_focus {}\ngamepad_menu_repeat_delay {:.2}\ngamepad_menu_repeat_speed {:.2}\ngamepad_menu_pointer_speed {:.2}\ngamepad_menu_symbols {}\ngamepad_menu_swap_a_b {}\ngamepad_menu_hints {}\n",
+            "gamepad_menu_focus {}\ngamepad_menu_repeat_delay {:.2}\ngamepad_menu_repeat_speed {:.2}\ngamepad_menu_pointer_speed {:.2}\ngamepad_menu_symbols {}\ngamepad_menu_swap_a_b {}\ngamepad_menu_hints {}\ngamepad_menu_ring {}\n",
             u8::from(self.enabled),
             menu_number(self.repeat_delay, MENU_REPEAT_DELAY),
             menu_number(self.repeat_speed, MENU_REPEAT_SPEED),
@@ -1125,6 +1286,7 @@ impl GamepadMenus {
             self.symbols.key(),
             u8::from(self.swap_a_and_b),
             u8::from(self.hint_bar),
+            self.window_ring.key(),
         )
     }
 
@@ -1155,6 +1317,9 @@ impl GamepadMenus {
             }
             "gamepad_menu_swap_a_b" => switch(&mut self.swap_a_and_b),
             "gamepad_menu_hints" => switch(&mut self.hint_bar),
+            "gamepad_menu_ring" => {
+                self.window_ring = WindowRingStyle::from_key(value).unwrap_or(self.window_ring);
+            }
             _ => return false,
         }
         true
@@ -1198,6 +1363,12 @@ pub struct Gameplay {
     pub bolt_jolts: bool,
     /// When true, a body or chest that holds loot shows a beam of light.
     pub loot_beams: bool,
+    /// When true, the words of the reply that the player points at in a
+    /// conversation are gold.
+    pub reply_highlight: bool,
+    /// When true, a reply that gives light or dark side points has the sign of
+    /// that side.
+    pub reply_signs: bool,
     /// When true, a blaster bolt is drawn round and not as a flat strip.
     pub round_bolts: bool,
     /// The damage of the player's weapon attacks, in percent.
@@ -1206,6 +1377,11 @@ pub struct Gameplay {
     pub power_damage: u32,
     /// The damage enemies deal to the player's side, in percent.
     pub enemy_damage: u32,
+    /// The damage companions and other allies deal to enemies, in percent.
+    pub companion_damage: u32,
+    /// When true, a character has the abilities of their level and learns the
+    /// rest by levelling, as in SWTOR. When false, they have them all at once.
+    pub abilities_by_level: bool,
     /// When true, the tactical style goes on with the basic attack while
     /// nothing is lined up.
     pub tactical_auto_attack: bool,
@@ -1324,10 +1500,14 @@ impl Default for Gameplay {
             random_flurry: false,
             bolt_jolts: false,
             loot_beams: true,
+            reply_highlight: false,
+            reply_signs: true,
             round_bolts: true,
             weapon_damage: DEFAULT_DAMAGE_SHARE,
             power_damage: DEFAULT_DAMAGE_SHARE,
             enemy_damage: DEFAULT_DAMAGE_SHARE,
+            companion_damage: DEFAULT_DAMAGE_SHARE,
+            abilities_by_level: true,
             tactical_auto_attack: true,
             tactical_quickbars: false,
             tactical_swap_corners: false,
@@ -1412,6 +1592,57 @@ impl Gameplay {
             ActionRule::Headshots => &mut self.action_headshots,
         };
         *switch = on;
+    }
+
+    /// The difficulty the damage sliders are set to.
+    pub fn difficulty(&self) -> Difficulty {
+        Difficulty::ALL
+            .into_iter()
+            .find(|d| {
+                d.shares().is_some_and(|(own, enemies)| {
+                    self.weapon_damage == own
+                        && self.power_damage == own
+                        && self.companion_damage == own
+                        && self.enemy_damage == enemies
+                })
+            })
+            .unwrap_or(Difficulty::Custom)
+    }
+
+    /// Sets the damage sliders to `difficulty`. `Custom` leaves them alone.
+    pub fn set_difficulty(&mut self, difficulty: Difficulty) {
+        if let Some((own, enemies)) = difficulty.shares() {
+            self.weapon_damage = own;
+            self.power_damage = own;
+            self.companion_damage = own;
+            self.enemy_damage = enemies;
+        }
+    }
+
+    /// The settings here that belong to the character being played.
+    pub fn rules(&self) -> Rules {
+        Rules {
+            weapon_damage: self.weapon_damage,
+            power_damage: self.power_damage,
+            companion_damage: self.companion_damage,
+            enemy_damage: self.enemy_damage,
+            abilities_by_level: self.abilities_by_level,
+        }
+    }
+
+    pub fn set_rules(&mut self, rules: Rules) {
+        let Rules {
+            weapon_damage,
+            power_damage,
+            companion_damage,
+            enemy_damage,
+            abilities_by_level,
+        } = rules;
+        self.weapon_damage = weapon_damage;
+        self.power_damage = power_damage;
+        self.companion_damage = companion_damage;
+        self.enemy_damage = enemy_damage;
+        self.abilities_by_level = abilities_by_level;
     }
 
     /// The preset whose rules are exactly the ones switched on now.
@@ -1697,13 +1928,17 @@ impl Gameplay {
             .map(|r| format!("{} {}\n", r.key(), u8::from(self.action_rule(r))))
             .collect();
         rules.push_str(&format!(
-            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nbolt_jolts {}\nloot_beams {}\nround_bolts {}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\naction_interact_covers {}\n",
+            "{ACTION_DEFAULTS_KEY} {ACTION_DEFAULTS}\nbolt_jolts {}\nloot_beams {}\nreply_highlight {}\nreply_signs {}\nround_bolts {}\nweapon_damage {}\npower_damage {}\nenemy_damage {}\ncompanion_damage {}\nabilities_by_level {}\naction_ground_on_target {}\nability_wheel {}\nability_wheel_slow {}\naction_interact_covers {}\n",
             u8::from(self.bolt_jolts),
             u8::from(self.loot_beams),
+            u8::from(self.reply_highlight),
+            u8::from(self.reply_signs),
             u8::from(self.round_bolts),
             damage_share(self.weapon_damage as f32),
             damage_share(self.power_damage as f32),
             damage_share(self.enemy_damage as f32),
+            damage_share(self.companion_damage as f32),
+            u8::from(self.abilities_by_level),
             u8::from(self.action_ground_on_target),
             u8::from(self.ability_wheel),
             u8::from(self.ability_wheel_slow),
@@ -1799,8 +2034,10 @@ impl Gameplay {
                 }
                 "bolt_jolts" => out.bolt_jolts = value == "1" || value == "true",
                 "loot_beams" => out.loot_beams = value == "1" || value == "true",
+                "reply_highlight" => out.reply_highlight = value == "1" || value == "true",
+                "reply_signs" => out.reply_signs = value == "1" || value == "true",
                 "round_bolts" => out.round_bolts = value == "1" || value == "true",
-                "weapon_damage" | "power_damage" | "enemy_damage" => {
+                "weapon_damage" | "power_damage" | "enemy_damage" | "companion_damage" => {
                     if let Ok(v) = value.parse::<f32>()
                         && v.is_finite()
                     {
@@ -1808,9 +2045,13 @@ impl Gameplay {
                         match key {
                             "weapon_damage" => out.weapon_damage = share,
                             "power_damage" => out.power_damage = share,
+                            "companion_damage" => out.companion_damage = share,
                             _ => out.enemy_damage = share,
                         }
                     }
+                }
+                "abilities_by_level" => {
+                    out.abilities_by_level = value == "1" || value == "true";
                 }
                 "ability_wheel" => out.ability_wheel = value == "1" || value == "true",
                 "ability_wheel_slow" => {
@@ -2971,7 +3212,7 @@ impl Menu {
             return false;
         };
         let (i, when, action) = match source {
-            Source::Pad(_) => (
+            Source::Pad(_) | Source::PadHold(_) => (
                 PAD,
                 profiles[PAD].chord_for(&source, held),
                 self.pad_action(keys, pad),
@@ -3330,6 +3571,7 @@ pub fn source_name(s: &Source) -> String {
             P::DPadRight => "D-pad right",
         }
         .into(),
+        Source::PadHold(b) => format!("{} held", source_name(&Source::Pad(*b))),
     }
 }
 
@@ -3411,6 +3653,32 @@ mod tests {
     }
 
     #[test]
+    fn a_difficulty_sets_the_damage_sliders_and_is_read_back_from_them() {
+        let mut g = Gameplay::default();
+        assert_eq!(g.difficulty(), Difficulty::Normal);
+        for d in Difficulty::ALL {
+            g.set_difficulty(d);
+            let now = if d == Difficulty::Custom {
+                Difficulty::Master
+            } else {
+                d
+            };
+            assert_eq!(g.difficulty(), now, "{}", d.name());
+            // The sliders allow every one of them, and the file keeps it.
+            assert_eq!(Gameplay::from_text(&g.to_text()).difficulty(), now);
+        }
+        g.enemy_damage = 180;
+        assert_eq!(g.difficulty(), Difficulty::Custom);
+        // Each one is harder than the one before.
+        let shares: Vec<_> = Difficulty::ALL.iter().filter_map(|d| d.shares()).collect();
+        assert!(
+            shares
+                .windows(2)
+                .all(|w| w[0].0 > w[1].0 && w[0].1 < w[1].1)
+        );
+    }
+
+    #[test]
     fn the_play_settings_round_trip_and_the_rows_change_them() {
         let saved = Gameplay {
             loadout: 1,
@@ -3425,10 +3693,14 @@ mod tests {
             random_flurry: true,
             bolt_jolts: true,
             loot_beams: false,
+            reply_highlight: true,
+            reply_signs: false,
             round_bolts: false,
             weapon_damage: 500,
             power_damage: 50,
             enemy_damage: 155,
+            companion_damage: 70,
+            abilities_by_level: false,
             tactical_auto_attack: false,
             tactical_quickbars: true,
             tactical_swap_corners: true,
@@ -3442,7 +3714,7 @@ mod tests {
         let odd = Gameplay::from_text("weapon_damage 9000\npower_damage 1\nenemy_damage NaN\n");
         assert_eq!(
             (odd.weapon_damage, odd.power_damage, odd.enemy_damage),
-            (500, 50, 100)
+            (500, DAMAGE_SHARE_MIN, 100)
         );
         assert_eq!(
             Gameplay::from_text("loadout trooper\ndiscipline tactics\n").discipline_key(),
@@ -3615,6 +3887,7 @@ mod tests {
                 symbols,
                 swap_a_and_b: true,
                 hint_bar: false,
+                window_ring: WindowRingStyle::HoldAndRelease,
             };
             assert_eq!(Gameplay::load(Some(&g.to_text()), false), g);
         }
@@ -3636,7 +3909,7 @@ mod tests {
         assert_eq!(numbers(low), (0.1, 2.0, 0.2));
         assert_eq!(numbers(high), (1.0, 30.0, 2.0));
         let nonsense = read(
-            "gamepad_menu_focus maybe\ngamepad_menu_repeat_delay NaN\ngamepad_menu_repeat_speed inf\ngamepad_menu_pointer_speed fast\ngamepad_menu_symbols atari\ngamepad_menu_swap_a_b 7\ngamepad_menu_hints\n",
+            "gamepad_menu_focus maybe\ngamepad_menu_repeat_delay NaN\ngamepad_menu_repeat_speed inf\ngamepad_menu_pointer_speed fast\ngamepad_menu_symbols atari\ngamepad_menu_swap_a_b 7\ngamepad_menu_ring round\ngamepad_menu_hints\n",
         );
         assert_eq!(nonsense, GamepadMenus::default());
         assert_eq!(

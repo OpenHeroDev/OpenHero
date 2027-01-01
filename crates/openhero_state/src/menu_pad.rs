@@ -13,9 +13,9 @@ use input::{Modifiers, PadButton};
 use std::collections::HashSet;
 use viewer::Game;
 
-/// How long the gamepad's menu button has to be held for the ring of windows,
-/// in seconds. A shorter press is a tap.
-pub const START_HOLD_SECONDS: f32 = input::START_HOLD_SECONDS;
+/// How long a gamepad button has to be held for the ring of windows, in
+/// seconds. A shorter press is a tap.
+pub const START_HOLD_SECONDS: f32 = input::HOLD_SECONDS;
 
 /// Trigger travel below which a trigger counts as let go. It is lower than
 /// the travel that starts an action, so a trigger that is let go slowly does
@@ -24,6 +24,12 @@ const TRIGGER_UP: f32 = 0.25;
 
 /// Trigger travel that counts as held for a chord.
 const TRIGGER_HELD: f32 = 0.5;
+
+/// The name that the key bindings have for a gamepad's button.
+pub fn pad_button(button: GamepadButton) -> Option<PadButton> {
+    let found = BUTTONS.iter().find(|(bevy, _)| *bevy == button);
+    found.map(|(_, name)| *name)
+}
 
 /// Every button of a gamepad. The bumpers come first, so a bumper pressed in
 /// the same frame as another button already makes the chord.
@@ -45,6 +51,25 @@ const BUTTONS: [(GamepadButton, PadButton); 16] = [
     (GamepadButton::DPadLeft, PadButton::DPadLeft),
     (GamepadButton::DPadRight, PadButton::DPadRight),
 ];
+
+/// Whether this button is down on the gamepad itself. The answer does not
+/// depend on who has the gamepad now.
+pub fn pad_button_is_down(pad: &Gamepad, name: PadButton) -> bool {
+    BUTTONS
+        .iter()
+        .find(|(_, n)| *n == name)
+        .is_some_and(|(button, _)| {
+            pad.pressed(*button) || travel_of(pad, *button, name) > TRIGGER_UP
+        })
+}
+
+/// How far a trigger is pulled. Every other button has no travel.
+fn travel_of(pad: &Gamepad, button: GamepadButton, name: PadButton) -> f32 {
+    match name {
+        PadButton::LeftTrigger | PadButton::RightTrigger => pad.get(button).unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
 
 /// A screen that reads the gamepad with its own code. `menu_focus` leaves
 /// the gamepad alone while there is one ([`pad_screen`]).
@@ -179,12 +204,7 @@ impl MenuPadGate {
         for (id, pad) in pads {
             connected.insert(id);
             for (button, name) in BUTTONS {
-                let travel = match name {
-                    PadButton::LeftTrigger | PadButton::RightTrigger => {
-                        pad.get(button).unwrap_or(0.0)
-                    }
-                    _ => 0.0,
-                };
+                let travel = travel_of(pad, button, name);
                 let down = pad.pressed(button) || travel > TRIGGER_UP;
                 let (went_down, went_up) = (pad.just_pressed(button), pad.just_released(button));
                 match name {
@@ -404,6 +424,21 @@ mod tests {
         }
         t.analog(B::LeftTrigger2, 0.9);
         assert_eq!(t.step(&[], &[], true).triggers, [0.9, 0.0]);
+    }
+
+    #[test]
+    fn a_button_is_down_no_matter_who_has_the_gamepad() {
+        let mut t = Test::default();
+        t.menu(true).step(&[B::Select], &[], true);
+        assert!(pad_button_is_down(&t.pad, P::Select));
+        assert!(!pad_button_is_down(&t.pad, P::Start));
+        t.step(&[], &[B::Select], true);
+        assert!(!pad_button_is_down(&t.pad, P::Select));
+        // A trigger counts by its travel.
+        for (travel, down) in [(1.0, true), (0.3, true), (0.2, false)] {
+            t.analog(B::LeftTrigger2, travel);
+            assert_eq!(pad_button_is_down(&t.pad, P::LeftTrigger), down);
+        }
     }
 
     #[test]

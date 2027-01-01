@@ -1,6 +1,7 @@
 //! Runs the focus frame by frame on layouts like those of the real windows,
 //! and the button states in a small Bevy app.
 
+use bevy::input::gamepad::GamepadButton;
 use bevy::prelude::*;
 
 use super::Axis;
@@ -65,10 +66,39 @@ impl Sim {
             pressed: down.to_vec(),
             released: up.to_vec(),
             held: self.held.clone(),
-            stick: Vec2::ZERO,
             used: !down.is_empty(),
+            ..default()
         };
         self.run(pad, Vec2::ZERO)
+    }
+
+    /// One frame with a real gamepad, of which one button goes down or up.
+    fn real(&mut self, pad: &mut Gamepad, button: GamepadButton, down: bool) -> Outcome {
+        let buttons = pad.digital_mut();
+        buttons.clear();
+        if down {
+            buttons.press(button);
+        } else {
+            buttons.release(button);
+        }
+        let read = MenuPad::read([&*pad], &self.settings);
+        pad.digital_mut().clear();
+        self.run(read, Vec2::ZERO)
+    }
+
+    /// Holds a button of a real gamepad for some time, and lets it go. Gives
+    /// what all those frames led to.
+    fn hold(&mut self, button: GamepadButton, seconds: f32) -> (Vec<MenuAct>, bool) {
+        let mut pad = Gamepad::default();
+        let mut all = vec![self.real(&mut pad, button, true)];
+        for _ in 1..(seconds / FRAME).ceil() as usize {
+            let read = MenuPad::read([&pad], &self.settings);
+            all.push(self.run(read, Vec2::ZERO));
+        }
+        all.push(self.real(&mut pad, button, false));
+        all.push(self.idle());
+        let acts = all.iter().flat_map(|o| &o.presses).map(|p| p.act);
+        (acts.collect(), all.iter().any(|o| o.close_all))
     }
 
     fn idle(&mut self) -> Outcome {
@@ -485,6 +515,37 @@ fn a_uses_the_right_click_where_the_left_one_does_nothing() {
 }
 
 #[test]
+fn x_does_what_the_window_wants_where_it_has_a_use_for_it() {
+    let mut sim = Sim::with(&["loot"]);
+    let take = WindowTraits {
+        second: Some("Take all".into()),
+        ..default()
+    };
+    sim.targets.set_traits("loot", take);
+    // The first press after the mouse counts, because it needs no target.
+    let out = sim.tap(Role::Second);
+    assert_eq!(out.presses.len(), 1);
+    assert!(out.presses[0].is_for("loot") && out.presses[0].act == MenuAct::Second);
+    assert_eq!(sim.pointer.right, Edge::default());
+
+    let item = MenuTarget::new("loot", "item").no_click().second("Take");
+    sim.show("loot", vec![part(item, 0.0, 0.0, 200.0, 60.0)]);
+    sim.idle();
+    let out = sim.frame(&[Role::Second], &[]);
+    assert_eq!(out.presses[0].act, MenuAct::Second);
+    assert_eq!(sim.pointer.right, Edge::default());
+    sim.frame(&[], &[Role::Second]);
+    // A still takes the one item that has the focus.
+    let out = sim.frame(&[Role::Accept], &[]);
+    assert!(out.presses.is_empty() && sim.pointer.right.pressed);
+    sim.frame(&[], &[Role::Accept]);
+    // The free pointer keeps its right click.
+    sim.pointer.set_free(Some(Vec2::splat(20.0)));
+    let out = sim.frame(&[Role::Second], &[]);
+    assert!(out.presses.is_empty() && sim.pointer.right.pressed);
+}
+
+#[test]
 fn a_tap_within_one_frame_still_goes_down_and_up() {
     let mut sim = open_bag(5);
     sim.frame(&[Role::Accept], &[Role::Accept]);
@@ -536,6 +597,50 @@ fn a_short_overlap_of_a_and_the_dpad_is_a_click_and_a_move() {
     assert_eq!(sim.pointer.at, Some(Vec2::splat(23.0)));
     sim.idle();
     assert_eq!(sim.at(), "slot/1");
+}
+
+#[test]
+fn a_press_of_a_picks_up_what_it_cannot_click() {
+    let mut sim = open_bag(10);
+    let mut parts = bag(10);
+    for slot in &mut parts[..10] {
+        slot.target = slot.target.clone().no_click();
+    }
+    sim.show("bag", parts);
+    sim.idle();
+    let picked_up = sim.frame(&[Role::Accept], &[]);
+    assert!(picked_up.presses.is_empty());
+    assert!(sim.pointer.is_carrying() && sim.pointer.left.pressed);
+    assert_eq!(sim.pointer.at, Some(Vec2::splat(23.0)));
+    sim.frame(&[], &[Role::Accept]);
+    sim.wait(1.0);
+    assert!(sim.pointer.is_carrying() && sim.pointer.left.down);
+    assert_eq!(sim.go(Dir::Down), "slot/5");
+    // The next press puts it down there, and lets go of nothing else.
+    sim.frame(&[Role::Accept], &[]);
+    assert!(sim.pointer.left.released && !sim.pointer.is_carrying());
+    assert_eq!(sim.pointer.at, Some(Vec2::new(23.0, 73.0)));
+    sim.frame(&[], &[Role::Accept]);
+    assert_eq!(sim.pointer.left, Edge::default());
+
+    // B puts it back where it was, and X uses nothing while it is carried.
+    sim.tap(Role::Accept);
+    sim.go(Dir::Up);
+    sim.tap(Role::Second);
+    assert_eq!(sim.pointer.right, Edge::default());
+    let out = sim.frame(&[Role::Back], &[]);
+    assert!(out.close.is_none() && sim.pointer.was_cancelled());
+    assert_eq!(sim.pointer.at, Some(Vec2::new(23.0, 73.0)));
+
+    // The button beside the slots is still clicked.
+    sim.frame(&[], &[Role::Back]);
+    sim.focus.go_to(TargetKey {
+        window: "bag".into(),
+        id: "sort".into(),
+    });
+    sim.idle();
+    sim.frame(&[Role::Accept], &[]);
+    assert!(sim.pointer.left.pressed && !sim.pointer.is_carrying());
 }
 
 #[test]
@@ -649,7 +754,8 @@ fn the_menus_stand_back_for_other_readers() {
 fn a_press_that_two_gamepads_report_acts_once() {
     let (mut real, mut steams) = (Gamepad::default(), Gamepad::default());
     let clear = |pad: &mut Gamepad| pad.digital_mut().clear();
-    let read = |real: &Gamepad, steams: &Gamepad| MenuPad::read([real, steams], false);
+    let settings = MenuFocusSettings::default();
+    let read = |real: &Gamepad, steams: &Gamepad| MenuPad::read([real, steams], &settings);
 
     real.digital_mut().press(GamepadButton::East);
     assert_eq!(read(&real, &steams).pressed, [Role::Back]);
@@ -684,6 +790,45 @@ fn start_tells_a_tap_from_a_hold() {
     assert_eq!(start.step(true, 0.1), None);
     // The release of a press that the game saw.
     assert_eq!(StartButton::default().step(true, 0.1), None);
+}
+
+#[test]
+fn the_ring_opens_with_the_buttons_the_player_chose() {
+    use GamepadButton as G;
+    let mut sim = open_bag(5);
+    let ring = vec![MenuAct::Ring];
+    let none = Vec::new();
+    // Start keeps its tap, and Select does nothing here.
+    assert_eq!(sim.hold(G::Start, 0.1), (none.clone(), true));
+    assert_eq!(sim.hold(G::Start, 0.5), (ring.clone(), false));
+    assert_eq!(sim.hold(G::Select, 0.5), (none.clone(), false));
+
+    let on = |button, hold| RingButton {
+        button,
+        when: Modifiers::NONE,
+        hold,
+    };
+    // Held, because Select does something else in the game when it is tapped.
+    sim.settings.ring_buttons = vec![on(PadButton::Select, true)];
+    assert_eq!(sim.hold(G::Select, 0.1), (none.clone(), false));
+    assert_eq!(sim.hold(G::Select, 0.5), (ring.clone(), false));
+    // Start has nothing to tell apart any more.
+    assert_eq!(sim.hold(G::Start, 0.5), (none.clone(), true));
+
+    // A button that does nothing else opens it at once.
+    sim.settings.ring_buttons = vec![on(PadButton::LeftStick, false)];
+    assert_eq!(sim.hold(G::LeftThumb, 0.02), (ring.clone(), false));
+    sim.settings.ring_buttons = vec![on(PadButton::Start, false)];
+    assert_eq!(sim.hold(G::Start, 0.02), (ring, false));
+
+    // The buttons that do something in windows never open it there, and
+    // neither does a button that needs LB or RB.
+    let mut with_lb = on(PadButton::Select, false);
+    with_lb.when = Modifiers::LB;
+    sim.settings.ring_buttons = vec![on(PadButton::North, true), with_lb];
+    for button in [G::North, G::Select] {
+        assert_eq!(sim.hold(button, 0.5).0, none);
+    }
 }
 
 #[test]

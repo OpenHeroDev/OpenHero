@@ -290,7 +290,8 @@ fn every_page_draws_inside_its_window() {
     }
     let menu = drawn(Win::Escape, &states[0].1, &vendor, &slots);
     let works = |p: &(Rect, Option<Act>)| matches!(p.1, Some(Act::Menu(_)));
-    assert_eq!(menu.iter().filter(|p| works(p)).count(), MENU.len() - 1);
+    // All but the latest update and the tutorials, which have nothing to show.
+    assert_eq!(menu.iter().filter(|p| works(p)).count(), MENU.len() - 2);
 }
 
 /// Three vendors of the game, from their records to the window's rows.

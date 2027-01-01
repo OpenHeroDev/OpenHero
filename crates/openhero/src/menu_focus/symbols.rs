@@ -61,6 +61,7 @@ pub(crate) enum Symbol {
     Button(PadButton),
     /// The whole D-pad, or the half of it that runs along the axis.
     DPad(Option<Axis>),
+    LeftStick,
     RightStick,
 }
 
@@ -274,8 +275,7 @@ fn sentence(symbols: PadSymbols, role: Role, what: &str) -> String {
 
 /// A sentence for the tooltip of something that can be dragged.
 pub(crate) fn hold_to_pick_up() -> String {
-    let symbols = words().1;
-    let button = name(symbols.family, button_of(Role::Accept, symbols.swap));
+    let button = role_name(Role::Accept);
     format!("Hold {button} and press the D-pad to pick it up.")
 }
 
@@ -283,7 +283,9 @@ pub(crate) fn hold_to_pick_up() -> String {
 /// sentence for each line.
 pub(crate) fn tip_lines(actions: &Actions) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(click) = &actions.click {
+    if actions.lifts() {
+        out.push(press_to(Role::Accept, "pick it up"));
+    } else if let Some(click) = &actions.click {
         out.push(press_to(Role::Accept, click));
     }
     if let Some(second) = &actions.second
@@ -294,10 +296,16 @@ pub(crate) fn tip_lines(actions: &Actions) -> Vec<String> {
     if actions.options.is_some() {
         out.push(press_to(Role::Options, "see the options"));
     }
-    if actions.drag {
+    if actions.drag && !actions.lifts() {
         out.push(hold_to_pick_up());
     }
     out
+}
+
+/// What the button with this use in menus is called on the gamepad in use.
+pub(crate) fn role_name(role: Role) -> Cow<'static, str> {
+    let symbols = words().1;
+    name(symbols.family, button_of(role, symbols.swap))
 }
 
 /// What a button is called.
@@ -343,8 +351,10 @@ pub(crate) fn family_in_words() -> Family {
 /// A key or button of the game's controls. A button has the name that is on
 /// the gamepad in use.
 pub(crate) fn source_name(source: &Source) -> String {
+    let own = |button: &PadButton| name(family_in_words(), *button);
     match source {
-        Source::Pad(button) => name(family_in_words(), *button).into(),
+        Source::Pad(button) => own(button).into(),
+        Source::PadHold(button) => format!("{} held", own(button)),
         other => input::options::source_name(other),
     }
 }
@@ -444,7 +454,9 @@ pub(crate) fn draw(
                     .with_children(|b| _ = b.spawn(text(name, 0.52, PLAIN)));
             }
         },
-        Symbol::RightStick => {
+        Symbol::LeftStick | Symbol::RightStick => {
+            let left = symbol == Symbol::LeftStick;
+            let side = if left { "L" } else { "R" };
             // A stick from above: its cap inside the ring it moves in.
             to.spawn(disc(size, line, RIM.with_alpha(0.55)))
                 .with_children(|b| {
@@ -452,7 +464,7 @@ pub(crate) fn draw(
                         outline(size * 0.68, line, true, RIM),
                         BackgroundColor(ui_theme::PILL_BG),
                     ))
-                    .with_children(|b| _ = b.spawn(text("R".into(), 0.44, PLAIN)));
+                    .with_children(|b| _ = b.spawn(text(side.into(), 0.44, PLAIN)));
                 });
         }
         Symbol::DPad(axis) => {
@@ -858,6 +870,7 @@ mod tests {
                         let symbol = Symbol::Button(button_of(role, false));
                         draw(to, family, symbol, 20.0, None);
                     }
+                    draw(to, family, Symbol::LeftStick, 20.0, None);
                     draw(to, family, Symbol::RightStick, 20.0, None);
                     draw(to, family, Symbol::DPad(Some(Axis::Down)), 20.0, None);
                 });
@@ -867,7 +880,7 @@ mod tests {
         let world = app.world_mut();
         let mut roots = world.query_filtered::<&Children, Without<ChildOf>>();
         let counts: Vec<usize> = roots.iter(world).map(|c| c.len()).collect();
-        assert_eq!(counts, [8; Family::ALL.len()]);
+        assert_eq!(counts, [9; Family::ALL.len()]);
         let mut answering = world.query_filtered::<(), With<Interaction>>();
         assert_eq!(answering.iter(world).count(), 0);
     }
@@ -893,6 +906,11 @@ mod tests {
         assert_eq!(tip_lines(&actions).len(), 3);
         actions.second = Some("Equip".into());
         assert_eq!(ends(&actions), [true; 4]);
+        assert!(tip_lines(&actions)[3].starts_with("Hold "));
+        // Without a click, a press of the same button picks it up.
+        actions.click = None;
+        assert_eq!(ends(&actions), [false, true, true, true]);
+        assert!(tip_lines(&actions)[0].ends_with("to pick it up."));
         assert!(tip_lines(&Actions::default()).is_empty());
     }
 }

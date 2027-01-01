@@ -65,13 +65,23 @@ pub(crate) struct Actions {
     pub second: Option<Label>,
     /// Y, the list of options.
     pub options: Option<Label>,
-    /// Holding A and pressing the D-pad picks it up.
+    /// It can be picked up. A does that at once if there is no click
+    /// ([`Actions::lifts`]). Otherwise the player holds A and presses the
+    /// D-pad.
     pub drag: bool,
     /// It is a text field, so A also opens the on-screen keyboard.
     pub text: bool,
     /// It is a slider or a value. The D-pad changes it along this axis, and
     /// moves the focus along the other one.
     pub adjust: Option<Axis>,
+}
+
+impl Actions {
+    /// Whether a press of A picks the target up. A click would do nothing
+    /// there, so the player does not have to hold the button.
+    pub(crate) fn lifts(&self) -> bool {
+        self.drag && self.click.is_none()
+    }
 }
 
 /// The two ways a list or a slider can run.
@@ -293,6 +303,9 @@ pub(crate) struct WindowTraits {
     pub has_tabs: bool,
     /// LT and RT do something here. This is for the hint bar.
     pub has_pages: bool,
+    /// What X does for the whole window, in place of the right click on a
+    /// target. The window gets [`super::MenuAct::Second`].
+    pub second: Option<Label>,
 }
 
 /// A target as it is on the screen this frame.

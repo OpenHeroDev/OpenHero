@@ -6549,6 +6549,7 @@ pub fn step(
         weapon: play.weapon_damage,
         power: play.power_damage,
         enemies: play.enemy_damage,
+        allies: play.companion_damage,
     };
     if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
         me.facing_deg = g.facing.to_degrees().rem_euclid(360.0).round() as i32;

@@ -33,6 +33,29 @@ in the action camera. If you already gave A, D, Q or E another job in an older
 version, that key keeps its job, and you have to choose a key for the movement
 it would have had.
 
+**A gamepad in conversations.** The left stick moves a glowing ball in the middle
+of the wheel. The reply that it points at lights up, and A takes that reply. The
+reply stays lit when you let go of the stick. The D-pad goes from one reply to the
+next. When the replies are a list, the ball moves along the list. If a worn stick
+moves the ball by itself, raise Gamepad Dead Zone on the Gamepad page of the Addons
+tab in Preferences.
+
+**Light and dark side replies.** Some replies give light or dark side points. Each
+of them has the sign of its side in front of it. The middle of the wheel shows the
+same sign while you point at the reply. The lit piece of the wheel is blue on a
+light side reply, red on a dark side reply and gold on every other reply. The ball
+has the same colours, and it fades to a glow while it rests on a sign.
+
+The User Interface page on the Game tab in Preferences begins with two settings for
+replies. Highlight Reply Text turns the words of the selected reply gold. It is off
+by default. Light and Dark Side Signs shows the signs, and it is on by default.
+
+**Keys for windows.** Every window of the menu bar can have a key and a gamepad
+button, and so can the mail and the ring of windows. Choose them under Menus &
+Windows on the Key Bindings tab in Preferences. At first C opens the character
+sheet, I and B the inventory, M the map, L the mission log, P the abilities, F9 the
+Interface Editor and F10 Preferences.
+
 **Hiding the HUD.** Alt+Z hides the whole HUD, including nameplates, the
 crosshair and mission markers. Press it again to show the HUD. While the HUD is
 hidden, it comes back by itself for as long as a window, a menu, the chat box or
@@ -277,8 +300,8 @@ symbols of the gamepad you use.
 | Button | In a window |
 |---|---|
 | D-pad | Moves the marker to the next button. On a slider, left and right change the value. |
-| A | Clicks. To move an item or ability, hold A and press the D-pad to pick it up. Then press A again to put it down, or B to cancel. |
-| X | Does what a right click does, such as equipping, using or selling an item. |
+| A | Clicks. On an item in your bag or on your character, A picks it up. Move it with the D-pad, and press A again to put it down or B to cancel. To pick up something that A also uses, such as an ability in the Abilities window, hold A and press the D-pad. |
+| X | Does what a right click does, such as equipping, using or selling an item. In the loot window, X takes everything and A takes one item. |
 | Y | Opens a list of everything you can do with the item or ability. |
 | B | Closes the window, or goes one step back. |
 | LB and RB | Go to the previous or next tab. |
@@ -286,10 +309,16 @@ symbols of the gamepad you use.
 | Right stick | Scrolls a list, turns a character, or moves and zooms a map. |
 | Right stick click | Turns a free pointer on or off. The right stick then moves it like a mouse. |
 | Start (tap) | Closes all windows. If no window is open, it opens the Escape menu. |
-| Start (hold) | Opens a ring with eight windows. Choose one with the D-pad or the right stick. |
+| Start (hold) | Opens a ring with eight windows. Point at one with the D-pad or the right stick, and let go of Start to open it. |
 
 - **Preferences.** LB and RB go through the pages on the left there, and LT and RT go
   through the tabs at the bottom.
+- **Ring of windows.** The Window Ring option on the Gamepad Menus page has two
+  settings. With Stay Open, the ring stays on the screen if you let go of the button
+  without pointing at a window. You then press A to open one, or B to close the ring.
+  With Hold and Release, the ring always closes when you let go of the button. It
+  opens the window you point at, or no window if you went back to the middle. With the
+  D-pad, you go back to the middle by pressing the opposite direction.
 - **Movement.** The left stick keeps moving your character while a window is open.
   The Preferences window stops all movement.
 - **Combat.** When a fight starts, an open window stays open and the gamepad goes back
@@ -297,6 +326,14 @@ symbols of the gamepad you use.
   window keep the gamepad.
 - **Typing.** Press A on a text field to open an on-screen keyboard. Start keeps the
   text, and B leaves the field. A gamepad cannot write in the chat.
+- **The button of the ring.** The ring of windows can open with another button. Choose
+  it in the row Window Ring under Menus & Windows, on the Key Bindings tab in
+  Preferences. If the button already does something, it still does that when you tap
+  it, and the ring opens when you hold it for a third of a second. If it does nothing
+  yet, the ring opens as soon as you press it. A button for an action that you hold,
+  such as Attack, Block or Sprint, loses that action. While a window is open, only
+  Start, Select and a click of the left stick can open the ring, because the other
+  buttons have a use there.
 - **Mouse.** Move the mouse at any time to use it instead. The marker comes back when
   you press a button on the gamepad.
 - **Button symbols.** The symbols change when you press a button on another gamepad.
@@ -373,7 +410,10 @@ addon has settings of its own, their pages are just above that. These pages come
 first:
 
 - **Combat:** the combat style, turning to face your target, the ability wheel,
-  and the class trainer.
+  the class trainer, learning abilities by level, and the difficulty. A difficulty sets how much
+  damage you, your companion and your enemies deal, and you can still move each
+  slider yourself. You choose the difficulty and the way to learn abilities in the
+  character creator, and every character keeps their own.
 - **Camera:** how far to the side and how high the camera stands. The Classic
   and Tactical styles share one pair of settings, and the Action style has its
   own.
@@ -383,7 +423,8 @@ first:
   controls and display.
 - **Gamepad Menus:** how windows work with a gamepad. You can set the repeat speed
   of the D-pad, the speed of the free pointer, the button symbols and the hint bar.
-  You can also swap A and B, or turn the feature off.
+  You can choose what the ring of windows does when you let go of its button. You can
+  also swap A and B, or turn the feature off.
 - **Lightsaber Effects:** lightsaber marks, blaster marks, the smear behind a fast
   swing, rounded blades and dismemberment.
 - **Visual Effects:** grass that bends or can be cut, foam along the shore, more

@@ -16554,6 +16554,7 @@ mod m1_tests {
         let talk = name.map(|name| viewer::state::Talk {
             walk: viewer::talk::Walk::new(fmt_swtor::cnv::Conversation::default(), 0),
             selected: 0,
+            lit_at: None,
             name: name.into(),
             bank: None,
             voiced: None,

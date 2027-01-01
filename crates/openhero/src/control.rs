@@ -299,16 +299,8 @@ fn parse_action(name: &str, slot: Option<u8>) -> Option<Action> {
         "menu" => Some(Action::Menu),
         "map" => Some(Action::Map),
         "inventory" => Some(Action::Inventory),
-        "character_sheet" => Some(Action::CharacterSheet),
-        "abilities" => Some(Action::Abilities),
-        "mission_log" => Some(Action::MissionLog),
-        "companions" => Some(Action::Companions),
-        "mail" => Some(Action::Mail),
-        "codex" => Some(Action::Codex),
-        "collections" => Some(Action::Collections),
-        "crew_skills" => Some(Action::CrewSkills),
-        "preferences" => Some(Action::Preferences),
         "window_ring" => Some(Action::WindowRing),
+        s if input::Window::from_id(s).is_some() => input::Window::from_id(s).map(Action::Window),
         s if s.starts_with("slot_") || s.starts_with("slot") => {
             let digits = s.trim_start_matches("slot").trim_start_matches('_');
             let n: u8 = digits.parse().ok()?;
@@ -330,18 +322,7 @@ fn parse_action(name: &str, slot: Option<u8>) -> Option<Action> {
 fn opens_window(action: Action) -> bool {
     matches!(
         action,
-        Action::Map
-            | Action::Inventory
-            | Action::CharacterSheet
-            | Action::Abilities
-            | Action::MissionLog
-            | Action::Companions
-            | Action::Mail
-            | Action::Codex
-            | Action::Collections
-            | Action::CrewSkills
-            | Action::Preferences
-            | Action::WindowRing
+        Action::Map | Action::Inventory | Action::Window(_) | Action::WindowRing
     )
 }
 
@@ -1935,20 +1916,14 @@ mod tests {
             assert_eq!(parse_action(name, None), Some(action), "{name}");
             assert!(!opens_window(action), "{name}");
         }
-        for (name, action) in [
+        let windows = input::Window::ALL
+            .into_iter()
+            .map(|(window, name, _)| (name, Action::Window(window)));
+        for (name, action) in windows.chain([
             ("map", Action::Map),
             ("inventory", Action::Inventory),
-            ("character_sheet", Action::CharacterSheet),
-            ("abilities", Action::Abilities),
-            ("mission_log", Action::MissionLog),
-            ("companions", Action::Companions),
-            ("mail", Action::Mail),
-            ("codex", Action::Codex),
-            ("collections", Action::Collections),
-            ("crew_skills", Action::CrewSkills),
-            ("preferences", Action::Preferences),
             ("window_ring", Action::WindowRing),
-        ] {
+        ]) {
             assert_eq!(parse_action(name, None), Some(action), "{name}");
             assert!(opens_window(action), "{name}");
         }

@@ -152,9 +152,11 @@ use bevy::input::gamepad::Gamepad;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
+use input::options::WindowRingStyle;
+use input::{Modifiers, PadButton, RingButton};
 use openhero_state::MenuPadGate;
 
-pub(crate) use device::MenuDevice;
+pub(crate) use device::{DeviceSwitch, MenuDevice};
 pub(crate) use drive::MenuFocus;
 pub(crate) use nav::Dir;
 pub(crate) use pointer::{Edge, MenuHand, MenuPointer};
@@ -184,6 +186,19 @@ pub(crate) struct MenuFocusSettings {
     /// The right face button clicks and the lower one goes back.
     pub swap_a_and_b: bool,
     pub hint_bar: bool,
+    /// The buttons that open the ring of windows, from the player's key
+    /// bindings ([`input::Profile::ring_buttons`]).
+    pub ring_buttons: Vec<RingButton>,
+    pub window_ring: WindowRingStyle,
+}
+
+impl MenuFocusSettings {
+    /// Whether this button alone opens the ring of windows, and then whether
+    /// it has to be held for it.
+    fn ring_on(&self, button: PadButton) -> Option<bool> {
+        let plain = |r: &&RingButton| r.button == button && r.when == Modifiers::NONE;
+        self.ring_buttons.iter().find(plain).map(|r| r.hold)
+    }
 }
 
 impl Default for MenuFocusSettings {
@@ -196,6 +211,12 @@ impl Default for MenuFocusSettings {
             symbols: Symbols::Automatic,
             swap_a_and_b: false,
             hint_bar: true,
+            window_ring: WindowRingStyle::StayOpen,
+            ring_buttons: vec![RingButton {
+                button: PadButton::Start,
+                when: Modifiers::NONE,
+                hold: true,
+            }],
         }
     }
 }
@@ -212,8 +233,8 @@ pub(crate) enum Symbols {
     SteamDeck,
 }
 
-/// A button press for the window with the focus. A and X are not here,
-/// because they arrive as clicks of the pointer.
+/// A button press for the window with the focus. A is not here, because it
+/// arrives as a click of the pointer. X is only here if the window wants it.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub(crate) struct MenuPress {
     /// The window with the focus, or the one that should close.
@@ -247,9 +268,11 @@ pub(crate) enum MenuAct {
     Page(i32),
     /// The D-pad on a slider or a value.
     Adjust(Dir),
+    /// X in a window with [`WindowTraits::second`].
+    Second,
     /// A click of the right stick.
     FreePointer,
-    /// Start was held.
+    /// A button of the ring of windows was held or pressed.
     Ring,
 }
 
@@ -335,10 +358,22 @@ impl Plugin for MenuFocusPlugin {
 
 /// The real mouse this frame.
 #[derive(bevy::ecs::system::SystemParam)]
-struct RealMouse<'w> {
+pub(crate) struct RealMouse<'w> {
     motion: Res<'w, AccumulatedMouseMotion>,
     wheel: Res<'w, AccumulatedMouseScroll>,
     buttons: Res<'w, ButtonInput<MouseButton>>,
+}
+
+impl RealMouse<'_> {
+    /// How far it moved, in its own units.
+    pub(crate) fn moved(&self) -> Vec2 {
+        self.motion.delta
+    }
+
+    /// Whether a button went down or the wheel turned.
+    pub(crate) fn clicked(&self) -> bool {
+        self.buttons.get_just_pressed().next().is_some() || self.wheel.delta != Vec2::ZERO
+    }
 }
 
 /// Everything the menus know about the windows.
@@ -363,13 +398,11 @@ fn drive_focus(
     mut presses: MessageWriter<MenuPress>,
     mut scrolls: MessageWriter<MenuScroll>,
 ) {
-    let pad = device::MenuPad::read(&pads, known.settings.swap_a_and_b);
-    let clicked =
-        mouse.buttons.get_just_pressed().next().is_some() || mouse.wheel.delta != Vec2::ZERO;
+    let pad = device::MenuPad::read(pads, &known.settings);
     let frame = drive::Frame {
         pad: &pad,
-        moved: mouse.motion.delta,
-        clicked,
+        moved: mouse.moved(),
+        clicked: mouse.clicked(),
         // A long pause, as after loading, is not a held button.
         seconds: time.delta_secs().min(0.25),
         windows: &known.windows,

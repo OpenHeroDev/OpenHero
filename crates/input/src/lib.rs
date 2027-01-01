@@ -53,6 +53,16 @@ pub enum Source {
     Key(String),
     Mouse(u8),
     Pad(PadButton),
+    /// The same button of a gamepad, held for [`HOLD_SECONDS`]. The button can
+    /// then do something else at a tap, which counts when it is let go.
+    PadHold(PadButton),
+}
+
+impl Source {
+    /// Whether it is a gamepad's.
+    pub fn is_pad(&self) -> bool {
+        matches!(self, Source::Pad(_) | Source::PadHold(_))
+    }
 }
 
 /// What the player means. Everything downstream reads these.
@@ -149,28 +159,129 @@ pub enum Action {
     TurnRight,
     /// Hides the whole HUD, or shows it again.
     ToggleHud,
-    /// Opens or closes the character sheet.
-    CharacterSheet,
-    /// Opens or closes the abilities window.
-    Abilities,
-    /// Opens or closes the mission log.
-    MissionLog,
-    /// Opens or closes the companions window.
-    Companions,
-    /// Opens or closes the mail window.
-    Mail,
-    /// Opens or closes the codex.
-    Codex,
-    /// Opens or closes the collections window.
-    Collections,
-    /// Opens or closes the crew skills window.
-    CrewSkills,
-    /// Opens or closes the Preferences window.
-    Preferences,
-    /// Opens the ring of windows. Holding a gamepad's menu button gives it
-    /// too ([`Mapper::pass_hold_time`]).
+    /// Opens a window of the interface, or closes it.
+    Window(Window),
+    /// Opens the ring of windows.
     WindowRing,
 }
+
+/// The windows that a key or a button can open and close, besides the map
+/// ([`Action::Map`]), the inventory ([`Action::Inventory`]) and the game menu
+/// ([`Action::Menu`]). Each is an entry of the menu bar, except the mail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Window {
+    CharacterSheet,
+    Abilities,
+    Disciplines,
+    Wardrobe,
+    SaberBench,
+    MissionLog,
+    CrewSkills,
+    Activities,
+    Chapters,
+    Companions,
+    Strongholds,
+    GalaxyMap,
+    Ship,
+    Hangar,
+    Codex,
+    Legacy,
+    Rewards,
+    Social,
+    Friends,
+    Guild,
+    Emotes,
+    CartelMarket,
+    Collections,
+    PackExplorer,
+    SaveGame,
+    LoadGame,
+    Preferences,
+    InterfaceEditor,
+    Addons,
+    Tutorials,
+    CustomerService,
+    MapPicker,
+    Spawner,
+    Mail,
+}
+
+impl Window {
+    /// Every window with its name in a profile's file, and what the player
+    /// reads. The menu bar has the same names, but it calls the companions
+    /// `alliance`.
+    pub const ALL: [(Window, &'static str, &'static str); 34] = [
+        (Window::CharacterSheet, "character_sheet", "Character Sheet"),
+        (Window::Abilities, "abilities", "Abilities"),
+        (Window::Disciplines, "disciplines", "Disciplines"),
+        (Window::Wardrobe, "openhero_wardrobe", "Wardrobe"),
+        (
+            Window::SaberBench,
+            "openhero_saber_bench",
+            "Lightsaber Bench",
+        ),
+        (Window::MissionLog, "mission_log", "Mission Log"),
+        (Window::CrewSkills, "crew_skills", "Crew Skills"),
+        (Window::Activities, "activities", "Activities"),
+        (Window::Chapters, "chapters", "Chapters"),
+        (Window::Companions, "companions", "Companions"),
+        (Window::Strongholds, "strongholds", "Strongholds"),
+        (Window::GalaxyMap, "galaxy_map", "Galaxy Map"),
+        (Window::Ship, "ship", "Ship"),
+        (Window::Hangar, "hangar", "Hangar"),
+        (Window::Codex, "codex", "Codex"),
+        (Window::Legacy, "legacy", "Legacy"),
+        (Window::Rewards, "rewards", "Rewards"),
+        (Window::Social, "social", "Social"),
+        (Window::Friends, "friends", "Friends"),
+        (Window::Guild, "guild", "Guild"),
+        (Window::Emotes, "emotes", "Emotes"),
+        (Window::CartelMarket, "cartel_market", "Cartel Market"),
+        (Window::Collections, "collections", "Collections"),
+        (Window::PackExplorer, "pack_explorer", "Pack Explorer"),
+        (Window::SaveGame, "openhero_save_game", "Save Game"),
+        (Window::LoadGame, "openhero_load_game", "Load Game"),
+        (Window::Preferences, "preferences", "Preferences"),
+        (
+            Window::InterfaceEditor,
+            "interface_editor",
+            "Interface Editor",
+        ),
+        (Window::Addons, "openhero_addons", "Addons"),
+        (Window::Tutorials, "tutorials", "Tutorials"),
+        (
+            Window::CustomerService,
+            "customer_service",
+            "Customer Service",
+        ),
+        (Window::MapPicker, "openhero_map_picker", "Map Picker"),
+        (Window::Spawner, "openhero_spawner", "Spawn an Enemy"),
+        (Window::Mail, "mail", "Mail"),
+    ];
+
+    fn row(self) -> &'static (Window, &'static str, &'static str) {
+        &Self::ALL[self as usize]
+    }
+
+    /// Its name in a profile's file.
+    pub fn id(self) -> &'static str {
+        self.row().1
+    }
+
+    pub fn label(self) -> &'static str {
+        self.row().2
+    }
+
+    /// The window with this name, or with its name in the menu bar.
+    pub fn from_id(id: &str) -> Option<Self> {
+        let id = if id == "alliance" { "companions" } else { id };
+        Self::ALL.iter().find(|w| w.1 == id).map(|w| w.0)
+    }
+}
+
+/// Goes before the name of a key that opens a window besides what it does
+/// anyway (`Also+KeyC`). C takes cover, and it opens the character sheet too.
+pub const ALSO: &str = "Also+";
 
 /// Held buttons that change what other buttons do (gamepad bars).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -219,6 +330,31 @@ pub struct Binding {
     pub when: Modifiers,
 }
 
+impl Binding {
+    /// The hold of the same gamepad button, with the same chord. A key and a
+    /// mouse button have none.
+    pub fn held(&self) -> Option<Binding> {
+        match self.source {
+            Source::Pad(button) => Some(Binding {
+                source: Source::PadHold(button),
+                when: self.when,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// A gamepad button that opens the ring of windows
+/// ([`Profile::ring_buttons`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingButton {
+    pub button: PadButton,
+    /// What has to be held with it.
+    pub when: Modifiers,
+    /// It has to be held for [`HOLD_SECONDS`]. Without this a press is enough.
+    pub hold: bool,
+}
+
 /// A control scheme. Several can be active (keyboard and pad together).
 #[derive(Debug, Clone)]
 pub struct Profile {
@@ -250,11 +386,29 @@ pub struct Profile {
     /// ([`Profile::add_hud_key`]). A player who removed it does not get it
     /// back.
     pub hud_key: bool,
+    /// This profile had the default keys of the windows once
+    /// ([`Profile::add_window_keys`]). A player who removed one does not get it
+    /// back.
+    pub window_keys: bool,
     /// This profile had the default gamepad chord for the inventory once
     /// ([`Profile::add_inventory_button`]). A player who removed it does not
     /// get it back.
     pub inventory_button: bool,
+    /// This profile had the default gamepad button for the ring of windows
+    /// once ([`Profile::add_ring_button`]). A player who removed it does not
+    /// get it back.
+    pub ring_button: bool,
 }
+
+/// The keys that open windows by default. C is the cover key as well.
+const WINDOW_KEYS: [(&str, Action); 6] = [
+    ("Also+KeyC", Action::Window(Window::CharacterSheet)),
+    ("KeyP", Action::Window(Window::Abilities)),
+    ("KeyL", Action::Window(Window::MissionLog)),
+    ("F9", Action::Window(Window::InterfaceEditor)),
+    ("F10", Action::Window(Window::Preferences)),
+    ("KeyB", Action::Inventory),
+];
 
 /// The default key for hiding the HUD.
 const HUD_KEY: &str = "Alt+KeyZ";
@@ -299,7 +453,9 @@ impl Default for Profile {
             wheel_key: false,
             steer_keys: false,
             hud_key: false,
+            window_keys: false,
             inventory_button: false,
+            ring_button: false,
         }
     }
 }
@@ -416,12 +572,13 @@ impl Profile {
             .bind(Source::Key("Home".into()), none, Action::CameraReset)
             .bind(Source::Key("KeyT".into()), none, Action::AbilityWheel)
             .bind(Source::Key(HUD_KEY.into()), none, Action::ToggleHud);
-        for (key, action) in STRAFE_KEYS.into_iter().chain(TURN_KEYS) {
+        for (key, action) in STRAFE_KEYS.into_iter().chain(TURN_KEYS).chain(WINDOW_KEYS) {
             p.bind(Source::Key(key.into()), none, action);
         }
         p.wheel_key = true;
         p.steer_keys = true;
         p.hud_key = true;
+        p.window_keys = true;
         p
     }
 
@@ -504,7 +661,8 @@ impl Profile {
 
     /// A starting gamepad scheme: face buttons are bar slots, triggers pick
     /// the bar, bumpers target, sticks move and look. Select opens the map,
-    /// and the inventory while the left trigger is held.
+    /// and the inventory while the left trigger is held. Start opens the menu,
+    /// and the ring of windows when it is held.
     pub fn gamepad() -> Self {
         use PadButton::*;
         let mut p = Profile {
@@ -538,6 +696,7 @@ impl Profile {
             .bind(Source::Pad(Start), none, Action::Menu)
             .bind(Source::Pad(Select), none, Action::Map);
         p.add_inventory_button();
+        p.add_ring_button();
         p
     }
 
@@ -551,6 +710,7 @@ impl Profile {
     /// D-pad left swaps bars and D-pad right swaps the camera's shoulder.
     /// Both bumpers held together open the ability wheel. Select switches the
     /// action camera, and opens the inventory while the left bumper is held.
+    /// Start opens the menu, and the ring of windows when it is held.
     pub fn gamepad_action() -> Self {
         use PadButton::*;
         let mut p = Profile {
@@ -588,6 +748,7 @@ impl Profile {
             }
         }
         p.add_inventory_button();
+        p.add_ring_button();
         p
     }
 
@@ -612,7 +773,7 @@ impl Profile {
             return false;
         }
         self.action_version = ACTION_VERSION;
-        let is_pad = |b: &Binding| matches!(b.source, Source::Pad(_));
+        let is_pad = |b: &Binding| b.source.is_pad();
         let has_pad = self.binds.keys().any(is_pad);
         let has_keys = self.binds.keys().any(|b| !is_pad(b));
         if has_keys {
@@ -705,11 +866,7 @@ impl Profile {
             return false;
         }
         if !self.has_action(Action::AbilityWheel) {
-            if self
-                .binds
-                .keys()
-                .any(|b| !matches!(b.source, Source::Pad(_)))
-            {
+            if self.binds.keys().any(|b| !b.source.is_pad()) {
                 self.bind_unused(
                     Source::Key("KeyT".into()),
                     Modifiers::default(),
@@ -735,7 +892,7 @@ impl Profile {
     /// style's profile gets no strafe keys. [`Profile::parse`] calls it, so
     /// every loaded profile has the keys.
     fn add_steer_keys(&mut self) {
-        let is_pad = |b: &Binding| matches!(b.source, Source::Pad(_));
+        let is_pad = |b: &Binding| b.source.is_pad();
         if self.steer_keys || self.binds.keys().all(is_pad) {
             return;
         }
@@ -753,7 +910,7 @@ impl Profile {
     /// default key for it, once. A key that already does something stays as
     /// it is. [`Profile::parse`] calls it.
     fn add_hud_key(&mut self) {
-        let is_pad = |b: &Binding| matches!(b.source, Source::Pad(_));
+        let is_pad = |b: &Binding| b.source.is_pad();
         if self.hud_key || self.binds.keys().all(is_pad) {
             return;
         }
@@ -767,13 +924,37 @@ impl Profile {
         }
     }
 
+    /// Gives a keyboard profile saved before the windows had keys of their own
+    /// the keys that opened them until then, once. A key that already does
+    /// something stays as it is. [`Profile::parse`] calls it.
+    fn add_window_keys(&mut self) {
+        let is_pad = |b: &Binding| b.source.is_pad();
+        if self.window_keys || self.binds.keys().all(is_pad) {
+            return;
+        }
+        self.window_keys = true;
+        let cover = Binding {
+            source: Source::Key("KeyC".into()),
+            when: Modifiers::default(),
+        };
+        let covers = |action: &Action| *action == Action::TakeCover;
+        let c_is_free = self.binds.get(&cover).is_none_or(covers);
+        for (key, action) in WINDOW_KEYS {
+            let has = action != Action::Inventory && self.has_action(action);
+            if has || (key.starts_with(ALSO) && !c_is_free) {
+                continue;
+            }
+            self.bind_unused(Source::Key(key.into()), Modifiers::default(), action);
+        }
+    }
+
     /// Gives a gamepad profile saved before the inventory had a button its
     /// default chord, once: Select with the left trigger held, or with the
     /// left bumper where the bumpers are the modifiers. A chord that already
     /// does something stays as it is. A profile without either modifier has
     /// no chord to give. [`Profile::parse`] calls it.
     fn add_inventory_button(&mut self) {
-        let is_pad = |b: &Binding| matches!(b.source, Source::Pad(_));
+        let is_pad = |b: &Binding| b.source.is_pad();
         if self.inventory_button || !self.binds.keys().any(is_pad) {
             return;
         }
@@ -788,6 +969,70 @@ impl Profile {
         if !self.has_action(Action::Inventory) {
             self.bind_unused(Source::Pad(PadButton::Select), when, Action::Inventory);
         }
+    }
+
+    /// Gives a gamepad profile saved before the button of the ring of windows
+    /// could be chosen its default, once: the hold of the button that opens
+    /// the menu. A profile in which a button opens the ring already keeps that
+    /// one. [`Profile::parse`] calls it.
+    fn add_ring_button(&mut self) {
+        if self.ring_button || !self.binds.keys().any(|b| b.source.is_pad()) {
+            return;
+        }
+        self.ring_button = true;
+        if !self.ring_buttons().is_empty() {
+            return;
+        }
+        let menu = self.binds.iter().filter(|(_, a)| **a == Action::Menu);
+        let buttons: Vec<Binding> = menu.filter_map(|(b, _)| b.held()).collect();
+        for Binding { source, when } in buttons {
+            self.bind_unused(source, when, Action::WindowRing);
+        }
+    }
+
+    /// The gamepad buttons that open the ring of windows. The first is the one
+    /// to name in a text, a button without a chord if there is one.
+    pub fn ring_buttons(&self) -> Vec<RingButton> {
+        let rings = self.binds.iter().filter(|(_, a)| **a == Action::WindowRing);
+        let mut out: Vec<RingButton> = rings
+            .filter_map(|(b, _)| {
+                let (button, hold) = match b.source {
+                    Source::Pad(button) => (button, false),
+                    Source::PadHold(button) => (button, true),
+                    _ => return None,
+                };
+                Some(RingButton {
+                    button,
+                    when: b.when,
+                    hold,
+                })
+            })
+            .collect();
+        out.sort_by_key(|r| (r.when.named().map(|m| m.0), r.hold, r.button));
+        out
+    }
+
+    /// Puts `action` on a key or a button. Gives the binding that it got, and
+    /// the actions that had to go for it.
+    ///
+    /// The ring of windows shares a gamepad button that already does something
+    /// at a tap. That stays, and the ring gets the hold. An action that lasts
+    /// for as long as its button is down leaves no room for a hold
+    /// ([`Action::lasts`]), so the ring takes such a button for itself, and
+    /// loses its hold to such an action.
+    pub fn put(&mut self, binding: Binding, action: Action) -> (Binding, Vec<Action>) {
+        let taps = |a: &Action| *a != action && !a.lasts();
+        let ring = action == Action::WindowRing;
+        let shares = ring && self.binds.get(&binding).is_some_and(taps);
+        let (binding, hold) = match binding.held() {
+            Some(hold) if shares => (hold, None),
+            Some(hold) if ring || action.lasts() => (binding, self.binds.remove(&hold)),
+            _ => (binding, None),
+        };
+        let gone = self.binds.insert(binding.clone(), action);
+        let mut gone: Vec<Action> = gone.into_iter().chain(hold).collect();
+        gone.retain(|a| *a != action);
+        (binding, gone)
     }
 
     /// The modifiers to save with a button pressed while `held` were down.
@@ -817,10 +1062,15 @@ impl Profile {
 // wheel_key true      # the ability wheel's default key was added already
 // steer_keys true     # the strafe and turn keys were added already
 // hud_key true        # the key that hides the HUD was added already
+// window_keys true    # the keys that open windows were added already
 // inventory_button true   # the pad's inventory chord was added already
+// ring_button true    # the pad's button for the ring of windows was added
+//                     # already
 // bind pad:south lt = slot 1 0
+// bind hold:start = window_ring   # the button held, beside its tap
 // bind key:KeyR = rotation
 // bind mouse:0 = attack
+// bind key:KeyL = mission_log
 // ```
 
 impl PadButton {
@@ -850,7 +1100,7 @@ impl PadButton {
     }
 }
 
-const SIMPLE_ACTIONS: [(Action, &str); 56] = [
+const SIMPLE_ACTIONS: [(Action, &str); 47] = [
     (Action::Rotation, "rotation"),
     (Action::Attack, "attack"),
     (Action::LockTarget, "lock_target"),
@@ -897,22 +1147,33 @@ const SIMPLE_ACTIONS: [(Action, &str); 56] = [
     (Action::TurnLeft, "turn_left"),
     (Action::TurnRight, "turn_right"),
     (Action::ToggleHud, "toggle_hud"),
-    (Action::CharacterSheet, "character_sheet"),
-    (Action::Abilities, "abilities"),
-    (Action::MissionLog, "mission_log"),
-    (Action::Companions, "companions"),
-    (Action::Mail, "mail"),
-    (Action::Codex, "codex"),
-    (Action::Collections, "collections"),
-    (Action::CrewSkills, "crew_skills"),
-    (Action::Preferences, "preferences"),
     (Action::WindowRing, "window_ring"),
 ];
 
 impl Action {
+    /// Whether the action begins with the press of its key or button and goes
+    /// on until that is let go. Such a button cannot wait to see whether the
+    /// press is a tap or a hold.
+    pub fn lasts(self) -> bool {
+        matches!(
+            self,
+            Action::Attack
+                | Action::Block
+                | Action::Sprint
+                | Action::ShowCursor
+                | Action::AbilityGroup
+                | Action::AbilityWheel
+                | Action::StrafeLeft
+                | Action::StrafeRight
+                | Action::TurnLeft
+                | Action::TurnRight
+        )
+    }
+
     pub fn to_text(self) -> String {
         match self {
             Action::Slot { bar, slot } => format!("slot {bar} {slot}"),
+            Action::Window(window) => window.id().to_string(),
             a => SIMPLE_ACTIONS
                 .iter()
                 .find(|(x, _)| *x == a)
@@ -931,7 +1192,10 @@ impl Action {
             [name] => SIMPLE_ACTIONS
                 .iter()
                 .find(|(_, s)| s == name)
-                .map(|(a, _)| *a),
+                .map(|(a, _)| *a)
+                .or_else(|| Window::from_id(name).map(Action::Window)),
+            // Some files have the word in front of a window's name.
+            ["window", id] => Window::from_id(id).map(Action::Window),
             _ => None,
         }
     }
@@ -943,6 +1207,7 @@ impl Source {
             Source::Key(k) => format!("key:{k}"),
             Source::Mouse(b) => format!("mouse:{b}"),
             Source::Pad(b) => format!("pad:{}", b.name()),
+            Source::PadHold(b) => format!("hold:{}", b.name()),
         }
     }
     pub fn parse(t: &str) -> Option<Self> {
@@ -951,6 +1216,7 @@ impl Source {
             "key" => Some(Source::Key(v.into())),
             "mouse" => v.parse().ok().map(Source::Mouse),
             "pad" => PadButton::from_name(v).map(Source::Pad),
+            "hold" => PadButton::from_name(v).map(Source::PadHold),
             _ => None,
         }
     }
@@ -1020,8 +1286,14 @@ impl Profile {
         if self.hud_key {
             out.push_str("hud_key true\n");
         }
+        if self.window_keys {
+            out.push_str("window_keys true\n");
+        }
         if self.inventory_button {
             out.push_str("inventory_button true\n");
+        }
+        if self.ring_button {
+            out.push_str("ring_button true\n");
         }
         let mut binds: Vec<_> = self
             .binds
@@ -1104,11 +1376,23 @@ impl Profile {
                         .parse()
                         .map_err(|_| err("hud_key is true or false"))?
                 }
+                "window_keys" => {
+                    p.window_keys = rest
+                        .trim()
+                        .parse()
+                        .map_err(|_| err("window_keys is true or false"))?
+                }
                 "inventory_button" => {
                     p.inventory_button = rest
                         .trim()
                         .parse()
                         .map_err(|_| err("inventory_button is true or false"))?
+                }
+                "ring_button" => {
+                    p.ring_button = rest
+                        .trim()
+                        .parse()
+                        .map_err(|_| err("ring_button is true or false"))?
                 }
                 "action_controls" => {
                     p.action_version = rest
@@ -1139,7 +1423,9 @@ impl Profile {
         }
         p.add_steer_keys();
         p.add_hud_key();
+        p.add_window_keys();
         p.add_inventory_button();
+        p.add_ring_button();
         Ok(p)
     }
 
@@ -1147,16 +1433,18 @@ impl Profile {
     /// freeing whatever `source` did before. Returns the action it replaced.
     pub fn rebind(&mut self, action: Action, source: Source, when: Modifiers) -> Option<Action> {
         self.binds.retain(|_, a| *a != action);
-        self.binds.insert(Binding { source, when }, action)
+        let (_, gone) = self.put(Binding { source, when }, action);
+        gone.first().copied()
     }
 }
 
-/// Compact zero-allocation bitset of held [`Action`]s (`Copy`, 16 bytes).
+/// Compact zero-allocation bitset of held [`Action`]s (`Copy`, 24 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct HeldActions(u128);
+pub struct HeldActions([u64; 3]);
 
 impl HeldActions {
-    fn bit(action: Action) -> Option<u128> {
+    /// The word that the action is in, and its bit there.
+    fn bit(action: Action) -> Option<(usize, u64)> {
         let idx = match action {
             Action::Slot { bar, slot } if bar < 4 && slot < 12 => (bar as u32) * 12 + slot as u32,
             Action::Slot { .. } => return None,
@@ -1206,48 +1494,41 @@ impl HeldActions {
             Action::TurnLeft => 91,
             Action::TurnRight => 92,
             Action::ToggleHud => 93,
-            Action::CharacterSheet => 94,
-            Action::Abilities => 95,
-            Action::MissionLog => 96,
-            Action::Companions => 97,
-            Action::Mail => 98,
-            Action::Codex => 99,
-            Action::Collections => 100,
-            Action::CrewSkills => 101,
-            Action::Preferences => 102,
-            Action::WindowRing => 103,
+            Action::WindowRing => 94,
+            // Mail is the last of them, with 128.
+            Action::Window(window) => 95 + window as u32,
         };
-        Some(1u128 << idx)
+        Some((idx as usize / 64, 1 << (idx % 64)))
     }
 
     pub fn insert(&mut self, action: Action) -> bool {
-        let Some(b) = Self::bit(action) else {
+        let Some((word, b)) = Self::bit(action) else {
             return false;
         };
-        let was_absent = (self.0 & b) == 0;
-        self.0 |= b;
+        let was_absent = (self.0[word] & b) == 0;
+        self.0[word] |= b;
         was_absent
     }
 
     pub fn remove(&mut self, action: &Action) -> bool {
-        let Some(b) = Self::bit(*action) else {
+        let Some((word, b)) = Self::bit(*action) else {
             return false;
         };
-        let was_present = (self.0 & b) != 0;
-        self.0 &= !b;
+        let was_present = (self.0[word] & b) != 0;
+        self.0[word] &= !b;
         was_present
     }
 
     pub fn contains(&self, action: &Action) -> bool {
-        Self::bit(*action).is_some_and(|b| (self.0 & b) != 0)
+        Self::bit(*action).is_some_and(|(word, b)| (self.0[word] & b) != 0)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0 == 0
+        self.0 == [0; 3]
     }
 
     pub fn len(&self) -> usize {
-        self.0.count_ones() as usize
+        self.0.iter().map(|word| word.count_ones() as usize).sum()
     }
 }
 
@@ -1298,27 +1579,29 @@ pub struct Mapper {
     /// has not come back below [`STICK_WALK_TILT`] since.
     stick_runs: bool,
     mouse: (f32, f32),
-    /// A gamepad button bound to [`Action::Menu`] that is down.
-    pad_menu: Option<PadMenu>,
+    /// The gamepad buttons that are down and may still become a tap or a hold.
+    waiting: Vec<Waiting>,
+    /// The buttons that were tapped. Their actions last for one frame.
+    tapped: Vec<Source>,
     frame: Frame,
 }
 
-/// A gamepad's menu button from its press to its release. The press alone
-/// does nothing, because a tap and a hold mean different things.
-struct PadMenu {
+/// A gamepad button with a binding for its hold ([`Source::PadHold`]), from
+/// its press until it is clear whether that was a tap or a hold.
+struct Waiting {
     source: Source,
+    tap: Option<Action>,
+    hold: Action,
     /// How long it has been held, in seconds.
     held: f32,
     /// It went down since the last [`Mapper::pass_hold_time`], so the time
     /// that passed before the press does not count.
     fresh: bool,
-    /// The hold gave [`Action::WindowRing`], so the release gives nothing.
-    rang: bool,
 }
 
-/// How long a gamepad's menu button has to be held for the ring of windows,
-/// in seconds. A shorter press is a tap and opens the menu.
-pub const START_HOLD_SECONDS: f32 = 0.35;
+/// How long a gamepad button has to be down for a hold ([`Source::PadHold`]),
+/// in seconds. A shorter press is a tap.
+pub const HOLD_SECONDS: f32 = 0.35;
 
 /// Trigger travel that counts as held for chords.
 const TRIGGER_HELD: f32 = 0.5;
@@ -1343,8 +1626,8 @@ impl Mapper {
     /// Lets go of everything held, as if every button were released: for
     /// when a menu takes over input. Each held action comes back released.
     pub fn release_all(&mut self) {
-        // The player did not let go of the menu button, so this is no tap.
-        self.pad_menu = None;
+        // The player did not let go of a waiting button, so this is no tap.
+        self.waiting.clear();
         let sources: Vec<Source> = self.down.iter().cloned().collect();
         for s in sources {
             self.release(s);
@@ -1355,16 +1638,11 @@ impl Mapper {
     }
 
     /// Lets go of everything the gamepad holds, for when a menu takes the
-    /// gamepad and leaves the keyboard and the mouse to the game. A menu
-    /// button that was still down does not count as a tap.
+    /// gamepad and leaves the keyboard and the mouse to the game. A button
+    /// that was still waiting does not count as a tap.
     pub fn release_pad(&mut self) {
-        self.pad_menu = None;
-        let sources: Vec<Source> = self
-            .down
-            .iter()
-            .filter(|s| matches!(s, Source::Pad(_)))
-            .cloned()
-            .collect();
+        self.waiting.clear();
+        let sources: Vec<Source> = self.down.iter().filter(|s| s.is_pad()).cloned().collect();
         for s in sources {
             self.release(s);
         }
@@ -1377,22 +1655,24 @@ impl Mapper {
         self.frame.last_device = Device::Gamepad;
     }
 
-    /// Counts `seconds` of real time for a held gamepad menu button. The
-    /// game's clock would be wrong, because the ability wheel slows it. After
-    /// [`START_HOLD_SECONDS`] the frame gets [`Action::WindowRing`], once.
-    /// Call it each frame after the presses and releases, before
-    /// [`Mapper::finish`].
+    /// Counts `seconds` of real time for the gamepad buttons that wait for a
+    /// tap or a hold. The game's clock would be wrong, because the ability
+    /// wheel slows it. After [`HOLD_SECONDS`] a button starts the action of its
+    /// hold, which goes on until the button is let go. Call it each frame after
+    /// the presses and releases, before [`Mapper::finish`].
     pub fn pass_hold_time(&mut self, seconds: f32) {
-        let Some(menu) = &mut self.pad_menu else {
-            return;
-        };
-        if std::mem::take(&mut menu.fresh) || menu.rang {
-            return;
+        for button in &mut self.waiting {
+            if !std::mem::take(&mut button.fresh) {
+                button.held += seconds;
+            }
         }
-        menu.held += seconds;
-        if menu.held >= START_HOLD_SECONDS {
-            menu.rang = true;
-            self.frame.pressed.push(Action::WindowRing);
+        for button in self.waiting.extract_if(.., |b| b.held >= HOLD_SECONDS) {
+            start(
+                &mut self.active,
+                &mut self.frame,
+                button.source,
+                button.hold,
+            );
         }
     }
 
@@ -1408,56 +1688,77 @@ impl Mapper {
         }
     }
 
+    /// What `source` does with exactly these modifiers.
+    fn bound(&self, source: &Source, when: Modifiers) -> Option<Action> {
+        let binding = Binding {
+            source: source.clone(),
+            when,
+        };
+        let mut profiles = self.profiles.iter();
+        profiles.find_map(|p| p.binds.get(&binding).copied())
+    }
+
     /// What a bumper does while the other one is held. The two make one
     /// chord, so it does not matter which of them the binding names.
     fn bumper_pair(&self, source: &Source) -> Option<Action> {
         let other = other_bumper(source)?;
-        [source.clone(), other].into_iter().find_map(|source| {
-            let when = if source == Source::Pad(PadButton::LeftBumper) {
+        [source.clone(), other].iter().find_map(|source| {
+            let when = if *source == Source::Pad(PadButton::LeftBumper) {
                 Modifiers::RB
             } else {
                 Modifiers::LB
             };
-            let chord = Binding { source, when };
-            self.profiles
-                .iter()
-                .find_map(|p| p.binds.get(&chord).copied())
+            self.bound(source, when)
         })
     }
 
     fn lookup(&self, source: &Source) -> Option<Action> {
+        self.lookup_with(source).map(|(action, _)| action)
+    }
+
+    /// What `source` does now, and the modifiers of that binding.
+    fn lookup_with(&self, source: &Source) -> Option<(Action, Modifiers)> {
         // Keyboard and mouse ignore pad chords.
-        let when = if matches!(source, Source::Pad(_)) {
+        let when = if source.is_pad() {
             self.modifiers()
         } else {
             Modifiers::default()
-        };
-        let find = |when: Modifiers| {
-            self.profiles.iter().find_map(|p| {
-                p.binds
-                    .get(&Binding {
-                        source: source.clone(),
-                        when,
-                    })
-                    .copied()
-            })
         };
         if when.lb
             && when.rb
             && let Some(a) = self.bumper_pair(source)
         {
-            return Some(a);
+            return Some((a, when));
         }
         // A button with no meaning under the held bumpers keeps its plain
         // one, so the player can attack and block with a bumper held.
-        find(when)
-            .or_else(|| find(Modifiers { lb: false, ..when }))
-            .or_else(|| find(Modifiers { rb: false, ..when }))
-            .or_else(|| find(Modifiers::triggers(when.lt, when.rt)))
+        [
+            when,
+            Modifiers { lb: false, ..when },
+            Modifiers { rb: false, ..when },
+            Modifiers::triggers(when.lt, when.rt),
+        ]
+        .into_iter()
+        .find_map(|when| Some((self.bound(source, when)?, when)))
+    }
+
+    /// What a gamepad button does when it is held, if a tap can be told from a
+    /// hold. `tap` is what the button does now. A hold belongs to the same
+    /// chord as the tap, so a chord without one acts at once.
+    fn hold_of(&self, source: &Source, tap: Option<(Action, Modifiers)>) -> Option<Action> {
+        let Source::Pad(button) = source else {
+            return None;
+        };
+        let hold = Source::PadHold(*button);
+        match tap {
+            Some((action, _)) if action.lasts() => None,
+            Some((_, when)) => self.bound(&hold, when),
+            None => self.lookup(&hold),
+        }
     }
 
     fn device(&mut self, s: &Source) {
-        self.frame.last_device = if matches!(s, Source::Pad(_)) {
+        self.frame.last_device = if s.is_pad() {
             Device::Gamepad
         } else {
             Device::KeyboardMouse
@@ -1523,20 +1824,35 @@ impl Mapper {
     /// action otherwise, so a held modifier never stops movement keys. With
     /// the ability group key held, slots 1 to 6 become slots 7 to 12.
     ///
-    /// A gamepad button bound to [`Action::Menu`] gives nothing yet. Its
-    /// release gives the menu, unless it was held long enough for the ring of
-    /// windows ([`Mapper::pass_hold_time`]).
+    /// A gamepad button that also has an action for its hold gives nothing yet.
+    /// Its release gives its own action, unless it was held long enough for the
+    /// other one ([`Mapper::pass_hold_time`]).
     pub fn press(&mut self, s: Source) {
         self.device(&s);
         if !self.down.insert(s.clone()) {
             return;
         }
-        let action = self
-            .chord_of(&s)
-            .and_then(|c| self.lookup(&c))
-            .or_else(|| self.lookup(&s));
-        let grouped =
-            !matches!(s, Source::Pad(_)) && self.frame.held.contains(&Action::AbilityGroup);
+        let own = self.lookup_with(&s);
+        if let Some(hold) = self.hold_of(&s, own) {
+            self.waiting.push(Waiting {
+                source: s,
+                tap: own.map(|(action, _)| action),
+                hold,
+                held: 0.0,
+                fresh: true,
+            });
+            return;
+        }
+        let chord = self.chord_of(&s).and_then(|c| self.lookup(&c));
+        let action = chord.or(own.map(|(action, _)| action));
+        // What the key does besides ([`ALSO`]).
+        if let (Source::Key(key), None) = (&s, chord)
+            && let Some(a) = self.lookup(&Source::Key(format!("{ALSO}{key}")))
+            && action != Some(a)
+        {
+            self.frame.pressed.push(a);
+        }
+        let grouped = !s.is_pad() && self.frame.held.contains(&Action::AbilityGroup);
         let action = match action {
             Some(Action::Slot { bar: 0, slot }) if grouped && slot < 6 => Some(Action::Slot {
                 bar: 0,
@@ -1544,23 +1860,8 @@ impl Mapper {
             }),
             a => a,
         };
-        if action == Some(Action::Menu) && matches!(s, Source::Pad(_)) {
-            if self.pad_menu.is_none() {
-                self.pad_menu = Some(PadMenu {
-                    source: s,
-                    held: 0.0,
-                    fresh: true,
-                    rang: false,
-                });
-            }
-            return;
-        }
         if let Some(a) = action {
-            self.active.insert(s, a);
-            // Already held from another device: one action, not two presses.
-            if self.frame.held.insert(a) {
-                self.frame.pressed.push(a);
-            }
+            start(&mut self.active, &mut self.frame, s, a);
         }
     }
 
@@ -1568,12 +1869,11 @@ impl Mapper {
     /// or button still holds it, so a block held with Q and the right mouse
     /// button goes on until both are up. What both bumpers together started
     /// ends with the first bumper that goes up.
+    ///
+    /// A button that was still waiting to become a hold was tapped, and starts
+    /// its own action now. That action ends in the next frame, as after a very
+    /// short press.
     pub fn release(&mut self, s: Source) {
-        if let Some(menu) = self.pad_menu.take_if(|menu| menu.source == s)
-            && !menu.rang
-        {
-            self.frame.pressed.push(Action::Menu);
-        }
         let m = self.modifiers();
         let pair = other_bumper(&s).filter(|other| {
             m.lb && m.rb
@@ -1584,6 +1884,12 @@ impl Mapper {
         self.end(&s);
         if let Some(other) = pair {
             self.end(&other);
+        }
+        if let Some(at) = self.waiting.iter().position(|b| b.source == s)
+            && let Some(tap) = self.waiting.remove(at).tap
+        {
+            start(&mut self.active, &mut self.frame, s.clone(), tap);
+            self.tapped.push(s);
         }
     }
 
@@ -1682,7 +1988,20 @@ impl Mapper {
             last_device: self.frame.last_device,
             ..Default::default()
         };
-        std::mem::replace(&mut self.frame, next)
+        let frame = std::mem::replace(&mut self.frame, next);
+        for s in std::mem::take(&mut self.tapped) {
+            self.end(&s);
+        }
+        frame
+    }
+}
+
+/// Starts `action` with `source`.
+fn start(active: &mut HashMap<Source, Action>, frame: &mut Frame, source: Source, action: Action) {
+    active.insert(source, action);
+    // Already held from another device: one action, not two presses.
+    if frame.held.insert(action) {
+        frame.pressed.push(action);
     }
 }
 
@@ -2468,13 +2787,98 @@ mod tests {
     }
 
     #[test]
-    fn every_simple_action_has_its_own_name_and_bit() {
+    fn every_window_has_its_place_and_its_name() {
         let mut held = HeldActions::default();
-        for (n, (action, name)) in SIMPLE_ACTIONS.into_iter().enumerate() {
-            assert_eq!(action.to_text(), name);
-            assert_eq!(Action::parse(name), Some(action), "{name}");
+        for (i, (window, id, _)) in Window::ALL.into_iter().enumerate() {
+            assert_eq!(window as usize, i, "{id}");
+            assert_eq!(Window::from_id(window.id()), Some(window));
+            let action = Action::Window(window);
+            assert_eq!(Action::parse(&action.to_text()), Some(action));
+            assert!(held.insert(action), "{id}");
+            assert!(held.contains(&action));
+        }
+        assert_eq!(held.len(), Window::ALL.len());
+        assert_eq!(Action::parse("window nothing"), None);
+        assert_eq!(Action::parse("nothing"), None);
+        // Other names that a file can have for a window.
+        for (name, window) in [
+            ("window mission_log", Window::MissionLog),
+            ("window alliance", Window::Companions),
+            ("alliance", Window::Companions),
+        ] {
+            assert_eq!(Action::parse(name), Some(Action::Window(window)), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_windows_open_with_the_keys_they_always_had() {
+        let opened = |p: Profile, keys: &[&str]| {
+            let mut m = Mapper::new(vec![p]);
+            keys.iter().for_each(|k| m.press(key(k)));
+            m.finish(0.016).pressed
+        };
+        let keyboard = Profile::keyboard_mouse;
+        let log = Action::Window(Window::MissionLog);
+        let sheet = Action::Window(Window::CharacterSheet);
+        assert_eq!(opened(keyboard(), &["KeyL"]), [log]);
+        assert_eq!(opened(keyboard(), &["KeyB"]), [Action::Inventory]);
+        // C also takes cover, and running does not get in the way.
+        assert_eq!(opened(keyboard(), &["KeyC"]), [sheet, Action::TakeCover]);
+        assert!(opened(keyboard(), &["ShiftLeft", "KeyC"]).contains(&sheet));
+        // The action style frees the cursor with B.
+        assert_eq!(
+            opened(Profile::keyboard_action(), &["KeyB"]),
+            [Action::FreeCursor]
+        );
+    }
+
+    #[test]
+    fn an_old_file_gets_the_keys_of_the_windows_once() {
+        let mut old = Profile::keyboard_mouse();
+        old.binds.retain(|_, a| !matches!(a, Action::Window(_)));
+        let mut old_keys = old.clone();
+        // They were removed after they were given: they stay removed.
+        let kept = Profile::parse(&old.to_text()).unwrap();
+        assert!(!kept.binds.values().any(|a| matches!(a, Action::Window(_))));
+
+        old.window_keys = false;
+        let p = Profile::parse(&old.to_text()).unwrap();
+        assert_eq!(p.binds, Profile::keyboard_mouse().binds);
+        assert!(p.window_keys);
+
+        // Keys that have another job keep it, and C then opens nothing.
+        old_keys.window_keys = false;
+        for name in ["KeyL", "KeyC"] {
+            old_keys.bind(key(name), Modifiers::default(), Action::Sit);
+        }
+        let p = Profile::parse(&old_keys.to_text()).unwrap();
+        assert_eq!(does(&p, "KeyL"), Some(Action::Sit));
+        assert!(!p.has_action(Action::Window(Window::MissionLog)));
+        assert!(!p.has_action(Action::Window(Window::CharacterSheet)));
+        assert_eq!(does(&p, "KeyP"), Some(Action::Window(Window::Abilities)));
+
+        let pad = Profile::parse(&Profile::gamepad().to_text()).unwrap();
+        assert!(!pad.window_keys && pad.binds == Profile::gamepad().binds);
+    }
+
+    #[test]
+    fn every_action_has_its_own_name_and_bit() {
+        let slots = (0..4).flat_map(|bar| (0..12).map(move |slot| Action::Slot { bar, slot }));
+        let simple = SIMPLE_ACTIONS.into_iter().map(|(action, _)| action);
+        let windows = Window::ALL
+            .into_iter()
+            .map(|(window, ..)| Action::Window(window));
+        let mut held = HeldActions::default();
+        for (n, action) in slots.chain(simple).chain(windows).enumerate() {
+            let name = action.to_text();
+            assert_eq!(Action::parse(&name), Some(action), "{name}");
             assert!(held.insert(action), "{name} shares a bit");
+            assert!(held.contains(&action), "{name}");
             assert_eq!(held.len(), n + 1);
+        }
+        for (action, name) in SIMPLE_ACTIONS {
+            assert_eq!(action.to_text(), name);
+            assert!(held.remove(&action) && !held.contains(&action), "{name}");
         }
     }
 
@@ -2546,7 +2950,7 @@ mod tests {
 
             m.press(start.clone());
             step(&mut m, 0.0);
-            assert!(step(&mut m, START_HOLD_SECONDS - 0.01).is_empty());
+            assert!(step(&mut m, HOLD_SECONDS - 0.01).is_empty());
             assert_eq!(step(&mut m, 0.02), vec![Action::WindowRing]);
             assert!(step(&mut m, 1.0).is_empty(), "the ring opens once");
             m.release(start.clone());
@@ -2563,6 +2967,174 @@ mod tests {
         let mut m = Mapper::new(vec![Profile::keyboard_mouse(), Profile::gamepad()]);
         m.press(key("Escape"));
         assert_eq!(m.finish(0.016).pressed, vec![Action::Menu]);
+    }
+
+    /// One frame after `seconds` of real time.
+    fn after(m: &mut Mapper, seconds: f32) -> Frame {
+        m.pass_hold_time(seconds);
+        m.finish(0.016)
+    }
+
+    #[test]
+    fn the_ring_can_be_on_the_hold_of_another_button() {
+        let (select, start) = (Source::Pad(Select), Source::Pad(Start));
+        let camera = Action::ToggleActionCamera;
+        let mut p = Profile::gamepad_action();
+        p.rebind(Action::WindowRing, select.clone(), Modifiers::NONE);
+        assert_eq!(
+            p.ring_buttons(),
+            [RingButton {
+                button: Select,
+                when: Modifiers::NONE,
+                hold: true
+            }]
+        );
+        let mut m = Mapper::new(vec![Profile::keyboard_action(), p]);
+
+        // A tap of Select still switches the camera, when it is let go. The
+        // action then lasts for one frame.
+        m.press(select.clone());
+        assert!(after(&mut m, 0.016).pressed.is_empty());
+        m.release(select.clone());
+        let f = after(&mut m, 0.016);
+        assert_eq!(f.pressed, [camera]);
+        assert!(f.held.contains(&camera) && f.released.is_empty());
+        let f = after(&mut m, 0.016);
+        assert!(f.pressed.is_empty() && f.held.is_empty());
+        assert_eq!(f.released, [camera]);
+
+        // The ring stays held until the button is let go.
+        m.press(select.clone());
+        after(&mut m, 0.016);
+        assert_eq!(after(&mut m, HOLD_SECONDS).pressed, [Action::WindowRing]);
+        assert!(m.is_held(Action::WindowRing));
+        assert!(after(&mut m, 1.0).pressed.is_empty());
+        m.release(select.clone());
+        let f = after(&mut m, 0.016);
+        assert!(f.pressed.is_empty() && f.held.is_empty());
+        assert_eq!(f.released, [Action::WindowRing]);
+
+        // Start has only one job left, so it acts at once. So does the chord
+        // on Select, because the hold is not part of it.
+        m.press(start.clone());
+        assert_eq!(after(&mut m, 0.0).pressed, [Action::Menu]);
+        assert!(after(&mut m, 1.0).pressed.is_empty());
+        m.release(start);
+        m.press(Source::Pad(LeftBumper));
+        m.press(select.clone());
+        assert_eq!(after(&mut m, 0.0).pressed, [Action::Inventory]);
+        m.release(select);
+        assert!(after(&mut m, 1.0).pressed.is_empty());
+    }
+
+    #[test]
+    fn two_buttons_can_wait_at_once() {
+        let mut p = Profile::gamepad();
+        p.put(
+            Binding {
+                source: Source::Pad(DPadDown),
+                when: Modifiers::NONE,
+            },
+            Action::WindowRing,
+        );
+        assert_eq!(p.ring_buttons().len(), 2);
+        let mut m = Mapper::new(vec![p]);
+        m.press(Source::Pad(DPadDown));
+        m.press(Source::Pad(Start));
+        after(&mut m, 0.0);
+        m.release(Source::Pad(Start));
+        assert_eq!(after(&mut m, 0.2).pressed, [Action::Menu]);
+        m.release(Source::Pad(DPadDown));
+        assert_eq!(after(&mut m, 0.2).pressed, [Action::Interact]);
+    }
+
+    #[test]
+    fn the_ring_shares_only_a_button_that_a_tap_is_enough_for() {
+        let on = |button| Binding {
+            source: Source::Pad(button),
+            when: Modifiers::NONE,
+        };
+        let ring = Action::WindowRing;
+        // A button that does nothing yet opens it with a press.
+        let mut p = Profile::gamepad();
+        assert_eq!(p.put(on(DPadLeft), ring), (on(DPadLeft), vec![]));
+        let mut m = Mapper::new(vec![p.clone()]);
+        m.press(Source::Pad(DPadLeft));
+        assert_eq!(after(&mut m, 0.0).pressed, [ring]);
+        // One that is used by holding it is taken over.
+        assert_eq!(
+            p.put(on(LeftStick), ring),
+            (on(LeftStick), vec![Action::Sprint])
+        );
+        // One with a tap keeps it.
+        let hold = on(Select).held().unwrap();
+        assert_eq!(p.put(on(Select), ring), (hold.clone(), vec![]));
+        assert_eq!(p.binds.get(&on(Select)), Some(&Action::Map));
+        // It keeps the hold when the tap changes, and loses it to an action
+        // that goes on for as long as the button is down.
+        assert_eq!(p.put(on(Select), Action::Sit).1, [Action::Map]);
+        assert_eq!(p.binds.get(&hold), Some(&ring));
+        assert_eq!(p.put(on(Select), Action::Block).1, [Action::Sit, ring]);
+        assert_eq!(p.binds.get(&hold), None);
+
+        // A file can have both all the same. The button then acts at once.
+        p.bind(hold.source, hold.when, ring);
+        let mut m = Mapper::new(vec![p]);
+        m.press(Source::Pad(Select));
+        assert_eq!(after(&mut m, 0.0).pressed, [Action::Block]);
+        assert!(after(&mut m, 1.0).pressed.is_empty());
+    }
+
+    #[test]
+    fn an_old_pad_file_gets_the_button_of_the_ring_once() {
+        let hold = |button| Binding {
+            source: Source::PadHold(button),
+            when: Modifiers::NONE,
+        };
+        for p in [
+            Profile::gamepad(),
+            Profile::gamepad_tactical(),
+            Profile::gamepad_action(),
+        ] {
+            assert_eq!(p.binds.get(&hold(Start)), Some(&Action::WindowRing));
+            assert!(p.to_text().contains("bind hold:start = window_ring\n"));
+            assert_eq!(Profile::parse(&p.to_text()).unwrap().binds, p.binds);
+
+            let mut old = p.clone();
+            old.binds.retain(|_, a| *a != Action::WindowRing);
+            let kept = Profile::parse(&old.to_text()).unwrap();
+            assert!(kept.ring_buttons().is_empty(), "it was removed");
+            old.ring_button = false;
+            assert!(!old.to_text().contains("ring_button"));
+            let new = Profile::parse(&old.to_text()).unwrap();
+            assert!(new.ring_button && new.binds == p.binds);
+
+            // It goes to the button that opens the menu.
+            old.rebind(Action::Menu, Source::Pad(Select), Modifiers::NONE);
+            let new = Profile::parse(&old.to_text()).unwrap();
+            assert_eq!(new.binds.get(&hold(Select)), Some(&Action::WindowRing));
+            assert_eq!(new.ring_buttons().len(), 1);
+
+            // A button that opens the ring already stays the only one.
+            old.bind(Source::Pad(DPadLeft), Modifiers::RB, Action::WindowRing);
+            let new = Profile::parse(&old.to_text()).unwrap();
+            assert_eq!(new.binds, old.binds);
+            assert!(!new.ring_buttons()[0].hold);
+        }
+        let keys = Profile::parse(&Profile::keyboard_mouse().to_text()).unwrap();
+        assert!(!keys.ring_button);
+    }
+
+    #[test]
+    fn the_first_button_of_the_ring_is_the_plainest() {
+        let mut p = Profile::default();
+        assert!(p.ring_buttons().is_empty());
+        p.bind(Source::PadHold(South), Modifiers::LB, Action::WindowRing)
+            .bind(Source::PadHold(Start), Modifiers::NONE, Action::WindowRing)
+            .bind(key("KeyO"), Modifiers::NONE, Action::WindowRing);
+        let buttons = p.ring_buttons();
+        assert_eq!(buttons.len(), 2);
+        assert_eq!((buttons[0].button, buttons[0].hold), (Start, true));
     }
 
     #[test]

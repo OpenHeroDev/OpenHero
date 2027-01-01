@@ -533,12 +533,13 @@ impl View<'_> {
         let size = at::design(Win::Escape);
         self.card(to, (0.0, 0.0, size.x, size.y));
         for (n, (entry, label)) in MENU.into_iter().enumerate() {
-            let on = entry != Entry::Update;
-            let act = if on {
-                Act::Menu(entry)
-            } else {
-                Act::Missing("Latest Update")
+            // SWTOR's tutorial window would open, with nothing in it.
+            let act = match entry {
+                Entry::Update => Act::Missing("Latest Update"),
+                Entry::Tutorials => Act::Missing("Tutorials"),
+                _ => Act::Menu(entry),
             };
+            let on = !matches!(act, Act::Missing(_));
             let y = at::MENU_EDGE + at::MENU_PITCH * n as f32;
             let place = (at::MENU_EDGE, y, at::MENU_BUTTON.x, at::MENU_BUTTON.y);
             self.button(to, place, label, Part(Win::Escape, act), on);

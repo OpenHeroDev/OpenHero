@@ -192,6 +192,8 @@ pub(super) fn build_dialog(g: &crate::Game) -> flash_hud::dialog::DialogState {
         subtitle_color,
         subtitle_bg_color: "000000".to_string(),
         subtitle_bg_alpha,
+        reply_signs: g.menu.gameplay.reply_signs,
+        reply_highlight: g.menu.gameplay.reply_highlight,
     }
 }
 

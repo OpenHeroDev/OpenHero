@@ -139,6 +139,8 @@ pub(crate) fn menu_focus_settings(saved: &opts::GamepadMenus) -> MenuFocusSettin
         },
         swap_a_and_b: saved.swap_a_and_b,
         hint_bar: saved.hint_bar,
+        window_ring: saved.window_ring,
+        ..default()
     }
 }
 
@@ -381,11 +383,14 @@ pub(super) enum BoolId {
     RandomFlurry,
     BoltJolts,
     LootBeams,
+    ReplyHighlight,
+    ReplySigns,
     RoundBolts,
     TacticalAutoAttack,
     TacticalQuickbars,
     TacticalSwapCorners,
     RequireClassTrainer,
+    AbilitiesByLevel,
     AbilityWheel,
     AbilityWheelSlow,
     InvertY,
@@ -434,6 +439,7 @@ pub(crate) enum SliderId {
     WeaponDamage,
     PowerDamage,
     EnemyDamage,
+    CompanionDamage,
     AbilityQueueMs,
     MouseSpeed,
     StickSpeed,
@@ -472,6 +478,7 @@ pub(crate) enum DropdownId {
     GrassQuality,
     SkinNormalStrength,
     CombatStyle,
+    Difficulty,
     ActionPreset,
     QuickCastGround,
     ActionBarStyle,
@@ -483,6 +490,7 @@ pub(crate) enum DropdownId {
     SimPop,
     FxQuality,
     MenuSymbols,
+    MenuWindowRing,
     Custom(String),
 }
 
@@ -570,7 +578,10 @@ impl PrefsEnv<'_, '_> {
             .any(|pad| pad.any_pressed([GamepadButton::South, GamepadButton::East]));
         if let Some(settings) = self.menu_settings.as_mut() {
             let saved = &self.game.menu.gameplay.gamepad_menus;
-            let next = next_menu_settings(saved, needed, held, settings);
+            let mut next = next_menu_settings(saved, needed, held, settings);
+            if let Some(pad) = self.game.mapper.profiles.get(opts::PAD) {
+                next.ring_buttons = pad.ring_buttons();
+            }
             settings.set_if_neq(next);
         }
     }
@@ -1331,9 +1342,9 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
     env.menus.set_above(PREFERENCES_ID, above(&env.state));
     let traits = WindowTraits {
         page: Some(format!("{:?}", env.state.sidebar).into()),
-        own_stick: false,
         has_tabs: true,
         has_pages: true,
+        ..default()
     };
     env.menus.set_traits(PREFERENCES_ID, traits);
 
@@ -1512,11 +1523,14 @@ pub(super) fn get_bool(s: &PreferencesSnapshot, id: &BoolId) -> bool {
         BoolId::RandomFlurry => gp.random_flurry,
         BoolId::BoltJolts => gp.bolt_jolts,
         BoolId::LootBeams => gp.loot_beams,
+        BoolId::ReplyHighlight => gp.reply_highlight,
+        BoolId::ReplySigns => gp.reply_signs,
         BoolId::RoundBolts => gp.round_bolts,
         BoolId::TacticalAutoAttack => gp.tactical_auto_attack,
         BoolId::TacticalQuickbars => gp.tactical_quickbars,
         BoolId::TacticalSwapCorners => gp.tactical_swap_corners,
         BoolId::RequireClassTrainer => s.require_class_trainer,
+        BoolId::AbilitiesByLevel => gp.abilities_by_level,
         BoolId::AbilityWheel => gp.ability_wheel,
         BoolId::AbilityWheelSlow => gp.ability_wheel_slow,
         BoolId::InvertY => s.kb_profile.invert_y,
@@ -1617,11 +1631,14 @@ fn toggle_bool(s: &mut PreferencesSnapshot, id: &BoolId) {
         BoolId::RandomFlurry => s.gameplay.random_flurry = next,
         BoolId::BoltJolts => s.gameplay.bolt_jolts = next,
         BoolId::LootBeams => s.gameplay.loot_beams = next,
+        BoolId::ReplyHighlight => s.gameplay.reply_highlight = next,
+        BoolId::ReplySigns => s.gameplay.reply_signs = next,
         BoolId::RoundBolts => s.gameplay.round_bolts = next,
         BoolId::TacticalAutoAttack => s.gameplay.tactical_auto_attack = next,
         BoolId::TacticalQuickbars => s.gameplay.tactical_quickbars = next,
         BoolId::TacticalSwapCorners => s.gameplay.tactical_swap_corners = next,
         BoolId::RequireClassTrainer => s.require_class_trainer = next,
+        BoolId::AbilitiesByLevel => s.gameplay.abilities_by_level = next,
         BoolId::AbilityWheel => {
             s.gameplay.ability_wheel = next;
             if next {
@@ -1703,7 +1720,10 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
             opts::DISMEMBERMENT_RATE_MAX as f32,
             1.0,
         ),
-        SliderId::WeaponDamage | SliderId::PowerDamage | SliderId::EnemyDamage => (
+        SliderId::WeaponDamage
+        | SliderId::PowerDamage
+        | SliderId::EnemyDamage
+        | SliderId::CompanionDamage => (
             opts::DAMAGE_SHARE_MIN as f32,
             opts::DAMAGE_SHARE_MAX as f32,
             opts::DAMAGE_SHARE_STEP as f32,
@@ -1755,6 +1775,7 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::WeaponDamage => gp.weapon_damage as f32,
         SliderId::PowerDamage => gp.power_damage as f32,
         SliderId::EnemyDamage => gp.enemy_damage as f32,
+        SliderId::CompanionDamage => gp.companion_damage as f32,
         SliderId::AbilityQueueMs => gp.ability_queue_ms as f32,
         SliderId::MouseSpeed => s.kb_profile.mouse_speed,
         SliderId::StickSpeed => s.pad_profile.look_speed,
@@ -1802,7 +1823,8 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         SliderId::DismembermentRate
         | SliderId::WeaponDamage
         | SliderId::PowerDamage
-        | SliderId::EnemyDamage => format!("{}%", val.round() as u32),
+        | SliderId::EnemyDamage
+        | SliderId::CompanionDamage => format!("{}%", val.round() as u32),
         SliderId::AbilityQueueMs => format!("{} ms", val.round() as u32),
         SliderId::ActionShoulderOffset
         | SliderId::ActionVerticalOffset
@@ -1859,6 +1881,7 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         SliderId::WeaponDamage => s.gameplay.weapon_damage = opts::damage_share(v),
         SliderId::PowerDamage => s.gameplay.power_damage = opts::damage_share(v),
         SliderId::EnemyDamage => s.gameplay.enemy_damage = opts::damage_share(v),
+        SliderId::CompanionDamage => s.gameplay.companion_damage = opts::damage_share(v),
         SliderId::AbilityQueueMs => {
             s.gameplay.ability_queue_ms = (((v.round() as u32) + 125) / 250 * 250).min(1000);
         }
@@ -2079,6 +2102,19 @@ pub(super) fn dropdown_options(
                 .map(|c| c.name().to_string())
                 .collect(),
         ),
+        DropdownId::Difficulty => {
+            let now = gp.difficulty();
+            (
+                opts::Difficulty::ALL
+                    .iter()
+                    .position(|d| *d == now)
+                    .unwrap_or(0),
+                opts::Difficulty::ALL
+                    .iter()
+                    .map(|d| d.name().to_string())
+                    .collect(),
+            )
+        }
         DropdownId::ActionPreset => {
             let now = gp.action_preset();
             (
@@ -2172,6 +2208,14 @@ pub(super) fn dropdown_options(
         DropdownId::MenuSymbols => {
             let now = gp.gamepad_menus.symbols;
             let all = opts::PadSymbols::ALL;
+            (
+                all.iter().position(|s| *s == now).unwrap_or(0),
+                all.iter().map(|s| s.name().to_string()).collect(),
+            )
+        }
+        DropdownId::MenuWindowRing => {
+            let now = gp.gamepad_menus.window_ring;
+            let all = opts::WindowRingStyle::ALL;
             (
                 all.iter().position(|s| *s == now).unwrap_or(0),
                 all.iter().map(|s| s.name().to_string()).collect(),
@@ -2283,6 +2327,11 @@ fn select_dropdown(
         }
         // Custom is what the list shows for any other choice of rules. Picking
         // it changes none of them.
+        DropdownId::Difficulty => {
+            if let Some(difficulty) = opts::Difficulty::ALL.get(idx) {
+                s.gameplay.set_difficulty(*difficulty);
+            }
+        }
         DropdownId::ActionPreset => {
             if let Some(preset) = ACTION_PRESETS.get(idx) {
                 s.gameplay.set_action_preset(*preset);
@@ -2331,6 +2380,11 @@ fn select_dropdown(
         DropdownId::MenuSymbols => {
             if let Some(symbols) = opts::PadSymbols::ALL.get(idx) {
                 s.gameplay.gamepad_menus.symbols = *symbols;
+            }
+        }
+        DropdownId::MenuWindowRing => {
+            if let Some(style) = opts::WindowRingStyle::ALL.get(idx) {
+                s.gameplay.gamepad_menus.window_ring = *style;
             }
         }
         DropdownId::Custom(key) => {
@@ -2399,6 +2453,7 @@ mod tests {
                 symbols,
                 swap_a_and_b: true,
                 hint_bar: false,
+                window_ring: opts::WindowRingStyle::HoldAndRelease,
             };
             let expected = MenuFocusSettings {
                 enabled: false,
@@ -2408,6 +2463,8 @@ mod tests {
                 symbols: shown,
                 swap_a_and_b: true,
                 hint_bar: false,
+                window_ring: opts::WindowRingStyle::HoldAndRelease,
+                ..default()
             };
             assert_eq!(menu_focus_settings(&saved), expected);
         }

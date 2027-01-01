@@ -755,6 +755,8 @@ pub struct Talk {
     pub walk: crate::talk::Walk,
     /// The reply the wheel has focused.
     pub selected: usize,
+    /// The node whose reply `selected` the gamepad has lit ([`Talk::lit`]).
+    pub lit_at: Option<i64>,
     /// The conversation's name, and its own voice bank if the install has it.
     pub name: String,
     pub bank: Option<Vec<u8>>,
@@ -941,6 +943,34 @@ impl Talk {
                 || (self.name.clone(), node),
                 |(bank, sound)| (bank.to_string(), sound),
             )
+    }
+
+    /// The reply the gamepad has lit. A takes this one, and none before one is
+    /// lit, so that skipping through the lines does not give an answer.
+    pub fn lit(&self) -> Option<usize> {
+        let here = self.walk.node()?.id;
+        (self.lit_at == Some(here)).then_some(self.selected)
+    }
+
+    /// Lights a reply of the node that is up.
+    pub fn light(&mut self, reply: usize) {
+        self.selected = reply;
+        self.lit_at = self.walk.node().map(|n| n.id);
+    }
+
+    /// Lights the next reply, or the one before for a negative `step`. The
+    /// first time that is the first one, or the last.
+    pub fn light_next(&mut self, step: isize) {
+        let count = self.walk.options_for(&self.class, self.female).len() as isize;
+        if count == 0 || step == 0 {
+            return;
+        }
+        let next = match self.lit() {
+            Some(now) => now as isize + step,
+            None if step > 0 => 0,
+            None => -1,
+        };
+        self.light(next.rem_euclid(count) as usize);
     }
 
     /// Whether the dialogue wheel should be shown right now: on choice nodes,

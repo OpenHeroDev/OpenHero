@@ -952,6 +952,7 @@ pub(super) fn update(
         own_stick: has_preview && !over_list,
         has_tabs: true,
         has_pages: which == Which::Character,
+        ..default()
     };
     menus.set_traits(which, traits);
 

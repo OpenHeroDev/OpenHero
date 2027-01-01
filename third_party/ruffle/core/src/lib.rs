@@ -40,11 +40,14 @@ mod net_connection;
 mod orphan_manager;
 pub mod pixel_bender;
 mod player;
+pub mod reply_wheel;
 mod shared_object;
 pub mod shared_art;
 pub mod socket;
 mod streams;
 pub mod string;
+#[cfg(test)]
+mod swtor_test_movie;
 mod system_properties;
 pub mod tag_utils;
 mod tessellation_cache;

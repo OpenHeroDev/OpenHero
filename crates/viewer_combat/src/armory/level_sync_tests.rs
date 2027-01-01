@@ -168,6 +168,7 @@ impl Run {
             ..Default::default()
         });
         let utilities = game.menu.gameplay.utilities;
+        let by_level = game.menu.gameplay.abilities_by_level;
         let kits = (1..=80)
             .flat_map(|own| [(own, own), (own, own.min(LIMIT)), (own, RAISED)])
             .flat_map(|levels| [HOME, FLASHPOINT].map(|area| (levels, area)))
@@ -180,6 +181,7 @@ impl Run {
                     utilities,
                     None,
                     place,
+                    by_level,
                 );
                 (key, kit.clone())
             })

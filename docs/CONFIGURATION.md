@@ -163,6 +163,18 @@ Effects page. The upscaling options and Dynamic Resolution are on the Graphics p
   loot. The option is on the Interface page of the Addons tab. `gameplay.txt`
   saves it as `loot_beams`, which is 0 or 1.
 
+- **Highlight Reply Text** turns the words of the selected reply in a
+  conversation gold. It is off by default. The lit piece of the reply wheel always
+  shows which reply is selected, with and without this option. The option is on
+  the User Interface page of the Game tab. `gameplay.txt` saves it as
+  `reply_highlight`, which is 0 or 1.
+
+- **Light and Dark Side Signs** shows the sign of the light or the dark side in
+  front of each reply that gives points for that side. The middle of the reply
+  wheel shows the sign of the selected reply. It is on by default. The option is
+  on the User Interface page of the Game tab. `gameplay.txt` saves it as
+  `reply_signs`, which is 0 or 1.
+
 - **Rounded Blaster Bolts** draws each blaster bolt as a round beam. It is on by
   default. SWTOR's standard bolt is one flat strip that spins around its own
   length. OpenHero has a simple bolt of its own, which always faces the camera. It
@@ -197,9 +209,11 @@ range. A value that OpenHero cannot read is ignored, and the default is used.
 | Free Pointer Speed | `gamepad_menu_pointer_speed` | 0.2 to 2 screen heights per second | 0.8 |
 | Button Symbols | `gamepad_menu_symbols` | `automatic`, `xbox`, `playstation`, `nintendo` or `steam_deck` | `automatic` |
 | Show Hint Bar | `gamepad_menu_hints` | 0 or 1 | 1 |
+| Window Ring | `gamepad_menu_ring` | `stay_open` or `hold_and_release` | `stay_open` |
 
 While Use Windows With the Gamepad is off, the gamepad keeps controlling the
-character when a window opens, and holding Start does not open the ring of windows. The Escape menu, Preferences, the defeat window,
+character when a window opens, and the ring of windows does not open. The Escape
+menu, Preferences, the defeat window,
 character select and the character creator still work with a gamepad. A player
 without a mouse can therefore turn the option on again. Swap A and B takes effect
 as soon as neither of the two buttons is down.
@@ -210,6 +224,20 @@ into a text file and names that file in the variable `SteamVirtualGamepadInfo`.
 OpenHero reads the file again within three seconds of a change. Valve does not
 document this file. Without it, OpenHero shows Steam Deck symbols on a Steam Deck
 and Xbox symbols everywhere else.
+
+Window Ring sets what the ring of windows does when the player lets go of the
+button that opened it.
+
+- With Stay Open, letting go opens the window that the player points at. If the
+  player points at none, the ring stays on the screen, and A opens a window.
+- With Hold and Release, letting go always closes the ring. It opens the window that
+  the player points at. It opens nothing if the player went back to the middle.
+
+With Hold and Release, a window stays chosen for 0.25 seconds after the player's
+thumb leaves the stick and the stick springs back. The player can therefore let go
+of the stick and the button together. If the thumb brings the stick back to the
+middle, the choice ends at once. On the D-pad, the direction opposite to the chosen
+window goes back to the middle.
 
 ## OpenHero's own options screen
 

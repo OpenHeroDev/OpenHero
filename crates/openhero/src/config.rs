@@ -259,7 +259,14 @@ pub(crate) fn save_gameplay(g: &mut Game) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(&path, g.menu.gameplay.to_text()) {
+    let mut shared = g.menu.gameplay;
+    // A character's difficulty is kept in their own file. Here it would become
+    // that of every character who has none yet. On character select it is still
+    // the one of whoever was played last.
+    if crate::story::current_toon().is_some() || crate::charselect::active() {
+        shared.set_rules(load_gameplay().rules());
+    }
+    if let Err(e) = std::fs::write(&path, shared.to_text()) {
         g.log
             .push(format!("play settings not saved: {}: {e}", path.display()));
     }

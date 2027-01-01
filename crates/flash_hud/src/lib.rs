@@ -643,6 +643,22 @@ impl MovieHost {
 pub static PREVIEW_IMAGES_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static HUD_FRAMES_DRAWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Where the replies that are up are on the screen, for the host.
+pub(crate) type SharedReplyPlaces = Arc<Mutex<Option<ReplyPlaces>>>;
+pub use ruffle_core::external::ReplyPlaces;
+pub use ruffle_core::reply_wheel::SideSign;
+
+/// The replies of a conversation that the player can choose from now.
+struct Replies {
+    texts: Vec<String>,
+    /// The side that each of them gives points for.
+    sides: Vec<dialog::ForceRewardType>,
+    /// Whether the words of the one that the mouse is on are gold.
+    highlight: bool,
+    /// In how many ticks to look where they are.
+    wait: u8,
+}
+
 /// The interface profile's names of the windows OpenHero draws itself. The
 /// movie keeps them loaded, so the Interface Editor can still move them, but
 /// Ruffle neither draws them nor gives them the mouse.
@@ -990,6 +1006,12 @@ pub struct FlashHud {
     starting_profile: Option<Option<String>>,
     /// Options the host has not taken yet. It outlives a change of root movie.
     layout_changes: LayoutChanges,
+    /// The replies the conversation asks for.
+    replies: Option<Replies>,
+    /// How often they were looked for, and whether the log has the wheel's parts.
+    reply_looks: (u32, bool),
+    /// Where they are, for the host. It outlives a change of root movie.
+    reply_places: SharedReplyPlaces,
     /// The host draws the [`HOST_DRAWN_WINDOWS`], so the movie must not.
     host_draws_windows: bool,
     pending_dialog: Option<(dialog::DialogState, u8)>,
@@ -1383,6 +1405,9 @@ impl FlashHud {
             layout_overrides: Vec::new(),
             starting_profile: None,
             layout_changes: LayoutChanges::default(),
+            replies: None,
+            reply_looks: (0, false),
+            reply_places: SharedReplyPlaces::default(),
             host_draws_windows: false,
             pending_dialog: None,
             gpu_blitter,
@@ -1710,6 +1735,118 @@ impl FlashHud {
             self.tracker_stale = false;
             self.call(MISSION_TRACKER, "updateList", Vec::new());
         }
+        self.look_for_replies();
+        self.dress_replies();
+    }
+
+    /// Follows the replies on the screen, which take a moment to come up and
+    /// may still move while they do.
+    fn look_for_replies(&mut self) {
+        const LOOK_EVERY: u8 = 5;
+        let Some(replies) = &mut self.replies else {
+            return;
+        };
+        if replies.wait > 0 {
+            replies.wait -= 1;
+            return;
+        }
+        replies.wait = LOOK_EVERY;
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+            return;
+        };
+        let texts = &replies.texts;
+        let mut places = player
+            .mutate_with_update_context(|ctx| ruffle_core::external::reply_places(ctx, texts));
+        // The log says once what the wheel is made of when it is not found.
+        self.reply_looks.0 += 1;
+        let round = places.as_ref().is_some_and(|p| p.wheel.is_some());
+        if self.reply_looks.0 == 8 && !round && !std::mem::replace(&mut self.reply_looks.1, true) {
+            let count = texts.len();
+            let parts = player
+                .mutate_with_update_context(|ctx| ruffle_core::reply_wheel::describe(ctx, count));
+            eprintln!(
+                "SWTOR HUD replies: no wheel for {count} replies, {places:?}. It is made of:\n{}",
+                parts.join("\n")
+            );
+        }
+        drop(player);
+        let Ok(mut shared) = self.reply_places.lock() else {
+            return;
+        };
+        if let (Some(places), Some(before)) = (&mut places, &*shared) {
+            places.sign = before.sign;
+        }
+        if *shared != places {
+            // They go on moving by hundredths of a pixel for a while.
+            if shared.is_none()
+                && let Some(places) = &places
+            {
+                eprintln!("SWTOR HUD replies: {places:?}");
+            }
+            *shared = places;
+        }
+    }
+
+    /// Colours the reply that the mouse is on and puts the sign of the light or
+    /// the dark side into the middle of the wheel. It comes after everything that
+    /// lets the movie change the replies, so that no picture shows them without
+    /// this.
+    fn dress_replies(&mut self) {
+        let Some(replies) = &self.replies else {
+            return;
+        };
+        let pieces: Vec<[f32; 3]> = replies.sides.iter().map(|side| side.color()).collect();
+        // Gold stays readable on a dark scene, where red and blue do not.
+        let gold = dialog::ForceRewardType::None.color();
+        let words = replies.highlight.then_some(gold);
+        let Some(mut player) = lock_player_slot(&self.player, &mut self.poison_error) else {
+            return;
+        };
+        let dress = |player: &mut ruffle_core::Player| {
+            let dressed = player.mutate_with_update_context(|ctx| {
+                ruffle_core::reply_wheel::dress_replies(ctx, &pieces, words)
+            });
+            if dressed.changed {
+                player.ask_for_frame();
+            }
+            dressed
+        };
+        let mut dressed = dress(&mut player);
+        // A wheel can come up below a mouse that lies still. The gamepad puts the
+        // mouse on its reply as soon as the words are there, and SWTOR's buttons
+        // do not take it yet then.
+        if dressed.missed && player.mouse_in_stage() {
+            player.look_below_mouse();
+            dressed = dress(&mut player);
+        }
+        drop(player);
+        if let Ok(mut shared) = self.reply_places.lock()
+            && let Some(places) = shared.as_mut()
+        {
+            places.sign = dressed.sign;
+        }
+    }
+
+    /// Takes what is asked for now, and forgets where the replies before were.
+    fn ask_for_replies(&mut self, next: &dialog::DialogState) {
+        let choices = if next.active { &next.choices[..] } else { &[] };
+        let replies = Replies {
+            texts: choices.iter().map(|c| c.text.clone()).collect(),
+            sides: choices.iter().map(|c| c.force_reward).collect(),
+            highlight: next.reply_highlight,
+            wait: 0,
+        };
+        if let Some(now) = &mut self.replies
+            && (&now.texts, &now.sides) == (&replies.texts, &replies.sides)
+        {
+            now.highlight = replies.highlight;
+            return;
+        }
+        self.replies = (!choices.is_empty()).then_some(replies);
+        self.reply_looks.0 = 0;
+        if let Ok(mut shared) = self.reply_places.lock() {
+            *shared = None;
+        }
     }
 
     /// Whether the mission tracker is awake (`m_loaded`). It sleeps while
@@ -1963,6 +2100,10 @@ impl FlashHud {
     /// `ConversationSubtitles`, and `ConversationResponse` movies.
     pub fn apply_dialog(&mut self, prev: &dialog::DialogState, next: &dialog::DialogState) {
         self.bridge.borrow_mut().in_conversation = next.active;
+        self.ask_for_replies(next);
+        if let Some(options) = dialog::sign_options(prev, next) {
+            self.invoke("onChangedGUIOptions", vec![options]);
+        }
         let prev_type = effective_conversation_type(prev);
         let next_type = effective_conversation_type(next);
         if next.active && (!prev.active || prev_type != next_type) {
@@ -2041,6 +2182,8 @@ impl FlashHud {
             || prev.node_id != next.node_id
             || prev.choices != next.choices
             || prev.send_immediately != next.send_immediately
+            // The movie puts the signs in when it writes the replies.
+            || prev.reply_signs != next.reply_signs
         {
             if let Some(args) =
                 dialog::build_choices_args(next.node_id, &next.choices, next.send_immediately)
@@ -2680,6 +2823,7 @@ impl FlashHud {
             _ => {}
         }
         self.mouse_event(input);
+        self.dress_replies();
         // A carried icon let go over the HUD where nothing takes it (a
         // window's background): the drag is cancelled, as dropping it back
         // on its own slot does. Only an icon picked up by this very click

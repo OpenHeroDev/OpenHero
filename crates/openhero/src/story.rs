@@ -2183,6 +2183,7 @@ mod tests {
         game.talk = Some(viewer::Talk {
             walk: viewer::talk::Walk::new(conversation, 1),
             selected: 0,
+            lit_at: None,
             name: "cnv.test.scene".into(),
             bank: None,
             voiced: None,

@@ -116,6 +116,7 @@ pub struct HudThread {
     text_focus: Arc<AtomicBool>,
     /// What the movie has open (`MovieWindows::to_bits`).
     movie_windows: Arc<AtomicU64>,
+    reply_places: crate::SharedReplyPlaces,
     /// The open windows and the parts of the one the host asked about.
     focus: FocusSlots,
     text_release: Mutex<Option<Instant>>,
@@ -339,6 +340,8 @@ impl HudThread {
         let text_focus = Arc::new(AtomicBool::new(false));
         let movie_windows = Arc::new(AtomicU64::new(0));
         let hud_movie_windows = movie_windows.clone();
+        let reply_places = crate::SharedReplyPlaces::default();
+        let hud_reply_places = reply_places.clone();
         let focus = FocusSlots::default();
         let hud_focus = focus.clone();
         let prefs_dock = Arc::new(Mutex::new(crate::PrefsDockState::default()));
@@ -426,6 +429,7 @@ impl HudThread {
                 });
                 match hud {
                     Ok(mut hud) => {
+                        hud.reply_places = hud_reply_places;
                         hud.layout_changes = hud_layout_changes;
                         hud.host_draws_windows = true;
                         run(
@@ -486,6 +490,7 @@ impl HudThread {
             hit_rects,
             text_focus,
             movie_windows,
+            reply_places,
             focus,
             text_release: Mutex::new(None),
             prefs_dock,
@@ -903,6 +908,12 @@ impl HudThread {
     }
 
     /// Latest `PreferencesWindow` dock state (`OpenHero -> Menubar` page + rect).
+    /// Where the replies of the open conversation are on the screen, in the
+    /// HUD's pixels, once they are up.
+    pub fn reply_places(&self) -> Option<crate::ReplyPlaces> {
+        self.reply_places.lock().ok()?.clone()
+    }
+
     pub fn prefs_dock(&self) -> crate::PrefsDockState {
         self.prefs_dock.lock().map(|d| *d).unwrap_or_default()
     }
@@ -1499,9 +1510,11 @@ fn run(
                         Ok(next) => {
                             let overrides = std::mem::take(&mut hud.layout_overrides);
                             let changes = hud.layout_changes.clone();
+                            let reply_places = hud.reply_places.clone();
                             let host_draws = hud.host_draws_windows;
                             hud = next;
                             hud.layout_changes = changes;
+                            hud.reply_places = reply_places;
                             hud.host_draws_windows = host_draws;
                             hud.set_layout_overrides(overrides);
                             root_count = count;
