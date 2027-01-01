@@ -8962,6 +8962,7 @@ pub fn animate_skinned_bodies(
     // Asks that wait (a blow's reaction until the swing lands) count down
     // here, and the ones that are due go to their bodies this frame.
     let asked = pending.due(std::mem::take(&mut asks.0), time.delta_secs());
+    driven::note_block_contacts(&asked);
     // The caster animations the script runner asked for. A body that is not
     // driven this frame drops its own.
     let script_actions = driven::take_script_actions();

@@ -1555,9 +1555,8 @@ fn near_npc_index(g: &Game) -> Option<usize> {
     let reach = talk_reach_squared();
     // The distance goes first, so the units are only looked through for an NPC
     // in reach.
-    let there = |n: &Npc| {
-        apart_squared(n.stands_at(), me.position) <= reach && talks_or_trades(g, n)
-    };
+    let there =
+        |n: &Npc| apart_squared(n.stands_at(), me.position) <= reach && talks_or_trades(g, n);
     // The one the player clicked goes first, when it is in reach.
     if let Some(i) = g.picked_npc
         && g.npcs.get(i).is_some_and(there)
@@ -4759,6 +4758,51 @@ fn ranged_attack(w: &World, ability: AbilityId) -> bool {
         .is_some_and(|d| d.attack == sim::resolve::Attack::Ranged && d.heal.is_none())
 }
 
+/// Whether the clash of this event waits until the weapons meet, which is a
+/// blocked melee blow.
+fn clashes_later(w: &World, e: &Event) -> bool {
+    matches!(*e, Event::Blocked { ability, .. } if w.rules.block && !ranged_attack(w, ability))
+}
+
+/// Plays the clash and the sparks of each blocked melee blow as the weapons meet.
+pub fn show_block_contacts(
+    game: Option<ResMut<Game>>,
+    mut sounds: ResMut<driven::CombatSoundQueue>,
+    mut sparks: ResMut<viewer_bodies::fx::ActionFxQueue>,
+) {
+    let contacts = driven::take_block_contacts();
+    if contacts.is_empty() {
+        return;
+    }
+    let Some(mut game) = game else {
+        return;
+    };
+    for contact in contacts {
+        let Some(pos) = game.world.unit(contact.on).map(|u| to_bevy(u.position)) else {
+            continue;
+        };
+        let cue = if contact.perfect {
+            openhero_state::ActionSoundCue::PerfectBlockChime
+        } else {
+            openhero_state::ActionSoundCue::BlockClash
+        };
+        crate::play_action_cue(cue, pos, &mut sounds);
+        sparks
+            .0
+            .push(viewer_bodies::fx::ActionFxTrigger::BlockSparks {
+                defender: contact.on,
+                attacker: contact.by,
+                perfect: contact.perfect,
+            });
+        if contact.perfect && contact.on == PLAYER {
+            let tuned = viewer::tune::ActionMode::current();
+            game.action_hitstop_secs = tuned.hitstop_ms as f32 / 1000.0;
+            game.action_camera_shake = tuned.hitstop_camera_kick_deg;
+            game.action_camera_shake_phase = 0.0;
+        }
+    }
+}
+
 /// The combat result that the scripts see for a blocked blow. A lightsaber turns a
 /// bolt aside (53), so the scripts send the bolt to the blade, off it again and ask
 /// for the deflection. A shot that another weapon blocks counts as parried (31),
@@ -7234,7 +7278,13 @@ pub fn step(
         });
     driven::asks_from_events_at(&shown_now, now, &mut asks);
     if let Some(mut queue) = action_fx {
-        viewer_bodies::fx::push_action_fx_events(&shown_now, g.world.rules, &mut queue);
+        // The sparks of a blocked melee blow wait for the weapons to meet.
+        let at_once: Vec<Event> = shown_now
+            .iter()
+            .filter(|e| !clashes_later(&g.world, e))
+            .cloned()
+            .collect();
+        viewer_bodies::fx::push_action_fx_events(&at_once, g.world.rules, &mut queue);
     }
     for h in &mut held {
         let mut reactions = driven::Asks::default();
@@ -7294,6 +7344,16 @@ pub fn step(
                         0.55,
                     ));
                 }
+            }
+            Event::Blocked {
+                by, on, perfect, ..
+            } if clashes_later(&g.world, e) && !held.iter().any(|h| h.holds_event(at)) => {
+                // `show_block_contacts` goes on when the swing lands.
+                asks.0.push((
+                    on,
+                    driven::Ask::BlockContact { by, perfect },
+                    driven::Wait::Strike(by),
+                ));
             }
             Event::Blocked {
                 on,
@@ -10461,6 +10521,23 @@ mod action_control_tests {
         assert_eq!(on("npc.test.holo"), None);
         assert_eq!(on("plc.test.console"), Some((PLAYER, PLAYER)));
         assert_eq!(on("player"), Some((PLAYER, PLAYER)));
+    }
+
+    #[test]
+    fn only_a_blocked_melee_blow_clashes_as_the_weapons_meet() {
+        let mut g = game(BLADE);
+        let blocked = |ability| Event::Blocked {
+            by: EntityId(2),
+            on: PLAYER,
+            ability,
+            amount: 1,
+            perfect: false,
+        };
+        g.world.rules.block = true;
+        assert!(clashes_later(&g.world, &blocked(BLADE)));
+        assert!(!clashes_later(&g.world, &blocked(GUN)));
+        g.world.rules.block = false;
+        assert!(!clashes_later(&g.world, &blocked(BLADE)));
     }
 
     #[test]

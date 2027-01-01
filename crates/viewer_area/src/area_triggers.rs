@@ -1548,7 +1548,8 @@ fn spin_up_phases(
                 let near = game.npcs.iter().find(|n| {
                     !n.phased_out
                         && n.record.eq_ignore_ascii_case(&spawner)
-                        && Vec3::from(me).distance(crate::to_bevy(n.stands_at())) <= STAND_IN_REACH_M
+                        && Vec3::from(me).distance(crate::to_bevy(n.stands_at()))
+                            <= STAND_IN_REACH_M
                 });
                 if let Some(n) = near {
                     play = Some((

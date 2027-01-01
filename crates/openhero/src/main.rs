@@ -968,6 +968,10 @@ fn main() {
             .after(sync)
             .in_set(Stage::World),
     )
+    .add_systems(
+        Update,
+        combat_input::show_block_contacts.after(viewer_bodies::animate_skinned_bodies),
+    )
     // The characters and the camera stand where this frame draws them by then.
     .add_systems(
         Update,

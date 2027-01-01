@@ -832,6 +832,9 @@ pub enum Ask {
         ability: play::AbilityId,
         perfect: bool,
     },
+    /// The weapons meet in a blocked melee blow. It makes the clash and the
+    /// sparks ([`take_block_contacts`]) and moves no body.
+    BlockContact { by: EntityId, perfect: bool },
     /// Timed 500 ms Roll Dodge. It follows the dodge rule.
     RollDodge { dir: [i32; 2], duration_secs: f32 },
     /// Quick hilt-shove / pommel bash. It follows the bash rule.
@@ -1129,6 +1132,37 @@ pub fn push_script_action(action: ScriptAction) {
 /// Takes the caster animations asked for since the last call.
 pub fn take_script_actions() -> Vec<ScriptAction> {
     std::mem::take(&mut *SCRIPT_ACTIONS.lock().unwrap())
+}
+
+/// A blocked melee blow whose weapons meet now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockContact {
+    /// Who blocks.
+    pub on: EntityId,
+    /// Who strikes.
+    pub by: EntityId,
+    pub perfect: bool,
+}
+
+/// The blocked blows whose weapons have met since somebody last looked.
+static BLOCK_CONTACTS: std::sync::Mutex<Vec<BlockContact>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes the blocked blows among the asks that are due.
+pub(crate) fn note_block_contacts(asked: &[(EntityId, Ask)]) {
+    let contacts = asked.iter().filter_map(|(on, ask)| match *ask {
+        Ask::BlockContact { by, perfect } => Some(BlockContact {
+            on: *on,
+            by,
+            perfect,
+        }),
+        _ => None,
+    });
+    BLOCK_CONTACTS.lock().unwrap().extend(contacts);
+}
+
+/// Takes the blocked blows whose weapons have met since the last call.
+pub fn take_block_contacts() -> Vec<BlockContact> {
+    std::mem::take(&mut *BLOCK_CONTACTS.lock().unwrap())
 }
 
 /// An action an appearance script asked the target to play: a defence
@@ -1853,6 +1887,39 @@ mod reaction_side_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_perfect_block_answers_the_swing_when_it_lands() {
+        let (on, by) = (EntityId(1), EntityId(2));
+        let events = [
+            sim::Event::Blocked {
+                by,
+                on,
+                ability: play::AbilityId(10),
+                amount: 0,
+                perfect: true,
+            },
+            sim::Event::Staggered {
+                who: by,
+                until: 900,
+            },
+            sim::Event::Staggered {
+                who: on,
+                until: 900,
+            },
+        ];
+        let mut asks = Asks::default();
+        asks_from_events(&events, &mut asks);
+        let wait = |who, of: fn(&Ask) -> bool| {
+            let found = asks.0.iter().find(|(w, ask, _)| *w == who && of(ask));
+            found.expect("the ask").2
+        };
+        let stagger = |ask: &Ask| matches!(ask, Ask::Stagger);
+        assert_eq!(wait(by, stagger), Wait::Strike(by));
+        assert_eq!(wait(on, stagger), Wait::Seconds(0.0));
+        let stop = |ask: &Ask| matches!(ask, Ask::Hitstop(_));
+        assert_eq!(wait(on, stop), Wait::Strike(by));
+    }
 
     #[test]
     fn network_attack_states_play_the_stock_attack() {
@@ -2657,7 +2724,7 @@ impl Driven {
                 Ask::SetStealth(on) => Request::SetStealth(on),
                 // It needs the attacker's side, so `animate_skinned_bodies` gives
                 // it to [`Self::turn_bolt`] or [`Self::block_hit`].
-                Ask::BlockReaction { .. } => return,
+                Ask::BlockReaction { .. } | Ask::BlockContact { .. } => return,
                 Ask::RollDodge { dir, duration_secs } => {
                     let roll_dir = self
                         .roll_dir
@@ -4014,6 +4081,17 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
             perfect_staggered.push(who);
         }
     }
+    // Whoever struck into a Perfect Block finishes the swing and reels when the
+    // weapons meet.
+    let parried: Vec<EntityId> = events
+        .iter()
+        .filter_map(|e| match *e {
+            Event::Blocked {
+                by, perfect: true, ..
+            } => Some(by),
+            _ => None,
+        })
+        .collect();
     for e in events {
         match *e {
             Event::Used { by, ability, .. } => {
@@ -4054,8 +4132,9 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
                 ));
                 if perfect && perfect_staggered.contains(&by) {
                     let hitstop = crate::action_anim::HITSTOP_DURATION_SECS;
-                    asks.0.push((on, Ask::Hitstop(hitstop), NOW));
-                    asks.0.push((by, Ask::Hitstop(hitstop), NOW));
+                    let contact = Wait::Strike(by);
+                    asks.0.push((on, Ask::Hitstop(hitstop), contact));
+                    asks.0.push((by, Ask::Hitstop(hitstop), contact));
                 }
             }
             Event::Defended { by, on, .. } => {
@@ -4123,7 +4202,12 @@ pub fn asks_from_events_at(events: &[sim::Event], now_ms: u64, asks: &mut Asks) 
                 ));
             }
             Event::Staggered { who, .. } => {
-                asks.0.push((who, Ask::Stagger, NOW));
+                let wait = if parried.contains(&who) {
+                    Wait::Strike(who)
+                } else {
+                    NOW
+                };
+                asks.0.push((who, Ask::Stagger, wait));
             }
             Event::Interrupted { who, by, .. } => {
                 asks.0.push((who, Ask::Stop, NOW));
