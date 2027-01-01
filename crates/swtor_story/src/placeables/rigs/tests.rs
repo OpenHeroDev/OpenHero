@@ -227,6 +227,28 @@ fn an_action_leads_to_the_clip_the_rig_rests_in() {
     );
 }
 
+#[test]
+fn a_rig_rests_where_its_movement_ends() {
+    let table = aam::read(
+        b"<aam><inputs><input name=\"State\"><value name=\"Initial\" /><value name=\"Action2\" />\
+          </input></inputs><actions>\
+          <action name=\"SnapToIdle2\"><in name=\"State\" value=\"Action2\" /></action>\
+          <action name=\"Reset\"><in name=\"State\" value=\"Initial\" /></action>\
+          </actions></aam>",
+    )
+    .unwrap();
+    let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let states = list(&["Initial|idle", "Action2|action_2", "Idle2|action_idle_2"]);
+    let clips = list(&["idle", "action_2", "action_idle_2"]);
+    let rest = |pose: &str| resting(pose, &table, &states, &clips);
+    let start = |name: &str| Rest::Clip {
+        name: name.into(),
+        at_end: false,
+    };
+    assert_eq!(rest("snaptoidle2"), start("action_idle_2"));
+    assert_eq!(rest("reset"), start("idle"));
+}
+
 /// A mesh of one triangle that hangs from `Bip01`, and its skeleton, whose
 /// rest pose turns that bone by half a turn.
 fn turned_rig() -> (Model, Model) {
@@ -376,4 +398,26 @@ fn real_rigs_rest_in_the_poses_their_records_ask_for() {
     let (_, model) = closed.as_ref().expect("the door is in sight");
     assert!(model.bounds.min[2] > -0.05, "{:?}", model.bounds);
     assert!(model.bounds.max[2] > 0.1, "{:?}", model.bounds);
+
+    // The Imperial boarding pod. Its hatch is shut until the pod opens.
+    let (meta, pod) =
+        pieces_of("plc.location.flashpoint.imperial.act_one.capital.event.portwing.attack_pod");
+    let hatch = |state: &str| {
+        let shown: Vec<_> = pod
+            .iter()
+            .filter(|(piece, _)| meta.shows_piece(&piece.piece, Some(state)))
+            .collect();
+        assert_eq!(shown.len(), 1, "{state}");
+        let (_, model) = shown[0].1.as_ref().expect("the pod is in sight");
+        let places = model.meshes.iter().flat_map(|mesh| &mesh.vertices);
+        places.map(|v| v.position).collect::<Vec<_>>()
+    };
+    let (crashed, open) = (hatch("Crash"), hatch("Open"));
+    assert_eq!(crashed.len(), open.len());
+    let moved = crashed
+        .iter()
+        .zip(&open)
+        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| (a - b).abs() > 0.01))
+        .count();
+    assert!(moved > 0, "nothing about the pod opens");
 }

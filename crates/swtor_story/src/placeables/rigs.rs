@@ -224,8 +224,19 @@ fn resting(pose: &str, table: &ActionTable, states: &[String], clips: &[String])
             node.eq_ignore_ascii_case(value).then_some(())?;
             clip(rest.rsplit('|').next()?)
         });
+        // `Action2|action_2` is the way to that pose, and `action_idle_2` is
+        // the pose.
+        let settled = |name: String| {
+            let way = letters(&name);
+            let pose = clips.iter().find(|c| {
+                let c = letters(c);
+                !way.contains("idle") && c.contains("idle") && c.replacen("idle", "", 1) == way
+            });
+            pose.cloned().unwrap_or(name)
+        };
         let by_name = |wanted: &str| clips.iter().find(|c| core(c) == wanted).cloned();
         by_node
+            .map(settled)
             .or_else(|| by_name(&wanted))
             .or_else(|| by_name(&format!("{}idlespun", wanted.strip_suffix("back")?)))
             .map(start)
@@ -489,9 +500,18 @@ impl Rigs {
                 None => model.materials.push(name.to_string()),
             }
         }
+        // The title of some specifications leaves out the end of the skeleton's
+        // name. The file of their model names the skeleton in full.
+        let of_model = || {
+            let model = fmt_swtor::charspec::parse_dyc_spec(&bytes(&spec.dyc_path()?)?);
+            let name = model.skeleton?.to_ascii_lowercase();
+            let name = name.trim_end_matches(".gr2");
+            bytes(&format!("/resources/art/dynamic/spec/{name}.gr2"))
+        };
         let skeleton = spec
             .skeleton_path()
             .and_then(|path| bytes(&path))
+            .or_else(of_model)
             .and_then(|b| gr2::read(&b).ok());
         let folder = install_path(&spec.anim_folder_path().unwrap_or_default());
         let table = spec
