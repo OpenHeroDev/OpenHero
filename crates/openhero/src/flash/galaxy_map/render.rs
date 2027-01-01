@@ -215,7 +215,6 @@ fn present(
                 // Just above the Flash HUD and below the viewer's own windows.
                 GlobalZIndex(-1),
                 ZIndex(-1),
-                Pickable::IGNORE,
             ));
             held.node = Some(node.id());
         }

@@ -292,13 +292,15 @@ pub(super) fn tooltip_markup(text: &str) -> String {
 }
 
 /// Writes a label into the text box clip `holder`. The side of the text that
-/// stands at the clip's position is `align`. Returns the width of the text.
+/// stands at the clip's position is `align`, and `above` is the share of the
+/// text's height that lies above that position. Returns the width of the text.
 pub(super) fn write_label(
     scene: &mut Scene,
     holder: ClipId,
     text: &str,
     size: f32,
     align: Align,
+    above: f32,
 ) -> f32 {
     let Some(field) = scene.find(holder, "loc_textBox") else {
         return 0.0;
@@ -322,7 +324,8 @@ pub(super) fn write_label(
         Align::Right => -content.look.width,
     };
     scene.stage.set_field(field, content);
-    scene.stage.set_position(field, Vec2::new(x, 0.0));
+    let y = -above * text_size.y;
+    scene.stage.set_position(field, Vec2::new(x, y));
     text_size.x
 }
 

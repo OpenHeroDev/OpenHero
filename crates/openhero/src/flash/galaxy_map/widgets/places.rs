@@ -263,7 +263,8 @@ impl PlaceButton {
         place.callout = scene.find(clip, "mc_calloutMC");
         scene.stop_at(clip, "mc_calloutMC", Frame::Number(u16::from(side)));
         if let Some(label) = place.label(scene) {
-            place.label_width = write_label(scene, label, name, LABEL_SIZE, label_side(side));
+            let (align, above) = (label_side(side), label_above(side));
+            place.label_width = write_label(scene, label, name, LABEL_SIZE, align, above);
         }
         place
     }
@@ -322,6 +323,17 @@ fn label_side(callout: u8) -> Align {
         1..=3 => Align::Right,
         4..=6 => Align::Left,
         _ => Align::Center,
+    }
+}
+
+/// How much of a label lies above its line's end, as a share of its height. A
+/// label over the button stands on the line, one beside it has the line at its
+/// middle, and one under it hangs from the line.
+fn label_above(callout: u8) -> f32 {
+    match callout {
+        1 | 4 | 7 => 1.0,
+        2 | 5 => 0.5,
+        _ => 0.0,
     }
 }
 

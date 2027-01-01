@@ -936,7 +936,8 @@ fn travel_script(world: &World, scripts: &[(u64, u64)]) -> Option<String> {
     let class = class_record(world)?;
     let (_, script) = scripts.iter().find(|(c, _)| *c == class)?;
     let catalog = &world.get_resource::<viewer::SharedCatalog>()?.0;
-    catalog.name_by_id(&install(world)?, *script)
+    let install = install(world)?;
+    catalog.name_by_id(&install, *script)
 }
 
 /// Takes the player to their ship, from anywhere but the ship. In SWTOR this
@@ -1672,6 +1673,88 @@ mod tests {
     /// Follows real planets from the game's table to the window's contents,
     /// for characters of both sides, new and with every mission done, then
     /// runs the real window on them. Does nothing without an install.
+    /// Draws the map at several screen sizes into the folder that
+    /// `GALAXY_MAP_SHOTS` names, to compare them with SWTOR by eye. It needs the
+    /// game and a graphics driver. `GALAXY_MAP_SIZE`, such as `3840x2160`, draws
+    /// only that size.
+    #[test]
+    #[ignore = "draws pictures to look at"]
+    fn draws_the_map_at_every_screen_size() {
+        let (Some(root), Ok(dir)) = (tor_vfs::Install::find(), std::env::var("GALAXY_MAP_SHOTS"))
+        else {
+            eprintln!("skipping: no SWTOR install or no GALAXY_MAP_SHOTS");
+            return;
+        };
+        let only = std::env::var("GALAXY_MAP_SIZE").ok();
+        let install = Arc::new(tor_vfs::Install::open(&root).expect("open the install"));
+        let catalog = Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install));
+        let map = Arc::new(GalaxyMap::load(&install, &catalog).expect("the galaxy map"));
+        // Every place shows, as for a character far into the story.
+        let chart = Chart::new(map.clone(), |_| true, |_| true);
+        let zone = |name: &str| {
+            let place = map.planets.iter().find(|p| p.name == name).expect(name);
+            (place.area, place.zones[0].area)
+        };
+        let who = Traveller {
+            here: Some(zone("Coruscant").1),
+            credits: 1_000_000,
+            ship: "jedi",
+            ..ona()
+        };
+        let data = Arc::new(chart.data(&who, &[]));
+        for (w, h) in [
+            (1280, 720),
+            (1280, 800),
+            (1600, 1200),
+            (1920, 1080),
+            (2560, 1440),
+            (3440, 1440),
+            (3840, 2160),
+        ] {
+            if only
+                .as_ref()
+                .is_some_and(|only| *only != format!("{w}x{h}"))
+            {
+                continue;
+            }
+            let size = UVec2::new(w, h);
+            let (mut window, library) =
+                window_and_movies_for_tests(install.clone(), size.as_vec2()).expect("the window");
+            window.set_data(data.clone());
+            let save = |window: &mut GalaxyWindow, name: &str| {
+                let started = Instant::now();
+                let list = window.draw();
+                eprintln!(
+                    "{w}x{h} {name}: {} steps in {:.2?}",
+                    list.ops.len(),
+                    started.elapsed()
+                );
+                let started = Instant::now();
+                window.tick(1000.0 / 30.0);
+                eprintln!("  a tick in {:.2?}", started.elapsed());
+                let rgba = draw_to_pixels(library.clone(), list, size);
+                image::save_buffer(
+                    format!("{dir}/{w}x{h}-{name}.png"),
+                    &rgba,
+                    w,
+                    h,
+                    image::ColorType::Rgba8,
+                )
+                .expect("saved");
+            };
+            run_for_tests(&mut window, 3.0);
+            save(&mut window, "galaxy");
+            let middle = size.as_vec2() * 0.5;
+            window.input(MapInput::Move(middle));
+            window.input(MapInput::Wheel(middle, 2.0));
+            run_for_tests(&mut window, 5.0);
+            save(&mut window, "zoomed");
+            window.open_at(zone("Tython").0);
+            run_for_tests(&mut window, 4.0);
+            save(&mut window, "planet");
+        }
+    }
+
     #[test]
     fn traces_real_planets_to_the_real_window() {
         let Some(root) = tor_vfs::Install::find() else {

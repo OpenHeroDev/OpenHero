@@ -1788,7 +1788,9 @@ mod tests {
 
     #[test]
     fn parts_of_a_notch_add_up() {
+        use super::whole_notches;
         use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+        use bevy::math::Vec2;
         let scroll = |unit, y| AccumulatedMouseScroll {
             unit,
             delta: Vec2::new(0.0, y),

@@ -219,14 +219,17 @@ fn look_of(def: &FieldDef, filters: Option<&[Filter]>) -> TextLook {
     TextLook {
         size: def.size,
         colour: def.colour,
-        bold: def.bold,
+        // In a field with markup, only the markup makes letters bold or spaces
+        // them out. A script that writes plain words into it gets neither, as
+        // the headings and the buttons of SWTOR's map show.
+        bold: def.bold && !def.html,
         align: match def.align {
             swf::TextAlign::Center => Align::Center,
             swf::TextAlign::Right => Align::Right,
             swf::TextAlign::Left | swf::TextAlign::Justify => Align::Left,
         },
         leading: def.leading,
-        letter_spacing: def.letter_spacing,
+        letter_spacing: if def.html { 0.0 } else { def.letter_spacing },
         indent: def.indent,
         margins: def.margins,
         multiline: def.multiline,
