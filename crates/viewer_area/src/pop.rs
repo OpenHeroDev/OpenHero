@@ -676,6 +676,7 @@ fn spawn_built_npc(built: BuiltPopNpc, world: &mut PopWorld, pop_area: &mut SimP
             owner_wait_secs: 0.0,
             owner_arrived: false,
             owner_overdue_fired: false,
+            face: None,
         },
         NpcLocomotion::default(),
     ));

@@ -261,6 +261,10 @@ pub struct NpcPatrol {
     pub owner_wait_secs: f32,
     pub owner_arrived: bool,
     pub owner_overdue_fired: bool,
+    /// The way the NPC turns once the route is done. One with such a way goes
+    /// to the exact spot, as a group's places can be little more than a metre
+    /// apart.
+    pub face: Option<Quat>,
 }
 
 impl NpcPatrol {
@@ -306,6 +310,7 @@ impl NpcPatrol {
             owner_wait_secs: 0.0,
             owner_arrived: false,
             owner_overdue_fired: false,
+            face: None,
         }
     }
 
@@ -342,6 +347,7 @@ impl NpcPatrol {
             owner_wait_secs: 0.0,
             owner_arrived: false,
             owner_overdue_fired: false,
+            face: None,
         }
     }
 
@@ -556,6 +562,16 @@ pub fn step_npc_patrols(
             || patrol.waypoints.is_empty()
         {
             loco.moving = false;
+            if patrol.finished
+                && let Some(face) = patrol.face
+            {
+                let turn = 1.0 - (-dt * 10.0).exp();
+                transform.rotation = transform.rotation.slerp(face, turn);
+                if transform.rotation.angle_between(face) < 0.02 {
+                    transform.rotation = face;
+                    patrol.face = None;
+                }
+            }
             continue;
         }
         let current_pos = area_to_bevy(patrol.motion.feet);
@@ -638,7 +654,12 @@ pub fn step_npc_patrols(
             other != entity
                 && (other_pos.x - goal.x).powi(2) + (other_pos.z - goal.z).powi(2) < 1.2 * 1.2
         });
-        let arrive_dist = if goal_occupied { 1.4 } else { 0.8 };
+        let player_at_goal = (origin.x - goal.x).hypot(origin.z - goal.z) < 1.2;
+        let arrive_dist = match (patrol.face.is_some(), goal_occupied) {
+            (true, _) if !player_at_goal => 0.1,
+            (true, _) | (false, true) => 1.4,
+            (false, false) => 0.8,
+        };
         if dist <= arrive_dist {
             let pause_secs = wp.pause_secs;
             let wp_script = patrol
@@ -706,8 +727,11 @@ pub fn step_npc_patrols(
                 }
             }
         };
+        // The others of a group stand close to one's own spot, so nobody gives
+        // way to them on the last steps to it.
+        let at_own_spot = patrol.face.is_some() && dist < 2.5;
         for &(other, other_pos) in positions.iter() {
-            if other != entity && (other_pos.y - current_pos.y).abs() < 2.0 {
+            if !at_own_spot && other != entity && (other_pos.y - current_pos.y).abs() < 2.0 {
                 check_avoid(&mut avoid, other_pos);
             }
         }
