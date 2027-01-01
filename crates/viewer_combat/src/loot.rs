@@ -28,9 +28,9 @@
 //! such as `0x4954_f10c_7137_33c2` on hundreds of mobs) whose tables the
 //! install does not hold, so each body is rolled once, at death, from the
 //! install's random gear and junk items by the foe's level, rank and kind
-//! (its record's blueprint). Its credits are received when its loot window
-//! opens (SWTOR's window says "Received:" with the amount); its items go to
-//! the bag when taken, and stay on the body when the bag is full.
+//! (its record's blueprint). The loot window shows the credits as an item, as
+//! SWTOR has one for them. The player gets them when they take it. The other
+//! items go to the bag when taken, and stay on the body when the bag is full.
 
 use std::collections::{HashMap, HashSet};
 
@@ -164,7 +164,7 @@ pub struct LootRollOutcome {
 pub struct CorpseLoot {
     /// Each corpse or chest holding items, with what it still holds.
     pub corpses: HashMap<EntityId, Vec<Held>>,
-    /// Each corpse's or chest's credits, until its loot window opens.
+    /// Each corpse's or chest's credits, until the player takes them.
     pub credits: HashMap<EntityId, u32>,
     /// Synthetic `EntityId -> interactable.id` mapping for placeable loot chests.
     pub chests: HashMap<EntityId, u64>,

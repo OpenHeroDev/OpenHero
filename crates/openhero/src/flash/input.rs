@@ -471,7 +471,7 @@ pub(super) fn toggle_mission_log(o: &mut Overlay) {
 }
 
 /// Whether the movie has this window open. It says so with a short delay.
-fn movie_shows(o: &Overlay, id: &str) -> bool {
+pub(super) fn movie_shows(o: &Overlay, id: &str) -> bool {
     o.thread.open_windows().iter().any(|w| w.id == id)
 }
 

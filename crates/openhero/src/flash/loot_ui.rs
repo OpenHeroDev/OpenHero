@@ -10,6 +10,13 @@
 //! `cmdUseItem(id, shift, alt)`, TAKE ALL `cmdLootTakeAll()`, and the window
 //! closing (its X, Escape, or our `showLootWindow(false)`) `cmdCloseLootWindow()`.
 //!
+//! Credits are an item of the window like any other. SWTOR has an item record
+//! for them ([`CREDITS_RECORD`]), and its window needs at least one item,
+//! because it works out its own size from its items. The credits have the first
+//! row, and their amount is the item's count. `setGiftBoxMoney` is not used for
+//! them. It writes "Received:" and an amount below the items, and by its name
+//! that is for gift boxes.
+//!
 //! The MISSION ITEMS tab is `MissionInventoryPanel`, whose data
 //! (`MissionInventoryData`, an `InventoryData`) takes `onChangedInventoryQuestSlot`
 //! as the bag takes `onChangedInventorySlot`: the slot counted from 1 and an
@@ -24,6 +31,7 @@ use bevy::prelude::*;
 use flash_hud::Value;
 use flash_hud::panels::{ItemEntry, item_slot_tuple};
 use play::EntityId;
+use swtor_world::currencies::CREDITS_RECORD;
 
 use super::Overlay;
 use super::inventory_ui::{PlayerInventory, item_from_record};
@@ -40,6 +48,14 @@ const SETTLE_SECS: f32 = 3.0;
 const TAB_RESEND_SECS: f32 = 0.4;
 /// The chat colour of loot lines.
 const LOOT_CHAT_COLOUR: u32 = 0x66CCFF;
+/// The quality that SWTOR's interface has for currencies
+/// (`ITM_QUALITY_CURRENCY`).
+const QUALITY_CURRENCY: u32 = 9;
+/// What the movie calls the loot window in its list of open windows.
+const MOVIE_WINDOW: &str = "LootWindow";
+/// How long an open loot window keeps the gamepad and the mouse while it is not
+/// on the screen, in seconds. The movie needs a moment to load it every time.
+const UNSEEN_LIMIT_SECS: f32 = 1.0;
 
 /// A loot window slot's item id: kept apart from the bag's ids.
 fn loot_item_id(corpse: EntityId, slot: usize) -> u32 {
@@ -70,12 +86,71 @@ fn slot_args(slot: u8, id: u32, info: &ItemInfo, count: u32) -> Vec<Value> {
     item_slot_tuple(slot, &mission_entry(id, info, count)).to_vec()
 }
 
+/// The entry of the credits. Their name, picture and quality are those of
+/// SWTOR's item for them, when the install has it.
+fn credits_entry(id: u32, item: Option<ItemEntry>, credits: u32) -> ItemEntry {
+    let item = item.unwrap_or_default();
+    // An item without a name has the last part of its record for one.
+    let unnamed = item.name.is_empty() || CREDITS_RECORD.ends_with(&item.name);
+    ItemEntry {
+        id,
+        name: if unnamed { "Credits".into() } else { item.name },
+        icon: item.icon,
+        quality: if item.quality == 0 {
+            QUALITY_CURRENCY
+        } else {
+            item.quality
+        },
+        stack_count: credits,
+        owner_id: super::PLAYER_ID as u32,
+        ..Default::default()
+    }
+}
+
+/// One row of the loot window.
+#[derive(Clone)]
+enum Row {
+    /// An item, and the body or chest that holds it.
+    Item(EntityId, Held),
+    /// All the credits, and the bodies or the chest that hold them.
+    Credits { amount: u32, from: Vec<EntityId> },
+}
+
 /// What the loot window shows.
 #[derive(Default)]
 pub(super) struct Window {
     corpse: Option<EntityId>,
-    /// Each slot's source corpse and item (by slot), emptied as it is taken.
-    slots: Vec<Option<(EntityId, Held)>>,
+    /// The rows, by slot. A row is emptied when it is taken.
+    slots: Vec<Option<Row>>,
+    /// For how many seconds the window has been open without being on the
+    /// screen.
+    unseen_for: f32,
+}
+
+impl Window {
+    /// Whether the window is open for the gamepad and the mouse. `shown` says
+    /// whether the movie has it on the screen now, and `seconds` is the time
+    /// since the last call. A window that nobody can see is left out after
+    /// [`UNSEEN_LIMIT_SECS`], and it counts again once it shows.
+    fn is_usable(&mut self, shown: bool, seconds: f32) -> bool {
+        if self.corpse.is_none() {
+            return false;
+        }
+        let was_usable = self.unseen_for < UNSEEN_LIMIT_SECS;
+        if shown {
+            self.unseen_for = 0.0;
+        } else {
+            // One long frame says nothing about the movie.
+            self.unseen_for += seconds.min(0.1);
+        }
+        let usable = self.unseen_for < UNSEEN_LIMIT_SECS;
+        if was_usable && !usable {
+            warn!(
+                "loot window: it is open, but SWTOR's interface does not show it. The game has the gamepad until it does."
+            );
+        }
+        usable
+    }
 }
 
 /// The loot window's and the MISSION ITEMS tab's state between frames.
@@ -144,6 +219,36 @@ fn chat(o: &Overlay, text: String) {
     );
 }
 
+/// Gives the player the credits of these bodies, or of a chest, and says in the
+/// chat how many there were.
+fn receive_credits(
+    o: &Overlay,
+    g: &mut crate::Game,
+    loot: &mut CorpseLoot,
+    taxis: Option<&mut crate::taxi::Taxis>,
+    from: &[EntityId],
+) {
+    let mut credits = 0u32;
+    for &body in from {
+        credits = credits.saturating_add(crate::loot::take_credits(g, loot, body));
+        crate::loot::settle(g, loot, body);
+    }
+    if credits == 0 {
+        return;
+    }
+    if let Some(t) = taxis {
+        t.set_credits(t.credits() + i64::from(credits));
+    }
+    chat(o, received_credits(credits));
+}
+
+/// The chat line for credits the player took.
+fn received_credits(credits: u32) -> String {
+    let amount = crate::taxi::credits_text(i64::from(credits));
+    let unit = if credits == 1 { "credit" } else { "credits" };
+    format!("Received: {amount} {unit}")
+}
+
 /// Opens, fills and answers the loot window, and keeps the MISSION ITEMS tab
 /// up to date.
 #[allow(clippy::too_many_arguments)]
@@ -160,7 +265,7 @@ pub(super) fn sync(
     mut state: Local<State>,
 ) {
     let Some(mut o) = overlay else { return };
-    o.loot_open = state.window.corpse.is_some();
+    o.loot_open = false;
     let (Some(install), Some(catalog)) = (install, catalog) else {
         return;
     };
@@ -173,19 +278,21 @@ pub(super) fn sync(
             .clone()
     };
     let gear = &mut state.gear;
-    let mut entry = |held: &Held, id: u32, info: &mut dyn FnMut(u64) -> ItemInfo| -> ItemEntry {
-        match held {
-            Held::Mission(d) => mission_entry(id, &info(d.item), 1),
-            Held::Item(record) => {
-                let mut e = gear
-                    .entry(record.clone())
-                    .or_insert_with(|| item_from_record(&install.0, &catalog.0, record))
-                    .clone()
-                    .unwrap_or_else(|| ItemEntry {
-                        name: record.rsplit('.').next().unwrap_or(record).to_string(),
-                        quality: QUALITY_CHEAP,
-                        ..Default::default()
-                    });
+    let mut entry = |row: &Row, id: u32, info: &mut dyn FnMut(u64) -> ItemInfo| -> ItemEntry {
+        let mut read = |record: &str| {
+            gear.entry(record.to_string())
+                .or_insert_with(|| item_from_record(&install.0, &catalog.0, record))
+                .clone()
+        };
+        match row {
+            Row::Credits { amount, .. } => credits_entry(id, read(CREDITS_RECORD), *amount),
+            Row::Item(_, Held::Mission(d)) => mission_entry(id, &info(d.item), 1),
+            Row::Item(_, Held::Item(record)) => {
+                let mut e = read(record).unwrap_or_else(|| ItemEntry {
+                    name: record.rsplit('.').next().unwrap_or(record).to_string(),
+                    quality: QUALITY_CHEAP,
+                    ..Default::default()
+                });
                 // Junk names no quality: grey.
                 if e.quality == 0 {
                     e.quality = QUALITY_CHEAP;
@@ -244,10 +351,22 @@ pub(super) fn sync(
             _ => continue,
         };
         for slot in wanted {
-            let Some((source_corpse, held)) = window.slots[slot].clone() else {
+            let Some(row) = window.slots[slot].clone() else {
                 continue;
             };
-            let item = entry(&held, loot_item_id(corpse, slot), &mut info);
+            let item = entry(&row, loot_item_id(corpse, slot), &mut info);
+            let (source_corpse, held) = match row {
+                Row::Item(body, held) => (body, held),
+                Row::Credits { from, .. } => {
+                    receive_credits(&o, g, &mut loot, taxis.as_deref_mut(), &from);
+                    window.slots[slot] = None;
+                    o.thread.invoke(
+                        "onChangedLootSlot",
+                        vec![Value::Number(slot as f64), Value::Null],
+                    );
+                    continue;
+                }
+            };
             if let Held::Item(record) = &held {
                 if !crate::loot::put_in_bag(&mut inventory, &install.0, &catalog.0, record) {
                     if inventory.first_free().is_some() {
@@ -306,34 +425,37 @@ pub(super) fn sync(
     }
 
     // A right-click on a corpse in reach opens it (aggregating nearby
-    // corpses via Area Loot); its credits are received as it opens.
+    // corpses via Area Loot).
     if let Some(corpse) = request {
-        let (targets, held, _) =
+        let (targets, held, credits) =
             crate::loot::collect_area_loot(g, &loot, corpse, crate::loot::AREA_LOOT_RADIUS_M);
-        let mut credits = 0u32;
-        for &target in &targets {
-            credits = credits.saturating_add(crate::loot::take_credits(g, &mut loot, target));
+        let items = held.len();
+        let mut rows = Vec::with_capacity(items + 1);
+        if credits > 0 {
+            let mut from = targets;
+            from.retain(|body| loot.credits.contains_key(body));
+            rows.push(Row::Credits {
+                amount: credits,
+                from,
+            });
         }
-        if credits > 0
-            && let Some(t) = taxis.as_deref_mut()
-        {
-            t.set_credits(t.credits() + i64::from(credits));
-        }
-        if !held.is_empty() || credits > 0 {
+        rows.extend(held.into_iter().map(|(body, held)| Row::Item(body, held)));
+        if !rows.is_empty() {
             let name = loot_target_name(g, &loot, corpse);
             let before = window.slots.len();
             o.thread
                 .invoke("setLootName", vec![Value::String(name.clone())]);
             o.loot_window_items.clear();
-            for (slot, (source_corpse, h)) in held.iter().enumerate() {
+            for (slot, row) in rows.iter().enumerate() {
                 let id = loot_item_id(corpse, slot);
-                let item = entry(h, id, &mut info);
-                if g.world
-                    .units
-                    .iter()
-                    .filter(|u| u.party != 0 && u.alive())
-                    .count()
-                    > 1
+                let item = entry(row, id, &mut info);
+                if let Row::Item(source_corpse, h) = row
+                    && g.world
+                        .units
+                        .iter()
+                        .filter(|u| u.party != 0 && u.alive())
+                        .count()
+                        > 1
                     && crate::loot::requires_group_roll(&loot, 2, h)
                 {
                     let participants = vec![(crate::PLAYER, "Player".into())];
@@ -346,21 +468,22 @@ pub(super) fn sync(
                         g.world.now,
                     );
                 }
-                o.thread.set_item(item.clone());
                 let mut args = item_slot_tuple(slot as u8, &item).to_vec();
                 args[0] = Value::Number(slot as f64);
+                // For an item with a count, the tooltip says how many fit into
+                // one slot of the bag. Credits do not go into the bag.
+                o.thread.set_item(ItemEntry {
+                    stack_count: 1,
+                    ..item
+                });
                 o.thread.invoke("onChangedLootSlot", args);
                 o.loot_window_items.push(id);
             }
-            for slot in held.len()..before {
+            for slot in rows.len()..before {
                 o.thread.invoke(
                     "onChangedLootSlot",
                     vec![Value::Number(slot as f64), Value::Null],
                 );
-            }
-            if credits > 0 {
-                o.thread
-                    .invoke("setGiftBoxMoney", vec![Value::Number(f64::from(credits))]);
             }
             o.thread.invoke(
                 "showLootWindow",
@@ -369,17 +492,12 @@ pub(super) fn sync(
                     Value::Bool(loot.loot_mode == crate::loot::LootMode::MasterLooter),
                 ],
             );
-            info!(
-                "loot window: {name}, {} item(s), {credits} credits",
-                held.len()
-            );
+            info!("loot window: {name}, {items} item(s), {credits} credits");
             *window = Window {
                 corpse: Some(corpse),
-                slots: held.into_iter().map(Some).collect(),
+                slots: rows.into_iter().map(Some).collect(),
+                ..Default::default()
             };
-            for target in targets {
-                crate::loot::settle(g, &mut loot, target);
-            }
         }
     }
 
@@ -394,6 +512,8 @@ pub(super) fn sync(
         *window = Window::default();
         o.loot_window_items.clear();
     }
+    let shown = super::input::movie_shows(&o, MOVIE_WINDOW);
+    o.loot_open = window.is_usable(shown, time.delta_secs());
 
     // The MISSION ITEMS tab.
     if !o.shown {
@@ -450,6 +570,186 @@ pub(super) fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BODY: EntityId = EntityId(900);
+
+    fn junk() -> Held {
+        Held::Item("itm.loot.global.junk.npctribal.level_002".into())
+    }
+
+    /// A game in which the player has just opened a dead enemy at their feet.
+    /// The body holds 25 credits and `items`.
+    fn opened_body(tag: &str, items: Vec<Held>) -> App {
+        let dir = std::env::temp_dir().join(format!("openhero_loot_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = tor_vfs::Install::open(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut g = crate::new_game(false);
+        let feet = g.world.unit(crate::PLAYER).unwrap().position;
+        let mut foe = sim::Unit::new(BODY, 100, feet, true);
+        foe.hp = 0;
+        g.world.units.push(foe);
+        g.corpse_loot.insert(BODY, None);
+        g.loot_request = Some(BODY);
+        let mut loot = CorpseLoot::default();
+        loot.credits.insert(BODY, 25);
+        if !items.is_empty() {
+            loot.corpses.insert(BODY, items);
+        }
+
+        let mut app = App::new();
+        app.insert_resource(Overlay::fresh(
+            flash_hud::HudThread::start(|| Err("headless".into()), 64, 64),
+            Handle::default(),
+            None,
+            (64, 64),
+            1.0,
+        ))
+        .insert_resource(g)
+        .insert_resource(loot)
+        .insert_resource(crate::QuestIndex {
+            missions: Some(swtor_world::quests::Missions::from_list(vec![])),
+            ..Default::default()
+        })
+        .insert_resource(viewer::SharedInstall(install.into()))
+        .insert_resource(viewer::SharedCatalog(Default::default()))
+        .insert_resource(crate::taxi::Taxis::default())
+        .init_resource::<PlayerInventory>()
+        .init_resource::<Time>()
+        .add_systems(Update, sync);
+        app.update();
+        app
+    }
+
+    /// Whether the loot window has the gamepad.
+    fn window_open(app: &App) -> bool {
+        app.world().resource::<Overlay>().loot_open
+    }
+
+    /// What the movie says when the player uses the window.
+    fn say(app: &mut App, command: &str, id: Option<u32>) {
+        let mut o = app.world_mut().resource_mut::<Overlay>();
+        o.loot_commands.push((command.into(), id));
+        app.update();
+    }
+
+    fn rows(app: &App) -> Vec<u32> {
+        app.world().resource::<Overlay>().loot_window_items.clone()
+    }
+
+    fn credits(app: &App) -> i64 {
+        app.world().resource::<crate::taxi::Taxis>().credits()
+    }
+
+    fn holds_anything(app: &App) -> bool {
+        crate::loot::holds_anything(app.world().resource::<CorpseLoot>(), BODY)
+    }
+
+    #[test]
+    fn a_body_s_credits_are_an_item_to_take() {
+        for (tag, command) in [("click", "take"), ("all", "cmdLootTakeAll")] {
+            let mut app = opened_body(tag, vec![]);
+            let before = credits(&app);
+            assert!(window_open(&app));
+            let [row] = rows(&app)[..] else {
+                panic!("the credits are the only row");
+            };
+            say(&mut app, command, (command == "take").then_some(row));
+            assert_eq!(credits(&app), before + 25);
+            // The window has nothing more to take, so the game has the
+            // gamepad again at once.
+            assert!(!window_open(&app));
+            assert!(!holds_anything(&app));
+            assert!(app.world().resource::<crate::Game>().corpse_loot[&BODY].is_some());
+        }
+    }
+
+    #[test]
+    fn the_window_stays_open_until_all_of_it_is_taken() {
+        let mut app = opened_body("both", vec![junk()]);
+        let before = credits(&app);
+        let [first, second] = rows(&app)[..] else {
+            panic!("the credits and the item have a row each");
+        };
+        assert_ne!(first, second);
+        say(&mut app, "take", Some(first));
+        assert_eq!(credits(&app), before + 25);
+        assert!(window_open(&app) && holds_anything(&app));
+    }
+
+    #[test]
+    fn what_is_not_taken_stays_on_the_body() {
+        let mut app = opened_body("closed", vec![junk()]);
+        let before = credits(&app);
+        say(&mut app, "cmdCloseLootWindow", None);
+        assert!(!window_open(&app));
+        assert_eq!(credits(&app), before);
+        let loot = app.world().resource::<CorpseLoot>();
+        assert_eq!(loot.credits[&BODY], 25);
+        assert_eq!(loot.corpses[&BODY], [junk()]);
+        assert!(app.world().resource::<crate::Game>().corpse_loot[&BODY].is_none());
+    }
+
+    #[test]
+    fn a_window_that_nobody_can_see_gives_the_gamepad_back() {
+        // No movie runs here, so none shows the window.
+        let mut app = opened_body("unseen", vec![]);
+        let mut wait = |seconds: f32| {
+            for _ in 0..(seconds / 0.05).round() as u32 {
+                let step = std::time::Duration::from_millis(50);
+                app.world_mut().resource_mut::<Time>().advance_by(step);
+                app.update();
+            }
+            window_open(&app)
+        };
+        assert!(wait(0.5), "the movie may still be loading it");
+        assert!(!wait(0.6));
+        // The credits wait on the body for another look.
+        assert!(holds_anything(&app));
+    }
+
+    #[test]
+    fn a_window_that_comes_up_late_has_the_gamepad_again() {
+        let mut window = Window {
+            corpse: Some(BODY),
+            ..Default::default()
+        };
+        // One long frame is not enough.
+        assert!(window.is_usable(false, 5.0));
+        while window.is_usable(false, 0.05) {}
+        assert!(window.is_usable(true, 0.05));
+        assert!(window.is_usable(false, 0.05));
+        assert!(!Window::default().is_usable(true, 0.05));
+    }
+
+    #[test]
+    fn the_credits_look_like_swtor_s_item_for_them() {
+        let swtor_s = ItemEntry {
+            name: "Credits".into(),
+            icon: "credit_chip".into(),
+            quality: 2,
+            ..Default::default()
+        };
+        let row = credits_entry(7, Some(swtor_s), 1_250);
+        assert_eq!((row.id, row.stack_count), (7, 1_250));
+        assert_eq!((row.icon.as_str(), row.quality), ("credit_chip", 2));
+        // Without that item, or without its name.
+        let nameless = ItemEntry {
+            name: "cash_drop".into(),
+            ..Default::default()
+        };
+        for item in [None, Some(nameless)] {
+            let row = credits_entry(7, item, 25);
+            assert_eq!((row.name.as_str(), row.quality), ("Credits", 9));
+        }
+    }
+
+    #[test]
+    fn the_chat_says_how_many_credits_a_body_had() {
+        assert_eq!(received_credits(1), "Received: 1 credit");
+        assert_eq!(received_credits(1_250), "Received: 1,250 credits");
+    }
 
     #[test]
     fn loot_and_mission_item_ids_stay_out_of_the_bag_s() {
