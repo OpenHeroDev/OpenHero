@@ -1625,7 +1625,8 @@ struct Waiting {
 }
 
 /// How long a gamepad button has to be down for a hold ([`Source::PadHold`]),
-/// in seconds. A shorter press is a tap.
+/// in seconds, until the player chooses a shorter time. A shorter press is a
+/// tap.
 pub const HOLD_SECONDS: f32 = 0.35;
 
 /// Trigger travel that counts as held for chords.
@@ -1682,16 +1683,16 @@ impl Mapper {
 
     /// Counts `seconds` of real time for the gamepad buttons that wait for a
     /// tap or a hold. The game's clock would be wrong, because the ability
-    /// wheel slows it. After [`HOLD_SECONDS`] a button starts the action of its
-    /// hold, which goes on until the button is let go. Call it each frame after
-    /// the presses and releases, before [`Mapper::finish`].
-    pub fn pass_hold_time(&mut self, seconds: f32) {
+    /// wheel slows it. After `hold_time` seconds a button starts the action of
+    /// its hold, which goes on until the button is let go. Call it each frame
+    /// after the presses and releases, before [`Mapper::finish`].
+    pub fn pass_hold_time(&mut self, seconds: f32, hold_time: f32) {
         for button in &mut self.waiting {
             if !std::mem::take(&mut button.fresh) {
                 button.held += seconds;
             }
         }
-        for button in self.waiting.extract_if(.., |b| b.held >= HOLD_SECONDS) {
+        for button in self.waiting.extract_if(.., |b| b.held >= hold_time) {
             start(
                 &mut self.active,
                 &mut self.frame,
@@ -3042,7 +3043,7 @@ mod tests {
         ] {
             let mut m = Mapper::new(vec![Profile::keyboard_mouse(), ring_on_start(p)]);
             let step = |m: &mut Mapper, seconds: f32| {
-                m.pass_hold_time(seconds);
+                m.pass_hold_time(seconds, HOLD_SECONDS);
                 m.finish(0.016).pressed
             };
             // The time before the press does not count, however long it was.
@@ -3081,7 +3082,7 @@ mod tests {
 
     /// One frame after `seconds` of real time.
     fn after(m: &mut Mapper, seconds: f32) -> Frame {
-        m.pass_hold_time(seconds);
+        m.pass_hold_time(seconds, HOLD_SECONDS);
         m.finish(0.016)
     }
 

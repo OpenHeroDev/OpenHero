@@ -254,7 +254,8 @@ pub fn read_input(
     }
     // The menu button's hold goes by the real clock. The ability wheel can
     // slow the game's, and a tactical pause stops it.
-    g.mapper.pass_hold_time(real.delta_secs());
+    g.mapper
+        .pass_hold_time(real.delta_secs(), g.menu.gameplay.gamepad_menus.hold_time);
     let axis =
         |a: KeyCode, b: KeyCode| keys.pressed(b) as i32 as f32 - keys.pressed(a) as i32 as f32;
     // The strafe and turn keys are bindings. The action style's defaults have

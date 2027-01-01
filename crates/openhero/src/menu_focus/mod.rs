@@ -195,6 +195,9 @@ pub(crate) struct MenuFocusSettings {
     /// bindings ([`input::Profile::ring_buttons`]).
     pub ring_buttons: Vec<RingButton>,
     pub window_ring: WindowRingStyle,
+    /// How long a button is held until it does what its hold is bound to, in
+    /// seconds.
+    pub hold_time: f32,
 }
 
 impl MenuFocusSettings {
@@ -218,6 +221,7 @@ impl Default for MenuFocusSettings {
             hint_bar: true,
             conversation_hints: true,
             window_ring: WindowRingStyle::StayOpen,
+            hold_time: input::HOLD_SECONDS,
             ring_buttons: vec![RingButton {
                 button: PadButton::Start,
                 when: Modifiers::NONE,

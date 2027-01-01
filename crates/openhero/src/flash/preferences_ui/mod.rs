@@ -150,6 +150,7 @@ pub(crate) fn menu_focus_settings(saved: &opts::GamepadMenus) -> MenuFocusSettin
         hint_bar: saved.hint_bar,
         conversation_hints: saved.conversation_hints,
         window_ring: saved.window_ring,
+        hold_time: saved.hold_time,
         ..default()
     }
 }
@@ -493,6 +494,7 @@ pub(crate) enum SliderId {
     SubtitleBackground,
     FxLimit,
     MenuRepeatDelay,
+    ButtonHoldTime,
     MenuRepeatSpeed,
     MenuPointerSpeed,
     Custom(String),
@@ -1835,6 +1837,7 @@ pub(super) fn slider_spec(s: &PreferencesSnapshot, id: &SliderId) -> (f32, f32, 
         SliderId::SubtitleBackground => (0.0, 0.8, 0.05),
         SliderId::FxLimit => (5.0, 50.0, 1.0),
         SliderId::MenuRepeatDelay => (opts::MENU_REPEAT_DELAY.0, opts::MENU_REPEAT_DELAY.1, 0.05),
+        SliderId::ButtonHoldTime => (opts::BUTTON_HOLD_TIME.0, opts::BUTTON_HOLD_TIME.1, 0.01),
         SliderId::MenuRepeatSpeed => (opts::MENU_REPEAT_SPEED.0, opts::MENU_REPEAT_SPEED.1, 1.0),
         SliderId::MenuPointerSpeed => (opts::MENU_POINTER_SPEED.0, opts::MENU_POINTER_SPEED.1, 0.1),
         SliderId::Custom(key) => {
@@ -1886,6 +1889,7 @@ pub(super) fn get_slider(s: &PreferencesSnapshot, id: &SliderId) -> f32 {
         SliderId::SubtitleBackground => s.subtitle.background,
         SliderId::FxLimit => gp.fx_limit as f32,
         SliderId::MenuRepeatDelay => gp.gamepad_menus.repeat_delay,
+        SliderId::ButtonHoldTime => gp.gamepad_menus.hold_time,
         SliderId::MenuRepeatSpeed => gp.gamepad_menus.repeat_speed,
         SliderId::MenuPointerSpeed => gp.gamepad_menus.free_pointer_speed,
         SliderId::Custom(key) => match s.custom_values.get(key) {
@@ -1936,6 +1940,7 @@ pub(super) fn format_slider(id: &SliderId, val: f32) -> String {
         SliderId::SubtitleBackground => format!("{}%", (val * 100.0).round() as i32),
         SliderId::FxLimit => format!("{}", val.round() as i32),
         SliderId::MenuRepeatDelay => format!("{val:.2} seconds"),
+        SliderId::ButtonHoldTime => format!("{} ms", (val * 1000.0).round() as i32),
         SliderId::MenuRepeatSpeed => format!("{} per second", val.round() as i32),
         _ => format!("{val:.2}"),
     }
@@ -2007,6 +2012,9 @@ fn set_slider(s: &mut PreferencesSnapshot, id: &SliderId, val: f32) {
         SliderId::FxLimit => s.gameplay.fx_limit = (v.round() as i32).clamp(5, 50),
         SliderId::MenuRepeatDelay => {
             s.gameplay.gamepad_menus.repeat_delay = opts::menu_number(v, opts::MENU_REPEAT_DELAY);
+        }
+        SliderId::ButtonHoldTime => {
+            s.gameplay.gamepad_menus.hold_time = opts::menu_number(v, opts::BUTTON_HOLD_TIME);
         }
         SliderId::MenuRepeatSpeed => {
             s.gameplay.gamepad_menus.repeat_speed =
@@ -2596,6 +2604,7 @@ mod tests {
             let saved = opts::GamepadMenus {
                 enabled: false,
                 repeat_delay: 0.5,
+                hold_time: 0.2,
                 repeat_speed: 20.0,
                 free_pointer_speed: 1.5,
                 symbols,
@@ -2607,6 +2616,7 @@ mod tests {
             let expected = MenuFocusSettings {
                 enabled: false,
                 repeat_delay: 0.5,
+                hold_time: 0.2,
                 repeat_speed: 20.0,
                 free_pointer_speed: 1.5,
                 symbols: shown,

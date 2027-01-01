@@ -68,6 +68,10 @@ second. The game then asks whether you mean a hold or a press. A button for an a
 that lasts while you hold it, such as Attack, Block or Sprint, has no room for a second
 action.
 
+Button Hold Time, on the Gamepad page of the Addons tab in Preferences, sets how
+long you hold a button until its hold starts. You can choose 150 to 350 milliseconds. It
+is 350 at first. A shorter press counts as a tap.
+
 **Hiding the HUD.** Alt+Z hides the whole HUD, including nameplates, the
 crosshair and mission markers. Press it again to show the HUD. While the HUD is
 hidden, it comes back by itself for as long as a window, a menu, the chat box or
@@ -410,7 +414,7 @@ symbols of the gamepad you use.
 - **The button of the ring.** The ring of windows can open with another button. Choose
   it in the row Window Ring under Menus & Windows, on the Key Bindings tab in
   Preferences. If the button already does something, it still does that when you tap
-  it, and the ring opens when you hold it for a third of a second. If it does nothing
+  it, and the ring opens when you hold it for the Button Hold Time. If it does nothing
   yet, the ring opens as soon as you press it. A button for an action that you hold,
   such as Attack, Block or Sprint, loses that action. While a window is open, only
   Start, Select and a click of the left stick can open the ring, because the other
@@ -554,7 +558,8 @@ first:
 - **Menubar:** which icons the menu bar shows, and in what order.
 - **Gamepad:** how fast the stick turns the camera, its dead zone, and how windows
   work with a gamepad. You can set the repeat speed of the D-pad, the speed of the
-  free pointer, the button symbols and the hint bar.
+  free pointer, the button symbols and the hint bar. Button Hold Time sets how long
+  you hold a button until its hold starts.
   You can choose what the ring of windows does when you let go of its button. You can
   also swap A and B, or turn the feature off.
 

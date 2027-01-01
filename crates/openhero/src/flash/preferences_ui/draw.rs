@@ -2328,6 +2328,23 @@ fn build_gamepad_menus(
             },
         );
     });
+    section_card(parent, ctx, "HELD BUTTONS", |card| {
+        described(
+            card,
+            ctx,
+            "This is how long you hold a gamepad button until its hold starts, such as the ability wheel or the ring of windows. A shorter press counts as a tap.",
+            |cell| {
+                draw_slider(
+                    cell,
+                    ctx,
+                    snap,
+                    "Button Hold Time",
+                    SliderId::ButtonHoldTime,
+                    true,
+                );
+            },
+        );
+    });
     section_card(parent, ctx, "D-PAD AND POINTER", |card| {
         control_row(card, ctx, |r| {
             for (label, id, text) in [

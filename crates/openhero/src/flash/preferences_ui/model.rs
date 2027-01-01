@@ -2810,6 +2810,7 @@ mod tests {
             }
             for (id, up, lowest, highest, text) in [
                 (SliderId::MenuRepeatDelay, 0.35, 0.1, 1.0, "1.00 seconds"),
+                (SliderId::ButtonHoldTime, 0.35, 0.15, 0.35, "350 ms"),
                 (SliderId::MenuRepeatSpeed, 11.0, 2.0, 30.0, "30 per second"),
                 (SliderId::MenuPointerSpeed, 0.9, 0.2, 2.0, "200%"),
             ] {
