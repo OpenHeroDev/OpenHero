@@ -127,6 +127,32 @@ fn mesh_budget() -> usize {
     })
 }
 
+/// The most that one frame hands back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Piece {
+    image_bytes: usize,
+    /// Images and meshes together.
+    bytes: usize,
+    meshes: usize,
+}
+
+impl Piece {
+    /// Nobody sees a long frame behind a loading screen. Every frame also takes
+    /// its time for everything else in it, so the same work is done sooner in
+    /// a few large pieces than in many small ones.
+    fn at(pace: Pace) -> Self {
+        let (bytes, meshes) = match pace {
+            Pace::Play | Pace::Hurry => (byte_budget(), mesh_budget()),
+            Pace::Loading => (3 * byte_budget(), 4 * mesh_budget()),
+        };
+        Self {
+            image_bytes: pace.frame_bytes(),
+            bytes,
+            meshes,
+        }
+    }
+}
+
 fn mesh_bytes(mesh: &Mesh) -> usize {
     mesh.get_vertex_buffer_size() + mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len)
 }
@@ -247,6 +273,7 @@ pub fn drain_staged(
     reveal: Option<ResMut<crate::area_stream::RevealArea>>,
     drawn: Res<viewer::drawn::DrawnFrames>,
     mut drawers: Query<&mut Mesh3d>,
+    loading: Query<(), With<openhero_state::LoadingScreen>>,
 ) {
     if !staged.worn.is_empty() {
         hand_back_worn(&mut staged, &mut images, play_budget());
@@ -266,18 +293,20 @@ pub fn drain_staged(
         }
     }
     staged.frames += 1;
-    let budget = byte_budget();
-    let mesh_budget = mesh_budget();
-    let image_budget = image_budget();
+    let most = Piece::at(if loading.is_empty() {
+        Pace::Play
+    } else {
+        Pace::Loading
+    });
     let mut bytes = 0usize;
     // Images first: the materials that use them wait for every texture. An
     // image that would take the frame past its budget waits for the next
     // one, so a large one (a terrain layer array, ~40 MB) goes on its own.
-    while bytes < image_budget {
+    while bytes < most.image_bytes {
         let fits = staged
             .images
             .front()
-            .is_some_and(|(_, _, size)| bytes == 0 || bytes + size <= image_budget);
+            .is_some_and(|(_, _, size)| bytes == 0 || bytes + size <= most.image_bytes);
         if !fits {
             break;
         }
@@ -289,7 +318,7 @@ pub fn drain_staged(
         let _ = images.insert(id, image);
     }
     let mut count = 0usize;
-    while bytes < budget && count < mesh_budget {
+    while bytes < most.bytes && count < most.meshes {
         let Some((id, mesh, size)) = staged.meshes.pop_front() else {
             break;
         };
@@ -995,6 +1024,50 @@ mod tests {
                 .push_back((id, worn_texture(64), WORN_QUEUE_BYTES));
             self.worn_bytes = WORN_QUEUE_BYTES;
         }
+    }
+
+    #[test]
+    fn a_frame_behind_a_loading_screen_hands_back_more() {
+        const MB: usize = 1024 * 1024;
+        // What the first frame hands back of 100 images with one MB each and of
+        // 2,000 meshes, whose sizes are only written beside them.
+        let first_frame = |loading: bool, mesh_bytes: usize| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Image>()
+                .init_asset::<Mesh>()
+                .init_resource::<viewer::drawn::DrawnFrames>()
+                .add_systems(Update, drain_staged);
+            if loading {
+                app.world_mut().spawn(openhero_state::LoadingScreen);
+            }
+            let images = app.world().resource::<Assets<Image>>();
+            let images: Vec<Handle<Image>> = (0..100).map(|_| images.reserve_handle()).collect();
+            let meshes = app.world().resource::<Assets<Mesh>>();
+            let meshes: Vec<Handle<Mesh>> = (0..2_000).map(|_| meshes.reserve_handle()).collect();
+            app.insert_resource(StagedUploads {
+                images: images
+                    .iter()
+                    .map(|image| (image.id(), worn_texture(4), MB))
+                    .collect(),
+                meshes: meshes
+                    .iter()
+                    .map(|mesh| (mesh.id(), Mesh::from(Cuboid::default()), mesh_bytes))
+                    .collect(),
+                ..default()
+            });
+            app.update();
+            (
+                app.world().resource::<Assets<Image>>().len(),
+                app.world().resource::<Assets<Mesh>>().len(),
+            )
+        };
+        // Small meshes are counted, and large ones fill what the images leave
+        // of the bytes.
+        assert_eq!(first_frame(false, 1), (8, 300));
+        assert_eq!(first_frame(false, MB), (8, 24 - 8));
+        assert_eq!(first_frame(true, 1), (32, 1_200));
+        assert_eq!(first_frame(true, MB), (32, 72 - 32));
     }
 
     #[test]

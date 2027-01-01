@@ -9944,11 +9944,12 @@ impl Turn {
 
     /// How many workers may read looks at the same time when this person's
     /// look is next. Nobody misses a hidden person, so those are read one
-    /// after the other.
-    fn workers(self) -> usize {
-        match self {
-            Self::Awaited | Self::InSight => 3,
-            Self::Hidden => 1,
+    /// after the other. So are people whom a loading screen does not wait
+    /// for, because the same threads load what it does wait for.
+    fn workers(self, pace: Pace) -> usize {
+        match (self, pace) {
+            (Self::Awaited, _) | (Self::InSight, Pace::Play | Pace::Hurry) => 3,
+            (Self::InSight, Pace::Loading) | (Self::Hidden, _) => 1,
         }
     }
 }
@@ -10022,11 +10023,15 @@ pub fn stream_area_npcs(
     }
     // By their turn, and the nearest first.
     ready_indices.sort_by(|a, b| a.2.cmp(&b.2).then(a.1.total_cmp(&b.1)));
-    // One a frame: with its look read on a worker, dressing an NPC still
-    // costs 30-50 ms (its meshes, images and handles), so two a frame
-    // doubled the hitch.
-    const MAX_PER_FRAME: usize = 1;
-    const BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
+    // One a frame in play: with its look read on a worker, dressing an NPC
+    // still costs 30-50 ms (its meshes, images and handles), so two a frame
+    // doubled the hitch. Nobody sees a hitch behind a loading screen, and
+    // every frame takes its time for everything else as well.
+    let (pace, most, budget) = if loading.is_empty() {
+        (Pace::Play, 1, std::time::Duration::from_millis(6))
+    } else {
+        (Pace::Loading, 8, std::time::Duration::from_millis(40))
+    };
     let started = std::time::Instant::now();
     let mut to_remove: Vec<usize> = Vec::new();
     let mut fallback_aliases = std::collections::HashMap::new();
@@ -10094,7 +10099,7 @@ pub fn stream_area_npcs(
         for (idx, _, turn) in ready_indices.iter().take(8) {
             let spawner = &list[*idx];
             let key = spawner_look_key(spawner);
-            if reading.contains_key(&key) || reading.len() >= turn.workers() {
+            if reading.contains_key(&key) || reading.len() >= turn.workers(pace) {
                 continue;
             }
             if let Some(existing) = read.get(&key) {
@@ -10117,7 +10122,7 @@ pub fn stream_area_npcs(
                 let names = shared_clip_names.clone();
                 reading.insert(
                     key,
-                    bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                    pace.spawn(async move {
                         if look_clone.prefetched_models.is_empty() {
                             viewer_bodies::prefetch_look_models(&install, &mut look_clone);
                         }
@@ -10168,7 +10173,7 @@ pub fn stream_area_npcs(
                 .clone();
             reading.insert(
                 key,
-                bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                pace.spawn(async move {
                     let mut look = viewer_bodies::read_area_look(&install, &catalog, &spawner);
                     if let Ok(ref mut l) = look {
                         viewer_bodies::prefetch_look_models(&install, l);
@@ -10244,8 +10249,8 @@ pub fn stream_area_npcs(
     // then.
     let mut uploads = uploads.filter(|_| loading.is_empty());
     let queue_full = uploads.as_ref().is_some_and(|u| u.worn_queue_is_full());
-    for (idx, _) in ready_indices.into_iter().take(8) {
-        if to_remove.len() >= MAX_PER_FRAME || queue_full {
+    for (idx, ..) in ready_indices.into_iter().take(8) {
+        if to_remove.len() >= most || queue_full {
             break;
         }
         let spawner = &list[idx];
@@ -10394,7 +10399,7 @@ pub fn stream_area_npcs(
             }
         }
         to_remove.push(idx);
-        if started.elapsed() >= BUDGET {
+        if started.elapsed() >= budget {
             break;
         }
     }
@@ -12612,9 +12617,10 @@ mod m4_tests {
         };
         let set = make_test_anim_set_for_stream(make_test_skeleton_for_stream());
 
-        // One frame of the streamer, with the loading screen up or not, and
-        // with the queue of textures full or empty.
-        let dress = |loading: bool, full: bool| {
+        // One frame of the streamer for some people who look alike, with the
+        // loading screen up or not, and with the queue of textures full or
+        // empty.
+        let dress = |count: usize, loading: bool, full: bool| {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, AssetPlugin::default()))
                 .init_asset::<Mesh>()
@@ -12634,18 +12640,25 @@ mod m4_tests {
             app.insert_resource(uploads);
             let mut pending = PendingAreaNpcs::new(install.clone(), Default::default(), 65.0);
             pending.sets = [("bmn".to_string(), Some(set.clone()))].into();
-            pending.pending = vec![spawner.clone()];
-            let key = spawner_look_key(&spawner);
-            pending.read.insert(key.clone(), Ok(look.clone()));
-            pending.prepared.insert(
-                key,
-                Some(viewer_bodies::prepare_npc_geometry_with_set(
-                    &install,
-                    &look,
-                    set.clone(),
-                    &Default::default(),
-                )),
-            );
+            for n in 0..count {
+                let person = Spawner {
+                    fqn: format!("{}_{n}", spawner.fqn),
+                    position: [n as f32, 0.0, -5.0],
+                    ..spawner.clone()
+                };
+                let key = spawner_look_key(&person);
+                pending.read.insert(key.clone(), Ok(look.clone()));
+                pending.prepared.insert(
+                    key,
+                    Some(viewer_bodies::prepare_npc_geometry_with_set(
+                        &install,
+                        &look,
+                        set.clone(),
+                        &Default::default(),
+                    )),
+                );
+                pending.pending.push(person);
+            }
             app.insert_resource(pending);
             app.add_systems(Update, stream_area_npcs);
             app.update();
@@ -12660,12 +12673,12 @@ mod m4_tests {
         };
         let images = |app: &App| app.world().resource::<Assets<Image>>().len();
 
-        let mut app = dress(true, false);
+        let mut app = dress(1, true, false);
         assert_eq!(people(&mut app), 1);
         let made = images(&app);
         assert!(made > 0, "the coat has a texture");
 
-        let mut app = dress(false, false);
+        let mut app = dress(1, false, false);
         assert_eq!(people(&mut app), 1, "the person is there at once");
         assert_eq!(images(&app), 0, "the renderer gets the texture later");
         assert!(
@@ -12679,7 +12692,7 @@ mod m4_tests {
         assert_eq!(images(&app), made);
 
         // With many textures still on their way, the next person waits.
-        let mut app = dress(false, true);
+        let mut app = dress(1, false, true);
         assert_eq!(people(&mut app), 0);
         app.add_systems(
             Update,
@@ -12688,6 +12701,17 @@ mod m4_tests {
         app.update();
         app.update();
         assert_eq!(people(&mut app), 1, "dressed once the queue has room");
+
+        // In play, one person is dressed in a frame. Behind a loading screen,
+        // nobody sees that a frame takes longer. A test machine that is busy
+        // can use up the time for one frame with the first person, so there
+        // are a few attempts.
+        let left = |loading: bool| {
+            let app = dress(3, loading, false);
+            app.world().resource::<PendingAreaNpcs>().pending.len()
+        };
+        assert_eq!(left(false), 2);
+        assert!((0..5).any(|_| left(true) == 0));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

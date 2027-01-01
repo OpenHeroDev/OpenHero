@@ -43,7 +43,7 @@ impl Pace {
         Duration::from_micros(match self {
             Self::Play => 450,
             Self::Hurry => 2_000,
-            Self::Loading => 8_000,
+            Self::Loading => 20_000,
         })
     }
 
@@ -53,7 +53,7 @@ impl Pace {
         let play = crate::uploads::image_budget();
         match self {
             Self::Play | Self::Hurry => play,
-            Self::Loading => 3 * play,
+            Self::Loading => 4 * play,
         }
     }
 
