@@ -8557,7 +8557,7 @@ pub fn sync(
         }
     }
     update_body_yaw(g, dt);
-    let feet = walk.feet(&g.world).unwrap_or(Vec3::ZERO);
+    let feet = walk.seen_feet(&g.world).unwrap_or(Vec3::ZERO);
     // A conversation films itself from its cutscene director's camera shot
     // (or the older stage fallback when no director shot exists), and the
     // player's camera takes over again when it closes.
@@ -8582,6 +8582,11 @@ pub fn sync(
     // In first person the world's camera no longer draws the player, but
     // the character sheet's preview and the portrait still do.
     (openhero_state::hooks().set_player_first_person)(first_person);
+    // Where the picture has a unit that is not the player.
+    let seen = |u: &sim::Unit| {
+        let walks = walk.seen_foe(u.id);
+        walks.unwrap_or_else(|| to_bevy(u.position))
+    };
     for (entity, body, tint, mut t, mut vis, animated, skinned, area_npc) in &mut bodies {
         let Some(u) = g.world.unit(body.0) else {
             continue;
@@ -8607,10 +8612,8 @@ pub fn sync(
                     .player_pose
                     .map_or(feet, |pose| Vec3::from(pose.position))
             }
-        } else if let Some(fw) = walk.foes.get(&u.id) {
-            area_to_bevy(fw.motion.feet)
         } else {
-            to_bevy(u.position)
+            seen(u)
         };
         t.translation = at + Vec3::Y * lift;
         if u.id == PLAYER {
@@ -8624,7 +8627,7 @@ pub fn sync(
         } else if let Some(goal) = u.target.and_then(|t| g.world.unit(t))
             && u.alive()
         {
-            let to = |p: [i32; 3]| p.map(|v| v as f32);
+            let goal_at = if goal.id == PLAYER { feet } else { seen(goal) };
             // A dressed body faces +Z at rest, as the player's does.
             let turn = if skinned.is_some() {
                 std::f32::consts::PI
@@ -8632,7 +8635,7 @@ pub fn sync(
                 0.0
             };
             t.rotation = Quat::from_rotation_y(
-                -targeting::face_yaw(to(u.position), to(goal.position)) + turn,
+                -targeting::face_yaw(viewer::from_bevy(at), viewer::from_bevy(goal_at)) + turn,
             );
         } else if u.alive()
             && let Some(yaw) = walk.foes.get(&u.id).and_then(|fw| fw.facing_yaw)
@@ -8743,7 +8746,7 @@ pub fn sync(
     if let Ok((mut t, mut vis)) = marker.single_mut() {
         match target {
             Some(u) => {
-                t.translation = to_bevy(u.position) + Vec3::Y * 0.03;
+                t.translation = seen(u) + Vec3::Y * 0.03;
                 if *vis != Visibility::Visible {
                     *vis = Visibility::Visible;
                 }

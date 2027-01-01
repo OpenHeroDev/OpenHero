@@ -1101,6 +1101,7 @@ fn main() {
             .run_if(not(resource_exists::<Picking>)),
     )
     .add_systems(FixedUpdate, elevators::hold_still.before(step))
+    .add_plugins(viewer::state::draw_between_steps)
     .add_systems(
         FixedUpdate,
         (

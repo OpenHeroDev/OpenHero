@@ -1608,6 +1608,7 @@ pub(crate) fn fly(
 pub(crate) fn speeder(
     mut commands: Commands,
     ride: Option<ResMut<TaxiRide>>,
+    (game, walk): (Res<Game>, Option<Res<viewer::Walk>>),
     area: Option<ResMut<viewer::AreaMaterials>>,
     mut builder: Option<ResMut<viewer_bodies::TestBodyBuilder>>,
     mut gestures: ResMut<viewer_bodies::GestureCache>,
@@ -1687,7 +1688,12 @@ pub(crate) fn speeder(
         return;
     }
     let turn = ride.turn;
-    let model_at = ride.at;
+    // The passenger goes with it, and the picture shows both for the same
+    // moment.
+    let passenger = walk.and_then(|walk| walk.seen_feet(&game.world));
+    let model_at = passenger
+        .filter(|feet| feet.distance(ride.at) < 2.0)
+        .unwrap_or(ride.at);
     if let Some(e) = ride.speeder {
         if let Ok(mut t) = places.get_mut(e) {
             t.translation = model_at;
