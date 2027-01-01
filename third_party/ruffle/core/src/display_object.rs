@@ -1,5 +1,6 @@
 use crate::avm1::{
-    ActivationIdentifier as Avm1ActivationIdentifier, Object as Avm1Object, Value as Avm1Value,
+    ActivationIdentifier as Avm1ActivationIdentifier, Avm1, Object as Avm1Object,
+    Value as Avm1Value,
 };
 use crate::avm2::{
     Activation as Avm2Activation, Avm2, Error as Avm2Error, LoaderInfoObject,
@@ -2948,6 +2949,7 @@ pub trait TDisplayObject<'gc>:
         Avm1TextFieldBinding::unregister_bindings(self.into(), context);
 
         self.set_avm1_removed(true);
+        Avm1::note_removed_part(context, self.into());
     }
 
     fn avm1_text_field_bindings(&self) -> Option<Ref<'_, [Avm1TextFieldBinding<'gc>]>> {

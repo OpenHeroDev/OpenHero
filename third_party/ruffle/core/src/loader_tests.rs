@@ -807,3 +807,167 @@ fn a_window_emptied_by_its_close_button_leaves_memory() {
         "{left:?} of {OPENED} are left"
     );
 }
+
+/// A window with the text field `field` and the variable `who`, which is the
+/// name of its file. Something outside of the window remembers a part of it.
+/// That is what `by` says.
+fn remembered_window(by: &str) -> Vec<u8> {
+    let this = || vec![text("this"), Action::GetVariable];
+    let who = code(&[text("who"), Action::GetVariable, Action::Return]);
+    let keep = |what| call("_root.kept", "push", what, 1);
+    let interval = |mut args: Vec<_>, count| {
+        args.extend([number(count), text("setInterval"), Action::CallFunction]);
+        args
+    };
+    let mut script = set("this", "who", vec![text(by)]);
+    let size = [10, 10, 0, 0, 1].map(number).to_vec();
+    let field = [size, vec![text("field")]].concat();
+    script.extend(call("this", "createTextField", field, 6));
+    script.extend(match by {
+        "variable" => keep([this(), vec![text("field"), Action::GetMember]].concat()),
+        "function" => keep(vec![function(None, &who)]),
+        "timer" => interval(vec![number(60_000), function(None, &who)], 2),
+        "method" => interval([vec![number(60_000), text("tick")], this()].concat(), 3),
+        _ => Vec::new(),
+    });
+    movie(&[Tag::DoAction(&code(&script)), Tag::ShowFrame])
+}
+
+/// A root with the list `kept` and the variable `who`, for
+/// [`remembered_window`]. `_root.ask()` puts the answer of the first function
+/// in the list into `_root.answer`.
+fn remembering_root(executor: &NullExecutor) -> Arc<Mutex<Player>> {
+    let ask = [
+        vec![text("_root"), Action::GetVariable, text("answer")],
+        vec![number(0), text("_root.kept"), Action::GetVariable],
+        vec![number(0), Action::CallMethod, Action::SetMember],
+    ];
+    let ask = code(&ask.concat());
+    let mut script = set(
+        "_root",
+        "kept",
+        vec![number(0), text("Array"), Action::NewObject],
+    );
+    script.extend(set("_root", "who", vec![text("root")]));
+    script.extend(set("_root", "ask", vec![function(None, &ask)]));
+    let root = movie(&[Tag::DoAction(&code(&script)), Tag::ShowFrame]);
+
+    let files = |path: &std::path::Path| {
+        let by = path.file_name()?.to_str()?.strip_suffix(".swf")?;
+        Some(Arc::new(remembered_window(by)))
+    };
+    let navigator = NullNavigatorBackend::with_base_path(&std::env::temp_dir(), executor);
+    let root = SwfMovieData::from_data(&root, "file:///root.swf".into(), None, None);
+    let player = PlayerBuilder::new()
+        .with_navigator(navigator.unwrap().with_local_files(Arc::new(files)))
+        .with_movie(root.unwrap())
+        .with_autoplay(true)
+        .with_scaleform_config(scaleform())
+        .build();
+    run_frames(&player, 1);
+    player
+}
+
+fn run(player: &Arc<Mutex<Player>>, clip: &str, method: &str, args: Vec<HostValue>) {
+    let mut player = player.lock().unwrap();
+    player.mutate_with_update_context(|context| call_avm1_path(context, clip, method, args));
+}
+
+/// Loads a [`remembered_window`] into the clip `name` of the root.
+fn open(
+    player: &Arc<Mutex<Player>>,
+    executor: &mut NullExecutor,
+    name: &str,
+    depth: f64,
+    by: &str,
+) {
+    let args = vec![name.to_string().into(), depth.into()];
+    run(player, "_root", "createEmptyMovieClip", args);
+    let clip = format!("_root.{name}");
+    run(player, &clip, "loadMovie", vec![format!("{by}.swf").into()]);
+    executor.run();
+    run_frames(player, 1);
+    let who = read(player, &clip, "who").unwrap_or_default();
+    assert!(who.contains(by), "{clip}.who is {who}");
+}
+
+/// SWTOR's HUD remembers parts of its windows in variables, functions and
+/// timers after the windows were closed. In Scaleform the windows leave memory
+/// all the same.
+#[test]
+fn a_closed_window_that_scripts_remember_leaves_memory() {
+    const OPENED: usize = 30;
+    const WAYS: [&str; 4] = ["variable", "function", "timer", "method"];
+    let mut executor = NullExecutor::new();
+    let player = remembering_root(&executor);
+    for n in 0..OPENED {
+        for (way, by) in WAYS.into_iter().enumerate() {
+            let depth = (n * WAYS.len() + way + 1) as f64;
+            open(&player, &mut executor, "window", depth, by);
+            run(&player, "_root.window", "removeMovieClip", Vec::new());
+            run_frames(&player, 1);
+        }
+    }
+
+    // The player frees what nothing uses once no window is loading.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    run_frames(&player, 100);
+    let left = WAYS.map(|by| {
+        let mut player = player.lock().unwrap();
+        player.mutate_with_update_context(|context| {
+            let movies = context.library.known_movies(context.gc());
+            let file = format!("{by}.swf");
+            (
+                by,
+                movies.filter(|movie| movie.url().ends_with(&file)).count(),
+            )
+        })
+    });
+    assert_eq!(left, WAYS.map(|by| (by, 0)), "of {OPENED} each");
+}
+
+/// A function that outlives its window does not see the window's variables. It
+/// has those of the clip that calls it, right after the window was closed and
+/// later.
+#[test]
+fn a_function_of_a_closed_window_answers_as_before() {
+    let mut executor = NullExecutor::new();
+    let player = remembering_root(&executor);
+    let answer = || {
+        run(&player, "_root", "ask", Vec::new());
+        read(&player, "_root", "answer").unwrap_or_default()
+    };
+    open(&player, &mut executor, "window", 1.0, "function");
+    let open = answer();
+    assert!(open.contains("function"), "{open}");
+    run(&player, "_root.window", "removeMovieClip", Vec::new());
+    for _ in 0..4 {
+        let closed = answer();
+        assert!(closed.contains("root"), "{closed}");
+        run_frames(&player, 1);
+    }
+}
+
+/// A clip that gets another movie was emptied, but it did not leave.
+#[test]
+fn a_clip_with_another_movie_keeps_its_variables() {
+    let mut executor = NullExecutor::new();
+    let player = remembering_root(&executor);
+    open(&player, &mut executor, "window", 1.0, "function");
+    run(
+        &player,
+        "_root.window",
+        "loadMovie",
+        vec!["other.swf".to_string().into()],
+    );
+    executor.run();
+    run_frames(&player, 5);
+    for (path, name, expected) in [
+        ("_root.window", "who", "other"),
+        ("_root.window.field", "_name", "field"),
+        ("_root.window.field", "_width", "10"),
+    ] {
+        let found = read(&player, path, name).unwrap_or_default();
+        assert!(found.contains(expected), "{path}.{name} is {found}");
+    }
+}

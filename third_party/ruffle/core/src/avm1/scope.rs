@@ -136,9 +136,10 @@ impl<'gc> Scope<'gc> {
         loop {
             // The current target (`this` if it's a clip, otherwise the caller's target) stands in
             // for a removed clip that no longer takes part in variable resolution.
-            let values = match scope.values.as_display_object() {
-                Some(clip) if clip.avm1_removed() => activation.target_clip_or_root().object1(),
-                _ => Some(scope.values),
+            let values = if scope.values.native().left_the_stage() {
+                activation.target_clip_or_root().object1()
+            } else {
+                Some(scope.values)
             };
 
             if let Some(values) = values
@@ -172,10 +173,7 @@ impl<'gc> Scope<'gc> {
         value: Value<'gc>,
         activation: &mut Activation<'_, 'gc>,
     ) -> Result<(), Error<'gc>> {
-        let removed = self
-            .values
-            .as_display_object()
-            .is_some_and(|o| o.avm1_removed());
+        let removed = self.values.native().left_the_stage();
 
         if !removed
             && (self.class == ScopeClass::Target || self.locals().has_property(activation, name))

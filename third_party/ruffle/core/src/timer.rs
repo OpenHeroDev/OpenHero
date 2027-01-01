@@ -139,7 +139,7 @@ impl<'gc> Timers<'gc> {
                     // The timer should stop firing and be canceled
                     // Because we store an object and not a value, we have to check for a clip like this
 
-                    let mut removed = false;
+                    let mut removed = this.is_removed_part();
 
                     // We can't use as_display_object + as_movie_clip here as we explicitly don't want to convert `super`s
                     if let Some(DisplayObject::MovieClip(mc)) = this.as_display_object_no_super() {
