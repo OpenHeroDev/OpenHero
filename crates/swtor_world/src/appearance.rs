@@ -107,9 +107,7 @@ pub fn placeable_rig_placed(
         held.get_or_insert_with(Default::default)
             .insert(record.to_string(), materials.clone())
     });
-    let scale = find_vec3(row, DYN_SCALE)
-        .map_or(1.0, |v| v[0])
-        .max(0.01);
+    let scale = find_vec3(row, DYN_SCALE).map_or(1.0, |v| v[0]).max(0.01);
     // Its clips: the spec's own folder, whose networks are named after its
     // prefix when it keeps no `anim_library.mph` (the Bounty Hunter's
     // transport: `neuheavyutilityship/repdropship_action.mph`), else the
@@ -172,7 +170,8 @@ const DYN_SCALE: u64 = 0x4000_0004_950f_6077;
 /// effects: the cruiser outside the Esseles's bridge comes after its blaster
 /// bolts.
 fn rig_row(fields: &[Field]) -> Option<&[Field]> {
-    let is_spec = |v: &Value| matches!(v, Value::Str(s) if s.to_ascii_lowercase().ends_with(".mag"));
+    let is_spec =
+        |v: &Value| matches!(v, Value::Str(s) if s.to_ascii_lowercase().ends_with(".mag"));
     if fields.iter().any(|f| is_spec(&f.value)) {
         return Some(fields);
     }
