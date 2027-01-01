@@ -2680,7 +2680,7 @@ pub fn start_lighting_prefetch(
             if let Some(Ok(read)) = &zones {
                 wanted.extend(read.iter().map(|zone| zone.lighting.clone()));
             }
-            let mut decoded = std::collections::HashMap::new();
+            let mut named_by = std::collections::HashMap::new();
             for l in &wanted {
                 let named: [(u8, Option<&str>); 5] = [
                     (0, l.environment_map.as_deref()),
@@ -2703,33 +2703,14 @@ pub fn start_lighting_prefetch(
                 ];
                 for (kind, name) in named {
                     let Some(name) = name else { continue };
-                    let key = (kind, name.to_ascii_lowercase());
-                    if decoded.contains_key(&key) {
-                        continue;
-                    }
-                    let files: &dyn swtor_world::materials::Files = &*install;
-                    let value = match kind {
-                        0 => LightDecode::Env(
-                            swtor_world::lighting::environment_faces(files, name).map(
-                                |(size, faces)| {
-                                    let mean = mean_radiance(size, &faces);
-                                    (size, faces, mean)
-                                },
-                            ),
-                        ),
-                        1 => LightDecode::Lut(swtor_world::lighting::color_cube(files, name)),
-                        2 => LightDecode::Ramp(swtor_world::lighting::ramp_2d(files, name)),
-                        _ => LightDecode::Cloud(swtor_world::lighting::light_texture_rgba(
-                            files, name,
-                        )),
-                    };
-                    decoded.insert(key, value);
+                    named_by
+                        .entry((kind, name.to_ascii_lowercase()))
+                        .or_insert_with(|| name.to_string());
                 }
             }
             // The lamps' lens (gobo) maps, falloff curves and profile
             // ramps, and the area's effect lights (~0.1 s of the start-up
             // frame otherwise).
-            let files: &dyn swtor_world::materials::Files = &*install;
             for lamp in swtor_world::lighting::lamps_from(&parsed) {
                 let named: [(u8, Option<&str>); 3] = [
                     (4, lamp.lens.as_deref()),
@@ -2738,23 +2719,40 @@ pub fn start_lighting_prefetch(
                 ];
                 for (kind, name) in named {
                     let Some(name) = name else { continue };
-                    let key = (kind, name.to_ascii_lowercase());
-                    if decoded.contains_key(&key) {
-                        continue;
-                    }
-                    let value = match kind {
-                        4 => LightDecode::Cloud(swtor_world::lighting::light_texture_rgba(
-                            files, name,
-                        )),
-                        5 => LightDecode::Falloff(swtor_world::lighting::falloff_1d(files, name)),
-                        _ => LightDecode::Ramp(swtor_world::lighting::ramp_2d(files, name)),
-                    };
-                    decoded.insert(key, value);
+                    named_by
+                        .entry((kind, name.to_ascii_lowercase()))
+                        .or_insert_with(|| name.to_string());
                 }
             }
-            let fx_lights = Some(swtor_combat_data::fx::area_fx_lights_from(
-                &install, &parsed,
-            ));
+            let decode = |kind: u8, name: &str| {
+                let files: &dyn swtor_world::materials::Files = &*install;
+                match kind {
+                    0 => {
+                        LightDecode::Env(swtor_world::lighting::environment_faces(files, name).map(
+                            |(size, faces)| {
+                                let mean = mean_radiance(size, &faces);
+                                (size, faces, mean)
+                            },
+                        ))
+                    }
+                    1 => LightDecode::Lut(swtor_world::lighting::color_cube(files, name)),
+                    2 => LightDecode::Ramp(swtor_world::lighting::ramp_2d(files, name)),
+                    5 => LightDecode::Falloff(swtor_world::lighting::falloff_1d(files, name)),
+                    _ => LightDecode::Cloud(swtor_world::lighting::light_texture_rgba(files, name)),
+                }
+            };
+            let (fx_lights, decoded) = crate::area_prefetch::beside(
+                || swtor_combat_data::fx::area_fx_lights_from(&install, &parsed),
+                || {
+                    crate::area_prefetch::each_on_a_core(
+                        named_by.into_iter().collect(),
+                        |((kind, key), name)| ((kind, key), decode(kind, &name)),
+                    )
+                    .into_iter()
+                    .collect::<std::collections::HashMap<_, _>>()
+                },
+            );
+            let fx_lights = Some(fx_lights);
             info!(
                 "perf: area {id} parsed and {} lighting textures decoded in {:.0} ms on a worker",
                 decoded.len(),
@@ -3372,7 +3370,6 @@ pub fn area_build_ready(
     pending: Option<Res<PendingAreaBuild>>,
     walk: Option<Res<SpawnerWalkBuild>>,
     looks: Option<Res<LookPrefetchBuild>>,
-    pending_looks: Option<Res<crate::area_prefetch::PendingLookPrefetch>>,
     geometry: Option<Res<crate::area_prefetch::AreaGeometryBuild>>,
     people: Option<Res<AreaPeople>>,
 ) -> bool {
@@ -3381,7 +3378,6 @@ pub fn area_build_ready(
     pending.is_some_and(|p| p.wait_frames == 0)
         && walk.is_none()
         && looks.is_none()
-        && pending_looks.is_none()
         && geometry.is_none()
         && people.is_none()
         && !viewer_bodies::body_sets_building()

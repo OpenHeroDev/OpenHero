@@ -198,7 +198,6 @@ pub fn unload_area(world: &mut World) -> usize {
         crate::area_prefetch::SpawnerWalkBuild,
         crate::area_prefetch::LookPrefetch,
         crate::area_prefetch::LookPrefetchBuild,
-        crate::area_prefetch::PendingLookPrefetch,
         crate::area_prefetch::AreaGeometryBuild,
         openhero_state::CharacterUpscalePairs,
         crate::area_stream::PropChunks,

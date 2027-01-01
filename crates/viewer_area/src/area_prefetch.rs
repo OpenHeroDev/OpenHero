@@ -141,40 +141,31 @@ pub fn start_spawner_walk(
         .map(|l| l.sky_anchors.keys().cloned().collect())
         .unwrap_or_default();
     let (parsed, catalog, install) = (parsed.0.clone(), catalog.0.clone(), install.0.clone());
-    // The looks of the NPCs by the arrival point, and their materials,
-    // wait until `AreaGeometryBuild` finishes (`PendingLookPrefetch`) so
-    // the two heavy workers do not spike RAM and I/O at the same time.
-    if let Some(arrival) = area_play
-        .as_deref()
-        .and_then(|play| {
-            play.area
-                .arrival()
-                .and_then(|p| p.points.first())
-                .map(|p| p.position)
-        })
-        .filter(|_| std::env::var("OPENHERO_LOOKS").map_or(true, |v| v != "0"))
-    {
-        commands.insert_resource(PendingLookPrefetch {
-            parsed: parsed.clone(),
-            catalog: catalog.clone(),
-            install: install.clone(),
-            arrival: Vec3::from(arrival) * viewer::model::GR2_TO_METRES,
-        });
-    }
-    // The area's models and meshes, on a worker of their own.
+    let records = std::sync::Arc::new(std::sync::OnceLock::new());
+    // The area's models and meshes, on a worker of their own. It holds
+    // `making` until it is done or given up.
+    let making = std::sync::Arc::new(());
+    let models = std::sync::Arc::downgrade(&making);
     {
         let (parsed, catalog, install) = (parsed.clone(), catalog.clone(), install.clone());
-        let task = viewer::loaders::pool()
-            .spawn(async move { build_area_geometry(&parsed, &catalog, &install, sky) });
+        let records = records.clone();
+        let task = viewer::loaders::pool().spawn(async move {
+            let _making = making;
+            build_area_geometry(&parsed, &catalog, &install, sky, &records)
+        });
         commands.insert_resource(AreaGeometryBuild(task));
     }
     let area_name = area_play
         .as_deref()
         .map(|play| play.area.name.clone())
         .filter(|_| viewer_music::music_enabled());
+    let walked = (parsed.clone(), catalog.clone(), install.clone());
     let task = viewer::loaders::pool().spawn(async move {
+        let (parsed, catalog, install) = walked;
         let started = std::time::Instant::now();
         let spawners = swtor_world::spawners::area_spawners_from(&parsed).1;
+        read_records_once(&records, &catalog, &install, &spawners);
+        let records_ms = started.elapsed().as_secs_f64() * 1000.0;
         let conversations = spawners
             .iter()
             .map(|s| catalog.conversation_spec_for_spawner(&install, s).ok())
@@ -197,7 +188,7 @@ pub fn start_spawner_walk(
             &spawners,
         ));
         info!(
-            "perf: spawner walk ({} spawners) took {:.0} ms on a worker",
+            "perf: spawner walk ({} spawners) took {:.0} ms on a worker (records {records_ms:.0} ms)",
             spawners.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
@@ -226,6 +217,28 @@ pub fn start_spawner_walk(
         }
     });
     commands.insert_resource(SpawnerWalkBuild(task));
+    // The looks of the NPCs by the arrival point, and their materials, beside
+    // the models. They come last, because they may wait for memory, and a small
+    // machine has only two threads for all three.
+    if let Some(arrival) = area_play
+        .as_deref()
+        .and_then(|play| {
+            play.area
+                .arrival()
+                .and_then(|p| p.points.first())
+                .map(|p| p.position)
+        })
+        .filter(|_| std::env::var("OPENHERO_LOOKS").map_or(true, |v| v != "0"))
+    {
+        start_look_prefetch(
+            &mut commands,
+            parsed,
+            catalog,
+            install,
+            Vec3::from(arrival) * viewer::model::GR2_TO_METRES,
+            models,
+        );
+    }
 }
 
 /// NPC looks read and their materials decoded on a worker for the creature
@@ -254,19 +267,53 @@ pub struct LookPrefetch {
 #[derive(Resource)]
 pub struct LookPrefetchBuild(pub bevy::tasks::Task<LookPrefetch>);
 
-/// Queued arguments for `start_look_prefetch`, held until `AreaGeometryBuild`
-/// finishes so heavy geometry and NPC-look decoding do not spike RAM together.
-#[derive(Resource)]
-pub struct PendingLookPrefetch {
-    pub parsed: std::sync::Arc<swtor_world::areas::ParsedArea>,
-    pub catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
-    pub install: std::sync::Arc<tor_vfs::Install>,
-    pub arrival: Vec3,
+/// How much memory must be free before the looks go on beside the area's
+/// models, in KiB.
+const ROOM_FOR_BOTH_KB: u64 = 3 * 1024 * 1024;
+
+/// Waits until the area's models are made, or until `free_kb` is enough for
+/// them and the looks at the same time. Where the system does not tell how
+/// much memory is free, the looks wait for the models. `making` is held by the
+/// worker that makes the models. Answers how long it waited, in milliseconds.
+fn wait_for_memory(making: &std::sync::Weak<()>, free_kb: impl Fn() -> Option<u64>) -> f64 {
+    let started = std::time::Instant::now();
+    while making.strong_count() > 0 && free_kb().is_none_or(|free| free < ROOM_FOR_BOTH_KB) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Reads what every one of `spawners` spawns, shared between the cores, so
+/// that the catalog has the records in memory. The models and the walk both
+/// need them. The first of the two to ask reads them, and the other one waits
+/// for that.
+fn read_records_once(
+    read: &std::sync::OnceLock<()>,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    install: &tor_vfs::Install,
+    spawners: &[viewer::model::Spawner],
+) {
+    read.get_or_init(|| {
+        let mut seen = std::collections::HashSet::new();
+        let each: Vec<&viewer::model::Spawner> = spawners
+            .iter()
+            .filter(|s| {
+                let slot = s.encounter.as_ref().map(|e| (&e.fqn, &e.slot));
+                seen.insert((&s.fqn, slot))
+            })
+            .collect();
+        each_on_a_core(each, |spawner| {
+            let _ = catalog.spawned_records(install, spawner);
+        });
+    });
 }
 
 /// Runs `work` on every item, the items shared between the cores at this
 /// thread's own priority. The results come back in no set order.
-fn each_on_a_core<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + Sync) -> Vec<R> {
+pub(crate) fn each_on_a_core<T: Send, R: Send>(
+    items: Vec<T>,
+    work: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
     let workers = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(items.len());
@@ -298,7 +345,10 @@ fn each_on_a_core<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + Sync)
 
 /// Runs `first` on a thread of its own and `second` on this one, both at this
 /// thread's priority, and answers once both are done.
-fn beside<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() -> B) -> (A, B) {
+pub(crate) fn beside<A: Send, B>(
+    first: impl FnOnce() -> A + Send,
+    second: impl FnOnce() -> B,
+) -> (A, B) {
     let prio = tor_vfs::priority::Inherit::here();
     std::thread::scope(|scope| {
         let first = scope.spawn(move || {
@@ -353,12 +403,15 @@ fn read_each_look<R: Send>(
     looks
 }
 
-pub fn start_look_prefetch(
+/// Starts reading the looks by the `arrival` point. `making` is held while the
+/// area's models are made (see [`wait_for_memory`]).
+fn start_look_prefetch(
     commands: &mut Commands,
     parsed: std::sync::Arc<swtor_world::areas::ParsedArea>,
     catalog: std::sync::Arc<swtor_world::catalog::PrototypeCatalog>,
     install: std::sync::Arc<tor_vfs::Install>,
     arrival: Vec3,
+    making: std::sync::Weak<()>,
 ) {
     let radius = npc_stream_radius() + 10.0;
     let task = viewer::loaders::pool().spawn(async move {
@@ -396,6 +449,8 @@ pub fn start_look_prefetch(
             .filter_map(|l| l.as_ref().ok())
             .flat_map(|look| look.material_jobs())
             .collect();
+        let wait = || wait_for_memory(&making, viewer_bodies::free_memory_kb);
+        let mut waited_ms = wait();
         let libraries = viewer_bodies::decode_look_materials(&install, &jobs);
         // Their heads and hands painted, and their maps' images built, here
         // too, as the streamer's worker does for the NPCs it reads: painting a
@@ -410,12 +465,15 @@ pub fn start_look_prefetch(
             .map(|look| viewer_bodies::LookSkins::of(look, &mut painted))
             .filter(|skins| !skins.is_empty())
             .collect();
+        waited_ms += wait();
         let skins = viewer_bodies::paint_looks(&install, &to_paint, &libraries);
         let skins_ms = started.elapsed().as_secs_f64() * 1000.0;
+        waited_ms += wait();
         let images = viewer::materials::prebuild_images(libraries.iter().map(|(lib, _)| lib));
         let gpu_images =
             viewer::materials::prebuild_gpu_images(libraries.iter().map(|(lib, _)| lib));
         let images_ms = started.elapsed().as_secs_f64() * 1000.0;
+        waited_ms += wait();
         let empty_mesh_keys = std::collections::HashSet::new();
         // The player is prepared beside the NPCs' models. The two share only
         // the animation sets, which either one waits for when it needs them.
@@ -450,7 +508,8 @@ pub fn start_look_prefetch(
         info!(
             "perf: {} NPC looks ({} prepared) and {} materials read in {all_ms:.0} ms on a worker \
              (looks {looks_ms:.0} ms, materials {:.0} ms, skins {:.0} ms, images {:.0} ms, models \
-             and player {:.0} ms, of which the player {player_ms:.0} ms)",
+             and player {:.0} ms, of which the player {player_ms:.0} ms, {waited_ms:.0} ms of all \
+             this waiting for memory)",
             looks.len(),
             prepared.len(),
             jobs.len(),
@@ -572,52 +631,131 @@ pub type TerrainTiles = Result<
 #[derive(Resource)]
 pub struct AreaGeometryBuild(pub bevy::tasks::Task<AreaGeometry>);
 
+/// An area's placeables, as the loading screen's worker reads them.
+struct Placeables {
+    models: Vec<viewer::model::Placed>,
+    placements: Vec<swtor_story::placeables::PlaceablePlacement>,
+    problems: Vec<String>,
+    infos: Vec<swtor_story::placeables::PlaceableInfo>,
+    loops: Vec<([f32; 3], swtor_story::placeables::PathLoop)>,
+    platforms: Vec<swtor_story::placeables::Platform>,
+    patrols: Vec<swtor_story::patrols::NpcPatrolRoute>,
+}
+
+/// Reads the placeables that `spawners` place, and the routes of its NPCs.
+fn read_placeables(
+    parsed: &swtor_world::areas::ParsedArea,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    install: &tor_vfs::Install,
+    spawners: &[viewer::model::Spawner],
+) -> Placeables {
+    let source = || swtor_world::catalog::InstallSource { catalog, install };
+    let paths = &parsed.area.paths;
+    let ((mut models, placements, problems), (infos, loops, platforms, patrols)) = beside(
+        || swtor_story::placeables::placeable_models_with_placements(install, &source(), spawners),
+        || {
+            let source = source();
+            (
+                swtor_story::placeables::placeable_infos(&source, spawners),
+                swtor_story::placeables::placeable_loops(&source, spawners, paths),
+                swtor_story::placeables::placeable_platforms(&source, spawners, paths),
+                swtor_story::patrols::area_npc_patrols(&source, spawners, paths),
+            )
+        },
+    );
+    // What moves is not part of the fixed collision that is made later.
+    swtor_story::placeables::mark_moving_models(&mut models, &placements, &loops, &platforms);
+    Placeables {
+        models,
+        placements,
+        problems,
+        infos,
+        loops,
+        platforms,
+        patrols,
+    }
+}
+
+/// An area's terrain, as the loading screen's worker reads and builds it.
+struct Terrain {
+    tiles: TerrainTiles,
+    pixels: Option<(
+        crate::area_stream::TerrainMaterialPixels,
+        Option<crate::area_stream::TerrainLayerPixels>,
+    )>,
+    built: Option<Vec<crate::area_stream::BuiltTile>>,
+}
+
+fn read_terrain(parsed: &swtor_world::areas::ParsedArea, install: &tor_vfs::Install) -> Terrain {
+    let tiles = swtor_world::terrain::area_tiles_from(parsed);
+    let any = tiles.as_ref().is_ok_and(|(_, tiles, _)| !tiles.is_empty());
+    let (pixels, built) = beside(
+        || {
+            any.then(|| {
+                beside(
+                    || crate::area_stream::terrain_material_pixels(install, &parsed.area_id),
+                    || crate::area_stream::terrain_layer_pixels(install, &parsed.area_id),
+                )
+            })
+        },
+        // Half the cores, as the models' meshes.
+        || {
+            tiles.as_ref().ok().map(|(_, tiles, _)| {
+                let workers = std::thread::available_parallelism()
+                    .map(|p| p.get())
+                    .unwrap_or(4);
+                crate::area_stream::build_terrain_tiles(tiles, (workers / 2).max(1))
+            })
+        },
+    );
+    Terrain {
+        tiles,
+        pixels,
+        built,
+    }
+}
+
 fn build_area_geometry(
     parsed: &swtor_world::areas::ParsedArea,
     catalog: &swtor_world::catalog::PrototypeCatalog,
     install: &tor_vfs::Install,
     sky: Vec<String>,
+    records: &std::sync::OnceLock<()>,
 ) -> AreaGeometry {
     let started = std::time::Instant::now();
-    let mut models = swtor_world::areas::area_models_from(install, parsed);
+    let ms = || started.elapsed().as_secs_f64() * 1000.0;
     let spawners = swtor_world::spawners::area_spawners_from(parsed).1;
-    let source = swtor_world::catalog::InstallSource { catalog, install };
-    let (placeable_models, placeable_placements, placeable_problems) =
-        swtor_story::placeables::placeable_models_with_placements(install, &source, &spawners);
-    let mut placeables = (placeable_models, placeable_problems);
-    let infos = swtor_story::placeables::placeable_infos(&source, &spawners);
-    // Each placeable's record is read to find a looping path (0.1-0.2 s of
-    // the arrival's frame on Tython).
-    let loops = swtor_story::placeables::placeable_loops(&source, &spawners, &parsed.area.paths);
-    let platforms =
-        swtor_story::placeables::placeable_platforms(&source, &spawners, &parsed.area.paths);
-    // What moves is not part of the fixed collision made below.
-    swtor_story::placeables::mark_moving_models(
-        &mut placeables.0,
-        &placeable_placements,
-        &loops,
-        &platforms,
-    );
-    let patrols = swtor_story::patrols::area_npc_patrols(&source, &spawners, &parsed.area.paths);
-    let terrain = swtor_world::terrain::area_tiles_from(parsed);
-    let terrain_pixels = terrain
-        .as_ref()
-        .is_ok_and(|(_, tiles, _)| !tiles.is_empty())
-        .then(|| {
-            (
-                crate::area_stream::terrain_material_pixels(install, &parsed.area_id),
-                crate::area_stream::terrain_layer_pixels(install, &parsed.area_id),
+    // The area's own models, its placeables and its terrain need nothing from
+    // each other.
+    let ((mut models, models_ms), ((read, placeables_ms), (terrain, terrain_ms))) = beside(
+        || (swtor_world::areas::area_models_from(install, parsed), ms()),
+        || {
+            beside(
+                || {
+                    read_records_once(records, catalog, install, &spawners);
+                    (read_placeables(parsed, catalog, install, &spawners), ms())
+                },
+                || (read_terrain(parsed, install), ms()),
             )
-        });
+        },
+    );
+    let read_ms = ms();
+    let Placeables {
+        models: placeable_models,
+        placements: placeable_placements,
+        problems: placeable_problems,
+        infos,
+        loops,
+        platforms,
+        patrols,
+    } = read;
+    let mut placeables = (placeable_models, placeable_problems);
+    let Terrain {
+        tiles: terrain,
+        pixels: terrain_pixels,
+        built: terrain_built,
+    } = terrain;
     let stages = swtor_story::cutscene::area_stages_from(parsed);
-    // Half the cores, as the rest of this worker (the loading screen's own
-    // frames slowed with all of them).
-    let terrain_built = terrain.as_ref().ok().map(|(_, tiles, _)| {
-        let workers = std::thread::available_parallelism()
-            .map(|p| p.get())
-            .unwrap_or(4);
-        crate::area_stream::build_terrain_tiles(tiles, (workers / 2).max(1))
-    });
     let mut seen = std::collections::HashSet::new();
     let unique: Vec<(std::sync::Arc<fmt_swtor::gr2::Model>, String)> = models
         .as_ref()
@@ -662,6 +800,7 @@ fn build_area_geometry(
             .flat_map(|h| h.join().unwrap_or_default())
             .collect::<std::collections::HashMap<_, _>>()
     });
+    let meshes_ms = ms();
     let paths: Vec<(&fmt_swtor::gr2::Model, &str)> = unique
         .iter()
         .map(|(model, path)| (&**model, path.as_str()))
@@ -673,6 +812,7 @@ fn build_area_geometry(
             install, &paths, workers,
         ))
         .collect();
+    let levels_ms = ms();
     // The parts and walking collision `show_area` makes from the area's
     // models and then its placeables' (0.15-0.2 s of the arrival's frame).
     // The placeables join the area's placements for a moment, in the order
@@ -713,10 +853,15 @@ fn build_area_geometry(
         }
     });
     info!(
-        "perf: area geometry ({} placeables, {} unique models) read and built in {:.0} ms on a worker",
+        "perf: area geometry ({} placeables, {} unique models) read and built in {:.0} ms on a worker \
+         (side by side: models {models_ms:.0} ms, placeables {placeables_ms:.0} ms, terrain \
+         {terrain_ms:.0} ms; then meshes {:.0} ms, levels of detail {:.0} ms, collision {:.0} ms)",
         placeables.0.len(),
         unique.len(),
-        started.elapsed().as_secs_f64() * 1000.0
+        ms(),
+        meshes_ms - read_ms,
+        levels_ms - meshes_ms,
+        ms() - levels_ms,
     );
     AreaGeometry {
         area_id: parsed.area_id.clone(),
@@ -738,31 +883,11 @@ fn build_area_geometry(
     }
 }
 
-pub fn finish_area_geometry(
-    mut commands: Commands,
-    build: Option<ResMut<AreaGeometryBuild>>,
-    pending_looks: Option<Res<PendingLookPrefetch>>,
-) {
-    let start_pending = |commands: &mut Commands, pending: Option<Res<PendingLookPrefetch>>| {
-        if let Some(pending) = pending {
-            start_look_prefetch(
-                commands,
-                pending.parsed.clone(),
-                pending.catalog.clone(),
-                pending.install.clone(),
-                pending.arrival,
-            );
-            commands.remove_resource::<PendingLookPrefetch>();
-        }
-    };
-    let Some(mut build) = build else {
-        start_pending(&mut commands, pending_looks);
-        return;
-    };
+pub fn finish_area_geometry(mut commands: Commands, build: Option<ResMut<AreaGeometryBuild>>) {
+    let Some(mut build) = build else { return };
     if let Some(done) = bevy::tasks::block_on(bevy::tasks::poll_once(&mut build.0)) {
         commands.insert_resource(done);
         commands.remove_resource::<AreaGeometryBuild>();
-        start_pending(&mut commands, pending_looks);
     }
 }
 
@@ -830,28 +955,48 @@ mod tests {
     }
 
     #[test]
+    fn looks_wait_for_the_models_only_while_memory_is_short() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        // How often the looks ask for the free memory before they go on.
+        // `answers` is what they are told. Once it has no more answers, the
+        // models are made.
+        let asked = |answers: &[Option<u64>]| {
+            let held = Mutex::new(Some(Arc::new(())));
+            let making = Arc::downgrade(held.lock().unwrap().as_ref().unwrap());
+            let asked = AtomicUsize::new(0);
+            wait_for_memory(&making, || {
+                let at = asked.fetch_add(1, Ordering::SeqCst);
+                let answer = answers.get(at).copied();
+                if answer.is_none() {
+                    held.lock().unwrap().take();
+                }
+                answer.unwrap_or(Some(0))
+            });
+            asked.into_inner()
+        };
+        assert_eq!(asked(&[Some(ROOM_FOR_BOTH_KB)]), 1, "enough memory");
+        let short = Some(ROOM_FOR_BOTH_KB - 1);
+        assert_eq!(asked(&[short, Some(ROOM_FOR_BOTH_KB)]), 2, "enough later");
+        assert_eq!(asked(&[short, short]), 3, "never enough");
+        assert_eq!(asked(&[None, None]), 3, "the system does not tell");
+
+        // The models are made already, or nobody makes them any more.
+        let gone = Arc::downgrade(&Arc::new(()));
+        wait_for_memory(&gone, || panic!("nothing to wait for"));
+    }
+
+    #[test]
     fn an_area_loads_while_the_shared_threads_are_busy() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
 
         let root = std::env::temp_dir().join(format!("openhero-busy-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("Assets")).unwrap();
-        let install = Arc::new(tor_vfs::Install::open(&root).unwrap());
+        let (parsed, install) = area_with_a_talker_and_a_door(&root);
+        let (parsed, install) = (Arc::new(parsed), Arc::new(install));
         let catalog = Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install));
-        let parsed = Arc::new(swtor_world::areas::ParsedArea {
-            area_id: "made_up".into(),
-            area_bytes: vec![],
-            area: fmt_swtor::area::Area {
-                rooms: vec![],
-                assets: vec![],
-                paths: vec![],
-                name: String::new(),
-                id: 0,
-            },
-            rooms: vec![],
-            room_schemes: vec![],
-        });
 
         // Something else holds every shared thread.
         let shared = bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
@@ -898,5 +1043,94 @@ mod tests {
         go_on.store(true, Ordering::SeqCst);
         let _ = std::fs::remove_dir_all(&root);
         assert!(made, "the area waits for a shared thread");
+
+        // The walk and the models both have what the records say, and the
+        // spawners are in the same order.
+        let walk = app.world().resource::<SpawnerWalk>();
+        assert_eq!(walk.conversations, [None, Some("cnv.made_up".to_string())]);
+        assert_eq!(walk.vendor_repair, [false, false]);
+        let geometry = app.world().resource::<AreaGeometry>();
+        let spawners: Vec<&str> = geometry
+            .spawners
+            .iter()
+            .flatten()
+            .map(|s| &*s.fqn)
+            .collect();
+        assert_eq!(spawners, ["spn.door", "spn.talker"]);
+        let infos: Vec<&str> = geometry
+            .infos
+            .iter()
+            .flatten()
+            .map(|i| &*i.record)
+            .collect();
+        assert_eq!(infos, ["plc.door"]);
+        let (placed, problems) = geometry.placeables.as_ref().unwrap();
+        assert!(placed.is_empty());
+        assert!(problems[0].contains("art/door.gr2"), "{problems:?}");
+    }
+
+    /// An area with a person who talks and a door, and the install with their
+    /// records. The model of the door is not in it.
+    fn area_with_a_talker_and_a_door(
+        root: &std::path::Path,
+    ) -> (swtor_world::areas::ParsedArea, tor_vfs::Install) {
+        use fmt_swtor::area::{Area, Instance, POSITION, Prop};
+        use fmt_swtor::gom::fields::{Field, Fields, Value};
+        use fmt_swtor::gom::write::{bucket_of, bucket_record};
+        use swtor_world::catalog::{CONVERSATION_NAME, SPAWNED_FQN, SPAWNER_ROWS};
+        const PLC_MODEL: u64 = 0x4000_0000_28cf_6280;
+
+        let field = |id: u64, value: Value| Field { id, kind: 0, value };
+        let record = |id: u64, name: &str, field: Field| {
+            let fields = Fields {
+                header_ids: vec![],
+                class: 5,
+                fields: vec![field],
+            };
+            bucket_record(0xe000_0000_0000_0000 + id, name, &fields)
+        };
+        let text = |text: &str| Value::Str(text.into());
+        let spawns = |what: &str| {
+            let row = Value::Object(vec![field(SPAWNED_FQN, text(what))]);
+            field(SPAWNER_ROWS, Value::List(vec![row]))
+        };
+        let bucket = bucket_of(&[
+            record(1, "spn.talker", spawns("npc.talker")),
+            record(2, "spn.door", spawns("plc.door")),
+            record(
+                3,
+                "npc.talker",
+                field(CONVERSATION_NAME, text("cnv.made_up")),
+            ),
+            record(4, "plc.door", field(PLC_MODEL, text("/art/door.gr2"))),
+        ]);
+        let path = "/resources/systemgenerated/buckets/test_0.bkt";
+        let tor = tor_vfs::myp::build(&[(tor_vfs::hash::file_hash(path), &bucket, false)]);
+        std::fs::create_dir_all(root.join("Assets")).unwrap();
+        std::fs::write(root.join("Assets/swtor_main_global_1.tor"), tor).unwrap();
+        let install = tor_vfs::Install::open(root).unwrap();
+
+        let at = |id, asset| Instance {
+            id,
+            asset,
+            props: vec![(POSITION, Prop::Vec3([id as f32, 0.0, 0.0]))],
+        };
+        let area = swtor_world::areas::ParsedArea {
+            area_id: "made_up".into(),
+            area_bytes: vec![],
+            area: Area {
+                rooms: vec!["hall".into()],
+                assets: vec![
+                    (1, "\\spn\\talker.spn_c".into()),
+                    (2, "\\spn\\door.spn_p".into()),
+                ],
+                paths: vec![],
+                name: String::new(),
+                id: 0,
+            },
+            rooms: vec![("hall".into(), Some(Ok(vec![at(1, 1), at(2, 2)])))],
+            room_schemes: vec![None],
+        };
+        (area, install)
     }
 }
