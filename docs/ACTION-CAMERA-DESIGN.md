@@ -105,6 +105,20 @@ Only the first three rows matter today, because every class with energy, energy 
 - A full heavy attack restores class resources. It gives 18% of Force, energy or energy cells, or 3 Focus or Rage, or removes 18 heat.
 - Without Free aim, these attacks go to the current target. The game refuses them when there is no target or the target cannot be reached.
 
+### One melee swing per click
+
+The preference "One Melee Swing per Click" is off at first. It changes the basic attack of a character who fights in melee range while the action camera is on.
+
+- In SWTOR one use of the basic attack makes several swings, and every swing deals its damage at once when the attack begins.
+- With the preference on, a click makes the first swing and deals only that swing's damage.
+- Another click within 1.5 seconds makes the next swing. Up to two clicks are remembered while a swing is still going.
+- A click that comes too early for the next attack is remembered for as long as an early ability press is, which the ability queue preference sets. The attack then starts as soon as its cooldown ends.
+- Holding the button makes all the swings, one after another. The swings are 0.32 seconds apart for an attack of three swings. That spacing is the one the animation uses (inferred).
+- With "Light and heavy attacks" on, holding the first press still charges a heavy attack, and a heavy attack makes all its swings. Holding a later press makes the swings that are left.
+- A later swing misses out on a target that has moved more than 2 metres beyond the attack's range. That distance was chosen by feel.
+- The off-hand weapon strikes with the last swing.
+- A block, a dodge, a cast, a stagger or a stun ends the attack, and so does any other attack.
+
 ### Bash
 
 - The player bashes with the attack button while blocking. Bash therefore needs Blocking and a melee character, unless the player gives it a key of its own.

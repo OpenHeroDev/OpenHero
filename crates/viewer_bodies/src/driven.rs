@@ -1354,6 +1354,39 @@ pub fn set_flurry_random(on: bool) {
     FLURRY_RANDOM.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The player's attack whose later swings wait to be asked for, and how many
+/// of them were asked for and have not played yet. `None` plays a flurry
+/// through.
+static PLAYER_SWINGS: std::sync::Mutex<Option<(play::AbilityId, u32)>> =
+    std::sync::Mutex::new(None);
+
+/// Says whether the player's attack that starts now plays one swing at a time.
+pub fn wait_for_player_swings(ability: Option<play::AbilityId>) {
+    *PLAYER_SWINGS.lock().unwrap() = ability.map(|a| (a, 0));
+}
+
+/// The sim landed the next swing of the player's attack.
+pub fn allow_player_swing(ability: play::AbilityId) {
+    if let Some((of, asked)) = PLAYER_SWINGS.lock().unwrap().as_mut()
+        && *of == ability
+    {
+        *asked += 1;
+    }
+}
+
+/// Whether the next swing of `ability` can play. It takes one of the swings
+/// that were asked for.
+fn take_player_swing(ability: play::AbilityId) -> bool {
+    match PLAYER_SWINGS.lock().unwrap().as_mut() {
+        Some((of, asked)) if *of == ability => {
+            let any = *asked > 0;
+            *asked = asked.saturating_sub(1);
+            any
+        }
+        _ => true,
+    }
+}
+
 /// The `ChainCounter` value of each blow of a flurry of `blows` blows, in
 /// the order they play: 1, 2, 3 and on, or the same values shuffled when
 /// `random` is on. The server counts the blows in the game: the input is
@@ -3154,6 +3187,10 @@ impl Driven {
         }
         if f.left.is_empty() {
             self.flurry = None;
+            return;
+        }
+        if self.id == viewer::PLAYER.0 && !take_player_swing(f.ability) {
+            f.next_in = 0.0;
             return;
         }
         let chain = f.left.remove(0);
@@ -5325,6 +5362,45 @@ mod defeat_ragdoll_tests {
         let plain = [(49, 0.1), (7, 0.15), (50, 0.2), (7, 0.4)];
         assert_eq!(shots_of(&plain), vec![shot(0.15, false), shot(0.4, false)]);
         assert!(shots_of(&[(12, 0.2)]).is_empty());
+    }
+
+    #[test]
+    fn the_players_later_swings_wait_to_be_asked_for() {
+        let base = empty_set();
+        let install = empty_install("openhero_driven_one_swing");
+        let mut bank = ClipBank::default();
+        // No other test uses this ability, so they can run at the same time.
+        let id = play::AbilityId(990_080);
+        let flurry = || Flurry {
+            ability: id,
+            action: "MeleeFlurry".into(),
+            left: vec![2, 3],
+            next_in: 0.3,
+            spacing: 0.3,
+        };
+        let left = |d: &Driven| d.flurry.as_ref().map_or(0, |f| f.left.len());
+        let mut player = Driven::new_for_test(&base, Weapon::Rifle, 1);
+        player.id = viewer::PLAYER.0;
+        wait_for_player_swings(Some(id));
+        player.flurry = Some(flurry());
+        player.advance_flurry(1.0, &mut bank, &install, &base);
+        assert_eq!(left(&player), 2, "nobody asked for the second swing");
+        allow_player_swing(id);
+        player.advance_flurry(0.01, &mut bank, &install, &base);
+        assert_eq!(left(&player), 1);
+        player.advance_flurry(1.0, &mut bank, &install, &base);
+        assert_eq!(left(&player), 1);
+        wait_for_player_swings(None);
+        player.advance_flurry(1.0, &mut bank, &install, &base);
+        assert_eq!(left(&player), 0);
+        // Another character's flurry plays through.
+        wait_for_player_swings(Some(id));
+        let mut other = Driven::new_for_test(&base, Weapon::Rifle, 1);
+        other.id = 77;
+        other.flurry = Some(flurry());
+        other.advance_flurry(1.0, &mut bank, &install, &base);
+        assert_eq!(left(&other), 1);
+        wait_for_player_swings(None);
     }
 
     #[test]

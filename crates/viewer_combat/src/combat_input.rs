@@ -3197,8 +3197,23 @@ fn guarding(g: &Game, f: &Frame) -> bool {
     action_camera(g) && g.world.rules.block && !ranged_basic(g) && f.held.contains(&Action::Block)
 }
 
-/// Drops a heavy attack that is charging.
+/// The basic attack, when each press of the attack button lands one of its
+/// swings and holding the button lands them all.
+fn one_swing_per_press(g: &Game) -> Option<play::AbilityId> {
+    (action_camera(g) && g.menu.gameplay.action_one_swing_per_press && !ranged_basic(g))
+        .then_some(g.basic)
+}
+
+/// Remembers a click that came too early for the next attack, for as long as
+/// an ability pressed early is remembered.
+fn remember_click(g: &mut Game) {
+    let window = u64::from(g.menu.gameplay.ability_queue_ms.min(1_000));
+    g.repeat.remember_click(g.world.now, window);
+}
+
+/// Drops a heavy attack that is charging, and a click that waits.
 fn drop_charge(g: &mut Game) {
+    g.repeat.forget_click();
     if g.attack_charge.cancel().is_some() {
         g.queued.push(Intent::HeavyChargeCancel);
     }
@@ -3206,11 +3221,16 @@ fn drop_charge(g: &mut Game) {
 
 /// The attack button goes down, or a block ends while it is still held.
 fn begin_attack(g: &mut Game) {
-    if charges_attacks(g) {
+    if one_swing_per_press(g).is_some() && g.world.has_waiting_swings(PLAYER) {
+        g.repeat.press_for_swing();
+    } else if charges_attacks(g) {
         sync_attack_charge_tunables(g);
         g.attack_charge.press(g.world.now, ranged_basic(g));
     } else {
         g.repeat.press();
+        if one_swing_per_press(g).is_some() {
+            remember_click(g);
+        }
     }
 }
 
@@ -3959,7 +3979,14 @@ pub fn act(g: &mut Game, f: &Frame) {
                 if charges_attacks(g) {
                     let basic = g.basic;
                     let attack_aim = swing_aim(g, basic);
-                    if let Some(ev) = g.attack_charge.release(g.world.now) {
+                    let now = g.world.now;
+                    if one_swing_per_press(g).is_some()
+                        && g.attack_charge.is_pending_tap()
+                        && !g.attack_charge.light_ready(now)
+                    {
+                        remember_click(g);
+                    }
+                    if let Some(ev) = g.attack_charge.release(now) {
                         match ev {
                             play::attack::AttackEvent::LightAttack => {
                                 g.action_reticle_pulse = 1.0;
@@ -6793,8 +6820,48 @@ pub fn step(
     }
     // A button press this tick goes first; the held attack waits for the next GCD.
     let pressed_use = intents.iter().any(|(_, i)| matches!(i, Intent::Use { .. }));
+    // An attack that has swings left lands the next one for a press, or all of
+    // them while the button is held.
+    let one_swing = one_swing_per_press(g);
+    if let Some(u) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        u.one_swing_at_a_time = one_swing;
+    }
+    if !g.world.has_waiting_swings(PLAYER) {
+        g.repeat.drop_swings();
+    } else if g.world.next_swing_ready(PLAYER)
+        && !pressed_use
+        && !defeated
+        && !g.ability_wheel.open
+        && g.repeat.take_swing()
+    {
+        intents.push((PLAYER, Intent::NextSwing));
+    }
+    if pressed_use || defeated || one_swing.is_none() {
+        g.repeat.forget_click();
+    }
+    // With charged attacks the button is held here only for those swings, and
+    // a click that waits makes a light attack.
+    let charges = one_swing.is_some() && charges_attacks(g);
+    if charges
+        && !g.repeat.is_held()
+        && g.repeat.wants_attack(now)
+        && !g.ability_wheel.open
+        && g.attack_charge.take_light(now)
+    {
+        g.repeat.forget_click();
+        g.action_reticle_pulse = 1.0;
+        let aim = swing_aim(g, basic);
+        intents.push((
+            PLAYER,
+            Intent::LightAttack {
+                ability: basic,
+                aim,
+            },
+        ));
+    }
+    let repeats = g.repeat.wants_attack(now) && !charges;
     // The ability wheel holds it back.
-    if g.repeat.is_held() && !pressed_use && !defeated && !g.ability_wheel.open {
+    if repeats && !pressed_use && !defeated && !g.ability_wheel.open {
         let auto_target = auto_target_for_attack(g, basic);
         if let Some(t) = auto_target {
             intents.push((PLAYER, Intent::SetTarget(Some(t))));
@@ -6804,7 +6871,8 @@ pub fn step(
             Some(t) => g.world.check(PLAYER, basic, Some(t)).is_ok(),
             None => g.world.check_aim(PLAYER, basic, attack_aim).is_ok(),
         };
-        if g.repeat.tick(ready) {
+        if ready {
+            g.repeat.forget_click();
             crate::tactical::engage(g, basic, auto_target.map_or(attack_aim, Aim::Target));
             intents.push((
                 PLAYER,
@@ -6976,6 +7044,27 @@ pub fn step(
         (ability, g.world.along(PLAYER, reach, way))
     });
     g.world.step(&intents);
+    let charged = intents
+        .iter()
+        .any(|(who, i)| *who == PLAYER && matches!(i, Intent::HeavyAttack { .. }));
+    for e in &g.world.events {
+        match *e {
+            Event::Used {
+                by: PLAYER,
+                ability,
+                ..
+            } => {
+                driven::wait_for_player_swings(
+                    one_swing.filter(|basic| *basic == ability && !charged),
+                );
+            }
+            Event::Swing {
+                by: PLAYER,
+                ability,
+            } => driven::allow_player_swing(ability),
+            _ => {}
+        }
+    }
     let shots = player_shots(&g.world, was_casting);
     show_recoil(g, &shots);
     // A roll to a natural cover spot, with its last step.
@@ -8012,6 +8101,9 @@ pub fn step(
             ),
             Event::ManeuverNotReady { who, what } => format!("#{} {what:?} not ready", who.0),
             Event::Headshot { by, on } => format!("#{} headshot on #{}", by.0, on.0),
+            Event::Swing { by, ability } => {
+                format!("#{} next swing of {}", by.0, name_of(ability))
+            }
             Event::HeavyImpact {
                 by,
                 on,
@@ -10588,6 +10680,73 @@ mod action_control_tests {
         assert_eq!(asks(&mut g, &click), [Intent::BreakFree]);
         g.world.rules.break_free = false;
         assert!(asks(&mut g, &click).is_empty());
+    }
+
+    #[test]
+    fn an_early_click_waits_only_with_the_option() {
+        let click = frame(&[Action::Attack], &[], &[Action::Attack]);
+        let up = frame(&[], &[Action::Attack], &[]);
+        for (on, charges) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut g = game(BLADE);
+            g.basic = BLADE;
+            g.world.rules.light_heavy = charges;
+            g.menu.gameplay.action_one_swing_per_press = on;
+            g.menu.gameplay.ability_queue_ms = 500;
+            if charges {
+                // The first tap is a light attack, and the second is too early.
+                asks(&mut g, &click);
+                assert_eq!(asks(&mut g, &up).len(), 1);
+            }
+            asks(&mut g, &click);
+            assert!(asks(&mut g, &up).is_empty());
+            let now = g.world.now;
+            assert_eq!(g.repeat.wants_attack(now), on, "{charges}");
+            assert!(!g.repeat.wants_attack(now + 501));
+            drop_charge(&mut g);
+            assert!(!g.repeat.wants_attack(now));
+        }
+    }
+
+    #[test]
+    fn a_click_asks_for_one_swing_only_with_the_option() {
+        let click = frame(&[Action::Attack], &[], &[Action::Attack]);
+        for (on, one_by_one) in [(true, true), (false, false)] {
+            let mut g = game(BLADE);
+            g.basic = BLADE;
+            g.menu.gameplay.action_one_swing_per_press = on;
+            assert_eq!(one_swing_per_press(&g).is_some(), one_by_one);
+            let def = g.world.abilities.iter_mut().find(|d| d.id == BLADE);
+            let def = def.expect("the blade");
+            def.attack = sim::resolve::Attack::Melee;
+            def.follow_ups = vec![100, 100];
+            // The attack begins next to the enemy.
+            let at = g.world.unit(PLAYER).unwrap().position;
+            let foe = g.world.units.iter_mut().find(|u| u.id == FOE);
+            foe.unwrap().position = [at[0], at[1] + 200, at[2]];
+            let one = one_swing_per_press(&g);
+            me(&mut g).one_swing_at_a_time = one;
+            me(&mut g).stats.accuracy = 10_000;
+            let aim = Aim::Target(FOE);
+            g.world.step(&[(
+                PLAYER,
+                Intent::LightAttack {
+                    ability: BLADE,
+                    aim,
+                },
+            )]);
+            assert_eq!(g.world.has_waiting_swings(PLAYER), one_by_one);
+            // The next click asks for a swing and does not charge.
+            assert!(asks(&mut g, &click).is_empty());
+            assert_eq!(g.repeat.is_held(), one_by_one);
+        }
+        let mut g = game(GUN);
+        g.basic = GUN;
+        g.menu.gameplay.action_one_swing_per_press = true;
+        assert_eq!(
+            one_swing_per_press(&g),
+            None,
+            "a ranged attack is one burst"
+        );
     }
 
     #[test]

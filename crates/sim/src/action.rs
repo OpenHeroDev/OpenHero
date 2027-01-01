@@ -13,8 +13,8 @@ use play::{AbilityId, Aim, EntityId};
 use swtor_prep::combat::{self, CastEvent, Centi, Ms, Pool};
 
 use crate::{
-    AbilityDef, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, Rules, Stats, TargetRule, Unit,
-    World, isqrt, within,
+    AbilityDef, AoE, Attack, Defence, Event, MELEE_REACH, Refusal, RolledBlows, Rules, Stats,
+    TargetRule, Unit, World, follow_up_lands, isqrt, within,
 };
 
 // --- Constants (whole numbers, deterministic) ----------------------------
@@ -270,6 +270,53 @@ pub(crate) struct AimGain {
     crit: i32,
     /// The attack counts as a headshot.
     pub(crate) headshot: bool,
+}
+
+/// How long an attack's later swings wait to be asked for, in ms: one global
+/// cooldown, after which the attack can be made again anyway.
+const SWINGS_WAIT_MS: Ms = 1_500;
+/// How much farther than the attack's own range a target can have moved by a
+/// later swing, in centimetres. It was in range when the attack began.
+const SWING_SLACK_CM: i32 = 200;
+
+/// The time between two swings of one attack, in ms: the same spacing that the
+/// animation plays them at (inferred, see
+/// `swtor_combat_data::effect_program::flurry_spacing_ms`).
+fn swing_spacing_ms(follow_ups: usize) -> Ms {
+    (900 / follow_ups.max(1) as Ms).clamp(140, 320)
+}
+
+/// The swings of one melee attack on one target that have not landed yet
+/// (`Unit::one_swing_at_a_time`).
+#[derive(Debug, Clone)]
+pub(crate) struct WaitingSwings {
+    by: EntityId,
+    on: EntityId,
+    ability: AbilityId,
+    /// The place in `AbilityDef::follow_ups` of the next one.
+    next: usize,
+    damage_scale_pct: i64,
+    gain: AimGain,
+    rolled: Option<RolledBlows>,
+    /// When the next one can land.
+    ready_at: Ms,
+    /// When the rest are given up.
+    until: Ms,
+}
+
+impl WaitingSwings {
+    /// Feeds everything a later step depends on to the world's hash.
+    pub(crate) fn hash_into(&self, eat: &mut impl FnMut(i64)) {
+        eat(self.ability.0 as i64 ^ (i64::from(self.by.0) << 20) ^ (i64::from(self.on.0) << 40));
+        eat(self.next as i64);
+        eat(self.damage_scale_pct);
+        eat(i64::from(self.gain.accuracy) ^ (i64::from(self.gain.crit) << 32));
+        eat(self
+            .rolled
+            .map_or(-1, |r| i64::from(r.count) ^ (i64::from(r.most) << 32)));
+        eat(self.ready_at as i64);
+        eat(self.until as i64);
+    }
 }
 
 impl AimGain {
@@ -937,6 +984,124 @@ impl World {
         true
     }
 
+    /// Whether `by` lands `def`'s swings one at a time.
+    pub(crate) fn lands_one_swing(&self, by: EntityId, def: &AbilityDef) -> bool {
+        def.attack == Attack::Melee
+            && !def.follow_ups.is_empty()
+            && self
+                .unit(by)
+                .is_some_and(|u| u.one_swing_at_a_time == Some(def.id))
+    }
+
+    /// Keeps the swings after the first until they are asked for.
+    pub(crate) fn wait_for_swings(
+        &mut self,
+        by: EntityId,
+        on: EntityId,
+        def: &AbilityDef,
+        damage_scale_pct: i64,
+        gain: AimGain,
+        rolled: Option<RolledBlows>,
+    ) {
+        let Some(next) = (0..def.follow_ups.len()).find(|&i| follow_up_lands(i, rolled)) else {
+            self.off_hand_strikes(by, on, def, damage_scale_pct, gain);
+            return;
+        };
+        self.waiting_swings.push(WaitingSwings {
+            by,
+            on,
+            ability: def.id,
+            next,
+            damage_scale_pct,
+            gain,
+            rolled,
+            ready_at: self.now + swing_spacing_ms(def.follow_ups.len()),
+            until: self.now + SWINGS_WAIT_MS,
+        });
+    }
+
+    /// Gives up the swings that `who` has not made.
+    pub(crate) fn drop_waiting_swings(&mut self, who: EntityId) {
+        self.waiting_swings.retain(|w| w.by != who);
+    }
+
+    /// Whether an attack of `who` has swings left to ask for.
+    pub fn has_waiting_swings(&self, who: EntityId) -> bool {
+        self.waiting_swings
+            .iter()
+            .any(|w| w.by == who && self.now < w.until)
+    }
+
+    /// Whether the next of those swings can land now.
+    pub fn next_swing_ready(&self, who: EntityId) -> bool {
+        self.waiting_swings
+            .iter()
+            .any(|w| w.by == who && (w.ready_at..w.until).contains(&self.now))
+    }
+
+    /// Executes `Intent::NextSwing`: lands the next swing of the attack on
+    /// each of its targets. The off hand strikes with the last swing. A
+    /// block, a dodge, a cast, a stagger or a stun ends the attack.
+    pub(crate) fn next_swing(&mut self, who: EntityId) {
+        if !self.next_swing_ready(who) {
+            return;
+        }
+        let now = self.now;
+        let free = self.unit(who).is_some_and(|u| {
+            u.alive()
+                && !u.staggered(now)
+                && u.stunned_until <= now
+                && !u.blocking
+                && u.dodge.is_none()
+                && u.caster.activating.is_none()
+        });
+        let (mine, others) = std::mem::take(&mut self.waiting_swings)
+            .into_iter()
+            .partition::<Vec<_>, _>(|w| w.by == who);
+        self.waiting_swings = others;
+        let Some(ability) = mine.first().map(|w| w.ability).filter(|_| free) else {
+            return;
+        };
+        let Some(idx) = self.ability_idx_mut(ability) else {
+            return;
+        };
+        let def = self.take_def_scratch(idx);
+        self.events.push(Event::Swing { by: who, ability });
+        let reach = self.reach_of(who, &def) + SWING_SLACK_CM;
+        for mut w in mine {
+            let strikes = self
+                .unit(w.on)
+                .filter(|t| t.alive())
+                .is_some_and(|t| self.unit(who).is_some_and(|u| u.reaches(t, reach)));
+            if strikes {
+                let mut attacker = self.effective_stats(who, def.attack);
+                w.gain.apply(&mut attacker);
+                self.follow_up_strike(
+                    who,
+                    w.on,
+                    &def,
+                    w.next,
+                    w.damage_scale_pct,
+                    &attacker,
+                    w.rolled,
+                );
+            }
+            let later = w.next + 1..def.follow_ups.len();
+            match later.into_iter().find(|&i| follow_up_lands(i, w.rolled)) {
+                Some(next) => {
+                    w.next = next;
+                    w.ready_at = now + swing_spacing_ms(def.follow_ups.len());
+                    self.waiting_swings.push(w);
+                }
+                None if strikes => {
+                    self.off_hand_strikes(who, w.on, &def, w.damage_scale_pct, w.gain);
+                }
+                None => {}
+            }
+        }
+        self.restore_def_scratch(def);
+    }
+
     /// Executes `Intent::LightAttack`: 900ms independent
     /// cooldown, off GCD, immediate hit on wind-up, enters follow-through
     /// recovery that any GCD ability can cancel.
@@ -1019,6 +1184,7 @@ impl World {
             at: now,
         });
         self.set_stealth(who, false);
+        self.drop_waiting_swings(who);
         self.deliver_action_weapon_strike(who, &def, aim, 100, false, false, shot);
         self.restore_def_scratch(def);
     }
@@ -1082,7 +1248,15 @@ impl World {
             at: now,
         });
         self.set_stealth(who, false);
+        self.drop_waiting_swings(who);
+        // A charged attack lands all its swings.
+        let split = self
+            .unit_mut(who)
+            .and_then(|u| u.one_swing_at_a_time.take());
         self.deliver_action_weapon_strike(who, &def, aim, scale_pct, true, full, shot);
+        if let Some(u) = self.unit_mut(who) {
+            u.one_swing_at_a_time = split;
+        }
         self.restore_def_scratch(def);
     }
 

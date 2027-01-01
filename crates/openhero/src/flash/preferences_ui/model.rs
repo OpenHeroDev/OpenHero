@@ -688,6 +688,7 @@ impl PreferencesDraft {
                 gp.quick_cast_ground = def.quick_cast_ground;
                 gp.action_double_tap_dodge = def.action_double_tap_dodge;
                 gp.action_hold_repeat_light = def.action_hold_repeat_light;
+                gp.action_one_swing_per_press = def.action_one_swing_per_press;
                 gp.action_bar_style = def.action_bar_style;
                 gp.action_reticle_opacity = def.action_reticle_opacity;
                 gp.action_interact_prompt = def.action_interact_prompt;

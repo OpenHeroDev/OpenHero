@@ -227,6 +227,7 @@ pub(super) fn options_fingerprint(g: &crate::Game, display: &viewer::display::Di
     format!("{:?}", g.menu.gameplay.quick_cast_ground).hash(&mut h);
     g.menu.gameplay.action_double_tap_dodge.hash(&mut h);
     g.menu.gameplay.action_hold_repeat_light.hash(&mut h);
+    g.menu.gameplay.action_one_swing_per_press.hash(&mut h);
     format!("{:?}", g.menu.gameplay.action_bar_style).hash(&mut h);
     g.menu
         .gameplay

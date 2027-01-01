@@ -917,6 +917,13 @@ struct RolledBlows {
     most: u32,
 }
 
+/// Whether follow-up `i` is one of the blows that land this time. The first
+/// strike is the first blow, so follow-up 0 is the second. A follow-up past
+/// the most blows is no blow of the swing and always lands.
+fn follow_up_lands(i: usize, rolled: Option<RolledBlows>) -> bool {
+    rolled.is_none_or(|r| i + 1 >= r.most as usize || i + 1 < r.count as usize)
+}
+
 impl RolledBlows {
     /// One blow's amount now: the blows that land share the damage of the
     /// most blows (inferred).
@@ -1322,6 +1329,10 @@ pub struct Unit {
     pub light_recovery_until: Ms,
     /// Timestamp when a Heavy Attack charge started (`None` when not charging).
     pub heavy_charge_started_at: Option<Ms>,
+    /// The melee attack whose later swings wait to be asked for
+    /// (`Intent::NextSwing`) instead of landing with the first. `None` lands
+    /// every swing at once, as in SWTOR.
+    pub one_swing_at_a_time: Option<AbilityId>,
     /// Off-Balance debuff expiry timestamp (5000ms duration).
     pub off_balance_until: Ms,
     /// Off-Balance immunity expiry timestamp (15000ms window after Off-Balance).
@@ -1434,6 +1445,7 @@ impl Unit {
             light_attack_cd_until: 0,
             light_recovery_until: 0,
             heavy_charge_started_at: None,
+            one_swing_at_a_time: None,
             off_balance_until: 0,
             off_balance_immune_until: 0,
             route: route::Route::default(),
@@ -1648,6 +1660,12 @@ pub enum Event {
         by: EntityId,
         ability: AbilityId,
         why: Refusal,
+    },
+    /// The next swing of an attack whose swings land one at a time
+    /// (`Unit::one_swing_at_a_time`). Its hits come after it.
+    Swing {
+        by: EntityId,
+        ability: AbilityId,
     },
     Hit {
         by: EntityId,
@@ -2016,6 +2034,9 @@ pub struct World {
     stepped: usize,
     /// Strikes in flight (`AbilityDef::travel`).
     pub flights: Vec<Flight>,
+    /// Swings that wait to be asked for (`Unit::one_swing_at_a_time`), one
+    /// entry for each target of the attack.
+    waiting_swings: Vec<action::WaitingSwings>,
     /// Natural environment cover points in the current area. Fill it only
     /// through [`World::set_cover_points`], which also builds their grid.
     pub cover_points: Vec<CoverPoint>,
@@ -3815,6 +3836,7 @@ impl World {
                     u.heavy_charge_started_at = None;
                 }
             }
+            Intent::NextSwing => self.next_swing(who),
             Intent::HeavyAttack {
                 ability,
                 aim,
@@ -4640,6 +4662,9 @@ impl World {
             def.activation = None;
         }
         let eff_pace = self.effective_pace(who);
+        if attacks {
+            self.drop_waiting_swings(who);
+        }
         let light_heavy = self.rules.light_heavy;
         let u = self.unit_mut(who).unwrap();
         // Light attack weaving: using a GCD ability cleanly cancels
@@ -5390,26 +5415,39 @@ impl World {
         let mut landed = false;
         let mut attacker = self.effective_stats(by, def.attack);
         gain.apply(&mut attacker);
-        for (i, &follow_up) in def.follow_ups.iter().enumerate() {
-            // The first strike is the first blow, so follow-up 0 is the
-            // second. Those past the last blow are no blows of the swing.
-            let blow = rolled.filter(|r| i + 1 < r.most as usize);
-            if blow.is_some_and(|r| i + 1 >= r.count as usize) {
+        for i in 0..def.follow_ups.len() {
+            if !follow_up_lands(i, rolled) {
                 continue;
             }
             if !self.unit(t).is_some_and(|u| u.alive()) {
                 return landed;
             }
-            let mut damage = self.follow_up_amount(by, def, i, follow_up);
-            if let Some(r) = blow {
-                damage = r.share(damage);
-            }
-            if damage_scale_pct != 100 {
-                damage = damage * damage_scale_pct / 100;
-            }
-            landed |= self.extra_strike(by, t, def, &attacker, damage);
+            landed |= self.follow_up_strike(by, t, def, i, damage_scale_pct, &attacker, rolled);
         }
         landed | self.off_hand_strikes(by, t, def, damage_scale_pct, gain)
+    }
+
+    /// Strike `i` of `AbilityDef::follow_ups` on `t`. Answers whether it
+    /// landed.
+    #[allow(clippy::too_many_arguments)]
+    fn follow_up_strike(
+        &mut self,
+        by: EntityId,
+        t: EntityId,
+        def: &AbilityDef,
+        i: usize,
+        damage_scale_pct: i64,
+        attacker: &Stats,
+        rolled: Option<RolledBlows>,
+    ) -> bool {
+        let mut damage = self.follow_up_amount(by, def, i, def.follow_ups[i]);
+        if let Some(r) = rolled.filter(|r| i + 1 < r.most as usize) {
+            damage = r.share(damage);
+        }
+        if damage_scale_pct != 100 {
+            damage = damage * damage_scale_pct / 100;
+        }
+        self.extra_strike(by, t, def, attacker, damage)
     }
 
     /// Rolls how many blows `def`'s swing lands this time. Every number from
@@ -6202,7 +6240,11 @@ impl World {
         // A block stops the rest of a melee attack. The other shots of a
         // ranged attack are on their way, and are blocked one by one.
         if !died && (!blocked || def.attack == Attack::Ranged) {
-            self.follow_up_strikes(by, t, def, damage_scale_pct, gain, rolled);
+            if self.lands_one_swing(by, def) {
+                self.wait_for_swings(by, t, def, damage_scale_pct, gain, rolled);
+            } else {
+                self.follow_up_strikes(by, t, def, damage_scale_pct, gain, rolled);
+            }
         }
         let died = died || !self.unit(t).is_some_and(|u| u.alive());
         if def.stun > 0 && !died {
@@ -6632,6 +6674,7 @@ impl World {
             eat(u.light_attack_cd_until as i64);
             eat(u.light_recovery_until as i64);
             eat(u.heavy_charge_started_at.map_or(-1, |t| t as i64));
+            eat(u.one_swing_at_a_time.map_or(-1, |a| a.0 as i64));
             eat(u.off_balance_until as i64);
             eat(u.off_balance_immune_until as i64);
         }
@@ -6643,6 +6686,9 @@ impl World {
                 eat(i64::from(p));
             }
             eat(f.clear as i64);
+        }
+        for s in &self.waiting_swings {
+            s.hash_into(&mut eat);
         }
         for z in &self.ground_zones {
             eat(z.ability.0 as i64);

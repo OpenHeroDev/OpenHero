@@ -1815,11 +1815,18 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             card,
             ctx,
             snap,
-            &[(
-                "Hold Attack Repeats Light",
-                BoolId::ActionHoldRepeatLight,
-                gp.action_light_heavy,
-            )],
+            &[
+                (
+                    "Hold Attack Repeats Light",
+                    BoolId::ActionHoldRepeatLight,
+                    gp.action_light_heavy,
+                ),
+                (
+                    "One Melee Swing per Click",
+                    BoolId::ActionOneSwingPerPress,
+                    true,
+                ),
+            ],
         );
     });
     section_card(parent, ctx, "DISPLAY", |card| {

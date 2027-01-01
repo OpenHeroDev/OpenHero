@@ -176,6 +176,10 @@ sprinting cost nothing, but you have to wait before you can do them again.
   nor borrow. Force and tech attacks with a cast time, their area attacks, and
   attacks on the ground cannot be blocked. Blocking an enemy's heavy blow
   staggers that enemy for 1.5 seconds, unless it is a boss or a champion.
+- **One Melee Swing per Click:** a melee character's basic attack makes one swing
+  for each click, and that swing deals its own share of the damage. Hold the button
+  to make all the swings. An early click counts for the next attack. It is off at
+  first.
 - **Light and Heavy Attacks:** a tap makes a light attack. Holding the button
   charges a heavy attack that deals up to 160% damage and restores some of your
   class resource.

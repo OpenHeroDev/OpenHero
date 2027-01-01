@@ -1756,6 +1756,67 @@ fn a_first_miss_ends_a_melee_flurry_but_not_a_burst() {
     }
 }
 
+/// A melee attack of three swings that lands one swing at a time.
+fn one_by_one() -> World {
+    let mut w = field(Rules::default());
+    w.units[0].one_swing_at_a_time = Some(DOUBLE);
+    change(&mut w, DOUBLE, |d| {
+        d.attack = Attack::Melee;
+        d.follow_ups = vec![1_000, 1_000];
+        d.off_hand.clear();
+    });
+    w
+}
+
+/// Steps until the next swing can land.
+fn until_ready(w: &mut World) {
+    for _ in 0..200 {
+        if w.next_swing_ready(ME) {
+            return;
+        }
+        w.step(&[]);
+    }
+    panic!("no swing became ready");
+}
+
+#[test]
+fn a_press_lands_one_swing_and_later_ones_the_rest() {
+    let mut w = one_by_one();
+    assert_eq!(landed(&uses(&mut w, DOUBLE)), 1);
+    assert!(w.has_waiting_swings(ME) && !w.next_swing_ready(ME));
+    assert_eq!(landed(&go(&mut w, Intent::NextSwing)), 0, "too soon");
+    for left in [1, 0] {
+        until_ready(&mut w);
+        let events = go(&mut w, Intent::NextSwing);
+        assert!(matches!(events[0], Event::Swing { by: ME, .. }));
+        assert_eq!(landed(&events), 1);
+        assert_eq!(w.has_waiting_swings(ME), left > 0);
+    }
+    assert_eq!(w.unit(FOE).unwrap().hp, 97_000, "all three swings");
+    assert_eq!(landed(&go(&mut w, Intent::NextSwing)), 0);
+}
+
+#[test]
+fn swings_nobody_asks_for_are_given_up() {
+    let mut w = one_by_one();
+    uses(&mut w, DOUBLE);
+    for _ in 0..200 {
+        w.step(&[]);
+    }
+    assert!(!w.has_waiting_swings(ME));
+    assert_eq!(landed(&go(&mut w, Intent::NextSwing)), 0);
+    assert_eq!(w.unit(FOE).unwrap().hp, 99_000);
+}
+
+#[test]
+fn a_target_out_of_reach_takes_no_later_swing() {
+    let mut w = one_by_one();
+    uses(&mut w, DOUBLE);
+    w.units[1].position[0] += 10_000;
+    until_ready(&mut w);
+    assert_eq!(landed(&go(&mut w, Intent::NextSwing)), 0);
+}
+
 #[test]
 fn a_burst_stops_when_its_target_falls() {
     let mut w = field(Rules::default());
