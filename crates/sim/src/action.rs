@@ -1301,6 +1301,10 @@ impl World {
             } else if let Some(on) = on {
                 self.off_hand_strikes(who, on, &def, w.damage_scale_pct, w.gain);
             }
+            // The target was alive before this swing.
+            if let Some(on) = on.filter(|&t| !self.unit(t).is_some_and(|t| t.alive())) {
+                self.falls(on, who);
+            }
         }
         self.restore_def_scratch(def);
     }

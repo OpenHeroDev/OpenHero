@@ -1860,6 +1860,41 @@ fn an_attack_that_kills_or_misses_still_makes_its_swings() {
     }
 }
 
+#[test]
+fn a_later_swing_that_kills_is_a_death() {
+    // The second swing kills, then the third, then the off hand of the third.
+    for (hp, kills_at, off_hand) in [(1_500, 1, false), (2_500, 2, false), (3_050, 2, true)] {
+        let off = field(Rules::default())
+            .ability(DOUBLE)
+            .unwrap()
+            .off_hand
+            .clone();
+        assert!(!off.is_empty(), "the attack has an off hand");
+        // The off hand can miss, so several worlds are tried.
+        let killed = (0..40).any(|seed| {
+            let mut w = one_by_one();
+            w.rng = Rng(seed);
+            w.units[0].stats.accuracy = 2_000;
+            if off_hand {
+                change(&mut w, DOUBLE, |d| d.off_hand = off.clone());
+            }
+            w.units[1].hp = hp;
+            uses(&mut w, DOUBLE);
+            let mut deaths = Vec::new();
+            for swing in 1..=2 {
+                until_ready(&mut w);
+                let events = go(&mut w, Intent::NextSwing);
+                let died = |e: &&Event| matches!(e, Event::Died { who: FOE });
+                deaths.extend(events.iter().filter(died).map(|_| swing));
+            }
+            let dead = !w.unit(FOE).unwrap().alive();
+            assert_eq!(deaths, if dead { vec![kills_at] } else { vec![] });
+            dead
+        });
+        assert!(killed, "nobody died of {hp}");
+    }
+}
+
 /// A player whose melee swings hurt everyone they touch. They attack FOE, and
 /// OTHER stands beside it.
 fn sweeping(mut w: World) -> World {
