@@ -4299,6 +4299,12 @@ fn hide_at_spawn(
     }
 }
 
+/// Whether a scene asked for the body of `spawner` and the area does not place
+/// it. Such a body waits under the floor until the scene puts it on its mark.
+fn waits_for_scene(spawner: &viewer::model::Spawner) -> bool {
+    spawner.path.is_empty() && spawner.fqn.starts_with("plc.")
+}
+
 /// Notes that the characters of a hidden `spawner` are out of sight. When a
 /// script hid only this one copy, the other copies of its record stay.
 fn phase_out_npcs(
@@ -10208,6 +10214,15 @@ pub fn stream_area_npcs(
                 hide_at_spawn(&mut commands, entity, spawner, (install, catalog));
                 phase_out_npcs(&mut game, spawner, phase_state.as_deref());
             }
+            // A ship is larger than the way it waits below the floor, so it
+            // would reach into the room. The scene shows it when it places it,
+            // and hides it again at its end.
+            if waits_for_scene(spawner) {
+                commands
+                    .entity(entity)
+                    .try_insert(Visibility::Hidden)
+                    .try_remove::<HiddenAtSpawn>();
+            }
             steps.mark("whether it shows");
             if let Some(ramps) = room_ramps.as_deref() {
                 let handle = viewer_lighting::resolve_npc_room_handle(
@@ -15147,7 +15162,7 @@ mod terrain_slice_tests {
 
 #[cfg(test)]
 mod placeable_room_tests {
-    use super::{in_seen_room, is_placeable_room};
+    use super::{in_seen_room, is_placeable_room, waits_for_scene};
     use swtor_story::placeables;
 
     #[test]
@@ -15174,6 +15189,24 @@ mod placeable_room_tests {
         // These belong to no single room.
         assert!(in_seen_room("_everywhere_", Some(&seen)));
         assert!(in_seen_room(placeables::PLACEABLE_ROOM, Some(&seen)));
+    }
+
+    #[test]
+    fn only_a_scenes_own_ship_waits_for_it_unseen() {
+        let body = |path: &str, fqn: &str| viewer::model::Spawner {
+            name: "glory".into(),
+            path: path.into(),
+            fqn: fqn.into(),
+            kind: viewer::model::SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            idle: None,
+            position: [0.0; 3],
+            rotation: fmt_swtor::math::Quat::IDENTITY,
+        };
+        assert!(waits_for_scene(&body("", "plc.test.glory")));
+        assert!(!waits_for_scene(&body("glory.spn_p", "plc.test.glory")));
+        assert!(!waits_for_scene(&body("", "npc.test.guard")));
     }
 }
 
