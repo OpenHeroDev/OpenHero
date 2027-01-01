@@ -21,6 +21,7 @@ use viewer::*;
 use viewer_area::area_stream;
 use viewer_area::area_stream::*;
 use viewer_bodies::driven;
+use viewer_bodies::swing_ways;
 use viewer_bodies::*;
 use viewer_hud as hud;
 use viewer_talk::*;

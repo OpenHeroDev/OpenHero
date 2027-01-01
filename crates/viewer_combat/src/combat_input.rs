@@ -3204,6 +3204,15 @@ fn one_swing_per_press(g: &Game) -> Option<play::AbilityId> {
         .then_some(g.basic)
 }
 
+/// The basic attack and the way the movement keys or the stick send its next
+/// swing, when the player chose that.
+fn swing_way(g: &Game) -> Option<(play::AbilityId, swing_ways::Way)> {
+    (action_camera(g) && g.menu.gameplay.action_directional_swings && !ranged_basic(g)).then(|| {
+        let (right, forward) = g.frame.movement;
+        (g.basic, swing_ways::Way::of_keys(right, forward))
+    })
+}
+
 /// Remembers a click that came too early for the next attack, for as long as
 /// an ability pressed early is remembered.
 fn remember_click(g: &mut Game) {
@@ -7047,6 +7056,7 @@ pub fn step(
     let charged = intents
         .iter()
         .any(|(who, i)| *who == PLAYER && matches!(i, Intent::HeavyAttack { .. }));
+    swing_ways::set(swing_way(g));
     for e in &g.world.events {
         match *e {
             Event::Used {
@@ -7057,6 +7067,8 @@ pub fn step(
                 driven::wait_for_player_swings(
                     one_swing.filter(|basic| *basic == ability && !charged),
                 );
+                // A charged attack keeps its own swing.
+                swing_ways::attack_began(!charged);
             }
             Event::Swing {
                 by: PLAYER,

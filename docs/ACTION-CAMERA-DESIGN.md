@@ -119,6 +119,29 @@ The preference "One Melee Swing per Click" is off at first. It changes the basic
 - The off-hand weapon strikes with the last swing.
 - A block, a dodge, a cast, a stagger or a stun ends the attack, and so does any other attack.
 
+### Directional melee swings
+
+The preference "Directional Melee Swings" is off at first. It works with lightsabers, dual lightsabers and double-bladed lightsabers, and it does not need "One Melee Swing per Click". The movement keys then choose the animation of each swing of the basic attack. Damage, range and speed stay the same.
+
+The keys work as in KJK, which takes them from Jedi Academy. They are read when a swing starts. The mouse has no part in it. A gamepad's stick works like the keys.
+
+| Held keys | The blade travels |
+| --- | --- |
+| None, W or S | Straight down |
+| D | From left to right |
+| A | From right to left |
+| W and D | From the upper left to the lower right |
+| W and A | From the upper right to the lower left |
+| S and D | From the lower left to the upper right |
+| S and A | From the lower right to the upper left |
+
+- SWTOR's data does not say which way a swing goes. The list of swings was measured from the path of the blade through the clips of the average male body (`crates/viewer_bodies/src/swing_ways.rs`).
+- A heavy attack keeps its own swing.
+- SWTOR has no basic swing of the double-bladed lightsaber that rises to the right. OpenHero plays the cut to the lower left backwards instead. The backwards swing starts just after that cut and ends in the ready stance.
+- SWTOR's rising swing to the left with two lightsabers is small. OpenHero plays their cut to the lower right backwards instead.
+- With two lightsabers, the other blade can travel another way in the same swing.
+- KJK's special attacks, such as its attack to the back, are not here.
+
 ### Bash
 
 - The player bashes with the attack button while blocking. Bash therefore needs Blocking and a melee character, unless the player gives it a key of its own.

@@ -180,6 +180,11 @@ sprinting cost nothing, but you have to wait before you can do them again.
   for each click, and that swing deals its own share of the damage. Hold the button
   to make all the swings. An early click counts for the next attack. It is off at
   first.
+- **Directional Melee Swings:** the movement keys choose which way a lightsaber
+  swings in the basic attack, as in Jedi Academy. The blade travels towards the keys
+  you hold: D swings from left to right, and W with A cuts down to the lower left.
+  W alone, S alone and no key cut straight down. Only the look of the swing
+  changes. It is off at first.
 - **Light and Heavy Attacks:** a tap makes a light attack. Holding the button
   charges a heavy attack that deals up to 160% damage and restores some of your
   class resource.

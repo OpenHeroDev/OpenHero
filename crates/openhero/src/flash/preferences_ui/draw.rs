@@ -1826,6 +1826,11 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
                     BoolId::ActionOneSwingPerPress,
                     true,
                 ),
+                (
+                    "Directional Melee Swings",
+                    BoolId::ActionDirectionalSwings,
+                    true,
+                ),
             ],
         );
     });

@@ -136,13 +136,48 @@ pub struct ClipFacts {
     pub events: Vec<(u32, f32)>,
 }
 
+/// The file behind a clip's name, and for a clip that plays backwards the
+/// frame it starts at: `cb_swing@back9` is `cb_swing` from its frame 9 to its
+/// first one.
+fn backwards(name: &str) -> (&str, Option<usize>) {
+    match name.split_once("@back") {
+        Some((file, from)) => (file, from.parse().ok()),
+        None => (name, None),
+    }
+}
+
 impl ClipFacts {
+    /// The facts of the same clip played backwards from `start` seconds. The
+    /// blow lands when the clip comes back to it. The other notes, such as the
+    /// swing's sound, keep their distance from the blow, so they stay in order.
+    fn backwards(mut self, start: f32) -> Self {
+        let length = start.clamp(0.001, self.length);
+        let strike = self.strike.filter(|at| *at <= length);
+        let moved = strike.map_or(0.0, |at| (length - at) - at);
+        for (_, at) in &mut self.events {
+            *at = (*at + moved).clamp(0.0, length);
+        }
+        ClipFacts {
+            length,
+            strike: strike.map(|at| length - at),
+            fires: shots_of(&self.events),
+            events: self.events,
+        }
+    }
+
     /// Reads the length from the clip's header and the events from its
     /// folder's clip library.
-    fn read(install: &tor_vfs::Install, path: &str) -> Option<Self> {
+    fn read(install: &tor_vfs::Install, path: &str, back: Option<usize>) -> Option<Self> {
         let bytes = install.read(path)?.ok()?;
         let length = read_jba_length_from_bytes(&bytes)?;
-        Some(Self::with_library(install, path, length))
+        let facts = Self::with_library(install, path, length);
+        Some(match back {
+            Some(from) => {
+                let fps = fmt_swtor::jba::read(&bytes).ok()?.fps;
+                facts.backwards(from as f32 / fps.max(1.0))
+            }
+            None => facts,
+        })
     }
 
     pub(crate) fn with_library(install: &tor_vfs::Install, path: &str, length: f32) -> Self {
@@ -393,7 +428,8 @@ impl ClipBank {
             return None;
         }
         self.folder_clips(install, folder);
-        let Some(path) = self.paths.get(folder).and_then(|m| m.get(name)).cloned() else {
+        let (file, back) = backwards(name);
+        let Some(path) = self.paths.get(folder).and_then(|m| m.get(file)).cloned() else {
             // Cache negative lookup immediately so missing clips never re-scan.
             self.clips
                 .entry(folder.to_string())
@@ -406,12 +442,12 @@ impl ClipBank {
         if let Some(shared_install) = self.install.as_ref().cloned() {
             let skel = skeleton.clone();
             let task = bevy::tasks::AsyncComputeTaskPool::get()
-                .spawn(async move { load_clip_from_install(&shared_install, &path, &skel) });
+                .spawn(async move { load_clip_from_install(&shared_install, &path, &skel, back) });
             self.in_flight.insert(key, task);
             return None;
         }
         let started = std::time::Instant::now();
-        let loaded = load_clip_from_install(install, &path, skeleton);
+        let loaded = load_clip_from_install(install, &path, skeleton, back);
         if loaded.is_none() {
             eprintln!("driver: clip {folder}/{name} could not be loaded");
         }
@@ -443,11 +479,12 @@ impl ClipBank {
             return hit.clone();
         }
         self.folder_clips(install, folder);
+        let (file, back) = backwards(name);
         let facts = self
             .paths
             .get(folder)
-            .and_then(|m| m.get(name))
-            .and_then(|path| ClipFacts::read(install, path))
+            .and_then(|m| m.get(file))
+            .and_then(|path| ClipFacts::read(install, path, back))
             .map(Arc::new);
         self.facts
             .entry(folder.to_string())
@@ -685,6 +722,7 @@ fn load_clip_from_install(
     install: &tor_vfs::Install,
     path: &str,
     skeleton: &fmt_swtor::gr2::Model,
+    back: Option<usize>,
 ) -> Option<Arc<Loaded>> {
     let bytes = match install.read(path) {
         Some(Ok(bytes)) => bytes,
@@ -698,12 +736,17 @@ fn load_clip_from_install(
     }
     let bones = viewer::model::match_bones(skeleton, &clip);
     swtor_world::retarget::fit_to(&mut clip, skeleton, &bones);
+    let mut facts = ClipFacts::with_library(install, path, clip.length);
+    if let Some(from) = back {
+        facts = facts.backwards(from as f32 / clip.fps.max(1.0));
+        clip.play_backwards(from);
+    }
     let ClipFacts {
         strike,
         fires,
         events,
         ..
-    } = ClipFacts::with_library(install, path, clip.length);
+    } = facts;
     bones.iter().any(Option::is_some).then(|| {
         Arc::new(Loaded {
             clip,
@@ -2899,6 +2942,7 @@ impl Driven {
                             self.ability_action = Some((id, action));
                             p
                         });
+                    let way = self.swing_along_keys(id, &mut lengths);
                     // Legacy: an action that names a state of the animation
                     // network, such as the NPC flurry's `Attack`, has no clip
                     // OpenHero can read yet, so it plays the weapon's stock
@@ -2922,14 +2966,17 @@ impl Driven {
                         });
                     match (picked, stock) {
                         (Some((choice, length)), _) => {
-                            let (name, length) = vary(
-                                choice.clip.clone(),
-                                length,
-                                &present,
-                                &mut lengths,
-                                &mut self.seed,
-                                &mut self.last_variant,
-                            );
+                            let (name, length) = match way {
+                                Some(along) => along,
+                                None => vary(
+                                    choice.clip.clone(),
+                                    length,
+                                    &present,
+                                    &mut lengths,
+                                    &mut self.seed,
+                                    &mut self.last_variant,
+                                ),
+                            };
                             chosen = Some(name.clone());
                             let clip =
                                 script_clip(&choice, name, length, creature, self.activating);
@@ -3161,7 +3208,8 @@ impl Driven {
             next_in: spacing,
             spacing,
         });
-        if first != 1 {
+        // A swing along the movement keys already plays.
+        if first != 1 && !self.swings_along_keys(hit.ability) {
             self.play_blow(first, false, bank, install, set);
         }
     }
@@ -3202,6 +3250,38 @@ impl Driven {
         }
     }
 
+    /// Whether the player's movement keys choose the swings of `ability`.
+    fn swings_along_keys(&self, ability: play::AbilityId) -> bool {
+        self.id == viewer::PLAYER.0 && crate::swing_ways::of(ability).is_some()
+    }
+
+    /// The swing that goes the way of the player's movement keys, with its
+    /// length, when they choose the swings of `ability` and the body has one.
+    /// Swings that go the same way take turns.
+    fn swing_along_keys(
+        &mut self,
+        ability: play::AbilityId,
+        lengths: &mut impl FnMut(&str) -> Option<f32>,
+    ) -> Option<(String, f32)> {
+        if self.id != viewer::PLAYER.0 {
+            return None;
+        }
+        let way = crate::swing_ways::of(ability)?;
+        let clips = crate::swing_ways::clips(self.driver.weapon, way);
+        let first = self.swings as usize;
+        let found = (0..clips.len()).find_map(|i| {
+            let name = clips[(first + i) % clips.len()];
+            lengths(name).map(|length| (name.to_string(), length))
+        });
+        if found.is_some() {
+            self.swings = self.swings.wrapping_add(1);
+        }
+        if driver_log_enabled() {
+            eprintln!("driver #{}: swings {way:?} with {found:?}", self.id);
+        }
+        found
+    }
+
     /// Plays one blow of the flurry: the ability's action with
     /// `ChainCounter` at `chain`.
     fn play_blow(
@@ -3218,11 +3298,14 @@ impl Driven {
         let folder = set.folder.as_str();
         let skeleton = &set.skeleton;
         let mut lengths = |name: &str| bank.length(install, folder, skeleton, name);
-        let Some((choice, length)) =
+        let Some((mut choice, mut length)) =
             self.network_choice(&action, Some(chain), install, set, &mut lengths)
         else {
             return;
         };
+        if let Some(along) = self.swing_along_keys(ability, &mut lengths) {
+            (choice.clip, length) = along;
+        }
         let name = choice.clip.clone();
         let clip = script_clip(
             &choice,
@@ -5125,6 +5208,28 @@ mod defeat_ragdoll_tests {
         assert!(!ragdolls.falls_freely(who));
     }
 
+    #[test]
+    fn a_clip_played_backwards_keeps_its_notes_around_the_blow() {
+        use fmt_swtor::aam;
+        assert_eq!(backwards("cb_a@back9"), ("cb_a", Some(9)));
+        assert_eq!(backwards("cb_a"), ("cb_a", None));
+        let clip = ClipFacts {
+            events: vec![
+                (aam::RIGHT_WEAPON_SWING_START, 0.1),
+                (aam::RIGHT_WEAPON_HIT, 0.2),
+                (aam::RIGHT_WEAPON_HANDLING_FOLEY, 0.8),
+            ],
+            strike: Some(0.2),
+            ..(*facts(1.0, None, &[])).clone()
+        }
+        .backwards(0.6);
+        assert!((clip.length - 0.6).abs() < 1e-5);
+        assert!((clip.strike.unwrap() - 0.4).abs() < 1e-5);
+        for (note, at) in clip.events.iter().zip([0.3, 0.4, 0.6]) {
+            assert!((note.1 - at).abs() < 1e-5, "{note:?}");
+        }
+    }
+
     /// A standing body of SWTOR's that goes limp makes a sound when it hits
     /// the floor, and then lies silent. Without an install it does nothing.
     #[test]
@@ -5172,6 +5277,43 @@ mod defeat_ragdoll_tests {
             assert!(*at < 4.0, "a sound at {at}");
             assert!(sound.at.distance(body.translation) < 3.0, "{}", sound.at);
             assert!((0.05..=0.65).contains(&sound.gain), "{}", sound.gain);
+        }
+    }
+
+    /// The swings that OpenHero plays backwards start after the cut and end in
+    /// the stance that the clip starts from. Without an install it does nothing.
+    #[test]
+    fn live_backwards_swings_end_where_the_clip_begins() {
+        let Some(root) = tor_vfs::Install::find() else {
+            return;
+        };
+        let install = tor_vfs::Install::open(&root).unwrap();
+        let names = swtor_world::clips::game_clip_names(&install);
+        let set = crate::body_type_set(&install, &names, "bmn").expect("the bmn body set");
+        for (clip, from) in [
+            ("cb_pole_attack_right_1", 9),
+            ("cb_2saber_attack_right_2", 8),
+        ] {
+            let mut bank = ClipBank::default();
+            let mut load = |name: &str| {
+                let loaded = bank.clip(&install, &set.folder, &set.skeleton, name);
+                loaded.unwrap_or_else(|| panic!("{name}"))
+            };
+            let plain = load(clip);
+            let back = load(&format!("{clip}@back{from}"));
+            let start = from as f32 / plain.clip.fps;
+            assert!((back.clip.length - start).abs() < 1e-4);
+            for (at, was) in [(0.0, start), (start, 0.0)] {
+                let (now, then) = (back.clip.pose_at(at), plain.clip.pose_at(was));
+                for ((q, p), (r, o)) in now.iter().zip(&then) {
+                    let same = q.x * r.x + q.y * r.y + q.z * r.z + q.w * r.w;
+                    let off = (p.x - o.x).abs() + (p.y - o.y).abs() + (p.z - o.z).abs();
+                    assert!(same.abs() > 0.999 && off < 0.05, "{clip} at {at}");
+                }
+            }
+            let (hit, was) = (back.strike.unwrap(), plain.strike.unwrap());
+            assert!((hit + was - start).abs() < 1e-4, "{hit} {was}");
+            assert!(hit < 0.35, "{clip} lands at {hit}");
         }
     }
 

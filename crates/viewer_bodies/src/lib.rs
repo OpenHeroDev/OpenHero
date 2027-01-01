@@ -21,6 +21,7 @@ pub mod held_hits;
 pub mod idle_effects;
 pub mod jolt;
 pub mod placed_idle;
+pub mod swing_ways;
 
 use bevy::prelude::*;
 use play::EntityId;
