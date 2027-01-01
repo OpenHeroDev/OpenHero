@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bevy::prelude::Resource;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on};
+use bevy::tasks::{Task, block_on};
 use fmt_swtor::cnv::Conversation;
 use swtor_world::catalog::Objects;
 use viewer::talk::{PrototypeCatalog, StageToPlace};
@@ -245,7 +245,9 @@ impl TalkAhead {
         let (spec, class) = (wanted.conversation.clone(), wanted.class.clone());
         let female = wanted.female;
         self.of = Some(wanted);
-        self.reading = Some(AsyncComputeTaskPool::get().spawn(async move {
+        // The game stands still for it when the talk opens before it is read, so
+        // it does not queue behind what the shared threads do.
+        self.reading = Some(viewer::loaders::pool().spawn(async move {
             let mut reading = Reading::new(&install, &catalog, &spec).ok()?;
             let texts = reading.read_texts(&install, &catalog, &class, female);
             reading.texts = Some(texts);
@@ -273,7 +275,7 @@ impl TalkAhead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::tasks::TaskPool;
+    use bevy::tasks::{AsyncComputeTaskPool, TaskPoolBuilder};
     use fmt_swtor::cnv;
     use fmt_swtor::gom::fields::{Field, Fields, Value};
     use fmt_swtor::gom::write::{bucket_of, bucket_record};
@@ -411,7 +413,19 @@ mod tests {
 
     #[test]
     fn a_talk_that_a_worker_read_is_the_same_as_one_read_now() {
-        AsyncComputeTaskPool::get_or_init(TaskPool::new);
+        // Something long is on every shared thread meanwhile.
+        let shared =
+            AsyncComputeTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(1).build());
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(std::sync::Mutex::new(wait));
+        let long: Vec<_> = (0..shared.thread_num())
+            .map(|_| {
+                let wait = wait.clone();
+                shared.spawn(async move {
+                    let _ = wait.lock().map(|wait| wait.recv());
+                })
+            })
+            .collect();
         let dir = std::env::temp_dir().join(format!("openhero-reading-{}", std::process::id()));
         let install = Arc::new(install(&dir));
         let catalog = Arc::new(PrototypeCatalog::new(&install));
@@ -460,6 +474,10 @@ mod tests {
         // Somebody without a talk of that name opens nothing.
         ahead.read(&game, "cnv.test.other", &install, &catalog);
         assert!(ahead.take(&game, "cnv.test.other", &install).is_none());
+        drop(go_on);
+        for task in long {
+            block_on(task);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
