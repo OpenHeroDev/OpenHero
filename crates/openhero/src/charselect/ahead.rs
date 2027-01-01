@@ -197,6 +197,7 @@ fn by_need(listed: &[Listed], chosen: Option<u32>, before: Option<u32>) -> Vec<&
 fn room_view(class: &str) -> Option<ViewAhead> {
     Some(ViewAhead {
         camera: camera_at(&spot(class)?, TALL),
+        fov: None,
         room: Some(room_of(class)),
     })
 }

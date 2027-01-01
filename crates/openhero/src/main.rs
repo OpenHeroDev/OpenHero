@@ -244,6 +244,7 @@ mod perf;
 mod picker_dock;
 mod piece_loading;
 mod save_menu;
+mod scene_ahead;
 mod scene_setup;
 mod sit;
 mod stall_probe;
@@ -1207,6 +1208,14 @@ fn main() {
         .add_systems(
             Update,
             charselect::frame
+                .after(sync)
+                .before(stream_prop_chunks)
+                .in_set(Stage::World),
+        )
+        .init_resource::<scene_ahead::SceneAhead>()
+        .add_systems(
+            Update,
+            scene_ahead::name_next_shots
                 .after(sync)
                 .before(stream_prop_chunks)
                 .in_set(Stage::World),

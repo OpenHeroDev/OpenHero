@@ -7,6 +7,7 @@ use fmt_swtor::cnv::{CameraAction, CameraActionKind, Conversation, Node, QuestCo
 use fmt_swtor::qst::{Quest, UNSTARTED_STATE};
 use sim::quests::Progress;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use swtor_prep::camera::{self, ActorMark, CameraClip, CameraPose, Conventions, Easing, Placement};
 use swtor_prep::conventions::{self, FramedCamera};
@@ -403,7 +404,8 @@ pub fn quest_of_variable(variable: u64) -> u64 {
 /// Playing a conversation: the node it is at and what can follow.
 #[derive(Debug, Clone)]
 pub struct Walk {
-    pub conversation: Conversation,
+    /// Shared, so that a copy of the walk can look ahead ([`Walk::next_stops`]).
+    pub conversation: Arc<Conversation>,
     pub at: Option<i64>,
     /// Every node the walk has entered, in order, start included: the game
     /// drains it to apply what each node does to the quest log
@@ -463,6 +465,10 @@ pub fn wheel_text(line: &str) -> String {
 
 impl Walk {
     pub fn new(conversation: Conversation, start: i64) -> Walk {
+        Walk::through(conversation.into(), start)
+    }
+
+    fn through(conversation: Arc<Conversation>, start: i64) -> Walk {
         let mut walk = Walk {
             conversation,
             at: Some(start),
@@ -484,7 +490,7 @@ impl Walk {
         let mute = std::mem::take(&mut self.mute);
         let unprompted = std::mem::take(&mut self.unprompted);
         let conversation = std::mem::take(&mut self.conversation);
-        *self = Walk::new(conversation, start);
+        *self = Walk::through(conversation, start);
         self.starting = starting;
         self.mute = mute;
         self.unprompted = unprompted;
@@ -678,6 +684,19 @@ impl Walk {
                 }
             }
         }
+    }
+
+    /// Where the walk can stop next: the node that each of the options leads
+    /// to, past the silent ones on the way.
+    pub fn next_stops(&self, class: &str, female: bool) -> Vec<&Node> {
+        (0..self.options_for(class, female).len())
+            .filter_map(|option| {
+                let mut ahead = self.clone();
+                ahead.pick_for(class, female, option);
+                ahead.skip_silent_routing(class, female);
+                self.conversation.node(ahead.at?)
+            })
+            .collect()
     }
 
     /// Follow option `i` (0-based); the end of the conversation when there
@@ -1011,6 +1030,56 @@ pub fn view(pose: &CameraPose) -> View {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_next_stops_are_past_the_silent_nodes() {
+        let said = |id: i64| Some(("str.cnv.test".to_string(), id as u64));
+        let node = |id: i64, next: &[i64]| Node {
+            id,
+            next: next.to_vec(),
+            ..Default::default()
+        };
+        // Node 1 is said by someone and leads to two replies. The first one
+        // leads on past a silent node.
+        let conversation = Conversation {
+            nodes: vec![
+                Node {
+                    speaker: Some(9),
+                    line: said(1),
+                    ..node(1, &[2, 3])
+                },
+                Node {
+                    line: said(2),
+                    ..node(2, &[4])
+                },
+                Node {
+                    line: said(3),
+                    ..node(3, &[])
+                },
+                node(4, &[5]),
+                Node {
+                    speaker: Some(9),
+                    line: said(5),
+                    ..node(5, &[])
+                },
+            ],
+            root: vec![1],
+            ..Default::default()
+        };
+        let mut walk = Walk::new(conversation, 1);
+        let stops = |walk: &Walk| -> Vec<i64> {
+            let stops = walk.next_stops("jedi_knight", false);
+            stops.iter().map(|node| node.id).collect()
+        };
+        assert_eq!(stops(&walk), [2, 3]);
+        assert_eq!((walk.at, walk.entered.clone()), (Some(1), vec![1]));
+        walk.pick_for("jedi_knight", false, 0);
+        assert_eq!(stops(&walk), [5]);
+        walk.pick_for("jedi_knight", false, 0);
+        walk.skip_silent_routing("jedi_knight", false);
+        assert_eq!(walk.at, Some(5));
+        assert!(stops(&walk).is_empty());
+    }
+
     #[test]
     fn quest_terms_the_game_works_out() {
         let beast: u64 = 0xe000_bdca_4b3f_b368;

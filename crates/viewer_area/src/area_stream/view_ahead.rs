@@ -25,6 +25,9 @@ const SHADER_FRAMES: u32 = 120;
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewAhead {
     pub camera: Transform,
+    /// The camera's vertical field of view there, in radians, if it is not the
+    /// one that the camera has now.
+    pub fov: Option<f32>,
     /// The room that is on show there, if the program knows it by name.
     pub room: Option<String>,
 }
@@ -33,15 +36,15 @@ pub struct ViewAhead {
 #[derive(Resource, Default)]
 pub struct ViewsAhead {
     views: Vec<Planned>,
-    /// The field of view, the aspect ratio and the height in pixels that the
-    /// views were planned for.
-    lens: Option<(f32, f32, f32)>,
     /// The measuring of the textures in which the views were last counted.
     measured: Option<u64>,
 }
 
 struct Planned {
     view: ViewAhead,
+    /// The field of view, the aspect ratio and the height in pixels that it was
+    /// planned for.
+    lens: Option<(f32, f32, f32)>,
     /// What the camera will see. `None` until all props around it are placed.
     props: Option<Vec<Coming>>,
     /// For how many frames in a row no texture was on its way.
@@ -62,6 +65,7 @@ impl Planned {
     fn new(view: ViewAhead) -> Self {
         Self {
             view,
+            lens: None,
             props: None,
             quiet: 0,
             ready: false,
@@ -81,6 +85,11 @@ impl ViewsAhead {
                 None => Planned::new(view),
             });
         }
+    }
+
+    /// The places that were named last.
+    pub fn named(&self) -> impl Iterator<Item = &ViewAhead> {
+        self.views.iter().map(|planned| &planned.view)
     }
 
     /// Whether everything that the camera will see from there can be drawn.
@@ -255,10 +264,16 @@ pub fn look_ahead(
     let _slow = SlowSystem::new("look_ahead");
     let ahead = &mut *ahead;
     let height = view_height(view_camera);
-    let lens = (perspective.fov, perspective.aspect_ratio, height);
-    if ahead.lens.replace(lens) != Some(lens) {
-        for planned in &mut ahead.views {
+    let lens_for = |view: &ViewAhead| PerspectiveProjection {
+        fov: view.fov.unwrap_or(perspective.fov),
+        ..perspective.clone()
+    };
+    for planned in &mut ahead.views {
+        let lens = lens_for(&planned.view);
+        let lens = Some((lens.fov, lens.aspect_ratio, height));
+        if planned.lens != lens {
             *planned = Planned::new(planned.view.clone());
+            planned.lens = lens;
         }
     }
 
@@ -273,10 +288,11 @@ pub fn look_ahead(
                 .all(|tier| tier.missing_around(place).next().is_none())
         });
         if next.props.is_none() && placed {
-            let seen = rooms.seen_from(&next.view, projection);
+            let lens = lens_for(&next.view);
+            let seen = rooms.seen_from(&next.view, &Projection::Perspective(lens.clone()));
             next.props = Some(props_in_view(
                 &next.view,
-                perspective,
+                &lens,
                 height,
                 &area,
                 seen.as_ref(),
@@ -455,6 +471,7 @@ mod tests {
         });
         let view = ViewAhead {
             camera: Transform::from_xyz(there, 2.0, 0.0),
+            fov: None,
             room: None,
         };
         let run = |world: &mut World, schedule: &mut Schedule| {
@@ -482,6 +499,7 @@ mod tests {
         // Another place that is needed first does not undo this.
         let other = ViewAhead {
             camera: Transform::from_xyz(there, 2.0, 100.0),
+            fov: None,
             room: None,
         };
         world
@@ -508,6 +526,55 @@ mod tests {
             .count();
         assert_eq!(drawn, 2);
         assert_eq!(placed(&world), 2, "the first place is far away now");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_place_can_have_a_lens_of_its_own() {
+        let (tmp, install) = make_temp_install("view-ahead-lens");
+        let (mut world, mut schedule) = world(install);
+        for (name, x) in [(r"\art\ahead", 0.0), (r"\art\aside", 12.0)] {
+            let prop = blueprint(name, x, -30.0);
+            world.spawn((
+                AreaProp {
+                    bounds: prop.bounds,
+                    occluder: None,
+                },
+                Visibility::Hidden,
+                Reveal(name.into()),
+            ));
+        }
+        // The camera itself looks the other way.
+        let mut cameras = world.query_filtered::<&mut Transform, With<MainCamera>>();
+        let mut camera = cameras.single_mut(&mut world).unwrap();
+        camera.look_to(Vec3::Z, Vec3::Y);
+        let view = |degrees: f32| ViewAhead {
+            camera: Transform::from_xyz(0.0, 2.0, 0.0),
+            fov: Some(degrees.to_radians()),
+            room: None,
+        };
+        let planned = |world: &World| {
+            let views = &world.resource::<ViewsAhead>().views;
+            let seen = |planned: &Planned| planned.props.as_ref().map(|props| props.len());
+            views.iter().map(seen).collect::<Vec<_>>()
+        };
+        for (degrees, seen) in [(15.0, 1), (60.0, 2)] {
+            world.resource_mut::<ViewsAhead>().set([view(degrees)]);
+            schedule.run(&mut world);
+            assert_eq!(planned(&world), [Some(seen)], "{degrees} degrees");
+        }
+
+        // A scene gives the camera another lens with every shot. What is
+        // planned for the next one stays.
+        world.resource_mut::<ViewsAhead>().views[0].quiet = 7;
+        let mut lenses = world.query::<&mut Projection>();
+        *lenses.single_mut(&mut world).unwrap() = Projection::Perspective(PerspectiveProjection {
+            fov: 0.3,
+            ..default()
+        });
+        world.resource_mut::<ViewsAhead>().views[0].props = Some(vec![]);
+        schedule.run(&mut world);
+        assert_eq!(planned(&world), [Some(0)]);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -550,6 +617,7 @@ mod tests {
         let back = Quat::from_rotation_y(std::f32::consts::PI);
         world.resource_mut::<ViewsAhead>().set([ViewAhead {
             camera: Transform::from_xyz(0.0, 2.0, 0.0).with_rotation(back),
+            fov: None,
             room: None,
         }]);
         schedule.run(&mut world);
@@ -644,6 +712,7 @@ mod tests {
         };
         let camera = Transform::from_xyz(0.0, 2.0, 0.0);
         let view = |room: Option<&str>| ViewAhead {
+            fov: None,
             camera,
             room: room.map(str::to_string),
         };

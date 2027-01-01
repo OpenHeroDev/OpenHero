@@ -241,6 +241,14 @@ pub struct CameraShot {
     pub fov_degrees: f32,
 }
 
+/// A shot that a scene is still to take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShotAhead {
+    /// When the camera is there, in seconds from the start of its node.
+    pub at: f32,
+    pub shot: CameraShot,
+}
+
 impl CameraShot {
     /// Smoothly interpolates from `self` (`t = 0`) to `to` (`t = 1`) with
     /// cubic smoothstep easing.
@@ -1967,7 +1975,8 @@ pub struct Director {
     /// The first stage the active node's cameras and marks name: where a
     /// cast placeable with no mark of its own stands.
     pub node_stage: Option<String>,
-    pub stages: HashMap<String, WorldStage>,
+    /// Shared with the copies that look ahead ([`Self::shots_ahead`]).
+    pub stages: Arc<HashMap<String, WorldStage>>,
     pub active_stage: Option<String>,
     pub active_stage_group: Option<i64>,
     pub player_pose: ActorPose,
@@ -1991,6 +2000,9 @@ pub struct Director {
     mark_overridden: bool,
     next_keyframe: usize,
     active_keyframes: Vec<fmt_swtor::cnv::Keyframe>,
+    /// A copy that only finds out what comes ([`Self::shots_ahead`]). It has
+    /// nothing to say in the log.
+    looks_ahead: bool,
     speaker_is_player: bool,
     cast: Vec<(i64, String)>,
     /// The names in the conversation's cast ([`cast_names`]).
@@ -2453,7 +2465,7 @@ impl Director {
             parked: Vec::new(),
 
             node_stage: None,
-            stages,
+            stages: Arc::new(stages),
             active_stage: None,
             active_stage_group: None,
             player_pose,
@@ -2470,6 +2482,7 @@ impl Director {
             mark_overridden: false,
             next_keyframe: 0,
             active_keyframes: Vec::new(),
+            looks_ahead: false,
             speaker_is_player: false,
             cast,
             primary_npc_fqn,
@@ -2564,7 +2577,7 @@ impl Director {
             .actor("NPC1")
             .and_then(|m| m.actor_scale)
             .unwrap_or(1.0);
-        self.stages.insert(fqn.trim().to_ascii_lowercase(), world);
+        Arc::make_mut(&mut self.stages).insert(fqn.trim().to_ascii_lowercase(), world);
         self.holocall = Some(PersonalHolocall {
             stage: fqn.to_string(),
             caller,
@@ -3092,6 +3105,7 @@ impl Director {
             for action in &actions {
                 if let ActorTarget::CastNpc(fqn) = self.resolve_target(action.actor)
                     && fqn.starts_with("plc.")
+                    && !self.looks_ahead
                 {
                     println!(
                         "cutscene prop action: t={:.2} {fqn}: {} '{}' {}",
@@ -3112,6 +3126,56 @@ impl Director {
             }
         }
         events
+    }
+
+    /// The shots that the active node has yet to take, and those of each of the
+    /// `next` nodes. A copy of the scene plays all of it at once, so every shot
+    /// finds the actors where they will stand by then.
+    pub fn shots_ahead(
+        &self,
+        conversation: &Conversation,
+        next: &[&Node],
+        class: &str,
+        female: bool,
+    ) -> (Vec<ShotAhead>, Vec<Vec<ShotAhead>>) {
+        let mut rest = self.clone();
+        rest.looks_ahead = true;
+        let now = rest.play_out(vec![]);
+        let next = next.iter().map(|node| {
+            let mut then = rest.clone();
+            let opening = then.enter_node(conversation, node, class, female);
+            then.play_out(opening)
+        });
+        let next = next.collect();
+        (now, next)
+    }
+
+    /// Plays the rest of the node at once. Answers its shots, and the one in
+    /// `events`, which the node began with.
+    fn play_out(&mut self, mut events: Vec<CutsceneEvent>) -> Vec<ShotAhead> {
+        let mut shots = vec![];
+        loop {
+            // Of two at the same time only the last one stays on the screen.
+            let shot = events.iter().rev().find_map(|event| match event {
+                CutsceneEvent::Camera { shot, .. } => Some(*shot),
+                _ => None,
+            });
+            if let Some(shot) = shot {
+                // A camera that moves gets there later, unless this cut it short.
+                if let Some(before) = shots.last_mut() {
+                    let before: &mut ShotAhead = before;
+                    before.at = before.at.min(self.node_time);
+                }
+                let moves = self.camera_pan.map_or(0.0, |pan| pan.max_duration());
+                let at = self.node_time + moves;
+                shots.push(ShotAhead { at, shot });
+            }
+            let Some(next) = self.active_keyframes.get(self.next_keyframe) else {
+                return shots;
+            };
+            self.node_time = self.node_time.max(next.time);
+            events = self.fire_due_keyframes();
+        }
     }
 
     /// The piece of a cast placeable that `action` shows or hides.
@@ -3179,7 +3243,9 @@ impl Director {
             .get(&fqn)
             .and_then(|all| all.iter().min_by(|a, b| near(a).total_cmp(&near(b))))
             .copied();
-        if let (Some(a), Some(s)) = (anchor, stage) {
+        if let (Some(a), Some(s)) = (anchor, stage)
+            && !self.looks_ahead
+        {
             println!(
                 "cutscene prop {fqn}: anchor {:?}, {:.0} m from stage {} at {:?}",
                 a.position,
@@ -4230,6 +4296,156 @@ mod tests {
             actor_action: None,
             numbers: vec![],
         }
+    }
+
+    /// A stage at `x` with two cameras and two places for the player.
+    fn stage_at(x: f32) -> WorldStage {
+        let camera = |name: &str, z: f32| {
+            mark(
+                name,
+                Kind::Camera,
+                [0.0, 0.2, z],
+                Some([0.0; 3]),
+                Some(30.0),
+            )
+        };
+        WorldStage {
+            fqn: String::new(),
+            origin: [x, 0.0, 0.0],
+            rotation: Quat::IDENTITY,
+            stage: Stage {
+                marks: vec![
+                    camera("CAM1", 1.0),
+                    camera("CAM2", 2.0),
+                    mark("PC1", Kind::Actor, [0.0; 3], None, None),
+                    mark("PC2", Kind::Actor, [5.0, 0.0, 0.0], None, None),
+                ],
+                auto_cameras: vec![],
+                numbers: vec![],
+            },
+        }
+    }
+
+    fn scene_node(id: i64, actions: &[(f32, &str, &str, &str)]) -> Node {
+        let keyframe = |&(time, kind, arg, params): &(f32, &str, &str, &str)| Keyframe {
+            time,
+            actions: vec![TimelineAction {
+                kind: kind.into(),
+                arg: arg.into(),
+                actor: ACTOR_PLAYER,
+                params: params.into(),
+                flag: None,
+            }],
+        };
+        Node {
+            id,
+            timelines: vec![Timeline {
+                keyframes: actions.iter().map(keyframe).collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_scene_tells_the_shots_that_it_will_take() {
+        let pose = ActorPose {
+            position: [0.0; 3],
+            facing: [0.0, 0.0, 1.0],
+        };
+        let stages = [("stg.near", 0.0), ("stg.far", 500.0)];
+        let stages = stages.map(|(name, x)| (name.to_string(), stage_at(x)));
+        let mut scene = Director::new(stages.into_iter().collect(), vec![], pose, pose, None);
+        let cnv = Conversation::default();
+        let node = scene_node(
+            1,
+            &[
+                (0.0, "Set Camera", "stg.near:CAM1", ""),
+                (2.0, "Set Camera", "stg.near:CAM2", ""),
+                (3.0, "Set Mark", "stg.far:PC2", ""),
+                (3.0, "Set Camera", "auto.CLOSE_UP", ""),
+                (
+                    4.0,
+                    "Set Camera",
+                    "stg.far:CAM1",
+                    "move=True;cameramoveduration=3.0;",
+                ),
+                (9.0, "Fade to Black", "1.0", ""),
+            ],
+        );
+        let after = scene_node(
+            2,
+            &[
+                (0.0, "Set Camera", "stg.far:CAM2", ""),
+                (1.0, "Set Camera", "auto.CLOSE_UP", ""),
+            ],
+        );
+        let silent = scene_node(3, &[(1.5, "Set Camera", "stg.near:CAM1", "")]);
+        scene.enter_node(&cnv, &node, "jedi_knight", false);
+        scene.advance(1.0);
+
+        let before = format!("{scene:?}");
+        let (here, next) = scene.shots_ahead(&cnv, &[&after, &silent], "jedi_knight", false);
+        assert_eq!(
+            format!("{scene:?}"),
+            before,
+            "the scene itself does not move"
+        );
+
+        let camera = |stage: &str, name: &str| scene.stage(stage).unwrap().camera_shot(name);
+        let times: Vec<f32> = here.iter().map(|ahead| ahead.at).collect();
+        // The camera needs three seconds to get to the last one.
+        assert_eq!(times, [2.0, 3.0, 7.0]);
+        assert_eq!(Some(here[0].shot), camera("stg.near", "CAM2"));
+        assert_eq!(Some(here[2].shot), camera("stg.far", "CAM1"));
+        // A close-up films the player where they stand by then, also in the
+        // next node.
+        for close_up in [here[1], next[0][1]] {
+            assert!((close_up.shot.eye[0] - 550.0).abs() < 5.0, "{close_up:?}");
+        }
+        assert_eq!(next.len(), 2);
+        assert_eq!((next[0][0].at, next[1][0].at), (0.0, 1.5));
+        assert_eq!(Some(next[0][0].shot), camera("stg.far", "CAM2"));
+        assert_eq!(Some(next[1][0].shot), camera("stg.near", "CAM1"));
+
+        // What the scene really does.
+        let mut taken = vec![];
+        for _ in 0..80 {
+            scene.advance(0.1);
+            if taken.last() != Some(&scene.shot.unwrap()) {
+                taken.push(scene.shot.unwrap());
+            }
+        }
+        for ahead in &here {
+            assert!(taken.contains(&ahead.shot), "{ahead:?}");
+        }
+    }
+
+    #[test]
+    fn a_camera_move_that_is_cut_short_ends_with_the_cut() {
+        let pose = ActorPose {
+            position: [0.0; 3],
+            facing: [0.0, 0.0, 1.0],
+        };
+        let stages = [("stg.near".to_string(), stage_at(0.0))];
+        let mut scene = Director::new(stages.into_iter().collect(), vec![], pose, pose, None);
+        let node = scene_node(
+            1,
+            &[
+                (0.0, "Set Camera", "stg.near:CAM1", ""),
+                (
+                    1.0,
+                    "Move Camera To Mark",
+                    "stg.near:CAM2",
+                    "cameramoveduration=9.0;",
+                ),
+                (4.0, "Set Camera", "stg.near:CAM1", ""),
+            ],
+        );
+        scene.enter_node(&Conversation::default(), &node, "jedi_knight", false);
+        let (here, _) = scene.shots_ahead(&Conversation::default(), &[], "jedi_knight", false);
+        let times: Vec<f32> = here.iter().map(|ahead| ahead.at).collect();
+        assert_eq!(times, [4.0, 4.0]);
     }
 
     #[test]
@@ -6244,7 +6460,7 @@ mod tests {
             numbers: vec![],
         };
         let mut dir = plain_director(Some("npc.a.primary"));
-        dir.stages.insert(
+        Arc::make_mut(&mut dir.stages).insert(
             "stg.pp".into(),
             WorldStage {
                 fqn: "stg.pp".into(),
@@ -6828,7 +7044,8 @@ mod tests {
             let mut dir = director_on("stg.far", far_stage("cam.auto.close_up.close_up"));
             // The stage is turned a quarter to the left, so its X is the
             // world's -Z.
-            let stage = dir.stages.get_mut("stg.far").unwrap();
+            let stages = Arc::make_mut(&mut dir.stages);
+            let stage = stages.get_mut("stg.far").unwrap();
             stage.rotation = Quat::from_axis_degrees(V3::Y, 90.0);
             let cut = act("Set Camera", "stg.far:CAM1", ACTOR_SPEAKER, params);
             let node = one_node(1, Some(9), vec![cut]);

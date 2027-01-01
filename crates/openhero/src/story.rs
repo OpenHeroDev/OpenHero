@@ -1620,7 +1620,7 @@ pub(crate) fn follow_conversations(
     apply_nodes(
         &mut game,
         &nodes,
-        conversation.as_ref(),
+        conversation.as_deref(),
         &mut index,
         &mut stories,
         install.as_ref(),
