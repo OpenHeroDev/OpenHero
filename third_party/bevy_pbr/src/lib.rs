@@ -426,6 +426,7 @@ impl Plugin for PbrPlugin {
             .insert_resource(spot_shadow_map_counts) // OpenHero change
             .init_resource::<RenderSpotShadowRevisions>() // OpenHero change
             .init_gpu_resource::<SpotShadowCache>() // OpenHero change
+            .init_schedule(KeptSpotShadow) // OpenHero change
             .allow_ambiguous_resource::<RenderMaterialBindings>();
 
         render_app.world_mut().add_observer(add_light_view_entities);
