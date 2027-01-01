@@ -932,10 +932,12 @@ fn localized_variant(
         // `str.abl` is the file `/resources/<lang>/str/abl.stb`.
         let short = table.strip_prefix("str.").unwrap_or(table);
         let path = stb::path(lang, short);
-        // The names of items are asked for one at a time while the game runs,
-        // such as for each item in a loot window. Their table has 227,000
-        // lines, so it is not unpacked for each of them.
-        let bytes: Option<std::borrow::Cow<'_, [u8]>> = if short == "itm" {
+        // Names of items and of abilities are asked for a few at a time while
+        // the game runs, such as for each item in a loot window and for each
+        // kind of enemy. The items have a table with 227,000 lines, and the
+        // abilities have one with the names and descriptions of all abilities.
+        // So these two are not unpacked each time.
+        let bytes: Option<std::borrow::Cow<'_, [u8]>> = if matches!(short, "itm" | "abl") {
             kept = install.read_kept(&path);
             kept.as_deref().map(Into::into)
         } else {
@@ -1415,7 +1417,7 @@ mod tests {
             found
         };
         let text = |id: u64, text: &str| (id, text.to_string());
-        // The second time, the items come from the table that was kept.
+        // The second time, both come from the tables that were kept.
         for _ in 0..2 {
             assert_eq!(
                 sorted(english_names(&install, &refs)),

@@ -58,7 +58,12 @@ pub fn screen_names(
         let Some(Ok(bytes)) = install.read(&fmt_swtor::stb::path(&lang, t)) else {
             continue;
         };
-        let Ok(entries) = fmt_swtor::stb::read(&bytes) else {
+        // Every look-up goes through all lines that were read. So only the
+        // lines of these names are read, and not the whole table.
+        let mut strings: Vec<u64> = wanted.iter().map(|(_, id)| id >> 32).collect();
+        strings.sort_unstable();
+        let is_wanted = |id: u64| strings.binary_search(&(id >> 32)).is_ok();
+        let Ok(entries) = fmt_swtor::stb::read_where(&bytes, is_wanted) else {
             continue;
         };
         for (at, id) in wanted {
@@ -1088,6 +1093,7 @@ mod tests {
         let walk = app.world().resource::<SpawnerWalk>();
         assert_eq!(walk.conversations, [None, Some("cnv.made_up".to_string())]);
         assert_eq!(walk.vendor_repair, [false, false]);
+        assert_eq!(walk.screen_names, [None, Some("Somebody".to_string())]);
         let geometry = app.world().resource::<AreaGeometry>();
         let spawners: Vec<&str> = geometry
             .spawners
@@ -1109,42 +1115,73 @@ mod tests {
     }
 
     /// An area with a person who talks and a door, and the install with their
-    /// records. The model of the door is not in it.
+    /// records. The model of the door is not in it. The table of names has the
+    /// name of this person, and one of somebody else that cannot be read.
     fn area_with_a_talker_and_a_door(
         root: &std::path::Path,
     ) -> (swtor_world::areas::ParsedArea, tor_vfs::Install) {
         use fmt_swtor::area::{Area, Instance, POSITION, Prop};
+        use fmt_swtor::cnv;
         use fmt_swtor::gom::fields::{Field, Fields, Value};
         use fmt_swtor::gom::write::{bucket_of, bucket_record};
         use swtor_world::catalog::{CONVERSATION_NAME, SPAWNED_FQN, SPAWNER_ROWS};
         const PLC_MODEL: u64 = 0x4000_0000_28cf_6280;
 
         let field = |id: u64, value: Value| Field { id, kind: 0, value };
-        let record = |id: u64, name: &str, field: Field| {
+        let record = |id: u64, name: &str, fields: Vec<Field>| {
             let fields = Fields {
                 header_ids: vec![],
                 class: 5,
-                fields: vec![field],
+                fields,
             };
             bucket_record(0xe000_0000_0000_0000 + id, name, &fields)
         };
         let text = |text: &str| Value::Str(text.into());
         let spawns = |what: &str| {
             let row = Value::Object(vec![field(SPAWNED_FQN, text(what))]);
-            field(SPAWNER_ROWS, Value::List(vec![row]))
+            vec![field(SPAWNER_ROWS, Value::List(vec![row]))]
         };
+        const NAME: u64 = 7 << 32;
+        let name = Value::Object(vec![
+            field(cnv::LINE_TABLE, text("str.npc")),
+            field(cnv::LINE_STRING, Value::Int(NAME as i64)),
+        ]);
         let bucket = bucket_of(&[
             record(1, "spn.talker", spawns("npc.talker")),
             record(2, "spn.door", spawns("plc.door")),
             record(
                 3,
                 "npc.talker",
-                field(CONVERSATION_NAME, text("cnv.made_up")),
+                vec![
+                    field(CONVERSATION_NAME, text("cnv.made_up")),
+                    field(cnv::LINE, Value::Map(vec![(text("text"), name)])),
+                ],
             ),
-            record(4, "plc.door", field(PLC_MODEL, text("/art/door.gr2"))),
+            record(4, "plc.door", vec![field(PLC_MODEL, text("/art/door.gr2"))]),
         ]);
-        let path = "/resources/systemgenerated/buckets/test_0.bkt";
-        let tor = tor_vfs::myp::build(&[(tor_vfs::hash::file_hash(path), &bucket, false)]);
+        let lines: [(u64, &[u8]); 2] = [(6 << 32, &[0xff]), (NAME, b"Somebody")];
+        let mut names = vec![1, 0, 0];
+        names.extend((lines.len() as u32).to_le_bytes());
+        let mut at = 7 + 26 * lines.len();
+        for (id, line) in lines {
+            let length = (line.len() as u32).to_le_bytes();
+            names.extend(id.to_le_bytes());
+            names.extend([0; 6]);
+            names.extend(length);
+            names.extend((at as u32).to_le_bytes());
+            names.extend(length);
+            at += line.len();
+        }
+        names.extend(lines.iter().flat_map(|(_, line)| line.iter()));
+        let hash = |path: &str| tor_vfs::hash::file_hash(path);
+        let tor = tor_vfs::myp::build(&[
+            (
+                hash("/resources/systemgenerated/buckets/test_0.bkt"),
+                &bucket,
+                false,
+            ),
+            (hash("/resources/en-us/str/npc.stb"), &names, false),
+        ]);
         std::fs::create_dir_all(root.join("Assets")).unwrap();
         std::fs::write(root.join("Assets/swtor_main_global_1.tor"), tor).unwrap();
         let install = tor_vfs::Install::open(root).unwrap();
