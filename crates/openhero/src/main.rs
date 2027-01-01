@@ -837,6 +837,7 @@ fn main() {
             .chain()
             .in_set(Stage::Input),
     )
+    .add_systems(Update, read_talk_ahead.after(interact).in_set(Stage::Input))
     .add_systems(
         Update,
         (

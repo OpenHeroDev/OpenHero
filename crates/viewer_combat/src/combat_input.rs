@@ -1553,13 +1553,17 @@ pub fn near_npc(g: &Game) -> Option<&Npc> {
 }
 
 fn near_npc_index(g: &Game) -> Option<usize> {
+    npc_within(g, talk_reach_squared(), g.picked_npc)
+}
+
+/// The nearest NPC to talk to or trade with in `reach`, a squared distance in
+/// centimetres. `first` goes first when it is in reach.
+fn npc_within(g: &Game, reach: i64, first: Option<usize>) -> Option<usize> {
     let me = g.world.unit(PLAYER)?;
-    let reach = talk_reach_squared();
     // The distance goes first, so the units are only looked through for an NPC
     // in reach.
     let there = |n: &Npc| apart_squared(n.position, me.position) <= reach && talks_or_trades(g, n);
-    // The one the player clicked goes first, when it is in reach.
-    if let Some(i) = g.picked_npc
+    if let Some(i) = first
         && g.npcs.get(i).is_some_and(there)
     {
         return Some(i);
@@ -1570,6 +1574,41 @@ fn near_npc_index(g: &Game) -> Option<usize> {
         .filter(|(_, n)| there(n))
         .min_by_key(|(_, n)| apart_squared(n.position, me.position))
         .map(|(i, _)| i)
+}
+
+/// How near to an NPC the player has to be, in centimetres, for a worker to
+/// read what the NPC says.
+const TALK_AHEAD_REACH: i64 = 1_200;
+
+/// Has a worker read the conversation of the NPC that the player walks up to
+/// or points at, so that the game does not stand still when the talk opens.
+/// It looks 4 times a second.
+pub fn read_talk_ahead(
+    game: Res<Game>,
+    mut ahead: ResMut<viewer_talk::TalkAhead>,
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+    time: Res<Time<Real>>,
+    mut next: Local<f64>,
+) {
+    let now = time.elapsed_secs_f64();
+    let (Some(install), Some(catalog)) = (install, catalog) else {
+        return;
+    };
+    if now < *next || game.talk.is_some() {
+        return;
+    }
+    *next = now + 0.25;
+    let pointed = match hovered() {
+        Some(Pick::Npc(i)) => Some(i),
+        _ => game.picked_npc,
+    };
+    let reach = TALK_AHEAD_REACH * TALK_AHEAD_REACH;
+    if let Some(npc) = npc_within(&game, reach, pointed).and_then(|i| game.npcs.get(i))
+        && let Some(conversation) = &npc.conversation
+    {
+        ahead.read(&game, conversation, &install.0, &catalog.0);
+    }
 }
 
 /// Whether `id` is a dead enemy with something left to take, as the pointer
@@ -2845,6 +2884,7 @@ pub fn interact(
     shared_catalog: Option<Res<viewer::SharedCatalog>>,
     phased_placeables: Option<Res<openhero_state::phases::PhasedPlaceables>>,
     flash_input: Option<Res<openhero_state::FlashInputState>>,
+    mut ahead: Option<ResMut<viewer_talk::TalkAhead>>,
 ) {
     // The holocom takes this in the frame it is set. Without a HUD nobody
     // does, and an old press must not answer a later call.
@@ -3030,12 +3070,13 @@ pub fn interact(
     // The conversation starts from the mission's step before the talk counts:
     // a "speak to" task ticks when it closes (`story::follow_conversations`),
     // or now when there is nothing to say.
-    viewer_talk::open_npc_conversation_with(
+    viewer_talk::open_npc_conversation_ahead(
         &mut game,
         &npc.name,
         npc.conversation.as_deref(),
         shared_install.as_deref().map(|s| &*s.0),
         shared_catalog.as_deref().map(|c| &*c.0),
+        ahead.as_deref_mut(),
     );
     if let Some(talk) = &mut game.talk {
         talk.npc_position = Some(npc.position);

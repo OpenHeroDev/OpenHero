@@ -14,7 +14,12 @@
 
 pub mod background;
 pub mod piece_effects;
+mod reading;
 pub mod voice;
+mod voice_files;
+
+use reading::Reading;
+pub use reading::TalkAhead;
 
 use bevy::audio::AddAudioSource;
 use bevy::prelude::*;
@@ -38,6 +43,7 @@ impl Plugin for TalkPlugin {
             .init_resource::<CutscenePreloadState>()
             .init_resource::<viewer_bodies::PreloadedFaceLines>()
             .init_resource::<VoiceDecodeState>()
+            .init_resource::<TalkAhead>()
             .add_audio_source::<voice::VoiceAudio>()
             .init_resource::<background::BackgroundSpeech>()
             .init_resource::<piece_effects::PieceEffects>()
@@ -190,33 +196,15 @@ impl CutscenePreloadState {
     }
 }
 
-/// Each sound's place in a bank, the first names in it, and the bank's bytes
-/// when it is a shared one, which the talk does not hold.
-type BankIndexResult = Result<
-    (
-        std::collections::HashMap<String, (usize, usize)>,
-        Vec<String>,
-        Vec<u8>,
-    ),
-    (),
->;
-
 /// A line's sound as Ogg Vorbis, with the voice styles its speaker's records
 /// name.
 type DecodedLine = (Vec<u8>, swtor_story::voice_effects::Speaker);
 
-/// Cached `.acb` voice-bank lookup table and in-flight background WEM->Ogg
-/// decode task for the active conversation.
+/// The voice files and in-flight background WEM->Ogg decode task for the
+/// active conversation.
 #[derive(Resource, Default)]
 pub struct VoiceDecodeState {
-    bank_key: (String, usize),
-    bank_index: std::collections::HashMap<String, (usize, usize)>,
-    bank_samples: Vec<String>,
-    bank_unreadable: bool,
-    /// The shared alien bank in use. The other banks are kept by the talk.
-    shared_bank: Vec<u8>,
-    #[allow(clippy::type_complexity)]
-    pending_index: Option<((String, usize), bevy::tasks::Task<BankIndexResult>)>,
+    files: voice_files::VoiceFiles,
     #[allow(clippy::type_complexity)]
     pending: Option<(i64, bevy::tasks::Task<Result<DecodedLine, String>>)>,
 }
@@ -278,13 +266,31 @@ fn shows_text() -> bool {
 
 /// One string from the install's string tables, by reference.
 pub fn resolve_string(install: &tor_vfs::Install, table: &str, id: u64) -> Option<String> {
-    let lang = active_lang();
+    resolve_strings(install, table, [id]).pop().flatten()
+}
+
+/// Strings from one of the install's string tables, in the order of `ids`. The
+/// table is read once for all of them. The one with the names of people has
+/// those of everyone in the game.
+fn resolve_strings(
+    install: &tor_vfs::Install,
+    table: &str,
+    ids: impl IntoIterator<Item = u64>,
+) -> Vec<Option<String>> {
+    let ids: Vec<u64> = ids.into_iter().collect();
+    let owners: std::collections::HashSet<u64> = ids.iter().map(|id| id >> 32).collect();
     let t = table.strip_prefix("str.").unwrap_or(table);
-    let bytes = install.read(&fmt_swtor::stb::path(&lang, t))?.ok()?;
-    let entries = fmt_swtor::stb::read(&bytes).ok()?;
-    fmt_swtor::stb::lookup(&entries, id)
-        .first()
-        .map(|e| e.text.to_string())
+    let bytes = install
+        .read(&fmt_swtor::stb::path(&active_lang(), t))
+        .and_then(|bytes| bytes.ok())
+        .unwrap_or_default();
+    let entries =
+        fmt_swtor::stb::read_where(&bytes, |id| owners.contains(&(id >> 32))).unwrap_or_default();
+    let text = |id| {
+        let found = fmt_swtor::stb::lookup(&entries, id);
+        found.first().map(|entry| entry.text.to_string())
+    };
+    ids.into_iter().map(text).collect()
 }
 
 /// The player's generic lines ([`fmt_swtor::cnv::GENERIC_LINES`]), read once.
@@ -318,53 +324,72 @@ pub fn node_lines(
     std::collections::HashMap<i64, String>,
     std::collections::HashMap<i64, String>,
 ) {
+    lines_of(install, c.nodes.iter(), show_text)
+}
+
+/// [`node_lines`] for some nodes only.
+fn lines_of<'n>(
+    install: &tor_vfs::Install,
+    nodes: impl Iterator<Item = &'n fmt_swtor::cnv::Node> + Clone,
+    show_text: bool,
+) -> (
+    std::collections::HashMap<i64, String>,
+    std::collections::HashMap<i64, String>,
+) {
+    use std::collections::{HashMap, HashSet};
     let lang = active_lang();
-    type ParsedTable = std::collections::HashMap<u64, (String, Option<String>)>;
-    let mut tables: std::collections::HashMap<String, Option<ParsedTable>> = Default::default();
-    let mut spoken_out = std::collections::HashMap::new();
-    let mut wheel_out = std::collections::HashMap::new();
-    for n in &c.nodes {
-        let Some((table, id)) = &n.line else { continue };
-        let t = table.strip_prefix("str.").unwrap_or(table).to_string();
-        let parsed = tables.entry(t.clone()).or_insert_with(|| {
-            let bytes = install
-                .read(&fmt_swtor::stb::path(&lang, &t))
-                .and_then(|b| b.ok())?;
-            let entries = fmt_swtor::stb::read(&bytes).ok()?;
-            let mut map: ParsedTable = std::collections::HashMap::new();
-            for entry in entries {
-                match map.entry(entry.id) {
-                    std::collections::hash_map::Entry::Vacant(v) => {
-                        v.insert((entry.text.to_string(), None));
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut o) => {
-                        if o.get().1.is_none() && !entry.text.is_empty() {
-                            o.get_mut().1 = Some(entry.text.to_string());
-                        }
+    let name = |table: &'n str| table.strip_prefix("str.").unwrap_or(table);
+    // A table can have many more lines than these nodes say.
+    let mut wanted: HashMap<&str, HashSet<u64>> = HashMap::new();
+    for (table, id) in nodes.clone().filter_map(|n| n.line.as_ref()) {
+        wanted.entry(name(table)).or_default().insert(*id);
+    }
+    type ParsedTable = HashMap<u64, (String, Option<String>)>;
+    let read = |table: &str, ids: &HashSet<u64>| {
+        let bytes = install.read(&fmt_swtor::stb::path(&lang, table))?.ok()?;
+        let entries = fmt_swtor::stb::read_where(&bytes, |id| ids.contains(&id)).ok()?;
+        let mut map: ParsedTable = HashMap::with_capacity(ids.len());
+        for entry in entries {
+            match map.entry(entry.id) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert((entry.text.to_string(), None));
+                }
+                std::collections::hash_map::Entry::Occupied(mut o) => {
+                    if o.get().1.is_none() && !entry.text.is_empty() {
+                        o.get_mut().1 = Some(entry.text.to_string());
                     }
                 }
             }
-            Some(map)
-        });
-        if let Some(map) = parsed.as_ref()
-            && let Some((spoken, paraphrase)) = map.get(id)
-        {
-            let shown = if show_text {
-                spoken.clone()
+        }
+        Some(map)
+    };
+    let tables: HashMap<&str, ParsedTable> = wanted
+        .iter()
+        .filter_map(|(table, ids)| Some((*table, read(table, ids)?)))
+        .collect();
+    let mut spoken_out = HashMap::new();
+    let mut wheel_out = HashMap::new();
+    for n in nodes {
+        let Some((table, id)) = &n.line else { continue };
+        let found = tables.get(name(table)).and_then(|map| map.get(id));
+        let Some((spoken, paraphrase)) = found else {
+            continue;
+        };
+        let shown = if show_text {
+            spoken.clone()
+        } else {
+            format!("(line {id}, {} characters)", spoken.chars().count())
+        };
+        if !spoken.trim().is_empty() {
+            spoken_out.insert(n.id, shown);
+        }
+        if let Some(short) = paraphrase.as_deref() {
+            let shown_short = if show_text {
+                short.to_string()
             } else {
-                format!("(line {id}, {} characters)", spoken.chars().count())
+                format!("(reply {id}, {} characters)", short.chars().count())
             };
-            if !spoken.trim().is_empty() {
-                spoken_out.insert(n.id, shown);
-            }
-            if let Some(short) = paraphrase.as_deref() {
-                let shown_short = if show_text {
-                    short.to_string()
-                } else {
-                    format!("(reply {id}, {} characters)", short.chars().count())
-                };
-                wheel_out.insert(n.id, shown_short);
-            }
+            wheel_out.insert(n.id, shown_short);
         }
     }
     (spoken_out, wheel_out)
@@ -502,12 +527,24 @@ pub fn open_npc_conversation_with(
     shared_install: Option<&tor_vfs::Install>,
     shared_catalog: Option<&viewer::talk::PrototypeCatalog>,
 ) {
+    open_npc_conversation_ahead(game, npc, spec, shared_install, shared_catalog, None);
+}
+
+/// [`open_npc_conversation_with`], with what a worker has read already.
+pub fn open_npc_conversation_ahead(
+    game: &mut Game,
+    npc: &str,
+    spec: Option<&str>,
+    shared_install: Option<&tor_vfs::Install>,
+    shared_catalog: Option<&viewer::talk::PrototypeCatalog>,
+    ahead: Option<&mut TalkAhead>,
+) {
     let Some(spec) = spec else {
         return game
             .log
             .push(format!("interact {npc}: no conversation link"));
     };
-    open_conversation_with(game, spec, shared_install, shared_catalog);
+    open_at(game, spec, None, shared_install, shared_catalog, ahead);
     if let Some(talk) = &mut game.talk {
         talk.npc = Some(npc.to_string());
     }
@@ -523,7 +560,7 @@ pub fn open_npc_conversation_at(
     shared_install: Option<&tor_vfs::Install>,
     shared_catalog: Option<&viewer::talk::PrototypeCatalog>,
 ) {
-    open_at(game, spec, Some(node), shared_install, shared_catalog);
+    open_at(game, spec, Some(node), shared_install, shared_catalog, None);
     if let Some(talk) = &mut game.talk {
         talk.npc = Some(npc.to_string());
     }
@@ -539,18 +576,20 @@ pub fn open_conversation_with(
     shared_install: Option<&tor_vfs::Install>,
     shared_catalog: Option<&viewer::talk::PrototypeCatalog>,
 ) {
-    open_at(game, spec, None, shared_install, shared_catalog);
+    open_at(game, spec, None, shared_install, shared_catalog, None);
 }
 
 /// Opens a conversation where it starts for this player. If no start applies,
-/// it opens at the node `otherwise`.
+/// it opens at the node `otherwise`. What a worker has read `ahead` is used.
 fn open_at(
     game: &mut Game,
     spec: &str,
     otherwise: Option<i64>,
     shared_install: Option<&tor_vfs::Install>,
     shared_catalog: Option<&viewer::talk::PrototypeCatalog>,
+    ahead: Option<&mut TalkAhead>,
 ) {
+    let begun = std::time::Instant::now();
     let owned_install;
     let install: &tor_vfs::Install = if let Some(inst) = shared_install {
         inst
@@ -572,8 +611,10 @@ fn open_at(
         owned_catalog = viewer::talk::PrototypeCatalog::new(install);
         &owned_catalog
     };
-    let (name, c) = match catalog.find_conversation(install, spec) {
-        Ok(x) => x,
+    let ahead = ahead.and_then(|ahead| ahead.take(game, spec, install));
+    let read_ahead = ahead.is_some();
+    let mut reading = match ahead.map_or_else(|| Reading::new(install, catalog, spec), Ok) {
+        Ok(reading) => reading,
         Err(e) => return game.log.push(format!("conversation {spec}: {e}")),
     };
     // The saved log, unless the run already holds one: a conversation must
@@ -591,7 +632,7 @@ fn open_at(
     // A caller that records something first, such as a greeting, has begun the
     // scene already.
     game.begin_scene();
-    let checked = viewer::talk::quests_checked(&c);
+    let checked = viewer::talk::quests_checked(&reading.conversation);
     // The defaults' `quest_step` only starts a mission the log doesn't hold
     // yet: put on held ones it moved the player's own mission back to step 1
     // whenever its conversation opened (answering Derrin Weller's holocom
@@ -606,29 +647,16 @@ fn open_at(
             game.world.quests.set_step(*q, step);
         }
     }
-    let mut wanted = checked.clone();
-    wanted.extend(c.nodes.iter().filter_map(|n| n.speaker));
-    // The quests whose variables its conditions read, for their starting
-    // values (a quest's constants).
-    let mut read: Vec<u64> = c
-        .nodes
-        .iter()
-        .flat_map(|n| fmt_swtor::cnv::condition_references(&n.condition))
-        .filter(|&r| fmt_swtor::cnv::player_term(r, "", false).is_none())
-        .map(viewer::talk::quest_of_variable)
-        .filter(|q| !wanted.contains(q))
-        .collect();
-    read.sort_unstable();
-    read.dedup();
-    wanted.extend(read);
-    let objects = catalog.objects(install, &wanted);
-    let (quests, names) = (&objects.quests, &objects.names);
+    let class = conversation_class(game);
+    let female = player_female();
+    let (quests, names) = (&reading.objects.quests, &reading.objects.names);
     let short = |id: u64| {
         names.get(&id).map_or_else(
             || format!("{id:016x}"),
             |n| n.rsplit('.').next().unwrap_or(n).to_string(),
         )
     };
+    let (name, c) = (reading.name.clone(), &reading.conversation);
     game.log
         .push(format!("conversation {name}: {} nodes", c.nodes.len()));
     for q in &checked {
@@ -639,9 +667,7 @@ fn open_at(
         };
         game.log.push(format!("  checks quest {}: {at}", short(*q)));
     }
-    let class = conversation_class(game);
-    let female = player_female();
-    let start = viewer::talk::start(&c, quests, &game.world.quests, &class, female);
+    let start = viewer::talk::start(c, quests, &game.world.quests, &class, female);
     match start.or_else(|| otherwise.filter(|id| c.resolve(*id).is_some())) {
         Some(id) => {
             let speaker = c
@@ -650,97 +676,34 @@ fn open_at(
                 .map_or("the player".into(), short);
             game.log
                 .push(format!("  starts at node {id}, spoken by {speaker}"));
-            let show_text = shows_text();
-            let (mut lines, wheel_lines) = node_lines(install, &c, show_text);
-            // Replies the player says with a shared generic line: the
-            // class's wording is the subtitle (unless the reply has its
-            // own) and the class's generic bank holds the voice.
-            let mut generic = std::collections::HashMap::new();
-            let mut generic_bank = None;
-            if c.nodes.iter().any(|n| n.player && n.generic.is_some())
-                && let Some(lines_of) = generic_lines(catalog, install)
-            {
-                let (said_lines, _) = node_lines(install, lines_of, show_text);
-                for n in c.nodes.iter().filter(|n| n.player) {
-                    let Some(number) = n.generic else { continue };
-                    let Some(said) = fmt_swtor::cnv::generic_line(lines_of, number, &class, female)
-                    else {
-                        continue;
-                    };
-                    generic.insert(n.id, said.id);
-                    if !lines.contains_key(&n.id)
-                        && let Some(text) = said_lines.get(&said.id)
-                    {
-                        lines.insert(n.id, text.clone());
-                    }
-                }
-                if !generic.is_empty() {
-                    let path = fmt_swtor::cnv::generic_bank_path(&active_lang(), &class, female);
-                    generic_bank = install.read(&path).and_then(|b| b.ok()).map(|b| b.to_vec());
-                    game.log.push(format!(
-                        "  generic replies: {} ({path}: {})",
-                        generic.len(),
-                        if generic_bank.is_some() {
-                            "found"
-                        } else {
-                            "not in the install"
-                        }
-                    ));
-                }
+            let texts = reading.texts(install, catalog, &class, female);
+            let in_install = |there: bool| if there { "found" } else { "not in the install" };
+            let (generic_path, there) = texts.generic_bank;
+            if !texts.generic.is_empty() {
+                game.log.push(format!(
+                    "  generic replies: {} ({generic_path}: {})",
+                    texts.generic.len(),
+                    in_install(there)
+                ));
             }
-            // On-screen names from the install's string tables when text is
-            // shown; the internal name's last part otherwise.
-            let mut found = 0;
-            let mut speaker_fqns: std::collections::HashMap<u64, String> =
-                names.iter().map(|(k, v)| (*k, v.clone())).collect();
-            swtor_story::cutscene::name_from_cast(&c, &mut speaker_fqns);
-            let mut speakers: std::collections::HashMap<u64, String> = speaker_fqns
-                .iter()
-                .map(|(k, v)| (*k, v.rsplit('.').next().unwrap_or(v).to_string()))
-                .collect();
-            let speaker_ids: std::collections::HashSet<u64> =
-                c.nodes.iter().filter_map(|n| n.speaker).collect();
-            for (id, (table, sid)) in objects
-                .display
-                .iter()
-                .filter(|(id, _)| speaker_ids.contains(id))
-            {
-                if let Some(text) = resolve_string(install, table, *sid) {
-                    found += 1;
-                    if show_text {
-                        speakers.insert(*id, text);
-                    }
-                }
-            }
-            let asked = c
-                .nodes
-                .iter()
-                .filter_map(|n| n.speaker)
-                .collect::<std::collections::HashSet<_>>()
-                .len();
+            let generic_bank = (there && !texts.generic.is_empty()).then_some(generic_path);
             game.log.push(format!(
-                "  speakers' on-screen names: {found} of {asked} found{}",
-                if show_text {
+                "  speakers' on-screen names: {} of {} found{}",
+                texts.named,
+                texts.asked,
+                if shows_text() {
                     ""
                 } else {
                     " (shown with OPENHERO_CNV_TEXT=1)"
                 }
             ));
-            let lang = active_lang();
-            let bank = install
-                .read(&fmt_swtor::cnv::voice_bank_path(&lang, &name))
-                .and_then(|b| b.ok())
-                .map(|b| b.to_vec());
-            game.log.push(format!(
-                "  voice bank: {}",
-                if bank.is_some() {
-                    "found"
-                } else {
-                    "not in the install"
-                }
-            ));
-            let film = match viewer::talk::stage(catalog, install, &c, player_placement(game)) {
+            let (bank, there) = texts.bank;
+            game.log
+                .push(format!("  voice bank: {}", in_install(there)));
+            let bank = there.then_some(bank);
+            let film = match texts.stage {
                 Ok(stage) => {
+                    let stage = stage.placed(&player_placement(game));
                     game.log.push(format!(
                         "  stage {}: {} camera marks",
                         stage.name,
@@ -753,11 +716,27 @@ fn open_at(
                     None
                 }
             };
-            let mut walk = viewer::talk::Walk::new(c.clone(), id);
+            let (lines, wheel_lines) = (texts.lines, texts.wheel_lines);
+            let mut walk = viewer::talk::Walk::new(reading.conversation, id);
             note_missing_texts(&mut walk, &lines, &wheel_lines);
             walk.know(&game.world.quests);
-            walk.know_starting_values(quests);
+            walk.know_starting_values(&reading.objects.quests);
             walk.skip_silent_routing(&class, female);
+            let parts: Vec<String> = reading
+                .took
+                .iter()
+                .map(|(part, ms)| format!("{part} {ms:.0} ms"))
+                .collect();
+            info!(
+                "perf: conversation {name} opened in {:.0} ms ({}: {})",
+                begun.elapsed().as_secs_f32() * 1000.0,
+                if read_ahead {
+                    "read by a worker before"
+                } else {
+                    "read now"
+                },
+                parts.join(", ")
+            );
             if walk.ended() {
                 let nodes: Vec<fmt_swtor::cnv::Node> = walk
                     .entered
@@ -772,17 +751,17 @@ fn open_at(
                 walk,
                 selected: 0,
                 lit_at: None,
-                name: name.clone(),
+                name,
                 bank,
                 voiced: None,
                 voice: VoiceState::default(),
                 unvoiced: 0.0,
                 stop_voice: false,
-                speakers,
-                speaker_fqns,
+                speakers: texts.speakers,
+                speaker_fqns: texts.speaker_fqns,
                 lines,
                 wheel_lines,
-                generic,
+                generic: texts.generic,
                 generic_bank,
                 class,
                 female,
@@ -843,38 +822,14 @@ pub fn speak(
     let Some(t) = &mut g.talk else {
         stop_all(&mut commands);
         voice_decode.pending = None;
-        voice_decode.pending_index = None;
-        if !voice_decode.bank_index.is_empty() || !voice_decode.bank_key.0.is_empty() {
-            voice_decode.bank_key.0.clear();
-            voice_decode.bank_key.1 = 0;
-            voice_decode.bank_index.clear();
-            voice_decode.bank_samples.clear();
-            voice_decode.shared_bank = Vec::new();
-            voice_decode.bank_unreadable = false;
-        }
+        voice_decode.files.only_of("");
         return;
     };
-    if let Some((key, mut task)) = voice_decode.pending_index.take() {
-        if let Some(result) =
-            bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut task))
-        {
-            voice_decode.bank_key = key;
-            voice_decode.bank_index.clear();
-            voice_decode.bank_samples.clear();
-            voice_decode.shared_bank = Vec::new();
-            match result {
-                Ok((index, samples, shared)) => {
-                    voice_decode.shared_bank = shared;
-                    voice_decode.bank_index = index;
-                    voice_decode.bank_samples = samples;
-                    voice_decode.bank_unreadable = false;
-                }
-                Err(()) => {
-                    voice_decode.bank_unreadable = true;
-                }
-            }
-        } else {
-            voice_decode.pending_index = Some((key, task));
+    voice_decode.files.only_of(&t.name);
+    if let Some(install) = &install {
+        // The talk needs both soon, so they are read from its start on.
+        for path in [&t.bank, &t.generic_bank].into_iter().flatten() {
+            voice_decode.files.ask(path, &install.0);
         }
     }
     if std::mem::take(&mut t.stop_voice) {
@@ -947,8 +902,10 @@ pub fn speak(
     }
     // The line's player despawns itself when the audio ends, so an empty
     // voice list (with no decode in flight and nothing just spawned this frame)
-    // means the line has finished.
+    // means the line has finished, unless it still waits for its file.
+    let waits_for_file = t.voiced.is_none() && t.walk.at.is_some();
     if !just_spawned_voice
+        && !waits_for_file
         && voice_decode.pending.is_none()
         && t.voice.playing
         && voice_lines.is_empty()
@@ -980,22 +937,19 @@ pub fn speak(
     let shared = node
         .shared_voice()
         .filter(|_| !t.generic.contains_key(&node_id));
-    let (bank, bank_name, wanted) = match (t.generic.get(&node_id), shared) {
+    let (path, wanted) = match (t.generic.get(&node_id), shared) {
         (None, Some((name, sound))) => (
-            None,
-            name.to_string(),
+            Some(fmt_swtor::cnv::shared_bank_path(name)),
             fmt_swtor::cnv::voice_entries(name, sound, &t.class, t.female),
         ),
         (Some(&said), _) => (
-            t.generic_bank.as_ref(),
-            format!("{} {} {}", fmt_swtor::cnv::GENERIC_LINES, t.class, t.female),
+            t.generic_bank.clone(),
             vec![fmt_swtor::cnv::generic_voice_entry(
                 said, &t.class, t.female,
             )],
         ),
         (None, None) => (
-            t.bank.as_ref(),
-            t.name.clone(),
+            t.bank.clone(),
             fmt_swtor::cnv::voice_entries(&t.name, node_id, &t.class, t.female),
         ),
     };
@@ -1008,77 +962,31 @@ pub fn speak(
             .cloned()
             .map(voice::Voice::Character),
     };
-    let shared = match (shared, &install) {
-        (Some((name, _)), Some(install)) => Some((install.0.clone(), name)),
-        _ => None,
+    let (Some(path), Some(from)) = (path, &install) else {
+        return;
     };
-    if bank.is_none() && shared.is_none() {
-        return;
-    }
-    let wanted_key = (bank_name, bank.map_or(0, |b| b.len()));
-    if voice_decode.bank_key != wanted_key {
-        let already_indexing = voice_decode
-            .pending_index
-            .as_ref()
-            .is_some_and(|(k, _)| *k == wanted_key);
-        if !already_indexing {
-            let own = bank.cloned();
-            let shared = shared.map(|(i, name)| (i, fmt_swtor::cnv::shared_bank_path(name)));
-            let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                let bank_bytes = match (own, &shared) {
-                    (Some(own), _) => own,
-                    (None, Some((install, path))) => install
-                        .read(path)
-                        .and_then(|b| b.ok())
-                        .ok_or(())?
-                        .into_owned(),
-                    (None, None) => return Err(()),
-                };
-                let sounds = fmt_swtor::acb::read(&bank_bytes).map_err(|_| ())?;
-                let base_ptr = bank_bytes.as_ptr() as usize;
-                let mut index = std::collections::HashMap::with_capacity(sounds.len());
-                let mut samples = Vec::new();
-                for (idx, s) in sounds.iter().enumerate() {
-                    if idx < 2 {
-                        samples.push(s.name.to_string());
-                    }
-                    let offset = s.bytes.as_ptr() as usize - base_ptr;
-                    index.insert(s.name.to_string(), (offset, s.bytes.len()));
-                }
-                drop(sounds);
-                let kept = if shared.is_some() {
-                    bank_bytes
-                } else {
-                    Vec::new()
-                };
-                Ok((index, samples, kept))
-            });
-            voice_decode.pending_index = Some((wanted_key, task));
-        }
-        // Leave `t.voiced` unset so the next frame retries once `pending_index` lands.
+    voice_decode.files.ask(&path, &from.0);
+    let Some(file) = voice_decode.files.get(&path) else {
+        // The line waits for its file, as it does for its decoding. `t.voiced`
+        // stays unset, so the next frame looks for the file again.
         t.voiced = None;
+        t.voice.playing = true;
         return;
-    }
-    if voice_decode.bank_unreadable {
+    };
+    let Some(file) = file else {
         println!("voice bank unreadable");
         return g.log.push("voice bank unreadable".into());
-    }
-    let Some(&(offset, len)) = wanted.iter().find_map(|w| voice_decode.bank_index.get(w)) else {
+    };
+    let Some((name, wem)) = wanted.iter().find_map(|w| Some((w, file.sound(w)?))) else {
         let msg = format!(
             "voice: node {node_id} has none (wanted {}, bank has e.g. {:?})",
-            wanted[0], voice_decode.bank_samples
+            wanted[0], file.first
         );
         println!("{msg}");
         return g.log.push(msg);
     };
-    if let Some(name) = wanted
-        .iter()
-        .find(|w| voice_decode.bank_index.contains_key(*w))
-    {
-        println!("voice: node {node_id} plays {name}");
-    }
-    let bytes = bank.unwrap_or(&voice_decode.shared_bank);
-    let wem = bytes[offset..offset + len].to_vec();
+    println!("voice: node {node_id} plays {name}");
+    let wem = wem.to_vec();
     t.voice.playing = true;
     let records = install
         .zip(catalog)

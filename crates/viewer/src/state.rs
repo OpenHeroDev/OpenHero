@@ -757,9 +757,10 @@ pub struct Talk {
     pub selected: usize,
     /// The node whose reply `selected` the gamepad has lit ([`Talk::lit`]).
     pub lit_at: Option<i64>,
-    /// The conversation's name, and its own voice bank if the install has it.
+    /// The conversation's name, and the file with its voices if the install
+    /// has it.
     pub name: String,
-    pub bank: Option<Vec<u8>>,
+    pub bank: Option<String>,
     /// The node last voiced, so each is spoken once.
     pub voiced: Option<i64>,
     /// What the voice player knows about the current line, so a line with no
@@ -784,8 +785,9 @@ pub struct Talk {
     /// each, whose text is the reply's subtitle and whose sound is in
     /// [`Talk::generic_bank`].
     pub generic: std::collections::HashMap<i64, i64>,
-    /// The class and gender's generic-lines voice bank, when a reply uses it.
-    pub generic_bank: Option<Vec<u8>>,
+    /// The file with the class and gender's generic lines, when a reply uses
+    /// it.
+    pub generic_bank: Option<String>,
     /// The player's class tag (`jedi_knight`, `sith_warrior`, ...), used to
     /// filter class-specific conversation branches and voice lines.
     pub class: String,
