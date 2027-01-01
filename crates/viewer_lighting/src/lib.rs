@@ -1678,6 +1678,11 @@ pub fn mean_radiance(size: u32, faces: &[u8]) -> f32 {
 
 /// A cubemap image from the six faces and their levels that
 /// [`swtor_world::lighting::environment_faces`] reads.
+///
+/// Its texels go to the renderer and do not stay in the main world. One of 512
+/// texels has 8 MB, and an area has one for each look of its rooms. Bevy's
+/// `generate_environment_map_light` only asks the image that stays for its
+/// size, and [`settle_environment_map`] for its number of levels.
 pub fn cube_image(size: u32, faces: Vec<u8>) -> Image {
     use bevy::render::render_resource::{
         Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
@@ -1691,11 +1696,9 @@ pub fn cube_image(size: u32, faces: Vec<u8>) -> Image {
         },
         TextureDimension::D2,
         // The art is sRGB; a sampler turns it into linear light, which is
-        // what an environment light is meant to be. Keep the main-world asset
-        // because Bevy's `generate_environment_map_light` reads its descriptor
-        // in the main world when building the irradiance and specular maps.
+        // what an environment light is meant to be.
         TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::default(),
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_descriptor.mip_level_count = levels;
     // Every face's levels are together, which is Bevy's own order.
@@ -6776,16 +6779,71 @@ mod tests {
     }
 
     #[test]
-    fn cube_image_retains_main_world_for_generated_environment_map_light() {
-        let img = cube_image(2, vec![128u8; 6 * 2 * 2 * 4]);
-        // GeneratedEnvironmentMapLight reads the main-world Asset<Image> descriptor
-        // when baking irradiance/specular maps, so MAIN_WORLD must stay set.
-        assert_eq!(img.asset_usage, bevy::asset::RenderAssetUsages::default());
+    fn a_cubemap_lights_a_room_after_the_renderer_took_its_texels() {
+        use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight};
+        use bevy::render::render_asset::RenderAsset;
+        use bevy::render::render_resource::TextureViewDimension;
+        use bevy::render::texture::GpuImage;
+
+        let mut own = cube_image(2, faces_with_a_level());
         assert_eq!(
-            img.texture_view_descriptor
-                .as_ref()
-                .and_then(|d| d.dimension),
-            Some(bevy::render::render_resource::TextureViewDimension::Cube)
+            own.asset_usage,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD
         );
+        let taken = GpuImage::take_gpu_data(&mut own, None).unwrap();
+        assert_eq!(taken.data, Some(faces_with_a_level()));
+        assert!(own.data.is_none());
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(Assets::<Image>::default())
+            .insert_resource(viewer::drawn::DrawnFrames::default())
+            .add_systems(
+                Update,
+                (
+                    bevy::pbr::generate::generate_environment_map_light,
+                    settle_environment_map,
+                )
+                    .chain(),
+            );
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(own.clone());
+        let camera = app
+            .world_mut()
+            .spawn((
+                MainCamera,
+                GeneratedEnvironmentMapLight {
+                    environment_map: handle.clone(),
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        let light = app.world().get::<EnvironmentMapLight>(camera).unwrap();
+        let images = app.world().resource::<Assets<Image>>();
+        let filtered = images.get(&light.specular_map).unwrap();
+        assert_eq!(filtered.width(), 2);
+        assert_ne!(light.specular_map, handle);
+
+        // The filter ran for a few frames. The room's own levels come next.
+        for _ in 0..=ENVIRONMENT_SETTLE_FRAMES {
+            app.update();
+            let drawn = app.world().resource::<viewer::drawn::DrawnFrames>();
+            drawn.add_one();
+        }
+        app.update();
+        let light = app.world().get::<EnvironmentMapLight>(camera).unwrap();
+        assert_eq!(light.specular_map, handle);
+        assert!(
+            app.world()
+                .get::<GeneratedEnvironmentMapLight>(camera)
+                .is_none()
+        );
+        let cube = taken
+            .texture_view_descriptor
+            .and_then(|view| view.dimension);
+        assert_eq!(cube, Some(TextureViewDimension::Cube));
     }
 }
