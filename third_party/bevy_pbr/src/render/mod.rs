@@ -1,5 +1,6 @@
 mod fog;
 mod gpu_preprocess;
+mod kept_bind_groups; // OpenHero change
 mod light;
 pub(crate) mod mesh;
 mod mesh_bindings;
