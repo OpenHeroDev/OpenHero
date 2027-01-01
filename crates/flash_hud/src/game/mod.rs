@@ -283,7 +283,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Disk cache path for a converted `.swf`, keyed by converter version (`v1`),
+/// Disk cache path for a converted `.swf`, keyed by converter version (`v2`),
 /// movie stem, raw `.gfx` byte length, 64-bit FNV-1a hash of the raw `.gfx`,
 /// and a fingerprint of any referenced `.dds` atlases.
 fn swf_cache_path(
@@ -301,7 +301,7 @@ fn swf_cache_path(
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     let hash = fnv1a_64(raw_gfx);
-    Some(base.join("openhero").join("swf-v1").join(format!(
+    Some(base.join("openhero").join("swf-v2").join(format!(
         "{stem}_{}_{hash:016x}_{atlas_fingerprint:016x}.swf",
         raw_gfx.len()
     )))
