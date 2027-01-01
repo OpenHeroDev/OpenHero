@@ -2632,10 +2632,15 @@ fn prefetched_light(id: &str, kind: u8, name: &str) -> Option<LightDecode> {
 ///
 /// This runs once for every loading. Loading the same area again keeps the
 /// parse, and only decodes the textures, which the loading before took.
+///
+/// Once the area is parsed, the workers that make its models begin too, unless
+/// the catalog is still being read.
 pub fn start_lighting_prefetch(
+    mut commands: Commands,
     load: Option<Res<AreaLoad>>,
     choice: Option<Res<AreaChoice>>,
     shared_install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
     mut started: Local<Option<(String, std::time::Instant)>>,
 ) {
     let (Some(load), Some(choice), Some(install)) = (load, choice, shared_install) else {
@@ -2654,6 +2659,9 @@ pub fn start_lighting_prefetch(
         .filter(|held| held.area_id == id)
         .and_then(|held| Some((held.parsed?, held.cover)));
     let install = install.0.clone();
+    let catalog = catalog.map(|catalog| catalog.0.clone());
+    let ahead = crate::area_prefetch::WorkersAhead::default();
+    commands.insert_resource(ahead.clone());
     let reading = AreaRead::begin();
     viewer::loaders::pool()
         .spawn(async move {
@@ -2669,6 +2677,9 @@ pub fn start_lighting_prefetch(
                     (std::sync::Arc::new(parsed), cover)
                 }
             };
+            if let Some(catalog) = catalog {
+                ahead.start(parsed.clone(), catalog, install.clone());
+            }
             let profile = std::env::var("OPENHERO_LIGHT_PROFILE").ok();
             let mut wanted: Vec<swtor_world::lighting::Lighting> =
                 swtor_world::lighting::of_area_from(&parsed, profile.as_deref(), None)
@@ -12728,6 +12739,80 @@ mod m4_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// On Korriban the missions hid 3 of the 12 people who were dressed while
+    /// the player walked into the hall.
+    #[test]
+    fn people_hidden_by_the_missions_are_dressed_last() {
+        let dir = std::env::temp_dir().join(format!("openhero-turns-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&dir).unwrap());
+        let spawner = |name: &str, metres: f32| Spawner {
+            name: name.into(),
+            path: name.into(),
+            fqn: format!("spn.test.{name}"),
+            kind: SpawnerKind::Creature,
+            encounter: None,
+            encounter_instance: None,
+            idle: None,
+            position: [metres, 0.0, 0.0],
+            rotation: JQuat::IDENTITY,
+        };
+        let people = [
+            spawner("hidden_and_near", 1.0),
+            spawner("hidden_guard", 2.0),
+            // A second place of the same record, where he is in sight.
+            Spawner {
+                position: [30.0, 0.0, 0.0],
+                ..spawner("hidden_guard", 0.0)
+            },
+            spawner("in_sight", 20.0),
+            spawner("hidden_in_the_scene", 40.0),
+        ];
+        let mut game = crate::config::new_game(false);
+        game.npcs = people
+            .iter()
+            .map(|s| viewer::Npc {
+                name: s.name.clone(),
+                record: s.fqn.clone(),
+                position: move_points::NpcPlace::of(s).0,
+                conversation: None,
+                screen_name: None,
+                phased_out: s.name.starts_with("hidden") && s.position[0] != 30.0,
+                vendor_packages: vec![],
+                vendor_repair: false,
+            })
+            .collect();
+        let mut pending = PendingAreaNpcs::new(install, Default::default(), 65.0);
+        pending.looks_enabled = false;
+        pending.pending = people.to_vec();
+        pending.first.insert("hidden_in_the_scene".into());
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(game)
+            .insert_resource(pending)
+            .add_systems(Update, stream_area_npcs);
+        app.world_mut().spawn((MainCamera, Transform::IDENTITY));
+        let mut order = Vec::new();
+        while order.len() < people.len() {
+            let waiting = |app: &App| {
+                let pending = app.world().resource::<PendingAreaNpcs>();
+                let places = pending.pending.iter().map(|s| s.position[0]);
+                places.collect::<Vec<f32>>()
+            };
+            let before = waiting(&app);
+            app.update();
+            let after = waiting(&app);
+            assert_eq!(before.len(), after.len() + 1, "one person in each frame");
+            order.extend(before.into_iter().filter(|at| !after.contains(at)));
+        }
+        assert_eq!(order, [40.0, 20.0, 30.0, 1.0, 2.0]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The player ran off while the loading screen was still up.
     #[test]
     fn the_loading_screen_does_not_wait_for_npcs_out_of_range() {
@@ -16712,9 +16797,15 @@ mod area_read_tests {
         let root = std::env::temp_dir().join(format!("openhero-area-read-{}", std::process::id()));
         std::fs::create_dir_all(root.join("Assets")).unwrap();
         let install = Arc::new(tor_vfs::Install::open(&root).unwrap());
+        let catalog = Arc::new(swtor_world::catalog::PrototypeCatalog::new(&install));
         let mut app = App::new();
         app.insert_resource(viewer::SharedInstall(install))
             .add_systems(Update, start_lighting_prefetch);
+        // The area whose models and spawners are being read.
+        let being_made = |app: &App| {
+            let ahead = app.world().resource::<crate::area_prefetch::WorkersAhead>();
+            ahead.area()
+        };
         let choose = |app: &mut App, id: &str| {
             app.insert_resource(AreaChoice {
                 id: id.into(),
@@ -16745,6 +16836,7 @@ mod area_read_tests {
         assert!(kept());
         assert!(prefetched_fx_lights("made_up").is_some());
         assert!(prefetched_zones("made_up").is_some());
+        assert!(being_made(&app).is_none(), "the catalog is not there yet");
 
         // Nothing is read again while the same loading goes on.
         app.update();
@@ -16752,11 +16844,13 @@ mod area_read_tests {
         assert!(prefetched_fx_lights("made_up").is_none());
 
         // The next loading of the same area reads the lights again.
+        app.insert_resource(viewer::SharedCatalog(catalog));
         choose(&mut app, "made_up");
         app.update();
         wait_for_the_worker();
         assert!(kept());
         assert!(prefetched_fx_lights("made_up").is_some());
+        assert!(being_made(&app).is_some_and(|p| Arc::ptr_eq(&p, &parsed)));
 
         // Another area forgets this one. It is not in the install, so its
         // read stops early, and nothing waits for it any more.
@@ -16764,6 +16858,7 @@ mod area_read_tests {
         app.update();
         wait_for_the_worker();
         assert!(LIGHTING_PREFETCH.lock().unwrap().is_none());
+        assert!(being_made(&app).is_none());
 
         let _ = std::fs::remove_dir_all(&root);
     }
