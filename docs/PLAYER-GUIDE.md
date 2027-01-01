@@ -354,6 +354,11 @@ and change nothing. Until you answer, the window comes back at every start. You 
 change the combat style and each of the effects later on the Addons tab in
 Preferences.
 
+**Interface presets.** The game starts with the preset that you used last. In the
+Interface Editor you can save over a preset of your own by giving its name again.
+Esc or Menu closes the editor and keeps what you changed. Its X gives up what you
+did not save. A preset also keeps the HUD scale.
+
 Press Esc (Menu on a gamepad) and open Preferences. On the character select
 screen, the settings button and the F10 key open the same window. There, the
 Testing page dims the options that need a character in the world: the class

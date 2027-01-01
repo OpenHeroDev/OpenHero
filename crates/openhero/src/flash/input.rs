@@ -502,7 +502,7 @@ fn toggle_bound_windows(o: &mut Overlay, asked: WindowPresses) {
 
 use super::panels_sync::{build_dialog, build_hotkeys, build_options, options_fingerprint};
 use super::render::{SOLID_ALPHA, SharedHudGpuBridge};
-use super::{Overlay, SavedProfiles, commands as hud_commands, flytext_ui, inventory_ui};
+use super::{Overlay, commands as hud_commands, flytext_ui, inventory_ui};
 use crate::menu_focus::{Edge, MenuPointer};
 
 /// tells the viewer's own mouse handling to leave them alone. The HUD
@@ -517,7 +517,6 @@ pub(super) fn pointer(
     keys: Res<ButtonInput<KeyCode>>,
     hand: Hand,
     windows: Query<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>,
-    profiles: Option<Res<SavedProfiles>>,
     picker: Option<Res<viewer::chooser::Picker>>,
     // The enemy spawner's list while it is open (`EnemyList`, every enemy
     // record, is there from an area's load on and took the keys for good).
@@ -711,7 +710,6 @@ pub(super) fn pointer(
         &mut commands,
         o,
         &mut game,
-        profiles.as_deref(),
         &mut flytext,
         &mut inventory,
         &mut cmd_ctx,

@@ -42,7 +42,7 @@ use super::render::GameUiFont;
 use super::window_frame::{
     FrameMenus, RustFrameChrome, RustFrameSpec, RustWindowFrames, scrolled_into_view,
 };
-use super::{Overlay, SavedProfiles, inventory_ui, sheet_ui};
+use super::{Overlay, inventory_ui, sheet_ui};
 use addons_page::{AddonAction, AddonsPageState};
 use model::{
     FeatureCategory, GameCategory, KeyBindCapture, KeyBindProfileKind, PreferencesDraft,
@@ -531,7 +531,6 @@ pub(super) struct PrefsEnv<'w, 's> {
     pub display: ResMut<'w, Display>,
     pub flytext: ResMut<'w, FlytextState>,
     pub inventory: ResMut<'w, inventory_ui::PlayerInventory>,
-    pub profiles: Option<Res<'w, SavedProfiles>>,
     pub catalog: Option<Res<'w, AddonCatalog>>,
     pub menubar: ResMut<'w, MenubarState>,
     pub state: ResMut<'w, PreferencesState>,
@@ -1221,7 +1220,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         &mut env.game,
                         &mut env.display,
                         &mut env.flytext,
-                        env.profiles.as_deref(),
                         &mut env.inventory,
                     );
                     let stage_size = env
@@ -1248,7 +1246,6 @@ pub(super) fn update(mut commands: Commands, mut env: PrefsEnv, mut q: PrefsQuer
                         &mut env.game,
                         &mut env.display,
                         &mut env.flytext,
-                        env.profiles.as_deref(),
                         &mut env.inventory,
                     );
                     crate::ui_sound::request("play_gui_interface_applysettings");

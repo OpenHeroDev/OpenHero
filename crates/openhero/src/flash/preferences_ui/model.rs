@@ -12,7 +12,7 @@ use input::{Action, Binding, Modifiers, PadButton, Profile, Source};
 use viewer::display::{Display, DisplayMode};
 
 use super::super::flytext_ui::FlytextState;
-use super::super::{Overlay, SavedProfiles, inventory_ui};
+use super::super::{Overlay, inventory_ui};
 
 /// Resolutions offered in the Graphics page, matching `panels_sync::RESOLUTIONS`.
 pub(crate) const RESOLUTIONS: [&str; 11] = [
@@ -741,7 +741,6 @@ impl PreferencesDraft {
         game: &mut crate::Game,
         display: &mut Display,
         flytext: &mut FlytextState,
-        profiles: Option<&SavedProfiles>,
         inventory: &mut inventory_ui::PlayerInventory,
     ) {
         if self.at_select {
@@ -809,16 +808,9 @@ impl PreferencesDraft {
 
         if self.draft.hud_profile != self.original.hud_profile {
             game.menu.hud_profile = self.draft.hud_profile;
-            let name = self
-                .draft
-                .hud_profiles
-                .get(self.draft.hud_profile)
-                .map(String::as_str)
-                .unwrap_or("Default");
-            let xml = profiles
-                .and_then(|p| p.0.iter().find(|item| item.name == name))
-                .and_then(|p| std::fs::read_to_string(&p.path).ok());
-            overlay.thread.set_profile(xml);
+            if let Some(name) = self.draft.hud_profiles.get(self.draft.hud_profile) {
+                overlay.thread.load_preset(name.clone());
+            }
         }
 
         if (self.draft.hud_scale - self.original.hud_scale).abs() > 1e-4 {

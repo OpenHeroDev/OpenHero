@@ -148,7 +148,7 @@ pub fn parse_profile(xml: &str) -> Vec<ProfileOption> {
                     "2" => OptionValue::Bool(
                         value != "0" && !value.eq_ignore_ascii_case("false") && !value.is_empty(),
                     ),
-                    _ => OptionValue::Text(value),
+                    _ => OptionValue::Text(without_entities(&value)),
                 };
                 out.push(ProfileOption {
                     bucket: bucket.clone(),
@@ -162,6 +162,15 @@ pub fn parse_profile(xml: &str) -> Vec<ProfileOption> {
         }
     }
     out
+}
+
+/// The text of an attribute with the characters that XML writes out.
+fn without_entities(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 /// Kind of change inside a `<GUIProfileVersion>` block.
