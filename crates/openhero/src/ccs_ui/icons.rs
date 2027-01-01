@@ -5,11 +5,25 @@
 //! Missing entries return `None` so callers can render styled fallbacks.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use bevy::prelude::*;
 
 /// Sprite sheet manifest containing faction emblems and discipline role icons.
 const SHEET_ICONS: &str = include_str!("../../../../data/ui/sheet_icons.txt");
+
+/// The pieces of the sprite sheets, cut by a worker before the creator opens.
+/// The cache takes them from here.
+static CUT: Mutex<Option<Vec<(&'static str, fmt_swtor::dds::Decoded)>>> = Mutex::new(None);
+
+/// Cuts the pieces of the sprite sheets. It decodes whole sheets for them, so
+/// a worker does it.
+pub(crate) fn cut_sprites_ahead(install: &tor_vfs::Install) {
+    let cut = viewer_hud::uiart::cut_sprites(install, SHEET_ICONS);
+    if let Ok(mut kept) = CUT.lock() {
+        *kept = Some(cut);
+    }
+}
 
 /// Caches decoded Bevy [`Image`] handles for character creation UI textures.
 #[derive(Resource, Default)]
@@ -102,11 +116,9 @@ impl CcsIconCache {
     ) -> Option<Handle<Image>> {
         if self.sprites.is_none() {
             let shared = install?;
-            self.sprites = Some(viewer_hud::uiart::load_sprites(
-                &shared.0,
-                SHEET_ICONS,
-                images,
-            ));
+            let cut = CUT.lock().ok().and_then(|mut cut| cut.take());
+            let cut = cut.unwrap_or_else(|| viewer_hud::uiart::cut_sprites(&shared.0, SHEET_ICONS));
+            self.sprites = Some(viewer_hud::uiart::sprites(&cut, images));
         }
         self.sprites.as_ref().and_then(|m| m.get(name).cloned())
     }

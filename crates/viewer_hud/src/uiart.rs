@@ -213,9 +213,16 @@ pub fn load_sprites(
     table: &'static str,
     images: &mut Assets<Image>,
 ) -> HashMap<&'static str, Handle<Image>> {
-    cut_sprites(install, table)
-        .into_iter()
-        .map(|(name, cut)| (name, texture(images, &cut)))
+    sprites(&cut_sprites(install, table), images)
+}
+
+/// The pictures of pieces that [`cut_sprites`] has cut.
+pub fn sprites(
+    cut: &[(&'static str, fmt_swtor::dds::Decoded)],
+    images: &mut Assets<Image>,
+) -> HashMap<&'static str, Handle<Image>> {
+    cut.iter()
+        .map(|(name, cut)| (*name, texture(images, cut)))
         .collect()
 }
 

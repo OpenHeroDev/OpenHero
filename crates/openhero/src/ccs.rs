@@ -29,7 +29,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bevy::prelude::*;
 use input::options::{Difficulty, Rules};
@@ -439,8 +439,47 @@ struct Data {
 
 static DATA: OnceLock<Data> = OnceLock::new();
 
+/// What the movie is offered. A worker has read it by the time the player
+/// opens the creator from character select ([`read_ahead`]). If not, this
+/// waits for the worker, or reads it with an install of its own.
 fn data() -> &'static Data {
-    DATA.get_or_init(load)
+    DATA.get_or_init(|| {
+        let open = || {
+            let install = tor_vfs::Install::open(&tor_vfs::Install::find()?).ok()?;
+            let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
+            Some((Arc::new(install), Arc::new(catalog)))
+        };
+        open().map_or_else(Data::default, |(install, catalog)| load(install, catalog))
+    })
+}
+
+/// Has a worker read what the creator shows, as soon as character select is
+/// on the screen.
+pub(crate) fn read_ahead(
+    install: Option<Res<viewer::SharedInstall>>,
+    catalog: Option<Res<viewer::SharedCatalog>>,
+    loading: Query<(), With<crate::LoadingScreen>>,
+    mut asked: Local<bool>,
+) {
+    if *asked || !crate::charselect::active() || !loading.is_empty() {
+        return;
+    }
+    let (Some(install), Some(catalog)) = (install, catalog) else {
+        return;
+    };
+    *asked = true;
+    let (install, catalog) = (install.0.clone(), catalog.0.clone());
+    bevy::tasks::AsyncComputeTaskPool::get()
+        .spawn(async move {
+            let start = std::time::Instant::now();
+            crate::ccs_ui::cut_sprites_ahead(&install);
+            DATA.get_or_init(|| load(install, catalog));
+            info!(
+                "perf: character creator read in {:.0} ms on a worker",
+                start.elapsed().as_secs_f32() * 1000.0
+            );
+        })
+        .detach();
 }
 
 /// `gui.classnames` and `gui.classdescriptions`' ids for entry `n`.
@@ -485,14 +524,11 @@ struct StylePreview {
     epp: [Option<u64>; 2],
 }
 
-fn load() -> Data {
+fn load(
+    install: Arc<tor_vfs::Install>,
+    catalog: Arc<swtor_world::catalog::PrototypeCatalog>,
+) -> Data {
     let mut data = Data::default();
-    let Some(root) = tor_vfs::Install::find() else {
-        return data;
-    };
-    let Ok(install) = tor_vfs::Install::open(&root) else {
-        return data;
-    };
     for table in [
         "gui.charactercreate",
         "gui.classnames",
@@ -509,7 +545,6 @@ fn load() -> Data {
             }
         }
     }
-    let catalog = swtor_world::catalog::PrototypeCatalog::new(&install);
     // Names and roles as the class roster reads them; each record's short
     // line ("Heal + Ranged") from the record itself.
     let roster = swtor_world::classes::ClassRoster::load(&install, &catalog, "en-us");
@@ -744,9 +779,13 @@ fn read_preview_gear(
     }
 }
 
+type Source = (
+    Arc<tor_vfs::Install>,
+    Arc<swtor_world::catalog::PrototypeCatalog>,
+);
+
 /// The install and its catalog, kept from [`load`] for the slider records.
-static SOURCE: Mutex<Option<(tor_vfs::Install, swtor_world::catalog::PrototypeCatalog)>> =
-    Mutex::new(None);
+static SOURCE: Mutex<Option<Source>> = Mutex::new(None);
 
 /// A `pcs.` record's sliders, read once.
 fn pcs_sliders(id: u64) -> Option<Sliders> {

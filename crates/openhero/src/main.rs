@@ -1152,6 +1152,7 @@ fn main() {
                 .chain()
                 .in_set(Stage::Hud),
         )
+        .add_systems(Update, ccs::read_ahead.in_set(Stage::Loading))
         .add_systems(Update, ccs::film.before(sync))
         .add_systems(Update, ccs::preview.before(sync))
         // The creator's keys come first. The Escape that ends the crawl then
