@@ -1615,7 +1615,7 @@ fn a_world_glow_is_added_in_srgb_after_the_fog() {
         ),
     ] {
         for term in [
-            "clamp(1.4 - fogged.w, 0.0, 1.0)",
+            "clamp(1.4 - fog.fog_val.w, 0.0, 1.0)",
             "swtor_add_glow(final_srgb, in.material.emissive.rgb, emissive_atten)",
         ] {
             assert!(body.contains(term), "{surface} needs {term}");
