@@ -669,17 +669,27 @@ impl IntroCast {
 
     /// Whether the intro still waits for some of the cast it asked for.
     /// `dressed` holds the spawner names of all bodies, and `pending` the
-    /// area's people who wait to be dressed.
-    fn waits(&mut self, dressed: &[String], pending: Option<&crate::PendingAreaNpcs>) -> bool {
+    /// area's people who wait to be dressed. `feet` is where the player stands.
+    fn waits(
+        &mut self,
+        dressed: &[String],
+        pending: Option<&crate::PendingAreaNpcs>,
+        feet: Option<Vec3>,
+    ) -> bool {
         let Some(asked) = &self.asked else {
             return false;
         };
         let extra = asked.extra.iter().filter(|name| !dressed.contains(name));
         // Two spawners can place the same person at the same spot, and only
         // one of them gets a body. So a person counts as done once nobody of
-        // that name waits any more.
+        // that name waits any more. The area can have more people of that name
+        // far away, who are not dressed until the player goes there.
         let placed = asked.placed.iter().filter(|name| {
-            pending.is_some_and(|list| list.pending.iter().any(|s| s.name == **name))
+            pending.is_some_and(|list| {
+                list.pending
+                    .iter()
+                    .any(|s| s.name == **name && feet.is_none_or(|feet| list.is_in_reach(s, feet)))
+            })
         });
         let missing: Vec<&String> = extra.chain(placed).collect();
         // The wait starts again each time another of the cast is dressed.
@@ -810,7 +820,10 @@ pub(crate) fn play_intro(
             return;
         }
         Some(_) => {
-            if intro_cast.waits(&dressed, pending.as_deref()) {
+            let feet = walk
+                .as_deref()
+                .map(|walk| viewer::area_to_bevy(walk.motion.feet));
+            if intro_cast.waits(&dressed, pending.as_deref(), feet) {
                 return;
             }
         }
@@ -2393,7 +2406,13 @@ mod tests {
         std::fs::create_dir_all(dir.join("Assets")).unwrap();
         let install = Arc::new(tor_vfs::Install::open(&dir).unwrap());
         let mut pending = crate::PendingAreaNpcs::new(install, Default::default(), 65.0);
-        for name in ["overseer_harkun_intro", "jaxun"] {
+        let feet = Some(Vec3::ZERO);
+        // Another Harkun stands out of reach and is never dressed from here.
+        for (name, x) in [
+            ("overseer_harkun_intro", 0.0),
+            ("jaxun", 0.0),
+            ("overseer_harkun_intro", 500.0),
+        ] {
             pending.pending.push(viewer::model::Spawner {
                 name: name.into(),
                 path: name.into(),
@@ -2402,7 +2421,7 @@ mod tests {
                 encounter: None,
                 encounter_instance: None,
                 idle: None,
-                position: [0.0; 3],
+                position: [x, 0.0, 0.0],
                 rotation: fmt_swtor::math::Quat::IDENTITY,
             });
         }
@@ -2416,18 +2435,21 @@ mod tests {
             ..Default::default()
         };
         let khem = ["khem_val".to_string()];
-        assert!(cast.waits(&[], Some(&pending)), "both are missing");
-        assert!(cast.waits(&khem, Some(&pending)), "Harkun is missing");
+        assert!(cast.waits(&[], Some(&pending), feet), "both are missing");
+        assert!(cast.waits(&khem, Some(&pending), feet), "Harkun is missing");
         // The scene has nothing to do with Jaxun.
         pending.pending.remove(0);
-        assert!(cast.waits(&[], Some(&pending)), "Khem Val is missing");
-        assert!(!cast.waits(&khem, Some(&pending)), "both are there");
+        assert!(cast.waits(&[], Some(&pending), feet), "Khem Val is missing");
+        assert!(!cast.waits(&khem, Some(&pending), feet), "both are there");
         // Nobody else came for longer than the wait lasts.
         let long_ago = now
             .checked_sub(std::time::Duration::from_secs_f32(CAST_WAIT_SECONDS + 1.0))
             .unwrap();
         cast.moved = Some((1, long_ago));
-        assert!(!cast.waits(&[], Some(&pending)), "it goes ahead without");
+        assert!(
+            !cast.waits(&[], Some(&pending), feet),
+            "it goes ahead without"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
