@@ -10389,8 +10389,9 @@ pub struct NpcRoomZone(swtor_world::lighting::RoomTracker);
 /// boxes). When the room's lighting differs, it swaps the NPC's
 /// [`viewer::uber::RoomLighting`], reusing cached upgraded materials in place
 /// or marking the mesh for a one-time rebuild on cache miss.
-/// An NPC in hologram, Force ghost or stealth rendering is left until that
-/// effect ends, because those effects keep their own copy of the materials.
+/// An NPC in Force ghost or stealth rendering is left until that effect ends,
+/// because those effects keep their own copy of the materials. A hologram keeps
+/// its ordinary materials, so it takes the light of its room too.
 #[allow(clippy::type_complexity)]
 /// Cached upgraded character material handle keyed by `(SourceMaterial, RoomLighting)`
 /// so [`track_npc_rooms`] swaps `MeshMaterial3d` directly in place without
@@ -10435,7 +10436,6 @@ pub fn track_npc_rooms(
             &GlobalTransform,
             &mut viewer::uber::RoomLighting,
             Option<&mut NpcRoomZone>,
-            Has<viewer::hologram::HologramActor>,
             Has<viewer::force_ghost::ForceGhostActor>,
             Has<viewer::force_ghost::StealthActor>,
         ),
@@ -10489,7 +10489,7 @@ pub fn track_npc_rooms(
         }
         cache.room_sets_built = true;
     }
-    for (entity, tf, mut lighting, zone, holo, ghost, stealth) in &mut npcs {
+    for (entity, tf, mut lighting, zone, ghost, stealth) in &mut npcs {
         let pos = tf.translation();
         let floor_room =
             viewer_lighting::floor_room_at(walk.as_deref(), floor_rooms.as_deref(), pos);
@@ -10542,7 +10542,7 @@ pub fn track_npc_rooms(
             }
             continue;
         }
-        if holo || ghost || stealth {
+        if ghost || stealth {
             continue;
         }
         lighting.0 = handle;
