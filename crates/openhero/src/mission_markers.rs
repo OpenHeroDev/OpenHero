@@ -1090,10 +1090,9 @@ pub(crate) fn sync_phase_visibility(
                     .and_then(|state| entry.meta.usable_in(state));
                 let client_condition_result =
                     install_ref.zip(catalog_ref).and_then(|(inst, cat)| {
-                        viewer_area::area_stream::rig_client_visibility(
+                        viewer_area::area_stream::object_client_visibility(
                             inst,
                             cat,
-                            &entry.meta,
                             spawners,
                             &pctx.cond_ctx,
                             cnd_id_cache,

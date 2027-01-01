@@ -4282,7 +4282,18 @@ pub fn eval_spawner_client_visibility(
     cond_ctx: &swtor_combat_data::conditions::PlayerContext,
     cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
 ) -> Option<bool> {
-    let cid = remembered(cnd_id_cache, spawner_fqn, || {
+    let cid = spawner_condition(install, catalog, spawner_fqn, cnd_id_cache)?;
+    swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, cond_ctx)
+}
+
+/// The condition that says who can see what a spawner places, if it has one.
+pub fn spawner_condition(
+    install: &tor_vfs::Install,
+    catalog: &viewer::talk::PrototypeCatalog,
+    spawner_fqn: &str,
+    cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
+) -> Option<u64> {
+    remembered(cnd_id_cache, spawner_fqn, || {
         let fields = catalog.fields_by_name(install, spawner_fqn).ok()?;
         fields.fields.iter().find_map(|f| {
             (f.id == 0x4000_0042_9b5d_2c09)
@@ -4292,23 +4303,22 @@ pub fn eval_spawner_client_visibility(
                 })
                 .flatten()
         })
-    })?;
-    swtor_combat_data::conditions::evaluate_by_id(install, catalog, cid, cond_ctx)
+    })
 }
 
-/// What the condition on the spawners of a rig says of the player:
+/// What the condition on the spawners of an object says of the player:
 /// `Some(false)` when every spawner that places the object is kept from them.
-/// The shuttles of both factions stand in one place this way. Only an object
-/// with a rig is asked about. The condition of other objects is not read yet.
-pub fn rig_client_visibility(
+/// The shuttles of both factions stand in one place this way. The speed boosts of
+/// the challenge characters are on most planets, and other characters never see
+/// them.
+pub fn object_client_visibility(
     install: &tor_vfs::Install,
     catalog: &viewer::talk::PrototypeCatalog,
-    meta: &swtor_story::placeables::PlaceableMeta,
     spawners: &[Vec<String>],
     cond_ctx: &swtor_combat_data::conditions::PlayerContext,
     cnd_id_cache: &mut std::collections::HashMap<String, Option<u64>>,
 ) -> Option<bool> {
-    if spawners.is_empty() || !meta.has_rig() {
+    if spawners.is_empty() {
         return None;
     }
     let kept_away = spawners.iter().all(|names| {
@@ -5080,10 +5090,9 @@ pub fn show_area(
                         area_id: &id,
                         record,
                         is_event_content: swtor_world::spawners::is_event_content(record),
-                        client_condition_result: rig_client_visibility(
+                        client_condition_result: object_client_visibility(
                             &install,
                             &catalog,
-                            meta,
                             spawners,
                             &pctx.cond_ctx,
                             &mut condition_ids.borrow_mut(),
@@ -5148,10 +5157,15 @@ pub fn show_area(
                             }
                             continue;
                         }
-                        // A mission can still take it away and bring it back.
-                        // One that no mission names stays as it is.
+                        // A mission or the condition of its spawner can still
+                        // take it away and bring it back. Any other stays as
+                        // it is.
                         let spawners = spawners_of(&p.record, p.spawner_position);
-                        if !rig && phase_of(&p.record, spawners).is_none() {
+                        let conditional = spawners.iter().filter_map(|s| s.first()).any(|name| {
+                            let ids = &mut condition_ids.borrow_mut();
+                            spawner_condition(&install, &catalog, name, ids).is_some()
+                        });
+                        if !rig && !conditional && phase_of(&p.record, spawners).is_none() {
                             continue;
                         }
                         let Some(pp) = phased_placeables.as_deref_mut() else {
