@@ -1679,6 +1679,29 @@ fn build_tactical_page(
 }
 
 fn build_camera_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &PreferencesSnapshot) {
+    section_card(parent, ctx, "FIRST PERSON", |card| {
+        described_checkboxes(
+            card,
+            ctx,
+            snap,
+            &[(
+                "First Person View",
+                BoolId::FirstPerson,
+                true,
+                "You look through your character's eyes and do not see their body. Conversations and taxi rides keep their own camera. You can choose a key for it on the Movement & Camera page of the key bindings.",
+            )],
+        );
+        control_row(card, ctx, |r| {
+            draw_slider(
+                r,
+                ctx,
+                snap,
+                "First Person Field of View",
+                SliderId::FirstPersonFov,
+                true,
+            );
+        });
+    });
     section_card(parent, ctx, "CLASSIC & TACTICAL STYLES", |card| {
         note(
             card,

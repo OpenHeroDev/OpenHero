@@ -160,6 +160,8 @@ pub enum Action {
     TurnRight,
     /// Hides the whole HUD, or shows it again.
     ToggleHud,
+    /// Look through the character's eyes, or from behind them again.
+    FirstPerson,
     /// Opens a window of the interface, or closes it.
     Window(Window),
     /// Opens the ring of windows.
@@ -1101,7 +1103,7 @@ impl PadButton {
     }
 }
 
-const SIMPLE_ACTIONS: [(Action, &str); 47] = [
+const SIMPLE_ACTIONS: [(Action, &str); 48] = [
     (Action::Rotation, "rotation"),
     (Action::Attack, "attack"),
     (Action::LockTarget, "lock_target"),
@@ -1148,6 +1150,7 @@ const SIMPLE_ACTIONS: [(Action, &str); 47] = [
     (Action::TurnLeft, "turn_left"),
     (Action::TurnRight, "turn_right"),
     (Action::ToggleHud, "toggle_hud"),
+    (Action::FirstPerson, "first_person"),
     (Action::WindowRing, "window_ring"),
 ];
 
@@ -1496,8 +1499,9 @@ impl HeldActions {
             Action::TurnRight => 92,
             Action::ToggleHud => 93,
             Action::WindowRing => 94,
-            // Mail is the last of them, with 128.
-            Action::Window(window) => 95 + window as u32,
+            Action::FirstPerson => 95,
+            // Mail is the last of them, with 129.
+            Action::Window(window) => 96 + window as u32,
         };
         Some((idx as usize / 64, 1 << (idx % 64)))
     }

@@ -64,6 +64,11 @@ pub struct Rig {
     /// The player freed the cursor in action mode with `FreeCursor`, and it
     /// stays free until they press it again or leave action mode.
     pub cursor_released: bool,
+    /// How much of the way into the character's head the camera has gone for
+    /// the first person view, from 0.0 to 1.0 ([`Rig::go_into_head`]).
+    pub into_head: f32,
+    /// The first person view waits, because the player rides in a taxi.
+    pub stays_out: bool,
 }
 
 impl Default for Rig {
@@ -81,9 +86,15 @@ impl Default for Rig {
             shoulder_swap_rate: DEFAULT_SHOULDER_SWAP_RATE,
             cursor_free: true,
             cursor_released: false,
+            into_head: 0.0,
+            stays_out: false,
         }
     }
 }
+
+/// How long the camera takes to get into the character's head, or out of it
+/// again, in seconds.
+pub const HEAD_SECS: f32 = 0.25;
 
 /// Orbit pitch limit in radians: SWTOR's camera clamps to `±1.4922565` (`±85.5°`).
 pub const PITCH_LIMIT: f32 = 1.4922565;
@@ -338,9 +349,47 @@ impl Rig {
     }
 
     /// Snaps the camera yaw behind `character_yaw` and restores default pitch.
+    /// In first person the character then looks straight ahead.
     pub fn reset_behind(&mut self, character_yaw: f32) {
         self.yaw = character_yaw.rem_euclid(std::f32::consts::TAU);
-        self.pitch = -0.38;
+        self.pitch = if self.in_head() { 0.0 } else { -0.38 };
+    }
+
+    /// Moves the camera on toward the character's head while `first_person` is
+    /// on, and back to its own place while it is off.
+    pub fn go_into_head(&mut self, first_person: bool, dt: f32) {
+        let step = dt / HEAD_SECS;
+        self.into_head = if first_person && !self.stays_out {
+            (self.into_head + step).min(1.0)
+        } else {
+            (self.into_head - step).max(0.0)
+        };
+    }
+
+    /// Whether the player sees through the character's eyes, or will in a
+    /// moment.
+    pub fn in_head(&self) -> bool {
+        self.into_head > 0.5
+    }
+
+    /// [`Self::into_head`] with a soft start and end.
+    pub fn head_share(&self) -> f32 {
+        let t = self.into_head;
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The rig as the picture uses it. On the way into the character's head
+    /// the distance and the offsets get smaller, and there they are gone. The
+    /// rig itself keeps them for the way back.
+    pub fn drawn(&self) -> Rig {
+        let left = 1.0 - self.head_share();
+        Rig {
+            distance: self.distance * left,
+            shoulder: self.shoulder * left,
+            vertical_offset: self.vertical_offset * left,
+            plain_vertical: self.plain_vertical * left,
+            ..*self
+        }
     }
 
     /// Whether the character should turn to face the camera's yaw now.
@@ -454,6 +503,13 @@ pub const FOV_Y: f32 = 50.0;
 /// Maximum permitted vertical field of view, in degrees (`pi / 2` rad).
 pub const FOV_Y_MAX: f32 = 90.0;
 
+/// The vertical field of view for a horizontal one, both in degrees, in a
+/// picture that is `aspect` times as wide as it is high.
+pub fn vertical_fov(horizontal: f32, aspect: f32) -> f32 {
+    let half = (horizontal.to_radians() / 2.0).tan() / aspect.max(0.1);
+    2.0 * half.atan().to_degrees()
+}
+
 /// Width over height of the viewer's window when it opens: 16 by 9. The
 /// window can be dragged to another shape, which the pass follows; the
 /// report has no window, so it judges this one.
@@ -501,6 +557,54 @@ pub fn orbit(rig: &Rig, feet: [f32; 3]) -> ([f32; 3], [f32; 3]) {
 mod tests {
     use super::*;
     use crate::weapon_feel::WeaponFeel;
+
+    #[test]
+    fn the_camera_goes_into_the_head_and_back_to_its_place() {
+        let mut rig = Rig {
+            mode: Mode::Action,
+            shoulder: 0.5,
+            ..Rig::default()
+        };
+        let own = rig;
+        let feet = [1.0, 2.0, 3.0];
+        let mut last = own.distance;
+        for _ in 0..30 {
+            rig.go_into_head(true, 0.01);
+            let now = rig.drawn().distance;
+            assert!(now <= last);
+            last = now;
+        }
+        assert!(rig.in_head() && last == 0.0);
+        let (eye, look) = orbit(&rig.drawn(), feet);
+        assert_eq!(eye, [1.0, 2.0, 3.0 + EYE_HEIGHT]);
+        let forward = rig.forward();
+        for axis in 0..3 {
+            assert!((look[axis] - eye[axis] - forward[axis]).abs() < 1e-6);
+        }
+        // A reset of the camera looks straight ahead there.
+        rig.reset_behind(1.0);
+        assert_eq!((rig.yaw, rig.pitch), (1.0, 0.0));
+        for _ in 0..30 {
+            rig.go_into_head(false, 0.01);
+        }
+        assert_eq!(rig.into_head, 0.0);
+        let (back, _) = orbit(&rig.drawn(), feet);
+        assert_eq!(back, orbit(&rig, feet).0);
+        assert_eq!((rig.distance, rig.shoulder), (own.distance, own.shoulder));
+        rig.reset_behind(1.0);
+        assert_eq!(rig.pitch, own.pitch);
+        // On a taxi ride the camera stays outside.
+        rig.stays_out = true;
+        rig.go_into_head(true, 1.0);
+        assert_eq!(rig.into_head, 0.0);
+    }
+
+    #[test]
+    fn the_field_of_view_from_left_to_right_gives_the_one_from_top_to_bottom() {
+        assert!((vertical_fov(90.0, 1.0) - 90.0).abs() < 1e-3);
+        assert!((vertical_fov(90.0, 1.6) - 64.01).abs() < 0.01);
+        assert!((vertical_fov(90.0, 16.0 / 9.0) - 58.72).abs() < 0.01);
+    }
 
     #[test]
     fn modes_differ_in_who_looks() {

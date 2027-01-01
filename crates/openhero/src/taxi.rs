@@ -1544,6 +1544,8 @@ pub(crate) fn fly(
         ride.bank += (bank - ride.bank) * (1.0 - (-3.0 * dt).exp());
         ride.pitch += (pitch - ride.pitch) * k;
     }
+    // The first person view waits until the ride is over.
+    game.rig.stays_out = !done;
     if !ride.started && ride.chase > 0.0 {
         // The camera pulls back to see the whole taxi.
         game.zoom_target = game.zoom_target.max(ride.chase);
@@ -2090,6 +2092,7 @@ pub(crate) fn leave(
             body.cutscene_anim.clear_posture();
         }
         game.zoom_target = ride.zoom_before;
+        game.rig.stays_out = false;
         commands.remove_resource::<TaxiRide>();
         info!("taxis: ride left behind, speeder gone");
     }

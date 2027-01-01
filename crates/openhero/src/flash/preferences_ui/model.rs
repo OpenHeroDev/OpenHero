@@ -669,6 +669,8 @@ impl PreferencesDraft {
                 gp.action_shoulder_left = def.action_shoulder_left;
                 gp.action_dynamic_fov = def.action_dynamic_fov;
                 gp.action_free_orbit_ooc = def.action_free_orbit_ooc;
+                gp.first_person = def.first_person;
+                gp.first_person_fov = def.first_person_fov;
             }
             FeatureCategory::TacticalStyle => {
                 gp.tactical_auto_attack = def.tactical_auto_attack;
@@ -1025,6 +1027,7 @@ const MOVEMENT_CAMERA_ROWS: &[KeyBindRowDef] = &[
     kb_row("Autorun", Action::AutoRun),
     kb_row("Take Cover", Action::TakeCover),
     kb_row("Action Camera Toggle", Action::ToggleActionCamera),
+    kb_row("First Person View", Action::FirstPerson),
     kb_row("Reset Camera", Action::CameraReset),
     kb_row("Swap Shoulder", Action::SwapShoulder),
     kb_row("Free Cursor Toggle", Action::FreeCursor),

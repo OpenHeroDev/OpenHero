@@ -184,7 +184,9 @@ pub fn compressed_shoulder(shoulder: f32, boom_dist: f32, start: f32, end: f32) 
 /// down to `0.0` m at `0.7` m so tight corridors and first-person transitions
 /// stay centered. With no room left it becomes a first-person view from the
 /// head. Uncollided (at `distance >= 2.0` m), this is exactly `camera_pose`.
+/// The player can also choose the first person view ([`Rig::go_into_head`]).
 pub fn camera_view(rig: &Rig, feet: Vec3, collision: &collision::Collision) -> (Vec3, Vec3, bool) {
+    let rig = &rig.drawn();
     let (eye, look) = camera_pose(rig, feet);
     let forward = (look - eye).normalize_or_zero();
     // `orbit`'s own answer with the boom pulled all the way in is the line it
@@ -240,6 +242,7 @@ pub fn camera_view_smoothed(
     boom: &mut play::camera::BoomState,
     dt: f32,
 ) -> (Vec3, Vec3, bool) {
+    let rig = &rig.drawn();
     let smooth_y = height.update(feet.y, dt);
     let smooth_feet = Vec3::new(feet.x, smooth_y, feet.z);
     let (eye, look) = camera_pose(rig, smooth_feet);
@@ -574,6 +577,23 @@ mod tests {
         let (eye, _, head) = camera_view(&rig, Vec3::ZERO, &tight);
         assert!(head, "{eye:?}");
         assert!((eye.y - EYE_HEIGHT).abs() < 1e-5, "at the eyes: {eye:?}");
+    }
+
+    #[test]
+    fn the_first_person_view_is_in_the_head_with_room_behind_it() {
+        let open = collision::Collision::default();
+        let mut rig = Rig {
+            shoulder: 0.4,
+            plain_vertical: 0.3,
+            ..Rig::default()
+        };
+        rig.go_into_head(true, 1.0);
+        let (eye, look, head) = camera_view(&rig, Vec3::X, &open);
+        assert!(head);
+        assert!((eye - Vec3::new(1.0, EYE_HEIGHT, 0.0)).length() < 1e-5);
+        assert!((look - eye - dir_to_bevy(rig.forward())).length() < 1e-5);
+        rig.go_into_head(false, 1.0);
+        assert!(!camera_view(&rig, Vec3::X, &open).2);
     }
 
     #[test]

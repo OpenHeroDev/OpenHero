@@ -38,6 +38,14 @@ stick further, the walk gets faster, then it becomes a jog, and near the rim it
 becomes a run. With Sprint turned on, the run is faster too. The movement keys always
 give full speed, unless you turned on the walk with its key.
 
+**First person.** You can look through your character's eyes. Turn on First Person
+View on the Camera page of the Addons tab in Preferences, or choose a key for it under
+Movement & Camera on the Key Bindings tab. It has no key at first. You do not see your
+character's own body then. Conversations and taxi rides keep their own camera, and the
+camera also leaves the character's head when they are defeated. First Person Field of
+View, on the same Camera page, sets how much you see from left to right, between 60
+and 110 degrees.
+
 **A gamepad in conversations.** The left stick moves a glowing ball in the middle
 of the wheel. The reply that it points at lights up, and A takes that reply. The
 reply stays lit when you let go of the stick. The D-pad goes from one reply to the
@@ -450,9 +458,9 @@ first:
   damage you, your companion and your enemies deal, and you can still move each
   slider yourself. You choose the difficulty and the way to learn abilities in the
   character creator, and every character keeps their own.
-- **Camera:** how far to the side and how high the camera stands. The Classic
-  and Tactical styles share one pair of settings, and the Action style has its
-  own.
+- **Camera:** the first person view with its field of view, and how far to the side
+  and how high the camera stands otherwise. The Classic and Tactical styles share one
+  pair of settings for that, and the Action style has its own.
 - **Tactical Style:** autoattack, quickbars 1 and 2, and which lower corner your
   frame is in.
 - **Action Style:** the presets and extra rules of the Action style, and its

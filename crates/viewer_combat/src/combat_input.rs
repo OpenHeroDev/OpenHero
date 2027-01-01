@@ -63,7 +63,13 @@ pub fn read_input(
     if g.ability_wheel.open {
         // Scrolling down goes to the next entry.
         g.ability_wheel.scroll(-notches.round() as i32);
-    } else if notches != 0.0 && !g.creating && !g.hud_pointer && !g.menu.open && g.talk.is_none() {
+    } else if notches != 0.0
+        && !g.creating
+        && !g.hud_pointer
+        && !g.menu.open
+        && !g.menu.gameplay.first_person
+        && g.talk.is_none()
+    {
         let tuned = viewer::tune::Movement::current();
         let step = (1.0 + tuned.camera_zoom_step.max(0.0)).powf(-notches);
         g.zoom_target = (g.zoom_target * step).clamp(
@@ -3577,6 +3583,19 @@ pub fn act(g: &mut Game, f: &Frame) {
             }
             Action::Interact => g.interact = true,
             Action::ToggleHud => g.hud_hidden = !g.hud_hidden,
+            Action::FirstPerson => {
+                let first_person = !g.menu.gameplay.first_person;
+                g.menu.gameplay.first_person = first_person;
+                g.log.push(
+                    if first_person {
+                        "first person on"
+                    } else {
+                        "first person off"
+                    }
+                    .into(),
+                );
+                (openhero_state::hooks().save_gameplay)(g);
+            }
             Action::Menu => {
                 if g.flash_hud {
                     g.escape = true;
@@ -4008,7 +4027,9 @@ pub fn steer(g: &mut Game, f: &Frame, dt: f32) {
         if (g.mouse_run || g.autorun) && keys.forward == 0.0 {
             keys.forward = 1.0;
         }
-        let s = steer_keys(keys, g.mouse_steer, g.facing, g.rig.yaw, rates, dt);
+        // In first person the character faces where the player looks.
+        let facing = if g.rig.in_head() { g.rig.yaw } else { g.facing };
+        let s = steer_keys(keys, g.mouse_steer, facing, g.rig.yaw, rates, dt);
         g.facing = s.facing;
         g.rig.yaw = s.camera_yaw;
         g.movement = s.movement;
@@ -8554,11 +8575,13 @@ pub fn sync(
                 } else {
                     g.facing = turn_toward(g.facing, target_yaw, TURN_RATE * dt);
                 }
-            } else if follows {
+            } else if follows || g.rig.in_head() {
                 g.facing = g.rig.yaw;
             } else if moving {
                 g.facing = g.movement.0.atan2(g.movement.1);
             }
+        } else if g.rig.in_head() {
+            g.facing = g.rig.yaw;
         } else if moving {
             g.facing = g.movement.0.atan2(g.movement.1);
         }
@@ -8581,6 +8604,11 @@ pub fn sync(
     // hidden for first person while it is open.
     let filming =
         director_shot.is_some() || legacy_shot.is_some() || g.talk.is_some() || creating.is_some();
+    // Character select uses the same camera with a lens of its own.
+    let lens = (openhero_state::hooks().charselect_lens)();
+    let plays = !filming && lens <= 1.0 && g.world.unit(PLAYER).is_some_and(|u| u.alive());
+    g.rig
+        .go_into_head(g.menu.gameplay.first_person && plays, dt);
     // Restored to unsmoothed `camera_view` (vertical height smoothing lagged
     // during jumping and climbing stairs; see docs/CAMERA-AND-INTERACTION-SPEC.md
     // to re-enable `viewer::camera_view_smoothed`).
@@ -8721,7 +8749,7 @@ pub fn sync(
             cam_tf.rotation *= Quat::from_euler(EulerRot::YXZ, 0.0, kick_rad, kick_rad * 0.45);
         }
         *c = cam_tf;
-        fov = (openhero_state::hooks().charselect_lens)();
+        fov = lens;
         if fov <= 1.0 && action_camera(g) {
             let action_tuned = viewer::tune::ActionMode::current();
             g.action_fov_kick.ease_secs = action_tuned.fov_ease_seconds;
@@ -8739,6 +8767,16 @@ pub fn sync(
             fov = (g.action_fov_kick.current_fov(action_tuned.base_fov_degrees)
                 + g.aim_zoom.fov_offset(&g.weapon_feel.values()))
             .clamp(1.0, play::camera::FOV_Y_MAX);
+        }
+        let share = g.rig.head_share();
+        if share > 0.0 {
+            let aspect = projection
+                .single()
+                .map_or(play::camera::ASPECT, |p| match p {
+                    Projection::Perspective(p) => p.aspect_ratio,
+                    _ => play::camera::ASPECT,
+                });
+            fov = first_person_fov(g, fov, aspect, share);
         }
     }
     if let Ok(mut p) = projection.single_mut() {
@@ -8788,6 +8826,22 @@ pub fn sync(
             *vis = want;
         }
     }
+}
+
+/// The vertical field of view, in degrees, when the camera has gone `share` of
+/// the way into the character's head. `fov` is the one from behind the
+/// character, or 0 for the viewer's own. What a dodge, a sprint or aiming adds
+/// to it stays.
+fn first_person_fov(g: &Game, fov: f32, aspect: f32, share: f32) -> f32 {
+    use play::camera::{FOV_Y, FOV_Y_MAX, vertical_fov};
+    let behind = if action_camera(g) {
+        viewer::tune::ActionMode::current().base_fov_degrees
+    } else {
+        FOV_Y
+    };
+    let fov = if fov > 1.0 { fov } else { FOV_Y };
+    let chosen = vertical_fov(g.menu.gameplay.first_person_fov, aspect);
+    (fov + (chosen - behind) * share).clamp(1.0, FOV_Y_MAX)
 }
 
 /// A conversation shot's vertical field of view, in degrees (0 when the
@@ -11158,6 +11212,45 @@ mod action_control_tests {
             assert!((x.hypot(y) - a_step * 100.0).abs() < 1.5, "{speed} {pace}");
             assert!((x.atan2(y) - way).abs() < 0.003, "{speed} {pace}");
         }
+    }
+
+    #[test]
+    fn first_person_has_a_key_and_the_character_faces_where_the_player_looks() {
+        use play::camera::{FOV_Y, FOV_Y_MAX};
+        let mut g = with_keys(game(BLADE), input::Profile::keyboard_mouse());
+        assert!(!g.menu.gameplay.first_person);
+        act(&mut g, &down(Action::FirstPerson));
+        assert!(g.menu.gameplay.first_person);
+        act(&mut g, &down(Action::FirstPerson));
+        assert!(!g.menu.gameplay.first_person);
+
+        // In the classic camera W goes where the character faces. In first
+        // person that is where the camera looks.
+        g.menu.gameplay.autoplay = false;
+        g.rig.mode = Mode::Classic;
+        (g.facing, g.rig.yaw) = (0.0, 1.0);
+        g.steer_keys.forward = 1.0;
+        let f = g.mapper.finish(0.016);
+        steer(&mut g, &f, 0.016);
+        assert!(g.facing.abs() < 1e-4);
+        g.rig.yaw = 1.0;
+        g.rig.go_into_head(true, 1.0);
+        steer(&mut g, &f, 0.016);
+        assert!((g.facing - 1.0).abs() < 1e-4);
+        assert!((g.movement.0 - 1f32.sin()).abs() < 1e-4);
+
+        // The field of view goes over to the chosen one, and what a dodge adds
+        // to it stays.
+        g.menu.gameplay.first_person_fov = 90.0;
+        assert!((first_person_fov(&g, 0.0, 1.6, 0.0) - FOV_Y).abs() < 1e-3);
+        assert!((first_person_fov(&g, 0.0, 1.6, 1.0) - 64.01).abs() < 0.01);
+        g.style = CombatStyle::Action;
+        g.rig.mode = Mode::Action;
+        let behind = viewer::tune::ActionMode::current().base_fov_degrees;
+        assert!((first_person_fov(&g, behind + 5.0, 1.6, 1.0) - 69.01).abs() < 0.01);
+        assert!((first_person_fov(&g, behind + 5.0, 1.6, 0.0) - behind - 5.0).abs() < 1e-3);
+        g.menu.gameplay.first_person_fov = 110.0;
+        assert_eq!(first_person_fov(&g, behind, 1.0, 1.0), FOV_Y_MAX);
     }
 
     #[test]
