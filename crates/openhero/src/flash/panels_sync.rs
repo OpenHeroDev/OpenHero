@@ -364,7 +364,6 @@ pub(super) fn build_options(
     let kb = &g.mapper.profiles[input::options::KEYBOARD];
     let pad = &g.mapper.profiles[input::options::PAD];
     flash_hud::OpenHeroOptions {
-        hud_layout: g.menu.hud_layout_name().to_string(),
         hud_scale: f64::from(g.menu.hud_scale_value()),
         combat_style: g.style.name().to_string(),
         loadouts: input::options::LOADOUTS

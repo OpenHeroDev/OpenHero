@@ -404,9 +404,6 @@ pub struct LayoutRequest(pub usize);
 #[derive(Resource)]
 pub struct ScaleRequest(pub f32);
 
-#[derive(Resource, Default)]
-pub(super) struct SavedProfiles(pub(super) Vec<flash_hud::game::SavedProfile>);
-
 /// Dynamic registry entry for custom or host-tracked Flash windows.
 #[derive(Clone, Debug)]
 pub(crate) struct WindowSpec {

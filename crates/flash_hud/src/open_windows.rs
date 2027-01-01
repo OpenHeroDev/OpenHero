@@ -11,6 +11,9 @@ const WINDOW_STACK: &str =
     "_global.as.UI.Window.WindowManager.WindowManager.m_windowManager.m_openWindowStack";
 const CONTEXT_MENU: &str = "_global.as.UI.Component.TreeContextMenu.TreeContextMenuManager\
 .m_treeContextMenuManager.m_currentMenu";
+/// What opens and closes that menu.
+pub(crate) const MENU_MANAGER: &str =
+    "_global.as.UI.Component.TreeContextMenu.TreeContextMenuManager.m_treeContextMenuManager";
 
 /// The dialog manager's list of dialogs. A closed dialog leaves a hole in it.
 const DIALOG_STACK: &str =

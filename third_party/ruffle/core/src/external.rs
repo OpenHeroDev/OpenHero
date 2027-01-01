@@ -1772,7 +1772,7 @@ fn avm1_get_bool<'gc>(
         .unwrap_or(false)
 }
 
-fn avm1_get_obj<'gc>(
+pub(crate) fn avm1_get_obj<'gc>(
     activation: &mut Avm1Activation<'_, 'gc>,
     obj: Avm1Object<'gc>,
     name: &str,

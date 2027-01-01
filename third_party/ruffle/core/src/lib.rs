@@ -30,6 +30,7 @@ pub mod font;
 mod frame_lifecycle;
 pub mod fte;
 mod html;
+pub mod hud_parts;
 mod input;
 mod import_cache;
 mod library;
@@ -45,6 +46,8 @@ pub mod shared_art;
 pub mod socket;
 mod streams;
 pub mod string;
+#[cfg(test)]
+mod swtor_test_movie;
 mod system_properties;
 pub mod tag_utils;
 mod tessellation_cache;

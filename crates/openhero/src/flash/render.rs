@@ -40,7 +40,7 @@ impl UiMaterial for PremultipliedHudMaterial {
 }
 
 use super::maps::{MINIMAP_SIZE, MINIMAP_ZOOM_DEFAULT, SMALLMAP_SIZE, WORLDMAP_SIZE};
-use super::{Feed, Overlay, SavedProfiles};
+use super::{Feed, Overlay};
 
 #[derive(Component)]
 pub(super) struct OverlayNode;
@@ -427,10 +427,6 @@ pub(super) fn start(
         ));
         None
     };
-    let saved = tor_vfs::Install::find()
-        .map(|root| flash_hud::game::discover_profiles(&root))
-        .unwrap_or_default();
-    commands.insert_resource(SavedProfiles(saved.0));
     super::docks::setup_char_select_dock(&mut commands, None);
     viewer_area::loading_screen::set_hud_waiting(true);
     commands.insert_resource(Overlay::fresh(
