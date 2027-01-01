@@ -32,6 +32,8 @@ pub mod lamp_buffer;
 pub mod loaders;
 pub mod look_swap;
 pub mod materials;
+#[cfg(test)]
+mod mesh_packing_tests;
 pub mod mips;
 pub mod model;
 pub mod opacity_fade;

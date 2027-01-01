@@ -71,6 +71,14 @@ the MIT licence or the Apache License 2.0, at the user's choice. The full texts
 are in `third_party/bevy_ecs/LICENSE-MIT` and
 `third_party/bevy_ecs/LICENSE-APACHE`.
 
+## bevy_mesh (folder `third_party/bevy_mesh`), a part of the Bevy engine
+
+OpenHero carries a copy of the `bevy_mesh` 0.19.1 crate with one change.
+`third_party/bevy_mesh/README.md` describes it. Bevy is available under either
+the MIT licence or the Apache License 2.0, at the user's choice. The full texts
+are in `third_party/bevy_mesh/LICENSE-MIT` and
+`third_party/bevy_mesh/LICENSE-APACHE`.
+
 ## bevy_pbr (folder `third_party/bevy_pbr`), a part of the Bevy engine
 
 OpenHero carries a copy of the `bevy_pbr` 0.19.1 crate with one fix.
