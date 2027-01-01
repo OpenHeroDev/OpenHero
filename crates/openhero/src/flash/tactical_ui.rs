@@ -224,14 +224,14 @@ pub(super) fn update(
 }
 
 /// Whether the tactical style's interface may be up at all: not over a window
-/// that takes over, a loading screen or a conversation.
+/// that takes over, the galaxy map, a loading screen or a conversation.
 pub(super) fn may_show(
     g: &crate::Game,
     overlay: Option<&Overlay>,
     loading: &Query<(), With<crate::LoadingScreen>>,
 ) -> bool {
     g.style == CombatStyle::Tactical
-        && !overlay.is_some_and(|o| !o.shown || o.modal_open())
+        && !overlay.is_some_and(|o| !o.shown || o.modal_open() || o.galaxy_map_open)
         && loading.is_empty()
         && !crate::charselect::active()
         && !crate::ccs::active()
