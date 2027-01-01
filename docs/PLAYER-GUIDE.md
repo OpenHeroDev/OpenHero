@@ -102,6 +102,14 @@ off. Ranged characters cannot block, so they have no button for Bash. They also
 have no gamepad button for Break Free. You can give both a key or button of
 their own in the controls.
 
+The Action Bar Layout on the Action Style page of the Addons tab in Preferences
+has two choices. **Full SWTOR Bars** is the default. Each slot of the quickbar has
+its own key then. **ESO Dual 5+1 Bars** splits the same quickbar into two bars.
+Slots 1 to 6 are the front bar, and slots 7 to 12 are the back bar. The controls
+for abilities 1 to 6 use the bar that is active, and the one-button rotation uses
+slot 6 of that bar. The Bar Swap control changes to the other bar. It does nothing
+while slots 7 to 12 are empty.
+
 The crosshair shows only in combat. While you are stealthed, an eye takes its
 place, and the eye also shows out of combat. For Snipers and Gunslingers, a gold
 marker on the ground shows the cover spot in the middle of your view. A small
