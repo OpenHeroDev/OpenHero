@@ -7038,6 +7038,8 @@ pub fn show_area_people(
                         phased_out: false,
                         vendor_packages,
                         vendor_repair,
+                        encounter: spawner.encounter_instance,
+                        stands: None,
                     });
                 }
             }
@@ -12305,6 +12307,8 @@ mod m4_tests {
                 phased_out: s.name.starts_with("hidden") && s.position[0] != 30.0,
                 vendor_packages: vec![],
                 vendor_repair: false,
+                encounter: s.encounter_instance,
+                stands: None,
             })
             .collect();
         let pending = PendingAreaNpcs {

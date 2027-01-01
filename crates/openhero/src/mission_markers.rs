@@ -130,7 +130,7 @@ pub(crate) fn sync_mission_markers(
                 |i| missions.by_index(i),
                 &game.world.quests,
             ) {
-                wanted.insert(npc.name.as_str(), (marker, crate::to_bevy(npc.position)));
+                wanted.insert(npc.name.as_str(), (marker, crate::to_bevy(npc.stands_at())));
             }
         }
     }
@@ -1060,6 +1060,8 @@ mod tests {
             phased_out,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         };
         let key = |x| swtor_world::phases::copy_key("spn.test.captive", [x, 0, 0]);
         let none = HashSet::new();

@@ -2473,6 +2473,8 @@ mod tests {
             phased_out: false,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         });
         world.insert_resource(game);
         world.insert_resource(viewer::SharedInstall(install.clone()));

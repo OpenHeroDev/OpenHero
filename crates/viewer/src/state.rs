@@ -574,6 +574,20 @@ pub struct Npc {
     pub vendor_packages: Vec<String>,
     /// Whether this NPC repairs equipment (`npcVendorRepair`).
     pub vendor_repair: bool,
+    /// The placed encounter this NPC belongs to, by its instance in the area's
+    /// files. The members of one placed group share it.
+    pub encounter: Option<u64>,
+    /// Where the NPC's body is while that is not at `position`: it walks a
+    /// route, or a script sent it somewhere.
+    pub stands: Option<[i32; 3]>,
+}
+
+impl Npc {
+    /// Where the NPC is now, in sim centimetres. `position` stays the place
+    /// the area data gives it, which tells the copies of one record apart.
+    pub fn stands_at(&self) -> [i32; 3] {
+        self.stands.unwrap_or(self.position)
+    }
 }
 
 /// Live cutscene state for the open conversation: actor snapshots restored

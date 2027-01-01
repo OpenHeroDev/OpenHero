@@ -155,7 +155,7 @@ pub fn greet_picked_npc(g: &Game) {
         return;
     };
     let reach = viewer::tune::Talk::current().interact_reach;
-    let away = to_bevy(npc.position).distance(to_bevy(me.position));
+    let away = to_bevy(npc.stands_at()).distance(to_bevy(me.position));
     if !npc.phased_out
         && away <= reach
         && let Ok(mut greeted) = GREETED.lock()

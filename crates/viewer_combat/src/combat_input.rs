@@ -940,7 +940,7 @@ fn near_taxi_droid(g: &Game) -> Option<usize> {
     let reach = talk_reach_squared();
     // The distance goes first, because the name test allocates.
     let there = |n: &Npc| {
-        apart_squared(n.position, me.position) <= reach && !n.phased_out && is_taxi_droid(n)
+        apart_squared(n.stands_at(), me.position) <= reach && !n.phased_out && is_taxi_droid(n)
     };
     if let Some(i) = g.picked_npc
         && g.npcs.get(i).is_some_and(there)
@@ -951,7 +951,7 @@ fn near_taxi_droid(g: &Game) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, n)| there(n))
-        .min_by_key(|(_, n)| apart_squared(n.position, me.position))
+        .min_by_key(|(_, n)| apart_squared(n.stands_at(), me.position))
         .map(|(i, _)| i)
 }
 
@@ -1554,7 +1554,9 @@ fn near_npc_index(g: &Game) -> Option<usize> {
     let reach = talk_reach_squared();
     // The distance goes first, so the units are only looked through for an NPC
     // in reach.
-    let there = |n: &Npc| apart_squared(n.position, me.position) <= reach && talks_or_trades(g, n);
+    let there = |n: &Npc| {
+        apart_squared(n.stands_at(), me.position) <= reach && talks_or_trades(g, n)
+    };
     // The one the player clicked goes first, when it is in reach.
     if let Some(i) = g.picked_npc
         && g.npcs.get(i).is_some_and(there)
@@ -1565,7 +1567,7 @@ fn near_npc_index(g: &Game) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, n)| there(n))
-        .min_by_key(|(_, n)| apart_squared(n.position, me.position))
+        .min_by_key(|(_, n)| apart_squared(n.stands_at(), me.position))
         .map(|(i, _)| i)
 }
 
@@ -1633,9 +1635,9 @@ fn closest_target(
         .npcs
         .iter()
         .enumerate()
-        .filter(|(_, n)| apart_squared(n.position, me.position) <= reach)
+        .filter(|(_, n)| apart_squared(n.stands_at(), me.position) <= reach)
         .filter(|(_, n)| talks_or_trades(g, n) || (taxis && !n.phased_out && is_taxi_droid(n)))
-        .map(|(i, n)| (metres(n.position), InteractTarget::Npc(i)));
+        .map(|(i, n)| (metres(n.stands_at()), InteractTarget::Npc(i)));
     let corpses = g
         .world
         .units
@@ -1974,7 +1976,7 @@ pub fn click_target(
         if n.phased_out || is_fought(&posts, n) {
             continue;
         }
-        let feet = to_bevy(n.position);
+        let feet = to_bevy(n.stands_at());
         offer_capsule(
             feet + Vec3::Y * 0.15,
             feet + Vec3::Y * 1.95,
@@ -2072,7 +2074,7 @@ pub fn click_target(
             let pos = g
                 .npcs
                 .get(i)
-                .map_or([0.0; 3], |n| to_bevy(n.position).to_array());
+                .map_or([0.0; 3], |n| to_bevy(n.stands_at()).to_array());
             let dx = pos[0] - player_pos[0];
             let dy = pos[1] - player_pos[1];
             let dz = pos[2] - player_pos[2];
@@ -2925,7 +2927,7 @@ pub fn interact(
     };
     // A taxi's droid opens the taxi window, as using its pad does.
     if opens_taxi(&game, &npc, taxis) {
-        let at = to_bevy(npc.position).to_array();
+        let at = to_bevy(npc.stands_at()).to_array();
         if let (Some(install), Some(catalog)) =
             (shared_install.as_deref(), shared_catalog.as_deref())
         {
@@ -2962,7 +2964,7 @@ pub fn interact(
             object_self: Some(npc.record.clone()),
             instigator: Some("player".to_string()),
             phase_owner: Some("player".to_string()),
-            self_pos: Some(to_bevy(npc.position).to_array()),
+            self_pos: Some(to_bevy(npc.stands_at()).to_array()),
             ..Default::default()
         };
         for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
@@ -3011,7 +3013,7 @@ pub fn interact(
             object_self: Some(npc.record.clone()),
             instigator: Some("player".to_string()),
             phase_owner: Some("player".to_string()),
-            self_pos: Some(to_bevy(npc.position).to_array()),
+            self_pos: Some(to_bevy(npc.stands_at()).to_array()),
             ..Default::default()
         };
         for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
@@ -3035,7 +3037,7 @@ pub fn interact(
         shared_catalog.as_deref().map(|c| &*c.0),
     );
     if let Some(talk) = &mut game.talk {
-        talk.npc_position = Some(npc.position);
+        talk.npc_position = Some(npc.stands_at());
     }
     if game.talk.is_none() {
         tick_missions(
@@ -9053,6 +9055,8 @@ mod respawn_tests {
             phased_out: false,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         };
         g.npcs = vec![
             npc("spn.thug", 100),
@@ -9082,6 +9086,33 @@ mod respawn_tests {
             u.hp = 0;
         }
         assert_eq!(talks(&g), [false, true, false]);
+        assert!(near_npc(&g).is_none());
+    }
+
+    /// A script sent the commander 12 m from his spawner, and the player can
+    /// talk to him there and nowhere else.
+    #[test]
+    fn a_character_who_walked_away_talks_where_he_is() {
+        let mut g = crate::new_game(false);
+        let me = g.world.unit(PLAYER).expect("player").position;
+        g.npcs = vec![Npc {
+            name: "spn.commander".into(),
+            record: "spn.commander".into(),
+            position: [me[0] + 1_200, me[1], me[2]],
+            conversation: Some("cnv.a".into()),
+            screen_name: None,
+            phased_out: false,
+            vendor_packages: vec![],
+            vendor_repair: false,
+            encounter: None,
+            stands: None,
+        }];
+        assert!(near_npc(&g).is_none());
+        g.npcs[0].stands = Some([me[0] + 150, me[1], me[2]]);
+        assert!(near_npc(&g).is_some());
+        // And the other way round: his post is near, and he is not.
+        g.npcs[0].position = [me[0] + 100, me[1], me[2]];
+        g.npcs[0].stands = Some([me[0] + 1_200, me[1], me[2]]);
         assert!(near_npc(&g).is_none());
     }
 
@@ -9676,6 +9707,8 @@ mod respawn_tests {
             phased_out: false,
             vendor_packages: vec!["pkg.vendor.tier01.armor.medium".into()],
             vendor_repair: true,
+            encounter: None,
+            stands: None,
         };
         let taxi = Npc {
             name: "taxi_droid".into(),
@@ -11591,6 +11624,8 @@ mod interact_target_tests {
             phased_out: false,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         });
         g.npcs.len() - 1
     }

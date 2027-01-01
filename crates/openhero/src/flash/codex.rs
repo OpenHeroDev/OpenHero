@@ -407,6 +407,8 @@ mod tests {
             phased_out,
             vendor_packages: vec![],
             vendor_repair: false,
+            encounter: None,
+            stands: None,
         };
         g.npcs = vec![
             npc("spn.far", "trainer", 900, false),

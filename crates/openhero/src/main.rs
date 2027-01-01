@@ -750,6 +750,7 @@ fn main() {
             viewer_combat::script_requests::consume_hydra_commands,
             area_stream::consume_hydra_movement_and_visibility,
             area_stream::move_points::return_hidden_to_places,
+            area_stream::move_points::note_where_npcs_stand,
         )
             .chain(),
     )

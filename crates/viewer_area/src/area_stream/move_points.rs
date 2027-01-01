@@ -326,6 +326,72 @@ pub fn return_hidden_to_places(
     }
 }
 
+/// How far a body is from the place of its spawner before it counts as being
+/// somewhere else, in centimetres.
+const AWAY_CM: i64 = 50;
+/// How far a body goes before its place is noted again, in centimetres.
+const NOTED_EVERY_CM: i64 = 20;
+
+fn apart_squared(a: [i32; 3], b: [i32; 3]) -> i64 {
+    (0..3)
+        .map(|i| (i64::from(a[i]) - i64::from(b[i])).pow(2))
+        .sum()
+}
+
+/// Notes where the characters are who walk or whom a script sent somewhere
+/// (`viewer::Npc::stands`). The player talks to them and points at them there,
+/// and not at the place their spawner has.
+#[allow(clippy::type_complexity)]
+pub fn note_where_npcs_stand(
+    mut game: ResMut<Game>,
+    moved: Query<
+        (Entity, &NpcPlace, &NpcSpawner, &Transform),
+        (Without<Body>, Changed<Transform>),
+    >,
+    bodies: Query<(), (With<NpcPlace>, Without<Body>)>,
+    mut known: Local<HashMap<Entity, (usize, [i32; 3])>>,
+) {
+    // A scene moves its cast about, and puts them back when it closes.
+    if game.talk.is_some() {
+        return;
+    }
+    // Whoever has no body any more gets the next one at their own place. The
+    // body of one who fights is followed by the fight.
+    known.retain(|entity, (index, place)| {
+        let there = bodies.contains(*entity);
+        let stands = |npc: &viewer::Npc| npc.position == *place && npc.stands.is_some();
+        if !there && game.npcs.get(*index).is_some_and(stands) {
+            game.npcs[*index].stands = None;
+        }
+        there
+    });
+    for (entity, place, record, at) in &moved {
+        let is_it = |npc: &viewer::Npc| {
+            npc.position == place.0 && npc.record.eq_ignore_ascii_case(&record.0)
+        };
+        let index = match known.get(&entity) {
+            Some((index, _)) if game.npcs.get(*index).is_some_and(is_it) => *index,
+            _ => {
+                let Some(index) = game.npcs.iter().position(is_it) else {
+                    continue;
+                };
+                known.insert(entity, (index, place.0));
+                index
+            }
+        };
+        let now = place_of(at.translation.to_array());
+        let away = apart_squared(now, place.0) > AWAY_CM.pow(2);
+        let before = game.npcs[index].stands;
+        let news = match before {
+            Some(before) => !away || apart_squared(now, before) > NOTED_EVERY_CM.pow(2),
+            None => away,
+        };
+        if news {
+            game.npcs[index].stands = away.then_some(now);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,6 +475,8 @@ mod tests {
                 phased_out: false,
                 vendor_packages: vec![],
                 vendor_repair: false,
+                encounter: None,
+                stands: None,
             });
             world
                 .spawn((
@@ -448,5 +516,61 @@ mod tests {
         assert_eq!(leg.waypoints[0].position, [50.0, 0.0, 40.0]);
         assert!(world.get::<LeftPlace>(bodies[1]).is_some());
         assert!(world.get::<NpcLocomotion>(bodies[1]).is_some());
+    }
+
+    /// Commander Narlock runs 12 m from his spawner, and the player talks to
+    /// him where he is then.
+    #[test]
+    fn a_character_is_where_its_body_went() {
+        let mut app = App::new();
+        let mut game = crate::config::new_game(false);
+        let homes = [[10.0, 0.0, 0.0], [50.0, 0.0, 0.0]];
+        for at in homes {
+            game.npcs.push(viewer::Npc {
+                name: "guard".into(),
+                record: "enc.test.guards".into(),
+                position: place_of(at),
+                conversation: None,
+                screen_name: None,
+                phased_out: false,
+                vendor_packages: vec![],
+                vendor_repair: false,
+                encounter: None,
+                stands: None,
+            });
+        }
+        app.insert_resource(game);
+        app.add_systems(Update, note_where_npcs_stand);
+        let bodies = homes.map(|at| {
+            app.world_mut()
+                .spawn((
+                    NpcPlace(place_of(at)),
+                    NpcSpawner("enc.test.guards".into()),
+                    Transform::from_translation(Vec3::from(at)),
+                ))
+                .id()
+        });
+        let stands = |app: &App| -> Vec<Option<[i32; 3]>> {
+            let npcs = &app.world().resource::<Game>().npcs;
+            npcs.iter().map(|npc| npc.stands).collect()
+        };
+        app.update();
+        assert_eq!(stands(&app), [None, None]);
+
+        let went = [50.0, 0.0, 12.0];
+        app.world_mut()
+            .get_mut::<Transform>(bodies[1])
+            .expect("a body")
+            .translation = Vec3::from(went);
+        app.update();
+        assert_eq!(stands(&app), [None, Some(place_of(went))]);
+        let guard = app.world().resource::<Game>().npcs[1].clone();
+        assert_eq!(guard.stands_at(), place_of(went));
+        assert_eq!(guard.position, place_of(homes[1]));
+
+        // The next body stands at the spawner again.
+        app.world_mut().despawn(bodies[1]);
+        app.update();
+        assert_eq!(stands(&app), [None, None]);
     }
 }

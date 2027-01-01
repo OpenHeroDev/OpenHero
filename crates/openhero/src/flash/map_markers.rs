@@ -294,7 +294,7 @@ fn quest_hops(live: &Live<'_>, held: &[Held<'_>]) -> HashMap<u64, Vec<QuestHop>>
                         .iter()
                         .chain(missions.kills(&npc.record).iter())
                         .any(|o| o.mission == h.index && o.step == h.step && o.key == task.key);
-                    if matches_npc && let Some(pid) = page_id_at(crate::to_bevy(npc.position)) {
+                    if matches_npc && let Some(pid) = page_id_at(crate::to_bevy(npc.stands_at())) {
                         dest_pages.push(pid);
                     }
                 }
@@ -728,7 +728,7 @@ pub(crate) fn npc_markers(live: &Live<'_>) -> Vec<MapMarker> {
             next += 1;
             out.push(MapMarker {
                 id: next,
-                pos: crate::to_bevy(npc.position),
+                pos: crate::to_bevy(npc.stands_at()),
                 icon_frame: frame.to_string(),
                 arrow_if_offscreen: true,
                 note_type: 0,

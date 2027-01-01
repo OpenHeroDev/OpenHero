@@ -1965,7 +1965,7 @@ pub(super) fn sync_panels(
             );
             for n in &game.npcs {
                 if !n.phased_out {
-                    spots.push((n.record.as_str(), viewer::to_bevy(n.position)));
+                    spots.push((n.record.as_str(), viewer::to_bevy(n.stands_at())));
                 }
             }
             for (id, (spawner, encounter)) in &game.foe_spawners {
