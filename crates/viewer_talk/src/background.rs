@@ -24,6 +24,7 @@ use swtor_world::catalog::PrototypeCatalog;
 use viewer::{Game, MainCamera, PLAYER};
 use viewer_bodies::{Body, FacePlayback, NpcSpawner, SkinnedBody};
 use viewer_music::sfx::ScaledAudio;
+use viewer_music::vorbis::with_tables_read;
 
 use crate::voice::{self, Voice, VoiceAudio};
 
@@ -365,7 +366,8 @@ fn read_line(
                 .iter()
                 .find_map(|want| sounds.iter().find(|s| s.name == want.as_str()))?
                 .bytes;
-            fmt_swtor::wwise::to_ogg(wem).ok()
+            let ogg = fmt_swtor::wwise::to_ogg(wem).ok()?;
+            Some(with_tables_read(ogg))
         });
     let face = if voice.is_some() && !body_type.is_empty() {
         swtor_world::face::spoken_line_for_lang(

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::spawn_ledger::{Hold, PostRules, SpawnLedger};
+use viewer_music::vorbis::with_tables_read;
 
 mod body_size;
 mod foe_extra;
@@ -754,6 +755,7 @@ pub fn start_sounds_build(
         let mut seen_event = std::collections::HashSet::new();
         let mut seen_file = std::collections::HashSet::new();
         let mut files = Vec::new();
+        let read = |s| banks.ogg(&install, s).ok().map(with_tables_read);
         for (id, name) in wanted {
             if !seen_ability.insert(id) {
                 continue;
@@ -767,7 +769,7 @@ pub fn start_sounds_build(
                 for l in &layers {
                     for s in &l.choices {
                         if seen_file.insert(*s) {
-                            files.push((*s, banks.ogg(&install, *s).ok()));
+                            files.push((*s, read(*s)));
                         }
                     }
                 }
@@ -785,7 +787,7 @@ pub fn start_sounds_build(
                     refs.push(s);
                 }
                 if seen_file.insert(s) {
-                    files.push((s, banks.ogg(&install, s).ok()));
+                    files.push((s, read(s)));
                 }
             }
             if !refs.is_empty() {
@@ -795,7 +797,7 @@ pub fn start_sounds_build(
         for (layer, refs) in swtor_combat_data::combat_audio::cut_sounds(&banks) {
             for &s in &refs {
                 if seen_file.insert(s) {
-                    files.push((s, banks.ogg(&install, s).ok()));
+                    files.push((s, read(s)));
                 }
             }
             combat_events.push((layer.to_string(), refs));
@@ -1962,6 +1964,7 @@ fn decode_acb_barks(install: &tor_vfs::Install, lang: &str, key: &str) -> AcbBar
                     .entries_for(k)
                     .iter()
                     .filter_map(|(_, wem)| fmt_swtor::wwise::to_ogg(wem).ok())
+                    .map(with_tables_read)
                     .collect();
                 if !oggs.is_empty() {
                     decoded.push((k, oggs));
@@ -2420,21 +2423,19 @@ fn spawn_fx_sound_entity_with_meta(
         )
     } else {
         let start_vol = if fade_in > 0.02 { 0.01 } else { initial_vol };
-        (
-            commands.spawn((
-                viewer_music::sfx::AbilitySound,
-                viewer_music::sfx::ActiveVoiceMeta {
-                    priority,
-                    effective_gain: initial_vol,
-                    started_at,
-                    is_loop: looping,
-                    is_player,
-                },
-                AudioPlayer(handle),
-                settings.with_volume(bevy::audio::Volume::Linear(start_vol)),
-            )),
-            1.0,
-        )
+        let mut sound = commands.spawn((
+            viewer_music::sfx::AbilitySound,
+            viewer_music::sfx::ActiveVoiceMeta {
+                priority,
+                effective_gain: initial_vol,
+                started_at,
+                is_loop: looping,
+                is_player,
+            },
+            settings.with_volume(bevy::audio::Volume::Linear(start_vol)),
+        ));
+        viewer_music::sfx::play_file(&mut sound, handle, audio_sources, scaled_audio);
+        (sound, 1.0)
     };
     ec.insert((
         FxVoice {
@@ -3366,7 +3367,10 @@ pub fn play_fx_sounds(
                     .map(|choices| {
                         choices
                             .into_iter()
-                            .map(|s| (s, banks_arc.ogg(&install_arc, s).ok()))
+                            .map(|s| {
+                                let ogg = banks_arc.ogg(&install_arc, s).ok();
+                                (s, ogg.map(with_tables_read))
+                            })
                             .collect()
                     })
                     .collect()
@@ -3868,21 +3872,20 @@ pub fn play_combat_sounds(
             (1.0, vol)
         };
         let spawned = if let Some((owner, kind)) = ev.start_loop {
-            let ent = commands
-                .spawn((
-                    viewer_music::sfx::AbilitySound,
-                    viewer_music::sfx::ActiveVoiceMeta {
-                        priority,
-                        effective_gain: jitter_vol,
-                        started_at: app_now,
-                        is_loop: true,
-                        is_player: false,
-                    },
-                    CombatLoopSound { owner, kind },
-                    AudioPlayer(handle),
-                    PlaybackSettings::LOOP.with_volume(bevy::audio::Volume::Linear(jitter_vol)),
-                ))
-                .id();
+            let mut sound = commands.spawn((
+                viewer_music::sfx::AbilitySound,
+                viewer_music::sfx::ActiveVoiceMeta {
+                    priority,
+                    effective_gain: jitter_vol,
+                    started_at: app_now,
+                    is_loop: true,
+                    is_player: false,
+                },
+                CombatLoopSound { owner, kind },
+                PlaybackSettings::LOOP.with_volume(bevy::audio::Volume::Linear(jitter_vol)),
+            ));
+            viewer_music::sfx::play_file(&mut sound, handle, &audio_sources, &mut scaled_audio);
+            let ent = sound.id();
             same_frame_loops.insert((owner, kind), ent);
             ent
         } else if let Some(src) = audio_sources.get(&handle) {
@@ -3968,7 +3971,8 @@ pub fn load_kit_sounds(
                             let banks_arc = banks.clone();
                             tasks
                                 .push(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                                    (s, banks_arc.ogg(&install_arc, s).ok())
+                                    let ogg = banks_arc.ogg(&install_arc, s).ok();
+                                    (s, ogg.map(with_tables_read))
                                 }));
                         }
                     }

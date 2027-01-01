@@ -93,6 +93,9 @@ bevy = { version = "0.19.1", default-features = false, features = [
 # Wwise Vorbis (.wem) to standard Ogg Vorbis: a Rust port of hcs's
 # ww2ogg (BSD-3-Clause), carrying its codebooks.
 ww2ogg = "0.1.0"
+# The Ogg Vorbis decoder that Bevy's audio uses, in the same versions.
+lewton = "0.10.2"
+ogg = "0.8.0"
 # Same zlib inflater kjk uses.
 miniz_oxide = "0.9.1"
 # zstd, which every game archive uses since the game's December 2026 update.

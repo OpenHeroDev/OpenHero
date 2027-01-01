@@ -27,6 +27,7 @@ use input::PadButton;
 use viewer::tune::Tunable;
 use viewer::*;
 use viewer_bodies::*;
+use viewer_music::vorbis::with_tables_read;
 use viewer_music::*;
 
 /// How far in front of the player a personal holocall projects its caller,
@@ -801,7 +802,7 @@ pub fn player_placement(g: &Game) -> swtor_prep::camera::Placement {
 pub fn speak(
     mut commands: Commands,
     mut game: ResMut<Game>,
-    mut sources: ResMut<Assets<AudioSource>>,
+    mut scaled: ResMut<Assets<viewer_music::sfx::ScaledAudio>>,
     mut effected: ResMut<Assets<voice::VoiceAudio>>,
     mut voice_decode: ResMut<VoiceDecodeState>,
     install: Option<Res<viewer::SharedInstall>>,
@@ -885,7 +886,9 @@ pub fn speak(
                                     gain: 1.0,
                                 })))
                             }
-                            None => line.insert(AudioPlayer(sources.add(source))),
+                            None => line.insert(AudioPlayer(
+                                scaled.add(viewer_music::sfx::ScaledAudio { source, gain: 1.0 }),
+                            )),
                         };
                     }
                     Err(e) => {
@@ -992,7 +995,7 @@ pub fn speak(
         .zip(catalog)
         .map(|(i, c)| (i.0.clone(), c.0.clone()));
     let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-        let ogg = fmt_swtor::wwise::to_ogg(&wem)?;
+        let ogg = with_tables_read(fmt_swtor::wwise::to_ogg(&wem)?);
         let styles = records
             .zip(who)
             .map(|((install, catalog), who)| voice::read_styles(&install, &catalog, &who))
