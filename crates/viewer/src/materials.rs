@@ -588,6 +588,8 @@ pub struct Library {
     /// textures. A caller that skips decoding because this library already
     /// holds a look's materials checks it, and decodes again after a release.
     releases: u64,
+    /// How many bytes of images this library has given to the renderer.
+    sent_bytes: usize,
 }
 
 impl Default for Library {
@@ -614,6 +616,7 @@ impl Default for Library {
             animated: Vec::new(),
             upscale_pairs: Vec::new(),
             releases: 0,
+            sent_bytes: 0,
         }
     }
 }
@@ -917,7 +920,6 @@ impl Library {
             }
         }
         self.releases += 1;
-        let image_bytes = |image: &Image| image.data.as_ref().map_or(0, Vec::len);
         ReleasedBuilt {
             bytes: textures.bytes + images.iter().map(image_bytes).sum::<usize>(),
             _textures: textures,
@@ -2037,9 +2039,15 @@ impl Library {
             .remove(&key)
             .unwrap_or_else(|| crate::dds::compressed_image(tex, linear));
         let max_aniso = crate::capped_anisotropy(max_aniso);
+        self.sent_bytes += image_bytes(&built);
         let made = add_image_aniso(built, images, sampler, max_aniso);
         self.gpu_images.insert(key, made.clone());
         made
+    }
+
+    /// How many bytes of images this library has given to the renderer so far.
+    pub fn sent_bytes(&self) -> usize {
+        self.sent_bytes
     }
 
     /// Iterates all cached GPU-compressed image handles in this library.
@@ -2118,17 +2126,15 @@ impl Library {
         let max_aniso = crate::capped_anisotropy(policy.max_anisotropy());
         if let Some(mut built) = self.prebuilt.remove(&key) {
             built.asset_usage = usages;
+            self.sent_bytes += image_bytes(&built);
             let made = add_image_aniso(built, images, sampler, max_aniso);
             self.images.insert(key, made.clone());
             return made;
         }
         let at = std::time::Instant::now();
-        let made = add_image_aniso(
-            build_image_with_usages(decoded, linear, policy, usages),
-            images,
-            sampler,
-            max_aniso,
-        );
+        let built = build_image_with_usages(decoded, linear, policy, usages);
+        self.sent_bytes += image_bytes(&built);
+        let made = add_image_aniso(built, images, sampler, max_aniso);
         if std::env::var_os("OPENHERO_LOOK_TIMING").is_some() {
             eprintln!(
                 "image built here: {}x{} linear {linear}, {:.0} ms",
@@ -3022,6 +3028,10 @@ pub(crate) fn gloss_image(decoded: &Decoded, images: &mut Assets<Image>) -> Hand
     )
 }
 
+fn image_bytes(image: &Image) -> usize {
+    image.data.as_ref().map_or(0, Vec::len)
+}
+
 fn add_image_aniso(
     mut image: Image,
     images: &mut Assets<Image>,
@@ -3907,6 +3917,9 @@ mod tests {
             let mut library = Library::default();
             library.absorb_with_images(vec![worker], built);
             let ahead = picture(&mut library);
+            assert_eq!(library.sent_bytes(), image_bytes(&ahead));
+            picture(&mut library);
+            assert_eq!(library.sent_bytes(), image_bytes(&ahead), "it is sent once");
             assert_eq!(
                 ahead.texture_descriptor.format,
                 TextureFormat::Bc5RgUnorm,

@@ -16,6 +16,7 @@
 //! The textures of someone who is dressed while the player plays take the
 //! same way in smaller slices ([`stage_worn`]).
 
+use crate::prop_pace::Pace;
 use bevy::asset::{AssetId, RenderAssetUsages};
 use bevy::prelude::*;
 use std::collections::{HashSet, VecDeque};
@@ -330,9 +331,6 @@ pub const SWAP_RATIO: f32 = 2.0;
 /// Promoted textures sent back to their tails in one frame, at most.
 const MAX_DEMOTIONS_PER_FRAME: usize = 8;
 
-/// Promotions started in one frame, at most.
-const MAX_PROMOTIONS_PER_FRAME: usize = 4;
-
 /// Default soft VRAM budget for promoted high-resolution textures (1 GiB).
 pub const DEFAULT_VRAM_BUDGET_MB: usize = 1024;
 
@@ -459,10 +457,6 @@ pub struct StreamedTail {
     pub full_side: u32,
     pub image: Image,
 }
-
-/// Maximum number of materials marked changed per frame after mip resizes to
-/// avoid material-extraction hitches.
-pub const MAX_MATERIAL_REBINDS_PER_FRAME: usize = 16;
 
 /// Cooldown frames after demotion before an entry can promote again.
 pub const REPROMOTE_COOLDOWN_FRAMES: u64 = 60;
@@ -687,6 +681,15 @@ impl MipStreamState {
         })
     }
 
+    /// Whether a texture that something in view needs at full size is on its
+    /// way, or the next frame finds out which ones are needed.
+    pub fn on_its_way(&self) -> bool {
+        self.needs_measure
+            || !self.resized_images.is_empty()
+            || !self.pending_rebinds.is_empty()
+            || self.entries.values().any(|e| e.in_flight.is_some())
+    }
+
     /// Puts the tail of `id` back in place of its full image.
     fn demote(
         &mut self,
@@ -772,7 +775,8 @@ impl MipStreamState {
             .map(|(&id, e)| (id, e.texels_per_pixel))
             .collect();
         wanted.sort_by(|a, b| a.1.total_cmp(&b.1));
-        for (id, texels) in wanted.into_iter().take(MAX_PROMOTIONS_PER_FRAME) {
+        let pace = Pace::now(wanted.len());
+        for (id, texels) in wanted.into_iter().take(pace.promotions()) {
             let extra = self.entries.get(&id).map_or(0, MipStreamEntry::extra_bytes);
             let mut fits = false;
             loop {
@@ -802,7 +806,7 @@ impl MipStreamState {
             let linear = entry.linear;
             let max_side = entry.full_max_side;
             let sampler = entry.base_image.sampler.clone();
-            entry.in_flight = Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+            entry.in_flight = Some(pace.spawn(async move {
                 let bytes = install.read(&path)?.ok()?;
                 let gpu = fmt_swtor::dds::read_gpu(&bytes, max_side).ok()?;
                 let mut img = viewer::dds::compressed_image(&gpu, linear);
@@ -814,8 +818,9 @@ impl MipStreamState {
         (promoted, demoted)
     }
 
-    /// Marks up to [`MAX_MATERIAL_REBINDS_PER_FRAME`] materials referencing
-    /// recently resized images as changed so Bevy rebinds their [`GpuImage`]s.
+    /// Marks up to [`Pace::rebinds`] materials referencing recently resized
+    /// images as changed so Bevy rebinds their [`GpuImage`]s. More of them in
+    /// one frame would make it long.
     pub fn flush_material_rebinds(
         &mut self,
         rebind: &mut viewer::materials::RebindMaterials,
@@ -837,7 +842,8 @@ impl MipStreamState {
         }
 
         let mut marked = 0usize;
-        while marked < MAX_MATERIAL_REBINDS_PER_FRAME {
+        let most = Pace::now(self.pending_rebinds.len()).rebinds();
+        while marked < most {
             let Some(mat_ref) = self.pending_rebinds.pop_front() else {
                 break;
             };
@@ -1133,6 +1139,45 @@ mod tests {
         state.resized_images.clear();
         state.entries.get_mut(&large.id()).unwrap().failed = true;
         assert!(state.has_pending_work(Some(&tracker)));
+    }
+
+    #[test]
+    fn a_full_size_texture_is_on_its_way_until_it_is_there_or_known_to_be_missing() {
+        let dir = std::env::temp_dir().join(format!("openhero-on-its-way-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Assets")).unwrap();
+        let install = std::sync::Arc::new(tor_vfs::Install::open(&dir).unwrap());
+        let mut tracker = TextureVramTracker::with_budget_bytes(100_000);
+        let mut state = MipStreamState::default();
+        let mut images = Assets::<Image>::default();
+        let image = images.add(worn_texture(64));
+        assert!(!state.on_its_way());
+
+        let tail = StreamedTail {
+            path: "missing.dds".into(),
+            linear: false,
+            full_max_side: Some(512),
+            full_bytes: 800,
+            full_side: 512,
+            image: worn_texture(64),
+        };
+        state.register(image.id(), tail, None, &mut tracker);
+        let prop = Entity::from_raw_u32(1).unwrap();
+        state.link_entity_image(prop, image.id());
+        assert!(state.on_its_way(), "nobody knows yet how large the prop is");
+        state.begin_measure();
+        state.measure_entity(prop, 100.0);
+        assert!(!state.on_its_way(), "the small texture is enough for it");
+
+        state.measure_entity(prop, 600.0);
+        state.step(Some(&install), &mut tracker, &mut images, 1 << 20);
+        assert!(state.on_its_way(), "a worker reads the large one");
+        let asked = std::time::Instant::now();
+        while state.on_its_way() {
+            assert!(asked.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            state.step(Some(&install), &mut tracker, &mut images, 1 << 20);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

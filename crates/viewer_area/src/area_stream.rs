@@ -10,6 +10,7 @@ pub mod room_effects;
 pub mod sky_light;
 
 use super::*;
+use crate::prop_pace::Pace;
 use fmt_swtor::lod_schema::{LEVELS, distance_scale};
 use swtor_world::models::ModelLevels;
 use viewer_lighting::shadow_casters::{NoLampShadow, NoSunShadow, ShadowCasterKind};
@@ -3590,9 +3591,14 @@ pub fn spawn_usual_screen(commands: &mut Commands, camera: Entity, title: String
 /// open (its cast is usually dressed in a few seconds).
 pub const STORY_REVEAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long the loading screen waits at most for the textures of what the
+/// camera sees.
+pub const TEXTURES_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Takes the loading screen and its camera away once every staged mesh and
 /// image is back, a class story's intro has opened, the HUD has been filled
-/// (or [`crate::loading_screen::HUD_LIMIT`] is over), and the renderer has
+/// (or [`crate::loading_screen::HUD_LIMIT`] is over), every prop in view has
+/// its textures (or [`TEXTURES_LIMIT`] is over), and the renderer has
 /// drawn two complete frames since, or after ten seconds if it never
 /// reports one.
 #[allow(clippy::too_many_arguments)]
@@ -3604,6 +3610,9 @@ pub fn reveal_area(
     staged: Res<crate::uploads::StagedUploads>,
     npcs: Option<Res<PendingAreaNpcs>>,
     story: Option<Res<openhero_state::StoryRun>>,
+    props: Option<Res<PendingPropMaterials>>,
+    mips: Option<Res<crate::uploads::MipStreamState>>,
+    materials: Option<Res<AreaMaterials>>,
     mut story_wait: Local<Option<std::time::Instant>>,
 ) {
     let _slow = SlowSystem::new("reveal_area");
@@ -3637,18 +3646,29 @@ pub fn reveal_area(
     {
         return;
     }
+    // An intro has begun by now, so a longer wait would hide its first seconds.
+    let untextured = match props.as_deref() {
+        Some(props) if materials.is_some() => props.untextured.as_ref().map(|props| props.len()),
+        _ => Some(0),
+    };
+    let textures_left = untextured != Some(0) || mips.as_deref().is_some_and(|m| m.on_its_way());
+    if textures_left && story_wait.is_none() && reveal.since.elapsed() < TEXTURES_LIMIT {
+        reveal.drawn = drawn.count();
+        return;
+    }
     let shown = drawn.count().saturating_sub(reveal.drawn) >= LOADING_SCREEN_FRAMES;
     if !shown && reveal.since.elapsed() < LOADING_SCREEN_LIMIT {
         return;
     }
     info!(
-        "loading screen: area {} after {:.2} s",
+        "loading screen: area {} after {:.2} s, props in view without textures: {}",
         if shown {
             "drawn"
         } else {
             "not reported as drawn, revealed anyway"
         },
-        reveal.since.elapsed().as_secs_f32()
+        reveal.since.elapsed().as_secs_f32(),
+        untextured.map_or("unknown".to_string(), |count| count.to_string())
     );
     commands.remove_resource::<RevealArea>();
     crate::loading_screen::boot_over();
@@ -7824,10 +7844,11 @@ fn take_streamed_tail(
 }
 
 fn spawn_prop_material_decode(
+    pace: Pace,
     install: std::sync::Arc<tor_vfs::Install>,
     wanted: String,
 ) -> bevy::tasks::Task<DecodedPropWithTail> {
-    bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+    pace.spawn(async move {
         let mut made = viewer::materials::decode_named_maps_with_images(&install, &wanted);
         let tail = take_streamed_tail(&mut made);
         let surface_tails = take_surface_tails(&mut made);
@@ -7846,6 +7867,16 @@ pub struct PendingPropMaterials {
     pub logs: Vec<(&'static str, String)>,
     pub mat_decode_tasks: std::collections::HashMap<String, bevy::tasks::Task<DecodedPropWithTail>>,
     pub hide_outdoor: bool,
+    /// The props that the camera sees without their textures. `None` until
+    /// [`occlude`] has looked at the area for the first time.
+    pub untextured: Option<std::collections::HashSet<Entity>>,
+}
+
+impl PendingPropMaterials {
+    /// How fast the props get their textures now.
+    fn pace(&self) -> Pace {
+        Pace::now(self.untextured.as_ref().map_or(0, |props| props.len()))
+    }
 }
 
 /// Run condition for [`drain_pending_prop_materials`].
@@ -8068,7 +8099,7 @@ fn prewarm_cone_materials(
             let wanted = name.clone();
             pending.mat_decode_tasks.insert(
                 wanted.clone(),
-                spawn_prop_material_decode(area.install.clone(), wanted),
+                spawn_prop_material_decode(Pace::now(0), area.install.clone(), wanted),
             );
             spawned += 1;
         }
@@ -8123,7 +8154,7 @@ fn prewarm_small_area_cone(
         let wanted = name.to_string();
         pending.mat_decode_tasks.insert(
             wanted.clone(),
-            spawn_prop_material_decode(area.install.clone(), wanted),
+            spawn_prop_material_decode(Pace::now(0), area.install.clone(), wanted),
         );
         spawned += 1;
     }
@@ -8248,6 +8279,27 @@ pub enum PropVisState {
     ShadowOnly,
 }
 
+/// A prop that waits for its material.
+#[derive(Debug, Clone, Copy)]
+pub struct WaitingProp {
+    entity: Entity,
+    /// Its place in the lists of [`PropOcclusionCache`].
+    at: usize,
+    /// Whether it is beside or behind the camera.
+    out_of_frame: bool,
+    distance_sq: f32,
+}
+
+impl WaitingProp {
+    /// What the camera sees comes first. Of two props that are both seen, or
+    /// both not, the nearer one comes first.
+    fn order(&self, other: &Self) -> std::cmp::Ordering {
+        self.out_of_frame
+            .cmp(&other.out_of_frame)
+            .then(self.distance_sq.total_cmp(&other.distance_sq))
+    }
+}
+
 /// Cached per-area prop snapshot, CSR support graph, and scratch buffers for [`occlude`].
 #[derive(Default)]
 pub struct PropOcclusionCache {
@@ -8281,7 +8333,7 @@ pub struct PropOcclusionCache {
     pub occluder_indices: Vec<usize>,
     pub keep: Vec<bool>,
     pub pending_rebuild: bool,
-    pub to_reveal: Vec<(Entity, usize, f32)>,
+    pub to_reveal: Vec<WaitingProp>,
     pub last_view: Option<([f32; 3], [f32; 4], f32, f32, usize, Option<usize>, bool)>,
     pub had_pending_reveals: bool,
     pub has_pending_shadow_transitions: bool,
@@ -8578,6 +8630,10 @@ pub fn occlude(
         cache.last_view = None;
     }
     if !area.enabled && area.draw_distance <= 0.0 && area.prop_budget == 0 {
+        // Without any limit, every prop was given its material from the start.
+        if let Some(pending) = pending.as_deref_mut() {
+            pending.untextured = Some(Default::default());
+        }
         return;
     }
     let Projection::Perspective(perspective) = projection else {
@@ -8699,11 +8755,12 @@ pub fn occlude(
                 PropVisState::Visible => {
                     in_view += 1;
                     if cache.has_reveal[idx] {
-                        cache.to_reveal.push((
-                            cache.entities[idx],
-                            idx,
-                            cache.bounds[idx].distance_sq(eye),
-                        ));
+                        cache.to_reveal.push(WaitingProp {
+                            entity: cache.entities[idx],
+                            at: idx,
+                            out_of_frame: cache.screen_pixels[idx] <= 0.0,
+                            distance_sq: cache.bounds[idx].distance_sq(eye),
+                        });
                     }
                 }
             }
@@ -9055,7 +9112,12 @@ pub fn occlude(
                         ms.measure_entity(entity, pixels);
                     }
                     if cache.has_reveal[idx] {
-                        cache.to_reveal.push((entity, idx, prop_dist_sq));
+                        cache.to_reveal.push(WaitingProp {
+                            entity,
+                            at: idx,
+                            out_of_frame: false,
+                            distance_sq: prop_dist_sq,
+                        });
                     }
                 }
                 PropVisState::Visible
@@ -9129,19 +9191,34 @@ pub fn occlude(
         decoded: decoded_names,
         ..
     } = &mut **area;
-    let remaining_after_budget = *decode_budget > 0 && cache.to_reveal.len() > *decode_budget;
+    let mut untextured: std::collections::HashSet<Entity> = cache
+        .to_reveal
+        .iter()
+        .filter(|prop| !prop.out_of_frame)
+        .map(|prop| prop.entity)
+        .collect();
+    let pace = Pace::now(untextured.len());
+    let remaining_after_budget =
+        pace == Pace::Play && *decode_budget > 0 && cache.to_reveal.len() > *decode_budget;
     if remaining_after_budget {
         cache
             .to_reveal
-            .select_nth_unstable_by(*decode_budget - 1, |a, b| a.2.total_cmp(&b.2));
+            .select_nth_unstable_by(*decode_budget - 1, WaitingProp::order);
         cache.to_reveal.truncate(*decode_budget);
+    } else if pace != Pace::Play {
+        cache.to_reveal.sort_unstable_by(WaitingProp::order);
     }
     cache.had_pending_reveals = remaining_after_budget || !decoding_tasks.is_empty();
     let sync = sync_materials();
     for idx in 0..cache.to_reveal.len() {
-        let (entity, cache_idx, _) = cache.to_reveal[idx];
+        let WaitingProp {
+            entity,
+            at: cache_idx,
+            ..
+        } = cache.to_reveal[idx];
         let Ok((_, _, _, _, _, Some(Reveal(name)), _, _)) = props.get(entity) else {
             cache.has_reveal[cache_idx] = false;
+            untextured.remove(&entity);
             continue;
         };
         let name = name.clone();
@@ -9155,11 +9232,11 @@ pub fn occlude(
                     .is_some_and(|p| p.mat_decode_tasks.contains_key(&name));
             if !already_in_flight
                 && let Some(pending_res) = pending.as_deref_mut()
-                && decoding_tasks.len() + pending_res.mat_decode_tasks.len() < 24
+                && decoding_tasks.len() + pending_res.mat_decode_tasks.len() < pace.decodes()
             {
                 pending_res.mat_decode_tasks.insert(
                     name.clone(),
-                    spawn_prop_material_decode(install.clone(), name),
+                    spawn_prop_material_decode(pace, install.clone(), name),
                 );
             }
             cache.had_pending_reveals = true;
@@ -9169,6 +9246,14 @@ pub fn occlude(
             pending.reveals.push((entity, name));
             cache.has_reveal[cache_idx] = false;
         }
+    }
+    if let Some(pending) = pending.as_deref_mut() {
+        // A prop that is in `reveals` since an earlier pass still counts.
+        if let Some(before) = &pending.untextured {
+            let queued = pending.reveals.iter().map(|(entity, _)| *entity);
+            untextured.extend(queued.filter(|entity| before.contains(entity)));
+        }
+        pending.untextured = Some(untextured);
     }
     if *enabled {
         let pass = started.elapsed();
@@ -9381,7 +9466,8 @@ pub fn drain_pending_prop_materials(
     mut vram_tracker: Option<ResMut<crate::uploads::TextureVramTracker>>,
 ) {
     let _slow = SlowSystem::new("drain_pending_prop_materials");
-    const FRAME_DECODE_BUDGET: std::time::Duration = std::time::Duration::from_micros(450);
+    let pace = pending.pace();
+    let frame_time = pace.frame_time();
     let mut decoding = std::time::Duration::ZERO;
     let mut decoded_maps = 0usize;
     let mut decoded = false;
@@ -9399,11 +9485,14 @@ pub fn drain_pending_prop_materials(
             ..
         } = area;
         let had_work = had_props_waiting || !decoding_tasks.is_empty();
+        // The renderer takes all textures of a frame at once.
+        let sent_before = library.sent_bytes();
+        let frame_bytes = pace.frame_bytes();
 
         // Apply non-deferred chunk prop materials queued by `stream_prop_chunks` within budget.
         let mut applied_chunks = 0usize;
         for (idx, (entity, name)) in pending.chunk_materials.iter().enumerate() {
-            if decoding >= FRAME_DECODE_BUDGET {
+            if decoding >= frame_time {
                 break;
             }
             // Its chunk was unloaded while it waited.
@@ -9438,7 +9527,7 @@ pub fn drain_pending_prop_materials(
             pending.chunk_materials.drain(..applied_chunks);
         }
 
-        // Poll finished background map decode workers within `FRAME_DECODE_BUDGET`.
+        // Poll finished background map decode workers within `frame_time`.
         let mut finished_names: Vec<String> = Vec::new();
         for (name, task) in decoding_tasks.iter_mut() {
             let step_started = std::time::Instant::now();
@@ -9449,7 +9538,7 @@ pub fn drain_pending_prop_materials(
                 decoded_maps += library.textures_read() - before;
                 finished_names.push(name.clone());
                 decoding += step_started.elapsed();
-                if decoding >= FRAME_DECODE_BUDGET {
+                if decoding >= frame_time {
                     break;
                 }
             }
@@ -9462,10 +9551,10 @@ pub fn drain_pending_prop_materials(
             }
         }
 
-        // Poll worker-sliced material decode tasks within `FRAME_DECODE_BUDGET`.
+        // Poll worker-sliced material decode tasks within `frame_time`.
         let mut finished_sliced: Vec<String> = Vec::new();
         for (name, task) in pending.mat_decode_tasks.iter_mut() {
-            if decoding >= FRAME_DECODE_BUDGET {
+            if decoding >= frame_time {
                 break;
             }
             let step_started = std::time::Instant::now();
@@ -9499,10 +9588,10 @@ pub fn drain_pending_prop_materials(
             }
         }
 
-        // Apply queued reveals within `FRAME_DECODE_BUDGET`.
+        // Apply queued reveals within `frame_time` and `frame_bytes`.
         let mut applied = 0usize;
         for (idx, (entity, name)) in pending.reveals.iter().enumerate() {
-            if decoding >= FRAME_DECODE_BUDGET {
+            if decoding >= frame_time || library.sent_bytes() - sent_before >= frame_bytes {
                 break;
             }
             // Its chunk was unloaded while it waited.
@@ -9561,12 +9650,18 @@ pub fn drain_pending_prop_materials(
             decoded_maps += library.textures_read() - before;
             decoded = true;
             applied = idx + 1;
-            if decoding >= FRAME_DECODE_BUDGET && applied < pending.reveals.len() {
-                break;
-            }
         }
         if applied > 0 {
-            pending.reveals.drain(..applied);
+            let PendingPropMaterials {
+                reveals,
+                untextured,
+                ..
+            } = &mut *pending;
+            for (entity, _) in reveals.drain(..applied) {
+                if let Some(untextured) = untextured {
+                    untextured.remove(&entity);
+                }
+            }
         }
 
         if decoded && library.textures_read() != *reported {
@@ -9589,6 +9684,7 @@ pub fn drain_pending_prop_materials(
     } else {
         pending.chunk_materials.clear();
         pending.reveals.clear();
+        pending.untextured = None;
     }
 
     for (prefix, line) in pending.logs.drain(..) {
@@ -9602,7 +9698,7 @@ pub fn drain_pending_prop_materials(
             area.as_deref().map(|a| &a.install),
             tracker,
             &mut images,
-            crate::uploads::image_budget(),
+            pace.frame_bytes(),
         );
         mip_stream.flush_material_rebinds(&mut rebind);
     }
@@ -11184,7 +11280,7 @@ mod m4_tests {
             assert!(area.decoding.is_empty());
         }
 
-        // Verify FRAME_DECODE_BUDGET (4 ms) splits heavy synchronous material upgrades across
+        // Verify that the limits of one frame split heavy synchronous material upgrades across
         // stationary frames without blocking one frame for all 20 props.
         let heavy_files = (0..16).fold(MemFiles::new(), |acc, i| {
             let mat_path = format!("resources/art/m4_heavy_{i}.mat");
@@ -11236,7 +11332,7 @@ mod m4_tests {
             .resource_mut::<AreaMaterials>()
             .library
             .absorb(&mut heavy_sw);
-        // Frame 1 spawns/visibility-checks heavy props and budgets upgrades at ~4 ms.
+        // Frame 1 spawns/visibility-checks heavy props and upgrades what fits into it.
         sched.run(&mut world);
         world.flush();
         let remaining_after_first = heavy_entities
@@ -11245,7 +11341,7 @@ mod m4_tests {
             .count();
         assert!(
             remaining_after_first > 0,
-            "FRAME_DECODE_BUDGET should split 16x512x512 unprebuilt upgrades across frames"
+            "the limits of a frame should split 16x512x512 unprebuilt upgrades across frames"
         );
         // Subsequent stationary frames must drain all remaining Reveal props.
         for _ in 0..32 {
@@ -12614,6 +12710,164 @@ mod m4_tests {
         }
     }
 
+    fn test_area_materials(install: std::sync::Arc<tor_vfs::Install>) -> AreaMaterials {
+        AreaMaterials {
+            install,
+            library: viewer::materials::Library::with_budget(TEXEL_BUDGET),
+            reported: 0,
+            enabled: true,
+            draw_distance: 150.0,
+            prop_budget: 500,
+            decode_budget: 24,
+            counts: (0, 0, 0),
+            cost: viewer::PassCost::default(),
+            last_report: std::time::Instant::now(),
+            decoding: Default::default(),
+            decoded: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_loading_screen_waits_for_the_textures_in_view() {
+        let _alone = crate::loading_screen::BOOT_TEST
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (tmp, install) = make_temp_install("screen-waits");
+        let start = |since: std::time::Instant| {
+            let mut world = bevy::prelude::World::new();
+            world.init_resource::<viewer::drawn::DrawnFrames>();
+            world.init_resource::<crate::uploads::StagedUploads>();
+            world.insert_resource(test_area_materials(install.clone()));
+            world.insert_resource(PendingPropMaterials::default());
+            world.insert_resource(RevealArea { drawn: 0, since });
+            world.spawn(LoadingScreen);
+            let mut sched = Schedule::default();
+            sched.add_systems(reveal_area);
+            (world, sched)
+        };
+        // Draws some frames and says whether the loading screen still stands.
+        fn stands((world, sched): &mut (World, Schedule), frames: u32) -> bool {
+            for _ in 0..frames {
+                sched.run(world);
+                world.resource::<viewer::drawn::DrawnFrames>().add_one();
+            }
+            world.query::<&LoadingScreen>().iter(world).next().is_some()
+        }
+        let now = std::time::Instant::now();
+
+        let without_textures = |(world, _): &mut (World, Schedule), count: u32| {
+            world.resource_mut::<PendingPropMaterials>().untextured =
+                Some((0..count).filter_map(Entity::from_raw_u32).collect());
+        };
+
+        let mut area = start(now);
+        assert!(stands(&mut area, 6), "nobody has looked at the area yet");
+        without_textures(&mut area, 3);
+        assert!(stands(&mut area, 6));
+        without_textures(&mut area, 0);
+        assert!(
+            stands(&mut area, LOADING_SCREEN_FRAMES - 1),
+            "the area is drawn with its textures first"
+        );
+        assert!(!stands(&mut area, 1));
+
+        let mut slow = start(now - TEXTURES_LIMIT);
+        without_textures(&mut slow, 3);
+        assert!(!stands(&mut slow, LOADING_SCREEN_FRAMES + 1));
+
+        let mut intro = start(now);
+        without_textures(&mut intro, 3);
+        intro.0.insert_resource(openhero_state::StoryRun {
+            start: swtor_story::story::ClassStart {
+                class: String::new(),
+                script: String::new(),
+                conversation: String::new(),
+                npc: String::new(),
+                quest: 0,
+                step: 0,
+                held: Vec::new(),
+                node: 0,
+                spawner: None,
+                area: None,
+            },
+            since: now,
+        });
+        assert!(stands(&mut intro, 6));
+        intro.0.remove_resource::<openhero_state::StoryRun>();
+        assert!(
+            !stands(&mut intro, LOADING_SCREEN_FRAMES),
+            "the intro runs, so nothing hides it any longer"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_prop_counts_while_the_camera_sees_it_without_its_material() {
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let (tmp, install) = make_temp_install("in-view");
+        let mut world = bevy::prelude::World::new();
+        world.insert_resource(crate::config::new_game(false));
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<Image>>();
+        world.insert_resource(test_area_materials(install));
+        world.insert_resource(PendingPropMaterials::default());
+        world.spawn((
+            MainCamera,
+            Transform::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+        // 60 props in front of the camera and 10 behind it, each with a
+        // material of its own.
+        let mut place = |name: &str, z: f32| {
+            world
+                .spawn((
+                    AreaProp {
+                        bounds: Box3::new([-1.0, 0.0, z - 0.5], [1.0, 2.0, z + 0.5]),
+                        occluder: None,
+                    },
+                    Visibility::Hidden,
+                    Reveal(format!(r"\art\{name}")),
+                ))
+                .id()
+        };
+        let front: Vec<Entity> = (0..60)
+            .map(|i| place(&format!("front_{i}"), -10.0 - i as f32 * 1.5))
+            .collect();
+        let behind: Vec<Entity> = (0..10)
+            .map(|i| place(&format!("behind_{i}"), 20.0 + i as f32))
+            .collect();
+        let mut sched = Schedule::default();
+        sched.set_executor(SingleThreadedExecutor::new());
+        sched.add_systems(
+            (
+                occlude,
+                drain_pending_prop_materials.run_if(has_pending_prop_materials),
+            )
+                .chain(),
+        );
+        let waiting = |world: &World| world.resource::<PendingPropMaterials>().untextured.clone();
+        assert_eq!(waiting(&world), None, "nobody has looked at the area yet");
+
+        // The materials behind the camera come after those in front of it, and
+        // the loading screen does not wait for them.
+        let mut passes = 0;
+        while waiting(&world).is_none_or(|props| !props.is_empty()) {
+            sched.run(&mut world);
+            world.flush();
+            let props = waiting(&world).unwrap();
+            assert!(behind.iter().all(|prop| !props.contains(prop)));
+            for &prop in &front {
+                let bare = world.entity(prop).contains::<Reveal>();
+                assert_eq!(bare, props.contains(&prop), "in pass {passes}");
+            }
+            passes += 1;
+            assert!(passes < 5_000);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(passes > 1, "the workers need some time");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn occlude_area_unload_reload_identical_prop_count_rebuilds_support_graph() {
         let (tmp, install) = make_temp_install("unload-reload");
@@ -12825,7 +13079,7 @@ mod m4_tests {
             "character emissive mip bytes must match Library::named"
         );
 
-        // 2. Stationary multi-frame drain when >1 heavy finished task exceeds FRAME_DECODE_BUDGET (4 ms).
+        // 2. Stationary multi-frame drain when >1 heavy finished task exceeds one frame's limits.
         let mut world = bevy::prelude::World::new();
         world.insert_resource(crate::config::new_game(false));
         world.init_resource::<Assets<StandardMaterial>>();
