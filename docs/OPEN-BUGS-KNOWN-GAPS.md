@@ -423,6 +423,10 @@ These 86 scripts change a mission. Some are listed twice because they use two ev
 - A placeable is hidden with the room that holds it. One that stands in two rooms or in a sky room always shows. This is inferred. Moving placeables and lifts ignore rooms, and the effects of placeables were not checked against rooms.
 - A scene's ship waits unseen until its scene. A ship that gets its look late may stay unseen. The direction of the bow of `brentaal_star` is unknown.
 
+- The condition on a spawner now decides for every placed object whether the player sees it. Before, it did so only for objects that move. This hides the speed boosts and the extra bind points of SWTOR's challenge characters, which OpenHero does not have. A census of 752 conditions found one that cannot be worked out, `spn.exp.01.makeb.buff.gsi_terminal`, and that object stays visible. The census did not include missions, so nobody has checked the objects of each mission.
+- The script of a phase now gets "On Phase Needs Continue" as the player goes in, after "On Enter". SWTOR sends it after the loading screen. Sending it also to a player who walks into a part of an area is inferred. One that would move the arriving player is left out.
+- "Start Fallen Empire (Level 60)" was checked up to the first conversation with the data. Nobody has played the chapter, and its later scripts were not checked.
+
 ### People and missions
 
 - A group that is placed once and is called as the "nearest copy" is hidden until it is called. About 129 records are called only this way. This is inferred.
@@ -451,7 +455,9 @@ These 86 scripts change a mission. Some are listed twice because they use two ev
 ### Effects and hits
 
 - The yellow glow on the bridge was the gunfire of the Imperial cruiser. This comes from the data and the code, and the fault was not reproduced. The rule for effects that the budget refuses is inferred. 206 effects hang a piece on a light or a projector that can still be refused. Other effects were not checked by numbers.
-- Sparks appear where the weapon touches. SWTOR puts them on the chest, so this differs on purpose. Effects on the whole body (Rupture, Hew, Gore, Execute and Impale) keep their sparks on the chest. So do a shot without a point on the skin and a script that starts before its swing. The cost of each hit has not been measured.
+- Sparks appear where the weapon touches. SWTOR puts them on the chest, so this differs on purpose. An impact of a melee attack, with its sound, waits until the blade reaches the skin or the blow of the clip lands, and at most 1 second. The effects that play as an ability ends can take the touch up to 3 seconds after its use. Both limits are inferred. Effects on the whole body (Rupture, Hew, Gore, Execute and Impale) keep their sparks on the chest. So does a shot without a point on the skin. The cost of each hit has not been measured.
+- A double-bladed lightsaber has no point named `fx_clash`. Effects that ask for it use the point of its first blade. This is inferred.
+- In one run of trace 27 the hand of a blocking character moved 0.60 m in one frame, while the computer was busy. 33 other runs did not show it, and the cause is unknown.
 
 ### Blocks in action mode
 
