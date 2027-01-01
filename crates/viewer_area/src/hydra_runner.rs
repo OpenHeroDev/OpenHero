@@ -93,6 +93,24 @@ pub struct Thread {
     /// What asked for it ([`viewer::cause`]). It tells whether it belongs to
     /// the scene that is open.
     pub cause: u64,
+    /// Whether a condition before these actions could not be worked out. They
+    /// run all the same.
+    pub doubt: bool,
+}
+
+impl Thread {
+    /// Whether these actions belong to a character's own script, which goes on
+    /// beside everything else. One that fades the screen does not.
+    fn in_background(&self) -> bool {
+        self.ctx
+            .self_actor
+            .as_deref()
+            .is_some_and(actors::is_one_character)
+            && !self
+                .actions
+                .iter()
+                .any(|a| a.name.trim().to_ascii_lowercase().starts_with("fade "))
+    }
 }
 
 /// A fade under way: from one alpha/color to another over a time.
@@ -153,6 +171,17 @@ pub struct HydraRun {
     pub left: bool,
     pub hold_player: bool,
     pub timeout_override: Option<f32>,
+    /// The clock when the sequence under way began. The characters' own
+    /// scripts can keep the clock running for a long time before that.
+    pub began: f32,
+}
+
+impl HydraRun {
+    /// Whether a sequence of the player's is under way, such as an elevator
+    /// ride. The characters' own scripts run beside it and do not count.
+    pub fn busy(&self) -> bool {
+        self.threads.iter().any(|thread| !thread.in_background())
+    }
 }
 
 static PENDING: OnceLock<Mutex<Vec<QueuedRun>>> = OnceLock::new();
@@ -160,7 +189,19 @@ static MARKERS: OnceLock<Mutex<HashMap<String, Marker>>> = OnceLock::new();
 static FADE_ALPHA: AtomicU32 = AtomicU32::new(0);
 static PLACEABLE_STATE_EPOCH: AtomicU64 = AtomicU64::new(0);
 static SYSTEM_MESSAGES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
-static ABILITY_QUEUE: OnceLock<Mutex<Vec<(String, Option<String>)>>> = OnceLock::new();
+static ABILITY_QUEUE: OnceLock<Mutex<Vec<AbilityRequest>>> = OnceLock::new();
+
+/// An ability that a script has somebody use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbilityRequest {
+    /// The ability's record.
+    pub ability: String,
+    /// The placed character who uses it ([`owners`]). `None` when the script
+    /// belongs to nobody who could.
+    pub caster: Option<String>,
+    /// Whom it is used on.
+    pub target: Option<String>,
+}
 
 fn pending() -> &'static Mutex<Vec<QueuedRun>> {
     PENDING.get_or_init(|| Mutex::new(Vec::new()))
@@ -174,7 +215,7 @@ fn system_messages() -> &'static Mutex<Vec<String>> {
     SYSTEM_MESSAGES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn ability_queue() -> &'static Mutex<Vec<(String, Option<String>)>> {
+fn ability_queue() -> &'static Mutex<Vec<AbilityRequest>> {
     ABILITY_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
@@ -280,8 +321,8 @@ pub fn take_system_messages() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Drains queued `Use Ability` / `Execute Ability` requests `(ability_fqn, target_or_subject)`.
-pub fn take_ability_requests() -> Vec<(String, Option<String>)> {
+/// Drains the queued `Use Ability`, `Execute Ability` and `Area Cast` requests.
+pub fn take_ability_requests() -> Vec<AbilityRequest> {
     ability_queue()
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
@@ -497,6 +538,7 @@ pub fn select_group_with_ctx<'a>(
 
 /// Selects one or more groups of `event` according to three-valued condition
 /// logic, `hydFireAllPassingBlocks`, and `hydConditionWeight` weighted random draw.
+/// A condition that cannot be worked out does not keep a script from running.
 pub fn select_groups_with_ctx<'a>(
     script: &Script,
     event: &'a hydra::Event,
@@ -506,7 +548,7 @@ pub fn select_groups_with_ctx<'a>(
         return event
             .groups
             .iter()
-            .filter(|g| conditions::eval_group_in_script(script, g, ctx) == Some(true))
+            .filter(|g| conditions::eval_group_in_script(script, g, ctx) != Some(false))
             .collect();
     }
 
@@ -541,6 +583,80 @@ pub fn select_groups_with_ctx<'a>(
             .collect();
     }
     fallback.into_iter().collect()
+}
+
+/// Whether one of the `groups` runs although a condition of it could not be
+/// worked out.
+fn in_doubt(script: &Script, groups: &[&hydra::Group], ctx: &EvalContext) -> bool {
+    groups
+        .iter()
+        .any(|g| conditions::eval_group_in_script(script, g, ctx).is_none())
+}
+
+/// How long the log keeps quiet about a change that a script makes again.
+const TOLD_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+/// The most changes the log remembers, after which it forgets them all.
+const MOST_TOLD: usize = 4096;
+
+/// Writes a line for an action that shows, hides or moves somebody, puts them
+/// on another side, or changes a mission. A script that does the same thing
+/// again and again, such as one with a timer, gets one line a minute.
+fn tell_change(thread: &Thread, action: &Action, name: &str, subject: Option<&str>) {
+    const CHANGES: [&str; 20] = [
+        "set active",
+        "activate",
+        "spawn",
+        "deactivate",
+        "despawn",
+        "set active and owned",
+        "deactivate dispensed encounter",
+        "set faction",
+        "force leash",
+        "reset encounter",
+        "teleport to",
+        "use move point",
+        "use walk path",
+        "walk to",
+        "run to",
+        "set quest state",
+        "set quest granted",
+        "set quest failed",
+        "set quest removed",
+        "set attack wave",
+    ];
+    if !CHANGES.contains(&name) {
+        return;
+    }
+    static TOLD: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+    let line = format!(
+        "scripts: {} ({}) on {}: {} {} {}{}",
+        thread.script_name.as_deref().unwrap_or("no script"),
+        thread.event.as_deref().unwrap_or("no event"),
+        thread.ctx.self_actor.as_deref().unwrap_or("nobody"),
+        action.name.trim(),
+        action.arg.trim(),
+        subject.unwrap_or(""),
+        if thread.doubt {
+            ", although a condition before it could not be worked out"
+        } else {
+            ""
+        },
+    );
+    let Ok(mut told) = TOLD.lock() else {
+        return;
+    };
+    let told = told.get_or_insert_default();
+    if told
+        .get(&line)
+        .is_some_and(|at| at.elapsed() < TOLD_AGAIN_AFTER)
+    {
+        return;
+    }
+    if told.len() >= MOST_TOLD {
+        told.clear();
+    }
+    info!("{line}");
+    told.insert(line, std::time::Instant::now());
 }
 
 /// Expands a selected [`hydra::Group`] into `(delay_offset_s, actions)` slices,
@@ -629,13 +745,17 @@ fn normalize_target(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn queue_ability_request(ability: &str, target: Option<String>) {
+fn queue_ability_request(ability: &str, caster: Option<String>, target: Option<String>) {
     let abl = ability.trim();
     if abl.is_empty() || abl.eq_ignore_ascii_case("<none>") {
         return;
     }
     if let Ok(mut q) = ability_queue().lock() {
-        q.push((abl.to_string(), target));
+        q.push(AbilityRequest {
+            ability: abl.to_string(),
+            caster,
+            target,
+        });
     }
 }
 
@@ -951,6 +1071,9 @@ pub fn run(world: &mut World) {
 
     let mut state = world.remove_resource::<HydraRun>();
     let mut deferred = Vec::new();
+    // No action runs between the events below, so they share one look at the
+    // area.
+    let mut around: Option<EvalContext> = None;
     for q in queued {
         if !q.area.is_empty() && q.area != here {
             continue;
@@ -962,6 +1085,7 @@ pub fn run(world: &mut World) {
         let depth = q.depth;
         let cause = q.cause;
         let mut event_name: Option<String> = None;
+        let mut doubt = false;
         let resolved_threads: Vec<(f32, Vec<Action>, Option<String>)> = match q.payload {
             QueuedPayload::Actions(actions) => {
                 let kept: Vec<Action> = actions.into_iter().filter(|a| !a.ignored).collect();
@@ -990,9 +1114,32 @@ pub fn run(world: &mut World) {
                     continue;
                 }
                 event_name = Some(ev.name.clone());
-                let eval_ctx = EvalContext::from_world(world, ctx.clone());
+                // Most events of characters ask at most who fights. Reading
+                // the whole area for each of them would cost too much.
+                let asks = ev.groups.iter().any(|g| {
+                    g.conditions
+                        .iter()
+                        .any(|c| !c.ignored && !c.op.trim().eq_ignore_ascii_case("Is In Combat"))
+                });
+                let mut nothing = EvalContext {
+                    in_combat: world
+                        .get_resource::<Game>()
+                        .and_then(|g| g.world.unit(sim::demo::PLAYER))
+                        .is_some_and(|player| player.in_combat),
+                    ..Default::default()
+                };
+                let eval_ctx = if asks {
+                    around.get_or_insert_with(|| {
+                        EvalContext::from_world(world, ActorContext::default())
+                    })
+                } else {
+                    &mut nothing
+                };
+                eval_ctx.actor_ctx = ctx.clone();
                 let shared = object_use::tell_own_state(world, &ctx);
-                let groups = select_groups_with_ctx(&loaded, ev, &eval_ctx);
+                let groups = select_groups_with_ctx(&loaded, ev, eval_ctx);
+                doubt = in_doubt(&loaded, &groups, eval_ctx);
+                let groups = owners::without_scenes(ctx.self_actor.as_deref(), &ev.name, groups);
                 if let Some((record, state)) = shared {
                     actors::set_actor_state(&record, &state);
                 }
@@ -1009,8 +1156,7 @@ pub fn run(world: &mut World) {
             let initial_target = ctx.current.clone();
             match &mut state {
                 Some(active) if active.area == here && !active.left => {
-                    active.hold_player |= hold_player;
-                    active.threads.push(Thread {
+                    let thread = Thread {
                         actions,
                         next: 0,
                         wait_until: active.clock + delay_s,
@@ -1021,7 +1167,14 @@ pub fn run(world: &mut World) {
                         ctx: ctx.clone(),
                         depth,
                         cause,
-                    });
+                        doubt,
+                    };
+                    if !thread.in_background() && !active.busy() {
+                        active.began = active.clock;
+                        active.title = title.clone();
+                    }
+                    active.hold_player |= hold_player;
+                    active.threads.push(thread);
                 }
                 _ => {
                     state = Some(HydraRun {
@@ -1037,6 +1190,7 @@ pub fn run(world: &mut World) {
                             ctx: ctx.clone(),
                             depth,
                             cause,
+                            doubt,
                         }],
                         clock: 0.0,
                         fade: Fade {
@@ -1051,6 +1205,7 @@ pub fn run(world: &mut World) {
                         left: false,
                         hold_player,
                         timeout_override: None,
+                        began: 0.0,
                     });
                 }
             }
@@ -1144,6 +1299,12 @@ pub fn run(world: &mut World) {
                 thread.script_name.as_deref(),
             );
 
+            tell_change(
+                thread,
+                &action,
+                &name,
+                resolved_subj.as_deref().or(raw_subj),
+            );
             match name.as_str() {
                 "wait" => thread.wait_until = now + seconds(),
                 "fade to black" | "fade from black" => {
@@ -1312,13 +1473,15 @@ pub fn run(world: &mut World) {
                     // Propagate instigator, phase_owner, effect_target, current; target becomes new self.
                     let mut child_ctx = thread.ctx.clone();
                     if let Some(new_self) = resolved_subj.clone() {
-                        child_ctx.self_actor = Some(new_self);
+                        let one = owners::only_one(&new_self, &script.name);
+                        child_ctx.self_actor = Some(one.unwrap_or(new_self));
                     }
                     child_ctx.current = thread.target.clone().or(child_ctx.current);
                     let eval_ctx = EvalContext::from_world(world, child_ctx.clone());
                     if let Some(ev) = find_script_event(&script, &event) {
                         let shared = object_use::tell_own_state(world, &child_ctx);
                         let groups = select_groups_with_ctx(&script, ev, &eval_ctx);
+                        let doubt = thread.doubt || in_doubt(&script, &groups, &eval_ctx);
                         if let Some((record, state)) = shared {
                             actors::set_actor_state(&record, &state);
                         }
@@ -1339,6 +1502,7 @@ pub fn run(world: &mut World) {
                                     ctx: child_ctx.clone(),
                                     depth: thread.depth + 1,
                                     cause: thread.cause,
+                                    doubt,
                                 });
                             }
                         }
@@ -1415,8 +1579,13 @@ pub fn run(world: &mut World) {
                     thread.ctx.current = resolved;
                 }
                 "use ability" | "execute ability" | "area cast" => {
-                    let target = resolved_subj.or_else(|| thread.target.clone());
-                    queue_ability_request(&action.arg, target);
+                    // A placed character uses its ability itself, on its target.
+                    let (caster, subject): (Option<String>, Option<String>) = match resolved_subj {
+                        Some(who) if actors::is_one_character(&who) => (Some(who), None),
+                        other => (None, other),
+                    };
+                    let target = subject.or_else(|| thread.target.clone());
+                    queue_ability_request(&action.arg, caster, target);
                 }
                 "broadcast string" => {
                     let raw = action.arg.trim();
@@ -1491,9 +1660,13 @@ pub fn run(world: &mut World) {
         return;
     }
     let max_run = state.timeout_override.unwrap_or(LONGEST_RUN_S);
-    let done = threads.is_empty() || (state.hold_player && now > max_run);
+    let ran = now - state.began;
+    let (background, sequence): (Vec<Thread>, Vec<Thread>) =
+        threads.into_iter().partition(Thread::in_background);
+    let done = sequence.is_empty() || (state.hold_player && ran > max_run);
+    let mut threads = background;
     if done {
-        if state.fade.alpha(now) > 0.0 && state.fade.to > 0.0 {
+        if state.fade.alpha(now) > 0.0 && state.fade.to > 0.0 && ran <= max_run + 1.0 {
             state.fade = Fade {
                 from: state.fade.alpha(now),
                 to: 0.0,
@@ -1501,7 +1674,7 @@ pub fn run(world: &mut World) {
                 seconds: RECOVER_FADE_S,
                 color: state.fade.color,
             };
-            state.threads = vec![Thread {
+            threads.push(Thread {
                 actions: vec![Action {
                     name: "Wait".into(),
                     arg: RECOVER_FADE_S.to_string(),
@@ -1516,20 +1689,35 @@ pub fn run(world: &mut World) {
                 ctx: ActorContext::default(),
                 depth: 0,
                 cause: viewer::next_cause(),
-            }];
-            if now <= max_run + 1.0 {
+                doubt: false,
+            });
+            state.threads = threads;
+            world.insert_resource(state);
+            return;
+        }
+        if state.fade.alpha(now) <= 0.0 || ran > max_run + 1.0 {
+            set_fade_alpha(0.0);
+            if state.hold_player {
+                info!("hydra_runner: {} done after {ran:.1} s", state.title);
+            }
+            if !threads.is_empty() {
+                // The characters' scripts go on without the sequence.
+                state.hold_player = false;
+                state.timeout_override = None;
+                state.fade = Fade {
+                    from: 0.0,
+                    to: 0.0,
+                    start: now,
+                    seconds: 0.0,
+                    color: state.fade.color,
+                };
+                state.threads = threads;
                 world.insert_resource(state);
-            } else {
-                set_fade_alpha(0.0);
             }
             return;
         }
-        if state.fade.alpha(now) <= 0.0 || now > max_run + 1.0 {
-            set_fade_alpha(0.0);
-            info!("hydra_runner: {} done after {now:.1} s", state.title);
-            return;
-        }
     }
+    threads.extend(sequence);
     if state.hold_player {
         let coming = threads
             .iter()

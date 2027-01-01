@@ -70,6 +70,9 @@ pub mod tactical;
 pub mod target_ring;
 pub mod unseen;
 
+#[cfg(test)]
+mod character_scripts_tests;
+
 use armory::*;
 use combat_input::*;
 

@@ -4491,8 +4491,10 @@ pub fn arm_area_enemies(
                     &record,
                     &mut combat_hydra_cache,
                 );
-            let stages = swtor_world::catalog::spawner_script_from(&source, &spawner)
-                .filter(|id| crate::staged_show::is_show(install, &armory.catalog, *id));
+            let script = swtor_world::catalog::spawner_script_from(&source, &spawner);
+            let own = script.filter(|_| viewer_area::hydra_runner::owners::RUN_SCRIPTS);
+            let stages =
+                script.filter(|id| crate::staged_show::is_show(install, &armory.catalog, *id));
             // Whom a mission has the player defeat stays peaceful until then.
             let names = [
                 spawner.fqn.clone(),
@@ -4590,6 +4592,9 @@ pub fn arm_area_enemies(
             // peaceful (talkable) until it does.
             if !fights && mission_target {
                 pending.dormant.push((entity, spawner.clone(), names));
+            }
+            if spec.is_none() {
+                keep_script(install, &armory.catalog, &spawner, own, None, false);
             }
             if spec.is_some() && !attitude.0 {
                 info!("foes: {} fights as a combatant", spawner.fqn);
@@ -4811,6 +4816,7 @@ pub fn arm_area_enemies(
                         is_event_content: is_event,
                         missions_phase,
                         default_visible: true,
+                        place: Some(area_stream::move_points::NpcPlace::of(&spawner).0),
                         ..Default::default()
                     };
                     let rules = viewer_area::area_stream::cached_phase_rules();
@@ -4859,6 +4865,8 @@ pub fn arm_area_enemies(
                 let rules = PostRules::new(values, encounter.refill_ms);
                 let first = ledger.arm(id, &post_key, rules, extra + 1);
                 ledger.place(id, spawner.position, stages);
+                let scene = stages.is_some();
+                keep_script(install, &armory.catalog, &spawner, own, Some(id), scene);
                 // A full encounter has no room for more. Without a limit or a
                 // world encounter, more would come after everyone was defeated.
                 if first && extra + 1 == values.first_wave() && (values.limit.is_some() || respawns)
@@ -4905,6 +4913,37 @@ pub fn arm_area_enemies(
         println!("{line}");
         game.log.push(line);
     }
+}
+
+/// Keeps the script `script` that the spawner gives its character, so that the
+/// character runs it. `unit` is the character's unit when it can fight, and
+/// `stages` tells whether the unit's staged scenes play.
+pub(crate) fn keep_script(
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    spawner: &viewer::model::Spawner,
+    script: Option<u64>,
+    unit: Option<EntityId>,
+    stages: bool,
+) {
+    use viewer_area::hydra_runner::owners;
+    let Some(id) = script else {
+        return;
+    };
+    let name = catalog.name_by_id(install, id).or_else(|| {
+        let read = catalog.fields_and_name_by_id(install, id);
+        read.ok().map(|(name, _)| name)
+    });
+    let Some(script) = name.filter(|name| name.starts_with("hyd.")) else {
+        return;
+    };
+    owners::register(owners::Owner {
+        record: spawner.fqn.clone(),
+        place: area_stream::move_points::NpcPlace::of(spawner).0,
+        script,
+        unit,
+        stages,
+    });
 }
 
 /// The faction a mission's target fights the player under. The sim asks the

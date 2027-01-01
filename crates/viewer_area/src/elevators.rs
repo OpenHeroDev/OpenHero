@@ -744,7 +744,7 @@ pub fn open_fallback(
         catalog.as_deref(),
         false,
         window.is_some(),
-        run.is_some(),
+        run.is_some_and(|run| run.busy()),
     );
 }
 

@@ -6,6 +6,7 @@ use play::CoverOrder;
 use swtor_story::placeables::rules::object_state;
 use viewer::options::CombatStyle;
 use viewer_area::area_stream::object_use;
+use viewer_area::hydra_runner::owners;
 
 // Bevy system parameters are resources, not one argument list.
 #[allow(clippy::too_many_arguments)]
@@ -2396,6 +2397,101 @@ pub struct CombatHydraState {
     engaged_units: std::collections::HashSet<EntityId>,
     engaged_encounters: std::collections::HashSet<EncounterKey>,
     cleared_encounters: std::collections::HashSet<EncounterKey>,
+    /// When to look again for characters without a unit who came.
+    next_look: u64,
+}
+
+/// How often the game looks for characters without a unit who came and have a
+/// script, in milliseconds.
+const LOOK_FOR_ARRIVALS_MS: u64 = 250;
+
+/// What a script calls the unit `who`. A placed character with a script of its
+/// own has a name of its own, and the others go by their record.
+fn script_name_of(g: &Game, who: EntityId) -> Option<String> {
+    if who == PLAYER {
+        return Some("player".to_string());
+    }
+    owners::owner_of_unit(who)
+        .map(|(name, _)| name)
+        .or_else(|| g.foe_spawners.get(&who).map(|(spn, _)| spn.clone()))
+        .or_else(|| g.foe_records.get(&who).cloned())
+}
+
+/// Tells the scripts that `who` fights, under every name that they can use.
+fn note_fighting(g: &Game, who: EntityId) {
+    let spawner = g.foe_spawners.get(&who);
+    let names = [
+        owners::owner_of_unit(who).map(|(name, _)| name),
+        spawner.map(|(spn, _)| spn.clone()),
+        spawner.and_then(|(_, encounter)| encounter.clone()),
+        g.foe_records.get(&who).cloned(),
+    ];
+    viewer_area::hydra_runner::actors::set_fighting(who.0, names.into_iter().flatten());
+}
+
+/// Runs `On Spawn` and the first `On Enter Idle` of the units who came since the
+/// last time, whether anew or back to life.
+pub(crate) fn greet_units(
+    g: &Game,
+    hydra_state: &mut CombatHydraState,
+    install: &tor_vfs::Install,
+    catalog: &swtor_world::catalog::PrototypeCatalog,
+    area_id: &str,
+) {
+    for unit in &g.world.units {
+        let who = unit.id;
+        if who == PLAYER || !unit.alive() || !hydra_state.spawned_units.insert(who) {
+            continue;
+        }
+        // One whose body was only made again did not come anew.
+        if owners::owner_of_unit(who).is_some_and(|(name, _)| !owners::comes(&name)) {
+            continue;
+        }
+        let self_name = script_name_of(g, who);
+        let ctx = actor_context_for_unit(g, who, self_name.as_deref());
+        for script in unit_hydra_scripts(install, catalog, g, who) {
+            for event in ["On Spawn", "On Enter Idle"] {
+                viewer_area::hydra_runner::enqueue_event(
+                    &script,
+                    event,
+                    area_id,
+                    false,
+                    ctx.clone(),
+                );
+            }
+        }
+    }
+}
+
+/// Runs the first events of the characters without a unit whose body is here
+/// and whom the missions show.
+pub(crate) fn greet_arrivals(g: &Game, area_id: &str) {
+    for (name, owner) in owners::waiting() {
+        let Some(npc) = g
+            .npcs
+            .iter()
+            .find(|n| n.position == owner.place && n.record.eq_ignore_ascii_case(&owner.record))
+        else {
+            continue;
+        };
+        if npc.phased_out || !owners::comes(&name) {
+            continue;
+        }
+        let ctx = owners::context(
+            &name,
+            Some(&name),
+            Some(to_bevy(npc.stands_at()).to_array()),
+        );
+        for event in ["On Spawn", "On Enter Idle"] {
+            viewer_area::hydra_runner::enqueue_event(
+                &owner.script,
+                event,
+                area_id,
+                false,
+                ctx.clone(),
+            );
+        }
+    }
 }
 
 fn actor_context_for_unit(
@@ -2403,11 +2499,7 @@ fn actor_context_for_unit(
     who: EntityId,
     instigator: Option<&str>,
 ) -> viewer_area::hydra_runner::ActorContext {
-    let self_actor = g
-        .foe_spawners
-        .get(&who)
-        .map(|(spn, _)| spn.clone())
-        .or_else(|| g.foe_records.get(&who).cloned());
+    let self_actor = script_name_of(g, who);
     let self_pos = g.world.unit(who).map(|u| to_bevy(u.position).to_array());
     viewer_area::hydra_runner::ActorContext {
         self_actor: self_actor.clone(),
@@ -2419,14 +2511,24 @@ fn actor_context_for_unit(
     }
 }
 
+/// The name that a script calls the character `npc`.
+fn script_name_of_npc(npc: &viewer::Npc) -> String {
+    owners::owner_at(&npc.record, npc.position).map_or_else(|| npc.record.clone(), |(name, _)| name)
+}
+
 fn npc_hydra_scripts(
     install: &tor_vfs::Install,
     catalog: &swtor_world::catalog::PrototypeCatalog,
-    record: &str,
+    npc: &viewer::Npc,
 ) -> Vec<String> {
-    let mut out = Vec::new();
+    let record = npc.record.as_str();
+    let mut out: Vec<String> = owners::owner_at(record, npc.position)
+        .map(|(_, owner)| owner.script)
+        .into_iter()
+        .collect();
     if record.starts_with("spn.")
         && let Some(script) = hydra_script_ref_on(install, catalog, record, SPN_HYDRA_SCRIPT)
+        && !out.contains(&script)
     {
         out.push(script);
     }
@@ -2520,10 +2622,14 @@ fn unit_hydra_scripts(
     g: &Game,
     who: EntityId,
 ) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = owners::owner_of_unit(who)
+        .map(|(_, owner)| owner.script)
+        .into_iter()
+        .collect();
     if let Some((spawner, _)) = g.foe_spawners.get(&who)
         && spawner.starts_with("spn.")
         && let Some(script) = hydra_script_ref_on(install, catalog, spawner, SPN_HYDRA_SCRIPT)
+        && !out.contains(&script)
     {
         out.push(script);
     }
@@ -2951,14 +3057,14 @@ pub fn interact(
         {
             let area_id = current_area_id();
             let ctx = viewer_area::hydra_runner::ActorContext {
-                self_actor: Some(npc.record.clone()),
-                object_self: Some(npc.record.clone()),
+                self_actor: Some(script_name_of_npc(&npc)),
+                object_self: Some(script_name_of_npc(&npc)),
                 instigator: Some("player".to_string()),
                 phase_owner: Some("player".to_string()),
                 self_pos: Some(at),
                 ..Default::default()
             };
-            for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
+            for script in npc_hydra_scripts(&install.0, &catalog.0, &npc) {
                 viewer_area::hydra_runner::enqueue_event(
                     &script,
                     "On Interact",
@@ -2978,14 +3084,14 @@ pub fn interact(
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         let area_id = current_area_id();
         let ctx = viewer_area::hydra_runner::ActorContext {
-            self_actor: Some(npc.record.clone()),
-            object_self: Some(npc.record.clone()),
+            self_actor: Some(script_name_of_npc(&npc)),
+            object_self: Some(script_name_of_npc(&npc)),
             instigator: Some("player".to_string()),
             phase_owner: Some("player".to_string()),
             self_pos: Some(to_bevy(npc.stands_at()).to_array()),
             ..Default::default()
         };
-        for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
+        for script in npc_hydra_scripts(&install.0, &catalog.0, &npc) {
             viewer_area::hydra_runner::enqueue_event(
                 &script,
                 "On Interact",
@@ -3027,14 +3133,14 @@ pub fn interact(
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
         let area_id = current_area_id();
         let ctx = viewer_area::hydra_runner::ActorContext {
-            self_actor: Some(npc.record.clone()),
-            object_self: Some(npc.record.clone()),
+            self_actor: Some(script_name_of_npc(&npc)),
+            object_self: Some(script_name_of_npc(&npc)),
             instigator: Some("player".to_string()),
             phase_owner: Some("player".to_string()),
             self_pos: Some(to_bevy(npc.stands_at()).to_array()),
             ..Default::default()
         };
-        for script in npc_hydra_scripts(&install.0, &catalog.0, &npc.record) {
+        for script in npc_hydra_scripts(&install.0, &catalog.0, &npc) {
             viewer_area::hydra_runner::enqueue_event(
                 &script,
                 "On Converse",
@@ -5571,6 +5677,137 @@ fn use_animation(
 #[derive(Default)]
 pub struct ResolvedAbilityCache {
     defs: std::collections::HashMap<(String, u8), Option<sim::AbilityDef>>,
+    /// The abilities that scripts have characters use, by the record, the
+    /// user's rank and the user's level.
+    scripted: std::collections::HashMap<(String, i64, u8), std::sync::Arc<ScriptedAbility>>,
+}
+
+/// An ability as the character uses it whose script asks for it.
+#[derive(Default)]
+struct ScriptedAbility {
+    /// `None` when the ability does nothing at the moment it is used.
+    def: Option<sim::AbilityDef>,
+    /// What it keeps on its user for good, such as a watch over their health.
+    kept: Vec<sim::aura::AuraDef>,
+}
+
+fn read_scripted_ability(
+    (install, catalog, armory): (
+        &tor_vfs::Install,
+        &swtor_world::catalog::PrototypeCatalog,
+        &crate::armory::Armory,
+    ),
+    record: &str,
+    rank: i64,
+    level: u8,
+) -> ScriptedAbility {
+    let Ok(fields) = catalog.fields_by_name(install, record) else {
+        return ScriptedAbility::default();
+    };
+    let source = swtor_world::catalog::InstallSource { catalog, install };
+    let ability =
+        swtor_combat_data::abilities::Ability::from_record(record, &fields).with_effects(&source);
+    let caster = swtor_combat_data::combat::Caster {
+        off_hand: None,
+        attacker: swtor_combat_data::combat::Attacker::Toughness(rank),
+        level,
+        bonus_damage: 0.0,
+        weapon: None,
+    };
+    let (tables, keys) = (&armory.tables, &armory.keys);
+    let kept = swtor_combat_data::auras::passives(&ability, tables, keys, caster);
+    let def = swtor_combat_data::combat::definition_from_record(&ability, tables, keys, caster)
+        .ok()
+        // One that only keeps something on its user is done with that.
+        .filter(|def| {
+            kept.is_empty()
+                || def.damage > 0
+                || def.heal.is_some()
+                || !def.auras.is_empty()
+                || !def.deeds.is_empty()
+        })
+        .map(|mut def| {
+            def.cost = 0; // An enemy has no resource to pay with.
+            if def.range == 0 && def.damage > 0 {
+                def.range = sim::MELEE_REACH;
+            }
+            def
+        });
+    if let Some(def) = &def {
+        crate::armory::register_aura_texts(install, &swtor_combat_data::auras::texts(&ability));
+        crate::armory::remember_name(def.id, swtor_combat_data::arsenal::display_name(record));
+    }
+    ScriptedAbility { def, kept }
+}
+
+/// The character `caster` uses an ability because their script says so. Only a
+/// character with a unit can, and the player never does it for them.
+pub(crate) fn use_ability_of_character(
+    g: &mut Game,
+    cache: &mut ResolvedAbilityCache,
+    data: (
+        &tor_vfs::Install,
+        &swtor_world::catalog::PrototypeCatalog,
+        &crate::armory::Armory,
+    ),
+    caster: &str,
+    record: &str,
+    target: Option<&str>,
+) {
+    let by = crate::script_requests::unit_of_one(caster).flatten();
+    let Some((by, level, foe)) = by
+        .and_then(|id| g.world.unit(id))
+        .filter(|u| u.alive())
+        .map(|u| (u.id, u.level, u.target))
+    else {
+        debug!("scripts: {caster} cannot fight, so they do not use {record}");
+        return;
+    };
+    let rank = g.foe_toughness.get(&by).copied().unwrap_or(3);
+    let scripted = cache
+        .scripted
+        .entry((record.to_ascii_lowercase(), rank, level))
+        .or_insert_with(|| std::sync::Arc::new(read_scripted_ability(data, record, rank, level)))
+        .clone();
+    if let Some(unit) = g.world.units.iter_mut().find(|u| u.id == by) {
+        let new: Vec<_> = scripted
+            .kept
+            .iter()
+            .filter(|kept| !unit.passives.iter().any(|p| p.id == kept.id))
+            .cloned()
+            .collect();
+        if !new.is_empty() {
+            unit.passives = unit.passives.iter().cloned().chain(new).collect();
+        }
+    }
+    let Some(def) = &scripted.def else {
+        return;
+    };
+    let harms = def.damage > 0 && def.heal.is_none();
+    let (named, place) = match target {
+        Some(target) => crate::script_requests::resolve_hydra_actor_entity(g, Some(target)),
+        None => (None, None),
+    };
+    // Nobody hurts themselves because the script names no target.
+    let on = named
+        .filter(|on| !harms || *on != by)
+        .or(if harms { foe } else { Some(by) });
+    if g.world.ability(def.id).is_none() {
+        g.world.abilities.push(def.clone());
+    }
+    let aim = match (on, place) {
+        (Some(on), _) => Aim::Target(on),
+        (None, Some(at)) => Aim::Ground(viewer::from_bevy(at).map(|v| v / 100.0)),
+        (None, None) => return,
+    };
+    // The script decides when it is used, so a cooldown or a cast that is
+    // under way does not stop it.
+    if let Err(refusal) = g.world.use_ability(by, def.id, aim)
+        && let Some(on) = on
+        && !matches!(refusal, Refusal::Dead | Refusal::InvalidTarget)
+    {
+        g.world.execute(by, on, def.id);
+    }
 }
 
 pub fn is_kolto_interactable(item: &play::interact::Interactable) -> bool {
@@ -6624,15 +6861,33 @@ pub fn step(
     g.world.events.extend(skipped);
     if !defeated {
         let requests = viewer_area::hydra_runner::take_ability_requests();
-        for (abl_record, target_record) in requests {
-            execute_hydra_ability_request(
-                g,
-                &mut ability_cache,
+        for request in requests {
+            let (install, catalog, armory) = (
                 shared_install.as_deref().map(|s| &*s.0),
                 shared_catalog.as_deref().map(|c| &*c.0),
                 armory.as_deref(),
-                &abl_record,
-                target_record.as_deref(),
+            );
+            if let Some(caster) = &request.caster {
+                if let (Some(install), Some(catalog), Some(armory)) = (install, catalog, armory) {
+                    use_ability_of_character(
+                        g,
+                        &mut ability_cache,
+                        (install, catalog, armory),
+                        caster,
+                        &request.ability,
+                        request.target.as_deref(),
+                    );
+                }
+                continue;
+            }
+            execute_hydra_ability_request(
+                g,
+                &mut ability_cache,
+                install,
+                catalog,
+                armory,
+                &request.ability,
+                request.target.as_deref(),
             );
         }
     }
@@ -7898,39 +8153,10 @@ pub fn step(
     }
     // Dispatch Hydra spawn, idle, combat, damage, death, ability-hook, and encounter lifecycle hooks.
     if let (Some(install), Some(catalog)) = (shared_install.as_deref(), shared_catalog.as_deref()) {
-        // Fire `On Spawn` and initial `On Enter Idle` for newly spawned living units.
-        let living_npcs: Vec<EntityId> = g
-            .world
-            .units
-            .iter()
-            .filter(|u| u.id != PLAYER && u.alive())
-            .map(|u| u.id)
-            .collect();
-        for who in living_npcs {
-            if hydra_state.spawned_units.insert(who) {
-                let self_name = g
-                    .foe_spawners
-                    .get(&who)
-                    .map(|(s, _)| s.as_str())
-                    .or_else(|| g.foe_records.get(&who).map(String::as_str));
-                let ctx = actor_context_for_unit(g, who, self_name);
-                for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
-                    viewer_area::hydra_runner::enqueue_event(
-                        &script,
-                        "On Spawn",
-                        area_id,
-                        false,
-                        ctx.clone(),
-                    );
-                    viewer_area::hydra_runner::enqueue_event(
-                        &script,
-                        "On Enter Idle",
-                        area_id,
-                        false,
-                        ctx.clone(),
-                    );
-                }
-            }
+        greet_units(g, &mut hydra_state, &install.0, &catalog.0, area_id);
+        if g.world.now >= hydra_state.next_look {
+            hydra_state.next_look = g.world.now + LOOK_FOR_ARRIVALS_MS;
+            greet_arrivals(g, area_id);
         }
 
         let hit_by_player: std::collections::HashSet<EntityId> = g
@@ -7958,12 +8184,9 @@ pub fn step(
             .collect();
         for (who, enc_key) in newly_engaged {
             if hydra_state.engaged_units.insert(who) {
-                let self_name = g
-                    .foe_spawners
-                    .get(&who)
-                    .map(|(s, _)| s.as_str())
-                    .or_else(|| g.foe_records.get(&who).map(String::as_str));
-                let idle_ctx = actor_context_for_unit(g, who, self_name);
+                note_fighting(g, who);
+                let self_name = script_name_of(g, who);
+                let idle_ctx = actor_context_for_unit(g, who, self_name.as_deref());
                 let combat_ctx = actor_context_for_unit(g, who, Some("player"));
                 for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
                     // Spec §4.2: `On Exit Idle` fires immediately before `On Enter Combat`.
@@ -8025,15 +8248,8 @@ pub fn step(
         for e in &g.world.events {
             match *e {
                 Event::Perceived { who, target } if who != PLAYER => {
-                    let instigator = if target == PLAYER {
-                        Some("player")
-                    } else {
-                        g.foe_spawners
-                            .get(&target)
-                            .map(|(s, _)| s.as_str())
-                            .or_else(|| g.foe_records.get(&target).map(String::as_str))
-                    };
-                    let ctx = actor_context_for_unit(g, who, instigator);
+                    let instigator = script_name_of(g, target);
+                    let ctx = actor_context_for_unit(g, who, instigator.as_deref());
                     for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
                         viewer_area::hydra_runner::enqueue_event(
                             &script,
@@ -8052,15 +8268,8 @@ pub fn step(
                     ..
                 } => {
                     if on != PLAYER && amount > 0 && g.world.unit(on).is_some_and(|u| u.alive()) {
-                        let instigator = if by == PLAYER {
-                            Some("player")
-                        } else {
-                            g.foe_spawners
-                                .get(&by)
-                                .map(|(s, _)| s.as_str())
-                                .or_else(|| g.foe_records.get(&by).map(String::as_str))
-                        };
-                        let ctx = actor_context_for_unit(g, on, instigator);
+                        let instigator = script_name_of(g, by);
+                        let ctx = actor_context_for_unit(g, on, instigator.as_deref());
                         for script in unit_hydra_scripts(&install.0, &catalog.0, g, on) {
                             viewer_area::hydra_runner::enqueue_event(
                                 &script,
@@ -8088,22 +8297,8 @@ pub fn step(
                         && let Some((script, hook)) =
                             ability_hydra_hook(&install.0, &catalog.0, &abl_fqn)
                     {
-                        let target_name = if on == PLAYER {
-                            Some("player".to_string())
-                        } else {
-                            g.foe_spawners
-                                .get(&on)
-                                .map(|(s, _)| s.clone())
-                                .or_else(|| g.foe_records.get(&on).cloned())
-                        };
-                        let caster_name = if by == PLAYER {
-                            Some("player".to_string())
-                        } else {
-                            g.foe_spawners
-                                .get(&by)
-                                .map(|(s, _)| s.clone())
-                                .or_else(|| g.foe_records.get(&by).cloned())
-                        };
+                        let target_name = script_name_of(g, on);
+                        let caster_name = script_name_of(g, by);
                         let ctx = viewer_area::hydra_runner::ActorContext {
                             self_actor: caster_name.clone(),
                             instigator: caster_name,
@@ -8146,19 +8341,11 @@ pub fn step(
                             .is_some_and(|s| s.event_named(&event).is_some())
                     });
                     if let Some(script) = owner {
-                        let name_of_unit = |id: EntityId| {
-                            if id == PLAYER {
-                                return Some("player".to_string());
-                            }
-                            g.foe_spawners
-                                .get(&id)
-                                .map(|(s, _)| s.clone())
-                                .or_else(|| g.foe_records.get(&id).cloned())
-                        };
-                        let (actor, caster) = (if on_target { on } else { by }, name_of_unit(by));
+                        let (actor, caster) =
+                            (if on_target { on } else { by }, script_name_of(g, by));
                         let ctx = viewer_area::hydra_runner::ActorContext {
                             instigator: caster,
-                            effect_target: name_of_unit(on),
+                            effect_target: script_name_of(g, on),
                             ..if actor == PLAYER {
                                 viewer_area::hydra_runner::ActorContext {
                                     self_actor: Some("player".to_string()),
@@ -8176,6 +8363,11 @@ pub fn step(
                 }
                 Event::Died { who } if who != PLAYER => {
                     hydra_state.engaged_units.remove(&who);
+                    viewer_area::hydra_runner::actors::stop_fighting(who.0);
+                    if let Some((name, _)) = owners::owner_of_unit(who) {
+                        viewer_area::hydra_runner::cancel_actor_timers(&name);
+                        owners::falls(&name);
+                    }
                     if let Some((spn, _)) = g.foe_spawners.get(&who) {
                         viewer_area::hydra_runner::cancel_actor_timers(spn);
                     }
@@ -8236,6 +8428,7 @@ pub fn step(
                 }
                 Event::LeftCombat { who } if who != PLAYER => {
                     let alive = g.world.unit(who).is_some_and(|u| u.alive());
+                    viewer_area::hydra_runner::actors::stop_fighting(who.0);
                     if hydra_state.engaged_units.remove(&who) && alive {
                         let ctx = actor_context_for_unit(g, who, Some("player"));
                         for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {
@@ -8266,6 +8459,7 @@ pub fn step(
                 }
                 Event::Leashed { who, .. } if who != PLAYER => {
                     let alive = g.world.unit(who).is_some_and(|u| u.alive());
+                    viewer_area::hydra_runner::actors::stop_fighting(who.0);
                     if !has_left_combat(who) && hydra_state.engaged_units.remove(&who) && alive {
                         let ctx = actor_context_for_unit(g, who, Some("player"));
                         for script in unit_hydra_scripts(&install.0, &catalog.0, g, who) {

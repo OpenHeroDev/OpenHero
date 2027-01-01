@@ -129,7 +129,7 @@ mod elevators {
             catalog.as_deref(),
             overlay.is_some(),
             window.is_some(),
-            run.is_some(),
+            run.is_some_and(|run| run.busy()),
         ) && let Some(overlay) = overlay
         {
             use flash_hud::Value;
