@@ -302,6 +302,11 @@ pub(crate) fn tip_lines(actions: &Actions) -> Vec<String> {
     out
 }
 
+/// The button that goes one step back in menus.
+pub(crate) fn back_button() -> PadButton {
+    button_of(Role::Back, words().1.swap)
+}
+
 /// What the button with this use in menus is called on the gamepad in use.
 pub(crate) fn role_name(role: Role) -> Cow<'static, str> {
     let symbols = words().1;

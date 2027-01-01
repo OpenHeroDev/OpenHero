@@ -11,6 +11,7 @@ use flash_hud::options::{CustomOptionPage, OptionControlKind, OptionPageRegistry
 use input::options::{self as opts, CombatStyle, Gameplay, KEYBOARD, PAD, SubtitleStyle};
 use input::{Action, Binding, Modifiers, PadButton, Profile, Source};
 use viewer::display::{Display, DisplayMode};
+use viewer_combat::combat_input::quick_key_place;
 
 use super::super::flytext_ui::FlytextState;
 use super::super::{Overlay, inventory_ui};
@@ -1085,6 +1086,12 @@ pub(crate) fn action_label(action: Action) -> String {
     action.to_text()
 }
 
+/// An action in a sentence. Some rows also say that their key is held.
+pub(crate) fn action_name(action: Action) -> String {
+    let label = action_label(action);
+    label.strip_suffix(" (hold)").unwrap_or(&label).to_string()
+}
+
 /// Active keybind capture target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyBindCapture {
@@ -1311,44 +1318,133 @@ pub(crate) fn capture_pad_chord(
     (!modifier || binding.when != Modifiers::NONE).then_some(binding)
 }
 
-/// Assigns `new_binding` to `slot` (0 or 1) of `action` in `profile`.
-/// Returns a warning string if the key is reserved or overwrote another action.
-/// The ring of windows can share a gamepad button ([`Profile::put`]).
+/// Why `action` cannot have `binding`.
+fn refusal(binding: &Binding, action: Action) -> Option<String> {
+    if binding.source == Source::Key("Escape".to_string()) && binding.when == Modifiers::default() {
+        return Some("Escape is reserved for closing menus.".to_string());
+    }
+    // In the ability wheel's edit mode this button ends the change of a quick
+    // key's button, so it cannot be given to one there, and here neither.
+    let back = symbols::back_button();
+    let (Source::Pad(button) | Source::PadHold(button)) = &binding.source else {
+        return None;
+    };
+    (*button == back && matches!(action, Action::Slot { .. })).then(|| {
+        let name = symbols::source_name(&Source::Pad(back));
+        format!("{name} cannot be the button of a quickbar slot.")
+    })
+}
+
+/// What a new binding changed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Rebound {
+    /// The binding that the action has now.
+    pub now: Binding,
+    /// The actions that had to give it up.
+    pub gone: Vec<Action>,
+    /// What the first of them got for it, which is the action's old binding.
+    pub swapped: Option<Binding>,
+    /// Why it did not get that.
+    pub refused: Option<String>,
+    /// The actions that had to make room for it there.
+    pub pushed: Vec<Action>,
+}
+
+/// Gives `action` the binding `new` in place of `old`. The action that had
+/// `new` gets `old` for it, so the two swap. It is an error to give an action
+/// a binding that it cannot have. The ring of windows can share a gamepad
+/// button ([`Profile::put`]).
+pub(crate) fn rebind(
+    profile: &mut Profile,
+    action: Action,
+    old: Option<&Binding>,
+    new: Binding,
+) -> Result<Rebound, String> {
+    if let Some(why) = refusal(&new, action) {
+        return Err(why);
+    }
+    if let Some(old) = old {
+        profile.binds.remove(old);
+    }
+    // A key that the player picks does that and nothing besides.
+    let besides = match &new.source {
+        Source::Key(key) => profile.binds.remove(&Binding {
+            source: Source::Key(format!("{}{key}", input::ALSO)),
+            when: new.when,
+        }),
+        _ => None,
+    };
+    let (now, mut gone) = profile.put(new, action);
+    if gone.is_empty() {
+        gone.extend(besides.filter(|prev| *prev != action));
+    }
+    let mut rebound = Rebound {
+        now,
+        gone,
+        swapped: None,
+        refused: None,
+        pushed: vec![],
+    };
+    // Only the action of the button's tap gets the old one. The action of its
+    // hold, if that had to go too, loses its binding.
+    if let (Some(old), Some(other)) = (old, rebound.gone.first()) {
+        rebound.refused = refusal(old, *other);
+        if rebound.refused.is_none() {
+            let (got, pushed) = profile.put(old.clone(), *other);
+            (rebound.swapped, rebound.pushed) = (Some(got), pushed);
+        }
+    }
+    Ok(rebound)
+}
+
+/// Assigns `new_binding` to `slot` (0 or 1) of `action` in `profile`, as
+/// [`rebind`] does. Returns what the player should know: why it was not
+/// possible, or what changed for other actions.
 pub(crate) fn assign_keybind(
     profile: &mut Profile,
     action: Action,
     slot: usize,
     new_binding: Binding,
 ) -> Option<String> {
-    if new_binding.source == Source::Key("Escape".to_string())
-        && new_binding.when == Modifiers::default()
-    {
-        return Some("Escape is reserved for closing menus.".to_string());
-    }
-
-    let existing = sorted_bindings_for_action(profile, action);
-    if let Some(old_slot_binding) = existing.get(slot) {
-        profile.binds.remove(old_slot_binding);
-    }
-    // A key that the player picks does that and nothing besides.
-    let besides = match &new_binding.source {
-        Source::Key(key) => profile.binds.remove(&Binding {
-            source: Source::Key(format!("{}{key}", input::ALSO)),
-            when: new_binding.when,
-        }),
-        _ => None,
+    let old = sorted_bindings_for_action(profile, action)
+        .get(slot)
+        .cloned();
+    let rebound = match rebind(profile, action, old.as_ref(), new_binding) {
+        Ok(rebound) => rebound,
+        Err(why) => return Some(why),
     };
-    let (new_binding, mut gone) = profile.put(new_binding, action);
-    if gone.is_empty() {
-        gone.extend(besides.filter(|prev| *prev != action));
+    let now = format_binding(&rebound.now);
+    let mut told = Vec::new();
+    let mut gone = &rebound.gone[..];
+    if let (Some(got), [first, rest @ ..]) = (&rebound.swapped, gone) {
+        let (other, got) = (action_name(*first), format_binding(got));
+        told.push(format!(
+            "{now} was used by {other}. The two have swapped, so {other} uses {got} now."
+        ));
+        gone = rest;
     }
-    let gone: Vec<String> = gone.into_iter().map(action_label).collect();
-    (!gone.is_empty()).then(|| {
-        format!(
-            "{} was unbound from {}.",
-            format_binding(&new_binding),
-            gone.join(" and ")
-        )
+    let old = old.as_ref().map_or(String::new(), format_binding);
+    for (binding, gone) in [(now, gone), (old, &rebound.pushed[..])] {
+        if !gone.is_empty() {
+            let gone: Vec<String> = gone.iter().map(|a| action_name(*a)).collect();
+            told.push(format!(
+                "{binding} was unbound from {}.",
+                gone.join(" and ")
+            ));
+        }
+    }
+    told.extend(rebound.refused);
+    (!told.is_empty()).then(|| told.join(" "))
+}
+
+/// What the gamepad's button for a quick key starts. `at` is the quick key's
+/// number less one.
+pub(crate) fn quick_key_action(at: usize, style: CombatStyle) -> Option<Action> {
+    let rows = keybind_rows(KeyBindCategory::CombatQuickbar).iter();
+    let mut actions = rows.map(|row| row.action_for(KeyBindProfileKind::Gamepad, style));
+    actions.find(|action| match *action {
+        Action::Slot { bar, slot } => quick_key_place(bar, slot) == at,
+        _ => false,
     })
 }
 
@@ -1557,11 +1653,15 @@ mod tests {
             let bound = action_slots(&kb, action)[0].clone().unwrap();
             assert_eq!(bound.source, Source::Key(key.into()));
         }
-        // A key taken from another row says which one lost it.
+        // A key of another row swaps the two, and the note says so.
         let q = action_slots(&kb, Action::StrafeLeft)[0].clone().unwrap();
+        let a = action_slots(&kb, Action::TurnLeft)[0].clone();
         let warning = assign_keybind(&mut kb, Action::TurnLeft, 0, q);
-        assert!(warning.is_some_and(|w| w.contains("Strafe Left")));
-        assert_eq!(action_slots(&kb, Action::StrafeLeft), [None, None]);
+        assert_eq!(
+            warning.as_deref(),
+            Some("Q was used by Strafe Left. The two have swapped, so Strafe Left uses A now.")
+        );
+        assert_eq!(action_slots(&kb, Action::StrafeLeft), [a, None]);
         clear_keybind_slot(&mut kb, Action::TurnRight, 0);
         assert_eq!(action_slots(&kb, Action::TurnRight), [None, None]);
         // The cleared rows stay clear after a save.
@@ -1571,6 +1671,89 @@ mod tests {
             reset_action_to_default(&mut kb, &default_kb, row.kb_action);
         }
         assert!(profiles_equal(&kb, &default_kb));
+    }
+
+    /// A tap of a gamepad button.
+    fn pad_tap(button: PadButton) -> Binding {
+        Binding {
+            source: Source::Pad(button),
+            when: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn two_buttons_swap_and_the_back_button_goes_to_no_quick_key() {
+        let quick = |slot| Action::Slot { bar: 0, slot };
+        let mut pad = opts::defaults(CombatStyle::Action).1;
+        pad.binds.clear();
+        let [x, y, b] = [PadButton::West, PadButton::North, PadButton::East].map(pad_tap);
+        for (binding, action) in [(&x, quick(0)), (&y, quick(1)), (&b, Action::Dodge)] {
+            pad.binds.insert(binding.clone(), action);
+        }
+        // Quick key 1 takes the button of quick key 2, which gets X for it.
+        let note = assign_keybind(&mut pad, quick(0), 0, y.clone()).unwrap();
+        assert!(note.contains("Quickbar Slot 2 uses X now."), "{note}");
+        assert_eq!(pad.binds[&y], quick(0));
+        assert_eq!(pad.binds[&x], quick(1));
+        // B is for everything except a quick key, also with a button held.
+        let before = pad.clone();
+        let mut chord = b.clone();
+        chord.when = Modifiers::LB;
+        for binding in [b.clone(), chord, b.held().unwrap()] {
+            let note = assign_keybind(&mut pad, quick(1), 0, binding).unwrap();
+            assert_eq!(note, "B cannot be the button of a quickbar slot.");
+            assert!(profiles_equal(&pad, &before));
+        }
+        // Dodge takes a quick key's button. That one does not get B for it.
+        let note = assign_keybind(&mut pad, Action::Dodge, 0, x.clone()).unwrap();
+        assert!(
+            note.contains("X was unbound from Quickbar Slot 2."),
+            "{note}"
+        );
+        assert!(note.contains("B cannot be"), "{note}");
+        assert_eq!(pad.binds.len(), 2);
+        assert_eq!(pad.binds[&x], Action::Dodge);
+        // Any other action gets B.
+        pad.binds.insert(b.clone(), Action::Jump);
+        let note = assign_keybind(&mut pad, Action::Jump, 0, x.clone()).unwrap();
+        assert!(note.contains("Dodge uses B now."), "{note}");
+        assert_eq!(pad.binds[&b], Action::Dodge);
+    }
+
+    #[test]
+    fn a_swap_says_when_the_ring_of_windows_loses_its_hold() {
+        // Blocking lasts, so its button has no room for a hold.
+        let mut pad = opts::defaults(CombatStyle::Action).1;
+        pad.binds.clear();
+        let [x, rb] = [PadButton::West, PadButton::RightBumper].map(pad_tap);
+        pad.binds.insert(x.clone(), Action::Jump);
+        pad.binds.insert(x.held().unwrap(), Action::WindowRing);
+        pad.binds.insert(rb.clone(), Action::Block);
+        let rebound = rebind(&mut pad, Action::Jump, Some(&x), rb.clone()).unwrap();
+        assert_eq!(rebound.gone, [Action::Block]);
+        assert_eq!(rebound.swapped, Some(x.clone()));
+        assert_eq!(rebound.pushed, [Action::WindowRing]);
+        assert_eq!(pad.binds.len(), 2);
+        assert_eq!(
+            (pad.binds[&rb], pad.binds[&x]),
+            (Action::Jump, Action::Block)
+        );
+    }
+
+    #[test]
+    fn every_style_knows_the_gamepads_twelve_quick_keys() {
+        for style in CombatStyle::ALL {
+            for at in 0..12 {
+                let action = quick_key_action(at, style);
+                assert!(
+                    matches!(action, Some(Action::Slot { .. })),
+                    "{style:?} {at}"
+                );
+            }
+            assert_eq!(quick_key_action(12, style), None);
+        }
+        let second_bar = Some(Action::Slot { bar: 1, slot: 0 });
+        assert_eq!(quick_key_action(4, CombatStyle::Classic), second_bar);
     }
 
     struct DummyProvider {

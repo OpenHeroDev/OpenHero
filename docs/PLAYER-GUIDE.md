@@ -56,6 +56,12 @@ Windows on the Key Bindings tab in Preferences. At first C opens the character
 sheet, I and B the inventory, M the map, L the mission log, P the abilities, F9 the
 Interface Editor and F10 Preferences.
 
+**Swapping keys.** You can give an action a key or a button that another action
+uses. The two actions then swap, so the other action gets the old key, and the
+Key Bindings tab tells you so. If there was no old key, the other action loses
+its key. The B button can be used for everything except a quickbar slot, because
+it ends the change of buttons in the ability wheel.
+
 **Hiding the HUD.** Alt+Z hides the whole HUD, including nameplates, the
 crosshair and mission markers. Press it again to show the HUD. While the HUD is
 hidden, it comes back by itself for as long as a window, a menu, the chat box or

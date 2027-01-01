@@ -2519,7 +2519,8 @@ fn build_keybinds_page(
             let start = symbols::source_name(&Source::Pad(PadButton::Start));
             bar.spawn((
                 Text::new(format!(
-                    "Click Key 1 or Key 2 to bind. Press Escape, or {start} on a gamepad, to cancel.",
+                    "Click Key 1 or Key 2 to bind. Press Escape, or {start} on a gamepad, to cancel. \
+                     If another action uses the new key, the two actions swap their keys.",
                 )),
                 ctx.tf(11.5),
                 TextColor(ui_theme::TEXT_MUTED),
