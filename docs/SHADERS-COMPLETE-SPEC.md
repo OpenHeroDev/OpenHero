@@ -1125,7 +1125,7 @@ tier3 = 12-tap wide gaussian of rotationMap2
 out = scene + bloomParams.y * tier1 + bloomParams.z * tier2 + bloomParams.w * tier3
 ```
 
-The 7-tap kernel weights are `[0.15, 0.30, 0.15, 0.10, 0.10, 0.10, 0.10]`. The 12-tap kernel weights are `[0.035714, 0.035714, 0.107142, 0.178574, 0.107142, 0.035714, ...]`. The runtime tier weights are `bloom_intensity * (0.2, 0.6, 0.7)`, not the effect defaults.
+The offsets of both wide kernels are in texels of tier 2, which has 1/8 of the frame's height. Tier 1 has 1/4 of it and tier 3 has 1/16. The 7-tap kernel takes 0.30 at the centre, 0.15 at (±2, 0) and 0.10 at (±1, ±2). The 12-tap kernel takes 0.035714 at (±12, 0) and (±8, ±2), 0.107142 at (±4, ±2) and 0.178574 at (0, ±2), so it spreads far to the sides and little up and down. The blur passes use the same seven taps, in texels of the picture they read. The runtime tier weights are `bloom_intensity * (0.2, 0.6, 0.7)`, not the effect defaults.
 
 Some permutations add FXAA before the composite and a colour LUT after it. The LUT sample is `rgb * 0.96875 + 0.015625`.
 
