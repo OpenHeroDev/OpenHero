@@ -278,17 +278,36 @@ impl Scene<'_> {
             say(&[button(Role::Back)], "Close".into());
             return out;
         }
-        if let Some(wheel) = self.wheel {
-            say(&[Symbol::DPad(None), Symbol::RightStick], "Choose".into());
-            let second = if wheel.carries { "Put down" } else { "Pick up" };
-            say(&[button(Role::Second)], second.into());
-            if wheel.turns {
-                let both = [button(Role::Tab(-1)), button(Role::Tab(1))];
-                say(&both, "Turn the wheel".into());
+        match self.wheel {
+            Some(Editing::Order { carries, turns }) => {
+                say(&[Symbol::DPad(None), Symbol::RightStick], "Choose".into());
+                let second = if carries { "Put down" } else { "Pick up" };
+                say(&[button(Role::Second)], second.into());
+                if turns {
+                    let both = [button(Role::Tab(-1)), button(Role::Tab(1))];
+                    say(&both, "Turn the wheel".into());
+                }
+                say(&[button(Role::Options)], "Change buttons".into());
+                say(&[button(Role::Accept)], "Save".into());
+                let leave = [button(Role::Back), button(Role::Start)];
+                say(&leave, "Leave without saving".into());
+                return out;
             }
-            say(&[button(Role::Accept)], "Save".into());
-            say(&[button(Role::Back)], "Cancel".into());
-            return out;
+            Some(Editing::Buttons) => {
+                say(&[Symbol::RightStick], "Choose".into());
+                say(&[button(Role::Back)], "Back".into());
+                say(&[button(Role::Start)], "Leave".into());
+                return out;
+            }
+            Some(Editing::InUse { hold }) => {
+                say(&[button(Role::Accept)], "Accept".into());
+                if hold {
+                    say(&[button(Role::Second)], "Use a hold".into());
+                }
+                say(&[button(Role::Back)], "Cancel".into());
+                return out;
+            }
+            None => {}
         }
         if self.carrying {
             say(&[Symbol::DPad(None)], "Move".into());
@@ -1339,21 +1358,28 @@ mod tests {
         let map = OpenWindow::new(ids::GALAXY_MAP);
         assert!(texts(&scene(&map, None)).contains(&"RS Free pointer".to_string()));
         let (edit, turns) = (OpenWindow::new(WHEEL_EDIT_ID), true);
-        for (carries, x) in [(false, "X Pick up"), (true, "X Put down")] {
-            let wheel = Some(Editing { carries, turns });
-            let scene = Scene {
-                wheel,
+        let shown = |editing| {
+            texts(&Scene {
+                wheel: Some(editing),
                 ..scene(&edit, None)
-            };
+            })
+        };
+        for (carries, x) in [(false, "X Pick up"), (true, "X Put down")] {
             let all = [
                 "D-pad+Stick Choose",
                 x,
                 "LB+RB Turn the wheel",
+                "Y Change buttons",
                 "A Save",
-                "B Cancel",
+                "B+Menu Leave without saving",
             ];
-            assert_eq!(texts(&scene), all);
+            assert_eq!(shown(Editing::Order { carries, turns }), all);
         }
+        let buttons = ["Stick Choose", "B Back", "Menu Leave"];
+        assert_eq!(shown(Editing::Buttons), buttons);
+        let asks = ["A Accept", "X Use a hold", "B Cancel"];
+        assert_eq!(shown(Editing::InUse { hold: true }), asks);
+        assert_eq!(shown(Editing::InUse { hold: false }), [asks[0], asks[2]]);
     }
 
     #[test]

@@ -40,7 +40,7 @@ pub(crate) use super::tactical_ui::Icons;
 use super::tactical_ui::{self, Point};
 use super::{GameUiFont, Overlay, ui_theme};
 use crate::menu_focus::symbols::{self, Family, Symbol};
-use crate::menu_focus::wheel_edit::quick_buttons;
+use crate::menu_focus::{MenuFocusSettings, wheel_edit};
 
 /// Design units in the screen's height, which is the wheel's unit of length.
 const TALL: f32 = 1080.0;
@@ -144,13 +144,43 @@ struct Face {
     words: f32,
 }
 
-/// What stands beside a place of the wheel while the player rearranges it.
+/// How the wheel shows a quick key: the gamepad buttons that it has, or else its
+/// number.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Tag {
-    /// The gamepad buttons of its quick key. All but the last one are held.
-    Buttons(Family, Vec<PadButton>),
-    /// The number of its quick key.
+    Buttons(Family, Buttons),
     Number(usize),
+}
+
+/// Gamepad buttons that belong together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Buttons {
+    /// All but the last one have to be down before that one is pressed.
+    pub names: Vec<PadButton>,
+    /// The last one has to be held, because a tap of it does something else.
+    pub hold: bool,
+}
+
+/// What the middle of the wheel says, from top to bottom.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Middle {
+    pub name: Option<String>,
+    pub quick: Option<Tag>,
+    pub note: Option<String>,
+    /// The note is a warning.
+    pub warns: bool,
+}
+
+/// A question over the middle of the wheel.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Question {
+    pub title: String,
+    pub text: String,
+    /// The answers, each with its gamepad button. A line without one only says
+    /// why an answer is missing.
+    pub answers: Vec<(Option<Symbol>, String)>,
+    /// Whose buttons are drawn.
+    pub family: Family,
 }
 
 /// The wheel as the player rearranges it.
@@ -161,10 +191,12 @@ pub(crate) struct Edit<'a> {
     pub carried: Option<usize>,
     /// What stands beside each place.
     pub tags: &'a [Option<Tag>],
-    /// What the middle says about the lit place.
+    /// What the middle shows for the lit place under its name.
+    pub quick: Option<Tag>,
     pub note: String,
     /// What the middle says while no place is lit.
-    pub idle: [String; 2],
+    pub idle: Middle,
+    pub question: Option<Question>,
 }
 
 /// Everything one drawing shows except the pointer, which moves in place.
@@ -178,11 +210,11 @@ pub(crate) struct View {
     entries: Vec<Face>,
     /// One for each of `ring.rim`.
     rim: Vec<Face>,
-    /// What the middle says while nothing is lit: a name, and a line under it.
-    idle: Option<[String; 2]>,
-    /// The gamepad buttons of the lit entry's quick key. The middle shows them
-    /// under the name.
-    buttons: Option<(Family, Vec<PadButton>)>,
+    /// What the middle says while nothing is lit.
+    idle: Option<Middle>,
+    /// The quick key of the lit entry. The middle shows it under the name.
+    quick: Option<Tag>,
+    question: Option<Question>,
 }
 
 /// A ring on the screen.
@@ -218,10 +250,11 @@ impl Picture {
             self.root = Some(draw(commands, &paint, &view, pointer));
             self.view = Some(view);
         } else if self.pointer != pointer {
-            let place = dot_node(&paint, view.ring.radius, pointer);
+            let place = dot_node(&paint, &view, pointer);
             for (parent, mut node) in dots {
                 if Some(parent.parent()) == self.root {
                     (node.left, node.top) = (place.left, place.top);
+                    node.display = place.display;
                 }
             }
         }
@@ -266,7 +299,8 @@ pub(crate) fn names_view(
         entries: entries.collect(),
         rim: vec![],
         idle: None,
-        buttons: None,
+        quick: None,
+        question: None,
         ring,
     }
 }
@@ -314,7 +348,8 @@ pub(crate) fn edit_view(
         entries: entries.collect(),
         rim: vec![],
         idle: Some(edit.idle.clone()),
-        buttons: None,
+        quick: edit.quick.clone(),
+        question: edit.question.clone(),
         ring,
     }
 }
@@ -691,9 +726,10 @@ pub(super) fn update(
     mut overlay: Option<ResMut<Overlay>>,
     inventory: Option<Res<PlayerInventory>>,
     (windows, ui_scale): (Query<&Window, With<PrimaryWindow>>, Res<UiScale>),
-    (install, symbols): (
+    (install, symbols, menus): (
         Option<Res<viewer::SharedInstall>>,
         Option<Res<symbols::PadSymbols>>,
+        Option<Res<MenuFocusSettings>>,
     ),
     mut images: ResMut<Assets<Image>>,
     fonts: (Res<GameUiFont>, Res<super::render::GameUiFontBold>),
@@ -854,11 +890,14 @@ pub(super) fn update(
 
     // A quick key uses the best item of a kind, and no other one in the rim.
     let other_item = ring.rim.iter().any(|place| place.lit && place.index > 0);
-    let buttons = lit
+    let family = symbols.map_or_else(Family::default, |symbols| symbols.family);
+    let quick = lit
         .filter(|_| !other_item)
-        .and_then(|entry| quick_buttons(g, entry.slot()))
-        .zip(symbols)
-        .map(|(buttons, symbols)| (symbols.family, buttons));
+        .and_then(|entry| wheel_edit::quick_key(g, entry.slot(), family));
+    // The edit mode needs the menu focus.
+    let idle = menus
+        .filter(|menus| menus.enabled)
+        .map(|_| wheel_edit::way_in(g, family));
 
     let view = View {
         screen,
@@ -866,8 +905,9 @@ pub(super) fn update(
         ring,
         entries,
         rim,
-        idle: None,
-        buttons,
+        idle,
+        quick,
+        question: None,
     };
     let fonts = [fonts.0.0.clone(), fonts.1.0.clone()];
     drawn
@@ -880,9 +920,13 @@ fn middle(radius: f32) -> f32 {
     (radius + REACH) * TALL
 }
 
-fn dot_node(paint: &Paint, radius: f32, [x, y]: [f32; 2]) -> Node {
-    let at = |v: f32| middle(radius) + v * TALL - DOT * 0.5;
+/// Where the pointer is. In the very middle it would cover what the middle says
+/// while nothing is lit, so it is not shown there.
+fn dot_node(paint: &Paint, v: &View, [x, y]: [f32; 2]) -> Node {
+    let at = |to: f32| middle(v.ring.radius) + to * TALL - DOT * 0.5;
+    let covers = v.idle.is_some() && x.hypot(y) < 0.01;
     Node {
+        display: if covers { Display::None } else { Display::Flex },
         border: UiRect::all(Val::Px((1.5 * paint.scale).max(1.0))),
         border_radius: BorderRadius::MAX,
         ..paint.place(at(x), at(y), DOT, DOT)
@@ -941,10 +985,13 @@ fn draw(commands: &mut Commands, paint: &Paint, v: &View, pointer: [f32; 2]) -> 
             }
             b.spawn((
                 Dot,
-                dot_node(paint, v.ring.radius, pointer),
+                dot_node(paint, v, pointer),
                 BackgroundColor(ui_theme::TEXT_PRIMARY),
                 BorderColor::all(Color::BLACK.with_alpha(0.85)),
             ));
+            if let Some(question) = &v.question {
+                ask(b, paint, c, question);
+            }
         })
         .id()
 }
@@ -1005,10 +1052,30 @@ fn square(to: &mut Parent, paint: &Paint, c: f32, place: &Place, face: &Face, ma
 /// The height of a gamepad button on the wheel, and the room between two.
 const TALL_BUTTON: f32 = 26.0;
 const BETWEEN: f32 = 3.0;
+/// The room for the word in front of a button that has to be held.
+const HOLD_WIDE: f32 = 40.0;
+
+/// Some text on the wheel. It wraps at `wide` design units.
+fn line(to: &mut Parent, paint: &Paint, text: &str, size: f32, tone: Color, wide: f32) {
+    to.spawn((
+        Text::new(text),
+        ui_theme::text_font(tactical_ui::bold(paint), size * paint.scale),
+        TextColor(tone),
+        TextLayout::justify(Justify::Center),
+        tactical_ui::shadow(paint),
+        Node {
+            max_width: paint.px(wide),
+            ..default()
+        },
+    ));
+}
 
 /// Draws gamepad buttons into a row.
-fn draw_buttons(row: &mut Parent, paint: &Paint, family: Family, buttons: &[PadButton]) {
-    for button in buttons {
+fn draw_buttons(row: &mut Parent, paint: &Paint, family: Family, buttons: &Buttons) {
+    if buttons.hold {
+        line(row, paint, "Hold", 16.0, ui_theme::TEXT_PRIMARY, HOLD_WIDE);
+    }
+    for button in &buttons.names {
         let symbol = Symbol::Button(*button);
         let size = TALL_BUTTON * paint.scale;
         symbols::draw(row, family, symbol, size, tactical_ui::bold(paint));
@@ -1022,9 +1089,14 @@ fn beside(to: &mut Parent, paint: &Paint, c: f32, place: &Place, tag: &Tag) {
     let size = match tag {
         Tag::Buttons(_, buttons) => {
             let wide = |b: &PadButton| if symbols::is_wide(*b) { 1.6 } else { 1.0 };
-            let wide: f32 = buttons.iter().map(wide).sum();
-            let gaps = BETWEEN * buttons.len().saturating_sub(1) as f32;
-            Vec2::new(TALL_BUTTON * wide + gaps, TALL_BUTTON)
+            let wide: f32 = buttons.names.iter().map(wide).sum();
+            let gaps = BETWEEN * buttons.names.len().saturating_sub(1) as f32;
+            let word = if buttons.hold {
+                HOLD_WIDE + BETWEEN
+            } else {
+                0.0
+            };
+            Vec2::new(TALL_BUTTON * wide + gaps + word, TALL_BUTTON)
         }
         Tag::Number(_) => Vec2::new(36.0, 24.0),
     };
@@ -1053,40 +1125,45 @@ fn beside(to: &mut Parent, paint: &Paint, c: f32, place: &Place, tag: &Tag) {
     });
 }
 
-/// What the middle of the wheel says: a name, and a line under it that is a
-/// warning or not.
-fn label(v: &View) -> Option<(String, Option<(String, bool)>)> {
+/// What the middle of the wheel says now.
+fn said(v: &View) -> Option<Middle> {
     if v.entries.is_empty() {
-        return Some(("Nothing to use".into(), None));
+        return Some(Middle {
+            name: Some("Nothing to use".into()),
+            ..default()
+        });
     }
     let lit = |places: &[Place], faces: &[Face]| {
         let at = places.iter().position(|p| p.lit)?;
         faces.get(at).cloned()
     };
     let Some(face) = lit(&v.ring.rim, &v.rim).or_else(|| lit(&v.ring.entries, &v.entries)) else {
-        let [name, note] = v.idle.clone()?;
-        return Some((name, Some((note, false))));
-    };
-    let name = match face.count {
-        Some(count) if count > 0 => format!("{} x{count}", face.name),
-        _ => face.name,
+        return v.idle.clone();
     };
     let note = match (face.state.why, face.state.cooldown) {
-        (Some(why), _) => Some((why.to_string(), true)),
-        (None, Some(1)) => Some(("Ready in 1 second".into(), false)),
-        (None, Some(left)) => Some((format!("Ready in {left} seconds"), false)),
-        (None, None) if face.on => Some(("Switched on".into(), false)),
-        (None, None) => face.note.map(|note| (note.to_string(), false)),
+        (Some(why), _) => Some(why.to_string()),
+        (None, Some(1)) => Some("Ready in 1 second".into()),
+        (None, Some(left)) => Some(format!("Ready in {left} seconds")),
+        (None, None) if face.on => Some("Switched on".into()),
+        (None, None) => face.note.map(|note| note.to_string()),
     };
-    Some((name, note))
+    Some(Middle {
+        name: Some(match face.count {
+            Some(count) if count > 0 => format!("{} x{count}", face.name),
+            _ => face.name,
+        }),
+        quick: v.quick.clone(),
+        note,
+        warns: face.state.why.is_some(),
+    })
 }
 
-/// The middle of the wheel: the lit entry's name on a dark disc, the gamepad
-/// button of its quick key, and arrows over and under it when the ring turns.
+/// The middle of the wheel: what it says on a dark disc, and arrows over and
+/// under it when the ring turns.
 fn centre(to: &mut Parent, paint: &Paint, v: &View) {
     let c = middle(v.ring.radius);
-    let label = label(v);
-    if label.is_none() && !v.ring.turns {
+    let said = said(v);
+    if said.is_none() && !v.ring.turns {
         return;
     }
     // It ends just inside the lit entry.
@@ -1105,37 +1182,35 @@ fn centre(to: &mut Parent, paint: &Paint, v: &View) {
         BorderColor::all(ui_theme::BORDER_SUBTLE),
     ))
     .with_children(|b| {
-        let Some((name, note)) = label else { return };
-        let line = |b: &mut Parent, text: String, size: f32, tone: Color| {
-            b.spawn((
-                Text::new(text),
-                ui_theme::text_font(tactical_ui::bold(paint), size * paint.scale),
-                TextColor(tone),
-                TextLayout::justify(Justify::Center),
-                tactical_ui::shadow(paint),
-                Node {
-                    max_width: paint.px(r * 1.7),
-                    ..default()
-                },
-            ));
-        };
-        line(b, name, 19.0, ui_theme::TEXT_HEADER_GOLD);
-        if let Some((family, buttons)) = &v.buttons {
-            let row = Node {
-                align_items: AlignItems::Center,
-                column_gap: paint.px(BETWEEN),
-                ..default()
-            };
-            b.spawn(row)
-                .with_children(|b| draw_buttons(b, paint, *family, buttons));
+        let Some(said) = said else { return };
+        let wide = r * 1.7;
+        if let Some(name) = &said.name {
+            line(b, paint, name, 19.0, ui_theme::TEXT_HEADER_GOLD, wide);
         }
-        if let Some((note, warns)) = note {
-            let tone = if warns {
+        // The button or the text, and never both.
+        match &said.quick {
+            Some(Tag::Buttons(family, buttons)) => {
+                let row = Node {
+                    align_items: AlignItems::Center,
+                    column_gap: paint.px(BETWEEN),
+                    ..default()
+                };
+                b.spawn(row)
+                    .with_children(|b| draw_buttons(b, paint, *family, buttons));
+            }
+            Some(Tag::Number(number)) => {
+                let text = format!("Quick Key {number}");
+                line(b, paint, &text, 16.0, ui_theme::TEXT_PRIMARY, wide);
+            }
+            None => {}
+        }
+        if let Some(note) = &said.note {
+            let tone = if said.warns {
                 ui_theme::TEXT_DANGER
             } else {
                 ui_theme::TEXT_COUNT
             };
-            line(b, note, 15.0, tone);
+            line(b, paint, note, 15.0, tone, wide);
         }
     });
     if v.ring.turns {
@@ -1150,6 +1225,89 @@ fn centre(to: &mut Parent, paint: &Paint, v: &View) {
             tactical_ui::chevron(to, paint, (c, c + r * y), 14.0, point, tone);
         }
     }
+}
+
+/// Draws a question over the middle of the wheel. Each answer has a line of its
+/// own.
+fn ask(to: &mut Parent, paint: &Paint, c: f32, question: &Question) {
+    /// How wide the panel is, and how wide the text in it can get.
+    const WIDE: f32 = 460.0;
+    const TEXT: f32 = WIDE - 2.0 * 22.0;
+    let column = |gap: f32| Node {
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        row_gap: paint.px(gap),
+        ..default()
+    };
+    // The panel is as high as its text, so a node of the wheel's size keeps it
+    // in the middle.
+    let whole = Node {
+        position_type: PositionType::Absolute,
+        width: paint.px(c * 2.0),
+        height: paint.px(c * 2.0),
+        ..column(0.0)
+    };
+    let panel = Node {
+        width: paint.px(WIDE),
+        padding: UiRect::axes(paint.px(22.0), paint.px(18.0)),
+        border: UiRect::all(Val::Px(1.0)),
+        border_radius: ui_theme::radius(ui_theme::RADIUS_SM),
+        ..column(10.0)
+    };
+    to.spawn(whole).with_children(|b| {
+        b.spawn((
+            panel,
+            BackgroundColor(ui_theme::PANEL_BG.with_alpha(1.0)),
+            BorderColor::all(ui_theme::BORDER_GOLD),
+        ))
+        .with_children(|b| {
+            line(
+                b,
+                paint,
+                &question.title,
+                22.0,
+                ui_theme::TEXT_HEADER_GOLD,
+                TEXT,
+            );
+            line(b, paint, &question.text, 18.0, ui_theme::TEXT_PRIMARY, TEXT);
+            let answers = Node {
+                width: paint.px(TEXT),
+                align_items: AlignItems::Start,
+                margin: UiRect::top(paint.px(4.0)),
+                ..column(9.0)
+            };
+            b.spawn(answers).with_children(|b| {
+                for (symbol, text) in &question.answers {
+                    let row = Node {
+                        align_items: AlignItems::Center,
+                        column_gap: paint.px(10.0),
+                        ..default()
+                    };
+                    b.spawn(row).with_children(|b| {
+                        let (tone, wide) = match symbol {
+                            Some(symbol) => {
+                                let (size, bold) = (30.0 * paint.scale, tactical_ui::bold(paint));
+                                symbols::draw(b, question.family, *symbol, size, bold);
+                                (ui_theme::TEXT_PRIMARY, TEXT - 40.0)
+                            }
+                            None => (ui_theme::TEXT_MUTED, TEXT),
+                        };
+                        b.spawn((
+                            Text::new(text),
+                            ui_theme::text_font(tactical_ui::bold(paint), 18.0 * paint.scale),
+                            TextColor(tone),
+                            tactical_ui::shadow(paint),
+                            Node {
+                                max_width: paint.px(wide),
+                                ..default()
+                            },
+                        ));
+                    });
+                }
+            });
+        });
+    });
 }
 
 /// The abilities the wheel holds, and how many of them are from the bar.

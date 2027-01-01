@@ -236,22 +236,39 @@ holds items uses the best item of that kind. The first two quickbars are hidden.
 They come back while the Abilities window or the Interface Editor is open.
 
 In the open wheel, the middle shows the name of the ability that you highlight.
-Under the name it shows the gamepad button of that ability's quick key, if the
-quick key has one.
+Under the name it shows the gamepad button of that ability's quick key. If the
+quick key has no gamepad button, or while you use the mouse and the keyboard, it
+shows the name of the quick key, such as Quick Key 4. While you highlight
+nothing, the middle shows the button that opens the edit mode.
 
-To rearrange the wheel, open it and click the right stick. With a mouse, click
-the mouse wheel. The wheel then stays open without its key.
+To edit the wheel, open it and click the right stick. With a mouse, click the
+mouse wheel. The wheel then stays open without its key.
 
 - The right stick, the D-pad or the mouse choose a place.
 - X picks up what stands there. Press X at another place to swap the two. With a
   mouse that is the left button.
 - A saves the new order, and so does Enter.
-- B goes back to the order from before, and so does Escape.
+- B and Start leave the edit mode without the new order, and so does Escape.
 - LB and RB turn a ring that is too long to show every place at once.
+- Y changes the gamepad buttons of the quick keys.
 
 Each place shows the gamepad button of its quick key. It shows a number from Q1
 to Q12 if that quick key has no gamepad button, or while you use the mouse and
 the keyboard. Every loadout keeps its own order.
+
+To change the buttons of the quick keys, press Y in the edit mode. Choose an
+ability with the right stick, and press the gamepad button that you want for it.
+The game saves the button at once, and the Key Bindings tab in Preferences shows
+it too. If another action uses the button already, the game asks you first:
+
+- A swaps the two buttons.
+- X puts the quick key on a hold of the button. A tap of the button keeps its
+  old action. A button for an action that you hold, such as Attack or Block, has
+  no room for this.
+- B changes nothing.
+
+B then goes back to the order of the wheel, and Start leaves the edit mode. So
+neither of them can be the button of a quick key here.
 
 **Tactical style** adds a pause and a line of up to six actions, like *Knights
 of the Old Republic*. The rules are still SWTOR's own. Turn it on in the same

@@ -5,14 +5,30 @@
 //! - The right stick, the D-pad and the mouse light a place.
 //! - X picks up what stands there. X at another place swaps the two, and X at
 //!   the same place puts it back. With a mouse that is the left button.
-//! - A keeps the new order, and so does the Enter key.
-//! - B goes back to the order from before, and so does the Escape key.
 //! - LB and RB turn a ring that is too long to show every place at once.
+//! - Y changes the buttons of the quick keys.
+//! - A keeps the new order, and so does the Enter key.
+//! - B, Start and the Escape key leave without the new order.
 //!
 //! Each place that a quick key uses shows that key's gamepad button. It shows a
 //! number if no gamepad button has the key, or while the player uses the mouse
 //! and the keyboard. Outside the edit mode no place shows anything. The middle
-//! of the open wheel only shows the gamepad button of the lit entry.
+//! of the open wheel shows the same for the lit entry ([`quick_key`]), and the
+//! way in here while nothing is lit ([`way_in`]).
+//!
+//! # The buttons of the quick keys
+//!
+//! After Y only the right stick and the mouse light a place, because the next
+//! gamepad button that goes down belongs to the lit place's quick key from then
+//! on. It is saved at once in the controls that the Key Bindings menu shows. If
+//! something else uses the button, the player says first what happens:
+//!
+//! - A swaps the two buttons, as the Key Bindings menu does ([`rebind`]).
+//! - X puts the quick key on a hold of the button, and its tap stays.
+//! - B changes nothing.
+//!
+//! B goes back to the order of the wheel and Start leaves the edit mode, so
+//! neither of them can be given to a quick key here.
 //!
 //! The edit mode is a window of the menus, as [`super::ring`] is. The menus have
 //! the gamepad while it is open, so its buttons do nothing in the game. It keeps
@@ -23,8 +39,9 @@ use bevy::input::gamepad::Gamepad;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use input::options::PAD;
-use input::{Action, PadButton, Profile, Source};
+use input::options::{CombatStyle, PAD};
+use input::{Action, Binding, Modifiers, PadButton, Profile, Source};
+use openhero_state::menu_pad::ButtonChanges;
 use play::wheel::Wheel;
 use viewer::wheel_places::WheelSlot;
 use viewer_combat::combat_input::quick_key_place;
@@ -34,11 +51,16 @@ use super::nav::Dir;
 use super::ring::{Thumb, allowed, place, screen_of};
 use super::symbols::{self, Family, PadSymbols};
 use super::{
-    Layer, MenuAct, MenuDevice, MenuFocus, MenuFocusSet, MenuFocusSettings, MenuPress, MenuTargets,
+    Closer, Layer, MenuDevice, MenuFocus, MenuFocusSet, MenuFocusSettings, MenuTargets,
     MenuWindows, OpenWindow, WindowTraits,
 };
-use crate::flash::ability_wheel::{self, Dots, Edit, Icons, Picture, Tag};
+use crate::flash::ability_wheel::{
+    self, Buttons, Dots, Edit, Icons, Middle, Picture, Question, Tag,
+};
 use crate::flash::inventory_ui::PlayerInventory;
+use crate::flash::preferences_ui::model::{
+    action_name, capture_pad_binding, capture_pad_chord, quick_key_action, rebind,
+};
 use crate::flash::{GameUiFont, GameUiFontBold};
 
 /// The edit mode's name among the windows.
@@ -52,7 +74,7 @@ const TURN: i32 = 4;
 const QUICK_KEYS: usize = 12;
 
 /// What the player's hands do in one frame.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Hands {
     /// The D-pad's step along the ring. 1 is clockwise.
     step: i32,
@@ -63,10 +85,19 @@ struct Hands {
     motion: Vec2,
     /// LB is -1 and RB is 1.
     turn: i32,
-    /// Picks up and puts down.
-    pick: bool,
-    save: bool,
-    cancel: bool,
+    /// The left mouse button.
+    click: bool,
+    /// A, or the Enter key.
+    accept: bool,
+    /// X.
+    second: bool,
+    /// Y.
+    options: bool,
+    /// B, or the Escape key.
+    back: bool,
+    start: bool,
+    /// The gamepad button that the player pressed for a quick key.
+    tapped: Option<Binding>,
     seconds: f32,
 }
 
@@ -79,10 +110,50 @@ enum End {
 
 /// What the hint bar has to know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Editing {
-    pub carries: bool,
-    /// The ring does not show every place at once.
-    pub turns: bool,
+pub(super) enum Editing {
+    Order {
+        carries: bool,
+        /// The ring does not show every place at once.
+        turns: bool,
+    },
+    Buttons,
+    InUse {
+        /// The quick key can have a hold of the button.
+        hold: bool,
+    },
+}
+
+/// What the player changes.
+#[derive(Debug, Default)]
+enum Stage {
+    /// What stands where.
+    #[default]
+    Order,
+    /// The gamepad buttons of the quick keys.
+    Buttons,
+    /// The same, and the player has to answer a question first.
+    InUse(Box<InUse>),
+}
+
+/// Something else uses the button that the player pressed for a quick key.
+#[derive(Debug)]
+struct InUse {
+    title: String,
+    text: String,
+    swap: Answer,
+    /// Or why the quick key cannot have a hold of the button.
+    hold: Result<Answer, String>,
+}
+
+/// One answer to the question.
+#[derive(Debug)]
+struct Answer {
+    /// What it does, in the question.
+    label: String,
+    /// The controls after it.
+    pad: Profile,
+    /// What the middle of the wheel says then.
+    said: String,
 }
 
 #[derive(Resource, Default)]
@@ -95,24 +166,41 @@ pub(super) struct WheelEdit {
     /// The place whose entry the player picked up.
     carried: Option<usize>,
     thumb: Thumb,
+    stage: Stage,
+    /// What came of the last button for a quick key, until another place is
+    /// lit.
+    said: Option<String>,
+    /// A bumper or a trigger that went down by itself, and may still be held
+    /// for another button.
+    alone: Option<GamepadButton>,
+    /// The controls have changed and have to be saved.
+    rebound: bool,
 }
 
 impl WheelEdit {
     pub(super) fn now(&self) -> Option<Editing> {
-        self.wheel.open.then(|| Editing {
-            carries: self.carried.is_some(),
-            turns: self.wheel.ring().turns,
+        self.wheel.open.then(|| match &self.stage {
+            Stage::Order => Editing::Order {
+                carries: self.carried.is_some(),
+                turns: self.wheel.ring().turns,
+            },
+            Stage::Buttons => Editing::Buttons,
+            Stage::InUse(used) => Editing::InUse {
+                hold: used.hold.is_ok(),
+            },
         })
     }
 
     fn open(&mut self, order: Vec<WheelSlot>) {
-        self.wheel
-            .set_entries(vec![order.len()], vec![0; order.len()]);
-        self.wheel.open();
-        self.before.clone_from(&order);
-        self.order = order;
-        self.carried = None;
-        self.thumb = Thumb::default();
+        let mut wheel = Wheel::default();
+        wheel.set_entries(vec![order.len()], vec![0; order.len()]);
+        wheel.open();
+        *self = Self {
+            wheel,
+            before: order.clone(),
+            order,
+            ..default()
+        };
     }
 
     /// Lights the place `steps` further along the ring.
@@ -130,22 +218,55 @@ impl WheelEdit {
         self.wheel.point(by.x, by.y);
     }
 
-    /// Works out one frame.
-    fn step(&mut self, hands: &Hands) -> Option<End> {
-        if hands.cancel {
+    /// The stick or the mouse lights a place.
+    fn light(&mut self, hands: &Hands) {
+        self.wheel.point(hands.motion.x, hands.motion.y);
+        // The same thumb presses the buttons, so the lit place stays when the
+        // stick springs back. On its way back the stick points at nothing.
+        if !self.thumb.has_left(hands.stick, hands.seconds) || self.wheel.lit.is_none() {
+            self.wheel.stick(hands.stick.x, -hands.stick.y);
+        }
+    }
+
+    /// Works out one frame. `pad` has the buttons of the quick keys.
+    fn step(&mut self, hands: &Hands, pad: &mut Profile, style: CombatStyle) -> Option<End> {
+        match &self.stage {
+            Stage::Order => return self.arrange(hands),
+            Stage::Buttons if hands.start => return Some(End::Cancel),
+            Stage::Buttons if hands.back => {
+                (self.stage, self.said) = (Stage::Order, None);
+            }
+            Stage::Buttons => self.change_button(hands, pad, style),
+            Stage::InUse(used) => {
+                let answer = match &used.hold {
+                    _ if hands.accept => Some(&used.swap),
+                    Ok(hold) if hands.second => Some(hold),
+                    _ => None,
+                };
+                if let Some(answer) = answer {
+                    pad.clone_from(&answer.pad);
+                    self.said = Some(answer.said.clone());
+                    self.rebound = true;
+                }
+                if answer.is_some() || hands.back {
+                    self.stage = Stage::Buttons;
+                }
+            }
+        }
+        None
+    }
+
+    /// The player rearranges what stands on the wheel.
+    fn arrange(&mut self, hands: &Hands) -> Option<End> {
+        if hands.back || hands.start {
             return Some(End::Cancel);
         }
         if hands.step != 0 {
             self.walk(hands.step);
         }
-        self.wheel.point(hands.motion.x, hands.motion.y);
-        // The same thumb presses X, so the lit place stays when the stick
-        // springs back. On its way back the stick points at nothing.
-        if !self.thumb.has_left(hands.stick, hands.seconds) || self.wheel.lit.is_none() {
-            self.wheel.stick(hands.stick.x, -hands.stick.y);
-        }
+        self.light(hands);
         self.wheel.scroll(hands.turn * TURN);
-        if hands.pick
+        if (hands.second || hands.click)
             && let Some(lit) = self.wheel.lit
         {
             match self.carried.take() {
@@ -154,11 +275,99 @@ impl WheelEdit {
                 Some(from) => self.order.swap(from, lit),
             }
         }
-        hands.save.then_some(End::Save)
+        if hands.options {
+            (self.stage, self.carried, self.alone) = (Stage::Buttons, None, None);
+            // A long ring turns back to the places with quick keys.
+            let first = self.wheel.ring().entries.first().map_or(0, |p| p.index);
+            self.wheel.scroll(-(first as i32));
+        }
+        hands.accept.then_some(End::Save)
     }
 
-    /// What X does at the lit place, in a sentence.
-    fn note(&self) -> String {
+    /// The button that the player pressed goes to the lit place's quick key, or
+    /// a question comes up first.
+    fn change_button(&mut self, hands: &Hands, pad: &mut Profile, style: CombatStyle) {
+        let lit = self.wheel.lit;
+        self.light(hands);
+        if self.wheel.lit != lit {
+            self.said = None;
+        }
+        let (Some(at), Some(new)) = (self.wheel.lit, &hands.tapped) else {
+            return;
+        };
+        let (old, action) = match bound_at(pad, at) {
+            Some((binding, action)) => (Some(binding.clone()), action),
+            None => match quick_key_action(at, style) {
+                Some(action) => (None, action),
+                None => return,
+            },
+        };
+        let (key, button) = (named(action), spoken(new));
+        if pad.binds.get(new) == Some(&action) {
+            self.said = Some(format!("{key} is on {button} already."));
+            return;
+        }
+        let mut after = pad.clone();
+        let rebound = match rebind(&mut after, action, old.as_ref(), new.clone()) {
+            Ok(rebound) => rebound,
+            Err(why) => {
+                self.said = Some(why);
+                return;
+            }
+        };
+        let mut said = format!("{key} is on {button} now.");
+        let Some(other) = rebound.gone.first().map(|other| named(*other)) else {
+            *pad = after;
+            (self.said, self.rebound) = (Some(said), true);
+            return;
+        };
+
+        let mut label = match &rebound.swapped {
+            Some(got) => {
+                let got = spoken(got);
+                said += &format!(" {other} is on {got} now.");
+                format!("Swap the buttons. {other} gets {got}.")
+            }
+            None if rebound.refused.is_some() => {
+                let back = symbols::role_name(Role::Back);
+                format!("Take {button}. {other} loses it, because a quick key cannot have {back}.")
+            }
+            None => format!("Take {button}. {other} loses it."),
+        };
+        for more in &rebound.pushed {
+            label += &format!(" {} loses its button.", named(*more));
+        }
+        let hold = hold_of(pad, new, &button, &other).and_then(|held| {
+            let mut after = pad.clone();
+            rebind(&mut after, action, old.as_ref(), held)?;
+            Ok(Answer {
+                label: format!("Hold {button} for {key}. A tap stays {other}."),
+                pad: after,
+                said: format!("{key} is on a hold of {button} now."),
+            })
+        });
+        self.stage = Stage::InUse(Box::new(InUse {
+            title: format!("{button} is already in use"),
+            text: format!("{button} is the button for {other}."),
+            swap: Answer {
+                label,
+                pad: after,
+                said,
+            },
+            hold,
+        }));
+    }
+
+    /// What the middle says about the lit place. `key` says whether the place
+    /// has a quick key.
+    fn note(&self, key: bool) -> String {
+        if !matches!(self.stage, Stage::Order) {
+            return match &self.said {
+                Some(said) => said.clone(),
+                None if key => "Press a gamepad button to change it.".into(),
+                None => "Only the first 12 places have a quick key.".into(),
+            };
+        }
         let does = match self.carried {
             None => "pick it up".to_string(),
             Some(from) if self.wheel.lit == Some(from) => "put it back".into(),
@@ -175,56 +384,162 @@ impl WheelEdit {
             format!("Click to {does}.")
         }
     }
+
+    /// What the middle says while no place is lit.
+    fn idle(&self, by_pad: bool) -> Middle {
+        let (name, note) = match &self.stage {
+            Stage::Order if by_pad => (
+                "Edit the ability wheel",
+                "Choose a place with the right stick or the D-pad.",
+            ),
+            Stage::Order => (
+                "Edit the ability wheel",
+                "Move the mouse to choose a place.",
+            ),
+            _ => ("Change buttons", "Choose an ability with the right stick."),
+        };
+        Middle {
+            name: Some(name.into()),
+            note: Some(note.into()),
+            ..default()
+        }
+    }
+
+    /// The question that the player has to answer.
+    fn question(&self, symbols: PadSymbols) -> Option<Question> {
+        let Stage::InUse(used) = &self.stage else {
+            return None;
+        };
+        let hold = match &used.hold {
+            Ok(hold) => (Some(symbols.of(Role::Second)), hold.label.clone()),
+            Err(why) => (None, why.clone()),
+        };
+        Some(Question {
+            title: used.title.clone(),
+            text: used.text.clone(),
+            answers: vec![
+                (Some(symbols.of(Role::Accept)), used.swap.label.clone()),
+                hold,
+                (Some(symbols.of(Role::Back)), "Cancel".into()),
+            ],
+            family: symbols.family,
+        })
+    }
 }
 
-/// The gamepad buttons of the quick key that uses a place. All but the last one
-/// have to be held. A quick key with several has the one with the fewest.
-fn buttons_of(pad: &Profile, at: usize) -> Option<Vec<PadButton>> {
+/// The hold of a button that `other` uses, or why a quick key cannot have it.
+fn hold_of(pad: &Profile, new: &Binding, button: &str, other: &str) -> Result<Binding, String> {
+    if pad.binds.get(new).is_some_and(|tap| tap.lasts()) {
+        return Err(format!(
+            "{button} has no room for a hold, because {other} starts at the press."
+        ));
+    }
+    let held = new.held().ok_or_else(String::new)?;
+    match pad.binds.get(&held) {
+        Some(taken) => Err(format!(
+            "A hold of {button} is already the button for {}.",
+            named(*taken)
+        )),
+        None => Ok(held),
+    }
+}
+
+/// An action in a sentence of the edit mode.
+fn named(action: Action) -> String {
+    match action {
+        Action::Slot { bar, slot } => format!("Quick Key {}", quick_key_place(bar, slot) + 1),
+        other => action_name(other),
+    }
+}
+
+/// A gamepad button in a sentence, with what is held for it.
+fn spoken(binding: &Binding) -> String {
+    let Some(buttons) = buttons_in(binding) else {
+        return symbols::source_name(&binding.source);
+    };
+    let family = symbols::family_in_words();
+    let names = buttons.names.iter().map(|b| symbols::name(family, *b));
+    let names = names.collect::<Vec<_>>().join(" + ");
+    if buttons.hold {
+        format!("a hold of {names}")
+    } else {
+        names
+    }
+}
+
+/// The gamepad buttons of a binding.
+fn buttons_in(binding: &Binding) -> Option<Buttons> {
     use PadButton as P;
-    let buttons = pad.binds.iter().filter_map(|(binding, action)| {
+    let (button, hold) = match binding.source {
+        Source::Pad(button) => (button, false),
+        Source::PadHold(button) => (button, true),
+        _ => return None,
+    };
+    let when = binding.when;
+    let held = [
+        (when.lt, P::LeftTrigger),
+        (when.rt, P::RightTrigger),
+        (when.lb, P::LeftBumper),
+        (when.rb, P::RightBumper),
+    ];
+    let held = held.into_iter().filter(|(held, _)| *held).map(|(_, b)| b);
+    Some(Buttons {
+        names: held.chain([button]).collect(),
+        hold,
+    })
+}
+
+/// The gamepad's binding for the quick key that uses a place. A quick key with
+/// several has the one with the fewest buttons, and a press before a hold.
+fn bound_at(pad: &Profile, at: usize) -> Option<(&Binding, Action)> {
+    let found = pad.binds.iter().filter_map(|(binding, action)| {
         let Action::Slot { bar, slot } = *action else {
             return None;
         };
-        let (Source::Pad(button) | Source::PadHold(button)) = binding.source else {
-            return None;
-        };
-        if quick_key_place(bar, slot) != at {
-            return None;
-        }
-        let when = binding.when;
-        let held = [
-            (when.lt, P::LeftTrigger),
-            (when.rt, P::RightTrigger),
-            (when.lb, P::LeftBumper),
-            (when.rb, P::RightBumper),
-        ];
-        let held = held.into_iter().filter(|(held, _)| *held).map(|(_, b)| b);
-        Some(held.chain([button]).collect::<Vec<_>>())
+        let buttons = buttons_in(binding).filter(|_| quick_key_place(bar, slot) == at)?;
+        let order = (buttons.names.len(), buttons.hold, format!("{buttons:?}"));
+        Some((order, binding, *action))
     });
-    buttons.min_by_key(|buttons| (buttons.len(), format!("{buttons:?}")))
+    let (_, binding, action) = found.min_by(|a, b| a.0.cmp(&b.0))?;
+    Some((binding, action))
 }
 
-/// The gamepad buttons of the quick key that uses `slot`, while the player uses
-/// the gamepad.
-pub(crate) fn quick_buttons(g: &crate::Game, slot: WheelSlot) -> Option<Vec<PadButton>> {
-    if g.frame.last_device != input::Device::Gamepad {
-        return None;
+/// How a place shows its quick key. `pad` is there while the player uses the
+/// gamepad.
+fn tag(pad: Option<(&Profile, Family)>, at: usize) -> Option<Tag> {
+    let buttons = pad.and_then(|(pad, family)| Some((family, buttons_in(bound_at(pad, at)?.0)?)));
+    match buttons {
+        Some((family, buttons)) => Some(Tag::Buttons(family, buttons)),
+        None => (at < QUICK_KEYS).then_some(Tag::Number(at + 1)),
     }
-    let at = g.wheel_places.now.iter().position(|place| *place == slot)?;
-    buttons_of(g.mapper.profiles.get(PAD)?, at)
 }
 
-/// What stands beside each of `count` places. `pad` is there while the player
-/// uses the gamepad.
-fn tags(pad: Option<(&Profile, Family)>, count: usize) -> Vec<Option<Tag>> {
-    let tag = |at| {
-        let buttons = pad.and_then(|(pad, family)| Some((family, buttons_of(pad, at)?)));
-        match buttons {
-            Some((family, buttons)) => Some(Tag::Buttons(family, buttons)),
-            None => (at < QUICK_KEYS).then_some(Tag::Number(at + 1)),
-        }
+/// The quick key that uses `slot`, for the middle of the open wheel.
+pub(crate) fn quick_key(g: &crate::Game, slot: WheelSlot, family: Family) -> Option<Tag> {
+    let at = g.wheel_places.now.iter().position(|place| *place == slot)?;
+    let by_pad = g.frame.last_device == input::Device::Gamepad;
+    let pad = g.mapper.profiles.get(PAD).filter(|_| by_pad);
+    tag(pad.map(|pad| (pad, family)), at)
+}
+
+/// How to get to the edit mode, for the middle of the open wheel while nothing
+/// is lit.
+pub(crate) fn way_in(g: &crate::Game, family: Family) -> Middle {
+    if g.frame.last_device != input::Device::Gamepad {
+        return Middle {
+            note: Some("Click the mouse wheel to edit the wheel.".into()),
+            ..default()
+        };
+    }
+    let click = Buttons {
+        names: vec![PadButton::RightStick],
+        hold: false,
     };
-    (0..count).map(tag).collect()
+    Middle {
+        quick: Some(Tag::Buttons(family, click)),
+        note: Some("Edit the wheel".into()),
+        ..default()
+    }
 }
 
 pub(crate) struct WheelEditPlugin;
@@ -283,11 +598,48 @@ impl Devices<'_, '_> {
                 Vec2::ZERO
             },
             turn: i32::from(pad.has(Role::Tab(1))) - i32::from(pad.has(Role::Tab(-1))),
-            pick: pad.has(Role::Second) || self.mouse.just_pressed(MouseButton::Left),
-            save: pad.has(Role::Accept) || enter || number_enter,
-            cancel: pad.has(Role::Back) || escape,
+            click: self.mouse.just_pressed(MouseButton::Left),
+            accept: pad.has(Role::Accept) || enter || number_enter,
+            second: pad.has(Role::Second),
+            options: pad.has(Role::Options),
+            back: pad.has(Role::Back) || escape,
+            start: pad.has(Role::Start),
+            tapped: None,
             seconds: self.time.delta_secs().min(0.25),
         }
+    }
+
+    /// The button that the player pressed for a quick key, with what is held
+    /// for it. A bumper or a trigger that `pad` uses for chords counts when it
+    /// comes up again and nothing was pressed with it. `alone` remembers it.
+    fn tapped(
+        &self,
+        pad: &Profile,
+        settings: &MenuFocusSettings,
+        alone: &mut Option<GamepadButton>,
+    ) -> Option<Binding> {
+        use GamepadButton as B;
+        let changes = ButtonChanges::read(self.pads);
+        let down = |button| self.pads.iter().any(|pad| pad.pressed(button));
+        let held = Modifiers {
+            lt: down(B::LeftTrigger2),
+            rt: down(B::RightTrigger2),
+            lb: down(B::LeftTrigger),
+            rb: down(B::RightTrigger),
+        };
+        for button in changes.down {
+            let role = Role::of(button, settings.swap_a_and_b);
+            if matches!(role, Some(Role::Back | Role::Start)) {
+                continue;
+            }
+            let chord = capture_pad_chord(pad, button, held);
+            *alone = chord.is_none().then_some(button);
+            if chord.is_some() {
+                return chord;
+            }
+        }
+        let up = alone.take_if(|button| changes.up.contains(button))?;
+        capture_pad_binding(up, Modifiers::NONE)
     }
 }
 
@@ -298,16 +650,10 @@ fn run(
     settings: Res<MenuFocusSettings>,
     focus: Res<MenuFocus>,
     loading: Query<(), With<crate::LoadingScreen>>,
-    mut presses: MessageReader<MenuPress>,
     (mut windows, mut targets): (ResMut<MenuWindows>, ResMut<MenuTargets>),
     mut edit: ResMut<WheelEdit>,
 ) {
     let asked = std::mem::take(&mut game.wheel_places.edit_asked);
-    let closed = presses
-        .read()
-        .filter(|press| press.act == MenuAct::Close && press.is_for(WHEEL_EDIT_ID))
-        .count()
-        > 0;
     // With the menu focus switched off, the edit mode could not have the gamepad.
     let may = settings.enabled
         && game.menu.gameplay.ability_wheel
@@ -320,8 +666,10 @@ fn run(
         let scale = game.menu.hud_scale_value();
         let radius = edit.wheel.ring().radius;
         let window = devices.windows.single().ok();
+        // B and Start are read here, because B does not always close it.
         let mut wheel = OpenWindow::new(WHEEL_EDIT_ID)
             .layer(Layer::List)
+            .closer(Closer::Never)
             .rect(window.map(|w| place(w, &devices.ui_scale, scale, radius)));
         wheel.keeps_pad = true;
         windows.open(wheel);
@@ -333,13 +681,21 @@ fn run(
         game.wheel_places.editing = true;
         return;
     }
-    let end = if closed || !may || !focus.has_pad() {
-        Some(End::Cancel)
-    } else {
-        let by_mouse = focus.device() == MenuDevice::Mouse;
-        let hands = devices.hands(&settings, by_mouse);
-        edit.step(&hands)
+    let style = game.style;
+    let end = match game.mapper.profiles.get_mut(PAD) {
+        Some(pad) if may && focus.has_pad() => {
+            let by_mouse = focus.device() == MenuDevice::Mouse;
+            let mut hands = devices.hands(&settings, by_mouse);
+            if matches!(edit.stage, Stage::Buttons) {
+                hands.tapped = devices.tapped(pad, &settings, &mut edit.alone);
+            }
+            edit.step(&hands, pad, style)
+        }
+        _ => Some(End::Cancel),
     };
+    if std::mem::take(&mut edit.rebound) {
+        (openhero_state::hooks().save_profiles)(&mut game);
+    }
     let Some(end) = end else { return };
     edit.wheel.cancel();
     windows.close(WHEEL_EDIT_ID);
@@ -370,18 +726,19 @@ fn draw(
     };
     let by_pad = symbols::pad_in_use();
     let pad = game.mapper.profiles.get(PAD).filter(|_| by_pad);
-    let tags = tags(pad.map(|pad| (pad, symbols.family)), edit.order.len());
-    let choose = if by_pad {
-        "Choose a place with the right stick or the D-pad."
-    } else {
-        "Move the mouse to choose a place."
-    };
+    let pad = pad.map(|pad| (pad, symbols.family));
+    let tags: Vec<_> = (0..edit.order.len()).map(|at| tag(pad, at)).collect();
+    let quick = edit.wheel.lit.and_then(|lit| tags.get(lit)?.clone());
     let shown = Edit {
         order: &edit.order,
         carried: edit.carried,
         tags: &tags,
-        note: edit.note(),
-        idle: ["Edit the ability wheel".into(), choose.into()],
+        note: edit.note(quick.is_some()),
+        // While the player rearranges the wheel, it only stands beside the
+        // place.
+        quick: quick.filter(|_| !matches!(edit.stage, Stage::Order)),
+        idle: edit.idle(by_pad),
+        question: edit.question(*symbols),
     };
     let view = ability_wheel::edit_view(
         &game,
@@ -401,7 +758,6 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use input::{Binding, Modifiers};
     use play::AbilityId;
 
     const FRAME: f32 = 1.0 / 60.0;
@@ -424,21 +780,21 @@ mod tests {
         }
     }
 
+    /// One frame that has nothing to do with the controls.
+    fn step(edit: &mut WheelEdit, hands: Hands) -> Option<End> {
+        edit.step(&hands, &mut Profile::default(), CombatStyle::Action)
+    }
+
     fn walk(edit: &mut WheelEdit, steps: i32) {
         for _ in 0..steps.abs() {
-            let step = steps.signum();
-            assert_eq!(edit.step(&Hands { step, ..idle() }), None);
+            let by = steps.signum();
+            assert_eq!(step(edit, Hands { step: by, ..idle() }), None);
         }
     }
 
     fn pick(edit: &mut WheelEdit) {
-        assert_eq!(
-            edit.step(&Hands {
-                pick: true,
-                ..idle()
-            }),
-            None
-        );
+        let second = true;
+        assert_eq!(step(edit, Hands { second, ..idle() }), None);
     }
 
     #[test]
@@ -463,16 +819,17 @@ mod tests {
         pick(&mut edit);
         pick(&mut edit);
         assert_eq!(edit.order, slots(&[3, 1, 2, 0, 4, 5, 6, 7]));
-        let save = Hands {
-            save: true,
-            ..idle()
-        };
-        assert_eq!(edit.step(&save), Some(End::Save));
-        let cancel = Hands {
-            cancel: true,
-            ..save
-        };
-        assert_eq!(edit.step(&cancel), Some(End::Cancel));
+        let accept = true;
+        let save = Hands { accept, ..idle() };
+        assert_eq!(step(&mut edit, save.clone()), Some(End::Save));
+        let (back, start) = (true, true);
+        for hands in [
+            Hands { back, ..save },
+            Hands { back, ..idle() },
+            Hands { start, ..idle() },
+        ] {
+            assert_eq!(step(&mut edit, hands), Some(End::Cancel));
+        }
     }
 
     #[test]
@@ -483,16 +840,16 @@ mod tests {
             ..idle()
         };
         for _ in 0..5 {
-            edit.step(&push);
+            step(&mut edit, push.clone());
         }
         let lit = edit.wheel.lit;
         assert!(lit.is_some());
         // The stick springs back and swings a little to one side.
         for stick in [Vec2::new(0.55, 0.35), Vec2::ZERO] {
-            edit.step(&Hands { stick, ..idle() });
+            step(&mut edit, Hands { stick, ..idle() });
         }
         for _ in 0..60 {
-            edit.step(&idle());
+            step(&mut edit, idle());
         }
         assert_eq!(edit.wheel.lit, lit);
         pick(&mut edit);
@@ -502,74 +859,254 @@ mod tests {
     #[test]
     fn a_long_ring_turns_and_keeps_what_is_carried() {
         let mut edit = opened(34);
-        assert!(edit.now().unwrap().turns && !opened(28).now().unwrap().turns);
+        let turns = |edit: &WheelEdit| edit.wheel.ring().turns;
+        assert!(turns(&edit) && !turns(&opened(28)));
         walk(&mut edit, 1);
         pick(&mut edit);
         let turn = Hands { turn: 1, ..idle() };
         for _ in 0..8 {
-            edit.step(&turn);
+            step(&mut edit, turn.clone());
         }
         let to = edit.wheel.lit.unwrap();
         assert_eq!(to, 32);
         pick(&mut edit);
         assert_eq!(edit.order[32], slots(&[0])[0]);
         assert_eq!(edit.order[0], slots(&[32])[0]);
+        // For the buttons it turns back to the places with quick keys.
+        let options = true;
+        step(&mut edit, Hands { options, ..idle() });
+        assert_eq!(edit.now(), Some(Editing::Buttons));
+        assert_eq!(edit.wheel.ring().entries[0].index, 0);
+        assert_eq!(edit.wheel.lit, Some(0));
+    }
+
+    /// A press of a gamepad button.
+    fn tap(button: PadButton) -> Binding {
+        Binding {
+            source: Source::Pad(button),
+            when: Modifiers::NONE,
+        }
+    }
+
+    fn slot(slot: u8) -> Action {
+        Action::Slot { bar: 0, slot }
     }
 
     #[test]
     fn a_place_shows_the_button_of_its_quick_key_or_its_number() {
-        let (_, mut pad) = input::options::defaults(input::options::CombatStyle::Classic);
-        pad.binds.clear();
-        let mut bind = |button, when, bar, slot| {
-            let source = Source::Pad(button);
-            let action = Action::Slot { bar, slot };
-            pad.binds.insert(Binding { source, when }, action);
-        };
         let left = Modifiers {
             lt: true,
             ..Modifiers::NONE
         };
-        bind(PadButton::LeftBumper, Modifiers::NONE, 0, 3);
+        let chord = |button, when| Binding {
+            when,
+            ..tap(button)
+        };
+        let mut pad = Profile::default();
+        pad.binds.insert(tap(PadButton::LeftBumper), slot(3));
         // The fifth quick key of a gamepad is the first one of its second bar.
-        bind(PadButton::South, left, 1, 0);
-        bind(PadButton::North, left, 0, 1);
-        bind(PadButton::DPadUp, Modifiers::NONE, 0, 1);
+        let fifth = Action::Slot { bar: 1, slot: 0 };
+        pad.binds.insert(chord(PadButton::South, left), fifth);
+        pad.binds.insert(chord(PadButton::North, left), slot(1));
+        pad.binds.insert(tap(PadButton::DPadUp), slot(1));
+        pad.binds
+            .insert(tap(PadButton::West).held().unwrap(), slot(2));
         let family = Family::SteamDeck;
-        let found = tags(Some((&pad, family)), 14);
-        let button = |buttons: &[PadButton]| Some(Tag::Buttons(family, buttons.to_vec()));
-        assert_eq!(found[0], Some(Tag::Number(1)));
-        assert_eq!(found[1], button(&[PadButton::DPadUp]));
-        assert_eq!(found[3], button(&[PadButton::LeftBumper]));
-        assert_eq!(
-            found[4],
-            button(&[PadButton::LeftTrigger, PadButton::South])
-        );
-        assert_eq!(found[11], Some(Tag::Number(12)));
-        // The keyboard has 12 quick keys.
-        assert_eq!(found[12], None);
+        let shown = |at| tag(Some((&pad, family)), at);
+        let buttons = |names: &[PadButton], hold| {
+            let names = names.to_vec();
+            Some(Tag::Buttons(family, Buttons { names, hold }))
+        };
+        assert_eq!(shown(0), Some(Tag::Number(1)));
+        assert_eq!(shown(1), buttons(&[PadButton::DPadUp], false));
+        assert_eq!(shown(2), buttons(&[PadButton::West], true));
+        assert_eq!(shown(3), buttons(&[PadButton::LeftBumper], false));
+        let both = [PadButton::LeftTrigger, PadButton::South];
+        assert_eq!(shown(4), buttons(&both, false));
+        assert_eq!(shown(11), Some(Tag::Number(12)));
+        // There are 12 quick keys.
+        assert_eq!(shown(12), None);
         // Without a gamepad there are only numbers.
-        assert_eq!(tags(None, 14)[3], Some(Tag::Number(4)));
+        assert_eq!(tag(None, 3), Some(Tag::Number(4)));
     }
 
     #[test]
-    fn the_open_wheel_knows_the_button_of_an_ability() {
+    fn the_open_wheel_shows_a_button_or_the_number_and_the_way_in() {
         let mut game = openhero_state::new_game(false);
         let pad = game.mapper.profiles.get_mut(PAD).unwrap();
         pad.binds.clear();
-        let (source, when) = (Source::Pad(PadButton::LeftBumper), Modifiers::NONE);
-        let fourth = Action::Slot { bar: 0, slot: 3 };
-        pad.binds.insert(Binding { source, when }, fourth);
+        pad.binds.insert(tap(PadButton::LeftBumper), slot(3));
         game.wheel_places.now = slots(&[10, 20, 30, 40]);
-        let shown =
-            |game: &crate::Game, number| quick_buttons(game, WheelSlot::Ability(AbilityId(number)));
+        let family = Family::SteamDeck;
+        let shown = |game: &crate::Game, number| {
+            quick_key(game, WheelSlot::Ability(AbilityId(number)), family)
+        };
         game.frame.last_device = input::Device::KeyboardMouse;
-        assert_eq!(shown(&game, 40), None);
+        assert_eq!(shown(&game, 40), Some(Tag::Number(4)));
+        assert_eq!(way_in(&game, family).quick, None);
         game.frame.last_device = input::Device::Gamepad;
-        assert_eq!(shown(&game, 40), Some(vec![PadButton::LeftBumper]));
+        let button = |button| {
+            let names = vec![button];
+            Some(Tag::Buttons(family, Buttons { names, hold: false }))
+        };
+        assert_eq!(shown(&game, 40), button(PadButton::LeftBumper));
         // The third place's quick key has no button, and the last ability is
         // not on the wheel.
-        assert_eq!(shown(&game, 30), None);
+        assert_eq!(shown(&game, 30), Some(Tag::Number(3)));
         assert_eq!(shown(&game, 50), None);
+        assert_eq!(way_in(&game, family).quick, button(PadButton::RightStick));
+    }
+
+    /// The controls of the tests below, and the edit mode with the fourth place
+    /// lit, whose quick key is on X.
+    fn changing() -> (Profile, WheelEdit) {
+        let mut pad = Profile::default();
+        for (button, action) in [
+            (PadButton::West, slot(3)),
+            (PadButton::East, Action::Dodge),
+            (PadButton::South, Action::Jump),
+            (PadButton::RightTrigger, Action::Attack),
+            (PadButton::North, slot(0)),
+        ] {
+            pad.binds.insert(tap(button), action);
+        }
+        let mut edit = opened(14);
+        walk(&mut edit, 4);
+        let options = true;
+        step(&mut edit, Hands { options, ..idle() });
+        assert_eq!(edit.wheel.lit, Some(3));
+        (pad, edit)
+    }
+
+    fn press(edit: &mut WheelEdit, pad: &mut Profile, button: Binding) {
+        let tapped = Some(button);
+        let end = edit.step(&Hands { tapped, ..idle() }, pad, CombatStyle::Action);
+        assert_eq!(end, None);
+    }
+
+    fn answer(edit: &mut WheelEdit, pad: &mut Profile, hands: Hands) {
+        assert_eq!(edit.step(&hands, pad, CombatStyle::Action), None);
+        assert_eq!(edit.now(), Some(Editing::Buttons));
+    }
+
+    #[test]
+    fn a_free_button_goes_to_the_quick_key_at_once() {
+        let (mut pad, mut edit) = changing();
+        let bumper = tap(PadButton::LeftBumper);
+        press(&mut edit, &mut pad, bumper.clone());
+        assert_eq!(edit.now(), Some(Editing::Buttons));
+        assert!(std::mem::take(&mut edit.rebound));
+        assert_eq!(pad.binds.get(&bumper), Some(&slot(3)));
+        assert!(!pad.binds.contains_key(&tap(PadButton::West)));
+        assert_eq!(edit.note(true), "Quick Key 4 is on LB now.");
+        // The same button again changes nothing.
+        press(&mut edit, &mut pad, bumper.clone());
+        assert!(!edit.rebound);
+        assert_eq!(edit.note(true), "Quick Key 4 is on LB already.");
+        // The fifth quick key had no button.
+        edit.walk(1);
+        press(&mut edit, &mut pad, tap(PadButton::DPadUp));
+        assert_eq!(pad.binds.get(&tap(PadButton::DPadUp)), Some(&slot(4)));
+        // The places after the twelfth have no quick key.
+        edit.walk(8);
+        assert_eq!(edit.wheel.lit, Some(12));
+        let before = pad.binds.len();
+        press(&mut edit, &mut pad, tap(PadButton::DPadDown));
+        assert_eq!(pad.binds.len(), before);
+    }
+
+    #[test]
+    fn a_button_in_use_brings_up_a_question_first() {
+        let (accept, second, back) = (true, true, true);
+        let jumps = tap(PadButton::South);
+        let x = tap(PadButton::West);
+        // Nothing changes until the player answers, and not with B.
+        let (mut pad, mut edit) = changing();
+        press(&mut edit, &mut pad, jumps.clone());
+        assert_eq!(edit.now(), Some(Editing::InUse { hold: true }));
+        let question = edit.question(PadSymbols::default()).unwrap();
+        assert_eq!(question.title, "A is already in use");
+        assert_eq!(question.text, "A is the button for Jump.");
+        let answers: Vec<&str> = question.answers.iter().map(|a| &*a.1).collect();
+        assert_eq!(
+            answers,
+            [
+                "Swap the buttons. Jump gets X.",
+                "Hold A for Quick Key 4. A tap stays Jump.",
+                "Cancel"
+            ]
+        );
+        answer(&mut edit, &mut pad, Hands { back, ..idle() });
+        assert!(!edit.rebound);
+        assert_eq!(pad.binds[&jumps], Action::Jump);
+        assert_eq!(pad.binds[&x], slot(3));
+        // A swaps the two.
+        press(&mut edit, &mut pad, jumps.clone());
+        answer(&mut edit, &mut pad, Hands { accept, ..idle() });
+        assert!(edit.rebound);
+        assert_eq!(pad.binds[&jumps], slot(3));
+        assert_eq!(pad.binds[&x], Action::Jump);
+        assert_eq!(
+            edit.note(true),
+            "Quick Key 4 is on A now. Jump is on X now."
+        );
+        // X leaves the tap as it is.
+        let (mut pad, mut edit) = changing();
+        press(&mut edit, &mut pad, jumps.clone());
+        answer(&mut edit, &mut pad, Hands { second, ..idle() });
+        assert_eq!(pad.binds[&jumps], Action::Jump);
+        assert_eq!(pad.binds[&jumps.held().unwrap()], slot(3));
+        assert!(!pad.binds.contains_key(&x));
+        assert_eq!(edit.note(true), "Quick Key 4 is on a hold of A now.");
+    }
+
+    #[test]
+    fn a_question_offers_a_hold_only_where_there_is_room_for_one() {
+        let (accept, second) = (true, true);
+        // An attack starts with the press of its button.
+        let (mut pad, mut edit) = changing();
+        let attacks = tap(PadButton::RightTrigger);
+        press(&mut edit, &mut pad, attacks.clone());
+        assert_eq!(edit.now(), Some(Editing::InUse { hold: false }));
+        let question = edit.question(PadSymbols::default()).unwrap();
+        assert!(question.answers[1].0.is_none());
+        assert!(question.answers[1].1.contains("Attack starts at the press"));
+        let hands = Hands { second, ..idle() };
+        assert_eq!(edit.step(&hands, &mut pad, CombatStyle::Action), None);
+        assert_eq!(edit.now(), Some(Editing::InUse { hold: false }));
+        answer(&mut edit, &mut pad, Hands { accept, ..idle() });
+        assert_eq!(pad.binds[&attacks], slot(3));
+        // The ring of windows has the hold of this one.
+        let (mut pad, mut edit) = changing();
+        let jumps = tap(PadButton::South);
+        pad.binds.insert(jumps.held().unwrap(), Action::WindowRing);
+        press(&mut edit, &mut pad, jumps);
+        assert_eq!(edit.now(), Some(Editing::InUse { hold: false }));
+        let question = edit.question(PadSymbols::default()).unwrap();
+        assert!(
+            question.answers[1]
+                .1
+                .ends_with("the button for Window Ring.")
+        );
+    }
+
+    #[test]
+    fn the_back_button_does_not_get_to_another_quick_key_by_a_swap() {
+        // In the standard controls a quick key can be on B.
+        let (mut pad, mut edit) = changing();
+        pad.binds.remove(&tap(PadButton::West));
+        pad.binds.insert(tap(PadButton::East), slot(3));
+        press(&mut edit, &mut pad, tap(PadButton::North));
+        let question = edit.question(PadSymbols::default()).unwrap();
+        assert_eq!(question.text, "Y is the button for Quick Key 1.");
+        assert_eq!(
+            question.answers[0].1,
+            "Take Y. Quick Key 1 loses it, because a quick key cannot have B."
+        );
+        let accept = true;
+        answer(&mut edit, &mut pad, Hands { accept, ..idle() });
+        assert_eq!(pad.binds[&tap(PadButton::North)], slot(3));
+        assert!(!pad.binds.contains_key(&tap(PadButton::East)));
     }
 
     /// The game's menus with one gamepad.
@@ -651,6 +1188,59 @@ mod tests {
             assert_eq!(ability_wheel::places(sim.game()).1, *kept);
         }
         assert_eq!(sim.game().wheel_places.layout, swapped);
+    }
+
+    #[test]
+    fn y_changes_buttons_and_b_goes_back_to_the_order() {
+        use GamepadButton as B;
+        let mut sim = Sim::new();
+        let now = |sim: &Sim| sim.app.world().resource::<WheelEdit>().now();
+        let button_of = |sim: &Sim| {
+            let game = sim.game();
+            let action = quick_key_action(0, game.style).unwrap();
+            let pad = &game.mapper.profiles[PAD];
+            let all = pad.binds.iter().filter(|(_, a)| **a == action);
+            all.map(|(b, _)| b.source.clone()).collect::<Vec<_>>()
+        };
+        {
+            let mut game = sim.app.world_mut().resource_mut::<crate::Game>();
+            let pad = &mut game.mapper.profiles[PAD];
+            pad.binds.clear();
+            // Other buttons can be pressed with LB held.
+            pad.chord_triggers = Modifiers::LB;
+        }
+        sim.ask();
+        for button in [B::DPadRight, B::North] {
+            sim.press(button);
+        }
+        assert_eq!(now(&sim), Some(Editing::Buttons));
+        // Every button except B and Start can be the one for the quick key.
+        // The D-pad lights no other place.
+        for (button, name) in [
+            (B::DPadRight, PadButton::DPadRight),
+            (B::South, PadButton::South),
+            (B::Select, PadButton::Select),
+            (B::RightThumb, PadButton::RightStick),
+            (B::LeftTrigger, PadButton::LeftBumper),
+        ] {
+            sim.press(button);
+            assert_eq!(now(&sim), Some(Editing::Buttons), "{button:?}");
+            assert_eq!(button_of(&sim), [Source::Pad(name)]);
+        }
+        sim.press(B::East);
+        assert!(matches!(now(&sim), Some(Editing::Order { .. })));
+        assert!(sim.is_open());
+        // Nothing of this leaves the edit mode or the order behind.
+        sim.press(B::North);
+        sim.press(B::Start);
+        assert!(!sim.is_open());
+        assert_eq!(button_of(&sim), [Source::Pad(PadButton::LeftBumper)]);
+        assert!(sim.game().wheel_places.layout.is_empty());
+        // It begins with the order again.
+        sim.ask();
+        assert!(matches!(now(&sim), Some(Editing::Order { .. })));
+        sim.press(B::Start);
+        assert!(!sim.is_open());
     }
 
     #[test]
