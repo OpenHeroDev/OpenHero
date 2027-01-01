@@ -520,6 +520,7 @@ pub(super) enum TestingAction {
     RestartEsseles,
     RestartBlackTalon,
     RestartTython,
+    StartFallenEmpire,
     WipeFlashpoints,
     ReportIssue,
     StoryClass(&'static str),
@@ -1487,6 +1488,11 @@ fn handle_testing_action(
         TestingAction::RestartTython => (
             "cmdOptionPreChangeCallback",
             "openhero_restart_assault_on_tython",
+            "true",
+        ),
+        TestingAction::StartFallenEmpire => (
+            "cmdOptionPreChangeCallback",
+            "openhero_start_fallen_empire",
             "true",
         ),
         TestingAction::WipeFlashpoints => (
@@ -2544,6 +2550,7 @@ mod tests {
             TestingAction::RestartEsseles,
             TestingAction::RestartBlackTalon,
             TestingAction::RestartTython,
+            TestingAction::StartFallenEmpire,
             TestingAction::WipeFlashpoints,
             TestingAction::StoryClass("Jedi Knight"),
         ] {

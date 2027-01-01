@@ -1190,6 +1190,16 @@ pub(crate) fn option_description_data(
         &mut out,
         &mut count,
         "Testing",
+        "openhero_start_fallen_empire",
+        "Start Fallen Empire (Level 60)",
+        "Forget all progress in the first chapter of Knights of the Fallen Empire, take its mission afresh and load it from the start. A character below level 60 becomes level 60 and stays so.",
+        false,
+        false,
+    );
+    push_bool(
+        &mut out,
+        &mut count,
+        "Testing",
         "openhero_wipe_flashpoints",
         "Wipe Flashpoint Progress",
         "Forget all progress in the Esseles, the Black Talon and Assault on Tython and stay where you are, to test boarding them for the first time.",

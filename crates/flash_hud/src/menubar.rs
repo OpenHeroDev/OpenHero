@@ -388,6 +388,11 @@ impl MenubarRegistry {
                 MenubarCategory::Debug,
             ),
             custom_item(
+                "openhero_start_fallen_empire",
+                "Start Fallen Empire (Level 60)",
+                MenubarCategory::Debug,
+            ),
+            custom_item(
                 "openhero_wipe_flashpoints",
                 "Wipe Flashpoint Progress",
                 MenubarCategory::Debug,

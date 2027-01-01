@@ -2992,6 +2992,26 @@ impl Missions {
         Some(missions.into_iter().filter(|q| log.forget(*q)).count())
     }
 
+    /// The missions of the story chapter whose mission is `name`: that one and its
+    /// bonus missions. The chapter's own comes first. Empty when the install lacks it.
+    pub fn chapter_missions(&self, name: &str) -> Vec<u64> {
+        let Some(own) = self.missions.iter().find(|m| m.name == name) else {
+            return Vec::new();
+        };
+        // `….seasons.01.ep_01_the_hunt` has its bonuses in
+        // `….seasons.01_bonuses.ep_01_…`.
+        let bonuses = name.rsplit_once('.').and_then(|(folder, last)| {
+            let number = last.split('_').nth(1)?;
+            Some(format!("{folder}_bonuses.ep_{number}_"))
+        });
+        let bonuses = self.missions.iter().filter(|m| {
+            bonuses
+                .as_ref()
+                .is_some_and(|b| m.name.starts_with(b.as_str()))
+        });
+        std::iter::once(own).chain(bonuses).map(|m| m.id).collect()
+    }
+
     /// Whether `quest` is the Republic's (`Some(true)`) or the Empire's, as
     /// its name says, or else the name of the mission it gives the way into.
     /// `None` when neither names one side.
@@ -5836,6 +5856,28 @@ mod tests {
             from: 8,
             to: 3001,
         }));
+    }
+
+    #[test]
+    fn a_chapter_has_its_own_mission_first_and_then_its_bonuses() {
+        let mission = |id: u64, name: &str| Mission {
+            id,
+            name: name.into(),
+            ..Default::default()
+        };
+        let missions = Missions::from_list(vec![
+            mission(1, "qst.exp.seasons.01_bonuses.ep_01_escape"),
+            mission(2, "qst.exp.seasons.01_bonuses.ep_10_break_out"),
+            mission(3, "qst.exp.seasons.01.ep_01_the_hunt"),
+            mission(4, "qst.exp.seasons.02_bonuses.ep_01_support"),
+        ]);
+        let chapter = missions.chapter_missions("qst.exp.seasons.01.ep_01_the_hunt");
+        assert_eq!(chapter, [3, 1]);
+        assert!(
+            missions
+                .chapter_missions("qst.exp.seasons.09.ep_01")
+                .is_empty()
+        );
     }
 
     #[test]

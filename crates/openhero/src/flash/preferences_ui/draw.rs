@@ -2370,6 +2370,13 @@ fn build_testing_page(
             spawn_action_btn(
                 r,
                 ctx,
+                "Start Fallen Empire (Level 60)",
+                ButtonKind::Secondary,
+                TestingAction::StartFallenEmpire,
+            );
+            spawn_action_btn(
+                r,
+                ctx,
                 "Wipe Flashpoint Progress",
                 ButtonKind::Danger,
                 TestingAction::WipeFlashpoints,

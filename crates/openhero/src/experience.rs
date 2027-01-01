@@ -178,6 +178,25 @@ pub(crate) fn grant(
     grant_with_needs(g, scaled, why, max, |lvl| level_needs(tables, lvl));
 }
 
+/// For testing: lifts the character to `level` at once, without the experience and
+/// the effects of the levels between. A character who is there already keeps theirs.
+/// Answers whether it changed.
+pub(crate) fn raise_to_level(g: &mut Game, level: u8) -> bool {
+    if g.player_level >= level {
+        return false;
+    }
+    g.player_level = level;
+    g.player_xp = 0;
+    // Not known yet: `load_toon_progress` reads it.
+    g.player_xp_needed = 0;
+    let combat_level = g.combat_level();
+    if let Some(me) = g.world.units.iter_mut().find(|u| u.id == PLAYER) {
+        me.level = combat_level;
+        sim::progression::restore_unit_full(me);
+    }
+    true
+}
+
 /// The highest level a character reaches: the last one the game's mission
 /// experience and OpenHero's level curve both cover.
 fn level_cap(tables: &swtor_world::quest_rewards::RewardTables) -> u8 {
