@@ -12,8 +12,11 @@
 //! once, under the id its handles already carry: an asset changed later is
 //! extracted again as usual (Bevy's own per-frame byte limiter, which drops a
 //! queued asset when it changes again, is not used).
+//!
+//! The textures of someone who is dressed while the player plays take the
+//! same way in smaller slices ([`stage_worn`]).
 
-use bevy::asset::AssetId;
+use bevy::asset::{AssetId, RenderAssetUsages};
 use bevy::prelude::*;
 use std::collections::{HashSet, VecDeque};
 
@@ -44,13 +47,30 @@ pub struct StagedUploads {
     touch: HashSet<AssetId<Mesh>>,
     frames: u32,
     since: Option<std::time::Instant>,
+    /// The textures of people who were dressed while the player plays.
+    worn: VecDeque<(AssetId<Image>, Image, usize)>,
+    worn_bytes: usize,
 }
 
 impl StagedUploads {
+    /// Whether the arrival's meshes and images are all back. The textures of
+    /// people dressed in play do not count, because no loading screen waits
+    /// for them.
     pub fn is_empty(&self) -> bool {
         self.meshes.is_empty() && self.images.is_empty() && self.touch.is_empty()
     }
+
+    /// Whether so many textures of dressed people wait that the next person
+    /// has to wait as well. People then become complete one after another,
+    /// nearest first, and not all of them at the end.
+    pub fn worn_queue_is_full(&self) -> bool {
+        self.worn_bytes >= WORN_QUEUE_BYTES
+    }
 }
+
+/// How many bytes of textures of dressed people may wait before the streamer
+/// stops dressing more. One person can wear more than this.
+const WORN_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 
 /// `OPENHERO_UPLOAD_STAGING=0` hands everything to the renderer at once, as
 /// before.
@@ -73,6 +93,14 @@ fn byte_budget() -> usize {
 pub fn image_budget() -> usize {
     static VAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *VAL.get_or_init(|| megabytes("OPENHERO_UPLOAD_IMAGE_MB", 8))
+}
+
+/// Image bytes handed back a frame while the player plays
+/// (`OPENHERO_UPLOAD_PLAY_MB`, default 2 MB). No loading screen hides a long
+/// frame then.
+fn play_budget() -> usize {
+    static VAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *VAL.get_or_init(|| megabytes("OPENHERO_UPLOAD_PLAY_MB", 2))
 }
 
 fn megabytes(var: &str, default: usize) -> usize {
@@ -150,6 +178,64 @@ pub fn stage_new(
     }
 }
 
+/// The ids of the images there were before somebody was dressed.
+pub struct ImagesBefore(bevy::platform::collections::HashSet<AssetId<Image>>);
+
+impl ImagesBefore {
+    pub fn take(images: &Assets<Image>) -> Self {
+        Self(images.ids().collect())
+    }
+}
+
+/// Takes the textures made since `before` out of `Assets` and queues them.
+/// [`drain_staged`] hands them back a little each frame, because all textures
+/// of a newly dressed person in one frame made that frame late.
+///
+/// What uses a texture waits until it is back. Bevy asks for it again every
+/// frame, so nothing has to be marked changed here. The person's meshes stay
+/// in `Assets`, where `merge_compatible_pieces` reads them. An image that the
+/// main world keeps a copy of stays as well, because some code may read it.
+pub fn stage_worn(before: &ImagesBefore, images: &mut Assets<Image>, staged: &mut StagedUploads) {
+    if !enabled() {
+        return;
+    }
+    let mut new: Vec<(AssetId<Image>, usize)> = images
+        .iter()
+        .filter(|(id, image)| {
+            image.asset_usage == RenderAssetUsages::RENDER_WORLD && !before.0.contains(id)
+        })
+        .map(|(id, image)| (id, image_bytes(image)))
+        .collect();
+    // The largest first. Each piece needs several textures, and its small
+    // ones come last, so the pieces appear at about the same time.
+    new.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    for (id, bytes) in new {
+        if let Some(image) = images.remove_untracked(id) {
+            staged.worn_bytes += bytes;
+            staged.worn.push_back((id, image, bytes));
+        }
+    }
+}
+
+/// Hands back `budget` bytes of the textures of dressed people. An image that
+/// would pass the budget waits for the next frame. One that is larger than
+/// the whole budget goes on its own.
+fn hand_back_worn(staged: &mut StagedUploads, images: &mut Assets<Image>, budget: usize) {
+    let mut bytes = 0usize;
+    while let Some((_, _, size)) = staged.worn.front() {
+        if bytes > 0 && bytes + size > budget {
+            break;
+        }
+        let Some((id, image, size)) = staged.worn.pop_front() else {
+            break;
+        };
+        bytes += size;
+        staged.worn_bytes -= size;
+        // A handle dropped meanwhile leaves the id stale: the image goes.
+        let _ = images.insert(id, image);
+    }
+}
+
 /// Hands a budget's worth of staged images, then meshes, back to `Assets`
 /// each frame. When the last is back, the loading screen counts its drawn
 /// frames from then on, so it lifts only once they have all been drawn.
@@ -161,6 +247,9 @@ pub fn drain_staged(
     drawn: Res<viewer::drawn::DrawnFrames>,
     mut drawers: Query<&mut Mesh3d>,
 ) {
+    if !staged.worn.is_empty() {
+        hand_back_worn(&mut staged, &mut images, play_budget());
+    }
     if staged.is_empty() {
         return;
     }
@@ -858,7 +947,6 @@ pub(crate) fn slice_in_memory_mip_tail(image: &Image, tail_max_side: u32) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::asset::RenderAssetUsages;
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
     fn test_image(bytes: usize) -> Image {
@@ -873,6 +961,90 @@ mod tests {
             TextureFormat::Rgba8Unorm,
             RenderAssetUsages::RENDER_WORLD,
         )
+    }
+
+    /// A texture of exactly `bytes` bytes that only the renderer keeps.
+    fn worn_texture(bytes: usize) -> Image {
+        Image::new(
+            Extent3d {
+                width: 1,
+                height: (bytes / 4) as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            vec![0u8; bytes],
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+    }
+
+    impl StagedUploads {
+        /// Fills the queue with one texture of a dressed person.
+        pub fn fill_worn_queue(&mut self, images: &mut Assets<Image>) {
+            let id = images.reserve_handle().id();
+            self.worn
+                .push_back((id, worn_texture(64), WORN_QUEUE_BYTES));
+            self.worn_bytes = WORN_QUEUE_BYTES;
+        }
+    }
+
+    #[test]
+    fn textures_of_a_dressed_person_come_back_a_little_each_frame() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        let mut staged = StagedUploads::default();
+        let (old, kept, small, large, middle, dropped) = {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            let old = images.add(worn_texture(64));
+            let before = ImagesBefore::take(&images);
+            // The main world keeps this one's pixels, so code may read it.
+            let mut readable = worn_texture(80);
+            readable.asset_usage = RenderAssetUsages::default();
+            let kept = images.add(readable);
+            let small = images.add(worn_texture(100));
+            let large = images.add(worn_texture(400));
+            let middle = images.add(worn_texture(200));
+            let dropped = images.add(worn_texture(300));
+            stage_worn(&before, &mut images, &mut staged);
+            (old, kept, small, large, middle, dropped)
+        };
+        let there = |app: &App, image: AssetId<Image>| {
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(image)
+                .map(image_bytes)
+        };
+        assert_eq!(there(&app, old.id()), Some(64));
+        assert_eq!(there(&app, kept.id()), Some(80));
+        for image in [&small, &large, &middle, &dropped] {
+            assert_eq!(there(&app, image.id()), None);
+        }
+        assert_eq!(staged.worn_bytes, 1000);
+        assert!(staged.is_empty(), "no loading screen waits for them");
+
+        // The person has gone again before this one was back.
+        let gone = dropped.id();
+        drop(dropped);
+        app.update();
+
+        let mut frame = |app: &mut App| {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            hand_back_worn(&mut staged, &mut images, 350);
+            staged.worn_bytes
+        };
+        // The largest first, even though it is over the budget by itself.
+        assert_eq!(frame(&mut app), 600);
+        assert_eq!(there(&app, large.id()), Some(400));
+        // The next has 300 bytes, and 200 more would pass the budget.
+        assert_eq!(frame(&mut app), 300);
+        assert_eq!(there(&app, gone), None);
+        assert_eq!(there(&app, middle.id()), None);
+        // 200 and 100 bytes together.
+        assert_eq!(frame(&mut app), 0);
+        assert_eq!(there(&app, middle.id()), Some(200));
+        assert_eq!(there(&app, small.id()), Some(100));
+        assert_eq!(app.world().resource::<Assets<Image>>().len(), 5);
     }
 
     fn test_tail(path: &str, bytes: usize, full_bytes: usize) -> StreamedTail {

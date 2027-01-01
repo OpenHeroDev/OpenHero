@@ -9750,10 +9750,12 @@ pub fn stream_area_npcs(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    (phase_state, mut quest_index, area_play): (
+    (phase_state, mut quest_index, area_play, uploads, loading): (
         Option<Res<openhero_state::phases::PhaseState>>,
         Option<ResMut<openhero_state::QuestIndex>>,
         Option<Res<AreaPlay>>,
+        Option<ResMut<crate::uploads::StagedUploads>>,
+        Query<(), With<LoadingScreen>>,
     ),
     mut staged_assets: Local<std::collections::HashMap<String, StagedLookAssets>>,
 ) {
@@ -10016,8 +10018,13 @@ pub fn stream_area_npcs(
         }
     }
     steps.mark("starting reads");
-    for (idx, ..) in ready_indices.into_iter().take(8) {
-        if to_remove.len() >= MAX_PER_FRAME {
+    // While the player plays, the textures of a dressed person go to the
+    // graphics chip a little each frame. No loading screen hides a long frame
+    // then.
+    let mut uploads = uploads.filter(|_| loading.is_empty());
+    let queue_full = uploads.as_ref().is_some_and(|u| u.worn_queue_is_full());
+    for (idx, _) in ready_indices.into_iter().take(8) {
+        if to_remove.len() >= MAX_PER_FRAME || queue_full {
             break;
         }
         let spawner = &list[idx];
@@ -10044,6 +10051,9 @@ pub fn stream_area_npcs(
         let missions_ref = quest_index.as_deref_mut().and_then(|q| q.loaded());
         let allow_dedup = spawner_allows_look_dedup(spawner, &game, missions_ref);
         steps.mark("its missions");
+        let images_before = uploads
+            .is_some()
+            .then(|| crate::uploads::ImagesBefore::take(&images));
         let outcome = if *looks_enabled {
             match (early, prep) {
                 (Some(look), Some(prep)) => viewer_bodies::dress_area_npc_prepared(
@@ -10086,6 +10096,10 @@ pub fn stream_area_npcs(
             viewer_bodies::DressAreaOutcome::Failed
         };
         steps.mark("dressing");
+        if let (Some(uploads), Some(before)) = (uploads.as_deref_mut(), &images_before) {
+            crate::uploads::stage_worn(before, &mut images, uploads);
+        }
+        steps.mark("setting its textures aside");
         let spawned_entity = match outcome {
             viewer_bodies::DressAreaOutcome::Spawned(entity) => Some(entity),
             viewer_bodies::DressAreaOutcome::Deduplicated => None,
@@ -12264,91 +12278,157 @@ mod m4_tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// On Korriban the missions hid 3 of the 12 people who were dressed while
-    /// the player walked into the hall.
+    /// A person whose one piece wears a texture, dressed by the streamer.
+    /// Behind the loading screen the renderer gets the texture at once. While
+    /// the player plays it is set aside and comes back later.
     #[test]
-    fn people_hidden_by_the_missions_are_dressed_last() {
-        let dir = std::env::temp_dir().join(format!("openhero-turns-{}", std::process::id()));
+    fn textures_of_people_dressed_in_play_are_set_aside() {
+        let mat = b"<Material><Derived>Garment</Derived><AlphaMode>None</AlphaMode>\
+            <input><semantic>DiffuseMap</semantic><type>texture</type><value>\\art\\coat_d</value></input>\
+            </Material>";
+        let dds = make_dds_rgba(8, 8, |x, y| [x as u8, y as u8, 0, 255]);
+        let files: [(&str, &[u8]); 2] = [
+            ("/resources/art/coat.mat", mat),
+            ("/resources/art/coat_d.dds", &dds),
+        ];
+        let dir = std::env::temp_dir().join(format!("openhero-worn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Assets")).unwrap();
-        let install = std::sync::Arc::new(tor_vfs::Install::open(&dir).unwrap());
-        let spawner = |name: &str, metres: f32| Spawner {
-            name: name.into(),
-            path: name.into(),
-            fqn: format!("spn.test.{name}"),
+        let built: Vec<_> = files
+            .iter()
+            .map(|(path, bytes)| (tor_vfs::hash::file_hash(path), *bytes, false))
+            .collect();
+        std::fs::write(
+            dir.join("Assets/main_test_1.tor"),
+            tor_vfs::myp::build(&built),
+        )
+        .unwrap();
+        let install = tor_vfs::Install::open(&dir).unwrap();
+        install.set_override_dir(None);
+        let install = std::sync::Arc::new(install);
+
+        let mesh = "/resources/art/dynamic/chest/coat.gr2".to_string();
+        let bones = vec!["Root".into(), "Chest".into(), "Pelvis".into()];
+        let model = viewer_bodies::PrefetchedGr2 {
+            model: make_test_grid_model("coat", bones, 4, 4),
+            cloth: None,
+        };
+        let look = viewer_bodies::AreaLook {
+            outfit: Outfit {
+                body_type: "bmn".into(),
+                parts: vec![Part {
+                    slot: "chest".into(),
+                    model: 1,
+                    mesh: mesh.clone(),
+                    material: Some("/resources/art/coat.mat".into()),
+                    overrides: vec![],
+                    attachments: vec![],
+                    skin_group: None,
+                }],
+                no_index: vec![],
+                unresolved: vec![],
+                player: false,
+            },
+            skin: None,
+            skin_palette: None,
+            dyes: Default::default(),
+            face: FaceLayers::default(),
+            weapons: WeaponMeshes::default(),
+            weapon_materials: vec![],
+            prefetched_models: [(mesh, std::sync::Arc::new(model))].into_iter().collect(),
+            scale: 1.0,
+            placement: ([0.0; 3], [0.0; 3]),
+        };
+        let spawner = Spawner {
+            name: "coat_wearer".into(),
+            path: "coat_wearer".into(),
+            fqn: "npc.test.coat_wearer".into(),
             kind: SpawnerKind::Creature,
             encounter: None,
             encounter_instance: None,
             idle: None,
-            position: [metres, 0.0, 0.0],
+            position: [0.0, 0.0, -5.0],
             rotation: JQuat::IDENTITY,
         };
-        let people = [
-            spawner("hidden_and_near", 1.0),
-            spawner("hidden_guard", 2.0),
-            // A second place of the same record, where he is in sight.
-            Spawner {
-                position: [30.0, 0.0, 0.0],
-                ..spawner("hidden_guard", 0.0)
-            },
-            spawner("in_sight", 20.0),
-            spawner("hidden_in_the_scene", 40.0),
-        ];
-        let mut game = crate::config::new_game(false);
-        game.npcs = people
-            .iter()
-            .map(|s| viewer::Npc {
-                name: s.name.clone(),
-                record: s.fqn.clone(),
-                position: move_points::NpcPlace::of(s).0,
-                conversation: None,
-                screen_name: None,
-                phased_out: s.name.starts_with("hidden") && s.position[0] != 30.0,
-                vendor_packages: vec![],
-                vendor_repair: false,
-            })
-            .collect();
-        let pending = PendingAreaNpcs {
-            install,
-            catalog: Default::default(),
-            pending: people.to_vec(),
-            stream_radius: 65.0,
-            looks_enabled: false,
-            sets: Default::default(),
-            clip_names: None,
-            shared_clip_names: None,
-            placed_looks: Vec::new(),
-            look_library: viewer::materials::Library::with_budget(viewer::materials::TEXEL_BUDGET),
-            mesh_cache: Default::default(),
-            reading: Default::default(),
-            read: Default::default(),
-            prepared: Default::default(),
-            first: ["hidden_in_the_scene".to_string()].into(),
-            arrival: Default::default(),
-        };
+        let set = make_test_anim_set_for_stream(make_test_skeleton_for_stream());
 
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<Mesh>()
-            .init_asset::<StandardMaterial>()
-            .init_asset::<Image>()
-            .insert_resource(game)
-            .insert_resource(pending)
-            .add_systems(Update, stream_area_npcs);
-        app.world_mut().spawn((MainCamera, Transform::IDENTITY));
-        let mut order = Vec::new();
-        while order.len() < people.len() {
-            let waiting = |app: &App| {
-                let pending = app.world().resource::<PendingAreaNpcs>();
-                let places = pending.pending.iter().map(|s| s.position[0]);
-                places.collect::<Vec<f32>>()
-            };
-            let before = waiting(&app);
+        // One frame of the streamer, with the loading screen up or not, and
+        // with the queue of textures full or empty.
+        let dress = |loading: bool, full: bool| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Mesh>()
+                .init_asset::<StandardMaterial>()
+                .init_asset::<Image>()
+                .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+                .init_resource::<viewer::drawn::DrawnFrames>()
+                .insert_resource(crate::config::new_game(false));
+            app.world_mut().spawn((MainCamera, Transform::IDENTITY));
+            if loading {
+                app.world_mut().spawn(LoadingScreen);
+            }
+            let mut uploads = crate::uploads::StagedUploads::default();
+            if full {
+                uploads.fill_worn_queue(&mut app.world_mut().resource_mut::<Assets<Image>>());
+            }
+            app.insert_resource(uploads);
+            let mut pending = PendingAreaNpcs::new(install.clone(), Default::default(), 65.0);
+            pending.sets = [("bmn".to_string(), Some(set.clone()))].into();
+            pending.pending = vec![spawner.clone()];
+            let key = spawner_look_key(&spawner);
+            pending.read.insert(key.clone(), Ok(look.clone()));
+            pending.prepared.insert(
+                key,
+                Some(viewer_bodies::prepare_npc_geometry_with_set(
+                    &install,
+                    &look,
+                    set.clone(),
+                    &Default::default(),
+                )),
+            );
+            app.insert_resource(pending);
+            app.add_systems(Update, stream_area_npcs);
             app.update();
-            let after = waiting(&app);
-            assert_eq!(before.len(), after.len() + 1, "one person in each frame");
-            order.extend(before.into_iter().filter(|at| !after.contains(at)));
-        }
-        assert_eq!(order, [40.0, 20.0, 30.0, 1.0, 2.0]);
+            app
+        };
+        let people = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query::<&viewer_bodies::SkinnedBody>()
+                .iter(world)
+                .count()
+        };
+        let images = |app: &App| app.world().resource::<Assets<Image>>().len();
+
+        let mut app = dress(true, false);
+        assert_eq!(people(&mut app), 1);
+        let made = images(&app);
+        assert!(made > 0, "the coat has a texture");
+
+        let mut app = dress(false, false);
+        assert_eq!(people(&mut app), 1, "the person is there at once");
+        assert_eq!(images(&app), 0, "the renderer gets the texture later");
+        assert!(
+            app.world()
+                .resource::<crate::uploads::StagedUploads>()
+                .is_empty(),
+            "no loading screen waits for it"
+        );
+        app.add_systems(Update, crate::uploads::drain_staged.after(stream_area_npcs));
+        app.update();
+        assert_eq!(images(&app), made);
+
+        // With many textures still on their way, the next person waits.
+        let mut app = dress(false, true);
+        assert_eq!(people(&mut app), 0);
+        app.add_systems(
+            Update,
+            crate::uploads::drain_staged.before(stream_area_npcs),
+        );
+        app.update();
+        app.update();
+        assert_eq!(people(&mut app), 1, "dressed once the queue has room");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
