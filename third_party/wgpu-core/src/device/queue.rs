@@ -804,6 +804,71 @@ impl Queue {
             return Ok(());
         }
 
+        let (block_width, block_height) = dst.desc.format.block_dimensions();
+        let width_in_blocks = size.width / block_width;
+        let height_in_blocks = size.height / block_height;
+
+        let block_size = dst
+            .desc
+            .format
+            .block_copy_size(Some(destination.aspect))
+            .unwrap();
+        let bytes_in_last_row = width_in_blocks * block_size;
+
+        let bytes_per_row = data_layout.bytes_per_row.unwrap_or(bytes_in_last_row);
+        let rows_per_image = data_layout.rows_per_image.unwrap_or(height_in_blocks);
+
+        let bytes_per_row_alignment = get_lowest_common_denom(
+            self.device.alignments.buffer_copy_pitch.get() as u32,
+            block_size,
+        );
+        let stage_bytes_per_row = wgt::math::align_to(bytes_in_last_row, bytes_per_row_alignment);
+
+        // OpenHero change: the data is copied before `pending_writes` is locked,
+        // so several threads can hand over textures at the same time. wgpu held
+        // the lock meanwhile. What is recorded, and in which order, is still
+        // decided below the lock.
+        //
+        // Platform validation requires that the staging buffer always be
+        // freed, even if an error occurs. Once it is flushed, dropping it frees
+        // it. From then on, either that happens or `pending_writes.consume`
+        // takes it.
+        let staging_buffer = if stage_bytes_per_row == bytes_per_row {
+            profiling::scope!("copy aligned");
+            // Fast path if the data is already being aligned optimally.
+            let stage_size = wgt::BufferSize::new(required_bytes_in_copy).unwrap();
+            let mut staging_buffer = StagingBuffer::new(&self.device, stage_size)?;
+            staging_buffer.write(&data[data_layout.offset as usize..]);
+            staging_buffer
+        } else {
+            profiling::scope!("copy chunked");
+            // Copy row by row into the optimal alignment.
+            let block_rows_in_copy =
+                (size.depth_or_array_layers - 1) * rows_per_image + height_in_blocks;
+            let stage_size =
+                wgt::BufferSize::new(stage_bytes_per_row as u64 * block_rows_in_copy as u64)
+                    .unwrap();
+            let mut staging_buffer = StagingBuffer::new(&self.device, stage_size)?;
+            for layer in 0..size.depth_or_array_layers {
+                let rows_offset = layer * rows_per_image;
+                for row in rows_offset..rows_offset + height_in_blocks {
+                    let src_offset = data_layout.offset as u32 + row * bytes_per_row;
+                    let dst_offset = row * stage_bytes_per_row;
+                    unsafe {
+                        staging_buffer.write_with_offset(
+                            data,
+                            src_offset as isize,
+                            dst_offset as isize,
+                            bytes_in_last_row as usize,
+                        )
+                    }
+                }
+            }
+            staging_buffer
+        };
+
+        let staging_buffer = staging_buffer.flush();
+
         let mut pending_writes = self.pending_writes.lock();
         let encoder = pending_writes.activate();
 
@@ -849,65 +914,6 @@ impl Queue {
                     .drain(init_layer_range);
             }
         }
-
-        let (block_width, block_height) = dst.desc.format.block_dimensions();
-        let width_in_blocks = size.width / block_width;
-        let height_in_blocks = size.height / block_height;
-
-        let block_size = dst
-            .desc
-            .format
-            .block_copy_size(Some(destination.aspect))
-            .unwrap();
-        let bytes_in_last_row = width_in_blocks * block_size;
-
-        let bytes_per_row = data_layout.bytes_per_row.unwrap_or(bytes_in_last_row);
-        let rows_per_image = data_layout.rows_per_image.unwrap_or(height_in_blocks);
-
-        let bytes_per_row_alignment = get_lowest_common_denom(
-            self.device.alignments.buffer_copy_pitch.get() as u32,
-            block_size,
-        );
-        let stage_bytes_per_row = wgt::math::align_to(bytes_in_last_row, bytes_per_row_alignment);
-
-        // Platform validation requires that the staging buffer always be
-        // freed, even if an error occurs. All paths from here must call
-        // `device.pending_writes.consume`.
-        let staging_buffer = if stage_bytes_per_row == bytes_per_row {
-            profiling::scope!("copy aligned");
-            // Fast path if the data is already being aligned optimally.
-            let stage_size = wgt::BufferSize::new(required_bytes_in_copy).unwrap();
-            let mut staging_buffer = StagingBuffer::new(&self.device, stage_size)?;
-            staging_buffer.write(&data[data_layout.offset as usize..]);
-            staging_buffer
-        } else {
-            profiling::scope!("copy chunked");
-            // Copy row by row into the optimal alignment.
-            let block_rows_in_copy =
-                (size.depth_or_array_layers - 1) * rows_per_image + height_in_blocks;
-            let stage_size =
-                wgt::BufferSize::new(stage_bytes_per_row as u64 * block_rows_in_copy as u64)
-                    .unwrap();
-            let mut staging_buffer = StagingBuffer::new(&self.device, stage_size)?;
-            for layer in 0..size.depth_or_array_layers {
-                let rows_offset = layer * rows_per_image;
-                for row in rows_offset..rows_offset + height_in_blocks {
-                    let src_offset = data_layout.offset as u32 + row * bytes_per_row;
-                    let dst_offset = row * stage_bytes_per_row;
-                    unsafe {
-                        staging_buffer.write_with_offset(
-                            data,
-                            src_offset as isize,
-                            dst_offset as isize,
-                            bytes_in_last_row as usize,
-                        )
-                    }
-                }
-            }
-            staging_buffer
-        };
-
-        let staging_buffer = staging_buffer.flush();
 
         let regions = (0..array_layer_count)
             .map(|array_layer_offset| {
