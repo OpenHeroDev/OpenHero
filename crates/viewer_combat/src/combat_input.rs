@@ -1981,15 +1981,13 @@ pub fn click_target(
         let point = |v: Vec3| fmt_swtor::math::V3::new(v.x, v.y, v.z);
         !walk.collision.segment_blocked(point(origin), point(end))
     };
-    let mut best: Option<(f32, f32, Pick)> = None;
+    // Everything that the pointer is over, with how far along the ray it is.
+    let mut below: Vec<(f32, Pick)> = vec![];
     let mut offer_capsule = |a: Vec3, b: Vec3, radius: f32, pick: Pick| {
         if let Some((dist, along)) = ray_segment(a, b) {
             let hit_radius = radius.max(along * 0.025);
-            if dist <= hit_radius
-                && best.as_ref().is_none_or(|(_, d, _)| along < *d)
-                && in_sight(along, &pick)
-            {
-                best = Some((dist, along, pick));
+            if dist <= hit_radius {
+                below.push((along, pick));
             }
         }
     };
@@ -2052,19 +2050,18 @@ pub fn click_target(
         {
             continue;
         }
-        let pick = Pick::Interactable(i);
-        if let Some(along) = bounds.ray_hit(origin.to_array(), dir.to_array())
-            && best.as_ref().is_none_or(|(_, d, _)| along < *d)
-            && in_sight(along, &pick)
-        {
-            best = Some((0.0, along, pick));
+        if let Some(along) = bounds.ray_hit(origin.to_array(), dir.to_array()) {
+            below.push((along, Pick::Interactable(i)));
         }
     }
+    // The pointer is on the nearest one in sight. A look at a far one takes
+    // long, so the nearer ones are looked at first.
+    let best = nearest_in_sight(below, in_sight);
 
     // Update contextual mouseover cursor hover state every frame.
     let player_pos = walk.feet(&g.world).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
-    set_hovered(best.map(|(_, _, pick)| pick));
-    g.hover = best.map(|(_, _, pick)| match pick {
+    set_hovered(best);
+    g.hover = best.map(|pick| match pick {
         Pick::Unit(id) => {
             let pos = g
                 .world
@@ -2149,7 +2146,7 @@ pub fn click_target(
         return;
     }
 
-    match best.map(|(_, _, pick)| pick) {
+    match best {
         Some(Pick::Unit(id)) => {
             g.picked_npc = None;
             g.soft.current = Some(id);
@@ -2312,6 +2309,19 @@ pub enum Pick {
     Corpse(EntityId),
     Npc(usize),
     Interactable(usize),
+}
+
+/// The nearest of `below` that is in sight. Each one comes with its distance.
+/// Of two at the same distance, the first one counts.
+fn nearest_in_sight(
+    mut below: Vec<(f32, Pick)>,
+    in_sight: impl Fn(f32, &Pick) -> bool,
+) -> Option<Pick> {
+    below.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (_, pick) = below
+        .into_iter()
+        .find(|(along, pick)| in_sight(*along, pick))?;
+    Some(pick)
 }
 
 pub use openhero_state::QuestIndex;
@@ -11745,6 +11755,31 @@ mod interact_target_tests {
         }
         app.world_mut().run_system_once(interact).unwrap();
         app
+    }
+
+    #[test]
+    fn the_pointer_is_on_the_nearest_one_in_sight() {
+        let near_and_hidden = [(4.0, false), (2.0, false)];
+        let in_sight = [(9.0, true), (7.0, true), (7.0, true), (30.0, true)];
+        let all = [&in_sight[..1], &near_and_hidden, &in_sight[1..]].concat();
+        let looks = std::cell::Cell::new(0);
+        let below = (0..all.len()).map(|i| (all[i].0, Pick::Npc(i))).collect();
+        let pick = nearest_in_sight(below, |along, pick| {
+            looks.set(looks.get() + 1);
+            let Pick::Npc(i) = *pick else {
+                panic!("{pick:?} was not there")
+            };
+            assert_eq!(along, all[i].0);
+            all[i].1
+        });
+        // The first one of the two at 7.
+        assert_eq!(pick, Some(Pick::Npc(3)));
+        // Nobody looked at the two that are farther away.
+        assert_eq!(looks.get(), 3);
+        assert_eq!(
+            nearest_in_sight(vec![(1.0, Pick::Npc(0))], |_, _| false),
+            None
+        );
     }
 
     #[test]
