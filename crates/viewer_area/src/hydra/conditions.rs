@@ -1082,9 +1082,15 @@ pub fn test_condition_with_ctx(script: &Script, c: &Condition, ctx: &EvalContext
         }
         "is in combat" => {
             let want = parse_bool_arg(&c.value)?;
-            let who = resolved_actor
-                .as_deref()
-                .or(ctx.actor_ctx.self_actor.as_deref());
+            // An object and a volume never fight, so their scripts mean the
+            // player.
+            let own = ctx.actor_ctx.self_actor.as_deref().filter(|me| {
+                let kind = me.split('.').next().unwrap_or_default();
+                ["npc", "spn", "enc"]
+                    .iter()
+                    .any(|k| kind.eq_ignore_ascii_case(k))
+            });
+            let who = resolved_actor.as_deref().or(own);
             let fights = match who {
                 Some(who) if !is_player_actor(Some(who)) => actors::is_fighting(who),
                 _ => ctx.in_combat,
