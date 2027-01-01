@@ -798,6 +798,33 @@ fn actor_matches_name(candidate: &str, needle: &str) -> bool {
             .is_some_and(|t| candidate.eq_ignore_ascii_case(t))
 }
 
+/// A body that a script can send somewhere, by its spawner and where that
+/// stands. One who can fight is moved by the fight alone.
+type ScriptedBody<'a> = (
+    Option<&'a viewer_bodies::NpcSpawner>,
+    Option<&'a move_points::NpcPlace>,
+    Has<viewer_bodies::Body>,
+);
+
+/// Whether a script's command for `needle` is for the body `label` names. The
+/// name of one placed character means its own body only.
+fn is_body_of(
+    label: &str,
+    (spawner, place, fights): (
+        Option<&viewer_bodies::NpcSpawner>,
+        Option<&move_points::NpcPlace>,
+        bool,
+    ),
+    needle: &str,
+) -> bool {
+    let (record, Some(wanted)) = crate::hydra_runner::owners::record_and_place(needle) else {
+        return actor_matches_name(label, needle);
+    };
+    !fights
+        && place.is_some_and(|place| place.0 == wanted)
+        && spawner.is_some_and(|spawner| spawner.0.eq_ignore_ascii_case(record))
+}
+
 fn resolve_world_dest(game: &Game, dest: &str) -> Option<[f32; 3]> {
     let key = dest.trim().to_ascii_lowercase();
     if key.is_empty() {
@@ -813,6 +840,14 @@ fn resolve_world_dest(game: &Game, dest: &str) -> Option<[f32; 3]> {
         && let Some(m) = markers.get(&key)
     {
         return Some(m.at);
+    }
+    if let (record, Some(place)) = crate::hydra_runner::owners::record_and_place(dest)
+        && let Some(npc) = game
+            .npcs
+            .iter()
+            .find(|n| n.position == place && n.record.eq_ignore_ascii_case(record))
+    {
+        return Some(to_bevy(npc.stands_at()).to_array());
     }
     if let Some(npc) = game
         .npcs
@@ -842,16 +877,16 @@ pub fn consume_hydra_movement_and_visibility(
     area_points: Option<Res<move_points::AreaMovePoints>>,
     movable: Query<move_points::Movable>,
     mut phase_state: Option<ResMut<openhero_state::phases::PhaseState>>,
-    mut patrols: Query<(Entity, &mut NpcPatrol, &mut Transform)>,
+    mut patrols: Query<(&mut NpcPatrol, &mut Transform, ScriptedBody)>,
     mut skinned: Query<
         (
             Entity,
-            &viewer_bodies::SkinnedBody,
             &mut Transform,
             &mut Visibility,
             Option<&Name>,
+            ScriptedBody,
         ),
-        Without<NpcPatrol>,
+        (With<viewer_bodies::SkinnedBody>, Without<NpcPatrol>),
     >,
     mut named_entities: Query<
         (&Name, &mut Visibility),
@@ -871,8 +906,8 @@ pub fn consume_hydra_movement_and_visibility(
                 };
                 let needle = target.as_deref().unwrap_or("");
                 let mut applied = false;
-                for (_, mut patrol, tf) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, tf, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         *patrol = NpcPatrol::single_destination(
                             patrol.spawner_fqn.clone(),
                             tf.translation.to_array(),
@@ -883,9 +918,9 @@ pub fn consume_hydra_movement_and_visibility(
                     }
                 }
                 if !applied {
-                    for (entity, _body, tf, _, name) in &skinned {
+                    for (entity, tf, _, name, body) in &skinned {
                         let label = name.map(|n| n.as_str()).unwrap_or("");
-                        let matches = needle.is_empty() || actor_matches_name(label, needle);
+                        let matches = needle.is_empty() || is_body_of(label, body, needle);
                         if matches {
                             commands.entity(entity).insert((
                                 NpcPatrol::single_destination(
@@ -924,8 +959,8 @@ pub fn consume_hydra_movement_and_visibility(
                         }
                     }
                 } else {
-                    for (_, patrol, mut tf) in &mut patrols {
-                        if actor_matches_name(&patrol.spawner_fqn, needle) {
+                    for (patrol, mut tf, body) in &mut patrols {
+                        if is_body_of(&patrol.spawner_fqn, body, needle) {
                             let dx = face_pos[0] - tf.translation.x;
                             let dz = face_pos[2] - tf.translation.z;
                             if dx * dx + dz * dz > 1e-4 {
@@ -933,8 +968,9 @@ pub fn consume_hydra_movement_and_visibility(
                             }
                         }
                     }
-                    for (_, _body, mut tf, _, name) in &mut skinned {
-                        if name.is_some_and(|n| actor_matches_name(n.as_str(), needle)) {
+                    for (_, mut tf, _, name, body) in &mut skinned {
+                        let label = name.map_or("", |n| n.as_str());
+                        if is_body_of(label, body, needle) {
                             let dx = face_pos[0] - tf.translation.x;
                             let dz = face_pos[2] - tf.translation.z;
                             if dx * dx + dz * dz > 1e-4 {
@@ -955,17 +991,16 @@ pub fn consume_hydra_movement_and_visibility(
                 };
                 let needle = target.as_deref().unwrap_or("");
                 let mut applied = false;
-                for (_, mut patrol, tf) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, tf, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         *patrol = NpcPatrol::from_route(&route, tf.translation.to_array());
                         applied = true;
                     }
                 }
                 if !applied {
-                    for (entity, _body, tf, _, name) in &skinned {
-                        if needle.is_empty()
-                            || name.is_some_and(|n| actor_matches_name(n.as_str(), needle))
-                        {
+                    for (entity, tf, _, name, body) in &skinned {
+                        let label = name.map_or("", |n| n.as_str());
+                        if needle.is_empty() || is_body_of(label, body, needle) {
                             commands.entity(entity).insert((
                                 NpcPatrol::from_route(&route, tf.translation.to_array()),
                                 viewer_bodies::NpcLocomotion::default(),
@@ -976,24 +1011,24 @@ pub fn consume_hydra_movement_and_visibility(
             }
             MovementCommand::PauseWalkPath { target } => {
                 let needle = target.as_deref().unwrap_or("");
-                for (_, mut patrol, _) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, _, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         patrol.paused = true;
                     }
                 }
             }
             MovementCommand::ResumeWalkPath { target } => {
                 let needle = target.as_deref().unwrap_or("");
-                for (_, mut patrol, _) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, _, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         patrol.paused = false;
                     }
                 }
             }
             MovementCommand::ClearWalkPath { target } => {
                 let needle = target.as_deref().unwrap_or("");
-                for (_, mut patrol, _) in &mut patrols {
-                    if needle.is_empty() || actor_matches_name(&patrol.spawner_fqn, needle) {
+                for (mut patrol, _, body) in &mut patrols {
+                    if needle.is_empty() || is_body_of(&patrol.spawner_fqn, body, needle) {
                         patrol.waypoints.clear();
                         patrol.finished = true;
                         patrol.paused = false;
@@ -1006,10 +1041,13 @@ pub fn consume_hydra_movement_and_visibility(
                 near,
                 point,
             } => {
+                // One placed character goes to a point of its own.
+                let (record, place) =
+                    crate::hydra_runner::owners::record_and_place(target.as_deref().unwrap_or(""));
                 let request = move_points::ToPoint {
-                    target: target.as_deref().unwrap_or(""),
+                    target: record,
                     point: &point,
-                    near,
+                    near: place.map(|at| to_bevy(at).to_array()).or(near),
                 };
                 move_points::send_to_points(
                     &mut commands,
@@ -1040,7 +1078,7 @@ pub fn consume_hydra_movement_and_visibility(
                             npc.phased_out = !visible;
                         }
                     }
-                    for (_, _body, _, mut v, name) in &mut skinned {
+                    for (_, _, mut v, name, _) in &mut skinned {
                         if name.is_some_and(|n| actor_matches_name(n.as_str(), &target)) {
                             *v = vis;
                         }

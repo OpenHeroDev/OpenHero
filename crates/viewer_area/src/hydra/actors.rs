@@ -115,7 +115,8 @@ pub fn resolve_actor(
 }
 
 /// Resolves an actor from an optional toolbox name or a built-in FNV-1a-64 key
-/// (`Action::subject_key` / `Condition::subject_key`).
+/// (`Action::subject_key` / `Condition::subject_key`). In the script of one
+/// placed character, a word without an actor means that character.
 pub fn resolve_actor_with_key(
     raw: Option<&str>,
     subject_key: Option<i64>,
@@ -125,8 +126,10 @@ pub fn resolve_actor_with_key(
     if let Some(resolved) = resolve_actor(raw, ctx, thread_target) {
         return Some(resolved);
     }
-    let builtin = subject_key.and_then(swtor_story::hydra::builtin_actor_name)?;
-    resolve_actor(Some(builtin), ctx, thread_target)
+    match subject_key.and_then(swtor_story::hydra::builtin_actor_name) {
+        Some(builtin) => resolve_actor(Some(builtin), ctx, thread_target),
+        None => ctx.self_actor.clone().filter(|me| is_one_character(me)),
+    }
 }
 
 /// Returns true when `actor` refers to the local player.
@@ -143,8 +146,27 @@ pub fn is_player_actor(actor: Option<&str>) -> bool {
     }
 }
 
+/// The record of an actor. The name of one placed copy is its record, `#` and
+/// what tells it apart, which is its place for a character
+/// ([`swtor_story::phases::copy_key`]) and its number for an object.
+pub fn record_of(actor: &str) -> &str {
+    actor.split_once('#').map_or(actor, |(record, _)| record)
+}
+
+/// Whether `actor` is the name of one placed character.
+pub fn is_one_character(actor: &str) -> bool {
+    actor
+        .split_once('#')
+        .is_some_and(|(_, place)| place.contains(','))
+}
+
 /// Matches a full FQN or its dot-separated tail segment case-insensitively.
+/// The name of one placed copy matches its record, and no other copy.
 pub fn target_matches(candidate: &str, needle: &str) -> bool {
+    let (candidate, needle) = match (candidate.contains('#'), needle.contains('#')) {
+        (true, true) => return candidate.eq_ignore_ascii_case(needle),
+        _ => (record_of(candidate), record_of(needle)),
+    };
     if candidate.is_empty() || needle.is_empty() {
         return false;
     }
@@ -196,6 +218,8 @@ struct HydraWorldState {
     contacts: HashMap<String, ContactState>,
     /// Actor (lowercase) -> the owner a script gave it.
     actor_owners: HashMap<String, String>,
+    /// The names each character who fights goes by (lowercase), by its unit.
+    fighting: HashMap<u32, Vec<String>>,
     /// Quick travel forbidden flag in current area/phase.
     quick_travel_forbidden: bool,
     /// Current phase difficulty mode.
@@ -212,6 +236,39 @@ fn norm(s: &str) -> String {
     s.trim().to_ascii_lowercase()
 }
 
+/// What `map` holds for `actor`. What a script gave a whole record holds for
+/// each placed copy of it too.
+fn of_actor<'a, V>(map: &'a HashMap<String, V>, actor: &str) -> Option<&'a V> {
+    map.get(actor).or_else(|| map.get(record_of(actor)))
+}
+
+/// Notes that the character with the number `unit` fights. `names` are the
+/// names that scripts can mean it by.
+pub fn set_fighting(unit: u32, names: impl IntoIterator<Item = String>) {
+    if let Ok(mut s) = state().lock() {
+        s.fighting
+            .insert(unit, names.into_iter().map(|n| norm(&n)).collect());
+    }
+}
+
+/// Notes that the character with the number `unit` no longer fights.
+pub fn stop_fighting(unit: u32) {
+    if let Ok(mut s) = state().lock() {
+        s.fighting.remove(&unit);
+    }
+}
+
+/// Whether the character `actor` fights. A record stands for all of its
+/// copies, and one of them is enough.
+pub fn is_fighting(actor: &str) -> bool {
+    state().lock().is_ok_and(|s| {
+        s.fighting
+            .values()
+            .flatten()
+            .any(|name| target_matches(name, actor))
+    })
+}
+
 /// Clears per-area runtime state (trigger memberships, cleared encounters,
 /// non-player actor tags/states/morphs, quick-travel forbid flag).
 pub fn clear_area_registries() {
@@ -221,6 +278,7 @@ pub fn clear_area_registries() {
         s.actor_states.clear();
         s.actor_factions.clear();
         s.actor_owners.clear();
+        s.fighting.clear();
         s.quick_travel_forbidden = false;
         let player_key = norm(PLAYER_ACTOR);
         s.actor_tags.retain(|k, _| k == &player_key);
@@ -237,14 +295,15 @@ impl KeptActors {
         Self(state().lock().map(|s| s.clone()).unwrap_or_default())
     }
 
-    /// Puts the registries back as they were. Who stands in which volume is
-    /// left as it is, and an encounter cleared since stays cleared, because
-    /// neither is a script's doing.
+    /// Puts the registries back as they were. Who stands in which volume and
+    /// who fights is left as it is, and an encounter cleared since stays
+    /// cleared, because none of that is a script's doing.
     pub fn put_back(self) {
         if let Ok(mut s) = state().lock() {
             let now = std::mem::replace(&mut *s, self.0);
             s.trigger_members = now.trigger_members;
             s.cleared_encounters.extend(now.cleared_encounters);
+            s.fighting = now.fighting;
         }
     }
 }
@@ -292,9 +351,18 @@ pub fn has_actor_tag(actor: &str, tag: &str) -> bool {
         .lock()
         .ok()
         .and_then(|s| {
-            s.actor_tags.get(&actor_key).map(|tags| {
+            let held = |tags: &HashSet<String>| {
                 tags.contains(&tag_key) || tags.iter().any(|t| target_matches(t, &tag_key))
-            })
+            };
+            if actor_key.contains('#') {
+                return of_actor(&s.actor_tags, &actor_key).map(held);
+            }
+            // A record has the tag when one of its copies has it.
+            Some(
+                s.actor_tags
+                    .iter()
+                    .any(|(actor, tags)| record_of(actor) == actor_key && held(tags)),
+            )
         })
         .unwrap_or(false)
 }
@@ -315,7 +383,7 @@ pub fn actor_state(actor: &str) -> Option<String> {
     state()
         .lock()
         .ok()
-        .and_then(|s| s.actor_states.get(&actor_key).cloned())
+        .and_then(|s| of_actor(&s.actor_states, &actor_key).cloned())
 }
 
 pub fn set_actor_morph(actor: &str, morph: Option<&str>) {
@@ -346,7 +414,7 @@ pub fn is_actor_morphed(actor: &str, expected_morph: Option<&str>) -> bool {
     let Ok(s) = state().lock() else {
         return false;
     };
-    match s.actor_morphs.get(&actor_key) {
+    match of_actor(&s.actor_morphs, &actor_key) {
         None => expected.is_some_and(|v| v.eq_ignore_ascii_case("false") || v == "0"),
         Some(active) => match expected {
             None => true,
@@ -449,7 +517,7 @@ pub fn actor_faction(actor: &str) -> Option<String> {
     state()
         .lock()
         .ok()
-        .and_then(|s| s.actor_factions.get(&actor_key).cloned())
+        .and_then(|s| of_actor(&s.actor_factions, &actor_key).cloned())
 }
 
 /// Gives `actor` an owner (`Set Owner`, `Set Active and Owned`).
@@ -465,7 +533,7 @@ pub fn set_actor_owner(actor: &str, owner: &str) {
 
 /// The owner a script gave `actor`.
 pub fn actor_owner(actor: &str) -> Option<String> {
-    state().lock().ok()?.actor_owners.get(&norm(actor)).cloned()
+    of_actor(&state().lock().ok()?.actor_owners, &norm(actor)).cloned()
 }
 
 pub fn update_contact(op: &str, contact: &str, arg: &str) {

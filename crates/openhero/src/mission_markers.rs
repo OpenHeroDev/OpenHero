@@ -1001,6 +1001,7 @@ pub(crate) fn sync_phase_visibility(
                     missions_phase,
                     default_visible: true,
                     now_ms,
+                    place: viewer_area::hydra_runner::owners::place_of_unit(*id),
                     ..Default::default()
                 };
                 !swtor_world::phases::resolve_visibility(&input, overlay, rules).visible

@@ -371,16 +371,18 @@ pub fn apply_active_state_owned(world: &mut World, target: &str, active: bool, o
 /// several placed copies. The script's toolbox gives the subject the search
 /// scope "nearest" (`hydObjectSearchScope` 2), and the script belongs to an
 /// object or a character of the area. A volume's script, an encounter's and a
-/// mission's reach every copy.
+/// mission's reach every copy. A character that is its own subject is found by
+/// its name alone.
 pub fn nearest_to(action: &Action, ctx: &ActorContext) -> Option<[f32; 3]> {
     if action.subject.as_ref()?.search_scope != Some(SearchScope::TagNearest) {
         return None;
     }
     let host = ctx.object_self.as_deref()?.to_ascii_lowercase();
-    ["plc.", "dyn.", "npc.", "spn."]
+    let of_one = ["plc.", "dyn.", "npc.", "spn."]
         .iter()
         .any(|kind| host.starts_with(kind))
-        .then_some(ctx.self_pos)?
+        || actors::is_one_character(&host);
+    of_one.then_some(ctx.self_pos)?
 }
 
 /// The keys of the placed copy of `target` nearest to `host`, when the area
@@ -448,6 +450,14 @@ pub fn switch_active(
     owner: Option<u64>,
     near: Option<[f32; 3]>,
 ) {
+    // The script of one placed character means that character alone.
+    if actors::is_one_character(target) {
+        debug!("hydra_runner: set active={active} on {target}");
+        world
+            .get_resource_or_insert_with(openhero_state::phases::PhaseState::default)
+            .set_hydra_copy_active(target.to_string(), active, owner, None);
+        return;
+    }
     if let Some(host) = near
         && let Some((keys, object)) = world.get_resource::<Game>().and_then(|game| {
             let object = game
@@ -462,7 +472,7 @@ pub fn switch_active(
         let mut phases =
             world.get_resource_or_insert_with(openhero_state::phases::PhaseState::default);
         for key in keys {
-            info!("hydra_runner: set active={active} on {key}, the copy nearest to {host:.1?}");
+            debug!("hydra_runner: set active={active} on {key}, the copy nearest to {host:.1?}");
             phases.set_hydra_copy_active(key, active, owner, object);
         }
         return;
@@ -498,7 +508,7 @@ pub fn switch_active(
     for rec in records {
         phase_state.set_hydra_active(rec, active, owner);
     }
-    info!("hydra_runner: set active={active} on {target} ({count} records in PhaseState)");
+    debug!("hydra_runner: set active={active} on {target} ({count} records in PhaseState)");
 }
 
 fn resolve_matching_placeable_keys(world: &World, target: &str) -> Vec<String> {

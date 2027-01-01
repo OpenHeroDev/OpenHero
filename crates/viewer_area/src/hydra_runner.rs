@@ -18,6 +18,8 @@ pub mod commands;
 pub mod conditions;
 #[path = "hydra/owner_wait.rs"]
 pub mod owner_wait;
+#[path = "hydra/owners.rs"]
+pub mod owners;
 #[path = "hydra/queues.rs"]
 pub mod queues;
 #[path = "hydra/scenes.rs"]
@@ -202,6 +204,7 @@ pub fn push_system_message(msg: String) {
 pub fn clear_area_state() {
     conditions::clear_condition_vars();
     actors::clear_area_registries();
+    owners::clear();
     timers::clear_all_timers();
     queues::clear_all_queues();
     if let Ok(mut msgs) = system_messages().lock() {
