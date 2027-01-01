@@ -3190,7 +3190,7 @@ pub fn action_camera(g: &Game) -> bool {
 /// Whether the attack button makes light attacks and charges heavy ones. If
 /// not, holding it repeats the basic attack.
 fn charges_attacks(g: &Game) -> bool {
-    action_camera(g) && g.world.rules.light_heavy && !g.menu.gameplay.action_hold_repeat_light
+    action_camera(g) && g.world.rules.light_heavy
 }
 
 /// Whether a melee character holds the block button and can block at all.
@@ -10570,7 +10570,6 @@ mod action_control_tests {
         let mut g = crate::new_game(false);
         g.style = CombatStyle::Action;
         g.menu.gameplay = input::options::Gameplay::default();
-        g.menu.gameplay.action_hold_repeat_light = false;
         g.menu.gameplay.ability_wheel = true;
         g.menu.gameplay.action_double_tap_dodge = true;
         g.rig.mode = Mode::Action;

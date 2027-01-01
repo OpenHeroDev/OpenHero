@@ -155,7 +155,7 @@ the Action Style and Combat pages of the Addons tab, and
 
 | widget | how many | rows |
 |---|---|---|
-| toggle | 7 | Cloth physics, God mode, Autoplay, Invert Y, Subtitles above, Sharpen, 2x upscale |
+| toggle | 5 | Cloth physics, God mode, Autoplay, Invert Y, Subtitles above |
 | stepper `< value >` | 10 | Combat style, Player model, Loadout, Discipline, Mouse speed, Stick speed, Dead zone, Subtitle size, Backing, Speaker colour |
 | binding | 17 | Attack (hold), Block, Dodge, One-button rotation, Ability 1-6, Lock target, Next/previous target, Action camera, Sprint, Walk, Interact |
 | action | 4 | Character creator, Spawn an enemy, Remove all enemies, Test area |
@@ -179,7 +179,7 @@ The value source for each group is already fixed:
 | Loadout, Discipline | `Menu::gameplay` | `Outcome::LoadoutChanged` |
 | Cloth, God, Autoplay | `Menu::gameplay` | `ClothChanged`, `GodModeChanged`, `AutoplayChanged` |
 | Mouse speed, Stick speed, Dead zone, Invert Y | `profiles[KEYBOARD]`, `profiles[PAD]` | `Menu::dirty`, saved on close |
-| Subtitles (four rows), Sharpen, 2x upscale | `Menu::subtitle` | `Menu::dirty`, `subtitles.txt` |
+| Subtitles (four rows) | `Menu::subtitle` | `Menu::dirty`, `subtitles.txt` |
 | Bind(…) | `profiles[*].binds` | `Menu::capture` |
 | Character creator, Spawn, Remove, Test area | — | `OpenCreator`, `OpenSpawner`, `RemoveEnemies`, `AreaChanged` |
 | Reset | — | the defaults |
@@ -192,7 +192,7 @@ Thirty-nine rows do not fit a 620-pixel panel, so the window is **tabbed**:
 |---|---|---|
 | *Play* | style, model, creator, loadout, discipline, cloth, god, autoplay, spawn, remove, test area | 11 |
 | *Controls* | the seventeen bindings in two columns, then reset | 18 |
-| *Screen* | mouse, stick, dead zone, invert, the four subtitle rows, sharpen, upscale | 10 |
+| *Screen* | mouse, stick, dead zone, invert, the four subtitle rows | 8 |
 | *Debug* | new rows only (§6) | — |
 
 A page is a `Node` per page, with `Display::None` on the ones not shown, and the

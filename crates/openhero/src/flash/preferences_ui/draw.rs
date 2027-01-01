@@ -1279,18 +1279,6 @@ fn build_graphics_page(
             ],
         );
     });
-    section_card(parent, ctx, "IMAGE SHARPNESS", |card| {
-        checkbox_grid(
-            card,
-            ctx,
-            snap,
-            &[
-                ("Conversation Sharpen", BoolId::CnvSharpen, true),
-                ("Character 2x Upscale", BoolId::CharUpscale2x, true),
-            ],
-        );
-    });
-
     section_card(
         parent,
         ctx,
@@ -1563,7 +1551,6 @@ fn build_combat_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             &[
                 ("Auto-Face Target", BoolId::AutoFaceTarget, true),
                 ("Random Flurry Order", BoolId::RandomFlurry, true),
-                ("Require Class Trainer", BoolId::RequireClassTrainer, true),
             ],
         );
         described_checkboxes(
@@ -1816,12 +1803,6 @@ fn build_action_page(parent: &mut ChildSpawnerCommands, ctx: &DrawCtx, snap: &Pr
             ctx,
             snap,
             &[
-                (
-                    "Hold Attack Repeats Light",
-                    BoolId::ActionHoldRepeatLight,
-                    gp.action_light_heavy,
-                    "Holding the attack button repeats light attacks and never charges a heavy one. This needs Light and heavy attacks. Without that rule, holding the button always repeats the basic attack.",
-                ),
                 (
                     "One Melee Swing per Click",
                     BoolId::ActionOneSwingPerPress,

@@ -127,7 +127,6 @@ pub struct OpenHeroOptions {
     pub god_mode: bool,
     pub autoplay: bool,
     pub unlock_all_appearances: bool,
-    pub require_class_trainer: bool,
     pub cloth_physics: bool,
     pub sim_pop: bool,
     pub show_perf_overlay: bool,
@@ -147,8 +146,6 @@ pub struct OpenHeroOptions {
     pub subtitle_scale: f64,
     pub subtitle_bg: f64,
     pub speaker_colour: String,
-    pub cnv_sharpen: bool,
-    pub char_upscale: bool,
     pub skin_normal_strength: String,
     pub nameplate_show_self: bool,
     pub nameplate_show_friendly_npcs: bool,
@@ -175,7 +172,6 @@ impl Default for OpenHeroOptions {
             god_mode: false,
             autoplay: false,
             unlock_all_appearances: false,
-            require_class_trainer: false,
             cloth_physics: true,
             sim_pop: false,
             show_perf_overlay: false,
@@ -191,8 +187,6 @@ impl Default for OpenHeroOptions {
             subtitle_scale: 1.0,
             subtitle_bg: 0.0,
             speaker_colour: "gold".to_string(),
-            cnv_sharpen: false,
-            char_upscale: false,
             skin_normal_strength: "Off".to_string(),
             nameplate_show_self: false,
             nameplate_show_friendly_npcs: true,
@@ -1029,16 +1023,6 @@ pub(crate) fn option_description_data(
         &mut out,
         &mut count,
         "Testing",
-        "openhero_require_class_trainer",
-        "Require Class Trainer",
-        "Buy new abilities from a class trainer instead of auto-granting them on level-up.",
-        false,
-        opts.require_class_trainer,
-    );
-    push_bool(
-        &mut out,
-        &mut count,
-        "Testing",
         "openhero_cloth_physics",
         "Hair and Cloth Physics",
         "Move hair, skirts, and robes with physics.",
@@ -1311,26 +1295,6 @@ pub(crate) fn option_description_data(
         "gold",
         &opts.speaker_colour,
         &["gold", "white", "cyan", "amber"],
-    );
-    push_bool(
-        &mut out,
-        &mut count,
-        "Subtitles & Visuals",
-        "openhero_cnv_sharpen",
-        "Conversation Sharpen",
-        "Apply contrast adaptive sharpening during conversations.",
-        false,
-        opts.cnv_sharpen,
-    );
-    push_bool(
-        &mut out,
-        &mut count,
-        "Subtitles & Visuals",
-        "openhero_char_upscale",
-        "Character 2x Upscale",
-        "CPU-side 2x character texture upscaling.",
-        false,
-        opts.char_upscale,
     );
     push_enum(
         &mut out,
@@ -1745,9 +1709,9 @@ mod tests {
     }
 
     #[test]
-    fn option_description_data_emits_require_class_trainer_bool() {
+    fn option_description_data_emits_unlock_all_appearances_bool() {
         let opts = OpenHeroOptions {
-            require_class_trainer: true,
+            unlock_all_appearances: true,
             ..OpenHeroOptions::default()
         };
         let Value::List(stream) = option_description_data((vec!["Default".into()], 0), &opts)
@@ -1773,7 +1737,7 @@ mod tests {
             let base = i + 12;
             match kind as u32 {
                 1 => {
-                    if id == "openhero_require_class_trainer" {
+                    if id == "openhero_unlock_all_appearances" {
                         let Value::Bool(default_val) = stream[base] else {
                             panic!("expected bool default");
                         };
@@ -1796,8 +1760,8 @@ mod tests {
         }
 
         let (name, page, default_val, current_val) =
-            found.expect("openhero_require_class_trainer must be emitted");
-        assert_eq!(name, "Require Class Trainer");
+            found.expect("openhero_unlock_all_appearances must be emitted");
+        assert_eq!(name, "Unlock All Appearances");
         assert_eq!(page, "Testing");
         assert!(!default_val);
         assert!(current_val);

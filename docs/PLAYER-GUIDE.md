@@ -473,7 +473,7 @@ addon has settings of its own, their pages are just above that. These pages come
 first:
 
 - **Combat:** the combat style, turning to face your target, the ability wheel,
-  the class trainer, learning abilities by level, and the difficulty. A difficulty sets how much
+  learning abilities by level, and the difficulty. A difficulty sets how much
   damage you, your companion and your enemies deal, and you can still move each
   slider yourself. You choose the difficulty and the way to learn abilities in the
   character creator, and every character keeps their own.

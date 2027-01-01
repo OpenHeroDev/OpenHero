@@ -288,7 +288,6 @@ fn register_openhero_hooks() {
         current_toon: story::current_toon,
         task_line: story::task_line,
         report_mission_changes: combat_input::report_mission_changes,
-        train_pending_abilities: experience::train_pending_abilities,
         settings_camera_components: graphics::settings_camera_components,
         armory_wait_state: |world| {
             let waiting_catalog = world.contains_resource::<CatalogBuild>();

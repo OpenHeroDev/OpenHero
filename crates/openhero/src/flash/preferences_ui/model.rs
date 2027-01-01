@@ -344,7 +344,6 @@ pub(crate) struct PreferencesSnapshot {
     pub available_resolutions: Vec<String>,
     pub dlss_available: bool,
     pub style: CombatStyle,
-    pub require_class_trainer: bool,
     pub hud_profiles: Vec<String>,
     /// The layout of every combat style without one of its own.
     pub hud_profile: usize,
@@ -408,7 +407,6 @@ impl PartialEq for PreferencesSnapshot {
         self.gameplay == other.gameplay
             && self.display == other.display
             && self.style == other.style
-            && self.require_class_trainer == other.require_class_trainer
             && self.hud_profile == other.hud_profile
             && self.hud_style_profiles == other.hud_style_profiles
             && (self.hud_scale - other.hud_scale).abs() < 1e-4
@@ -470,7 +468,6 @@ impl PreferencesDraft {
             available_resolutions,
             dlss_available: viewer::fsr::dlss_available(),
             style: game.style,
-            require_class_trainer: crate::config::require_class_trainer(),
             hud_profiles: game.menu.hud_profiles.clone(),
             hud_profile: game.menu.hud_shared_profile,
             hud_style_profiles: game.menu.hud_style_profiles.clone(),
@@ -536,9 +533,6 @@ impl PreferencesDraft {
                 self.draft.gameplay.shadow_quality = def_gp.shadow_quality;
                 self.draft.gameplay.shadow_distance = def_gp.shadow_distance;
                 self.draft.gameplay.cloth_physics = def_gp.cloth_physics;
-                let def_sub = SubtitleStyle::default();
-                self.draft.subtitle.conversation_sharpen = def_sub.conversation_sharpen;
-                self.draft.subtitle.character_upscale_2x = def_sub.character_upscale_2x;
             }
             SidebarItem::Game(GameCategory::ControlsCamera) => {
                 let def_gp = Gameplay::default();
@@ -655,7 +649,6 @@ impl PreferencesDraft {
         match cat {
             FeatureCategory::Combat => {
                 self.draft.style = CombatStyle::default();
-                self.draft.require_class_trainer = false;
                 gp.auto_face_target = def.auto_face_target;
                 gp.random_flurry = def.random_flurry;
                 gp.bolt_jolts = def.bolt_jolts;
@@ -687,7 +680,6 @@ impl PreferencesDraft {
                 gp.action_ground_on_target = def.action_ground_on_target;
                 gp.quick_cast_ground = def.quick_cast_ground;
                 gp.action_double_tap_dodge = def.action_double_tap_dodge;
-                gp.action_hold_repeat_light = def.action_hold_repeat_light;
                 gp.action_one_swing_per_press = def.action_one_swing_per_press;
                 gp.action_directional_swings = def.action_directional_swings;
                 gp.action_blade_sweep = def.action_blade_sweep;
@@ -846,10 +838,6 @@ impl PreferencesDraft {
         }
         if game.menu.gameplay.rules() != gameplay_before.rules() {
             crate::charselect::save_loadouts(game);
-        }
-
-        if self.draft.require_class_trainer != self.original.require_class_trainer {
-            crate::config::set_require_class_trainer(self.draft.require_class_trainer);
         }
 
         if self.draft.player_model != self.original.player_model {
@@ -2106,8 +2094,6 @@ mod tests {
             BoolId::SmoothShadows,
             BoolId::MinspecShaders,
             BoolId::ShowPerfOverlay,
-            BoolId::CnvSharpen,
-            BoolId::CharUpscale2x,
             BoolId::GroundClutter,
             BoolId::ClothPhysics,
         ];

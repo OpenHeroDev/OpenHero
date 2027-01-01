@@ -495,7 +495,6 @@ pub struct OpenHeroHooks {
     pub task_line: fn(&swtor_story::quests::Missions, u64, i64) -> String,
     pub report_mission_changes:
         fn(&mut Game, &swtor_story::quests::Missions, Vec<swtor_story::quests::Change>),
-    pub train_pending_abilities: fn(&mut Game, &mut i64) -> Vec<(play::AbilityId, String, u32)>,
     pub settings_camera_components:
         fn(&bevy::ecs::world::World) -> Vec<bevy::ecs::component::ComponentId>,
     pub armory_wait_state: fn(&bevy::ecs::world::World) -> (bool, bool, bool, bool),
@@ -553,7 +552,6 @@ impl Default for OpenHeroHooks {
             current_toon: || None,
             task_line: |_, _, _| String::new(),
             report_mission_changes: |_, _, _| {},
-            train_pending_abilities: |_, _| Vec::new(),
             settings_camera_components: |_| Vec::new(),
             armory_wait_state: |_| (false, false, false, false),
             inventory_items: |_| (Vec::new(), Vec::new()),
